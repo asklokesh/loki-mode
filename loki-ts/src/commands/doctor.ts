@@ -38,8 +38,10 @@ import { ghHost } from "../util/code_host.ts";
 import { hostOf, nameHost } from "../integrations/host_names.ts";
 import { askHost, hostReady, OTHER_HOSTS, otherHostFor } from "../integrations/other_hosts.ts";
 import { remoteParts } from "../integrations/git_plain.ts";
-import { loopModel } from "../runner/agent_loop.ts";
-import { isProtocolProvider, LOOP_PROVIDER, loopTarget, PROTOCOL_KEYS, protocolKeyName, PROVIDERS } from "../runner/types.ts";
+import { loopAdapter, loopModel } from "../runner/agent_loop.ts";
+import { opencodeAdapter } from "../runner/provider_opencode.ts";
+import { PROTOCOL_AGENTS, protocolAdapter } from "../runner/provider_acp.ts";
+import { IMAGE_PROVIDERS, isProtocolProvider, LOOP_PROVIDER, loopTarget, PROTOCOL_KEYS, protocolKeyName, PROVIDERS, type ProviderName } from "../runner/types.ts";
 
 // ---------- Setup requirements per execution path -----------------------------
 // The table lives in autonomy/lib/setup-requirements.json (one source for doctor, loki setup,
@@ -328,6 +330,8 @@ export type DoctorJson = {
   // of every supported provider. Null when providers/loader.sh is unavailable,
   // so the section is omitted rather than erroring.
   provider_availability: ProviderAvailability | null;
+  // Every agent Loki can drive, found or not; see agentRows.
+  agents: AgentRow[];
   disk: DiskCheck;
   ai_provider: AiProviderCheck;
   // R100-001: true when an installed provider CLI is also logged in (or has an API key), so the first `loki start`
@@ -1181,6 +1185,50 @@ export async function numbersCheck(env: NodeJS.ProcessEnv = process.env, repoDir
   } catch { return null; }
 }
 
+// ---------- The agents on this machine ----------------------------------------
+/** One agent Loki can drive. Read from PATH and the adapter tables: no agent is started. Advisory, so it is in no tally. */
+export type AgentRow = { name: string; program: string | null; on_path: boolean | null; chosen: string; cannot: string[] };
+
+async function agentCannot(name: ProviderName): Promise<string[]> {
+  // Claude Code is the full path; asking its command line for capabilities would start it.
+  if (name === "claude") return [];
+  const caps = isProtocolProvider(name) ? protocolAdapter(PROTOCOL_AGENTS[name]).capabilities() : name === "opencode" ? opencodeAdapter().capabilities() : loopAdapter().capabilities();
+  const out = ["run outside a container"];
+  if (!caps.mcp) out.push("use MCP servers");
+  if (!caps.subagents) out.push("start subagents");
+  if (!caps.structuredOutput) out.push("give structured output");
+  if (isProtocolProvider(name)) {
+    const def = PROTOCOL_AGENTS[name];
+    out.push("use its own login (an API key only)");
+    if (def.usageGap) out.push(`report all usage (${def.usageGap})`);
+    if (def.keyInside) out.push("keep the key outside its session");
+  }
+  return out;
+}
+
+export async function agentRows(onPath: (cmd: string) => Promise<string | null> = commandExists): Promise<AgentRow[]> {
+  return Promise.all(
+    [...PROVIDERS, ...IMAGE_PROVIDERS].map(async (name) => {
+      // Loki's own loop has no agent program, and `loki` on PATH is this command itself.
+      const program = name === LOOP_PROVIDER ? null : isProtocolProvider(name) ? PROTOCOL_AGENTS[name].command("")[0]! : name;
+      const chosen = name === "claude" ? "the default, or --provider claude"
+        : name === "opencode" ? "--provider opencode, or picked when Claude Code is not on PATH"
+        : name === LOOP_PROVIDER ? "only when named: --provider loki --model <id>; runs from the sandbox image"
+        : `only when named: --provider ${name}; runs from the sandbox image, not from this machine's PATH`;
+      return { name, program, on_path: program === null ? null : (await onPath(program)) !== null, chosen, cannot: await agentCannot(name) };
+    }),
+  );
+}
+
+export function renderAgentRows(rows: AgentRow[]): string {
+  const lines = rows.map((r) => {
+    const found = r.program === null ? "no program needed" : `${r.program} ${r.on_path ? "found" : "not found"} on PATH`;
+    const cannot = r.cannot.length ? `\n          cannot: ${r.cannot.join("; ")}` : "";
+    return `  ${DIM}  --  ${NC}  ${r.name}: ${found}\n          chosen: ${r.chosen}${cannot}`;
+  });
+  return `${CYAN}Agents Loki can drive:${NC}\n${lines.join("\n")}\n\n`;
+}
+
 export async function buildDoctorJson(): Promise<DoctorJson> {
   const rows = await runAllToolChecks();
   // Strip the displayName field for JSON output -- bash JSON has bare names.
@@ -1243,6 +1291,7 @@ export async function buildDoctorJson(): Promise<DoctorJson> {
     loki_mode_version: getVersion(),
     checks,
     provider_availability: readProviderAvailability(),
+    agents: await agentRows(),
     disk,
     ai_provider: aiProvider,
     provider_autodetected: providerAutodetected(checks),
@@ -1749,6 +1798,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     process.stdout.write(`\n`);
   }
 
+  process.stdout.write(renderAgentRows(await agentRows()));
   // API Keys (presence only -- never echo values)
   process.stdout.write(`${CYAN}API Keys:${NC}\n`);
   const claudeFound = byCmd.get("claude")?.found ?? false;
