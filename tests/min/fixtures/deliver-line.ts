@@ -301,3 +301,16 @@ for (const [what, change] of [["a remark", { open_remarks: 1 }], ["a red check",
   r = await line.step(r, w.deps);
   row("a disarm the host refused is asked for again", [["armed", true], "waiting_for_merge", false], [held, r.state, w.look.armed]);
 }
+{
+  const w = world();
+  let r = await armed(w);
+  w.look.armed = false;
+  w.acts.length = 0;
+  r = await line.step(r, w.deps);
+  row("a merge a person disarmed on the host is said, and holds no other change up", ["waiting_for_merge", null, true, false], [r.state, r.armed_head, line.stateSay(r).includes("disarmed on the code host"), line.mayBeArmed(r)]);
+  w.look.checks = "red"; // the same commit goes round again
+  w.deps.answer = async () => { w.look.checks = "green"; return ok({ head: "aaa", usd: 0, left: 0 }); };
+  r = await line.step(r, w.deps);
+  r = await walk(w, r, "waiting_for_merge");
+  row("and that commit is never armed again by Loki", ["waiting_for_merge", "aaa", false], [r.state, r.head, w.acts.includes("arm")]);
+}

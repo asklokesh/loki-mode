@@ -275,6 +275,9 @@ async function merged(r: DeliveryRecord, deps: DeliverDeps, before: string, v: {
   return move(r, deps, before, "merged", { by: v.merged_by });
 }
 
+const HOST_DISARMED = "The merge was disarmed on the code host, so a person merges this change.";
+/** A person disarmed this commit on the code host: Loki does not arm it again. A new commit is a new question. */
+const offKey = (r: DeliveryRecord): string => `host_disarmed:${r.head}`;
 /** The answer holds for one commit going into one branch. */
 export const mayKey = (r: DeliveryRecord): string => `may:${r.base}:${r.head}`;
 type Seen = Extract<Awaited<ReturnType<DeliverDeps["look"]>>, { ok: true }>["value"];
@@ -376,6 +379,7 @@ async function checkIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Pr
 
 async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const head = r.head;
+  if (r.done.includes(offKey(r))) return move(r, deps, before, "waiting_for_merge", { waits: HOST_DISARMED });
   if (head === null || !r.done.includes(mayKey(r))) return move(r, deps, before, "waiting_for_merge", { waits: r.waits });
   const first = await lookFirst(r, deps, before);
   if ("over" in first) return first.over;
@@ -397,6 +401,11 @@ async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Prom
 async function awaitMerge(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const first = await lookFirst(r, deps, before);
   if ("over" in first) return first.over;
+  if (r.armed_head !== null && !first.v.armed) {
+    r.armed_head = null; // it holds no other change up any more
+    r.done.push(offKey(r));
+    return move(r, deps, before, "waiting_for_merge", { waits: HOST_DISARMED });
+  }
   if (r.head !== null && r.done.includes(mayKey(r))) {
     const no = await mayStill(r, deps, before, r.head);
     if (no) return no;
