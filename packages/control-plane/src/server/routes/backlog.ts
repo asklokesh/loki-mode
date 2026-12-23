@@ -12,6 +12,7 @@ import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf } from "../../db/t
 import { audit } from "../audit.ts";
 import { currentActor, personKey } from "../auth.ts";
 import { background } from "../error_words.ts";
+import { continueHere } from "./control.ts";
 import { defaultGh, resolveRepo, type GhRunner } from "../repos.ts";
 import { stoppedFor } from "../stopper.ts";
 import { expectedFor } from "./expected.ts";
@@ -275,6 +276,11 @@ export function mount(ctx: RouteCtx): void {
       } catch (e) { failed = String(e).slice(0, 300); }
       if (!failed) sqlite.query("update issue_answers set used = 1 where org_id = ? and source_id = ? and run_id = ? and asked_at = ?").run(org, w.source, w.run, w.asked);
       record(failed ? "failed" : "ok", failed ?? undefined);
+      // a run of this machine goes on by the resume button's own road; one a runner holds was handed to it above
+      if (!failed) {
+        const on = await continueHere(sqlite, w.source, w.run, null);
+        if (on && !on.ok) record("waits", on.error);
+      }
     }
   };
 
