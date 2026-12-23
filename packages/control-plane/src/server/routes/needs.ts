@@ -488,13 +488,13 @@ function mergeOne(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][number],
   if (!x.pr?.url || !x.origin_repo || !row.changeId || (a && (isAgentActor(a) || a.kind === "service"))) return null;
   const repo = x.origin_repo.split("/").slice(-2).join("/"), number = /\/(\d{1,9})$/.exec(x.pr.url)?.[1];
   if (number && armedByPerson.get(ctx.db)?.has(`${repo}#${number}`.toLowerCase())) return { id: "unmerge_one", label: "Take back the merge", primary: false, method: "POST", path: "/v1/ship/delivery/unmerge", body: { repo, change: row.changeId }, ask: [], confirm: null, instead: null };
-  if (row.state !== "ready" || row.harm || x.trust === "not_trusted") return null;
+  if (row.state !== "ready" || row.harm || row.proofTotal < 1 || x.trust === "not_trusted") return null;
   const sqlite = ctx.sqlite ?? ctx.db.$client, range = rangeOfRun(sqlite, x.latest.source_id, x.latest.run_id);
   const head = range?.head ?? "";
   if (range && tipOf(sqlite, orgNow(ctx), row.changeId, range).head !== head) return null; // the branch was updated after the run, so its proof is of another commit
   const read = ctx.db.select({ head: prOutcomes.headSha }).from(prOutcomes).where(eq(prOutcomes.prUrl, x.pr.url)).get()?.head;
   if (!/^[0-9a-f]{40}$/.test(head) || (read && read !== head)) return null;
-  return { id: "merge_one", label: "Merge it when the rules pass", primary: false, method: "POST", path: "/v1/ship/delivery/merge", body: { repo, change: row.changeId, head }, ask: [], confirm: "The code host merges this pull request as soon as the rules of the branch pass. You can take this back until it merges.", instead: null };
+  return { id: "merge_one", label: "Merge it when the rules pass", primary: false, method: "POST", path: "/v1/ship/delivery/merge", body: { repo, change: row.changeId, head }, ask: [], confirm: "The code host merges this pull request as soon as the rules of the branch pass. A branch with no rules merges at once. You can take this back until it merges.", instead: null };
 }
 
 const KIND_WORDS: Readonly<Record<Category, string>> = { docs: "documentation", tests: "test", dependencies: "dependency", schema: "data", "user-interface": "interface", code: "code" };

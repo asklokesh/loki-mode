@@ -584,8 +584,8 @@ const DELIVER_HELP = `loki deliver: take the pull requests Loki opened to merged
   loki deliver off --by NAME [--why TEXT]             Turns it off and disarms every armed merge
   loki deliver status [--json]
   loki deliver step [--json]                          One pass: at most one act per change
-  loki deliver arm CHANGE --head SHA --by NAME        Merge this change at that commit when the branch's rules pass
-  loki deliver disarm CHANGE --by NAME                Take that back, until it has merged
+  loki deliver arm NUMBER --head SHA --by NAME        Merge this pull request at that commit when the branch's rules pass
+  loki deliver disarm NUMBER --by NAME                Take that back, until it has merged
   loki deliver undo CHANGE N --by NAME                Undo step N of a change
   loki deliver wrong-call CHANGE --by NAME            Say Loki should not have done what it did
 `;

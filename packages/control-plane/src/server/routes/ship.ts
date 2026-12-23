@@ -413,7 +413,7 @@ function mountDelivery(ctx: RouteCtx): void {
     const sqlite = ctx.sqlite ?? (ctx.db as unknown as { $client: Database }).$client;
     syncWork(ctx.db);
     const piece = pieceOf(text(b, "change"), repo, org);
-    if (piece?.state !== "ready" || piece.harm) return { code: "not_ready", say: "This change is not ready to merge: its label is not VERIFIED with every line shown." };
+    if (piece?.state !== "ready" || piece.harm || piece.proofTotal < 1) return { code: "not_ready", say: "This change is not ready to merge: its label is not VERIFIED with every line shown." };
     if (queueSettings(sqlite).halted || stoppedFor(sqlite, { org, run: piece.latestRun })) return { code: "stopped", say: "Everything is stopped, so nothing is merged. A person lifts the stop first." };
     // the run's own folder, and the receipt this Hub recorded for it: a receipt written over later names no commit here
     const folder = runFolderOf(ctx.db, piece.latestSource, piece.latestRun), receipt = runView(ctx.db, piece.latestSource, piece.latestRun)?.receipt ?? null;
