@@ -4,9 +4,9 @@
 import { useState } from "react";
 import { EVIDENCE_WORD, REAL, REAL_FEATURES, type RealRow } from "../lib/pages";
 import { setQuery, useRoute } from "../lib/router";
-import { PageHead, SidePanel } from "./Controls";
+import { PageHead, SidePanel, Fold } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
-import { DataTable, FilterBar, type Column, type Group } from "./Table";
+import { DataTable, FilterBar, type Column, type Group, usePhone } from "./Table";
 import { Empty, FactList } from "./Status";
 
 const STATE_MARK: Record<RealRow["state"], [IconId, Tone, string]> = { live: ["check", "ok", "Live"], prev: ["half", "warn", "Preview"], none: ["dash", "f3", "Not built"] };
@@ -28,14 +28,17 @@ export function Real() {
     { key: "by", label: "Shown by", w: 200, cell: (r) => shownBy(r) },
   ];
   const one = LINES.find((r) => r.id === open) ?? null;
+  // under phone the list has no group heads to fold, so a shut section keeps its rows back behind a Fold
+  const phone = usePhone(), folded = phone ? groups.filter((g) => g.fold && !g.fold.open).map((g) => g.id) : [];
   return (
     <>
       <PageHead title="What is real today" facts={<span>Each part says what shows it works: a real run, a test, or only the code.</span>} />
       <FilterBar search={{ value: find, onChange: setFind, placeholder: "Search in list" }}
         filters={[{ key: "state", label: "State", options: (Object.keys(WORD) as (keyof typeof WORD)[]).map((v) => ({ value: v, label: WORD[v] })), value: state, onChange: setState }]} />
-      <DataTable label="What is real today" columns={cols} rows={rows} groups={groups} rowId={(r) => r.id} openId={open} onPeek={(r) => setQuery({ open: r.id })} flush
+      <DataTable label="What is real today" columns={cols} rows={rows} groups={groups.filter((g) => !folded.includes(g.id))} rowId={(r) => r.id} openId={open} onPeek={(r) => setQuery({ open: r.id })} flush
         summary={(r) => ({ icon: STATE_MARK[r.state][0], tone: STATE_MARK[r.state][1], title: r.part, facts: `${STATE_MARK[r.state][2]} · ${shownBy(r)}`, right: <Icon id="right" /> })}
         empty={<Empty icon="search" title="No part matches">Try fewer letters, or clear the state filter.</Empty>} />
+      {phone && !q && !state.length ? groups.map((g) => <span key={g.id} className="lk-tap"><Fold label={g.label} count={g.count} open={g.fold!.open} onToggle={g.fold!.onToggle} /></span>) : null}
       {one ? (
         <SidePanel title={one.part} onClose={() => setQuery({ open: null })} label={`${one.part}, details`}>
           <FactList rail items={[["State", STATE_MARK[one.state][2]], ["Shown by", shownBy(one)], ["Basis", one.basis], ["How it is reached", one.behind ? <code key="b">{one.behind}</code> : ""], ["Part of", one.section]]} />

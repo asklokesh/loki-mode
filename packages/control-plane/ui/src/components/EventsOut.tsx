@@ -2,15 +2,15 @@
 // Built from the shared parts only (Status, Table, Controls). Buttons follow the server's `can`.
 import { useCallback, useEffect, useState } from "react";
 import { getEvents, removeEvents, setEvents, testEvents, type EventsAnswer, type SentRow } from "../lib/events";
-import { Button, TextField } from "./Controls";
+import { Button, TextField, CopyButton, Tip } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 import { DataTable, type Column } from "./Table";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const columns: Column<SentRow>[] = [
   { key: "type", label: "Event", cell: (r) => r.type.replace(/^dev\.loki\./, "") },
-  { key: "subject", label: "About", cell: (r) => <span className="lk-cut" title={r.subject}>{r.subject}</span> },
-  { key: "state", label: "State", cell: (r) => <span title={r.note ?? undefined}>{r.state === "sent" ? "Sent" : r.state === "failed" ? "Failed" : "Sending"}</span> },
+  { key: "subject", label: "About", cell: (r) => <span className="lk-long lk-cut">{r.subject}</span> },
+  { key: "state", label: "State", cell: (r) => { const word = r.state === "sent" ? "Sent" : r.state === "failed" ? "Failed" : "Sending"; return r.note ? <Tip text={r.note}>{word}</Tip> : word; } },
   { key: "at", label: "When", cell: (r) => <Time at={r.at} /> },
 ];
 
@@ -31,15 +31,15 @@ export function EventsOut() {
       <p>{data.say}</p>
       {data.out ? (
         <p>
-          <span className="lk-cut" title={data.out.address}>{data.out.address}</span>
+          <span className="lk-long lk-cut">{data.out.address}</span> <CopyButton text={data.out.address} small />
           {data.out.last_test ? <span className="lk-f3"> Last test {data.out.last_test}</span> : null}
           {data.can.set && data.on ? <Button busy={busy} onClick={() => change(testEvents())}>Test</Button> : null}
           {data.can.set ? <Button kind="harm" busy={busy} onClick={() => change(removeEvents())}>Remove</Button> : null}
         </p>
       ) : data.can.set ? (
         <>
-          <TextField label="Address" help="https, or http to this computer" value={address} onChange={(e) => setAddress(e.target.value)} />
-          <TextField label="Secret name (optional)" help="The name of the value that signs each event" value={secret} onChange={(e) => setSecret(e.target.value)} />
+          <TextField kind="url" label="Address" help="https, or http to this computer" value={address} onChange={(e) => setAddress(e.target.value)} />
+          <TextField kind="code" label="Secret name (optional)" help="The name of the value that signs each event" value={secret} onChange={(e) => setSecret(e.target.value)} />
           <Button kind="main" busy={busy} disabled={!address.trim()} onClick={() => change(setEvents(address.trim(), secret.trim()))}>Save</Button>
         </>
       ) : null}

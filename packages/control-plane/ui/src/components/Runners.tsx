@@ -9,7 +9,7 @@ import { forgetRunner, getRunners, getStops, getWork, liftStopById, notServed, p
 import { hubGet } from "../lib/pages";
 import { setQuery, useRoute } from "../lib/router";
 import { useDo } from "./Admin";
-import { Button, Dialog, MenuButton, PageHead, Select, SidePanel, TextField } from "./Controls";
+import { Button, Dialog, MenuButton, PageHead, Select, SidePanel, TextField, CopyButton, Tip } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { DataTable, FilterBar, type Column, type Group } from "./Table";
 import { Empty, ErrorNote, FactList, Loading, Money, Note, NotAllowed, Time } from "./Status";
@@ -50,19 +50,18 @@ const nameNote = (r: Runner): string => (r.identity === "local" ? "This Hub's ma
 const seen = (r: Runner): React.ReactNode => (r.identity !== "reported" ? <>Last run <Time at={r.last_heard_at} /></> : <Time at={r.last_heard_at} />);
 
 const settingsText = (origin: string | null): string => `export LOKI_CONTROL_URL=${origin ?? "<this Hub's address>"}\nexport LOKI_CONTROL_TOKEN=...   # a token this Hub accepts\nloki start owner/repo#123`;
-const copy = (t: string): void => { try { void navigator.clipboard?.writeText(t); } catch { /* the page has nothing to say about a refused clipboard */ } };
 
 function AddPanel({ origin, onClose }: { origin: string | null; onClose: () => void }) {
   return (
     <SidePanel title="Add a runner" onClose={onClose} label="Add a runner">
       <p>Two settings make any Loki report here. Nothing else changes about how people use the CLI. A run on this Hub's own machine reports here with no settings.</p>
-      <pre className="lk-log" tabIndex={0}>{settingsText(origin)}</pre>
-      <div className="lk-acts"><Button icon="copy" onClick={() => copy(settingsText(origin))}>Copy the settings</Button></div>
+      <pre className="lk-code" tabIndex={0}>{settingsText(origin)}</pre>
+      <div className="lk-acts"><CopyButton text={settingsText(origin)} label="Copy the settings" /></div>
       <section className="lk-sect"><h2>Names</h2>
         <p className="lk-f2">On this machine a runner is named user@host. A remote Hub never gets a user or host name by default: it shows a neutral name made from the runner's id, with where it runs, its pool and version. Set LOKI_RUNNER_NAME (or LOKI_RUNNER_POOL) on the runner to give it a name you choose.</p></section>
       <section className="lk-sect"><h2>If the Hub is down</h2>
         <p className="lk-f2">A run never waits for the Hub. It keeps working and keeps its record and signed receipt on disk. To send what did not arrive, run this in the repository once the Hub is back:</p>
-        <pre className="lk-log" tabIndex={0}>loki control backfill</pre></section>
+        <pre className="lk-code" tabIndex={0}>loki control backfill</pre></section>
     </SidePanel>
   );
 }
@@ -87,7 +86,7 @@ function StopDialog({ onClose, onGo, busy }: { onClose: () => void; /** null: st
     <Dialog title="Stop everything?" slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" busy={busy} disabled={locked} reason="Write why, and type stop everything" onClick={() => void onGo(reason.trim()).then((why) => { if (why === null) onClose(); else setRefused(why); })}>Stop everything now</Button></>}>
       <p>Stopping ends every box and every Hub login of the runners it covers, and nothing starts again until a person lifts it.</p>
       <TextField autoFocus label="Why are you stopping everything?" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
-      <TextField label="Type stop everything to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
+      <TextField kind="code" label="Type stop everything to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
       {refused !== null ? <Note tone="bad">Nothing was stopped. {refused}</Note> : null}
     </Dialog>
   );
@@ -110,7 +109,7 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
   const rows = d.rows ?? [], th = d.thresholds, one = rows.find((r) => r.id === open) ?? null;
   const filtered = Object.keys(query).some((k) => ["state", "repo", "where", "pool", "version", "q"].includes(k) && query[k]);
   const cols: Column<Runner>[] = [
-    { key: "name", label: "Runner", cell: (r) => <span className="lk-line"><b className="lk-name lk-cut" title={r.id}>{r.name}</b>{nameNote(r) ? <span className="lk-f3 lk-cut">{nameNote(r)}</span> : null}</span> },
+    { key: "name", label: "Runner", cell: (r) => <span className="lk-line"><Tip text={r.id}><b className="lk-name lk-cut">{r.name}</b></Tip>{nameNote(r) ? <span className="lk-f3 lk-cut">{nameNote(r)}</span> : null}</span> },
     { key: "state", label: "State", w: 100, cell: (r) => stateMark(r.state) },
     { key: "where", label: "Where", from: 1280, w: 110, cell: (r) => (r.where ? WHERE_WORD[r.where] ?? r.where : <span className="lk-f3">Not reported</span>) },
     { key: "pool", label: "Pool", from: 1280, w: 120, cell: (r) => r.pool ?? "" },

@@ -2,7 +2,7 @@
 // part shows a customer's tool server. Buttons come from the server's `can`.
 import { useCallback, useEffect, useState } from "react";
 import { forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, testTool, type ToolCallsAnswer, type ToolsAnswer } from "../lib/tools";
-import { Button, ConfirmDialog, Segmented, TextField } from "./Controls";
+import { Button, ConfirmDialog, Segmented, TextField, CopyButton, Tip } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 import { DataTable } from "./Table";
 
@@ -42,12 +42,12 @@ export function ToolDoor() {
         <div key={s.id} data-testid="tool-server">
           <h3>{s.name}</h3>
           <p className="lk-f3 lk-sm" data-testid="tool-mark">{s.mark}</p>
-          <p className="lk-f2 lk-sm">{s.address}. {s.key_kept ? "Its key is kept on the Hub." : s.key_ref ? `Key from the environment variable ${s.key_ref.replace(/^env:/, "")}.` : "No key."} {s.calls_7d} calls in 7 days.{s.last_test ? ` ${s.last_test}` : ""}</p>
+          <p className="lk-f2 lk-sm"><span className="lk-long">{s.address}</span> <CopyButton text={s.address} small /> {s.key_kept ? "Its key is kept on the Hub." : s.key_ref ? `Key from the environment variable ${s.key_ref.replace(/^env:/, "")}.` : "No key."} {s.calls_7d} calls in 7 days.{s.last_test ? ` ${s.last_test}` : ""}</p>
           {s.removed ? (change ? <Button small busy={busy} onClick={() => void run(() => restoreTool(s.id))}>Restore</Button> : <p className="lk-f3">Removed</p>) : (
             <>
               {s.tools.map((t) => (
                 <div key={t.name} className="lk-line">
-                  <span title={t.description}>{t.name}</span>
+                  {t.description ? <Tip text={t.description}><span className="lk-long">{t.name}</span></Tip> : <span className="lk-long">{t.name}</span>}
                   {change
                     ? <Segmented label={`Rule for ${t.name}`} value={t.rule} options={[{ value: "allow", label: "Allow" }, { value: "refuse", label: "Refuse" }]} onChange={(v) => void run(() => setToolRule(s.id, t.name, v as "allow" | "refuse"))} />
                     : <span className="lk-f3">{t.rule === "allow" ? "Allowed" : "Refused"}</span>}
@@ -60,11 +60,11 @@ export function ToolDoor() {
       ))}
       {change ? (
         <form onSubmit={(e) => { e.preventDefault(); void save(false); }}>
-          <TextField label="Name" value={name} onChange={(e) => setName(e.target.value)} />
-          <TextField label="Address" value={address} onChange={(e) => setAddress(e.target.value)} help="The server's address. A server on another host is named before it is saved." />
-          <TextField label="Key" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} help="Leave it empty when the server needs none. It is kept on this Hub and never shown again." />
+          <TextField kind="name" label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+          <TextField kind="url" label="Address" value={address} onChange={(e) => setAddress(e.target.value)} help="The server's address. A server on another host is named before it is saved." />
+          <TextField kind="secret" label="Key" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} help="Leave it empty when the server needs none. It is kept on this Hub and never shown again." />
           <details><summary>Read the key from an environment variable instead</summary>
-            <TextField label="Environment variable" value={keyRef} disabled={!!key} onChange={(e) => setKeyRef(e.target.value)} help="Its name, never the key itself." />
+            <TextField kind="code" label="Environment variable" value={keyRef} disabled={!!key} onChange={(e) => setKeyRef(e.target.value)} help="Its name, never the key itself." />
           </details>
           <Button type="submit" kind="main" busy={busy} disabled={!name || !address}>Add server</Button>
         </form>

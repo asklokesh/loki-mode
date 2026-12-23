@@ -5,21 +5,15 @@ import { useState } from "react";
 import type { AllowedEndpoint, AuditFilter, AuditPage, AuditRecord, Retention, Tenant, TokenRow } from "../api";
 import { pulse } from "../lib/pulse";
 import { ago, day, ORG_CLI, tokenState } from "../lib/model";
-import { Button, TextField, toast } from "./Controls";
-import { DataTable, FilterBar, type Column } from "./Table";
+import { Button, TextField, toast, CopyButton } from "./Controls";
+import { DataTable, FilterBar, type Column, usePhone } from "./Table";
 import { Empty, Note, Tag, Time } from "./Status";
 import { ownerName } from "./VerifySetup";
 import { Icon } from "./Icon";
 
-/** Copies a text; a refused clipboard says nothing, the text stays on the page to select. */
-const copyText = (t: string): void => { try { void navigator.clipboard?.writeText(t); } catch { /* the page has nothing to say about a refused clipboard */ } };
-/** A Copy button: copies the text, then says so in a toast. */
-export function CopyButton({ text, label = "Copy", what }: { text: string; label?: string; what?: string }) {
-  return <Button small icon="copy" aria-label={`${label}${what ? ` ${what}` : ""}`} onClick={() => { copyText(text); toast({ text: "Copied." }); }}>{label}</Button>;
-}
 /** One line to register or type somewhere: a name, the text in a box that selects on focus, and a Copy button. */
 export function CopyRow({ label, text }: { label: string; text: string }) {
-  return <div className="lk-line"><span className="lk-grow"><TextField label={label} readOnly value={text} onFocus={(e) => e.currentTarget.select()} /></span><CopyButton text={text} what={label.toLowerCase()} /></div>;
+  return <div className="lk-line"><span className="lk-grow"><TextField kind="code" label={label} readOnly value={text} onFocus={(e) => e.currentTarget.select()} /></span><CopyButton text={text} small /></div>;
 }
 
 /** The actions the audit filter "Sign-ins" stands for: a name ending in a dot is a whole group, any other is that action alone. */
@@ -53,7 +47,7 @@ export function RolesTable() {
     { key: "role", label: "Role", w: 140, cell: (r) => <b className="lk-name">{r[0]}</b> },
     { key: "may", label: "What it may do", cell: (r) => r[1] },
   ];
-  return <DataTable label="What each role may do" columns={cols} rows={[["owner", "Everything, including these pages and the command line."], ...ROLES]} rowId={(r) => r[0]} flush />;
+  return <DataTable label="What each role may do" columns={cols} rows={[["owner", "Everything, including these pages and the command line."], ...ROLES]} rowId={(r) => r[0]} flush summary={(r) => ({ icon: "user", title: r[0], facts: r[1] })} />;
 }
 
 // ---- allowed endpoints ----
@@ -63,7 +57,7 @@ export function Endpoints({ endpoints, onSet }: { endpoints: readonly AllowedEnd
   const [host, setHost] = useState("");
   const { busy, run } = useDo();
   const cols: Column<AllowedEndpoint>[] = [
-    { key: "host", label: "Address", cell: (e) => <code>{e.host}</code> },
+    { key: "host", label: "Address", cell: (e) => <code className="lk-long">{e.host}</code> },
     { key: "by", label: "Added by", from: 1280, cell: (e) => e.set_by },
     { key: "at", label: "When", from: 1280, w: 110, cell: (e) => <Time at={e.set_at} /> },
     { key: "do", label: "", w: 96, num: true, cell: (e) => <Button small kind="plain" disabled={busy} aria-label={`Remove ${e.host}`} onClick={() => void run(async () => { await onSet(e.host, false); return endpoints.length === 1 ? "Saved. With an empty list, code may go to any endpoint." : "Saved."; })}>Remove</Button> },
@@ -72,9 +66,9 @@ export function Endpoints({ endpoints, onSet }: { endpoints: readonly AllowedEnd
     <section className="lk-sect" aria-label="Places Loki may reach">
       <h2>Places Loki may reach</h2>
       <p className="lk-f2">{endpoints.length ? "A run starts only when its model is behind one of these. Any other is stopped before it sends any code." : "No list is set, so a run may send code to whichever model it was given. Add an address, and only listed ones are used from then on."}</p>
-      <DataTable label="Allowed endpoints" columns={cols} rows={[...endpoints]} rowId={(e) => e.host} flush empty={<Empty icon="lock" title="No list is set">Code may go to any model address until you add one.</Empty>} />
+      <DataTable label="Allowed endpoints" columns={cols} rows={[...endpoints]} rowId={(e) => e.host} flush summary={(e) => ({ icon: "lock", title: e.host, facts: "", right: cols.length > 1 ? cols[cols.length - 1]!.cell(e, { selected: false, slot: (i) => i }) : undefined })} empty={<Empty icon="lock" title="No list is set">Code may go to any model address until you add one.</Empty>} />
       <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (host.trim() && !busy) void run(async () => { await onSet(hostText(host), true); setHost(""); return "Saved. Runs that start from now on are held to this list."; }); }}>
-        <TextField label="Address" value={host} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setHost(e.target.value)} placeholder="api.example.com" help="The host only, with no https and no path. A star stands for every host under a name: *.example.com." width="m" />
+        <TextField kind="code" label="Address" value={host} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setHost(e.target.value)} placeholder="api.example.com" help="The host only, with no https and no path. A star stands for every host under a name: *.example.com." width="m" />
         <Button type="submit" disabled={busy || !host.trim()}>Allow it</Button>
       </form>
     </section>
@@ -103,7 +97,7 @@ export function RetentionForm({ retention, onSet }: { retention: Retention; onSe
       <p className="lk-f2">How many days each kind of record is kept. Leave one empty and it is kept.</p>
       <form onSubmit={(e) => { e.preventDefault(); if (!changed.length || wrong.length || busy) return; if (shorter && !sure) setSure(true); else { setSure(false); void run(save); } }}>
         {KEPT.map(([k, name, what]) => (
-          <TextField key={k} label={name} width="s" inputMode="numeric" help={what} placeholder="Kept" value={days[k]} error={wrong.includes(k) ? "Write a whole number of days, such as 90, or leave it empty." : undefined} onChange={(e) => { setSure(false); setDays({ ...days, [k]: e.target.value }); }} />
+          <TextField kind="number" key={k} label={name} width="s" inputMode="numeric" help={what} placeholder="Kept" value={days[k]} error={wrong.includes(k) ? "Write a whole number of days, such as 90, or leave it empty." : undefined} onChange={(e) => { setSure(false); setDays({ ...days, [k]: e.target.value }); }} />
         ))}
         {sure ? <Note tone="warn" icon="alert">Records that are older than this are removed within the hour, and nobody can bring them back.</Note> : null}
         <div className="lk-acts">
@@ -120,6 +114,7 @@ export function RetentionForm({ retention, onSet }: { retention: Retention; onSe
 export function Tenants({ tenants, onAdd, onRepo }: { tenants: readonly Tenant[]; onAdd: ((id: string, name: string) => Promise<void>) | null; onRepo: ((id: string, repo: string) => Promise<void>) | null }) {
   const [name, setName] = useState("");
   const [repos, setRepos] = useState<Record<string, string>>({});
+  const phone = usePhone();
   const { busy, run } = useDo();
   const id = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   const cols: Column<Tenant>[] = [
@@ -136,10 +131,14 @@ export function Tenants({ tenants, onAdd, onRepo }: { tenants: readonly Tenant[]
     <section className="lk-sect" aria-label="Organisations">
       <h2>Organisations</h2>
       <p className="lk-f2">Each organisation sees its own work, people and records, and nothing of another's. A repository belongs to one of them.</p>
-      <DataTable label="Organisations" columns={cols} rows={[...tenants]} rowId={(t) => t.id} flush wrap />
+      {phone ? (
+        <table className="lk-table lk-cards" aria-label="Organisations">
+          <tbody>{tenants.map((t) => <tr key={t.id}>{cols.map((c) => <td key={c.key} data-label={c.label}>{c.cell(t, { selected: false, slot: (i) => i })}</td>)}</tr>)}</tbody>
+        </table>
+      ) : <DataTable label="Organisations" columns={cols} rows={[...tenants]} rowId={(t) => t.id} flush wrap />}
       {onAdd ? (
         <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (id && !busy) void run(async () => { await onAdd(id, name.trim()); setName(""); return `${name.trim()} is there now. Add its repositories, then its people.`; }); }}>
-          <TextField label="Add an organisation" value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme" width="m" help={id && id !== name.trim() ? `It is called ${id} in addresses and commands.` : undefined} />
+          <TextField kind="name" label="Add an organisation" value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme" width="m" help={id && id !== name.trim() ? `It is called ${id} in addresses and commands.` : undefined} />
           <Button type="submit" disabled={busy || !id}>Add it</Button>
         </form>
       ) : <p className="lk-f2 lk-sm"><Icon id="lock" tone="f3" /> Only the owner of this Hub adds an organisation or moves a repository into one.</p>}
@@ -152,7 +151,7 @@ const TOKEN_TONE = { active: "ok", expired: "warn", revoked: "f3" } as const;
 const TOKEN_WORD = { active: "Active", expired: "Expired", revoked: "Revoked" } as const;
 export function Tokens({ tokens }: { tokens: readonly TokenRow[] }) {
   const cols: Column<TokenRow>[] = [
-    { key: "name", label: "Name", cell: (t) => <code>{t.name}</code> },
+    { key: "name", label: "Name", cell: (t) => <code className="lk-long">{t.name}</code> },
     { key: "for", label: "For", from: 1280, cell: (t) => t.user_id ?? "A service" },
     { key: "role", label: "Role", from: 1280, w: 120, cell: (t) => t.role ?? "From membership" },
     { key: "made", label: "Created", from: 1400, w: 110, cell: (t) => day(t.created_at) },
@@ -164,7 +163,7 @@ export function Tokens({ tokens }: { tokens: readonly TokenRow[] }) {
     <section className="lk-sect" aria-label="Keys for programs">
       <h2>Keys for programs</h2>
       <p className="lk-f2">A key is shown once, when it is made. This Hub keeps only a hash of it. To make one, run <code>{ORG_CLI.tokens}</code> on the Hub's machine. To end one, run <code>loki control tenancy token revoke &lt;id|name&gt;</code> there. A Create button and a Revoke button join when the Hub has a route for them.</p>
-      <DataTable label="Keys for programs" columns={cols} rows={[...tokens]} rowId={(t) => t.id} flush empty={<Empty icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
+      <DataTable label="Keys for programs" columns={cols} rows={[...tokens]} rowId={(t) => t.id} flush summary={(t) => ({ icon: "key", title: t.name, facts: `${TOKEN_WORD[tokenState(t)]}, last used ${t.last_used_at ? ago(t.last_used_at) : "never"}` })} empty={<Empty icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
     </section>
   );
 }
@@ -196,7 +195,7 @@ export function Audit({ page, loading, filter, onFilter, onMore, onExport, onOpe
     { key: "did", label: "Did what", cell: ({ r }) => r.action },
     { key: "to", label: "To what", from: 1280, cell: ({ r }) => <code className="lk-cut">{clip(r.target)}</code> },
     { key: "from", label: "From where", from: 1400, w: 150, cell: ({ r }) => r.runner ?? r.login_kind ?? "" },
-    { key: "result", label: "Result", from: 1400, w: 160, cell: ({ r }) => <span className="lk-cut" title={r.result ?? ""}>{r.result}</span> },
+    { key: "result", label: "Result", from: 1400, w: 160, cell: ({ r }) => <span className="lk-cut">{r.result}</span> },
   ];
   return (
     <>

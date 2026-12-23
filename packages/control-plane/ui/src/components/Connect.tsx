@@ -41,11 +41,11 @@ export function ConnectDetails({ startOpen = false }: { startOpen?: boolean }) {
           <p className="lk-f2">{NETWORK_NOTE}</p>
           <h2>Ways to run the Hub</h2>
           <p className="lk-f2">One machine, listening on this machine only:</p>
-          <pre className="lk-log" tabIndex={0}>loki control serve</pre>
+          <pre className="lk-code" tabIndex={0}>loki control serve</pre>
           <p className="lk-f2">A container, with one volume for the record (built from this repository, no image is published). It listens on every address, so it refuses to start without LOKI_CONTROL_TOKEN:</p>
-          <pre className="lk-log" tabIndex={0}>{"docker build -f docker/Dockerfile.control-plane -t loki-control-plane .\ndocker run -p 47821:47821 -e LOKI_CONTROL_TOKEN -v loki-control:/data loki-control-plane"}</pre>
+          <pre className="lk-code" tabIndex={0}>{"docker build -f docker/Dockerfile.control-plane -t loki-control-plane .\ndocker run -p 47821:47821 -e LOKI_CONTROL_TOKEN -v loki-control:/data loki-control-plane"}</pre>
           <p className="lk-f2">A cluster, with the chart in this repository (not yet tried on a real cluster):</p>
-          <pre className="lk-log" tabIndex={0}>{"kubectl create secret generic loki-control-token --from-literal=LOKI_CONTROL_TOKEN=...\nhelm install loki-control deploy/helm/control-plane --set controlToken.existingSecret=loki-control-token"}</pre>
+          <pre className="lk-code" tabIndex={0}>{"kubectl create secret generic loki-control-token --from-literal=LOKI_CONTROL_TOKEN=...\nhelm install loki-control deploy/helm/control-plane --set controlToken.existingSecret=loki-control-token"}</pre>
           <p className="lk-f2">A run never waits for the Hub. It keeps its record and signed receipt on disk, and <code>loki control backfill</code> sends whatever did not arrive. To point a runner here, see <a href={href.settings("runners")}>Runners</a>.</p>
         </>
       ) : null}
@@ -170,7 +170,7 @@ export function ConnectionTable({ data, open, busy, find, kind, state, on }: Con
     return a ? <Button small kind={a === "Fix" ? "quiet" : "plain"} busy={busy && a === "Test"} aria-label={`${a} ${r.title}`} onClick={() => (a === "Test" ? on.test(r) : on.peek(r))}>{a}</Button> : null;
   };
   const cols: Column<ConnectionRow>[] = [
-    { key: "name", label: "Name", cell: (r) => <span className="lk-line"><b className="lk-name lk-cut" title={r.title}>{r.title}</b>{r.stand_in ? <Tag>Test copy</Tag> : null}</span> },
+    { key: "name", label: "Name", cell: (r) => <span className="lk-line"><b className="lk-name lk-cut">{r.title}</b>{r.stand_in ? <Tag>Test copy</Tag> : null}</span> },
     { key: "kind", label: "Kind", from: 1280, w: 140, cell: (r) => KIND_WORD[r.kind] ?? r.kind },
     { key: "state", label: "State", w: 190, cell: (r) => { const s = stateOf(r); return <span className="lk-mark"><Icon id={s.icon} tone={s.tone} />{s.word}</span>; } },
     { key: "tested", label: "Last tested", from: 1280, w: 120, num: true, cell: (r) => (r.last_answered_at ? <Time at={r.last_answered_at} /> : <span className="lk-f3">Never</span>) },

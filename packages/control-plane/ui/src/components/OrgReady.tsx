@@ -1,4 +1,5 @@
 // Which repositories of an owner build and start their tests: one field to scan, one row per repository. New file: no part shows readiness across repositories.
+import { useLive } from "../lib/touch";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { forgetRepo, getOrgReady, scanOrg, stopRepo, type OrgReadyAnswer, type OrgReadyRow } from "../lib/org_ready";
 import { Button, TextField } from "./Controls";
@@ -21,11 +22,7 @@ export function OrgReady({ org }: { org?: string }) {
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => getOrgReady(org).then((d) => { setData(d); setFailed(null); }, (e) => setFailed(why(e))), [org]);
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => {
-    if (!data?.scanning) return;
-    const t = setInterval(() => { void load(); }, 5000);
-    return () => clearInterval(t);
-  }, [data?.scanning, load]);
+  useLive(load, 5000, !!data?.scanning);
   const act = (p: Promise<OrgReadyAnswer>): void => {
     setBusy(true);
     p.then((d) => { setData(d); setFailed(null); }, (e) => setFailed(why(e))).finally(() => setBusy(false));
@@ -53,7 +50,7 @@ export function OrgReady({ org }: { org?: string }) {
       {failed ? <Note tone="bad">{failed}</Note> : null}
       {data.can.scan ? (
         <form onSubmit={scan}>
-          <TextField label="Organisation or owner" value={owner} placeholder={data.owner ?? ""} onChange={(e) => setOwner(e.target.value)} />
+          <TextField kind="code" label="Organisation or owner" value={owner} placeholder={data.owner ?? ""} onChange={(e) => setOwner(e.target.value)} />
           <Button type="submit" busy={busy}>Scan</Button>
         </form>
       ) : null}
