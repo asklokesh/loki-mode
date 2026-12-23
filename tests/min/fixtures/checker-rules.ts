@@ -135,4 +135,24 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   const ctx = { repoDir: r.dir, baseSha: r.base };
   expect("PF7 an acceptance line that holds the new value accepts the edited test; no line, or a line with another value, does not", taskAsksFor(ctx, "a.test.ts", "change add", ["add(2, 3) returns 61"]) && !taskAsksFor(ctx, "a.test.ts", "change add", []) && !taskAsksFor(ctx, "a.test.ts", "change add", ["add(2, 3) returns 610"]), "");
 }
+// EX: a line that gives an example is met only by a check that asks it (proof_rerun.ts exampleOf). Plant: exampleUnasked returns null; EX6 FAILS, and the rows K6 and XvalueL.
+{
+  const pr = await src("engine10/proof_rerun.ts");
+  const x = pr.exampleOf("multiply(-2, 3) returns -6"), asks = (t: string): boolean => pr.asksExample(x, t);
+  expect("EX1 a check that asks only for the type of the answer does not ask the example; one that compares with it does", !asks('process.exit(typeof multiply(-2,3)==="number"?0:1)') && asks("process.exit(multiply(-2,3)===-6?0:1)"), x);
+  expect("EX2 a short name, a table of cases and a list with the answer all ask it", [`const m = c.multiply; m(-2, 3) === -6`, `for (const [a, b, want] of [[-2, 3, -6]]) eq(multiply(a, b), want)`, `multiply; [-2,3]; [6,-6]`, `assert_eq!(multiply(-2i32, 3.0), -6_i64)`].every(asks), x);
+  expect("EX3 the sign is part of a number", !asks("multiply(-2,3) === 6") && !asks("multiply(2,3) === -6"), x);
+  const s = pr.exampleOf('1. `greet("Ann")` returns "hi Ann".');
+  expect("EX4 a string counts by its content, whatever the quotes; another string does not", !!s && pr.asksExample(s, "assert greet('Ann') == 'hi Ann'") && !pr.asksExample(s, "assert greet('Ann') == 'hi Bob'"), s);
+  expect("EX5 a line with no example is not held by this rule", ["total(a, b) has to round its sum", "go run . 0.1 0.2 prints 0.3", "f(2) returns a list", "when it starts, f(2) returns 3"].every((l) => pr.exampleOf(l) === null), "read as an example");
+  const b64 = (t: string): string => Buffer.from(t).toString("base64"), r = repo({ "calc.ts": "export const a = 1;\n" }, { "calc.ts": "export const a = 2;\n" });
+  const run = (code: string) => {
+    const argv = ["bun", "-e", code], shown = argv.join(" ").slice(0, 200);
+    const out = `LOKI-PROOF t RAN 1: 0 ${b64(r.dir)} ${b64(argv.map((a) => `${a}\0`).join(""))} \nLOKI-PROOF t PROVED 1: multiply(-2, 3) returns -6 | exit 0 | cmd: ${shown}| `;
+    return pr.ruleStatus(["multiply(-2, 3) returns -6"], { exit: 0, seconds: 1, proved: 1, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: pr.tallyProof(out, "t", r.dir) })[0];
+  };
+  const long = `/* ${"x".repeat(300)} */ process.exit(multiply(-2,3)===-6?0:1)`;
+  const met = run(long), unmet = run('process.exit(typeof multiply(1,1)==="number"?0:1)');
+  expect("EX6 the whole command is read, past the 200 characters of the printed one, and the description of a check asks nothing", met.status === "met" && unmet.status === "unmet" && /asks for what it states\. Write one that calls multiply with -2, 3 and compares with -6\./.test(unmet.reason ?? ""), [met, unmet]);
+}
 console.log("RULES-DONE");

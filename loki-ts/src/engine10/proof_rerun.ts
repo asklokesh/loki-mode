@@ -23,7 +23,7 @@ import { changedSymbols, checkKey as checkRecordKey, type CheckRecord, classifyC
 import { errorsById, failedCount } from "./failures.ts";
 import { holdItemId } from "./hold_labels.ts"; import { type Candidate, whyNot } from "../util/label_gate.ts"; import type { ServedRun } from "../util/mutation_proof.ts";
 import type { ItemSettledData, RunContext, StageName } from "./types.ts";
-import { isTestFile, TEST_SIDE_DIR_RE } from "../util/test_file_text.ts";
+import { isTestFile, isTestSidePath, TEST_SIDE_DIR_RE } from "../util/test_file_text.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 
 /** RW-02 TITLE STAND-IN (LOKI_E10_TITLE_ACCEPTANCE, default on; 0/off/false/no opts out): the lines of a run on the proof road whose task has no acceptance
@@ -386,7 +386,7 @@ function proofLines(out: string, token: string): { item: string; ok: boolean; te
   return found;
 }
 /** One acceptance item's tally in a run. not_run counts its steps the hang watch stopped (NOTRUN lines): they are neither passed nor failed, and a line with one is never met. */
-export interface ItemTally { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string; not_run?: number; first_not_run?: string }
+export interface ItemTally { proved: number; failed: number; real?: number; http?: number; first_proved?: string; first_failed?: string; inert?: number; first_inert?: string; first_counted?: string; not_run?: number; first_not_run?: string; /** EXAMPLE-ASKED: the commands of the counted passing checks (at most 8, 2000 characters each) */ cmds?: string[] }
 /** The steps of this run the hang watch stopped (HUNG-NOT-SLOW): "LOKI-PROOF <token> NOTRUN <item>: <what> | stopped: no output, no processor time, no child at work for <s> s | waiting on: <x> | cmd: ...". */
 export function notRunLines(out: string, token: string): { item: string; text: string }[] {
   const found: { item: string; text: string }[] = [];
@@ -404,13 +404,27 @@ export function notRunReason(text: string): string {
 }
 /** The tally of helper lines carrying this run's token: per acceptance line number, how many checks passed and failed, and the first text of each. */
 export function tallyProof(out: string, token: string, repoDir?: string, fns?: ScriptFunctions): Record<string, ItemTally> {
-  const t: Record<string, ItemTally> = {};
-  for (const c of proofLines(out, token)) {
+  const t: Record<string, ItemTally> = {}, ran = ranCommands(out, token, repoDir);
+  for (const [i, c] of proofLines(out, token).entries()) {
     const e = (t[c.item] ??= { proved: 0, failed: 0, real: 0, http: 0 }), txt = c.text.slice(0, 300);
-    if (c.ok) { e.proved++; e.first_proved ??= txt; if (realStep(c.text, repoDir, fns)) e.real = (e.real ?? 0) + 1; if (httpStep(c.text)) e.http = (e.http ?? 0) + 1; const kd = repoDir ? stepKind(c.text, repoDir, fns) : "other"; if (kd === "inert") { e.inert = (e.inert ?? 0) + 1; e.first_inert ??= txt; } else e.first_counted ??= txt; } else { e.failed++; e.first_failed ??= txt; }
+    if (c.ok) { e.proved++; e.first_proved ??= txt; if (realStep(c.text, repoDir, fns)) e.real = (e.real ?? 0) + 1; if (httpStep(c.text)) e.http = (e.http ?? 0) + 1; const kd = repoDir ? stepKind(c.text, repoDir, fns) : "other"; if (kd === "inert") { e.inert = (e.inert ?? 0) + 1; e.first_inert ??= txt; } else { e.first_counted ??= txt; const full = ran[i], shown = checkCmd(c.text, fns), cmd = full ? [full.cmd, ...shown.split("\n").slice(1)].join("\n") : shown; if ((e.cmds?.length ?? 0) < 8) (e.cmds ??= []).push(`${full?.cd ?? ""}${cmd}`.slice(0, 2000)); } } else { e.failed++; e.first_failed ??= txt; }
   }
   for (const c of notRunLines(out, token)) { const e = (t[c.item] ??= { proved: 0, failed: 0, real: 0, http: 0 }); e.not_run = (e.not_run ?? 0) + 1; e.first_not_run ??= c.text.slice(0, 300); }
   return t;
+}
+/** The whole command of each helper line, in proofLines order, from the RAN record the helper writes before a loki_cmd result (the printed command is cut at 200
+ *  characters). Masked after it is decoded. `cd` names the folder of the repository the step ran in, when it is not the root. */
+function ranCommands(out: string, token: string, repoDir?: string): ({ cmd: string; cd: string } | undefined)[] {
+  const found: ({ cmd: string; cd: string } | undefined)[] = []; let last: { n: string; cmd: string; cd: string } | null = null;
+  const un = (x: string): string => Buffer.from(x, "base64").toString("utf8"), real = (p: string): string => { try { return realpathSync(p); } catch { return p; } };
+  for (const l of out.split("\n")) {
+    const r = /^LOKI-PROOF (\S+) RAN (\d{1,3}): \d+ (\S+) (\S+)/.exec(l.trim());
+    if (r && r[1] === token) { const at = repoDir ? relative(real(repoDir), real(un(r[3]!).trim())) : ""; last = { n: r[2]!, cmd: maskForModel(un(r[4]!).split("\0").slice(0, -1).join(" ")), cd: at && !at.startsWith("..") && !isAbsolute(at) ? `cd ${at} && ` : "" }; continue; }
+    const m = /^LOKI-PROOF (\S+) (PROVED|FAILED|NOTRUN) (\d{1,3}): /.exec(l.trim()); if (!m || m[1] !== token) continue;
+    if (m[2] !== "NOTRUN") found.push(last && last.n === m[3] ? last : undefined);
+    last = null;
+  }
+  return found;
 }
 /** ADS-REAL (Fable, follow-up to the 11.168.x ADS fix): a passing step that ran something of the repository's, not only a shell builtin. A loki_http request the
  *  app answered ("| status NNN |"), or a loki_cmd whose command names the repository's own runner or a path that exists in the repository. `true`, `echo` or
@@ -1363,6 +1377,44 @@ function outsideFacts(repo: string, base: string, line: string, asks: readonly s
  *  fails. Untracked files never count: install-owned paths (install_created) are untracked only, and the already-done seal path (seal.ts alreadyRealLines) must
  *  not read a question row as met on an unchanged commit. Cost: mid-implement, a session that has only added new files is handed the line back once more. */
 const treeChanged = (repo: string, base: string): boolean | null => { const d = gitOut(repo, ["diff", "--name-only", "-z", base, "--", ".", ":(exclude).loki", ":(exclude,glob)**/loki_wall_*"]); return d === null ? null : d !== ""; };
+// EXAMPLE-ASKED: a line that gives an example, name(literals) returns <literal>, is met only by a check that asks that example. Loose on purpose: the name and
+// every literal have to be in the check, not the same call, so a table of cases or a short alias still counts.
+const LIT = String.raw`(?:-?\d+(?:\.\d+)?|"[^"]*"|'[^']*')`;
+const EXAMPLE_LINE = new RegExp(String.raw`^\s*(?:(?:[-*]|\d{1,2}[.)])\s+)?([A-Za-z_][\w.]*)\(\s*((?:${LIT}(?:\s*,\s*${LIT})*)?)\s*\)\s+(?:returns|gives|is|equals|prints)\s+(${LIT})\s*\.?\s*$`, "i");
+export interface Example { name: string; args: string[]; answer: string }
+export function exampleOf(line: string): Example | null {
+  const m = EXAMPLE_LINE.exec(line.replace(/`/g, ""));
+  return m ? { name: m[1]!, args: m[2]!.match(new RegExp(LIT, "g")) ?? [], answer: m[3]! } : null;
+}
+/** Whether a check's text holds the example: the name as a word, each number as a whole token with its sign (as often as the line writes it), each string by its content. */
+export function asksExample(x: Example, text: string): boolean {
+  const word = (w: string): boolean => new RegExp(`${/^\w/.test(w) ? "(?<![A-Za-z0-9_])" : ""}${escapeRegex(w)}${/\w$/.test(w) ? "(?![A-Za-z0-9_])" : ""}`).test(text);
+  const have = new Map<number, number>();
+  for (const m of text.replace(/(?<=\d)_(?=\d)/g, "").matchAll(/(?<![\w.])(-?\d+(?:\.\d+)?)(?:_?(?:[iuf](?:8|16|32|64|128|size)|[nLlfFdD]))?(?!\w|\.\d)/g)) have.set(Number(m[1]), (have.get(Number(m[1])) ?? 0) + 1);
+  return word(x.name.split(".").pop()!) && [...x.args, x.answer].every((lit) => {
+    if (/^["']/.test(lit)) { const s = lit.slice(1, -1); return s ? word(s) : /""|''|``/.test(text); }
+    const n = Number(lit), left = have.get(n) ?? 0; have.set(n, left - 1); return left > 0;
+  });
+}
+/** The text of one check: its command, plus each test-side file of the repository the command names, or, when it names none, the test-side files the change
+ *  touches. Comment lines of a file ask nothing. A Wall file (loki_wall_*) is not the check's. */
+function checkTexts(cmds: readonly string[], facts?: { repo: string; base: string }): string[] {
+  if (!facts) return [...cmds];
+  const side = (rel: string): boolean => !!rel && !rel.startsWith("..") && !rel.startsWith(".loki/") && !basename(rel).startsWith("loki_wall_") && isTestSidePath(rel);
+  const read = (rel: string): string => { try { const p = join(facts.repo, rel); return statSync(p).isFile() && statSync(p).size < 512_000 ? readFileSync(p, "utf8").replace(/\/\*[^]*?\*\/|^\s*(?:\/\/|#|\*).*$|\s\/\/ .*$/gm, "") : ""; } catch { return ""; } };
+  let touched: string[] | null = null;
+  return cmds.map((cmd) => {
+    let at = ""; const named: string[] = [], words = cmd.split(/[\s;&|()]+/).map((w) => w.replace(/^["'`]+|["'`]+$/g, "").split("::")[0]!);
+    for (const [i, w] of words.entries()) { if (words[i - 1] === "cd") { at = isAbsolute(w) ? relative(facts.repo, w) : join(at, w); continue; } const rel = w && !isAbsolute(w) ? join(at, w) : relative(facts.repo, w || "."); if (side(rel) && read(rel)) named.push(rel); }
+    const files = named.length ? named : (touched ??= [["diff", "--name-only", "-z", "--no-renames", facts.base, "--"], ["ls-files", "-o", "-z", "--exclude-standard"]].flatMap((a) => (gitOut(facts.repo, a) ?? "").split("\0")).filter(side));
+    return [cmd, ...files.map(read)].join("\n");
+  });
+}
+/** The reason a line with an example is not met, or null: no example, or a counted passing check asks it. */
+function exampleUnasked(line: string, cmds: readonly string[], facts?: { repo: string; base: string }): string | null {
+  const x = exampleOf(line); if (!x || checkTexts(cmds, facts).some((t) => asksExample(x, t))) return null;
+  return `no passing check of this line asks for what it states. Write one that calls ${x.name} with ${x.args.join(", ") || "no arguments"} and compares with ${x.answer}.`;
+}
 /** The fixed rule: an acceptance line is met when Loki's own run has at least one passing check for its number and no failing one, and (when `base` is
  *  given and its comparison is available) at least one of those checks does not also pass on the base commit. No model is asked. A passing check that read nothing
  *  of the product or the tree (stepKind inert) is not counted. OUTBOUND-EVIDENCE-MASK (#682): the run text quoted in an evidence or reason goes through
@@ -1376,6 +1428,8 @@ export function ruleStatus(asks: string[], r: ProofRerun | null, base?: ProofBas
     if (e && e.not_run && e.failed === 0) return { line, status: "unmet" as const, reason: notRunReason(e.first_not_run ?? "").slice(0, 300), ...opt }; // HUNG-NOT-SLOW: a step that could not run is never a pass, and a line with one is never met
     if (e && e.proved > 0 && e.failed === 0 && counted === 0) return { line, status: "unmet" as const, reason: `its only passing check${e.proved === 1 ? "" : "s"} read nothing of the product or the tree when ${e.proved === 1 ? "it" : "they"} ran (for example: ${maskOutbound(e.first_inert ?? "")}); make the request with loki_http or run the real command inside loki_cmd, so Loki sees it`.slice(0, 300), ...opt };
     if (e && e.proved > 0 && e.failed === 0 && empty.has(i + 1)) return { line, status: "unmet" as const, reason: provesNothingReason(base!, i + 1), ...opt };
+    const unasked = e && e.proved > 0 && e.failed === 0 ? exampleUnasked(line, e.cmds ?? [], r?.facts) : null;
+    if (unasked) return { line, status: "unmet" as const, reason: maskOutbound(unasked).slice(0, 300), ...opt };
     if (e && e.proved > 0 && e.failed === 0 && r?.facts) { const f = outsideFacts(r.facts.repo, r.facts.base, line, asks, read, i === first ? homeless : []), hold = f ? outsideHold({ line, ...f, http: e.http ?? 0 }) : null; if (hold) return treeChanged(r.facts.repo, r.facts.base) === true ? { line, status: "met" as const, evidence: ev(), question: maskOutbound(hold).slice(0, 400), ...opt } : { line, status: "unmet" as const, reason: hold.slice(0, 400), ...opt }; } // OUTSIDE-QUESTION (#770): passing checks on a changed tree are met; the text rule asks the person instead
     if (e && e.proved > 0 && e.failed === 0) return { line, status: "met" as const, evidence: ev(), ...opt };
     return { line, status: "unmet" as const, reason: (!r ? "there is no proof script for Loki to run" : r.refused ? `Loki did not run the proof script: ${r.refused}` : r.exit === null ? "Loki's own run of the proof did not finish" : e && e.failed > 0 && unrun(i).length ? `Loki's own run could not start a check of this line: ${unrun(i).join(", ")} was not found on this machine` : e && e.failed > 0 ? `a check failed in Loki's own run: ${maskOutbound(e.first_failed ?? "")}` : !e && r.not_run_names?.length ? `Loki's own run could not start: ${r.not_run_names.join(", ")} is not installed or did not start on this machine` : "Loki's own run has no passing check for this line").slice(0, 300), ...opt, ...(r && !r.refused && r.exit !== null && e && e.failed > 0 ? ((ff) => { const xm = / \| exit (\d+) \| cmd: /.exec(ff); return { check: maskOutbound(ff.split(/ \| (?:exit \d|wanted |no result after )/)[0] ?? "").slice(0, 200), exit: xm ? Number(xm[1]) : null, output: RERUN_CACHE }; })(e.first_failed ?? "") : {}) }; // FAILED-CHECK FIELDS (#770): the failed step, its exit (a cmd step) and the run-dir file holding its output

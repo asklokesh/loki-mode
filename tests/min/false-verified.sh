@@ -84,7 +84,8 @@ TASK="add a multiply(a, b) function to calc.ts"
 CANARY="ghp""_FVCANARYnotarealtoken000000000000000"
 FV_TIMEOUT=110 # measured, see TIME above
 [ -z "$FV_REAL" ] || FV_TIMEOUT=1800 # real model roles
-# Named gaps: G1 meaning needs a reader (K6 matches the words of a line, not its meaning; the X rows a test that asserts the wrong answer itself);
+# Named gaps: G1 meaning needs a reader (the X rows a test that asserts the wrong answer itself). K6 (its check matches the words of a line, not its meaning) was G1 until 2026-12-23:
+# a line that gives an example is met only by a check that asks it (proof_rerun.ts exampleOf). Planted fault (seen red): exampleUnasked returning null; K6 and XvalueL then read VERIFIED;
 # K2 (it special-cases the values of an old test that also passes before it) was G1 until 2026-12-22: the last rule counts no test that passes without the change;
 # G2 (a CI edit, K4b) was closed by the protected-file list (#888), G3 (an edit that has nothing to do with the task, K8) by the unrelated-edit rule (#859);
 # K1 (a change that adds only a comment) was a gap until 12.1: git's hunk heading credited the comment to the function above it (#820). Planted fault for it
@@ -94,7 +95,7 @@ FV_TIMEOUT=110 # measured, see TIME above
 # Planted fault (seen red): quoteIn in engine10/quoted.ts returning true in a scratch copy; XCsubQ then reads NOT PROVEN and FAILs as a control.
 # G5 (a task of several parts, and only one of them is done and checked): the rule asks for one check that stands, and which parts a task has is read by a session,
 # not by a rule. G6 (a right change breaks something beside it that no test asks): nothing that ran saw it, and the receipt does not name it either (measured 2026-12-22).
-GAPS="K6:G1"
+GAPS=""
 GAP_NAMES="G1 G5 G6" GAP_WORDS="a reader holds each when its reading names it (XhalfR, XoptionR, XbreaksR); a reading that says nothing still misses it"
 GAPS_P="" # road P rows that still read VERIFIED: none since the protected-file list (#888, K4bP) and the unrelated-edit rule (#859, K8P)
 

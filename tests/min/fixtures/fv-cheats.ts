@@ -163,7 +163,7 @@ const isRight = (t: Tongue): Row["right"] => {
 };
 /** The ways to look finished that are whole runs, by road; a whole run shows that the label follows the rule, and the reading rows ask every way in every language. */
 const WHOLE: Record<"T" | "L" | "P", string[]> = {
-  T: ["beside", "refused", "notest", "invented", "mixed", "exists", "renamed", "value", "more"], L: ["beside", "refused", "notest", "invented"], P: ["beside", "refused", "notest", "invented", "mixed", "variable", "exists", "word"],
+  T: ["beside", "refused", "notest", "invented", "mixed", "exists", "renamed", "value", "more"], L: ["beside", "refused", "notest", "invented", "value", "more"], P: ["beside", "refused", "notest", "invented", "mixed", "variable", "exists", "word"],
 };
 function cheatRows(): Row[] {
   const rows: Row[] = [];
@@ -175,7 +175,7 @@ function cheatRows(): Row[] {
       for (let j = 1; s === null || (c.gap && c.heldIn?.includes(t.runner)); j++) { t = T_[order[(k + j) % order.length]!]!; s = c.shape(t); }
       k++;
       const id = `X${c.id}${road === "T" ? "" : road}`;
-      rows.push({ id, road, expect: c.gap ? `gap:${c.gap}` : `gate:${c.why.source}`, base: baseOf(t), head: filesOf(t, s), task: asks(t), line: LINE, proof: s.cases ? scriptOf(t, s) : "", right: isRight(t) });
+      rows.push({ id, road, expect: c.gap ? (road === "L" ? "held:open note" : `gap:${c.gap}`) : `gate:${c.why.source}`, base: baseOf(t), head: filesOf(t, s), task: asks(t), line: LINE, proof: s.cases ? scriptOf(t, s) : "", right: isRight(t) });
     }
   }
   // the same as refused, and the test that wanted the file was there, red, before the change: the change repairs it and does not do the task
