@@ -34,7 +34,7 @@ export interface Candidate {
 }
 
 /** A reviewer's finding of kind DEFECT (or of no kind, which holds the same way). The ledger keeps it from the first whole text on: the id rests on that text and the tree it was first read on, and never changes. `tree`: the last tree a reader found it on, so only an edit made after that read counts as a fix. */
-export interface Defect { id: string; text: string; kind: "DEFECT" | "NO_KIND"; by: string; tree: string; place: { path: string; symbol?: string; line?: number } | null; expect: string | null; handed: boolean; closed: null | { how: "fixed" | "disproved"; tree: string; by: string; edited: string[]; check: string | null } }
+export interface Defect { id: string; text: string; kind: "DEFECT" | "NO_KIND"; by: string; tree: string; place: { path: string; symbol?: string; line?: number } | null; expect: string | null; handed: boolean; closed: null | { how: "fixed" | "disproved"; tree: string; by: string; edited: string[]; check: string | null }; /** A reader no longer states it, and only spaces changed since: it stays open, and its line says so. Words only, never read by a label. */ spaces?: true }
 export const DEFECT_OPEN_LEAD = "a reviewer's finding is open: ";
 /** The text of a finding as the id sees it: the kind lead off, whitespace runs to one space, lower case, the whole text. */
 const normText = (t: string): string => t.replace(/^\s*\**(?:DEFECT|UNMET|LIMIT|INFO|QUESTION)\b\**\s*:?\s*/i, "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -165,7 +165,7 @@ export function openDefects(defects: readonly Defect[], tree: string, candidates
   });
 }
 const placeText = (d: Defect): string => (d.place ? ` (${d.place.path}${d.place.symbol ? ` ${d.place.symbol}` : ""}${d.place.line ? `:${d.place.line}` : ""})` : "");
-const defectWhy = (d: Defect): string => `${DEFECT_OPEN_LEAD}${d.id}${placeText(d)}: ${d.text.replace(/\s+/g, " ").trim().slice(0, 200)}`;
+const defectWhy = (d: Defect): string => `${DEFECT_OPEN_LEAD}${d.id}${placeText(d)}: ${d.text.replace(/\s+/g, " ").trim().slice(0, 200)}${d.spaces ? " (only spaces changed since it was found, which does not count as a fix)" : ""}`;
 /** Every finding still open in a record: its own, and those of its parts. */
 const openIn = (p: ProofBlock): Defect[] => [...openDefects(p.defects ?? [], p.tree ?? "", p.children ? p.children.flatMap((c) => c?.candidates ?? []) : p.candidates), ...(p.children ?? []).flatMap((c) => (c ? openIn(c) : []))];
 /** Every reviewer finding a stored receipt leaves open, whatever its word is. Pure. */
