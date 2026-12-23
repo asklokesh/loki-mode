@@ -67,7 +67,7 @@ loki doctor --fix
 npm install -g loki-mode --omit=optional
 ```
 
-Skips the bundled Bun binary (62 to 86 MB per platform), the Claude Agent SDK and the OpenTelemetry packages. You then need Bun on `PATH` (`curl -fsSL https://bun.sh/install | bash`); without it every command exits with an error that says how to fix it.
+Skips the bundled Bun binary (62 to 86 MB per platform) and the Claude Agent SDK. You then need Bun on `PATH` (`curl -fsSL https://bun.sh/install | bash`); without it every command exits with an error that says how to fix it.
 
 ### Python SDK
 
