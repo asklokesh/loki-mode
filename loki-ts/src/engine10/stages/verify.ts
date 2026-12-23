@@ -205,7 +205,7 @@ export const FULL_SUITE_DEFERRED_NOTE = "full suite deferred: a targeted check i
  *  no-test fallback (ntf), on a stall re-run (settle), at high or unknown tier, at medium tier with LOKI_E10_FULL_SUITE_FINAL_ONLY_MEDIUM off, or at low tier
  *  with LOKI_E10_LOW_TIER_FULL_SUITE off (the suite would not run anyway). */
 export function deferFullSuite(i: { tier: string | undefined; ntf: boolean; settle: boolean; checks: readonly Pick<VerifyCheck, "name" | "result">[]; touchedRed: ReadonlySet<string>; keep: ReadonlySet<string>; changed: readonly string[] }, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (i.tier === "high" || i.tier === undefined || i.ntf || i.settle || !fullSuiteFinalOnlyOn(env) || (i.tier === "low" && !lowTierFullSuiteOn(env)) || (i.tier === "medium" && !mediumFinalOnlyOn(env))) return false;
+  if ((i.tier !== "low" && i.tier !== "medium") || i.ntf || i.settle || !fullSuiteFinalOnlyOn(env) || (i.tier === "low" && !lowTierFullSuiteOn(env)) || (i.tier === "medium" && !mediumFinalOnlyOn(env))) return false;
   return i.checks.some((c) => c.result === "fail" && !i.touchedRed.has(c.name) && (i.keep.has(c.name) || i.changed.includes(c.name.slice(c.name.indexOf(":") + 1))));
 }
 /** FULL-SUITE-REUSE: one suite's last run, carried in verify's output (full_suite_runs) across quick and deferred verifies. `check` is the whole result as the

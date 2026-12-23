@@ -655,7 +655,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Work queue that workers lease from, and campaigns", "prev", "LOKI_QUEUE=control on the Hub", CONTROL_UI),
   hub("Organisations on by default: every run, change and audit row belongs to one, and a person of one never sees another's", "live", "loki enterprise org, member, token; LOKI_TENANCY=0 turns it off", codeOnly("Tested with made-up organisations and a copy of a 12.0.0 store. No team has shared one Hub yet.")),
   hub("Did merged changes last", "prev", "the number on Montrics: merged as delivered and still standing", NO_EVIDENCE),
-  hub("Ask Loki about the record", "prev", "the Ask switch on the Hub", NO_EVIDENCE),
+  hub("Ask Loki about the record", "prev", "LOKI_CP_ASK=1 on the Hub", NO_EVIDENCE),
   hub("Tracker and pull request updates survive an outage", "prev", "LOKI_OUTBOX=1 on the runner", NO_EVIDENCE),
   hub("A container image of the Hub", "prev", "deploy/hub/Dockerfile and deploy/hub/compose.yaml; built from this repository, not published", NO_EVIDENCE),
   hub("Helm chart for the Hub, and worker pods that take work from its queue", "prev", "deploy/helm/control-plane; not exercised on a real cluster", NO_EVIDENCE),

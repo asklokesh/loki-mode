@@ -137,13 +137,14 @@ function Target({ target, changed }: { target: TargetView; changed: () => void }
     p.then(() => { setOpen(false); changed(); }, (e: Error) => setErr(e.message)).finally(() => setBusy(false));
   };
   return (
-    <div data-testid="montrics-target">
-      <p className="lk-say">{target.say}</p>
+    <section className="lk-sect" data-testid="montrics-target">
+      <h2>Are we getting faster?</h2>
+      <p>{target.say}</p>
       {target.set ? <p className="lk-f2 lk-sm">Target: {SPEEDS.find((x) => x.value === target.speed)?.label}, {target.goal_text}.</p> : null}
       {target.can.set ? <>
-        <Fold label="Set a target" open={open} onToggle={() => setOpen(!open)} />
+        <Fold label={target.set ? "Change the target" : "Set a target"} open={open} onToggle={() => setOpen(!open)} />
         {open ? (
-          <form onSubmit={(e) => { e.preventDefault(); if (goal > 0) act(setTarget(speed, Math.round(goal))); }}>
+          <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); if (goal > 0) act(setTarget(speed, Math.round(goal))); }}>
             <Segmented label="Figure" value={speed} options={SPEEDS} onChange={(v) => setSpeed(v as Speed)} />
             <TextField label="At most" type="number" inputMode="decimal" min="0" step="any" width="s" value={n} onChange={(e) => setN(e.target.value)} />
             <Segmented label="Unit" value={unit} options={UNITS} onChange={setUnit} />
@@ -153,7 +154,7 @@ function Target({ target, changed }: { target: TargetView; changed: () => void }
         {target.set ? <p><Button busy={busy} onClick={() => act(removeTarget())}>Remove the target</Button></p> : null}
       </> : null}
       {err ? <p className="lk-sm lk-bad" role="status">{err}</p> : null}
-    </div>
+    </section>
   );
 }
 
@@ -263,8 +264,8 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
             <p className="lk-f2 lk-sm">Pieces of work by the week they were merged or given up, the last 13 weeks, UTC weeks from Monday. The filters apply; the period does not.</p>
             <Columns id="weeks" aria="Delivered and not delivered by week." series={[{ name: "Delivered", hatch: "solid" }, { name: "Not delivered", hatch: "dots" }]} besideName="Merged as delivered and stood" items={weekItems} onOpen={onOpen} />
           </section>
-          {target === "reading" ? <Loading what="Reading the target" rows={1} /> : target === "failed" ? <p className="lk-f2 lk-sm">The target could not be read.</p> : known ? <Target target={known} changed={targetChanged ?? (() => undefined)} /> : null}
           <Stages q={q} readAt={page.read_at.runs} />
+          {target === "reading" ? <Loading what="Reading the target" rows={1} /> : target === "failed" ? <p className="lk-f2 lk-sm">The target could not be read.</p> : known ? <Target target={known} changed={targetChanged ?? (() => undefined)} /> : null}
           <Split q={q} by={asked.by} here={here} people={page.people_names} orgs={page.filters.orgs.length > 0} open={onOpen} />
         </>}
         <DriftLine check={page.check} />

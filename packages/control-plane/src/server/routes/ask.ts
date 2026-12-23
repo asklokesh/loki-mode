@@ -1,4 +1,4 @@
-// CP-ASK slice 10: Ask Loki HTTP surface, behind the switch "ask" (Settings, Connections) or LOKI_CP_ASK=1 (neither: every /v1/ask* route is 404).
+// CP-ASK slice 10: Ask Loki HTTP surface, behind LOKI_CP_ASK=1 (flag off: every /v1/ask* route is 404).
 // Free text goes ONLY to the read-only Ask worker; it never reaches the run-start path (this file has no import from the run-start module).
 // Gate: a bearer token (enforced by tokenGuard on /v1/*) or, without one, a loopback peer and Host. POST needs JSON, a same-host Origin and questions up to 4000 chars.
 import { background } from "../error_words.ts";
@@ -18,7 +18,6 @@ import type { RouteCtx } from "./index.ts";
 import { REMOVED_PROVIDERS, removedProviderMessage, VALID_PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
 import { createSse } from "./stream.ts";
 import { stoppedFor } from "../stopper.ts";
-import { switchOn } from "./switches.ts";
 import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
 import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/company_endpoints.ts";
 import { policyFor } from "../../db/endpoints.ts";
@@ -27,8 +26,7 @@ import { ownerOrg } from "../../db/tenancy.ts";
 export const MAX_QUESTION = 4000;
 const PROVIDERS = VALID_PROVIDERS; // the CLI's own list; opencode is refused by buildInvocation (no read-only guard)
 const num = (v: string | undefined, d: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
-/** The switch "ask" of the organisation, or the variable an older set-up turned Ask on with. */
-export const askEnabled = (sqlite?: Database, org?: string): boolean => process.env.LOKI_CP_ASK === "1" || (!!sqlite && switchOn(sqlite, org ?? null, "ask"));
+export const askEnabled = (): boolean => process.env.LOKI_CP_ASK === "1";
 
 export const NO_STORE_ADDRESS = "This Hub cannot answer questions yet: the address of its database server is not in LOKI_CONTROL_DB, so the part that reads the record cannot open it.";
 /** What the read-only tools server opens: the SQLite file, or the database server's address (it holds a password, so it goes by environment only). "" when neither is known. */
@@ -62,8 +60,8 @@ export function mount(ctx: RouteCtx): void {
   const knownRepo = (name: string): boolean =>
     name === basename(ctx.repoDir) || db.select({ n: localRepos.name }).from(localRepos).all().some((r) => r.n === name);
 
-  // Every route: switch first (404), then the access gate (403).
-  const guard = (c: Context): Response | null => (!askEnabled(db.$client, ownerOrg(db) ?? undefined) ? off(c) : unreachable ? c.json({ error: NO_STORE_ADDRESS, code: "ask_no_store_address" }, 501) : !allowed(c) ? c.json({ error: "loopback or bearer token required" }, 403) : null);
+  // Every route: flag first (404), then the access gate (403).
+  const guard = (c: Context): Response | null => (!askEnabled() ? off(c) : unreachable ? c.json({ error: NO_STORE_ADDRESS, code: "ask_no_store_address" }, 501) : !allowed(c) ? c.json({ error: "loopback or bearer token required" }, 403) : null);
 
   app.post("/v1/ask", async (c) => {
     const g = guard(c);

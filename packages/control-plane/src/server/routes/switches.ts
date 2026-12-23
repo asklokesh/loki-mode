@@ -15,8 +15,8 @@ import { currentActor, viewOf } from "../auth.ts";
 import { mayAct } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 
-export type SwitchName = "chat" | "choose_model" | "tools" | "signals" | "a2a" | "saved_env" | "footprint" | "backlog" | "preview" | "numbers" | "events_out" | "keep_up" | "stations" | "ask";
-const NAMES: readonly SwitchName[] = ["chat", "choose_model", "tools", "signals", "a2a", "saved_env", "footprint", "backlog", "preview", "numbers", "events_out", "keep_up", "stations", "ask"];
+export type SwitchName = "chat" | "choose_model" | "tools" | "signals" | "a2a" | "saved_env" | "footprint" | "backlog" | "preview" | "numbers" | "events_out" | "keep_up" | "stations";
+const NAMES: readonly SwitchName[] = ["chat", "choose_model", "tools", "signals", "a2a", "saved_env", "footprint", "backlog", "preview", "numbers", "events_out", "keep_up", "stations"];
 const SAY: Record<SwitchName, string> = {
   chat: "Matched people may ask questions and ask for work from chat.",
   choose_model: "Loki may choose the model for a piece of work.",
@@ -31,12 +31,11 @@ const SAY: Record<SwitchName, string> = {
   events_out: "This Hub may send events to the address you set.",
   keep_up: "Loki may update its open changes by itself when the main branch moves.",
   stations: "A company's own step may be asked about each open change and may hold it.",
-  ask: "The owner of this Hub may ask Loki questions about the record; it reads and changes nothing.",
 };
 
 type GroupKey = "starts" | "builds" | "lands" | "leaves";
 export const SWITCH_GROUPS: readonly { key: GroupKey; label: string; names: readonly SwitchName[] }[] = [
-  { key: "starts", label: "How work starts", names: ["backlog", "chat", "ask", "signals", "a2a"] },
+  { key: "starts", label: "How work starts", names: ["backlog", "chat", "signals", "a2a"] },
   { key: "builds", label: "How Loki builds", names: ["choose_model", "saved_env", "footprint", "tools", "preview"] },
   { key: "lands", label: "How changes land", names: ["keep_up", "stations"] },
   { key: "leaves", label: "What leaves this Hub", names: ["events_out", "numbers"] },
@@ -50,7 +49,6 @@ const SPENDS: Partial<Record<SwitchName, string>> = {
   choose_model: "Runs may use another model than the one you set.",
   footprint: "Work that touches other files runs at the same time, so more sessions run at once.",
   preview: "A running app is shown on an address of this Hub.",
-  ask: "A model call per question.",
 };
 const LABEL: Record<SwitchName, string> = {
   chat: "Chat",
@@ -66,7 +64,6 @@ const LABEL: Record<SwitchName, string> = {
   events_out: "Events out",
   keep_up: "Changes kept up to date",
   stations: "Your own steps",
-  ask: "Ask",
 };
 
 type ProfileKey = "me" | "team" | "company";
@@ -74,8 +71,8 @@ const ME: readonly SwitchName[] = ["backlog", "keep_up", "footprint", "saved_env
 const TEAM: readonly SwitchName[] = [...ME, "preview"];
 const PROFILES: readonly { key: ProfileKey; label: string; say: string; turns_on: readonly SwitchName[]; offers: readonly SwitchName[] }[] = [
   { key: "me", label: "Just me, on this computer", say: "The parts one person working alone gets use from.", turns_on: ME, offers: [] },
-  { key: "team", label: "A team that shares this Hub", say: "The same, and a preview people can point at.", turns_on: TEAM, offers: ["chat", "ask"] },
-  { key: "company", label: "A company with many repositories", say: "The same, and the connections to set up afterwards.", turns_on: TEAM, offers: ["chat", "ask", "tools", "signals", "a2a", "numbers", "events_out", "stations"] },
+  { key: "team", label: "A team that shares this Hub", say: "The same, and a preview people can point at.", turns_on: TEAM, offers: ["chat"] },
+  { key: "company", label: "A company with many repositories", say: "The same, and the connections to set up afterwards.", turns_on: TEAM, offers: ["chat", "tools", "signals", "a2a", "numbers", "events_out", "stations"] },
 ];
 
 /** The exact lines a yes is for. */
@@ -123,7 +120,7 @@ export function mount(ctx: RouteCtx): void {
           on: on(name),
           by: r?.by ?? null,
           at: r?.at ?? null,
-          say: name === "ask" && process.env.LOKI_CP_ASK === "1" ? `${SAY.ask} LOKI_CP_ASK=1 keeps it on here, whatever this switch says.` : SAY[name],
+          say: SAY[name],
           group: SWITCH_GROUPS.find((g) => g.names.includes(name))!.key,
           kind: CONNECT.has(name) ? "connect" as const : "switch" as const,
           spends: SPENDS[name] ?? null,
