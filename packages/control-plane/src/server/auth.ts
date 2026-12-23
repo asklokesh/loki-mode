@@ -368,6 +368,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/start-requests/:id", "machine"],
   // the next ten (their route files and routes/switches.ts)
   ["GET", "/v1/switches", "org:read"], ["PUT", "/v1/switches/:name", "org:admin"],
+  // through the away address awayKeeps refuses these as it does the PUT: both are org:admin writes
+  ["POST", "/v1/switches/setup", "org:admin"], ["POST", "/v1/switches/setup/undo", "org:admin"],
   ["GET", "/v1/org/ready", "org:read"], ["PUT", "/v1/org/ready", "runs:write"], ["POST", "/v1/org/ready/scan", "org:admin"], ["DELETE", "/v1/org/ready", "org:admin"],
   ["GET", "/v1/chat/thread", "runs:read"], ["GET", "/v1/chat/people", "org:read"], ["PUT", "/v1/chat/people", "org:admin"], ["DELETE", "/v1/chat/people", "org:admin"], ["POST", "/v1/chat/test", "org:admin"],
   ["GET", "/v1/montrics/levels", "runs:read"],
@@ -382,8 +384,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/expected", "runs:read"], ["POST", "/v1/choose", "runs:ingest"], ["GET", "/v1/choose/of", "runs:read"],
   ["GET", "/v1/chat/door", "org:read"], ["PUT", "/v1/chat/door", "org:admin"], ["PUT", "/v1/chat/door/key/:key", "org:admin"], ["DELETE", "/v1/chat/door/key/:key", "org:admin"], ["GET", "/v1/tools/allowed", "runs:ingest"], ["POST", "/v1/org/ready/stop", "org:admin"],
   ["GET", "/v1/signals/sources", "org:read"], ["PUT", "/v1/signals/sources", "org:admin"], ["DELETE", "/v1/signals/sources/:id", "org:admin"], ["POST", "/v1/signals/sources/:id/test", "org:admin"],
-  ["GET", "/v1/envs", "org:read"], ["GET", "/v1/envs/keep", "runs:ingest"], ["GET", "/v1/envs/of", "org:read"], ["PUT", "/v1/envs", "runs:write"], ["PUT", "/v1/envs/used", "runs:write"], ["DELETE", "/v1/envs", "org:admin"], ["GET", "/v1/footprints", "runs:read"],
-  ["GET", "/v1/backlog", "runs:read"], ["POST", "/v1/backlog/sort", "org:admin"],
+  ["GET", "/v1/envs", "org:read"], ["GET", "/v1/envs/keep", "runs:ingest"], ["GET", "/v1/envs/of", "org:read"], ["PUT", "/v1/envs", "runs:ingest"], ["PUT", "/v1/envs/used", "runs:write"], ["DELETE", "/v1/envs", "org:admin"], ["GET", "/v1/footprints", "runs:read"],
+  ["GET", "/v1/backlog", "runs:read"], ["GET", "/v1/backlog/answers", "runs:read"], ["POST", "/v1/backlog/sort", "org:admin"],
   ["GET", "/v1/preview", "runs:read"], ["PUT", "/v1/preview", "runs:write"], ["PUT", "/v1/preview/points", "runs:write"], ["POST", "/v1/preview/points/:id/decide", "work:start"],
   ["GET", "/v1/estate", "org:read"], ["PUT", "/v1/estate", "runs:write"], ["PUT", "/v1/estate/rules", "org:admin"], ["DELETE", "/v1/estate/rules/:id", "org:admin"],
   ["GET", "/v1/teams/pools", "org:read"], ["PUT", "/v1/teams/pools", "org:admin"], ["DELETE", "/v1/teams/pools", "org:admin"],

@@ -30,7 +30,7 @@ import { hubOwner } from "../util/run_identity.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "chat", "playbooks", "tools", "signals", "book", "a2a", "env", "train", "backlog", "preview", "estate", "teams", "numbers", "events", "share", "service", "link", "connect", "backup", "restore", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "chat", "playbooks", "tools", "signals", "book", "a2a", "env", "train", "backlog", "preview", "estate", "teams", "numbers", "events", "share", "service", "link", "connect", "backup", "restore", "setup", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -122,6 +122,8 @@ Commands:
                                  Your own steps: each is asked about an open change and may hold it
   backup <file> [--with-keys]    Copy this Hub's store to a file, with its checksum and the names of the kept keys beside it (keep all three together)
   restore <file>                 Put such a copy back, with the Hub stopped; the store it replaces is kept aside
+  setup [me|team|company] [--yes] | --undo
+                                 Turn on the parts that fit you after one yes, with what each uses; --undo puts the last set-up back
   runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>
                                  The receipt keys Hub runners reported (runner, key id, claimed, trusted or revoked); trust or revoke one
                                  with the owner token. A program run with --hub counts a remote part only under a trusted key
@@ -2095,6 +2097,56 @@ function rejectExtra(sub: "stop" | "status", rest: string[]): boolean {
   return true;
 }
 
+const SETUP_USAGE = "Usage: loki control setup [me|team|company] [--yes] | --undo\n";
+interface SetupProfile { key: string; label: string; say: string; turns_on: string[]; offers: string[]; text: string; shown: string }
+interface SetupAnswer { error?: string; say?: string; switches?: { name: string; on: boolean }[]; profiles?: SetupProfile[]; last_setup?: { id: string; can_undo: boolean } | null }
+
+/** `loki control setup`: the parts of one profile turned on after one yes to the Hub's own text, and `--undo` for the last set-up (routes/switches.ts). */
+async function setupCmd(rest: readonly string[], env: NodeJS.ProcessEnv, url: string): Promise<number> {
+  const out = (s: string): void => { process.stdout.write(`${s}\n`); };
+  const fail = (s: string): number => { process.stderr.write(`loki control setup: ${s}\n`); return 1; };
+  const undo = rest.includes("--undo"), yes = rest.includes("--yes");
+  const words = rest.filter((a) => !a.startsWith("-")), flags = rest.filter((a) => a.startsWith("-"));
+  if (flags.includes("--help") || flags.includes("-h")) { process.stdout.write(SETUP_USAGE); return 0; }
+  if (words.length > (undo ? 0 : 1) || flags.some((f) => f !== "--yes" && f !== "--undo") || (words[0] && !["me", "team", "company"].includes(words[0]))) { process.stderr.write(SETUP_USAGE); return 2; }
+  if ((words.length || undo) && agentSeated(env)) return fail("a person does this; an agent's session cannot");
+  const call = async (path: string, body?: unknown): Promise<SetupAnswer> => {
+    const r = await fetch(`${url}${path}`, { method: body === undefined ? "GET" : "POST", headers: { ...hubHeaders(env, url), "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const a = (await r.json().catch(() => ({}))) as SetupAnswer;
+    if (!r.ok) throw new Error(a.error ?? `the Hub answered HTTP ${r.status}`);
+    return a;
+  };
+  try {
+    const now = await call("/v1/switches");
+    if (undo) {
+      const last = now.last_setup;
+      if (!last?.can_undo) return fail("there is no set-up to put back");
+      out((await call("/v1/switches/setup/undo", { id: last.id })).say ?? "Put back.");
+      return 0;
+    }
+    const profile = now.profiles?.find((p) => p.key === words[0]);
+    if (!words[0]) {
+      for (const p of now.profiles ?? []) out(`${p.key}  ${p.label}: ${p.say}`);
+      process.stdout.write(SETUP_USAGE);
+      return 0;
+    }
+    if (!profile) return fail("this Hub offers no set-up (it may be older than this command)");
+    const names = profile.turns_on.filter((n) => !now.switches?.find((s) => s.name === n)?.on);
+    if (!names.length) { out(`${profile.label}: every part of it is on already.`); return 0; }
+    out(profile.text);
+    if (!yes) {
+      if (!process.stdin.isTTY || !process.stdout.isTTY) { out("Nothing was turned on. Run the same command with --yes to turn these on."); return 1; }
+      const { createInterface } = await import("node:readline/promises");
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      let said = "";
+      try { said = await rl.question("Turn these on? [y/N] "); } finally { rl.close(); }
+      if (!/^y(es)?$/i.test(said.trim())) { out("Nothing was turned on."); return 1; }
+    }
+    out((await call("/v1/switches/setup", { profile: profile.key, names, yes: true, shown: profile.shown })).say ?? "Turned on.");
+    return 0;
+  } catch (e) { return fail((e as Error).message); }
+}
+
 export async function runControl(args: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const [sub, ...rest] = args;
   if (!sub || sub === "--help" || sub === "-h" || sub === "help") { process.stdout.write(HELP); return 0; }
@@ -2156,6 +2208,7 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     case "events": return (await import("./events.ts")).eventsCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "backup": return (await import("./backup.ts")).backupCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "restore": return (await import("./backup.ts")).restoreCmd(rest, env);
+    case "setup": return setupCmd(rest, env, namedHub(env) ?? baseUrl(env));
     case "backfill": {
       if (missingValue(rest, "--repo")) { process.stderr.write("loki control backfill: --repo needs a value\nUsage: loki control backfill [--repo DIR | DIR]\n"); return 2; }
       const dir = resolve(flag(rest, "--repo") ?? rest.find((a) => !a.startsWith("-")) ?? process.cwd());
