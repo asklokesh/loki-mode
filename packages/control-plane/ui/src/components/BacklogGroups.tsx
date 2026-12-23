@@ -20,15 +20,15 @@ const TAKE_GROUPS: readonly [string, string][] = [["ready", "Ready"], ["ask", "N
 function StandingTake({ a, onDone }: { a: BacklogAnswer; onDone: (next: BacklogAnswer) => void }) {
   const [per, setPer] = useState(a.take ? String(a.take.per_day) : ""), [groups, setGroups] = useState<string[]>(a.take?.groups ?? ["ready"]);
   const [offer, setOffer] = useState<{ sentence: string; shown: string } | null>(null), [error, setError] = useState<string | null>(null);
-  const [comments, setComments] = useState(a.take?.comments === true);
+  const [comments, setComments] = useState(a.take?.comments === true), [itself, setItself] = useState(a.take?.itself === true);
   const n = Number(per), picked = groups.join(","), good = Number.isInteger(n) && n > 0 && picked !== "";
   useEffect(() => {
     let live = true;
     setOffer(null);
     setError(null);
-    if (good) offerTake(a.repo, n, picked.split(",")).then((r) => { if (live) setOffer(r.take_offer ?? null); }).catch((e: unknown) => { if (live) setError(said(e)); });
+    if (good) offerTake(a.repo, n, picked.split(","), comments, itself).then((r) => { if (live) setOffer(r.take_offer ?? null); }).catch((e: unknown) => { if (live) setError(said(e)); });
     return () => { live = false; };
-  }, [a.repo, n, picked, good]);
+  }, [a.repo, n, picked, good, comments, itself]);
   const act = (p: Promise<BacklogAnswer>): void => {
     setError(null);
     p.then(onDone).catch((e: unknown) => setError(said(e)));
@@ -39,9 +39,10 @@ function StandingTake({ a, onDone }: { a: BacklogAnswer; onDone: (next: BacklogA
       <TextField kind="code" label="Issues a day" value={per} onChange={(e) => setPer(e.target.value)} />
       <span className="lk-line">{TAKE_GROUPS.map(([grp, name]) => <label key={grp} className="lk-tap"><input type="checkbox" checked={groups.includes(grp)} onChange={(e) => setGroups((g) => (e.target.checked ? [...g, grp] : g.filter((x) => x !== grp)))} /> {name}</label>)}</span>
       <label className="lk-tap"><input type="checkbox" data-testid="take-comments" checked={comments} onChange={(e) => setComments(e.target.checked)} /> Also go on when people write on Loki's pull requests, inside the same number a day.</label>
+      <label className="lk-tap"><input type="checkbox" data-testid="take-itself" checked={itself} onChange={(e) => setItself(e.target.checked)} /> Also go on when the repository's checks fail on Loki's pull request, or when the next step is Loki's own, inside the same number a day.</label>
       {offer ? <p className="lk-f2">{offer.sentence}</p> : null}
       <span className="lk-line">
-        <Button small className="lk-tap" disabled={!offer || groups.length === 0} onClick={() => act(putTake(a.repo, n, groups, offer!.shown, comments))}>Agree and start taking</Button>
+        <Button small className="lk-tap" disabled={!offer || groups.length === 0} onClick={() => act(putTake(a.repo, n, groups, offer!.shown, comments, itself))}>Agree and start taking</Button>
         {a.take ? <Button small className="lk-tap" onClick={() => act(stopTake(a.repo))}>Stop taking</Button> : null}
       </span>
       {error ? <ErrorNote what={error} /> : null}
