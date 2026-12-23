@@ -5,6 +5,41 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.27.0 - The Hub works fully in a phone browser and can sit on your home screen
+
+### New: read and steer Loki from a phone
+- **Every page fits a phone:** nothing scrolls sideways at 360 px and wider. Buttons, tabs, boxes and links are large enough for a thumb, and a field no longer makes an iPhone zoom in when you tap it.
+- **One way to get around:** the bar at the bottom holds Needs you, Work, Deploys and More. More now holds everything the side bar holds: Repositories, Montrics, Settings, your saved views, recent repositories, your organisation, theme and Sign out.
+- **Put it on your home screen:** add the Hub to the home screen and it opens full screen with its own icon and colours, around the notch and the home bar.
+- **Dialogs are sheets:** New work, Search, Filters and every menu rise from the bottom, stay above the keyboard and close with the back button or gesture.
+- **Work you can read:** the road of a piece of work is one tappable column, logs wrap, and a code change shows one file at a time with a file picker.
+- **Montrics on a phone:** tables of figures keep their first column in view while the rest scrolls, a figure is a full cell to tap, and a tap on a chart column says its number.
+- **Fresh when the phone wakes:** live pages read again the moment the phone comes back or the network returns, and a line says when you are looking at an older read.
+- **Paste a phone link:** the sign-in page takes the one-time link that `loki dashboard share --phone` prints, which is how a home screen app signs in the first time.
+- **Copy works everywhere:** one copy button, which also works when the Hub is reached over plain http on your own network.
+- **The right keyboard:** email, address, code and number fields open the keyboard made for them, and code fields are not corrected or capitalised.
+- **A phone on its side and a tablet:** the narrow rail stays, controls are thumb sized, and a dialog uses the whole height.
+- **Faster on a slow network:** the Hub's files are sent compressed and kept by the browser between visits.
+
+### Changed: please read
+- Nothing changes at 1024 px and wider.
+- A hint that showed only under the mouse now opens on tap and on keyboard focus; key hints are hidden on touch screens.
+- The back button closes an open sheet first. Typing in a search box no longer adds a step to the back button; a tab, a filter or an opened row still does.
+- Work that waits behind other work is a list, not a table, at every width.
+- A home screen app on an iPhone keeps its own sign-in: the first open asks you to sign in once.
+- The Hub now has an icon and a manifest, answered without sign-in, as browsers ask for them that way.
+
+### Removed or replaced
+- The copy code kept in sixteen files is replaced by one copy button.
+- The separate timers that read again are replaced by one that stops when the page is hidden and reads when it returns.
+- Heights in vh and the separate rule for screens without hover are replaced by the one list of five breakpoints.
+
+### Not in this version
+- No notices on the phone yet; the Hub tells you when you open it.
+- The Hub does not open without a network.
+- The first open still loads the whole Hub at once.
+- Text does not yet follow the phone's own text size setting.
+
 ## v13.26.0 - Open the Hub from your phone, start runs from a saved environment, and nine more parts of the factory floor
 
 ### New: each part is on a page you already have
