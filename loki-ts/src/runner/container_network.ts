@@ -22,6 +22,15 @@ export const REGISTRY_HOSTS = [
   "api.nuget.org",
 ] as const;
 
+/** The default registry of each package manager, taken from REGISTRY_HOSTS. */
+export const DEFAULT_REGISTRIES: Record<"npm" | "yarn" | "python" | "cargo" | "go", readonly string[]> = {
+  npm: REGISTRY_HOSTS.filter((h) => h === "registry.npmjs.org"),
+  yarn: REGISTRY_HOSTS.filter((h) => h === "registry.yarnpkg.com"),
+  python: REGISTRY_HOSTS.filter((h) => h === "pypi.org" || h === "files.pythonhosted.org"),
+  cargo: REGISTRY_HOSTS.filter((h) => h.endsWith("crates.io")),
+  go: REGISTRY_HOSTS.filter((h) => h === "proxy.golang.org" || h === "sum.golang.org"),
+};
+
 export interface RegistryLogin {
   /** The proxy's path for it: http://<proxy>/_loki/<name>/ */
   name: string;
@@ -102,6 +111,8 @@ function pythonLogin(env: NodeJS.ProcessEnv): RegistryLogin[] {
 export const egressPlan = (access: Pick<ModelAccess, "endpoint" | "gateway">, cwd: string, env: NodeJS.ProcessEnv = process.env): EgressPlan => ({
   hosts: [...REGISTRY_HOSTS, ...listedHosts(env)], endpoint: access.endpoint, logins: [...npmLogins(env, cwd), ...pythonLogin(env)], ...(access.gateway ? { gateway: access.gateway } : {}),
 });
+/** A plan that reaches these hosts and nothing else: no model, no login, nothing the person listed for sessions. */
+export const registryPlan = (hosts: readonly string[]): EgressPlan => ({ hosts: [...hosts], endpoint: "", logins: [] });
 /** The hosts the person let every sandboxed session reach. */
 export const listedHosts = (env: Readonly<Record<string, string | undefined>>): string[] => (env["LOKI_SANDBOX_ALLOW_HOSTS"] ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
 

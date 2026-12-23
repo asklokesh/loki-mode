@@ -6,6 +6,7 @@
 // New file: no command owns repository onboarding.
 import { spawnSync } from "node:child_process";
 import { githubRepoOf } from "../util/receipt_record.ts";
+import { hostname } from "node:os";
 import { hubHeaders, namedHub } from "../util/credential_env.ts";
 import { recipeFile, scanOwner, type OrgRow } from "../runner/org_scan.ts";
 
@@ -92,38 +93,60 @@ export function runOnboardPr(argv: readonly string[], o: { repoDir?: string; env
   return 0;
 }
 
-const ORG_USAGE = "Usage: loki onboard org <owner> [--json] [--only a,b]\n  Clones each repository of the owner shallow, builds it and starts its tests in a container with no network and no token.\n  Prints one line per repository and the counts, writes each recipe under .loki/onboard/, and sends the rows to the Hub when one is set.\n";
+const ORG_USAGE = "Usage: loki onboard org <owner> [--json] [--only a,b] | --stop <owner/name>\n  Clones each repository of the owner shallow, installs its packages with only its registries reachable, then builds it\n  and starts its tests in a container with no network and no token. --stop asks the Hub to stop the scan of that repository.\n  Prints one line per repository and the counts, writes each recipe under .loki/onboard/, and sends the rows to the Hub when one is set.\n";
 const STATE_WORD: Record<OrgRow["state"], string> = { ready: "ready", not_yet: "not yet", not_read: "not read" };
 
 export async function runOnboardOrg(argv: readonly string[], o: { env?: NodeJS.ProcessEnv; out?: (s: string) => void; err?: (s: string) => void } = {}): Promise<number> {
   const out = o.out ?? ((s: string) => { process.stdout.write(s); }), err = o.err ?? ((s: string) => { process.stderr.write(s); });
   const env = o.env ?? process.env;
-  let owner = "", json = false;
+  let owner = "", json = false, stop = "";
   const only: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--help" || a === "-h") { out(ORG_USAGE); return 0; }
     else if (a === "--json") json = true;
+    else if (a === "--stop" && argv[i + 1]) stop = argv[++i]!;
     else if (a === "--only" && argv[i + 1]) only.push(...argv[++i]!.split(",").map((n) => n.trim()).filter(Boolean));
     else if (!a.startsWith("-") && !owner) owner = a;
     else { err(`loki onboard org: unknown argument ${a}\n`); return 1; }
   }
   if (!owner) { err(ORG_USAGE); return 1; }
+  const url = namedHub(env), name = owner.split("/").pop()!;
+  const send = (method: string, path: string, body: unknown): Promise<Response> => fetch(`${url}${path}`, { method, headers: { ...hubHeaders(env, url!), "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (stop) {
+    if (!url) { err("loki onboard org: --stop goes through the Hub, and no Hub is set.\n"); return 1; }
+    try {
+      const res = await send("POST", "/v1/org/ready/stop", { repo: stop.includes("/") ? stop : `${name}/${stop}` });
+      const said = await res.json().catch(() => ({})) as { say?: string; error?: string };
+      if (!res.ok) { err(`loki onboard org: ${said.error ?? `the Hub answered HTTP ${res.status}`}\n`); return 1; }
+      out(`${said.say ?? "Stopped."}\n`);
+      return 0;
+    } catch {
+      err("loki onboard org: the Hub did not answer.\n");
+      return 1;
+    }
+  }
+  // Progress is told as it happens, so the Hub can show it and stop it. A Hub that does not answer never ends the scan.
+  const tell = async (body: Record<string, unknown>): Promise<void> => {
+    if (!url) return;
+    await send("PUT", "/v1/org/ready", { owner: name, partial: true, rows: [], ...body }).catch(() => undefined);
+  };
+  const mark = (repo: string, step: string | null): Promise<void> => tell({ scan: { repo, step, pid: process.pid, host: hostname() } });
+  await mark("", null);
   let rows: OrgRow[];
   try {
-    rows = await scanOwner(owner, { env, only, onRow: (r) => { if (!json) out(`${r.repo}  ${STATE_WORD[r.state]}${r.first_error ? `  ${r.first_error}` : ""}\n`); } });
+    rows = await scanOwner(owner, { env, only, onStep: mark, onRow: async (r) => { if (!json) out(`${r.repo}  ${STATE_WORD[r.state]}${r.first_error ? `  ${r.first_error}` : ""}\n`); await tell({ rows: [r] }); } });
   } catch (e) {
+    await tell({ done: true });
     err(`loki onboard org: ${e instanceof Error ? e.message : String(e)}\n`);
     return 1;
   }
   const count = (s: OrgRow["state"]): number => rows.filter((r) => r.state === s).length;
   if (json) out(`${JSON.stringify(rows.map((r) => ({ ...r, recipe_file: r.recipe ? recipeFile(r.repo) : null })), null, 2)}\n`);
   else out(`${count("ready")} ready, ${count("not_yet")} not yet, ${count("not_read")} not read, of ${rows.length}.\n`);
-  const url = namedHub(env);
   if (!url) return 0;
-  const name = owner.split("/").pop()!;
   try {
-    const res = await fetch(`${url}/v1/org/ready`, { method: "PUT", headers: { ...hubHeaders(env, url), "content-type": "application/json" }, body: JSON.stringify({ owner: name, partial: only.length > 0, rows }) });
+    const res = await send("PUT", "/v1/org/ready", { owner: name, partial: only.length > 0, rows, done: true });
     if (!res.ok) { err(`loki onboard org: the Hub did not take the rows (HTTP ${res.status}).\n`); return 1; }
   } catch {
     err("loki onboard org: the Hub did not answer, so the rows are only printed here.\n");
