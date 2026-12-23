@@ -9,6 +9,7 @@ import { join } from "node:path";
 const ROOT = process.argv[2]!;
 const SCRATCH = process.argv[3]!;
 const OUT = process.argv[4] ?? join(ROOT, "schemas/statement-conformance");
+const { PROOF } = await import(join(ROOT, "tests/min/fixtures/proof.ts"));
 const D = await import(join(ROOT, "loki-ts/src/features/receipt_dsse.ts"));
 const K = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
 const { computeReceiptHash } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
@@ -21,7 +22,7 @@ const stranger = pair();
 const kid = (k: KeyObject): string => K.kidOf(createPublicKey(k)) as string;
 /** The demo receipt with `change` made to it, then hashed and signed again as the engine does. */
 function receipt(change: Rec = {}, by: KeyObject = key): Rec {
-  const r = { ...(JSON.parse(readFileSync(join(ROOT, "skills/fixtures/demo-receipt/receipt.json"), "utf8")) as Rec), ...change };
+  const r = { ...(JSON.parse(readFileSync(join(ROOT, "skills/fixtures/demo-receipt/receipt.json"), "utf8")) as Rec), proof: PROOF, ...change };
   delete r["receipt_sha256"];
   delete r["verification"];
   const hash = computeReceiptHash(r) as string;
