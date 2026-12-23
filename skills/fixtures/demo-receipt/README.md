@@ -5,11 +5,18 @@ Two things live here. Both are bundled so that `loki demo --offline` (and
 
 ## Sealed engine10 receipt (verified for real)
 
-`receipt.json`, `events.jsonl` and `pubkey.jwk` come from one real sealed
-engine10 run (`loki start`, claude provider) on a throwaway two-file repo whose
-task was to fix a failing `add()`. Outcome VERIFIED, signed. `pubkey.jwk` is the
-public half of the signing key (printed by `loki keys export`); the private key
-was generated under a run-owned temp dir and is not committed.
+`receipt.json`, `events.jsonl` and `pubkey.jwk` come from one run of the engine
+(`loki start`, Loki 13.23.0) on a throwaway three-file repo whose task was to
+fix a failing `add()`. The engine, its checks and the seal are real; the coding
+session is not: a script stood in for the claude CLI and made the one-line fix,
+so no model was called and the cost is 0. The receipt still names the provider
+and model the run was set to (claude, sonnet), because the engine records its
+settings.
+
+Outcome VERIFIED, signed. Its proof record holds what the engine measured: the
+repo's own test fails on the old `add()` and passes with the change.
+`pubkey.jwk` is the public half of the signing key; the private key was made in
+a temp dir for this run and is not kept.
 
 The tour runs the same verifier as `loki verify`:
 

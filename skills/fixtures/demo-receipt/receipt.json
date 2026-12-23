@@ -1,14 +1,90 @@
 {
   "schema": "loki.v10.receipt/1",
-  "run_id": "e10-20261017T054044Z-8877",
+  "proof": {
+    "stands": true,
+    "by": "tests/add.test.js > add returns the sum",
+    "why": "tests/add.test.js > add returns the sum fails without the change on what it checks and passes with it",
+    "candidates": [
+      {
+        "id": "tests/add.test.js > add returns the sum",
+        "reading": "old-test",
+        "author": "old",
+        "before": "assertion",
+        "standin": "assertion",
+        "after": "pass",
+        "statement": {
+          "text": "test(\"add returns the sum\", () => assert.strictEqual(add(2, 3), 5));",
+          "line": 5
+        },
+        "rests_on": {
+          "kept": [
+            "add"
+          ],
+          "invented": []
+        },
+        "kept_lines_ran": null
+      }
+    ],
+    "defects": [],
+    "tree": "23d300b9ee21e447a58b3c86b38090b10caf1676"
+  },
+  "seal_steps": [
+    {
+      "step": "tests from before the change on the base commit",
+      "seconds": 1.2
+    }
+  ],
+  "run_id": "e10-20261223T043317Z-3b70",
+  "ran_under": {
+    "actor": "demo",
+    "actor_proof": "git",
+    "policy_revision": null,
+    "policy": "no policies file was set for this run",
+    "isolation": "process, no sandbox",
+    "network": "open: a session can reach every host this machine can",
+    "push": "no GitHub login is given; a key this account can use over SSH would still work",
+    "model_login": "inside the session: it runs on this machine",
+    "adapter": "claude-cli",
+    "adapter_version": "2.1.316",
+    "adapter_pin": "unpinned agent",
+    "endpoint": "api.anthropic.com",
+    "model": "sonnet",
+    "isolation_tier": "process, no sandbox",
+    "label_definition_version": 1
+  },
+  "adapter": {
+    "name": "claude-cli",
+    "version": "2.1.316",
+    "checksum": "593b652f88143b2dc54e0d9b49f31a154efdd783d563cf0870033916c1410fdd"
+  },
+  "model_used": {
+    "id": "sonnet",
+    "endpoint_host": "api.anthropic.com"
+  },
+  "isolation": {
+    "tier": "process, no sandbox",
+    "asked": "off"
+  },
+  "checker_roles": {
+    "proof_session": {
+      "unknown": "no proof session ran in this run"
+    },
+    "blind_test_writer": {
+      "unknown": "no blind test writer ran in this run"
+    },
+    "line_mapping": {
+      "unknown": "no line mapping call ran in this run"
+    },
+    "override": []
+  },
   "task": {
     "source": "text",
-    "sha256": "c9bfaf4e68ae440dc6f6fb124800603369e06fe274ce8bf2616819940a6f0cfc"
+    "sha256": "9bb3aab4e4eec72d9dc0eb130f4613701604ba60777eeb4d0d4a92384378b112"
   },
   "repo": "",
-  "base_sha": "7b054a41a78f06db68c51917e049f62e04b4430f",
-  "head_sha": "3321417c16d471bd7f9978771e22dd9c9519e85f",
-  "tree": "8b73ce8c9bd52dae34b06a05a5010161e10107c7",
+  "base_sha": "416fef23fca689889face2c3240e4d8dccc7a3f9",
+  "head_sha": "191350eab036da7ef96027315b7f139d3639750d",
+  "tree": "23d300b9ee21e447a58b3c86b38090b10caf1676",
   "diff_sha256": "521dd6447ed0243cb16e8c194b713b415b3a39365d764ca4f7e22ad6f527bbee",
   "wall": {
     "files": [],
@@ -19,99 +95,204 @@
       "name": "node:tests/add.test.js",
       "cmd": "node --test ./tests/add.test.js",
       "result": "pass",
-      "duration_s": 0.093
+      "duration_s": 0.137,
+      "provenance": "exogenous",
+      "n": 1
+    },
+    {
+      "name": "full suite: node",
+      "cmd": "node --test",
+      "result": "pass",
+      "duration_s": 0.135,
+      "provenance": "exogenous"
     }
   ],
   "not_proven": [
-    "full suite",
-    "app boot",
-    "council",
-    "security scan",
-    "scope not determined; all edits committed",
-    "repo not recorded by intake",
-    "visual evidence skipped: no dev, preview or start script"
+    "repo identity unknown: the repo has no origin remote (run: git remote add origin <url>)",
+    "cost unmetered (CLI invoker; recorded as 0)"
   ],
+  "merge_check": {
+    "head": "191350eab036da7ef96027315b7f139d3639750d",
+    "target": "main",
+    "target_sha": "416fef23fca689889face2c3240e4d8dccc7a3f9",
+    "state": "same",
+    "result": "pass",
+    "checks": [],
+    "valid_for": "head 191350eab036 merged with main at 416fef23fca6: a later commit on the head, or a moved main, voids it"
+  },
+  "verified_by": {
+    "ran": [
+      "1 targeted test file(s)",
+      "full suite: node",
+      "the change's own tests on the base commit",
+      "no review"
+    ],
+    "proved_by": "a test the change did not touch, which fails on the base commit and passes on the change: tests/add.test.js > add returns the sum"
+  },
   "verdict": "VERIFIED",
+  "label_definition_version": 1,
   "evidence": [],
   "cost": {
-    "usd": 0.05356140000000001,
-    "input_tokens": 4253,
-    "output_tokens": 1449,
-    "cache_read_tokens": 40060,
-    "cache_creation_tokens": 5685,
-    "sdk_duration_ms": 25056,
-    "turns": 7,
-    "cache_creation_main_loop": {
-      "ephemeral_5m_tokens": 5685,
-      "ephemeral_1h_tokens": 0
-    },
-    "per_model": {
-      "claude-haiku-5-5": {
-        "input_tokens": 4239,
-        "output_tokens": 38,
-        "cache_read_tokens": 0,
-        "cache_creation_tokens": 0,
-        "cost_usd": 0.00044290000000000003
-      },
-      "claude-opus-5-5": {
-        "input_tokens": 8,
-        "output_tokens": 879,
-        "cache_read_tokens": 23139,
-        "cache_creation_tokens": 3180,
-        "cost_usd": 0.0381398
-      },
-      "claude-sonnet-5-5": {
-        "input_tokens": 6,
-        "output_tokens": 532,
-        "cache_read_tokens": 16921,
-        "cache_creation_tokens": 2505,
-        "cost_usd": 0.014978700000000001
-      }
-    },
-    "tokens_scope": "all-models",
-    "measured_sessions": 2,
-    "total_sessions": 2,
-    "partial_usd": 0.05356140000000001
+    "usd": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_read_tokens": 0,
+    "cache_creation_tokens": 0,
+    "tokens_scope": "main-loop",
+    "measured_sessions": 4,
+    "total_sessions": 4,
+    "partial_usd": 0,
+    "source": "cli-invoker-unmetered",
+    "children": {
+      "usd": 0,
+      "partial_usd": 0,
+      "sessions": 2,
+      "measured": 2,
+      "input_tokens": 2,
+      "output_tokens": 2
+    }
   },
   "time": {
-    "wall_s": 27.652,
-    "total_s": 27.877,
+    "wall_s": 13.298,
+    "total_s": 15.776,
     "stages": {
-      "intake": 7.715,
-      "plan+wall": 0.001,
-      "implement": 19.439,
-      "verify": 0.377,
-      "commit": 0.12,
-      "setup": 0.089,
-      "orchestration": 0.008,
-      "seal": 0.128
+      "intake": 3.952,
+      "plan+wall": 0.922,
+      "implement": 5.776,
+      "verify": 2.184,
+      "commit": 0.464,
+      "setup": 0.451,
+      "orchestration": 0.081,
+      "seal": 1.946
     },
     "stage_s": {
-      "intake": 7.715,
-      "plan": 0.001,
-      "wall": 0.001,
-      "implement": 19.439,
-      "verify": 0.377,
-      "commit": 0.12
+      "intake": 3.952,
+      "wall": 0.273,
+      "plan": 0.922,
+      "implement": 5.776,
+      "verify": 2.184,
+      "commit": 0.464
     }
   },
   "provider": "claude",
-  "model": "claude (provider default)",
+  "model": "sonnet",
+  "model_source": "default",
   "resumed": false,
-  "events_sha256": "073806c566c00c82a00a653e6659b9025f3262383a18d4f9c4473fa0543d4905",
+  "events_sha256": "102b455e1fb46fd488fdd2a142369b892bea9e97054267a493607ed7cdf6f541",
   "log_seal": true,
+  "toolchain": {
+    "bun": "1.3.14",
+    "node": "26.5.0",
+    "python3": "3.14.6",
+    "git": "2.55.0"
+  },
+  "loki_version": "13.23.0",
   "cost_preview": {
-    "estimate": "NOT AVAILABLE (no project shape recorded for this repo)",
+    "estimate": "NOT AVAILABLE (no run has finished a build yet)",
     "actual": {
-      "usd": 0.05356140000000001,
-      "wall_s": 27.877
+      "usd": "NOT RECORDED",
+      "wall_s": 15.776
     }
   },
-  "mutation_proof": "test fails without the fix: inconclusive (no Wall tests)",
+  "mutation_proof": "test fails without the fix: inconclusive (the change has no test of its own that Loki ran on the base code)",
   "mutation_outcome": "inconclusive",
-  "receipt_sha256": "a1f0080ffca6fd2d572135d7e3999951eaae591d8ae3b178846da9cf2d71b1f7",
+  "model_policy": {
+    "adapter": "claude",
+    "source": "default",
+    "basis": "Loki's default; solving with a move to a stronger model is not measured yet",
+    "build": [
+      "sonnet",
+      "opus"
+    ],
+    "what_next": "claude-opus-5-5",
+    "checker": {
+      "proof-session": {
+        "model": "claude-sonnet-5-5",
+        "how": "pinned",
+        "calibrated": false
+      },
+      "blind-writer": {
+        "model": "claude-sonnet-5-5",
+        "how": "pinned",
+        "calibrated": false
+      },
+      "line-mapping": {
+        "model": "claude-sonnet-5-5",
+        "how": "pinned",
+        "calibrated": false
+      }
+    },
+    "escalations": [],
+    "stand_ins": []
+  },
+  "self_review": {
+    "mode": "on",
+    "turn": "e10-20261223T043317Z-3b70-impl-rv",
+    "items": [
+      {
+        "item": "release_note",
+        "status": "ok",
+        "detail": "the repo states no release-note rule"
+      },
+      {
+        "item": "stray_files",
+        "status": "ok",
+        "detail": "no generated or stray file"
+      },
+      {
+        "item": "test",
+        "status": "unresolved",
+        "detail": "source changed (add.js) and the diff has no test"
+      },
+      {
+        "item": "format",
+        "status": "ok",
+        "detail": "no formatter or style config"
+      },
+      {
+        "item": "scope",
+        "status": "ok",
+        "detail": "no edit outside the planned scope"
+      },
+      {
+        "item": "docs",
+        "status": "ok",
+        "detail": "no doc lists what the change extends without the new entry"
+      },
+      {
+        "item": "cases",
+        "status": "ok",
+        "detail": "every stated case has an added test, or the issue states none"
+      },
+      {
+        "item": "siblings",
+        "status": "ok",
+        "detail": "no other definition of a changed function"
+      }
+    ]
+  },
+  "seeded_corpus": {
+    "corpus_version": "d3baf5d82fb5084150130ca651720821c9b7f399b8f626c55ee8e57f22c746be",
+    "corpus_defects": 100,
+    "catch_rate": 1
+  },
+  "context": {
+    "brief_files": 1,
+    "changed_files": 1,
+    "covered_files": 1,
+    "context_recall": 1,
+    "context_precision": 1,
+    "reads_before_first_edit": null,
+    "pack_tokens": 67
+  },
+  "not_applicable": [
+    "not selected by risk tier: app boot",
+    "not selected by risk tier: security scan",
+    "not selected by risk tier: reviewer"
+  ],
+  "receipt_sha256": "0c2b1cd1c629eb8e92272eb8d1bf647e52359700d1f2c160579040f94d9923e0",
   "verification": {
-    "jwt": "eyJhbGciOiJFZERTQSIsImtpZCI6InMtX2l2Ry1lNHNxNzJFdnlpdVJzcWdQS2psOGlfcXRBNGJRZ1BKSFFYU0UiLCJ0eXAiOiJKV1QifQ.eyJpYXQiOjE3OTIyMTU2NzIsImpvYl9pZCI6ImUxMC0yMDI2MTAxN1QwNTQwNDRaLTg4NzciLCJyZWNlaXB0X3NoYTI1NiI6ImExZjAwODBmZmNhNmZkMmQ1NzIxMzVkN2UzOTk5OTUxZWFhZTU5MWQ4YWUzYjE3ODg0NmRhOWNmMmQ3MWIxZjciLCJydW5faWQiOiJlMTAtMjAyNjEwMTdUMDU0MDQ0Wi04ODc3In0.ZlhuBMk20fhuIm7BJxEXMMWB0fFx75K2eTCOp54tvRQTLcRJvtR-7VZ0QDOzr_w6lj02rwf3zHIq22a8L9soAA",
-    "kid": "s-_ivG-e4sq72EvyiuRsqgPKjl8i_qtA4bQgPJHQXSE"
+    "jwt": "eyJhbGciOiJFZERTQSIsImtpZCI6IkxNd3dKcDRtV2ZEeDc1Q3l1alU1UzBsdTNuWXFIUi1scS0xd0xEbmxhVkUiLCJ0eXAiOiJKV1QifQ.eyJpYXQiOjE3OTgwMDA0MTUsImpvYl9pZCI6ImUxMC0yMDI2MTIyM1QwNDMzMTdaLTNiNzAiLCJyZWNlaXB0X3NoYTI1NiI6IjBjMmIxY2QxYzYyOWViOGU5MjI3MmViOGQxYmY2NDdlNTIzNTk3MDBkMWYyYzE2MDU3OTA0MGY5NGQ5OTIzZTAiLCJydW5faWQiOiJlMTAtMjAyNjEyMjNUMDQzMzE3Wi0zYjcwIn0.Uphw9IR0rVNsTRJfUtpuycqb_dg1MEhTeXEBFSuanp_QlGqOs8ofmbaYMsTattW--QEFYnN0xoKeLflhK-m9BQ",
+    "kid": "LMwwJp4mWfDx75CyujU5S0lu3nYqHR-lq-1wLDnlaVE"
   }
 }
