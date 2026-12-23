@@ -79,6 +79,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [choice, setChoice] = useState<RunChoice>(NO_CHOICE);
   const [budget, setBudget] = useState("");
   const [split, setSplit] = useState(false);
+  const [waits, setWaits] = useState<string | null>(null); // the Hub said which runner this start waits for
   const [tries, setTries] = useState("1"); // more than one: the same choice again when the first try does not pass every check, and checks choose
   const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts
   const [sign, setSign] = useState(""); // for a wide change: the text a repository that needs it contains; empty, Loki works it out
@@ -114,7 +115,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const triesCost = several ? `Up to ${tries} tries, so up to ${tries} times the cost of one, plus a short review when two tie. ${dollarText(budget) ? "The cost you set holds for all tries together." : "No cost limit is set."}` : null;
   const options = () => ({ ...choiceOptions(choice), ...(dollarText(budget) ? { budget: dollarText(budget) } : {}), ...(goal ? { program: true } : split ? { split: true } : {}), ...(several ? { tries: Number(tries) } : {}) });
   const body = () => ({ target: read.target, ...(repoValue ? { repo: repoValue } : {}), ...(newApp ? { new_app: appName } : {}), ...options() });
-  const noted = (r: StartAck, kind: Started["kind"]): void => noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo }));
+  const noted = (r: StartAck, kind: Started["kind"]): void => { setWaits((r as { waits?: string }).waits ?? null); noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo })); };
   const kindOf = (): Started["kind"] => (goal ? "goal" : asIssue ? "issue" : newApp ? "app" : "idea");
   const fail = (e: unknown): void => setErr(plainRefusal((e as Error).message));
 
@@ -208,6 +209,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       <div className="lk-sect">
         {triesCost ? <p className="lk-note" role="status">{triesCost}</p> : null}
         {inFoot ? null : acts}
+        {waits ? <p className="lk-note" role="status">{waits}</p> : null}
         {!can.ok ? <p className="lk-note" role="status">{can.why}</p> : queueLine ? <p className="lk-note">{queueLine}</p> : null}
         {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
         <StartedLine onFollow={onFollow} />
