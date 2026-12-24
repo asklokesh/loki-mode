@@ -5,6 +5,43 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.55.0 - From one sentence to an app in a repository, running on your computer, that you change by saying so
+
+### New
+- **A repository for a new app:** when you start a new app from an idea, tick "Make a private repository for it". Loki makes the repository under the login of the Hub's computer, pushes the first commit, and builds the app as a pull request you can merge. It is off until you tick it.
+- **A repository for an app you built already:** the page of a finished app in a folder has "Make a private repository". The next change is then built as a pull request.
+- **The first place, from the Hub:** the Deploys page lists each app with no place and offers "Set up a place on this computer". It shows the start command, the port and the exact lines it will write, and writes them after your press. Then "Put it in staging" starts the app.
+- **Open an app that runs on this computer:** a place on the Hub's computer shows its address. On that computer the page opens it; elsewhere it says where it answers.
+- **A remark made late is kept:** when a run is past the point where it reads a direction, write it anyway. Loki keeps it and offers it when the run ends. "Make this change" starts it as the next piece of work. For an app with no repository, use New work.
+- **Start here follows the idea:** check this computer, say what to build, read the result, open it on this computer, change it. A repository is a choice, not a first step.
+
+### Changed: please read
+- A repository Loki makes is always private. Everything committed in the app's folder is pushed to it.
+- Work that ended before its repository was made stays as it is, with no pull request. The next change gets one.
+- While "Make a private repository for it" is ticked, the preview of cost and promises is not shown before the start.
+- While everything is stopped, putting a build in staging or live is refused, also from the Deploys page. "Take back" still works.
+- A place on this computer is one environment on one port. The app runs on that computer only, not on the internet.
+- Setting up a place writes .loki/policies.json in the repository on the Hub's computer. Only the person the Hub belongs to can do it, on that computer.
+- The start command of a place comes from the repository. Read it before you say yes: it runs on the Hub's computer when you put a build there.
+- A kept remark is not read by the run it was written under. It starts only on a person's press, and not while a stop is open.
+- A remark made before the build session is delivered as before.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge, deploy or spend more by itself.
+
+### Removed or replaced
+- "Stop it after this step and start again with the direction in the task." A late remark is kept.
+- The hand edit of .loki/policies.json for a first place on this computer.
+- "An app appears here after its first deploy." on the Deploys page.
+- The step "Add a repository" as the second step of Start here, and its sentence that promised "Merge it" for every run.
+- The end of a new app's page at "Its proof is in Record."
+
+### Not in this version
+- A look at a new app while it is still being built. The first look comes when its run has ended.
+- A place on an outside host or with an outside database from the Hub. Those are still set up by hand.
+- A repository on a code host other than the one the Hub's computer is signed in to with its tool.
+- A pull request for work that ended before its repository was made.
+- A kept remark that goes on with the same pull request. It starts as new work.
+- The questions Loki answers itself with a default are not asked in the Hub. They are listed with the result.
+
 ## v13.54.0 - Work left alone for days finishes
 
 ### New
