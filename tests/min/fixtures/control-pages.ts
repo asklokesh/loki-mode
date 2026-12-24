@@ -27,6 +27,7 @@
 //   this machine (hub fix leave to start). G4 routes/montrics.ts: `held` left out of the note (hub fix held deploy).
 //   X7 proof_page.ts refusalOf: the stop check dropped (hands check view). X8 0055_proof_asks: the index made non-unique (hands check claim). X9 costSay: null counted
 //   as 0 (hands check cost). X10 AppProof.tsx: the button drawn when `can` is empty (hands check card).
+//   X11 proof_page.ts endCheck: the signal sent on every call, or without checkRuns (hands check stop).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1137,6 +1138,28 @@ await leg("hands check claim: one open check per run, and a done one allows the 
   eq([add("a"), add("b")], [1, 0], "two presses");
   d.run("update proof_asks set state = 'done' where id = 'a'");
   eq(add("c"), 1, "after it ended");
+});
+await leg("hands check stop: one signal to the recorded process, none to another program or another organisation's check", async () => {
+  const { endChecks } = await import(join(CP, "server/routes/proof_page.ts"));
+  const { Database } = require("bun:sqlite");
+  const d = new Database(":memory:"), heard = join(T, "hands-stop.txt");
+  for (const s of readFileSync(join(CP, "../drizzle/0055_proof_asks.sql"), "utf8").split("--> statement-breakpoint")) d.run(s);
+  writeFileSync(heard, "");
+  const child = Bun.spawn(["bash", "-c", `trap 'echo x >> "${heard}"' INT; while :; do sleep 0.1; done`, "loki", "app-proof", "run", "e10-stop"], { stdout: "ignore", stderr: "ignore" });
+  const add = (id: string, org: string, run: string, pid: number) => d.query(`insert into proof_asks (id, org_id, source_id, run_id, state, where_at, "by", asked_at, pid) values (?, ?, 's', ?, 'running', 'here', 'sam', '2026-12-24T00:00:00.000Z', ?)`).run(id, org, run, pid);
+  const at = (id: string) => (d.query("select state, note from proof_asks where id = ?").get(id) as { state: string; note: string | null });
+  try {
+    add("a", "acme", "e10-stop", child.pid);
+    add("b", "acme", "e10-other", process.pid);
+    await Bun.sleep(300);
+    eq(endChecks(d, "beta"), [], "another organisation");
+    eq(at("a").state, "running", "another organisation's check goes on");
+    eq([endChecks(d, "acme"), endChecks(d, null)], [[], []], "reached");
+    await Bun.sleep(500);
+    eq(readFileSync(heard, "utf8"), "x\n", "one signal");
+    eq([at("a").note, at("b").note], ["Stopped. Nothing new was recorded.", "Stopped. The computer that runs the check ends it in a moment."], "what is said");
+  } finally { child.kill("SIGKILL"); }
+  ok(readFileSync(join(CP, "server/routes/proof_page.ts"), "utf8").includes("policy: policyFor(db, k.org)"), "a runner is told which endpoints the organisation allows");
 });
 await leg("hands check cost: only a measured number is said, never $0 for one that was not", async () => {
   const { costSay } = await import(join(CP, "server/routes/proof_page.ts"));

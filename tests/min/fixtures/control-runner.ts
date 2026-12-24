@@ -25,11 +25,13 @@ import { join } from "node:path";
 import { noteToShip, shipPending } from "../../../loki-ts/src/util/runner_work.ts";
 import { openDb } from "../../../packages/control-plane/src/db/migrate.ts";
 import { enqueue, lease, proofItem } from "../../../packages/control-plane/src/server/routes/queue.ts";
+import { stopNow } from "../../../packages/control-plane/src/server/stopper.ts";
 
 //   RW12. (not run yet) util/runner_work.ts shipAll: send no line pictures: proof (the order of what is sent).
 //   RW13. (not run yet) routes/artifacts.ts seenOf: drop the sent branch: proof (no lines, from is not "runner"; other bytes give a picture).
 //   RW14. (not run yet) routes/queue.ts sweepExpired: let a proof item requeue: proof (it is not failed).
 //   RW15. (not run yet) commands/queue.ts ladder: never drop "proof": proof (no lease with "look").
+//   RW17. (not run yet) stopper.ts itemsIn: leave out kind proof for a run: proof (the item stays queued).
 //   RW16. (not run yet) routes/queue.ts enqueue: take kind proof without internal or with max_attempts 2: proof.
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
@@ -257,6 +259,9 @@ const legs: Record<string, () => Promise<void>> = {
     lease(sqlite, { owner: "a", kinds: ["proof"], lease_seconds: 1 });
     lease(sqlite, { owner: "b", kinds: ["proof"] }, { now: new Date(Date.now() + 60_000) });
     eq(proofItem(sqlite, source, run)?.state, "failed", "a lost proof item is not taken again");
+    eq(enqueue(sqlite, item, { internal }).status, 201, "asked again");
+    await stopNow(sqlite, { kind: "run", target: run, org: null, reason: null, by: "suite", driver: null });
+    eq(proofItem(sqlite, source, run)?.state, "cancelled", "a stop of the run ends its check");
 
     // what a runner sends: pictures, the record, the line pictures, then the kept files; See it reads the lines from them
     const runDir = join(w.dir, ".loki/runs", run), png = Buffer.from("89504e470d0a1a0a00", "hex"), line = "app-proof/line-1.local.png";

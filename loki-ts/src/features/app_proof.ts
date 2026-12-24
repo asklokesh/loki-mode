@@ -265,6 +265,7 @@ export function recordNotStarted(o: RecordHead & { lines: readonly string[] }): 
   return finish(o, "", null, o.lines.map((line, i): LineRecord => ({ n: i + 1, line, kind: "http", routes: [], script_file: null, script_sha256: null, local: { state: "not_runnable", reason, recording: null }, stub_out: { result: "not_run", reason: "the app did not start" }, live: null, state: "not_runnable", reason })), null);
 }
 const NAME_ONE = "Name one with LOKI_BROWSER, or install one that is built on Chromium.";
+const STOPPED = "the check was stopped before this line was checked";
 const UNLOOKED = { done: "", no_expect: "the checker ended without saying what must be seen", circle: "the checker went in a circle: the same action on the same page twice", no_answer: "the checker gave no action Loki could read" } as const;
 async function browserOf(o: ProveOptions): Promise<BrowserAnswer> {
   if (o.browser === undefined && o.askBrowser) return o.askBrowser();
@@ -302,13 +303,17 @@ export async function proveLines(o: ProveOptions): Promise<AppProof> {
   };
   let scripts: LineScript[];
   try { const r = await call(CHECKER_SYSTEM, maskForModel(checkerPrompt(o.brief, o.lines, o.url)), "app-proof"); scripts = parseScripts(r.text, o.lines); } catch { scripts = parseScripts(null, o.lines); }
-  const own = scripts.some((s) => s.kind === "browser") ? await browserOf(o) : null;
+  const own = !o.signal?.aborted && scripts.some((s) => s.kind === "browser") ? await browserOf(o) : null;
   const unlooked = new Map<number, string>(), missed = new Set<number>(), steps = new Map<number, string[]>();
   let looked = false;
   for (const s of scripts) {
     if (s.kind !== "browser") continue;
     s.script = null; // a browser script written without a look at the page is never written to disk or run
     s.routes = [];
+    if (o.signal?.aborted) {
+      unlooked.set(s.n, STOPPED);
+      continue;
+    }
     if (!own?.browser) { unlooked.set(s.n, `${NO_BROWSER}. ${NAME_ONE}`); continue; }
     let page: Page | null = null;
     try {
@@ -332,7 +337,8 @@ export async function proveLines(o: ProveOptions): Promise<AppProof> {
     let local: Outcome = { state: "not_runnable", reason: unlooked.get(s.n) ?? "the checker wrote no script for this line", recording: null };
     let stub: StubOut = { result: "not_run", reason: "the line was not shown, so there is nothing to stub out" }, live: Outcome | null = null, base: Outcome | null = null;
     const seen = s.kind === "browser";
-    if (s.script !== null) {
+    if (s.script !== null && o.signal?.aborted) local = { ...local, reason: STOPPED };
+    else if (s.script !== null) {
       writeFileSync(scriptFile(dir, s.n), s.script);
       const ro: RunOptions = { dir, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}), ...(seen && own?.browser ? { env: lookEnv(own.browser) } : {}) };
       local = await runScript(scriptFile(dir, s.n), o.url, "local", s.n, ro);

@@ -1,12 +1,12 @@
 // The check of a run in the running app (start, stop), what it showed line by line, and the page a person can make of it for people with no sign-in (#925).
 // The app proof is a record of its own, made after the run, with its own route (server routes/proof_page.ts).
 import { useEffect, useRef, useState } from "react";
-import { base, getAppProof, shareAppProof, unshareAppProof, type AppProofAnswer, type LineState } from "../api";
+import { base, getAppProof, HttpError, shareAppProof, unshareAppProof, type AppProofAnswer, type LineState } from "../api";
 import { useAct } from "../lib/data";
 import { getProofRun, startProofRun, stopProofRun, type ProofRunView } from "../lib/preview";
 import { Button, Checkbox } from "./Controls";
 import { LabelWord, StateWord, type Weight } from "./LabelWord";
-import { Note } from "./Status";
+import { Loading, Note } from "./Status";
 import { ListRow, ListRows } from "./Table";
 
 const WORD: Record<LineState, string> = { shown: "Shown", not_shown: "Not shown", not_runnable: "Could not be checked" };
@@ -23,14 +23,14 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, check, 
   const down = a.page ? <Button kind="harm" disabled={busy} onClick={onUnshare}>Take it down</Button> : null;
   const open = a.page ? <Button href={`${origin}${a.page.path}`} target="_blank" rel="noopener noreferrer" icon="ext">Open the page</Button> : null;
   const result = msg ? <p ref={said} tabIndex={-1} className={msg.bad ? "lk-text" : "lk-f2 lk-text"} role="status">{msg.bad ? <Note tone="bad">{msg.t}</Note> : msg.t}</p> : null;
-  const start = !!check?.can.includes("start");
+  const start = !!check?.can?.includes("start");
   const checking = check ? (
     <div className="lk-sect">
       <p className="lk-text" role="status">{check.say}</p>
       {start && (check.state === "stopped" || check.state === "failed") ? <p className="lk-text">Loki opens the running app and tries each line of the acceptance list. It uses model calls.</p> : null}
       {start && check.cost ? <p className="lk-f2 lk-text">{check.cost}</p> : null}
       {start ? <div className="lk-line"><Button kind="main" busy={checkBusy} onClick={onCheck}>{check.state === "done" || p ? "Check it again" : "Check it in the running app"}</Button></div> : null}
-      {check.can.includes("stop") ? <div className="lk-line"><Button kind="harm" busy={checkBusy} onClick={onStop}>Stop the check</Button></div> : null}
+      {check.can?.includes("stop") ? <div className="lk-line"><Button kind="harm" busy={checkBusy} onClick={onStop}>Stop the check</Button></div> : null}
       {checkMsg?.bad ? <Note tone="bad">{checkMsg.t}</Note> : null}
     </div>
   ) : null;
@@ -86,6 +86,7 @@ const NONE: AppProofAnswer = { proof: null, problem: null, videos: 0, page: null
 export function AppProof({ source, run, listed, onEnded }: { source: string; run: string; listed?: boolean; onEnded?: () => void }) {
   const [a, setA] = useState<AppProofAnswer | null>(null);
   const [check, setCheck] = useState<ProofRunView | null>(null);
+  const [read, setRead] = useState<"reading" | "read" | "failed">("reading"), [again, setAgain] = useState(0);
   const { busy, said, act } = useAct();
   const checking = useAct();
   const running = check?.state === "running" || check?.state === "waiting";
@@ -102,9 +103,17 @@ export function AppProof({ source, run, listed, onEnded }: { source: string; run
     let live = true;
     setA(null);
     setCheck(null);
-    getProofRun(source, run).then((x) => { if (live) setCheck(x); }).catch(() => undefined);
+    setRead("reading");
+    getProofRun(source, run).then((x) => {
+      if (!live) return;
+      setCheck(x);
+      setRead("read");
+    }).catch((e: unknown) => {
+      // an older Hub has no such route, and another computer is not let in: neither is a failure to show
+      if (live) setRead(e instanceof HttpError && [401, 403, 404].includes(e.status) ? "read" : "failed");
+    });
     return () => { live = false; };
-  }, [source, run]);
+  }, [source, run, again]);
   // read again when a check ends: it wrote a new record
   useEffect(() => {
     let live = true;
@@ -118,7 +127,8 @@ export function AppProof({ source, run, listed, onEnded }: { source: string; run
     const t = setTimeout(() => { getProofRun(source, run).then((x) => { if (live) setCheck(x); }).catch(() => { if (live) setCheck((c) => c && { ...c }); }); }, 3000);
     return () => { live = false; clearTimeout(t); };
   }, [source, run, check, running]);
-  if (!check && (!a || (!a.proof && !a.page && !said))) return null;
+  const trouble = read === "failed" ? <Note tone="bad">Whether this run can be checked in the running app could not be read. <Button small onClick={() => setAgain((n) => n + 1)}>Try again</Button></Note> : null;
+  if (!check && (!a || (!a.proof && !a.page && !said))) return read === "reading" ? <Loading what="Reading whether the running app can be checked" rows={1} /> : trouble;
   const change = (f: () => Promise<AppProofAnswer>, done: string): void => void act(async () => {
     setA(await f());
     return done;
@@ -127,7 +137,7 @@ export function AppProof({ source, run, listed, onEnded }: { source: string; run
     setCheck(await f());
     return "";
   });
-  return <AppProofCard a={a ?? NONE} busy={busy} msg={said} origin={base()} check={check} checkBusy={checking.busy} checkMsg={checking.said} listed={listed}
+  return <>{trouble}<AppProofCard a={a ?? NONE} busy={busy} msg={said} origin={base()} check={check} checkBusy={checking.busy} checkMsg={checking.said} listed={listed}
     onCheck={() => press(() => startProofRun(source, run))} onStop={() => press(() => stopProofRun(source, run))}
-    onShare={(videos) => change(() => shareAppProof(source, run, videos), "The page is made.")} onUnshare={() => change(() => unshareAppProof(source, run), "The page is taken down.")} />;
+    onShare={(videos) => change(() => shareAppProof(source, run, videos), "The page is made.")} onUnshare={() => change(() => unshareAppProof(source, run), "The page is taken down.")} /></>;
 }

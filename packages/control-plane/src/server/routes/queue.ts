@@ -485,9 +485,9 @@ export function runnerTakesProof(org: string | null | undefined, repo: string, n
   const keys = [org ?? "*", "*"].flatMap((o) => [`${o} ${normRepo(repo)}`, `${o} *`]);
   return keys.some((k) => now.getTime() - (proofHeard.get(k) ?? -Infinity) <= quietMs);
 }
-/** The newest app check queued for a run, or null. */
-export function proofItem(sqlite: Database, source: string, run: string): { id: string; state: string; result: unknown; last_error: string | null } | null {
-  const r = sqlite.query("select id, state, result, last_error from queue_items where kind = 'proof' and ref = ? order by rowid desc limit 1").get(`proof:${source}/${run}`) as { id: string; state: string; result: string | null; last_error: string | null } | null;
+/** The newest app check queued for a run, or null. change_id is the claim it was queued for. */
+export function proofItem(sqlite: Database, source: string, run: string): { id: string; change_id: string | null; state: string; result: unknown; last_error: string | null } | null {
+  const r = sqlite.query("select id, change_id, state, result, last_error from queue_items where kind = 'proof' and ref = ? order by rowid desc limit 1").get(`proof:${source}/${run}`) as { id: string; change_id: string | null; state: string; result: string | null; last_error: string | null } | null;
   return r ? { ...r, result: parseJson(r.result) } : null;
 }
 

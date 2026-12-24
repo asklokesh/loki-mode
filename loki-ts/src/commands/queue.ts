@@ -1306,19 +1306,26 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       if (!o.task && item.kind === "proof") {
         const env = o.ci.env ?? process.env, run = String(item.request?.run ?? "");
         const place = await work.folderOfRun(d.lokiDir, run, env);
-        let why: string | null = null;
-        if (place === null) why = "The runner that took this check does not hold the run's folder, so it could not check the app.";
+        const { modelEndpoint } = await import("../runner/providers.ts");
+        const { endpointRefusal, setPolicy } = await import("../util/company_endpoints.ts");
+        const { readRecord } = await import("../features/app_proof.ts");
+        const checkEnv: NodeJS.ProcessEnv = work.runEnvOf(env, authEnv);
+        setPolicy(checkEnv, (item.request?.policy ?? null) as Parameters<typeof setPolicy>[1]);
+        let why: string | null = endpointRefusal(modelEndpoint("claude", checkEnv), checkEnv);
+        if (why !== null) { /* the organisation does not send its code there */ }
+        else if (place === null) why = "The runner that took this check does not hold the run's folder, so it could not check the app.";
         else if (again) why = "The runner restarted while this check ran, so it was not started again.";
         else await beat(); // a stop or a lost lease is heard before anything is paid for
         if (why === null && place !== null && !lost && !runAbort.signal.aborted) {
-          const child = spawn(resolve(REPO_ROOT, "bin", "loki"), ["app-proof", "run", run], { cwd: place, env: { ...work.runEnvOf(env, authEnv), LOKI_DIR: join(place, ".loki") }, shell: false, detached: true, stdio: "ignore" });
+          const runDir = join(place, ".loki", "runs", run), startedAt = new Date().toISOString();
+          const child = spawn(resolve(REPO_ROOT, "bin", "loki"), ["app-proof", "run", run], { cwd: place, env: { ...checkEnv, LOKI_DIR: join(place, ".loki") }, shell: false, detached: true, stdio: "ignore" });
           const kill = (): void => { if (child.pid && child.pid > 1) { try { process.kill(-child.pid, "SIGINT"); /* the signal app-proof answers by stopping the app it started */ } catch { /* already gone */ } } };
           runAbort.signal.addEventListener("abort", kill, { once: true });
           const code = await new Promise<number | null>((done) => { child.once("error", () => done(null)); child.once("exit", (c) => done(c)); });
           runAbort.signal.removeEventListener("abort", kill);
           if (runAbort.signal.aborted) why = "It was stopped before it was finished.";
-          else if (code === 0 || code === 1) { // a record was made
-            work.noteToShip(d.lokiDir, run, join(place, ".loki", "runs", run), place);
+          else if ((code === 0 || code === 1) && (readRecord(runDir)?.made_at ?? "") >= startedAt) { // a crash ends with 1 too, and leaves no new record
+            work.noteToShip(d.lokiDir, run, runDir, place);
             await ship();
           } else why = code === null ? "The check could not be started on the runner." : "The check on the runner made no record.";
         }
