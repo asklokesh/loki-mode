@@ -70,7 +70,7 @@
 #  11. autonomy/route.sh _route_provider: drop the trailing-whitespace strip (the CRLF cline leg prints 'cline\r').
 #  13. autonomy/loki cmd_provider_show: put ${saved_provider} before ${LOKI_PROVIDER} again (bashshow leg names opencode).
 #  14. loki-ts/src/commands/provider.ts defaultProvider (show) or runProviderList: saved before env (bunshow, bunlist legs).
-#  15. autonomy/loki cmd_status: saved before env (bashstatus leg). 16. loki-ts/src/contrib/plan_cmd.ts: back to
+#  16. loki-ts/src/contrib/plan_cmd.ts: back to
 #      `LOKI_PROVIDER || "claude"` (the plan leg's opencode log stays empty). 17. cost_preview.ts runEstimate: same
 #      (the estimate-saved-cline leg runs instead of refusing). 18. autonomy/route.sh: drop the saved hint on the
 #      unsupported-provider message (the bogus saved leg).
@@ -291,13 +291,12 @@ $(hint cline)" ] && ok "a CRLF-saved cline reads as cline (start: migration line
 # Every entry point reads the order flag > LOKI_PROVIDER > saved > claude: show, list and status name the env value, and
 # `loki plan` and `loki estimate` use the saved project choice instead of claude.
 printf 'opencode\n' > "$G/.loki/state/provider"
-for form in bashshow bunshow bashlist bunlist bashstatus; do
+for form in bashshow bunshow bashlist bunlist; do
     case "$form" in
         bashshow) out="$(cd "$G" && LOKI_PROVIDER=claude bash "$ROOT/autonomy/loki" provider show </dev/null 2>&1)"; want='Provider:.* claude$' ;;
         bunshow) out="$(cd "$G" && LOKI_PROVIDER=claude bun "$LOKI_TS_ENTRY" provider show </dev/null 2>&1)"; want='Provider:.* claude$' ;;
         bashlist) out="$(cd "$G" && LOKI_PROVIDER=claude bash "$ROOT/autonomy/loki" provider list </dev/null 2>&1)"; want='^ *claude .*\(current\)' ;;
         bunlist) out="$(cd "$G" && LOKI_PROVIDER=claude bun "$LOKI_TS_ENTRY" provider list </dev/null 2>&1)"; want='^ *claude .*\(current\)' ;;
-        bashstatus) out="$(cd "$G" && LOKI_PROVIDER=claude bash "$ROOT/autonomy/loki" status </dev/null 2>&1)"; want='Provider:.* claude \(' ;;
     esac
     clean="$(printf '%s' "$out" | sed $'s/\x1b\\[[0-9;]*m//g')"
     if grep -qE "$want" <<< "$clean" && ! printf '%s\n' "$clean" | grep -E '^ *opencode .*\(current\)' >/dev/null; then ok "LOKI_PROVIDER=claude over saved opencode ($form): shows claude"
@@ -1037,7 +1036,7 @@ probe:win=false'
 # Allowed: the removed lists and message.
 # Plain grep -w (BSD and GNU agree on it; git grep -E has no \b on macOS), plus the LOKI_<NAME>_ env vars -w cannot see.
 SHIPPED=(bin providers autonomy loki-ts/src mcp dashboard packages
-         scripts tools api magic src completions docker deploy integrations sdk schemas learning agents)
+         scripts tools api magic src docker deploy integrations sdk schemas learning agents)
 hits="$( { grep -rnIiwE 'cline|aider' "${SHIPPED[@]}"; grep -rnIE 'LOKI_(CLINE|AIDER)_' "${SHIPPED[@]}"; } 2>/dev/null \
     | grep -vE '^[^:]*(/dist/|/node_modules/|\.md:|dashboard/static/|__pycache__)' \
     | grep -vE 'REMOVED_PROVIDERS|loki_removed_provider|is no longer supported|removed_provider|_check_provider' || true)"

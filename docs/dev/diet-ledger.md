@@ -12,7 +12,7 @@ Counts are `wc -l` of the files named, taken from the commit before the change.
 | `mcp-launch.sh` (in autonomy) | 559 | deleted | The venv bootstrap for the Python SDK. `loki mcp` is routed by `bin/loki` to bun; without bun `cmd_mcp` says so. |
 | `state/manager.py` | 1,921 | deleted | Its one shipped caller was `mcp/server.py`: `grep -rIn "state.manager\|state/manager" --include=*.py --include=*.sh --include=*.ts . ` finds nothing else outside `state/`. The TypeScript tools read and write `.loki/state` files directly. |
 | `state/manager.ts`, `state/index.ts` | 1,835 | deleted | The TypeScript twin of the same manager; nothing in `loki-ts/src`, `packages` or `autonomy` imports it. |
-| `state/sqlite_backend.py` (188) and `state/__init__.py` (3) | 191 | kept | `autonomy/loki` (`loki state query`, the `STATE_QUERY_PY` block) imports `state.sqlite_backend`. `__init__.py` no longer imports the manager. |
+| `state/sqlite_backend.py` (188) and `state/__init__.py` (3) | 191 | deleted | 13.47. `loki state`, their one reader, was removed; nothing writes the store. `__init__.py` no longer imported the manager. |
 | `magic/` | 3,316 | kept | `loki magic generate`, `update` and `debate` (bash, class HIDE, `autonomy/loki` `cmd_magic`) run on it, and the MCP tools `loki_magic_generate`, `loki_magic_update` and `loki_magic_debate` call that command (`docs/dev/mcp-capabilities.md`). The four other `loki_magic_*` tools are TypeScript. If the lead removes the legacy UI generator, the command, these three tools and `magic/` go together. |
 | `memory/` (Python 15,667) and `learning/` (Python 3,254, bash 1,061, `signals.ts` 759) | 20,741 | deleted | The slimming release. `loki-ts/src/mcp/memory_store.ts` reads and writes the same files, and `loki memory` runs on it. Run `git grep -nE "import memory|from memory|memory/|learning/" -- autonomy loki-ts/src packages bin` to see what still names the folders. |
 | `verify.sh` (in autonomy, 3,271), `proof-verify.py` (1,794) and `fast_verify.py` (488), both in autonomy/lib | 5,553 | deleted | 13.1. Every form of `loki verify` runs in `loki-ts/src/verify/`, and so do the MCP tool `loki_verify_fast` and `loki edit --verify`. The list of what they did is in `docs/dev/diet-capability-lists.md`; `tests/min/pack-contents.sh` asserts none is packed or called. They stay runnable from the v13.0.1 tag. |
@@ -63,3 +63,23 @@ TypeScript lines deleted 1,835 (`state/manager.ts`, `state/index.ts`), bash line
 | `workspace.py` | 1,029 | deleted | `git grep -nE "workspace\.py\|workspace_comment\|outcome_contract"` finds no line that runs or imports it. |
 | `workspace_comment.py` | 120 | deleted | Only `workspace.py` imported it. |
 | `outcome_contract.py` | 128 | deleted | Its last importer, `proof-passport.py`, is gone. |
+
+## 13.47
+
+| File | Lines | Action | Reason |
+|---|---|---|---|
+| `voice.sh` (in autonomy) | 501 | deleted | `git grep -nE "voice\.sh" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `migration-agents.sh` (in autonomy) | 500 | deleted | `git grep -nE "migration-agents" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `issue-parser.sh` (in autonomy) | 772 | deleted | `git grep -nE "issue-parser" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `quality-gate.sh` (in autonomy/hooks) | 51 | deleted | `git grep -nE "quality-gate\.sh" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `track-metrics.sh` (in autonomy/hooks) | 18 | deleted | `git grep -nE "track-metrics" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `openspec-adapter.py` (in autonomy) | 836 | deleted | `git grep -nE "openspec-adapter" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `openspec-integration.md` (in skills) | 208 | deleted | `git grep -nE "openspec-integration" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `events/bus.py` | 621 | deleted | `git grep -nE "bus\.py" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `events/bus.ts` | 480 | deleted | `git grep -nE "bus\.ts" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `events/__init__.py` | 25 | deleted | `git grep -nE "from events\|import events" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `tui.sh` (in autonomy) | 382 | deleted | `git grep -nE "tui\.sh\|context_gauge" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `completions/_loki` | 591 | deleted | `git grep -nE "completions/" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `completions/loki.bash` | 453 | deleted | `git grep -nE "loki\.bash" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `state/sqlite_backend.py` | 188 | deleted | `git grep -nE "SqliteStateBackend" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+| `state/__init__.py` | 3 | deleted | `git grep -nE "state\.sqlite_backend\|from state" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |

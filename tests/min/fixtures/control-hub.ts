@@ -2104,6 +2104,12 @@ await leg("ask on a database server: another Hub's running answer is left alone,
   eq([store.getMessage(t.db, assistantId).status, store.activeCount(t.db)], ["interrupted", 0], "its place is free");
   t.close();
 });
+// set the state of after_restart to on for a fresh store, or drop it from the group "starts" in switches.ts: red
+await leg("going on after a restart is listed by its name under How work starts, says what it spends and is off", async () => {
+  const t = mk(), w = (await call(t, "/v1/switches")).json.switches.find((x: any) => x.name === "after_restart");
+  eq([w?.on, w?.group, w?.spends], [false, "starts", "It spends what the rest of the run takes, with no press."], JSON.stringify(w));
+  t.close();
+});
 await leg("set-up: a yes to another list is refused, only what was off is turned on, and the way back leaves what changed since", async () => {
   const t = mk(), org = ten.ownerOrg(t.db) ?? "", sql = t.db.$client;
   onSwitch(t, "footprint");
@@ -2243,6 +2249,8 @@ await leg("restore: a copy comes back stopped, with nothing left beside it", asy
 // 13.33.0: ready means one thing, the chat thread hears the end of queued work, several merges on one press, the reading order on the card
 await leg("ready needs every counted line proven, and at least one", async () => {
   const { stateOf } = await import(join(CP, "server/work_index.ts"));
+  const waits = (item: string) => stateOf({ bucket: "running", doing: "WAITING", queue: { ending: "not_now", item } } as never, undefined, { label: "", proven: 0, total: 0 } as never, false).state;
+  eq([waits(""), waits("q1")], ["running", "queued"], "a run that waits for its provider is running, one whose item is back in the queue is queued");
   const of = (proven: number, total: number) => stateOf({ bucket: "needs", waiting: { on: "review" } } as never, undefined, { label: "verified", proven, total }, false).state;
   eq([of(0, 0), of(2, 2), of(1, 2)], ["waiting", "ready", "waiting"], "0 of 0, 2 of 2, 1 of 2");
 });

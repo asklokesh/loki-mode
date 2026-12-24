@@ -203,7 +203,6 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     case "control": {
       if (rest[0] === "grants") return (await import("./commands/grants.ts")).runGrants(rest.slice(1));
       // D56 control plane (on by default; LOKI_CONTROL=0 disables, handled inside runControl).
-      // bash cmd_control (autonomy/loki) is the no-bun fallback.
       if (rest[0] === "serve") await runNotice(); // E3: the newer-release line, never waiting on the network
       const { runControl } = await import("./commands/control.ts");
       return runControl(rest);
@@ -474,6 +473,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runAnswerCli(rest);
     }
 
+    case "completions":
     case "completion": {
       // Hidden plumbing (not in HELP): generated completions; installs run automatically.
       const { runCompletion } = await import("./commands/completion.ts");

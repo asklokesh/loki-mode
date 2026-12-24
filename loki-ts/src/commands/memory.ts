@@ -7,10 +7,11 @@ import { readLines } from "../util/atomic.ts";
 import { LokiToolError } from "../mcp/contract.ts";
 import { REGISTRY, suggestWord } from "../cli/registry.ts";
 import { BOLD, GREEN, YELLOW, CYAN, NC } from "../util/colors.ts";
+import { agentSeated } from "../util/agent_identity.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { orgKnowledgeBlock } from "../knowledge/knowledge.ts";
-import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel } from "../util/pr_lessons.ts";
+import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel, lessonsPath } from "../util/pr_lessons.ts";
 import { exportRepoCard, mergedCard, renderCardText } from "../e10ext/repomemory.ts";
 import { LAYER_COMMANDS, LAYER_USAGE, runLayer } from "./knowledge.ts";
 import { compactKnowledge, KNOW_DIR, KNOW_INDEX, knowledgeShow, renderKnowledgeShow, setKnowledgeWrite } from "../e10ext/knowledge_facts.ts";
@@ -294,7 +295,10 @@ export function searchMemory(root: string, text: string, unread: string[] = []):
     for (const f of names(resolve(base, "runs", id))) scan(resolve(base, "runs", id, f), `.loki/runs/${id}/${f}`, id);
   }
   for (const f of names(resolve(base, "decisions"))) scan(resolve(base, "decisions", f), `.loki/decisions/${f}`, "-");
-  for (const f of names(resolve(base, "memory", "semantic"))) scan(resolve(base, "memory", "semantic", f), `.loki/memory/semantic/${f}`, "-");
+  let notes: string | null = null;
+  try { notes = realpathSync(lessonsPath(root)); } catch { /* no notes kept here yet */ }
+  for (const f of names(resolve(base, "memory", "semantic"))) if (!(notes && f === "pr-lessons.json")) scan(resolve(base, "memory", "semantic", f), `.loki/memory/semantic/${f}`, "-");
+  if (notes) scan(notes, "pr-lessons.json", "-");
   return hits;
 }
 
@@ -311,7 +315,7 @@ function headApprovals(): () => Set<string> {
   return () => (ids ??= approvedOnBase(process.cwd(), null));
 }
 const PROPOSED_NOTE = "later runs read a proposed lesson only once it is approved: see loki lessons";
-const LESSONS_USAGE = "Usage: loki lessons [--json]          list the lessons, where each stands and its proposed guidance edit\n       loki lessons approve <id>     approve one so later runs read it (local to this checkout)\n       loki lessons apply <id>       write its proposed AGENTS.md line or .loki-checklist.json item for you to commit\n(also: loki memory lessons ...)";
+const LESSONS_USAGE = "Usage: loki lessons [--json]          list the lessons, where each stands and its proposed guidance edit\n       loki lessons approve <id>     approve one so every later run here is told it (on this machine)\n       loki lessons apply <id>       write its proposed AGENTS.md line or .loki-checklist.json item for you to commit\n(also: loki memory lessons ...)";
 
 // "Did you mean" line for a mistyped flag, or empty when no allowed flag is close.
 function flagHint(bad: string, allowed: readonly string[]): string {
@@ -386,9 +390,10 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
         const id = argv[2];
         if (!id || id.startsWith("-") || argv.length > 3) { process.stderr.write(`${LESSONS_USAGE}\n`); return 2; }
         if (act === "approve") {
+          if (agentSeated(process.env)) { process.stderr.write("only a person can approve a lesson; an agent's session cannot\n"); return 1; }
           const l = approveLesson(process.cwd(), id);
           if (!l) { process.stderr.write(`Error: no such lesson '${id}'\n`); return 1; }
-          process.stdout.write(`Approved ${l.id}: later runs read it (lessons reach a brief with LOKI_PR_LESSONS=1). This approval lives in this checkout's .loki; to share it with the team, run 'loki lessons apply ${l.id}' and merge the edit.\n`);
+          process.stdout.write(`Approved ${l.id}: every later run in this repository is told it once, on this machine. To share it with the team, run 'loki lessons apply ${l.id}' and merge the edit.\n`);
           return 0;
         }
         try {

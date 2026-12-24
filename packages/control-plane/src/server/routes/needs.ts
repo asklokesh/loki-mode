@@ -5,6 +5,7 @@
 // Nothing is answered here. A question is answered, and an item approved, on the routes team chat and the tracker use (POST .../answer, POST .../decisions,
 // loki-ts features/runner_entry.ts), so an answer reaches the run the same way from every place.
 import { canStart } from "./start.ts";
+import { CUT_AGAIN, CUT_GOES_ON, cutFailed, wentOn } from "../reconcile.ts";
 import { actsFromAway } from "./control.ts";
 import { statSync } from "node:fs";
 import { DISPLAY_READY } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
@@ -184,7 +185,7 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
     else if (a.odd?.kind === "edited") out.push({ ...post("not_trusted", "Do not trust this run", true, `${base}/distrust`, [{ name: "why", label: "Why", required: true }]), instead: a.canAct || a.canDistrust ? null : THIS_MACHINE });
     else if (a.on === "paused" || a.odd?.kind === "paused") { out.push(post("go_on", "Let it go on", true, `${base}/resume`)); out.push(post("stop", "Stop it", false, `${base}/stop`)); }
     else if (a.lines?.command === SIGN_IN_COMMAND && a.on !== null) out.push(post("start_again", "Start it again", true, `${base}/retry`));
-    else if (a.queue) {
+    else if (a.queue?.item) { // no item: a live run that waits for its provider, which has nothing in the queue to take out
       // a held item is a person's to put back or take out; one that is not now needs nobody, so it only offers the way out
       const at = `/v1/queue/items/${encodeURIComponent(a.queue.item)}`, off = a.noQueue ?? null;
       if (a.queue.ending !== "not_now") out.push({ ...post("put_back", "Put it back in the queue", true, `${at}/unhold`), instead: off, confirm: a.queue.ending === "unknown" ? "Look first whether what Loki sent arrived. Put back, Loki goes on from where it stopped." : null });
@@ -442,7 +443,7 @@ function shortOfNeed(n: Need, now: number, due: string | null): string {
 }
 
 /** One row of the queue before it is drawn: the group it stands in, the keys it is ordered by, and, for a piece of work, its index row. Repeats are already folded. */
-export interface NeedSlot { id: string; group: NeedGroup; at: string | null; due: string | null; risk: number; repo: string | null; by: string | null; cause: string | null; repeats: number; members: { id: string; title: string; at: string | null }[]; row: IndexRow | null; need: Need | null; /** the sentence of a card Loki takes itself */ self?: string }
+export interface NeedSlot { id: string; group: NeedGroup; at: string | null; due: string | null; risk: number; repo: string | null; by: string | null; cause: string | null; repeats: number; members: { id: string; title: string; at: string | null }[]; row: IndexRow | null; need: Need | null; /** the sentence of a card Loki takes itself */ self?: string; /** why a card a restart cut waits for a person after all */ cut?: string }
 export interface NeedsQueue { /** every row, in the one order of the queue */ slots: NeedSlot[]; /** each group counts every item, a folded row for as many as it stands for */ groups: Record<NeedGroup, number>; /** the one number named Needs you: the badge, the sum of the groups, the tile of Montrics */ count: number }
 export interface NeedsFilter { repo?: string; person?: string }
 // a card may hold the repository with its host (github.com/owner/name): one rule for both forms, as the counts of the Work list have (routes/work.ts)
@@ -486,6 +487,7 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
     }
   }
   for (const [id, say] of byItself(ctx, slots)) slots.find((s) => s.id === id)!.self = say;
+  afterRestart(ctx, slots);
   const rank = (g: NeedGroup): number => NEED_GROUPS.indexOf(g), when = (s: NeedSlot): number => (s.at ? Date.parse(s.at) || 0 : 0);
   slots.sort((a, b) => {
     if (a.group !== b.group) return rank(a.group) - rank(b.group);
@@ -539,6 +541,19 @@ function byItself(ctx: RouteCtx, slots: readonly NeedSlot[]): Map<string, string
     out.set(row.id, full ? `Loki goes on with this by itself tomorrow: today's ${t.per_day} ${t.per_day === 1 ? "is" : "are"} used.` : `Loki goes on with this by itself today, inside the ${t.per_day} a day set for this repository.`);
   }
   return out;
+}
+
+/** What became of going on with a run that a restart cut. It says a start goes on only while one this Hub claimed is under way: a switch turned on later starts nothing for an earlier cut. */
+function afterRestart(ctx: RouteCtx, slots: NeedSlot[]): void {
+  const up = Date.now() - process.uptime() * 1000;
+  for (const s of slots) {
+    if (!s.row || s.repeats > 1 || s.row.waitingOn !== "start_again") continue;
+    const last = wentOn(ctx.db, s.row.latestSource, s.row.latestRun);
+    if (last && Date.parse(last.ts) < Date.parse(s.row.updatedAt)) continue; // the run did something after it, so it says nothing about where the run stands now
+    if (last?.result === "intent" && Date.parse(last.ts) >= up) s.self = CUT_GOES_ON;
+    else if (last?.result === "waiting") s.cut = CUT_AGAIN;
+    else if (last?.result === "failed") s.cut = cutFailed((last.detail ?? "").replace(/^settled \d+: /, ""));
+  }
 }
 
 /** The cards of known holes; a store that cannot be read for them leaves the page as it was. */
@@ -751,6 +766,7 @@ export function mount(ctx: RouteCtx): void {
     for (const s of page) {
       const n = s.row ? needOfPiece(ctx, read.get(s.row.id), s.row, { canAct, canRun, canDistrust }) : s.need;
       if (!n) continue;
+      if (s.cut) Object.assign(n, { why: s.cut, short: s.cut });
       // its button stays, as a plain one: the press is not needed
       if (s.self) Object.assign(n, { by_itself: s.self, actions: n.actions.map((a) => (a.id === "start_again" ? { ...a, primary: false } : a)) });
       const row = s.row, ask = row?.askedBy ?? null, sig: SigState = row ? sigOf(db, row.latestSource, row.latestRun) : "not_checked", missing = row ? proofMissing(db, row) : undefined;

@@ -266,7 +266,7 @@ _chat_pidfile_live() {
     kill -0 "$pid" 2>/dev/null
 }
 
-# Same sources loki status reads (list_running_sessions: loki.pid, sessions/*/loki.pid,
+# Same sources loki status reads (loki.pid, sessions/*/loki.pid,
 # run-*.pid; PAUSE/STOP signals; session.json) plus the engine10 run.pid the supervisor
 # writes in the run dir and removes on every exit path. No events.jsonl guessing.
 _chat_run_state() {

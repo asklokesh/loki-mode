@@ -594,4 +594,4 @@ Every listed command has a registry entry, so "no registry route" yields none. B
 - Three callers: `keys` (all in ts), `cancel`, `logs`, `factory`, `agents`, `dogfood`.
 - `self-update` has no `self-update)` label under the pattern used (case 0) yet 18 aut lines; it is handled outside that pattern and needs a manual read before judging.
 
-Low caller counts mean the command is user-facing only; they are not proof of deadness. Confirm with `grep -rn` over `tests/`, `docs/` and `completions/` before any removal.
+Low caller counts mean the command is user-facing only; they are not proof of deadness. Confirm with `grep -rn` over `tests/` and `docs/` before any removal.

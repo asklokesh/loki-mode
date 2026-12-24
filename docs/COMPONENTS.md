@@ -18,7 +18,7 @@ gates. It runs on Claude Code (CLI or Anthropic Agent SDK) and opencode (any mod
 | `dashboard/` | Python (FastAPI) | Web dashboard API and control plane |
 | `packages/control-plane/` | TypeScript | Control Plane (browser UI and service) |
 | `loki-ts/src/mcp/` | TypeScript | MCP server (`loki mcp`: tools, resources, prompts) and the language-server proxy (`loki mcp lsp`) |
-| `events/` | Python + TS + Bash | Unified event bus |
+| `events/` | Bash | Event files |
 | `agents/` | Python + JSON | Agent type registry and hub install |
 | `skills/` | Markdown | On-demand skill modules (progressive disclosure) |
 | `references/` | Markdown | Detailed documentation |
@@ -43,11 +43,11 @@ management.
 - `crash.sh`, `grill.sh`, `docker-run.sh` - Crash capture, spec interrogation
   and containerized runs.
 - `hooks/` - Lifecycle hooks: `migration-hooks.sh` (healing safety gates),
-  `quality-gate.sh`, `track-metrics.sh`, `validate-bash.sh`.
+  `validate-bash.sh`.
 - `lib/` - Helper library: proof text (`proof-pr.sh`,
   `proof_redact.py`), crash redaction (`crash_capture.py`, `crash_redact.py`),
   claude flags, MCP config and launch kit.
-- `issue-parser.sh`, `issue-providers.sh` - GitHub issue import.
+- `issue-providers.sh` - GitHub issue import.
 - `CONSTITUTION.md` - Behavioral constitution for the autonomous agent.
 
 **Public interface:**
@@ -61,8 +61,8 @@ management.
 **Dependencies:**
 - `providers/` for provider-aware invocation and model selection.
 - `events/` for event emission.
-- `loki-ts/` as the default modern runner (bash route is the fallback via
-  `LOKI_LEGACY_BASH=1`).
+- `loki-ts/` as the default modern runner (`LOKI_LEGACY_BASH=1`
+  sends the commands bash still answers to bash).
 
 ---
 
@@ -190,18 +190,10 @@ clients. The full tool list is `docs/dev/mcp-capabilities.md`.
 
 ## events/
 
-The unified event bus. Multi-language so any component can emit and consume
-events.
-
 **Purpose:** Decouple components via a shared event stream.
 
 **Key files:**
-- `bus.py` - Python event bus.
-- `bus.ts` - TypeScript event bus.
 - `emit.sh` - Bash helper for emitting events.
-
-**Public interface:**
-- `emit`/subscribe APIs in each language binding.
 
 **Dependencies:**
 - Consumed by `autonomy/`, `api/`, and `dashboard/`.
@@ -242,7 +234,7 @@ skill file.
   `production.md`, `troubleshooting.md`, `agents.md`, `artifacts.md`,
   `patterns-advanced.md`, `parallel-workflows.md`, `github-integration.md`,
   `memory.md`, `documentation.md`, `compound-learning.md`,
-  `magic-modules.md`, `mirofish-integration.md`, `openspec-integration.md`.
+  `magic-modules.md`, `mirofish-integration.md`.
 
 **Dependencies:**
 - Referenced by `SKILL.md` and read at runtime by the orchestrator.

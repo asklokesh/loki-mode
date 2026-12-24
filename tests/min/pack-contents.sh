@@ -95,9 +95,13 @@ res("the classic dashboard server is removed: no dashboard/server.py, requiremen
 # The slimming release: memory/ and learning/ ship in no channel, and dead modules are gone.
 GONE = ["dashboard/failure_extractor.py", "dashboard/prompt_optimizer.py", "tools/audit-docs.py",
         "providers/managed.py", "agents/managed_registry.py", "tools/hybrid_search.py", "tools/bench_memory_retrieval.py", "autonomy/hooks/store-episode.sh",
-        "magic/core/memory_bridge.py"]
+        "magic/core/memory_bridge.py",
+        "autonomy/voice.sh", "autonomy/migration-agents.sh", "autonomy/issue-parser.sh", "autonomy/hooks/quality-gate.sh",
+        "autonomy/hooks/track-metrics.sh", "autonomy/openspec-adapter.py", "skills/openspec-integration.md",
+        "events/bus.py", "events/bus.ts", "events/__init__.py",
+        "completions/_loki", "completions/loki.bash", "state/sqlite_backend.py", "state/__init__.py", "autonomy/tui.sh"]
 gone_packed = [e for e in entries if e.startswith(("memory/", "learning/")) or e in GONE]
-gone_listed = [f for f in pkg["files"] if f.startswith(("memory", "learning")) or f in GONE]
+gone_listed = [f for f in pkg["files"] if f.startswith(("memory", "learning", "state", "completions")) or f in GONE]
 res("memory/, learning/ and the removed modules are not packed or listed (%d files packed)" % len(entries),
     not gone_packed and not gone_listed and not any(os.path.exists(f) for f in GONE),
     " ".join(gone_packed + gone_listed))

@@ -37,12 +37,9 @@ FILE_ALIASES = {
     "completion-council.sh": "autonomy/completion-council.sh",
     "dashboard/server.py": "dashboard/server.py",
     "server.py": "dashboard/server.py",
-    "autonomy/openspec-adapter.py": "autonomy/openspec-adapter.py",
-    "openspec-adapter.py": "autonomy/openspec-adapter.py",
     "providers/loader.sh": "providers/loader.sh",
     "providers/claude.sh": "providers/claude.sh",
     "providers/opencode.sh": "providers/opencode.sh",
-    "events/bus.py": "events/bus.py",
     "events/emit.sh": "events/emit.sh",
 }
 

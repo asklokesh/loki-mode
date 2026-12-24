@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # Every shipped entrypoint answers, offline, with the same version as VERSION:
 # bin/loki, the committed Bun bundle, the bash CLI, the npm launcher; plus
-# `loki --help`, `loki doctor --json` (valid JSON, same version), `loki mcp --help`
-# and the bash completion file loading.
+# `loki --help`, `loki doctor --json` (valid JSON, same version) and `loki mcp --help`.
 #
 # CLI surface (registry truth): loki-ts/src/cli/registry.ts is the one source. Exactly 11 commands are
 # visible (start chat status verify receipt stop undo deploy doctor config control), no command or alias
 # name is declared twice, every FOLD and REMOVED entry names its replacement, `loki --help` rows, the
-# `help all` hidden and renamed lists, completions/loki.bash, completions/_loki and the generated completion
+# `help all` hidden and renamed lists and the generated completion
 # tree all equal the registry, each of the 11 answers --help with exit 0, and hidden commands still run.
 #
 # Planted defects used to prove this test can fail (each committed first, then reverted by file):
@@ -18,8 +17,6 @@
 #   3. registry.ts: cmd("plan", ...) to KEEP: the help-rows check fails.
 #   4. registry.ts: a second cmd("intent", ...) entry: the duplicate-name check fails.
 #   5. registry.ts: drop migrate from one FOLD entry: the replacement check fails.
-#   6. completions/loki.bash: add quick to main_commands: the bash completion check fails.
-#   7. completions/_loki: add a 'plan:...' row to _loki_commands: the zsh completion check fails.
 #   8. autonomy/loki show_help_all: add a `quick` line to the hidden list: the help-all hidden check fails.
 #   10. bin/loki: drop one name from the _loki_removed_suffix table: the table-equals-registry check and that name's
 #       exit-2 check fail.
@@ -233,10 +230,6 @@ for c in chat undo deploy config claim knowledge; do
     [ "$rc" -eq 0 ] && ok "experimental loki $c --help still runs" || bad "experimental loki $c --help exited $rc"
 done
 case "$help_out$all_out" in *"review queue"*) bad "help lists a review queue command (it is a section of loki status, not a command)" ;; *) ok "help does not list a review queue command" ;; esac
-bash_words="$(sed -n 's/^    local main_commands="\(.*\)"$/\1/p' "$ROOT/completions/loki.bash" | words)"
-[ "$bash_words" = "$core_sorted" ] && ok "completions/loki.bash top-level words are the 11" || bad "completions/loki.bash top-level words: '$bash_words'"
-zsh_words="$(sed -n '/^function _loki_commands/,/^}/p' "$ROOT/completions/_loki" | sed -n "s/^        '\([a-z0-9-]*\):.*/\1/p" | words)"
-[ "$zsh_words" = "$core_sorted" ] && ok "completions/_loki top-level words are the 11" || bad "completions/_loki top-level words: '$zsh_words'"
 [ "$reg_tree" = "$core_sorted" ] && ok "generated completion tree top-level words are the 11" || bad "generated completion tree: '$reg_tree'"
 for c in $CORE; do
     run bin/loki "$c" --help >/dev/null; rc=$?
@@ -829,8 +822,6 @@ nr_want='{"first":false,"second":true,"third":false,"nextDay":true,"sameDay":fal
 nr_wired="$(grep -c 'await runNotice()' "$ROOT/loki-ts/src/cli.ts")"
 [ "$nr_wired" = "3" ] && ok "newer-release notice is wired into start, engine10 (loki start) and control serve" || bad "runNotice calls in cli.ts: $nr_wired (want 3)"
 
-check "completions/loki.bash loads" bash -c "source '$ROOT/completions/loki.bash'"
-
 # BUN SAFE START (#326; ported from the tests/moat P9 bun-isolation case deleted with tests/moat): Bun reads the cwd's bunfig.toml (a preload runs code)
 # and .env for any bun it starts, so every Loki Bun entry starts with --no-env-file --config=/dev/null. From a hostile repo (a preload that writes a mark
 # and an .env canary), bin/loki's routes (status, version, completion) and the autonomy/loki delegate (provider matrix) reach a probe entry
@@ -1403,5 +1394,22 @@ ml="$(cd "$ML/work" && HOME="$ML/home" LOKI_CONTROL=0 "$ROOT/bin/loki" memory li
 al="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { agentRows } = await import("./src/commands/doctor.ts"); console.log((await agentRows(async () => null)).find((r) => r.name === "opencode").cannot.includes("start subagents"));' 2>&1)"
 [ "$al" = "true" ] && ok "doctor: opencode cannot start subagents" || bad "doctor opencode cannot: $al"
 if grep -rqE 'LOKI_NOTIFICATION_SOUND|notifications\.sound' "$ROOT/autonomy" "$ROOT/loki-ts/src" "$ROOT/skills" "$ROOT/providers"; then bad "the removed sound setting is still named"; else ok "no file names the removed sound setting"; fi
+
+# One answer per command: the bash second copies are gone and bin/loki and autonomy/loki say the same.
+bc_left="$(grep -nE '^(cmd_status|list_running_sessions|cmd_control|cmd_estimate|_wiki_show|cmd_completions|cmd_state|_loki_new_session_exec|loki_trim_banner|maybe_show_auto_plan|synthesize_brief_prd|synthesize_repo_prd|log_debug)\(\)' "$ROOT/autonomy/loki")"
+[ -z "$bc_left" ] && ok "autonomy/loki defines no second copy of a command" || bad "second copies back: $bc_left"
+bc_sh="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/autonomy/loki" status --help </dev/null 2>&1)"
+bc_bin="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" status --help </dev/null 2>&1)"
+[ -n "$bc_bin" ] && [ "$bc_sh" = "$bc_bin" ] && ok "status --help is the same through autonomy/loki and bin/loki" || bad "status --help differs: $bc_sh"
+bc_st="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" state </dev/null 2>&1)"; bc_rc=$?
+case "$bc_rc $bc_st" in "2 "*"loki status"*) ok "loki state exits 2 and names loki status" ;; *) bad "loki state: rc=$bc_rc $bc_st" ;; esac
+bc_a="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" completions bash </dev/null 2>&1)"
+bc_b="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" completion bash </dev/null 2>&1)"
+[ -n "$bc_b" ] && [ "$bc_a" = "$bc_b" ] && ok "loki completions bash prints what loki completion bash prints" || bad "completions and completion differ"
+bc_home="$T/bc-home"; mkdir -p "$bc_home"
+bc_ins="$(cd "$ROOT/loki-ts" && HOME="$bc_home" bun --no-env-file --config=/dev/null -e 'const { autoInstall } = await import("./src/cli/completions.ts");
+const { rmSync } = await import("node:fs"), home = process.env.HOME!, o = { home, version: "1", env: {}, fpath: [] }, f = home + "/.local/share/bash-completion/completions/loki";
+const a = autoInstall(o).status; rmSync(f); console.log(a, autoInstall(o).status, autoInstall({ ...o, force: true }).status, await Bun.file(f).exists());' 2>&1)"
+[ "$bc_ins" = "installed current installed true" ] && ok "completions asked for by name are written again when the file is gone" || bad "completion install gave: $bc_ins"
 
 finish

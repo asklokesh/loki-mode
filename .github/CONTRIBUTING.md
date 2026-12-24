@@ -33,7 +33,7 @@ Loki Mode runs on two routes that share the same `.loki/` state contract:
 - **Bun route** (`bin/loki` shim -> `loki-ts/dist/loki.js`): handles 8 read-only commands (`version`, `status`, `stats`, `doctor`, `provider show/list`, `memory list/index`) plus the runner loop on `feat/bun-migration` after v7.4.x. ~3-5x faster than bash on these commands.
 - **Bash route** (`autonomy/loki`): handles every other command. The shim falls through silently when bun is not on PATH so npm-without-Bun installs keep working.
 
-`LOKI_LEGACY_BASH=1` forces the bash route for every command. See [docs/architecture/ADR-001-runtime-migration.md](../docs/architecture/ADR-001-runtime-migration.md).
+`LOKI_LEGACY_BASH=1` forces the bash route for a command bash answers; a name on the Bun list of `bin/loki` still goes to Bun. See [docs/architecture/ADR-001-runtime-migration.md](../docs/architecture/ADR-001-runtime-migration.md).
 
 ## Running tests
 

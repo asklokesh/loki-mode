@@ -125,6 +125,29 @@ try {
     db.exec("create table queue_items (id text primary key, state text, lease_epoch integer default 0)");
     say(Q.hasEndings(db) === false, "a store without the columns reports no endings");
   }
+  {
+    // NET-WAIT: a lost connection is waited out by an uncapped run (runner/retry_class.ts), with a clock that only counts
+    const R = await import(join(root, "loki-ts/src/runner/retry_class.ts"));
+    type S = { exit: number; stderrTail: string };
+    const lost: S = { exit: 1, stderrTail: "[sdk-loop error: Claude Code returned an error result: API Error: Unable to connect to API (ECONNRESET)]" };
+    const clean: S = { exit: 0, stderrTail: "" };
+    const drive = async (seq: S[], o: { usage?: boolean; same?: boolean } = {}) => {
+      let i = 0, t = 0, waits = 0;
+      const next = async (): Promise<S> => seq[Math.min(i++, seq.length - 1)]!;
+      const usage = o.usage === false ? undefined : { limitOf: R.usageLimitOf, resetAtMs: R.usageResetAtMs, onWait: (w: { beat: boolean }) => { if (!w.beat) waits++; }, rerun: next, sameAsBefore: () => o.same === true, beatMs: 1e9, pastResetLimit: 3 };
+      const kind = (r: S) => (R.awayOf(r) ? "provider_away" : R.sessionKind(r));
+      await R.rerunOnQuota(next, kind, { now: () => t, sleep: async (ms: number) => { t += ms; } }, undefined, 1e12, undefined, usage);
+      return { calls: i, waits, t };
+    };
+    const one = await drive([lost, clean]);
+    say(one.waits === 1 && one.calls === 2, "a lost connection gives one wait and one rerun");
+    say((await drive([lost, clean], { usage: false })).calls === 1, "a capped run returns a lost connection at once");
+    say(R.awayOf({ exit: 1, stderrTail: "test output: read ECONNRESET" }) === null, "a connection word in a line the engine did not write is not a lost connection");
+    say((await drive([lost, lost, clean], { same: true })).calls === 2, "a try that reached the provider and changed nothing ends the wait");
+    const limit: S = { exit: 1, stderrTail: `[sdk-loop error: usage limit: resets ${new Date(3_600_000).toISOString()}]` };
+    const lim = await drive([limit, clean]);
+    say(lim.calls === 2 && lim.t >= 3_600_000 + R.USAGE_RESET_SLACK_MS, "a usage limit still waits to its reset");
+  }
   say(true, "an agent credential cannot unhold: waiting for the merge with the ledger lane's auth.ts row");
 } finally {
   rmSync(tmp, { recursive: true, force: true });
