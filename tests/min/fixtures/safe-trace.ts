@@ -45,6 +45,15 @@ check(act().ok === null && act("unknown").ok === null && act("done").ok === true
 const modelOf = (model: string) => spanOf([events[0], ev("model.call", 1, "plan", { call_id: "c", model, outcome: "ok" })], "model_call").attributes["loki.model"];
 check(modelOf("maker/model-x") === "maker/model-x" && modelOf("service/maker/model-x:free") === "service/maker/model-x:free" && [SECRET_PATH, "../x/y", "a/b/c/d", "a b/c"].every((m) => modelOf(m) === undefined), "a model keeps its maker's name, and a path is still left out");
 
+// The goal is a span of its own above the run, and every tool call is one span under its session.
+const under = sp.spansOf(events, tid, "g1"), goals = under.filter((s: any) => s.kind === "goal");
+check(goals.length === 1 && goals[0].spanId === ids.spanIdOf(tid, "goal", "g1") && goals[0].parentSpanId === undefined && under.find((s: any) => s.kind === "run").parentSpanId === goals[0].spanId && !spans.some((s: any) => s.kind === "goal"), "one goal span above the run, and none without a goal");
+const calls = Array.from({ length: 7 }, (_, i) => ({ session: "s1", tool: "Bash", ts: "2026-01-01T00:00:20Z", seconds: i, n: i + 1 }));
+const listed = [...events, ev("session.commands", 20, "implement", { session_id: "s1", commands: [{ tool: "Bash", seconds: 6, what: SECRET_PATH }], total: 7 })];
+const each = sp.spansOf(listed, tid, undefined, calls).filter((s: any) => s.kind === "tool"), inSession = spans.find((s: any) => s.kind === "session").spanId;
+check(each.length === 7 && new Set(each.map((s: any) => s.spanId)).size === 7 && each.every((s: any) => s.parentSpanId === inSession && !("what" in s.attributes) && Object.values(s.attributes).every((v) => !String(v).includes("/"))), "one tool span per call, with no command in it");
+check(sp.spansOf(listed, tid).filter((s: any) => s.kind === "tool").length === 1, "with no list of calls, the rows of the event stand in");
+
 // What became of a build: a signed line of the ship record is a span; a line from before lines named their work, one nobody can check and a move with no end are none.
 const shipLine = (id: string, kind: string, data: Record<string, unknown>, more: Record<string, unknown> = {}) => ({ v: 1, id, kind, at: "2026-01-02T00:00:00Z", target: "secret-target", environment: "production", commit: "a".repeat(40), by: "Dana Person", trusted: true, data: { ids: { goal: "g1", work: "w1", run: "run-1", session: null }, trace_id: tid, reason: SECRET_TASK, ...data }, ...more });
 const ships = sp.spansOfShip([shipLine("d1", "deploy", { end: "started" }), shipLine("d1", "deploy", { end: "held" }, { at: "2026-01-02T00:01:00Z" }), shipLine("r1", "rollback", { end: "rolled back" }), shipLine("y1", "yes", {}), shipLine("old", "deploy", { end: "accepted", ids: undefined }), shipLine("fake", "deploy", { end: "accepted" }, { trusted: false }), shipLine("open", "deploy", { end: "started" })]);

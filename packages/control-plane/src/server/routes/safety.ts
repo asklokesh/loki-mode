@@ -5,8 +5,9 @@ import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts
 import type { NetworkSummary, WatchCounts } from "../../../../../loki-ts/src/util/safe_types.ts";
 import { traceIdOfLog, traceLink } from "../../../../../loki-ts/src/trace/ids.ts";
 import { readShip, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
-import { HUB_ACTS, spansOf, spansOfHub, spansOfShip, type Span } from "../../../../../loki-ts/src/trace/spans.ts";
-import { recordsHere } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { readOutside, type OutsideLine } from "../../../../../loki-ts/src/util/outside_log.ts";
+import { callsOf, HUB_ACTS, spansOf, spansOfHub, spansOfShip, type Span } from "../../../../../loki-ts/src/trace/spans.ts";
+import { recordsHere, registeredCheckouts } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { runTrust, runs } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
@@ -22,6 +23,8 @@ export interface RunSafety {
   network: NetworkSummary & { sessions: number; log_sha256: string | null; source: "proxy" | "none" };
   watch: { at: string; kind: "counts" | "noted" | "paused"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
   trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null };
+  /** every command the sessions ran; shown is the whole list when the outside log is here, else the longest of each session. null: not recorded */
+  commands: { total: number; shown: { at: string; session: string; agent: string | null; text: string; seconds: number | null }[] } | null;
   /** the run's repository as "owner/name" (origin_repo), for a host allowance; null when the run recorded none */ repo: string | null;
   /** paused by the watch and alive: after an allowance it is let go on */ paused: boolean;
   /** ended, and this Hub may start it again */ again: boolean;
@@ -36,7 +39,7 @@ const TOP = 20;
 const WATCH_KIND: Record<string, "counts" | "noted" | "paused"> = { "watch.counts": "counts", "watch.noted": "noted", "watch.paused": "paused" };
 
 /** The one fold: a run's events (and its trust row) into RunSafety. Pure, so the page and a test read the same answer. */
-export function safetyOf(events: readonly EventEnvelope[], trust: TrustRow | null | undefined, env: NodeJS.ProcessEnv = process.env): Omit<RunSafety, "repo" | "paused" | "again"> {
+export function safetyOf(events: readonly EventEnvelope[], trust: TrustRow | null | undefined, env: NodeJS.ProcessEnv = process.env): Omit<RunSafety, "repo" | "paused" | "again" | "commands"> {
   const traceId = str(events.find((e) => e.type === "run.started")?.data["trace_id"]);
   const agents = new Map<string, RunSafety["agents"][number]>();
   const reached = new Map<string, { count: number; bytes: number }>(), refused = new Map<string, number>();
@@ -82,6 +85,32 @@ export function safetyOf(events: readonly EventEnvelope[], trust: TrustRow | nul
   };
 }
 
+/** The commands of a run. lines: the outside log the events vouch for, null when it is not on this machine. */
+export function commandsOf(events: readonly EventEnvelope[], lines: readonly OutsideLine[] | null): RunSafety["commands"] {
+  const said = events.filter((e) => e.type === "session.commands" && typeof e.data["total"] === "number");
+  if (said.length === 0) return null;
+  const total = said.reduce((a, e) => a + num(e.data["total"]), 0);
+  if (lines) return { total, shown: lines.filter((l) => l.kind === "command").map((l) => ({ at: l.ts, session: l.session, agent: l.agent || null, text: l.what ?? "", seconds: l.seconds ?? null })) };
+  const agentOf = new Map(events.filter((e) => e.type === "session.started").map((e) => [str(e.data["session_id"]), str(e.data["agent_id"])]));
+  const shown = said.flatMap((e) => (Array.isArray(e.data["commands"]) ? (e.data["commands"] as unknown[]) : []).map((r) => {
+    const row = rec(r), session = str(e.data["session_id"]) ?? "";
+    return { at: e.ts, session, agent: agentOf.get(session) ?? null, text: str(row["what"]) ?? "", seconds: typeof row["seconds"] === "number" ? row["seconds"] : null };
+  }));
+  return { total, shown };
+}
+/** The run's outside log, from the first checkout of this machine whose copy is intact and ends where the events say it does. */
+function vouchedLog(events: readonly EventEnvelope[], run: string): OutsideLine[] | null {
+  const head = str(events.findLast((e) => e.type === "network.summary")?.data["log_sha256"]);
+  if (!head) return null;
+  for (const dir of registeredCheckouts()) {
+    try {
+      const log = readOutside(dir, run);
+      if (log.intact && log.head === head) return log.lines;
+    } catch { /* not readable: the next one */ }
+  }
+  return null;
+}
+
 /** GET /v1/runs/:source/:run/trace: one run's spans, made by spansOf over the stored events, so the Hub shows a trace with no collector. */
 export interface RunTrace {
   trace_id: string | null; link: string | null; goal_id: string | null; work_id: string | null;
@@ -96,6 +125,7 @@ const SHIP_SAY: Record<string, string> = { "deploy": "Deploy", "deploy.take_back
 function plainName(s: Span): string {
   const stage = att(s, "loki.stage"), role = att(s, "loki.role");
   switch (s.kind) {
+    case "goal": return "Goal";
     case "run": return "Run";
     case "stage": return stage ? `Stage: ${stage}` : "Stage";
     case "session": return stage || role ? `Agent: ${stage ?? role}` : "Agent";
@@ -109,10 +139,10 @@ function plainName(s: Span): string {
     }
   }
 }
-export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$inferSelect | undefined, isRun: IsRun = () => false, env: NodeJS.ProcessEnv = process.env, ships: readonly ReadLine[] = [], hub: Parameters<typeof spansOfHub>[0] = []): RunTrace {
+export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$inferSelect | undefined, isRun: IsRun = () => false, env: NodeJS.ProcessEnv = process.env, ships: readonly ReadLine[] = [], hub: Parameters<typeof spansOfHub>[0] = [], lines: readonly OutsideLine[] | null = null): RunTrace {
   const started = events.find((e) => e.type === "run.started")?.data ?? {};
   const traceId = traceIdOfLog(events), goal = str(started["goal_id"]);
-  const run = events[0]?.run, spans = spansOf(events, traceId ?? "0".repeat(32), goal ?? undefined);
+  const run = events[0]?.run, spans = spansOf(events, traceId ?? "0".repeat(32), goal ?? undefined, lines ? callsOf(lines) : undefined);
   // what became of its build, from the ship records of this machine: the acts about this run, and those of its whole goal
   if (traceId) spans.push(...spansOfShip(ships).filter((s) => s.traceId === traceId && (s.run === run || String(s.attributes["loki.act"]).startsWith("deploy.program"))));
   // a line firing, a notice, a wrong call and a move, from the Hub's own record, with the ids they carry
@@ -142,7 +172,7 @@ export function mount(ctx: RouteCtx): void {
     const repo = db.select({ originRepo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.originRepo ?? null;
     const paused = pausedRuns(db, actor).some((p) => p.source_id === source && p.run_id === run);
     const again = resultLines(db, source, run)?.can_rerun === true;
-    return c.json({ ...safety, repo, paused, again } satisfies RunSafety);
+    return c.json({ ...safety, repo, paused, again, commands: commandsOf(events, vouchedLog(events, run)) } satisfies RunSafety);
   });
   app.get("/v1/runs/:source/:run/trace", (c) => {
     const source = c.req.param("source"), run = c.req.param("run"), actor = currentActor();
@@ -153,6 +183,6 @@ export function mount(ctx: RouteCtx): void {
     // a change across repositories writes its line in the record of its home, so every record is read and the trace id picks
     const traceId = traceIdOfLog(events);
     const hub = traceId ? (ctx.sqlite?.query(`select ts, kind, target, detail from actions where detail like ? and kind in (${[...HUB_ACTS].map(() => "?").join(",")}) order by id limit 500`).all(`%${traceId}%`, ...HUB_ACTS) ?? []) as { ts: string; kind: string; target: string | null; detail: string | null }[] : [];
-    return c.json(traceOf(events, row, retriedRuns(db), process.env, recordsHere().flatMap(({ dir }) => readShip(dir)), hub));
+    return c.json(traceOf(events, row, retriedRuns(db), process.env, recordsHere().flatMap(({ dir }) => readShip(dir)), hub, vouchedLog(events, run)));
   });
 }

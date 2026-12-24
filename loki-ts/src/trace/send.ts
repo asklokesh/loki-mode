@@ -3,14 +3,15 @@
 // folder. A span is marked sent only after the sink accepted it; what a sink could not take for now is kept, and sent at the next loki start.
 // Nothing here is awaited inside a run except flushTrace, which waits five seconds at the end at most.
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { readEvents } from "../engine10/events.ts";
 import { readShip } from "../ship/ledger.ts";
+import { readOutside } from "../util/outside_log.ts";
 import { recordDir, repoId } from "../util/repo_record.ts";
 import { getVersion } from "../version.ts";
 import { traceIdOfLog } from "./ids.ts";
-import { spansOf, spansOfShip, type Span } from "./spans.ts";
+import { callsOf, spansOf, spansOfShip, type Span, type ToolCall } from "./spans.ts";
 
 export type Verdict = "accepted" | "retry" | "drop";
 export interface TraceSink { name: string; /** Why the last send was not accepted, in plain words. */ why?: string; send(spans: readonly Span[], signal: AbortSignal): Promise<Verdict> }
@@ -111,11 +112,20 @@ function writeState(runDir: string, s: SendState): void {
 }
 
 const startOf = (events: readonly EventEnvelope[]): Record<string, unknown> => events.find((e) => e.type === "run.started")?.data ?? {};
-function spansFor(events: readonly EventEnvelope[]): { traceId: string; spans: Span[] } {
+/** The tool calls of the run in <repo>/.loki/runs/<id>, only when the outside log is the one the event log vouches for. */
+function vouchedCalls(events: readonly EventEnvelope[], runDir: string): ToolCall[] | undefined {
+  const head = events.findLast((e) => e.type === "network.summary")?.data["log_sha256"];
+  if (typeof head !== "string") return undefined;
+  try {
+    const log = readOutside(resolve(runDir, "../../.."), events[0]!.run);
+    return log.intact && log.head === head ? callsOf(log.lines) : undefined;
+  } catch { return undefined; }
+}
+function spansFor(events: readonly EventEnvelope[], runDir: string): { traceId: string; spans: Span[] } {
   const traceId = traceIdOfLog(events);
   if (!traceId) return { traceId: "", spans: [] }; // a log from before every run had a trace id: nothing to send
   const goal = startOf(events)["goal_id"];
-  return { traceId, spans: spansOf(events, traceId, typeof goal === "string" && goal ? goal : undefined) };
+  return { traceId, spans: spansOf(events, traceId, typeof goal === "string" && goal ? goal : undefined, vouchedCalls(events, runDir)) };
 }
 const lastNano = (events: readonly EventEnvelope[]): bigint => { const n = Date.parse(events[events.length - 1]?.ts ?? ""); return Number.isFinite(n) ? BigInt(n) * 1000000n : 0n; };
 
@@ -158,11 +168,11 @@ const runs = new Map<string, RunState>();
 const SEND_ON = new Set(["stage.completed", "cost", "run.completed"]); // cost is written right after its session.ended: the session's span holds its dollars then
 
 async function pass(rs: RunState, runDir: string, sinks: readonly TraceSink[], final: boolean): Promise<void> {
-  const { traceId, spans } = spansFor(rs.events);
+  const { traceId, spans } = spansFor(rs.events, runDir);
   rs.st ??= readState(runDir, traceId);
-  // mid-run only what has closed before the last line: a span still open is drawn up to that line and would be sent short
+  // mid-run only what has closed before the last line: a span still open is drawn up to that line and would be sent short. The goal and the tool calls go once, at the end
   const cut = lastNano(rs.events);
-  const ready = final ? spans : spans.filter((s) => s.kind !== "run" && BigInt(s.endUnixNano) < cut);
+  const ready = final ? spans : spans.filter((s) => s.kind !== "run" && s.kind !== "goal" && s.kind !== "tool" && BigInt(s.endUnixNano) < cut);
   if (final || !waiting(rs.st, Date.now())) await sendSpans(sinks, ready, rs.st, rs.ctl.signal); // the end of a run tries once more, whatever the wait
   const done = new Set([...rs.st.sent, ...(rs.st.gone ?? [])]);
   rs.st.kept = spans.filter((s) => !done.has(s.spanId)).length;
@@ -198,7 +208,7 @@ export async function flushTrace(at: { runDir: string; runId: string }): Promise
   clearTimeout(timer);
   // a pass cut short by the five seconds has not counted yet: what is kept is counted here, so the next start knows of it
   try {
-    const { traceId, spans } = spansFor(rs.events), st = (rs.st ??= readState(at.runDir, traceId)), done = new Set([...st.sent, ...(st.gone ?? [])]);
+    const { traceId, spans } = spansFor(rs.events, at.runDir), st = (rs.st ??= readState(at.runDir, traceId)), done = new Set([...st.sent, ...(st.gone ?? [])]);
     st.kept = spans.filter((s) => !done.has(s.spanId)).length;
     writeState(at.runDir, st);
   } catch { /* never fails a run */ }
@@ -251,7 +261,7 @@ export async function sendPending(lokiRoot: string, env: NodeJS.ProcessEnv = pro
       const events = readEvents(join(runDir, "events.jsonl"));
       if (events.length === 0) continue;
       if (!events.some((e) => e.type === "run.completed") && Date.now() - Date.parse(events[events.length - 1]!.ts) < LIVE_MS) continue; // still going: it sends its own, and an open span would go out short
-      const { traceId, spans } = spansFor(events);
+      const { traceId, spans } = spansFor(events, runDir);
       const st = readState(runDir, traceId);
       out.runs++;
       out.sent += await sendSpans(sinks, spans, st, signal);

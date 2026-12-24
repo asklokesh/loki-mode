@@ -44,6 +44,11 @@ try {
   const more = appendOutside(repo, run, [{ ts: "t", run, session: "s2", agent: "a", kind: "request", source: "proxy", host: "h", port: 443, method: "CONNECT", allowed: true, bytes: 1 }]);
   check("append continues the chain", readOutside(repo, run).intact && more.n === 6, String(more.n));
 
+  const seven = Array.from({ length: 7 }, (_, i) => ({ tool: "Bash", what: i === 6 ? "export K=sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789" : `step ${i}`, elapsed_s: i + 1 }));
+  recordSession({ ...seat, runId: "e10-seven" } as never, { exit: "ok", requests: [], commands: seven, denied: [] }, emit as never);
+  const all = readOutside(repo, "e10-seven"), kept = all.lines.filter((l: { kind: string }) => l.kind === "command");
+  check("every command is a line with its seconds, masked", all.intact && kept.length === 7 && kept.every((l: { seconds?: number }, i: number) => l.seconds === i + 1) && networkSummary(all.lines).commands === 7 && !readFileSync(outsideLogPath(repo, "e10-seven"), "utf8").includes("sk-ant-api03-abcdefghijklmnopqrstuvwxyz"), JSON.stringify(kept));
+
   recordSession({ ...seat, runId: "e10-process", box: "process" } as never, { exit: "ok", requests: [], commands: [], denied: [] }, emit as never);
   check("process tier says source none", events[events.length - 1]!.data["source"] === "none", JSON.stringify(events[events.length - 1]));
 
