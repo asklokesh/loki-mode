@@ -713,16 +713,17 @@ once="$(HOME="$T/once/home" bun "$T/once/legs.ts" "$ROOT" "$T/once/repo" 2>&1)"
 [ "$once" = '{"said":true,"proposed":false,"gone":false,"back":false,"later":true,"out":false,"old":4}' ] \
     && ok "once: an agreed note is a review file with no switch; a proposed, a gone-file and a twice-returned note are not; one agreed later is added, one dropped goes; the old file is read" \
     || bad "once: $(printf '%s' "$once" | tail -n 3 | cut -c1-400)"
-git -C "$T/once/repo" add -f .loki/memory/semantic/pr-lessons.json
-once="$(HOME="$T/once/home" bun -e 'const L = await import(process.argv[1]); process.stdout.write(String(L.loadLessons(process.argv[2]).length))' "$ROOT/loki-ts/src/util/pr_lessons.ts" "$T/once/repo" 2>&1)"
+git -C "$T/once/repo" add -f .loki/memory/semantic/pr-lessons.json # read with a HOME of its own: the legs above left this machine's own notes in theirs
+mkdir -p "$T/once/home2"
+once="$(HOME="$T/once/home2" bun -e 'const L = await import(process.argv[1]); process.stdout.write(String(L.loadLessons(process.argv[2]).length))' "$ROOT/loki-ts/src/util/pr_lessons.ts" "$T/once/repo" 2>&1)"
 [ "$once" = 0 ] && ok "once-committed: notes that came with the repository's own commits are not read" || bad "once-committed: $(printf '%s' "$once" | cut -c1-300)"
 
 # --- LOOP: loki improve loop (metrics/improve_loop.ts). Real stub runs first (every run above used this HOME with no loop started), then the
 # driver in a HOME of its own. The ledger lives in the repository record (~/.loki/repos/<key>/improve/loop.json, storeDir in util/repo_record.ts)
-# once the first run has created that record; ~/.loki/improve/<sha>/ is only the fallback for a machine that already had it, so it must stay absent here.
+# once the first run has created that record; ~/.loki/improve/<sha>/ is the place before a repository has a record: notes are kept there too since 13.46.0, a ledger never here.
 LOOPJ() { python3 -I -c 'import json,sys,glob,os
 p=glob.glob(sys.argv[1]+"/.loki/repos/**/improve/loop.json",recursive=True)
-if os.path.exists(sys.argv[1]+"/.loki/improve"): p=["legacy ~/.loki/improve exists"]+p
+p+=glob.glob(sys.argv[1]+"/.loki/improve/*/loop.json")
 d=json.load(open(p[0])) if len(p)==1 else None
 print(eval(sys.argv[2]) if d is not None else "no-ledger:%d %s" % (len(p), " ".join(x.replace(sys.argv[1], "~") for x in p)))' "$HOME" "$1" 2>&1; }
 lk_loop() { (cd "$REPO" && LOKI_NO_COMPLETIONS=1 LOKI_IMPROVE_MIN_OBSERVE=2 env -u LOKI_PR_LESSONS -u LOKI_WORKED_EXAMPLE bash "$ROOT/bin/loki" improve loop "$@" 2>&1); }
