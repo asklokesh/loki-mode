@@ -175,6 +175,7 @@ export function noteToShip(lokiDir: string, runId: string, runDir: string, repoD
     writeFileSync(shipFile(lokiDir, runId), `${JSON.stringify({ run_dir: runDir, repo_dir: repoDir })}\n`, { mode: 0o600 });
   } catch { /* loki control backfill still sends them */ }
 }
+const LINE_SHOT = /^app-proof\/line-[0-9]{1,6}\.(?:local|base)\.png$/;
 const PICTURE_NAME = /^(?:before_after\/(?:before|after)\/)?evidence\/[0-9a-f]{12}\/[A-Za-z0-9._-]{1,100}\.png$/;
 /** Answers that the same bytes would get again: what the Hub refused is left out, and never holds the queue. */
 const REFUSED = [400, 409, 413, 415, 422];
@@ -225,6 +226,22 @@ async function shipAll(runDir: string, base: string, token: string | undefined, 
       for (const side of [a?.before, a?.after]) if (typeof side?.body === "string") side.body = redactSecrets(side.body);
     }
     const r = await f(base, { method: "PUT", headers: { "content-type": "application/json", ...auth }, body: JSON.stringify(seen) });
+    if (r.status === 404 || r.status === 403) return true;
+    if (!r.ok && !REFUSED.includes(r.status)) return false;
+  }
+  // the pictures the app proof names for its lines, before the record that names them
+  const named = new Set<string>();
+  try {
+    type Side = { picture?: unknown } | null;
+    const proof = JSON.parse(readFileSync(join(runDir, "app-proof.json"), "utf8")) as { lines?: ({ local?: Side; base?: Side } | null)[] };
+    for (const l of Array.isArray(proof?.lines) ? proof.lines : []) {
+      for (const side of [l?.local, l?.base]) if (typeof side?.picture === "string" && LINE_SHOT.test(side.picture)) named.add(side.picture);
+    }
+  } catch { /* no app proof was made */ }
+  for (const name of named) {
+    const file = keptBytes(runDir, name);
+    if (!file) continue;
+    const r = await f(`${base}/${name}`, { method: "PUT", headers: { "content-type": "image/png", "x-loki-sha256": file.sha, ...auth }, body: file.bytes });
     if (r.status === 404 || r.status === 403) return true;
     if (!r.ok && !REFUSED.includes(r.status)) return false;
   }

@@ -28,9 +28,13 @@
 
 **1. Install**
 
+<!-- generated:install -->
 ```bash
 npm install -g loki-mode
 ```
+
+Works with Claude Code, the Claude Agent SDK and opencode.
+<!-- /generated:install -->
 
 **2. Go to your project and say what you want**
 
@@ -54,6 +58,11 @@ That is all. Loki plans the change, builds it on a branch of its own, runs the c
 | Someone else's pull request to check | `loki verify-pr owner/repo#123` |
 
 ## Watch it work
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/hub.gif" alt="An idea typed into the Loki Hub becomes a checked pull request, ready to merge" width="860">
+  <br><sub>The Hub, sped up, with example data.</sub>
+</p>
 
 ```bash
 loki dashboard
@@ -180,7 +189,7 @@ What was shown to work with each one is on the [coding agents page](docs/coding-
 
 <br>
 
-- **MCP server** with 42 tools: `loki mcp install --client claude`, or `cursor`, `vscode`, `windsurf`. One click: [Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=loki-mode&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImxva2ktbW9kZSIsIm1jcCJdfQ==), [VS Code](vscode:mcp/install?%7B%22name%22%3A%22loki-mode%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22loki-mode%22%2C%22mcp%22%5D%7D).
+- **MCP server** with 40 tools: `loki mcp install --client claude`, or `cursor`, `vscode`, `windsurf`. One click: [Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=loki-mode&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImxva2ktbW9kZSIsIm1jcCJdfQ==), [VS Code](vscode:mcp/install?%7B%22name%22%3A%22loki-mode%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22loki-mode%22%2C%22mcp%22%5D%7D).
 - **Claude Code plugin**: `claude plugin marketplace add asklokesh/loki-mode`, then `claude plugin install loki-mode@loki-mode`.
 - **[loki-seal](packages/loki-seal/README.md)**, from the same marketplace: refuses "done" while tests are red, in Claude Code.
 

@@ -15,6 +15,8 @@ import { slugOnHost } from "./code_host.ts";
 import { passportsIn, runIdOfComment } from "./receipt_surface.ts";
 import { lokiYamlTexts, yamlKey, yamlList } from "./yaml_key.ts";
 import { stripInvisible } from "./redact.ts";
+import { safeGit } from "./safe_git.ts";
+import { gradeOf, RESULT_SAY, resultOf, settledOf, stayedOf } from "../measures/kept.ts";
 import { filesAtRef, readRef } from "../e10ext/knowledge_facts.ts";
 import { closedFindings, type Defect, findingKey, openFindings } from "./label_gate.ts";
 
@@ -266,16 +268,89 @@ export function prRefOf(url: string): { host: string; repo: string; number: numb
   return m ? { host: m[1]!.toLowerCase(), repo: `${m[2]}/${m[3]}`, number: Number(m[4]) } : null;
 }
 const REVERT_WINDOW_MS = 14 * 86_400_000;
+const isBot = (login: string, type: string): boolean => type === "Bot" || login.endsWith("[bot]");
+
+/** Counts of a pull request's reviews (the first 100). Logins are compared and dropped, and no review text leaves gh. null: not readable. */
+async function reviewsOf(gh: OutcomeGh, host: string, base: string, number: number, author: string): Promise<Omit<import("./repo_record.ts").ReviewFacts, "open_minutes"> | null> {
+  if (!author) return null; // without the author, "somebody else" cannot be told
+  type Review = { u: string; t: string; s: string; k: boolean; id: number; at: string };
+  const all = await getJson(gh, host, `${base}/pulls/${number}/reviews?per_page=100`, String.raw`[.[] | {u: (.user.login // ""), t: (.user.type // ""), s: .state, k: ((.body // "") | test("^\\s*<!-- loki")), id: .id, at: (.submitted_at // "")}]`) as Review[] | undefined;
+  if (!Array.isArray(all)) return null;
+  const sent = all.filter((r) => r.s !== "PENDING"), { byOthers } = await import("./pr_lessons.ts"); // the one rule; not at the top: it would close an import circle
+  const others = byOthers(sent.map((r) => ({ ...r, user: { login: r.u, type: r.t }, body: r.k === false ? "" : "<!-- loki" })), author);
+  let lined: unknown[] = [];
+  if (others.some((r) => r.s === "COMMENTED")) {
+    const c = await getJson(gh, host, `${base}/pulls/${number}/comments?per_page=100`, "[.[] | .pull_request_review_id]");
+    if (!Array.isArray(c)) return null;
+    lined = c;
+  }
+  const asks = others.filter((r) => r.s === "CHANGES_REQUESTED" || (r.s === "COMMENTED" && lined.includes(r.id)));
+  let rounds = 0;
+  if (asks.length) {
+    const dates = await getJson(gh, host, `${base}/pulls/${number}/commits?per_page=100`, "[.[] | .commit.committer.date]");
+    if (!Array.isArray(dates)) return null;
+    rounds = asks.filter((r) => dates.some((d) => Date.parse(String(d)) > Date.parse(r.at))).length;
+  }
+  return { others: others.length, approvals: others.filter((r) => r.s === "APPROVED").length, asked: asks.length, rounds, own: sent.filter((r) => r.u === author).length };
+}
+
+/** The commits a merged pull request landed on the base, newest (the merge commit) first. A merge commit: what it brought in. One parent: the
+ *  first-parent commits whose author time and subject are those of the pull request's own commits, newest first, which is what a rebase merge keeps; a squash
+ *  matches none and stays one. whole: false when the pull request's commits could not be read, or filled the host's page. null: git could not read it. */
+function landedOf(repoDir: string, mergeSha: string, prCommits: unknown): { shas: string[]; whole: boolean } | null {
+  try {
+    const git = (...args: string[]): string => String(safeGit(repoDir, args, { maxBuffer: 64 * 1024 * 1024 }));
+    if (git("rev-list", "--parents", "-n", "1", mergeSha).trim().split(" ").length > 2) return { shas: git("rev-list", `${mergeSha}^1..${mergeSha}`).split("\n").filter(Boolean), whole: true };
+    if (!Array.isArray(prCommits)) return { shas: [mergeSha], whole: false };
+    const theirs = prCommits as { a?: unknown; m?: unknown }[], shas = [mergeSha];
+    const lines = git("log", "--first-parent", "-n", String(theirs.length), "--format=%H%x1f%at%x1f%s", mergeSha).split("\n").filter(Boolean);
+    let matched = 0;
+    for (; matched < lines.length; matched++) {
+      const [sha, at, subject] = lines[matched]!.split("\x1f"), c = theirs[theirs.length - 1 - matched];
+      if (Number(at) !== Math.floor(Date.parse(String(c?.a)) / 1000) || subject !== c?.m) break;
+      if (matched > 0) shas.push(sha!);
+    }
+    return { shas, whole: !(theirs.length >= 100 && matched === theirs.length) };
+  } catch { return null; }
+}
+
+/** Did a later commit on the base change lines this merge added, read from the checkout with no fetch. false: no. null: not read (a commit the
+ *  checkout does not hold, or a tracking branch behind the merge or behind the host). seen: the host's newest commit since the merge ("" for none, null
+ *  when not read) and when the change has settled; a no needs a checkout that reaches one of them. sha is the first later commit on that file, not proven to be the line's own.
+ *  landed: every commit the pull request put on the base (landedOf), the merge commit first. */
+async function laterFixOf(repoDir: string, landed: readonly string[], baseRef: string, seen: { newest: string | null; settles: number }): Promise<{ sha: string } | false | null> {
+  try {
+    const mergeSha = landed[0];
+    if (!mergeSha) return null;
+    const { blameLines, changedOldLines } = await import("../commands/review_eval.ts"); // not at the top: it would close an import circle
+    const git = (...args: string[]): string => String(safeGit(repoDir, args, { maxBuffer: 64 * 1024 * 1024 }));
+    git("cat-file", "-e", `${mergeSha}^{commit}`);
+    const tip = git("rev-parse", "--verify", `refs/remotes/origin/${baseRef}`).trim();
+    git("merge-base", "--is-ancestor", mergeSha, tip); // a stale tip would read the change's own lines as taken out again
+    const own = new Set(landed);
+    for (const [path, ranges] of changedOldLines(git("diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", mergeSha, tip))) {
+      for (const [a, b] of ranges) {
+        if (!blameLines(git("blame", "--porcelain", "-w", "--no-textconv", `-L${a},${b}`, mergeSha, "--", path)).some((l) => own.has(l.sha))) continue;
+        const sha = git("rev-list", "--reverse", `${mergeSha}..${tip}`, "--", path).split("\n")[0];
+        return sha ? { sha } : null;
+      }
+    }
+    if (Date.parse(git("log", "-1", "--format=%cI", tip).trim()) >= seen.settles) return false;
+    if (seen.newest === null) return null;
+    if (seen.newest) git("merge-base", "--is-ancestor", seen.newest, tip);
+    return false;
+  } catch { return null; }
+}
 
 /** One pull request's outcome: state, whether the head moved after the delivered commit (files and line counts), a revert on the base branch since the
  *  merge, and the check runs on the delivered commit (the first 100; commit statuses are not read). null when the pull request itself cannot be read.
  *  The delivered commit is the sealed receipt's head_sha, the commit the pr stage pushes. Never throws. */
-export async function readPrOutcome(a: { prUrl: string; runId: string; verdict: string | null; delivered: string | null; gh: OutcomeGh; now?: Date }): Promise<import("./repo_record.ts").RunOutcome | null> {
+export async function readPrOutcome(a: { prUrl: string; runId: string; verdict: string | null; delivered: string | null; gh: OutcomeGh; now?: Date; repoDir?: string }): Promise<import("./repo_record.ts").RunOutcome | null> {
   try {
     const ref = prRefOf(a.prUrl);
     if (!ref) return null;
     const { host, repo, number } = ref, base = `repos/${repo}`;
-    const pr = await getJson(a.gh, host, `${base}/pulls/${number}`, "{s: .state, d: (.draft // false), m: .merged_at, c: .merge_commit_sha, h: .head.sha, b: .base.ref}") as { s?: unknown; d?: unknown; m?: unknown; c?: unknown; h?: unknown; b?: unknown } | undefined;
+    const pr = await getJson(a.gh, host, `${base}/pulls/${number}`, "{s: .state, d: (.draft // false), m: .merged_at, c: .merge_commit_sha, h: .head.sha, b: .base.ref, u: (.user.login // \"\"), cr: .created_at, cl: .closed_at}") as { s?: unknown; d?: unknown; m?: unknown; c?: unknown; h?: unknown; b?: unknown; u?: unknown; cr?: unknown; cl?: unknown } | undefined;
     if (!pr || typeof pr.h !== "string" || !SHA_RE.test(pr.h)) return null;
     const merged = typeof pr.m === "string" && pr.m !== "", state = merged ? "merged" : pr.s === "closed" ? "closed" : pr.d === true ? "draft" : "open";
     const delivered = a.delivered && SHA_RE.test(a.delivered) ? a.delivered : null, head = pr.h;
@@ -288,9 +363,12 @@ export async function readPrOutcome(a: { prUrl: string; runId: string; verdict: 
       if (c && num(c.a) !== null && (c.st === "ahead" || c.st === "identical")) edit = { kind: num(c.a) === 0 ? "as-delivered" : "edited", commits: num(c.a), base_merges: num(c.m), files: num(c.f), added: num(c.ad), deleted: num(c.de), names: Array.isArray(c.n) ? c.n.filter((x): x is string => typeof x === "string").map((x) => stripInvisible(x).replace(/[\r\n\t]/g, " ").slice(0, 200)) : [] };
     }
     let reverted: import("./repo_record.ts").RunOutcome["reverted"] = null;
-    if (merged && typeof pr.b === "string" && /^[A-Za-z0-9._/-]{1,200}$/.test(pr.b)) {
-      const since = encodeURIComponent(String(pr.m)), list = await getJson(a.gh, host, `${base}/commits?sha=${encodeURIComponent(pr.b)}&since=${since}&per_page=100`, "[.[] | {s: .sha, m: (.commit.message[0:600])}]");
+    const baseRef = typeof pr.b === "string" && /^[A-Za-z0-9._/-]{1,200}$/.test(pr.b) ? pr.b : null;
+    let newest: string | null = null;
+    if (merged && baseRef) {
+      const since = encodeURIComponent(String(pr.m)), list = await getJson(a.gh, host, `${base}/commits?sha=${encodeURIComponent(baseRef)}&since=${since}&per_page=100`, "[.[] | {s: .sha, m: (.commit.message[0:600])}]");
       if (Array.isArray(list)) {
+        newest = list.length === 0 ? "" : SHA_RE.test(String(list[0]?.s)) ? String(list[0].s) : null;
         const mc = typeof pr.c === "string" && SHA_RE.test(pr.c) ? pr.c : null, title = new RegExp(`^Revert "[^\\n]*\\(#${number}\\)"`), body = new RegExp(`Reverts ${repo.replace(/[.]/g, "\\.")}#${number}\\b`, "i");
         const hit = list.find((x: { s?: unknown; m?: unknown }) => typeof x?.m === "string" && typeof x.s === "string" && ((mc !== null && new RegExp(`This reverts commit ${mc.slice(0, 7)}`).test(x.m)) || title.test(x.m) || body.test(x.m))) as { s: string } | undefined;
         reverted = hit ? { sha: hit.s } : list.length >= 100 ? null : false; // a full page may hide an older revert: not read, never "no"
@@ -305,7 +383,23 @@ export async function readPrOutcome(a: { prUrl: string; runId: string; verdict: 
     };
     const checks = await checksOn(delivered ?? head), merge_sha = merged && typeof pr.c === "string" && SHA_RE.test(pr.c) ? pr.c : null;
     const merge_checks = merge_sha ? await checksOn(merge_sha) : null;
-    return { v: 1, run_id: a.runId, pr_url: a.prUrl, read_at: (a.now ?? new Date()).toISOString(), verdict: a.verdict, state, merged_at: merged ? String(pr.m) : null, delivered_head: delivered, final_head: head, edit, reverted, checks, merge_sha, merge_checks };
+    const author = typeof pr.u === "string" ? pr.u : "", counts = await reviewsOf(a.gh, host, base, number, author);
+    const ended = merged ? pr.m : state === "closed" ? pr.cl : null, minutes = typeof ended === "string" && typeof pr.cr === "string" ? Math.floor((Date.parse(ended) - Date.parse(pr.cr)) / 60_000) : NaN;
+    const review = counts ? { ...counts, open_minutes: minutes >= 0 ? minutes : null } : null;
+    let later_fix: { sha: string } | false | null = null;
+    if (merge_sha && a.repoDir && baseRef) {
+      const theirs = await getJson(a.gh, host, `${base}/pulls/${number}/commits?per_page=100`, '[.[] | {a: .commit.author.date, m: (.commit.message | split("\\n")[0])}]'); // subjects are compared, never stored or shown
+      const landed = landedOf(a.repoDir, merge_sha, theirs);
+      const found = landed ? await laterFixOf(a.repoDir, landed.shas, baseRef, { newest, settles: Date.parse(String(pr.m)) + REVERT_WINDOW_MS }) : null;
+      later_fix = found === false && !landed?.whole ? null : found; // commits not all read: never "no"
+    }
+    let closed_by: import("./repo_record.ts").RunOutcome["closed_by"] = null;
+    if (state === "closed") {
+      const by = await getJson(a.gh, host, `${base}/issues/${number}`, "{u: (.closed_by.login // \"\"), t: (.closed_by.type // \"\")}") as { u?: unknown; t?: unknown } | undefined;
+      const u = typeof by?.u === "string" ? by.u : "";
+      if (u) closed_by = isBot(u, String(by?.t)) ? "bot" : !author ? null : u === author ? "author" : "other";
+    }
+    return { v: 1, run_id: a.runId, pr_url: a.prUrl, read_at: (a.now ?? new Date()).toISOString(), verdict: a.verdict, state, merged_at: merged ? String(pr.m) : null, delivered_head: delivered, final_head: head, edit, reverted, checks, merge_sha, merge_checks, review, later_fix, ...(state === "closed" ? { closed_by } : {}) };
   } catch { return null; }
 }
 
@@ -341,13 +435,14 @@ const standingWord = (o: NonNullable<OutcomeRow["outcome"]>): OutcomeChange["now
   o.after_deploy?.some((e) => e.kind === "rollback") ? "rolled back" : o.after_deploy?.length ? "incident" : o.reverted ? "reverted" : o.state === "draft" ? "open" : o.state;
 
 /** Reads the outcome of this repository's recent Loki pull requests and appends each to the record's outcomes.jsonl. Skips a pull request whose
- *  stored outcome is final (closed unmerged, or merged and read more than 14 days after the merge, past the revert window). At most `max` pull
+ *  stored outcome is final (closed unmerged, or merged and read more than 14 days after the merge, past the revert window), except a final one whose
+ *  reviews or later fix were not read: those come after the others, the longest unread first. At most `max` pull
  *  requests. A pull request gh cannot answer for is passed over and `failed` names it; when the first two in a row cannot be read gh itself is not
  *  answering, and the rest are not tried. It runs where gh has its token (the supervisor before a build session starts, `loki runs --outcomes`),
  *  never in a build session. { skipped } when this folder has no record. Never throws. */
-export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?: NodeJS.ProcessEnv; now?: Date; max?: number } = {}): Promise<{ read: number; changed: OutcomeChange[]; failed?: string; skipped?: string }> {
+export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?: NodeJS.ProcessEnv; now?: Date; max?: number } = {}): Promise<{ read: number; changed: OutcomeChange[]; not_read: number; failed?: string; skipped?: string }> {
   const env = o.env ?? process.env, rec = await outcomeRows(repoDir, env);
-  if (!rec) return { read: 0, changed: [], skipped: "this folder's repository has no Loki run record yet" };
+  if (!rec) return { read: 0, changed: [], not_read: 0, skipped: "this folder's repository has no Loki run record yet" };
   const changed: OutcomeChange[] = [];
   const stored = async (before: OutcomeRow["outcome"], after: NonNullable<OutcomeRow["outcome"]>): Promise<void> => {
     const was = before ? standingWord(before) : null, now = standingWord(after);
@@ -363,14 +458,18 @@ export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?
     const s = row.outcome, now_ = s ? later(s) : []; if (!s || now_.length <= (s.after_deploy?.length ?? 0)) continue;
     row.outcome = { ...s, after_deploy: now_ }; try { rr.appendOutcome(rec.dir, row.outcome); await stored(s, row.outcome); } catch { /* an unwritable record: shown, not kept */ }
   }
-  const failed: number[] = [], due = rec.rows.slice(0, o.max ?? 8).filter(({ outcome: s }) => !(s && (s.state === "closed" || (s.state === "merged" && s.merged_at && Date.parse(s.read_at) - Date.parse(s.merged_at) > REVERT_WINDOW_MS))));
+  const isFinal = (s: OutcomeRow["outcome"]): boolean => !!s && (s.state === "closed" || (s.state === "merged" && !!s.merged_at && Date.parse(s.read_at) - Date.parse(s.merged_at) > REVERT_WINDOW_MS));
+  const max = o.max ?? 8, unread = rec.rows.filter(({ outcome: s }) => isFinal(s) && (!s!.review || (s!.state === "merged" && !s!.later_fix && s!.later_fix !== false)))
+    .sort((a, b) => Date.parse(a.outcome!.read_at) - Date.parse(b.outcome!.read_at));
+  const failed: number[] = [], due = [...rec.rows.slice(0, max).filter((r) => !isFinal(r.outcome)), ...unread].slice(0, max);
   const look = async (rows: OutcomeRow[]): Promise<void> => {
-    const outs = await Promise.all(rows.map((row) => { const run = rec.runs.find((p) => p.start.run_id === row.run_id)!; return readPrOutcome({ prUrl: run.end!.pr_url!, runId: row.run_id, verdict: run.end!.verdict, delivered: deliveredHeadOf(rec.dir, run), gh, now }); }));
+    const outs = await Promise.all(rows.map((row) => { const run = rec.runs.find((p) => p.start.run_id === row.run_id)!; return readPrOutcome({ prUrl: run.end!.pr_url!, runId: row.run_id, verdict: run.end!.verdict, delivered: deliveredHeadOf(rec.dir, run), gh, now, repoDir }); }));
     for (const [i, out] of outs.entries()) { const row = rows[i]!; if (!out) { failed.push(row.pr); continue; } out.after_deploy = later(out); try { rr.appendOutcome(rec.dir, out); read++; const before = row.outcome; row.outcome = out; await stored(before, out); } catch { /* an unwritable record: the run goes on without it */ } }
   };
   await look(due.slice(0, 2)); const dead = failed.length === 2; if (!dead) await look(due.slice(2)); // the first two show whether gh answers at all; the rest are read at the same time
-  if (!failed.length) return { read, changed };
-  return { read, changed, failed: `pull request${failed.length === 1 ? "" : "s"} ${failed.map((n) => `#${n}`).join(", ")} could not be read (gh gave no answer)${dead ? ", so the ones after were not tried" : ""}` };
+  const not_read = rec.rows.filter((r) => r.outcome && gradeOf(r.outcome) === "not_read").length;
+  if (!failed.length) return { read, changed, not_read };
+  return { read, changed, not_read, failed: `pull request${failed.length === 1 ? "" : "s"} ${failed.map((n) => `#${n}`).join(", ")} could not be read (gh gave no answer)${dead ? ", so the ones after were not tried" : ""}` };
 }
 
 /** Per label, how many pull requests (not runs) merged, were closed unmerged, were reverted, or are still open: what lets a label be shown to hold. Rows with no stored outcome are counted apart. */
@@ -388,14 +487,15 @@ export function outcomesByLabel(rows: readonly OutcomeRow[]): { labels: Record<s
 }
 
 /** One plain line per outcome, for the table and the brief. */
-export function outcomeWords(o: import("./repo_record.ts").RunOutcome): { state: string; edit: string; reverted: string; checks: string; after: string } {
+export function outcomeWords(o: import("./repo_record.ts").RunOutcome): { state: string; edit: string; reverted: string; checks: string; after: string; grade: string } {
   const e = o.edit, edit = e.kind === "as-delivered" ? "as delivered" : e.kind === "unknown" ? "unknown (delivered commit not known)"
     : `${e.commits ?? "?"} commit${e.commits === 1 ? "" : "s"} after delivery${e.base_merges ? ` (${e.base_merges} merging the base)` : ""}, ${e.files ?? "?"} file${e.files === 1 ? "" : "s"}, +${e.added ?? "?"} -${e.deleted ?? "?"}${e.names.length ? ` (${e.names.slice(0, 5).join(", ")}${e.names.length > 5 ? ", ..." : ""})` : ""}`;
   const reverted = o.reverted === null ? (o.state === "merged" ? "not read" : "-") : o.reverted === false ? "no" : `yes (${o.reverted.sha.slice(0, 12)})`;
   const said = (c: typeof o.checks): string => (c === null ? "not read" : c.passed + c.failed + c.pending + c.other === 0 ? "none" : `${c.passed} passed, ${c.failed} failed${c.pending ? `, ${c.pending} pending` : ""}${c.other ? `, ${c.other} other` : ""}`);
   const checks = `${said(o.checks)}${o.merge_checks === undefined || o.state !== "merged" ? "" : `; after the merge: ${said(o.merge_checks)}`}`;
   const after = o.after_deploy?.length ? o.after_deploy.map((e) => `${e.kind} ${e.at.slice(0, 10)}${e.link ? ` ${e.link}` : ""}`).join(", ") : "none linked";
-  return { after, state: o.state === "closed" ? "closed unmerged" : o.state, edit, reverted, checks };
+  const grade = RESULT_SAY[resultOf(settledOf(o, stayedOf(o, Date.parse(o.read_at))))];
+  return { after, state: o.state === "closed" ? "closed unmerged" : o.state, edit, reverted, checks, grade };
 }
 
 /** `loki runs --outcomes [--json] [--no-refresh]`: what happened to this repository's Loki pull requests. Reads the forge first unless --no-refresh
@@ -411,8 +511,11 @@ export async function runOutcomes(json: boolean, refresh: boolean, o: { repoDir?
   for (const row of rec.rows) {
     if (!row.outcome) { out(`${row.run_id}  #${row.pr}  not read yet\n`); continue; }
     const w = outcomeWords(row.outcome);
-    out(`${row.run_id}  #${row.pr}  ${w.state}  edits: ${w.edit}  reverted: ${w.reverted}  checks: ${w.checks}  after deploy: ${w.after}  (read ${row.outcome.read_at.slice(0, 16).replace("T", " ")})\n`);
+    out(`${row.run_id}  #${row.pr}  ${w.state}  result: ${w.grade}  edits: ${w.edit}  reverted: ${w.reverted}  checks: ${w.checks}  after deploy: ${w.after}  (read ${row.outcome.read_at.slice(0, 16).replace("T", " ")})\n`);
   }
+  const merged = rec.rows.filter((r) => r.outcome?.state === "merged"), unread = merged.filter((r) => gradeOf(r.outcome!) === "not_read").length;
+  if (merged.length) out(`Reviews read for ${merged.length - unread} of ${merged.length} merged pull requests; ${unread} not read yet.\n`);
+  if (unread) out("A pull request whose reviews are not read is never counted as kept.\n");
   const by = outcomesByLabel(rec.rows);
   for (const [label, c] of Object.entries(by.labels)) out(`${labelWords(label)}: ${c.prs} pull request${c.prs === 1 ? "" : "s"}, ${c.merged} merged, ${c.closed} closed unmerged, ${c.open} open, ${c.reverted} reverted\n`);
   return 0;
@@ -430,7 +533,7 @@ export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runI
     const rec = await outcomeRows(ctx.repoDir, env), rows = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && r.outcome).slice(0, 8);
     const note = (extra: Record<string, unknown>): void => { try { writeFileSync(join(ctx.runDir, "outcomes-brief.json"), `${JSON.stringify({ comparison_id: cmp, ...extra })}\n`, "utf8"); } catch { /* evidence only */ } };
     if (!rows.length) { const unread = (rec?.rows ?? []).filter((r) => r.run_id !== ctx.runId && !r.outcome).length; note({ rows: [], relevant: null, advice: null, bytes: 0, ...(unread ? { unread, why: `${unread} earlier pull request${unread === 1 ? " is" : "s are"} recorded but nothing was read from them: no outcome is stored yet` } : {}) }); return null; }
-    const lines = rows.map((r) => { const w = outcomeWords(r.outcome!); return `- #${r.pr} (run ${r.run_id}, label ${labelWords(currentLabel(r.outcome!.verdict ?? "unknown"))}): ${w.state}; edits after delivery: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}; after deploy: ${w.after}`; });
+    const lines = rows.map((r) => { const w = outcomeWords(r.outcome!); return `- #${r.pr} (run ${r.run_id}, label ${labelWords(currentLabel(r.outcome!.verdict ?? "unknown"))}): ${w.state}; edits after delivery: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}; after deploy: ${w.after}; result: ${w.grade}`; });
     const { renderScorecard, scorecard } = await import("../metrics/scorecard.ts"), card = await scorecard(ctx.repoDir, env).catch(() => null); // the rates per label and kind, with their baseline
     const { judge } = await import("../features/opus_consult.ts");
     const ans = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "implement" }, {

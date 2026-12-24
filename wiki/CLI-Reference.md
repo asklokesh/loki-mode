@@ -169,7 +169,7 @@ loki demo --dry-run   # estimate only, never spends
 
 ### `loki mcp`
 
-Launch the Loki Mode MCP server (42 tools) over stdio from any project
+Launch the Loki Mode MCP server (40 tools) over stdio from any project
 directory. The server is TypeScript and part of the `loki` bundle: there is no
 Python SDK, virtualenv or bootstrap. The server resolves the project's `.loki`
 from your current directory. The tool list is `docs/dev/mcp-capabilities.md`.
@@ -1236,7 +1236,7 @@ loki grill --apply prd.md
 
 ### `loki merge policy`
 
-`loki merge policy` shows which kinds of VERIFIED change may merge without a reviewer and the record of each kind; `allow KIND... --by NAME`, `none --by NAME` and `take-back KIND --by NAME` change it, for a person only. The kinds are docs, tests, dependencies, user-interface and code (a change to data, the schema kind, is never allowed alone). A person may allow a kind only when, of its newest 10 settled changes by Loki in that repository, at least 9 merged as delivered and stayed and none was taken back. The first revert, rollback or incident of a change of that kind takes it back. `log` lists who allowed or took back what. With `LOKI_EARNED_MERGE=1`, `loki merge pr` merges only what `loki merge policy check` allows; `LOKI_EARNED_MERGE_MIN_VERIFIED` and `LOKI_EARNED_MERGE_PROTECTED` are not read any more.
+`loki merge policy` shows which kinds of VERIFIED change may merge without a reviewer and the record of each kind; `allow KIND... --by NAME`, `none --by NAME` and `take-back KIND --by NAME` change it, for a person only. The kinds are docs, tests, dependencies, user-interface and code (a change to data, the schema kind, is never allowed alone). A person may allow a kind only when, of its newest 10 settled changes by Loki in that repository, at least 9 were reviewed by somebody else (or, in a team of one, VERIFIED with every host check green) and stood and none was taken back. The first revert, rollback or incident of a change of that kind takes it back. `log` lists who allowed or took back what. With `LOKI_EARNED_MERGE=1`, `loki merge pr` merges only what `loki merge policy check` allows; `LOKI_EARNED_MERGE_MIN_VERIFIED` and `LOKI_EARNED_MERGE_PROTECTED` are not read any more.
 
 ---
 
@@ -1311,10 +1311,9 @@ already exists, so a deprecated alias run in a fresh directory leaves no trace.
 
 ### `loki audit`
 
-Quality checks on the project. Subcommands: `scan`, `lint`, `test`.
+Quality checks on the project. Subcommands: `lint`, `test`. `loki audit scan` was removed: use `loki verify`, which checks the change in this folder.
 
 ```bash
-loki audit scan [--preset default|healthcare|fintech|government] [--export]   # quality scan
 loki audit lint                                                                # static analysis
 loki audit test                                                                # test coverage check
 ```

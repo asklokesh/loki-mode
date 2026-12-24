@@ -20,9 +20,10 @@ import { fetchIssue, type Execer, type IssueComment } from "../engine10/fetch_is
 import { BAD_GH_HOST, cleanHost, ghHost, GITHUB, tokenVars } from "../util/code_host.ts";
 export { cleanHost, ghHost };
 import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
+import { shuffled } from "../engine10/label_v2.ts";
 import { coveredStem, isTestSidePath, referencedBasenames } from "../util/test_file_text.ts";
 import { failureClassOf, failureLines } from "../util/check_result.ts";
-import { ALWAYS_CONFIG, INTENDED_CHANGE, isProofSidePath, protectedChanges, type ProtectedChange, renamesBetween } from "../features/runner_config.ts";
+import { ALWAYS_CONFIG, INTENDED_CHANGE, isProofSidePath, protectedChanges, type ProtectedChange, renamesBetween, RUNNER_CONFIGS } from "../features/runner_config.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
 import { stubLanguage, stubsFor } from "../util/base_stubs.ts";
 import { type Candidate, type Defect, DEFECT_OPEN_LEAD, label, notCounted, partsOf, type ProofBlock, proofBlock, readProof, type Verified, whyNot } from "../util/label_gate.ts";
@@ -31,6 +32,7 @@ import { holeProof } from "../supply/hole_proof.ts";
 import { depFilesAt, isDepFile, type LockText } from "../supply/lock_read.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
+import { proofOnPrOn, publishProof } from "../util/receipt_surface.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
 import { attestedWorkflow, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest, type OpenOnPr, trustedKeysFrom } from "../util/receipt_record.ts"; import { pubFor } from "../util/receipt_signer.ts";
 
@@ -122,7 +124,89 @@ export interface IssueInfo { body: string; /** Every version of the text, oldest
 /** `reported` maps a suite command to the same suite asked to write a runner report (REPORT_TOKEN), when its test script is one recognised runner invocation. */
 export interface PackageSuites { suites: string[]; removed: string[]; reported?: Record<string, string> }
 /** Where and how one sandbox run happens: the image, the tree's installed dependencies (mounted read-only), install mode (fills `deps` with network on), and the time limit in seconds. */
-export interface SandboxOpts { image?: string; deps?: string; install?: boolean; timeout?: number }
+export interface SandboxOpts { image?: string; deps?: string; install?: boolean; timeout?: number; setup?: CiSetup }
+/** What the base commit's CI file lists before its tests: `env` is NAME=VALUE, `left_out` names the steps and variables that are not used. */
+export interface CiSetup { file: string; job: string; steps: string[]; env: string[]; left_out: string[]; services: string[] }
+/** What the setup steps of one sandbox run did: the failed steps by number (0: the git repository) and the files they wrote. */
+type SetupResult = SandboxResult & { setup?: { failed: number[]; made: string[] } };
+type Yaml = string | Yaml[] | { [k: string]: Yaml };
+/** The part of YAML a workflow file uses, read by indent: mappings, lists, plain, quoted and block text. Anything else stays text or is skipped. */
+function readYaml(text: string): Yaml {
+  const lines = text.split(/\r?\n/);
+  let i = 0;
+  const depth = (l: string): number => l.length - l.trimStart().length;
+  const skip = (): void => { while (i < lines.length && /^\s*(?:#.*)?$/.test(lines[i]!)) i++; };
+  const dash = (l: string): boolean => /^\s*-(?:\s|$)/.test(l);
+  const scalar = (v: string): string => /^"(.*)"\s*(?:#.*)?$/.exec(v)?.[1] ?? /^'(.*)'\s*(?:#.*)?$/.exec(v)?.[1]?.replace(/''/g, "'") ?? v.replace(/\s+#.*$/, "");
+  const node = (min: number): Yaml => {
+    skip();
+    if (i >= lines.length || depth(lines[i]!) < min) return "";
+    const at = depth(lines[i]!), list: Yaml[] = [], map: { [k: string]: Yaml } = Object.create(null), isList = dash(lines[i]!);
+    for (skip(); i < lines.length && depth(lines[i]!) >= at; skip()) {
+      const line = lines[i]!;
+      if (depth(line) > at) { i++; continue; }
+      if (isList) {
+        if (!dash(line)) break;
+        const rest = line.slice(at + 1);
+        if (rest.trim() === "") { i++; list.push(node(at + 1)); }
+        else if (/^\s*[^\s"'#-][^:]*:(?:\s|$)/.test(rest)) { lines[i] = " ".repeat(at + 1) + rest; list.push(node(at + 1)); }
+        else { list.push(scalar(rest.trim())); i++; }
+        continue;
+      }
+      if (dash(line)) break;
+      const m = /^\s*("[^"]*"|'[^']*'|[^\s:#][^:]*?)\s*:(?:\s+(.*))?$/.exec(line);
+      i++;
+      if (!m) continue;
+      const key = scalar(m[1]!), v = (m[2] ?? "").trim();
+      if (/^[|>][+-]?\d*\s*(?:#.*)?$/.test(v)) {
+        const body: string[] = [];
+        while (i < lines.length && (lines[i]!.trim() === "" || depth(lines[i]!) > at)) body.push(lines[i++]!);
+        const cut = Math.min(...body.filter((l) => l.trim() !== "").map(depth));
+        map[key] = body.map((l) => l.slice(cut)).join(v.startsWith(">") ? " " : "\n").trim();
+      } else if (v === "" || v.startsWith("#")) {
+        skip();
+        map[key] = node(i < lines.length && depth(lines[i]!) === at && dash(lines[i]!) ? at : at + 1);
+      } else {
+        const more = [scalar(v)];
+        for (skip(); i < lines.length && depth(lines[i]!) > at; skip()) more.push(scalar(lines[i++]!.trim()));
+        map[key] = more.join(" ");
+      }
+    }
+    return isList ? list : map;
+  };
+  return node(0);
+}
+const yamlMap = (v: Yaml | undefined): { [k: string]: Yaml } => (typeof v === "object" && !Array.isArray(v) ? v : {});
+/** Variables a CI file never sets in the sandbox: they decide which program or code runs. */
+const REFUSED_ENV = /^(?:PATH|HOME|CI|NODE_OPTIONS|BASH_ENV|ENV|PYTHON.*|LD_.*|GO.*|COREPACK_.*|npm_config_.*|pnpm_config_.*|LOKI_.*)$/;
+/** The setup of the BASE commit's CI: in the first workflow (by name) with a test step, the `run:` steps before it. Null when there is none. Nothing comes from the host's environment. */
+export function ciSetup(baseDir: string): CiSetup | null {
+  const dir = join(baseDir, ".github/workflows");
+  for (const name of listDir(dir).filter((n) => /\.ya?ml$/.test(n)).sort()) {
+    let root: { [k: string]: Yaml };
+    try { root = yamlMap(readYaml(readFileSync(join(dir, name), "utf8"))); } catch { continue; }
+    for (const [job, body] of Object.entries(yamlMap(root["jobs"]))) {
+      const j = yamlMap(body), list = j["steps"], steps = Array.isArray(list) ? list.map(yamlMap) : [];
+      const test = steps.findIndex((s) => typeof s["run"] === "string" && /test|jest|spec/i.test(s["run"]));
+      if (test < 0) continue;
+      const out: CiSetup = { file: `.github/workflows/${name}`, job, steps: [], env: [], left_out: [], services: Object.keys(yamlMap(j["services"])) };
+      const env = new Map<string, string>();
+      for (const from of [root, j, ...steps.slice(0, test + 1)]) for (const [k, v] of Object.entries(yamlMap(from["env"]))) {
+        if (!/^[A-Za-z_]\w*$/.test(k) || REFUSED_ENV.test(k)) out.left_out.push(`env ${k}`);
+        else env.set(k, typeof v === "string" && /^[A-Za-z0-9._/:-]*$/.test(v) ? v : "loki-stand-in");
+      }
+      out.env = [...env].map(([k, v]) => `${k}=${v}`);
+      for (const s of steps.slice(0, test)) {
+        const run = s["run"], wd = s["working-directory"] ?? yamlMap(yamlMap(j["defaults"])["run"])["working-directory"];
+        const plain = wd === undefined || (typeof wd === "string" && /^[\w.][\w./-]*$/.test(wd));
+        if (typeof run !== "string" || s["if"] !== undefined || run.includes("${{") || !plain) out.left_out.push(typeof s["uses"] === "string" ? `uses ${s["uses"]}` : typeof run === "string" ? run : "a step");
+        else out.steps.push(typeof wd === "string" ? `cd ${wd} && ${run}` : run);
+      }
+      return out;
+    }
+  }
+  return null;
+}
 export type VprKind = "node" | "python" | "go";
 export interface VerifyPrDeps {
   prMeta: (ref: PrRef) => PrMeta;
@@ -156,6 +240,8 @@ export interface LabelV2Reading {
   /** Tests the base commit already has, unchanged by the pull request, that failed three times there on one assertion and passed three times here. */
   base_tests: string[];
   runs: number;
+  /** Whether the base tests that count were also run once with the test files in another order. */
+  order: "measured" | "not measured";
   reasons: string[];
 }
 export interface VerifyPrResult {
@@ -212,6 +298,8 @@ export interface VerifyPrResult {
   /** Seconds per step: checkout, image, install, base, head, suites, total. */
   durations?: Record<string, number>;
 }
+/** The checks the result was judged by pass on the change: VERIFIED or TESTED. Read here, by the module that makes the result. */
+export const passedChecks = (r: VerifyPrResult): boolean => r.verdict === "VERIFIED" || r.verdict === "TESTED";
 
 type Shown = Pick<VerifyPrResult, "firstError" | "firstErrorTest" | "notInstalled" | "removedName">;
 /** The line above the first error in the check: whose text it is, and which test printed it or that this is not known. */
@@ -490,14 +578,17 @@ export function defaultSandbox(dir: string, cmd: string, env: NodeJS.ProcessEnv 
   const reportPath = `/work/.loki-vpr-${randomBytes(16).toString("hex")}`;
   try {
     const r = spawnSync("bash", [join(REPO_ROOT, "scripts/verify-pr-sandbox.sh"), "--repo", dir, "--out", out, "--cmd", (reporting ? cmd.split(REPORT_TOKEN).join(reportPath) : cmd).split(HITS_TOKEN).join(""), "--image", image, "--timeout", String(opts.timeout ?? vprTimeout(env)), "--max-output", "1048576", // the most the script allows; it keeps the start, and the first error needs the end
-      ...(reporting ? ["--report", reportPath] : []), ...(hitting ? ["--hits"] : []), ...(opts.deps ? ["--deps", opts.deps] : []), ...(opts.install ? ["--install"] : [])], { env: tokenFreeEnv(env), encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
+      ...(reporting ? ["--report", reportPath] : []), ...(hitting ? ["--hits"] : []), ...(opts.deps ? ["--deps", opts.deps] : []), ...(opts.install ? ["--install"] : []),
+      ...(opts.setup ? ["--git", ...opts.setup.steps.flatMap((s) => ["--setup-step", s]), ...opts.setup.env.flatMap((e) => ["--env", e])] : [])], { env: tokenFreeEnv(env), encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
     const res = join(out, "result.json");
     if (!existsSync(res)) return { status: r.status === 3 ? "BLOCKED" : "ERROR", exit_code: null, detail: (r.stderr ?? "").trim().slice(0, 200) || `runner rc ${r.status}` };
     const j = JSON.parse(readFileSync(res, "utf8")) as { status?: string; exit_code?: number | null; detail?: string; output_truncated?: boolean };
     const st = j.status === "COMPLETED" || j.status === "TIMEOUT" || j.status === "BLOCKED" ? j.status : "ERROR";
     const outFile = join(out, "output.txt");
     const repFile = join(out, "report.txt"), hitFile = join(out, "hits.txt");
-    return { status: st, exit_code: typeof j.exit_code === "number" ? j.exit_code : null, detail: j.detail, output: existsSync(outFile) ? readFileSync(outFile, "utf8") : "", truncated: j.output_truncated === true, report: existsSync(repFile) ? readFileSync(repFile, "utf8") : undefined, hits: existsSync(hitFile) ? readFileSync(hitFile, "utf8") : undefined };
+    const setupFile = join(out, "setup.txt"), did = existsSync(setupFile) ? readFileSync(setupFile, "utf8").split("\n") : null;
+    const setup = did ? { failed: did.flatMap((l) => { const m = /^S (\d+) (\d+)$/.exec(l); return m && m[2] !== "0" ? [Number(m[1])] : []; }), made: did.filter((l) => l.startsWith("M ")).map((l) => l.slice(2)) } : undefined;
+    return { ...(setup ? { setup } : {}), status: st, exit_code: typeof j.exit_code === "number" ? j.exit_code : null, detail: j.detail, output: existsSync(outFile) ? readFileSync(outFile, "utf8") : "", truncated: j.output_truncated === true, report: existsSync(repFile) ? readFileSync(repFile, "utf8") : undefined, hits: existsSync(hitFile) ? readFileSync(hitFile, "utf8") : undefined };
   } catch (e) {
     return { status: "ERROR", exit_code: null, detail: String(e).slice(0, 200) };
   } finally {
@@ -1063,8 +1154,10 @@ function placeFences(fences: readonly TestFence[], trees: readonly string[]): st
 }
 
 export function judgePr(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPrResult {
-  const t0 = Date.now(), later: Later = {}, v1 = judgePrSteps(ref, deps, workDir, later);
-  const measured = deps.labelV2 ? { ...v1, label_v2: later.baseTests?.(v1) ?? notMeasured(v1, "the pull request could not be run, so nothing was measured") } : v1;
+  const t0 = Date.now(), later: Later = {}, got = judgePrSteps(ref, deps, workDir, later), bad = later.spoiled;
+  const v1: VerifyPrResult = bad === undefined ? got : { ...got, verdict: "NOT PROVEN", blocked: true, failed: undefined, proof: undefined, reasons: [bad, ...got.reasons.filter((x) => x !== bad)] };
+  const read = deps.labelV2 ? later.baseTests?.(v1) ?? notMeasured(v1, "the pull request could not be run, so nothing was measured") : undefined;
+  const measured: VerifyPrResult = read ? { ...v1, label_v2: later.spoiled === undefined ? read : { ...read, label: "NOT PROVEN", reasons: [later.spoiled, ...read.reasons] } } : v1;
   const r = heldByFinding(voidIfMoved(measured, deps), deps, later.author ?? null);
   return { ...r, durations: { ...r.durations, total_s: Math.round((Date.now() - t0) / 100) / 10 } };
 }
@@ -1072,12 +1165,14 @@ export function judgePr(ref: PrRef, deps: VerifyPrDeps, workDir: string): Verify
 /** The route through the base commit's tests, set by judgePrSteps once both trees can be run. */
 interface Later {
   baseTests?: (v1: VerifyPrResult) => LabelV2Reading;
+  /** Set when a CI setup step wrote a file the tests load: that run, and the reading it belongs to, do not count. */
+  spoiled?: string;
   /** Who opened the pull request. */
   author?: string;
 }
 const BASE_ROUTE_RUNS = 3;
 const BASE_ROUTE_FILES = 20;
-const notMeasured = (v1: VerifyPrResult, why: string): LabelV2Reading => ({ label_definition_version: 2, report_only: true, label: v1.verdict === "VERIFIED" ? "TESTED" : v1.verdict, base_tests: [], runs: 0, reasons: [why] });
+const notMeasured = (v1: VerifyPrResult, why: string): LabelV2Reading => ({ label_definition_version: 2, report_only: true, label: v1.verdict === "VERIFIED" ? "TESTED" : v1.verdict, base_tests: [], runs: 0, order: "not measured", reasons: [why] });
 /** #889: a VERIFIED or TESTED result is for one head and one target. When either moved while the checks ran, or cannot be read again, the result is void. */
 function voidIfMoved(res: VerifyPrResult, deps: VerifyPrDeps): VerifyPrResult {
   if ((res.verdict === "NOT PROVEN" && res.label_v2?.label !== "VERIFIED") || !res.merge) return res;
@@ -1156,6 +1251,28 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
   const co = timed("checkout_s", () => deps.checkout(ref, meta, workDir));
   const links = [...new Set([co.baseDir, co.headDir, ...(co.merge.state === "clean" ? [co.merge.dir] : [])].flatMap(treeSymlinks).filter((l) => l.escapes).map((l) => l.path))];
   if (links.length > 0) return { ...np(`sandbox blocked: the tree has symlinks that point outside it, which Loki does not copy or run: ${links.slice(0, 5).join(", ")}`), blocked: true };
+  // CI SETUP: the base commit's own steps run in the sandbox before every command; every run of this function goes through `box`.
+  const setup = ciSetup(co.baseDir);
+  let told = false;
+  const tellSetup = (s: CiSetup, failed: readonly number[]): void => {
+    if (s.steps.length > 0 || failed.length > 0) res.notes.push(`CI setup: ran ${s.steps.length} step(s) that ${s.file} (job ${cleanLine(s.job)}) lists before its tests${failed.length ? `; ${failed.length} failed and the run went on: ${few(failed.map((k) => (k === 0 ? "putting a git repository around the tree" : cleanLine(s.steps[k - 1] ?? "a step"))))}` : ""}`);
+    const skipped = s.left_out.filter((x) => !x.startsWith("env ")).length, names = s.env.filter((e) => e.endsWith("=loki-stand-in")).map((e) => e.slice(0, e.indexOf("=")));
+    const parts = [
+      skipped ? `CI setup left out: ${skipped} step(s) that call an action, have a condition or need a value Loki does not have` : "",
+      s.services.length ? `Service containers are not started: ${few(s.services.map(cleanLine))}` : "",
+      names.length ? `Stand-in values for: ${few(names)}` : "",
+    ].filter(Boolean);
+    if (parts.length) res.notes.push(parts.join(". "));
+  };
+  const box = (dir: string, cmd: string, opts: SandboxOpts): SandboxResult => {
+    const r: SetupResult = deps.sandbox(dir, cmd, setup ? { ...opts, setup } : opts);
+    if (!r.setup) return r;
+    if (setup && !told) { told = true; tellSetup(setup, r.setup.failed); }
+    const wrote = r.setup.made.find((p) => isProofSidePath(p) || isTestFile(p) || ALWAYS_CONFIG.test(p) || RUNNER_CONFIGS.some((s) => !s.shared && s.re.test(p)));
+    if (wrote === undefined) return r;
+    later.spoiled = `a CI setup step wrote a file the tests load, so this run does not count: ${cleanLine(wrote)}`;
+    return { status: "ERROR", exit_code: null, detail: later.spoiled };
+  };
   // MERGE RESULT (#889): a label holds for the head and for its merge with the target as it is now, never for the head alone.
   const target = meta.targetSha ?? meta.baseSha;
   const merged = co.merge;
@@ -1220,7 +1337,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
       mkdirSync(dirname(join(dir, s.path)), { recursive: true });
       writeFileSync(join(dir, s.path), s.text, "latin1");
     }
-    return timed("base_s", () => deps.sandbox(dir, cmd, { image, deps: depsDir }));
+    return timed("base_s", () => box(dir, cmd, { image, deps: depsDir }));
   };
   const noteFailures = (rows: readonly BaseFailure[]): void => { if (rows.length > 0) res.failBefore = [...(res.failBefore ?? []), ...rows]; };
   /** Every existing test file the pull request edits, as the base commit has it, run on the pull request's code. A test that passes on the base commit and
@@ -1235,9 +1352,9 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     for (const g of ownTestGroups(co.baseDir, tree, edited).groups) {
       const rc = reportedCheck(g.cmd);
       if ("reason" in rc) continue;
-      const now = timed("head_s", () => deps.sandbox(tree, rc.cmd, { image: prep.image, deps: prep.head }));
+      const now = timed("head_s", () => box(tree, rc.cmd, { image: prep.image, deps: prep.head }));
       if (now.status === "COMPLETED" && now.exit_code === 0) continue;
-      const before = timed("base_s", () => deps.sandbox(co.baseDir, rc.cmd, { image: prep.image, deps: prep.base }));
+      const before = timed("base_s", () => box(co.baseDir, rc.cmd, { image: prep.image, deps: prep.base }));
       const passed = parseReport(before.report)?.passed ?? new Set<string>();
       const failures = parseReport(now.report)?.failures ?? [];
       const own = failures.filter((f) => (f.load ? passed.size > 0 : passed.has(f.id)));
@@ -1273,10 +1390,10 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     }
     for (const s of ps.suites) {
       const rep = ps.reported?.[s];
-      const r = timed("suites_s", () => deps.sandbox(at.dir, rep ?? s, { image: prep.image, deps: at.deps }));
+      const r = timed("suites_s", () => box(at.dir, rep ?? s, { image: prep.image, deps: at.deps }));
       if (r.status === "BLOCKED") return { ...np(`sandbox blocked on package suite: ${s}`), blocked: true };
       if (r.status === "COMPLETED" && r.exit_code === 0) { res.notes.push(`package suite passed on the pull request: ${s}`); continue; }
-      const onBase = (): SandboxResult => timed("suites_s", () => deps.sandbox(co.baseDir, rep ?? s, { image: prep.image, deps: prep.base }));
+      const onBase = (): SandboxResult => timed("suites_s", () => box(co.baseDir, rep ?? s, { image: prep.image, deps: prep.base }));
       let b: SandboxResult | null = null;
       if (unjudged) {
         b = onBase();
@@ -1309,7 +1426,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     const got = timed("install_s", () => deps.install(dir, "head", [...new Set([...mine, ...fenced])], prep.kind, prep.image, workDir, co.baseDir));
     if ("blocked" in got) return { ...np(`sandbox blocked on the merge result: ${got.blocked}`), blocked: true };
     for (const cmd of cmds) {
-      const r = timed("merge_s", () => deps.sandbox(dir, cmd, { image: prep.image, deps: got.deps }));
+      const r = timed("merge_s", () => box(dir, cmd, { image: prep.image, deps: got.deps }));
       if (r.status === "BLOCKED") return { ...np(`sandbox blocked on the merge result: ${r.detail ?? "unavailable"}`), blocked: true };
       if (r.status === "COMPLETED" && r.exit_code === 0 && reportShowsPass(r.report)) continue;
       const bad = (parseReport(r.report)?.failures ?? []).map((f) => testCode(f.id));
@@ -1350,8 +1467,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     for (const g of own.groups) {
       const rc = reportedCheck(g.cmd);
       if ("reason" in rc) return np(rc.reason);
-      const base = timed("base_s", () => deps.sandbox(overlay, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: cfg.length > 0 ? prep.head : prep.base })); // with the head's test setup go the head's dependencies, so a base failure comes from the source alone
-      const head = timed("head_s", () => deps.sandbox(co.headDir, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: prep.head }));
+      const base = timed("base_s", () => box(overlay, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: cfg.length > 0 ? prep.head : prep.base })); // with the head's test setup go the head's dependencies, so a base failure comes from the source alone
+      const head = timed("head_s", () => box(co.headDir, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: prep.head }));
       const lh = loadHit(!!rc.boot, head, mine);
       for (const f of lh.hit ?? []) bootHit.add(f);
       const baseDeps = cfg.length > 0 ? prep.head : prep.base;
@@ -1376,9 +1493,10 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
    *  issue's check's: base test files, base dependencies, no protected file, no link, green suites and a green merge. */
   later.baseTests = (v1) => {
     const said = res.notes.length;
+    let order: LabelV2Reading["order"] = "not measured";
     const read = (label: LabelV2Reading["label"], base_tests: string[], reasons: string[]): LabelV2Reading => {
       res.notes.length = said; // the notes are version 1's
-      return { label_definition_version: 2, report_only: true, label, base_tests, runs: BASE_ROUTE_RUNS, reasons };
+      return { label_definition_version: 2, report_only: true, label, base_tests, runs: BASE_ROUTE_RUNS, order, reasons };
     };
     const least = v1.verdict === "VERIFIED" ? "TESTED" : v1.verdict;
     if (v1.blocked || (v1.verdict === "NOT PROVEN" && !v1.noProof)) return read(v1.verdict, [], [v1.reasons.at(-1) ?? "the checks did not hold"]);
@@ -1391,16 +1509,32 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     const tree = reverted.length > 0 ? treeWith(co.headDir, co.baseDir, reverted, join(workDir, "head-base-route")) : co.headDir;
     const stems = new Set(mine.filter((f) => !isProofSidePath(f)).map((f) => basename(f).replace(/\.[^.]+$/, "")));
     const near = listTests(co.baseDir).filter((f) => !diff.includes(f) && (stems.has(coveredStem(f)) || [...referencedBasenames(sideText(co.baseDir)(f) ?? "")].some((b) => stems.has(b)))).slice(0, BASE_ROUTE_FILES);
-    const cmds = v1.verdict === "VERIFIED" ? v1.checks : ownTestGroups(co.baseDir, tree, near).groups.map((g) => g.cmd);
+    const groups = v1.verdict === "VERIFIED" ? [] : ownTestGroups(co.baseDir, tree, near).groups;
+    const cmds = v1.verdict === "VERIFIED" ? v1.checks : groups.map((g) => g.cmd);
     if (cmds.length === 0) return read(least, [], ["no test of the base commit reads the code this pull request changes"]);
+    // ORDER: a test that counts gives the same result once more with its files in another order, from a fixed seed. It only takes tests away.
+    const mixed = ownTestGroups(co.baseDir, tree, shuffled(near, `${meta.baseSha}/${meta.headSha}`)).groups, back = ownTestGroups(co.baseDir, tree, [...near].reverse()).groups;
+    const otherOrder = (cmd: string): { cmd: string } | { why: string } => {
+      const g = groups.find((x) => x.cmd === cmd);
+      if (!g) return { why: "the order of the issue's check cannot be changed" };
+      if (g.files.length < 2) return { why: "the tests are in one file" };
+      if (g.runner === "jest") return { why: "Jest picks the order of the test files" };
+      const like = (x: OwnTestGroup): boolean => x.dir === g.dir && x.runner === g.runner;
+      let o = mixed.find(like);
+      if (!o || o.files.join("\0") === g.files.join("\0")) o = back.find(like);
+      if (!o) return { why: "the order of the test files cannot be changed" };
+      // vitest orders files by its own sequencer, not by the command line, so it is asked to shuffle
+      return { cmd: g.runner === "vitest" ? `${o.cmd} --sequence.shuffle --sequence.seed=${parseInt(meta.headSha.slice(0, 6), 16) || 1}` : o.cmd };
+    };
     const shown: string[] = [];
     const ran: string[] = [];
-    let unsteady = 0;
+    let unsteady = 0, moved = 0, mixedRuns = 0;
+    const unread = new Set<string>();
     for (const cmd of cmds) {
       const rc = reportedCheck(cmd);
       if ("reason" in rc) continue;
-      const failsThere = (): Map<string, string> => new Map((parseReport(timed("base_s", () => deps.sandbox(co.baseDir, rc.cmd, { image: prep.image, deps: prep.base })).report)?.failures ?? []).filter((f) => !f.load && failureClassOf(f.message) === "assertion").map((f) => [f.id, failureLines(f.message).join("\n")]));
-      const passesHere = (): Set<string> => parseReport(timed("head_s", () => deps.sandbox(tree, rc.boot ? rc.boot(rc.cmd) : rc.cmd, { image: prep.image, deps: prep.base })).report)?.passed ?? new Set<string>();
+      const failsThere = (by = rc): Map<string, string> => new Map((parseReport(timed("base_s", () => box(co.baseDir, by.cmd, { image: prep.image, deps: prep.base })).report)?.failures ?? []).filter((f) => !f.load && failureClassOf(f.message) === "assertion").map((f) => [f.id, failureLines(f.message).join("\n")]));
+      const passesHere = (by = rc): Set<string> => parseReport(timed("head_s", () => box(tree, by.boot ? by.boot(by.cmd) : by.cmd, { image: prep.image, deps: prep.base })).report)?.passed ?? new Set<string>();
       const first = failsThere();
       const now = first.size > 0 ? passesHere() : new Set<string>();
       const turned = [...first.keys()].filter((id) => now.has(id));
@@ -1409,15 +1543,31 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
       const again = Array.from({ length: BASE_ROUTE_RUNS - 1 }, () => ({ there: failsThere(), here: passesHere() }));
       const steady = turned.filter((id) => again.every((r) => r.there.get(id) === first.get(id) && r.here.has(id)));
       unsteady += turned.length - steady.length;
-      shown.push(...steady);
+      if (steady.length === 0) continue;
+      const other = otherOrder(cmd), oc = "cmd" in other ? reportedCheck(other.cmd) : null;
+      if (!oc || "reason" in oc) {
+        unread.add("why" in other ? other.why : "the other order is not a check Loki can read");
+        shown.push(...steady);
+        continue;
+      }
+      const there = failsThere(oc), here = passesHere(oc);
+      const held = steady.filter((id) => there.get(id) === first.get(id) && here.has(id));
+      moved += steady.length - held.length;
+      mixedRuns++;
+      shown.push(...held);
     }
-    const flaky = unsteady > 0 ? [`${unsteady} test(s) gave another result or another message in one of ${BASE_ROUTE_RUNS} runs and do not count`] : [];
+    if (mixedRuns > 0 && unread.size === 0) order = "measured";
+    const flaky = [
+      ...(unsteady > 0 ? [`${unsteady} test(s) gave another result or another message in one of ${BASE_ROUTE_RUNS} runs and do not count`] : []),
+      ...(moved > 0 ? [`${moved} test(s) changed result when the order changed and do not count`] : []),
+      ...[...unread].map((w) => `order not measured: ${w}`),
+    ];
     if (shown.length === 0) return read(least, [], [...flaky, "no test of the base commit fails there and passes on the pull request"]);
     const suites = (v1.verdict === "NOT PROVEN" || v1.suiteUnjudged ? runSuites(prep) : null) ?? mergeCheck(prep, ran, reverted);
     if (suites) return read(least === "NOT PROVEN" ? "NOT PROVEN" : "TESTED", shown, [suites.reasons.at(-1) ?? "a package suite does not hold"]);
     const intended = intendedChange(prep);
     if (intended) return read(least === "NOT PROVEN" ? "NOT PROVEN" : "TESTED", shown, [intended]);
-    return read(label("VERIFIED", shown.map((id): Candidate => ({ id, reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null })), "NOT PROVEN"), shown, [...flaky, `${shown.length} test(s) the base commit already has fail there ${BASE_ROUTE_RUNS} times and pass on the pull request ${BASE_ROUTE_RUNS} times: ${few(shown.map(testCode))}`]);
+    return read(label("VERIFIED", shown.map((id): Candidate => ({ id, reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null })), "NOT PROVEN"), shown, [...flaky, `${shown.length} test(s) the base commit already has fail there ${BASE_ROUTE_RUNS} times and pass on the pull request ${BASE_ROUTE_RUNS} times: ${few(shown.map(testCode))}${order === "measured" && moved === 0 ? "; one more run with the test files in another order gave the same results" : ""}`]);
   };
 
   if (why !== null) return ownTestsPath(`no trusted issue check: ${why}`);
@@ -1451,7 +1601,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
   if (old.length > 0) res.notes.push(`the pull request's branch is behind its base commit, so the linked issue's check took the base commit's version of ${few(old)}`);
   const proofs: ProofBlock[] = [];
   for (const c of res.checks) {
-    const cmd = reported.get(c)!, base = timed("base_s", () => deps.sandbox(co.baseDir, cmd, { image: prep.image, deps: prep.base })), head = timed("head_s", () => deps.sandbox(checkHead, cmd, { image: prep.image, deps: prep.base }));
+    const cmd = reported.get(c)!, base = timed("base_s", () => box(co.baseDir, cmd, { image: prep.image, deps: prep.base })), head = timed("head_s", () => box(checkHead, cmd, { image: prep.image, deps: prep.base }));
     const lh = loadHit(booted.has(c), head, kept);
     if (lh.stop) return np(lh.stop);
     const red = base.status === "COMPLETED" && base.exit_code !== 0 && head.status === "COMPLETED" && head.exit_code === 0;
@@ -1462,7 +1612,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     if (!o.ok && o.onlyNew) return ownTestsPath(`no independent check: ${o.reason}`, true);
     if (!o.ok && !o.blocked && base.status === "COMPLETED" && base.exit_code !== 0 && reverted.length > 0) {
       // Does it pass with the pull request's own files and dependencies? Then it is the pull request's proof; if not, the trusted check failed.
-      const whole = timed("head_s", () => deps.sandbox(co.headDir, cmd, { image: prep.image, deps: prep.head })), w = judgeF2p(c, base, whole);
+      const whole = timed("head_s", () => box(co.headDir, cmd, { image: prep.image, deps: prep.head })), w = judgeF2p(c, base, whole);
       if (w.ok || (whole.status === "COMPLETED" && whole.exit_code === 0 && reportShowsPass(whole.report))) return ownTestsPath(`no independent check: the linked issue's check passes only with ${[...(tests.length ? [`test-side files the pull request adds or changes (${few(tests)})`] : []), ...(depFiles.length ? [`package manifests or dependencies it changes (${few(depFiles)})`] : []), ...(old.length ? [`the older files of a branch that is behind its base commit (${few(old)}; update the branch)`] : [])].join(" and ")}, so ${tests.length + depFiles.length > 0 ? "it is the pull request's own proof" : "it does not hold with the base commit's files"}: ${c}`, true);
       return withError({ ...np(w.reason), blocked: w.blocked }, whole);
     }
@@ -2051,6 +2201,10 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     writeFileSync(join(outDir, "loki-receipt-status.json"), `${JSON.stringify(status)}\n`);
     out(`Loki verify: ${run.conclusion} (${run.output.title})\n`);
     if (post) { if (run.head_sha) postCheckRun(res.pr, run, env, err); else err("loki verify-pr: warning: the result names no head commit, so no check was posted\n"); }
+    if (post && run.head_sha && proofOnPrOn(env)) {
+      const p = await publishProof({ repoDir: process.cwd(), prUrl: `https://${res.pr.host ?? GITHUB}/${res.pr.repo}/pull/${res.pr.number}`, headSha: run.head_sha, folder: { dir: outDir, files: ["loki-verify-summary.md"], pictures: 0, left: [] }, runId: "", env });
+      if (p.warning) err(`loki verify-pr: warning: ${p.warning}\n`);
+    }
     if (short) return (err(`loki verify-pr: VERIFIED is required and the result is ${res.verdict}${res.verdict === "VERIFIED" && res.limit !== undefined ? `, but ${res.limit}` : ""}\n`), 1);
     return 0;
   }

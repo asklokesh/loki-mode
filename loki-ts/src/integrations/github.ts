@@ -199,8 +199,10 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       const r = await gh(["pr", "checks", a.change, "--repo", t.slug, "--json", "name,bucket"], t.env); // exits 8 while checks are pending and 1 when one failed; the list is still printed
       let rows: unknown; try { rows = JSON.parse(r.stdout.slice(0, 500_000)); } catch { rows = null; }
       if (!Array.isArray(rows)) return /no checks reported/i.test(r.stderr) ? { ok: true, value: { state: "none" } } : { ok: false, reason: `the checks of this pull request could not be read from GitHub (gh exit ${r.code})`, retryable: true, unsure: true };
-      const b = (rows as { name?: unknown; bucket?: unknown }[]).filter((x) => a.ignore === undefined || x.name !== a.ignore).map((x) => String(x.bucket ?? "").toLowerCase());
-      return { ok: true, value: { state: b.length === 0 ? "none" : b.some((x) => x === "fail" || x === "cancel") ? "red" : b.some((x) => x === "pending") ? "pending" : "green" } };
+      const seen = (rows as { name?: unknown; bucket?: unknown }[]).filter((x) => a.ignore === undefined || x.name !== a.ignore).map((x) => ({ name: text(x.name, 200), bucket: String(x.bucket ?? "").toLowerCase() }));
+      const red = seen.filter((x) => x.bucket === "fail" || x.bucket === "cancel").map((x) => x.name);
+      const running = seen.filter((x) => x.bucket === "pending").map((x) => x.name);
+      return { ok: true, value: { state: seen.length === 0 ? "none" : red.length ? "red" : running.length ? "pending" : "green", red, running } };
     },
     async reviews(a) {
       const t = target(a); if ("err" in t) return fail(t.err);

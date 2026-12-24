@@ -142,8 +142,9 @@ enterprise:
     (secrets.existingSecret with secrets.controlTokenFromExistingSecret=true),
     never from a value: secrets.controlToken and the provider key values must
     be empty, so no token or key is ever in the rendered manifests;
-  - the SQLite store is persisted (persistence.controlDb.enabled=true) and has
-    exactly one writer (controlplane.replicas=1);
+  - without controlplane.database.existingSecret, the SQLite store is persisted
+    (persistence.controlDb.enabled=true) and has exactly one writer
+    (controlplane.replicas=1);
   - no Ingress (ingress.enabled=false): exposure is the operator's decision;
   - the store directory (dir of config.controlDb) is not also one of
     controlplane.writableDirs (two volumes on one path; no override);
@@ -196,11 +197,13 @@ airgap (on top of enterprise):
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if not (include "autonomi.controlDbSecret" .) }}
 {{- if not .Values.persistence.controlDb.enabled }}
 {{- fail "profile: persistence.controlDb.enabled must be true. Without it the Control Plane SQLite store lives in the pod filesystem and is lost on every restart." }}
 {{- end }}
 {{- if ne (int .Values.controlplane.replicas) 1 }}
-{{- fail (printf "profile: controlplane.replicas must be 1, got %d. The Control Plane store is one SQLite file with a single writer; a second replica cannot share it. High availability is not built." (int .Values.controlplane.replicas)) }}
+{{- fail (printf "profile: controlplane.replicas must be 1, got %d. The Control Plane store is one SQLite file with a single writer; a second replica cannot share it. More than one needs controlplane.database.existingSecret." (int .Values.controlplane.replicas)) }}
+{{- end }}
 {{- end }}
 {{- if .Values.ingress.enabled }}
 {{- fail "profile: ingress.enabled must be false. The profile renders no Ingress; expose the Service through your own gateway and add it to security.networkPolicy.ingressFrom." }}
@@ -320,14 +323,33 @@ multiple templates is harmless (the first failing one stops the render).
 {{- end }}
 
 {{/*
+Name of the Secret that holds LOKI_CONTROL_DB (a postgres:// address), or empty
+for the SQLite file.
+*/}}
+{{- define "autonomi.controlDbSecret" -}}
+{{- include "autonomi.str" (list .Values "controlplane" "database" "existingSecret") -}}
+{{- end }}
+
+{{/*
 Control-plane preflight, included once by the control-plane Deployment: more
-than one replica is refused in every configuration (see the comment inside).
+than one replica needs the database Secret, and the database address is never
+a plain value (see the comments inside).
 */}}
 {{- define "autonomi.controlplane.preflight" -}}
-{{- /* #835: every Hub replica opens its own SQLite store (on the persisted volume, or in its own pod filesystem when persistence is off), so
-  two replicas are two Hubs with different data behind one Service. Refused whatever the profile or the volume settings. */}}
-{{- if gt (int .Values.controlplane.replicas) 1 }}
-{{- fail (printf "controlplane.replicas=%d: the Control Plane stores its data in one SQLite file with a single writer, so it runs exactly one replica; a second replica would be a second Hub with its own data. Set controlplane.replicas=1. High availability is not built." (int .Values.controlplane.replicas)) }}
+{{- /* #835: without a database every Hub replica opens its own SQLite store (on the persisted volume, or in its own pod filesystem when
+  persistence is off), so two replicas are two Hubs with different data behind one Service. Refused whatever the profile or the volume settings. */}}
+{{- if and (gt (int .Values.controlplane.replicas) 1) (not (include "autonomi.controlDbSecret" .)) }}
+{{- fail (printf "controlplane.replicas above 1 needs controlplane.database.existingSecret: a SQLite file has one writer. Got controlplane.replicas=%d and no database Secret: each replica would open its own SQLite file with a single writer, so it would be a second Hub with its own data. Set controlplane.replicas=1, or create the Secret (kubectl create secret generic loki-hub-db --from-literal=LOKI_CONTROL_DB='postgres://user:password@host/database') and set controlplane.database.existingSecret=loki-hub-db." (int .Values.controlplane.replicas)) }}
+{{- end }}
+{{- if regexMatch "(?i)^\\s*postgres(ql)?://" (toString .Values.config.controlDb) }}
+{{- fail "config.controlDb holds a database address as a plain value, which would put it in the rendered manifests and the Helm release record. Put it in a Secret under the key LOKI_CONTROL_DB and set controlplane.database.existingSecret to the Secret's name." }}
+{{- end }}
+{{- if kindIs "slice" .Values.controlplane.extraEnv }}
+{{- range $e := .Values.controlplane.extraEnv }}
+{{- if and (kindIs "map" $e) (eq (toString (get $e "name")) "LOKI_CONTROL_DB") }}
+{{- fail "controlplane.extraEnv sets LOKI_CONTROL_DB, which the chart sets itself. For a database set controlplane.database.existingSecret; for a SQLite file set config.controlDb." }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 

@@ -622,6 +622,39 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     left(theirs, GOAL); const its = pull(9, { body: "no issue here" }); eq((await start(k, GOAL, [its]))[0], "on 9", "a goal's own pull request"); left("e10-20261201T000005Z-cccc", `${GOAL}\n\n## ${wk.CONTINUE_HEAD}\nmore`); const twice = await start(k, GOAL, [its]); eq([twice[0], twice[1].includes("so far: 2 runs")], ["on 9", true], `the run that went on is the same goal's: ${twice[1]}`);
     eq([(await start(k, GOAL, [], "merged"))[0], (await start(k, "Another goal", [its]))[0]], ["start", "start"], "merged since, or other words: new work"); const fork = await start(k, GOAL, [pull(9, { headRepositoryOwner: { login: "someone" }, body: "" })]); eq([fork[0], fork[1].includes("second pull request")], [2, true], `from a fork: ${fork[1]}`);
     eq([...ir.coveredIssues(slug, [{ headRefName: "loki/x", body: "rewritten", title: "Add paging (#12)" }, { headRefName: "feature/x", title: "y (#13)" }])], [12], "Loki's title names the issue when a person rewrote the text");
+    // One pull request per issue. Planted defects: the skip branch back; lastTryHolds always false; closeOlderOn always true; partLink writing a `#` in its suffix.
+    eq([...ir.coveringPr(slug, [{ number: 7, headRefName: "loki/x", body: `Refs ${slug}#12 (part 2 of 5)` }])], [[12, 7]], "a part's line still covers its issue");
+    let out = "", json = "";
+    const rows = JSON.stringify([12, 13].map((number) => ({ number, title: "t", body: "b", labels: [] }))), open = JSON.stringify([{ number: 7, headRefName: "loki/x", body: `Closes ${slug}#12` }]);
+    const deps = { repoDir: d, lokiDir: join(T, "ca10-mass"), gh: (g: readonly string[]) => ({ rc: 0, stderr: "", stdout: g[0] === "issue" ? rows : g[1] === "list" ? open : "[]" }), triage: async () => ({ decision: "actionable", reason: "r" }), decompose: async () => "", runner: async () => ({ rc: 1 }), estimate: () => ({ ok: false, reason: "none" }), confirm: async () => true, isTTY: false, worktree: { create: () => "", remove: () => undefined }, sleep: async () => undefined, now: () => new Date(), out: (s: string) => { out += s; }, err: () => undefined };
+    const args = { slug, label: null, milestone: null, limit: 5, parallel: 1, draft: false, dryRun: true, yes: true, comment: false, split: true, triage: false };
+    await ir.issuesRun({ ...args, json: false }, deps);
+    await ir.issuesRun({ ...args, json: true }, { ...deps, out: (x: string) => { json += x; } });
+    eq([out.includes("#12: goes on in #7"), out.includes("open Loki PR exists"), (JSON.parse(json) as { decision: string; covered_by_pr: boolean }[]).map((r) => [r.decision, r.covered_by_pr])], [true, false, [["go_on", true], ["pending", false]]], `a mass start goes on: ${out}`);
+    const last = { pr: 7, head: "a", updated: "t" };
+    eq([ir.lastTryHolds(last, last), ir.lastTryHolds(last, { ...last, head: "b" }), ir.lastTryHolds(undefined, last)], [true, false, false], "the circle guard is a fact");
+    eq([ir.closeOlderOn({}), ir.closeOlderOn({ LOKI_ISSUES_CLOSE_OLDER: "1" })], [false, true], "closing is off until the person turns it on");
+    // What an unattended mass start may not pay for. Planted defects: whyStay without its fork, label, split or isOf line; personWrote always true, or without the association
+    // or the mark test; no try recorded for the run that opened the pull request; othersReviewed asked about uncovered issues only.
+    const say = (x: object) => ({ rc: 0, stdout: JSON.stringify({ author: { login: "acme" }, comments: [], reviews: [], ...x }), stderr: "" }), at1 = "2026-12-01T00:00:00Z", at2 = "2026-12-02T00:00:00Z";
+    const wrote = (x: object) => ir.personWrote(() => say(x), slug, 7, at1), c = (x: object) => ({ comments: [{ author: { login: "ann" }, authorAssociation: "MEMBER", body: "please rename it", createdAt: at2, ...x }] });
+    eq([wrote(c({})), wrote(c({ authorAssociation: "NONE" })), wrote(c({ body: "Closed.\n\n<!-- loki-act k -->" })), wrote(c({ author: { login: "stale[bot]" } })), wrote(c({ createdAt: at1 })), ir.personWrote(() => ({ rc: 1, stdout: "", stderr: "" }), slug, 7, at1),
+      wrote({ reviews: [{ author: { login: "acme" }, authorAssociation: "OWNER", body: "", state: "COMMENTED", submittedAt: at2 }] }), wrote({ reviews: [{ author: { login: "ann" }, authorAssociation: "MEMBER", body: "", state: "COMMENTED", submittedAt: at2 }] })],
+      [true, false, false, false, false, false, false, true], "only a person of the repository moves a pull request, not Loki, a bot or a stranger");
+    const own = { number: 7, headRefName: "loki/x", body: `Closes ${slug}#12`, headRefOid: "a", updatedAt: at1, headRepositoryOwner: { login: "acme" } };
+    const mass = async (list: object[], more: object = {}, over: object = {}) => { const plan: string[] = []; await ir.issuesRun({ ...args, json: true, ...more }, { ...deps, gh: (q: readonly string[]) => (q[0] === "pr" && q[1] === "list" ? { rc: 0, stderr: "", stdout: JSON.stringify(list) } : deps.gh(q)), out: (x: string) => { plan.push(x); }, ...over }); return plan.join(""); };
+    const first = async (list: object[], more: object = {}) => { const r = (JSON.parse(await mass(list, more)) as { decision: string; reason: string }[])[0]!; return [r.decision, r.reason.split(": ").at(-1)]; };
+    eq([await first([own]), await first([{ ...own, headRepositoryOwner: { login: "mallory" } }]), await first([{ ...own, number: 9, headRepositoryOwner: { login: "mallory" } }, own]), await first([{ ...own, labels: [{ name: "claude-pr-steward-watching" }] }]), await first([{ ...own, body: `Refs ${slug}#12 (part 1 of 3)` }]), await first([{ ...own, body: `> see #12\nCloses ${slug}#40` }]), await first([own], { noPr: true })],
+      [["go_on", "goes on in #7"], ["skip", "it came from a fork"], ["go_on", "goes on in #7"], ["skip", "it carries the label claude-pr-steward-watching"], ["skip", "the issue was split and its parts have their own pull requests"], ["skip", "it names this issue and was opened for something else"], ["skip", "this start opens no pull request"]], "whose pull request a mass start may go on with");
+    const taken = await ir.issuesRun({ ...args, json: true }, { ...deps, gh: (q: readonly string[]) => (q[0] === "issue" ? { rc: 0, stderr: "", stdout: rows } : q[1] === "list" ? { rc: 0, stderr: "", stdout: JSON.stringify([own, { number: 8, headRefName: "fix", body: "Fixes #12", author: { login: "bob" } }]) } : { rc: 0, stderr: "", stdout: JSON.stringify([{ user: { login: "ann", type: "User" }, body: "good" }]) }), out: (x: string) => { json = x; } });
+    eq([taken, (JSON.parse(json) as { reason: string }[])[0]!.reason], [0, "#8 is open and reviewed by somebody else"], "a reviewed pull request of somebody else holds the issue, also beside Loki's own");
+    let paid = 0; const lokiDir = join(T, "ca10-try"), fresh = [12, 13].map((n) => ({ ...own, number: n + 100, body: `Refs ${slug}#${n}` }));
+    const gh2 = (list: object[]) => (q: readonly string[]) => ({ rc: 0, stderr: "", stdout: q[0] === "issue" ? rows : q[1] === "list" ? JSON.stringify(list) : JSON.stringify({ headRefOid: "a", updatedAt: at1 }) });
+    const over = (list: object[]) => ({ lokiDir, gh: gh2(list), runner: async (ref: string) => { paid++; return { rc: 0, output: at(100 + Number(ref.split("#")[1])) }; } });
+    await mass([], { json: false, dryRun: false, split: false }, over([])); const opened = paid; await mass(fresh, { json: false, dryRun: false, split: false }, over(fresh));
+    eq([opened, paid], [2, 2], "the run that opened the pull request is the last try: the next mass start pays for nothing while nothing moved");
+    const { partLink } = await import(join(ROOT, "loki-ts/src/engine10/stages/pr.ts")), refs = `\nRefs ${slug}#12\n`;
+    eq([partLink(`Slice s2 of 5 for ${slug}#12: t`, refs), partLink("Add paging", refs)], [`\nRefs ${slug}#12 (part 2 of 5)\n`, refs], "a part says which part it is");
   });
   await leg("CA7 a receipt comment counts only from the pull request's author or the signed-in user, or with a trusted signature: a stranger's is ignored and said so", async () => {
     const { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
@@ -646,14 +679,16 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   const rc = await import(join(ROOT, "loki-ts/src/util/receipt_record.ts"));
   const oc = await import(join(ROOT, "loki-ts/src/features/opus_consult.ts"));
   const D = "a".repeat(40), H = "b".repeat(40), M = "c".repeat(40), R = "d".repeat(40);
-  type Pr = { state?: string; draft?: boolean; merged_at?: string | null; head?: string; merge?: string; base?: string };
-  const fakeGh = (f: { down?: boolean; pr?: Pr; compare?: unknown; commits?: unknown; checks?: unknown }) => {
+  type Pr = { state?: string; draft?: boolean; merged_at?: string | null; head?: string; merge?: string; base?: string; author?: string };
+  const fakeGh = (f: { down?: boolean; pr?: Pr; compare?: unknown; commits?: unknown; checks?: unknown; reviews?: unknown; comments?: unknown; prCommits?: unknown; issue?: unknown }) => {
     const calls: string[][] = [];
     const gh = (args: string[]) => {
       calls.push(args);
       if (f.down) return { ok: false, out: "" };
       const path = args[5] ?? "";
-      if (/\/pulls\/\d+$/.test(path)) { const p = f.pr ?? {}; return { ok: true, out: JSON.stringify({ s: p.state ?? "closed", d: p.draft ?? false, m: p.merged_at === undefined ? "2026-12-01T00:00:00Z" : p.merged_at, c: p.merge ?? M, h: p.head ?? H, b: p.base ?? "main" }) }; }
+      if (/\/pulls\/\d+$/.test(path)) { const p = f.pr ?? {}; return { ok: true, out: JSON.stringify({ s: p.state ?? "closed", d: p.draft ?? false, m: p.merged_at === undefined ? "2026-12-01T00:00:00Z" : p.merged_at, c: p.merge ?? M, h: p.head ?? H, b: p.base ?? "main", u: p.author ?? "dev", cr: "2026-11-30T00:00:00Z", cl: "2026-12-01T00:00:00Z" }) }; }
+      const extra = /\/pulls\/\d+\/reviews\?/.test(path) ? f.reviews : /\/pulls\/\d+\/comments\?/.test(path) ? f.comments : /\/pulls\/\d+\/commits\?/.test(path) ? f.prCommits : /\/issues\/\d+$/.test(path) ? f.issue : undefined;
+      if (extra !== undefined) return { ok: true, out: JSON.stringify(extra) };
       if (path.includes("/compare/")) return f.compare === undefined ? { ok: false, out: "" } : { ok: true, out: JSON.stringify(f.compare) };
       if (/\/commits\?sha=/.test(path)) return { ok: true, out: JSON.stringify(f.commits ?? []) };
       if (path.includes("/check-runs")) return f.checks === undefined ? { ok: false, out: "" } : { ok: true, out: JSON.stringify(f.checks) };
@@ -707,7 +742,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   await leg("O22 a rollback linked after the last read is recorded with no call to the forge, and shown by loki runs --outcomes", async () => {
     const { d, dir } = seedRecord("o22", [{ id: "e10-o22", url: "https://github.com/acme/o22/pull/1", verdict: "VERIFIED" }]);
     const sha = g(d, "rev-parse", "HEAD");
-    rr.appendOutcome(dir, { v: 1, run_id: "e10-o22", pr_url: "https://github.com/acme/o22/pull/1", read_at: "2026-12-20T00:00:00Z", verdict: "VERIFIED", state: "merged", merged_at: "2026-12-01T00:00:00Z", delivered_head: sha, final_head: sha, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: false, checks: null, merge_sha: sha, merge_checks: null, after_deploy: [] });
+    rr.appendOutcome(dir, { v: 1, run_id: "e10-o22", pr_url: "https://github.com/acme/o22/pull/1", read_at: "2026-12-20T00:00:00Z", verdict: "VERIFIED", state: "merged", merged_at: "2026-12-01T00:00:00Z", delivered_head: sha, final_head: sha, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: false, checks: null, merge_sha: sha, merge_checks: null, after_deploy: [], review: { others: 1, approvals: 1, asked: 0, rounds: 0, own: 0, open_minutes: 60 }, later_fix: false });
     const ship = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
     ship.appendShip(dir, { id: "ship-22", kind: "deploy", at: "2026-12-21T00:00:00Z", target: "web", environment: "production", commit: sha, by: null, data: { end: "rolled back", now: { commit: null, state: "held", healthy: false, url: null } } });
     const { gh, calls } = fakeGh({}), said: string[] = [];
@@ -732,19 +767,19 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const { gh, calls } = fakeGh({ pr: { head: D }, checks: ["success"] });
     const r = await rc.refreshOutcomes(d, { gh, now: new Date("2026-12-05T00:00:00Z") });
     const st = rr.readOutcomes(dir);
-    eq([r.read, [...st.keys()], st.get("e10-o5b")?.delivered_head, st.get("e10-o5b")?.edit.kind, calls.filter((a) => /\/pulls\//.test(a[5] ?? "")).map((a) => a[5])], [1, ["e10-o5b"], D, "as-delivered", ["repos/acme/o5/pulls/4"]], "refresh");
+    eq([r.read, [...st.keys()], st.get("e10-o5b")?.delivered_head, st.get("e10-o5b")?.edit.kind, calls.filter((a) => /\/pulls\/\d+$/.test(a[5] ?? "")).map((a) => a[5])], [1, ["e10-o5b"], D, "as-delivered", ["repos/acme/o5/pulls/4"]], "refresh");
     yes(onlyGets(calls, "github.com"), `calls ${JSON.stringify(calls)}`);
     yes((statSync(join(dir, "outcomes.jsonl")).mode & 0o777) === 0o600, "outcomes.jsonl is 0600");
   });
   await leg("O6 final outcomes are not read again: closed unmerged, and merged and read after the 14-day revert window; an open one and a merge read inside the window are", async () => {
     const { d, dir } = seedRecord("o6", [{ id: "e10-o6a", url: "https://github.com/acme/o6/pull/1", verdict: null }, { id: "e10-o6b", url: "https://github.com/acme/o6/pull/2", verdict: null }, { id: "e10-o6c", url: "https://github.com/acme/o6/pull/3", verdict: null }]);
-    const base = { v: 1, verdict: null, delivered_head: null, final_head: H, edit: { kind: "unknown", commits: null, base_merges: null, files: null, added: null, deleted: null, names: [] }, reverted: null, checks: null };
+    const base = { v: 1, verdict: null, delivered_head: null, final_head: H, edit: { kind: "unknown", commits: null, base_merges: null, files: null, added: null, deleted: null, names: [] }, reverted: null, checks: null, review: { others: 1, approvals: 1, asked: 0, rounds: 0, own: 0, open_minutes: 60 }, later_fix: false };
     rr.appendOutcome(dir, { ...base, run_id: "e10-o6a", pr_url: "https://github.com/acme/o6/pull/1", read_at: "2026-12-02T00:00:00Z", state: "closed", merged_at: null });
     rr.appendOutcome(dir, { ...base, run_id: "e10-o6b", pr_url: "https://github.com/acme/o6/pull/2", read_at: "2026-12-20T00:00:00Z", state: "merged", merged_at: "2026-12-01T00:00:00Z", reverted: false });
     rr.appendOutcome(dir, { ...base, run_id: "e10-o6c", pr_url: "https://github.com/acme/o6/pull/3", read_at: "2026-12-03T00:00:00Z", state: "merged", merged_at: "2026-12-01T00:00:00Z", reverted: false });
     const { gh, calls } = fakeGh({});
     const r = await rc.refreshOutcomes(d, { gh });
-    eq([r.read, calls.filter((a) => /\/pulls\//.test(a[5] ?? "")).map((a) => a[5])], [1, ["repos/acme/o6/pulls/3"]], "re-read");
+    eq([r.read, calls.filter((a) => /\/pulls\/\d+$/.test(a[5] ?? "")).map((a) => a[5])], [1, ["repos/acme/o6/pulls/3"]], "re-read");
   });
   await leg("O10 a pull request gh cannot read is passed over: the ones read are kept, the failure names it; when the newest of five is unreadable the four older are still read; when the first two in a row fail gh is not answering and the rest are not tried", async () => {
     const { d, dir } = seedRecord("o10", [1, 2, 3].map((i) => ({ id: `e10-o10-${i}`, url: `https://github.com/acme/o10/pull/${i}`, verdict: "VERIFIED", head: H })));
@@ -782,7 +817,7 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const n = calls.length;
     await rc.runOutcomes(true, false, { repoDir: d, gh, out: (s: string) => js.push(s) });
     const j = JSON.parse(js.join("")) as { repo: string; rows: { run_id: string; outcome: { edit: { kind: string } } }[] };
-    eq([lines.join("").includes("e10-o7  #8  merged  edits: 1 commit after delivery, 1 file, +3 -1 (a.txt)  reverted: no  checks: 1 passed, 0 failed"), j.repo, j.rows[0]?.outcome.edit.kind, calls.length === n], [true, "github.com/acme/o7", "edited", true], lines.join(""));
+    eq([lines.join("").includes("e10-o7  #8  merged  result: merged, reviews not read  edits: 1 commit after delivery, 1 file, +3 -1 (a.txt)  reverted: no  checks: 1 passed, 0 failed"), j.repo, j.rows[0]?.outcome.edit.kind, calls.length === n], [true, "github.com/acme/o7", "edited", true], lines.join(""));
   });
   await leg("O8 the implement brief block: the judge reads the outcomes and its advice is shown over the evidence rows; not relevant, a failed judge or LOKI_OUTCOMES=off gives no block (and off reads nothing)", async () => {
     const { d, dir } = seedRecord("o8", [{ id: "e10-o8", url: "https://github.com/acme/o8/pull/2", verdict: "VERIFIED", head: D }]);
@@ -805,6 +840,55 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     eq(JSON.parse(readFileSync(join(offDir, "outcomes-brief.json"), "utf8")), { off: true, bytes: 0, comparison_id: "pair-1" }, "an off run records that it was off, with its pair id");
     eq([block?.split("\n")[0], block?.includes("keep test names stable"), block?.includes("- #2 (run e10-o8, label VERIFIED): merged; edits after delivery: 2 commits after delivery, 1 file, +5 -5 (test/x.test.ts)"), prompts[0]?.includes("Fix the parser") && prompts[0].includes("Scorecard for github.com/acme/o8: 1 closed changes with a label"), irrelevant, failed, off, rec.rows],
       ["What happened to earlier Loki changes in this repository (read from their pull requests; advice from a model, it changes no label):", true, true, true, null, null, null, ["e10-o8"]], `block: ${block}`);
+  });
+  // ---- graded outcomes: what counts as a review, what a later fix is, what an older line reads
+  const kp = await import(join(ROOT, "loki-ts/src/measures/kept.ts"));
+  const gradeRead = (f: Parameters<typeof fakeGh>[0], repoDir?: string) => rc.readPrOutcome({ prUrl: "https://github.com/acme/g/pull/1", runId: "g", verdict: "VERIFIED", delivered: H, gh: fakeGh(f).gh, ...(repoDir ? { repoDir } : {}) });
+  const rv = (u: string, s = "APPROVED", more: Record<string, unknown> = {}) => ({ u, t: "User", s, k: false, id: 1, at: "2026-11-30T10:00:00Z", ...more });
+  await leg("G1 G2 G3 fifteen merges with no review and no check are none kept; the author's own, a bot and a text with Loki's mark are not a review by somebody else", async () => {
+    const none = await Promise.all(Array.from({ length: 15 }, () => gradeRead({ reviews: [], checks: [] })));
+    eq(none.filter((o) => kp.kept(kp.settledOf({ ...o, later_fix: false }, true))).length, 0, "kept");
+    const own = await gradeRead({ reviews: [rv("dev")] }), machines = await gradeRead({ reviews: [rv("ci", "APPROVED", { t: "Bot" }), rv("x[bot]"), rv("sam", "APPROVED", { k: true })] });
+    eq([own?.review?.own, own?.review?.others, machines?.review?.others], [1, 0, 0], "not reviews");
+  });
+  await leg("G4 G5 G8 one ask with a later commit is one round, no name is stored; unreadable reviews read not read; who closed it is one of three", async () => {
+    const o = await gradeRead({ reviews: [rv("sam", "CHANGES_REQUESTED")], prCommits: ["2026-11-30T11:00:00Z"] });
+    eq([o?.review?.others, o?.review?.asked, o?.review?.rounds, JSON.stringify(o).includes("sam")], [1, 1, 1, false], "asked");
+    const bad = await gradeRead({});
+    eq([bad?.review, rc.outcomeWords(bad).grade], [null, "merged, reviews not read"], "unreadable");
+    const closed = await Promise.all([["x[bot]", "Bot"], ["dev", "User"], ["sam", "User"]].map(([u, t]) => gradeRead({ pr: { merged_at: null }, issue: { u, t } })));
+    eq(closed.map((c) => c?.closed_by), ["bot", "author", "other"], "closed by");
+  });
+  await leg("G6 G7 an older line is kept by the record and reads not read; malformed review facts are refused; a final older line is read once more", async () => {
+    const { d, dir } = seedRecord("g7", [{ id: "e10-g7", url: "https://github.com/acme/g7/pull/1", verdict: null }]);
+    const old = { v: 1, run_id: "e10-g7", pr_url: "https://github.com/acme/g7/pull/1", read_at: "2026-12-20T00:00:00Z", verdict: null, state: "merged", merged_at: "2026-12-01T00:00:00Z", delivered_head: null, final_head: H, edit: { kind: "unknown", commits: null, base_merges: null, files: null, added: null, deleted: null, names: [] }, reverted: false, checks: null };
+    for (const x of [{ review: { others: -1 } }, { review: "x" }, { later_fix: {} }, { closed_by: "me" }]) {
+      let threw = false;
+      try { rr.appendOutcome(dir, { ...old, ...x }); } catch { threw = true; }
+      yes(threw, `accepted ${JSON.stringify(x)}`);
+    }
+    rr.appendOutcome(dir, old);
+    eq(kp.gradeOf(rr.readOutcomes(dir).get("e10-g7")), "not_read", "older line");
+    const { gh } = fakeGh({ reviews: [] });
+    const first = await rc.refreshOutcomes(d, { gh });
+    rr.appendOutcome(dir, { ...rr.readOutcomes(dir).get("e10-g7"), later_fix: false });
+    const second = await rc.refreshOutcomes(d, { gh });
+    eq([first.read, first.not_read, second.read], [1, 0, 0], "read once more");
+  });
+  await leg("G9 a later commit on a line the merge added is a repair, an untouched one is not, and with no checkout it is not read", async () => {
+    const d = mkRepo("g9");
+    const commit = (file: string, text: string): string => { writeFileSync(join(d, file), text); g(d, "add", file); g(d, "commit", "-qm", file); return g(d, "rev-parse", "HEAD"); };
+    const a = commit("a.txt", "one\n"), b = commit("b.txt", "two\n"), fix = commit("a.txt", "uno\n");
+    const at = (s: string) => new Date(Number(g(d, "log", "-1", "--format=%at", s)) * 1000).toISOString(), pc = (...s: string[]) => s.map((x) => ({ a: at(x), m: g(d, "log", "-1", "--format=%s", x) }));
+    g(d, "update-ref", "refs/remotes/origin/main", fix);
+    const hit = await gradeRead({ pr: { merge: a }, prCommits: pc(a) }, d), clean = await gradeRead({ pr: { merge: b }, prCommits: pc(b) }, d), none = await gradeRead({ pr: { merge: a } });
+    eq([hit?.later_fix, clean?.later_fix, none?.later_fix], [{ sha: fix }, false, null], "later fix");
+    // plant: laterFixOf says no from a checkout that is behind the host
+    const behind = await gradeRead({ pr: { merge: b, merged_at: new Date().toISOString() }, commits: [{ s: "e".repeat(40), m: "later" }], prCommits: pc(b) }, d);
+    eq(behind?.later_fix, null, "a checkout behind the host is not a no");
+    // G10. plant: landedOf returns the merge commit alone
+    const rebased = await gradeRead({ pr: { merge: b }, prCommits: pc(a, b) }, d), unread = await gradeRead({ pr: { merge: b } }, d);
+    eq([rebased?.later_fix, unread?.later_fix], [{ sha: fix }, null], "a repair of a line an earlier rebased commit added is seen; unread commits are not a no");
   });
   // ---- the pull request after it opens: refreshPr and followPr (util/pr_lessons.ts) read what became of it into the work record; baseMoved (util/base_guard.ts) ----
   const wk = await import(join(ROOT, "loki-ts/src/util/work_record.ts")), pl = await import(join(ROOT, "loki-ts/src/util/pr_lessons.ts")), bg = await import(join(ROOT, "loki-ts/src/util/base_guard.ts"));

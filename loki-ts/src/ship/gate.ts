@@ -13,7 +13,7 @@ import { safeGitSpawn } from "../util/safe_git.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { allRunDirs } from "../util/repo_record.ts";
 import { policyFile } from "../util/run_outputs.ts";
-import { isDestructive } from "./adapters/index.ts";
+import { isDestructive } from "./adapters/host_cli.ts";
 
 type Json = Record<string, unknown>;
 

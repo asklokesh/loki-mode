@@ -61,7 +61,8 @@
 #  26. self_review.ts precommitFlags: `continue;` in place of the fail-hook push (RC); rc_hooks reads 0.
 #  27. self_review.ts banFlags: drop the base-usage exemption (RC); rc_bans flags DataKey<any>.
 #  28. self_review.ts banFlags: drop the exceptions loop (RC); rc_bans flags `as const`.
-#  29. self_review.ts selfReviewChecks: `if (false && repoConventionsOn(env)` (RC); rc_item reads no conventions item.
+#  29. self_review.ts selfReviewChecks: gate (i) again on an env switch (RC); rc_item reads no item.
+#  30. conventions.ts learnProfile: use history under PROFILE_MIN (RP); rp_form reads history for 5.
 #  LARGE-REPO plants (#842): safe_git.ts safeGit: `maxBuffer` without the `?? SAFE_GIT_MAX_BUFFER` default (lg_default and lg_overflow fail); the same in safeGitSpawn (lg_overflow fails);
 #      noteOverflow's write removed (lg_overflow fails); repomap.ts listRepoFiles: `ls-files` without `-z` (lg_default fails on the newline and quote names); buildRepoMap: the `if (failed) throw` line
 #      removed (lg_broken fails: an empty map is built and cached); insideWorkTree always true (lg_outside fails: a quiet non-repository becomes a failure).
@@ -336,7 +337,7 @@ out.rules = ["read the whole function", "sibling branches", "fix the issue prefe
   out.stash_rule = [FIXED_RULES.split("\n").includes(line) && line.startsWith("- "), /never .*git stash/i.test(line), line.includes("stopped"), line.includes("git diff") && line.includes("git show HEAD:<file>") && line.includes("temporary copy"), cx.FIXED_RULES_DOC_V139.includes(line), !cx.LEGACY_FIXED_RULES.includes("stash"), ty.issueRules(FIXED_RULES).includes(line) && ty.issueRules(FIXED_RULES).endsWith(ty.ISSUE_FINISH_LINE), FIXED_RULES.endsWith(ty.FINISH_LINE)].map((b) => (b ? "y" : "n")).join(""); }
 // STASH-GUARD end
 // L3 fragment writer: deterministic release-note fragment from the repo's own convention (LOKI_E10_SCAFFOLD).
-const { writeReleaseNoteFragment: wf, summaryNote, taskForbidsReleaseNote, fragmentWriterOn, fragmentNoticeLine } = await import(join(SRC, "project_model/conventions.ts"));
+const { writeReleaseNoteFragment: wf, summaryNote, fragmentWriterOn, fragmentNoticeLine } = await import(join(SRC, "project_model/conventions.ts"));
 const { readFileSync: rf, existsSync: ex, readdirSync: rd } = await import("node:fs");
 const csFiles = (extra: Record<string, string> = {}) => ({ ".changeset/config.json": '{"ignore":["@acme/ignored"]}', ".changeset/old.md": '---\n"@acme/core": patch\n---\n\nOlder fix.\n', "package.json": '{"name":"root","private":true,"workspaces":["packages/*"]}', "packages/core/package.json": '{"name":"@acme/core"}', "packages/core/src/a.ts": "export const a = 1;\n", "packages/priv/package.json": '{"name":"@acme/priv","private":true}', "packages/priv/src/p.ts": "x\n", "packages/ignored/package.json": '{"name":"@acme/ignored"}', "packages/ignored/src/i.ts": "x\n", "fixtures/demo/package.json": '{"name":"demo-fixture"}', "fixtures/demo/d.ts": "x\n", ...extra });
 const TITLE = "Fix wrong total when the invoice has no lines (#12)", SUMMARY = "I read the code.\n\nThe total now returns 0 for an invoice without line items instead of NaN.\n\nLOKI_DONE";
@@ -349,7 +350,7 @@ out.fw_validated = r1.validated;
 const w1q = mk("w1q", csFiles({ ".changeset/old.md": "---\n'@acme/core': patch\n---\n\nOlder fix.\n" })), r1q = wf(w1q, ["packages/core/src/a.ts"], TITLE, "", { tools: false }) as { path?: string };
 out.fw_quote = r1q.path && rf(join(w1q, r1q.path), "utf8").startsWith("---\n'@acme/core': patch") ? "ok" : "bad";
 const skip = (name: string, repo: string, files: string[], task = TITLE, sum = SUMMARY) => { const r = wf(repo, files, task, sum, { tools: false }) as { skipped?: string; path?: string }; return r.skipped ? "skipped" : `wrote:${r.path}`; };
-out.fw_no_task = skip("a", mk("w2", csFiles()), ["packages/core/src/a.ts"], "Fix the total, no changelog needed");
+out.fw_no_task = ((read) => [read("not_wanted"), read("wanted")].map((r) => (r.skipped ? "skipped" : "wrote")).join(","))((value: string) => wf(mk(`w2-${value}`, csFiles()), ["packages/core/src/a.ts"], TITLE, SUMMARY, { tools: false, reading: { changelog: { value, quote: "the changelog" } } } as never) as { skipped?: string });
 out.fw_has_frag = skip("b", mk("w3", csFiles({ ".changeset/mine.md": "---\n'@acme/core': patch\n---\n\nx\n" })), ["packages/core/src/a.ts", ".changeset/mine.md"]);
 out.fw_no_conv = skip("c", mk("w4", { "package.json": '{"name":"p"}', "CHANGELOG.md": "# c", "a.ts": "x" }), ["a.ts"]);
 out.fw_tests_only = skip("d", mk("w5", csFiles({ "packages/core/src/a.test.ts": "x\n" })), ["packages/core/src/a.test.ts"]);
@@ -450,12 +451,31 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
     const base = (f: string) => (f === "src/B.tsx" ? "type K = DataKey<any>;\n" : "");
     const flag = (lines: string[]) => sr.banFlags(bans, added({ "src/B.tsx": lines }), base).map((x: string) => x.split(":")[0]!.slice(19, 24)).join(",") || "-";
     out.rc_bans = [bans.map((b: { token: string }) => b.token).join(","), flag(["const v = get(item as any, k);"]), flag(["const c = [1, 2] as const;"]), flag(["import * as path from \"node:path\";"]), flag(["dataKey: DataKey<any> | undefined,"]), flag(["// we never cast as anything here", "const s = \"as any\";"]), flag(["let v: any = 1;"])].join(" | ");
-    out.rc_knob = [sr.repoConventionsOn({}), sr.repoConventionsOn({ LOKI_E10_REPO_CONVENTIONS: "1" })].join(",");
+    out.rc_always = String(typeof sr.repoConventionsOn);
     const rc = repo("rc-item", { "CONTRIBUTING.md": "- Do not use `as` type assertions, ever.\n", "src/B.ts": "export const b = 1;\n" });
     writeFileSync(join(rc.d, "src/B.ts"), "const b = (1 as number);\nexport { b };\n");
-    const rcOn = sr.selfReviewChecks(rc.d, rc.base, sr.treeStaged(rc.d, rc.base), "Fix b", plan, { LOKI_E10_REPO_CONVENTIONS: "1" }), rcOff = sr.selfReviewChecks(rc.d, rc.base, sr.treeStaged(rc.d, rc.base), "Fix b", plan, {});
+    const rcOn = sr.selfReviewChecks(rc.d, rc.base, sr.treeStaged(rc.d, rc.base), "Fix b", plan, {});
     const rcBrief = sr.selfReviewBrief(rc.d, rcOn);
-    out.rc_item = [rcOn.find((i: { item: string }) => i.item === "conventions")?.status, rcOff.some((i: { item: string }) => i.item === "conventions"), rcBrief.includes("(i) repo conventions:"), rcBrief.includes("|i>"), JSON.stringify([...sr.parseReviewLines("REVIEW i: fixed: renamed").entries()])].join(" | "); }
+    writeFileSync(join(rc.d, "src/B.ts"), "export const b = 2;\n");
+    const rcClean = sr.selfReviewChecks(rc.d, rc.base, sr.treeStaged(rc.d, rc.base), "Fix b", plan, {}), rcCleanBrief = sr.selfReviewBrief(rc.d, rcClean);
+    out.rc_item = [rcOn.find((i: { item: string }) => i.item === "conventions")?.status, rcBrief.includes("(i) repo conventions:"), rcClean.some((i: { item: string }) => i.item === "conventions"), rcCleanBrief.includes("(i)") || rcCleanBrief.includes("|i"), JSON.stringify([...sr.parseReviewLines("REVIEW i: fixed: renamed").entries()])].join(" | "); }
+  // RP review profile: the form a repository accepts, one line per broken rule, the read order by part
+  { const cv = await import(join(SRC, "project_model/conventions.ts")), pb = await import(join(SRC, "engine10/pr_body.ts"));
+    const row = { title: "area: what", merged: true, reviewed: true, signed: false, merge_commits: true };
+    const none = { guide: "", release_note: false, test_helpers: [] as string[] }, guide = { ...none, guide: "Please update the docs." }, now = new Date();
+    const hist = cv.learnProfile(Array(40).fill(row), none, now), thin = cv.learnProfile(Array(5).fill(row), guide, now), gen = cv.learnProfile(Array(5).fill(row), none, now);
+    out.rp_form = [hist.from, hist.title_form, thin.from, thin.title_form, gen.from, gen.title_form].join(",");
+    const broken = cv.profileProblems(thin, { title: "", commits: [], files: ["src/a.ts"] }), kept = cv.profileProblems(thin, { title: "", commits: [], files: ["src/a.ts", "docs/a.md"] });
+    const rules = ["a title like type(scope): what", "a sign-off line on every commit", "a release note", "a docs entry", "a rebased branch", "its own test helpers"];
+    out.rp_line = [broken.length, broken[0]?.say === cv.PROFILE_LINE("a docs entry"), rules.every((r) => cv.PROFILE_LINE(r).split(/\s+/).length <= 25), kept.length].join(",");
+    const rp = repo("rp-names", { "CONTRIBUTING.md": "Please update the docs.\n" });
+    out.rp_names = Object.keys(cv.reviewProfile(rp.d, {})).sort().join(",");
+    const files = ["a/1.ts", "a/2.ts", "b/1.ts", "b/2.ts"].map((path) => ({ path, added: 1, deleted: 0 })), facts = { not_proven: [], protected: [], tests: [], generated: [] };
+    const two = [{ name: "first", files: ["a/1.ts", "a/2.ts"] }, { name: "second", files: ["b/1.ts", "b/2.ts"] }];
+    const ig = await import(join(SRC, "engine10/integrate.ts")), said = ig.concernOf({ units: [{ id: "u1", items: ["Fixes #12 for @octocat\nand more"] }] }, "u1");
+    out.rp_commit = [/fixes #12/i.test(said), said.includes("@octocat"), said.includes("\n"), rf(join(SRC, "engine10/stages/seal.ts"), "utf8").includes("Signed-off-by")].join(",");
+    const today = pb.readingOrder(files, facts)!.text;
+    out.rp_order = [pb.readingOrder(files, facts, two)!.text.startsWith("This change has 2 parts."), pb.readingOrder(files, facts, [two[0]!])!.text === today, pb.readingOrder(files, facts, [two[0]!, { name: "x", files: ["a/1.ts", "b/1.ts", "b/2.ts"] }])!.text === today].join(",");
   // TG LOKI_E10_REVIEW_TURN_GUARD: the turn's edits are taken back only when a test that passes without them fails with them; the implement diff stays.
   { const ts = await import(join(SRC, "e10ext/treeswap.ts")), rd = (d: string, f: string) => { try { return rf(join(d, f), "utf8"); } catch { return "<gone>"; } };
     const runT = (d: string) => (t: { path: string }) => (rd(d, t.path).includes("bad") ? "fail" : "pass") as "pass" | "fail";
@@ -569,12 +589,11 @@ out.tc_unclear = tw(mk("w19", tcFiles()), "Rework the cache layout for clarity (
 out.tc_dup = tw(mk("w20", tcFiles({ "changes/42.bugfix.rst": "Old.\n" })), "Fix crash when the cache is empty (#42)").skipped ? "skipped" : "wrote";
 out.tc_no_example = tw(mk("w21", { "pyproject.toml": '[tool.towncrier]\ndirectory = "changes"\n', "changes/.gitkeep": "", "pkg/mod.py": "x" }), "Fix crash when the cache is empty (#42)").skipped ? "skipped" : "wrote";
 out.tc_orphan = ((r) => r.path && /\/\+fix-crash-when-the-cache-is\.bugfix\.rst$/.test(r.path) ? "ok" : `bad:${r.path ?? r.skipped}`)(tw(mk("w22", tcFiles({ "changes/+abc.feature.rst": "Added.\n" })), "Fix crash when the cache is empty"));
-// summaryNote and the task veto
+// summaryNote
 out.sn_pick = summaryNote("Done.\n\nI changed the loader.\n\nThe loader now skips unreadable files instead of aborting the whole scan.\n\nLOKI_DONE", "Fix loader crash");
 out.sn_chatter = summaryNote("Running the unit suite passes in every package now.\n\nLet me know if you want more.\n\nLOKI_DONE", "Fix loader crash") === "" ? "empty" : "picked";
 out.sn_restate = summaryNote("Fixed the loader crash when a file is unreadable.", "Fix the loader crash when a file is unreadable") === "" ? "empty" : "picked";
 out.sn_table = summaryNote("| a | b |\n| - | - |\n\n```\ncode here is long enough to count as text\n```\n", "Fix x") === "" ? "empty" : "picked";
-out.veto = [taskForbidsReleaseNote("Fix x, no changelog entry"), taskForbidsReleaseNote("skip the changeset"), taskForbidsReleaseNote("do not add a news fragment"), taskForbidsReleaseNote("Update the changelog generator to sort entries"), taskForbidsReleaseNote("Fix the release notes page")].join(",");
 { const { resultBody } = await import(join(SRC, "engine10/stages/pr.ts")), { runResultOf } = await import(join(SRC, "engine10/hold_labels.ts")), L = fragmentNoticeLine(".changeset/x.md");
   const body = (outputs: Record<string, Record<string, unknown>>) => resultBody({ runId: "r", verdict: "VERIFIED", result: runResultOf({ runId: "r", events: [], receipt: null }), receipt: null, outputs, rest: [], assumed: "", lead: "", links: "", evidence: "", notes: [], sha: null, signed: null, route: null, template: null, marker: null } as never);
   out.pr_line = [body({ implement: { scaffold: { path: ".changeset/x.md", kind: "changeset" } } }).includes(`- ${L}`), body({ implement: {} }).includes("Loki added")].join(","); }
@@ -753,7 +772,7 @@ eqv fw_internal "skipped,skipped,skipped,skipped,skipped,skipped,skipped,skipped
 eqv fw_internal_ok "www" "FW: fix, feat and perf titles still write"
 eqv fw_strip ok "FW: a conventional prefix is dropped from the body and still decides the bump (feat -> minor)"
 eqv fw_keep_prefix ok "FW: a conventional prefix is kept when the repo's own newest fragment carries one"
-eqv fw_no_task skipped "FW veto: the task says no changelog, nothing is written"
+eqv fw_no_task "skipped,wrote" "FW veto: the reading says no changelog line is wanted, nothing is written; wanted, one is"
 eqv fw_has_frag skipped "FW: the diff already carries a fragment, nothing is written"
 eqv fw_no_conv skipped "FW: a repo with only CHANGELOG.md has no convention, nothing is written"
 eqv fw_tests_only skipped "FW: a test-only change writes nothing"
@@ -840,8 +859,13 @@ eqv sr_mode "on,off,always,0,4,0" "SR knob: on by default, =0 off, always; no re
 eqv sr_receipt '[{"self_review":{"mode":"on","turn":null,"items":[]}},{},{}]' "SR the receipt carries self_review only when the stage recorded it"
 eqv rc_hooks '[1,1,true]' "RC pre-commit: a local fail hook rejects a changelog file its verbose exclude does not allow (a numbered one passes), a pygrep hook finds its regex in an added Python line, a hook that needs an environment is skipped"
 eqv rc_bans 'any,as | Never,Do no | - | - | - | - | Never' "RC guide bans: never/do not use \`X\` become bans; \`item as any\` is flagged; \`as const\` (the stated exception), an import alias, the repo's own DataKey<any>, comments and strings are not; \`let v: any\` is"
-eqv rc_knob "false,true" "RC knob: off by default until measured, LOKI_E10_REPO_CONVENTIONS=1 on"
-eqv rc_item 'flagged | false | true | true | [["conventions",{"verdict":"fixed","reason":"renamed"}]]' "RC item (i): with the knob on a guide ban the change breaks flags the conventions item, the review brief names it and its REVIEW i line parses; off adds no item"
+eqv rc_always "undefined" "RC the repository's own checks have no switch"
+eqv rc_item 'flagged | true | false | false | [["conventions",{"verdict":"fixed","reason":"renamed"}]]' "RC item (i): with no switch a guide ban the change breaks flags the conventions item and the brief names it; a clean change has no item and no (i) line or reply letter"
+eqv rp_form "history,area: what,rules,,general," "RP 40 reviewed merges titled area: what give that form; 5 give the written rules, or the general rules without a guide, and no form"
+eqv rp_line "1,true,true,0" "RP a broken rule gives one line of at most 25 words, an unbroken one none"
+eqv rp_names "branch,docs,from,read_at,release_note,reviewed_merges,sign_off,test_helpers,title_form,v" "RP the profile holds only the contract's keys, no title or name"
+eqv rp_commit "false,false,false,false" "RP a part's name in a merge commit closes no issue and mentions nobody; Loki adds no sign-off line in a person's name"
+eqv rp_order "true,true,true" "RP two parts group the read order; one part, or a code file in two, gives the order by file"
 eqv tg_revert "true|tests/t_a.txt|other.txt,tests/t_a.txt,tests/t_new.txt|2|ok|<gone>|o" "TG a review turn that breaks a test passing without it is taken back on its own paths only (edit restored, added file removed, deleted file back); the implement edit stays"
 eqv tg_both "false|bad after" "TG a test that also fails without the turn keeps the turn"
 eqv tg_none null "TG a turn that changed nothing runs no test"
@@ -853,7 +877,6 @@ eqv sn_pick "The loader now skips unreadable files instead of aborting the whole
 eqv sn_chatter empty "FW summary: test-status and sign-off chatter yields nothing"
 eqv sn_restate empty "FW summary: a sentence that restates the title yields nothing"
 eqv sn_table empty "FW summary: tables and code fences yield nothing"
-eqv veto "true,true,true,false,false" "FW veto: no/skip/do-not phrasings forbid, a task about changelogs or release notes does not"
 eqv pr_line "true,false" "FW notice: the PR body carries the added-fragment line only when the writer wrote one"
 eqv knob "true,true,false" "FW knob: the writer is on by default and LOKI_E10_SCAFFOLD=0 opts out"
 case "$(get fw_real_cs)" in offline) ok "FW real changeset: skipped (registry unreachable)";; ok) ok "FW real changeset: the repo's own changeset status accepts the written fragment";; *) bad "FW real changeset: $(get fw_real_cs)";; esac

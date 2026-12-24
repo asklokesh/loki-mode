@@ -322,7 +322,7 @@ const spec = "# Product\n\n" + "It is a calculator people use from the command l
 fs.writeFileSync(T + "/rw-issue.json", JSON.stringify({ title: "t", body: "b" })); fs.mkdirSync(T + "/rw-run-plain", { recursive: true }); fs.mkdirSync(T + "/rw-run-issue", { recursive: true }); fs.writeFileSync(T + "/rw-run-issue/issue.json", "{}");
 const road = [
   sv.workRoad(work, o, {}), sv.workRoad("add a multiply(a, b) function to calc.ts", o, {}), sv.workRoad(spec, o, {}), sv.workRoad(work, { ...o, spec: true }, {}), sv.workRoad(work, { ...o, sealPatch: true }, {}),
-  sv.workRoad(work, o, { LOKI_UNIT_ID: "u1" }), sv.workRoad(work, o, { LOKI_E10_ONE_ROAD: "0" }), sv.workRoad(work, o, { LOKI_E10_SMALL_MAX_CHARS: "5000" }), sv.workRoad(work, { ...o, provider: "opencode" }, {}), sv.workRoad(work, o, { LOKI_E10_PROVE_BY_RUNNING: "0" }), sv.workRoad(prose, o, {}), sv.workRoad(prose, o, { LOKI_E10_ONE_ROAD: "all" }), sv.workRoad("fix the typo", o, { LOKI_E10_ONE_ROAD: "all" }),
+  sv.workRoad(work, o, { LOKI_UNIT_ID: "u1" }), sv.workRoad(work, o, { LOKI_E10_ONE_ROAD: "0" }), sv.workRoad(work, { ...o, provider: "opencode" }, {}), sv.workRoad(work, o, { LOKI_E10_PROVE_BY_RUNNING: "0" }), sv.workRoad(prose, o, {}), sv.workRoad(prose, o, { LOKI_E10_ONE_ROAD: "all" }), sv.workRoad("fix the typo", o, { LOKI_E10_ONE_ROAD: "all" }),
   sv.runRoad(work, { isIssue: false, ...o }, {}), sv.runRoad("acme/x#1", { isIssue: true, ...o }, {}), sv.runRoad(work, { isIssue: false, ...o }, { LOKI_E10_ISSUE_JSON: T + "/rw-issue.json" }),
   sv.runRoad(work, { isIssue: false, ...o }, { LOKI_E10_ISSUE_JSON: T + "/missing.json" }), sv.runRoad(work, { isIssue: false, ...o, spec: true }, {}), sv.runRoad("fix the typo", { isIssue: false, ...o }, {}),
 ];
@@ -338,7 +338,7 @@ const cx = await import("./src/e10ext/context.ts"), blk = (src) => cx.proveByRun
 const words = [/\bissue\b/.test(ty.TEXT_FINISH_LINE), /\bissue\b/.test(tail(blk("text"))), /\btask\b/.test(tail(blk("text"))), cx.fixedRules({}, "text").endsWith(ty.TEXT_FINISH_LINE), cx.fixedRules({}, true).endsWith(ty.ISSUE_FINISH_LINE),
   blk("issue").includes("This is an issue to deliver in full") && blk("issue").includes("This issue lists several things"), cx.fixedRules({}, "text").slice(0, -ty.TEXT_FINISH_LINE.length) === cx.fixedRules({}, true).slice(0, -ty.ISSUE_FINISH_LINE.length)];
 console.log([road.join(","), gate.join(","), cap.join(","), words.join(","), cap2.join(",")].join(" | "));' 2>&1 | tail -1)"
-[ "$rw" = "true,true,true,false,false,false,false,true,false,false,true,true,true,work,issue,issue,work,spec,work | false,true,false,false,true,false | 900,2400,2400,2400,500,2400 | false,false,true,true,true,true,true | 1640,2460,2460,500,1680" ] \
+[ "$rw" = "true,true,true,false,false,false,false,false,false,true,true,true,work,issue,issue,work,spec,work | false,true,false,false,true,false | 900,2400,2400,2400,500,2400 | false,false,true,true,true,true,true | 1640,2460,2460,500,1680" ] \
     && ok "RW-02 road, gate and cap (Release B2, Release A): every text task takes the work road and the issue time cap rule, prose, a short goal and a large spec included; --spec, --seal-existing, a group unit, another provider, the prove-by-running opt-out and the road opt-out keep theirs; with no plan session the understand call's files size the cap, never below the plan scope, and a fixed cap wins ($rw)" || bad "RW-02 road, gate and cap gave: $rw"
 # ---- end RW-02 ----
 

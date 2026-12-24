@@ -11,8 +11,9 @@ import { dirname, join, sep } from "node:path";
 import { and, asc, eq, gt } from "drizzle-orm";
 import type { Context } from "hono";
 import { events, runs } from "../../db/schema.ts";
+import { baseWords, costWords, readRecord, recordProblem } from "../../../../../loki-ts/src/features/app_proof.ts";
 import { listPreviews } from "../../../../../loki-ts/src/ship/adapters/hosted_preview.ts";
-import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { redactSecrets, stripInvisible } from "../../../../../loki-ts/src/util/redact.ts";
 import { currentActor, runInOrg } from "../auth.ts";
 import { strayRun } from "../ingest.ts";
 import { runDirsOf, runFileOf, runFolderOf } from "../repos.ts";
@@ -77,8 +78,11 @@ const fileAnswer = (body: Buffer, type: string): Response => new Response(new Ui
 
 // ---- what there is to see of a run ----
 const SHOT = /^(?:before_after\/(?:before|after)\/)?evidence\/[0-9a-f]{12}\/[A-Za-z0-9._-]{1,100}\.png$/;
+const LINE_SHOT = /^app-proof\/line-[0-9]{1,6}\.(?:local|base)\.png$/;
 const SHA = /^[0-9a-f]{64}$/;
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+/** A runner's line picture is kept under its hash; this pointer says which hash stands for line N. */
+const linePointer = (name: string): string => `${name.slice("app-proof/".length, -".png".length)}.sha`;
 const RECORD = "before_after/seen.json";
 const KEPT = /^kept\/(receipt\.json|events\.jsonl|app-proof\.json)$/;
 const NONE_MADE = "No pictures were made for this run.";
@@ -94,6 +98,7 @@ type Loose = Record<string, unknown>;
 const obj = (v: unknown): Loose | null => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Loose) : null);
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const text = (v: unknown): string => redactSecrets(typeof v === "string" ? v : v === undefined || v === null ? "" : JSON.stringify(v));
+const clean = (v: unknown): string => stripInvisible(text(v));
 function readJson(path: string | null): Loose | null {
   if (!path) return null;
   const r = readCapped(path);
@@ -107,12 +112,93 @@ const seenStore = (ctx: RouteCtx): string => join(seenHome(ctx.requestsDir), "se
 
 interface Shot { file: string; sha: string }
 interface Side { status: number | null; body: string }
+export interface SeenLine { n: number; line: string; state: "shown" | "not_shown" | "not_runnable"; reason: string | null; steps: string[]; before: string | null; after: string | null; base: string | null }
 export interface Seen {
   /** "" when there is nothing to see and nothing on its way */ say: string;
   pictures: { route: string; before: string | null; after: string | null }[];
   answers: { request: string; before: Side | null; after: Side | null; changed: boolean }[];
   left: string[];
   from: "here" | "runner" | null;
+  lines?: SeenLine[];
+  cost?: string;
+  browser?: string;
+}
+
+/** The browser sentence without what follows its first words: the rest can hold a path of this computer. */
+const browserSay = (s: string): string => clean(s).replace(/^(Loki uses the browser|Loki uses its own browser|Loki downloaded its own browser|Loki could not download its own browser)\b[\s\S]*$/, "$1.");
+const lineState = (v: unknown): SeenLine["state"] | null => (v === "shown" || v === "not_shown" || v === "not_runnable" ? v : null);
+
+/** The checked lines of the run's app proof, its cost and its browser. A record that cannot be relied on (recordProblem) gives none of them.
+ *  `sent`: the folder holds what a runner sent. Its signature is not checked here (this Hub knows only its own keys); the run and the kept receipt must match. */
+function linesOf(runDir: string, run: string, shots: Map<string, Shot>, left: string[], sent = false): Pick<Seen, "lines" | "cost" | "browser"> {
+  const proof = readRecord(runDir);
+  if (!proof) return {};
+  const problem = sent ? sentProblem(runDir, run, proof) : recordProblem(runDir, run, proof);
+  if (problem) {
+    left.push(`The steps of this run are not shown: ${clean(problem)}.`);
+    return {};
+  }
+  const pic = (name: unknown, n: number): string | null => {
+    if (typeof name !== "string" || !name) return null;
+    const no = (why: string): null => {
+      left.push(`The picture of line ${n} ${why}, so it is not shown.`);
+      return null;
+    };
+    if (!LINE_SHOT.test(name)) return no("is not a picture");
+    let file = inFolder(runDir, name), want = "";
+    if (sent) {
+      const at = inFolder(runDir, linePointer(name)), pointer = at ? readCapped(at) : null;
+      want = pointer?.status === 200 ? pointer.body.toString("utf8") : "";
+      file = SHA.test(want) ? inFolder(runDir, `${want}.png`) : null;
+    }
+    const r = file ? readCapped(file) : null;
+    if (r?.status === 413) return no("is larger than this Hub serves");
+    if (!file || r?.status !== 200) return no(sent ? "was not sent by the computer that ran it" : "is missing from the run's folder");
+    if (sent && sha256(r.body) !== want) return no("was changed after the run");
+    if (!r.body.subarray(0, PNG.length).equals(PNG)) return no("is not a picture");
+    shots.set(name, { file, sha: sha256(r.body) });
+    return name;
+  };
+  const lines: SeenLine[] = [];
+  for (const l of list(proof.lines).map(obj)) {
+    const state = lineState(l?.["state"]);
+    const n = l?.["n"];
+    if (!l || !state || typeof n !== "number") continue;
+    const base = obj(l["base"]);
+    const baseState = lineState(base?.["state"]);
+    lines.push({
+      n,
+      line: clean(l["line"]),
+      state,
+      reason: typeof l["reason"] === "string" && l["reason"] ? clean(l["reason"]) : null,
+      steps: list(l["steps"]).filter((s) => typeof s === "string").map(clean),
+      before: pic(base?.["picture"], n),
+      after: pic(obj(l["local"])?.["picture"], n),
+      base: baseState ? baseWords({ state: baseState, reason: "", ...(base?.["unanswered"] === true ? { unanswered: true } : {}), ...(base?.["dropped"] === true ? { dropped: true } : {}) }, false) : null,
+    });
+  }
+  const record = proof as unknown as Loose;
+  const cost = obj(record["cost"]);
+  const calls = cost?.["calls"];
+  const usd = cost?.["usd"];
+  return {
+    ...(lines.length ? { lines } : {}),
+    ...(typeof calls === "number" ? { cost: costWords({ usd: typeof usd === "number" && Number.isFinite(usd) ? usd : null, calls }) } : {}),
+    ...(typeof record["browser"] === "string" ? { browser: browserSay(record["browser"]) } : {}),
+  };
+}
+
+function sentProblem(dir: string, run: string, proof: { run_id?: unknown; receipt_sha256?: unknown }): string | null {
+  if (proof.run_id !== run) return `the app proof was made for run ${typeof proof.run_id === "string" ? proof.run_id : "(none named)"}`;
+  const receipt = readJson(inFolder(dir, "receipt.json"));
+  return receipt && receipt["receipt_sha256"] !== proof.receipt_sha256 ? "the app proof names another receipt than the one of this run" : null;
+}
+
+function laterProof(body: Buffer, at: string, run: string): boolean {
+  let sent: Loose | null = null;
+  try { sent = obj(JSON.parse(body.toString("utf8"))); } catch { return false; }
+  const have = readJson(at)?.["made_at"];
+  return sent?.["run_id"] === run && typeof sent["made_at"] === "string" && typeof have === "string" && Date.parse(sent["made_at"]) > Date.parse(have);
 }
 
 /** What there is to see of one run, and the files behind the names it lists. Only those names are ever served. */
@@ -129,6 +215,17 @@ export function seenOf(ctx: RouteCtx, source: string, run: string): { seen: Seen
   // what a runner sent is no run folder of this computer: its pictures are read below, under their hashes
   const mine = runDirsOf(ctx.db, source, run).filter((d) => !a || a.kind === "owner" || d.repo === named).map((d) => d.dir).filter((d) => d !== sentReal && d !== sentDir);
   const runDir = mine.find((d) => inFolder(d, RECORD) ?? inFolder(d, "receipt.json")) ?? mine[0] ?? null;
+  let looked = runDir ? linesOf(runDir, run, shots, left) : {};
+  let linesFromRunner = false;
+  if (!looked.lines?.length) {
+    const theirs = linesOf(sentDir, run, shots, left, true);
+    if (theirs.lines) {
+      looked = theirs;
+      linesFromRunner = true;
+    }
+  }
+  const n = looked.lines?.length ?? 0;
+  const checked = n ? `Loki checked ${n} line${n === 1 ? "" : "s"} of the acceptance list on the app${linesFromRunner ? ", on the computer that ran it" : ""}.` : "";
   let record = runDir ? readJson(inFolder(runDir, RECORD)) : null;
   let from: Seen["from"] = record ? "here" : null;
   if (!record) {
@@ -144,7 +241,7 @@ export function seenOf(ctx: RouteCtx, source: string, run: string): { seen: Seen
     }
   }
   // a runner sends its receipt after the pictures, so a kept receipt with no record means there were none
-  if (!record) return { seen: { say: runDir || existsSync(join(sentDir, "receipt.json")) ? NONE_MADE : coming ? NOT_SENT : "", pictures: [], answers: [], left, from: null }, shots };
+  if (!record) return { seen: { say: checked || (runDir || existsSync(join(sentDir, "receipt.json")) ? NONE_MADE : coming ? NOT_SENT : ""), pictures: [], answers: [], left, from: linesFromRunner ? "runner" : n ? "here" : null, ...looked }, shots };
 
   const take = (side: unknown, route: string): string | null => {
     const s = obj(side);
@@ -186,8 +283,8 @@ export function seenOf(ctx: RouteCtx, source: string, run: string): { seen: Seen
   const count = (n: number, word: string): string => (n ? `${n} ${word}${n === 1 ? "" : "s"}` : "");
   const changed = [count(pictures.length, "page"), count(answers.filter((a) => a.changed).length, "answer")].filter(Boolean).join(" and ");
   const why = typeof record["why"] === "string" ? redactSecrets(record["why"]) : "";
-  const say = why || (changed ? `${changed} changed.` : answers.length ? "No answer changed." : left.length ? "No picture of this run can be shown." : NONE_MADE);
-  return { seen: { say, pictures, answers, left, from }, shots };
+  const say = why || (changed ? `${changed} changed.` : answers.length ? "No answer changed." : !pictures.length && checked ? checked : left.length ? "No picture of this run can be shown." : NONE_MADE);
+  return { seen: { say, pictures, answers, left, from, ...looked }, shots };
 }
 
 /** Writes a file only its owner reads, in folders only its owner opens, whole or not at all. */
@@ -314,7 +411,9 @@ export function mount(ctx: RouteCtx): void {
     if (existsSync(at)) {
       if (sha256(readFileSync(at)) === sha) return c.json({ ok: true });
       // until a receipt is kept the pair is not complete, and a resumed run's longer log takes the old one's place
-      if (!isLog || existsSync(join(dir, "receipt.json"))) return c.json({ error: KEPT_DIFFERS, code: "kept_differs" }, 409);
+      // a later check of this run takes the earlier app proof's place
+      const newer = name === "app-proof.json" && laterProof(body, at, run);
+      if (!newer && (!isLog || existsSync(join(dir, "receipt.json")))) return c.json({ error: KEPT_DIFFERS, code: "kept_differs" }, 409);
     }
     if (!isLog) {
       let doc: Loose | null = null;
@@ -353,13 +452,15 @@ export function mount(ctx: RouteCtx): void {
     const kept = KEPT.exec(name)?.[1];
     if (kept) return keepSent(c, source, run, kept);
     const sha = c.req.header("x-loki-sha256") ?? "";
-    if (!SHOT.test(name)) return c.json({ error: "not the name of a picture" }, 400);
+    const ofLine = LINE_SHOT.test(name);
+    if (!ofLine && !SHOT.test(name)) return c.json({ error: "not the name of a picture" }, 400);
     if ((c.req.header("content-type") ?? "").toLowerCase() !== "image/png") return c.json({ error: "content-type must be image/png" }, 400);
     const body = Buffer.from(await c.req.arrayBuffer());
     if (body.length > MAX_ARTIFACT_BYTES) return c.json({ error: `over ${MAX_ARTIFACT_BYTES} bytes` }, 413);
     if (!body.subarray(0, PNG.length).equals(PNG)) return c.json({ error: "the bytes are not a PNG picture" }, 400);
     if (!SHA.test(sha) || sha256(body) !== sha) return c.json({ error: "x-loki-sha256 is not the hash of the bytes" }, 400);
     keep(join(seenStore(ctx), source, run), `${sha}.png`, body); // the stored name is the hash, never the sent name
+    if (ofLine) keep(join(seenStore(ctx), source, run), linePointer(name), Buffer.from(sha));
     return c.json({ ok: true });
   });
 }

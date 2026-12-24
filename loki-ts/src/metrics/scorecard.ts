@@ -8,7 +8,7 @@ import { readEvents } from "../engine10/events.ts";
 import { labelWords } from "../engine10/output.ts";
 import { byLabelVersion, currentLabel, labelVersionOf, labelVersionWords, type EventEnvelope } from "../engine10/types.ts";
 import { categoryOf, type Category } from "../ship/change.ts";
-import { costPerKept, isSettled, keptAsDelivered, keptText, settledOf, STAY_DAYS, stayedOf } from "../measures/kept.ts";
+import { costPerKept, gradeOf, isSettled, kept, keptText, settledOf, STAY_DAYS, stayedOf } from "../measures/kept.ts";
 import { deliveredHeadOf, outcomeRows, outcomeWords, refreshOutcomes } from "../util/receipt_record.ts";
 import { listRuns, registeredCheckouts, repoId, type RunEnd, type RunOutcome, type RunStart } from "../util/repo_record.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -197,8 +197,10 @@ export interface CardLine {
   closed: number;
   labels: Record<string, { closed: number; as_delivered: number; edited: number; closed_unmerged: number; reverted: number; failed_after_merge: number; after_deploy: number; stayed: number; too_early: number }>;
   stayed: { n: number; of: number; rate: number | null }; // of: merged long enough ago to know
-  kept: { n: number; of: number; text: string }; // merged as delivered and stayed, of the settled ones (measures/kept.ts)
-  wrong_holds: { n: number; of: number }; // a change held below VERIFIED that people merged as delivered and that stayed
+  kept: { n: number; of: number; text: string }; // reviewed or checked, and still standing, of the settled ones (measures/kept.ts)
+  unreviewed: number; // merged with no review and no green check
+  reviews_not_read: number; // merged, and the reviews could not be read
+  wrong_holds: { n: number; of: number }; // a change held below VERIFIED that somebody else reviewed, merged as delivered, not repaired, and that stayed
   cost_per_kept_usd: number | null;
   unpriced: number;
   asks_per_change: number | null;
@@ -233,9 +235,11 @@ export const PICKS = {
   too_early: (r) => r.stayed === null,
   known: (r) => r.stayed !== null,
   settled: (r) => isSettled(settledRow(r)),
-  kept: (r) => keptAsDelivered(settledRow(r)),
+  kept: (r) => kept(settledRow(r)),
+  unreviewed: (r) => r.outcome.state === "merged" && gradeOf(r.outcome) === "unreviewed",
+  reviews_not_read: (r) => gradeOf(r.outcome) === "not_read",
   held: (r) => HELD.has(r.label) && r.stayed !== null,
-  wrong_holds: (r) => HELD.has(r.label) && r.stayed === true && r.outcome.edit.kind === "as-delivered",
+  wrong_holds: (r) => HELD.has(r.label) && r.stayed === true && r.outcome.edit.kind === "as-delivered" && gradeOf(r.outcome) === "reviewed" && r.outcome.later_fix === false,
   unpriced: (r) => r.usd === null,
   // one that was rolled back in production is not a revert, so it counts as "not reverted" only once it is as old as the others
   revert_known: (r) => revertKnown(r),
@@ -264,6 +268,8 @@ export function cardLine(category: CardLine["category"], rows: readonly CardRow[
     stayed: { n: stayed.length, of: known.length, rate: known.length ? round(stayed.length / known.length, 4) : null },
     wrong_holds: { n: rows.filter(PICKS.wrong_holds).length, of: held.length },
     kept: { n: kept, of: settled.length, text: keptText(kept, settled.length) },
+    unreviewed: rows.filter(PICKS.unreviewed).length,
+    reviews_not_read: rows.filter(PICKS.reviews_not_read).length,
     cost_per_kept_usd: costPerKept(settled.some(PICKS.unpriced) ? null : settled.reduce((n, r) => n + r.usd!, 0), kept),
     unpriced: rows.length - priced.length,
     asks_per_change: rows.length ? round(rows.reduce((n, r) => n + r.asks, 0) / rows.length, 2) : null,
@@ -366,7 +372,7 @@ export function renderScorecard(c: Scorecard): string {
     out.push("", `${l.category === "all" ? "All changes" : l.category}${l.merge_without_review ? " (allowed to merge without a reviewer)" : ""}`);
     for (const [label, x] of Object.entries(l.labels)) out.push(`  ${clean(labelWords(label))}: ${x.closed} closed; merged as delivered ${x.as_delivered}, edited first ${x.edited}, not merged ${x.closed_unmerged}; reverted ${x.reverted}, checks failed after the merge ${x.failed_after_merge}, rolled back or in an incident ${x.after_deploy}; stayed ${x.stayed}, too early to say ${x.too_early}`);
     out.push(`  stayed ${c.stay_days} days: ${share(l.stayed.n, l.stayed.of)}; wrong holds: ${share(l.wrong_holds.n, l.wrong_holds.of)}`);
-    out.push(`  merged as delivered and stayed: ${l.kept.text}; cost per such change: ${money(l.cost_per_kept_usd)}${l.unpriced ? ` (${l.unpriced} changes have no measured cost)` : ""}; questions per change: ${l.asks_per_change ?? "none yet"}; minutes to an answer: ${l.minutes_to_answer === null ? "none asked" : Math.round(l.minutes_to_answer)}`);
+    out.push(`  kept (reviewed or checked, and stood): ${l.kept.text}; merged, not reviewed: ${l.unreviewed}; reviews not read: ${l.reviews_not_read}; cost per kept change: ${money(l.cost_per_kept_usd)}${l.unpriced ? ` (${l.unpriced} changes have no measured cost)` : ""}; questions per change: ${l.asks_per_change ?? "none yet"}; minutes to an answer: ${l.minutes_to_answer === null ? "none asked" : Math.round(l.minutes_to_answer)}`);
     out.push(`  reverted: Loki ${share(l.revert.loki.reverted, l.revert.loki.merged)}${l.revert.loki.upper === null ? "" : `, at most ${(l.revert.loki.upper * 100).toFixed(1)}% at 95%`}; people ${share(l.revert.human.reverted, l.revert.human.merged)}: ${l.revert.say}`);
   }
   return `${out.join("\n")}\n`;

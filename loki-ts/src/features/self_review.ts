@@ -7,11 +7,12 @@ import { buildArtifacts, runOutputs, type Staged } from "../e10ext/commit_filter
 import { outsideScope } from "../e10ext/scope.ts";
 import { pointerEdit } from "../e10ext/knowledge_facts.ts";
 import type { Obj } from "../engine10/types.ts";
-import { contributionGuides, releaseNoteBrief, releaseNoteConvention, releaseNoteProblems, renameInventedFragment, stripInventedRefsInFile, taskForbidsReleaseNote, taskNumbers, towncrierNoNumberPrefix } from "../project_model/conventions.ts";
+import { contributionGuides, releaseNoteBrief, PROFILE_LINE, profileProblems, releaseNoteConvention, releaseNoteProblems, reviewProfile, renameInventedFragment, stripInventedRefsInFile, taskNumbers, towncrierNoNumberPrefix } from "../project_model/conventions.ts";
 import { detectFormatters } from "../runner/repo_profile.ts";
 import { applyDiff, type DiffEntry, snapshotDiff } from "../e10ext/treeswap.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
+import { runReading } from "../util/intent_card.ts";
 import { isTestFile as narrowTestFile } from "../util/test_file_text.ts";
 /** A test file by name or location in any common layout (the shared helper misses Rust tests.rs, a top-level test/ dir, __tests__/, JVM *Test sources). */
 const TEST_DIR = /(?:^|\/)(?:tests?|__tests__|specs?|testing|[a-z]*Test)\//, TEST_NAME = /(?:^|\/)(?:tests?\.[a-z]+|test_[^/]+|[^/]+_tests?\.[a-z]+|[^/]+\.(?:test|spec)\.[a-z]+|[A-Z][^/]*Tests?\.(?:kt|java|cs|scala|swift|groovy))$/;
@@ -31,13 +32,12 @@ const SRC_EXT = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|kts|rb|php|cs|swift|scala|c|
 const STYLE_FILES = [".editorconfig", ".prettierrc", ".prettierrc.json", "prettier.config.js", "biome.json", "rustfmt.toml", ".rustfmt.toml", "ruff.toml", ".ruff.toml", ".flake8", "setup.cfg", "tox.ini", ".golangci.yml", ".golangci.yaml", ".eslintrc", ".eslintrc.json", ".eslintrc.js", "eslint.config.js", "eslint.config.mjs", ".clang-format", ".pre-commit-config.yaml", "checkstyle.xml", ".scalafmt.conf"];
 
 /** The deterministic half: one item per rule, from the staged diff against base. No model call, never throws. */
-/** RC LOKI_E10_REPO_CONVENTIONS (acc-173, off by default until measured, =1 on): self-check item (i) runs the repository's own convention checks on the change,
+/** RC (acc-173): self-check item (i) always runs the repository's own convention checks on the change,
  *  with no install and no model: (1) the local hooks of .pre-commit-config.yaml that need no environment, `language: fail` (a changed file that matches
  *  `files` and not `exclude` is rejected with the hook's entry text) and `pygrep` (the entry regex in an added line); (2) the contribution guide's explicit bans,
  *  "never use `X`" / "do not use `X`" / "don't use `X`" for an identifier-shaped X, as a whole-word grep of added code lines with comments and strings removed,
  *  import and export lines skipped, the guide's "only exception is `X Y`" exempted, and a use whose surrounding text the file already has on base (the
  *  repository's own established usage, such as `DataKey<any>`) exempted. */
-export const repoConventionsOn = (env: NodeJS.ProcessEnv = process.env): boolean => /^(1|on|true|yes)$/i.test((env["LOKI_E10_REPO_CONVENTIONS"] ?? "").trim());
 const PC_TYPES: Record<string, RegExp> = { file: /./, text: /./, rst: /\.rst$/, python: /\.pyi?$/, markdown: /\.(?:md|markdown)$/, yaml: /\.ya?ml$/, toml: /\.toml$/, json: /\.json$/, javascript: /\.[cm]?jsx?$/, ts: /\.[cm]?tsx?$/, tsx: /\.tsx$/, jsx: /\.jsx$/ };
 const CODE_FILE = /\.(?:[cm]?[jt]sx?|py|go|rs|rb|java|kt|cs|php|swift|scala)$/;
 /** A pre-commit (Python) regex as a JS RegExp: (?x) verbose whitespace and comments dropped, (?P<n> named groups renamed; null when it does not compile. */
@@ -100,6 +100,18 @@ export function repoConventionFlags(repoDir: string, baseSha: string, live: Stag
   if (bans.length) out.push(...banFlags(bans, added, (f) => { try { return safeGit(repoDir, ["show", `${baseSha}:${f}`], { maxBuffer: 64 << 20 }); } catch { return ""; } }));
   return out;
 }
+const OWN_CHECKS = "the repository's own checks reject the change: ";
+/** The profile rules the diff itself can break: a docs entry, and the test helpers beside an added test (a helper the test's text names counts as used). */
+function profileRulesBroken(repoDir: string, baseSha: string, live: Staged[], env: NodeJS.ProcessEnv): string[] {
+  const p = reviewProfile(repoDir, env), files = live.map(({ f }) => f), added = live.filter(({ st, f }) => st === "A" && isTestFile(f));
+  const text = [...addedLines(repoDir, baseSha, added).values()].flat().join("\n");
+  const used = p.test_helpers.filter((h) => text.includes(basename(h).replace(/\.[^.]+$/, "")));
+  const change = (f: string[]) => ({ title: "", commits: [], files: f });
+  return [
+    ...profileProblems(p, change(files)).filter((x) => x.rule === "a docs entry"),
+    ...profileProblems(p, change([...added.map(({ f }) => f), ...used])).filter((x) => x.rule === "its own test helpers"),
+  ].map((x) => x.rule);
+}
 export function selfReviewChecks(repoDir: string, baseSha: string, staged: Staged[], task: string, outputs: Partial<Record<string, Obj>>, env: NodeJS.ProcessEnv = process.env, runDir?: string): ReviewItem[] {
   const live = staged.filter(({ st, f }) => (st === "A" || st === "M") && !f.startsWith(".loki/"));
   const files = live.map(({ f }) => f), src = files.filter((f) => SRC_EXT.test(f) && !isTestFile(f)), tests = files.filter((f) => isTestFile(f));
@@ -109,7 +121,7 @@ export function selfReviewChecks(repoDir: string, baseSha: string, staged: Stage
   const carried = conv ? files.some((f) => f === conv.dir || f.startsWith(`${conv.dir}/`)) : false;
   const refProblems = conv && carried && src.length > 0 ? (() => { try { return releaseNoteProblems(repoDir, conv, addedLines(repoDir, baseSha, live.filter(({ f }) => f === conv.dir || f.startsWith(`${conv.dir}/`))), files, task, env); } catch { return []; } })() : [];
   if (refProblems.length) items.push({ item: "release_note", status: "flagged", detail: refProblems.slice(0, 4).join("; ") }); else
-  items.push(!conv || src.length === 0 || taskForbidsReleaseNote(task) ? { item: "release_note", status: "ok", detail: conv ? (src.length === 0 ? "no source change" : "the task says no release note") : "the repo states no release-note rule" }
+  items.push(!conv || src.length === 0 || runReading(outputs.intake)?.changelog?.value === "not_wanted" ? { item: "release_note", status: "ok", detail: conv ? (src.length === 0 ? "no source change" : "the task says no release note") : "the repo states no release-note rule" }
     : carried ? { item: "release_note", status: "ok", detail: `the diff carries ${conv.kind === "changelog" ? `an entry in ${conv.dir}` : `a ${conv.kind} fragment in ${conv.dir}/`}` }
     : { item: "release_note", status: "flagged", detail: conv.kind === "changelog" ? `the contribution guide asks for an entry in ${conv.dir} (under "${conv.heading ?? "Unreleased"}") and the diff has none` : `the repo keeps ${conv.kind} release notes in ${conv.dir}/ and the diff has no fragment${conv.kind === "towncrier" && taskNumbers(task).length === 0 && towncrierNoNumberPrefix(repoDir, conv.dir, env) ? `; the task gives no issue or PR number, so add it in towncrier's orphan form ${conv.dir}/${towncrierNoNumberPrefix(repoDir, conv.dir, env)}<short-slug>.<type> (the same type and extension as the existing fragments) rather than skipping it or inventing a number` : ""}` }); // TN: a missing number is never a reason to ship no fragment
   // (b) stray, generated or unrelated files: build output (the commit filter drops it) and added files in a directory the repo has never tracked
@@ -129,9 +141,11 @@ export function selfReviewChecks(repoDir: string, baseSha: string, staged: Stage
   const out = (() => { try { return outsideScope(outputs, live, [], (f) => !!runDir && pointerEdit(repoDir, runDir, f)); } /* KNOWLEDGE: the AGENTS.md / CLAUDE.md pointer line is never a scope flag */ catch { return null; } })() ?? [];
   const outside = out.filter((f) => !(conv && (f === conv.dir || f.startsWith(`${conv.dir}/`))));
   items.push(outside.length ? { item: "scope", status: "flagged", detail: `edits outside the planned scope: ${outside.slice(0, 8).join(", ")}` } : { item: "scope", status: "ok", detail: "no edit outside the planned scope" });
-  if (repoConventionsOn(env) && live.length > 0) { // (i) RC: the repo's own convention checks on the change
+  if (live.length > 0) { // (i) RC: the repo's own convention checks and review profile on the change; an item only when one is broken
     const hits = (() => { try { return repoConventionFlags(repoDir, baseSha, live); } catch { return []; } })();
-    items.push(hits.length ? { item: "conventions", status: "flagged", detail: `the repository's own checks reject the change: ${hits.slice(0, 4).join("; ")}` } : { item: "conventions", status: "ok", detail: "no repository check or contribution rule rejects the change" });
+    const broken = (() => { try { return profileRulesBroken(repoDir, baseSha, live, env); } catch { return []; } })();
+    const why = [...(hits.length ? [`${OWN_CHECKS}${hits.slice(0, 4).join("; ")}`] : []), ...broken.map((r) => `this repository's reviewers ask for ${r} and the change has none`)];
+    if (why.length) items.push({ item: "conventions", status: "flagged", detail: why.join("; ") });
   }
   if (docEnumOn(env) && src.length > 0) { // (h) docs that enumerate what the change extends
     const stale = (() => { try { return docEnumerations(repoDir, baseSha, live); } catch { return []; } })();
@@ -265,6 +279,15 @@ export function siblingDefinitions(repoDir: string, baseSha: string, live: Stage
 export const selfReviewWanted = (items: ReviewItem[], mode: SelfReviewMode): boolean => mode === "always" || (mode === "on" && items.some((i) => i.status === "flagged"));
 const LABEL: Record<ItemKey, string> = { release_note: "release note", stray_files: "stray files", test: "test", format: "format", scope: "scope", cases: "stated cases", siblings: "sibling definitions", docs: "docs", conventions: "repo conventions" };
 
+/** Gate (i) in the brief: the line for the repository's own checks, and one line for the first profile rule the change breaks. */
+function conventionLines(items: ReviewItem[]): string[] {
+  const d = items.find((i) => i.item === "conventions")?.detail ?? "";
+  const rule = /reviewers ask for (a docs entry|its own test helpers) and/.exec(d)?.[1];
+  return [
+    ...(d.startsWith(OWN_CHECKS) ? ["(i) repo conventions: a pre-commit hook of the repository or an explicit \"never use\" / \"do not use\" rule of its contribution guide rejects a line or a file name you added; change it to what the rule allows (rename the file, rewrite the line);"] : []),
+    ...(rule ? [`(i) ${PROFILE_LINE(rule)}`] : []),
+  ];
+}
 /** The review turn's brief: the flagged items, the rules text (capped) and the style configs. Asks for edits only where a rule is concretely broken. */
 export function selfReviewBrief(repoDir: string, items: ReviewItem[]): string {
   const guide = contributionGuides(repoDir).slice(0, 6000), style = STYLE_FILES.filter((s) => existsSync(join(repoDir, s)));
@@ -281,7 +304,7 @@ export function selfReviewBrief(repoDir: string, items: ReviewItem[]): string {
       "(g) sibling definitions: each other definition of a function you changed (an override, a subclass method, a twin code path) either gets the same fix or is left alone for a reason you state.",
     ] : []),
     ...(items.some((i) => i.item === "docs") ? ["(h) docs: a doc that lists every option, method or name of what you extended also lists the new one, written like its other entries;"] : []),
-    ...(items.some((i) => i.item === "conventions") ? ["(i) repo conventions: a pre-commit hook of the repository or an explicit \"never use\" / \"do not use\" rule of its contribution guide rejects a line or a file name you added; change it to what the rule allows (rename the file, rewrite the line);"] : []),
+    ...conventionLines(items),
     "Deterministic checks found:", ...lines,
     "Change nothing that already follows the rules: no rewording, no reformatting of lines you did not change, no new edits beyond fixing a broken rule. If an item cannot or should not be changed, keep it and justify it.",
     `End your reply with one line per item, exactly: \`REVIEW <a|b|c|d|e${items.some((i) => i.item === "cases" || i.item === "siblings") ? "|f|g" : ""}${items.some((i) => i.item === "docs") ? "|h" : ""}${items.some((i) => i.item === "conventions") ? "|i" : ""}>: ok|fixed|justified: <short reason>\`, then LOKI_DONE.`,
@@ -303,6 +326,7 @@ export function settleItems(before: ReviewItem[], after: ReviewItem[] | null, re
   return before.map((b) => {
     if (b.status !== "flagged") return b;
     const a = after?.find((x) => x.item === b.item);
+    if (after && !a && b.item === "conventions") return { item: b.item, status: "fixed", detail: `${b.detail}; now: no repository rule rejects the change` }; // this item exists only while a rule is broken
     if (a && a.status !== "flagged") return { item: b.item, status: "fixed", detail: `${b.detail}; now: ${a.detail}` };
     const s = said.get(b.item);
     return s && s.verdict === "justified" && s.reason ? { item: b.item, status: "justified", detail: `${b.detail}; reviewer: ${s.reason}` } : { item: b.item, status: after ? "unresolved" : "flagged", detail: b.detail };

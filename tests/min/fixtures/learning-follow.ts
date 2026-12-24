@@ -215,11 +215,14 @@ await leg("F10 a closed pull request of Loki's is read with no setting and its n
   const { learnFromPr, loadLessons } = await import(src("util/pr_lessons.ts"));
   const { readReviews, learningIo } = await import(cp("server/routes/improve.ts"));
   const dir = checkout("closed").dir;
-  const meta = (merged_at: string | null) => ({ state: "closed", merged_at, html_url: "https://github.com/acme/closed/pull/41", body: "## Loki receipt\n- Run: r41\n" });
-  const comment = { html_url: "https://github.com/acme/closed/pull/41#r1", body: "Keep the old name.", user: { login: "dana" } };
-  const api = (m: object) => (args: string[]) => {
+  const meta = (merged_at: string | null) => ({ state: "closed", merged_at, html_url: "https://github.com/acme/closed/pull/41", body: "## Loki receipt\n- Run: r41\n", user: { login: "loki-author" } });
+  const comment = { html_url: "https://github.com/acme/closed/pull/41#r1", body: "Keep the old name.", user: { login: "dana" }, created_at: "2026-01-02T00:00:00Z" };
+  const review = { user: { login: "dana" }, state: "CHANGES_REQUESTED", submitted_at: "2026-01-02T00:00:00Z", html_url: "https://github.com/acme/closed/pull/41#rv1", body: "" };
+  const answered = { sha: "b".repeat(40), commit: { message: "Keep the old name\n\nLoki-Run: r41", committer: { date: "2026-01-03T00:00:00Z" } } };
+  const api = (m: { merged_at: string | null }) => (args: string[]) => {
     const path = args.at(-1)!;
-    const out = path.endsWith("/pulls/41") ? m : path.endsWith("/comments") ? [comment] : [];
+    const out = path.endsWith("/pulls/41") ? m : path.endsWith("/issues/41") ? { closed_by: { login: "dana", type: "User" } } : path.endsWith("/pulls/41/comments") ? [comment]
+      : path.endsWith("/reviews") ? [review] : path.endsWith("/commits") && m.merged_at ? [answered] : []; // a merged one teaches what was asked and then met
     return Promise.resolve({ code: 0, stdout: JSON.stringify(out), stderr: "" });
   };
   const got = await learnFromPr(dir, "acme/closed#41", api(meta(null)));
@@ -285,10 +288,11 @@ await leg("F11 a change Loki took back gets one repair where the switch is on, n
 await leg("F12 a note a person dropped stays dropped when its pull request is read again", async () => { // plant: learnFromPr without the `gone` test; save without the carried list
   const { learnFromPr, loadLessons, removeLesson, approveLesson, proposeFromTakenBack, lessonsPath } = await import(src("util/pr_lessons.ts"));
   const dir = checkout("dropped").dir;
-  const note = (n: number) => ({ html_url: `https://github.com/acme/dropped/pull/42#r${n}`, body: `Keep the old name ${n}.`, user: { login: "dana" } });
+  const note = (n: number) => ({ html_url: `https://github.com/acme/dropped/pull/42#r${n}`, body: `Keep the old name ${n}.`, user: { login: "dana" }, created_at: "2026-01-02T00:00:00Z" });
   const api = (comments: object[]) => (args: string[]) => {
     const path = args.at(-1)!;
-    const out = path.endsWith("/pulls/42") ? { state: "closed", merged_at: new Date(NOW).toISOString() } : path.endsWith("/comments") ? comments : [];
+    const out = path.endsWith("/pulls/42") ? { state: "closed", merged_at: new Date(NOW).toISOString(), user: { login: "loki-author" } } : path.endsWith("/comments") ? comments
+      : path.endsWith("/commits") ? [{ sha: "c".repeat(40), commit: { message: "x", committer: { date: "2026-01-03T00:00:00Z" } } }] : [];
     return Promise.resolve({ code: 0, stdout: JSON.stringify(out), stderr: "" });
   };
   const kept = () => JSON.parse(readFileSync(lessonsPath(dir), "utf8")).dropped;
@@ -310,10 +314,11 @@ await leg("F12 a note a person dropped stays dropped when its pull request is re
 await leg("F13 a dropped note comes back held, never approved", async () => { // plant: restore keeps the old approval; leaves the id in `dropped`; restores with the switch off
   const { learnFromPr, loadLessons, loadDroppedNotes, removeLesson, restoreLesson, approveLesson, readForRuns, textSha, lessonsPath } = await import(src("util/pr_lessons.ts"));
   const dir = checkout("returned").dir;
-  const comment = { html_url: "https://github.com/acme/returned/pull/44#r1", body: "Keep the old name.", user: { login: "dana" } };
+  const comment = { html_url: "https://github.com/acme/returned/pull/44#r1", body: "Keep the old name.", user: { login: "dana" }, created_at: "2026-01-02T00:00:00Z" };
   const api = (args: string[]) => {
     const path = args.at(-1)!;
-    const out = path.endsWith("/pulls/44") ? { state: "closed", merged_at: new Date(NOW).toISOString() } : path.endsWith("/comments") ? [comment] : [];
+    const out = path.endsWith("/pulls/44") ? { state: "closed", merged_at: new Date(NOW).toISOString(), user: { login: "loki-author" } } : path.endsWith("/comments") ? [comment]
+      : path.endsWith("/commits") ? [{ sha: "c".repeat(40), commit: { message: "x", committer: { date: "2026-01-03T00:00:00Z" } } }] : [];
     return Promise.resolve({ code: 0, stdout: JSON.stringify(out), stderr: "" });
   };
   const file = () => JSON.parse(readFileSync(lessonsPath(dir), "utf8"));

@@ -155,7 +155,7 @@ export interface CommandProfile {
   manifest_hash: string;
   created_at: string;
   commands: ProfileCommand[];
-  baseline: { ran: boolean; command: string | null; exit_code: number | null; duration_s: number | null; timed_out: boolean; failing_ids: string[]; attributable: boolean; reason?: string; zero_tests?: boolean; failing_unhandled?: string[]; failing_errors?: Record<string, string[]> /* FireLater#21: errorsById of the run, so a full suite is excused only for the same errors */; failing_shape?: string /* BASE-RED-SHAPE: failureShape of a red run whose ids were not parseable */; flaky_ids?: string[] /* ids that failed on exactly one of two base passes */; out_file?: string /* SILENT-IDS: the red run's whole output (secrets redacted), a file name under .loki/state/base-out */; out_sha256?: string /* of that file, checked on read: a later record of the same command writes the same name */; failed?: number /* SILENT-IDS: the failed count that run printed */; flaky_probe?: string /* "done", or why the second pass was skipped; absent on an entry written before the probe */; executed?: number /* EXOGENOUS-RED: tests the base run executed */; load_errors?: string[] /* EXOGENOUS-RED: its module-resolution lines, one per module */;
+  baseline: { ran: boolean; command: string | null; exit_code: number | null; duration_s: number | null; timed_out: boolean; failing_ids: string[]; attributable: boolean; reason?: string; zero_tests?: boolean; given?: string /* the names of the test values the run had, never a value; absent for none */; failing_unhandled?: string[]; failing_errors?: Record<string, string[]> /* FireLater#21: errorsById of the run, so a full suite is excused only for the same errors */; failing_shape?: string /* BASE-RED-SHAPE: failureShape of a red run whose ids were not parseable */; flaky_ids?: string[] /* ids that failed on exactly one of two base passes */; out_file?: string /* SILENT-IDS: the red run's whole output (secrets redacted), a file name under .loki/state/base-out */; out_sha256?: string /* of that file, checked on read: a later record of the same command writes the same name */; failed?: number /* SILENT-IDS: the failed count that run printed */; flaky_probe?: string /* "done", or why the second pass was skipped; absent on an entry written before the probe */; executed?: number /* EXOGENOUS-RED: tests the base run executed */; load_errors?: string[] /* EXOGENOUS-RED: its module-resolution lines, one per module */;
     start?: StartFacts /* UNRUNNABLE-CHECK: the error lines of a red, finished run and whether any is a start failure; absent on an entry written before the field */
     tried_run?: string /* #823: the run that measured this entry; a timed-out entry is not rerun by the same run */ };
   suites?: (CommandProfile["baseline"] & { name: string })[]; // FC-BASELINE-PER-PACKAGE: one per full-suite command verify runs; `command` is the check's cmd
@@ -612,11 +612,13 @@ export const suiteBaselineBudgetS = (env: NodeJS.ProcessEnv = process.env): numb
  *  that are red on head (baselineSuiteOnDemand), into the same `suites` record. A repository whose only suite is the root's behaves as before. */
 export const baseOnDemandOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_BASE_ON_DEMAND"] ?? "").trim());
 export const BASE_DEFERRED = "deferred: measured on base on demand, after implement";
+/** The run's test values as the package suites get them (package_suite.ts suiteGiven): the names a base record keeps, and the mask of everything they print. */
+export interface Given { names: string; values: Record<string, string>; mask: (s: string) => string }
 export type AsyncBaselineRunner = (cmd: string, cwd: string, timeoutMs: number) => Promise<ReturnType<BaselineRunner>>;
 /** shellRunner without blocking the event loop (a stage limit or the run cap must be able to stop it): the same `sh -c`, the same scoped env, its own
  *  process group killed whole at the timeout or when `signal` aborts. A stopped run reads as timed out. */
-export const asyncShellRunner = (signal?: AbortSignal): AsyncBaselineRunner => async (cmd, cwd, timeoutMs) => {
-  const at = checkCommand("sh", ["-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs });
+export const asyncShellRunner = (signal?: AbortSignal, given?: Given): AsyncBaselineRunner => async (cmd, cwd, timeoutMs) => {
+  const at = checkCommand("sh", ["-c", cmd], { cwd, env: { ...(given?.values ?? {}), ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs });
   const proc = Bun.spawn([at.cmd, ...at.args], { cwd, env: at.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
   let stopped = false; const kill = (): void => { try { process.kill(-proc.pid, "SIGKILL"); } catch { /* gone */ } }, stop = (): void => { stopped = true; kill(); };
   // NO-DEFAULT-BUDGET: a base run with no limit (Infinity) arms no timer (Bun fires one at once); a hung one is stopped (hangGuard), one Loki cannot judge only after cmdSilenceS() with no output, one that works never.
@@ -625,7 +627,7 @@ export const asyncShellRunner = (signal?: AbortSignal): AsyncBaselineRunner => a
   if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true });
   try {
     const [o, e, code] = await Promise.all([open ? readStreamCapped(proc.stdout as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, touch) : new Response(proc.stdout).text(), open ? readStreamCapped(proc.stderr as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, touch) : new Response(proc.stderr).text(), proc.exited]);
-    const out = stripAnsi(`${o}\n${e}`).slice(-8 * 1024 * 1024);
+    const whole = stripAnsi(`${o}\n${e}`), out = (given ? given.mask(whole) : whole).slice(-8 * 1024 * 1024); // masked before the cut, so no value is left in part
     return { code: stopped ? null : code, timedOut: stopped, out, missing: code === 127 || sandboxRefused(out, code), ...(hung ? { hung } : {}) };
   } finally { timer.clear(); quiet?.(); signal?.removeEventListener("abort", stop); kill(); }
 };
@@ -663,15 +665,15 @@ export function baselineSuites(repoDir: string, specs: { name: string; cmd: stri
  *  `runner` (asyncShellRunner with the stage's signal). The record goes into the profile only when the profile is for `baseSha` and the run was not
  *  stopped by `stopped()` (a stage stop: a half-run base must not be read by a later run). A suite the root baseline speaks for is written as the root
  *  baseline when that was deferred. True when a usable record exists afterwards (measured now, or already measured on this commit). Never throws. */
-export async function baselineSuiteOnDemand(repoDir: string, baseSha: string, spec: { name: string; cmd: string; cwd: string; run: string }, baseDir: string, runner: AsyncBaselineRunner, timeoutS: number, stopped: () => boolean = () => false): Promise<boolean> {
+export async function baselineSuiteOnDemand(repoDir: string, baseSha: string, spec: { name: string; cmd: string; cwd: string; run: string }, baseDir: string, runner: AsyncBaselineRunner, timeoutS: number, stopped: () => boolean = () => false, given = "" /* Given.names: a record measured with other values says nothing here, so base is measured again */): Promise<boolean> {
   try {
     const p = loadProfile(repoDir);
     if (!p || !baseSha || p.revision !== baseSha || timeoutS < 1) return false;
-    const usable = (b: CommandProfile["baseline"] | undefined): boolean => !!b?.ran && !cutShort(b, timeoutS) && (b.failing_ids.length === 0 || (!!b.failing_errors && b.flaky_probe !== undefined));
+    const usable = (b: CommandProfile["baseline"] | undefined): boolean => !!b?.ran && (b.given ?? "") === given && !cutShort(b, timeoutS) && (b.failing_ids.length === 0 || (!!b.failing_errors && b.flaky_probe !== undefined));
     const root = spec.cwd === "." && (repoRelCmd(repoDir, spec.run) === repoRelCmd(repoDir, p.baseline.command ?? "") || repoRelCmd(baseDir, spec.run) === repoRelCmd(repoDir, p.baseline.command ?? ""));
     const rec = root ? p.baseline : p.suites?.find((o) => o.command === spec.cmd), run = process.env["LOKI_E10_RUN_ID"] ?? "";
-    if (usable(rec) || (rec?.timed_out && run !== "" && rec.tried_run === run)) return true; // #823: a base run this run already cut short at its time limit is not run again
-    if (root && p.baseline.ran && p.baseline.reason !== BASE_DEFERRED) return true; // intake measured the root command itself: that record stands, usable or not
+    if (usable(rec) || (rec?.timed_out && (rec.given ?? "") === given && run !== "" && rec.tried_run === run)) return true; // #823: a base run this run already cut short at its time limit is not run again
+    if (root && p.baseline.ran && (p.baseline.given ?? "") === given && p.baseline.reason !== BASE_DEFERRED) return true; // intake measured the root command itself: that record stands, usable or not
     // the base worktree's own path is rewritten to the checkout's, so an error line or an output shape that carries an absolute path reads as it would have from a run in the checkout
     const dirs = [baseDir]; try { dirs.push(realpathSync(baseDir)); } catch { /* the spelled path only */ }
     const home = (out: string): string => { let o = out; for (const d of [...new Set(dirs.flatMap((x) => [x, x.startsWith("/private/") ? x.slice("/private".length) : `/private${x}`]))].sort((a, b) => b.length - a.length)) o = o.split(d).join(repoDir.replace(/\/+$/, "")); return o; };
@@ -684,6 +686,7 @@ export async function baselineSuiteOnDemand(repoDir: string, baseSha: string, sp
     const cur = loadProfile(repoDir);
     if (!cur || cur.revision !== baseSha) return false;
     if (run) b = { ...b, tried_run: run };
+    if (given) b = { ...b, given };
     if (root) cur.baseline = { ...b, command: cur.baseline.command };
     else cur.suites = [...(cur.suites ?? []).filter((o) => o.command !== spec.cmd), { name: spec.name, ...b, command: spec.cmd }];
     save(repoDir, cur);

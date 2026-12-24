@@ -517,7 +517,7 @@ await leg("C10 a secret-shaped string in an evidence line is in no ledger and no
 });
 
 // ---- C11 to C18 (13.22.0): self start, results of pull requests, one view and one act
-const merged = (extra: Record<string, unknown> = {}): unknown => ({ state: "merged", merged_at: "2026-09-01T00:00:00Z", read_at: "2026-10-30T00:00:00Z", reverted: false, edit: { kind: "as-delivered", commits: 0, base_merges: 0 }, ...extra });
+const merged = (extra: Record<string, unknown> = {}): unknown => ({ state: "merged", merged_at: "2026-09-01T00:00:00Z", read_at: "2026-10-30T00:00:00Z", reverted: false, edit: { kind: "as-delivered", commits: 0, base_merges: 0 }, review: { others: 1, approvals: 1, asked: 0, rounds: 0, own: 0, open_minutes: 60 }, later_fix: false, ...extra });
 const reverted = (): unknown => merged({ reverted: { sha: "abc" } });
 /** Gives every run of a candidate's tally its pull request result. */
 const settle = (repo: string, id: string, tally: "observe" | "trial", of: (i: number) => unknown): void => { cand(repo, id)[tally].runs.forEach((run: string, i: number) => outcomes.set(run, of(i))); };
@@ -542,7 +542,7 @@ await leg("C12 with settled results on both sides a note whose kept share is low
   step(repo);
   const c = cand(repo, id);
   eq([c.state, c.observe.settled, c.observe.kept, c.trial.settled, c.trial.kept, c.trial.taken_back], ["rolled_back", 3, 3, 5, 1, 4], "state and tallies");
-  ok(c.reason.includes("1 of 5 settled pull requests of runs with it merged as delivered and stayed, against 3 of 3 before"), `reason: ${c.reason}`);
+  ok(c.reason.includes("1 of 5 settled pull requests of runs with it were reviewed or checked and stood, against 3 of 3 before"), `reason: ${c.reason}`);
   outcomes = new Map();
 });
 await leg("C13 with no settled result the note is kept on labels and the reason ends with the labels-only sentence", async () => {

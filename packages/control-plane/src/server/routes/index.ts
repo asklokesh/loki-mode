@@ -88,6 +88,7 @@ import { registerDecisions } from "./decisions.ts";
 import { registerPrograms, type GoalView } from "./programs.ts";
 import { registerRunners } from "./runners.ts";
 import { registerSteer } from "./steer.ts";
+import { registerPractice } from "./practice.ts";
 
 export interface RouteCtx {
   app: Hono;
@@ -151,7 +152,7 @@ export interface RouteCtx {
  *  wrapper for a new server; exit(0) ends it. stateFile is where the stop record goes. */
 export interface ServiceCtl { keeperPid: number | null; stateFile?: string; startedAt: number; exit: (code: number) => void; leaving?: () => boolean }
 
-export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, door, improve, changes, queue, campaigns, work, needs, ship, moves, proofPage, montrics, targets, drift, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms, grants, trust, safety, stop, outside, undo, connections, lines, views, holes, wide, orgReady, chat, playbooks, tools, signals, assess, looks, book, a2a, switches, expected, choose, envs, footprint, backlog, preview, estate, teamPools, numbers, events, edge, talk, push, stations, backup];
+export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, door, improve, changes, queue, campaigns, work, needs, ship, moves, proofPage, montrics, targets, drift, registerDecisions, registerRunners, registerContract, registerSteer, registerPractice, registerPrograms, grants, trust, safety, stop, outside, undo, connections, lines, views, holes, wide, orgReady, chat, playbooks, tools, signals, assess, looks, book, a2a, switches, expected, choose, envs, footprint, backlog, preview, estate, teamPools, numbers, events, edge, talk, push, stations, backup];
 
 /** Reviews on the code host that owns a pull request's address; a host without a call answers one sentence. gh: the tests' seam. */
 function hostReview(gh?: GhRunner): HostReview {

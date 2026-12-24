@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { redactDeep, redactSecrets } from "../util/redact.ts";
 import { ghHost, GITHUB } from "../util/code_host.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
+import { RESULT_BEGIN } from "../engine10/hold_labels.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 
 export const PREFLIGHT_FILE = "issue-preflight.json";
@@ -26,6 +27,8 @@ export interface PreflightStop { kind: "merged_pr"; pr: number; merge_oid: strin
 export interface PreflightReport {
   v: 1; issue: string; collected_at: string; seconds: number; calls: number;
   freshness: Fact[]; thread: Fact[]; prior_art: PriorArtRow[]; unknown: string[]; queries: string[]; coverage: Fact[]; stop?: PreflightStop;
+  own_open?: { number: number; url: string; branch: string; reviewed: boolean }[]; // open pull requests of this issue that carry Loki's mark
+  others_reviewed?: number[]; // open ones by somebody else with a review
   linked?: LinkedItem[]; // RELEASE A: the text of the items one hop away, evidence for the understand call (engine10/stages/plan.ts); absent on older reports
 }
 /** One issue or pull request the issue links to, with its title and, only from an author the repository trusts, its text (untrusted, cut at LINKED_BODY_CHARS).
@@ -101,8 +104,8 @@ const ciOf = (rollup: unknown): string => {
   return "passing";
 };
 interface TimelineRow { event?: string; at?: string; body?: string | null; n?: number | null; pr?: boolean; repo?: string | null }
-interface PrView { number?: number; title?: string; state?: string; isDraft?: boolean; mergedAt?: string | null; closedAt?: string | null; updatedAt?: string; createdAt?: string; reviewDecision?: string | null; statusCheckRollup?: unknown; mergeable?: string; baseRefName?: string; url?: string; body?: string; mergeCommit?: { oid?: string } | null; closingIssuesReferences?: { number?: number; repository?: { name?: string; owner?: { login?: string } } }[] }
-const PR_FIELDS = "number,title,state,isDraft,mergedAt,closedAt,updatedAt,createdAt,reviewDecision,statusCheckRollup,mergeable,baseRefName,url,body,mergeCommit,closingIssuesReferences";
+interface PrView { number?: number; title?: string; state?: string; isDraft?: boolean; mergedAt?: string | null; closedAt?: string | null; updatedAt?: string; createdAt?: string; reviewDecision?: string | null; statusCheckRollup?: unknown; mergeable?: string; baseRefName?: string; url?: string; body?: string; mergeCommit?: { oid?: string } | null; closingIssuesReferences?: { number?: number; repository?: { name?: string; owner?: { login?: string } } }[]; headRefName?: string; isCrossRepository?: boolean; author?: { login?: string; is_bot?: boolean }; reviews?: { author?: { login?: string }; body?: string }[] }
+const PR_FIELDS = "number,title,state,isDraft,mergedAt,closedAt,updatedAt,createdAt,reviewDecision,statusCheckRollup,mergeable,baseRefName,url,body,mergeCommit,closingIssuesReferences,headRefName,isCrossRepository,author,reviews";
 const TIMELINE_JQ = ".[] | {event, at: (.created_at // .submitted_at), body, n: .source.issue.number, pr: (.source.issue.pull_request != null), repo: .source.issue.repository.full_name}";
 
 /** Why a merged pull request's commit does not settle the issue on this base, or null when it does: the merge commit must be an ancestor of the base, and no
@@ -183,6 +186,7 @@ export function collectPreflight(a: { repoDir: string; slug: string; number: num
   const order = [...found.entries()].sort((x, y) => Number(y[1].kind === "pr") - Number(x[1].kind === "pr") || y[1].by.size - x[1].by.size);
   if (order.length > MAX_CANDIDATES) unknown.push(`${order.length - MAX_CANDIDATES} more candidate(s) were not read (cap ${MAX_CANDIDATES}): ${order.slice(MAX_CANDIDATES).map(([n]) => `#${n}`).join(", ")}`);
   const prior: PriorArtRow[] = [], age = (iso: string | undefined): number | null => { const t = Date.parse(iso ?? ""); return Number.isFinite(t) ? Math.max(0, Math.floor((now() - t) / 86_400_000)) : null; };
+  const ownOpen: NonNullable<PreflightReport["own_open"]> = [], othersReviewed: number[] = [];
   const views = new Map<number, PrView>(), linked: LinkedItem[] = [], baseAt = ((): string | null => { const r = git(["log", "-1", "--format=%cI", base]); return r.rc === 0 && r.stdout.trim() ? r.stdout.trim() : null; })();
   const link = (n: number, kind: "pr" | "issue", title: string | undefined, body: string | undefined, d: { created?: string; settled?: string | null; updated?: string }): void => { if (linked.length < LINKED_MAX && (title || body)) linked.push({ number: n, kind, title: clip(scrub(title ?? ""), 120), body: scrub(String(body ?? "")).replace(/\r\n?/g, "\n").trim().slice(0, LINKED_BODY_CHARS), created_at: String(d.created ?? ""), settled_at: String(d.settled ?? ""), updated_at: String(d.updated ?? "") }); };
   const assocOf = (page: string, path: string): string => { const ar = gh(page, ["api", path, "--jq", ".author_association"]); return ar && ar.rc === 0 && /^[A-Z_]{2,30}$/.test(ar.stdout.trim()) ? ar.stdout.trim() : "UNKNOWN"; }; // not a gh view field (gh 2.105.0): one REST read; unreadable is UNKNOWN, which is untrusted
@@ -204,7 +208,16 @@ export function collectPreflight(a: { repoDir: string; slug: string; number: num
     const byMaintainer = TRUSTED_AUTHORS.has(assoc), review = v.reviewDecision ? String(v.reviewDecision) : "none";
     // A title is text from the pull request's author: it is quoted only for OWNER, MEMBER and COLLABORATOR authors; anyone else contributes a number and structured fields only.
     prior.push({ author: assoc, trusted: byMaintainer || review === "APPROVED", number: n, kind: "pr", label: "VERIFIED", source: `gh pr view ${n}`, state: v.state.toUpperCase(), title: byMaintainer ? clip(redactSecrets(v.title ?? "").replace(/["`]/g, "'"), 80) : "", url: v.url ?? `https://github.com/${a.slug}/pull/${n}`, draft: typeof v.isDraft === "boolean" ? v.isDraft : null, age_days: age(v.createdAt), review, ci: ciOf(v.statusCheckRollup), mergeable: typeof v.mergeable === "string" && v.mergeable ? v.mergeable : "UNKNOWN", base: v.baseRefName ?? null, merged_at: v.mergedAt ?? null, closes: closes ? "yes" : saysNotClosing(String(v.body ?? ""), a.number) ? "says not" : "no link", found_by: by });
+    if (!closes || v.state.toUpperCase() !== "OPEN") continue;
+    if (!Array.isArray(v.reviews)) { unknown.push(`pull request #${n}: reviews not read`); continue; }
+    // only counted: no reviewer's name or words are kept. The author's own, a bot's and a text Loki wrote are not a review by somebody else.
+    const others = v.reviews.filter((x) => { const who = x.author?.login ?? ""; return who !== (v.author?.login ?? "") && !who.endsWith("[bot]") && !String(x.body ?? "").startsWith("<!-- loki"); }).length;
+    // a mark on a branch of a fork is not taken as Loki's: that pull request is left open and never gone on in
+    if (RESULT_BEGIN.test(String(v.body ?? "")) && v.isCrossRepository !== true) ownOpen.push({ number: n, url: v.url ?? `https://github.com/${a.slug}/pull/${n}`, branch: v.headRefName ?? "", reviewed: others > 0 });
+    else if (others > 0) othersReviewed.push(n);
   }
+  ownOpen.sort((x, y) => x.number - y.number);
+  othersReviewed.sort((x, y) => x - y);
 
   // 4. Freshness: the issue is a snapshot. What it cites is checked against the base checkout.
   const freshness: Fact[] = [];
@@ -259,7 +272,7 @@ export function collectPreflight(a: { repoDir: string; slug: string; number: num
     stop = { kind: "merged_pr", pr: p.number, merge_oid: oid, base, evidence }; break;
   }
   if (coverage.length === 0) coverage.push(unknown.length ? { label: "UNKNOWN", source: "preflight", text: "no covering pull request was found, but some pages could not be read (the UNKNOWN lines name them): prior art is not ruled out" } : { label: "REPORTED", source: "preflight", text: `no pull request covering this issue was found in ${calls} lookup(s); this is the result of these searches, not proof that none exists` });
-  return redactDeep({ v: 1, issue: `${a.slug}#${a.number}`, collected_at: new Date(now()).toISOString(), seconds: Math.round((now() - t0) / 100) / 10, calls, freshness, thread, prior_art: prior, unknown, queries, coverage, ...(stop ? { stop } : {}), ...(linked.length ? { linked } : {}) }) as PreflightReport;
+  return redactDeep({ v: 1, issue: `${a.slug}#${a.number}`, collected_at: new Date(now()).toISOString(), seconds: Math.round((now() - t0) / 100) / 10, calls, freshness, thread, prior_art: prior, unknown, queries, coverage, ...(stop ? { stop } : {}), ...(linked.length ? { linked } : {}), ...(ownOpen.length ? { own_open: ownOpen } : {}), ...(othersReviewed.length ? { others_reviewed: othersReviewed } : {}) }) as PreflightReport;
 }
 
 /** Supervisor entry: reads the fetched issue.json, collects the report and writes <runDir>/issue-preflight.json. GitHub issues only. Never throws; off or unusable input writes nothing. */
@@ -285,12 +298,21 @@ export function preflightOverturnLine(before: PreflightReport | null, after: Pre
   const why = after.coverage.at(-1)?.text.split(": ").slice(1).join(": ") ?? "";
   return `loki: correction: ${after.issue} is not covered on this run's base after all${why ? ` (${why})` : ""}; the run goes on`;
 }
-/** One line for the terminal before any stage runs: the stop, or the other open pull requests that say they close the issue (`goesOn`: the one this run works on). null when there is neither. */
+export const SUPERSEDED_SAY = (newer: number): string => `<!-- loki-superseded --> Closed by Loki: #${newer} is a newer answer to the same issue and replaces this one.`;
+/** One line for the terminal before any stage runs: the stop, or the open pull requests that say they close the issue (`goesOn`: the one this run works on). Loki's own
+ *  are said apart from other people's, and "goes on in it" only when this run does. null when there is none. */
 export function preflightStartLine(r: PreflightReport | null, goesOn: string | null = null): string | null {
   if (!r) return null;
   if (r.stop) return `loki: ${r.issue} is already covered: merged pull request #${r.stop.pr} closes it and is on this base, so nothing is built`;
-  const open = r.prior_art.filter((p) => p.kind === "pr" && p.state === "OPEN" && p.closes === "yes" && !goesOn?.endsWith(`/pull/${p.number}`)).map((p) => `#${p.number}`);
-  return open.length ? `loki: ${open.length === 1 ? `another open pull request says it closes` : "other open pull requests say they close"} ${r.issue}: ${open.join(", ")}. Not merged, so this run goes on and names ${open.length === 1 ? "it" : "them"} in its own` : null;
+  const own = r.own_open ?? [], mine = new Set(own.map((o) => o.number)), on = own.find((o) => goesOn?.endsWith(`/pull/${o.number}`));
+  const open = r.prior_art.filter((p) => p.kind === "pr" && p.state === "OPEN" && p.closes === "yes" && !mine.has(p.number) && !goesOn?.endsWith(`/pull/${p.number}`)).map((p) => `#${p.number}`);
+  const said: string[] = [];
+  if (open.length) said.push(`loki: ${open.length === 1 ? `another open pull request says it closes` : "other open pull requests say they close"} ${r.issue}: ${open.join(", ")}. Not merged, so this run goes on and names ${open.length === 1 ? "it" : "them"} in its own`);
+  const rest = own.filter((o) => o !== on).map((o) => `#${o.number}`).join(", ");
+  const closed = "closed once the newer one is open, unless that run is not VERIFIED or a person reviewed it or committed to it.";
+  if (on) said.push(`loki: ${r.issue} has an open pull request of Loki's: #${on.number}. This run goes on in it.${rest ? ` ${rest} ${own.length === 2 ? "is an older answer of Loki's; it is" : "are older answers of Loki's; each is"} ${closed}` : ""}`);
+  else if (own.length) said.push(`loki: ${r.issue} has ${own.length === 1 ? "an open pull request" : "open pull requests"} of Loki's: ${rest}. This run builds a new one; ${own.length === 1 ? "the older one is" : "each older one is"} ${closed}`);
+  return said.length ? said.join(". ") : null;
 }
 const reportOf = (intake: unknown): PreflightReport | null => { const r = (intake as { issue_preflight?: PreflightReport } | undefined)?.issue_preflight; return r && r.v === 1 && Array.isArray(r.prior_art) ? r : null; };
 const fact = (f: Fact): string => `- ${f.label}${f.label === "UNKNOWN" ? "" : ` (${f.source})`}: ${f.text}`;

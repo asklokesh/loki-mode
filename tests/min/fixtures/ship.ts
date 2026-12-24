@@ -46,6 +46,7 @@ case "$1 $2" in
   "workflow run") printf '%s\\n' "$*" | sed 's/.*loki_id=//' > "$HOME/gh.id"; exit "$(cat "$HOME/gh.start" 2>/dev/null || echo 0)" ;;
   "run list") printf '[{"databaseId":7,"status":"completed","conclusion":"%s","displayTitle":"deploy %s","url":"https://example.com/run/7"}]' "$(cat "$HOME/gh.end" 2>/dev/null || echo success)" "$(cat "$HOME/gh.title" 2>/dev/null || cat "$HOME/gh.id")" ;;
   "pr view") cat "$HOME/gh.pr" 2>/dev/null || true ;;
+  "pr checks") cat "$HOME/gh.checks" 2>/dev/null || echo "[]" ;;
   "pr merge") exit "$(cat "$HOME/gh.merge" 2>/dev/null || echo 0)" ;;
 esac
 `);
@@ -156,14 +157,14 @@ const seal = (dir: string, o: { verdict?: string; asked?: string; badsig?: boole
 };
 const { APP_PROOF_SCHEMA, writeRecord } = await import(src("features/app_proof.ts"));
 /** The app proof of a sealed run: each line held before the deploy and failed with its routes stubbed out. */
-const prove = (dir: string, id: string, made: { line: string; routes: string[]; script: string; stub?: string }[]): void => {
+const prove = (dir: string, id: string, made: { line: string; routes: string[]; script: string; stub?: string; kind?: string }[]): void => {
   const d = join(dir, ".loki", "runs", id);
   mkdirSync(join(d, "app-proof"), { recursive: true });
   const receipt = JSON.parse(readFileSync(join(d, "receipt.json"), "utf8"));
   const held = (reason: string) => ({ state: "shown", reason, recording: null });
   const rows = made.map((m, i) => {
     writeFileSync(join(d, "app-proof", `line-${i + 1}.mjs`), m.script);
-    return { n: i + 1, line: m.line, kind: "http", routes: m.routes, script_file: `app-proof/line-${i + 1}.mjs`, script_sha256: createHash("sha256").update(m.script).digest("hex"), local: held("held here"), stub_out: { result: m.stub ?? "fails", reason: "404" }, live: null, state: "shown", reason: "held here" };
+    return { n: i + 1, line: m.line, kind: m.kind ?? "http", routes: m.routes, script_file: `app-proof/line-${i + 1}.mjs`, script_sha256: createHash("sha256").update(m.script).digest("hex"), local: held("held here"), stub_out: { result: m.stub ?? "fails", reason: "404" }, live: null, state: "shown", reason: "held here" };
   });
   writeRecord(d, { schema: APP_PROOF_SCHEMA, run_id: id, receipt_sha256: receipt.receipt_sha256, head_sha: receipt.head_sha, proof_kind: "used the running app", start: { command: "npm start", result: "started", database: "fresh" }, url_local: "http://127.0.0.1:1", url_live: null, lines_from: "the run's receipt", lines: rows, safety: null, label: "VERIFIED", label_reason: "all", made_at: "2026-12-21T09:00:00Z" });
 };
@@ -921,6 +922,14 @@ await leg("D9 a line that cannot be started after the deploy is recorded as that
   eq([r.lines.map((l: { state: string }) => l.state), after.failedLines(r).length], [["not_runnable"], 1], JSON.stringify(r));
 });
 
+await leg("D10 a computer with no browser that starts says nothing about the live app, so a looked line there is not run and holds no deploy", async () => {
+  const dir = mkRepo();
+  const id = seal(dir);
+  prove(dir, id, [{ line: "The page greets a visitor", routes: ["GET /hello"], kind: "browser", script: 'console.log("the browser did not start: x"); process.exit(3);' }]);
+  const r = await after.runLines({ runDir: join(dir, ".loki", "runs", id), head: JSON.parse(readFileSync(join(dir, ".loki", "runs", id, "receipt.json"), "utf8")).head_sha }, "http://127.0.0.1:9", join(dir, "logs"));
+  eq([r.lines.map((l: { state: string }) => l.state), after.failedLines(r).length], [["not_run"], 0], JSON.stringify(r));
+});
+
 // ---------- P: the company's pipeline (#1013) ----------
 const piped = target({ provider: "pipeline", pipeline: { workflow: "deploy.yml", repo: "acme/shop", watch_s: 1, poll_s: 1 } });
 await leg("P1 production starts and watches the company's workflow with a short-lived token given to that step only", async () => {
@@ -1070,7 +1079,7 @@ const earned = (dir: string, path: (i: number) => string): void => {
     writeFileSync(join(dir, ".loki", "runs", id, "receipt.json"), JSON.stringify({ base_sha: before, head_sha: made }));
     record.appendRun(rec, { ev: "start", run_id: id, host_id: "h", source_id: "0123456789abcdef", path: dir, kind: "user", issue: null, branch: id, started_at: day });
     record.appendRun(rec, { ev: "end", run_id: id, host_id: "h", ended_at: day, verdict: "VERIFIED", pr_url: `https://${slug}/pull/${prs}`, pushed: true, worktree: "none", kept_reason: null, copy: null });
-    record.appendOutcome(rec, { v: 1, run_id: id, pr_url: `https://${slug}/pull/${prs}`, read_at: "2026-11-30T00:00:00Z", verdict: "VERIFIED", state: "merged", merged_at: day, delivered_head: made, final_head: made, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 1, added: 1, deleted: 0, names: [] }, reverted: false, checks: null });
+    record.appendOutcome(rec, { v: 1, run_id: id, pr_url: `https://${slug}/pull/${prs}`, read_at: "2026-11-30T00:00:00Z", verdict: "VERIFIED", state: "merged", merged_at: day, delivered_head: made, final_head: made, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 1, added: 1, deleted: 0, names: [] }, reverted: false, checks: null, review: { others: 1, approvals: 1, asked: 0, rounds: 0, own: 0, open_minutes: 60 }, later_fix: false });
   }
 };
 const allow = async (dir: string, kind: string): Promise<void> => {
@@ -1725,7 +1734,7 @@ await leg("J90 a person's yes to one merge is written before the host is asked, 
   const { runDeliverCli } = await import(src("ship/cli.ts"));
   const dir = mkRepo({});
   git(dir, "remote", "add", "origin", "https://github.com/acme/shop.git");
-  const record = place(dir).recordDir, sha = head(dir), log = join(HOME, "gh.log"), pr = join(HOME, "gh.pr"), merge = join(HOME, "gh.merge");
+  const record = place(dir).recordDir, sha = head(dir), log = join(HOME, "gh.log"), pr = join(HOME, "gh.pr"), merge = join(HOME, "gh.merge"), checks = join(HOME, "gh.checks");
   const shows = (state: string, at = sha): void => writeFileSync(pr, JSON.stringify({ state, headRefOid: at, baseRefName: "main", mergeCommit: null, mergedBy: null, autoMergeRequest: null }));
   const armed = (): [string, string][] => [...personArms(record)] as [string, string][];
   try {
@@ -1736,6 +1745,10 @@ await leg("J90 a person's yes to one merge is written before the host is asked, 
     writeFileSync(merge, "1");
     eq([(await armByPerson(dir, "7", sha, "Dana")).ok, armed()], [false, []], "the host refused");
     writeFileSync(merge, "0");
+    writeFileSync(log, "");
+    writeFileSync(checks, JSON.stringify([{ name: "build", bucket: "fail" }])); // plant: armByPerson without headChecks
+    eq([(await armByPerson(dir, "7", sha, "Dana")).say, armed(), readFileSync(log, "utf8").includes("pr merge")], ["A check is red: build. Do not merge yet.", [], false], "a red check");
+    rmSync(checks);
     eq([(await armByPerson(dir, "7", sha, "Dana")).ok, armed()], [true, [["7", sha]]], "armed");
     eq([(await disarmByPerson(dir, "7", "Dana")).ok, armed()], [true, []], "taken back");
     await armByPerson(dir, "7", sha, "Dana");
@@ -1747,7 +1760,7 @@ await leg("J90 a person's yes to one merge is written before the host is asked, 
     const late = await disarmByPerson(dir, "7", "Dana");
     eq([late.ok, late.say.includes("merged already"), armed()], [false, true, []], "too late");
   } finally {
-    for (const f of [pr, merge]) rmSync(f, { force: true });
+    for (const f of [pr, merge, checks]) rmSync(f, { force: true });
   }
 });
 

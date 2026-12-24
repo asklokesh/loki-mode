@@ -1,10 +1,12 @@
 // CP-ASK slice 2: stdio MCP server exposing the read-only Ask tools. Launched by the provider as
-//   bun <repo>/packages/control-plane/src/ask/tools_server.ts      (server name "loki-ask")
+//   bun <repo>/packages/control-plane/src/ask/tools_server.ts      (server name "loki-ask"), or in a built install
+//   bun <repo>/packages/control-plane/dist/server.js --ask-tools
 // Env: LOKI_CONTROL_DB = path to control.db, or LOKI_CONTROL_DB_URL = the database server's address (one of them). Opened read-only, no migrations.
 // The address and any token are never returned or printed.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { drizzle } from "drizzle-orm/bun-sqlite";
+import { basename } from "node:path";
 import { z } from "zod";
 import * as schema from "../db/schema.ts";
 import { isPgUrl, openReadOnly, type Db } from "../db/migrate.ts";
@@ -62,7 +64,17 @@ function openStore(): ReturnType<typeof openReadOnly> {
   }
 }
 
-if (import.meta.main) {
+/** Serve the tools on stdio until the session closes it. */
+export async function runAskTools(): Promise<void> {
   const db = drizzle(openStore(), { schema }) as unknown as Db;
-  await buildServer(db).connect(new StdioServerTransport());
+  const s = buildServer(db);
+  await s.connect(new StdioServerTransport());
+  await new Promise<void>((done) => {
+    s.server.onclose = () => done();
+    process.stdin.once("end", done);
+    process.stdin.once("close", done);
+  });
 }
+
+// The file name check keeps this off inside dist/server.js, where serve.ts decides.
+if (import.meta.main && basename(process.argv[1] ?? "") === "tools_server.ts") await runAskTools();

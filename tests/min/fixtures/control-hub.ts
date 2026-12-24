@@ -545,7 +545,7 @@ const ghStub = async (argv: string[]) => {
 };
 type Spawned = { argv: string[]; cwd: string; env: Record<string, string>; exit: () => void };
 const spawned: Spawned[] = [];
-const spawnStub = async (argv: string[], cwd: string, onExit: () => void = () => {}, env: Record<string, string> = {}) => { spawned.push({ argv, cwd, env, exit: onExit }); return { pid: 4_000_000 + spawned.length }; };
+const spawnStub = async (argv: string[], cwd: string, onExit: () => void = () => {}, env: Record<string, string> = {}, o: { logFile?: string } = {}) => { spawned.push({ argv, cwd, env, exit: onExit, log: o.logFile }); return { pid: 4_000_000 + spawned.length }; };
 const mkHub = () => {
   const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
   git(join(dir, "repo"), "init", "-q");
@@ -895,6 +895,29 @@ await leg("WHOLE acts: Loki's own copy is read and never acted in, a repository 
     for (const dir of [only, ...made]) rmSync(dir, { recursive: true, force: true });
     t.close();
   }
+});
+
+await leg("SIGHT See it: a signed app proof gives its lines, no path of this computer and no file outside its own pictures; one of another run gives none", async () => {
+  const t = mkHub(), L = join(T, "local-sight"), runDir = join(L, ".loki", "runs", "sight-run"); mkdirSync(join(runDir, "app-proof"), { recursive: true });
+  process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }));
+  try {
+    const { signDeployRecord } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+    await put(t, "srcSight", "sight-run", { repo: "acme/shop", title: "A shop" });
+    t.db.insert(schema.localRepos).values({ sourceId: "srcSight", realpath: L, name: "local-sight", discoveredAt: ts() }).run();
+    writeFileSync(join(runDir, "app-proof", "line-1.local.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const line = (n: number, picture: string, base: object) => ({ n, line: `line ${n}`, state: "shown", steps: ["Opened /"], local: { state: "shown", picture }, base });
+    const write = (run_id: string): void => writeFileSync(join(runDir, "app-proof.json"), JSON.stringify(signDeployRecord({
+      run_id, receipt_sha256: null, cost: { usd: null, calls: 3 }, browser: `Loki uses the browser at ${L}/browser.`,
+      lines: [line(1, "app-proof/line-1.local.png", { state: "not_shown", reason: `at ${L}` }), line(2, "app-proof/../receipt.json", { state: "not_shown", reason: "", unanswered: true })],
+    })));
+    write("sight-run");
+    const r = await call(t, "/v1/runs/srcSight/sight-run/seen");
+    eq(r.json.lines.map((l: any) => [l.n, l.after, l.base]), [[1, "app-proof/line-1.local.png", "Before the change this failed, as it should."], [2, null, "Before the change this could not be run."]], "the lines");
+    eq([r.json.cost, r.json.browser, r.text.includes(L)], ["This look cost: not measured, in 3 model calls.", "Loki uses the browser.", false], "cost, browser, no path");
+    write("another-run");
+    const other = await call(t, "/v1/runs/srcSight/sight-run/seen");
+    eq([other.json.lines, String(other.json.left[0]).startsWith("The steps of this run are not shown:")], [undefined, true], "a proof of another run");
+  } finally { delete process.env.LOKI_RECEIPT_SIGNING_KEY; t.close(); }
 });
 
 await leg("PV previews (#915): the Hub lists the live previews of a run's build; one of an unproven build says so before its link, and a state file nobody here signed gives no label", async () => {
@@ -2112,6 +2135,8 @@ await leg("the part See it offers a press only when the Hub does, and says what 
   eq([up.stop, up.open], [true, false], "running: Stop it and no Open it running");
   eq(seeWords(a, { pictures: [], answers: [] }).note, null, "no picture or answer, no sentence about pictures");
   eq(seeWords(a, { pictures: [{ route: "/" }] }).note, PICTURE_SAY, "a picture brings the sentence");
+  eq(seeWords(a, { lines: [{ n: 1, line: "x", state: "shown", after: "app-proof/line-1.local.png" }] }).note, PICTURE_SAY, "a line's picture brings the sentence");
+  eq(seeWords(a, { lines: [{ n: 1, line: "x", state: "not_runnable" }] }).note, null, "a line without a picture brings none");
 });
 
 // CRASH-FUZZ, the Hub half: cut cells one at a time and together, bad bodies on every write route, a rejecting timer and a throwing one.
@@ -3098,6 +3123,128 @@ await leg("ONE TRUTH: held, part met, stopped and merged runs each say one sente
   const sc = plain("scope not determined; all edits committed"); eq([/Look for files that do not belong\.$/.test(sc.plain), sc.raw, sc.holds], [true, "scope not determined; all edits committed", "unknown"], "a record word: plain to read, the line and what it holds unchanged");
   eq(plain("a line no rule knows").plain, "a line no rule knows", "its own words");
   t.close();
+});
+
+// How Loki read a request (runs.ts readingView, ui TaskReading.tsx). Plants: readingView reads the intake stage; correctionFor gives one sentence for every line; the section presses /start.
+await leg("READING: the plan stage's reading is shown line by line, a run without one has none, and each line has its own correction", async () => {
+  const rv = await import(join(CP, "server/runs.ts"));
+  const at = (stage: string, reading: unknown) => rv.readingView([{ type: "stage.completed", stage, data: { understand: { reading } } }]);
+  const one = { changelog: { value: "not_wanted", quote: "no changelog" } };
+  eq([at("plan", one)?.lines.length, at("plan", one)?.lines[0].startsWith("A changelog line: not wanted")], [1, true], "one line");
+  eq([at("plan", undefined), at("plan", "x"), at("plan", []), at("intake", one)], [null, null, null, null], "no reading");
+  const t = mk();
+  await put(t, "s1", "rd-1", { repo: "acme/api", task: "x", verdict: "FAILED" });
+  eq("reading" in rv.runDetail(t.db, "s1", "rd-1"), false, "a run with no reading has no key");
+  t.close();
+  const ui = join(ROOT, "packages/control-plane/ui");
+  const { renderToStaticMarkup } = await import(join(ui, "node_modules/react-dom/server.js"));
+  const { createElement } = await import(join(ui, "node_modules/react/index.js"));
+  const { correctionFor, TaskReadingView } = await import(join(ui, "src/components/TaskReading.tsx"));
+  const draw = (lines: string[]): string => renderToStaticMarkup(createElement(TaskReadingView, { lines, busy: null, said: {}, onPress: () => {} }));
+  const html = draw(["A line one", "A line two"]);
+  ok(["How Loki read it", "A line one", "A line two"].every((x) => html.includes(x)) && html.split("Not what I meant").length === 3, `the section: ${html}`);
+  eq(draw([]), "", "no lines, no section");
+  eq(["A changelog line: not wanted", "A changelog line: wanted", "Every place is meant", "Formatting changes were asked for", "Lint changes were asked for", "The issue offers"].map(correctionFor),
+    ["A changelog line is wanted.", "No changelog line is wanted.", "Only the place the request names is meant, not every place.", "Formatting changes were not asked for.", "Lint changes were not asked for.", "The request prefers none of the ways it offers."], "the corrections");
+  eq(correctionFor("Something else"), 'Loki read the request as: "Something else" That is not what I meant.', "an unknown line is quoted back");
+  const src = readFileSync(join(ui, "src/components/TaskReading.tsx"), "utf8");
+  ok(!src.includes("/start") && !src.includes("pressRemark"), "a correction starts no work");
+});
+
+// Practice on past work (routes/practice.ts). Plants: the start skips samePrice; the inflight claim moves after the spawn; GET spawns.
+await leg("PRACTICE: reading starts nothing; a start needs the price now, runs once for two presses with an exact argv, and a stop on the queue refuses it", async () => {
+  const t = mkHub();
+  const dir = join(T, `practice-${n}`, "api");
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q");
+  git(dir, "remote", "add", "origin", "https://github.com/acme/api.git");
+  const sql = t.db.$client;
+  sql.query("insert into local_repos (source_id, realpath, name, discovered_at) values ('practice-src', ?, 'api', ?)").run(dir, new Date().toISOString());
+  const before = spawned.length;
+  const g = await call(t, "/v1/repo/practice?repo=acme%2Fapi&n=3");
+  eq([g.status, g.json.summary, g.json.price.usd, g.json.can_start, spawned.length - before], [200, null, null, true, 0], `read ${g.text.slice(0, 200)}`);
+  const press = (price_seen: unknown) => post(t, "/v1/repo/practice", { body: { repo: "acme/api", n: 3, price_seen } });
+  const old = await press([1, 2]);
+  eq([old.status, old.json.code, spawned.length - before], [409, "price_changed", 0], "another price than the one now");
+  sql.query("insert into actions (ts, actor, kind, target, result, detail) values (?, 'owner', 'hub.queue_settings', '*', 'ok', ?)").run(new Date().toISOString(), JSON.stringify({ halted: true, reason: "r", max_open: null }));
+  eq([(await press(null)).json.code, spawned.length - before], ["stopped", 0], "a halted queue");
+  sql.query("insert into actions (ts, actor, kind, target, result, detail) values (?, 'owner', 'hub.queue_settings', '*', 'ok', ?)").run(new Date().toISOString(), JSON.stringify({ halted: false, reason: null, max_open: null }));
+  const two = await Promise.all([press(null), press(null)]);
+  eq([two.map((r) => r.status).sort(), spawned.length - before], [[202, 409], 1], "two presses, one start");
+  eq(spawned.at(-1)!.argv, [BIN, "practice", "3", "acme/api", "--yes"], "the command");
+  // a command that refuses after the press: the page gets its reason, and a new press clears it
+  const seen = async () => (await call(t, "/v1/repo/practice?repo=acme%2Fapi")).json;
+  eq([(await seen()).starting, (await seen()).start_failed], [true, null], "while the command still reads");
+  const cmd = spawned.at(-1) as unknown as { exit: (code: number) => void; log: string };
+  writeFileSync(cmd.log, "the price line\nloki practice: gh is not signed in\n");
+  cmd.exit(1);
+  eq([(await seen()).starting, (await seen()).start_failed], [false, "Practice did not start: gh is not signed in."], "the reason of a start that failed");
+  eq([(await press(null)).status, (await seen()).start_failed], [202, null], "a new press");
+  (spawned.at(-1) as unknown as { exit: (code: number) => void }).exit(0);
+  // a stop of everything ends the job of a checkout, and a stop of another organisation does not
+  const { endPractices } = await import(join(CP, "server/routes/practice.ts"));
+  const at = join(dir, ".loki", "practice", "acme__api"), file = join(at, "job.json");
+  mkdirSync(at, { recursive: true });
+  writeFileSync(file, JSON.stringify({ schema: "loki.practice/1", repo: "acme/api", pid: 0, started_at: new Date().toISOString(), ended_at: null, stopped_at: null, asked: 3, changes: [1, 2, 3], unreviewed: [], not_reviewed: 0, price: { usd: null, minutes: null, runs: 0, basis: "" }, started_by: "x" }));
+  const stoppedAt = (): unknown => JSON.parse(readFileSync(file, "utf8")).stopped_at;
+  eq([endPractices(t.db, "beta"), stoppedAt()], [[], null], "a stop of another organisation");
+  eq([endPractices(t.db, null), typeof stoppedAt()], [[], "string"], "a stop of everything");
+  t.close();
+});
+await leg("PRACTICE: a service or an agent cannot start it", async () => {
+  const { Hono } = await import(join(ROOT, "packages/control-plane/node_modules/hono/dist/index.js"));
+  const { registerPractice } = await import(join(CP, "server/routes/practice.ts"));
+  const { actorStore } = await import(join(CP, "server/actor.ts"));
+  const t = mk();
+  const app = new Hono();
+  const who = { kind: "service", label: "x", orgId: "acme", tokenId: "", userId: null, role: "member", scopes: ["runs:write", "work:start"], repos: null, teams: [] };
+  app.use("*", (_c: unknown, next: () => Promise<void>) => actorStore.run(who as never, next));
+  const began = spawned.length;
+  registerPractice({ app, act: app, db: t.db, tenancy: true, peerIsLoopback: () => true, local: () => true, startBin: BIN, spawnImpl: spawnStub } as never);
+  const r = await app.request("http://127.0.0.1/v1/repo/practice", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ repo: "acme/api", n: 1, price_seen: null }) });
+  eq([r.status, spawned.length - began], [403, 0], "a service token");
+  const mate = new Hono();
+  mate.use("*", (_c: unknown, next: () => Promise<void>) => actorStore.run({ ...who, kind: "user", userId: "u", orgId: "beta" } as never, next));
+  registerPractice({ app: mate, act: mate, db: t.db, tenancy: true, peerIsLoopback: () => true, local: () => true, startBin: BIN, spawnImpl: spawnStub } as never);
+  const dir = join(T, `practice-org-${n}`, "api");
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q");
+  git(dir, "remote", "add", "origin", "https://github.com/acme/api.git");
+  t.db.$client.query("insert into local_repos (source_id, realpath, name, discovered_at) values ('practice-org', ?, 'api', ?)").run(dir, new Date().toISOString());
+  const x = await mate.request("http://127.0.0.1/v1/repo/practice?repo=acme%2Fapi", { headers: { host: "127.0.0.1" } });
+  eq([x.status, ((await x.json()) as { code: string }).code], [404, "repo_unknown"], "a repository of another organisation");
+  t.close();
+});
+
+// Stop where the work is, a first tab that is never empty, and no count without a held line.
+await leg("stop-tabs: a running bare address opens asked", async () => {
+  const { pieceTab } = await import(join(ROOT, "packages/control-plane/ui/src/lib/detail.ts"));
+  eq([pieceTab("overview", true).tab, pieceTab("overview", false).tab], ["asked", "left"], "the bare address");
+  for (const s of ["open", "change", "cost", "promised", "rounds", "history", "activity", "proof", "record"]) eq(pieceTab(s, true), pieceTab(s, false), `named address ${s}`);
+});
+
+await leg("stop-tabs: no count without a held line", async () => {
+  const t = mk(), { resultLines } = await import(join(CP, "server/result_lines.ts"));
+  // two lines the engine counts as left and no check of the Hub lists: not passing checks, and no hold line in not_proven
+  const lines = [{ line: "line 0", status: "unmet", checks: 1 }, { line: "line 1", status: "unmet", checks: 1 }];
+  const list: [string, string | null, Record<string, unknown>][] = [["run.started", null, { task_source: "text", origin_repo: "acme/api" }], ["stage.completed", "seal", { verdict: "NOT_PROVEN", not_proven: [], issue_acceptance: lines }], ["run.completed", null, { verdict: "NOT_PROVEN", not_proven: [] }]];
+  await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "s1", run_id: "st-count", events: list.map(([type, stage, data], seq) => ({ v: 1, seq, ts: ts(), run: "st-count", type, stage, data })) }) }), LOOP);
+  const l = resultLines(t.db, "s1", "st-count")!;
+  ok(!/things? to check/.test(l.done), `no count in done: ${l.done}`);
+  eq(l.left, "", "left");
+  t.close();
+});
+
+await leg("stop-tabs: one stop, one try again", () => {
+  const read = (f: string): string => readFileSync(join(ROOT, "packages/control-plane/ui/src/components", f), "utf8");
+  const page = read("WorkDetail.tsx"), list = read("WorkList.tsx");
+  ok(page.includes("export function StopRun"), "one shared part");
+  eq(page.split("stopRun(").length - 1, 1, "one call of the stop route");
+  ok(!page.includes("Stop requested."), "the old line is gone");
+  ok(list.includes("<StopRun") && !list.includes("stopRun("), "the list uses the shared part");
+  ok(!read("Holes.tsx").includes("read. Try again."), "one Try again");
+  const at = page.indexOf("<AppProof");
+  ok(at > page.indexOf('data-testid="card-see"') && at < page.indexOf("const recordTab"), "the app proof stands under See it");
 });
 
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }

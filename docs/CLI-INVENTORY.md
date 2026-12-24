@@ -6,12 +6,12 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 
 ## Counts
 
-- KEEP: 12
+- KEEP: 13
 - HIDE: 54
 - FOLD: 42
 - REMOVED: 51
-- Total rows: 159
-- Registry paths (commands and nested subcommands): 376
+- Total rows: 160
+- Registry paths (commands and nested subcommands): 379
 
 ## Commands
 
@@ -52,6 +52,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | claim | loki-ts/src/cli.ts | HIDE | code only | ADR-0007 branch claim and fence |  |
 | undo | loki-ts/src/cli.ts | KEEP | code only | UNDO-1/2: --plan is read-only, apply behind LOKI_UNDO=1 |  |
 | verify-pr | loki-ts/src/cli.ts | FOLD | real run | VPR-2: fail-to-pass check (VERIFIED from the issue, TESTED from the PR's own tests) | loki verify <PR url> |
+| practice | loki-ts/src/cli.ts | KEEP | code only | The building half beside verify-pr --history; started only by a person |  |
 | address | loki-ts/src/cli.ts | HIDE | code only | R1 PR review loop: one verified run per comment; --post pushes and replies |  |
 | app-proof | loki-ts/src/cli.ts | HIDE | code only | #910: one script per line from a session that did not build the app, with a recording and a stub-out run; the label follows the lines only |  |
 | answer | loki-ts/src/cli.ts | FOLD | code only | v10 blocked-run flow; review questions on NOT PROVEN runs | loki start --answer "<text>" |

@@ -2,7 +2,7 @@
 // Built from the shared parts only (Status, Controls). Buttons follow the server's `can`. Routes, requests, bodies and remarks are text from outside and are drawn as text.
 import { byName } from "../lib/wide";
 import { useCallback, useEffect, useState } from "react";
-import { dropChange, getPreview, getSeen, makeChange, openRunning, pictureOf, remark, seeWords, stopRunning, type PreviewAnswer, type Reply, type Seen } from "../lib/preview";
+import { dropChange, getPreview, getSeen, makeChange, openRunning, pictureOf, remark, seeWords, stateWord, stopRunning, type PreviewAnswer, type Reply, type Seen } from "../lib/preview";
 import { Button, CopyButton, Fold, TextArea, vars } from "./Controls";
 import { Loading, Note, Time, Unread } from "./Status";
 
@@ -101,12 +101,29 @@ function Changes({ workId, source, run, seen, canRemark, done }: { workId: strin
       {answers.filter((a) => a.changed).map(one)}
       {same.length > 0 ? <Fold label="Answers that did not change" count={same.length} open={more} onToggle={() => setMore(!more)} /> : null}
       {more ? same.map(one) : null}
+      {(seen.lines ?? []).map((l) => (
+        <div key={l.n} className="lk-block">
+          <p className="lk-name lk-long">{l.line}</p>
+          <p className="lk-sm">{stateWord(l.state).replace(/^./, (c) => c.toUpperCase())}</p>
+          {l.reason ? <p className="lk-sm lk-long">{l.reason}</p> : null}
+          {(l.steps ?? []).length > 0 ? <ol className="lk-sm lk-long">{(l.steps ?? []).map((s, i) => <li key={i}>{s}</li>)}</ol> : null}
+          {l.before || l.after ? (
+            <div className="lk-facts" style={PAIR}>
+              <Shot source={source} run={run} route={`line ${l.n}`} side="Before" name={l.before} />
+              <Shot source={source} run={run} route={`line ${l.n}`} side="After" name={l.after} />
+            </div>
+          ) : null}
+          {l.base ? <p className="lk-f3 lk-sm">{l.base}</p> : null}
+        </div>
+      ))}
+      {seen.cost ? <p className="lk-f3 lk-sm">{seen.cost}</p> : null}
       {(seen.left ?? []).map((line) => <p key={line} className="lk-f3 lk-sm lk-long">{line}</p>)}
     </>
   );
 }
 
-export function PreviewPoint({ workId }: { workId: string }) {
+/** onLines is told the run whose checked lines stand here, so the page draws them once. */
+export function PreviewPoint({ workId, onLines }: { workId: string; onLines?: (run: string | null) => void }) {
   const [data, setData] = useState<PreviewAnswer | null>(null), [err, setErr] = useState<string | null>(null), [said, setSaid] = useState<string | null>(null), [busy, setBusy] = useState(false);
   const [seen, setSeen] = useState<Seen | null>(null), [seenErr, setSeenErr] = useState<string | null>(null);
   const load = useCallback(() => {
@@ -140,7 +157,9 @@ export function PreviewPoint({ workId }: { workId: string }) {
     load();
   };
   // With no picture, no answer and no preview to open, the part is not drawn, and the page hides its heading with it.
-  const words = data ? seeWords(data, seen) : null, shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) > 0;
+  const words = data ? seeWords(data, seen) : null, shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) + (seen?.lines?.length ?? 0) > 0;
+  const lined = source && run && !words?.only && !seenErr && seen?.lines?.length ? `${source}/${run}` : null;
+  useEffect(() => { onLines?.(lined); }, [lined]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!data || !words || words.only || !(shown || said || data.running || data.starting || words.open || data.points.length)) return null;
   const running = data.running;
   return (

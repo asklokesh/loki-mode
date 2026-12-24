@@ -2,9 +2,9 @@
 // wrong-hold and NOT PROVEN rates before it relies on the check. Opt-in, one background job per repository, no model call, one result file per pull
 // request. New file: verify_pr.ts judges one pull request and is 1,900 lines; this only picks them, calls it, and counts.
 //
-// A merged pull request is judged as it stood when it was merged: against the tip its target branch had then, never today's. People accepted every one
-// of them, so one the check would have failed is a wrong hold, unless a later pull request reverted it. History cannot show the other error, a wrong
-// change labelled VERIFIED: nobody planted one. So no number for that is ever printed.
+// A merged pull request is judged as it stood when it was merged: against the tip its target branch had then, never today's. Only a merge that somebody
+// else reviewed is judged: one the check would have failed is then a wrong hold, unless a later pull request reverted it. A merge without such a review
+// is counted and not judged. History cannot show the other error, a wrong change labelled VERIFIED: nobody planted one. So no number for that is ever printed.
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -13,6 +13,7 @@ import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
+import { byOthers } from "../util/pr_lessons.ts";
 import { ghText, parsePrRef, type PrRef, type VerifyPrResult } from "./verify_pr.ts";
 
 /** The time one pull request takes. R1 (#870, 40 public pull requests) sets this number and has not run, so it is the one time on record; a repository that
@@ -22,12 +23,12 @@ export const SECONDS_PER_PR = { seconds: 175, basis: "the one pull request timed
 export const DEFAULT_BUDGET_S = 3600;
 export const HISTORY_MAX = 200;
 
-export interface MergedPr { number: number; title: string; body: string; mergedAt: string }
-export interface HistoryJob { schema: "loki.verify-pr-history/1"; repo: string; host?: string; pid: number; started_at: string; ended_at: string | null; prs: number[]; reverted: number[]; expected_s: number }
+export interface MergedPr { number: number; title: string; body: string; mergedAt: string; /** reviews by somebody else; null: not read */ others: number | null }
+export interface HistoryJob { schema: "loki.verify-pr-history/1"; repo: string; host?: string; pid: number; started_at: string; ended_at: string | null; prs: number[]; reverted: number[]; not_judged?: number[]; expected_s: number }
 export type HistoryLabel = "VERIFIED" | "TESTED" | "NOT PROVEN" | "FAILED" | "BLOCKED";
 export interface HistoryRow { number: number; label: HistoryLabel; no_proof: boolean; reason: string; seconds: number; label_definition_version: number; result: VerifyPrResult }
 export interface HistorySummary {
-  repo: string; asked: number; judged: number; blocked: number; reverted: number; counts: Record<HistoryLabel, number>;
+  repo: string; asked: number; not_judged: { count: number; prs: number[] }; judged: number; blocked: number; reverted: number; counts: Record<HistoryLabel, number>;
   wrong_holds: { count: number; of: number; prs: number[] }; not_proven: { count: number; of: number; nothing_to_run: number };
 }
 
@@ -40,15 +41,31 @@ const share = (n: number, of: number): string => (of === 0 ? "none to count" : `
 
 export const historyDir = (cwd: string, repo: string): string => join(cwd, ".loki", "verify-pr", "history", repo.replace("/", "__").toLowerCase());
 
-/** The last merged pull requests, newest merge first, and which of them a later one reverted (GitHub writes "Reverts owner/repo#N" into the reverting one). */
-export function pickMerged(list: readonly MergedPr[], n: number, repo: string): { prs: number[]; reverted: number[] } {
+/** Reviewed: somebody other than its author, and no bot, reviewed it. The one rule of this replay and of `loki practice`. */
+export const isReviewed = (p: Pick<MergedPr, "others">): boolean => (p.others ?? 0) >= 1;
+/** What `gh pr list --json author,reviews` says of one pull request. */
+export interface ListedReviews { author?: { login?: string }; reviews?: { author?: { login?: string }; body?: string }[] }
+/** How many reviews a pull request has by somebody else; null when they could not be read. */
+export function reviewsByOthers(repo: string, number: number, { author, reviews }: ListedReviews, env: NodeJS.ProcessEnv, host: string): number | null {
+  const prAuthor = String(author?.login ?? "");
+  if (!byOthers((reviews ?? []).map((r) => ({ user: r.author, body: r.body })), prAuthor).length) return 0;
+  // the list does not say which review author is a bot, so the reviews themselves are read
+  try {
+    const rows = JSON.parse(ghText(["api", "--paginate", `repos/${repo}/pulls/${number}/reviews`], env, host).trim().replace(/\]\s*\[/g, ",") || "[]") as { user?: { login?: string; type?: string }; body?: string }[];
+    return byOthers(rows, prAuthor).length;
+  } catch { return null; }
+}
+
+/** The last merged pull requests, newest merge first: those somebody else reviewed, the rest, and which of them a later one reverted (GitHub writes "Reverts owner/repo#N" into the reverting one). */
+export function pickMerged(list: readonly MergedPr[], n: number, repo: string): { prs: number[]; reverted: number[]; not_judged: number[] } {
   const sorted = [...list].sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : a.mergedAt > b.mergedAt ? -1 : b.number - a.number));
   const undone = new Set<number>();
   for (const pr of sorted) {
     for (const m of pr.body.matchAll(/\breverts\s+(?:([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+))?#(\d+)/gi)) if (!m[1] || m[1].toLowerCase() === repo.toLowerCase()) undone.add(Number(m[2]));
   }
-  const prs = sorted.slice(0, n).map((p) => p.number);
-  return { prs, reverted: prs.filter((p) => undone.has(p)) };
+  const window = sorted.slice(0, n);
+  const prs = window.filter(isReviewed).map((p) => p.number);
+  return { prs, reverted: prs.filter((p) => undone.has(p)), not_judged: window.filter((p) => !isReviewed(p)).map((p) => p.number) };
 }
 
 export const labelOfResult = (r: VerifyPrResult): HistoryLabel => (r.blocked ? "BLOCKED" : r.failed ? "FAILED" : r.verdict);
@@ -57,8 +74,8 @@ function rowsOf(dir: string, prs: readonly number[]): HistoryRow[] {
   return prs.flatMap((n) => readJson<HistoryRow>(join(dir, `pr-${n}.json`)) ?? []);
 }
 
-/** Only what history can show: how many accepted pull requests the check would have failed, and how many it could not prove. */
-export function summarize(repo: string, asked: number, reverted: readonly number[], rows: readonly HistoryRow[]): HistorySummary {
+/** Only what history can show: how many reviewed, merged pull requests the check would have failed, and how many it could not prove. */
+export function summarize(repo: string, asked: number, reverted: readonly number[], rows: readonly HistoryRow[], notJudged: readonly number[] = []): HistorySummary {
   const counts: Record<HistoryLabel, number> = { VERIFIED: 0, TESTED: 0, "NOT PROVEN": 0, FAILED: 0, BLOCKED: 0 };
   for (const r of rows) counts[r.label]++;
   const judged = rows.filter((r) => r.label !== "BLOCKED");
@@ -66,18 +83,19 @@ export function summarize(repo: string, asked: number, reverted: readonly number
   const wrong = kept.filter((r) => r.label === "FAILED");
   const open = judged.filter((r) => r.label === "NOT PROVEN");
   return {
-    repo, asked, judged: judged.length, blocked: counts.BLOCKED, reverted: judged.length - kept.length, counts,
+    repo, asked, not_judged: { count: notJudged.length, prs: [...notJudged] }, judged: judged.length, blocked: counts.BLOCKED, reverted: judged.length - kept.length, counts,
     wrong_holds: { count: wrong.length, of: kept.length, prs: wrong.map((r) => r.number) },
     not_proven: { count: open.length, of: judged.length, nothing_to_run: open.filter((r) => r.no_proof).length },
   };
 }
 
 export function summaryLines(s: HistorySummary, running: boolean): string[] {
-  const done = s.judged + s.blocked;
+  const done = s.judged + s.blocked + s.not_judged.count;
   return [
     `${s.repo}: ${done} of ${s.asked} merged pull requests replayed${running ? ", still running" : ""}`,
+    ...(s.not_judged.count ? [`  ${s.judged} judged, ${s.not_judged.count} merged without review, not judged.`] : []),
     `  Labels: ${(["VERIFIED", "TESTED", "NOT PROVEN", "FAILED"] as const).map((l) => `${l} ${s.counts[l]}`).join(", ")}`,
-    `  Wrong holds: ${share(s.wrong_holds.count, s.wrong_holds.of)}${s.wrong_holds.prs.length ? `: ${s.wrong_holds.prs.map((n) => `#${n}`).join(", ")}` : ""}.${s.wrong_holds.count ? " People merged these and nobody reverted them, and the check would have failed them." : ""}`,
+    `  Wrong holds: ${share(s.wrong_holds.count, s.wrong_holds.of)}${s.wrong_holds.prs.length ? `: ${s.wrong_holds.prs.map((n) => `#${n}`).join(", ")}` : ""}.${s.wrong_holds.count ? " Somebody else reviewed these, they merged, nobody reverted them, and the check would have failed them." : ""}`,
     `  NOT PROVEN: ${share(s.not_proven.count, s.not_proven.of)}, ${s.not_proven.nothing_to_run} of them because there was no test to run.`,
     ...(s.reverted ? [`  Left out of the wrong holds: ${s.reverted} that a later pull request reverted.`] : []),
     ...(s.blocked ? [`  No label for ${s.blocked}: Loki could not run them (an image, an install or GitHub), which says nothing about the code. Run the same command again to retry them.`] : []),
@@ -98,7 +116,7 @@ export async function replay(dir: string, job: HistoryJob, judge: (ref: PrRef) =
     writeWhole(file, `${JSON.stringify(row, null, 2)}\n`);
     say(`#${n}: ${row.label} in ${words(row.seconds)}\n`);
   }
-  const s = summarize(job.repo, job.prs.length, job.reverted, rowsOf(dir, job.prs));
+  const s = summarize(job.repo, job.prs.length + (job.not_judged?.length ?? 0), job.reverted, rowsOf(dir, job.prs), job.not_judged ?? []);
   writeWhole(join(dir, "summary.json"), `${JSON.stringify(s, null, 2)}\n`);
   writeWhole(join(dir, "job.json"), `${JSON.stringify({ ...job, ended_at: new Date(now()).toISOString() }, null, 2)}\n`);
   return s;
@@ -132,13 +150,19 @@ export async function runHistoryJob(dir: string, judge: (ref: PrRef) => VerifyPr
 }
 
 export interface HistoryDeps {
-  list(repo: string, limit: number): MergedPr[];
+  /** `window`: how many of the newest merges need their reviews counted. */
+  list(repo: string, limit: number, window?: number): MergedPr[];
   /** Starts the background process for a job folder and returns its process id. */
   start(dir: string): number;
 }
 export function productionHistoryDeps(env: NodeJS.ProcessEnv, host: string): HistoryDeps {
   return {
-    list: (repo, limit) => JSON.parse(ghText(["pr", "list", "--repo", repo, "--state", "merged", "--limit", String(limit), "--json", "number,title,body,mergedAt"], env, host)) as MergedPr[],
+    list: (repo, limit, window = limit) => {
+      type Listed = Omit<MergedPr, "others"> & ListedReviews;
+      const all = JSON.parse(ghText(["pr", "list", "--repo", repo, "--state", "merged", "--limit", String(limit), "--json", "number,title,body,mergedAt,author,reviews"], env, host)) as Listed[];
+      return [...all].sort((a, b) => b.mergedAt.localeCompare(a.mergedAt)).map(({ author, reviews, ...p }, i): MergedPr =>
+        ({ ...p, others: i >= window ? null : reviewsByOthers(repo, p.number, { author, reviews }, env, host) }));
+    },
     start: (dir) => {
       const log = openSync(join(dir, "job.log"), "a");
       try {
@@ -166,21 +190,23 @@ export function runHistory(args: readonly string[], cwd: string, host: string, d
   const running = job !== null && job.ended_at === null && (starting || (job.pid > 0 && alive(job.pid)));
   if (status || running) {
     if (!job) return (err(`loki verify-pr: no replay of ${clean(repo)} here; start one with loki verify-pr --history\n`), 1);
-    out(`${summaryLines(summarize(job.repo, job.prs.length, job.reverted, rowsOf(dir, job.prs)), running).join("\n")}\n`);
+    out(`${summaryLines(summarize(job.repo, job.prs.length + (job.not_judged?.length ?? 0), job.reverted, rowsOf(dir, job.prs), job.not_judged ?? []), running).join("\n")}\n`);
     if (!running && job.ended_at === null) out("  The replay stopped before its end. Run the same command again: what is done is kept.\n");
     if (!status) out("A replay of this repository is already running, so no second one was started.\n");
     return 0;
   }
   const per = secondsPerPr(dir);
   const n = asked ?? defaultN(per.seconds);
-  let picked: { prs: number[]; reverted: number[] };
-  try { picked = pickMerged(deps.list(repo, Math.max(100, n * 2)), n, repo); } catch (e) { return (err(`loki verify-pr: could not list the merged pull requests of ${clean(repo)}: ${clean(String((e as { stderr?: unknown }).stderr || (e as Error).message)).slice(0, 200)}\n`), 2); }
-  if (!picked.prs.length) return (err(`loki verify-pr: ${clean(repo)} has no merged pull request\n`), 1);
+  let picked: ReturnType<typeof pickMerged>;
+  try { picked = pickMerged(deps.list(repo, Math.max(100, n * 2), n), n, repo); } catch (e) { return (err(`loki verify-pr: could not list the merged pull requests of ${clean(repo)}: ${clean(String((e as { stderr?: unknown }).stderr || (e as Error).message)).slice(0, 200)}\n`), 2); }
+  const window = picked.prs.length + picked.not_judged.length;
+  if (!window) return (err(`loki verify-pr: ${clean(repo)} has no merged pull request\n`), 1);
+  if (!picked.prs.length) return (err(`loki verify-pr: none of the last ${window} merged pull requests of ${clean(repo)} was reviewed by somebody else, so there is nothing to judge\n`), 1);
   const expected = picked.prs.length * per.seconds;
-  out(`Replaying the last ${picked.prs.length} merged pull request${picked.prs.length === 1 ? "" : "s"} of ${clean(repo)}, each in containers on this machine.\n`);
+  out(`Replaying ${picked.not_judged.length ? `${picked.prs.length} of the last ${window}` : `the last ${window}`} merged pull request${window === 1 ? "" : "s"} of ${clean(repo)}, each in containers on this machine.\n`);
   out(`Expected time: about ${words(expected)} (${words(per.seconds)} each: ${per.basis}).\n`);
   mkdirSync(dir, { recursive: true });
-  const next: HistoryJob = { schema: "loki.verify-pr-history/1", repo, ...(ref?.host ? { host: ref.host } : {}), pid: 0, started_at: new Date().toISOString(), ended_at: null, prs: picked.prs, reverted: picked.reverted, expected_s: expected };
+  const next: HistoryJob = { schema: "loki.verify-pr-history/1", repo, ...(ref?.host ? { host: ref.host } : {}), pid: 0, started_at: new Date().toISOString(), ended_at: null, prs: picked.prs, reverted: picked.reverted, not_judged: picked.not_judged, expected_s: expected };
   writeWhole(join(dir, "job.json"), `${JSON.stringify(next, null, 2)}\n`);
   const pid = deps.start(dir); // the background process writes its own id into job.json
   out(`It runs in the background (process ${pid}). Results: ${dir}\nSee how far it is: loki verify-pr --history status\n`);

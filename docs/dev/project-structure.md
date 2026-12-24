@@ -62,7 +62,7 @@ Line counts approximate; re-run `wc -l` for exact.
 |---|---|---|
 | `autonomy/loki` | `wc -l` | The commands that still run in bash (dispatch at `loki:main`) |
 | `dashboard/` | library | CLI-side Python helpers (registry, migration, phases, releases); the FastAPI server was removed (#677) |
-| `loki-ts/src/mcp/server.ts` | `wc -l` | MCP server (42 tools: see docs/dev/mcp-capabilities.md; +2 resources, 2 prompts) |
+| `loki-ts/src/mcp/server.ts` | `wc -l` | MCP server (40 tools: see docs/dev/mcp-capabilities.md; +2 resources, 2 prompts) |
 | `providers/loader.sh` | ~185 | Provider loader |
 
 ### Key Function Lookup

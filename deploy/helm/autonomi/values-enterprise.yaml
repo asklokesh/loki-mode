@@ -51,7 +51,7 @@ secrets:
   controlTokenKey: "LOKI_CONTROL_TOKEN"
 
 controlplane:
-  # SQLite is single-writer. Do not raise this; the render fails if you do.
+  # SQLite is single-writer. Without controlplane.database.existingSecret do not raise this; the render fails if you do.
   replicas: 1
 
   # The Control Plane never calls the Kubernetes API: no service account token
@@ -180,7 +180,8 @@ security:
     ingressFrom:
       - podSelector: {}
     # The Control Plane calls nothing outside. Egress: port 53 to any destination
-    # (DNS), and pods in this namespace.
+    # (DNS), and pods in this namespace. With controlplane.database.existingSecret and a database outside this
+    # namespace, add a rule for its address and port, or no Hub becomes ready.
     egress:
       - ports:
           - port: 53

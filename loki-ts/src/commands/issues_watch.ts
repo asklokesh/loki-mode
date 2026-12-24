@@ -1,6 +1,6 @@
 // `loki issues watch owner/repo`: the always-on form of mass pickup (deploy once, always running).
 // One loop, nothing else: keep a service-owned checkout of the repository current, run `loki issues run owner/repo --label L --yes` in it (the same
-// command a person runs: it lists the labelled open issues, skips any that already has a Loki pull request, and works the rest, one pull request each),
+// command a person runs: it lists the labelled open issues, goes on in the open Loki pull request of any that has one, and works the rest, one pull request each),
 // sleep, repeat. After each pickup pass it runs `loki address <ref> --post` for every open Loki pull request whose state changed, each in a fresh clone
 // (the follow-up pass; `--no-follow-up` turns it off). A container whose command is `issues watch owner/repo` is the whole deployment (docker/Dockerfile's entrypoint is `loki`).
 // (New file: issues_run.ts owns one pickup pass; this owns the service lifecycle around it: the checkout, the interval, shutdown.)
@@ -114,8 +114,8 @@ export function ensureMirror(record: string, url: string, run: Sh = gitSh): { ok
   });
 }
 
-/** How many passes may try one issue before it is held back (LOKI_WATCH_ATTEMPTS, default 2). An issue with a Loki pull request is skipped by the pass
- *  itself; this stops the other case, an issue whose runs end with no pull request, from being rerun every interval. */
+/** How many passes may try one issue before it is held back (LOKI_WATCH_ATTEMPTS, default 2). The pass goes on in an open Loki pull request
+ *  unless nothing moved there since the last try; this stops the other case, an issue whose runs end with no pull request, from being rerun every interval. */
 export const maxAttempts = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number(env["LOKI_WATCH_ATTEMPTS"]); return Number.isInteger(n) && n >= 1 && n <= 20 ? n : 2; };
 const ledgerFile = (a: Pick<WatchArgs, "slug" | "dir">): string => join(a.dir, `${a.slug.replace("/", "__")}.attempts.json`);
 export function readAttempts(a: Pick<WatchArgs, "slug" | "dir">): Record<string, number> {

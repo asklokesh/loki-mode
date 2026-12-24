@@ -38,6 +38,8 @@
 #  25. ship_evidence_lines: accept a score with no "set" (GA3 reads 0).
 #  26. ship_evidence_lines: drop the bars_ok() test on the prediction file (GA4 reads 0).
 #  28. scripts/release-notes.sh: drop the version_at_least floor (NS5 refuses an old release) or empty the pattern (NS2 to NS4 read 0).
+#  29. scripts/adapter_list.py results(): drop the passed-case test (HB2 and HB7 fail).
+#  30. scripts/release-notes.sh agent leg: drop the 13.79.0 floor (NA3 fails) or the "not listed" escape (NA2 fails).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 cd "$ROOT" || exit 2
@@ -448,15 +450,16 @@ check "fates: the capability list covers the retired label words and the hidden 
 # Plants: in adapter_list.py results() accept listed "none" (HB2 names the failed agent); in release.yml put a literal "for Claude Code and opencode" back
 # into the formula; edit the README block by hand.
 hb="$T/hb"; mkdir -p "$hb/providers/conformance" "$hb/scripts"; cp "$ROOT/scripts/homebrew-formula.rb.tpl" "$hb/scripts/"
-printf '{"providers":{"a":{"agent_pins":{"_comment":"x","Alpha":"1.0","Beta":"2.0"}},"g":{"agent_pins":{"Gamma":"3.0","Delta":"4.0","Epsilon":"5.0"}},"n":{}}}\n' > "$hb/providers/model_catalog.json"
-printf '{"adapter":"Alpha","listed":"full"}\n' > "$hb/providers/conformance/Alpha-1.0.json"
-printf '{"adapter":"Beta","listed":"limited","missing":["continue"]}\n' > "$hb/providers/conformance/Beta-2.0.json"
+printf '{"providers":{"a":{"agent_pins":{"_comment":"x","Alpha":"1.0","Beta":"2.0"}},"g":{"agent_pins":{"Gamma":"3.0","Delta":"4.0","Epsilon":"5.0","Zeta":"6.0"}},"n":{}}}\n' > "$hb/providers/model_catalog.json"
+printf '{"adapter":"Alpha","listed":"full","cases":{"c":{"result":"passed"}}}\n' > "$hb/providers/conformance/Alpha-1.0.json"
+printf '{"adapter":"Beta","listed":"limited","missing":["continue"],"cases":{"c":{"result":"passed"}}}\n' > "$hb/providers/conformance/Beta-2.0.json"
 printf '{"adapter":"Gamma","listed":"none"}\n' > "$hb/providers/conformance/Gamma-3.0.json"
+printf '{"adapter":"Zeta","listed":"limited","cases":{"c":{"result":"not run"}}}\n' > "$hb/providers/conformance/Zeta-6.0.json"
 printf 'not json' > "$hb/providers/conformance/Delta-4.0.json"
 printf '{"adapter":"Epsilon","listed":"full"}\n' > "$hb/providers/conformance/Epsilon-4.9.json"
 hb_f="$(python3 "$ROOT/scripts/adapter_list.py" --root "$hb" formula 9.9.9 deadbeef)"; hb_r="$(python3 "$ROOT/scripts/adapter_list.py" --root "$hb" readme)"
 case "$hb_f" in *'desc "Autonomous coding agent platform CLI for Alpha and Beta"'*"Beta: limited (missing: continue)."*) ok "HB1 the formula description and caveats name the full and the limited adapter" ;; *) bad "HB1 formula: ${hb_f:0:200}" ;; esac
-case "$hb_f$hb_r" in *Gamma*|*Delta*|*Epsilon*) bad "HB2 an adapter with no passing result file is named" ;; *) ok "HB2 an adapter listed none, a file that is not JSON, and a result for another version than the pinned one are never named" ;; esac
+case "$hb_f$hb_r" in *Gamma*|*Delta*|*Epsilon*|*Zeta*) bad "HB2 an adapter with no passing result file is named" ;; *) ok "HB2 an adapter listed none or with no passed case, a file that is not JSON, and a result for another version than the pinned one are never named" ;; esac
 case "$hb_f" in *'download/v9.9.9/loki-mode-9.9.9.tar.gz"'*'sha256 "deadbeef"'*) ok "HB3 the version and checksum are filled in" ;; *) bad "HB3 version or checksum not filled in" ;; esac
 [[ "$hb_f" != *PLACEHOLDER* ]] || bad "HB3b a placeholder is left in the formula"
 hb_0="$(python3 "$ROOT/scripts/adapter_list.py" --root "$T/none-here" formula 1.0.0 abc 2>&1)"
@@ -465,4 +468,15 @@ hb_real="$(python3 "$ROOT/scripts/adapter_list.py" readme)"
 hb_blk="$(sed -n '/<!-- generated:adapters -->/,/<!-- \/generated -->/p' "$ROOT/docs/coding-agents.md" | sed '1d;$d')"
 [ "$hb_blk" = "$hb_real" ] && ok "HB5 the agent list of docs/coding-agents.md is exactly what the result files give" || bad "HB5 block '$hb_blk' vs '$hb_real'"
 grep -q 'adapter_list.py formula' "$ROOT/.github/workflows/release.yml" && ! grep -q 'Claude Code and opencode' "$ROOT/.github/workflows/release.yml" && ok "HB6 release.yml renders the formula from the result files and holds no fixed adapter text" || bad "HB6 release.yml still holds fixed adapter text or does not call adapter_list.py"
+hb_u="$(python3 "$ROOT/scripts/adapter_list.py" --root "$hb" unlisted)"; hb_i="$(python3 "$ROOT/scripts/adapter_list.py" --root "$hb" install)"
+case "$hb_u" in *Gamma*Zeta*Zeta-6.0.json*) ok "HB7 unlisted prints the adapters that passed nothing" ;; *) bad "HB7 unlisted: $hb_u" ;; esac
+case "$hb_i" in *Zeta*) bad "HB8 the install block names Zeta" ;; *"npm install -g loki-mode"*"Works with Alpha and Beta."*) ok "HB8 the install block names only the listed adapters" ;; *) bad "HB8 install: $hb_i" ;; esac
+na() { # na VERSION BULLET [ROOT]: the notes check on a fixture section
+    printf '## v%s (2026-01-01)\n\n### Changed\n\n- %s\n' "$1" "$2" > "$T/na.md"
+    na_out="$(bash "$ROOT/scripts/release-notes.sh" "$1" --file "$T/na.md" --root "${3:-$hb}" 2>&1)"; na_rc=$?
+}
+na 13.79.0 "Zeta now runs issues."; [ "$na_rc" = 1 ] && [[ "$na_out" == *"name Zeta,"* ]] && ok "NA1 notes that name an agent with no passed case are refused" || bad "NA1 rc=$na_rc $na_out"
+na 13.79.0 "Zeta is not listed: it passed no case."; [ "$na_rc" = 0 ] && ok "NA2 saying it is not listed passes" || bad "NA2 rc=$na_rc $na_out"
+na 13.78.0 "Zeta now runs issues."; [ "$na_rc" = 0 ] && ok "NA3 a release before 13.79.0 is not held to it" || bad "NA3 rc=$na_rc $na_out"
+na 13.79.0 "Nothing." "$T/none-here"; [ "$na_rc" = 1 ] && [[ "$na_out" == *"could not be read"* ]] && ok "NA4 an agent list that cannot be read refuses the notes" || bad "NA4 rc=$na_rc $na_out"
 finish

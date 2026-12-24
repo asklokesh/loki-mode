@@ -7,7 +7,7 @@ import { looseCommit, runOnTree } from "./stages/verify.ts";
 import { fetchTarget, mergeHoldNote, mergeState } from "../util/base_guard.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { isHoldoutCheck } from "../util/holdout.ts";
-import { fullSuiteSpecs } from "../project_model/package_suite.ts";
+import { fullSuiteSpecs, suiteGiven } from "../project_model/package_suite.ts";
 
 export interface MergeCheck {
   head: string;
@@ -77,7 +77,8 @@ export async function mergeResultCheck(ctx: RunContext, head: string, passed: re
   });
   const suites = fullSuiteSpecs(ctx.repoDir, map.runners).filter((s) => own.includes(s.name));
   const left = suites.length > 0 ? 0 : Math.max(0, theirs.length - THEIRS_MAX); // a full suite runs them all
-  const got = await runOnTree(ctx, signal, { rev: commit, tests: [...tests, ...theirs.slice(0, THEIRS_MAX)], suites, deps: "guarded", changed: moved });
+  const given = suites.length ? suiteGiven(ctx.repoDir, (await import("./stages/prove.ts")).valuesOf(ctx.repoDir, ctx.runDir).values) : undefined; // as the suites had them on the change itself
+  const got = await runOnTree(ctx, signal, { rev: commit, tests: [...tests, ...theirs.slice(0, THEIRS_MAX)], suites, given, deps: "guarded", changed: moved });
   check.checks = (got ?? []).map((r) => r.name);
   const at = `the merge of this change (${short(head)}) with ${shown} at ${short(ms.target_sha)}`;
   const red = (got ?? []).filter((r) => r.result === "fail");

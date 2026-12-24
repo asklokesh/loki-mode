@@ -1,5 +1,5 @@
 // Loki 10 state machine (ENGINE.md section 4): stage table, Plan || Wall, optional() loader, stage limits, global cap, stop reasons (stalled, fatal). Siblings arrive only through RunContext; stages come from ./stages/<name>.ts.
-import { joinUnderstood } from "../util/intent_card.ts";
+import { joinUnderstood, runReading } from "../util/intent_card.ts";
 import { spawnSync } from "node:child_process";
 import { boxDriverName } from "../runner/box/open.ts";
 import { BOX_KILL_GRACE_MS } from "../runner/worker_proc.ts";
@@ -366,7 +366,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   };
   /** EXP-0010: the first implement attempt ended with the repo's checks red (fix rounds included). Run k more attempts in parallel (on the session model, or one LOKI_E10_ATTEMPT_MODELS entry each) and keep the best by features/attempts.ts.
    *  `changed`: another attempt's tree is now in the primary (the caller re-verifies it); `ran`: extra sessions started. Never throws: any failure keeps the incumbent tree and says why in implement.attempts. */
-  const scaffoldNow = (): void => { if (!hooks.scaffold || outputs.implement?.exit !== "done") return; try { const sc = hooks.scaffold(ctx.repoDir, ctx.baseSha, String(outputs.intake?.task ?? ""), String(outputs.implement.summary_tail ?? "")); if (sc && typeof sc.skipped === "string") { if (!outputs.implement.scaffold) outputs.implement = { ...outputs.implement, scaffold_skipped: sc.skipped }; } else if (sc) { outputs.implement = { ...outputs.implement, scaffold: sc }; ctx.emit("scaffold.applied", "implement", sc); } } catch { /* best-effort: a scaffold failure never stops the run */ } }; // idempotent: a tree that already carries the fragment writes nothing
+  const scaffoldNow = (): void => { if (!hooks.scaffold || outputs.implement?.exit !== "done") return; try { const sc = hooks.scaffold(ctx.repoDir, ctx.baseSha, String(outputs.intake?.task ?? ""), String(outputs.implement.summary_tail ?? ""), runReading(outputs.intake)); if (sc && typeof sc.skipped === "string") { if (!outputs.implement.scaffold) outputs.implement = { ...outputs.implement, scaffold_skipped: sc.skipped }; } else if (sc) { outputs.implement = { ...outputs.implement, scaffold: sc }; ctx.emit("scaffold.applied", "implement", sc); } } catch { /* best-effort: a scaffold failure never stops the run */ } }; // idempotent: a tree that already carries the fragment writes nothing
   const extraAttempts = async (): Promise<{ changed: boolean; ran: boolean }> => {
     const impl = outputs.implement, model = typeof impl?.model === "string" ? impl.model : ctx.model, k = attemptsK(model), none = { changed: false, ran: false };
     if (k === 0 || !impl || (impl.exit !== "done" && impl.exit !== "spec_conflict")) return none;

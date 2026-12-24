@@ -1205,6 +1205,19 @@ export const looks = sqliteTable("looks", {
   /** The reader's process on the machine of the Hub that started it. */
   pid: integer("pid"),
 }, (t) => [index("looks_row").on(t.orgId, t.kind, t.ref), uniqueIndex("looks_running").on(t.orgId, t.kind, t.ref).where(sql`${t.state} = 'running'`)]);
+export const proofAsks = sqliteTable("proof_asks", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  state: text("state").notNull(),
+  whereAt: text("where_at").notNull(),
+  by: text("by").notNull(),
+  askedAt: text("asked_at").notNull(),
+  pid: integer("pid"),
+  endedAt: text("ended_at"),
+  note: text("note"),
+}, (t) => [uniqueIndex("proof_asks_open").on(t.sourceId, t.runId).where(sql`${t.state} in ('waiting', 'running')`)]);
 export const assessments = sqliteTable("assessments", {
   orgId: text("org_id").notNull(),
   repo: text("repo").notNull(),

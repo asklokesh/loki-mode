@@ -13,8 +13,10 @@ interface, code) it shows:
 
 - per label: merged as delivered, edited first, not merged, reverted, checks that failed after the merge, rolled back or linked to an incident;
 - how many stayed: merged, and 14 days passed with no revert, rollback or incident. Younger ones are "too early to say";
-- wrong holds: a change held below VERIFIED that people merged as delivered and that stayed;
-- cost per change merged as delivered and stayed, questions per change and minutes to an answer;
+- kept: merged as delivered, reviewed by somebody else (or VERIFIED with every host check green), not repaired later on the same
+  lines, and still standing after 14 days; beside it the number merged and not reviewed, and the number whose reviews could not be read;
+- wrong holds: a change held below VERIFIED that somebody else reviewed, that was merged as delivered, not repaired later, and that stayed;
+- cost per kept change, questions per change and minutes to an answer;
 - the revert rate with its upper 95% bound, beside the revert rate of the changes people merged in the same repository over the same time. Both
   count changes at least 14 days old and, for people, reverts within those 14 days.
 
@@ -28,7 +30,7 @@ loki report scorecard --all --send    # send the rows of these repositories to a
 ```
 
 The Hub adds the rows up for each organisation and for the company they are in, with the definitions above: it runs the same code over more rows. They
-feed "Merged as delivered and still standing" on the Hub's **Montrics** page, beside what was delivered, what waits, what was not delivered and what it cost. Open **Montrics** in the
+feed "Kept: reviewed or checked, and still standing" on the Hub's **Montrics** page, beside what was delivered, what waits, what was not delivered and what it cost. Open **Montrics** in the
 Hub, run `loki metrics`, or ask `GET /v1/montrics`. Every figure in the answer has `rows`, the address that lists exactly what it counts, and
 [montrics.md](montrics.md) says how each one is counted.
 
@@ -50,7 +52,7 @@ read from them, and where it is now:
 
 ## One rule for settled and kept
 
-The Hub, `loki metrics`, the scorecard and the merge policy count a settled change and one merged as delivered and still standing by one rule, in `loki-ts/src/measures/kept.ts`.
+The Hub, `loki metrics`, the scorecard and the merge policy count a settled change and a kept one (reviewed or checked, and still standing) by one rule, in `loki-ts/src/measures/kept.ts`.
 
 ## Prometheus metrics
 

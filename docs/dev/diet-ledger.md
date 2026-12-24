@@ -37,13 +37,13 @@ Lines are `wc -l` at the base commit. The net line is filled from `python3 scrip
 | `audit-docs.py` (in tools) | 488 | deleted | `git grep -n audit-docs` finds no caller and no document. |
 | `tier.ts` (in loki-ts/src/util) | 61 | deleted | `git grep -n "util/tier"` finds no importer. |
 | `OPEN-CORE-BOUNDARY.md` (in docs) | 59 | deleted | It described the allow-all seam in `tier.ts` and `loki_tier_gate`, both deleted. |
-| `dashboard/registry.py` | 880 | kept | `autonomy/loki` stop and project registry paths import it (`git grep -n "dashboard.registry" -- autonomy`). |
-| `dashboard/audit.py` | 456 | kept | Still checks old audit logs; `autonomy/lib/secure-scan.py:28` mirrors its shim. |
-| `dashboard/api_releases.py` | 242 | kept | `autonomy/loki` `loki proof releases` imports it (`from dashboard import api_releases`). |
-| `dashboard/rigour_integration.py` | 341 | kept | `autonomy/loki` imports `RigourIntegration` for the scan (lines 12687 and 12739). |
+| `dashboard/registry.py` | 880 | kept | `loki stop`, `loki projects` and `loki docker` write `~/.loki/dashboard/projects.json` through it, the Hub reads that file, and no TypeScript writer exists. |
+| `dashboard/audit.py` | 456 | kept | Nothing imports it; `docs/audit-logging.md` tells people to run it on old audit logs, and it is not a `loki` command that could name a replacement. |
+| `api_releases.py` (in dashboard) | 242 | deleted | Only `loki proof releases` imported it; that command now exits 2 and names `git tag --sort=-v:refname`. |
+| `rigour_integration.py` (in dashboard) | 341 | deleted | Only `loki audit scan` imported it; that command now exits 2 and names `loki verify`. |
 | `migration_engine.py` (in dashboard) | 1,265 | deleted | `loki migrate` was removed; `git grep -n migration_engine -- autonomy bin loki-ts/src` finds no caller. |
-| `tools/index-codebase.py` | 786 | kept | `loki-ts/src/mcp/tools_code.ts` runs it for the code-search tools (lines 58 and 116). |
-| `autonomy/trigger-server.py` | 3,660 | kept | `autonomy/loki` `loki trigger` starts it (line 9647); TypeScript comments name it as the shared steering rule. |
+| `index-codebase.py` (in tools) | 786 | deleted | Only the two code-search MCP tools ran it; both were removed. |
+| `autonomy/trigger-server.py` | 3,660 | kept | `autonomy/loki` `loki trigger` starts it (line 9281); TypeScript comments name it as the shared steering rule. |
 | `trigger-schedule.py` (in autonomy) | 374 | deleted | Replaced by recurring jobs (`loki-ts/src/lines/`); `loki trigger list`, `add`, `remove` and `daemon` now name `loki control jobs` and exit 2. |
 
 Net, from the commit before #969 to the end of #970 (`git diff --numstat <before> HEAD`): Python lines deleted 9,293 (`mcp/*.py` 7,372 and `state/manager.py` 1,921),
@@ -122,7 +122,7 @@ Files nobody calls:
 | `magic/core/freshness.py` | 86 | kept | `magic/core/generator.py` uses it for `loki magic update`. |
 | `autonomy/lib/workspace_metrics.py` | 85 | kept | `docs/WORKSPACES.md` tells a person to run it. |
 | `autonomy/mobile-verify.sh` | 66 | kept | `docs/mobile-verify.md` tells a person to run it. |
-| `tools/token-guard.py` | 236 | kept | `docs/TOOLS.md` documents it as a command. |
+| `token-guard.py` (in tools) | 236 | deleted | Nothing ran it but a person by hand; its section of `docs/TOOLS.md` went with it. |
 | `cost-attribute.py` (in tools) | 394 | deleted | `git grep -n cost-attribute` finds no line that runs it. |
 | `run-replay.py` (in tools) | 412 | deleted | `git grep -n run-replay` finds no line that runs it. |
 | `loki_get_doc_coverage` (MCP tool, in tools_project.ts) | 16 | deleted | Its manifest has no writer since `loki docs` was removed. |

@@ -531,7 +531,9 @@ export function runHome(repoDir: string, wanted?: string): { dir: string | null;
  *  only, never file contents. edit "as-delivered": the pull request's head is the commit Loki delivered; "edited": commits came after it (base_merges
  *  counts the merge commits among them, which bring base changes into the counts); "unknown": the delivered commit is not known or the comparison
  *  failed. reverted: false (no revert on the base branch since the merge), the reverting commit, or null (not merged, or not readable). checks: the
- *  check runs on the delivered commit (on the final head when the delivered one is not known), or null when they could not be read. */
+ *  check runs on the delivered commit (on the final head when the delivered one is not known), or null when they could not be read. review: counts of
+ *  the pull request's reviews, no names. later_fix: a later commit on the base changed lines this change added. closed_by: only for "closed". */
+export interface ReviewFacts { others: number; approvals: number; asked: number; rounds: number; own: number; open_minutes: number | null }
 export interface RunOutcome {
   v: 1; run_id: string; pr_url: string; read_at: string; verdict: string | null;
   state: "open" | "draft" | "merged" | "closed"; merged_at: string | null;
@@ -544,16 +546,23 @@ export interface RunOutcome {
   merge_sha?: string | null;
   merge_checks?: RunOutcome["checks"];
   after_deploy?: AfterDeployEvent[];
+  review?: ReviewFacts | null; // absent: an older line. null: the reviews could not be read
+  later_fix?: { sha: string } | false | null; // null: not read
+  closed_by?: "author" | "other" | "bot" | null;
 }
 export interface AfterDeployEvent { kind: "rollback" | "incident"; at: string; id: string; environment: string | null; commit: string; link: string | null }
 const STATES = ["open", "draft", "merged", "closed"], EDITS = ["as-delivered", "edited", "unknown"];
 const numOrNull = (v: unknown): boolean => v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0);
+const isReview = (v: unknown): boolean => v === undefined || v === null || (isObj(v) && ["others", "approvals", "asked", "rounds", "own"].every((k) => numOrNull(v[k]) && v[k] !== null) && numOrNull(v["open_minutes"]));
+const isLaterFix = (v: unknown): boolean => v === undefined || v === null || v === false || (isObj(v) && typeof v["sha"] === "string");
+const isClosedBy = (v: unknown): boolean => v === undefined || v === null || v === "author" || v === "other" || v === "bot";
 export const isOutcome = (j: unknown): j is RunOutcome => isObj(j) && j["v"] === 1 && typeof j["run_id"] === "string" && typeof j["pr_url"] === "string" && typeof j["read_at"] === "string"
   && strOrNull(j["verdict"]) && STATES.includes(j["state"] as string) && strOrNull(j["merged_at"]) && strOrNull(j["delivered_head"]) && strOrNull(j["final_head"])
   && isObj(j["edit"]) && EDITS.includes((j["edit"] as Record<string, unknown>)["kind"] as string) && ["commits", "base_merges", "files", "added", "deleted"].every((k) => numOrNull((j["edit"] as Record<string, unknown>)[k]))
   && Array.isArray((j["edit"] as Record<string, unknown>)["names"]) && ((j["edit"] as { names: unknown[] }).names).every((n) => typeof n === "string")
   && (j["reverted"] === null || j["reverted"] === false || (isObj(j["reverted"]) && typeof j["reverted"]["sha"] === "string"))
-  && (j["checks"] === null || (isObj(j["checks"]) && typeof j["checks"]["sha"] === "string" && ["passed", "failed", "pending", "other"].every((k) => numOrNull((j["checks"] as Record<string, unknown>)[k]) && (j["checks"] as Record<string, unknown>)[k] !== null)));
+  && (j["checks"] === null || (isObj(j["checks"]) && typeof j["checks"]["sha"] === "string" && ["passed", "failed", "pending", "other"].every((k) => numOrNull((j["checks"] as Record<string, unknown>)[k]) && (j["checks"] as Record<string, unknown>)[k] !== null)))
+  && isReview(j["review"]) && isLaterFix(j["later_fix"]) && isClosedBy(j["closed_by"]);
 /** One outcome line, one O_APPEND write, like runs.jsonl. Throws on a malformed outcome. */
 export function appendOutcome(dir: string, o: RunOutcome): void {
   if (!isOutcome(o)) throw new Error("repo_record: appendOutcome: malformed outcome");

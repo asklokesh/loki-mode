@@ -11,7 +11,8 @@
 # log no longer verifies. HA therefore keeps a single audit-writing control
 # plane (replicas=1). A render-time preflight (autonomi.controlplane.preflight)
 # fails the install if replicas>1 is set against the chart's ReadWriteOnce audit
-# volume, so this constraint is enforced, not just documented. To scale the
+# volume, unless controlplane.database.existingSecret is set, and then no pod
+# mounts the audit volume. The constraint is enforced, not just documented. To scale the
 # control plane horizontally you must give each replica an independent audit
 # chain (the chart does not do this for you).
 controlplane:

@@ -1,6 +1,7 @@
 // Entry for `loki control serve` (bundled to dist/server.js). Config comes from env: PORT, LOKI_CONTROL_DB (a SQLite file, or a postgres:// URL).
 // Binds loopback unless LOKI_CONTROL_HOST is set (the container image sets 0.0.0.0). It binds PORT or nothing: a taken port is never swapped for a
 // random one. It exits 3 then (the wrapper decides: the Hub already running there is used, or one plain sentence says who holds the port).
+// Second entry: with --ask-tools it only serves the read only Ask tools on stdio (ask/tools_server.ts); no Hub starts.
 import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createApp } from "./app.ts";
@@ -12,6 +13,13 @@ import { bindRefusal, isLoopbackHost, tenancyOn } from "./auth.ts";
 import { hubTokenFile, keptToken } from "../../../../loki-ts/src/util/credential_env.ts";
 import { hubOwner } from "../../../../loki-ts/src/util/run_identity.ts";
 import { latestReader } from "../../../../loki-ts/src/util/update_check.ts";
+import { ASK_TOOLS_ARG } from "../ask/policy.ts";
+import { runAskTools } from "../ask/tools_server.ts";
+
+if (process.argv.includes(ASK_TOOLS_ARG)) {
+  await runAskTools();
+  process.exit(0);
+}
 
 // A non-loopback bind needs LOKI_CONTROL_TOKEN. Refuse before opening the DB or binding.
 const refusal = bindRefusal(process.env);
@@ -21,7 +29,9 @@ if (refusal) {
 }
 const bindHost = process.env.LOKI_CONTROL_HOST || "127.0.0.1";
 // An error nobody was waiting for never ends the Hub without a word: it is one line in the log and the Hub goes on. It ends only when it can no longer work.
-const storeName = storeLabel(process.env.LOKI_CONTROL_DB ?? "control.db");
+// The default file is for a Hub that was run; a mere import of this entry leaves no database in the current folder.
+const dbPath = process.env.LOKI_CONTROL_DB ?? (import.meta.main ? "control.db" : ":memory:");
+const storeName = storeLabel(dbPath);
 let hubDb: { query: (q: string) => { get: () => unknown } } | null = null;
 // exit 2: the wrapper does not start it again, so a removed database is never quietly replaced by an empty one
 const cannotWork = (why: string, err?: unknown): never => { console.error(`loki control: the Hub stopped: ${why}. Nothing was deleted by the Hub. Check the database file and its disk, then start it again with: loki control serve. ${process.env.LOKI_DEBUG === "1" ? String((err as Error | undefined)?.stack ?? "") : "To see the details, start it with LOKI_DEBUG=1."}`); process.exit(2); };
@@ -76,16 +86,15 @@ const tlsOf = (cert: string | undefined, key: string | undefined): { cert: Retur
 let publicUrl: string | null = null;
 if (process.env.LOKI_CONTROL_PUBLIC_URL) { try { publicUrl = new URL(process.env.LOKI_CONTROL_PUBLIC_URL).origin; } catch { console.error("loki-control: LOKI_CONTROL_PUBLIC_URL is not an address such as https://loki.example.com; it is not used"); } }
 const shareState: { problem: string | null } = { problem: null };
-const { app, db } = start({ shareFile, shareState, publicUrl, startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: loopbackBind });
+const { app, db } = start({ shareFile, shareState, publicUrl, startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath, token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: loopbackBind });
 hubDb = db.$client;
 // A database file that is removed or replaced while the Hub runs still takes writes, into a file nobody can open again: the Hub says so and stops.
-const dbFile = process.env.LOKI_CONTROL_DB ?? "control.db";
-if (dbFile !== ":memory:" && !/:\/\//.test(dbFile)) {
-  const born = statSync(dbFile).ino;
+if (dbPath !== ":memory:" && !/:\/\//.test(dbPath)) {
+  const born = statSync(dbPath).ino;
   setInterval(() => {
     let now: number | null = null;
-    try { now = statSync(dbFile).ino; } catch { /* gone */ }
-    if (now !== born && !leaving) cannotWork(`its database file ${dbFile} was ${now === null ? "removed" : "replaced"} while it ran`);
+    try { now = statSync(dbPath).ino; } catch { /* gone */ }
+    if (now !== born && !leaving) cannotWork(`its database file ${dbPath} was ${now === null ? "removed" : "replaced"} while it ran`);
   }, Number(process.env.LOKI_CONTROL_DB_CHECK_MS) || 5000).unref();
 }
 // Bun ends a request that is silent for 10 seconds; a preview, a copy of a repository, an undo and a rollback take longer. 255 is the most it allows.
@@ -107,7 +116,7 @@ if (share?.on) {
   try {
     // only a certificate this computer made; one the owner gave is left as it is. When it cannot be made again the one that is there goes on
     try { freshCert(shareFile!, share); } catch (e) { console.error(`loki-control: the certificate was not made again: ${(e as Error).message.split("\n")[0]}`); }
-    const far = start({ far: { names: share.names, public_url: share.public_url, secure: !!(share.cert_file && share.key_file), shared: { db, sqlite: db.$client } }, startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath: process.env.LOKI_CONTROL_DB ?? "control.db", token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), loopbackOnly: false });
+    const far = start({ far: { names: share.names, public_url: share.public_url, secure: !!(share.cert_file && share.key_file), shared: { db, sqlite: db.$client } }, startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath, token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), loopbackOnly: false });
     const { cert_file: cert, key_file: key } = share, gone = [cert, key].find((f) => f && !existsSync(f));
     if (gone) throw new Error(`The certificate file ${gone} is not there any more.`); // never http where the owner asked for https; the Hub of this computer still starts
     const secure = cert && key ? tlsPair(cert, key) : undefined;

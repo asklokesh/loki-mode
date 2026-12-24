@@ -4,7 +4,7 @@
 # Contract (VPR-1; consumed by VPR-2). See docs/v11/VERIFY-PR-SANDBOX.md.
 #   verify-pr-sandbox.sh --repo DIR --out DIR --cmd 'SHELL CMD' [--image IMG]
 #                        [--timeout SECS] [--max-output BYTES] [--report /work/NAME] [--hits] [--print-argv]
-#                        [--deps DIR] [--install]
+#                        [--deps DIR] [--install] [--git] [--setup-step CMD]... [--env NAME=VALUE]...
 # Exit codes: 0 the check ran (read exit_code in result.json), 2 refused (bad
 # input), 3 BLOCKED (docker absent, daemon down, image missing, pool exhausted).
 # --deps DIR mounts the dependencies installed for this tree read-only at /deps: each node_modules under it is linked
@@ -12,6 +12,11 @@
 # /work and no run changes what a later run sees), DIR/.py goes on PYTHONPATH and DIR/.gomod is the Go module cache.
 # --install runs CMD (a command Loki composed, never the pull request's) to fill --deps DIR: network on, DIR writable,
 # /repo read-only, no copy to /work; still no token or secret in its environment and still as nobody.
+# --git puts a git repository with one commit around a tree that has none. --setup-step (repeatable) runs before CMD, in
+# order, each under --timeout; a failed step does not stop the next. --env (repeatable) adds a variable to the container.
+# After the steps their processes are killed, the files they made or changed are listed, node_modules goes back to the
+# tree's own plus --deps, and the tree's files are copied back. OUT/setup.txt: "S k rc" per step (k 0 is --git, only when
+# it failed) and "M path" per file a step wrote. None of --git, --setup-step and --env goes with --install.
 # Limits (one override each): LOKI_VPR_MEMORY (default 2g, 4g for an install), LOKI_VPR_CPUS (default 2), LOKI_VPR_DISK (the /work tmpfs,
 # default 1g; /tmp is 512m). The check's time limit is --timeout (verify-pr passes LOKI_VPR_TIMEOUT, default 900).
 # BLOCKED is never a verdict about the PR. Writes OUT/result.json, OUT/output.txt (the capped check output) and, when --report
@@ -23,6 +28,7 @@
 set -uo pipefail
 
 REPO="" OUT="" CMD="" IMAGE="${LOKI_VPR_IMAGE:-}" TIMEOUT=120 MAX_OUT=65536 PRINT_ARGV=0 REPORT="" HITS="" DEPS="" INSTALL=""
+GIT="" STEPS=() NSTEPS=0 ENV_ARGS=()
 MEMORY="${LOKI_VPR_MEMORY:-2g}" CPUS="${LOKI_VPR_CPUS:-2}" DISK="${LOKI_VPR_DISK:-1g}"
 DOCKER="${LOKI_VPR_DOCKER:-docker}"
 
@@ -40,6 +46,14 @@ while [ $# -gt 0 ]; do
         --hits) HITS=1; shift ;;
         --deps) [ $# -ge 2 ] || die "$1 needs a value"; DEPS="$2"; shift 2 ;;
         --install) INSTALL=1; shift ;;
+        --git) GIT=1; shift ;;
+        --setup-step) [ $# -ge 2 ] || die "$1 needs a value"; STEPS+=("$2"); NSTEPS=$((NSTEPS + 1)); shift 2 ;;
+        --env) [ $# -ge 2 ] || die "$1 needs a value"
+            case "$2" in *=*) ;; *) die "--env must be NAME=VALUE" ;; esac
+            n="${2%%=*}"
+            case "$n" in ''|[0-9]*|*[!A-Za-z0-9_]*) die "--env name is not a variable name" ;; esac
+            case "$n" in PATH|HOME|CI|NODE_OPTIONS|BASH_ENV|ENV|PYTHON*|LD_*|GO*|COREPACK_*|npm_config_*|pnpm_config_*|LOKI_*) die "--env may not set $n" ;; esac
+            ENV_ARGS+=(-e "$2"); shift 2 ;;
         --print-argv) PRINT_ARGV=1; shift ;;
         *) die "unknown argument: $1" ;;
     esac
@@ -64,6 +78,7 @@ grep -Eq '^[0-9]{1,2}(\.[0-9]{1,2})?$' <<< "$CPUS" && [ "$CPUS" != 0 ] || die "L
 # A package manager that fetches a few thousand packages passes 2g; it is then killed with no message of its own.
 [ -z "$INSTALL" ] || MEMORY="${LOKI_VPR_MEMORY:-4g}"
 if [ -n "$INSTALL" ]; then [ -n "$DEPS" ] || die "--install needs --deps"; [ -z "$REPORT$HITS" ] || die "--install takes no --report or --hits"; fi
+if [ -n "$INSTALL" ] && { [ -n "$GIT" ] || [ "$NSTEPS" -gt 0 ] || [ "${#ENV_ARGS[@]}" -gt 0 ]; }; then die "--install takes no --git, --setup-step or --env"; fi
 if [ -n "$DEPS" ]; then mkdir -p "$DEPS" || die "cannot create --deps"; fi
 
 mkdir -p "$OUT" || die "cannot create --out"
@@ -112,7 +127,8 @@ NAME="loki-vpr-$$-${NONCE:0:8}"
 # started (loki_vpr_site.py), so a file there named like a standard module cannot run before the record.
 # shellcheck disable=SC2016  # the script is for the container shell, not this one
 WRAPPER='read -r N
-LOKI_VPR_CMD="$1" T="$2" M="$3" R="$4" H="$5" I="$6"
+LOKI_VPR_CMD="$1" T="$2" M="$3" R="$4" H="$5" I="$6" G="$7"
+shift 7
 setup_fail() { echo "LOKI_VPR_SETUP $N $1"; exit 125; }
 if [ -n "$I" ]; then
 umask 000
@@ -126,6 +142,12 @@ exit "$rc"
 fi
 cp -a /repo/. /work/ 2>/dev/null || setup_fail "copy the tree to /work"
 cd /work || setup_fail "cd /work"
+if [ -n "$G" ] && [ ! -e /work/.git ]; then
+( export HOME=/tmp GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; git init -q && git add -A && git -c core.hooksPath=/dev/null -c user.name=loki -c user.email=loki@localhost commit -q --allow-empty -m tree ) >/cap/s 2>&1
+rc=$?
+[ "$rc" = 0 ] || printf "LOKI_VPR_STEP %s 0 %s\n" "$N" "$rc"
+fi
+link_deps() {
 if [ -d /deps ]; then
 ( cd /deps && find . \( -name .py -o -name .gomod -o -name .corepack \) -prune -o -type d -name node_modules -prune -print ) > /cap/nm || setup_fail "list /deps"
 while IFS= read -r d; do
@@ -141,6 +163,29 @@ else ln -s "$e" "/work/$d/$b"; fi || setup_fail "link $d/$b"
 done
 done < /cap/nm
 rm -f /cap/nm
+fi
+}
+link_deps
+if [ "$#" -gt 0 ]; then
+touch /cap/mark && M0="$(stat -c %.9Y /cap/mark)" || setup_fail "mark the tree"
+sleep 0.05
+k=0
+for s in "$@"; do
+k=$((k + 1))
+PYTHONDONTWRITEBYTECODE=1 timeout -s KILL "$T" sh -c "$s" </dev/null >/cap/s 2>&1
+rc=$?
+printf "LOKI_VPR_STEP %s %s %s\n" "$N" "$k" "$rc"
+done
+kill -9 -1 2>/dev/null
+rm -rf /cap/*
+cd /work || setup_fail "cd /work"
+find . \( -name .git -o -name node_modules \) -prune -o \( -type f -o -type l \) -newerct "@$M0" -print0 > /cap/made || setup_fail "list what the setup wrote"
+tr "\n\0" "?\n" < /cap/made | while IFS= read -r p; do printf "LOKI_VPR_MADE %s %s\n" "$N" "${p#./}"; done
+find . -name .git -prune -o -name node_modules -prune -print0 > /cap/made || setup_fail "list node_modules"
+xargs -0 rm -rf < /cap/made || setup_fail "remove node_modules after the setup"
+cp -a --remove-destination /repo/. /work/ 2>/dev/null || setup_fail "put the tree back after the setup"
+rm -f /cap/made
+link_deps
 fi
 if [ -n "${PYTHONPATH:-}" ]; then
 find /work -maxdepth 5 \( -name node_modules -o -name .git \) -prune -o -type f \( -name pyproject.toml -o -name setup.py -o -name setup.cfg \) -print > /cap/pp 2>/dev/null
@@ -191,8 +236,8 @@ ARGV=(run --rm -i --name "$NAME" --pull never --read-only
     --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges
     --pids-limit 512 --memory "$MEMORY" --memory-swap "$MEMORY" --cpus "$CPUS" --init
     -v "$REPO_REAL:/repo:ro" ${DEPS_ARGS[@]+"${DEPS_ARGS[@]}"}
-    -e "PATH=$PATH_ENV" -e CI=1
-    "$IMAGE" sh -c "$WRAPPER" vpr "$CMD" "$TIMEOUT" "$MAX_OUT" "$REPORT" "$HITS" "$INSTALL")
+    -e "PATH=$PATH_ENV" -e CI=1 ${ENV_ARGS[@]+"${ENV_ARGS[@]}"}
+    "$IMAGE" sh -c "$WRAPPER" vpr "$CMD" "$TIMEOUT" "$MAX_OUT" "$REPORT" "$HITS" "$INSTALL" "$GIT" ${STEPS[@]+"${STEPS[@]}"})
 
 if [ "$PRINT_ARGV" = 1 ]; then
     printf '%s\n' "$DOCKER" "${ARGV[@]}"
@@ -216,7 +261,7 @@ DPID=$!
 start=$SECONDS
 killed=0
 while kill -0 "$DPID" 2>/dev/null; do
-    if [ $((SECONDS - start)) -gt $((TIMEOUT + 15)) ]; then
+    if [ $((SECONDS - start)) -gt $((TIMEOUT * (NSTEPS + 1) + 15)) ]; then
         "$DOCKER" kill "$NAME" >/dev/null 2>&1 || true
         kill "$DPID" 2>/dev/null || true # a hung client would otherwise block the wait below
         killed=1
@@ -238,7 +283,7 @@ elif [ -n "$end_line" ]; then
     case "$rc" in ''|*[!0-9]*) rc=null ;; esac
     # Split the runner-written report (between nonce-bearing markers) from the capped check output.
     # Hit lines carry the nonce too, so only the wrapper's reader can emit them; a check's own output is told apart from them by that prefix.
-    awk -v n="$NONCE" -v rep="$RAW.report" -v hit="$RAW.hits" 'BEGIN { b = "LOKI_VPR_REPORT " n; e = "LOKI_VPR_REPORT_END " n; h = "LOKI_VPR_HIT " n " "; hl = length(h) } $0 == b { r = 1; next } $0 == e { r = 0; next } r { print > rep; next } index($0, h) == 1 { print "H " substr($0, hl + 1) > hit; next } $0 == "LOKI_VPR_HITS_OVER " n { print "O" > hit; next } $0 == "LOKI_VPR_HITS_END " n { print "E" > hit; next } { print }' "$RAW" >"$RAW.main"
+    awk -v n="$NONCE" -v rep="$RAW.report" -v hit="$RAW.hits" -v set="$RAW.setup" 'BEGIN { st = "LOKI_VPR_STEP " n " "; md = "LOKI_VPR_MADE " n " "; b = "LOKI_VPR_REPORT " n; e = "LOKI_VPR_REPORT_END " n; h = "LOKI_VPR_HIT " n " "; hl = length(h) } $0 == b { r = 1; next } $0 == e { r = 0; next } r { print > rep; next } index($0, st) == 1 { print "S " substr($0, length(st) + 1) > set; next } index($0, md) == 1 { print "M " substr($0, length(md) + 1) > set; next } index($0, h) == 1 { print "H " substr($0, hl + 1) > hit; next } $0 == "LOKI_VPR_HITS_OVER " n { print "O" > hit; next } $0 == "LOKI_VPR_HITS_END " n { print "E" > hit; next } { print }' "$RAW" >"$RAW.main"
     trunc=false
     [ "$(wc -c <"$RAW.main")" -ge "$MAX_OUT" ] && trunc=true
     # The wrapper exits with the check's code, so a sentinel that disagrees with docker's own exit code is not trusted.
@@ -247,6 +292,8 @@ elif [ -n "$end_line" ]; then
     else
         [ ! -f "$RAW.report" ] || mv -f "$RAW.report" "$OUT_REAL/report.txt"
         if [ -n "$HITS" ]; then : >"$RAW.hits.ok"; [ ! -f "$RAW.hits" ] || cat "$RAW.hits" >"$RAW.hits.ok"; mv -f "$RAW.hits.ok" "$OUT_REAL/hits.txt"; fi
+        [ ! -f "$RAW.setup" ] || mv -f "$RAW.setup" "$OUT_REAL/setup.txt"
+        if [ -n "$GIT" ] || [ "$NSTEPS" -gt 0 ]; then [ -f "$OUT_REAL/setup.txt" ] || : >"$OUT_REAL/setup.txt"; fi
         grep -av "^LOKI_VPR_END $NONCE " "$RAW.main" | head -c "$MAX_OUT" >"$OUT_REAL/.output.$$" # head stops early on long output, which pipefail reports as a failure
         mv -f "$OUT_REAL/.output.$$" "$OUT_REAL/output.txt"
         if [ "$rc" = 137 ]; then write_result TIMEOUT 137 "$trunc" "check exceeded ${TIMEOUT}s"
@@ -257,5 +304,5 @@ elif grep -aqiE "cannot allocate|no space left|too many|pool overlaps|daemon" "$
 else
     write_result ERROR null false "no result sentinel (docker rc $drc)"
 fi
-rm -f "$RAW" "$RAW.err" "$RAW.main" "$RAW.report" "$RAW.hits" "$RAW.hits.ok"
+rm -f "$RAW" "$RAW.err" "$RAW.main" "$RAW.report" "$RAW.hits" "$RAW.hits.ok" "$RAW.setup"
 exit 0

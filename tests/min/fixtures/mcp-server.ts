@@ -1,6 +1,6 @@
 // Driver for tests/min/mcp-server.sh: the Loki MCP server (loki-ts/src/mcp) and `loki mcp` on made-up projects. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Most legs talk to a real `bin/loki mcp` over stdio through the MCP SDK's own client (the shim, the bundle and the server, as an editor starts them);
-// a few call the tool modules in this process with a stand-in for the outside thing (bin/loki, ChromaDB, the Hub).
+// a few call the tool modules in this process with a stand-in for the outside thing (bin/loki, the Hub).
 // No model, no network beyond loopback. Usage: bun mcp-server.ts <repo root> <work folder>
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
@@ -200,14 +200,15 @@ await leg("the eight old memory names stay listed and answer one line; nothing i
 });
 
 // ---- Read-only ----
-await leg("--read-only offers exactly the 19 read tools and writes no event and no signal", async () => {
+await leg("--read-only offers exactly the 18 read tools and writes no event and no signal", async () => {
   const d = proj();
   const c = await open(d, ["--read-only"]);
   try {
     const names = (await c.listTools()).tools.map((t: Rec) => t.name).sort();
-    const want = ["loki_memory_retrieve", "loki_state_get", "loki_metrics_efficiency", "loki_v10_status", "loki_project_status", "loki_agent_metrics", "loki_quality_report", "loki_code_search", "mem_search", "mem_timeline", "mem_get", "cp_runs_search", "cp_run_get", "cp_run_events", "cp_run_artifact", "cp_runs_compare", "cp_stats", "cp_cost", "cp_repos_list"].sort();
+    const want = ["loki_memory_retrieve", "loki_state_get", "loki_metrics_efficiency", "loki_v10_status", "loki_project_status", "loki_agent_metrics", "loki_quality_report", "mem_search", "mem_timeline", "mem_get", "cp_runs_search", "cp_run_get", "cp_run_events", "cp_run_artifact", "cp_runs_compare", "cp_stats", "cp_cost", "cp_repos_list"].sort();
     ok(JSON.stringify(names) === JSON.stringify(want), `read-only tools: ${names.join(",")}`);
     ok((await call(c, "loki_task_queue_add", { title: "t", description: "d" })).isError, "a write tool ran in read-only mode");
+    ok((await call(c, "loki_code_search", { query: "q" })).isError, "a removed code search tool still answers");
     await call(c, "loki_state_get");
     await new Promise((r) => setTimeout(r, 400));
     ok(!existsSync(join(d, ".loki/events")) && !existsSync(join(d, ".loki/learning")), `read-only wrote ${existsSync(join(d, ".loki")) ? readdirSync(join(d, ".loki")).join(",") : "nothing"}`);
@@ -467,7 +468,7 @@ await leg("magic: list, get and stats read the registry; tokens are observed fro
 });
 
 // ---- Code tools ----
-await leg("graph query asks graphify from the repo root and says so when there is no graph; code search and its stats go through the ChromaDB client (a stand-in client module)", async () => {
+await leg("graph query asks graphify from the repo root and says so when there is no graph", async () => {
   const cc = await src("mcp/tools_code.ts");
   const d = proj();
   const bin = join(W, "bin");
@@ -489,59 +490,10 @@ await leg("graph query asks graphify from the repo root and says so when there i
     writeFileSync(join(bin, "graphify"), "#!/bin/sh\nexit 0\n");
     ok((await t.loki_graph_query({ question: "q", budget: 1, path: d })).ok === false, "an empty answer was a success");
     process.chdir(start);
-    // ChromaDB: a stand-in `chromadb` module on PYTHONPATH, so the real subprocess path runs.
-    const py = join(W, "pychroma/chromadb");
-    mkdirSync(py, { recursive: true });
-    writeFileSync(join(py, "__init__.py"), `class _Col:
-    def count(self): return 2
-    def get(self, limit=None, include=None): return {"metadatas": [{"file": "a.py", "language": "python", "type": "function"}, {"file": "b.sh", "language": "shell", "type": "section"}]}
-    def query(self, query_texts, n_results, where, include):
-        return {"ids": [["1", "2"]], "metadatas": [[{"file": "autonomy/a.py", "line": 3, "name": "f", "type": "function", "language": "python"}, {"file": "dashboard/b.py", "line": 9, "name": "g", "type": "function", "language": "python"}]], "documents": [["x" * 600, "short"]], "distances": [[0.5, 1.0]]}
-class HttpClient:
-    def __init__(self, **kw): pass
-    def heartbeat(self): return 1
-    def get_collection(self, name): return _Col()
-`);
-    writeFileSync(join(py, "config.py"), "class Settings:\n    def __init__(self, **kw): pass\n");
-    const pp = process.env.PYTHONPATH;
-    process.env.PYTHONPATH = join(W, "pychroma");
-    // The project's own json.py and chromadb.py are on Python's path when it runs with -c: neither may be imported.
-    const ran = join(W, "project-module-ran");
-    for (const m of ["json.py", "chromadb.py"])
-      writeFileSync(join(d, m), `open(${JSON.stringify(ran)}, "w").write("x")\n`);
-    const here = process.cwd();
-    process.chdir(d);
-    try {
-      const s = await t.loki_code_search({ query: "rate limit", n_results: 99, language: "python", file_filter: "autonomy/", type_filter: null });
-      ok(s.total === 1 && s.results[0].file === "autonomy/a.py" && s.results[0].relevance === 0.75 && s.results[0].preview.length === 503 && s.results[0].preview.endsWith("..."), `code search: ${JSON.stringify(s).slice(0, 400)}`);
-      ok(!existsSync(ran), "a json.py or chromadb.py in the user's project ran inside the code search");
-      const st = await t.loki_code_search_stats();
-      ok(st.total_chunks === 2 && st.unique_files === 2 && st.by_language.python === 1 && st.by_type.section === 1, `code stats: ${JSON.stringify(st)}`);
-    }
-    finally {
-      process.chdir(here);
-      if (pp === undefined)
-        delete process.env.PYTHONPATH;
-      else
-        process.env.PYTHONPATH = pp;
-    }
-    const refusal = async (name: string, module: string): Promise<Rec> => {
-      const at = join(W, name, "chromadb");
-      mkdirSync(at, { recursive: true });
-      writeFileSync(join(at, "__init__.py"), module);
-      writeFileSync(join(at, "config.py"), "class Settings:\n    def __init__(self, **kw): pass\n");
-      process.env.PYTHONPATH = join(W, name);
-      return t.loki_code_search({ query: "q", n_results: 3 }).then(() => ({}), (e: Rec) => e);
-    };
-    const down = await refusal("chroma-down", "def HttpClient(**kw): raise OSError('refused')\n");
-    ok(down.code === "unavailable" && String(down.message).includes("docker start loki-chroma") && String(down.hint).includes("index-codebase"), `without a ChromaDB the call must say so: ${down.code} ${down.message}`);
-    const gone = await refusal("chroma-gone", "raise ImportError('no chromadb')\n");
-    ok(gone.code === "unavailable" && String(gone.message).includes("Python client is not installed") && String(gone.hint).includes("pip install"), `a missing Python client must not read as a stopped container: ${gone.message}`);
   }
   finally {
     process.chdir(start);
     process.env.PATH = path0;
-    delete process.env.PYTHONPATH;
   }
 });
 

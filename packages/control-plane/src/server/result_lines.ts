@@ -133,7 +133,8 @@ function oneSentence(done: string, left: string, stopped: boolean, count: () => 
   const reached = done.replace(NOT_PROVEN_YET, ""), held = reached !== done;
   if (stopped) return { done: held ? `${reached}, but ${left}` : `${left}, and nothing was proven by then`, left: "" };
   if (!held || left === "" || left === "nothing") return { done, left };
-  const many = /^(\d+) things$/.exec(left), n = many ? count() || Number(many[1]) : 0;
+  const many = /^(\d+) things$/.test(left), n = many ? count() : 0;
+  if (many && !n) return { done, left: "" }; // no held line is listed, so no count is said
   return { done: `${done}: ${many ? `${n} thing${n === 1 ? "" : "s"} to check` : left.replace(/^(?!Loki\b)[A-Z](?![A-Z])/, (c) => c.toLowerCase())}`, left: "" };
 }
 /** The sentence of work nobody has anything to do about any more: what was reached, and nothing else. */

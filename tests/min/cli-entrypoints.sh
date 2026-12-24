@@ -161,6 +161,15 @@ ren_rm="$(printf '%s\n' "$ren_out" | sed -n '/^Removed/,$p' | awk '/^  [a-z]/ { 
 reg_rm_all="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(REGISTRY.filter((c) => c.cls === "REMOVED").map((c) => c.name).join(" "))' | words)"
 [ "$ren_fold" = "$reg_fold" ] && [ "$ren_rm" = "$reg_rm_all" ] && ok "loki help renamed is the one quiet table: the FOLD names and the REMOVED names of the registry" || bad "help renamed: fold '$ren_fold' vs '$reg_fold', removed '$ren_rm' vs '$reg_rm_all'"
 [ "$(run bash autonomy/loki --help)" = "$help_out" ] && [ "$(run bash autonomy/loki help all)" = "$all_out" ] && ok "the bash help is the generated help, not a second copy" || bad "bash autonomy/loki help differs from the generated help"
+# The release and scan Python is gone: its files, its callers and its two commands, which name what to use instead.
+for f in dashboard/api_releases.py dashboard/rigour_integration.py; do [ ! -e "$ROOT/$f" ] || bad "python-out: $f is back"; done
+[ -z "$(cd "$ROOT" && git grep -n -E 'rigour_integration|api_releases' -- autonomy bin package.json)" ] && ok "no caller of the removed release and scan Python" || bad "a caller names the removed release or scan Python"
+for gone_cmd in "audit scan" "proof releases"; do
+    # shellcheck disable=SC2086
+    for gone_by in bin/loki autonomy/loki; do gone_out="$(run bash "$ROOT/$gone_by" $gone_cmd </dev/null)"; gone_rc=$?
+        [ "$gone_rc" = 2 ] && grep -qF "loki $gone_cmd was removed in this version." <<< "$gone_out" && ok "$gone_by $gone_cmd is refused with its line" || bad "$gone_by $gone_cmd: rc $gone_rc: $(head -c 300 <<< "$gone_out")"
+    done
+done
 # A near-miss suggests a core command only; a hidden or renamed name is never offered (loki fix used to say loki ctx, loki login loki logs).
 dym_bad=""
 for typo in fix login build; do
@@ -453,7 +462,7 @@ db_hint="$(cat "$ROOT/autonomy/loki" "$ROOT/loki-ts/src/commands/metrics.ts" | g
 py_launch="$(grep -nF -e '-m dashboard.server' -e 'dashboard.server:app' -e 'ensure_dashboard_venv' "$ROOT/autonomy/loki" "$ROOT/bin/loki" 2>/dev/null | head -3)"
 py_left="$(cd "$ROOT" && ls dashboard/server.py dashboard/requirements.txt dashboard/Dockerfile collab 2>/dev/null | head -3)"
 [ -z "$py_launch" ] && [ -z "$py_left" ] && ok "no CLI path launches dashboard.server, and server.py, requirements.txt, the dashboard Dockerfile and collab/ are deleted" || bad "classic server still launched or shipped: $py_launch $py_left"
-(cd "$ROOT" && python3 -I -c 'import sys; sys.path.insert(0, "."); [sys.modules.__setitem__(m, None) for m in ("fastapi", "uvicorn", "sqlalchemy", "pydantic")]; import dashboard.registry, dashboard.api_releases, dashboard.rigour_integration, dashboard.audit' 2>"$T/pylib.err") && ok "the dashboard/ library modules the CLI imports load with no web framework installed" || bad "dashboard library import: $(head -c 300 "$T/pylib.err")"
+(cd "$ROOT" && python3 -I -c 'import sys; sys.path.insert(0, "."); [sys.modules.__setitem__(m, None) for m in ("fastapi", "uvicorn", "sqlalchemy", "pydantic")]; import dashboard.registry, dashboard.audit' 2>"$T/pylib.err") && ok "the dashboard/ library modules the CLI imports load with no web framework installed" || bad "dashboard library import: $(head -c 300 "$T/pylib.err")"
 for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.0" "api start --tls-key k.pem" "serve --host 10.0.0.1"; do
     # shellcheck disable=SC2086
     r_out="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" $refusal </dev/null)"; r_rc=$?

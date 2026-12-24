@@ -1,6 +1,6 @@
 // One repository's page (#repo/<name>): its name, one sentence of what it needs, and three tabs. Work lists its pieces of work and says what the product is; Issues lists its
-// open GitHub issues (RepoIssues.tsx); About is one line a part (guide, safety checks, known holes, what Loki knows, live), each opening in place; Move shows only while an
-// old system is being moved. Read only apart from Start.
+// open GitHub issues (RepoIssues.tsx); About is one line a part (guide, safety checks, known holes, what Loki knows, live), each opening in place, and practice on past work (Practice.tsx); Move shows only while an
+// old system is being moved. Read only apart from Start and practice.
 import { useEffect, useState, type ReactNode } from "react";
 import { getKnowledge, HttpError, type RepoKnowledge, type WorkItem } from "../api";
 import { keep, useKept } from "../lib/data";
@@ -17,6 +17,7 @@ import { LabelWord, StateWord } from "./LabelWord";
 import { Delivery } from "./Learning";
 import { Mark } from "./Mark";
 import { MoveTab, useHasMove } from "./Moves";
+import { Practice } from "./Practice";
 import { IssuesCard } from "./RepoIssues";
 import { DAY30, isProven, needLine, readAllWork, RepoSeal } from "./Repos";
 import { useFrame } from "./Shell";
@@ -142,6 +143,7 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
                 <FoldLine label="Live" state={code ? "Where it runs and the last release" : null} quiet={code ? undefined : "Loki recorded no code host for this folder, so there is nothing to take live."} open={part === "live"} onToggle={line("live").onToggle}>
                   {code ? <Delivery key={name} repo={name} /> : null}
                 </FoldLine>
+                {code ? <Practice key={name} repo={name} /> : null}
               </>
             ) : null}
           </div>
