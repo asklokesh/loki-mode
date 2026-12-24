@@ -198,14 +198,14 @@ export function mount(ctx: RouteCtx): void {
     const kind = firing.find((s) => s.kind && isIncident({ kind: s.kind }))?.kind ?? "error";
     const first_at = firing[firing.length - 1]?.at ?? p.at;
     const customers = new Set(firing.flatMap((s) => (s.customer ? [s.customer] : []))).size;
-    const story = [`${count(firing.length, "signal")} of kind ${kind} from ${[...new Set(firing.map((s) => s.source))].join(", ")} since ${when(first_at)}${customers ? `, from ${count(customers, "customer")}` : ""}.`, cause.say, ...cause.evidence].join(" ");
+    const story = [`${count(firing.length, kind === "error" ? "error report" : `${kind} signal`)} from ${[...new Set(firing.map((s) => s.source))].join(", ")} since ${when(first_at)}${customers ? `, from ${count(customers, "customer")}` : ""}.`, cause.say, ...cause.evidence].join(" ");
     const choices: { id: "take_back" | "repair"; label: string; does: string; path: string; body: Record<string, unknown>; confirm: string | null; instead: string | null }[] = [];
     const one = cause.changes.length === 1 ? cause.changes[0]! : null;
     const rec = one && p.repo ? records(p.repo).find((x) => x.change === one.change) : undefined;
     const gone = rec?.state === "taken_back", step = rec ? pressable(rec) : null;
     if (p.repo) {
       if (one && !gone) {
-        choices.push({ id: "take_back", label: "Take the change back", does: `Takes pull request ${one.title} off production. The change stays merged until its revert is merged.`, path: "/v1/ship/delivery/undo", body: { repo: p.repo, change: one.change, step }, confirm: "This takes the change off production.", instead: step === null ? "Loki did not put this change live, so it cannot take it back from here." : null });
+        choices.push({ id: "take_back", label: "Take the change back", does: `Takes "${one.title}" off production. The change stays merged until its revert is merged.`, path: "/v1/ship/delivery/undo", body: { repo: p.repo, change: one.change, step }, confirm: "This takes the change off production.", instead: step === null ? "Loki did not put this change live, so it cannot take it back from here." : null });
       }
       // never offer a start that decide would refuse
       const held = p.state !== "proposed" ? `This proposal is already ${p.state}.` : !canStart(sqlite, !!ctx.queue) ? "The queue of this Hub is off, so work cannot start from here." : one ? (rec ? repairHeld(db, org, p.repo, one.change, one.run_id) : NOT_IN_RECORD) : null;
