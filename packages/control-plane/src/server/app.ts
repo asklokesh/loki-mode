@@ -331,6 +331,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     // the worker that shows notices: the whole Hub is its scope, and a browser asks for it again each time
     if (p === "/sw.js") return new Response(Bun.file(f), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "service-worker-allowed": "/" } });
     if (p.startsWith("/icons/")) return new Response(Bun.file(f), { headers: { "content-type": f.endsWith(".svg") ? "image/svg+xml" : "image/png", "cache-control": "public, max-age=86400" } });
+    if (p.startsWith("/fonts/") && p.endsWith(".woff2")) return new Response(Bun.file(f), { headers: { "content-type": "font/woff2", "cache-control": "public, max-age=86400" } });
     if (!p.startsWith("/assets/")) return new Response(Bun.file(f));
     const headers = new Headers({ "cache-control": "public, max-age=31536000, immutable" });
     const kind = p.endsWith(".js") ? "text/javascript; charset=utf-8" : p.endsWith(".css") ? "text/css; charset=utf-8" : null;

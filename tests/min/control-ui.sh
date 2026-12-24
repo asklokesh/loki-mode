@@ -97,7 +97,7 @@ check("style guard: inline style={{ in a component", inline, 178, "(a page's own
 // 3. the size of the style: what it is today cannot grow back (the end state of 6.4 is tokens.css plus parts.css at 520 lines and 40,000 bytes)
 const sz = (re: RegExp): { lines: number; bytes: number } => sheets.filter((f) => re.test(f)).reduce((a, f) => { const t = readFileSync(f, "utf8"); return { lines: a.lines + t.split("\n").length - 1, bytes: a.bytes + Buffer.byteLength(t) }; }, { lines: 0, bytes: 0 });
 const tp = sz(/(tokens|parts)\.css$/);
-check("style guard: stylesheets (the frame is drawn by the shared parts, so it has none of its own)", sheets.length, 3, sheets.map(rel).join(" "));
+check("style guard: stylesheets (the frame is drawn by the shared parts, so it has none of its own; seal.css is the seal, the label word and the fonts)", sheets.length, 4, sheets.map(rel).join(" "));
 check("style guard: lines of tokens.css and parts.css (the end state is 520)", tp.lines, 520, "");
 check("style guard: bytes of tokens.css and parts.css (the end state is 44,000)", tp.bytes, 44000, "");
 const units = hits(/(?<![\w.])[0-9.]+vh\b/g).concat(hits(/\(\s*hover\s*:\s*none\s*\)/g));
