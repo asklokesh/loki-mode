@@ -1,6 +1,6 @@
 // loki control book: the product book of one repository on the Hub. New file: no command owns the book.
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import type { BookSection } from "../knowledge/book.ts";
+import type { BookSection, ChapterKey } from "../knowledge/book.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { hubOf, repoNameOf } from "./holes.ts";
 
@@ -14,7 +14,7 @@ export const BOOK_USAGE = `Usage: loki control book <command> [--repo owner/name
 `;
 
 type Paragraph = Partial<BookSection>;
-interface Chapter { key?: string; title: string; sections: Paragraph[] }
+interface Chapter { key?: ChapterKey; title: string; sections: Paragraph[] }
 interface Answer {
   say?: string; error?: string; brief?: string; chapters?: Chapter[]; sections?: Paragraph[]; made_at?: string | null;
   edits?: { id: string; section: string; state: string; text: string }[];

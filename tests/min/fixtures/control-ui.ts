@@ -2821,5 +2821,20 @@ await leg("fix U7: a split by repository drops the owner all rows share, and nev
   eq([renderToStaticMarkup(createElement("p", null, m.splitName("a/x", "a"))), renderToStaticMarkup(createElement("p", null, m.splitName("b/y", null)))], ['<p><span title="a/x">x</span></p>', '<p><span title="b/y">b/<br/>y</span></p>'], "names");
 });
 
+await leg("book reads, never writes by itself", async () => {
+  const page = readFileSync(join(ui, "components/Book.tsx"), "utf8");
+  const lib = readFileSync(join(ui, "lib/book.ts"), "utf8");
+  const css = readFileSync(join(ui, "styles/parts.css"), "utf8");
+  ok0(!/makeBook|Make again|dangerouslySetInnerHTML/.test(page), "Book.tsx holds the old make or raw markup");
+  eq(page.match(/writeBook\(repo[^)]*\)/g), ["writeBook(repo)", "writeBook(repo, true)"], "the calls that spend");
+  ok0(/const writeTheBook = [^\n]*writeBook\(repo\)/.test(page) && /const goOnWriting = [^\n]*writeBook\(repo, true\)/.test(page), "a write outside the two presses");
+  ok0(!/makeBook/.test(lib) && /export const planBook = [^\n]*"\/v1\/book\/make", \{ repo \}\);/.test(lib), "planBook may start a write");
+  const rules = css.slice(css.lastIndexOf("@media print{")).split("\n}")[0]!.split("\n").slice(1);
+  ok0(rules.length > 0 && rules.every((r) => r.split("{")[0]!.split(/,(?![^()]*\))/).every((s) => s.includes(".lk-book"))), "a print rule reaches another page");
+  const { bookHtml } = await import(join(ui, "lib/book.ts"));
+  const h = bookHtml({ repo: "o/r", sections: [{ id: "what-1", title: "What it is", text: "<script>x</script>", sources: [], made_at: "" }], edits: [], say: "", can: { make: false, edit: false, start: false } });
+  ok0(h.includes("&lt;script&gt;") && !h.includes("<script"), "the saved file holds a script");
+});
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

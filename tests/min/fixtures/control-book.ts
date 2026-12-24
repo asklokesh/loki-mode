@@ -10,6 +10,7 @@ const { createApp } = await import(join(CP, "server/app.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
 const { __setBookAskForTests, bookIdle } = await import(join(CP, "server/routes/book.ts"));
 const { CHAPTERS } = await import(join(ROOT, "loki-ts/src/knowledge/book.ts"));
+const { bookMarkdown, bookText } = await import(join(ROOT, "loki-ts/src/commands/book.ts"));
 const WRITTEN = (CHAPTERS as { key: string; written: boolean }[]).filter((c) => c.written).map((c) => c.key);
 
 const out: string[] = [], says: string[] = [];
@@ -112,6 +113,17 @@ await leg("going on after a failed rewrite writes the old chapters anew", async 
   calls = 0; failAt = 0;
   await make({ yes: true, go_on: true }); await bookIdle();
   eq(calls, WRITTEN.length - 2, "asks");
+});
+await leg("book-cli-old-hub", async () => {
+  const t = bookText({ say: "x", sections: [{ id: "a", title: "T", text: "p", sources: [], made_at: "2026-01-01T00:00:00Z" }] });
+  eq([t.includes("T"), t.includes("[a] p"), bookText({})], [true, true, ""], "text");
+});
+await leg("book-cli-clean", async () => {
+  const section = { id: "what-1", title: "What it is", text: "\u001b[2J# x\n# x", sources: [{ path: "src/a.ts", symbol: "a" }], made_at: "2026-01-01T00:00:00Z" };
+  const md = bookMarkdown({ chapters: [{ key: "what", title: "What it is", sections: [section] }] }, "o/r");
+  eq([md.includes("\u001b"), md.split("\n").some((l: string) => l.startsWith("# x"))], [false, false], "outside text");
+  const before = md.split("<details><summary>Sources</summary>")[0];
+  eq([before.includes("src/a.ts"), md.includes("src/a.ts")], [false, true], "a path only under Sources");
 });
 await leg("no path in say", async () => { eq(says.filter((t) => /\/\w+\.|loki /.test(t)), [], "says"); });
 
