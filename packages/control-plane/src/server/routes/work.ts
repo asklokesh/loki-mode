@@ -21,11 +21,11 @@ import { displayLabel, holdClassOf, WORDS_PR_NEXT } from "../../../../../loki-ts
 import { effectiveVerdict } from "../integrity.ts";
 import { answerStands } from "../answers.ts";
 import { appsDir } from "../spawn.ts";
-import { runFolderOf } from "../repos.ts";
+import { runBaseOf, runFolderOf } from "../repos.ts";
 import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
-import { queueEnds, type QueueEnd } from "./queue.ts";
+import { hubQueues, queueEnds, type QueueEnd } from "./queue.ts";
 import { canStart } from "./start.ts";
 import { folderSources } from "./workspace.ts";
 import { resultLines, whoOf, type ResultLines } from "../result_lines.ts";
@@ -619,7 +619,7 @@ export function runChecks(db: Db, source: string, run: string, withDiff: boolean
 const fileOfLine = (kind: string, raw: string): string | null => (kind !== "other" && kind !== "disclosure" && raw.includes(": ") ? raw.slice(raw.indexOf(": ") + 2).trim().slice(0, 160) || null : null);
 
 /** What this Hub can do from the page that asked: act (the run action routes are registered here and the caller is the owner on this machine), queue (the
- *  work queue routes are on) and, for one attempt, repo_local (its repository folder is on this machine; null when no attempt was named). The UI's
+ *  work queue routes are on) and, for one attempt, repo_local (this Hub can act on the run; null when no attempt was named). The UI's
  *  canDo reads these to draw a control that cannot succeed as disabled, with the reason. */
 export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null; /** this viewer may start work from this page */ start: boolean; /** when start is false: one line that says who can */ start_who: string | null }
 /** What the caller may read of their own organisation, undefined for the owner, who sees every one. The marks of /ack are written in it, so a company's
@@ -664,10 +664,13 @@ const indexed = (r: IndexRow, sig: SigState, missing: string | null | undefined)
 
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
+  // This Hub can act on a run: its folder, the base its worktree was cut from, or a queue a runner of its repository takes from.
+  const canReach = (at: { source_id: string; run_id: string }): boolean => runFolderOf(db, at.source_id, at.run_id) !== null || runBaseOf(db, at.source_id, at.run_id) !== null
+    || (hubQueues(ctx, false) && !!db.select({ o: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, at.source_id), eq(runs.runId, at.run_id))).get()?.o);
   const capsOf = (c: Parameters<RouteCtx["peerIsLoopback"]>[0], at: { source_id: string; run_id: string } | null): WorkCaps => {
     const act = ownerHere(ctx, c), start = mayStart(ctx, c);
     const start_who = start ? null : ctx.act === ctx.app ? "Only the owner of this Hub, on the machine that runs it, can start here." : "Only the owner of this Hub, on the machine that runs it, or a person who was given leave to start work can start it.";
-    return { act, queue: !!ctx.queue, repo_local: at ? runFolderOf(db, at.source_id, at.run_id) !== null : null, start, start_who };
+    return { act, queue: !!ctx.queue, repo_local: at ? canReach(at) : null, start, start_who };
   };
   // Reading the list is what keeps its pull requests true, on a shared Hub too: no page has to ask for that on the machine that runs Loki.
   const readPrs = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]): boolean => probeAllowed(ctx, c) && !!ctx.prs?.read().checking;
