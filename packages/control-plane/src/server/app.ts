@@ -26,7 +26,7 @@ import { applyRetention, dropSeen, removeRun } from "../db/prune.ts";
 import { START_WATCH_MS, type runCheck, type spawnStart } from "./spawn.ts";
 import { goOnCut, reconcileDeadRuns } from "./reconcile.ts";
 import { followLocal } from "./follow.ts";
-import { accuracyState, accuracyTick, defaultGh, runFolderOf, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
+import { accuracyState, accuracyTick, defaultGh, runBaseOf, runFolderOf, setSentHome, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
 import { estateTick } from "./routes/estate.ts";
 import { holesTick } from "./routes/holes.ts";
 import { settleHere } from "./routes/start.ts";
@@ -62,6 +62,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   // #992: retention is applied at the start and once an hour; a failure is one line and the next hour tries again
   let keptAt = 0;
   const requestsDir = opts.requestsDir !== undefined ? opts.requestsDir : opts.dbPath === ":memory:" || isPgUrl(opts.dbPath) ? null : join(dirname(resolve(opts.dbPath)), "requests");
+  setSentHome(seenHome(requestsDir)); // where repos.ts finds what a runner sent: the folder routes/artifacts.ts keeps it in
   const keep = (): void => {
     if (!opts.tenancy || Date.now() - keptAt < 3_600_000) return;
     keptAt = Date.now();
@@ -225,8 +226,8 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   });
   const detail = (c: { json: (b: unknown, s?: 404) => Response }, source: string, run: string) => {
     const d = runDetail(db, source, run);
-    // HUB-QUEUE local_repo: the run's folder is on this Hub's machine (stop, retry and resume act here); false: they go through the work queue
-    return d ? c.json({ ...d, local_repo: !!runFolderOf(db, source, run) }) : c.json({ error: "run not found", code: "run_not_found" }, 404); // code: the UI names what is missing, never "older version"
+    // HUB-QUEUE local_repo: this Hub's machine has the run's folder or the base its worktree was cut from; false: an act on it goes through the work queue
+    return d ? c.json({ ...d, local_repo: !!runFolderOf(db, source, run) || !!runBaseOf(db, source, run) }) : c.json({ error: "run not found", code: "run_not_found" }, 404); // code: the UI names what is missing, never "older version"
   };
   app.get("/v1/runs/:source/:run", (c) => detail(c, c.req.param("source"), c.req.param("run")));
   app.use("/v1/runs/:source/:run/answer", async (c, next) => {

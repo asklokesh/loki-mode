@@ -330,7 +330,7 @@ export function mount(ctx: RouteCtx): void {
     const file = c.req.query("file");
     if (file === undefined) {
       const say = !here ? gone : stat ? null : gap === "no_commits" ? "This Hub has the record of this run but not its commits, so the files it changed are not measured here." : "This attempt did not record the two commits to compare, so there are no files to list.";
-      return c.json({ ...base, files: stat?.files ?? [], added: stat?.added ?? 0, removed: stat?.removed ?? 0, say, code: !here ? "no_patch_here" : stat ? null : gap === "no_commits" ? "no_commits_here" : "no_range" });
+      return c.json({ ...base, files: stat?.files ?? [], added: stat?.added ?? null, removed: stat?.removed ?? null, say, code: !here ? "no_patch_here" : stat ? null : gap === "no_commits" ? "no_commits_here" : "no_range" });
     }
     const a = currentActor();
     if (a && a.kind !== "owner") return c.json({ ...base, file, patch: null, say: "A patch is shown only to the owner of this Hub.", code: "not_allowed" }, 403);

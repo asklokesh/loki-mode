@@ -602,6 +602,72 @@ await leg("B3 run folder: a forged start line is refused: a folder outside the r
   t.close();
 });
 
+// Loki whole: a run is reached wherever this Hub still has it. Written 2026-12-23, not run yet.
+await leg("WHOLE places: a run whose worktree is gone has the record's mirror as its base; what a runner sent is the last place; a forged source, an id with .. and a link are refused", async () => {
+  const t = mkHub(), home = join(T, `app-${n}`), mirror = join(rec.dir, "mirror.git"), had = existsSync(mirror);
+  const at = join(rec.dir, "worktrees", "wt-whole"); mkdirSync(at, { recursive: true });
+  const src = ship.sourceId(at), run = "hub-whole1", sent = join(home, "seen", src, run);
+  startLine(run, src, at, "managed");
+  rmSync(at, { recursive: true });
+  if (!had) mkdirSync(mirror);
+  try {
+    eq([repos.runFolderOf(t.db, src, run), repos.runBaseOf(t.db, src, run)?.git], [null, realpathSync(mirror)], "the base of a removed worktree");
+    eq([repos.runBaseOf(t.db, "0123456789abcdef", run), repos.runBaseOf(t.db, src, `../${run}`)], [null, null], "another source, an id with ..");
+    mkdirSync(sent, { recursive: true });
+    writeFileSync(join(sent, "receipt.json"), JSON.stringify({ base_sha: "a".repeat(40), head_sha: "b".repeat(40) }));
+    eq(repos.runFileOf(t.db, src, run, "receipt.json"), realpathSync(join(sent, "receipt.json")), "the sent copy is found");
+    eq(ds.runDirFor(t.db, src, run)?.repoReal, null, "a copy is no checkout");
+    eq([ds.diffStatFor(t.db, src, run), ds.diffGap(t.db, src, run)], [null, "no_commits"], "commits that are not in the base are not measured");
+    const kept = join(rec.dir, "runs", run); mkdirSync(kept, { recursive: true });
+    writeFileSync(join(kept, "receipt.json"), "{}");
+    eq(repos.runDirsOf(t.db, src, run).map((d: { dir: string }) => d.dir), [realpathSync(kept), realpathSync(sent)], "the record's copy comes before the sent one");
+    rmSync(kept, { recursive: true });
+    rmSync(sent, { recursive: true });
+    symlinkSync(join(T, "acme-api-checkout"), sent);
+    eq(repos.runDirsOf(t.db, src, run), [], "a link is refused");
+  } finally { if (!had) rmSync(mirror, { recursive: true, force: true }); t.close(); }
+});
+
+await leg("WHOLE sent: a receipt is kept only for its own run, only beside a log that holds its seal, and never replaced", async () => {
+  const t = mkHub(), run = "hub-sent1", hash = "c".repeat(64), base = `/v1/runs/srcSent/${run}/seen`;
+  const log = [ev(run, 0, "run.started", { origin_repo: "Acme/API" }), ev(run, 1, "receipt.sealed", { verdict: "NOT_PROVEN", receipt_sha256: hash, not_proven: [] }, "seal"), ev(run, 2, "run.completed", { verdict: "NOT_PROVEN", not_proven: [] })];
+  const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "srcSent", run_id: run, events: log }) }), LOOP);
+  eq(r.status, 200, "ingest");
+  eq((await call(t, base)).json.say, "The runner that made this run has not sent its pictures yet.", "nothing was sent yet");
+  const give = async (name: string, body: string, type = "application/json"): Promise<[number, string | undefined]> => {
+    const x = await t.app.fetch(new Request(`http://127.0.0.1${base}/kept/${name}`, { method: "PUT", headers: { host: "127.0.0.1", "content-type": type, "x-loki-sha256": createHash("sha256").update(body).digest("hex") }, body }), LOOP);
+    return [x.status, ((await x.json()) as { code?: string }).code];
+  };
+  const receipt = (o: object = {}): string => JSON.stringify({ run_id: run, receipt_sha256: hash, ...o });
+  eq(await give("receipt.json", receipt()), [409, "kept_differs"], "a receipt before its log");
+  eq((await give("events.jsonl", `${log.map((e) => JSON.stringify(e)).join("\n")}\n`, "application/x-ndjson"))[0], 200, "the log");
+  eq(await give("receipt.json", receipt({ receipt_sha256: "d".repeat(64) })), [400, "not_this_run"], "a seal the run does not have");
+  eq(await give("receipt.json", receipt({ run_id: "hub-other" })), [400, "not_this_run"], "another run's receipt");
+  eq([(await give("receipt.json", receipt()))[0], (await give("receipt.json", receipt()))[0]], [200, 200], "the receipt, and the same again");
+  eq(await give("receipt.json", receipt({ note: "x" })), [409, "kept_differs"], "other bytes");
+  eq((await give("other.json", "{}"))[0], 400, "no other name is taken");
+  eq((await call(t, `/v1/runs/srcSent/${run}/receipt`)).status, 200, "the receipt is served");
+  eq((await call(t, base)).json.say, "No pictures were made for this run.", "the receipt goes last, so a run without pictures has none");
+  t.close();
+});
+
+await leg("WHOLE delivery: a repository's checkout is found through its record, Loki's own copy is never given to a writer, and no copy is one sentence", async () => {
+  const t = mkHub(), { deliveryIo } = await import(join(CP, "server/routes/ship.ts")), { repoDirsOf } = await import(join(CP, "server/routes/workspace.ts"));
+  const real = deliveryIo.deliveryOf, asked: string[] = [];
+  deliveryIo.deliveryOf = ((dir: string) => { asked.push(realpathSync(dir)); throw new Error("only the folder matters here"); }) as never;
+  try {
+    await call(t, "/v1/ship/delivery?repo=acme/api");
+    const used = repos.userCheckouts(rec.dir).map((x: { id: string }) => x.id), mine = (dirs: string[]): boolean => dirs.length === 1 && used.includes(ship.sourceId(dirs[0]!));
+    ok(mine(asked), `a checkout the record has: ${asked}`);
+    ok(mine(repoDirsOf(t.db, "acme/api")), "a writer gets a checkout of a person");
+    const none = await call(t, "/v1/ship/delivery?repo=gamma/none");
+    eq([none.status, none.json.code, none.json.error], [409, "repo_not_local", "This Hub has no copy of this repository, so there is no delivery to show."], "no copy");
+    const only = RR.recordDir("github.com/gamma/mirrored"); mkdirSync(join(only, "mirror.git"), { recursive: true });
+    eq(repoDirsOf(t.db, "gamma/mirrored"), [], "a mirror is not given to a writer");
+    rmSync(only, { recursive: true });
+  } finally { deliveryIo.deliveryOf = real; t.close(); }
+});
+
 await leg("PV previews (#915): the Hub lists the live previews of a run's build; one of an unproven build says so before its link, and a state file nobody here signed gives no label", async () => {
   const t = mkHub(), L = join(T, "local-pv"), folder = join(L, ".loki", "previews"); mkdirSync(folder, { recursive: true });
   process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }));
@@ -994,14 +1060,15 @@ await leg("HUB retry words: work given in words that ran in a copy of Loki's own
   t.close();
 });
 
-await leg("HUB coded: stop, retry and resume of a run whose folder is not on this machine answer 404 repo_not_local with a sentence that says it ran on another machine and what to do", async () => {
+await leg("HUB coded: stop, retry and resume of a run whose folder is not on this machine answer 404 repo_not_local with the one sentence for that act", async () => {
   const t = mkHub();
   await put(t, "srcElse", "w-else1", { repo: "Other/Thing", issue: "Other/Thing#5", verdict: "FAILED" });
-  for (const k of ["stop", "retry", "resume"]) {
+  for (const k of ["stop", "retry", "resume"] as const) {
     const r = await post(t, `/v1/runs/srcElse/w-else1/${k}`);
     eq([r.status, r.json.code], [404, "repo_not_local"], `${k} ${r.text.slice(0, 200)}`);
-    ok(String(r.json.error).includes("ran on another machine"), `${k} says where: ${r.json.error}`);
+    eq(r.json.error, repos.notLocalSentence(k), `${k} sentence`);
   }
+  for (const k of ["stop", "retry", "resume", "steer", "publish", "ready"] as const) ok(!/another machine|machine that|loki (stop|steer|answer|start)|terminal/.test(repos.notLocalSentence(k)), `${k} offers nothing that cannot work`);
   // a run another machine shipped for a repository that does have a record here: no start line here, so never a local start
   const s0 = spawned.length;
   await put(t, "srcForeign", "w-for1", { repo: "Acme/API", issue: "Acme/API#97", verdict: "FAILED" });
@@ -1673,6 +1740,7 @@ await leg("S4 change: the files of a piece of work and the patch of one file com
   const nid = (await call(t, "/v1/work")).json.work.find((w: any) => w.title === "No folder").change_id as string;
   const nolist = await call(t, `/v1/work/${nid}/diff`), nopatch = await call(t, `/v1/work/${nid}/diff?file=src%2Fa.ts`);
   eq([nolist.json.here, nolist.json.files, nolist.json.code, nopatch.json.patch, nopatch.json.code], [false, [], "no_patch_here", null, "no_patch_here"], "no folder here");
+  eq([nolist.json.added, nolist.json.removed], [null, null], "not measured is never 0");
   eq((await call(t, "/v1/work/nothing/diff")).status, 404, "an unknown piece of work");
   t.close();
 });

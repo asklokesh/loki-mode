@@ -573,7 +573,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
         <p className="lk-f2">{files.length} file{files.length === 1 ? "" : "s"}, {r.diff_stat.added.toLocaleString("en-US")} lines added, {r.diff_stat.removed.toLocaleString("en-US")} removed, measured against <span className="lk-mono">{shortSha(r.diff_stat.base)}</span>.{files.length > FILE_ROWS ? ` The first ${FILE_ROWS} are listed.` : ""}</p>
         <ChangeView files={changeFiles} onOpenFile={openFile} pr={prSafe ? { href: `${prSafe.replace(/\/+$/, "")}/files`, label: "Open the pull request", short: "Pull request" } : undefined} />
       </Section>
-    : <Empty title="No change to show">{running ? "The change is not measured until the run finishes." : "No change was recorded for this run."}</Empty>;
+    : <Empty title="Change not measured">{running ? "The change is not measured until the run finishes." : "The files this run changed are not measured on this Hub."}</Empty>;
 
   const logGroups = useMemo(() => logOf(events, folded), [events, folded]);
   const activityTab = (

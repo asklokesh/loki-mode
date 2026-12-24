@@ -6,7 +6,7 @@ import { closeSync, fstatSync, openSync, readFileSync, realpathSync, statSync } 
 import { join, resolve, sep } from "node:path";
 import { keptRun } from "../../../../loki-ts/src/util/repo_record.ts";
 import type { Db } from "../db/migrate.ts";
-import { runDirsOf, runFolderOf } from "./repos.ts";
+import { runBaseOf, runDirsOf, runFolderOf } from "./repos.ts";
 
 export interface DiffStat {
   base: string;
@@ -67,21 +67,25 @@ export function runDirFor(db: Db, source: string, run: string): { repoReal: stri
   return { repoReal: own ? folder : null, runDir: first.dir };
 }
 
-/** Where git can read the run's commits: its own folder, else the record that keeps its copy (the bare mirror, or a checkout the record registers for this source). */
-function gitOf(loc: { repoReal: string | null; runDir: string }, source: string, run: string): string | null {
+/** Where git can read the run's commits: its own folder, else the record that keeps its copy (the bare mirror, or a checkout the record registers for this source),
+ *  else the base its worktree was cut from (repos.ts runBaseOf). */
+function gitOf(db: Db, loc: { repoReal: string | null; runDir: string }, source: string, run: string): string | null {
   const real = (p: unknown): string | null => {
     if (typeof p !== "string") return null;
     try { const r = realpathSync(p); return statSync(r).isDirectory() ? r : null; } catch { return null; }
   };
   if (loc.repoReal) return real(loc.repoReal);
   const kept = keptRun(source, run);
-  if (!kept || real(kept) !== loc.runDir) return null;
-  const record = resolve(loc.runDir, "../.."), mirror = real(join(record, "mirror.git"));
-  if (mirror) return mirror;
-  try {
-    const j = JSON.parse(readFileSync(join(record, "checkouts", `${source}.json`), "utf8")) as { path?: unknown; source_id?: unknown };
-    return j.source_id === source ? real(j.path) : null;
-  } catch { return null; }
+  if (kept && real(kept) === loc.runDir) {
+    const record = resolve(loc.runDir, "../.."), mirror = real(join(record, "mirror.git"));
+    if (mirror) return mirror;
+    try {
+      const j = JSON.parse(readFileSync(join(record, "checkouts", `${source}.json`), "utf8")) as { path?: unknown; source_id?: unknown };
+      const own = j.source_id === source ? real(j.path) : null;
+      if (own) return own;
+    } catch { /* no checkout of this source: its base below */ }
+  }
+  return runBaseOf(db, source, run)?.git ?? null;
 }
 
 /** Why diffStatFor has nothing to say for a run: its files are gone, its receipt names no two commits, or the commits cannot be read here. Null when it can be measured. */
@@ -107,7 +111,7 @@ export function diffStatFor(db: Db, source: string, run: string): DiffStat | nul
   const failKey = `${key}:${base}:${head}`;
   const failedAt = failed.get(failKey);
   if (failedAt !== undefined && Date.now() - failedAt < FAIL_TTL_MS) return null;
-  const git = gitOf(loc, source, run);
+  const git = gitOf(db, loc, source, run);
   if (!git) return null;
   try {
     diffStatGitRuns.n++;
@@ -156,7 +160,7 @@ export function fileDiffFor(db: Db, source: string, run: string, file: string, m
   const key = `${source}/${run}:${lineCap}:${file}`;
   const hit = fileDiffCache.get(key);
   if (hit) return hit;
-  const git = gitOf(loc, source, run);
+  const git = gitOf(db, loc, source, run);
   if (!git) return null;
   let out: string;
   try { out = safeGit(git, ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", `${stat.base}..${stat.head}`, "--", file], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }); } catch { return null; }

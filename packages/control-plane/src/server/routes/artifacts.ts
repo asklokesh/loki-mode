@@ -140,7 +140,8 @@ export function seenOf(ctx: RouteCtx, source: string, run: string): { seen: Seen
       from = "here";
     }
   }
-  if (!record) return { seen: { say: runDir ? NONE_MADE : NOT_SENT, pictures: [], answers: [], left, from: null }, shots };
+  // a runner sends its receipt after the pictures, so a kept receipt with no record means there were none
+  if (!record) return { seen: { say: runDir || existsSync(join(sentDir, "receipt.json")) ? NONE_MADE : NOT_SENT, pictures: [], answers: [], left, from: null }, shots };
 
   const take = (side: unknown, route: string): string | null => {
     const s = obj(side);
