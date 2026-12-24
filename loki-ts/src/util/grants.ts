@@ -2,7 +2,7 @@
 // the Hub keeps the table (packages/control-plane/src/server/routes/grants.ts) and the engine asks it through askGrant. Imports only builtins and small utils.
 
 export const GRANT_ACTION_RE = /^(pr\.open|deploy\.preview|package\.add)$/;
-export interface Grant { id: string; org_id: string | null; goal: string; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd: number | null; used: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null }
+export interface Grant { id: string; org_id: string | null; goal: string; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd: number | null; used: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null; /** a host row's reason; null when it is gone */ why?: string | null }
 export interface Act { goal: string; action: string; repo: string; target?: string | null; environment?: string | null; usd?: number; run?: string; agent?: string }
 export type GrantAnswer = { allowed: true; grant: string } | { allowed: false; why: string; ask: string; code?: "no_hub" | "no_grants" };
 
@@ -18,6 +18,18 @@ export function neverGranted(a: Pick<Act, "action" | "environment">): string | n
   const text = `${a.action} ${a.environment ?? ""}`;
   for (const [re, what] of NEVER) if (re.test(text)) return `${what} is never granted; a person has to do it`;
   return GRANT_ACTION_RE.test(a.action) ? null : `the action "${String(a.action).slice(0, 60)}" is not one a grant can cover`;
+}
+
+/** The act of a row that lets the sessions of one repository reach one host. It is not in GRANT_ACTION_RE: the check route never matches such a row. */
+export const HOST_REACH = "host.reach";
+const HOST_LABEL = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+/** null for a plain host name a person may allow, else one sentence. */
+export function hostRefusal(host: string): string | null {
+  const labels = host.split(".");
+  const plain = host.length <= 253 && labels.length >= 2 && labels.every((l) => HOST_LABEL.test(l)) && /^[a-z]/.test(labels[labels.length - 1]!) && !/\.(local|internal|localhost)$/.test(host);
+  if (!plain) return "Name one host, such as api.example.com. An address, a star or a name without a dot is not a host Loki can allow.";
+  const never = NEVER.find(([re]) => re.test(host));
+  return never ? `${host} looks like a place for ${never[1]}. That is never allowed from the Hub; the person who runs the machine sets LOKI_SANDBOX_ALLOW_HOSTS there.` : null;
 }
 
 /** null: the grant covers the act now; else the plain reason it does not. The clock is passed in. */
