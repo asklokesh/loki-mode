@@ -25,6 +25,7 @@ import { storeParts } from "./routes/company.ts";
 import { noteLive } from "./routes/numbers.ts";
 import { heldHere, startBrief, startsHere } from "./routes/start.ts";
 import { switchOn } from "./routes/switches.ts";
+import { commandFailed } from "./error_words.ts";
 import { runCollect } from "./spawn.ts";
 import { openStops, stoppedFor } from "./stopper.ts";
 
@@ -119,7 +120,8 @@ export function cliAnswer(r: { exit: number | null; stdout: string; stderr: stri
       if (typeof j["say"] === "string") return { ...j, ok: j["ok"] === true && r.exit === 0, say: j["say"] };
     } catch { /* another line */ }
   }
-  return { ok: false, say: (r.stderr.trim() || r.stdout.trim() || "The command did not answer.").slice(0, 400) };
+  const no = commandFailed(`${r.stdout}\n${r.stderr}`, "Loki could not do this. Read what the command said, then try again.", r.stderr.trim() || r.stdout.trim() || "The command did not answer.");
+  return { ok: false, say: no.error, ...(no.command_said ? { command_said: no.command_said } : {}) };
 }
 
 /** One audit row for each step a `loki deliver step --json` answer names, and the time a change went live for the numbers that wait for it, whether the pass or a person's yes took the step. Returns those steps. */
@@ -286,7 +288,7 @@ export async function deliveryPass(db: Db, o: { env?: NodeJS.ProcessEnv; run?: t
     if (r.on && stops.some((s) => s.kind === "all" || (s.kind === "org" && s.target === r.org))) continue;
     out.repos++;
     const got = cliAnswer(await run([o.bin ?? "loki", "deliver", "step", "--json"], r.dir, 0));
-    if (!got.ok) process.stderr.write(`loki-control: delivery of ${r.repo} did not step: ${got.say}\n`);
+    if (!got.ok) process.stderr.write(`loki-control: delivery of ${r.repo} did not step: ${got.command_said ?? got.say}\n`);
     const steps = auditSteps(db, r.repo, r.org, got);
     out.steps += steps.length;
     // the step that ends a take-back also pauses delivery, so what counts is that it was on when this pass listed the repository

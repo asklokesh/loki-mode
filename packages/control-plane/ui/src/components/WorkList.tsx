@@ -246,7 +246,7 @@ function WorkPanel({ i, onClose }: { i: WorkItem; onClose: () => void }) {
       {i.latest.started ? <p className="lk-long">{i.latest.started.say}</p> : null}
       {result ? <section className="lk-field"><h3 className="lk-label">Result</h3><p>{result}</p></section> : null}
       {todo ? <section className="lk-field"><h3 className="lk-label">What to do now</h3><p>{todo}</p></section> : null}
-      {l && l.left_items.length > 0 ? <section className="lk-field"><h3 className="lk-label">Promises</h3><PromiseList items={l.left_items.map((p) => ({ text: p.what, state: "not" as const }))} /></section> : null}
+      {l && !l.nothing && l.left_items.length > 0 ? <section className="lk-field"><h3 className="lk-label">Promises</h3><PromiseList items={l.left_items.map((p) => ({ text: p.what, state: "not" as const }))} /></section> : null}
       {i.ack ? <Note tone="ok" icon="check">Marked as seen by {i.ack.by}.</Note> : null}
       <FactList items={[
         ["Repository", shortRepo(i.origin_repo)], ["Asked by", i.asked_by ?? ""], ["Updated", <Time key="u" at={i.updated_at} />], ["Started", <Time key="s" at={i.started_at ?? i.latest.started_at} />],

@@ -21,7 +21,7 @@
 import { Button, CopyButton } from "./Controls";
 import { useLive, useOnline } from "../lib/touch";
 import { Component, Fragment, useState, type CSSProperties, type ReactNode } from "react";
-import { get } from "../api";
+import { commandSaid, get } from "../api";
 import { Icon, type IconId, type Tone } from "./Icon";
 
 export type WorkState = "queued" | "running" | "waiting" | "ready" | "merged" | "closed";
@@ -134,8 +134,13 @@ export function Person({ name }: { name: string }) {
 /** A repository in a table: its own name, with the owner in the tip, so the part that tells two rows apart is never the part cut off. */
 export const RepoName = ({ repo }: { repo: string | null | undefined }) => <span className="lk-cut" title={(repo ?? "").replace(/^github\.com\//, "")}>{(repo ?? "").split("/").pop()}</span>;
 
+/** The raw text of a loki command that failed, folded under the plain sentence for it; nothing for any other sentence. */
+export function CommandSaid({ of }: { of: ReactNode }) {
+  const raw = typeof of === "string" ? commandSaid(of) : null;
+  return raw ? <details><summary className="lk-tap">What the command said</summary><pre className="lk-code lk-pad lk-mono" tabIndex={0}>{raw}</pre></details> : null;
+}
 export function Note({ tone = "warn", icon, children }: { tone?: "warn" | "bad" | "ok"; icon?: IconId; children: ReactNode }) {
-  return <div className={`lk-note${tone === "warn" ? "" : ` lk-${tone}`}`} data-testid="note" role={tone === "bad" ? "alert" : "status"}>{icon ? <Icon id={icon} tone={tone} /> : null}<span>{children}</span></div>;
+  return <div className={`lk-note${tone === "warn" ? "" : ` lk-${tone}`}`} data-testid="note" role={tone === "bad" ? "alert" : "status"}>{icon ? <Icon id={icon} tone={tone} /> : null}{tone === "bad" ? <div className="lk-grow"><span>{children}</span><CommandSaid of={children} /></div> : <span>{children}</span>}</div>;
 }
 
 export function Empty({ icon = "inbox", title, children, action, center = false, small = false }: { icon?: IconId; title: string; children?: ReactNode; action?: ReactNode; center?: boolean; /** inside a section: one grey line, and a table draws no head above it */ small?: boolean }) {

@@ -2815,6 +2815,53 @@ await leg("told when work ends: the owner's is what ran on this computer under t
   t.close();
 });
 
+// One story per piece of work (2026-12-23): the merged pull request, a later run that changed nothing, and the run's own page say the same thing, and publish refuses in one plain sentence
+// before any command. Red if listWork tells the work by its newest attempt again, or if the publish route drops its no_open check.
+await leg("ONE STORY: merged and looked at again, merged only, a change with no pull request, refused by policy and a failed push each tell one story, and publish starts nothing it cannot finish", async () => {
+  let spawned = 0;
+  const { routeModules } = await import(join(CP, "server/routes/index.ts")), dec = await import(join(CP, "server/routes/decisions.ts")), mods = routeModules as ((ctx: unknown) => void)[], at = mods.indexOf(dec.registerDecisions);
+  mods[at] = (ctx) => dec.registerDecisions(ctx, { bin: "loki-test-bin", publish: async () => { spawned++; return { exit: 2, stdout: "", stderr: "publish: refused: x" }; } });
+  const t = mk(); mods[at] = dec.registerDecisions;
+  const run = async (id: string, issue: number, o: { verdict: string; np: string[]; committed: boolean; lines: string[]; pr?: string }) => {
+    const issue_acceptance = o.lines.map((status, i) => ({ line: `line ${i}`, status, checks: status === "met" ? 1 : 0 }));
+    const list: [string, string | null, Record<string, unknown>][] = [["run.started", null, { task_source: "issue", issue_ref: `acme/api#${issue}`, origin_repo: "acme/api", change_id: `chg-${issue}` }], ["stage.completed", "intake", { title: `Work ${issue}`, task: `Work ${issue}` }],
+      ["stage.completed", "commit", { committed: o.committed }], ...(o.pr ? [["pr.opened", null, { url: o.pr, draft: false }] as [string, null, Record<string, unknown>]] : []),
+      ["stage.completed", "seal", { verdict: o.verdict, not_proven: o.np, issue_acceptance }], ["receipt.sealed", null, { receipt_sha256: "a".repeat(64), verdict: o.verdict, not_proven: o.np }], ["run.completed", null, { verdict: o.verdict, not_proven: o.np, ...(o.pr ? { pr_url: o.pr } : {}) }]];
+    const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "s1", run_id: id, events: list.map(([type, stage, data], seq) => ({ v: 1, seq, ts: ts(), run: id, type, stage, data })) }) }), LOOP);
+    ok(r.status === 200, `ingest ${id}: ${r.status}`);
+  };
+  const read = async (issue: number) => (await call(t, `/v1/work/chg-${issue}`)).json.work, linesOf = async (id: string) => (await call(t, `/v1/runs/s1/${id}/result`)).json.lines;
+  const publish = async (id: string) => { const r = await t.app.fetch(new Request(`http://127.0.0.1/v1/runs/s1/${id}/publish`, { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: "{}" }), LOOP), j = await r.json() as Record<string, unknown>; return [r.status, j.code, j.error]; };
+  const hold = "no test was shown to fail before the change and pass after it", met = ["met", "met"], none = ["not_checked", "not_checked"];
+  await run("os-a1", 901, { verdict: "TESTED", np: [hold], committed: true, lines: met, pr: PRU(901) });
+  await run("os-only", 902, { verdict: "TESTED", np: [hold], committed: true, lines: met, pr: PRU(902) });
+  setPr(t, PRU(901), "merged"); setPr(t, PRU(902), "merged");
+  const before = await read(901);
+  await run("os-a2", 901, { verdict: "NOT_PROVEN", np: ["Loki read this as already in the code, but a second reading did not confirm that all of it is there"], committed: false, lines: none });
+  const w = await read(901), own = await linesOf("os-a2");
+  eq([w.label, w.proof.proven, w.proof.total, w.shown.run_id, w.latest.run_id, w.attempts], [before.label, before.proof.proven, before.proof.total, "os-a1", "os-a2", 2], "the merged attempt's label and count, neither lowered nor raised");
+  eq([w.proof.proven, w.proof.total], [2, 2], "its count");
+  eq([w.lines.nothing, w.lines.command, w.lines.next, w.lines.delivery.state, w.lines.delivery.url, w.lines.delivery.can_open], [true, null, "Nothing to do: the pull request was merged", "merged", PRU(901), false], "nothing to do, and the merged pull request is the delivery");
+  ok(/Checked again \S+Z: nothing needed to change$/.test(w.lines.done) && w.lines.left.includes("A later check did not confirm it"), `the later look: ${w.lines.done} / ${w.lines.left}`);
+  eq([own.done, own.left, own.next], [w.lines.done, w.lines.left, w.lines.next], "the later run's own page says the same");
+  eq(await publish("os-a2"), [409, "already_merged", "Pull request #901 of this work was merged, so there is nothing to open."], "merged");
+  const only = await read(902);
+  eq([only.lines.nothing, only.lines.delivery.state, /Checked again|later check/.test(JSON.stringify(only.lines))], [true, "merged", false], "merged only: no word of a later look");
+  await run("os-none", 903, { verdict: "NOT_PROVEN", np: [hold, "PR not opened: gh pr create failed (exit 1)"], committed: true, lines: met });
+  await run("os-push", 904, { verdict: "NOT_PROVEN", np: [hold, "PR not opened: engine10-push.sh push-pr failed (exit 2): engine10-push: push refused or failed (rc=1)"], committed: true, lines: met });
+  for (const issue of [903, 904]) { const l = (await read(issue)).lines; eq([l.nothing, l.no_open, l.delivery.state, l.delivery.can_open], [false, null, "none", true], `#${issue}: a change with no pull request can be opened`); }
+  await run("os-policy", 905, { verdict: "NOT_PROVEN", np: [hold, "PR not opened: policy denied: no pull requests on Friday"], committed: true, lines: met });
+  const p = (await read(905)).lines;
+  eq([p.delivery.state, p.delivery.can_open, p.no_open.code], ["none", false, "refused_by_policy"], "refused by policy: no button");
+  eq((await publish("os-policy")).slice(0, 2), [409, "refused_by_policy"], "policy");
+  await run("os-same", 906, { verdict: "NOT_PROVEN", np: [hold], committed: false, lines: none });
+  const s = await read(906);
+  eq([s.lines.delivery.state, s.lines.delivery.say, s.proof.total], ["unchanged", "Nothing changed, so there is no pull request.", 0], "nothing changed, and no count of a run that measured no line");
+  eq(await publish("os-same"), [409, "nothing_to_publish", "Nothing changed, so there is no pull request."], "nothing to publish");
+  eq(spawned, 0, "no command was started for any refusal");
+  t.close();
+});
+
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
 for (const l of out) process.stdout.write(`${l}\n`);

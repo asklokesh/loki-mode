@@ -18,6 +18,7 @@ import { isAgentActor } from "../agent_actor.ts";
 import type { Db } from "../../db/migrate.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
+import { commandFailed } from "../error_words.ts";
 import { changes, prOutcomes, workIndex } from "../../db/schema.ts";
 import { stoppedFor } from "../stopper.ts";
 import { itemView, queueSettings } from "./queue.ts";
@@ -162,15 +163,16 @@ const clean = (t: string): string => t.replace(/[\u0000-\u001f\u007f]/g, " ").tr
 const sentences = (lines: readonly string[]): string => lines.map((l) => l.replace(/[;,\s]+$/, "")).filter(Boolean).map((l) => `${l.charAt(0).toUpperCase()}${l.slice(1)}${/[.!?:]$/.test(l) ? "" : "."}`).join(" ");
 /** What `loki deploy accept|rollback` printed, as one sentence for the page: its lines but the signed statement. A refusal prints "Not done: X." and
  *  one "  - reason" line for each reason on stderr: the reasons are the answer. */
-export function deploySay(r: { exit: number | null; stdout: string; stderr: string }): { ok: boolean; say: string } {
+export function deploySay(r: { exit: number | null; stdout: string; stderr: string }): { ok: boolean; say: string; command_said?: string } {
   const lines = (t: string): string[] => t.split("\n").map((l) => l.trim()).filter(Boolean);
   if (r.exit === 0) return { ok: true, say: sentences(lines(r.stdout).filter((l) => !l.startsWith("statement:"))) };
   const err = lines(r.stderr.replace(/^loki deploy(?: [a-z]+)?: /gm, "")), reasons = err.filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
   const say = sentences(reasons.length ? reasons : err) || sentences(lines(r.stdout).filter((l) => !l.startsWith("statement:"))) || "The command did not finish.";
-  return { ok: false, say };
+  const no = commandFailed(`${r.stdout}\n${r.stderr}`, "Loki could not do this. Read what the command said, then try again.", say);
+  return { ok: false, say: no.error, ...(no.error !== say && no.command_said ? { command_said: no.command_said } : {}) };
 }
 
-type Moved = { ok: true; move: unknown } | { ok: false; error: string; move?: unknown; command: string };
+type Moved = { ok: true; move: unknown } | { ok: false; error: string; move?: unknown; command: string; command_said?: string };
 /** The steps of a change in words: the home repository is "." in the record, which names nothing on a page. twice: it moves one repository in two steps, so
  *  past preview each step is moved by itself (ship/program_deploy.ts). */
 export function stepNames(order: readonly string[], home: string): { titles: Record<string, string>; twice: boolean } {
@@ -196,7 +198,9 @@ export function moveEnd(r: Pick<StartRequest, "log" | "exit" | "signal" | "comma
   if (waits) return no(`It waits at ${name(waits.step)}: ${waits.end === "held" ? "its new build is there, on hold" : "nobody knows whether its new build is there"}. The steps before it stay. ${waits.end === "held" ? "Accept that build, then" : "Look at it, then"} put the change live again to go on with the rest, or take the change back.`);
   if (rows.length) return no(`The change did not go through: ${rows.map((x) => `${name(x.step)} ${forward && x.end === "held" ? "did not pass, and its new build is not there" : x.end}`).join(", ")}.`);
   if (r.signal || typeof r.exit !== "number") return no("The move was stopped before it ended, so part of it may be there. Its card says how far it got.");
-  return no(said.trim() ? deploySay({ exit: r.exit, stdout: "", stderr: said }).say : `The command ended with code ${r.exit} and its answer was not kept.`);
+  if (!said.trim()) return no("The move ended without an answer. Its card says how far it got.");
+  const end = deploySay({ exit: r.exit, stdout: "", stderr: said });
+  return { ...no(end.say), ...(end.command_said ? { command_said: end.command_said } : {}) } as Moved;
 }
 
 /** One plan of `loki deploy plan --json`, with what is known of how its provider was tried (providers/conformance/deploy). */
@@ -210,13 +214,14 @@ export interface AppDoor { target: string; open: { environment: string; url: str
 type PlanRow = Omit<PlanView, "tried" | "keys_from"> & { keys_from: string | null };
 
 /** The plan the terminal makes, read again: the rows as the command printed them, or why there are none. Anything but its JSON is not a plan. */
-async function planOf(bin: string, folder: string, target: string, environment: string): Promise<{ rows: PlanRow[] } | { error: string }> {
+async function planOf(bin: string, folder: string, target: string, environment: string): Promise<{ rows: PlanRow[] } | { error: string; command_said?: string }> {
   const ran = await runCollect([bin, "deploy", "plan", environment, "--target", target, "--json"], folder);
   try {
     const j = JSON.parse(ran.stdout.trim().split("\n").findLast((l) => l.startsWith("{")) ?? "") as { plans?: unknown };
     if (Array.isArray(j.plans)) return { rows: j.plans as PlanRow[] };
   } catch { /* not JSON */ }
-  return { error: deploySay(ran).say || "The plan could not be read." };
+  const said = deploySay(ran);
+  return { error: said.ok || !said.say ? "The plan could not be read." : said.say, ...(said.command_said ? { command_said: said.command_said } : {}) };
 }
 const viewOf = (rows: PlanRow[]): PlanView[] => {
   const parts = listParts();
@@ -377,7 +382,7 @@ async function runActs(ctx: RouteCtx, row: ReturnType<typeof actRows>, list: str
     // the first command is the person's act; one that follows it only goes on with it, and the next pass does that too
     if (!got.ok && said.length === 1) {
       row(gated ? "failed" : "refused", got.say, org, ids);
-      return { ok: false, code: "refused", say: got.say };
+      return { ok: false, code: "refused", say: got.say, ...(typeof got.command_said === "string" ? { more: { command_said: got.command_said } } : {}) };
     }
   }
   const say = said.join(" ");
@@ -664,7 +669,7 @@ export function mount(ctx: RouteCtx): void {
       if (kind === "to") {
         // the plan again: a move is asked for the plan that was looked at, and nothing else
         const now = await planOf(base[0]!, folder, target, environment);
-        if ("error" in now) return refuse(409, { error: now.error, command: `loki deploy plan ${environment} --target ${target}` }, now.error, name);
+        if ("error" in now) return refuse(409, { ...now, command: `loki deploy plan ${environment} --target ${target}` }, now.error, name);
         build = now.rows[0]?.commit ?? "";
         if (!build || digest(now.rows) !== b["digest"]) return refuse(409, { error: "The plan changed since you looked. Read it again.", code: "plan_changed" }, "plan changed", name);
       }
@@ -698,7 +703,7 @@ export function mount(ctx: RouteCtx): void {
       if (waits) return c.json({ ok: true, waits: true, say: said.say });
       if (said.ok) return c.json({ ok: true, say: kind === "to" ? line?.data["rehearsal"] === true ? `The rehearsal in ${environment} went through. Nothing left this machine.` : `It is ${environment === "production" ? "live" : `in ${environment}`} now.` : said.say, ...(kind === "to" ? { details: said.say } : {}) });
       if (kind === "yes" && /not a named approver/i.test(said.say)) return c.json({ error: said.say, code: "not_an_approver" }, 403);
-      return c.json({ error: said.say, command: shown }, 409);
+      return c.json({ error: said.say, command: shown, ...(said.command_said ? { command_said: said.command_said } : {}) }, 409);
     });
   };
   /** 202 while the command runs, with the id to ask again; then its end: 200 with the move, or 409 with why not and the command a terminal would run. */
@@ -753,7 +758,7 @@ export function mount(ctx: RouteCtx): void {
     if (!found) return c.json({ error: NO_COPY, code: "repo_not_local" }, 404);
     const folder = found.dir;
     const got = await planOf(ctx.startBin ?? "loki", folder, target, environment);
-    if ("error" in got) return c.json({ error: got.error }, 502);
+    if ("error" in got) return c.json(got, 502);
     return c.json({ plans: viewOf(got.rows), digest: digest(got.rows), can_decide: ownerHere(ctx, c) } satisfies ShipPlanAnswer);
   });
 

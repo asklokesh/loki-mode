@@ -15,6 +15,7 @@ import { eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { localRepos } from "../../db/schema.ts";
 import { audit } from "../audit.ts";
+import { commandFailed } from "../error_words.ts";
 import { currentActor, isLoopbackHost } from "../auth.ts";
 import { repoPathsByName } from "../repos.ts";
 import { briefFileArgvOnce, childEnv, dropUnusedApp, makeAppFolder, planStart, registryRepos, START_BODY_MAX, TASK_MAX } from "../spawn.ts";
@@ -184,7 +185,8 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
         : parsed ? `the dry run exited ${r.exit ?? "without an exit code"}`
         : lastLine(r.stderr) || "the dry run printed no contract (this loki may predate `loki start --dry-run --json`)";
       if (planned.newApp) dropFolder(plan.cwd);
-      return refuse(422, reason, "dry_run_failed", `exit ${r.exit ?? "none"}: ${reason}`, { reason, exit: r.exit });
+      const no = commandFailed(`${r.stdout}\n${r.stderr}`, "Loki could not prepare this start. Read what the command said, then try again.", reason);
+      return refuse(422, no.error, "dry_run_failed", `exit ${r.exit ?? "none"}: ${reason}`, { reason, exit: r.exit, ...(no.command_said ? { command_said: no.command_said } : {}) });
     }
     const t = now(), id = `ctr_${randomBytes(12).toString("hex")}`;
     const view = { ok: true, id, created_at: new Date(t).toISOString(), expires_at: new Date(t + CONTRACT_TTL_MS).toISOString(), input, repo: basename(plan.cwd), ...(planned.newApp ? { new_app: planned.newApp, folder: plan.cwd } : {}), options, command: plan.argv.slice(1).join(" "), acceptance: parsed.acceptance, merges: parsed.merges, estimate: parsed.estimate, estimate_line: parsed.estimate_line, cannot: parsed.cannot, raw: parsed.raw };
