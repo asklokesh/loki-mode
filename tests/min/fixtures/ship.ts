@@ -1646,6 +1646,30 @@ await leg("J8 one look at the live app holds for its minutes, not past a new bui
   eq(seen.size, 23, "each had its turn");
 });
 
+await leg("J5c a branch that conflicts with its target is not sent to the plain update, and an answer costs what its whole run cost", async () => { // plant: onlyBehind returns seen.behind; wholeCost drops the model.call rows or reads runCost of a run that ended
+  const { addressCost, onlyBehind } = await import(src("ship/deliver_local.ts"));
+  const dir = mkRepo(), from = head(dir);
+  const mine = put(dir, { "docs/a.md": "mine\n" });
+  git(dir, "checkout", "-q", "--detach", from);
+  const other = put(dir, { "docs/b.md": "theirs\n" }), same = put(dir, { "docs/a.md": "theirs\n" });
+  const ask = (target: string, behind = true): boolean => { git(dir, "update-ref", "refs/remotes/origin/main", target); return onlyBehind(dir, { behind, head: mine }, "main"); };
+  eq([ask(other), ask(same), ask(other, false)], [true, false, false], "behind, in conflict, up to date");
+  const record = join(dir, "record"), root = join(record, "deliver", "address");
+  const run = (clone: string, rows: { type: string; data: Record<string, unknown> }[]): void => {
+    const id = `e10-20260101T000000Z-${clone}`, at = join(root, "kept", clone, "runs", id);
+    mkdirSync(at, { recursive: true });
+    writeFileSync(join(at, "events.jsonl"), rows.map((e, i) => `${JSON.stringify({ v: 1, seq: i + 1, ts: "2026-01-01T00:00:00.000Z", run: id, stage: null, ...e })}\n`).join(""));
+  };
+  const spent = [{ type: "cost", data: { usd: 0.25 } }, { type: "model.call", data: { usd: 0.5 } }];
+  run("ended", [...spent, { type: "run.completed", data: { cost_usd: 0.75 } }]);
+  eq(addressCost(record, root, new Set()), 0.75, "a run that ended");
+  run("cut", spent);
+  eq(addressCost(record, root, new Set(["ended"])), 0.75, "a run that was cut off");
+  eq(addressCost(record, root, new Set()), 1.5, "both");
+  run("blind", [{ type: "run.completed", data: { cost_usd: null } }]);
+  eq(addressCost(record, root, new Set()), null, "a run whose cost nobody knows");
+});
+
 await leg("J10 an app that does not answer is never read as a journey that fails, and leaves no mark on the journey; a wrong answer still is", async () => { // plant: read exit 1 as a failure
   const { localDeps } = await import(src("ship/deliver_local.ts"));
   let how: "up" | "down" | "wrong" = "up";

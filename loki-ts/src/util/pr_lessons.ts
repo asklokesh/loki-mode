@@ -23,6 +23,7 @@ import { CHECKLIST_FILE, checklistProblem, readChecklist, type ChecklistItem } f
 import { GUIDE_FILES } from "../project_model/guides.ts";
 import { escapeRegex } from "./regex_escape.ts";
 import { E10_BRANCH_RE } from "./base_guard.ts";
+import { UNMEASURED_REASON } from "./check_result.ts"; // used inside a function body only, as above
 import { isTestFile } from "./test_file_text.ts"; import { clipWords } from "./term_width.ts"; import { DISPLAY_READY, noLocalPaths, RESULT_BEGIN, type RunResult } from "../engine10/hold_labels.ts";
 import { DEEP_COMMENT_LEAD } from "./receipt_surface.ts";
 import { AGENT_RULE_FILES } from "../project_model/gather.ts";
@@ -1187,13 +1188,13 @@ export interface RespondDeps {
 }
 export interface AddressEntry { kind: "thread" | "review" | "comment" | "check" | "conflict" | "behind"; read?: number; key?: string; title?: string; id: number; url: string; path: string; status: "addressed" | "held"; reason: string; sha: string | null; run_id: string | null; receipt_sha256: string | null; reply: string; posted: boolean }
 export interface RespondResult { fixed: number; held: number; skipped: number; denied: number; unjudged: number; shas: string[]; dir: string; posted: boolean; entries: AddressEntry[]; update?: UpdateResult }
-export interface UpdateResult { state: "updated" | "not_updated" | "up_to_date"; base: string; base_sha: string | null; head: string | null; run_id: string | null; reason: string | null; /** the new receipt reads NOT PROVEN, and the new head is the plain merge of the two (mergeOnly) */ unproven?: true; /** what failed after the push */ untold?: string }
+export interface UpdateResult { state: "updated" | "not_updated" | "up_to_date"; base: string; base_sha: string | null; head: string | null; run_id: string | null; reason: string | null; /** the new receipt reads NOT PROVEN, and the new head is the plain merge of the two (plainMerge) */ unproven?: true; /** the checks of that merge that do not read as passed, each with why it does not count against the merge */ but?: string[]; /** what failed after the push */ untold?: string }
 /** The one sentence an update ends with, for the pull request, the terminal and the Hub. */
 export function updateWords(u: UpdateResult): string {
   const at = (s: string | null): string => (s ?? "").slice(0, 12);
   if (u.state === "updated") {
     const seen = `new receipt ${u.run_id ?? "none"} for head ${at(u.head)}`;
-    return `Updated on ${u.base} at ${at(u.base_sha)}. Checked again: ${u.unproven ? `it is the plain merge of the two and every check that ran passes. The ${seen} reads NOT PROVEN, because a merge brings in work it does not prove` : seen}.${u.untold ? ` The branch was pushed, but the pull request could not be told: ${u.untold.replace(/[.\s]+$/, "")}.` : ""}`;
+    return `Updated on ${u.base} at ${at(u.base_sha)}. Checked again: ${u.unproven ? `it is the plain merge of the two and ${u.but?.length ? `no check fails that did not fail before it (${u.but.slice(0, 5).join("; ")}${u.but.length > 5 ? `; ${u.but.length - 5} more` : ""})` : "every check that ran passes"}. The ${seen} reads NOT PROVEN, because a merge brings in work it does not prove` : seen}.${u.untold ? ` The branch was pushed, but the pull request could not be told: ${u.untold.replace(/[.\s]+$/, "")}.` : ""}`;
   }
   if (u.state === "not_updated") return `Not updated: ${(u.reason ?? "no reason was given").replace(/[.\s]+$/, "")}. The branch is as it was.`;
   return `Already up to date with ${u.base}. Nothing to do.`;
@@ -1445,21 +1446,38 @@ const BROUGHT_IN: ReadonlySet<string> = new Set([...NO_FAIL_FIRST, "only agent-a
 export function mergeOnly(rec: Record<string, unknown>, vcs: (a: string[]) => string, pre: string, head: string, target: string): boolean {
   const rows = (k: string): Record<string, unknown>[] => (Array.isArray(rec[k]) ? (rec[k] as Record<string, unknown>[]) : []), held = rows("held_by"), checks = rows("checks");
   if (rec["verdict"] !== "NOT_PROVEN" || held.length === 0 || !held.every((h) => BROUGHT_IN.has(String(h["kind"]))) || checks.length === 0 || !checks.every((c) => c["result"] === "pass")) return false;
+  return gitsMerge(vcs, pre, head, target);
+}
+/** Whether `head` is exactly the merge git makes of `pre` and `target`: those two parents, and the tree git writes. */
+function gitsMerge(vcs: (a: string[]) => string, pre: string, head: string, target: string): boolean {
   try {
     const tip = vcs(["rev-parse", "--verify", "-q", `${target}^{commit}`]).trim();
     return vcs(["rev-list", "--parents", "-n", "1", head]).trim() === `${head} ${pre} ${tip}` && vcs(["merge-tree", "--write-tree", pre, tip]).trim() === vcs(["rev-parse", `${head}^{tree}`]).trim();
   } catch { return false; } // the two conflict, or this git cannot say
 }
+const NOT_THE_MERGES: ReadonlySet<string> = new Set([...BROUGHT_IN, "intended change to a test", "base not measured"]);
+/** The same for an update of a pull request, where nothing is merged into the target yet: git says that the head is the plain merge, and a check may stand against it only
+ *  when it failed before the merge too, or when Loki could not read the result of a suite that ended well. Those are returned by name, to be said. mergeOnly, which a
+ *  production gate reads, takes neither. A hold is read by the rule that raised it: `kind` is often only "verify not proven". Null when it is not so. */
+export function plainMerge(rec: Record<string, unknown>, vcs: (a: string[]) => string, pre: string, head: string, target: string): string[] | null {
+  const rows = (k: string): Record<string, unknown>[] => (Array.isArray(rec[k]) ? (rec[k] as Record<string, unknown>[]) : []), held = rows("held_by"), checks = rows("checks");
+  if (rec["verdict"] !== "NOT_PROVEN" || held.length === 0 || !checks.some((c) => c["result"] === "pass")) return null;
+  const word = (c: Record<string, unknown>): string => String(c["name"]).replace(/[^\w ./:@()+-]/g, "?").slice(0, 120), line = (c: Record<string, unknown>): string => `not run: ${String(c["name"])} (${UNMEASURED_REASON})`;
+  const unread = checks.filter((c) => c["result"] === "not_run" && held.some((h) => h["detail"] === line(c))), red = checks.filter((c) => c["result"] === "fail" && c["pre_red"] === true);
+  if (!checks.every((c) => c["result"] === "pass" || unread.includes(c) || red.includes(c))) return null;
+  if (!held.every((h) => NOT_THE_MERGES.has(String(h["kind"] === "verify not proven" ? h["rule"] : h["kind"])) || unread.some((c) => h["detail"] === c["name"] || h["detail"] === line(c)))) return null;
+  return gitsMerge(vcs, pre, head, target) ? [...red.map((c) => `failed before it too: ${word(c)}`), ...unread.map((c) => `its result could not be read: ${word(c)}`)] : null;
+}
 /** The names of the tests a diff adds, in the order they stand there. */
 export const addedTests = (diff: string): string[] => [...new Set(diff.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).flatMap((l) => {
   const t = /\b(?:it|test)(?:\.\w+)*\(\s*(["'`])((?:\\.|(?!\1).)+)\1/.exec(l)?.[2] ?? /^\+\s*(?:async\s+)?def (test\w*)/.exec(l)?.[1] ?? /^\+func (Test\w+)/.exec(l)?.[1]; return t ? [t] : [];
 }))];
-/** The accept gate, the same receipt rules as the first PR: the run ended VERIFIED (or added only tests, testsOnly, or is the plain merge an update asks for, mergeOnly), its receipt is intact and signed (verifyReceipt VERIFIED,
+/** The accept gate, the same receipt rules as the first PR: the run ended VERIFIED (or added only tests, testsOnly, or is the plain merge an update asks for, plainMerge), its receipt is intact and signed (verifyReceipt VERIFIED,
  *  which is integrity only), belongs to this run and itself records the verdict VERIFIED, is the one it sealed, measures from `pre` (the
  *  branch tip before this fix), was not refused a push by its security scan, and names a head commit on the run's own branch, on top of
  *  `pre`, that changes something. The PR branch then moves to exactly that commit, never past it. run_outputs.ts signedReceiptFacts is not
  *  reused: its runStateProblem refuses any run the supervisor closed (it is the publish-resume check), so every finished fix run would hold. */
-export async function acceptAddressRun(repoDir: string, run: FixRun | null, pre: string, vcs: (a: string[]) => string, verify: NonNullable<RespondDeps["verify"]>, item: Pick<OpenComment, "kind" | "body" | "path"> & { baseRef?: string }): Promise<{ ok: true; head: string; tests?: { before: boolean }; unproven?: true } | { ok: false; reason: string }> {
+export async function acceptAddressRun(repoDir: string, run: FixRun | null, pre: string, vcs: (a: string[]) => string, verify: NonNullable<RespondDeps["verify"]>, item: Pick<OpenComment, "kind" | "body" | "path"> & { baseRef?: string }): Promise<{ ok: true; head: string; tests?: { before: boolean }; unproven?: true; but?: string[] } | { ok: false; reason: string }> {
   if (!run) return { ok: false, reason: "the fix run did not start or printed no result" };
   if (!/^e10-[A-Za-z0-9-]+$/.test(run.runId)) return { ok: false, reason: "the fix run printed no valid run id" };
   const ended = `the fix run ended ${run.outcome.replace(/[^A-Z_]/g, "").slice(0, 30) || "without an outcome"}`, soft = run.outcome === "NOT_PROVEN";
@@ -1469,7 +1487,7 @@ export async function acceptAddressRun(repoDir: string, run: FixRun | null, pre:
   let rec: Record<string, unknown>;
   try { rec = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>; } catch { return { ok: false, reason: "its receipt is unreadable" }; }
   if (rec["run_id"] !== run.runId) return { ok: false, reason: `its receipt belongs to run ${String(rec["run_id"] ?? "none").replace(/[^A-Za-z0-9-]/g, "").slice(0, 60) || "none"}, not ${run.runId}` };
-  const merge = soft && item.kind === "behind"; // decided below, by git: mergeOnly
+  const merge = soft && item.kind === "behind"; // decided below, by git: plainMerge
   if (soft && !merge && !testsOnly(rec, item.kind, null)) return { ok: false, reason: ended };
   if (!soft && rec["verdict"] !== "VERIFIED") return { ok: false, reason: `its receipt records the run as ${String(rec["verdict"] ?? "no verdict").replace(/[^A-Za-z_ ]/g, "").slice(0, 30) || "no verdict"}, not VERIFIED` }; // the task verdict the receipt hash covers, never the child's stdout alone
   const head = String(rec["head_sha"] ?? ""), sha = String(rec["receipt_sha256"] ?? "");
@@ -1487,7 +1505,10 @@ export async function acceptAddressRun(repoDir: string, run: FixRun | null, pre:
   } catch { return { ok: false, reason: "the files the fix changed could not be listed" }; }
   const hold = ruleFileHold(item, changed);
   if (hold) return { ok: false, reason: hold };
-  if (merge) return mergeOnly(rec, vcs, pre, head, `refs/remotes/origin/${item.baseRef ?? ""}`) ? { ok: true, head, unproven: true } : { ok: false, reason: ended };
+  if (merge) {
+    const but = plainMerge(rec, vcs, pre, head, `refs/remotes/origin/${item.baseRef ?? ""}`);
+    return but ? { ok: true, head, unproven: true, ...(but.length ? { but } : {}) } : { ok: false, reason: ended };
+  }
   if (soft && !testsOnly(rec, item.kind, changed.map((c) => c.path))) return { ok: false, reason: ended };
   return { ok: true, head, ...(soft ? { tests: { before: (rec["held_by"] as { detail?: unknown }[]).some((h) => /^test fails without the fix: no\b/.test(String(h.detail))) } } : {}) };
 }
@@ -1732,7 +1753,7 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
             if (c.kind === "behind") { // one comment for this new head, with the sentence the terminal and the Hub say
               const target = cleanRef(prJson.base?.ref); let tip: string | null = null;
               try { tip = vcs(["rev-parse", "--verify", "-q", `refs/remotes/origin/${target}^{commit}`]).trim() || null; } catch { tip = null; }
-              update = { state: "updated", base: target, base_sha: tip, head: gate.head, run_id: base.run_id, reason: null, ...(gate.unproven ? { unproven: true as const } : {}) };
+              update = { state: "updated", base: target, base_sha: tip, head: gate.head, run_id: base.run_id, reason: null, ...(gate.unproven ? { unproven: true as const } : {}), ...(gate.but ? { but: gate.but } : {}) };
               entries.push({ ...base, status: "addressed", reason: "", sha: gate.head, receipt_sha256: run!.receiptSha256, reply: `${maskOutbound(updateWords(update))}\n${updateMark(gate.head)}\n` });
             } else entries.push({ ...base, status: "addressed", reason: "", sha: gate.head, receipt_sha256: run!.receiptSha256, reply: renderAddressReply(c, { ok: true, head: gate.head, stat, files, ...(tests ? { tests } : {}) }) });
           } else entries.push({ ...base, status: "held", reason: gate.reason, sha: null, receipt_sha256: null, reply: "", ...(c.kind === "behind" ? { posted: true } : {}) }); // a held update says nothing on the pull request

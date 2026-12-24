@@ -352,6 +352,7 @@
 # 302. check_result.ts unmeasuredTail: drop redactSecrets (the UNMEASURED-TAIL token leg keeps the token).
 # 303. check_result.ts unmeasuredTail: drop the 40-line slice (the UNMEASURED-TAIL 40-lines leg reads 61 lines).
 # 304. check_result.ts unmeasuredTail: drop the not_run/UNMEASURED_REASON condition (the measured-pass leg carries a tail).
+# 305b. package_suite.ts runPackageSuites: drop the suiteTails line (the UNMEASURED-TAIL full suite leg finds no tail).
 # 305. verify.ts runCheck: spread unmeasuredTail into the check itself (the event-only leg finds the tail on the check).
 # INERT1. proof_rerun.ts ruleStatus: drop the `counted === 0` branch (the INERT-CHECK cell reads "mm"); or stepKind: drop the FILE_TEST and "/" test from inertWords (the last kind reads "inert": a file test outside the repository is dropped).
 # BTC1. pr.ts acceptanceHead: count ch as met (the BY-THIS-CHANGE headline reads "3 of 4"); or proof_rerun.ts itemSplit: drop the own.has test (item 1 reads change 0, before 1 and a FAILED step is lost).
@@ -2335,6 +2336,12 @@ res("UNMEASURED-TAIL a planted token in the tail is redacted and colour codes ar
 res("UNMEASURED-TAIL the tail is on the event only, never on the check the receipt reads", !("out_tail" in (c as object)) && !JSON.stringify(checks).includes("line 60"));
 const ev0 = ev.length; await vf.runCheck(ctx, "pytest:p.py", "sh", ["-c", "echo '3 passed in 0.01s'"], new AbortController().signal, [] as never, { kind: "test" });
 res("UNMEASURED-TAIL a measured pass carries no tail", ev.length === ev0 + 1 && !("out_tail" in ev[ev0]!) && ev[ev0]!.result === "pass");
+import { mkdirSync, writeFileSync } from "node:fs"; const ps = await import(root + "/loki-ts/src/project_model/package_suite.ts");
+const w = mkdtempSync(join(T, "utail-suite-")); mkdirSync(join(w, "web"));
+for (const [f, t] of [["package.json", { name: "r", private: true, workspaces: ["web"], scripts: { test: "echo root says nothing" } }], ["web/package.json", { name: "web", scripts: { test: "echo web says nothing" } }]] as const) writeFileSync(join(w, f), JSON.stringify(t));
+const suites: Record<string, unknown>[] = []; await ps.runPackageSuites(w, new AbortController().signal, { timeoutMs: 60000, targetPassed: false }, suites as never, new Set<string>());
+const mute = suites.filter((s) => s.result === "not_run");
+res("UNMEASURED-TAIL a full suite Loki cannot read keeps its output for the event, not on the check", mute.length > 0 && mute.every((s) => /says nothing/.test(cr.suiteTails.get(s)?.out_tail ?? "")) && !JSON.stringify(suites).includes("out_tail"));
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/utail.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "unmeasured-tail unit script crashed or exited non-zero"

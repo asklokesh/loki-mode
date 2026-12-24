@@ -402,11 +402,11 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   const blind = await githubAdapter({ gh: async () => ({ code: 1, stdout: "", stderr: "HTTP 404" }) }).branchRules({ ...ask, branch: "main" });
   say(!blind.ok && blind.unsure === true, "github: rules that cannot be read are unsure");
   // plant: drop the ignore filter, isCrossRepository, baseRefName or the 5xx from CUT
-  const facts = githubAdapter({ gh: async (argv) => ({ code: 0, stderr: "", stdout: JSON.stringify(argv[1] === "checks" ? [{ name: "Loki merge policy", bucket: "fail" }, { name: "build", bucket: "pass" }]
+  const facts = githubAdapter({ gh: async (argv) => ({ code: 0, stderr: "", stdout: JSON.stringify(argv[1] === "checks" ? [{ name: "Loki merge policy", bucket: "fail" }, { name: "loki/receipt", bucket: "fail" }, { name: "build", bucket: "pass" }]
     : argv[1] === "list" ? [{ number: 9, url: "https://github.com/o/r/pull/9", title: "t", headRefName: "loki/a", isDraft: false, isCrossRepository: true }] : { state: "OPEN", headRefOid: head, baseRefName: "release", autoMergeRequest: null }) }) });
-  const [own, all, listed, state] = [await facts.checks({ ...ask, change: "9", ignore: "Loki merge policy" }), await facts.checks({ ...ask, change: "9" }), await facts.listChanges({ ...ask, branchPrefix: "loki/" }), await facts.mergeState({ ...ask, change: "9" })];
-  say(own.ok && own.value.state === "green" && all.ok && all.value.state === "red", "github: a named status can be left out of the checks");
-  say(all.ok && all.value.red?.join() === "Loki merge policy" && own.ok && own.value.red?.length === 0 && own.value.running?.length === 0, "github: a red check is named");
+  const [own, all, listed, state] = [await facts.checks({ ...ask, change: "9", ignore: ["Loki merge policy", "loki/receipt"] }), await facts.checks({ ...ask, change: "9" }), await facts.listChanges({ ...ask, branchPrefix: "loki/" }), await facts.mergeState({ ...ask, change: "9" })];
+  say(own.ok && own.value.state === "green" && all.ok && all.value.state === "red", "github: Loki's own statuses can be left out of the checks");
+  say(all.ok && all.value.red?.join() === "Loki merge policy,loki/receipt" && own.ok && own.value.red?.length === 0 && own.value.running?.length === 0, "github: a red check is named");
   say(listed.ok && listed.value[0]?.fork === true && state.ok && state.value.base === "release", "github: a change from another repository and the branch it merges into are said");
   const late = await githubAdapter({ gh: async () => ({ code: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" }) }).armMerge({ ...ask, change: "7", head });
   const killed = await githubAdapter({ gh: async () => ({ code: 137, stdout: "", stderr: "" }) }).armMerge({ ...ask, change: "7", head });

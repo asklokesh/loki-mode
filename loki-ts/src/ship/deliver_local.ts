@@ -12,6 +12,7 @@ import { unsupported, type AdapterResult } from "../integrations/adapter.ts";
 import { appendDeliveryEvent, originRepo } from "../integrations/delivery.ts";
 import { sendShip } from "../trace/send.ts";
 import { appProbe, stopApp } from "../util/app_probe.ts";
+import { mergeState } from "../util/base_guard.ts";
 import { runCost } from "../util/child_ledger.ts";
 import { isLokiPrBranch } from "../util/pr_lessons.ts";
 import { cleanQuoted, redactSecrets } from "../util/redact.ts";
@@ -246,8 +247,14 @@ const revertUrl = (record: string, change: string): string | null => {
   }
 };
 
+/** What one run cost, agent sessions and judge calls together: the total it wrote when it ended, or for a run that was cut off what its log shows so far. */
+function wholeCost(log: string): number | null {
+  const events = readEvents(log), end = events.filter((e) => e.type === "run.completed").at(-1);
+  if (end && "cost_usd" in end.data) return typeof end.data["cost_usd"] === "number" ? end.data["cost_usd"] : null;
+  return runCost(events.map((e) => (e.type === "model.call" ? { ...e, type: "cost" } : e)) as Parameters<typeof runCost>[0]).usd;
+}
 /** What the address runs that were kept under `root` since `before` cost; null when one of them has no measured cost. A run in a worktree of its own has its log in the record. */
-function addressCost(record: string, root: string, before: ReadonlySet<string>): number | null {
+export function addressCost(record: string, root: string, before: ReadonlySet<string>): number | null {
   const kept = join(root, "kept");
   let usd = 0;
   for (const clone of existsSync(kept) ? readdirSync(kept) : []) {
@@ -256,7 +263,7 @@ function addressCost(record: string, root: string, before: ReadonlySet<string>):
     for (const id of readdirSync(runs)) {
       const log = [join(runs, id, "events.jsonl"), join(record, "runs", id, "events.jsonl")].find((f) => existsSync(f));
       if (!log) continue; // it stopped before it began
-      const one = runCost(readEvents(log) as Parameters<typeof runCost>[0]).usd;
+      const one = wholeCost(log);
       if (one === null) return null;
       usd += one;
     }
@@ -401,12 +408,18 @@ export async function disarmAllByPerson(repoDir: string, by: string, env: NodeJS
 /** The host's own checks of a change as they are now. Loki's own answer is not one of them. */
 export async function headChecks(repoDir: string, change: string, env: NodeJS.ProcessEnv): Promise<AdapterResult<NonNullable<HeadChecks>>> {
   const pinnedOrigin = originOf(repoDir);
-  const seen = await codeHost(pinnedOrigin, env).checks({ repoDir, pinnedOrigin, env, change, ignore: STATUS_NAME });
+  const seen = await codeHost(pinnedOrigin, env).checks({ repoDir, pinnedOrigin, env, change, ignore: [STATUS_NAME] });
   if (!seen.ok) return seen;
   const { state, red, running } = seen.value;
   const unnamed = "its name was not read"; // a host that gives no names
   return yes({ red: red ?? (state === "red" ? [unnamed] : []), running: running ?? (state === "pending" ? [unnamed] : []) });
 }
+
+/** Loki's own statuses on the commit: no failed check to answer. The merge answer (headChecks) leaves out only the first, so a receipt that is not VERIFIED still stops a merge. */
+const OWN_STATUSES = [STATUS_NAME, "loki/receipt"];
+/** Whether the branch only needs its target merged in. A branch that conflicts with it goes the way of the remarks and checks, where the conflict is resolved. */
+export const onlyBehind = (repoDir: string, seen: { behind: boolean; head: string | null }, base: string): boolean =>
+  seen.behind && !(seen.head !== null && mergeState(repoDir, seen.head, `origin/${base}`).state === false);
 
 export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env): DeliverDeps {
   const pinnedOrigin = originOf(repoDir);
@@ -419,7 +432,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
   const look: DeliverDeps["look"] = async (r) => {
     const m = await host.mergeState({ ...ask, change: r.change });
     if (!m.ok) return m;
-    const [checks, reviews] = [await host.checks({ ...ask, change: r.change, ignore: STATUS_NAME }), await host.reviews({ ...ask, change: r.change })];
+    const [checks, reviews] = [await host.checks({ ...ask, change: r.change, ignore: OWN_STATUSES }), await host.reviews({ ...ask, change: r.change })];
     if (m.value.state === "open" && !checks.ok) return checks;
     if (m.value.state === "open" && !reviews.ok) return reviews;
     const base = m.value.base ?? r.base;
@@ -495,7 +508,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
         told = ctl.child;
         stopPass(told);
       }, 2000);
-      const st: FollowState = { lastPrint: new Map(), tries: new Map(), say: (s) => void process.stderr.write(`${redactSecrets(s)}\n`), ctl, out: 2, update: now.value.behind /* an update answers nothing else, so remarks and checks are the next run */ };
+      const st: FollowState = { lastPrint: new Map(), tries: new Map(), say: (s) => void process.stderr.write(`${redactSecrets(s)}\n`), ctl, out: 2, update: onlyBehind(repoDir, now.value, now.value.base ?? r.base) /* an update answers nothing else, so remarks and checks are the next run */ };
       const code = await followUpPass({ slug, dir: root }, [{ number, head: r.branch, oid: r.head, print: `${r.head} ${Date.now()}` }], st, true, root).finally(() => clearInterval(still));
       const after = await look(r);
       const usd = addressCost(record, root, before); // the run is over and its cost counts, however it ended

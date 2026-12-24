@@ -7,7 +7,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { harnessLoad } from "../runner/load_owner.ts"; import { hangReason } from "../runner/worker_proc.ts";
 import { changedForLines, jsWorkspace, suiteEmptyOnBase, type WorkspaceMember } from "../runner/repo_profile.ts";
-import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, firstError, fullSuiteCmd, goRunner, exitCodedId, isExitCodedScript, NO_TESTS_REASON, plainTestEnv, stripAnsi } from "../util/check_result.ts";
+import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, firstError, fullSuiteCmd, goRunner, exitCodedId, isExitCodedScript, NO_TESTS_REASON, plainTestEnv, stripAnsi, suiteTails, unmeasuredTail } from "../util/check_result.ts";
 import { run, shellWord } from "../util/shell.ts";
 import { maskValues } from "../ship/secrets.ts";
 import type { Given, ProfileCommand } from "../runner/repo_profile.ts"; // type-only: no import cycle
@@ -316,6 +316,7 @@ export async function runPackageSuites(
     if (cls.result === "not_run" && r.exitCode === 0 && (opts.targetPassed === true || (cwd !== "." && emptySubsuiteNaOn())) && opts.ensureBase) await opts.ensureBase(spec); // RW-01: the base record suiteEmptyOnBase reads is measured now
     if (cls.result === "not_run" && r.exitCode === 0 && (opts.targetPassed === true || (cwd !== "." && emptySubsuiteNaOn())) && suiteEmptyOnBase(repoDir, opts.baseSha, line, cmd, cls, out, cwd)) { notProven.add(`${NA_PREFIX}${name} (ran 0 tests on base and head; ${opts.targetPassed === true ? "the Wall or a task-named check passed with executed tests" : "a sub-module package with no tests on either side"})`); continue; } // EMPTY-SUBSUITE-NA: a package below the root that executes exactly 0 tests on base and head is not applicable without a target check // a full suite that discovers nothing is a disclosed note, not a gate, once a target check proved the change
     checks.push({ name, cmd, result: cls.result, duration_s, ...(cls.count ? { count: m(cls.count) } : {}), ...(cls.result === "fail" ? { exit: r.exitCode, ...(cls.count || failIds(kept).length ? {} : { shape: failureShape(kept) }), ids: cls.count ? [exitCodedId(line, kept, repoDir) ?? []].flat() as string[] : failIds(kept), errors: Object.fromEntries(errorsById(kept)), ...(unhandledBlock(kept).length ? { unhandled: unhandledBlock(kept) } : {}), first_error: firstError(kept), excerpt: failureExcerpt(kept, repoDir), ...suiteFacts(kept), names_changed: stripAnsi(kept).split("\n").some(lineNamesChange(opts.changed ?? [])), change_lines: changeLines(kept, changedForLines(repoDir, opts.baseSha, opts.changed ?? []), opts.symbols ?? []), failed: failedCount(kept) } : {}) }); // SILENT-IDS facts: the lines naming the change and the printed failed count
+    suiteTails.set(checks.at(-1)!, unmeasuredTail(cls, kept));
     if (cls.result === "not_run") notProven.add(`not run: ${name} (${m(cls.reason ?? NO_TESTS_REASON)})`);
   }
   // FC-SEAL-NA-AS-UNPROVEN: a package with no test command is N/A only beside a suite that really ran; changed files it owns with no Wall proof (or an unknown diff) stay NOT PROVEN.

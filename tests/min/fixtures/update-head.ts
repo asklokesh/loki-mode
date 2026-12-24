@@ -13,6 +13,8 @@
 //   U8 a cut in the middle (the push fails) leaves nothing pushed and says not updated with the error
 //   U9 a run that leaves its receipt in the repository's record only (a run works in a worktree of its own) updates the branch the same way
 //   U10 a NOT PROVEN run is pushed only when its head is the plain merge of the two, every check that ran passed and only the target's work is unproven; the sentence says what the receipt reads
+//   U13 the receipt as seal writes it (a hold's name is in `rule`): a check that failed before the merge too and a suite whose result could not be read do not stop the plain merge
+//       and are named; a check only the merge made fail, a suite that did not run, or an open review does; the gate a deploy reads (mergeOnly) takes neither
 //   U11 a target name that cleaning would change, and a pull request from a fork, start no run and push nothing
 //   U12 what fails after the push is in the sentence, and a branch that moved is never called as it was
 // Usage: HOME=<throwaway> bun update-head.ts <repo root> <temp dir>
@@ -55,7 +57,7 @@ const mainMoves = (file: string, text: string): void => { git(SEED, "checkout", 
 let n = 0; // run ids are never used twice
 type Mode = "ok" | "not-verified" | "conflicts" | "no-merge" | "not-proven" | "not-proven-more";
 /** The host (a gh stand-in) and the run (a stub that writes its own receipt) for one checkout. */
-function world(dir: string, o: { mode: Mode; mergeable?: boolean | null; pushFails?: boolean | "after"; record?: boolean; base?: string; from?: string; mute?: boolean; held?: string; check?: string }) {
+function world(dir: string, o: { mode: Mode; mergeable?: boolean | null; pushFails?: boolean | "after"; record?: boolean; base?: string; from?: string; mute?: boolean; held?: string; check?: string; seal?: Record<string, unknown> }) {
   const gitArgs: string[][] = [], pushes: string[][] = [], comments: string[] = []; let fixes = 0;
   const head = (): string => git(BARE, "rev-parse", "refs/heads/loki/e10-orig");
   const gh = async (args: string[]) => {
@@ -82,7 +84,7 @@ function world(dir: string, o: { mode: Mode; mergeable?: boolean | null; pushFai
     const rec = rr.recordDir(rr.repoId(dir)), at = o.record ? join(rec, "worktrees", id) : dir;
     if (o.record) { mkdirSync(rec, { recursive: true }); rr.appendRun(rec, { ev: "start", run_id: id, host_id: "h", source_id: "s", path: at, kind: "managed", issue: null, branch: `loki/${id}`, started_at: new Date().toISOString() }); }
     mkdirSync(join(at, ".loki", "runs", id), { recursive: true });
-    writeFileSync(join(at, ".loki", "runs", id, "receipt.json"), JSON.stringify({ run_id: id, verdict: unproven ? "NOT_PROVEN" : "VERIFIED", head_sha: tip, base_sha: pre, receipt_sha256: sha, ...(unproven ? { held_by: [{ kind: "changed symbol not referenced", detail: "twice" }, { kind: o.held ?? "no fail-then-pass test", detail: "" }], checks: [{ name: "full suite", result: o.check ?? "pass" }] } : {}) }));
+    writeFileSync(join(at, ".loki", "runs", id, "receipt.json"), JSON.stringify({ run_id: id, verdict: unproven ? "NOT_PROVEN" : "VERIFIED", head_sha: tip, base_sha: pre, receipt_sha256: sha, ...(unproven ? { held_by: [{ kind: "changed symbol not referenced", detail: "twice" }, { kind: o.held ?? "no fail-then-pass test", detail: "" }], checks: [{ name: "full suite", result: o.check ?? "pass" }] } : {}), ...(o.seal ?? {}) }));
     return { runId: id, outcome: unproven ? "NOT_PROVEN" : o.mode === "not-verified" ? "NOT_VERIFIED" : "VERIFIED", receiptSha256: sha };
   };
   const verify = async (p: string) => ({ verdict: "VERIFIED", receiptSha256: String(JSON.parse(readFileSync(p, "utf8")).receipt_sha256) });
@@ -163,6 +165,27 @@ for (const o of [{ mode: "not-proven-more" }, { mode: "not-proven", check: "fail
 say("U10 a NOT PROVEN run that holds work of its own, a check that failed or an open review pushes nothing", JSON.stringify(held) === JSON.stringify(held.map(() => ["not_updated", 1, 0, true, true])) && held.length === 3, held);
 const w10 = world(F, { mode: "not-proven", record: true }), r10 = await m.respondToReview(F, "acme/calc#5", w10.deps), p10 = git(BARE, "rev-list", "--parents", "-n", "1", w10.head()).split(" ");
 say("U10 a NOT PROVEN run whose head is the plain merge of the two is pushed, and the terminal and the comment say what its receipt reads", r10.update?.state === "updated" && p10.length === 3 && p10[1] === f0 && /^Updated on main at [0-9a-f]{12}\. Checked again: it is the plain merge of the two and every check that ran passes\. The new receipt e10-new\d+ for head [0-9a-f]{12} reads NOT PROVEN, because a merge brings in work it does not prove\.$/.test(m.updateWords(r10.update)) && w10.comments.length === 1 && w10.comments[0]!.includes("reads NOT PROVEN"), [r10.update, w10.comments]);
+
+// U13: the shape of a real receipt, FireLater's update of a branch whose own test already failed and whose second suite printed no summary Loki reads
+const { UNMEASURED_REASON } = await import(`${ROOT}/loki-ts/src/util/check_result.ts`);
+const J = checkout("work-j");
+mainMoves("j.txt", "main moved between two\n");
+const generic = "verify not proven", brought = { kind: generic, rule: "protected file changed", detail: "protected file changed: ci.yml (CI file): a person must accept it" }, web = "full suite: web";
+const unread = [{ kind: "check not run", rule: "check not run", detail: web }, { kind: generic, rule: "harness-owned failure", detail: `not run: ${web} (${UNMEASURED_REASON})` }];
+const good = { name: "full suite: api", result: "pass" }, red = { name: "vitest:api/mail.test.ts", result: "fail" };
+const real = { held_by: [brought, { kind: generic, rule: "intended change to a test", detail: "intended change: mail.test.ts" }, ...unread], checks: [good, { ...red, pre_red: true }, { name: web, result: "not_run" }] };
+const j0 = world(J, { mode: "ok" }).head(), stopped: unknown[] = [];
+for (const seal of [{ ...real, checks: [good, red, { name: web, result: "not_run" }] }, { ...real, held_by: [brought, { ...unread[0] }, { kind: generic, rule: "harness-owned failure", detail: `not run: ${web} (timed out after 60s)` }] }, { ...real, held_by: [...real.held_by, { kind: generic, rule: "review block", detail: "wrong" }] }, { ...real, checks: [{ ...red, pre_red: true }] }]) {
+  const x = world(J, { mode: "not-proven", seal }), y = await m.respondToReview(J, "acme/calc#5", x.deps);
+  stopped.push([y.update?.state, x.fixes(), x.pushes.length, x.head() === j0]);
+}
+say("U13 a check only the merge made fail, a suite that was stopped, an open review and a merge no check passed on push nothing", JSON.stringify(stopped) === JSON.stringify([1, 2, 3, 4].map(() => ["not_updated", 1, 0, true])), stopped);
+const more13 = world(J, { mode: "not-proven-more", seal: real }), rm13 = await m.respondToReview(J, "acme/calc#5", more13.deps);
+say("U13 the same receipt on a head that carries work of its own pushes nothing", rm13.update?.state === "not_updated" && more13.pushes.length === 0, rm13.update);
+const w13 = world(J, { mode: "not-proven", seal: real }), r13 = await m.respondToReview(J, "acme/calc#5", w13.deps), says13 = r13.update ? m.updateWords(r13.update) : "";
+say("U13 the plain merge is pushed, and what does not read as passed is named", r13.update?.state === "updated" && w13.head() === r13.update.head && says13.includes("no check fails that did not fail before it (failed before it too: vitest:api/mail.test.ts; its result could not be read: full suite: web)") && /^Updated on .+? at [0-9a-f]{12}\. .*? for head [0-9a-f]{12} reads NOT PROVEN/.test(says13) && !says13.includes("every check that ran passes"), says13);
+const tip13 = String(r13.update?.head), rec13 = { verdict: "NOT_PROVEN", ...real };
+say("U13 the gate a deploy reads takes neither", m.plainMerge(rec13, (a: string[]) => safeGit(J, a), j0, tip13, "refs/remotes/origin/main")?.length === 2 && m.mergeOnly(rec13, (a: string[]) => safeGit(J, a), j0, tip13, "refs/remotes/origin/main") === false, null);
 
 // U11: a name that is not what it seems, and a fork
 const G = checkout("work-g");

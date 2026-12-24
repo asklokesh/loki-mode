@@ -105,8 +105,8 @@ export interface SourceControlAdapter {
   placeFindings?(a: HostAsk & { change: string; head: string; rows: readonly FindingRow[]; closed?: readonly ClosedRow[]; leave?: readonly string[] }): Promise<AdapterResult<PlacedFindings>>;
   /** A commit status on a head sha: the loki/receipt status, or the one named by context. */
   setStatus(a: { repoDir: string; sha: string; state: "success" | "failure"; description: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv; context?: string }): Promise<AdapterResult>;
-  /** ignore: the name of a status that is Loki's own answer, which is not a check of the change. */
-  checks(a: HostAsk & { change: string; ignore?: string }): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none"; /** by name, where the host gives names */ red?: string[]; running?: string[] }>>;
+  /** ignore: the names of the statuses that are Loki's own answers, which are not checks of the change. */
+  checks(a: HostAsk & { change: string; ignore?: readonly string[] }): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none"; /** by name, where the host gives names */ red?: string[]; running?: string[] }>>;
   reviews(a: HostAsk & { change: string }): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string }[]>>;
   mergeState(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; armed?: boolean; /** the branch it merges into */ base?: string | null }>>;
   branchRules(a: HostAsk & { branch: string }): Promise<AdapterResult<BranchRules>>;
