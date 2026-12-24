@@ -5,8 +5,8 @@ import type { ChangeDetail, ChangeFact, RunRow, RunStatement, WhoAmI, WorkCaps, 
 export interface ReadingOrder { rows: { path: string; added: number; deleted: number; why: string }[]; more: number }
 /** True where a page must say beside Verified that the signature was not checked here. */
 export const sigUnchecked = (p: WorkProof | null | undefined): boolean => p?.label === "verified" && p.sig === "not_checked";
-/** What moved since the last review, from the run's review.since event; null when no follow-up review ran. settled: the threads closed on the pull request; unsettled: how many could not be closed, and the first reason. */
-export interface ReviewSince { closed: string[]; open: string[]; new: string[]; settled?: number; unsettled?: { n: number; why: string } }
+/** What moved since the last review, from the run's review.since and review.moved events; null when no follow-up review ran. read: how much of the change the newest review read; untouched: open findings nobody touched. settled: the threads closed on the pull request; unsettled: how many could not be closed, and the first reason. */
+export interface ReviewSince { closed: string[]; open: string[]; new: string[]; settled?: number; unsettled?: { n: number; why: string }; read?: string | null; untouched?: string[] }
 declare module "../api" {
   interface RunDetail { reading_order?: ReadingOrder | null; review_since?: ReviewSince | null }
 }

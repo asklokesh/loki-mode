@@ -3,7 +3,7 @@
 // (lib/model.ts tabOf). Everything drawn comes from the run detail, its events and stream, its checks, its result lines and the piece of work; a route an older
 // server does not serve leaves its part out.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, tabOf, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, type RunTab, resultSay, sigUnchecked } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { copyText } from "../lib/touch";
@@ -30,6 +30,7 @@ import { Record, recordIds } from "./Record";
 import { AppProof } from "./AppProof";
 import { Rounds } from "./Rounds";
 import { ChatThread } from "./ChatDoor";
+import { Explained } from "./Explained";
 import { PreviewPoint } from "./PreviewPoint";
 import { SavePlaybook } from "./Playbooks";
 import { BuiltBy } from "./ModelLevels";
@@ -493,20 +494,21 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const sections = (
     <>
       <Section title={running ? "What it is doing now" : "Result"}>{resultBody}{!running && sentenceCount ? <p className="lk-f2 lk-sm">{sentenceCount}</p> : null}{!running && lines?.left_raw && bareText(lines.left_raw) !== bareText(lines.left) ? <Folded label="Details"><Raw>{lines.left_raw}</Raw></Folded> : null}</Section>
-      {order && order.rows.length > 0 ? (
-        <Section title="Read in this order">
-          <ol>{order.rows.map((f) => <li key={f.path} style={{ overflowWrap: "anywhere" }}><span className="lk-mono">{f.path}</span> <span className="lk-f2 lk-sm">{f.added.toLocaleString("en-US")} added, {f.deleted.toLocaleString("en-US")} deleted: {f.why}</span></li>)}</ol>
-          {order.more > 0 ? <p className="lk-f2 lk-sm">and {order.more.toLocaleString("en-US")} more</p> : null}
-        </Section>
-      ) : null}
       {since ? (
         <Section title="Since the last review">
+          {since.read ? <p>{since.read}</p> : null}
           {([["Closed", since.closed], ["Still open", since.open], ["New", since.new]] as const).map(([word, rows]) => rows?.length ? (
             <Fragment key={word}>
               <p className="lk-f2 lk-sm">{word}</p>
               <ul>{rows.map((t, i) => <li key={i} style={{ overflowWrap: "anywhere" }}>{t}</li>)}</ul>
             </Fragment>
           ) : null)}
+          {since.untouched?.length ? (
+            <>
+              <p className="lk-f2 lk-sm">Still open, and nobody touched its lines since the last review</p>
+              <ul>{since.untouched.map((t, i) => <li key={i} style={{ overflowWrap: "anywhere" }}>{t}</li>)}</ul>
+            </>
+          ) : null}
           {since.settled ? <p className="lk-f2 lk-sm">{since.settled === 1 ? "1 thread on the pull request was closed." : `${since.settled} threads on the pull request were closed.`}</p> : null}
           {since.unsettled?.n ? <p className="lk-f2 lk-sm">{since.unsettled.n === 1 ? "1 thread could not be closed" : `${since.unsettled.n} threads could not be closed`}: {since.unsettled.why}. Loki tries again when it next works on this pull request.</p> : null}
         </Section>
@@ -522,8 +524,11 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     : (promise?.lines ?? []).map((l, i) => ({ key: `p${i}`, text: l.line, state: "unchecked" as PState, evidence: PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified!, reason: null, checks: null, how: PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified! }));
   const promiseNote = acc.length ? `${acc.length} line${acc.length === 1 ? "" : "s"}${d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. ${contLine ?? `${promisedText(proven, acc.length)}.`}`
     : promise ? `${promise.lines.length} line${promise.lines.length === 1 ? "" : "s"}, ${promise.source === "plan" ? "from the plan Loki wrote" : "written by a model reading the task and the repository"}. ${PROMISE_NOT_PROVED}` : null;
+  // Why a remark cannot go on from here: an edited record starts nothing, a new start would not go on with this pull request, or this viewer cannot start one.
+  const noRemark = edited && odd ? odd.say : decisions?.no_send_back ?? (fc.ok ? null : fc.why);
   const promisesTab = (
     <>
+      <Explained events={events ?? []} order={order} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />
       <Section title="Promises">
         {promiseRows.length > 0 ? <PromiseRows rows={promiseRows} note={promiseNote} />
           : <Empty title={running ? "Nothing is checked yet" : "No promise list was recorded"}>{promiseNone ? `No promise list was written: ${promiseNone}.` : running ? "Checking happens in Verify, near the end." : "This run recorded no lines to prove."}</Empty>}

@@ -434,16 +434,17 @@ export function readingOrderView(evs: readonly { type: string; data: Record<stri
   });
   return rows.length ? { rows, more: count(d?.["more"]) ? d["more"] : 0 } : null;
 }
-/** What moved since the last review, from the newest review.since event (engine10/stages/xreview.ts), and how many threads on the pull request the run closed and could not close (the newest pr.findings event). Display only; a list of another shape reads as empty, and null when the run recorded none of them. */
-export function reviewSinceView(evs: readonly { type: string; data: Record<string, unknown> }[]): { closed: string[]; open: string[]; new: string[]; settled: number; unsettled?: { n: number; why: string } } | null {
+/** What moved since the last review, from the newest review.since event (engine10/stages/xreview.ts), how much the newest review read and which open findings nobody touched (the newest review.moved event, engine10/review_since.ts), and how many threads on the pull request the run closed and could not close (the newest pr.findings event). Display only; a list of another shape reads as empty, and null when the run recorded none of them. */
+export function reviewSinceView(evs: readonly { type: string; data: Record<string, unknown> }[]): { closed: string[]; open: string[]; new: string[]; settled: number; read: string | null; untouched: string[]; unsettled?: { n: number; why: string } } | null {
   const d = evs.findLast((e) => e.type === "review.since")?.data;
+  const moved = evs.findLast((e) => e.type === "review.moved")?.data;
   const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x.trim()) : []);
   const threads = evs.findLast((e) => e.type === "pr.findings")?.data, left = (Array.isArray(threads?.["unsettled"]) ? (threads["unsettled"] as unknown[]) : []).flatMap((x) => {
     const row = x as { id?: unknown; why?: unknown } | null;
     return typeof row?.id === "string" && typeof row.why === "string" && row.why.trim() ? [{ id: row.id, why: row.why.slice(0, 300) }] : [];
   });
-  const out = { closed: list(d?.["closed"]), open: list(d?.["open"]), new: list(d?.["new"]), settled: list(threads?.["settled"]).length, ...(left.length ? { unsettled: { n: new Set(left.map((x) => x.id)).size, why: left[0]!.why } } : {}) };
-  return out.closed.length || out.open.length || out.new.length || out.settled || out.unsettled ? out : null;
+  const out = { closed: list(d?.["closed"]), open: list(d?.["open"]), new: list(d?.["new"]), settled: list(threads?.["settled"]).length, read: list([moved?.["say"]])[0] ?? null, untouched: list(moved?.["untouched"]), ...(left.length ? { unsettled: { n: new Set(left.map((x) => x.id)).size, why: left[0]!.why } } : {}) };
+  return out.closed.length || out.open.length || out.new.length || out.settled || out.unsettled || out.read || out.untouched.length ? out : null;
 }
 /** What the independent checks of a run on this machine ran and printed, for a person: the owner of this Hub or somebody signed in. An agent's credential, a run's
  *  token and an API token get nothing, because a build session may hold one and must not see it (util/withheld.ts). The file's place is the owner's only. */

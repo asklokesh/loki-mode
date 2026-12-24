@@ -2820,6 +2820,21 @@ await leg("fix U7: a split by repository drops the owner all rows share, and nev
   eq([m.oneOwner(["a/x", "a/y", "(none)"]), m.oneOwner(["a/x", "b/y"])], ["a", null], "owner");
   eq([renderToStaticMarkup(createElement("p", null, m.splitName("a/x", "a"))), renderToStaticMarkup(createElement("p", null, m.splitName("b/y", null)))], ['<p><span title="a/x">x</span></p>', '<p><span title="b/y">b/<br/>y</span></p>'], "names");
 });
+await leg("explained: the newest explanation is read, a remark carries the part and the person's words, and a refusal stands in place of the field", async () => {
+  const E = await import(join(ui, "components/Explained.tsx")), det = await import(join(ui, "lib/detail.ts"));
+  const { reviewSinceView } = await import(join(ROOT, "packages/control-plane/src/server/runs.ts"));
+  const judge = (seq: number, data: Record<string, unknown>) => ({ seq, ts: "", type: "judge", stage: "pr", data });
+  const events = [judge(1, { key: "explain", parts: [{ says: "Old.", at: "a.ts" }] }), judge(2, { key: "explain", parts: [{ says: "New.", at: "a.ts" }, { says: 1 }], ran: [{ name: "test", result: "pass" }] })];
+  eq(E.explainedOf(events), { parts: [{ says: "New.", at: "a.ts" }], ran: [{ name: "test", result: "pass" }] }, "the newest");
+  eq(E.explainedOf([judge(1, { key: "other", parts: [] })]), null, "another judge call");
+  eq([E.remarkNote({ says: "S.", at: "a.ts" }, "   "), E.remarkNote({ says: "S.", at: "a.ts" }, " do x ")], ["", 'About a.ts: "S."\ndo x'], "the direction");
+  const h = renderToStaticMarkup(createElement(E.Explained, { events, order: null, instead: "Not from here.", send: async () => null }));
+  ok0(h.includes("Not from here.") && !h.includes("<button") && !h.includes("<textarea"), h);
+  eq(renderToStaticMarkup(createElement(E.Explained, { events: [], order: null, instead: null, send: async () => null })), "", "nothing to say");
+  ok0(det.keepEvent(judge(1, {})), "judge is not kept by the page");
+  const moved = reviewSinceView([{ type: "review.moved", data: { say: "Read whole.", untouched: ["a finding", 1] } }]);
+  eq([moved?.read, moved?.untouched, reviewSinceView([])], ["Read whole.", ["a finding"], null], "review.moved alone is shown");
+});
 
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

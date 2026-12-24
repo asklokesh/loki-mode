@@ -137,6 +137,12 @@ export async function reviewSince(ctx: RunContext): Promise<SealReview | null> {
   return { head: m.change!.head_sha, xr: reviewOfChange(m.change!)!, depth: 0, costs: [], defects: m.defects.map((d) => ({ ...d })) };
 }
 
+/** The seal read the whole change after all: corrects the newest word on it, when that word was that only what moved is read. */
+export function readWhole(ctx: RunContext): void {
+  const said = [...kept].findLast(([key]) => (JSON.parse(key) as string[])[0] === ctx.runDir)?.[1];
+  if (said?.answer.read === "since") tell(ctx, said, NO_ANSWER);
+}
+
 export type FollowRead = { from: string; earlier: string[]; n: number; defects: readonly Defect[] };
 
 /** The first review of a run: of what moved, merged onto the earlier pass, else of the whole change. `discarded` gets a read of what moved that did not stand, for its cost. */

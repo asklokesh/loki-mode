@@ -4126,6 +4126,18 @@ PHO="$(ROOT="$ROOT" PH_T="$T/ph" HOME="$T/ph/home" bun --no-env-file --config=/d
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$PHO"
 [ "$(grep -c '^  PASS: ' <<< "$PHO")" -eq 11 ] || bad "pull request on another host: expected 11 legs: $(tail -5 <<< "$PHO")"
 
+# How a change fits together, in the pull request (tests/min/fixtures/explain.ts), and what the review of a run that goes on reads (tests/min/fixtures/review-since.ts).
+echo "TEST: the change explained (explain.ts)"
+mkdir -p "$T/explain/home" "$T/explain/work"
+EXP="$(env HOME="$T/explain/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/explain.ts" "$ROOT" "$T/explain/work" 2>&1)"
+while IFS= read -r l; do case "$l" in "PASS "*) ok "${l#PASS }" ;; "FAIL "*) bad "${l#FAIL }" ;; esac; done <<< "$EXP"
+[ "$(grep -c '^PASS ' <<< "$EXP")" -eq 7 ] || bad "explain: expected 7 legs: $(tail -5 <<< "$EXP")"
+echo "TEST: a later review reads only what moved (review-since.ts)"
+mkdir -p "$T/rsince/home"
+RSO="$(env HOME="$T/rsince/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/review-since.ts" "$ROOT" 2>&1)"
+while IFS= read -r l; do case "$l" in "PASS "*) ok "${l#PASS }" ;; "FAIL "*) bad "${l#FAIL }" ;; esac; done <<< "$RSO"
+[ "$(grep -c '^PASS ' <<< "$RSO")" -eq 3 ] || bad "review since: expected 3 legs: $(tail -5 <<< "$RSO")"
+
 # ---- LANE 1 legs (12.0.0) begin ----
 # ---- LANE 1 legs (12.0.0) end ----
 

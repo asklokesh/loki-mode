@@ -519,7 +519,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const note = (line: string): void => { const f = outputs.fix ?? holder; f.not_proven = [...((f.not_proven as string[] | undefined) ?? []), line]; };
     const judged = new Map<string, import("./fix_in_run.ts").ItemJudgment>(), asked = new Set<string>(); let roundsRun = 0, roundsKept = 0, firstVerdict = "";
     const tried = new Set<NextStep>(), earlier: string[] = []; let again: NextDecision | null = null; // the step decided after a round that was undone
-    let ev = start ?? await evaluateSeal(sctx, capCtl.signal);
+    let ev = start ?? await evaluateSeal(sctx, capCtl.signal, await (await import("./review_since.ts")).reviewSince(sctx));
     for (let round = 1; ; round++) {
       if ("failed" in ev) { sealKept = null; return false; } // the seal stage evaluates and fails as it always did
       sealKept = ev; if (!firstVerdict) firstVerdict = ev.verdict;

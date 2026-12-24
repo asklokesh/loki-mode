@@ -4,7 +4,7 @@ import { judge, type JudgeCtx } from "../features/opus_consult.ts";
 import { roleModel } from "../util/claude_model.ts";
 import { isGeneratedSource } from "../util/check_result.ts";
 import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
-import { maskOutbound } from "../util/redact.ts";
+import { maskForModel, maskOutbound } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { quoteSafe } from "./hold_labels.ts";
 import type { PrBodySection } from "./pr_body.ts";
@@ -59,7 +59,7 @@ export async function explainChange(
       `Changed files:\n${o.files.map((f) => `${f.path} (+${f.added} -${f.deleted})`).join("\n")}`,
       `Checks (name: result):\n${o.checks.map((c) => `${c.name}: ${c.result}`).join("\n") || "(none)"}`,
       `Diff:\n${diff}`,
-    ],
+    ].map(maskForModel),
     schema: (v) => {
       const parts = keptParts(v, known);
       return parts.length ? { parts, ran } : null;
