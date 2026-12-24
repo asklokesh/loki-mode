@@ -11,6 +11,9 @@ export interface CardAnswer {
   text: string;
   plain: string;
   show: CardShow;
+  /** The run was sealed VERIFIED and reads lower today. */
+  lowered?: { sentence: string; why: string; todo: string } | null;
+  lowered_now?: boolean;
 }
 
 async function read(source: string, run: string, show: CardShow, pdf: boolean): Promise<Response> {

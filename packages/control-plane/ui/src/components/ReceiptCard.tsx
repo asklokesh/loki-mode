@@ -58,6 +58,13 @@ export function ReceiptCard({ source, run }: { source: string; run: string }) {
           </div>
           {png === "none" ? <Note>This browser cannot make the picture. Download the PDF instead.</Note> : canCopyImage() ? null : <p className="lk-f2">This browser cannot copy a picture from this page. Download it instead.</p>}
           <p><b>{card.label}</b>. {card.under}{card.shown_as ? ` Shown on the Hub as ${card.shown_as}.` : ""}</p>
+          {answer.lowered ? (
+            <>
+              <p>{answer.lowered.sentence}</p>
+              <p>Why: {answer.lowered.why}</p>
+              <p>What to do: {answer.lowered.todo}</p>
+            </>
+          ) : null}
           <FactList items={[["What was asked", card.ask], ["Repository", card.repo], ...card.rows, ["Date", card.date], ["Receipt", card.id]]} />
           <p className="lk-f2">{card.check}</p>
         </>
