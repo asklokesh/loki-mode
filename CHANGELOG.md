@@ -5,6 +5,20 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.70.0 - Loki tells sessions what it runs next, so they do not repeat it
+
+### Changed: please read
+- **The builder knows what Loki runs after it.** A build session is now told which checks Loki runs itself once the session stops: the tests for the changed files, each new test on the base commit, the repository's suite with failing tests compared against the base commit, lint and type check, and a secret scan before anything is pushed. It is asked not to run a whole suite twice on an unchanged tree and not to run the base commit to compare. It still runs the tests of the code it changed.
+- **Sessions on issue runs do not review themselves.** On an issue run, the build session is told that a reviewer reads the whole change, and is asked not to start reviewers, sub-agents or workflows of its own.
+- **A hand-back fixes and stops.** When Loki hands a change back with findings or unmet lines, the session is told what Loki runs again afterwards. A session that thinks a failure is older than its change names the test, and Loki compares it with the base commit.
+- **A fix round starts on the failure.** For a check Loki runs itself, such as the secret scan or the checklist, the fix brief says it is not a command in the repository and gives what Loki recorded. It points to stored check output when that is safe to show, and says that Loki runs the checks again afterwards.
+- Labels are given by the same rules as before, and no time limit, token cap or cost stop was added.
+
+### Removed
+- The sentence in the build rules saying the full suite runs after the session only at medium or high risk, replaced by the list of what Loki runs.
+- The sentence in the fix brief saying each sample starts with the command that reruns it, which was not true for a failed scan.
+- The second sentence of the note for lines that failed twice, now covered by the hand-back text.
+
 ## v13.69.1 - Finished work says it is finished
 
 ### Fixed
