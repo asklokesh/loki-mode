@@ -40,6 +40,7 @@ interface Case { name: string; valid: boolean; exit: number; shows: string; body
 const cases: Case[] = [
   { name: "run-verified", valid: true, exit: 0, shows: "the receipt of a run whose outcome is VERIFIED", body: goodEnvelope },
   { name: "run-already-satisfied", valid: true, exit: 0, shows: "the receipt of a run that found the work already done", body: envelope(receipt({ verdict: "ALREADY_SATISFIED" })) },
+  { name: "isolation-wall", valid: true, exit: 0, shows: "a receipt whose isolation names the wall and says DNS was not checked", body: envelope(receipt({ isolation: { tier: "container (docker loki-session)", asked: "off", wall: "runsc", dns: "not checked" } })) },
   { name: "unknown-field", valid: true, exit: 0, shows: "a receipt with a field this version of the specification does not name: it is covered by the hash and is not an error", body: envelope(receipt({ a_later_field: { value: 1 } })) },
   { name: "outcome-not-proven", valid: false, exit: 4, shows: "an intact receipt of a run that ended NOT_PROVEN", body: envelope(receipt({ verdict: "NOT_PROVEN", label_definition_version: 1 })) },
   { name: "outcome-partial", valid: false, exit: 4, shows: "an intact receipt sealed before label definition version 1, with the word that version retired", body: envelope(receipt({ verdict: "PARTIAL" })) },

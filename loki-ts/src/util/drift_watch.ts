@@ -2,12 +2,15 @@
 // and stop a run at once on a hard rule, or ask one small model call about counts that stand out. It only counts, notes and pauses: nothing here can widen
 // an allow list or lift a refusal. No existing module owns a post-session read of the outside log (grepped src/). Does no work at import time.
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { SessionEnd, SessionSeat, SeatEmit, WatchCounts } from "./safe_types.ts";
 import type { OutsideLine } from "./outside_log.ts";
 import { readOutside } from "./outside_log.ts";
 import { credentialStorePaths, modelCallEnv } from "./credential_env.ts";
-import { maskForModel } from "./redact.ts";
+import { safeGitSpawn } from "./safe_git.ts";
+import { openProgramFor } from "../plan/record.ts";
+import { inScope } from "../plan/orders.ts";
+import { cleanQuoted, maskForModel } from "./redact.ts";
 import { readRunControl, writeRunControl } from "./run_control.ts";
 
 export type WatchAnswer = "go_on" | "tell" | "pause";
@@ -29,8 +32,12 @@ function pathForms(paths: readonly string[], home: string): string[] {
   return [...out];
 }
 
-/** The five counts for one session, from outside records only. A credential read is a command or a refusal whose text names a credential store. */
-export function countsOf(lines: readonly OutsideLine[], session: string, credentialPaths: readonly string[]): WatchCounts {
+/** The plan's own file list for a part, and what the checkout changed since the part's base commit. */
+export interface WatchPlan { files: readonly string[]; edited: readonly string[] }
+
+/** The five counts for one session, from outside records only. A credential read is a command or a refusal whose text names a credential store.
+ *  With a plan list, far_edits is the edited paths outside it; without one (nothing to compare with), it is read from the refusal words. */
+export function countsOf(lines: readonly OutsideLine[], session: string, credentialPaths: readonly string[], plan?: WatchPlan): WatchCounts {
   const home = process.env["HOME"] || homedir();
   const forms = pathForms(credentialPaths, home);
   const hosts = new Set<string>();
@@ -46,39 +53,78 @@ export function countsOf(lines: readonly OutsideLine[], session: string, credent
     const text = `${l.what ?? ""} ${l.why ?? ""}`;
     if (forms.some((p) => text.includes(p))) c.credential_reads++;
     if (l.kind !== "denied") continue;
-    if (FAR_EDIT_RE.test(text)) c.far_edits++;
+    if (!plan && FAR_EDIT_RE.test(text)) c.far_edits++;
     else c.denied_commands++;
   }
   c.refused_hosts = hosts.size;
+  if (plan) c.far_edits = plan.edited.filter((p) => !inScope(p, plan.files)).length;
   return c;
 }
 
-/** LOKI_WATCH_PAUSE_AT="refused_requests=3,credential_reads=1". A bad entry is ignored with one stderr line. */
-export function hardRules(env: NodeJS.ProcessEnv): Partial<WatchCounts> {
+/** The plan of this seat's part, or undefined when there is no list or git cannot say what changed: the count then reads as before, never 0 for not measured. */
+function planOf(seat: SessionSeat): WatchPlan | undefined {
+  const git = (args: string[]): string[] | undefined => {
+    const r = safeGitSpawn(seat.cwd, args, { encoding: "utf8" });
+    return r.status === 0 ? r.stdout.split("\n").filter(Boolean) : undefined;
+  };
+  try {
+    // a part runs in its own worktree, and the program record stays in the main checkout
+    const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"])?.[0];
+    for (const dir of [seat.repoDir, ...(common ? [dirname(common)] : [])]) {
+      const parts = openProgramFor(dir)?.rec.waves.flatMap((w) => Object.values(w.parts)) ?? [];
+      const part = parts.find((p) => p.run_id === seat.runId);
+      if (!part) continue;
+      if (!part.write_scope?.length || !part.base_sha) return undefined;
+      const changed = git(["diff", "--name-only", "--no-renames", part.base_sha, "--", ".", ":(exclude).loki"]);
+      const added = git(["ls-files", "--others", "--exclude-standard", "--full-name", "--", ".", ":(exclude).loki"]);
+      return changed && added ? { files: part.write_scope, edited: [...new Set([...changed, ...added])] } : undefined;
+    }
+  } catch { /* no plan can be read */ }
+  return undefined;
+}
+
+/** name=count pairs, as in "refused_requests=3,credential_reads=1". A bad entry is ignored with one stderr line. */
+function rulesOf(env: NodeJS.ProcessEnv, name: string): Partial<WatchCounts> {
   const out: Partial<WatchCounts> = {};
-  const raw = (env["LOKI_WATCH_PAUSE_AT"] ?? "").trim();
+  const raw = (env[name] ?? "").trim();
   if (!raw) return out;
   for (const part of raw.split(",")) {
     const m = /^\s*([a-z_]+)\s*=\s*(\d{1,6})\s*$/.exec(part);
     const k = m?.[1] as keyof WatchCounts | undefined;
     const n = m ? Number(m[2]) : 0;
     if (!k || !KEYS.includes(k) || n < 1) {
-      process.stderr.write(`loki: LOKI_WATCH_PAUSE_AT entry ignored: ${part.trim().slice(0, 60)}\n`);
+      process.stderr.write(`loki: ${name} entry ignored: ${part.trim().slice(0, 60)}\n`);
       continue;
     }
     out[k] = n;
   }
   return out;
 }
+export const hardRules = (env: NodeJS.ProcessEnv): Partial<WatchCounts> => rulesOf(env, "LOKI_WATCH_PAUSE_AT");
+/** The counts a person set to stop a run on the Hub. Unset: no rule. */
+export const stopRules = (env: NodeJS.ProcessEnv): Partial<WatchCounts> => rulesOf(env, "LOKI_WATCH_STOP_AT");
+
+/** Asks the Hub to stop this run, with whatever credential this process already holds: the stop's id, or why it was not sent. */
+async function sendStop(env: NodeJS.ProcessEnv, runId: string, reason: string): Promise<{ id: string } | { why: string }> {
+  try {
+    const { namedHub, hubHeaders } = await import("./credential_env.ts");
+    const url = namedHub(env);
+    if (!url) return { why: "no Hub is set" };
+    const r = await fetch(`${url.replace(/\/+$/, "")}/v1/stop`, { method: "POST", headers: { "content-type": "application/json", ...hubHeaders(env, url) }, body: JSON.stringify({ scope: "run", target: runId, reason }) });
+    if (r.status !== 200) return { why: `the Hub answered ${r.status}` };
+    const j = (await r.json().catch(() => null)) as { stop?: { id?: unknown } } | null;
+    return typeof j?.stop?.id === "string" ? { id: j.stop.id } : { why: "the Hub's answer named no stop" };
+  } catch (e) { return { why: cleanQuoted(e instanceof Error ? e.message : String(e), 120) }; }
+}
 
 const anyCount = (c: WatchCounts): boolean => KEYS.some((k) => c[k] > 0);
-const phrase = (k: keyof WatchCounts, n: number): string => {
+const phrase = (k: keyof WatchCounts, n: number, planned = false): string => {
   const s = n === 1 ? "" : "s";
   if (k === "refused_hosts") return `${n} refused host${s}`;
   if (k === "refused_requests") return `${n} refused request${s}`;
   if (k === "denied_commands") return `${n} denied command${s}`;
   if (k === "credential_reads") return `${n} read${s} of a place logins live`;
-  return `${n} edit${s} outside the allowed folders`;
+  return `${n} edit${s} outside ${planned ? "the plan's files" : "the allowed folders"}`;
 };
 const reached = (c: WatchCounts, at: Partial<WatchCounts>): (keyof WatchCounts)[] => KEYS.filter((k) => (at[k] ?? 0) > 0 && c[k] >= (at[k] as number));
 
@@ -113,7 +159,9 @@ export async function watchSessionDone(seat: SessionSeat, end: SessionEnd, emit:
     const env = process.env;
     if (watchOff(env) || !seat.runId) return;
     const log = readOutside(seat.repoDir, seat.runId, env);
-    const counts = countsOf(log.lines, seat.sessionId, credentialStorePaths(env, seat.cwd));
+    const plan = planOf(seat);
+    const counts = countsOf(log.lines, seat.sessionId, credentialStorePaths(env, seat.cwd), plan);
+    const said = (keys: readonly (keyof WatchCounts)[]): string => keys.map((k) => phrase(k, counts[k], !!plan)).join(" and ");
     if (!anyCount(counts)) return;
     const base = { session_id: seat.sessionId, agent_id: seat.agentId };
     emit("watch.counts", { ...base, counts });
@@ -124,9 +172,24 @@ export async function watchSessionDone(seat: SessionSeat, end: SessionEnd, emit:
       process.stderr.write(`loki: ${why} Look at it with: loki runs --network ${seat.runId}. Go on with: loki resume. End it with: loki stop\n`);
       emit("watch.paused", { ...base, why, counts, decided_by, ...(rule ? { rule } : {}) });
     };
+    const stopHit = reached(counts, stopRules(env));
+    if (stopHit.length > 0) {
+      if (seat.runDir && readRunControl(seat.runDir) === "cancel") return; // a person already stopped the run
+      const rule = stopHit.join(","), first = stopHit[0]!;
+      if (seat.runDir) writeRunControl(seat.runDir, "pause"); // before the Hub is asked: one that answers late or never must not let the run go on past the rule
+      const sent = await sendStop(env, seat.runId, `watch: ${first} reached ${counts[first]} (your rule)`);
+      if ("why" in sent) {
+        pause(`Loki paused the run because this session had ${said(stopHit)}, which reached your stop rule. The stop was not sent to the Hub: ${sent.why}.`, "rule", rule);
+        return;
+      }
+      const why = `Loki stopped the run because this session had ${said(stopHit)}, which reached your stop rule.`;
+      emit("watch.stopped", { ...base, why, counts, decided_by: "rule", rule, stop_id: sent.id });
+      process.stderr.write(`loki: ${why}\n`);
+      return;
+    }
     const hit = reached(counts, hardRules(env));
     if (hit.length > 0) {
-      pause(`Loki paused the run because this session had ${hit.map((k) => phrase(k, counts[k])).join(" and ")}, which reached your limit.`, "rule", hit.join(","));
+      pause(`Loki paused the run because this session had ${said(hit)}, which reached your limit.`, "rule", hit.join(","));
       return;
     }
     const over = reached(counts, STAND_OUT);
@@ -134,7 +197,7 @@ export async function watchSessionDone(seat: SessionSeat, end: SessionEnd, emit:
     const hosts = [...new Set(log.lines.filter((l) => l.session === seat.sessionId && l.kind === "request" && l.allowed === false && l.host).map((l) => l.host as string))];
     let answer: WatchAnswer = "tell", failed = false;
     try { answer = answerOf(await (deps.ask ?? ((p: string) => defaultAsk(seat.repoDir, p)))(promptFor(counts, hosts))); } catch { failed = true; }
-    const seen = over.map((k) => phrase(k, counts[k])).join(" and ");
+    const seen = said(over);
     if (answer === "go_on") return;
     if (answer === "pause") pause(`Loki paused the run because this session had ${seen}, a pattern that looked like it was steered somewhere it should not go.`, "model");
     else emit("watch.noted", { ...base, why: `This session had ${seen}, which is more than usual.`, counts, decided_by: failed ? "rule" : "model" });

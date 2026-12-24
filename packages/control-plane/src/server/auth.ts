@@ -527,7 +527,7 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     if (o.token && !o.ownerOff && tokenMatches(header, o.token)) return owner;
     const bearer = /^Bearer (.+)$/i.exec(header ?? "")?.[1] ?? "", at = o.now?.() ?? new Date();
     if (bearer.startsWith(BROWSER_PREFIX)) return (!o.ownerOff || o.secure?.(c)) && browserLive(o.db, bearer, !o.ownerOff && peerIsLoopback(c), at) ? { ...owner, browser: BROWSER_RE.exec(bearer)![1]! } : null;
-    return runActorOf(bearer, ownerSha, at) ?? agentActorOf(bearer, ownerSha, at) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at) : null);
+    return runActorOf(bearer, ownerSha, at) ?? agentActorOf(bearer, ownerSha, at, o.db.$client) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at) : null);
   };
   return async (c, next) => {
     const actor = actorOf(c.req.header("authorization"), c);

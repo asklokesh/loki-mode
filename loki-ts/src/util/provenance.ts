@@ -7,7 +7,7 @@ import { agentSeated } from "./agent_identity.ts";
 import { outsideRoot } from "./safe_types.ts";
 
 export type ProvLine =
-  | { k: "made"; ts: string; item: string /* "fact:<id>" | "lesson:<id>" | "note:<id>" */; run: string; agent: string | null; outside: string[] /* links of the outside texts the run had read, never the text */; state: "ok" | "unproven" }
+  | { k: "made"; ts: string; item: string /* "fact:<id>" (a checked fact), "lesson:<id>" (a note a person agreed to) or "note:<path>" (a session's note) */; run: string; agent: string | null; outside: string[] /* links of the outside texts the run had read, never the text */; state: "ok" | "unproven" }
   | { k: "confirmed"; ts: string; item: string; by: string /* "check:<name>" | "person:<label>" */ }
   | { k: "used"; ts: string; run: string; items: string[] }
   | { k: "distrust"; ts: string; run: string; by: string; why: string };
@@ -102,6 +102,15 @@ export function standingOf(repoDir: string, env: NodeJS.ProcessEnv = process.env
     run: (id) => (bad.has(id) ? "not_trusted" : "trusted"),
   };
 }
+
+/** The items this run was given that have been withdrawn since. A note for a person: nothing that sets a label reads it. */
+export function usedWithdrawn(repoDir: string, run: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const used = new Set(readLedger(repoDir, env).flatMap((l) => (l.k === "used" && l.run === run ? l.items : [])));
+  if (used.size === 0) return [];
+  const standing = standingOf(repoDir, env);
+  return [...used].filter((x) => standing.item(x) === "withdrawn");
+}
+export const withdrawnNote = (n: number): string | null => (n > 0 ? `Note: this run used ${n} items that were later withdrawn.` : null);
 
 /** `loki undo --distrust <run> [--why "<text>"] [--json]` */
 export async function runDistrust(args: string[]): Promise<number> {

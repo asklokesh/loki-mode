@@ -2722,7 +2722,7 @@ const strip = (d: Record<string, unknown>) => { const { elapsed_s: _e, ...rest }
 out.push(`quiet:${hb(q).every((d) => !("running" in d))}:${strip(hb(q)[0]!)}`);
 out.push(`frames:${hb(f).some((d) => (d["running"] as { tool?: string; what?: string } | undefined)?.tool === "Bash" && (d["running"] as { what?: string }).what === "npm test")}`);
 out.push(`stall:${q.res.killed}/${f.res.killed}:${stall(q).join(",")}/${stall(f).join(",")}:${q.res.durationS < 3.5}/${f.res.durationS < 3.5}`);
-out.push(`cmds:${JSON.stringify(f.ev.filter((e) => e.type === "session.commands").map((e) => e.data["commands"]))}:${q.ev.some((e) => e.type === "session.commands")}`);
+out.push(`cmds:${JSON.stringify(f.ev.filter((e) => e.type === "session.commands").map((e) => e.data["commands"]))}:${q.ev.filter((e) => e.type === "session.commands").map((e) => e.data["total"]).join()}`);
 console.log(out.join("|"));' 2>&1)"
 IFS='|' read -r -a RM5A <<<"$RM5P"; IFS='|' read -r -a RM5B <<<"$RM5S"
 [ "${RM5A[0]}" = "Bash/true/npm test with [REDACTED:ANTHROPIC_KEY] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx none Bash/false/-" ] \
@@ -2737,7 +2737,7 @@ IFS='|' read -r -a RM5A <<<"$RM5P"; IFS='|' read -r -a RM5B <<<"$RM5S"
 [ "${RM5B[0]}" = 'quiet:true:{"waiting_on":"implement","diff":{"files":0,"insertions":0,"deletions":0},"progress":"progressing"}' ] && [ "${RM5B[1]}" = "frames:true" ] \
     && ok "RM5: a session with no frame emits today's heartbeat (no running key); one with a fresh frame emits running with tool and what" || bad "RM5 heartbeat gave: ${RM5B[0]} ${RM5B[1]}"
 [ "${RM5B[2]}" = "stall:true/true:1/1:true/true" ] && ok "RM5: the stall flag and the silence stop fire at the same second with and without frames (a running tool never counts as output)" || bad "RM5 stall gave: ${RM5B[2]}"
-[ "${RM5B[3]}" = 'cmds:[[{"tool":"Bash","seconds":120,"what":"npm test"}]]:false' ] && ok "RM5: the session records its longest commands once at its end, and none when it ran no command" || bad "RM5 commands event gave: ${RM5B[3]}"
+[ "${RM5B[3]}" = 'cmds:[[{"tool":"Bash","seconds":120,"what":"npm test"}]]:0' ] && ok "RM5: the session records its longest commands once at its end, and a total of 0 when it ran no command" || bad "RM5 commands event gave: ${RM5B[3]}"
 # A command that runs is not a stall. Edits that turn these red: watchdog.ts tick, drop the `working` return (first row); set lastChange = t under `working` (second row);
 # session.ts, stop passing `running !== null && treeOn && !idleFresh()` to tick (third row).
 WRK="$(cd "$ROOT/loki-ts" && bun -e '

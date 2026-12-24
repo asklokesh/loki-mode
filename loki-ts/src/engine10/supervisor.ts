@@ -38,6 +38,7 @@ import { multiAgentLine, resolveModel, sessionExecutor } from "./session.ts";
 import { cleanTreeId, failedCheckNames, recordFingerprints } from "../util/failure_memory.ts";
 import { modelDowngrades } from "../runner/model_downgrades.ts";
 import { runIdentity } from "../util/run_identity.ts";
+import { usedWithdrawn, withdrawnNote } from "../util/provenance.ts";
 import type { PrContext } from "./stages/pr.ts";
 import { LABEL_DEFINITION_VERSION, PR_STAGE_EVENTS, type EventEnvelope, type PushEnv, type PushRefusal, type StageName, type Verdict, type WorkStepData, backstopS, BACKSTOP_GRACE_S, budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, hangSilenceS, issueRunBrief, proveByRunningOn, STAGE_BUDGETS, WORK_ROAD_ENV } from "./types.ts";
 import { baseLine, finishRunBranch, prBasePlan, worktreeCommand } from "../util/base_guard.ts";
@@ -414,7 +415,7 @@ export function isolationMode(flag: string | null, env: NodeJS.ProcessEnv = proc
 /** The tier of a run on `provider`; the default session image is built when it is all that is missing (or is another Loki's). */
 async function readyTier(provider: string): Promise<import("../runner/providers.ts").TierLine> {
   const t = await builtTier(provider), box = await import("../runner/box/open.ts");
-  const no = t.refuse ? null : box.isolationRefusal(t.tier.startsWith("container") ? "container" : "none", box.requiredIsolation(process.env));
+  const no = t.refuse ? null : box.isolationRefusal(t.tier.startsWith("container") ? box.wallLevel(process.env) : "none", box.requiredIsolation(process.env));
   return no ? { ...t, refuse: no } : t;
 }
 async function builtTier(provider: string): Promise<import("../runner/providers.ts").TierLine> {
@@ -630,7 +631,7 @@ async function sayEnd(o: { repoDir: string; runId: string; json: boolean; sinceM
   const receipt = readReceiptJson(join(runDir, "receipt.json"));
   const head = await (await import("../util/sealed_head.ts")).mergeHeadOf(o.repoDir, o.runId, runHead(o.repoDir, o.runId));
   if (o.json) process.stdout.write(`${JSON.stringify({ ok: EXIT[outcome] === 0, outcome, stop: o.stop ?? null, run_id: o.runId, receipt_sha256: tampered ? null : sealed?.["receipt_sha256"] ?? null, isolation: started["isolation"] ?? null, result: r })}\n`);
-  else process.stdout.write(`${endOfRun(r, { draft, cost: [cost, quotedLine(quoteOf(events))].filter(Boolean).join(", "), models: modelsLineOf(events), kept: keptLines(events), more: [more, longestPartLine(events)].filter(Boolean).join("; ") || null, unsigned: unsignedNote(receipt), numbers: tampered ? null : receiptNumbers(receipt), merge: mergeLine(r, head, draft), dashboard: await dashboardLink(o.repoDir, o.runId) }).join("\n")}\n`);
+  else process.stdout.write(`${endOfRun(r, { draft, note: withdrawnNote(usedWithdrawn(o.repoDir, o.runId).length), cost: [cost, quotedLine(quoteOf(events))].filter(Boolean).join(", "), models: modelsLineOf(events), kept: keptLines(events), more: [more, longestPartLine(events)].filter(Boolean).join("; ") || null, unsigned: unsignedNote(receipt), numbers: tampered ? null : receiptNumbers(receipt), merge: mergeLine(r, head, draft), dashboard: await dashboardLink(o.repoDir, o.runId) }).join("\n")}\n`);
   const first = firstLabelLine(r.label); // #923: also kept under --json, where nothing is printed
   if (first && !o.json) process.stdout.write(`${first}\n`);
   return exitCodeOf(outcome);

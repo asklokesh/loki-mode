@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 102 are the settings Loki supports. The code reads 1237 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 103 are the settings Loki supports. The code reads 1238 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -49,14 +49,14 @@ These 102 are the settings Loki supports. The code reads 1237 `LOKI_` names in a
 | `LOKI_ISOLATION` | `--isolation` | worktree, with Claude Code on this machine and any other agent in containers | Where a run works (worktree or checkout) and where its sessions and checks run (container or host), one or both, as worktree,container. none is checkout,host. |
 | `LOKI_BOX_DRIVER` | - | host: LOKI_ISOLATION decides as before | Where a run's sessions run. container: each session runs in a box made through the container driver, with an end time, and its work comes back as a bundle. kubernetes: the stop and loki doctor use it; sessions stay where they are until a cluster box has its own gate. Naming host in LOKI_ISOLATION wins. One of: host, container, kubernetes. |
 | `LOKI_INSTALL_ID` | - | made once and kept in ~/.loki/install-id | The name this install puts on every box it makes, so a stop reaches only its own. |
-| `LOKI_BOX_REQUIRE_ISOLATION` | - | no level is required | The weakest wall a run's sessions may have; a run that would have a weaker one is refused with one line. Sessions run on this machine (none) or in a container today, so a level above container refuses every run. One of: none, container, user-space-kernel, microvm, vm. |
+| `LOKI_BOX_REQUIRE_ISOLATION` | - | no level is required | The weakest wall a run's sessions may have; a run that would have a weaker one is refused with one line. Sessions run on this machine (none) or in a container. A level above container needs LOKI_BOX_DRIVER=container and a runtime that gives it in LOKI_BOX_RUNTIME_CLASS; any other run is refused. One of: none, container, user-space-kernel, microvm, vm. |
 | `LOKI_CHECKPOINT_STORE` | - | checkpoints stay on this machine | Where a run's checkpoints are kept off this machine: a folder (an absolute path, for example a mounted volume) or s3://bucket/prefix. A checkpoint is scanned for secrets first; one with a secret stays on this machine. |
 | `LOKI_ENV_STORE` | - | ~/.loki/envs | The folder where saved set-up environments are kept. |
 | `LOKI_PREVIEW_PORT` | - | a free port | The port a preview of an app listens on. |
 | `LOKI_CHECKPOINT_S3_ENDPOINT` | - | the store's default address | The address of an S3-style store that is not AWS. |
 | `LOKI_BOX_END_MINUTES` | - | 15 | Minutes a box lives before it ends by itself. A session's box is renewed while Loki watches it. |
 | `LOKI_BOX_NAMESPACE` | - | the pod's own namespace | The Kubernetes namespace boxes are made in. |
-| `LOKI_BOX_RUNTIME_CLASS` | - | none: a box has the container level | The Kubernetes runtime class a box uses, which sets its wall. With LOKI_BOX_DRIVER=container, the name of the Docker or Podman runtime (runsc, kata-runtime). |
+| `LOKI_BOX_RUNTIME_CLASS` | - | none: a box has the container level | The Kubernetes runtime class a box uses, which sets its wall. With LOKI_BOX_DRIVER=container, the name of the Docker or Podman runtime (runsc, kata-runtime); the wall a run requires is checked against it at the start. |
 | `LOKI_BOX_NODE_SELECTOR` | - | none | A JSON object of node labels a box must land on. |
 | `LOKI_BOX_TOLERATIONS` | - | none | A JSON list of taints a box tolerates. |
 | `LOKI_BOX_SANDBOX_API` | - | agents.x-k8s.io/v1beta1 | The group and version of the sandbox object on your cluster. |
@@ -87,6 +87,7 @@ These 102 are the settings Loki supports. The code reads 1237 `LOKI_` names in a
 | `LOKI_TRACE_HEADERS` | - | none | Headers sent with each trace request, as name=value pairs separated by commas. `OTEL_EXPORTER_OTLP_HEADERS` is read when this is unset. Both are treated as secrets: kept out of every session. |
 | `LOKI_WATCH` | - | on: a session's counts are read after it ends | Set to 0 to stop the watch that counts refused hosts, denied commands and credential reads for each session. |
 | `LOKI_WATCH_PAUSE_AT` | - | no hard rule | Pause a run when a count reaches a value, as name=count pairs separated by commas, for example refused_requests=3,credential_reads=1. |
+| `LOKI_WATCH_STOP_AT` | - | no stop rule | Stop a run on the Hub when a count reaches a value, as name=count pairs separated by commas, for example far_edits=5,credential_reads=1. With no Hub, or when the Hub refuses, the run pauses. |
 
 ## Models and providers
 

@@ -32,9 +32,10 @@ export function verifySlackSignature(secret: string, timestamp: string, body: st
   const got = Buffer.from(signature);
   return got.length === want.length && timingSafeEqual(got, want);
 }
-/** `<@U123> fix owner/repo#12` -> `fix owner/repo#12`; null when nothing is left after removing mentions. */
+const SLACK_MARK_RE = /<[@#!][^>]*>/g;
+/** `<@U123> <!here> <#C1|dev> fix owner/repo#12` -> `fix owner/repo#12`; null when nothing is left after removing the marks. */
 export function parseMention(text: string): string | null {
-  const t = (text ?? "").replace(/<@[A-Z0-9]+(\|[^>]*)?>/g, " ").replace(/<(https?:[^|>]+)(\|[^>]*)?>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+  const t = (text ?? "").replace(SLACK_MARK_RE, " ").replace(/<(https?:[^|>]+)(\|[^>]*)?>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
   return t === "" ? null : t;
 }
 

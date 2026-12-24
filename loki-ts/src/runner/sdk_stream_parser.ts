@@ -327,7 +327,7 @@ export async function consumeSdkStream(
   const taskKind = new Map<string, "shell" | "ambient" | "nested">(); // NESTED: task_id -> what its task_started said it is
   const saveRunning = (): void => {
     try {
-      const commands = [...cmds.values()].sort((a, b) => b.seconds - a.seconds).slice(0, 5), tmp = `${runFile}.tmp`;
+      const commands = [...cmds.values()].sort((a, b) => b.seconds - a.seconds), tmp = `${runFile}.tmp`;
       mkdirSync(dirname(runFile), { recursive: true });
       writeFileSync(tmp, JSON.stringify({ ...(runNow ? { running: { tool: runNow.tool, elapsed_s: runNow.elapsed_s, at: runNow.at, ...(runNow.what ? { what: runNow.what } : {}) } } : {}), commands, ...(nested ? { nested } : {}) }));
       renameSync(tmp, runFile);

@@ -14,7 +14,7 @@ let bad = 0;
 const check = (name: string, cond: boolean, why = "") => { if (cond) console.log(`ok ${name}`); else { bad++; console.log(`bad ${name}${why ? `: ${why}` : ""}`); } };
 
 const sqlite = new Database(":memory:");
-sqlite.exec("create table orgs (id text primary key, owner integer); create table runs (source_id text, run_id text, org_id text, started_at text); create table queue_items (id text, org_id text);");
+sqlite.exec("create table orgs (id text primary key, owner integer); create table runs (source_id text, run_id text, org_id text, started_at text, goal_id text); create table stops (id text, kind text, target text, org_id text, reason text, stopped_by text, stopped_at text, reached text, lifted_at text, lifted_by text); create table queue_items (id text, org_id text);");
 sqlite.exec("create table actions (id integer primary key autoincrement, ts text, actor text, kind text, target text, result text, detail text, org_id text)");
 sqlite.exec("CREATE TABLE `grants` (`id` text PRIMARY KEY NOT NULL, `org_id` text, `goal` text NOT NULL, `actions` text NOT NULL, `repos` text NOT NULL, `targets` text NOT NULL, `until` text NOT NULL, `limit_count` integer NOT NULL, `limit_usd` real, `used_count` integer DEFAULT 0 NOT NULL, `used_usd` real DEFAULT 0 NOT NULL, `given_by` text NOT NULL, `given_at` text NOT NULL, `taken_back_at` text, `taken_back_by` text)");
 sqlite.exec("insert into queue_items values ('abc', 'o1'), ('xyz', 'o2')"); // a run token carries its queue item, and the item its organisation
@@ -140,6 +140,56 @@ check("the pull request gate sets LOKI_GOAL_ID", (await Bun.file(join(ROOT, "lok
   check("a taken back row is left out", (await hosts()).length === 0);
   const listed = async (who: string) => (await call("GET", "/v1/grants", undefined, who)).j["grants"] as any[];
   check("a person held to other repositories sees and takes back none of these", (await listed("user")).length > 0 && (await listed("held")).length === 0 && (await call("POST", `/v1/grants/${(await listed("user"))[0].id}/take-back`, undefined, "held")).status === 404);
+}
+
+// elm: the ask, asked once, and the answer that widens it
+{
+  const ask = { goal: "ga", action: "deploy.preview", repo: "acme/app", environment: "preview", run: "r1" };
+  const give = (patch: object, who = "owner") => call("POST", "/v1/grants", { goal: "ga", actions: ["deploy.preview"], repos: ["acme/app"], targets: [], until: soon, limit: 5, ...patch }, who);
+  const rows = () => sqlite.query("select detail d from actions where kind = 'grant.asked' and target = 'ga'").all() as { d: string }[];
+  const asked = async () => (await call("GET", "/v1/grants?goal=ga")).j["asked"] as any[];
+  // Plant: the question written before the goal has any grant; its caller goes on by its own policy, so there is nothing to answer.
+  check("a goal nobody set limits for leaves no question", (await call("POST", "/v1/grants/check", { ...ask, target: "web" })).j["code"] === "no_grants" && rows().length === 0 && (await asked()).length === 0);
+  await give({ actions: ["pr.open"] });
+  await call("POST", "/v1/grants/check", { ...ask, target: "web" });
+  await call("POST", "/v1/grants/check", { ...ask, target: "web" });
+  check("a refused check leaves one grant.asked row, and a second refusal adds none", rows().length === 1 && (await asked()).length === 1);
+  await call("POST", "/v1/grants/check", { ...ask, target: `ghp_${"a".repeat(36)}` });
+  check("the asked row is masked", rows().length === 2 && rows().every((r) => !r.d.includes("a".repeat(36))));
+  check("an unknown widen is 400", (await give({ widen: "forever" })).status === 400);
+  check("widen this_repository with two repos is 400", (await give({ widen: "this_repository", repos: ["acme/app", "acme/other"] })).status === 400);
+  check("a package target without ecosystem: is 400", (await give({ widen: "this_act", actions: ["package.add"], targets: ["left-pad"] })).status === 400);
+  check("a run token cannot give with widen", (await give({ widen: "this_goal" }, "run:abc")).j["code"] === "person_only");
+  const one = await give({ widen: "this_act", targets: ["web"] });
+  check("widen this_act stores limit 1 and the one target", one.j["grant"]?.limit === 1 && one.j["grant"]?.targets?.join() === "web");
+  check("asked is gone once a grant covers it", !(await asked()).some((q) => q.target === "web"));
+  await give({ widen: "this_goal" });
+  await call("POST", "/v1/grants/check", { ...ask, target: "web" });
+  await call("POST", "/v1/grants/check", { ...ask, target: "docs" });
+  check("two targets of one run count two uses", (sqlite.query("select sum(used_count) n from grants where goal = 'ga'").get() as any).n === 2);
+  // Plant: askedFor hiding a question because a grant whose uses are spent would have covered it.
+  await give({ goal: "gs", widen: "this_act", targets: ["web"] });
+  await Bun.sleep(5);
+  const spent = async (run: string) => (await call("POST", "/v1/grants/check", { ...ask, goal: "gs", target: "web", run })).j["allowed"];
+  const openNow = async () => ((await call("GET", "/v1/grants?goal=gs")).j["asked"] as any[]).length;
+  check("a second run after only this once is asked about again, once", (await spent("r1")) === true && (await spent("r2")) === false && (await spent("r2")) === false && (await openNow()) === 1);
+  await Bun.sleep(5);
+  await give({ goal: "gs", widen: "this_act", targets: ["web"] });
+  check("the new answer ends the new question", (await openNow()) === 0 && (await spent("r2")) === true);
+  check("only this once for a pull request keeps no target", (await give({ goal: "gt", widen: "this_act", actions: ["pr.open"], targets: ["main"] })).j["grant"]?.targets?.length === 0);
+  // Plant: the check route not asking for open stops.
+  await give({ goal: "gz", widen: "this_goal" });
+  const halted = async (goal: string, run: string) => (await call("POST", "/v1/grants/check", { ...ask, goal, target: "web", run })).j;
+  sqlite.exec("insert into runs (source_id, run_id, goal_id) values ('s', 'rz', 'gz')");
+  sqlite.exec("insert into stops (id, kind, target, stopped_at) values ('st1', 'goal', 'gz', '2026-12-24T00:00:00Z')");
+  const no = await halted("gz", "rz");
+  check("a stopped goal gets no leave, whatever was given, and no code to go on by", no["allowed"] === false && no["code"] === undefined && /stopped/.test(no["why"]));
+  sqlite.exec("update stops set lifted_at = '2026-12-24T00:01:00Z'");
+  check("after the lift the leave counts again", (await halted("gz", "rz"))["allowed"] === true);
+  const old = (await give({ goal: "gp", actions: ["pr.open"], limit: 1 })).j["grant"].id as string;
+  sqlite.query("insert into actions (kind, target, detail) values ('grant.used', ?, 'pr.open; acme/app; run r7; agent -')").run(old);
+  sqlite.query("update grants set used_count = 1 where id = ?").run(old);
+  check("pr.open detail is unchanged", (await call("POST", "/v1/grants/check", { goal: "gp", action: "pr.open", repo: "acme/app", run: "r7" })).j["allowed"] === true);
 }
 
 process.exit(bad ? 1 : 0);

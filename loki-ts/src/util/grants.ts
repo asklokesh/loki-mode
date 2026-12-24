@@ -4,6 +4,9 @@
 export const GRANT_ACTION_RE = /^(pr\.open|deploy\.preview|package\.add)$/;
 export interface Grant { id: string; org_id: string | null; goal: string; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd: number | null; used: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null; /** a host row's reason; null when it is gone */ why?: string | null }
 export interface Act { goal: string; action: string; repo: string; target?: string | null; environment?: string | null; usd?: number; run?: string; agent?: string }
+/** How far an answer to an ask reaches. */
+export type Widen = "this_act" | "this_repository" | "this_goal";
+export const PACKAGE_TARGET_RE = /^[a-z0-9]+:[@A-Za-z0-9._\/-]{1,200}$/;
 export type GrantAnswer = { allowed: true; grant: string } | { allowed: false; why: string; ask: string; code?: "no_hub" | "no_grants" };
 
 const NEVER: [RegExp, string][] = [
@@ -52,7 +55,17 @@ export async function hubBase(env: NodeJS.ProcessEnv): Promise<string | null> {
     return (await discoverControlUrl(env))?.replace(/\/+$/, "") ?? null;
   } catch { return null; }
 }
-const noAnswer = (a: Act, why: string, code?: "no_hub" | "no_grants"): GrantAnswer => ({ allowed: false, why, ask: `Loki wants to ${a.action} for goal ${a.goal} and has no grant to do it (${why}). Give one with loki control grants give, or open it yourself.`, ...(code ? { code } : {}) });
+/** What the act is, in words a person reads. */
+export function actWords(a: Pick<Act, "action" | "repo" | "target">): string {
+  const inRepo = a.repo ? ` in ${a.repo}` : "";
+  if (a.action === "pr.open") return `open a pull request${inRepo}`;
+  if (a.action === "deploy.preview") return `deploy a preview${a.repo ? ` of ${a.repo}` : ""}${a.target ? ` (target ${a.target})` : ""}`;
+  if (a.action === "package.add") return `add ${a.target ? `the package ${a.target}` : "a package"}${a.repo ? ` to ${a.repo}` : ""}`;
+  return `${a.action || "do something"}${inRepo}`;
+}
+/** The one sentence a refused act asks a person with. */
+export const askWords = (a: Pick<Act, "goal" | "action" | "repo" | "target">, why: string): string => `Loki wants to ${actWords(a)} for goal ${a.goal || "(none)"} and has no leave to (${why}). Answer it on the goal's page in the Hub, or with loki control grants give.`;
+const noAnswer = (a: Act, why: string, code?: "no_hub" | "no_grants"): GrantAnswer => ({ allowed: false, why, ask: askWords(a, why), ...(code ? { code } : {}) });
 
 /** Asks the Hub's check route, once. No Hub, or any error: not allowed. code says when there was nothing to ask: no Hub (or one too old to keep grants), or a
  *  goal nobody gave a grant. A Hub that is there and does not answer has no code, so a grant that was taken back is never passed over because it was slow. */

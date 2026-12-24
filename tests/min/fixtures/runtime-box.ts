@@ -21,7 +21,7 @@ const { BOX_LABEL, boxIdFor, installId, labelArgs, labelMap } = await import(src
 const { JOB_DIR, jobStart, parseJobStatus } = await import(src("runner/box/jobs.ts"));
 const { sweep, stopBoxes } = await import(src("runner/box/sweep.ts"));
 const { BoxError } = await import(src("runner/box/types.ts"));
-const { isolationRefusal, boxDriverName, requiredIsolation } = await import(src("runner/box/open.ts")).catch(() => ({} as Record<string, never>));
+const { isolationRefusal, boxDriverName, requiredIsolation, wallLevel } = await import(src("runner/box/open.ts")).catch(() => ({} as Record<string, never>));
 const { containerRunArgv } = await import(src("engine10/session.ts"));
 const { extraLabelArgs } = await import(src("runner/container_check.ts"));
 const { containerAsked } = await import(src("runner/providers.ts"));
@@ -194,6 +194,9 @@ try {
   if (boxDriverName) {
     say(boxDriverName({}) === "host" && boxDriverName({ LOKI_BOX_DRIVER: "bogus" }) === "host" && boxDriverName({ LOKI_BOX_DRIVER: "container" }) === "container", "boxDriverName: unset or unknown is host");
     say(requiredIsolation({}) === null && requiredIsolation({ LOKI_BOX_REQUIRE_ISOLATION: "microvm" }) === "microvm" && isolationRefusal("container", "microvm") !== null && isolationRefusal("vm", "microvm") === null && isolationRefusal("none", null) === null, "isolationRefusal: one line below the need, null otherwise");
+    const box = { LOKI_BOX_DRIVER: "container", LOKI_BOX_RUNTIME_CLASS: "runsc" };
+    say(wallLevel({}) === "container" && wallLevel(box) === "user-space-kernel", "wallLevel reads the class of a box");
+    say(wallLevel({ LOKI_BOX_RUNTIME_CLASS: "runsc" }) === "container" && wallLevel({ LOKI_ISOLATION: "container", LOKI_BOX_RUNTIME_CLASS: "runsc" }) === "container" && wallLevel({ ...box, LOKI_BOX_DRIVER: "kubernetes" }) === "container", "a session no driver starts never claims the class");
   } else {
     console.log("note open.ts did not load here: it imports kubernetes.ts, the kube lane's file, which exists after the merge");
   }

@@ -11,17 +11,18 @@ import { REPO_ROOT } from "./paths.ts";
 import { isClaudeModel, ROLE_FLAG_ENV, roleModel } from "./claude_model.ts";
 import { uncalibrated } from "./company_endpoints.ts";
 import { adapterIdentity, adapterNameOf, isolationTier, sessionIsolationTier } from "../runner/providers.ts";
+import { sessionRuntime } from "../runner/box/open.ts";
 import { type CheckerModel, policyInForce } from "../runner/router/policy.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 
 /** The version of schemas/statement.schema.json; a change to the schema file needs a bump here and in the file (tests/min/receipt-roundtrip.sh compares the hash). */
-export const STATEMENT_SCHEMA_VERSION = 2;
+export const STATEMENT_SCHEMA_VERSION = 3;
 
 export interface Unknown { unknown: string }
 export type Known<T> = T | Unknown;
 export interface AdapterBlock { name: string; version: Known<string>; checksum: Known<string> }
 export interface ModelBlock { id: Known<string>; endpoint_host: Known<string> }
-export interface IsolationBlock { tier: string; asked: string }
+export interface IsolationBlock { tier: string; asked: string; /** the runtime class around the container; null: none */ wall?: string | null; dns?: "through the proxy" | "not through the proxy" | "not checked" }
 export interface CheckerRole { model: Known<string>; source?: string }
 export interface CheckerRoles { proof_session: CheckerRole | Unknown; blind_test_writer: CheckerRole | Unknown; line_mapping: CheckerRole | Unknown; override: string[]; /** #997: why a checker model that is not one Loki ships has not shown it can check; absent when each has */ calibration?: string }
 export interface StatementBlocks { adapter: AdapterBlock; model_used: ModelBlock; isolation: IsolationBlock; checker_roles: CheckerRoles }
@@ -86,7 +87,11 @@ const chosenBy = (c: CheckerModel): string => (c.how === "pinned" ? "pinned by L
 export function statementBlocks(i: StatementInput): StatementBlocks {
   const env = i.env ?? process.env;
   let isolation: IsolationBlock;
-  try { isolation = { tier: i.refused ? "none: no session ran" : sessionIsolationTier(i.provider, env), asked: isolationTier(i.provider, env).asked }; } catch (e) { isolation = { tier: `unknown: ${String((e as Error)?.message ?? e).slice(0, 120)}`, asked: "unknown" }; }
+  try {
+    const tier = i.refused ? "none: no session ran" : sessionIsolationTier(i.provider, env);
+    // nothing reads how a box resolves names, so DNS is never claimed
+    isolation = { tier, asked: isolationTier(i.provider, env).asked, wall: tier.startsWith("container") ? sessionRuntime(env) : null, dns: "not checked" };
+  } catch (e) { isolation = { tier: `unknown: ${String((e as Error)?.message ?? e).slice(0, 120)}`, asked: "unknown" }; }
   const checker = policyInForce(i.provider, i.model, env).checker;
   const set = OVERRIDE_VARS.filter((n) => (env[n] ?? "").trim() !== "").map((n) => `${n}=${(env[n] ?? "").trim()}`);
   const none = i.refused ? REFUSED : i.external ? "no Loki session wrote this code, so no model received it" : null;
@@ -114,7 +119,7 @@ export function statementLines(r: Partial<StatementBlocks> & { label_definition_
   const out: string[] = [];
   if (r.adapter) out.push(`- Adapter: ${r.adapter.name}, version ${show(r.adapter.version)}, checksum ${isUnknown(r.adapter.checksum) ? show(r.adapter.checksum) : r.adapter.checksum.slice(0, 16)}`);
   if (r.model_used) out.push(`- Model: ${show(r.model_used.id)}, sent to ${show(r.model_used.endpoint_host)}`);
-  if (r.isolation) out.push(`- Isolation: ${r.isolation.tier} (asked: ${r.isolation.asked})  Label definition: version ${r.label_definition_version ?? "unknown"}`);
+  if (r.isolation) out.push(`- Isolation: ${r.isolation.tier} (asked: ${r.isolation.asked})${r.isolation.dns === undefined ? "" : `; wall: ${r.isolation.wall ?? "none"}; DNS: ${r.isolation.dns}`}  Label definition: version ${r.label_definition_version ?? "unknown"}`);
   if (r.checker_roles) {
     const c = r.checker_roles;
     out.push(`- Checker models: ${roleLine("proof session", c.proof_session)}; ${roleLine("blind test writer", c.blind_test_writer)}; ${roleLine("line mapping", c.line_mapping)}`);

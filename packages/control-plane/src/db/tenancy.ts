@@ -31,6 +31,8 @@ export type Role = (typeof ROLES)[number];
 // receiver holds instead of the owner token. No other role gains it.
 // #860: `work:start` (start and cancel work for the organisation's repositories, on a Hub that hands work to runners) belongs to operator, admin and owner;
 // `org:provision` (/scim/v2 only) to the one role `provisioner`: what an identity provider holds to keep people and groups.
+// `fleet:stop` (POST /v1/stop inside the token's organisation; never a lift) belongs to operator, admin and owner. A token asked with that scope alone
+// holds nothing else: what an outside monitor gets.
 export const SCOPES = ["runs:read", "runs:write", "org:read", "org:admin", "work:start", "org:provision", "runs:ingest", "queue:work", "queue:stats", "queue:enqueue", "fleet:stop", "machine"] as const;
 export type Scope = (typeof SCOPES)[number];
 /** The most a role allows. A token's scopes are always intersected with its role's, so demoting a member narrows their tokens at once. */
@@ -467,6 +469,8 @@ export const TENANCY_USAGE = `Usage: loki control tenancy <command> [--db PATH] 
                                                 option, what is set. Everything is kept until you say otherwise
   token create <name> --org ORG (--user USER | --role ROLE) [--scopes a,b] [--expires DAYS]
                                                 Create a token; it is printed once and stored only as a hash
+  token create monitor --org ORG --role operator --scopes fleet:stop
+                                                A token that can only stop, inside ORG; it never lifts
   token list [--org ORG] [--all] [--json]       List tokens (never the token or its hash)
   token revoke <id|name> [--org ORG]            Revoke a token (the record is kept)
 

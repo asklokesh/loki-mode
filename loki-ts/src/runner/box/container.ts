@@ -43,7 +43,7 @@ const parseLabels = (s: unknown): Record<string, string> => {
   }
   return out;
 };
-const isolationOf = (runtime: string | undefined): Isolation => (runtime && /runsc|gvisor/i.test(runtime) ? "user-space-kernel" : runtime && /kata/i.test(runtime) ? "microvm" : "container");
+export const isolationOf = (runtime: string | undefined): Isolation => (runtime && /runsc|gvisor/i.test(runtime) ? "user-space-kernel" : runtime && /kata/i.test(runtime) ? "microvm" : "container");
 const stateOf = (s: string): Box["state"] => (s === "running" ? "running" : s === "created" || s === "restarting" ? "starting" : "stopped");
 
 /** An image of the box's own image with what is in its /work. A plain commit leaves a volume out, and a box writes nowhere else. */

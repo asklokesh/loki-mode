@@ -929,18 +929,23 @@ export interface RunSafety {
   trace: { id: string | null; link: string | null };
   agents: { agent_id: string; role: string; acts_for: string; stage: string | null; started: string; ended: string | null }[];
   network: { reached: { host: string; count: number; bytes: number }[]; refused: { host: string; count: number }[]; commands: number; denied: number; sessions: number; log_sha256: string | null; source: "proxy" | "none" };
-  watch: { at: string; kind: "counts" | "noted" | "paused"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
+  watch: { at: string; kind: "counts" | "noted" | "paused" | "stopped"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
   trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null };
   /** the run's repository as "owner/name", for a host allowance; null when the run recorded none */ repo: string | null;
   paused: boolean;
   /** ended, and this Hub may start it again */ again: boolean;
+  /** every command on the run's record; null: not recorded */
+  commands?: { total: number; shown: { at: string; session: string; agent: string | null; text: string; seconds: number | null }[] } | null;
 }
 export const getRunSafety = (source: string, run: string): Promise<RunSafety> => get<RunSafety>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/safety`);
 /** The facts a run made are withdrawn, and the runs that used them are named. withdrawn and used_by are empty when the run's repository is not on this machine. */
 export const distrustRun = (source: string, run: string, why: string): Promise<{ ok?: boolean; withdrawn?: string[]; used_by?: string[] }> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/distrust`, { why });
 export interface Grant { id: string; org_id: string | null; goal: string; /** the goal in its own words, for the owner on this machine */ goal_words?: string | null; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd: number | null; used: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null; /** a host row: the reason the person gave, null when it was not kept */ why?: string | null }
-export interface GrantBody { goal: string; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd?: number | null }
+export interface GrantBody { goal: string; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd?: number | null; /** how far the answer reaches */ widen?: "this_act" | "this_repository" | "this_goal" }
+/** A question Loki asked for a goal that no leave answers yet; ask is the sentence a person reads. */
+export interface GrantAsk { action: string; repo: string; target: string | null; at: string; ask: string }
 export const listGrants = async (goal?: string): Promise<Grant[]> => { const r = await get<Grant[] | { grants: Grant[] }>(`/v1/grants${goal ? `?goal=${encodeURIComponent(goal)}` : ""}`); return Array.isArray(r) ? r : r.grants ?? []; };
+export const listGrantAsks = async (goal: string): Promise<GrantAsk[]> => (await get<{ asked?: GrantAsk[] }>(`/v1/grants?goal=${encodeURIComponent(goal)}`)).asked ?? [];
 export const giveGrant = (body: GrantBody): Promise<Grant> => postJson("/v1/grants", body);
 export const takeBackGrant = (id: string): Promise<Grant> => postJson(`/v1/grants/${encodeURIComponent(id)}/take-back`, {});
 
@@ -1061,7 +1066,7 @@ export interface MontricsPage {
 export interface MontricsRows { measure: MeasureId; name: string; say: string; total: number; rows: Row[]; next_cursor: string | null }
 export interface RunTrace {
   trace_id: string | null; link: string | null; goal_id: string | null; work_id: string | null;
-  spans: { id: string; parent: string | null; kind: "run" | "stage" | "session" | "model_call" | "tool" | "check" | "act"; name: string; start: string; end: string; /** null: not known yet */ ok: boolean | null; usd: number | null; model: string | null; agent: string | null; session: string | null }[];
+  spans: { id: string; parent: string | null; kind: "goal" | "run" | "stage" | "session" | "model_call" | "tool" | "check" | "act"; name: string; start: string; end: string; /** null: not known yet */ ok: boolean | null; usd: number | null; model: string | null; agent: string | null; session: string | null }[];
   missing: string[];
 }
 const mqs = (q: Record<string, string>): string => { const sp = new URLSearchParams(); for (const [k, v] of Object.entries(q)) if (v) sp.set(k, v); const s = sp.toString(); return s ? `?${s}` : ""; };

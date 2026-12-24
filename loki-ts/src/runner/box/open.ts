@@ -3,7 +3,8 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { containerDriver, type BoxLimits } from "./container.ts";
+import { parseIsolation } from "../providers.ts";
+import { containerDriver, isolationOf, type BoxLimits } from "./container.ts";
 import { boxNamespace, kubeFetch } from "./cluster_view.ts";
 import { kubernetesDriver } from "./kubernetes.ts";
 import { installId } from "./labels.ts";
@@ -19,6 +20,14 @@ export function requiredIsolation(env: NodeJS.ProcessEnv = process.env): Isolati
   const v = (env["LOKI_BOX_REQUIRE_ISOLATION"] ?? "").trim();
   return v in RANK && v !== "none" ? (v as Isolation) : null;
 }
+/** The runtime class a session's box is started with, or null. Only the container driver passes it on: a session in a plain container never gets it (session.ts sessionExecutor). */
+export function sessionRuntime(env: NodeJS.ProcessEnv = process.env): string | null {
+  const iso = parseIsolation((env["LOKI_ISOLATION"] ?? "").trim());
+  if (boxDriverName(env) !== "container" || "error" in iso || iso.host) return null;
+  return (env["LOKI_BOX_RUNTIME_CLASS"] ?? "").trim() || null;
+}
+/** The wall a container run has: what its runtime class gives, else the container itself. */
+export const wallLevel = (env: NodeJS.ProcessEnv = process.env): Isolation => isolationOf(sessionRuntime(env) ?? undefined);
 /** One line when the isolation a driver reports is below what the run needs, else null. */
 export function isolationRefusal(have: Isolation, need: Isolation | null): string | null {
   return need !== null && RANK[have] < RANK[need] ? `this box gives ${have} isolation and the run needs ${need} or better (LOKI_BOX_REQUIRE_ISOLATION); nothing was started` : null;

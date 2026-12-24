@@ -85,6 +85,9 @@ try {
   md("code is left as it is", "`**x** <y>`\n```ts\n**a** [b](https://example.com)\n```", "`**x** &lt;y&gt;`\n```\n**a** [b](https://example.com)\n```");
   for (const t of ["<!channel>", "<!here|x>", "<@U012AB3CD>", "<#C012AB3CD>", "[x](<!channel>)", "[<!channel>](https://example.com)", "**<!everyone>**", "# <@U012AB3CD>", "| <!here> |\n|---|\n| <@U012AB3CD> |", "`<!channel>`", "<https://example.com|<!here>"])
     check(`chat marks: no mention from ${JSON.stringify(t)}`, !/<[!@#]/.test(s.toMrkdwn(t)), s.toMrkdwn(t));
+  // marks a person's message carries into a task. Plant: parseMention stripping user marks only.
+  for (const [text, want] of [["<@U012AB3CD> <!here> <#C012AB3CD|dev> <!subteam^S1|@team> fix acme/api#12", "fix acme/api#12"], ["<!channel>", null], ["<#C1> <!here|here>", null], ["see <https://example.com/a|the page> <!everyone>", "see https://example.com/a"], ["a &lt;!here&gt; b", "a <!here> b"]] as const)
+    check(`chat task: ${JSON.stringify(text)}`, s.parseMention(text) === want, JSON.stringify(s.parseMention(text)));
   const steps = s.slackChat.steps("socket").join(" ");
   check("the setup steps name what the chat system's pages show", ["Paste a manifest", "Continue", "Install App", "Add Scope", "connections:write", "OAuth Tokens", "/invite @Loki"].every((w) => steps.includes(w)) && !steps.includes("From a manifest"));
 } catch (e) {

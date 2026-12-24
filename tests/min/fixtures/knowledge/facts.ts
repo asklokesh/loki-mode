@@ -387,6 +387,16 @@ await leg("folder: a note that says checked is stored as note, a token in it is 
   eq(noteFiles(twinOf(d)).length, 2, "both notes"); const idx = read(d, ".loki-knowledge/INDEX.md").trim().split("\n"); eq(idx.length, 2, "one line per file");
 });
 
+await leg("folder: a note's made line names its agent, and a drawn review is recorded once (plant: takeNotes passes agent null; drawReviews records at every open)", async () => {
+  const P = await import(join(ROOT, "loki-ts/src/util/pr_lessons.ts")), S = await import(join(ROOT, "loki-ts/src/util/safe_types.ts"));
+  const [d] = repo(), text = "keep add pure", id = "prl-0123456789ab";
+  put(join(P.lessonsPath(d), ".."), { "pr-lessons.json": JSON.stringify({ lessons: [{ id, kind: "pr", category: "review", text, source: { pr: "acme/calc#1", pr_url: "https://github.com/acme/calc/pull/1", comment_url: "", kind: "review", author: "pat" }, learned_at: "2026-12-01T00:00:00Z", uses: [], approval: { state: "approved", text_sha256: P.textSha(text) } }] }) });
+  K.openFolder(d, "e10-a"); note(d, "x.md", "mine\n"); K.takeNotes(d, "e10-a", false, "e10-a/s1"); K.openFolder(d, "e10-b");
+  const made = read(S.outsideRoot(d), "provenance.jsonl").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.k === "made");
+  eq(made.filter((l) => l.item.startsWith("note:")).map((l) => l.agent), ["e10-a/s1"], "agent");
+  eq(made.filter((l) => l.item === `lesson:${id}`).length, 1, "lesson made once");
+});
+
 await leg("folder: a changed rested path is listed old, in the file and in INDEX.md; a gone one is not laid and the twin says so (plant: openFolder skips the age test)", () => {
   const [d] = repo({ "db.sql": "a\n" }); K.openFolder(d, "e10-a"); note(d, "x.md", "rests on: db.sql\n\nthe db\n");
   const name = K.takeNotes(d, "e10-a").taken[0]; put(d, { "db.sql": "b\n" }); git(d, "add", "db.sql"); git(d, "commit", "-q", "-m", "change");

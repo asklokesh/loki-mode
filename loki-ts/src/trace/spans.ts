@@ -4,10 +4,11 @@
 import type { EventEnvelope } from "../engine10/types.ts";
 import type { ReadLine } from "../ship/ledger.ts";
 import { roleOfStage } from "../util/agent_identity.ts";
+import type { OutsideLine } from "../util/outside_log.ts";
 import { spanIdOf, traceOfAct } from "./ids.ts";
 
 type Attr = string | number | boolean;
-export interface Span { traceId: string; spanId: string; parentSpanId?: string; kind: "run" | "stage" | "session" | "model_call" | "tool" | "check" | "act"; name: string; startUnixNano: string; endUnixNano: string; /** null: nobody knows yet how it went (a run that has not ended, an outside act with no answer) */ ok: boolean | null; attributes: Record<string, Attr> }
+export interface Span { traceId: string; spanId: string; parentSpanId?: string; kind: "goal" | "run" | "stage" | "session" | "model_call" | "tool" | "check" | "act"; name: string; startUnixNano: string; endUnixNano: string; /** null: nobody knows yet how it went (a run that has not ended, an outside act with no answer) */ ok: boolean | null; attributes: Record<string, Attr> }
 
 /** The only attribute names that leave this machine. */
 export const ALLOWED_ATTRIBUTES: ReadonlySet<string> = new Set([
@@ -37,8 +38,13 @@ function clean(attrs: Record<string, Attr | undefined>): Record<string, Attr> {
   return out;
 }
 
-/** Spans of one run's events, open ones closed at the last line. goalId: the goal the run belongs to, when it has one (its span is the run's parent). */
-export function spansOf(events: readonly EventEnvelope[], traceId: string, goalId?: string): Span[] {
+/** One tool call of a session, from the run's outside log. */
+export interface ToolCall { session: string; tool: string; ts: string; seconds: number | null; n: number }
+export const callsOf = (lines: readonly OutsideLine[]): ToolCall[] => lines.filter((l) => l.kind === "command").map((l) => ({ session: l.session, tool: l.tool ?? "", ts: l.ts, seconds: l.seconds ?? null, n: l.n }));
+
+/** Spans of one run's events, open ones closed at the last line. goalId: the goal the run belongs to, when it has one (its span is the run's parent, the same id for
+ *  every run of the goal). calls: every tool call, when the outside log is vouched for; without them the longest of each session stand in. */
+export function spansOf(events: readonly EventEnvelope[], traceId: string, goalId?: string, calls?: readonly ToolCall[]): Span[] {
   if (events.length === 0) return [];
   const spans: Span[] = [];
   const runId = events[0]!.run;
@@ -55,6 +61,14 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
     ok: done ? /^(VERIFIED|ALREADY_SATISFIED)$/.test(String(done.data["verdict"] ?? "")) : null, // only a run that reached its goal is a success to a tracing tool
     attributes: clean({ "loki.run": runId, "loki.goal": goal, "loki.work": str(started.data["change_id"]) ?? str(step?.["work_id"]), "loki.try": attempts !== undefined ? attempts + 1 : undefined, "loki.label": str(done?.data["verdict"] ?? done?.data["label"]) }),
   });
+  if (goalId) {
+    const run = spans[0]!;
+    spans.push({ traceId, spanId: spanIdOf(traceId, "goal", goalId), kind: "goal", name: "loki.goal", startUnixNano: run.startUnixNano, endUnixNano: run.endUnixNano, ok: null, attributes: clean({ "loki.goal": str(goalId) }) });
+  }
+  for (const c of calls ?? []) {
+    const t = msOf(c.ts), sid = str(c.session, 120) ?? "";
+    spans.push({ traceId, spanId: spanIdOf(traceId, "tool", key(`${sid}|call|${c.n}`)), parentSpanId: spanIdOf(traceId, "session", key(sid)), kind: "tool", name: "loki.tool", startUnixNano: nano(t - (c.seconds ?? 0) * 1000), endUnixNano: nano(t), ok: true, attributes: clean({ "loki.run": runId, "loki.session": sid, "loki.tool": str(c.tool, 40) }) });
+  }
   const stageSeen = new Map<string, number>();
   const openStage = new Map<string, { id: string; startMs: number }>();
   const lastStageSpan = new Map<string, string>();
@@ -84,7 +98,7 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
         const sp: Span = { traceId, spanId: s.id, parentSpanId: parentOf(s.stage), kind: "session", name: "loki.session", startUnixNano: nano(s.startMs), endUnixNano: nano(t), ok: exit !== "error" && exit !== "killed", attributes: clean({ "loki.run": runId, "loki.stage": s.stage ?? undefined, "loki.session": sid, "loki.agent": agentId(s.data["agent_id"]), "loki.role": str(s.data["role"]) ?? roleOf(s.stage), "loki.provider": str(s.data["provider"]), "loki.model": modelName(s.data["model"]), "loki.exit": exit }) };
         spans.push(sp); sessionSpans.set(sid, sp); sessions.delete(sid);
       }
-    } else if (e.type === "session.commands") {
+    } else if (e.type === "session.commands" && !calls) {
       const sid = str(d["session_id"], 120) ?? "";
       const parent = spanIdOf(traceId, "session", key(sid));
       const rows = Array.isArray(d["commands"]) ? (d["commands"] as unknown[]) : [];
