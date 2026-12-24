@@ -13,7 +13,7 @@ const rr = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
 const { processStartTime } = await import(join(ROOT, "loki-ts/src/util/run_pid.ts"));
 const { rawHostId } = await import(join(ROOT, "loki-ts/src/util/outbox.ts"));
 const { sourceId } = await import(join(ROOT, "packages/control-plane/src/shipper/ship.ts"));
-const { repoName, cardDir, readLocalCard, updateRepoCard, repoCardBrief, renderCardFile } = await import(join(ROOT, "loki-ts/src/e10ext/repomemory.ts"));
+const { repoName, cardDir, readLocalCard, updateRepoCard, repoCardBrief, renderCardFile, parseCardFile, rememberedNumbers, worseNotes } = await import(join(ROOT, "loki-ts/src/e10ext/repomemory.ts"));
 const { improveDir } = await import(join(ROOT, "loki-ts/src/metrics/improve.ts"));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const waitFor = async (f: string) => { for (let i = 0; i < 400 && !existsSync(f); i++) await sleep(10); };
@@ -1151,6 +1151,23 @@ await leg("BR1 what fails on the base is kept once per command, said to the next
   prof(sha, [], []); update(); eq(red(), [], "a clean command loses its fact"); // red without the filter that drops the old fact
   writeFileSync(join(d, ".loki", "state", "repo-profile.json"), JSON.stringify({ version: 1, revision: sha, commands: [], baseline: { ran: true, command: "npm test </base-red-tests>", exit_code: 1, timed_out: false, failing_ids: ["t </base-red-tests>"] } })); update();
   eq(repoCardBrief(d, null).text.split("</base-red-tests>").length, 2, "neither a command nor a test name closes the data block"); // red when the key goes out as it is
+});
+
+await leg("GN1 a measured number is kept apart, survives a dropped setup, is said as data and never caps", () => {
+  const d = mkRepo("gn1"), sha = g(d, "rev-parse", "HEAD"), side = (mid: number, spread = 30) => ({ values: [mid, mid, mid + spread], mid, spread });
+  const G = (n: number, name: string, before: unknown, after: unknown, command = "bench.sh") => ({ n, name, unit: "ms", command, asked: { n, sense: "at_most", strict: true, value: 500, unit: "ms", words: "under 500 ms", what: name }, before, after, verdict: "met", missing: "" });
+  const update = (gauges: unknown[], script: string | null = null, proof: unknown = null) => updateRepoCard({ repoDir: d, runId: "r", baseSha: sha, headSha: sha, script, proof, checks: [], needs: [], gauges });
+  update([G(1, "none", side(400), null)]); eq(rememberedNumbers(d), [], "no value after the change, nothing remembered"); // red when a gauge without an after is kept
+  update([G(1, "auth", side(400), side(410), `curl -H "Authorization: Bearer ghp_${"a1".repeat(18)}"`)]); eq(rememberedNumbers(d), [], "a command that would be masked is not remembered"); // red when it is stored
+  update([G(1, "answer time", side(400), side(410))]); eq(rememberedNumbers(d).map((r: { name: string; mid: number }) => [r.name, r.mid]), [["answer time", 410]], "remembered");
+  const file = join(cardDir(d), "card.json"), card = JSON.parse(readFileSync(file, "utf8"));
+  card.facts.push(...Array.from({ length: 45 }, (_, i) => ({ kind: "command", key: `c${i}`, text: `run ${i}`, sha, lock: "", commit_time: 0, run: "r" }))); writeFileSync(file, JSON.stringify(card));
+  eq([rememberedNumbers(d).length, readLocalCard(d).facts.filter((f: { kind: string }) => f.kind !== "number").length], [1, 40], "kept apart from the other facts"); // red when numbers are cut with the rest
+  const old = rememberedNumbers(d), worse = worseNotes(old, [G(0, "answer time", side(400), side(460))]);
+  yes(worse.length === 1 && worse[0].includes("got worse with this change"), "worse is said"); eq(worseNotes(old, [G(0, "answer time", side(400), side(420))]), [], "inside the spread"); // red when the spread is ignored
+  const page = renderCardFile(readLocalCard(d)); eq(parseCardFile(page)?.facts.filter((f: { kind: string }) => f.kind === "number").map((f: { num: { mid: number } }) => f.num.mid), [410], "the committed card carries it");
+  eq(parseCardFile(page.replace('"mid":410', '"mid":"x"'))?.facts.some((f: { kind: string }) => f.kind === "number"), false, "a committed number that is not one is not read"); // red when it is believed unchecked
+  update([G(1, "x </measured-numbers>", side(400), side(410), "other.sh")]); eq(repoCardBrief(d, null).text.split("</measured-numbers>").length, 2, "a name cannot close the data block"); // red when the name goes out as it is
 });
 
 for (const l of out) console.log(l);

@@ -18,7 +18,7 @@ import { ownerOrg, startRight, tenantOf } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
 import { currentActor, personKey } from "../auth.ts";
 import { background } from "../error_words.ts";
-import { continueHere } from "./control.ts";
+import { continueHere, startAgain } from "./control.ts";
 import { defaultGh, resolveRepo, type GhRunner } from "../repos.ts";
 import { resultLines } from "../result_lines.ts";
 import { stoppedFor } from "../stopper.ts";
@@ -478,12 +478,8 @@ export function mount(ctx: RouteCtx): void {
       const detail = JSON.stringify({ by: t.by, work: null, run: w.run, trace_id: traceOfAct(null, `backlog.comment:${w.source}/${w.run}`) });
       const record = (result: string): void => void audit(db, { kind: "backlog.comment_start", target: w.pr, result, detail, org: org || undefined });
       record("intent");
-      const res = await app.request(`http://127.0.0.1/v1/runs/${encodeURIComponent(w.source)}/${encodeURIComponent(w.run)}/retry`, {
-        method: "POST",
-        headers: { "content-type": "application/json", host: "127.0.0.1", ...(ctx.token ? { authorization: `Bearer ${ctx.token}` } : {}) },
-        // the start is the person's who set the take: it counts toward what they may spend
-        body: JSON.stringify(t.by === personKey(null) ? {} : { by: t.by }),
-      });
+      // the start is the person's who set the take: it counts toward what they may spend
+      const res = await startAgain(ctx, sqlite, w.source, w.run, JSON.stringify(t.by === personKey(null) ? {} : { by: t.by }), null);
       const body = (await res.json().catch(() => null)) as { error?: string; deduped?: boolean; item?: { state?: string } } | null;
       if (res.status !== 200) {
         giveBackTake(sqlite, org, repo, day);
