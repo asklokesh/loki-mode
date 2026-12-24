@@ -50,6 +50,7 @@ try {
   const db = new Database(":memory:");
   db.run("create table events (source_id text, run_id text, seq integer, type text, data text)");
   db.run("create table stops (id text, kind text, target text, org_id text, reason text, stopped_by text, stopped_at text, lifted_at text, lifted_by text, reached text)");
+  db.run("create table runs (source_id text, run_id text, org_id text, goal_id text)");
   const said = (seq: number, type: string): void => { db.run("insert into events values ('a', 'r1', ?, ?, ?)", [seq, type, JSON.stringify({ session_id: "s1" })]); };
   check("no rows: not revoked", actor.agentRevoked(db, claim) === false);
   said(1, "session.ended");
@@ -59,6 +60,11 @@ try {
   check("a resumed session is alive again", actor.agentRevoked(db, claim) === false);
   db.run("insert into stops (id, kind, target, stopped_at) values ('x', 'run', 'r1', ?)", [now.toISOString()]);
   check("an open stop of the run revokes it and no other", actor.agentRevoked(db, claim) === true && actor.agentRevoked(db, { ...claim, run: "r2" }) === false);
+  // Plant: agentRevoked asking for a stop of the run alone.
+  db.run("insert into runs values ('a', 'r3', 'acme', 'g3')");
+  const cut = (kind: string, target: string, org: string | null): boolean => { db.run("delete from stops"); db.run("insert into stops (id, kind, target, org_id, stopped_at) values ('y', ?, ?, ?, 't')", [kind, target, org]); return actor.agentRevoked(db, { ...claim, run: "r3" }); };
+  check("a stop of the run's goal or organisation revokes it", cut("goal", "g3", null) && cut("goal", "g3", "acme") && cut("org", "acme", "acme"));
+  check("another organisation's stop of a goal with the same id does not", !cut("goal", "g3", "beta") && !cut("org", "beta", "beta"));
   const rb = await import(`${root}/loki-ts/src/util/reviewer_brief.ts`);
   const mark = { runId: "r1", provider: "claude", model: "m", receiptRel: "r.json" };
   check("marking off still names the agent", JSON.stringify(rb.aiTrailers({ ...mark, agent: "builder r1/s1" }, {})) === JSON.stringify(["Loki-Agent: builder r1/s1"]));

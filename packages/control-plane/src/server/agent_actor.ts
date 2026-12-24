@@ -5,9 +5,10 @@ import { readAgentToken, type AgentClaim } from "../../../../loki-ts/src/util/ag
 import type { ScopedActor } from "../db/tenancy.ts";
 import { stoppedFor } from "./stopper.ts"; // used inside a function body only
 
-/** True when an open stop covers the claim's run, or the newest session event of this session says it ended. A session resumed under the same id is alive again. */
+/** True when an open stop covers the claim's run, its goal or its organisation, or the newest session event of this session says it ended. A session resumed under the same id is alive again. */
 export function agentRevoked(sqlite: Database, c: AgentClaim): boolean {
-  if (stoppedFor(sqlite, { run: c.run })) return true;
+  const orgs = sqlite.query("select distinct org_id o from runs where run_id = ?").all(c.run) as { o: string | null }[];
+  if ([{ o: null }, ...orgs].some(({ o }) => stoppedFor(sqlite, { org: o, run: c.run }))) return true;
   const last = sqlite.query("select type from events where run_id = ? and type in ('session.started', 'session.ended') and json_extract(case when json_valid(data) then data end, '$.session_id') = ? order by seq desc limit 1")
     .get(c.run, c.session) as { type: string } | null;
   return last?.type === "session.ended";

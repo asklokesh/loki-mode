@@ -97,12 +97,11 @@ export function mount(ctx: RouteCtx): void {
     }
     const driver = await driverNow(); // read first: nothing may run between the look for an open stop and the row stopNow writes
     const open = openStopOf(sqlite, scope as StopKind, target, org);
-    if (open) return c.json({ stop: open, delivery: { off: [], not_reached: [] }, already: true }, 200);
-    const view = await stopNow(sqlite, { kind: scope as StopKind, target, org, within: own, reason, by: actorLabel(), driver });
+    const view = await stopNow(sqlite, { kind: scope as StopKind, target, org, within: own, reason, by: actorLabel(), driver, ...(open ? { again: open.id } : {}) });
     const delivery = await deliveryOff(ctx, { kind: scope as StopKind, target });
     view.reached.not_reached.push(...delivery.not_reached);
     if (scope === "all" || scope === "org") view.reached.not_reached.push(...stopScans(sqlite, scope === "org" ? target : null), ...endUpdates(sqlite, ctx.requests?.dir ?? null, scope === "org" ? target : null), ...endLooks(sqlite, scope === "org" ? target : null));
-    return c.json({ stop: view, delivery }, 200);
+    return c.json({ stop: view, delivery, ...(open ? { already: true } : {}) }, 200);
   });
 
   app.get("/v1/stop", (c) => {

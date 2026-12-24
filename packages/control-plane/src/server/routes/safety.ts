@@ -21,7 +21,7 @@ export interface RunSafety {
   trace: { id: string | null; link: string | null };
   agents: { agent_id: string; role: string; acts_for: string; stage: string | null; started: string; ended: string | null }[];
   network: NetworkSummary & { sessions: number; log_sha256: string | null; source: "proxy" | "none" };
-  watch: { at: string; kind: "counts" | "noted" | "paused"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
+  watch: { at: string; kind: "counts" | "noted" | "paused" | "stopped"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
   trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null };
   /** every command the sessions ran; shown is the whole list when the outside log is here, else the longest of each session. null: not recorded */
   commands: { total: number; shown: { at: string; session: string; agent: string | null; text: string; seconds: number | null }[] } | null;
@@ -36,7 +36,7 @@ const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? 
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 const rec = (v: unknown): Rec => (v && typeof v === "object" && !Array.isArray(v) ? (v as Rec) : {});
 const TOP = 20;
-const WATCH_KIND: Record<string, "counts" | "noted" | "paused"> = { "watch.counts": "counts", "watch.noted": "noted", "watch.paused": "paused" };
+const WATCH_KIND: Record<string, RunSafety["watch"][number]["kind"]> = { "watch.counts": "counts", "watch.noted": "noted", "watch.paused": "paused", "watch.stopped": "stopped" };
 
 /** The one fold: a run's events (and its trust row) into RunSafety. Pure, so the page and a test read the same answer. */
 export function safetyOf(events: readonly EventEnvelope[], trust: TrustRow | null | undefined, env: NodeJS.ProcessEnv = process.env): Omit<RunSafety, "repo" | "paused" | "again" | "commands"> {

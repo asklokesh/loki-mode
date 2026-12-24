@@ -177,10 +177,17 @@ try {
   const rows = stopsNow();
   const again = await (await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "org" } })).json() as { already?: boolean; stop: { id: string } };
   say(again.already === true && again.stop.id === fb.stop.id && stopsNow() === rows, "the same stop posted twice gives one row", JSON.stringify(again));
+  // a Hub that ended after the row and before the rest: the second press reaches what is left. Plant: answering the open stop without reaching anything.
+  const left = item("acme");
+  await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "org" } });
+  say(stateOf(left) === "cancelled" && stopsNow() === rows, "a second press ends what the first did not reach, in the same row", stateOf(left));
   const { stoppedFor } = await import(join(CP, "server/stopper.ts"));
   const gid = "b".repeat(16);
   const gs = await (await req("/v1/stop", { method: "POST", body: { scope: "goal", target: gid } })).json() as { stop: { id: string } };
-  const found = stoppedFor(sqlite, { goal: gid })?.id === gs.stop.id;
+  const src0 = "src-goal", when = "2026-12-21T10:00:00.000Z";
+  sqlite.query("insert or ignore into sources (id, first_seen, last_seen) values (?, ?, ?)").run(src0, when, when);
+  sqlite.query("insert into runs (source_id, run_id, org_id, goal_id, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values (?, 'rg', 'beta', ?, 0, 0, 0, 0, 0, 0, 0)").run(src0, gid);
+  const found = stoppedFor(sqlite, { goal: gid })?.id === gs.stop.id && stoppedFor(sqlite, { run: "rg" })?.id === gs.stop.id; // a run of the goal is covered too
   await req(`/v1/stop/${gs.stop.id}/lift`, { method: "POST" });
   say(found && stoppedFor(sqlite, { goal: gid }) === null, "stoppedFor finds a goal stop until it is lifted");
 } finally {

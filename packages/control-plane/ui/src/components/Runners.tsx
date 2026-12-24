@@ -114,7 +114,7 @@ export function StopEverything({ onClose, onDone, scope }: { onClose: () => void
     let why = "";
     const ok = await run(async () => {
       try { await postStop(scope?.kind ?? "all", reason.trim(), scope?.target); } catch (e) { why = (e as Error).message; throw e; }
-      return scope ? `${named} is stopped. Nothing of it starts again until a person lifts it.` : "Everything is stopped. Nothing starts again until a person lifts it.";
+      return scope?.kind === "goal" ? `${named} is stopped on every runner. No runner starts a part of it until a person lifts the stop.` : scope ? `${named} is stopped. Nothing of it starts again until a person lifts it.` : "Everything is stopped. Nothing starts again until a person lifts it.";
     });
     hubChanged(); // after a failure too: a late answer may hide a stop that is in force, and then this dialog shows it
     if (!ok) { setRefused(why); return; }
@@ -134,7 +134,7 @@ export function StopEverything({ onClose, onDone, scope }: { onClose: () => void
   );
   return (
     <Dialog title={scope ? `Stop ${noun} ${scope.name}?` : "Stop everything?"} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" busy={busy} disabled={locked} reason={`Write why, and type ${word}`} onClick={() => void stop()}>{scope ? `Stop ${noun} now` : "Stop everything now"}</Button></>}>
-      <p>{scope ? "Running work ends now. Commits, pull requests and records are kept. Nothing new starts until a person lifts the stop." : "Stopping ends every box and every Hub login of the runners it covers, and nothing starts again until a person lifts it."}</p>
+      <p>{scope?.kind === "goal" ? "Its work on every runner ends now. Commits, pull requests and records are kept. No runner starts a part of it until a person lifts the stop. Parts that were started without a runner go on: use Stop on the goal's page for those." : scope ? "Running work ends now. Commits, pull requests and records are kept. Nothing new starts until a person lifts the stop." : "Stopping ends every box and every Hub login of the runners it covers, and nothing starts again until a person lifts it."}</p>
       <TextField autoFocus label={scope ? "Why are you stopping it?" : "Why are you stopping everything?"} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
       <TextField kind="code" label={`Type ${word} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
       {refused !== null ? <Note tone="bad">Nothing was stopped. {refused}</Note> : null}

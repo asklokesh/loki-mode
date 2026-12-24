@@ -9,6 +9,7 @@ import { startRight, tenantOf } from "../../db/tenancy.ts";
 import { currentActor } from "../actor.ts";
 import { audit, recordAction } from "../audit.ts";
 import { personKey } from "../auth.ts";
+import { stoppedFor } from "../stopper.ts";
 import type { RouteCtx } from "./index.ts";
 import { goalWords } from "./programs.ts";
 import { ownerHere } from "./work.ts";
@@ -111,16 +112,17 @@ export function mount(ctx: RouteCtx): void {
     }).immediate();
   };
 
-  /** The questions asked for a goal that no live grant answers yet. */
+  /** The questions of a goal nobody has answered: the newest of each, unless a grant given after it covers the act (one whose uses are spent since was still an answer). */
   const askedFor = (goal: string, rows: Row[]) => {
     const h = held(), now = new Date();
     const asks = sqlite.query(`select ts, detail, org_id from actions where ${h.sql} and kind = 'grant.asked' and target = ? order by id`).all(...h.args, goal) as { ts: string; detail: string | null; org_id: string | null }[];
     const own = currentActor(), repos = own?.kind === "user" ? own.repos : null;
-    return asks.flatMap((q) => {
+    const newest = new Map(asks.map((q) => [`${q.org_id ?? ""} ${(q.detail ?? "").replace(/, away$/, "")}`, q]));
+    return [...newest.values()].flatMap((q) => {
       const [action = "", repo = "", ...rest] = (q.detail ?? "").replace(/, away$/, "").split("; ");
       const t = rest.join("; "), act = { goal, action, repo, target: t === "-" || t === "" ? null : t };
       if (repos && !repos.includes(repo.toLowerCase())) return [];
-      if (rows.some((r) => r.org_id === q.org_id && covers({ ...toGrant(r), used: 0, used_usd: 0 }, act, now) === null)) return [];
+      if (rows.some((r) => r.org_id === q.org_id && r.given_at > q.ts && covers({ ...toGrant(r), used: 0, used_usd: 0 }, act, now) === null)) return [];
       return [{ action, repo, target: act.target, at: q.ts, ask: `Loki asks: may it ${actWords(act)}? Asked ${q.ts.slice(0, 10)}.` }];
     });
   };
@@ -156,7 +158,8 @@ export function mount(ctx: RouteCtx): void {
     if (widen === "this_act") {
       if (actions.length !== 1 || repos.length !== 1) return bad("Only this once covers one action in one repository.");
       if (actions[0] === "package.add" && !(targets.length === 1 && PACKAGE_TARGET_RE.test(targets[0]!))) return bad("Name the package as ecosystem:name, such as npm:left-pad.");
-      if (actions[0] !== "pr.open" && targets.length !== 1) return bad("Only this once needs the one target."); // a pull request has no target
+      if (actions[0] === "pr.open") targets = []; // a pull request has no target, so a grant that named one would never cover it
+      else if (targets.length !== 1) return bad("Only this once needs the one target.");
     } else if (widen !== null) {
       if (widen === "this_repository" && repos.length !== 1) return bad("For this repository covers one repository.");
       targets = [];
@@ -191,11 +194,12 @@ export function mount(ctx: RouteCtx): void {
     const detail = `${act.action}${act.target ? ` ${act.target}` : ""}; ${act.repo}; run ${act.run ?? "-"}; agent ${act.agent ?? "-"}`;
     // one immediate transaction: the use is counted and the audit row written together, so two runs cannot both take the last use
     const answer = sqlite.transaction((): GrantAnswer => {
+      if (stoppedFor(sqlite, { org, run: act.run, goal: act.goal })) return { allowed: false, why: "a person stopped this work", ask: `Loki wants to ${actWords(act)}, and a person stopped this work. It waits until a person lifts the stop.` };
       const rows = sqlite.query("select * from grants where goal = ? and org_id is ? order by given_at, id").all(act.goal, org) as Row[];
       let why = "no grant for this goal";
       for (const r of rows) {
         // a run that stopped and goes on asks again for the same pull request: that is the use already counted, not another one
-        const again = !!act.run && !!sqlite.query("select 1 x from actions where kind = 'grant.used' and target = ? and detail = ? limit 1").get(r.id, detail);
+        const again = !!act.run && !!sqlite.query("select 1 x from actions where kind = 'grant.used' and target = ? and (detail = ? or detail = ?) limit 1").get(r.id, detail, `${detail}, away`);
         const no = covers(again ? { ...toGrant(r), used: 0, used_usd: 0 } : toGrant(r), act, now);
         if (no) { why = `the grant ${r.id} does not cover it: ${no}`; continue; }
         if (again) return { allowed: true, grant: r.id };
@@ -203,11 +207,12 @@ export function mount(ctx: RouteCtx): void {
         recordAction(sqlite, { kind: "grant.used", target: r.id, result: "ok", detail, org });
         return { allowed: true, grant: r.id };
       }
-      // asked once: the question is kept as a row, and the goal's page shows it until a grant covers it
+      if (rows.length === 0) return { allowed: false, why, ask: askWords(act, why), code: "no_grants" }; // nobody set a limit: the caller goes on as its policy says, so nothing is open to answer
+      // asked once: the question is kept as a row, and the goal's page shows it until a person answers it; a refusal after that answer is a new question
       const asked = redactSecrets(`${act.action}; ${act.repo}; ${act.target ?? "-"}`);
-      if (!sqlite.query("select 1 x from actions where kind = 'grant.asked' and target = ? and org_id is ? and (detail = ? or detail = ?) limit 1").get(act.goal, org, asked, `${asked}, away`))
+      if (!sqlite.query("select 1 x from actions where kind = 'grant.asked' and target = ? and org_id is ? and (detail = ? or detail = ?) and ts >= ? limit 1").get(act.goal, org, asked, `${asked}, away`, rows.at(-1)!.given_at))
         recordAction(sqlite, { kind: "grant.asked", target: act.goal, result: "open", detail: asked, org });
-      return { allowed: false, why, ask: askWords(act, why), ...(rows.length === 0 ? { code: "no_grants" as const } : {}) };
+      return { allowed: false, why, ask: askWords(act, why) };
     }).immediate();
     return c.json(answer);
   });

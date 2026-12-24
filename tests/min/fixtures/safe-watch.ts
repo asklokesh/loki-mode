@@ -117,6 +117,15 @@ const paused = (seat: ReturnType<typeof mkSeat>): boolean => { const f = join(se
   plant(seat, "evil.example.net", 5);
   const ev = await run(seat); // the throwaway HOME records no Hub
   check(paused(seat) && ev.some((e) => e.t === "watch.paused" && String(e.d["why"]).includes("The stop was not sent")), "with no Hub the run pauses and says the stop was not sent");
+  // Plant: the pause written after the Hub's answer.
+  const slow = mkSeat("i");
+  plant(slow, "evil.example.net", 5);
+  let heldFirst = false;
+  process.env["LOKI_CONTROL_URL"] = "http://127.0.0.1:9";
+  globalThis.fetch = (async () => { heldFirst = paused(slow); return Response.json({ stop: { id: "stp_1" } }); }) as unknown as typeof fetch;
+  const sent = await run(slow);
+  check(heldFirst && sent.some((e) => e.t === "watch.stopped" && String(e.d["why"]).includes("your stop rule")), "the run is held before the Hub is asked, and the stop says why");
+  delete process.env["LOKI_CONTROL_URL"];
   delete process.env["LOKI_WATCH_STOP_AT"];
   globalThis.fetch = realFetch;
 }

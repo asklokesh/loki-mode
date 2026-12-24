@@ -243,7 +243,7 @@ export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps
         <div className="lk-sect"><h2 className="lk-h2">What the watch noted</h2>
           {x.watch.length === 0 ? <p className="lk-f3 lk-sm">The watch noted nothing.</p> : (
             <ul className="lk-text">{x.watch.map((w, i) => (
-              <li key={`${w.at}-${i}`}>{w.kind === "paused" ? "Paused the run" : w.kind === "noted" ? "Noted" : "Counted"} {ago(w.at)}{w.why ? `: ${w.why}` : ""}{!w.why && w.counts ? `: ${COUNT_WORDS.filter(([k]) => w.counts![k] > 0).map(([k, word]) => `${w.counts![k]} ${word}${s(w.counts![k])}`).join(", ")}` : ""}</li>
+              <li key={`${w.at}-${i}`}>{w.kind === "stopped" ? "Stopped the run" : w.kind === "paused" ? "Paused the run" : w.kind === "noted" ? "Noted" : "Counted"} {ago(w.at)}{w.why ? `: ${w.why}` : ""}{!w.why && w.counts ? `: ${COUNT_WORDS.filter(([k]) => w.counts![k] > 0).map(([k, word]) => `${w.counts![k]} ${word}${s(w.counts![k])}`).join(", ")}` : ""}</li>
             ))}</ul>
           )}
         </div>

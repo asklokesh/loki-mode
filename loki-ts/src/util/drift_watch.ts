@@ -176,14 +176,15 @@ export async function watchSessionDone(seat: SessionSeat, end: SessionEnd, emit:
     if (stopHit.length > 0) {
       if (seat.runDir && readRunControl(seat.runDir) === "cancel") return; // a person already stopped the run
       const rule = stopHit.join(","), first = stopHit[0]!;
+      if (seat.runDir) writeRunControl(seat.runDir, "pause"); // before the Hub is asked: one that answers late or never must not let the run go on past the rule
       const sent = await sendStop(env, seat.runId, `watch: ${first} reached ${counts[first]} (your rule)`);
       if ("why" in sent) {
         pause(`Loki paused the run because this session had ${said(stopHit)}, which reached your stop rule. The stop was not sent to the Hub: ${sent.why}.`, "rule", rule);
         return;
       }
-      emit("watch.stopped", { ...base, counts, rule, stop_id: sent.id });
-      if (seat.runDir && readRunControl(seat.runDir) !== "cancel") writeRunControl(seat.runDir, "pause");
-      process.stderr.write(`loki: Loki stopped the run because this session had ${said(stopHit)}, which reached your stop rule.\n`);
+      const why = `Loki stopped the run because this session had ${said(stopHit)}, which reached your stop rule.`;
+      emit("watch.stopped", { ...base, why, counts, decided_by: "rule", rule, stop_id: sent.id });
+      process.stderr.write(`loki: ${why}\n`);
       return;
     }
     const hit = reached(counts, hardRules(env));
