@@ -32,6 +32,7 @@ import { background } from "../error_words.ts";
 import { questionLink } from "../notices.ts";
 import { listedRepos } from "../repos.ts";
 import { runDetail } from "../runs.ts";
+import { stoppedFor } from "../stopper.ts";
 import { askMs, askStore, NO_STORE_ADDRESS, sweepAsk } from "./ask.ts";
 import { continueHere } from "./control.ts";
 import { mayAct } from "./decisions.ts";
@@ -379,9 +380,10 @@ export function mount(ctx: RouteCtx): void {
     }
     tries.set(key, { n: n + 1, next: Date.now() + 30_000 * 2 ** n });
   };
+  const askKey = (asks: NonNullable<WorkEnd["asks"]>): string => `:ask:${createHash("sha256").update(`${asks.source}/${asks.run}\n${asks.question}`).digest("hex").slice(0, 12)}`;
   /** A question the work is stopped on is said once in its thread; the line stays open, so the true end is told later. The key is taken before the post and given back only when the post failed. */
   const tellAsk = async (a: ChatAdapter, l: Line, asks: NonNullable<WorkEnd["asks"]>): Promise<void> => {
-    const key = `${l.id}:ask:${createHash("sha256").update(`${asks.source}/${asks.run}\n${asks.question}`).digest("hex").slice(0, 12)}`;
+    const key = `${l.id}${askKey(asks)}`;
     if (!on() || !due(key) || !fresh(a.name, key)) return;
     const base = ctx.publicUrl?.replace(/\/+$/, "");
     const where = base ? questionLink(`${base}/#needs/answer`, asks.source, asks.run) : "the Needs you page of the Hub";
@@ -457,6 +459,10 @@ export function mount(ctx: RouteCtx): void {
     const who = actorOf(userId);
     if (!who || !mayAct(who, "answer").ok || !who.scopes.includes("runs:write") || !runInOrg(db, source, run, who, true)) return refuse("may_not_answer", "You may not answer Loki's questions on this Hub, so nothing was answered.");
     if (queueSettings(sql()).halted) return refuse("halted", HALTED);
+    if (stoppedFor(sql(), { org: org(), run })) return refuse("stopped", "This work is stopped, so nothing was answered. Answer again after a person lifts the stop.");
+    // the run may have gone on and stopped on another question since the person read this thread: an answer counts only for a question said here
+    const said = sql().query("select 1 from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and kind = 'say' and id like ? limit 1").get(org(), a.name, m.channel, m.thread, `%${askKey(asks)}:say`);
+    if (!said) return refuse("not_asked_here", `The question Loki waits on now was not asked in this thread, so nothing was answered. Read it and answer on the Hub: ${linkTo(source, run)}`);
     const bad = badAnswer(source, run, words, false);
     if (bad) return refuse("bad_answer", `Your answer was not kept: ${bad.body.error}.`);
     if (!ctx.queue && !sql().query("select 1 from local_repos where source_id = ?").get(source)) return refuse("source_not_local", `This run is not on the computer that runs this Hub, so nothing was answered. Answer it where it runs.`);

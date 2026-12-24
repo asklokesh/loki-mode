@@ -684,7 +684,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           if (waits.length) continue; // a dependency is still running or planned
           if (live().some((y) => scopesOverlap(x.write_scope ?? [], y.write_scope ?? []))) continue; // overlapping scopes stay serial
           const bn = boundary(x.id); if (bn) { stopNote = bn; if (bn.kind === "cancel") await stopParts(); break; }
-          if (x.repo && x.repo !== ".") { const cx = await ctxOf(x.repo); if ("question" in cx) { history(x, `held: ${cx.question}`); rg.writeProgram(p!.path, p!.rec); stopNote = { part: x.id, kind: "wait", held: true, line: `held: ${cx.question}` }; break; } } // fleet lane 10
+          if (x.repo && x.repo !== "." && !hub) { const cx = await ctxOf(x.repo); if ("question" in cx) { history(x, `held: ${cx.question}`); rg.writeProgram(p!.path, p!.rec); stopNote = { part: x.id, kind: "wait", held: true, line: `held: ${cx.question}` }; break; } } // fleet lane 10
           running.set(x.id, attempt(x).finally(() => running.delete(x.id)));
           peak = Math.max(peak, running.size);
         }

@@ -276,8 +276,8 @@ export async function followLocal(db: Db, o: { now?: number; refresh?: typeof re
   for (const r of listedRepos(db, env)) { // the repositories the Hub lists: a temporary or test folder is never followed
     // a long read of many repositories does not hold the delivery steps past the minute of the Hub's timer
     if (Date.now() - stepped >= 60_000) {
-      stepped = Date.now();
       await deliveryPass(db, { env, bin: o.bin, queue: o.queue });
+      stepped = Date.now(); // after the pass: one that takes over a minute must not run again before each repository
     }
     if (now - (last.get(r.sourceId) ?? -Infinity) < (delivering.has(r.realpath) ? FOLLOW_DELIVERING_MS : FOLLOW_EVERY_MS)) continue;
     last.set(r.sourceId, now);

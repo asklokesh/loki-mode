@@ -90,21 +90,33 @@ interface TeamRow { id: string; name: string; provisioned: number }
 function HeldPart({ m, org, teams, onHold }: { m: Person & { held_to?: Hold | null }; org: string; teams: TeamRow[]; onHold: PeopleActs["onHold"] }) {
   const held = m.held_to ?? null, name = nameOf(m);
   const [on, setOn] = useState<string[]>(held?.teams ?? []), [repos, setRepos] = useState((held?.named ?? []).join("\n"));
+  const [widen, setWiden] = useState(false);
   const { busy, run } = useDo();
   if (m.role === "owner") return <p className="lk-f2">{`${m.user_id} is an owner of ${org}; give another role first`}</p>;
+  const toTeams = on.filter((t) => teams.some((x) => x.id === t)), toRepos = repos.split("\n").map((r) => r.trim()).filter(Boolean);
+  // an empty hold gives the whole organisation, also when the last team of the hold is gone, so a held person gets it only on a second press
+  const widens = held !== null && toTeams.length + toRepos.length === 0;
   const save = (): void => void run(async () => {
-    await onHold(m.user_id, on.filter((t) => teams.some((x) => x.id === t)), repos.split("\n").map((r) => r.trim()).filter(Boolean));
+    await onHold(m.user_id, toTeams, toRepos);
+    setWiden(false);
     return "Saved.";
   });
-  return (
-    <form onSubmit={(e) => { e.preventDefault(); if (!busy) save(); }}>
+  return (<>
+    <form onSubmit={(e) => {
+      e.preventDefault();
+      if (busy) return;
+      if (widens) setWiden(true);
+      else save();
+    }}>
+      {held && held.repos?.length === 0 ? <p className="lk-f2">{`${name} is held to teams or repositories that give nothing now, so ${name} sees no repository.`}</p> : null}
       {teams.filter((t) => !t.provisioned).map((t) => <p key={t.id}><Checkbox label={`Held to team ${t.name}`} checked={on.includes(t.id)} disabled={busy} onChange={(v) => setOn((was) => (v ? [...was, t.id] : was.filter((x) => x !== t.id)))} /></p>)}
-      {teams.filter((t) => t.provisioned).map((t) => <p key={t.id} className="lk-f2">{`${t.name}: kept by your identity provider. ${name} ${held?.teams.includes(t.id) && held.waiting.includes(t.id) ? "is not in it, so it gives no repository." : held?.teams.includes(t.id) ? "is in it." : "is not held to it."}`}</p>)}
+      {teams.filter((t) => t.provisioned).map((t) => <p key={t.id} className="lk-f2">{`${t.name}: kept by your identity provider. ${name} ${held?.teams.includes(t.id) && held.waiting?.includes(t.id) ? "is not in it, so it gives no repository." : held?.teams.includes(t.id) ? "is in it." : "is not held to it."}`}</p>)}
       <TextArea label="Repositories, one owner/name on each line" value={repos} onChange={(e) => setRepos(e.target.value)} />
       <div><Button type="submit" kind="main" disabled={busy}>Save</Button></div>
       <p className="lk-f2">No team and no repository: the whole organisation, as the role says.</p>
     </form>
-  );
+    {widen ? <ConfirmDialog title={`Give ${name} the whole organisation?`} say={`No team and no repository is left here, so ${name} would reach every repository of ${org}, as the role says.`} verb="Give the whole organisation" busy={busy} onClose={() => setWiden(false)} onConfirm={save} /> : null}
+  </>);
 }
 
 export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs, org = "", teams = [] }: { org?: string; teams?: TeamRow[]; m: Person; cap: CapRow | null; each: CapRow | null; leave: Grant[]; onClose: () => void; acts: PeopleActs; company: boolean | null; qs: string }) {
