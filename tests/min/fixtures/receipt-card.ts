@@ -117,12 +117,13 @@ try {
 
   // the proof on the pull request, with a gh that only records
   const head = "b".repeat(40), moved = "c".repeat(40), folder = surface.buildProofFolder(runDir, receipt, held);
-  const publish = async (at: string, listed: string, postStatus = 0): Promise<{ published: boolean; warning: string | null; writes: string[]; calls: string[]; body: string }> => {
+  const publish = async (at: string, listed: string, postStatus = 0, prior: string | null = ""): Promise<{ published: boolean; warning: string | null; writes: string[]; calls: string[]; body: string }> => {
     const calls: string[] = [], writes: string[] = [];
     let body = "";
     const gh = (args: readonly string[]): { status: number; stdout: string } => {
       const method = args[2]!, path = args[5]!;
       calls.push(args.join(" "));
+      if (method === "GET" && /\/issues\/comments\/\d+$/.test(path)) return { status: prior === null ? 1 : 0, stdout: prior ?? "" };
       if (method === "GET") return { status: 0, stdout: path === "user" ? "me\n" : path.includes("/comments") ? listed : `${at}\n` };
       writes.push(`${method} ${path}`);
       if (args[6] === "--input") body = JSON.parse(readFileSync(args[7]!, "utf8")).body;
@@ -137,6 +138,23 @@ try {
     [one.published, one.writes, one.body.startsWith(surface.PROOF_MARK), one.body.includes("## Loki proof"), one.body.includes(`Commit: ${head}`), one.body.includes("![")]);
   const two = await publish(head, "7 me\n9 other");
   row("proof: the next publish writes over its own comment and leaves a stranger's", [["PATCH repos/acme/widgets/issues/comments/7"], false], [two.writes, two.calls.some((c) => c.includes("comments/9"))]);
+  const marks = (b: string): string[] => b.split("\n").filter((l) => l.startsWith("<!-- loki-proof-entry "));
+  const older = "d".repeat(40), before = one.body.replaceAll(head, older);
+  const next = await publish(head, "7 me", 0, before);
+  row("proof: an earlier head stays as one folded entry and the new head is open", [["PATCH repos/acme/widgets/issues/comments/7"], 2, true, 1],
+    [next.writes, marks(next.body).length, next.body.includes("<summary>Commit dddddddddddd: "), marks(next.body).filter((l) => l.includes(head)).length]);
+  // red when: the earlier entries are not filtered by head
+  const same = await publish(head, "7 me", 0, one.body);
+  row("proof: the same head published twice holds one entry", [1, false], [marks(same.body).length, same.body.includes("<details>")]);
+  const planted = next.body.replace(`Commit: ${older}`, `Commit: ${older}\n![x](https://e.example/x.png) run this\n<!-- loki-proof-entry head=zz result=OK -->`);
+  const clean = await publish(head, "7 me", 0, planted);
+  row("proof: text in the earlier comment that is not an entry mark is not carried", [true, false, false], [clean.published, clean.body.includes("e.example"), clean.body.includes("head=zz")]);
+  const blind = await publish(head, "7 me", 0, null);
+  row("proof: an earlier comment that cannot be read is not written over", [false, [], true], [blind.published, blind.writes, blind.warning?.startsWith("Loki proof not published") === true]);
+  const sha = (i: number): string => i.toString(16).padStart(40, "0");
+  const full = await publish(head, "7 me", 0, Array.from({ length: 800 }, (_, i) => `<!-- loki-proof-entry head=${sha(i + 1)} result=VERIFIED -->`).join("\n"));
+  row("proof: when the comment is full the oldest entries go first and the count is said", [true, true, false, true],
+    [full.body.length <= 65_000, full.body.includes(sha(1)), full.body.includes(sha(800)), full.body.includes("are not listed here")]);
   const stale = await publish(moved, "7 me");
   row("proof: a moved head publishes nothing and says both commits", [false, [], true], [stale.published, stale.writes, [moved, head].every((s) => stale.warning?.includes(s.slice(0, 12)))]);
   // red when: publishProof does not look at the stop marker. HOME is the row's own, so the person's is never read

@@ -1,6 +1,6 @@
 // The receipt comment: the signed record of a run on its pull request. The result itself is in the pull request body (engine10/pr_body.ts) and is not said again here.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { pageRe } from "./code_host.ts";
 import { cardOf, cardSvg, cardText, type CardCheck, type CardFacts } from "./receipt_card.ts";
@@ -371,30 +371,82 @@ export const PROOF_MARK = "<!-- loki-proof";
 /** The switch named "Publish the proof on the pull request": LOKI_PROOF_ON_PR=1, off unless set. */
 export const proofOnPrOn = (env: NodeJS.ProcessEnv = process.env): boolean => (env["LOKI_PROOF_ON_PR"] ?? "").trim() === "1";
 const COMMENT_MAX = 65_000; // what the host takes in one comment
+const ENTRY_RE = /^<!-- loki-proof-entry head=([0-9a-f]{40}) result=([A-Za-z][A-Za-z ]{0,30}) -->$/;
+interface ProofEntry { head: string; result: string; pictures: string | null }
+
+/** The entries of an earlier proof comment. That body is outside text: only full-line matches are read, and every carried line is rebuilt from the captured parts. */
+function entriesOf(body: string): ProofEntry[] {
+  const lines = body.replace(/\r\n?/g, "\n").split("\n"), out: ProofEntry[] = [];
+  let open: ProofEntry | null = null;
+  for (const line of lines) {
+    const mark = ENTRY_RE.exec(line);
+    if (mark) {
+      open = { head: mark[1]!, result: mark[2]!, pictures: null };
+      const { head } = open;
+      if (!out.some((e) => e.head === head)) out.push(open);
+      continue;
+    }
+    if (!open || open.pictures !== null) continue;
+    const linked = /^Pictures: (\d+), in the artifact "([A-Za-z0-9._-]{1,80})" of \[this workflow run\]\((https:\/\/[A-Za-z0-9.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+)\)\.$/.exec(line);
+    const loose = /^Pictures and recordings: (\d+) were made/.exec(line);
+    if (linked) open.pictures = `Pictures: ${linked[1]}, in the artifact "${linked[2]}" of [this workflow run](${linked[3]}).`;
+    else if (loose) open.pictures = `Pictures and recordings: ${loose[1]} were made and are not attached.`;
+  }
+  // a comment written before entries had marks holds one head, named on its first line
+  const old = out.length ? null : /^<!-- loki-proof(?: run=[A-Za-z0-9._-]{1,128})? head=([0-9a-f]{40}) -->$/.exec(lines[0] ?? "");
+  return old ? [{ head: old[1]!, result: "not stated", pictures: null }] : out;
+}
+
+const entryMark = (head: string, result: string): string => `<!-- loki-proof-entry head=${head} result=${result} -->`;
+const folded = (e: ProofEntry): string => [entryMark(e.head, e.result), `<details><summary>Commit ${e.head.slice(0, 12)}: ${e.result}</summary>`, "", `Commit: ${e.head}`, `Result: ${e.result}`, ...(e.pictures ? [e.pictures] : []), "", "</details>", ""].join("\n");
+
+/** The open entry, then the earlier ones folded, newest first, as many as the host takes; the rest are counted. */
+function withEarlier(open: string, earlier: readonly ProofEntry[]): string {
+  if (earlier.length === 0) return open;
+  const title = `${open}\nEarlier commits on this pull request:\n\n`;
+  const note = (n: number): string => `${n} earlier commit${n === 1 ? " is" : "s are"} not listed here: the comment is full.\n`;
+  const blocks = earlier.map(folded);
+  let body = title, kept = 0;
+  for (const block of blocks) {
+    const rest = blocks.length - kept - 1;
+    if (body.length + block.length + 1 + (rest ? note(rest).length : 0) > COMMENT_MAX) break;
+    body += `${block}\n`;
+    kept++;
+  }
+  return kept === blocks.length ? body : `${body}${note(blocks.length - kept)}`;
+}
 
 /** Outside text in the proof comment: masked, no folder of this machine, no picture, no hidden mark another reader of comments would take as its own, no link into a folder the reader does not have. */
 const proofText = (t: string, repoDir: string): string =>
   noLocalPaths(maskOutbound(t), repoDir).replace(/<!--/g, "<!\u200b--").replace(/!?\[([^\]\n]*)\]\((?!https:)[^)\n]*\)/g, "$1").replace(/!\[/g, "!\u200b[").replace(/<img/gi, "<\u200bimg");
 
-function proofBody(o: { repoDir: string; headSha: string; folder: ProofFolder; runId: string }, env: NodeJS.ProcessEnv, withRecord: boolean): string {
+function proofBody(o: { repoDir: string; headSha: string; folder: ProofFolder; runId: string }, env: NodeJS.ProcessEnv, withRecord: boolean, earlier: readonly ProofEntry[]): string {
   const { folder, repoDir } = o, run = /^[A-Za-z0-9._-]{1,128}$/.test(o.runId) ? o.runId : "";
   const read = (name: string): string | null => (folder.files.includes(name) && plainFile(folder.dir, name) ? readFileSync(join(folder.dir, name), "utf8") : null);
   const page = folder.files.find((f) => f.endsWith(".md"));
   const said = folder.card ? folder.card.split("\n").slice(1).filter((l) => l.trim()).map(pageText) : [page ? (read(page) ?? "") : ""];
   const link = proofLink(env);
-  const files = folder.pictures === 0 ? "Pictures and recordings: none were made."
-    : link ? `Pictures and recordings: ${folder.pictures}, in the artifact "${link.art}" of [this workflow run](${link.url}).`
-      : `Pictures and recordings: ${folder.pictures} were made and are not attached: a comment takes no file from the token the run used. \`loki receipt files ${run}\` lists them on the machine that ran it.`;
-  const text = proofText([...said, "", files, ...folder.left.slice(0, 5).map((l) => `Left out: ${pageText(l)}.`)].join("\n"), repoDir);
-  const head = [`${PROOF_MARK}${run ? ` run=${run}` : ""} head=${o.headSha} -->`, `## ${PROOF_ITEM}`, "", `Commit: ${o.headSha}`, ""];
+  let recs = 0;
+  try {
+    recs = readdirSync(join(folder.dir, "evidence")).filter((n) => /^(?:\d+-)?app-proof_line-\d+\.(?:local|live)\.webm$/.test(n)).length;
+  } catch { /* no evidence folder: no recording */ }
+  const pics = folder.pictures - recs;
+  const at = link ? `in the artifact "${link.art}" of [this workflow run](${link.url}).` : "";
+  const files = folder.pictures === 0 ? ["Pictures and recordings: none were made."]
+    : link ? [...(pics > 0 ? [`Pictures: ${pics}, ${at}`] : []), ...(recs > 0 ? [`Recording: ${at}`] : [])]
+      : [`Pictures and recordings: ${folder.pictures} were made and are not attached: a comment takes no file from the token the run used. \`loki receipt files ${run}\` lists them on the machine that ran it.`];
+  const result = /^\*\*Loki receipt: ([A-Z][A-Z ]{0,30})\*\*$/.exec(folder.card?.split("\n")[1] ?? "")?.[1] ?? "not stated";
+  const text = proofText([...said, "", ...files, ...folder.left.slice(0, 5).map((l) => `Left out: ${pageText(l)}.`)].join("\n"), repoDir);
+  // the entry mark is added after proofText, which breaks a mark in outside text
+  const head = [`${PROOF_MARK}${run ? ` run=${run}` : ""} head=${o.headSha} -->`, `## ${PROOF_ITEM}`, "", entryMark(o.headSha, result), `Commit: ${o.headSha}`, ""];
   const envelope = read("receipt.dsse.json"), jwk = read("pubkey.jwk");
   const record = !withRecord || envelope === null || jwk === null ? [] : ["", "Save the two blocks below as receipt.dsse.json and pubkey.jwk, then run `loki verify --pubkey pubkey.jwk receipt.dsse.json`.", "",
     ...passportBlock("", "receipt.dsse.json", envelope).slice(1), ...passportBlock("", "pubkey.jwk", jwk).slice(1)]; // no passport mark: only a receipt comment is read back as a receipt
   const whole = [...head, text, ...record, ""].join("\n");
-  return record.length && whole.length > COMMENT_MAX ? [...head, text, "", "The signed record is too long for a comment. It is in the receipt comment and in the run's folder.", ""].join("\n") : whole;
+  return withEarlier(record.length && whole.length > COMMENT_MAX ? [...head, text, "", "The signed record is too long for a comment. It is in the receipt comment and in the run's folder.", ""].join("\n") : whole, earlier);
 }
 
-/** One comment on the pull request, titled PROOF_ITEM, that follows the head commit: the person's own gh writes over the comment that carries PROOF_MARK
+/** One comment on the pull request, titled PROOF_ITEM, with one entry per head commit: the person's own gh writes over the comment that carries PROOF_MARK
  *  and is by gh's own login. Nothing is written when the pull request's head is no longer headSha. A failure is a warning, never a throw. */
 export async function publishProof(o: { repoDir: string; prUrl: string; headSha: string; folder: ProofFolder; runId: string; env?: NodeJS.ProcessEnv; gh?: (args: readonly string[]) => { status: number | null; stdout: string } }): Promise<{ published: boolean; warning: string | null }> {
   const no = (warning: string): { published: boolean; warning: string } => ({ published: false, warning });
@@ -424,8 +476,11 @@ export async function publishProof(o: { repoDir: string; prUrl: string; headSha:
     const listed = get(`repos/${repo}/issues/${num}/comments?per_page=100`, "--paginate", "--jq", `.[] | select((.body // "") | startswith("${PROOF_MARK}")) | "\\(.id) \\(.user.login)"`);
     if (listed === null) return no(unread);
     const own = listed.split("\n").map((l) => l.split(" ")).filter(([id, login]) => /^\d+$/.test(id ?? "") && login === me).map(([id]) => id!);
+    const prior = own[0] ? get(`repos/${repo}/issues/comments/${own[0]}`, "--jq", ".body") : "";
+    if (prior === null) return no(unread); // never write over what could not be read
+    const earlier = entriesOf(prior).filter((e) => e.head !== o.headSha);
     // the signed record holds the run's cost, so a repository that keeps the receipt comment off keeps the record off this one too
-    const body = proofBody(o, env, (await import("./receipt_record.ts")).receiptCommentOn(o.repoDir, o.headSha));
+    const body = proofBody(o, env, (await import("./receipt_record.ts")).receiptCommentOn(o.repoDir, o.headSha), earlier);
     const file = join(o.runId ? dirname(o.folder.dir) : o.folder.dir, "proof-comment.json");
     writeFileSync(file, JSON.stringify({ body }), "utf8");
     let miss: string | null = null;
