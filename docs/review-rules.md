@@ -29,14 +29,14 @@ Nothing in your rules is cut. When the applicable rules run past about 12,000 ch
 
 Loki's reviewer and builder also read the files that say what the product is for, how it is designed and what it protects:
 
-- `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs/SECURITY.md`, `docs/THREAT-MODEL.md`
-- `PRODUCT.md`, `DESIGN.md`, `THREAT-MODEL.md`
+- in the `docs` folder: `PRODUCT.md`, `DESIGN.md`, `SECURITY.md`, `THREAT-MODEL.md`
+- at the root: `PRODUCT.md`, `DESIGN.md`, `THREAT-MODEL.md`
 
 A root `SECURITY.md` is not in the list, because by custom it says how to report a hole and not what is protected. To have it, or another Markdown file, read, name it in the root `REVIEW.md`, one line for each, up to eight:
 
 ```markdown
 Also read: SECURITY.md
-Also read: docs/architecture/boundaries.md
+Also read: design/boundaries.md
 ```
 
 The path is inside the repository, has no `..` and ends in `.md`. These files are read the way `REVIEW.md` is: from the base commit, regular files only, with secret-looking text masked, and quoted as data.
