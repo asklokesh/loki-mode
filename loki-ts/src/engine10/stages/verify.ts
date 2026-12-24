@@ -105,7 +105,8 @@ export function externalUnrunCands(checks: readonly Pick<VerifyCheck, "name" | "
  *  unrunnableLifted removes from the capping notes only when it lifts the candidates. */
 export const externalCouldNotNotes = (cands: readonly { name: string; note: string }[], listed: readonly string[]): string[] => cands.filter((c) => listed.includes(c.name)).map((c) => c.note);
 export { runnerCmd, commandFor, firstError } from "../../util/check_result.ts"; // one owner: check_result.ts (test invocation resolver and failure-line normalizer)
-import type { DeepCheck } from "./deep.ts"; import type { ServedRun } from "../../util/mutation_proof.ts"; import { loadErrors, loadErrorModule, toolFallbacks, type SkipCode, changedSymbols, firstFileLineAnchor, commandFor, firstError, resolveTool, spawnFailedTool, NO_TESTS_REASON, NO_RUNNER_REASON, CODE_FILE_EXT as CODE_EXT } from "../../util/check_result.ts"; import { naNote, naText, wallRedOnBaseOf, wallProofOf } from "../../project_model/package_suite.ts";
+import type { DeepCheck } from "./deep.ts"; import type { ServedRun } from "../../util/mutation_proof.ts"; import { loadErrors, loadErrorModule, toolFallbacks, type SkipCode, changedSymbols, firstFileLineAnchor, commandFor, firstError, resolveTool, spawnFailedTool, NO_TESTS_REASON, NO_RUNNER_REASON, CODE_FILE_EXT as CODE_EXT } from "../../util/check_result.ts"; import { NA_PREFIX, naNote, naText, suiteGiven, wallRedOnBaseOf, wallProofOf } from "../../project_model/package_suite.ts";
+import type { Given } from "../../runner/repo_profile.ts";
 /** TEN-QUALITY-01: stage-local failure excerpts keyed by check object; never on VerifyCheck, never emitted, never set for a held-out check. */
 const excerpts = new WeakMap<object, string>();
 /** VERIFY-PLAN V5 (LOKI_E10_STRUCTURED_RESULTS): per check, the runner's own report counts beside the text parse. Never a VerifyCheck field. */
@@ -893,7 +894,7 @@ export interface TreeResult { name: string; path: string; result: "pass" | "fail
  *  `deps`: "checkout" links the checkout's dependencies as they are (the tree holds the checkout's own code), "guarded" links them only where nothing in
  *  them can lead back to the checkout (baseDepsLinker). `prepare` edits the worktree before the first run. `served` gives a file that needed a database or a
  *  cache the road its own check took (servedLikeCheck). Null when the worktree could not be made. */
-export async function runOnTree(ctx: RunContext, signal: AbortSignal, o: { rev: string; tests: readonly TestRef[]; suites?: readonly SuiteSpec[]; deps: "checkout" | "guarded"; changed?: readonly string[]; prepare?: (dir: string) => void; served?: (path: string) => ServedRun | null }): Promise<TreeResult[] | null> {
+export async function runOnTree(ctx: RunContext, signal: AbortSignal, o: { rev: string; tests: readonly TestRef[]; suites?: readonly SuiteSpec[]; given?: Given | undefined /* the suites' test values */; deps: "checkout" | "guarded"; changed?: readonly string[]; prepare?: (dir: string) => void; served?: (path: string) => ServedRun | null }): Promise<TreeResult[] | null> {
   const tree = baseTree(ctx, o.rev);
   try {
     const dir = tree.get(o.changed ?? [], zeroGate(null));
@@ -921,7 +922,7 @@ export async function runOnTree(ctx: RunContext, signal: AbortSignal, o: { rev: 
       const cwd = join(dir, s.cwd);
       tree.link(dir);
       tree.link(cwd);
-      const r = await asyncShellRunner(signal)(s.run, cwd, suiteTimeoutFor(undefined, Date.now()));
+      const r = await asyncShellRunner(signal, o.given)(s.run, cwd, suiteTimeoutFor(undefined, Date.now()));
       const result = r.timedOut || r.missing ? "not_run" : r.code === 0 ? "pass" : "fail";
       out.push({ name: s.name, path: s.cwd, result, ids: result === "fail" ? failIds(r.out) : [], why: result === "pass" ? "" : firstError(r.out) });
     }
@@ -1205,14 +1206,14 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     const suiteSpecs: SuiteSpec[] = (() => { try { return baseOnDemandOn() ? [...map.runners.flatMap((r) => narrowRootSuite(ctx.repoDir, r, changed, map.tests.map((t) => t.path))?.spec ?? []), ...fullSuiteSpecs(ctx.repoDir, map.runners)] : []; } catch { return []; } })(), baseUnmeasured = new Set<string>();
     const headRerun: { check: string; passed_on_rerun: string[]; count: number }[] = [];
     let baseMemberNote: string | null = null; // BASE-TREE-MEMBERS: disclosed on the receipt's baseline line
-    const ensureBase = async (spec: { name: string; cmd: string; cwd: string; run: string }): Promise<void> => {
+    const ensureBase = async (spec: { name: string; cmd: string; cwd: string; run: string }, given?: Given): Promise<void> => { // given: for a package suite only; a per-file check runs without the values, so its base record does too
       if (!baseOnDemandOn() || signal.aborted) return;
       const tmo = Math.floor(suiteTimeoutFor(deadline, Date.now()) / 1000); if (tmo < 1) return;
       const dir = bt.get(changed, zg0); if (!dir) return;
       const cwd = join(dir, spec.cwd), linked = bt.link(cwd) && (cwd === dir || bt.link(dir));
       if (linked) { const m = bt.members(); if (m.refused.length) baseMemberNote = `base tree: ${m.refused.length} of ${m.members} workspace member(s) could not be given their dependencies, so a base run that imports them is not the checkout's run: ${m.refused.slice(0, 6).join(", ")}`; }
       if (!linked && [spec.cwd, "."].some((d) => ["node_modules", ".venv"].some((x) => existsSync(join(ctx.repoDir, d, x))))) { baseUnmeasured.add(`${spec.name} (\`${spec.cmd}\`) ${BASE_NOT_MEASURED}`); return; } // a base run without the dependencies it needs measures nothing, and would leave a record a later run reads
-      await baselineSuiteOnDemand(ctx.repoDir, ctx.baseSha, spec, dir, asyncShellRunner(signal), tmo, () => signal.aborted);
+      await baselineSuiteOnDemand(ctx.repoDir, ctx.baseSha, spec, dir, asyncShellRunner(signal, given), tmo, () => signal.aborted, given?.names);
     };
     for (const c of checks) { // RW-01: touchedRedOnBase (below) reads the owning package's suite record for an edited test file that is red: measured now
       const rel = c.name.slice(c.name.indexOf(":") + 1); if (c.result !== "fail" || !changed.includes(rel) || wallNames0.has(c.name) || isHold(c)) continue;
@@ -1368,16 +1369,20 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     const deferSuite = !!risk && complete && !signal.aborted && deferFullSuite({ tier: risk.tier, ntf, settle, checks, touchedRed, keep, changed });
     const reuseOn = fullSuiteReuseOn() && !!risk && (risk.tier === "low" || ctx.sessionIds !== undefined), prevVerify = ctx.outputs().verify as Record<string, unknown> | undefined, prevRuns = reuseOn ? suiteRunsOf(prevVerify?.["full_suite_runs"]) : [];
     const ranRuns: FullSuiteRun[] = [], askedKeys = new Map<string, { cwd: string; key: string }>();
+    let values: Record<string, string> = {}; // the run's test values (prove.ts valuesOf), read when the full suite runs; a stored key takes their names only
     const reuse = (s: { name: string; cmd: string; cwd: string }): DeepCheck | null => {
       let key: string;
-      try { key = fullSuiteKey({ baseSha: ctx.baseSha, ...s, hashes: fileHashes(ctx.repoDir, changedFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created))), deps: depStamp(ctx.repoDir, s.cwd), env: suiteEnvStamp(plainTestEnv()), sessions: ctx.sessionIds?.() ?? [] }); } catch { return null; } // read now, before the suite runs: the key describes the tree it runs on; unknown diff: no key, no record, no reuse
+      try { key = fullSuiteKey({ baseSha: ctx.baseSha, ...s, hashes: fileHashes(ctx.repoDir, changedFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created))), deps: depStamp(ctx.repoDir, s.cwd), env: suiteEnvStamp({ ...plainTestEnv(), ...(Object.keys(values).length ? { LOKI_TEST_VALUE_NAMES: Object.keys(values).sort().join(",") } : {}) }), sessions: ctx.sessionIds?.() ?? [] }); } catch { return null; } // read now, before the suite runs: the key describes the tree it runs on; unknown diff: no key, no record, no reuse
       askedKeys.set(`${s.name}\0${s.cmd}`, { cwd: s.cwd, key });
       return reusableRun(prevVerify, s, key);
     };
     if (risk && (risk.tier !== "low" || ntf || lowTierFullSuiteOn()) && !signal.aborted && (complete || settle) && !deferSuite) { // RISKTIER: medium and high run the detected full test command (deep.ts runner table); the reviewer and council stay recorded as not run
       const { runFullSuite } = await import("./deep.ts"); // lazy: deep.ts imports this module
       const full: Parameters<typeof runFullSuite>[3] = [];
-      await runFullSuite(ctx, signal, { ...(reuseOn || depsNow.blocked.length ? { reuse: (s: { name: string; cmd: string; cwd: string }): DeepCheck | null => { const b = staleDeps(s.name, s.cwd, s.cmd); return b ? { name: s.name, cmd: s.cmd, result: "not_run", duration_s: 0, reason: depsCheckReason(b) } : reuseOn ? reuse(s) : null; } } : {}), changed, symbols, ...(ntf && risk?.tier === "low" && !lowTierFullSuiteOn() ? { ownedOnly: true } : {}), ...(baseOnDemandOn() ? { scope: true, suiteTimeoutMs: () => suiteTimeoutFor(deadline, Date.now()), ensureBase } : {}), targetPassed: checks.some((c) => targetNames.has(c.name) && c.result === "pass" && hasExecutedProof([c])), wallBaseRed: wallRedOnBaseOf(ctx.outputs().wall?.base_run), proofFiles: wallProofOf(checks, [...wallTests.map((t) => ({ name: testCheckName(t), path: t.path })), ...(hold?.tests ?? []).map((h, i) => ({ name: `holdout:${i + 1}`, path: (h as TestRef).path }))]) }, full, fullNotProven);
+      const stored = (await import("./prove.ts")).valuesOf(ctx.repoDir, ctx.runDir), given = suiteGiven(ctx.repoDir, stored.values);
+      values = given?.values ?? {};
+      if (stored.why) fullNotProven.add(`${NA_PREFIX}test values: none given (${stored.why})`);
+      await runFullSuite(ctx, signal, { ...(Object.keys(values).length ? { values } : {}), ...(reuseOn || depsNow.blocked.length ? { reuse: (s: { name: string; cmd: string; cwd: string }): DeepCheck | null => { const b = staleDeps(s.name, s.cwd, s.cmd); return b ? { name: s.name, cmd: s.cmd, result: "not_run", duration_s: 0, reason: depsCheckReason(b) } : reuseOn ? reuse(s) : null; } } : {}), changed, symbols, ...(ntf && risk?.tier === "low" && !lowTierFullSuiteOn() ? { ownedOnly: true } : {}), ...(baseOnDemandOn() ? { scope: true, suiteTimeoutMs: () => suiteTimeoutFor(deadline, Date.now()), ensureBase: (s: SuiteSpec) => ensureBase(s, given) } : {}), targetPassed: checks.some((c) => targetNames.has(c.name) && c.result === "pass" && hasExecutedProof([c])), wallBaseRed: wallRedOnBaseOf(ctx.outputs().wall?.base_run), proofFiles: wallProofOf(checks, [...wallTests.map((t) => ({ name: testCheckName(t), path: t.path })), ...(hold?.tests ?? []).map((h, i) => ({ name: `holdout:${i + 1}`, path: (h as TestRef).path }))]) }, full, fullNotProven);
       for (const c of full) { const a = askedKeys.get(`${c.name}\0${c.cmd}`); if (reuseOn && a && !c.reused) ranRuns.push({ name: c.name, cmd: c.cmd, cwd: a.cwd, key: a.key, check: structuredClone(c) }); } // FULL-SUITE-REUSE: recorded before HEAD-RERUN below edits the checks in place
       for (const c of full) { const k: VerifyCheck = { name: c.name, cmd: c.cmd, result: c.result as VerifyCheck["result"], duration_s: c.duration_s, ...(c.reason ? { reason: c.reason, ...(c.reason.startsWith(DEPS_NOT_INSTALLED) ? { owner: "harness" as const } : {}) } : {}), ...(c.count ? { count: c.count } : {}), ...(c.result === "fail" ? { ...(c.ids ? { ids: c.ids } : {}), ...(c.first_error ? { first_error: c.first_error } : {}) } : {}),
         ...(c.load_external?.length && c.load_note ? { load_external: c.load_external, load_note: c.load_note } : {}), // UNRUNNABLE-EXTERNAL
@@ -1385,7 +1390,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       }; suites.add(k); checks.push(k); ctx.emit("test.result", "verify", { ...k }); if (c.excerpt) excerpts.set(k, c.excerpt); } // P12-01: full-suite checks leave the same test.result evidence per-file checks do
       for (const c of full) if (c.errors) fullErr.set(c.name, c.errors);
       fullSeen.push(...full); // EXOGENOUS-RED reads them after every excuse is settled
-      for (const c of full) { const spec = c.result === "fail" ? suiteSpecs.find((sp) => sp.name === c.name && sp.cmd === c.cmd) : undefined; if (spec) await ensureBase(spec); } // RW-01: only a suite red on head is measured on base
+      for (const c of full) { const spec = c.result === "fail" ? suiteSpecs.find((sp) => sp.name === c.name && sp.cmd === c.cmd) : undefined; if (spec) await ensureBase(spec, given); } // RW-01: only a suite red on head is measured on base
       // HEAD-RERUN (G1): a failing id that the base run did not show counts against the change only when it fails again. One rerun of the same command on head
       // per suite; an id that passes there is dropped from the check and disclosed. A per-file check already has this (runCheck's one retry). closed-set-2
       // hm155462: 1 of 469 failing ids was head-only and passed on the rerun.
@@ -1394,7 +1399,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
         const spec = suiteSpecs.find((sp) => sp.name === c.name && sp.cmd === c.cmd), red = spec ? baseRedIds(ctx.repoDir, ctx.baseSha, c.cmd) : null; if (!spec || !red) continue;
         const only = comparableIds(c.ids).filter((i) => !red.has(i)); if (only.length === 0) continue;
         const tmo = suiteTimeoutFor(deadline, Date.now()); if (tmo < 1000) continue;
-        const r = await asyncShellRunner(signal)(spec.run, join(ctx.repoDir, spec.cwd), tmo); if (r.timedOut || r.missing || signal.aborted) continue; // a cut rerun says nothing: the ids stay
+        const r = await asyncShellRunner(signal, given)(spec.run, join(ctx.repoDir, spec.cwd), tmo); if (r.timedOut || r.missing || signal.aborted) continue; // a cut rerun says nothing: the ids stay
         const passed = passedOnRerun(only, r, c.executed); if (passed.length === 0) continue; // dropped only on positive evidence that the id ran and passed (repo_profile.ts passedOnRerun)
         const drop = new Set(passed); c.ids = c.ids.filter((i) => !drop.has(i)); if (c.errors) c.errors = Object.fromEntries(Object.entries(c.errors).filter(([k]) => !drop.has(k)));
         headRerun.push({ check: c.name, passed_on_rerun: passed.slice(0, 50), count: passed.length });

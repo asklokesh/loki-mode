@@ -246,7 +246,7 @@ on:
 jobs:
   loki:
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.80.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.81.0
 ```
 
 1. Add it as `.github/workflows/loki-verify.yml` on the default branch.
@@ -435,6 +435,10 @@ files) with the base commit's test files and dependencies, three times on each s
 the same assertion and passes each time here, the package suites pass, and so does the merge with the target. The reading is in
 `label_v2` of the result file and on the last lines. It is a report: the verdict, the exit code and the "Loki verify" check stay
 those of version 1 until version 2 has passed its own measurement (`docs/PROOF-PASSPORT.md`).
+
+The steps the base commit's CI file lists before its tests run in the sandbox first, without network or secrets
+(`scripts/verify-pr-sandbox.sh --git`, `--setup-step`, `--env`; `OUT/setup.txt`). Service containers are not started. With
+`--label-version 2`, a base test must also hold with the test files in another order.
 
 ## Commands
 

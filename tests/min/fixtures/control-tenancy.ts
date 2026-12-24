@@ -308,6 +308,17 @@ await leg("threat: machine routes and the owner's views are refused to every sco
   eq((await call(t, "GET", "/v1/audit", { tok: OWNER })).status, 200, "the owner token still reaches them");
   eq((await call(t, "GET", "/v1/audit")).status, 401, "no token is still a 401 when LOKI_CONTROL_TOKEN is set");
 });
+// Plant: control.ts retryRun without the tenantOf line. A run names its own issue and pull request, so its word is not a right to read another organisation's checks.
+await leg("Fix the red check: a run of one organisation that names another's pull request reads nothing there and starts nothing", async () => {
+  const dir = join(T, "app-red"), asked: string[][] = [];
+  mkdirSync(join(dir, "repo"), { recursive: true });
+  const u = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, token: OWNER, tenancy: true, ghImpl: async (a: string[]) => { asked.push([...a]); return { code: 1, stdout: "", stderr: "" }; } });
+  tenants(u.db);
+  const first = started("rx1", "acme/api"), events = [{ ...first, data: { ...first.data, issue_ref: "beta/web#1" } }, ev("rx1", 1, "pr.opened", { url: "https://github.com/beta/web/pull/2" }), ev("rx1", 2, "run.completed", { verdict: "NOT_PROVEN" })];
+  eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcX", run_id: "rx1", events } })).status, 200, "ingest");
+  const r = await call(u, "POST", "/v1/runs/srcX/rx1/retry", { tok: OWNER, body: { red_check: "build" } });
+  eq([r.status, r.json?.code, asked.length], [409, "other_organisation", 0], `retry: ${r.text.slice(0, 160)}`);
+});
 // Planted defects, not yet planted (the suites are run after the release): P28 stats.ts viewFilter without view; P29 stats.ts ledgerRows without view; P30 cost.ts
 // without mine(asked.view) on /v1/cost/repos, /v1/stats/cost or metering(); P31 metering() without named(); P32 cost.ts usage without outsideItem; P33 fleet.ts asked()
 // returns undefined for everybody.

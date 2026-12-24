@@ -5,6 +5,31 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.81.0 - One pull request per issue, with its proof, repaired in place
+
+### New
+- **The proof on the pull request:** with `LOKI_PROOF_ON_PR=1` ("Publish the proof on the pull request", off by default) a run and `loki verify-pr reseal --post` write one comment named "Loki proof" for the head commit. A later push replaces it. It is written with your own `gh` sign-in as a person; a workflow's own token is not one. Pictures are linked when your workflow uploads them and names the artifact in `LOKI_PROOF_ARTIFACT`; otherwise the comment says they are not attached. If it cannot be written you get a warning and the run goes on.
+- **Tests that need a value:** the test values you gave for a repository's preview and staging places now reach the package test suites too, on the change, its base and the merge. They are masked in what Loki keeps. A repository with a single suite at its root does not get them yet.
+- **verify-pr prepares the sandbox like your CI:** the steps your CI file lists before its test step run first, in a tree with a git repository, with stand-in values for env names that have no plain value. Steps that call an action or need a value Loki does not have are left out. Service containers are not started. The result says what was run and left out.
+
+### Changed: please read
+- `loki issues run` and `loki issues watch` no longer skip an issue only because it has an open pull request of Loki's. The work goes on in that pull request, and that costs like any other run. It stays as it is, with the reason printed, when nothing moved there since the last try, when it came from a fork, when the steward label is on it, when it is one part of a split issue, when it was opened for another issue, or when you start with `--no-pr`. A pull request that somebody else reviews is left alone.
+- In the `--json` plan, an issue that goes on in its pull request has the decision `go_on`.
+- A new pull request names the older ones of the same issue that are not verified. They are no longer closed unasked: set `LOKI_ISSUES_CLOSE_OLDER=1`, and a newer verified one closes them.
+- A pull request for one part of a split issue says which part on its Refs line.
+- "Fix the red check" in the Hub now starts with that check: its name and the end of its output go to the run. Nothing is started when the check is no longer red, or when the repository belongs to another organisation.
+- With `--label-version 2`, verify-pr also runs the base tests with the test files in another order where it can. A test that changes its result does not count there.
+- A verify-pr run does not count when a setup step wrote a file the tests load.
+
+### Fixed
+- A repair that came after a pull request merged by rebase was not seen, because only its last commit was read. The commits it landed are read now.
+
+### Removed or replaced
+- The skip of every issue with an open pull request of Loki's.
+- The empty request behind "Fix the red check".
+- The unasked closing of older pull requests.
+- An internal helper that nothing called.
+
 ## v13.80.0 - What you meant is read once, and Loki can practise on your past work
 
 ### New

@@ -1,6 +1,6 @@
 // `loki issues run [owner/repo]`: mass pickup of a repo's open issues (MASS-1).
-//   1. list open issues with the user's gh, skip any that already has an open Loki PR (head loki/issue-N, or a
-//      loki/* PR whose body links the issue), so a rerun resumes and never duplicates;
+//   1. list open issues with the user's gh; one that already has an open Loki PR (head loki/issue-N, or a loki/* PR
+//      whose body links the issue) goes on in that pull request, so a rerun resumes and never duplicates;
 //   2. show the count and an estimated cost range (T1 cost_preview) and require y/n (--yes for CI);
 //   3. triage each issue with one cheap planning session (Engine Law L0: the model decides, no keyword rules);
 //   4. run every actionable issue through the T7 queue (commands/queue.ts) as a normal `loki start owner/repo#N --pr`
@@ -13,7 +13,7 @@ import { groupEnv, parseCapUsd } from "../e10ext/budget_cap.ts";
 import { actCtxOf, commentAct, type ActCtx } from "../engine10/acts.ts";
 import { readPreflight, SUPERSEDED_SAY } from "../features/issue_preflight.ts";
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname as osHostname, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { proofFreeBody, proofWords, withheldFile } from "../util/withheld.ts";
@@ -169,6 +169,59 @@ export function coveredIssues(slug: string, prs: readonly { headRefName?: string
     const t = /\(#(\d+)\)$/.exec((pr.title ?? "").trim()); if (t) out.add(Number(t[1]));
   }
   return out;
+}
+
+/** The open Loki pull request that covers each issue: the first in list order, as readOpenPr takes it. */
+export function coveringPr(slug: string, prs: readonly ListedPr[]): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const p of prs) if (p.number) for (const n of coveredIssues(slug, [p])) if (!out.has(n)) out.set(n, p.number);
+  return out;
+}
+export const CLOSE_OLDER_ENV = "LOKI_ISSUES_CLOSE_OLDER", CLOSE_OLDER_NAME = "Close older pull requests of the same issue that are not verified";
+export const closeOlderOn = (env: NodeJS.ProcessEnv = process.env): boolean => env[CLOSE_OLDER_ENV] === "1";
+/** Those of these pull requests of the run's issue that are open and state a result other than VERIFIED. One that cannot be read, or states none, is not called not verified. */
+export function olderUnverified(o: { repoDir: string; runDir: string; numbers: readonly number[]; env: NodeJS.ProcessEnv; gh?: (args: readonly string[]) => GhResult }): number[] {
+  const slug = runIssue(o.runDir)?.repo, gh = o.gh ?? ghOf(o.repoDir, o.env);
+  if (!slug) return [];
+  return o.numbers.filter((n) => {
+    const v = gh(["pr", "view", String(n), "--repo", slug, "--json", "title,body,state"]), p = v.rc === 0 ? parseJson<{ title?: string; body?: string; state?: string }>(v.stdout) : null;
+    if (p?.state !== "OPEN") return false;
+    const said = statedVerdict(p.title ?? "", p.body ?? "");
+    return said !== null && said !== "VERIFIED";
+  });
+}
+/** What Loki's last mass try on an issue's open pull request left there. */
+export interface LastTry { pr: number; head: string | null; updated: string | null }
+/** The guard against going in a circle: nothing moved in the same pull request since the last try ended. With no time read then, an unmoved head alone holds. */
+export function lastTryHolds(last: LastTry | undefined, now: LastTry): boolean {
+  return !!last && last.pr === now.pr && last.head === now.head && (last.updated === null || last.updated === now.updated);
+}
+/** Whether a person who may work on the repository wrote on the pull request after `since`. Loki's own texts carry a mark, a reply Loki gives in a thread is an
+ *  empty review by the pull request's author, and a stranger's or a bot's words start no paid run. What cannot be read counts as nothing written. */
+export function personWrote(gh: IssuesRunDeps["gh"], slug: string, pr: number, since: string): boolean {
+  type Said = { author?: { login?: string } | null; authorAssociation?: string; body?: string; state?: string; createdAt?: string; submittedAt?: string };
+  const v = gh(["pr", "view", String(pr), "--repo", slug, "--json", "author,comments,reviews"]);
+  const j = v.rc === 0 ? parseJson<{ author?: { login?: string }; comments?: Said[]; reviews?: Said[] }>(v.stdout) : null;
+  return [...(j?.comments ?? []), ...(j?.reviews ?? [])].some((x) => {
+    const by = x.author?.login ?? "", body = String(x.body ?? "");
+    if (!/^(?:OWNER|MEMBER|COLLABORATOR)$/.test(x.authorAssociation ?? "") || /\[bot\]$/i.test(by) || body.includes("<!-- loki")) return false;
+    if (body.trim() === "" && x.state === "COMMENTED" && by === j?.author?.login) return false;
+    return (x.createdAt ?? x.submittedAt ?? "") > since;
+  });
+}
+const goOnFile = (lokiDir: string): string => join(lokiDir, "issues-run", "go-on.json");
+function readTries(lokiDir: string): Record<string, LastTry> {
+  try { return parseJson<Record<string, LastTry>>(readFileSync(goOnFile(lokiDir), "utf8")) ?? {}; } catch { return {}; }
+}
+function writeTry(d: IssuesRunDeps, key: string, fact: LastTry): void {
+  const file = goOnFile(d.lokiDir), tmp = `${file}.${process.pid}.tmp`;
+  try {
+    mkdirSync(join(d.lokiDir, "issues-run"), { recursive: true });
+    writeFileSync(tmp, JSON.stringify({ ...readTries(d.lokiDir), [key]: fact }));
+    renameSync(tmp, file);
+  } catch (e) {
+    d.err(`loki issues run: could not record the try on #${fact.pr}: ${e instanceof Error ? e.message : String(e)}\n`);
+  }
 }
 
 interface RawIssue { number: number; title: string; body?: string | null; labels: { name: string }[] }
@@ -702,7 +755,7 @@ export function closeReplaced(o: { repoDir: string; runDir: string; now: string 
   return closed ? `Closed ${old}; ${o.now} replaces it` : `${old} is still open (${r.status === 0 ? "someone else opened it" : shWhy(r)}). Next: close it there`;
 }
 
-interface ListedPr { number?: number; headRefName?: string; body?: string; title?: string; author?: { login?: string } }
+interface ListedPr { number?: number; headRefName?: string; body?: string; title?: string; author?: { login?: string }; headRefOid?: string; updatedAt?: string; headRepositoryOwner?: { login?: string } | null; labels?: { name?: string }[] }
 interface SeenPr { state?: string; author?: { login?: string }; isCrossRepository?: boolean; reviews?: { author?: { login?: string }; body?: string }[]; comments?: { body?: string }[]; commits?: { messageHeadline?: string; messageBody?: string }[] }
 /** Loki's other open pull requests of the issue a run worked on (issue_preflight.ts own_open), by number: the ones the run's own replaces, and the ones that stay
  *  open. One is replaced only when it is older, nobody else reviewed it and every commit on it is a Loki run's; what cannot be read stays open, and so
@@ -918,7 +971,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   const issues: GhIssue[] = (raw as RawIssue[]).map((i) => ({ number: i.number, title: i.title, body: i.body ?? "", labels: i.labels.map((l) => l.name) }));
   let prList: ListedPr[] | null = [];
   if (!a.numbers) {
-    const prs = d.gh(["pr", "list", "--repo", slug, "--state", "open", "--json", "number,headRefName,body,title,url,author", "--limit", "500"]);
+    const prs = d.gh(["pr", "list", "--repo", slug, "--state", "open", "--json", "number,headRefName,body,title,url,author,headRefOid,updatedAt,headRepositoryOwner,labels", "--limit", "500"]);
     prList = prs.rc === 0 ? parseJson<ListedPr[]>(prs.stdout) : null;
     if (!Array.isArray(prList)) {
       // Fail closed: without the PR list a rerun could open a duplicate PR.
@@ -926,38 +979,69 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
       return 1;
     }
   }
-  const covered = coveredIssues(slug, prList);
-  const dupes = issues.filter((i) => covered.has(i.number));
+  // The one readOpenPr would go on in comes first: on the origin owner's own branch. A fork's covers its issue, as before, and is never gone on with.
+  const owner = (originSlug(d.repoDir) ?? slug).split("/")[0]!.toLowerCase();
+  const fromFork = (p: ListedPr): boolean => p.headRepositoryOwner !== undefined && (p.headRepositoryOwner?.login ?? "").toLowerCase() !== owner;
+  const covered = coveringPr(slug, [...prList.filter((p) => !fromFork(p)), ...prList.filter(fromFork)]), tries = readTries(d.lokiDir);
   // LOKI_ISSUES_SKIP="12,15": numbers the caller holds back (loki issues watch sets it for an issue it already tried twice with no pull request, so an
   // always-on loop never reruns a failing issue every few minutes).
   const held = new Set((process.env["LOKI_ISSUES_SKIP"] ?? "").split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0));
-  for (const i of issues) if (held.has(i.number) && !covered.has(i.number)) d.out(`  skip #${i.number} (held: tried before with no pull request): ${clip(i.title, 70)}\n`);
+  const heldWhy = (n: number): string => (covered.has(n) ? `held: tried before, #${covered.get(n)} is open` : "held: tried before with no pull request");
+  for (const i of issues) if (held.has(i.number)) d.out(`  skip #${i.number} (${heldWhy(i.number)}): ${clip(i.title, 70)}\n`);
   const free = issues.filter((i) => !covered.has(i.number) && !held.has(i.number));
-  const taken = await othersReviewed(slug, free, prList, d.gh); // an issue a person names (loki start) is always built: there the list is empty
+  const taken = await othersReviewed(slug, issues.filter((i) => !held.has(i.number)), prList, d.gh); // an issue a person names (loki start) is always built: there the list is empty
   const todo = free.filter((i) => !taken.has(i.number));
-  const par = Math.max(1, Math.min(a.parallel, todo.length));
+  // An issue with an open Loki pull request goes on in it (the run's own takeStep), unless nothing moved there since Loki's last try or it is not this start's to go on with
+  const { STEWARD_LABEL } = await import("./issues_watch.ts"), { linkedIssue } = await import("../util/pr_lessons.ts");
+  // covering is wide (any "#N" in the text) so nothing is doubled; going on needs the pull request to be this issue's own, for its text can quote other issues
+  const isOf = (n: number, p: ListedPr): boolean => p.headRefName === `loki/issue-${n}` || linkedIssue(slug, p.body ?? "") === n || (p.title ?? "").trim().endsWith(`(#${n})`);
+  const seen = new Map<number, LastTry>(), onward: GhIssue[] = [], stay = new Map<number, string>();
+  const whyStay = (n: number, p: ListedPr | undefined, now: LastTry): string | null => {
+    if (a.noPr) return "this start opens no pull request";
+    if (p && fromFork(p)) return "it came from a fork";
+    if (p && !isOf(n, p)) return "it names this issue and was opened for something else";
+    if (p?.labels?.some((l) => l.name === STEWARD_LABEL)) return `it carries the label ${STEWARD_LABEL}`;
+    if (new RegExp(`^Refs ${escapeRegex(slug)}#${n} \\(part \\d+ of \\d+\\)\\s*$`, "im").test(p?.body ?? "")) return "the issue was split and its parts have their own pull requests";
+    const last = tries[`${slug}#${n}`];
+    if (last && lastTryHolds({ ...last, updated: null }, now) && (lastTryHolds(last, now) || !personWrote(d.gh, slug, now.pr, last.updated!))) return "nothing moved there since Loki's last try";
+    return null;
+  };
+  for (const i of issues) {
+    const pr = covered.get(i.number);
+    if (pr === undefined || held.has(i.number) || taken.has(i.number)) continue;
+    const listed = prList.find((p) => p.number === pr), now: LastTry = { pr, head: listed?.headRefOid ?? null, updated: listed?.updatedAt ?? null };
+    seen.set(i.number, now);
+    const why = whyStay(i.number, listed, now);
+    if (why === null) onward.push(i);
+    else stay.set(i.number, why);
+  }
+  const run = [...todo, ...onward];
+  const par = Math.max(1, Math.min(a.parallel, run.length));
 
   if (a.numbers) d.out(`${slug}: ${todo.length} issue${todo.length === 1 ? "" : "s"} to run, ${par} at once, each in its own worktree with its own pull request\n`);
-  else d.out(`${slug}: ${issues.length} open issue${issues.length === 1 ? "" : "s"}${a.label ? ` labeled ${a.label}` : ""}${a.milestone ? ` in milestone ${a.milestone}` : ""}, ${dupes.length} already ha${dupes.length === 1 ? "s" : "ve"} an open Loki PR, ${todo.length} to ${a.triage ? "triage" : "run"}\n`);
-  for (const i of dupes) d.out(`  skip #${i.number} (open Loki PR exists): ${clip(i.title, 70)}\n`);
+  else d.out(`${slug}: ${issues.length} open issue${issues.length === 1 ? "" : "s"}${a.label ? ` labeled ${a.label}` : ""}${a.milestone ? ` in milestone ${a.milestone}` : ""}, ${onward.length} go on in their open pull request, ${todo.length} to ${a.triage ? "triage" : "run"}\n`);
+  for (const i of onward) d.out(`  #${i.number}: goes on in #${covered.get(i.number)}\n`);
+  for (const [n, why] of stay) d.out(`  #${n}: stays in #${covered.get(n)}, ${why}. Next: loki start ${slug}#${n}\n`);
   for (const [n, pr] of taken) d.out(`  #${n}: skipped, #${pr} is open and reviewed by somebody else.\n`);
   for (const i of todo) d.out(`  plan #${i.number}: ${clip(i.title, 70)}\n`);
   const est = d.estimate();
   const per = est.ok ? est.est.usd : null;
   const extra = a.triage ? (a.split ? ", plus one triage call each and one Opus split call per too-large issue" : ", plus one triage call each") : (a.split ? ", plus one Opus split call per issue whose whole run fails" : "");
   const estLine = per
-    ? `estimated total: $${(per[0] * todo.length).toFixed(2)}-$${(per[1] * todo.length).toFixed(2)} for ${todo.length} issue${todo.length === 1 ? "" : "s"} (${startText(est)} per issue)${extra}`
+    ? `estimated total: $${(per[0] * run.length).toFixed(2)}-$${(per[1] * run.length).toFixed(2)} for ${run.length} issue${run.length === 1 ? "" : "s"} (${startText(est)} per issue)${extra}`
     : `estimated total: NOT AVAILABLE (${est.ok ? "" : est.reason})`;
   d.out(`${estLine}\n`);
   // --json --dry-run: the plan as data; no triage call is made, so todo issues are "pending"
   const planJson = (): void => {
-    const plan = issues.map((i) => (covered.has(i.number)
-      ? { number: i.number, decision: "skip", reason: "open Loki PR exists", covered_by_pr: true }
+    const plan = issues.map((i) => (onward.includes(i)
+      ? { number: i.number, decision: "go_on", reason: `goes on in #${covered.get(i.number)}`, covered_by_pr: true, pr: covered.get(i.number) }
+      : stay.has(i.number) ? { number: i.number, decision: "skip", reason: `stays in #${covered.get(i.number)}: ${stay.get(i.number)}`, covered_by_pr: true, pr: covered.get(i.number) }
       : taken.has(i.number) ? { number: i.number, decision: "skip", reason: `#${taken.get(i.number)} is open and reviewed by somebody else`, covered_by_pr: true }
+      : covered.has(i.number) ? { number: i.number, decision: "skip", reason: heldWhy(i.number), covered_by_pr: true, pr: covered.get(i.number) }
       : { number: i.number, decision: "pending", reason: "not triaged (dry run makes no model calls)", covered_by_pr: false }));
     realOut(JSON.stringify(plan) + "\n");
   };
-  if (todo.length === 0) {
+  if (run.length === 0) {
     if (a.json) planJson();
     d.out("nothing to run\n");
     return 0;
@@ -980,7 +1064,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
       d.err("loki issues run: refusing to start billed runs without a terminal to confirm; pass --yes to run unattended\n");
       return 2;
     }
-    if (!(await d.confirm(`${a.triage ? "Triage and run" : "Run"} ${todo.length} issue${todo.length === 1 ? "" : "s"} on ${slug}? [y/N] `))) {
+    if (!(await d.confirm(`${a.triage ? "Triage and run" : "Run"} ${run.length} issue${run.length === 1 ? "" : "s"} on ${slug}? [y/N] `))) {
       d.out("aborted, nothing run\n");
       return 1;
     }
@@ -992,6 +1076,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   const epics: { issue: GhIssue; reason: string; plan: Extract<Decomposition, { ok: true }> }[] = [];
   // LEAN-7: triage is opt-in; by default every issue is one whole-issue attempt and a failed or cap-hit run is split once afterwards
   if (!a.triage) actionable.push(...todo);
+  actionable.push(...onward); // triaged when its pull request was opened
   for (const i of a.triage ? todo : []) {
     let t: Triage;
     try {
@@ -1070,6 +1155,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
         // `loki start` on several issues: every issue gets its own worktree, also when they run one at a time, so no run ever starts on another's branch
         wt = inWt ? d.worktree.create(name, "HEAD") : null;
         d.status?.start(n, clip(i.title, 60), wt ?? d.repoDir);
+        tried.add(n);
         res = await runWithRetry(d, runDir, `#${n}`, ref, extra ? { ...opts, env: extra } : opts, wt, m ? 0 : RATE_LIMIT_RETRIES); // a managed run is never rerun under the same run id
         return res;
       } catch (e) {
@@ -1080,11 +1166,19 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
         if (m?.pool && cap !== null) m.pool.settle(cap, res?.costUsd);
       }
     };
+    const tried = new Set<number>(); // a run that was never started (a live lease, a spent total) is no try
     const wholeFailed: GhIssue[] = [], met = new Map<number, { met: number; lines: number } | null>();
     const onResult = (r: ItemResult): void => {
       const i = byRef.get(r.ref)!, pr = r.row.pr ?? prUrlIn(r.res.output); // a local bare origin publishes local://<origin>#<branch>, which the queue's GitHub-only pattern does not read
-      if (a.split && wholeRunTooLarge(pr, r.res)) wholeFailed.push(i);
+      if (a.split && !onward.includes(i) && wholeRunTooLarge(pr, r.res)) wholeFailed.push(i); // never split beside an open pull request
       const outcome = pr ? r.row.verdict : `${r.row.verdict}, no PR: ${clip(lastLine(r.res.output) || "no output", 140)}`;
+      // the run that opened the pull request is a try like the one that went on in it: the next mass start does not pay again for the same state
+      const before = onward.includes(i) ? seen.get(i.number) : undefined, at = before?.pr ?? Number(/\/pull\/(\d+)\/?$/.exec(pr ?? "")?.[1] ?? 0);
+      if (at && !a.numbers && tried.has(i.number)) {
+        const v = d.gh(["pr", "view", String(at), "--repo", slug, "--json", "headRefOid,updatedAt"]), j = v.rc === 0 ? parseJson<{ headRefOid?: string; updatedAt?: string }>(v.stdout) : null;
+        const head = j?.headRefOid ?? before?.head ?? null;
+        if (head) writeTry(d, r.ref, { pr: at, head, updated: j?.updatedAt ?? null });
+      }
       rows.set(i.number, { issue: i.number, title: i.title, triage: a.triage ? "actionable" : "not triaged", outcome, pr: pr ?? "none", cost: r.row.cost, time: secs(r.seconds) });
       if (a.fromStart) {
         const m = met.get(i.number), safe = /^VERIFIED\b/.test(r.row.verdict) && !!pr; if (!safe) notSafe++; if (pr) opened++;
@@ -1124,7 +1218,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   }
 
   // 5. digest
-  const ordered = todo.map((i) => rows.get(i.number)).filter((r): r is Row => r !== undefined);
+  const ordered = run.map((i) => rows.get(i.number)).filter((r): r is Row => r !== undefined);
   const text = renderIssuesDigest(slug, started, d.now(), ordered) + (trees.length ? `\n## Epics\n\n${trees.join("\n")}` : "");
   try {
     writeFileSync(join(runDir, "digest.md"), text);

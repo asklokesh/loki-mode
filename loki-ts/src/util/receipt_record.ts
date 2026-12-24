@@ -294,17 +294,40 @@ async function reviewsOf(gh: OutcomeGh, host: string, base: string, number: numb
   return { others: others.length, approvals: others.filter((r) => r.s === "APPROVED").length, asked: asks.length, rounds, own: sent.filter((r) => r.u === author).length };
 }
 
+/** The commits a merged pull request landed on the base, newest (the merge commit) first. A merge commit: what it brought in. One parent: the
+ *  first-parent commits whose author time and subject are those of the pull request's own commits, newest first, which is what a rebase merge keeps; a squash
+ *  matches none and stays one. whole: false when the pull request's commits could not be read, or filled the host's page. null: git could not read it. */
+function landedOf(repoDir: string, mergeSha: string, prCommits: unknown): { shas: string[]; whole: boolean } | null {
+  try {
+    const git = (...args: string[]): string => String(safeGit(repoDir, args, { maxBuffer: 64 * 1024 * 1024 }));
+    if (git("rev-list", "--parents", "-n", "1", mergeSha).trim().split(" ").length > 2) return { shas: git("rev-list", `${mergeSha}^1..${mergeSha}`).split("\n").filter(Boolean), whole: true };
+    if (!Array.isArray(prCommits)) return { shas: [mergeSha], whole: false };
+    const theirs = prCommits as { a?: unknown; m?: unknown }[], shas = [mergeSha];
+    const lines = git("log", "--first-parent", "-n", String(theirs.length), "--format=%H%x1f%at%x1f%s", mergeSha).split("\n").filter(Boolean);
+    let matched = 0;
+    for (; matched < lines.length; matched++) {
+      const [sha, at, subject] = lines[matched]!.split("\x1f"), c = theirs[theirs.length - 1 - matched];
+      if (Number(at) !== Math.floor(Date.parse(String(c?.a)) / 1000) || subject !== c?.m) break;
+      if (matched > 0) shas.push(sha!);
+    }
+    return { shas, whole: !(theirs.length >= 100 && matched === theirs.length) };
+  } catch { return null; }
+}
+
 /** Did a later commit on the base change lines this merge added, read from the checkout with no fetch. false: no. null: not read (a commit the
  *  checkout does not hold, or a tracking branch behind the merge or behind the host). seen: the host's newest commit since the merge ("" for none, null
- *  when not read) and when the change has settled; a no needs a checkout that reaches one of them. sha is the first later commit on that file, not proven to be the line's own. */
-async function laterFixOf(repoDir: string, mergeSha: string, baseRef: string, seen: { newest: string | null; settles: number }): Promise<{ sha: string } | false | null> {
+ *  when not read) and when the change has settled; a no needs a checkout that reaches one of them. sha is the first later commit on that file, not proven to be the line's own.
+ *  landed: every commit the pull request put on the base (landedOf), the merge commit first. */
+async function laterFixOf(repoDir: string, landed: readonly string[], baseRef: string, seen: { newest: string | null; settles: number }): Promise<{ sha: string } | false | null> {
   try {
+    const mergeSha = landed[0];
+    if (!mergeSha) return null;
     const { blameLines, changedOldLines } = await import("../commands/review_eval.ts"); // not at the top: it would close an import circle
     const git = (...args: string[]): string => String(safeGit(repoDir, args, { maxBuffer: 64 * 1024 * 1024 }));
     git("cat-file", "-e", `${mergeSha}^{commit}`);
     const tip = git("rev-parse", "--verify", `refs/remotes/origin/${baseRef}`).trim();
     git("merge-base", "--is-ancestor", mergeSha, tip); // a stale tip would read the change's own lines as taken out again
-    const own = new Set(git("rev-list", `${mergeSha}^1..${mergeSha}`).split("\n").filter(Boolean));
+    const own = new Set(landed);
     for (const [path, ranges] of changedOldLines(git("diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", mergeSha, tip))) {
       for (const [a, b] of ranges) {
         if (!blameLines(git("blame", "--porcelain", "-w", "--no-textconv", `-L${a},${b}`, mergeSha, "--", path)).some((l) => own.has(l.sha))) continue;
@@ -363,7 +386,13 @@ export async function readPrOutcome(a: { prUrl: string; runId: string; verdict: 
     const author = typeof pr.u === "string" ? pr.u : "", counts = await reviewsOf(a.gh, host, base, number, author);
     const ended = merged ? pr.m : state === "closed" ? pr.cl : null, minutes = typeof ended === "string" && typeof pr.cr === "string" ? Math.floor((Date.parse(ended) - Date.parse(pr.cr)) / 60_000) : NaN;
     const review = counts ? { ...counts, open_minutes: minutes >= 0 ? minutes : null } : null;
-    const later_fix = merge_sha && a.repoDir && baseRef ? await laterFixOf(a.repoDir, merge_sha, baseRef, { newest, settles: Date.parse(String(pr.m)) + REVERT_WINDOW_MS }) : null;
+    let later_fix: { sha: string } | false | null = null;
+    if (merge_sha && a.repoDir && baseRef) {
+      const theirs = await getJson(a.gh, host, `${base}/pulls/${number}/commits?per_page=100`, '[.[] | {a: .commit.author.date, m: (.commit.message | split("\\n")[0])}]'); // subjects are compared, never stored or shown
+      const landed = landedOf(a.repoDir, merge_sha, theirs);
+      const found = landed ? await laterFixOf(a.repoDir, landed.shas, baseRef, { newest, settles: Date.parse(String(pr.m)) + REVERT_WINDOW_MS }) : null;
+      later_fix = found === false && !landed?.whole ? null : found; // commits not all read: never "no"
+    }
     let closed_by: import("./repo_record.ts").RunOutcome["closed_by"] = null;
     if (state === "closed") {
       const by = await getJson(a.gh, host, `${base}/issues/${number}`, "{u: (.closed_by.login // \"\"), t: (.closed_by.type // \"\")}") as { u?: unknown; t?: unknown } | undefined;

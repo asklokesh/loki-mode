@@ -9,7 +9,8 @@ import { harnessLoad } from "../runner/load_owner.ts"; import { hangReason } fro
 import { changedForLines, jsWorkspace, suiteEmptyOnBase, type WorkspaceMember } from "../runner/repo_profile.ts";
 import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, firstError, fullSuiteCmd, goRunner, exitCodedId, isExitCodedScript, NO_TESTS_REASON, plainTestEnv, stripAnsi } from "../util/check_result.ts";
 import { run, shellWord } from "../util/shell.ts";
-import type { ProfileCommand } from "../runner/repo_profile.ts"; // type-only: no import cycle
+import { maskValues } from "../ship/secrets.ts";
+import type { Given, ProfileCommand } from "../runner/repo_profile.ts"; // type-only: no import cycle
 import { STACK_TOOLS, repoScopeAll, repoTestCommand, toolOk } from "../util/stack_tools.ts";
 import { changeLines, errorsById, failedCount, failIds, lineNamesChange, unhandledBlock } from "../engine10/failures.ts";
 import type { RunnerName } from "../engine10/types.ts";
@@ -221,8 +222,16 @@ export function verifyCommandRows(repoDir: string, tm: { runners: RunnerName[]; 
 export function suiteCmdsOpt(repoDir: string, testmap: unknown): { suiteCmds?: string[] } {
   try { const runners = (testmap as { runners?: RunnerName[] } | undefined)?.runners ?? [], cmds = fullSuiteSpecs(repoDir, runners).map((s) => s.run); return cmds.length ? { suiteCmds: cmds } : {}; } catch { return {}; }
 }
-/** FC-FULLSUITE-ANSI-IDS: the plain child env (FC-69) for a full-suite run, with the caller's PATH override when present. */
-export function suiteEnv(path?: string): Record<string, string> { return path ? { ...plainTestEnv(), PATH: path } : plainTestEnv(); }
+/** FC-FULLSUITE-ANSI-IDS: the plain child env (FC-69) for a full-suite run, with the caller's PATH override when present. Test values go under the plain env, so a value never replaces one of its names. */
+export function suiteEnv(path?: string, values?: Record<string, string>): Record<string, string> { return { ...(values ?? {}), ...plainTestEnv(), ...(path ? { PATH: path } : {}) }; }
+
+/** The run's test values for every run of a package suite: head, its rerun, base, the merge and the last check read the same, so none of them differs for want of a
+ *  value. Undefined with no values, and in a repository with no package suites: its one suite gets none on any side. */
+export function suiteGiven(repoDir: string, values: Record<string, string>): Given | undefined {
+  const names = Object.keys(values).sort();
+  if (!names.length || !packageSuiteSpecs(loadProjectApi(repoDir), repoDir)) return undefined;
+  return { names: names.join(","), values, mask: (s) => maskValues(s, values) };
+}
 
 /** FC-SEAL-NA-AS-UNPROVEN: a note that is informational, not a gap, travels in the same Set with this prefix; consumers split it with naNote/naText. */
 export const NA_PREFIX = "n/a: ";
@@ -250,7 +259,7 @@ export const suiteTimeoutOn = (env: NodeJS.ProcessEnv = process.env): boolean =>
 export async function runPackageSuites(
   repoDir: string,
   signal: AbortSignal,
-  opts: { path?: string | undefined; timeoutMs: number | (() => number); dependentPlan?: ((dependents: DependentSuite[], owned: string[]) => Promise<DependentPlan | null>) | undefined; scopeJudge?: ((wide: string[], packages: string[]) => Promise<ScopeJudgment | null>) | undefined; baseSha?: string; skip?: (f: string) => boolean; changed?: string[] | undefined; symbols?: readonly string[] | undefined; proofFiles?: string[] | undefined; wallBaseRed?: boolean | undefined; targetPassed?: boolean | undefined; ownedOnly?: boolean; scope?: boolean; ensureBase?: (spec: SuiteSpec) => Promise<void>; reuse?: (s: { name: string; cmd: string; cwd: string }) => SuiteCheck | null }, // RW-01: timeoutMs as a function is asked before each suite (the time left of the stage; 0: the suite is not started); scope: scopedSuites; ensureBase: measure this suite on base now (the base record is no longer taken at intake)
+  opts: { path?: string | undefined; timeoutMs: number | (() => number); dependentPlan?: ((dependents: DependentSuite[], owned: string[]) => Promise<DependentPlan | null>) | undefined; scopeJudge?: ((wide: string[], packages: string[]) => Promise<ScopeJudgment | null>) | undefined; baseSha?: string; skip?: (f: string) => boolean; changed?: string[] | undefined; symbols?: readonly string[] | undefined; proofFiles?: string[] | undefined; wallBaseRed?: boolean | undefined; targetPassed?: boolean | undefined; ownedOnly?: boolean; scope?: boolean; ensureBase?: (spec: SuiteSpec) => Promise<void>; reuse?: (s: { name: string; cmd: string; cwd: string }) => SuiteCheck | null; values?: Record<string, string> | undefined }, // values: the run's test values (prove.ts valuesOf), given to the suites and masked in everything kept; RW-01: timeoutMs as a function is asked before each suite (the time left of the stage; 0: the suite is not started); scope: scopedSuites; ensureBase: measure this suite on base now (the base record is no longer taken at intake)
   checks: SuiteCheck[],
   notProven: Set<string>,
 ): Promise<boolean> {
@@ -284,25 +293,28 @@ export async function runPackageSuites(
   for (const s of sc?.skipped ?? []) notProven.add(scopedOutNote(s));
   for (const d of depSkipped) notProven.add(dependentSkipNote(d, d.why));
   notProven.add(sc && opts.changed ? `${scopeLine(all, sc.run, opts.changed, api.packages().map((p) => p.root))}${depSkipped.length ? `; dependents not run: ${depSkipped.length} (each line says why)` : ""}` : `${NA_PREFIX}verify scope: ${specs.length} of ${all.length} package suites checked; ${opts.ownedOnly ? "the packages that own the changed files" : everyPackage ? "the repository's loki.yaml says verify.scope: all" : "scoping off (LOKI_E10_BASE_ON_DEMAND=0, or no changed-file list)"}`); // RELEASE D3: say why
+  const values = opts.values ?? {}, names = Object.keys(values).sort(), env = suiteEnv(opts.path, values), m = (s: string): string => (names.length ? maskValues(s, values) : s);
+  if (names.length) notProven.add(`${NA_PREFIX}test values: ${names.length} given to the package suites by name (${names.join(", ")}); their values are masked in everything kept`);
   for (const spec of specs) {
     const { name, cmd, cwd, run: line, go } = spec, timeoutMs = typeof opts.timeoutMs === "function" ? opts.timeoutMs() : opts.timeoutMs;
     const reused = opts.reuse?.({ name, cmd, cwd }) ?? null;
     if (reused) { checks.push(reused); continue; } // FULL-SUITE-REUSE (verify.ts reusableRun): the previous verify's result on the same key, marked reused on the check, never in notProven
     if (timeoutMs <= 0 && !signal.aborted) { checks.push({ name, cmd, result: "not_run", duration_s: 0, reason: "no time left before the verify limit" }); notProven.add(`not run: ${name} (no time left before the verify limit)`); continue; }
     const started = Date.now();
-    const r = await run(["bash", "-c", line], { check: true, cwd: join(repoDir, cwd), timeoutMs, env: suiteEnv(opts.path), ...(suiteTimeoutOn() ? { group: true, signal } : {}) }); // SUITE-TIMEOUT: the whole process tree stops at the limit, and at an abort (its own group is outside the worker's, so an abort must reach it here)
+    const r = await run(["bash", "-c", line], { check: true, cwd: join(repoDir, cwd), timeoutMs, env, ...(suiteTimeoutOn() ? { group: true, signal } : {}) }); // SUITE-TIMEOUT: the whole process tree stops at the limit, and at an abort (its own group is outside the worker's, so an abort must reach it here)
     const duration_s = (Date.now() - started) / 1000;
     if (signal.aborted) { checks.push({ name, cmd, result: "not_run", duration_s }); notProven.add(`not run: ${name} (aborted)`); continue; }
-    if (r.timedOut && suiteTimeoutOn()) { const why = r.hung ? hangReason(r.hung) : r.silent ? `stopped after ${cmdSilenceS()}s with no output` : `timed out after ${Math.round(timeoutMs / 1000)}s`; /* NO-DEFAULT-BUDGET: a silent suite is named as silent */ checks.push({ name, cmd, result: "not_run", duration_s, reason: why }); notProven.add(`not run: ${name} (${why})`); continue; } // SUITE-TIMEOUT: a suite killed at its limit says nothing about the change: not_run (caps below VERIFIED), never FAILED
+    if (r.timedOut && suiteTimeoutOn()) { const why = r.hung ? hangReason(r.hung) : r.silent ? `stopped after ${cmdSilenceS()}s with no output` : `timed out after ${Math.round(timeoutMs / 1000)}s`; /* NO-DEFAULT-BUDGET: a silent suite is named as silent */ checks.push({ name, cmd, result: "not_run", duration_s, reason: m(why) }); notProven.add(`not run: ${name} (${m(why)})`); continue; } // SUITE-TIMEOUT: a suite killed at its limit says nothing about the change: not_run (caps below VERIFIED), never FAILED
     // FC-16 C1 / FC-02: the same parser and load-error ownership as the legacy per-runner path, per package.
     const raw = stripAnsi(`${r.stdout}\n${r.stderr}`), out = go ? raw.replace(/^make(?:\[\d+\])?: .*$/gm, "") : raw; // FC-FULLSUITE-ANSI-IDS; a make-wrapped Go suite (goMakeSuite) drops make's own lines so the go test -json stream reads whole
-    const hl = r.exitCode === 0 || !opts.baseSha ? undefined : await harnessLoad({ repoDir, baseSha: opts.baseSha, ...(opts.skip ? { skip: opts.skip } : {}), out, cmd: "bash", args: ["-c", line], signal, cwd: join(repoDir, cwd), env: suiteEnv(opts.path) }), lr = hl?.reason;
-    if (lr) { const note = `${lr} (${name}; harness-owned)`; checks.push({ name, cmd, result: "not_run", duration_s, ...(hl!.external.length ? { load_external: hl!.external, load_note: note } : {}) }); notProven.add(note); continue; } // UNRUNNABLE-EXTERNAL: deep.ts runFullSuite's fields
-    const cls = await corroboratePass(classifyCheck({ kind: "test", ok: r.exitCode === 0, out, ...(go ? { runner: "go" as const } : goRunner(line)), exitCoded: !go && isExitCodedScript(line) }), out, go ?? line, undefined, { cwd: join(repoDir, cwd), env: suiteEnv(opts.path), signal }); // FC-FULL-SUITE-EXIT-CODED-SCRIPT
+    const hl = r.exitCode === 0 || !opts.baseSha ? undefined : await harnessLoad({ repoDir, baseSha: opts.baseSha, ...(opts.skip ? { skip: opts.skip } : {}), out, cmd: "bash", args: ["-c", line], signal, cwd: join(repoDir, cwd), env }), lr = hl?.reason;
+    if (lr) { const note = `${m(lr)} (${name}; harness-owned)`; checks.push({ name, cmd, result: "not_run", duration_s, ...(hl!.external.length ? { load_external: hl!.external.map(m), load_note: note } : {}) }); notProven.add(note); continue; } // UNRUNNABLE-EXTERNAL: deep.ts runFullSuite's fields
+    const cls = await corroboratePass(classifyCheck({ kind: "test", ok: r.exitCode === 0, out, ...(go ? { runner: "go" as const } : goRunner(line)), exitCoded: !go && isExitCodedScript(line) }), out, go ?? line, undefined, { cwd: join(repoDir, cwd), env, signal }); // FC-FULL-SUITE-EXIT-CODED-SCRIPT
+    const kept = m(out); // the decision reads the raw output; every stored string reads this
     if (cls.result === "not_run" && r.exitCode === 0 && (opts.targetPassed === true || (cwd !== "." && emptySubsuiteNaOn())) && opts.ensureBase) await opts.ensureBase(spec); // RW-01: the base record suiteEmptyOnBase reads is measured now
     if (cls.result === "not_run" && r.exitCode === 0 && (opts.targetPassed === true || (cwd !== "." && emptySubsuiteNaOn())) && suiteEmptyOnBase(repoDir, opts.baseSha, line, cmd, cls, out, cwd)) { notProven.add(`${NA_PREFIX}${name} (ran 0 tests on base and head; ${opts.targetPassed === true ? "the Wall or a task-named check passed with executed tests" : "a sub-module package with no tests on either side"})`); continue; } // EMPTY-SUBSUITE-NA: a package below the root that executes exactly 0 tests on base and head is not applicable without a target check // a full suite that discovers nothing is a disclosed note, not a gate, once a target check proved the change
-    checks.push({ name, cmd, result: cls.result, duration_s, ...(cls.count ? { count: cls.count } : {}), ...(cls.result === "fail" ? { exit: r.exitCode, ...(cls.count || failIds(out).length ? {} : { shape: failureShape(out) }), ids: cls.count ? [exitCodedId(line, out, repoDir) ?? []].flat() as string[] : failIds(out), errors: Object.fromEntries(errorsById(out)), ...(unhandledBlock(out).length ? { unhandled: unhandledBlock(out) } : {}), first_error: firstError(out), excerpt: failureExcerpt(out, repoDir), ...suiteFacts(out), names_changed: stripAnsi(out).split("\n").some(lineNamesChange(opts.changed ?? [])), change_lines: changeLines(out, changedForLines(repoDir, opts.baseSha, opts.changed ?? []), opts.symbols ?? []), failed: failedCount(out) } : {}) }); // SILENT-IDS facts: the lines naming the change and the printed failed count
-    if (cls.result === "not_run") notProven.add(`not run: ${name} (${cls.reason ?? NO_TESTS_REASON})`);
+    checks.push({ name, cmd, result: cls.result, duration_s, ...(cls.count ? { count: m(cls.count) } : {}), ...(cls.result === "fail" ? { exit: r.exitCode, ...(cls.count || failIds(kept).length ? {} : { shape: failureShape(kept) }), ids: cls.count ? [exitCodedId(line, kept, repoDir) ?? []].flat() as string[] : failIds(kept), errors: Object.fromEntries(errorsById(kept)), ...(unhandledBlock(kept).length ? { unhandled: unhandledBlock(kept) } : {}), first_error: firstError(kept), excerpt: failureExcerpt(kept, repoDir), ...suiteFacts(kept), names_changed: stripAnsi(kept).split("\n").some(lineNamesChange(opts.changed ?? [])), change_lines: changeLines(kept, changedForLines(repoDir, opts.baseSha, opts.changed ?? []), opts.symbols ?? []), failed: failedCount(kept) } : {}) }); // SILENT-IDS facts: the lines naming the change and the printed failed count
+    if (cls.result === "not_run") notProven.add(`not run: ${name} (${m(cls.reason ?? NO_TESTS_REASON)})`);
   }
   // FC-SEAL-NA-AS-UNPROVEN: a package with no test command is N/A only beside a suite that really ran; changed files it owns with no Wall proof (or an unknown diff) stay NOT PROVEN.
   const ran = checks.some((c) => c.result === "pass" || c.result === "fail"), rel = (f: string): string => (isAbsolute(f) ? relative(repoDir, f) : f), wallOwn = new Set((opts.proofFiles ?? []).map(rel));
