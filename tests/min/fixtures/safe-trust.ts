@@ -1,7 +1,7 @@
 // 13.3.0 trust: a false fact from a run that read outside text stays out of a later run until confirmed, and goes out again when the run is distrusted.
 // Prints ok/bad lines, exits 1 on any bad. Throwaway HOME: the ledger lives under it.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -19,7 +19,7 @@ try {
   git("add", "src/a.ts"); git("commit", "-q", "-m", "base");
   const base = git("rev-parse", "HEAD");
   const { renderKnowFile, normalize, readKnowledge } = await import("../../../loki-ts/src/e10ext/knowledge_facts.ts");
-  const { outsideTextsOf, recordMade, confirmItem, recordUsed, distrustRun, standingOf } = await import("../../../loki-ts/src/util/provenance.ts");
+  const { outsideTextsOf, recordMade, confirmItem, recordUsed, distrustRun, standingOf, usedWithdrawn, withdrawnNote } = await import("../../../loki-ts/src/util/provenance.ts");
 
   const runA = join(root, "runA"); mkdirSync(runA);
   writeFileSync(join(runA, "issue.json"), JSON.stringify({ repo: "o/r", number: 7, url: "https://example.com/o/r/issues/7", author: "stranger", author_association: "NONE" }));
@@ -48,6 +48,11 @@ try {
   check("distrust withdraws the item and names run B", d.withdrawn.includes(item) && d.used_by.join() === "runB");
   const r3 = readKnowledge(repo, ref);
   check("after distrust it is gone again with a reason", r3.kept.length === 0 && r3.dropped.some((x) => x.reason.startsWith("withdrawn")));
+  check("run B's use is listed as withdrawn, run A's is not", usedWithdrawn(repo, "runB").join() === item && usedWithdrawn(repo, "runA").length === 0);
+  check("the note says how many, and nothing at zero", withdrawnNote(0) === null && withdrawnNote(2) === "Note: this run used 2 items that were later withdrawn.");
+  recordMade(repo, { item: "note:notes/x.md", run: "runA", agent: "runA/s1", outside: [] });
+  const ledger = readdirSync(join(root, "home", ".loki", "outside"), { recursive: true }).map(String).find((p) => p.endsWith("provenance.jsonl")) ?? "";
+  check("a made line keeps its agent", readFileSync(join(root, "home", ".loki", "outside", ledger), "utf8").includes('"agent":"runA/s1"'));
   check("standing says run A is not trusted", standingOf(repo).run("runA") === "not_trusted" && standingOf(repo).item(item) === "withdrawn");
 } finally {
   rmSync(root, { recursive: true, force: true });

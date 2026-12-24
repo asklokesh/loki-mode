@@ -10,6 +10,8 @@ const TOKEN_LIFE_S = 2 * 3600;
 const STAGE_ROLES: Record<string, AgentRole> = { implement: "builder", fix: "builder", verify: "checker", prove: "checker", wall: "checker", deep: "checker", seal: "checker", xreview: "reviewer", review: "reviewer", intake: "planner", plan: "planner" };
 export const roleOfStage = (stage: string): AgentRole => (Object.hasOwn(STAGE_ROLES, stage) ? STAGE_ROLES[stage]! : "judge");
 export const agentIdOf = (runId: string, sessionId: string): string => `${runId}/${sessionId}`;
+/** The one name an agent carries on its commits, its pull request and what it made. */
+export const agentNameOf = (role: AgentRole, agentId: string): string => `${role} ${agentId}`;
 const macOf = (ownerSha256: string, part: string): Buffer => createHmac("sha256", ownerSha256).update(`lka1|${part}`).digest();
 export function mintAgentToken(ownerSha256: string, c: AgentClaim): string {
   const part = Buffer.from(JSON.stringify(c)).toString("base64url");
@@ -20,7 +22,7 @@ const isClaim = (x: unknown): x is AgentClaim => {
   const c = x as Record<string, unknown>;
   return c["v"] === 1 && typeof c["run"] === "string" && typeof c["session"] === "string" && typeof c["for"] === "string" && typeof c["exp"] === "number" && Number.isFinite(c["exp"]) && (AGENT_ROLES as readonly unknown[]).includes(c["role"]);
 };
-/** null when the prefix, the mac, the shape or the expiry fails, or revoked(claim) says so. revoked is where #1056 (a fleet stop that cuts credentials) joins; today every caller passes nothing. */
+/** null when the prefix, the mac, the shape or the expiry fails, or revoked(claim) says so. The Hub passes revoked: an ended session or an open stop cuts the token. */
 export function readAgentToken(ownerSha256: string | undefined, token: string, at: Date, revoked?: (c: AgentClaim) => boolean): AgentClaim | null {
   if (!ownerSha256 || typeof token !== "string" || !token.startsWith(AGENT_TOKEN_PREFIX)) return null;
   const m = /^([A-Za-z0-9_-]+)\.([0-9a-f]{64})$/.exec(token.slice(AGENT_TOKEN_PREFIX.length));

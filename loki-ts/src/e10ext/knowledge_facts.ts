@@ -389,6 +389,8 @@ function drawReviews(repoDir: string, ref: string | null): { ids: string[]; draw
     if (existsSync(join(root, path)) || existsSync(tombstone(repoDir, path))) continue;
     putAtomic(join(root, path), renderFile({ word: "review", subject, run: null, commit: null, restsOn: l.source.path && relOk(l.source.path) ? [l.source.path] : [], old: null, by: oneLine(l.source.author), symbols: [], text }));
     drawn++;
+    // A lesson is a person's text, so no agent made it. Only the links of where it was said are kept.
+    recordMade(repoDir, { item: `lesson:${l.id}`, run: /^run:(.+)$/.exec(String(l.source.pr))?.[1] ?? "", agent: null, outside: [l.source.comment_url || l.source.pr_url].filter(Boolean), confirmedBy: "person:agreed" });
   }
   for (const [path, x] of Object.entries(was)) {
     const t = now[path] || !OWN_PATH.test(path) ? null : textOf(join(root, path));
@@ -473,7 +475,11 @@ export function openFolder(repoDir: string, runId: string, base?: string): { fil
     try {
       recordUse(repoDir, runId, reviews);
     } catch { /* memory is best-effort */ }
-    recordUsed(repoDir, runId, [...reviews.map((x) => `lesson:${x}`), ...Object.keys(files).filter((p) => p.startsWith("notes/")).map((p) => `note:${p}`)]);
+    let facts: string[] = [];
+    try {
+      facts = readKnowledge(repoDir, ref, Number.MAX_SAFE_INTEGER).kept.map((f) => `fact:${f.id}`); // the committed facts this checkout holds
+    } catch { /* memory is best-effort */ }
+    recordUsed(repoDir, runId, [...reviews.map((x) => `lesson:${x}`), ...Object.keys(files).filter((p) => p.startsWith("notes/")).map((p) => `note:${p}`), ...facts]);
   }
   writeIndex(repoDir);
   const seen: string[] = [];
@@ -489,7 +495,7 @@ export function openFolder(repoDir: string, runId: string, base?: string): { fil
 }
 /** After a session: its new files under notes/ are stored as notes; every other change to the folder is put back. `left`: only the notes, for a run that is
  *  over: what changed since may be a person's. */
-export function takeNotes(repoDir: string, runId: string, left = false): { taken: string[]; putBack: string[]; masked: number } {
+export function takeNotes(repoDir: string, runId: string, left = false, agent: string | null = null): { taken: string[]; putBack: string[]; masked: number } {
   const out = { taken: [] as string[], putBack: [] as string[], masked: 0 };
   if (!knowledgeOn()) return out;
   const dir = join(repoDir, KNOW_DIR), root = twin(repoDir);
@@ -518,7 +524,7 @@ export function takeNotes(repoDir: string, runId: string, left = false): { taken
       const restsOn = (keys.get("rests on")?.[0] ?? "").split(",").map((x) => x.trim()).filter((p) => relOk(p) && existsSync(join(repoDir, p)) && mask(p) === p);
       const next = renderFile({ word: "note", subject, run: id, commit: gitOut(repoDir, ["rev-parse", "HEAD"])?.trim() ?? null, restsOn, old: null, by: null, symbols: [], text });
       const had = mine.get(sha256(text)), name = had ?? putNew(root, `notes/${day(new Date())}-${id}-${slug(subject)}.md`, next);
-      recordMade(repoDir, { item: `note:${name}`, run: runId, agent: null, outside }); // also for one stored before a stop: its line may be missing
+      recordMade(repoDir, { item: `note:${name}`, run: runId, agent, outside }); // also for one stored before a stop: its line may be missing
       mine.set(sha256(text), name);
       const stored = textOf(join(root, name)) ?? next;
       rmSync(at, { force: true });
@@ -628,7 +634,7 @@ export function deleteFolderFile(repoDir: string, path: string, _by: string): { 
 /** Writes one checked/ file per new fact under `dir`. Each fact must pass the shape check, cite a file and symbol that holds
  *  in the working tree (head) or at the read commit (base), and not be one the read commit already carries. `external` facts are refused: their
  *  audience is not known, so they stay in the machine record (no write-down). Never touches another file. Never throws. */
-export function writeRunFolder(repoDir: string, ref: string, runId: string, add: NewFact[], dir: string, now: Date = new Date(), opts: { runDir?: string; env?: NodeJS.ProcessEnv } = {}): { files: string[]; known: number; refused: { text: string; reason: string }[] } {
+export function writeRunFolder(repoDir: string, ref: string, runId: string, add: NewFact[], dir: string, now: Date = new Date(), opts: { runDir?: string; env?: NodeJS.ProcessEnv; agent?: string | null } = {}): { files: string[]; known: number; refused: { text: string; reason: string }[] } {
   const refused: { text: string; reason: string }[] = [], files: string[] = [];
   let count = 0;
   try {
@@ -662,7 +668,7 @@ export function writeRunFolder(repoDir: string, ref: string, runId: string, add:
       if (other) continue;
       putAtomic(join(dir, rel), renderFile({ word: "checked", subject: n.text, run, commit: ref, restsOn: [n.citation.path], old: null, by: null, symbols: [n.citation.symbol], text: n.text }));
       files.push(rel);
-      recordMade(repoDir, { item: `fact:${n.id}`, run: runId, agent: null, outside, ...(f.confirmedBy ? { confirmedBy: f.confirmedBy } : {}) }, opts.env ?? process.env);
+      recordMade(repoDir, { item: `fact:${n.id}`, run: runId, agent: opts.agent ?? null, outside, ...(f.confirmedBy ? { confirmedBy: f.confirmedBy } : {}) }, opts.env ?? process.env);
     }
   } catch (e) { refused.push({ text: "", reason: `write failed: ${String((e as Error)?.message ?? e).slice(0, 120)}` }); }
   return { files, known: count, refused };
@@ -789,14 +795,14 @@ export type KnowledgePush = (branch: string, title: string, bodyFile: string, ba
  *  card's setup and quirk facts) and this run's notes, when the run read no outside text, are committed alone on loki/knowledge-<run id>, made from the run's
  *  base commit with git plumbing (no checkout, the working tree is never written), and opened as their own pull request through the same push child and checks as
  *  the work. Returns one line for the run's output, or null when nobody asked or nothing new was learned. Never throws: a failure never fails the run. */
-export async function deliverSeparateKnowledge(a: { repoDir: string; runDir: string; runId: string; workPrUrl: string; push: KnowledgePush }): Promise<string | null> {
+export async function deliverSeparateKnowledge(a: { repoDir: string; runDir: string; runId: string; workPrUrl: string; push: KnowledgePush; agent?: string | null }): Promise<string | null> {
   const out = join(a.runDir, "knowledge-pr"), sep = { paths: [] as string[], saved: join(out, KNOW_DIR), base: "" };
   try {
     const rec = JSON.parse(readFileSync(join(a.runDir, "receipt.json"), "utf8")) as { base_sha?: unknown; checks?: unknown }, base = String(rec.base_sha ?? "");
     const c = /^[0-9a-f]{40,64}$/.test(base) ? writeConsent(a.repoDir, base) : null;
     if (!c?.on || !c.ref) return null;
     rmSync(sep.saved, { recursive: true, force: true }); // a pr stage run again writes its files again: one left by the first would read as already known
-    const paths = writeRunFolder(a.repoDir, c.ref, a.runId, learnedFacts(a.repoDir, c.ref, Array.isArray(rec.checks) ? rec.checks as { name?: unknown }[] : []).facts, out, undefined, { runDir: a.runDir }).files;
+    const paths = writeRunFolder(a.repoDir, c.ref, a.runId, learnedFacts(a.repoDir, c.ref, Array.isArray(rec.checks) ? rec.checks as { name?: unknown }[] : []).facts, out, undefined, { runDir: a.runDir, agent: a.agent ?? null }).files;
     if (!outsideTextsOf(a.runDir).length) {
       const root = twin(a.repoDir);
       for (const e of walk(join(root, "notes"))) {
