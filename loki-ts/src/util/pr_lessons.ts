@@ -3,9 +3,9 @@
 // the comment body verbatim; nothing is paraphrased. Each lesson carries its source (PR + comment URL)
 // and use tags (run id + that run's final verdict) so the list can show whether a lesson helps.
 import { maskForModel, maskOutbound, redactSecrets } from "./redact.ts";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { atomicWriteJson, withFileLockSync } from "./atomic.ts";
 import { diffAgainstBase, safeGit } from "./safe_git.ts";
@@ -29,6 +29,7 @@ import { AGENT_RULE_FILES } from "../project_model/gather.ts";
 import { liveLessonCandidates, stepLoop } from "../metrics/improve_loop.ts"; // used inside function bodies only: improve_loop.ts reaches this module back through metrics/improve.ts
 import { improveDir, type AppliedItem } from "../metrics/improve.ts"; // used inside function bodies only
 import { standingOf } from "./provenance.ts";
+import { gitDirs } from "./repo_record.ts";
 import { knowledgeOn } from "./knowledge.ts";
 import type { WorkRecord, WorkRef } from "./work_record.ts";
 
@@ -92,7 +93,23 @@ export const defaultGh: GhClient = async (args) => {
 const OLD_STORE = ".loki/memory/semantic/pr-lessons.json"; // an older Loki's file, read until the next save
 /** The old file came with the repository's commits: anyone who can open a pull request could have written its approvals, so none of it is read. */
 function oldIsCommitted(repoDir: string): boolean {
-  try { return safeGit(repoDir, ["ls-files", "-z", "--", ".loki"]).split("\0").some((f) => f !== "" && `${OLD_STORE}/`.startsWith(`${f}/`)); } catch { return false; } // no git here: nothing is committed
+  const at = resolve(repoDir), stamp = indexStamp(at), held = oldHeld.get(at);
+  if (stamp && held?.stamp === stamp) return held.committed;
+  try {
+    const committed = safeGit(repoDir, ["ls-files", "-z", "--", ".loki"]).split("\0").some((f) => f !== "" && `${OLD_STORE}/`.startsWith(`${f}/`));
+    if (stamp) oldHeld.set(at, { stamp, committed });
+    return committed;
+  } catch { return false; } // no git here: nothing is committed
+}
+const oldHeld = new Map<string, { stamp: string; committed: boolean }>();
+/** The git index as it is now: every add, checkout and reset replaces it. null (git is asked every time) when it cannot be read. */
+function indexStamp(at: string): string | null {
+  const d = gitDirs(at);
+  if (!d) return null;
+  try {
+    const st = statSync(join(d.own, "index"));
+    return `${d.own}:${st.ino}:${st.mtimeMs}:${st.size}`;
+  } catch { return null; }
 }
 function readStore(repoDir: string): Partial<LessonFile> {
   const kept = lessonsPath(repoDir), p = existsSync(kept) ? kept : join(repoDir, OLD_STORE);
@@ -205,17 +222,21 @@ export function proposalFor(repoDir: string, id: string, text: string, src: { pr
 }
 /** The lesson ids the base commit's guidance carries: a `loki-lesson:<id>` marker in a guide file (project_model/guides.ts GUIDE_FILES) or a checklist item id,
  *  each read with `git show <base>:<file>`; the working tree is never read. No base sha: HEAD. No readable base: none. */
+const approvedHeld = new Map<string, { base: string; ids: ReadonlySet<string> }>(); // a commit's files never change, so the last commit read for a checkout is kept
 export function approvedOnBase(repoDir: string, baseSha?: string | null): Set<string> {
   const ids = new Set<string>();
   let base = (baseSha ?? "").trim();
   if (!base) try { base = safeGit(repoDir, ["rev-parse", "--verify", "HEAD"]).trim(); } catch { return ids; }
   if (!/^[0-9a-f]{7,64}$/.test(base)) return ids;
+  const held = approvedHeld.get(repoDir);
+  if (held?.base === base) return new Set(held.ids);
   for (const f of GUIDE_FILES) {
     let t = "";
     try { t = safeGit(repoDir, ["show", `${base}:${f}`]); } catch { continue; }
     for (const m of t.matchAll(MARK_RE)) ids.add(m[1]!);
   }
   try { for (const it of readChecklist(repoDir, base).items) if (LESSON_ID.test(it.id)) ids.add(it.id); } catch { /* an unreadable checklist approves nothing */ }
+  approvedHeld.set(repoDir, { base, ids: new Set(ids) });
   return ids;
 }
 /** Whether runs may read this lesson: no approval field or the switch off, as before; otherwise its text is the text it was proposed or approved

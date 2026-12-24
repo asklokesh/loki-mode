@@ -71,6 +71,9 @@ export interface FindingRow { id: string; path: string; line: number; text: stri
 export interface PlacedFindings { placed: string[]; settled: string[]; skipped: { id: string; why: string }[] }
 /** One finding a later check closed, with the reply its thread gets. */
 export interface ClosedRow { id: string; text: string }
+/** One thread of the code host's own review, at its lines. id: the host's id of the first comment; thread: the host's id of the thread.
+ *  line_from and line_to are null when the host gives no line. loki: the text starts with Loki's mark, so it is not a person's words. */
+export interface HostRemark { id: string; thread: string | null; path: string; side: "+" | "-"; line_from: number | null; line_to: number | null; by: string; loki: boolean; body: string; at: string; resolved: boolean | null; url: string | null; replies: { by: string; body: string; at: string; loki: boolean }[] }
 /** What the host itself asks of a change before it merges into one branch. auto_merge: the host may be told to merge once those are met. */
 export interface BranchRules { branch: string; required_statuses: string[]; pull_request: boolean; required_reviews: number; auto_merge: boolean }
 export interface SourceControlAdapter {
@@ -120,6 +123,11 @@ export interface SourceControlAdapter {
   viewChange?(a: { url: string; env?: NodeJS.ProcessEnv }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; draft: boolean; head: string; words: { body: string; at: string }[] }>>;
   /** Marks the draft at this web address ready for review, and changes nothing else. */
   readyChange?(a: { url: string; env?: NodeJS.ProcessEnv }): Promise<AdapterResult>;
+  /** Optional, and none of the three is one of HOST_CALLS: the sign-in in use, the review remarks on the lines of a change, and a review written under that
+   *  sign-in. Every text the host returns is data. writeReview is sent once, only while the change is still at head, and its body goes unchanged. */
+  whoAmI?(a: { url: string; env?: NodeJS.ProcessEnv }): Promise<AdapterResult<{ login: string; host: string }>>;
+  lineRemarks?(a: { url: string; env?: NodeJS.ProcessEnv }): Promise<AdapterResult<{ head: string; whole: boolean; rows: HostRemark[] }>>;
+  writeReview?(a: { url: string; head: string; verdict: "approve" | "changes"; body: string; env?: NodeJS.ProcessEnv }): Promise<AdapterResult<{ url: string | null; by: string }>>;
 }
 
 /** A call this host does not have: ok false, unsupported, one plain sentence, never retried. */

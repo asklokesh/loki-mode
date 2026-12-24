@@ -1014,7 +1014,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq([f.tag, f.short, f.more, f.cut], ["UNMET", "First sentence here is long enough.", true, true], "finding reading");
     eq([model.notRunWhy("no tests executed (ran 0 tests, empty or all skipped)")?.startsWith("The file ran"), model.notRunWhy("odd reason"), model.notRunWhy(null)], [true, "Loki recorded: odd reason", null], "why a check did not run");
   });
-  await leg("hub actions: delivery comes right after the result: no pull request names why, the branch, the command and Open the pull request as the primary button; with a pull request it is a link and the next action is the fix", () => {
+  await leg("hub actions: delivery comes right after the result: no pull request names why, the branch, the command and Open the pull request as the primary button; with a pull request it is a link and the next action is the fix; merged, unchanged and refused by policy each read as one story", async () => {
     const over = page("overview");
     const top = over.indexOf("No pull request was opened."), lead = over.indexOf("What to do now");
     if (top < 0 || lead < 0 || top < lead) throw new Error("the delivery card is not just below the lead card, the result");
@@ -1041,7 +1041,21 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const away = (files: object[]) => page("overview", { pr_url: null, diff_stat: { base: "a".repeat(40), head: "b".repeat(40), files, added: 1, removed: 0 } }, { caps: { act: true, queue: false, repo_local: false, start: true, start_who: null } }).includes("The branch is not on this computer");
     eq([away([{ path: "a.ts", added: 1, removed: 0 }]), away([])], [true, false], "only a run with a change speaks of its branch");
     const failed = page("overview", { verdict: "FAILED", effective_verdict: "FAILED", display_label: "FAILED" });
-    if (!/<button type="button" class="lk-btn[^"]*" aria-disabled="true" title="Loki opens a pull request only for work labelled[^"]*"[^>]*>Open the pull request<\/button>/.test(failed)) throw new Error("a FAILED run's Open the pull request is not off with its reason");
+    if (/>Open the pull request<\/button>/.test(failed) || !failed.includes("Loki opens a pull request only for work labelled")) throw new Error("a FAILED run offers to open a pull request, or does not say why it cannot");
+    // One story (2026-12-23): the page reads the server's one answer. Red if the to check button comes back when nothing is left to do, or if an unmeasured run counts zero proven.
+    const told = (delivery: object, more: object = {}, over2: object = {}) => page("overview", over2, { result: { ...result, actions: [], lines: { ...result.lines, delivery: { url: null, at: null, can_open: false, say: "", ...delivery }, ...more } } });
+    const merged = told({ state: "merged", url: "https://github.com/o/r/pull/112", at: "2026-12-23T22:09:37Z", say: "Pull request #112 was merged." }, { nothing: true, next: "Nothing to do: the pull request was merged", done: "all 5 things asked for are proven. Checked again 2026-12-24T03:35:26.516Z: nothing needed to change" }, { acceptance: ["a", "b"].map((line) => ({ line, status: "waiting", checks: 0, reason: null })) });
+    for (const no of ["things to check</a>", "No pull request was opened.", ">Open the pull request<", "lk-btn lk-main", "0 of 2", "2026-12-24T03:35", "It is fair</button>", "draft pull request"]) ok0(!merged.includes(no), `a merged piece still says: ${no}`);
+    for (const yes of ["https://github.com/o/r/pull/112", ">Merged</b>", "Not checked line by line", "Checked again ", "What was not proven when it ended"]) ok0(merged.includes(yes), `a merged piece does not say: ${yes}`);
+    const same = told({ state: "unchanged", say: "Nothing changed, so there is no pull request." }, { no_open: { code: "nothing_to_publish", say: "Nothing changed, so there is no pull request." } });
+    ok0(same.includes("Nothing changed, so there is no pull request.") && !same.includes("No pull request was opened.") && !same.includes(">Open the pull request<"), "a run that changed nothing");
+    const policy = told({ state: "none", say: "No pull request was opened." }, { no_open: { code: "refused_by_policy", say: "A policy of this repository does not allow this pull request." } });
+    ok0(policy.includes("No pull request was opened.") && policy.includes("A policy of this repository does not allow this pull request.") && !policy.includes(">Open the pull request<") && !policy.includes("Or from a terminal"), "refused by policy");
+    // what a command printed is folded under the plain sentence, wherever the page shows it
+    const api = await import(join(ui, "api.ts")), st = await import(join(ui, "components/Status.tsx"));
+    api.keepCommand("The pull request could not be opened.", "error: raw text (exit 2)");
+    const note = renderToStaticMarkup(createElement(st.Note, { tone: "bad" }, "The pull request could not be opened. Try again."));
+    ok0(/<details><summary[^>]*>What the command said<\/summary><pre[^>]*>error: raw text \(exit 2\)<\/pre><\/details>/.test(note), `the fold: ${note}`);
   });
   // The work page (lane 8, 12.0.0). Plants (each turned its leg red, then restored): the overview draws the tiles again (W1); WorkSummary's cost card back above the verdict (W1);
   // `again` asks for an issue ref (W2); a tab is a button again (W3); App.tsx steps on ArrowDown (W4).
@@ -2853,13 +2867,32 @@ await leg("explained: the newest explanation is read, a remark carries the part 
   eq(E.explainedOf([judge(1, { key: "other", parts: [] })]), null, "another judge call");
   eq([E.remarkNote({ says: "S.", at: "a.ts" }, "   "), E.remarkNote({ says: "S.", at: "a.ts" }, " do x ")], ["", 'About a.ts: "S."\ndo x'], "the direction");
   const why = (o: Record<string, unknown>): string | null => E.noRemarkWhy({ refused: null, prState: "open", rerun: true, ...o });
-  ok0(why({}) === null && why({ refused: "No." }) === "No." && /merged/.test(why({ prState: "merged" }) ?? "") && /closed/.test(why({ prState: "closed" }) ?? "") && /Write it on the pull request/.test(why({ rerun: false }) ?? ""), "why no remark");
-  const h = renderToStaticMarkup(createElement(E.Explained, { events, order: null, instead: "Not from here.", send: async () => null }));
+  ok0(why({}) === null && why({ refused: "No." }) === "No." && /merged/.test(why({ prState: "merged" }) ?? "") && /closed/.test(why({ prState: "closed" }) ?? "") && /Keep your remark on a line of the change below/.test(why({ rerun: false }) ?? ""), "why no remark");
+  const h = renderToStaticMarkup(createElement(E.Explained, { events, instead: "Not from here.", send: async () => null }));
   ok0(h.includes("Not from here.") && !h.includes("<button") && !h.includes("<textarea"), h);
-  eq(renderToStaticMarkup(createElement(E.Explained, { events: [], order: null, instead: null, send: async () => null })), "", "nothing to say");
+  eq(renderToStaticMarkup(createElement(E.Explained, { events: [], instead: null, send: async () => null })), "", "nothing to say");
   ok0(det.keepEvent(judge(1, {})), "judge is not kept by the page");
   const moved = reviewSinceView([{ type: "review.moved", data: { say: "Read whole.", untouched: ["a finding", 1] } }]);
   eq([moved?.read, moved?.untouched, reviewSinceView([])], ["Read whole.", ["a finding"], null], "review.moved alone is shown");
+});
+
+await leg("review road: words from outside are text, a remark Loki wrote starts nothing, a verdict that cannot be given here shows the sentence and the link, and no part draws raw markup", async () => {
+  const E = await import(join(ui, "components/Explained.tsx")), V = await import(join(ui, "lib/review.ts"));
+  eq(V.patchLines(["@@ -1,2 +1,2 @@", " a", "-b", "+c"]), [{ n: null, sign: " ", text: "@@ -1,2 +1,2 @@" }, { n: 1, sign: " ", text: "a" }, { n: null, sign: "-", text: "b" }, { n: 2, sign: "+", text: "c" }], "patch lines");
+  for (const f of ["components/Run.tsx", "components/Explained.tsx", "lib/review.ts"]) ok0(!readFileSync(join(ui, f), "utf8").includes("dangerouslySetInnerHTML"), `${f} draws raw markup`);
+  const bad = "<img src=x onerror=1>";
+  const remark = { id: "host:11", origin: "host", path: "a.ts", side: "+", line_from: 3, line_to: 3, quote: [bad], words: bad, by: "kim", at: "2026-01-02T03:04:05Z", state: "kept", run: null, answer: null, replies: [{ by: "kim", words: bad, at: "", loki: false }], resolved: false, url: null };
+  const thread = (o: Record<string, unknown>): string => renderToStaticMarkup(createElement(E.RemarkThread, { workId: "w", remark: { ...remark, ...o }, onDone: noop }));
+  ok0(!thread({}).includes("<img") && thread({}).includes("Have Loki answer this"), "a remark of the code host");
+  ok0(!thread({ loki: true }).includes("<button"), "Loki's own remark offers a start");
+  const road = { read: { n: 1, of: 3 } }, verdict = { can: "Not from here.", as: null, on: null, head: null, last: null, url: "https://github.com/acme/api/pull/7" };
+  const end = (o: Record<string, unknown>): string => renderToStaticMarkup(createElement(E.ReviewEnd, { workId: "w", road, remarks: { rows: [], kept: 0, host: { read: true, say: null }, can_remark: true, can_send: true, verdict: { ...verdict, ...o } }, onDone: noop }));
+  const no = end({}), yes = end({ can: true, as: "kim", on: "github.com" });
+  ok0(no.includes("Not from here.") && no.includes('href="https://github.com/acme/api/pull/7"') && !no.includes(">Approve<") && no.includes("2 files are not marked as read."), no);
+  ok0(yes.includes("You answer as kim on github.com.") && yes.includes("Approve") && yes.includes("Ask for changes"), yes);
+  const bare = renderToStaticMarkup(createElement(E.ReviewEnd, { workId: "w", road: {}, remarks: { rows: [], kept: 0 }, onDone: noop }));
+  ok0(!bare.includes(">Approve<"), "an answer without the verdict part offers no approval");
+  ok0(thread({ replies: undefined, quote: undefined }).includes("Have Loki answer this"), "a remark without its newer fields is still drawn");
 });
 
 await leg("book reads, never writes by itself", async () => {

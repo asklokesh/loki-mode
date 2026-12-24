@@ -3,13 +3,13 @@
 // (lib/model.ts tabOf). Everything drawn comes from the run detail, its events and stream, its checks, its result lines and the piece of work; a route an older
 // server does not serve leaves its part out.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, tabOf, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, modelsLine, isGoneNext, isRunning, labelOf, labelWord, nextAction, notOpenedDo, notOpenedPlain, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, type RunTab, resultSay, sigUnchecked } from "../lib/model";
+import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, getDecisions, getDelivery, type DeliveryChangeView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, tabOf, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, modelsLine, isGoneNext, isRunning, labelOf, labelWord, measuredAny, nextAction, NOT_BY_LINE, notOpenedDo, notOpenedPlain, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, resultSay, sigUnchecked } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { copyText } from "../lib/touch";
 import { applyUndo, planUndo } from "../lib/ship";
 import { BEAT, clock, downloadReceipt, extrasOf, feedLine, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, storyOf, STEP_WORDS, usd, verifyReceipt, verifySentence, watchRunEvents, type RunEvent } from "../lib/detail";
-import { Decisions, ItemSections, type FixAction } from "./CheckItems";
+import { Decisions, HoldList, ItemSections, type FixAction } from "./CheckItems";
 import { useAct, useStartWatch, type StartWatch } from "../lib/data";
 import { pulse } from "../lib/pulse";
 import { useStarted } from "../lib/started";
@@ -24,7 +24,7 @@ import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 import { Button, ConfirmDialog, Fold, CopyButton, MenuButton, PageHead, TextArea, Tabs, Tip, vars, type MenuItem, type TabItem } from "./Controls";
 import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Proof, Time, durText, type ProofLabel as ProofWord, type WorkState, Tag, proofWord } from "./Status";
 import { ListRow, ListRows, DataTable, type Column } from "./Table";
-import { ChangeView, LogView, StageLine, TraceTimeline, type ChangeFile, type DiffLine, type LogGroup, type Step, type StepState } from "./Run";
+import { ChangeView, LogView, StageLine, TraceTimeline, type LogGroup, type Step, type StepState } from "./Run";
 import { Icon, type IconId } from "./Icon";
 import { Record, recordIds } from "./Record";
 import { AppProof } from "./AppProof";
@@ -49,7 +49,7 @@ export function ranOn(r: Pick<RunRow, "runner" | "actor" | "started_by">): { nam
 const PROMISE_CHECK_WORD: Record<string, string> = { test: "a test can check it", command: "a command can show it", read: "reading the code shows it", none: "not checkable", unclassified: "what checks it was not stated" };
 const LINE_WORD = { met: "PROVEN", unmet: "UNMET", waiting: "PENDING" } as const;
 const lineWord = (s: keyof typeof LINE_WORD, running: boolean): string => (s === "waiting" && !running ? "NOT CHECKED" : LINE_WORD[s]);
-const GROUP_PAGE = 25, FILE_ROWS = 200;
+const GROUP_PAGE = 25;
 const num = (n: number | null | undefined): string => (typeof n === "number" ? n.toLocaleString("en-US") : "not recorded");
 
 /** How long a run started from this page may take to send its first events before the page says it is not there. */
@@ -167,7 +167,7 @@ export function WorkPage({ id, section, tick, rows, onGone }: {
   // A start that began a run: read the work again now and twice more while the new run reaches this Hub (the event stream's tick also does).
   const onStartedRun = (): void => { setAgain((n) => n + 1); for (const ms of [2000, 5000]) setTimeout(() => setAgain((n) => n + 1), ms); };
   if (!w) return <div className="lk-pad" data-testid="detail-wait">{err ? <ErrorNote what={err} who="The Hub admin can look at the work." /> : <Loading what="Reading this work" />}</div>;
-  const l = w.work.latest, row = rows.find((r) => r.source_id === l.source_id && r.run_id === l.run_id) ?? null;
+  const l = w.work.shown ?? w.work.latest, row = rows.find((r) => r.source_id === l.source_id && r.run_id === l.run_id) ?? null;
   return <WorkDetail row={row} source={l.source_id} run={l.run_id} section={section} tick={tick} onGone={onGone}
     workView={{ ...w, newer, onSeen: (n) => { setNewer(n); setAgain((k) => k + 1); } }} onStartedRun={onStartedRun} />;
 }
@@ -233,10 +233,10 @@ function stateOf(r: RunRow, work: WorkItem | null, doing: string | null, running
   return "closed";
 }
 
-type PState = "proven" | "not" | "failed" | "unchecked";
+type PState = "proven" | "not" | "failed" | "unchecked" | "unread"; // unread: the run ended and got to none of its lines
 interface PRow { key: string; text: string; state: PState; evidence: string; reason: string | null; checks: number | null; how: string | null }
-const P_ICON: Record<PState, [IconId, "ok" | "warn" | "bad" | "f3", string]> = { proven: ["check", "ok", "Proven"], not: ["half", "warn", "Not proven"], failed: ["x", "bad", "Failed"], unchecked: ["dash", "f3", "Not checked yet"] };
-const P_RANK: Record<PState, number> = { failed: 0, not: 1, unchecked: 2, proven: 3 };
+const P_ICON: Record<PState, [IconId, "ok" | "warn" | "bad" | "f3", string]> = { proven: ["check", "ok", "Proven"], not: ["half", "warn", "Not proven"], failed: ["x", "bad", "Failed"], unchecked: ["dash", "f3", "Not checked yet"], unread: ["dash", "f3", "Not checked"] };
+const P_RANK: Record<PState, number> = { failed: 0, not: 1, unchecked: 2, unread: 2, proven: 3 };
 
 /** The promises as rows, the ones not proven first. A row opens in place and reads from what the run recorded: its reason, how many checks hold it and what kind of check it is. */
 function PromiseRows({ rows, note }: { rows: PRow[]; note: string | null }) {
@@ -253,7 +253,7 @@ function PromiseRows({ rows, note }: { rows: PRow[]; note: string | null }) {
               <ListRow onClick={() => setOpen(on ? null : p.key)} icon={icon} tone={tone} title={p.text} facts={`${word}${p.evidence ? ` · ${p.evidence}` : ""}`} right={<Icon id={on ? "down" : "right"} />} />
               {on ? (
                 <div className="lk-sect lk-text" data-testid="promise-open">
-                  <p>{p.reason ? <ReasonLine reason={p.reason} /> : p.state === "proven" ? "Loki ran a check for this line and it held." : p.state === "unchecked" ? "This line has not been checked yet." : "No reason was recorded for this line."}</p>
+                  <p>{p.reason ? <ReasonLine reason={p.reason} /> : p.state === "proven" ? "Loki ran a check for this line and it held." : p.state === "unchecked" ? "This line has not been checked yet." : p.state === "unread" ? "The run ended without a check of this line." : "No reason was recorded for this line."}</p>
                   {p.checks !== null ? <p className="lk-f2 lk-sm">{p.checks === 0 ? "No test or command shows this line." : `${p.checks} check${p.checks === 1 ? "" : "s"} hold${p.checks === 1 ? "s" : ""} this line.`}</p> : null}
                   {p.how ? <p className="lk-f2 lk-sm">What can check it: {p.how}.</p> : null}
                 </div>
@@ -289,8 +289,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const sw = useStartWatch();
   const [pub, setPub] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null; url: string | null }>({ busy: false, msg: null, url: null });
   const [ask, setAsk] = useState<"stop" | "delete" | null>(null), [asked, setAsked] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null }>({ busy: false, msg: null });
-  const [patches, setPatches] = useState<Record<string, DiffLine[] | null>>({});
-  useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null, url: null }); setAsk(null); setAsked({ busy: false, msg: null }); setPatches({}); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null, url: null }); setAsk(null); setAsked({ busy: false, msg: null }); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const running = isRunning(r);
   const stages = d?.stages ?? [];
   const now = runningStage(r.current_stage, stages);
@@ -334,9 +333,12 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const label = String(labelOf(r) ?? "").toUpperCase().replace(/_/g, " ");
   const fixItems = fixableItems(items).length; // only the items a new attempt can help (the advice may say another run cannot)
   // A later publish writes published-pr.json, not the signed log, so the run's own pr_url stays empty; the detail's delivery carries that link.
-  const prNow = r.pr_url ?? pub.url ?? d?.delivery?.pr_url ?? null;
+  // The server's one answer for the whole piece of work (server result_lines.ts storyOf): how it was delivered, and whether anything is left to do.
+  const told = lines?.delivery, nothing = lines?.nothing === true && !edited;
+  const mergedPr = told?.state === "merged" ? told.url : null, prNow = mergedPr ?? r.pr_url ?? told?.url ?? pub.url ?? d?.delivery?.pr_url ?? null, prRead = (mergedPr === r.pr_url || !mergedPr ? r.pr_state : null) ?? (told?.url && (told.state === "merged" || told.state === "closed") ? { state: told.state, merged_at: told.at, checked_at: "" } : null);
   const pubCan = canDo("publish", caps, { running });
   const pubWhyNot = running ? "The run is still running." : prNow ? null : !pubCan.ok ? pubCan.why : !d?.receipt ? "This run ended without a sealed receipt, so there is nothing to publish."
+    : lines?.no_open ? lines.no_open.say
     : !publishable(label, r.diff_stat ? files.length : 1) ? (r.diff_stat && files.length === 0 ? "The run changed no files, so there is nothing to publish." : `Loki opens a pull request only for work labelled VERIFIED, TESTED or NOT PROVEN; this run reads ${label || "no label"}.`) : null;
   const publish: PublishAction = {
     can: !running && !prNow && pubWhyNot === null, whyNot: pubWhyNot, busy: pub.busy, msg: pub.msg,
@@ -374,23 +376,26 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const word = (work?.runs ?? []).find((a) => a.source_id === r.source_id && a.run_id === r.run_id)?.label, doing = isLiveWord(word) && (running || word === "ANSWERED") ? word : running ? (paused ? "PAUSED" : "RUNNING") : null;
   const waits = doing === "WAITING" && work?.queue?.item === ""; // it waits for its provider: the process is alive, so it can still be stopped
   const halted = doing === "HELD" || (doing === "WAITING" && !waits); // its item is back in the queue: no process works on it, so there is nothing to follow, steer or stop
-  const prSafe = safeHttpsHref(r.pr_url), prNum = prNumber(r.pr_url);
+  const prSafe = safeHttpsHref(prNow), prNum = prNumber(prNow);
   const newer = !workPage && work && !(work.latest.source_id === r.source_id && work.latest.run_id === r.run_id) ? work : null;
+  // This run is a later one of work that is told by the attempt that was merged: the head and the result are the work's, the tabs are this run's own.
+  const aside = !newer && !!work?.shown && work.shown.run_id !== r.run_id;
   const state = stateOf(r, work, doing, running, paused, lines?.who);
-  const pf = proofOf(r, work, running, proven, acc.length || (promise?.lines.length ?? 0));
+  const byLine = running || measuredAny(acc); // a finished run that measured no line has no count
+  const pf = proofOf(r, work, running, proven, acc.length ? (byLine ? acc.length : 0) : promise?.lines.length ?? 0);
   const title = r.title_full ?? runTitle(r);
 
   // The one main button of the head: the server's first action, when it asks for nothing. One that needs a reason or a yes is drawn in What to do now.
   const headMain = actions.find((a) => a.primary && !a.instead && a.id !== "stop" && a.ask.length === 0 && !a.confirm) ?? null;
   const hereActions = actions.filter((a) => a !== headMain);
   const spend = liveSpend(events);
-  const ownMain = !!headMain || actions.some((a) => a.primary && !a.instead && a.id !== "stop") || (publish.can && prFirst) || (!running && holding > 0);
+  const ownMain = !!headMain || actions.some((a) => a.primary && !a.instead && a.id !== "stop") || (publish.can && prFirst) || (!running && !nothing && holding > 0);
   useFrame({ title, repo: repoName(r), ownMain });
   const delC = canDo("delete", caps), stopC = canDo("stop", caps);
   const stoppable = running && !paused && !halted;
   const menu: MenuItem[] = [
     { label: "Copy link", icon: "copy", onSelect: () => void copyText(location.href) },
-    ...(prSafe ? [{ label: "Open the pull request", icon: "ext" as IconId, onSelect: () => { window.open(prSafe, "_blank", "noopener,noreferrer"); } }] : []),
+    ...(prSafe ? [{ label: "See the pull request", icon: "ext" as IconId, onSelect: () => { window.open(prSafe, "_blank", "noopener,noreferrer"); } }] : []),
     ...(app?.folder ? [{ label: "Copy the app folder", icon: "copy" as IconId, onSelect: () => void copyText(app.folder) }] : []),
     ...(stoppable || (!edited && ask === null) ? ["line" as const] : []),
     ...(stoppable ? [{ label: "Stop", icon: "stop" as IconId, harm: true, disabled: !stopC.ok, onSelect: () => setAsk("stop") }] : []),
@@ -410,7 +415,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const head = (
     <>
       {headMain ? <ActionBtn a={headMain} primary onChanged={onChanged} openHref={to("overview")} sw={sw} onRetry={retry} /> : null}
-      {prSafe && !headMain && !prFirst ? <Button href={prSafe} target="_blank" rel="noopener noreferrer" icon="ext">Open the pull request</Button> : null}
+      {prSafe && !headMain && !prFirst ? <Button href={prSafe} target="_blank" rel="noopener noreferrer" icon="ext">See the pull request</Button> : null}
       <MenuButton ariaLabel="More" icon="more" items={menu} align="end" />
     </>
   );
@@ -428,7 +433,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     ["Repository", repoName(r) ? <a className="lk-link" href={href.repo(repoName(r))}>{repoName(r)}</a> : null],
     ["Branch", d?.delivery?.branch ? <span className="lk-line"><span className="lk-mono lk-long">{d.delivery.branch}</span><CopyButton text={d.delivery.branch} label="Copy the branch" small iconOnly /></span> : null],
     ["Issue", r.issue_ref],
-    ["Pull request", prSafe ? <a className="lk-link" href={prSafe} target="_blank" rel="noopener noreferrer">{prNum ? `#${prNum}` : "Open"}{r.pr_state?.state ? ` ${r.pr_state.state}` : r.pr_draft ? " draft" : ""}</a> : null],
+    ["Pull request", prSafe ? <a className="lk-link" href={prSafe} target="_blank" rel="noopener noreferrer">{prNum ? `#${prNum}` : "Open"}{prRead?.state ? ` ${prRead.state}` : r.pr_draft ? " draft" : ""}</a> : null],
     ["App", app ? <a className="lk-link" href={withQuery("#deploys", { repo: app.name })}>{app.name}</a> : null],
     ["Asked by", work?.asked_by ?? r.actor ?? null],
     ["Started", r.started_at ? <Time at={r.started_at} /> : null],
@@ -441,20 +446,21 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   ];
 
   const tabs: TabItem[] = [
-    { id: "open", label: "Promises", href: to("overview"), count: acc.length || promise?.lines.length || undefined, hot: holding > 0 },
+    { id: "open", label: "Promises", href: to("overview"), count: acc.length || promise?.lines.length || undefined, hot: holding > 0 && !nothing },
     { id: "change", label: "Change", href: to("change"), count: files.length || undefined, hide: at.tab !== "change" && !r.diff_stat },
     { id: "activity", label: "Activity", href: to("activity"), hide: at.tab !== "activity" && !events?.length && stages.length === 0 && !running },
     { id: "proof", label: "Record", href: to("proof") },
   ];
 
   // ---- notes above the result ----
-  const startedSay = work && !newer ? work.latest.started?.say : null; // why Loki or the Hub started the latest attempt
+  const startedSay = work && !newer && work.latest.run_id === r.run_id ? work.latest.started?.say : null; // why Loki or the Hub started the latest attempt
   const notes = (
     <>
       {startedSay ? <p className="lk-long">{startedSay}</p> : null}
       {takenBack ? <TakenBackNote back={takenBack} /> : null}
       {err ? <ErrorNote what={err} who="The Hub admin can look at the run." /> : null}
       {newer ? <Note icon="alert">A newer attempt exists. This page shows an earlier attempt, pinned. <a className="lk-link" href={workHref(newer)}>Open the work and its latest attempt</a></Note> : null}
+      {aside && work ? <Note>This run came after the work was merged. The tabs below show what this run recorded. <a className="lk-link" href={workHref(work)}>Open the work</a></Note> : null}
       {edited ? <Note tone="bad" icon="alert">Do not merge. {odd?.say}</Note> : odd && odd.kind !== "paused" ? <Note icon="alert">{odd.say}</Note> : null}
       {distrusted ? <Note tone="bad" icon="alert">A person marked this attempt as not trusted, so it is not offered for merging.</Note> : null}
       {workPage && work && onSeen ? <Seen work={work} newer={arrived} onChange={onSeen} /> : null}
@@ -470,9 +476,13 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
         <p>{waits ? work?.queue?.why : halted ? (doing === "HELD" ? "It is held for you. No process works on it now." : "It waits in the queue. No process works on it now.") : paused ? "Loki paused this run." : `${now.sentence}${typeof r.elapsed_s === "number" ? ` ${duration(r.elapsed_s)} so far.` : ""}`}</p>
         {halted || paused ? null : <StageLine steps={steps} onSelect={() => undefined} attempt={work && work.attempts > 1 ? { n: work.runs.findIndex((a) => a.run_id === r.run_id) < 0 ? work.attempts : work.attempts - work.runs.findIndex((a) => a.run_id === r.run_id), of: work.attempts, items: work.runs.filter((a) => a.run_id !== r.run_id).slice(0, 8).map((a) => ({ label: `${ago(a.started_at)}, ${workLabelWord(a.label)}`, href: href.run(a.source_id, a.run_id) })) } : undefined} />}
       </>
-    : lines ? <p>{resultSay(lines)}</p>
+    : lines ? <>
+        <p>{resultSay(lines)}</p>
+        {(lines.numbers ?? []).map((n, i) => <p key={`number-${i}`}>{n.said}</p>)}
+        {(lines.numbers_worse ?? []).map((s, i) => <p key={`worse-${i}`}>{s}</p>)}
+      </>
     : resultKnown ? <p>This Hub did not send the result for this run. What it recorded is under Record.</p> : <Loading what="Reading the result" rows={2} />;
-  const sentenceCount = acc.length ? `${acc.length} promise${acc.length === 1 ? "" : "s"}: ${proven} proven${acc.length - proven ? `, ${acc.length - proven} open` : ""}.` : null;
+  const sentenceCount = !byLine && acc.length ? `${acc.length} promise${acc.length === 1 ? "" : "s"}: ${NOT_BY_LINE.toLowerCase()}.` : acc.length ? `${acc.length} promise${acc.length === 1 ? "" : "s"}: ${proven} proven${acc.length - proven ? `, ${acc.length - proven} open` : ""}.` : null;
   const todo = (
     <>
       {running && !halted && !paused ? <p className="lk-f2">{waits ? "Nothing to do." : "Nothing to do. Loki is working on it."}</p> : null}
@@ -482,22 +492,21 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       {!running && !q && lines && !distrusted && !(deliveryPending && r.pr_state?.state === "merged") ? <p>{takenBack ? (takenBack.revert ? "Read the pull request that reverts it and merge it. Then start the work again when the fault is understood." : "The change is not live any more. Start the work again when the fault is understood.") : delivering ? <>{delivering} <a className="lk-link" href="#needs">See Needs you</a></> : lines.next}</p> : null}
       {!running && !lines && !q ? <p className="lk-f2">Nothing to do.</p> : null}
       {q && !edited && !running ? <QuestionCard card={q} source={r.source_id} run={r.run_id} /> : <Buttons actions={hereActions} onChanged={onChanged} openHref={to("overview")} sw={sw} onRetry={retry} mainOk={!headMain} />}
-      {!q && !edited && !running && holding > 0 && !actions.some((a) => a.primary && !a.instead) ? <div className="lk-line"><Button kind={prFirst ? "quiet" : "main"} href={to("overview")}>{`See the ${holding === 1 ? "thing" : `${holding} things`} to check`}</Button></div> : null}
+      {!q && !edited && !running && !nothing && holding > 0 && !actions.some((a) => a.primary && !a.instead) ? <div className="lk-line"><Button kind={prFirst ? "quiet" : "main"} href={to("overview")}>{`See the ${holding === 1 ? "thing" : `${holding} things`} to check`}</Button></div> : null}
       {sw.view ? <Note tone={sw.view.phase === "refused" || sw.view.phase === "exited" ? "bad" : "ok"}>{sw.view.text}</Note> : null}
-      {!running && d && !edited && !distrusted && !app && !prNow && openDo && (!r.diff_stat || files.length > 0) ? <p>{notOpenedPlain(d.delivery?.not_opened)} {openDo}</p> : null}
-      {!running && d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} gone={caps?.repo_local === false} primary={prFirst} changeId={r.change_id ?? d.change_id ?? null} /> : null}
+      {!running && d && !edited && !distrusted && !app && !prNow && openDo && (!told || told.state === "none") && (!r.diff_stat || files.length > 0) ? <p>{notOpenedPlain(d.delivery?.not_opened)} {openDo}</p> : null}
+      {!running && d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={prRead} checking={checking} delivery={d.delivery} say={told} head={r.diff_stat?.head ?? null} publish={publish} gone={caps?.repo_local === false} primary={prFirst} changeId={r.change_id ?? d.change_id ?? null} /> : null}
       {!running ? <PreviewCard previews={previews} /> : null}
-      {!running && r.ended_at && r.origin_repo && !edited && !distrusted && !deliveryPending ? <RepoDoor repo={r.origin_repo} quiet notThis openOnly={!!takenBack} noBack={r.pr_state?.state !== "merged"} /> : null}
+      {!running && r.ended_at && r.origin_repo && !edited && !distrusted && !deliveryPending ? <RepoDoor repo={r.origin_repo} quiet notThis openOnly={!!takenBack} noBack={prRead?.state !== "merged"} /> : null}
       {!running && !edited && !distrusted && !app ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
       {!running && app ? <AppHome app={app} source={r.source_id} run={r.run_id} recordHref={to("proof")} /> : null}
     </>
   );
   // Paths come from the change, so they are shown as text only.
-  const order = !running && !takenBack && (state === "waiting" || state === "ready") ? d?.reading_order ?? null : null;
   const since = !running && !takenBack && (state === "waiting" || state === "ready") ? d?.review_since ?? null : null; // a reviewer's sentences: shown as text only
   const sections = (
     <>
-      <Section title={running ? "What it is doing now" : "Result"}>{resultBody}{!running && sentenceCount ? <p className="lk-f2 lk-sm">{sentenceCount}</p> : null}{!running && lines?.left_raw && bareText(lines.left_raw) !== bareText(lines.left) ? <Folded label="Details"><Raw>{lines.left_raw}</Raw></Folded> : null}</Section>
+      <Section title={running ? "What it is doing now" : "Result"}>{resultBody}{!running && !aside && sentenceCount ? <p className="lk-f2 lk-sm">{sentenceCount}</p> : null}{!running && lines?.left_raw && bareText(lines.left_raw) !== bareText(lines.left) ? <Folded label="Details"><Raw>{lines.left_raw}</Raw></Folded> : null}</Section>
       {since ? (
         <Section title="Since the last review">
           {since.read ? <p>{since.read}</p> : null}
@@ -524,22 +533,24 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
 
   // ---- the tabs ----
   const promiseRows: PRow[] = acc.length
-    ? acc.map((a, i) => ({ key: `a${i}`, text: a.line, state: a.status === "met" ? "proven" : a.status === "unmet" ? (/FAIL/.test(label) ? "failed" : "not") : running || !label ? "unchecked" : "not", evidence: typeof a.checks === "number" ? (a.checks === 0 && a.status !== "met" ? "no test found" : `${a.checks} check${a.checks === 1 ? "" : "s"}`) : "", reason: a.reason, checks: typeof a.checks === "number" ? a.checks : null, how: null }))
+    ? acc.map((a, i) => ({ key: `a${i}`, text: a.line, state: !byLine ? "unread" : a.status === "met" ? "proven" : a.status === "unmet" ? (/FAIL/.test(label) ? "failed" : "not") : running || !label ? "unchecked" : "not", evidence: byLine && typeof a.checks === "number" ? (a.checks === 0 && a.status !== "met" ? "no test found" : `${a.checks} check${a.checks === 1 ? "" : "s"}`) : "", reason: a.reason, checks: byLine && typeof a.checks === "number" ? a.checks : null, how: null }))
     : (promise?.lines ?? []).map((l, i) => ({ key: `p${i}`, text: l.line, state: "unchecked" as PState, evidence: PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified!, reason: null, checks: null, how: PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified! }));
-  const promiseNote = acc.length ? `${acc.length} line${acc.length === 1 ? "" : "s"}${d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. ${contLine ?? `${promisedText(proven, acc.length)}.`}`
+  const promiseNote = acc.length ? `${acc.length} line${acc.length === 1 ? "" : "s"}${d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. ${contLine ?? `${byLine ? promisedText(proven, acc.length) : NOT_BY_LINE}.`}`
     : promise ? `${promise.lines.length} line${promise.lines.length === 1 ? "" : "s"}, ${promise.source === "plan" ? "from the plan Loki wrote" : "written by a model reading the task and the repository"}. ${PROMISE_NOT_PROVED}` : null;
   // An edited record starts nothing, a new start would not go on with this pull request, or this viewer cannot start one.
   const noRemark = noRemarkWhy({ refused: edited && odd ? odd.say : decisions?.no_send_back ?? (fc.ok ? null : fc.why), prState: r.pr_state?.state, rerun });
   const promisesTab = (
     <>
       {work ? <PreviewPoint workId={work.id} /> : null}
-      <Explained events={events ?? []} order={order} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />
+      <Explained events={events ?? []} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />
       <Section title="Promises">
         {promiseRows.length > 0 ? <PromiseRows rows={promiseRows} note={promiseNote} />
           : <Empty title={running ? "Nothing is checked yet" : "No promise list was recorded"}>{promiseNone ? `No promise list was written: ${promiseNone}.` : running ? "Checking happens in Verify, near the end." : "This run recorded no lines to prove."}</Empty>}
         {d?.split_note ? <p className="lk-f2 lk-sm">{d.split_note}</p> : null}
       </Section>
-      {!running && labelOf(r) === "TESTED" && !decAbsent ? (
+      {nothing && items.length > 0 ? (
+        <Folded label="What was not proven when it ended" count={holding}><HoldList items={items} full={false} /></Folded>
+      ) : !running && labelOf(r) === "TESTED" && !decAbsent ? (
         <Section title={`${holding} thing${holding === 1 ? "" : "s"} to check`}>
           <p>Read each edit and say whether it is fair. When every item is fair you can mark the pull request ready; the signed receipt does not change.</p>
           <Decisions source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} fix={fix} primaryFix={next === "fix" && !headMain} start={sw.view} />
@@ -562,20 +573,10 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   );
 
   const workId = work?.change_id ?? work?.id ?? r.change_id ?? d?.change_id ?? null;
-  const flagged = new Set(items.map((i) => i.file).filter((f): f is string => !!f));
-  const changeFiles: ChangeFile[] = files.slice(0, FILE_ROWS).map((f) => ({ path: f.path, added: f.added ?? 0, removed: f.removed ?? 0, ...(flagged.has(f.path) ? { mark: "risk" as const } : {}), patch: f.path in patches ? patches[f.path] : undefined }));
-  const openFile = (i: number): void => {
-    const f = files[i];
-    if (!f || f.path in patches || !workId) { if (f && !workId) setPatches((p) => ({ ...p, [f.path]: null })); return; }
-    setPatches((p) => ({ ...p, [f.path]: undefined as unknown as null }));
-    get<{ patch: { lines: string[] } | null }>(`/v1/work/${encodeURIComponent(workId)}/diff?file=${encodeURIComponent(f.path)}`)
-      .then((x) => setPatches((p) => ({ ...p, [f.path]: x.patch ? patchLines(x.patch.lines) : null })))
-      .catch(() => setPatches((p) => ({ ...p, [f.path]: null })));
-  };
   const changeTab = r.diff_stat
     ? <Section title="Change">
-        <p className="lk-f2">{files.length} file{files.length === 1 ? "" : "s"}, {r.diff_stat.added.toLocaleString("en-US")} lines added, {r.diff_stat.removed.toLocaleString("en-US")} removed, measured against <span className="lk-mono">{shortSha(r.diff_stat.base)}</span>.{files.length > FILE_ROWS ? ` The first ${FILE_ROWS} are listed.` : ""}</p>
-        <ChangeView files={changeFiles} onOpenFile={openFile} pr={prSafe ? { href: `${prSafe.replace(/\/+$/, "")}/files`, label: "Open the pull request", short: "Pull request" } : undefined} />
+        <p className="lk-f2">{files.length} file{files.length === 1 ? "" : "s"}, {r.diff_stat.added.toLocaleString("en-US")} lines added, {r.diff_stat.removed.toLocaleString("en-US")} removed, measured against <span className="lk-mono">{shortSha(r.diff_stat.base)}</span>.</p>
+        <ChangeView workId={workId} pr={prSafe ? { href: `${prSafe.replace(/\/+$/, "")}/files`, label: "Open the pull request", short: "Pull request" } : undefined} />
       </Section>
     : <Empty title="Change not measured">{running ? "The change is not measured until the run finishes." : "The files this run changed are not measured on this Hub."}</Empty>;
 
@@ -720,20 +721,6 @@ const bareText = (t: string): string => t.toLowerCase().replace(/[.\s]+/g, " ").
 const workLabelWord = (l: string): string => labelWord(l).toLowerCase();
 
 const onlyAdds = (items: readonly CheckItem[]): boolean => items.length > 0 && items.every((i) => i.diff && !i.diff.truncated && i.diff.removed === 0 && i.diff.added > 0);
-
-/** The unified patch lines of GET /v1/work/:id/diff?file= as numbered lines for the change view; file headers are dropped, a hunk head starts the count. */
-export function patchLines(lines: readonly string[]): DiffLine[] {
-  const out: DiffLine[] = [];
-  let n = 0;
-  for (const l of lines) {
-    if (l.startsWith("@@")) { n = Number(/\+(\d+)/.exec(l)?.[1] ?? n); out.push({ n: null, sign: " ", text: l }); continue; }
-    if (/^(diff --git |index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename (from|to) )/.test(l)) continue;
-    const sign = l.startsWith("+") ? "+" : l.startsWith("-") ? "-" : " ";
-    out.push({ n: sign === "-" ? null : n, sign, text: l.slice(sign === " " && !l.startsWith(" ") ? 0 : 1) });
-    if (sign !== "-") n++;
-  }
-  return out;
-}
 
 /** The log of a run: the events in plain words under the five steps, as the log view draws them. Heartbeats and cost events are left out. */
 function logOf(events: readonly RunEvent[] | null, folded: ReturnType<typeof foldStages>): LogGroup[] {

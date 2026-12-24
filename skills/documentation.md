@@ -31,7 +31,7 @@
 ## When to Load This Module
 
 - Writing or updating documentation
-- Running `loki docs` commands
+- Running `loki wiki generate`
 - After build completion for doc generation
 - When Repowise MCP is available
 - Architecture documentation tasks
@@ -74,7 +74,7 @@ When Repowise MCP tools are available (check tool list for `get_overview`, `get_
 
 When Repowise is NOT available:
 
-1. Fall back to native git analysis (`loki docs generate`)
+1. Fall back to native git analysis (`loki wiki generate`)
 2. Use file tree scanning for context
 3. Use `git log` for change history
 

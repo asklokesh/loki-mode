@@ -11,14 +11,13 @@ import { tmpdir } from "node:os"; import { dirname, join } from "node:path";
 import { proveTable } from "./prove.ts";
 import { explainChange, explainSection } from "../explain.ts"; import { labelAsks } from "../proof_rerun.ts";
 import { type EventType, type PushArgs, type PushRefusal, type RunContext, type Stage, type StageResult, type Verdict, pushArgv, RETIRED_LABELS } from "../types.ts";
-import { aiMarkerLine, closedFindingRows, sinceSection, draftReason, faultSection, findingRows, holesSection, noteLines, prBody, provenByTests, readingOrder, readingRows, readPrTemplate, receiptProof, type PrBodySection, signedLine } from "../pr_body.ts"; import { SECTION } from "../../util/reviewer_brief.ts"; import { fragmentNoticeLine } from "../../project_model/conventions.ts"; import { evidenceSection } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
+import { aiMarkerLine, closedFindingRows, sinceSection, draftReason, faultSection, findingRows, holesSection, noteLines, prBody, provenByTests, readingInputs, readingOrder, readingRows, readPrTemplate, receiptProof, type PrBodySection, signedLine } from "../pr_body.ts"; import { SECTION } from "../../util/reviewer_brief.ts"; import { fragmentNoticeLine } from "../../project_model/conventions.ts"; import { evidenceSection } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
 import { displayFactsOf, displayLabel, fourLines, labelOf, leftLine, noLocalPaths, quoteSafe, readMergeState, RESULT_BEGIN, runResultOf, withResultBlock, type ItemAdvice, type LastCheck, type RunResult } from "../hold_labels.ts"; import { findingKey, openFindings } from "../../util/label_gate.ts"; import { endOfRunAdvice } from "../../features/opus_consult.ts";
 import { specPrLine } from "../../util/spec_file.ts";
-import { criticalRules, globToRegExp, isGeneratedSource } from "../../util/check_result.ts"; import { LOCKFILE_RE } from "../../util/lock_ecosystems.ts"; import { isTestFile } from "../../util/test_file_text.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
 import { mergeHoldNote, mergeLine, mergeState, type PrScope, prScope, prScopeLine, prTargetRef, writeMergeFact } from "../../util/base_guard.ts";
 import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine, taskTitle } from "../../util/term_width.ts"; import { readJudgedSize } from "../sizing.ts";
-import { branchHeadProblem, parseSliceHead, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts"; import { ghHost, GITHUB, pageRe, tokenVars } from "../../util/code_host.ts";
+import { branchHeadProblem, parseSliceHead, receiptNumbers, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts"; import { ghHost, GITHUB, pageRe, tokenVars } from "../../util/code_host.ts";
 import { buildProofFolder, postReceiptCommentLedgered, proofFilesNote, renderReceiptComment, unsignedReceiptNote } from "../../util/receipt_surface.ts";
 import { buildPassport } from "../../util/receipt_bundle.ts"; import { closeRunDraft, receiptCommentOn, recordRunDraft, repoIsPublic } from "../../util/receipt_record.ts";
 import { lokiYamlTexts, yamlKey } from "../../util/yaml_key.ts"; import { publish, readLedger, type ActOutcome } from "../publisher.ts"; import { fullFlush } from "../../util/full_flush.ts";
@@ -388,30 +387,17 @@ export function applyLokiLabel(a: { label: string; url: string; runDir: string; 
   const missed = [...(put("pr", m[2]!) ? [] : ["the pull request"]), ...(issue === null || put("issue", issue) ? [] : ["the issue"])];
   return missed.length ? `label "${want.name}" not set on ${missed.join(" and ")}` : null;
 }
-/** What the reading order is made from, for the pull request text and the run's event alike: the diff against the run's base and the rules the repository protects paths by; null when git cannot say. */
-function readingInputs(repoDir: string, base: string, head: string, notProven: readonly string[]): Parameters<typeof readingOrder> | null {
-  try {
-    const out = safeGit(repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--numstat", "-z", base, head, "--", ".", ":(exclude).loki"]);
-    const files = out.split("\0").filter(Boolean).map((l) => {
-      const [added, deleted, ...path] = l.split("\t");
-      return { path: path.join("\t"), added: Number(added) || 0, deleted: Number(deleted) || 0 };
-    });
-    const rules = criticalRules(repoDir, base).map((r) => globToRegExp(r.glob)), paths = files.map((f) => f.path);
-    return [files, {
-      not_proven: notProven,
-      protected: paths.filter((p) => rules.some((r) => r.test(p))),
-      tests: paths.filter((p) => isTestFile(p)),
-      generated: paths.filter((p) => LOCKFILE_RE.test(p) || isGeneratedSource(p)),
-    }];
-  } catch {
-    return null;
-  }
+export { readingInputs } from "../pr_body.ts";
+/** One line per number the task names, and one per number this change made worse: the receipt's own sentences. */
+function numberLines(receipt: Record<string, unknown> | null): string[] {
+  const n = receiptNumbers(receipt), part = (title: string, says: readonly string[]): string[] => (says.length ? [`\n### ${title}\n`, ...says.map((s) => `- ${quoteSafe(s)}`)] : []);
+  return [...part("Numbers", n.said), ...part("Numbers that got worse", n.worse)];
 }
 /** The whole pull request body from what the run recorded: the result first, then each topic once, folded. */
 export function resultBody(a: { runId: string; verdict: Verdict; result: RunResult; receipt: Record<string, unknown> | null; outputs: Partial<Record<string, Record<string, unknown>>>; rest: readonly string[]; assumed: string; lead: string; links: string; evidence: string; notes: readonly string[]; sha: string | null; signed: boolean | null; route: string | null; template: string | null; marker: string | null; repoDir?: string; how?: PrBodySection | null; since?: PrBodySection | null }): string {
   const recorded = a.result.left.filter((i) => !leftLine(i, 2000).includes(noLocalPaths(i.raw, a.repoDir).slice(0, 60)) && !i.raw.startsWith("last check: ")).slice(0, 6).map((i) => `- Recorded: ${quoteSafe(i.raw).slice(0, 200)}`);
   const scaffold = a.outputs.implement?.["scaffold"] as { path?: unknown } | undefined, d = a.receipt?.["drift"] as { decided_on_its_own?: unknown } | undefined, own = Array.isArray(d?.decided_on_its_own) ? d.decided_on_its_own.filter((x) => !/^changed .* which the issue does not name$/.test(String(x))) : [], drift = d ? { ...a.receipt, drift: { ...d, decided_on_its_own: own, asked_but_missing: [] } } : a.receipt; // each fact once: the notes count those files, and the table names each line that is not met
-  const sections = [{ name: SECTION.proved, text: [acceptanceHead(a.verdict, a.receipt, true), ...proveTable(a.receipt?.["prove"]), provenByTests(a.receipt)].filter(Boolean).join("\n") }, { name: SECTION.chosen, text: decidedSection(a.outputs.implement) + a.assumed + driftSection(drift) + (typeof scaffold?.path === "string" ? `- ${fragmentNoticeLine(scaffold.path)}\n` : "") },
+  const sections = [{ name: SECTION.proved, text: [acceptanceHead(a.verdict, a.receipt, true), ...proveTable(a.receipt?.["prove"]), provenByTests(a.receipt), ...numberLines(a.receipt)].filter(Boolean).join("\n") }, { name: SECTION.chosen, text: decidedSection(a.outputs.implement) + a.assumed + driftSection(drift) + (typeof scaffold?.path === "string" ? `- ${fragmentNoticeLine(scaffold.path)}\n` : "") },
     { name: SECTION.reviewer, text: [faultSection(a.receipt), reviewFindingsSection(a.receipt).split("\n").slice(1).join("\n")].filter((x) => x.trim() !== "").join("\n\n") }, { name: SECTION.evidence, text: a.evidence }, ...(a.how ? [a.how] : []), ...(a.since ? [a.since] : []), { name: SECTION.notes, text: [...recorded, ...((a.outputs.intake?.["issue_preflight"] as { unknown?: unknown[] } | undefined)?.unknown?.length ? ["- Loki could not read every earlier pull request for this issue, so one may already cover it."] : []), ...noteLines(a.rest).map((l) => `- ${quoteSafe(l)}`), ...a.notes].filter(Boolean).join("\n") }, { name: "Known holes", text: holesSection(a.receipt) }];
   return prBody({ result: a.result, lead: a.lead, links: a.links, sections, template: a.template, proof: receiptProof(a.verdict, a.outputs, a.sha), marker: a.marker,
     footer: [signedLine(a.runId, a.sha, a.signed), ...(a.route ? [quoteSafe(a.route)] : []), ...(process.env["LOKI_PR_FOOTER"] === "0" ? [] : ["Built with Loki Mode: https://github.com/asklokesh/loki-mode"])] });
@@ -554,7 +540,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const reading = baseOf ? readingInputs(ctx.repoDir, baseOf, ctx.headSha ?? "HEAD", notProven) : null;
   const order = reading ? readingOrder(...reading) : null;
   const orderRows = reading ? readingRows(...reading) : [];
-  if (orderRows.length) { ctx.emit("reading.order", "pr", { rows: orderRows.slice(0, 12), more: Math.max(0, orderRows.length - 12) }); } // display only: the same 12 and the same count as the pull request text
+  if (orderRows.length) { ctx.emit("reading.order", "pr", { rows: orderRows.slice(0, 12).map(({ path, added, deleted, why }) => ({ path, added, deleted, why })), more: Math.max(0, orderRows.length - 12) }); } // display only: the same 12 and the same count as the pull request text
   const explained = reading && baseOf && !capHit ? await explainChange( // past a cap a person set, nothing more is bought
     { runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: baseOf, head: ctx.headSha ?? "HEAD", emit: (t, st, d) => ctx.emit(t as "judge", st as "pr" | null, d) },
     { asks: labelAsks(ctx.provider, ctx.outputs().intake, ctx.outputs().plan, ctx.repoDir).asks, files: reading[0], checks: (Array.isArray(vo?.checks) ? vo.checks as { name?: unknown; result?: unknown }[] : []).map((c) => ({ name: String(c.name), result: String(c.result) })) },

@@ -136,7 +136,7 @@ runs, plus auth, tenancy, telemetry, and migration tooling.
   multi-tenancy, secret storage.
 - `database.py`, `models.py`, `registry.py` - Persistence and models.
 - `activity_logger.py`, `audit.py`, `telemetry.py` - Logging and telemetry.
-- `migration_engine.py`, `rigour_integration.py` - Healing and migration.
+- `rigour_integration.py` - The audit scan.
 - `static/` - Built frontend (`index.html`, served by the API).
 - `frontend/` - Frontend source assets.
 - `run.py`, `Dockerfile`, `docker-compose.yml`, `requirements.txt` - Runtime.
@@ -167,7 +167,7 @@ clients. The full tool list is `docs/dev/mcp-capabilities.md`.
 **Purpose:** Make Loki's memory, tools, and search available over MCP.
 
 **Key files:**
-- `server.ts` - the server (43 tools, 3 resources, 2 prompts), stdio and loopback HTTP.
+- `server.ts` - the server (42 tools, 3 resources, 2 prompts), stdio and loopback HTTP.
 - `contract.ts` - the result contract and path containment every tool runs under.
 - `registry.ts` - the one tool list; `server.json` carries the same names.
 - `tools_memory.ts`, `memory_store.ts` - memory tools and the files under `.loki/memory`.

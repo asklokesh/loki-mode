@@ -8,13 +8,41 @@ import { environmentShaped, type FailureGroup } from "../failures.ts";
 import { attributedToChange, baseUnattributedOn, type ExogenousAttribution } from "../../runner/repo_profile.ts"; // read only (protected file)
 import { hooks } from "../hooks.ts";
 import { treeFingerprint } from "../../util/anti_loop.ts";
-import { buildFixResumeBrief, currentDiff, holdoutNote, runFixSession } from "../../runner/session_resume.ts";
-import { capStopOf } from "../session.ts"; import { adjudicateWallConflict, questionCard, siteHints } from "../../util/conflict_resume.ts"; import { briefCtx, type ReadOnlyFile, restoreReadOnly } from "./implement.ts";
+import { buildFixResumeBrief, currentDiff, failureList, FIX_RUNS_LINE, holdoutNote, runFixSession } from "../../runner/session_resume.ts";
+export { FIX_RUNS_LINE } from "../../runner/session_resume.ts";
+import { capStopOf, sessionExecutor } from "../session.ts"; import { adjudicateWallConflict, questionCard, siteHints } from "../../util/conflict_resume.ts"; import { briefCtx, type ReadOnlyFile, restoreReadOnly } from "./implement.ts";
 import { adviceBlock, neverStopActive, neverStopBrief, runConsult } from "../../features/opus_consult.ts";
-import { installOwned } from "../../project_model/install.ts"; import { dirname, join, relative, resolve } from "node:path"; import { packageSuiteSpecs, suiteCmdsOpt } from "../../project_model/package_suite.ts"; import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"; import { loadProjectApi } from "../../project_model/resolve.ts"; import { changedFiles } from "../../util/check_result.ts"; // RELEASE D1 attribution (check_result.ts read only)
+import { installOwned } from "../../project_model/install.ts"; import { dirname, join, relative, resolve } from "node:path"; import { packageSuiteSpecs, suiteCmdsOpt } from "../../project_model/package_suite.ts"; import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"; import { loadProjectApi } from "../../project_model/resolve.ts"; import { changedFiles, SECURITY_SCAN } from "../../util/check_result.ts"; // RELEASE D1 attribution (check_result.ts read only)
 
 /** A wall/impacted-test signature, never lint/select-tests (verify.ts's names): E-64 escalates only "on a test failure". */
 function isTestFailure(g: FailureGroup): boolean { return !g.signature.startsWith("lint:") && g.signature !== "select-tests"; }
+
+/** Checks whose cmd is a label Loki gave them, not a command in the repository. */
+const LOKI_OWN_CHECKS: ReadonlySet<string> = new Set([SECURITY_SCAN, "checklist"]);
+const OWN_CHECK_LINE = "This is a check Loki runs itself; the sample is its name, not a command in this repository. Do not search for it: fix what it found and Loki runs it again.";
+const NAME_ONLY_LINE = "Loki recorded no command for this failure beyond what the sample shows.";
+/** The line under a failure's sample, or null. A stored output path is given only for a section that was read from that file. */
+export function howToRerun(g: { signature: string }, check: { name: string; cmd: string; reason?: string; secret_matches?: string[] } | undefined, storedNames: ReadonlySet<string>, storedPath: string | null): string | null {
+  const clean = (t: string): string => t.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 600);
+  if (LOKI_OWN_CHECKS.has(check?.name ?? g.signature)) {
+    const reason = check?.reason ? ` Loki recorded: ${clean(check.reason)}` : "";
+    const where = check?.secret_matches?.length ? ` Where: ${clean(check.secret_matches.slice(0, 20).join(", "))}` : "";
+    return `${OWN_CHECK_LINE}${reason}${where}`;
+  }
+  if (!check) return NAME_ONLY_LINE;
+  return storedPath && storedNames.has(check.name) ? `full output: ${storedPath}, the part under "== ${check.name} =="` : null;
+}
+/** howToRerun for each group handed to a round. A group belongs to the failing check whose name leads its signature (machine.ts stillFailing), never to the one at
+ *  its position: a verify stopped at its limit keeps the earlier groups beside its own checks. Several failures under one name (checklist) are taken in order. */
+export function rerunLines(all: readonly FailureGroup[], groups: readonly FailureGroup[], checks: readonly { name: string; cmd: string; result: string; reason?: string; secret_matches?: string[] }[], storedNames: ReadonlySet<string>, storedPath: string | null): (string | null)[] {
+  return groups.map((g) => {
+    const led = checks.filter((c) => c.result === "fail" && (g.signature === c.name || g.signature.startsWith(`${c.name} `)));
+    const longest = Math.max(0, ...led.map((c) => c.name.length));
+    const same = led.filter((c) => c.name.length === longest);
+    const nth = all.filter((x) => x.signature === g.signature).indexOf(g);
+    return howToRerun(g, same.length > 1 ? same[nth] : same[0], storedNames, storedPath);
+  });
+}
 
 /** The block of a round that starts again with a different idea (what next: another_approach), in the ESCALATED ROUND paragraph's slot. */
 export const stepBackBlock = (summaries: readonly string[]): string => [
@@ -26,12 +54,13 @@ export const stepBackBlock = (summaries: readonly string[]): string => [
 /** The session a fix round resumes. A round with a different idea starts fresh (no session id) on the round's own model. */
 export const fixChain = (prior: Record<string, Record<string, unknown> | undefined>, replan: boolean, actualModel: string, runModel: string): { sessionId: string | null; model: string } =>
   replan ? { sessionId: null, model: actualModel } : { sessionId: (prior.fix?.session_id ?? prior.implement?.session_id ?? null) as string | null, model: (prior.fix?.model ?? prior.implement?.model ?? runModel) as string };
-export function buildFixBrief(task: string, groups: FailureGroup[], diff: string | null, escalation?: { priorDiagnosis: string | null; stepBack?: string[] }, holdoutFailed = 0, hints: string | null = null): string {
+export function buildFixBrief(task: string, groups: FailureGroup[], diff: string | null, escalation?: { priorDiagnosis: string | null; stepBack?: string[] }, holdoutFailed = 0, hints: string | null = null, how: readonly (string | null)[] = []): string {
   return withStagePrefix([ // FIXED_RULES leads (the cache-stable prefix implement shares) and FINISH_LINE closes
     fixedRules(), // Z2: same rules block as implement
     ...taskBlock(task),
-    "The previous Fast verify run failed. Fix the code these failures name; do not hunt for a different bug and do not edit or delete an existing test. Each sample starts with the command that reruns it:",
-    groups.length ? groups.map((g, i) => `${i + 1}. (${g.count}x) ${g.signature}\n   sample: ${g.sample}`).join("\n") : "(no grouped failures were provided)",
+    "The previous Fast verify run failed. Fix the code these failures name; do not hunt for a different bug and do not edit or delete an existing test. Each sample starts with what Loki ran; where that is not a command you can run, the line under the sample says so:",
+    groups.length ? failureList(groups, how).join("\n") : "(no grouped failures were provided)",
+    ...(groups.length ? [FIX_RUNS_LINE] : []),
     ...holdoutNote(holdoutFailed),
     `Diff of the files this run changed:\n${diff ?? "(the diff is not available)"}`,
     ...(hints ? [hints] : []),
@@ -173,6 +202,16 @@ async function fixRound(ctx: RunContext, signal: AbortSignal, { treeBefore, ro, 
   const withheld = holdoutFailed + att.groups.length - groups.length; // told to the builder as a count, never what they run
   const heldLines = [...new Set([...((prior.fix?.not_proven as string[] | undefined) ?? []), ...att.held])], attData = { ...(Object.keys(att.attribution).length ? { attribution: { ...((prior.fix?.attribution as Record<string, CheckAttribution> | undefined) ?? {}), ...att.attribution } } : {}), cannot_tell_handed: [...new Set([...((prior.fix?.cannot_tell_handed as string[] | undefined) ?? []), ...att.cannotTell])] };
   if (!closure && !groups.length && att.held.length && withheld === 0) return { status: "skipped", data: { ...(prior.fix ?? {}), round: priorRound, not_proven: heldLines, ...attData }, reason: "no failing check is attributed to this change: each one's base could not be measured and the structure or a judgment says the change does not reach it" };
+  const how: (string | null)[] = [];
+  if (!closure) {
+    const checks = Array.isArray(prior.verify?.checks) ? (prior.verify.checks as Parameters<typeof rerunLines>[2]) : [];
+    const stored = join(ctx.runDir, "check-failures.txt"); // verify.ts CHECK_FAILURES_FILE
+    let names = new Set<string>();
+    try { names = new Set([...readFileSync(stored, "utf8").matchAll(/^== (.+) ==$/gm)].map((m) => m[1]!)); } catch { /* no stored output: no path */ }
+    // No path when a withheld check failed, handed to this round or not (a full suite's output may hold its text), or in a boxed session (the file is not copied into the box).
+    const open = withheld === 0 && prior.verify?.wall_passed !== false && ![...names].some((n) => isBlind(n, blind)) && sessionExecutor(process.env, ctx.provider) !== "box";
+    how.push(...rerunLines(allGroups, groups, checks, names, open ? relative(ctx.repoDir, stored) : null));
+  }
   const diffStat = currentDiff(ctx.repoDir, ctx.baseSha, 6000, true, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created)); // stat plus bounded hunks every round
   const testFailures = groups.filter(isTestFailure);
   const signatures = groups.filter((g) => !g.carried).map((g) => g.signature).sort().join("|"); // L025: a carried (not rerun) failure never makes a round look repeated
@@ -186,8 +225,8 @@ async function fixRound(ctx: RunContext, signal: AbortSignal, { treeBefore, ro, 
   const priorConflict = typeof prior.fix?.spec_conflict_reason === "string" && prior.fix?.exit === "spec_conflict" && neverStopActive() ? prior.fix.spec_conflict_reason : null;
   const advice = round >= 2 && !closure && !signal.aborted ? await runConsult({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: `fix${round}`, trigger: priorConflict ? "stop" : "red-verify", task, evidence: [...(priorConflict ? [`The previous fix round stopped with LOKI_SPEC_CONFLICT: ${priorConflict}`] : []), ...groups.slice(0, 8).map((g) => `(${g.count}x) ${g.signature}\n${g.sample}`)].join("\n\n"), diff: diffStat, code: (() => { try { const b = briefCtx(ctx, "haiku"); return b.packText ?? b.text; } catch { return ""; } })() }) : null;
   const hintsPlus = [hints, ...(priorConflict ? [neverStopBrief(priorConflict, advice)] : adviceBlock(advice))].filter((x): x is string => !!x).join("\n\n") || null; // the consult advice rides the site-hints slot in both the fresh and the resumed brief
-  const fullBrief = closure ? buildClosureBrief(task, closure.items, diffStat, stepBack ? carried : undefined) : buildFixBrief(task, groups, diffStat, stepBack ? { priorDiagnosis: prevDiag, stepBack: carried } : repeated ? { priorDiagnosis: prevDiag } : undefined, withheld, hintsPlus);
-  let r = await runFixSession(ctx, sessionBase, closure ? `${ctx.runId}-closure${closure.round}` : `${ctx.runId}-fix${round}`, (prior.fix?.iteration_ids as string[] | undefined) ?? [], chain, actualModel, fullBrief, buildFixResumeBrief(groups, diffStat, prevDiag, withheld, [...((prior.implement?.tests_reverted as string[] | undefined) ?? []), ...((prior.fix?.tests_reverted as string[] | undefined) ?? [])].map((f) => relative(ctx.repoDir, resolve(ctx.repoDir, f))), hintsPlus)); // one session per round: a spec conflict starts no retry; the unchanged-tree rule below decides whether it is believed
+  const fullBrief = closure ? buildClosureBrief(task, closure.items, diffStat, stepBack ? carried : undefined) : buildFixBrief(task, groups, diffStat, stepBack ? { priorDiagnosis: prevDiag, stepBack: carried } : repeated ? { priorDiagnosis: prevDiag } : undefined, withheld, hintsPlus, how);
+  let r = await runFixSession(ctx, sessionBase, closure ? `${ctx.runId}-closure${closure.round}` : `${ctx.runId}-fix${round}`, (prior.fix?.iteration_ids as string[] | undefined) ?? [], chain, actualModel, fullBrief, buildFixResumeBrief(groups, diffStat, prevDiag, withheld, [...((prior.implement?.tests_reverted as string[] | undefined) ?? []), ...((prior.fix?.tests_reverted as string[] | undefined) ?? [])].map((f) => relative(ctx.repoDir, resolve(ctx.repoDir, f))), hintsPlus, how)); // one session per round: a spec conflict starts no retry; the unchanged-tree rule below decides whether it is believed
   putBack();
   const wd = r.session.markers.specConflict && !r.session.killed ? await adjudicateWallConflict(ctx, { ...sessionBase, iterationId: r.ids[r.ids.length - 1]!, brief: fullBrief }, r.session, ro, { hide }) : null; if (wd) r = { ...r, session: wd.session, ids: [...r.ids, ...wd.ids] }; // FC-WALL-DEFECT-REPORTED-AS-SPEC-CONFLICT
   const testsReverted = restoreReadOnly(ro); // only the Wall is read-only after a fix pass

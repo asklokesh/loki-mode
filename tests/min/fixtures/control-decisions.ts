@@ -459,11 +459,12 @@ await leg("hub actions: publish runs the one argv constant (PUBLISH_ARGV) in the
   const d = await call(t.app, "GET", `/v1/runs/srcH/${HUB}`, { tok: OWNER });
   eq(d.json.delivery, { branch: `loki/${HUB}`, pr_url: null, published: null, not_opened: "engine10-push.sh push-pr failed (exit 2): engine10-push: push refused or failed (rc=1)", publish_command: `loki start --resume ${HUB}` }, "delivery on the detail");
 });
-await leg("hub actions: a failed publish answers 502 in git's own words; one that prints no link, or a link to another repository, is not reported as opened", async () => {
+await leg("hub actions: a failed publish answers 502 in one plain sentence with git's own words beside it; one that prints no link, or a link to another repository, is not reported as opened", async () => {
   pubOut = { exit: 1, stdout: "", stderr: "To github.com:asklokesh/FireLater.git\n ! [remote rejected] loki/x -> loki/x (permission denied)\nerror: failed to push some refs\n" };
   const f = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
   eq([f.status, f.json.code], [502, "publish_failed"], "failed");
-  ok(String(f.json.error).includes("[remote rejected] loki/x -> loki/x (permission denied)") && String(f.json.error).includes("(exit 1)"), `git's words: ${f.json.error}`);
+  ok(!/remote rejected|exit 1|error:|git@|loki start/.test(String(f.json.error)) && String(f.json.error).length > 20, `a plain sentence: ${f.json.error}`);
+  ok(String(f.json.command_said).includes("[remote rejected] loki/x -> loki/x (permission denied)"), `git's words: ${f.json.command_said}`);
   pubOut = { exit: 0, stdout: "done\n", stderr: "" };
   const u = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
   pubOut = { exit: 0, stdout: "https://github.com/someone/else/pull/9\n", stderr: "" };

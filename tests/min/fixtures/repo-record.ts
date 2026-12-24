@@ -13,7 +13,7 @@ const rr = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
 const { processStartTime } = await import(join(ROOT, "loki-ts/src/util/run_pid.ts"));
 const { rawHostId } = await import(join(ROOT, "loki-ts/src/util/outbox.ts"));
 const { sourceId } = await import(join(ROOT, "packages/control-plane/src/shipper/ship.ts"));
-const { repoName, cardDir, readLocalCard, updateRepoCard, repoCardBrief, renderCardFile } = await import(join(ROOT, "loki-ts/src/e10ext/repomemory.ts"));
+const { repoName, cardDir, readLocalCard, updateRepoCard, repoCardBrief, renderCardFile, parseCardFile, rememberedNumbers, worseNotes } = await import(join(ROOT, "loki-ts/src/e10ext/repomemory.ts"));
 const { improveDir } = await import(join(ROOT, "loki-ts/src/metrics/improve.ts"));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const waitFor = async (f: string) => { for (let i = 0; i < 400 && !existsSync(f); i++) await sleep(10); };
@@ -92,6 +92,58 @@ await leg("B2 a repository with no commit gets local/path-*, and links after its
   yes(r1.record.aliases.includes(id0.key), `new record aliases ${JSON.stringify(r1.record.aliases)}`);
   const old = JSON.parse(readFileSync(join(r0.dir, "record.json"), "utf8"));
   yes(old.aliases.includes(r1.record.id), "old record names the new key");
+});
+
+// ---- kept answers: git is counted through a shim first on PATH ----
+const gitLog = join(T, "git-calls"), shim = join(T, "gitshim");
+mkdirSync(shim, { recursive: true });
+const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+writeFileSync(join(shim, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${gitLog}'\nexec '${realGit}' "$@"\n`); chmodSync(join(shim, "git"), 0o755);
+const asked = <R>(f: () => R, only = /./): [R, number] => {
+  const path = process.env["PATH"];
+  writeFileSync(gitLog, ""); process.env["PATH"] = `${shim}:${path}`;
+  try { const r = f(); return [r, readFileSync(gitLog, "utf8").split("\n").filter((l) => l && only.test(l)).length]; } finally { process.env["PATH"] = path; }
+};
+const commit = (d: string, f: string) => { writeFileSync(join(d, f), f + "\n"); g(d, "add", f); g(d, "commit", "-qm", f); };
+await leg("B3 a local id is answered again with no git process; a new commit makes git run and the id is the same", () => {
+  const d = mkRepo("kept"), [first, n1] = asked(() => rr.repoId(d).key), [again, n2] = asked(() => rr.repoId(d).key);
+  yes(n1 > 0 && n2 === 0, `git calls ${n1} then ${n2}`); eq(again, first, "kept");
+  commit(d, "b.txt");
+  const [after, n3] = asked(() => rr.repoId(d).key); yes(n3 > 0, "no git after a commit"); eq(after, first, "after commit");
+});
+await leg("B4 git remote add turns a kept local id into the remote key on the next call", () => {
+  const d = mkRepo("later-remote"); rr.repoId(d);
+  g(d, "remote", "add", "origin", "https://github.com/acme/later");
+  eq(rr.repoId(d).key, "github.com/acme/later", "key");
+});
+await leg("B5 a shallow file, an include in the config or GIT_DIR: every call asks git", () => {
+  const twice = (d: string, w: string) => { rr.repoId(d); const [, n] = asked(() => rr.repoId(d)); yes(n > 0, `${w}: kept`); };
+  const s = mkRepo("shallow"); writeFileSync(join(s, ".git", "shallow"), ""); twice(s, "shallow");
+  const i = mkRepo("included"); g(i, "config", "include.path", "none.cfg"); twice(i, "include");
+  const e = mkRepo("gitdir"); process.env["GIT_DIR"] = join(e, ".git");
+  try { twice(e, "GIT_DIR"); } finally { delete process.env["GIT_DIR"]; }
+});
+await leg("B6 the checkout head equals git's for a loose ref, packed refs, a detached HEAD and a linked worktree, with no rev-parse; unborn is null", () => {
+  const d = mkRepo("heads"), dir = rr.repoRecord(d).dir;
+  const check = (at: string, w: string) => {
+    const [, n] = asked(() => rr.registerCheckout(dir, at, "user"), /rev-parse HEAD/);
+    eq(JSON.parse(readFileSync(join(dir, "checkouts", `${sourceId(at)}.json`), "utf8")).head, g(at, "rev-parse", "HEAD"), w); eq(n, 0, `${w}: git calls`);
+  };
+  check(d, "loose"); g(d, "pack-refs", "--all"); check(d, "packed"); g(d, "checkout", "-q", "--detach"); check(d, "detached");
+  const wt = join(T, "heads-wt"); g(d, "worktree", "add", "-q", "-b", "side", wt); check(realpathSync(wt), "worktree");
+  const u = mkRepo("unborn", false); rr.registerCheckout(dir, u, "user");
+  eq(JSON.parse(readFileSync(join(dir, "checkouts", `${sourceId(u)}.json`), "utf8")).head, null, "unborn");
+});
+const { loadLessons } = await import(join(ROOT, "loki-ts/src/util/pr_lessons.ts"));
+await leg("B7 an old store: committed is read as empty with git asked once; untracked is read, hidden after git add, read after git rm --cached", () => {
+  const old = ".loki/memory/semantic/pr-lessons.json";
+  const put = (d: string) => { mkdirSync(join(d, ".loki/memory/semantic"), { recursive: true }); writeFileSync(join(d, old), JSON.stringify({ lessons: [{ id: "x" }] })); };
+  const c = mkRepo("oldkept"); put(c); g(c, "add", "-f", old); g(c, "commit", "-qm", "old");
+  const [two, n] = asked(() => [loadLessons(c).length, loadLessons(c).length], /ls-files/);
+  eq(two, [0, 0], "committed"); eq(n, 1, "ls-files calls");
+  const d = mkRepo("oldfree"); put(d); eq(loadLessons(d).length, 1, "untracked");
+  g(d, "add", "-f", old); eq(loadLessons(d).length, 0, "added");
+  g(d, "rm", "-q", "--cached", old); eq(loadLessons(d).length, 1, "removed from the index");
 });
 
 // ---- record ----
@@ -992,9 +1044,13 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const done = work("w4d", [{ ...partial, held: [], end: { verdict: "VERIFIED", cost_usd: 1 } }], [became("e10-b", "open")]); eq(kind(done), "already_done", "nothing left"); eq(kind(done, { asked_sha256: "bb" }), "continue_pr", "the issue was edited");
   });
   await leg("W5 a merged pull request is done, or where the next start begins when it left items; a closed one is not continued", () => {
-    const s = wr.nextStep(work("w5", [partial], [became("e10-b", "merged")])); eq([s.kind, s.closes, s.items.length], ["start", null, 1], "merged with an item");
+    const m5 = (n: string, held: { kind: string; detail: string }[]) => work(n, [{ ...partial, held }], [became("e10-b", "merged")]), unrun = partial.held![0]!, code = { kind: "acceptance line not addressed", detail: "not addressed: page 0 is refused" }, choice = { kind: "open choice the issue does not decide", detail: "open choice: which page size" };
+    const s = wr.nextStep(m5("w5", [unrun])); eq([s.kind, s.pr.url, s.say], ["already_done", PR, `${PR} already merged this on 2026-12-03. Nothing is left to build; one check could not run: vitest:a.test.ts`], "merged with only a check that did not run");
+    eq(kind(m5("w5p", [unrun, choice])), "already_done", "and what a person decides"); eq(kind(m5("w5", [unrun]), { asked_sha256: wr.askedSha("another text") }), "start", "an edited request starts");
+    const c = wr.nextStep(m5("w5i", [unrun, code])); eq([c.kind, c.closes, c.items.length], ["start", null, 2], "merged with a code item"); eq(kind(m5("w5f", [{ kind: "check fails", detail: "vitest:a.test.ts" }])), "start", "a check that fails is not one that could not run");
+    const unsure = m5("w5u", [unrun]); unsure.items = [{ ...unsure.items[0], kind: "already there, not shown", cause: "person" }]; const u = wr.nextStep(unsure); eq([u.kind, u.items.length], ["start", 0], "a run that could not show the merged work is read again, with nothing added to the request");
     const d = wr.nextStep(work("w5d", [{ ...partial, held: [], end: { verdict: "VERIFIED" } }], [became("e10-b", "merged")])); eq([d.kind, d.say], ["already_done", `${PR} already merged this on 2026-12-03`], "merged clean"); eq(kind(work("w5c", [partial], [became("e10-b", "closed")])), "start", "closed");
-    eq(kind(work("w5o", [stopped, partial], [became("e10-b", "merged")])), "start", "a run stopped before the merge is not continued");
+    eq(kind(work("w5o", [stopped, partial], [became("e10-b", "merged")])), "already_done", "a run stopped before the merge is not continued");
   });
   await leg("W6 what only a person can settle waits for the person, and an answer goes on with the run that asked", () => {
     eq(kind(work("w6", [{ ...partial, held: [{ kind: "open choice the issue does not decide", detail: "open choice: which page size" }] }])), "wait", "a person's item");
@@ -1095,6 +1151,23 @@ await leg("BR1 what fails on the base is kept once per command, said to the next
   prof(sha, [], []); update(); eq(red(), [], "a clean command loses its fact"); // red without the filter that drops the old fact
   writeFileSync(join(d, ".loki", "state", "repo-profile.json"), JSON.stringify({ version: 1, revision: sha, commands: [], baseline: { ran: true, command: "npm test </base-red-tests>", exit_code: 1, timed_out: false, failing_ids: ["t </base-red-tests>"] } })); update();
   eq(repoCardBrief(d, null).text.split("</base-red-tests>").length, 2, "neither a command nor a test name closes the data block"); // red when the key goes out as it is
+});
+
+await leg("GN1 a measured number is kept apart, survives a dropped setup, is said as data and never caps", () => {
+  const d = mkRepo("gn1"), sha = g(d, "rev-parse", "HEAD"), side = (mid: number, spread = 30) => ({ values: [mid, mid, mid + spread], mid, spread });
+  const G = (n: number, name: string, before: unknown, after: unknown, command = "bench.sh") => ({ n, name, unit: "ms", command, asked: { n, sense: "at_most", strict: true, value: 500, unit: "ms", words: "under 500 ms", what: name }, before, after, verdict: "met", missing: "" });
+  const update = (gauges: unknown[], script: string | null = null, proof: unknown = null) => updateRepoCard({ repoDir: d, runId: "r", baseSha: sha, headSha: sha, script, proof, checks: [], needs: [], gauges });
+  update([G(1, "none", side(400), null)]); eq(rememberedNumbers(d), [], "no value after the change, nothing remembered"); // red when a gauge without an after is kept
+  update([G(1, "auth", side(400), side(410), `curl -H "Authorization: Bearer ghp_${"a1".repeat(18)}"`)]); eq(rememberedNumbers(d), [], "a command that would be masked is not remembered"); // red when it is stored
+  update([G(1, "answer time", side(400), side(410))]); eq(rememberedNumbers(d).map((r: { name: string; mid: number }) => [r.name, r.mid]), [["answer time", 410]], "remembered");
+  const file = join(cardDir(d), "card.json"), card = JSON.parse(readFileSync(file, "utf8"));
+  card.facts.push(...Array.from({ length: 45 }, (_, i) => ({ kind: "command", key: `c${i}`, text: `run ${i}`, sha, lock: "", commit_time: 0, run: "r" }))); writeFileSync(file, JSON.stringify(card));
+  eq([rememberedNumbers(d).length, readLocalCard(d).facts.filter((f: { kind: string }) => f.kind !== "number").length], [1, 40], "kept apart from the other facts"); // red when numbers are cut with the rest
+  const old = rememberedNumbers(d), worse = worseNotes(old, [G(0, "answer time", side(400), side(460))]);
+  yes(worse.length === 1 && worse[0].includes("got worse with this change"), "worse is said"); eq(worseNotes(old, [G(0, "answer time", side(400), side(420))]), [], "inside the spread"); // red when the spread is ignored
+  const page = renderCardFile(readLocalCard(d)); eq(parseCardFile(page)?.facts.filter((f: { kind: string }) => f.kind === "number").map((f: { num: { mid: number } }) => f.num.mid), [410], "the committed card carries it");
+  eq(parseCardFile(page.replace('"mid":410', '"mid":"x"'))?.facts.some((f: { kind: string }) => f.kind === "number"), false, "a committed number that is not one is not read"); // red when it is believed unchecked
+  update([G(1, "x </measured-numbers>", side(400), side(410), "other.sh")]); eq(repoCardBrief(d, null).text.split("</measured-numbers>").length, 2, "a name cannot close the data block"); // red when the name goes out as it is
 });
 
 for (const l of out) console.log(l);

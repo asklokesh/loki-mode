@@ -169,7 +169,7 @@ loki demo --dry-run   # estimate only, never spends
 
 ### `loki mcp`
 
-Launch the Loki Mode MCP server (43 tools) over stdio from any project
+Launch the Loki Mode MCP server (42 tools) over stdio from any project
 directory. The server is TypeScript and part of the `loki` bundle: there is no
 Python SDK, virtualenv or bootstrap. The server resolves the project's `.loki`
 from your current directory. The tool list is `docs/dev/mcp-capabilities.md`.
@@ -743,22 +743,20 @@ loki modernize cutover <slice> --target staging # switch one proven slice over; 
 loki modernize rollback <slice> --target staging
 ```
 
-The same noun holds two older commands. Each one forwards 1:1 to the original
-top-level command; the old names still work as deprecated aliases (see
+The same noun holds one older command. It forwards 1:1 to the original
+top-level command; the old name still works as a deprecated alias (see
 [Deprecated Command Aliases](#deprecated-command-aliases)).
 
 ```bash
 loki modernize heal <path>     # legacy system healing in phases   (was: loki heal)
-loki modernize migrate <path>  # codebase migration in phases       (was: loki migrate)
 
 loki modernize --help          # lists all subcommands
 loki modernize <subcommand> --help
 ```
 
-`loki modernize heal` runs the Amazon AGI Lab-inspired healing phases
-(`archaeology`, `stabilize`, `isolate`, `modernize`, `validate`); `loki modernize
-migrate` runs the phased codebase-migration workflow. Both are thin forwarders:
-no handler logic moved during the consolidation.
+`loki modernize heal` runs the healing phases (`archaeology`, `stabilize`,
+`isolate`, `modernize`, `validate`). `loki migrate` and `loki modernize migrate`
+were removed; use `loki modernize <repo> --to "<target>"`.
 
 ---
 
@@ -770,37 +768,7 @@ no handler logic moved during the consolidation.
 
 ## Checkpoint Commands
 
-### `loki checkpoint` (alias: `loki cp`)
-
-Save and restore session checkpoints (v5.34.0).
-
-```bash
-loki checkpoint [SUBCOMMAND]
-```
-
-**Subcommands:**
-
-| Command | Description |
-|---------|-------------|
-| `create [MESSAGE]` | Create a new checkpoint |
-| `list` | List recent checkpoints |
-| `show ID` | Show checkpoint details |
-
-**Examples:**
-
-```bash
-# Create a checkpoint before risky changes
-loki checkpoint create "before refactoring auth module"
-
-# Create with short alias
-loki cp create "stable state"
-
-# List all checkpoints
-loki checkpoint list
-
-# Show details of a specific checkpoint
-loki checkpoint show 3
-```
+`loki checkpoint` and `loki cp` were removed. To go back to a saved checkpoint, use `loki rollback list`, then `loki rollback to <id>`. To undo a run, use `loki undo <run-id> --plan`.
 
 ---
 
@@ -1333,12 +1301,11 @@ the live table.
 | `loki share` | `loki receipt share <run id>` (the session report it shared was removed) |
 | `loki run` | `loki start <issue-ref>` |
 | `loki serve` | `loki api start` |
-| `loki cp` | `loki checkpoint` |
 | `loki otel` | `loki telemetry` |
 | `loki explain` | `loki analyze explain` |
 | `loki onboard` | `loki analyze onboard` |
 | `loki heal` | `loki modernize heal` |
-| `loki migrate` | `loki modernize migrate` |
+| `loki migrate` | removed; use `loki modernize <repo> --to "<target>"` |
 
 No-side-effect contract: an alias never creates `.loki/` in a clean directory.
 Adoption telemetry (`cli_command_deprecated`) is emitted only when `.loki/`

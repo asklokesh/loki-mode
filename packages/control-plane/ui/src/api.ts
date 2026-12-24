@@ -180,13 +180,24 @@ export function refusalSentence(m: string): string {
   return `${/[.!?]$/.test(said) ? said : `${said}.`} Reload the page to see where it stands.`;
 }
 
+/** What a loki command printed when it failed, by the sentence the page shows for it: every place that draws such a sentence folds the raw text under it (Status.tsx CommandSaid). */
+const printed = new Map<string, string>();
+export function keepCommand(sentence: unknown, raw: unknown): void {
+  if (typeof sentence !== "string" || typeof raw !== "string" || !sentence.trim() || !raw.trim()) return;
+  if (printed.size > 50) printed.clear();
+  printed.set(sentence, raw);
+}
+export const commandSaid = (text: string): string | null => [...printed].reverse().find(([sentence]) => text.includes(sentence))?.[1] ?? null;
+
 /** Throws HttpError for a non-ok response, reading an {error, code, repo} body when there is one; a route that answers with say or message alone is read too. */
 export async function failIfNotOk(res: Response): Promise<void> {
   if (res.ok) return;
   const j = (await res.clone().json().catch(() => ({}))) as Record<string, unknown>;
   const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
   const said = str(j.error) ?? str(j.say) ?? str(j.message), code = str(j.code), sentence = await explainHttp(res.status, said, code, str(j.repo));
-  throw new HttpError(res.status, res.status === 409 && said && code !== "cli_refused" ? refusalSentence(sentence) : sentence, code, partsOf(j), j);
+  const shown = res.status === 409 && said && code !== "cli_refused" ? refusalSentence(sentence) : sentence;
+  keepCommand(said, j.command_said);
+  throw new HttpError(res.status, shown, code, partsOf(j), j);
 }
 
 export async function get<T>(path: string): Promise<T> {
@@ -357,11 +368,11 @@ export const remarkRun = (source: string, run: string, note: string): Promise<St
  *  409 (code cli_refused) and throws HttpError with the CLI's own sentence, so it never reads as started. poll: GET it for the state later. */
 export interface StartAck { ok?: boolean; request_id?: string; state?: "starting" | "running" | "exited" | "refused" | "queued"; run_id?: string | null; source_id?: string | null; pid?: number; command?: string; poll?: string; change_id?: string; queued?: boolean; item_id?: string; folder?: string; app?: string; code?: string; retry_after_s?: number; /** which runner a queued start waits for */ waits?: string; /** a retry that makes fewer tries than the first start asked for says so */ tries_note?: string; /** started on the computer of the Hub from another device: say is the sentence, and there is no poll address */ here?: boolean; say?: string; /** the private repository that was made for a new app, and what is said about it */ repo_url?: string | null; repo_say?: string | null }
 /** GET /v1/start-requests/:id: one start's state now. reason: why it was refused or exited, in the CLI's words when it said one. */
-export interface StartRequestState { id: string; kind: string; state: "starting" | "running" | "refused" | "exited"; run_id: string | null; source_id: string | null; reason: string | null; exit: number | null; tail: string[] }
+export interface StartRequestState { id: string; kind: string; state: "starting" | "running" | "refused" | "exited"; run_id: string | null; source_id: string | null; reason: string | null; /** what the command printed, when reason is not all of it */ command_said?: string; exit: number | null; tail: string[] }
 /** Reads a start's state from the poll path the click answered with (only a /v1/start-requests/ path is read). */
 export function getStartRequest(poll: string): Promise<StartRequestState> {
   if (!/^\/v1\/start-requests\/[A-Za-z0-9._-]{1,128}$/.test(poll)) return Promise.reject(new Error("The start did not name where to read its state."));
-  return get<StartRequestState>(poll);
+  return get<StartRequestState>(poll).then((r) => { keepCommand(r.reason, r.command_said); return r; });
 }
 
 /** #746: a BLOCKED run's question in plain words (loki-ts/src/engine10/events.ts QuestionCard), and each not-proven line with its plain sentence. */
@@ -615,7 +626,7 @@ export interface WorkItem {
   /** The items that hold a NOT PROVEN latest attempt's label (kind and raw line, the server's holdingItems); null on any other label or an older server. */
   holds?: HoldRef[] | null;
   /** The list it is on, decided by the server (routes/work.ts waitingOf); waiting says on what and why in one sentence, null when it waits on nobody; ack is who marked the newest attempt as seen. */
-  bucket: Exclude<WorkBucket, "all">; waiting?: { on: string; why: string } | null; ack?: { by: string; at: string } | null; pr?: WorkPr | null; attempts: number; cost_usd_total: number | null; latest: WorkLatest; runs: WorkAttempt[];
+  bucket: Exclude<WorkBucket, "all">; waiting?: { on: string; why: string } | null; ack?: { by: string; at: string } | null; pr?: WorkPr | null; attempts: number; cost_usd_total: number | null; latest: WorkLatest; /** the attempt the work is told by: the merged one, whatever a later one did; absent on an older server */ shown?: { source_id: string; run_id: string }; runs: WorkAttempt[];
   /** The engine's four lines for a finished run (rows of the page only), and the odd thing about it (an edited record, a pause, refused requests). */
   lines?: ResultLines | null; odd?: Odd | null; app: AppRef | null; trust: "not_trusted" | null;
   /** The queue holds it for a person (held, unknown) or comes back to it by itself (not_now). */
@@ -855,7 +866,13 @@ export interface ResultLines {
   label: string; sig?: "checked" | "not_checked"; done: string; left: string; who: Who; next: string; command: string | null;
   left_items: { id: string; what: string; question: string | null; raw: string }[]; left_raw: string | null; left_count: number; can_rerun: boolean;
   ended: "finished" | "stopped" | "not_started" | "unfinished";
+  /** one row per number the work was asked to reach, from the run's record; empty when it named none */
+  numbers?: { asked: string; before: string; after: string; verdict: "met" | "within_spread" | "not_met" | "not_measured"; said: string }[];
+  numbers_worse?: string[];
+  /** The server's one answer for the whole piece of work: the next step is nothing; and how the work reaches the repository. Absent on an older server. */ nothing?: boolean;
+  no_open?: { code: string; say: string } | null; delivery?: DeliverySay;
 }
+export interface DeliverySay { state: "merged" | "closed" | "open" | "none" | "unchanged" | "unknown"; url: string | null; at: string | null; say: string; can_open: boolean }
 export interface AppRef { name: string; folder: string }
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string; record?: "edited" | "unsigned"; places?: string[] }
 export interface NeedAction {

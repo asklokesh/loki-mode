@@ -20,6 +20,7 @@ import { programCompositeLines, programHolds, sealProgramComposite, type Program
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { confirmRequested, issueAcceptance } from "../util/intent_card.ts";
 import { trustedKeys } from "../util/receipt_record.ts";
+import { lineHolds } from "../util/gauge.ts";
 import { notCounted, readProof } from "../util/label_gate.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { RUN_OWNER_ENV } from "../util/run_pid.ts";
@@ -517,7 +518,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const also = failedInstall.length ? `; its dependencies could not be installed there: ${failedInstall.join(", ")}` : "";
         for (const c1 of cmds) { const r = await runCommand(iwt, c1, runCheck); if (r.exitCode !== 0) { red = r; return { ok: false, why: `${redLine(r)} on the merged tree${also}` }; } }
         if (existsSync(withheldFile(proofDir, "loki-proof.sh"))) {
-          const rr = await reprove(iwt, proofDir), bad = met.filter((m) => !spans(m.id)).filter((m) => { const e = rr && !rr.refused ? rr.lines[String(m.k)] : undefined; return !(e && e.proved > 0 && e.failed === 0); });
+          const rr = await reprove(iwt, proofDir), bad = met.filter((m) => !spans(m.id)).filter((m) => !lineHolds(rr, m.k, String(rows[m.k - 1]?.line ?? "")));
           if (!rr || rr.refused) return { ok: false, why: `its kept proof could not run on the merged tree${rr?.refused ? `: ${rr.refused}` : ""}` };
           if (bad.length) return { ok: false, why: `its proof no longer passes on the merged tree for ${bad.map((b) => b.id).join(", ")}` };
           green = met.map((m) => m.id);

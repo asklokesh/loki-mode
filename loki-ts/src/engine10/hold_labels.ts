@@ -8,7 +8,7 @@ import { homedir, userInfo } from "node:os";
 import { openItems, withoutOwnLead } from "./closure.ts";
 import { READER_LINE_LEAD, READER_SAYS } from "./quoted.ts";
 import { conflictReasonOf, onlyUnmetered, questionOf } from "./events.ts";
-import { currentAttempt, outcomeOf, prFailureOf, pushByHand, reasonOf, usageLimitOfRun, type Outcome, type PrFailure } from "./output.ts";
+import { currentAttempt, outcomeOf, notOpenedWhy, prFailureOf, pushByHand, reasonOf, usageLimitOfRun, type Outcome, type PrFailure } from "./output.ts";
 import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
 import type { BlameLayer } from "../metrics/blame.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
@@ -203,7 +203,7 @@ export interface DisplayFacts {
   advice?: Readonly<Record<string, ItemAdvice>> | null;
   /** The issue intake preflight's stop (features/issue_preflight.ts PreflightStop, receipt issue_preflight.stop): the run made no change because prior art
    *  already covers the issue. null when the run was not stopped. */
-  preflightStop?: { kind?: unknown; pr?: unknown; reason?: unknown; evidence?: unknown; tested?: unknown; shown?: unknown } | null;
+  preflightStop?: { kind?: unknown; pr?: unknown; reason?: unknown; evidence?: unknown; tested?: unknown; shown?: unknown; unrun?: unknown; merged_on?: unknown } | null;
   /** False when the run itself decided, after rounds that moved nothing, that no step left could help: the same start again would end the same way. */
   rerunHelps?: boolean;
   /** What was found after the receipt was sealed and holds the label whatever the receipt says: the pull request step's own scan, and the last check (lastCheckItems). */
@@ -215,6 +215,15 @@ export interface DisplayFacts {
   /** Set when the receipt says VERIFIED and today's rule reads it lower: the sentence that is its reason (loki_version of the run). */
   reread?: string;
 }
+const THERE_DONE = "Nothing to do";
+/** The command a person types to run a check by its name ("vitest:web/tests/a.test.ts"), from the command Loki ran: that one names the file from its own package's
+ *  folder, so the line goes there first. */
+export function checkCommand(name: string, cmd: string): string {
+  const path = name.slice(name.indexOf(":") + 1), file = cmd.split(" ").find((w) => path.endsWith(`/${w.replace(/^\.\//, "")}`)), dir = file ? path.slice(0, -file.replace(/^\.\//, "").length - 1) : "";
+  return `${dir && file!.includes("/") ? `cd ${dir} && ` : ""}${cmd.replace(/\bnpx --no-install /, "npx ")}`;
+}
+/** The one line for checks an earlier pull request left unrun: named beside a result, never part of it. */
+export const unrunSay = (xs: readonly { check: string; command: string | null }[]): string => xs.length ? `${xs.length === 1 ? "One earlier check" : `${xs.length} earlier checks`} could not run and ${xs.length === 1 ? "is" : "are"} not part of this: ${xs.slice(0, 3).map((x) => `${x.check}${x.command ? ` (to run it: ${x.command})` : ""}`).join("; ")}${xs.length > 3 ? ` and ${xs.length - 3} more` : ""}` : "";
 /** The next step when Loki only read that the work is there: no test of it ran, so a person looks before they rely on it. */
 export const THERE_LOOK = "Look at the code it named; if it does not do what you asked, start over";
 export const THERE_UNTESTED = "No test ran to show it, so look at the code named here; if it does not do what you asked, start over";
@@ -224,7 +233,7 @@ export function preflightStopText(stop: NonNullable<DisplayFacts["preflightStop"
   const one = (v: unknown, n: number): string => String(v ?? "").replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
   const reason = one(stop.reason, 400) || (stop.kind === "merged_pr" && Number.isInteger(stop.pr) ? `merged pull request #${stop.pr as number} covers it already` : "the work is there already");
   const ev = (Array.isArray(stop.evidence) ? stop.evidence : []).map((e) => one(e, 160)).filter(Boolean).slice(0, 2);
-  return { reason: `${reason}${ev.length ? `. Evidence: ${ev.join("; ")}` : ""}`, next: stop.tested === false ? THERE_UNTESTED : "Nothing to do. If you want it built anyway, start over" };
+  return { reason: `${reason}${ev.length ? `. Evidence: ${ev.join("; ")}` : ""}`, next: stop.tested === false ? THERE_UNTESTED : stop.kind === "already_there" && Number.isInteger(stop.pr) && typeof stop.merged_on === "string" ? `${THERE_DONE}. #${stop.pr as number} did this on ${stop.merged_on}` : `${THERE_DONE}. If you want it built anyway, start over` };
 }
 /** JUDGE END-OF-RUN ADVICE (features/opus_consult.ts endOfRunAdvice): per held item of class work or decision, whether another run can help, the one next
  *  step in plain words and why. It replaces the fixed todo sentence for that item only; the fixed sentences stay the fallback. Never signed: it lives on the
@@ -586,6 +595,8 @@ export interface RunResult {
   v: 1; run_id: string; at: string; label: string; verdict: string | null; ended: RunEnded; cause: Cause | null;
   done: string | null; left: LeftItem[]; who: "you" | "loki" | "nobody"; next: { say: string; command: string | null };
   pr_url: string | null; tree: string | null; cost_usd: number | null;
+  unrun?: { check: string; command: string | null }[]; // the work was there already: checks an earlier pull request left unrun, beside the result
+  not_opened?: string; // why there is no pull request, when nothing was wrong: the run changed nothing
 }
 /** Why a run ended early, as the one thing that is left; null when it ran to its end. */
 function endItem(o: { events: readonly EventEnvelope[]; ended: RunEnded; started: Record<string, unknown>; outcome: Outcome; tampered: boolean; sealed: boolean; cutOff: string | null }): (DisplayItem & { cause: Cause | null }) | null {
@@ -615,7 +626,7 @@ const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = 
 function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; prBranch: string | null /* the branch of the pull request this run goes on with */; signIn: boolean /* the repository is on GitHub and nobody was signed in, so no pull request could be opened */; hostOff: boolean /* it is on another code host that gave no way to open one */; ranOut: boolean /* the run tried every step it could and none moved the work */; say?: string }): Pick<RunResult, "who" | "next"> {
   const you = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "you", next: { say, command } }), loki = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "loki", next: { say, command } });
   const start = o.ref ? `loki start ${o.ref}` : null, onPr = o.pr && !start, same = start ? "" : ` with the same words${onPr ? " on the machine it ran on" : ""}`, goesOn = onPr ? "; it goes on with the open pull request" : "";
-  if (o.say) return { who: o.say === THERE_UNTESTED || o.say === THERE_LOOK ? "you" : "nobody", next: { say: o.say, command: o.ref ? `loki start ${o.ref} --fresh` : null } };
+  if (o.say) return { who: o.say === THERE_UNTESTED || o.say === THERE_LOOK ? "you" : "nobody", next: { say: o.say, command: o.ref && /start over$/.test(o.say) ? `loki start ${o.ref} --fresh` : null } };
   if (o.waiting) return loki("Wait: Loki is running the whole test suite and starting the app, and updates this result when it is done");
   if (o.stop === "spec conflict") return you("Answer the question, and the run goes on", `loki answer ${o.runId}`);
   if (o.stop === "log changed") return you(`Do not use this result; start it again${same}`, start);
@@ -688,10 +699,12 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   });
   const label = !tampered && !short && (dl.label === DISPLAY_READY || dl.label === "NOT_PROVEN" || good) && outcome !== "BUDGET_STOP" ? dl.label : outcome;
   const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : dead ? dead.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), prBranch: s((o.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data["continued_from"] as { branch?: unknown } | undefined)?.branch), signIn: started["no_pr"] === "gh_unauthenticated", hostOff: started["no_pr"] === "host_not_ready", waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ranOut: workRanOut(o.events), ...(say ? { say } : {}) });
+  const beside = label === "ALREADY_SATISFIED" && Array.isArray(facts.preflightStop?.unrun) ? (facts.preflightStop!.unrun as { check?: unknown; command?: unknown }[]).flatMap((x) => (typeof x?.check === "string" ? [{ check: clean(x.check), command: typeof x.command === "string" ? clean(x.command) : null }] : [])) : [], unmade = pr ? null : notOpenedWhy(np);
   return {
     v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
     done: say ? clean(dl.reason ?? "") || null : tampered ? null : doneOf(facts.acceptance ?? []), left, who: step.who, next: { command: step.next.command === null ? null : clean(step.next.command), say: clean(step.next.say) },
     pr_url: pr, tree: s(o.receipt?.["tree"]), cost_usd: typeof end["cost_usd"] === "number" && !(end["cost_usd"] === 0 && onlyUnmetered(ev)) ? end["cost_usd"] : null,
+    ...(beside.length ? { unrun: beside } : {}), ...(unmade ? { not_opened: unmade } : {}),
   };
 }
 const cleanBasis = (b: HoldBasis, clean: (t: string) => string): HoldBasis => b.check !== undefined ? { check: clean(plainWords(b.check)) } : b;
@@ -745,7 +758,7 @@ const WHO: Readonly<Record<RunResult["who"], string>> = { you: "you", loki: "Lok
 export function fourLines(r: RunResult): [name: "Done" | "Left" | "Who" | "Next", text: string][] {
   const lines = leftLines(r.left), n = lines.length, only = n === 1 ? lines[0]! : null;
   return [["Done", r.done ?? (r.label === "ALREADY_SATISFIED" ? "the repository already did this before the run" : r.label === "VERIFIED" ? "the change is made, and the checks that cover it pass" : r.ended === "finished" ? "the request was not checked line by line" : "nothing was proven before it ended")],
-    ["Left", n === 0 ? "nothing" : only ? (only.n > 1 ? lineAsk(only) : only.what) : `${n} things`], ["Who", WHO[r.who]], ["Next", `${r.next.say.replace(/\.$/, "")}${r.next.command ? `: ${r.next.command}` : ""}`]];
+    ["Left", n === 0 ? `nothing${r.unrun?.length ? `. ${unrunSay(r.unrun)}` : ""}` : only ? (only.n > 1 ? lineAsk(only) : only.what) : `${n} things`], ["Who", WHO[r.who]], ["Next", `${r.next.say.replace(/\.$/, "")}${r.next.command ? `: ${r.next.command}` : ""}`]];
 }
 /** How a label reads for a person, and which GitHub label and status it gets. The one table. The four labels of definition version 1 are VERIFIED, TESTED,
  *  NOT PROVEN and FAILED (docs/PROOF-PASSPORT.md); the other rows say how a run ended before it had one. */

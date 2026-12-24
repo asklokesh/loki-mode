@@ -97,18 +97,18 @@ export function diffGap(db: Db, source: string, run: string): "gone" | "no_range
   return diffStatFor(db, source, run) ? null : "no_commits";
 }
 
-/** Null when the run is unknown, has no local repo or receipt, has no valid shas, or git cannot answer. Successes are cached for good (a finished run's range never changes); git failures are cached for FAIL_TTL_MS. */
+/** Null when the run is unknown, has no local repo or receipt, has no valid shas, or git cannot answer. Successes are cached per range (a run that goes on after an answer seals a new head under the same id); git failures are cached for FAIL_TTL_MS. */
 export function diffStatFor(db: Db, source: string, run: string): DiffStat | null {
   if (!ID.test(source) || !ID.test(run) || source.includes("..") || run.includes("..")) return null;
   const key = `${source}/${run}`;
-  const hit = cache.get(key);
-  if (hit) return hit;
   const loc = runDirFor(db, source, run);
   if (!loc) return null;
   const r = readRunJson(loc.runDir, "receipt.json");
   const base = typeof r?.base_sha === "string" ? r.base_sha : "", head = typeof r?.head_sha === "string" ? r.head_sha : "";
   if (!SHA.test(base) || !SHA.test(head)) return null;
   const failKey = `${key}:${base}:${head}`;
+  const hit = cache.get(failKey);
+  if (hit) return hit;
   const failedAt = failed.get(failKey);
   if (failedAt !== undefined && Date.now() - failedAt < FAIL_TTL_MS) return null;
   const git = gitOf(db, loc, source, run);
@@ -118,9 +118,31 @@ export function diffStatFor(db: Db, source: string, run: string): DiffStat | nul
     const out = safeGit(git, ["-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", `${base}..${head}`, "--"], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
     const files = parseNumstat(out);
     const stat: DiffStat = { base, head, files, added: files.reduce((n, f) => n + (f.added ?? 0), 0), removed: files.reduce((n, f) => n + (f.removed ?? 0), 0), source: "git" };
-    cache.set(key, stat);
+    cache.set(failKey, stat);
+    ranges.set(key, stat);
     return stat;
   } catch { failed.set(failKey, Date.now()); return null; }
+}
+
+const ranges = new Map<string, DiffStat>(); // the last counts of each run, whatever its range
+const later: { db: Db; source: string; run: string }[] = [];
+const waiting = new Set<string>();
+function measureNext(): void {
+  const next = later.shift();
+  if (!next) return;
+  try { diffStatFor(next.db, next.source, next.run); } catch { /* the store was closed: nobody asks for it any more */ }
+  waiting.delete(`${next.source}/${next.run}`);
+  setTimeout(measureNext, 20).unref();
+}
+/** For a list of runs: the counts when they are known, else null, and they are measured after the answer, one run at a time, so the next reading has them.
+ *  Measuring a hundred runs inside one answer held every page of the Hub for seconds after a restart. */
+export function diffStatSoon(db: Db, source: string, run: string): DiffStat | null {
+  const key = `${source}/${run}`, hit = ranges.get(key);
+  if (waiting.has(key)) return hit ?? null;
+  // a run that went on under the same id has a new range, so a known count is shown at once and measured again behind the answer
+  waiting.add(key);
+  if (later.push({ db, source, run }) === 1) setTimeout(measureNext, 20).unref();
+  return hit ?? null;
 }
 
 /** Whether the run's branch merges into its target (lane F1's branch_merges fact): the run directory's merge-state.json first (the latest), else the
@@ -141,11 +163,32 @@ export function mergeFor(db: Db, source: string, run: string): MergeFact | null 
  *  unless the caller asks for more lines (the change view's "show more"), which scales the byte cap with them. */
 export interface FileDiff { added: number; removed: number; truncated: boolean; lines: string[] }
 export const DIFF_MAX_LINES = 200, DIFF_MAX_BYTES = 20_000;
-const fileDiffCache = new Map<string, FileDiff>();
+const patchCache = new Map<string, string[]>();
+/** Where git reads this run's commits on this computer; null when it cannot. */
+export function gitDirFor(db: Db, source: string, run: string): string | null {
+  const loc = runDirFor(db, source, run);
+  return loc ? gitOf(db, loc, source, run) : null;
+}
+const blobCache = new Map<string, Map<string, string>>();
+/** git's own id of every file at `head`; empty when git cannot say. */
+export function blobsAt(git: string, head: string): Map<string, string> {
+  const key = `${git}\0${head}`, hit = blobCache.get(key);
+  if (hit) return hit;
+  const blobs = new Map<string, string>();
+  if (!SHA.test(head)) return blobs;
+  try {
+    for (const row of safeGit(git, ["ls-tree", "-r", "-z", head], { env: gitEnv(), timeout: GIT_TIMEOUT_MS }).split("\0")) {
+      const tab = row.indexOf("\t");
+      if (tab > 0) blobs.set(row.slice(tab + 1), row.slice(0, tab).split(" ")[2]!);
+    }
+  } catch { return blobs; }
+  if (blobCache.size >= 50) blobCache.clear();
+  blobCache.set(key, blobs);
+  return blobs;
+}
 /** A path is read only when it is relative, has no `..` segment, NUL or backslash, is one of the files git itself lists as changed between the
  *  receipt's base and head (diffStatFor), and, when it exists in the checkout, resolves inside the repository. Anything else is null (refused). */
-export function fileDiffFor(db: Db, source: string, run: string, file: string, maxLines: number = DIFF_MAX_LINES): FileDiff | null {
-  const lineCap = Math.min(Math.max(Math.floor(maxLines) || DIFF_MAX_LINES, DIFF_MAX_LINES), 5000), byteCap = Math.max(DIFF_MAX_BYTES, lineCap * 100);
+function checkedFile(db: Db, source: string, run: string, file: string): { stat: DiffStat; entry: DiffStat["files"][number]; loc: { repoReal: string | null; runDir: string } } | null {
   if (typeof file !== "string" || !file || file.length > 500 || file.startsWith("/") || /[\\\0]/.test(file) || file.split("/").some((p) => p === ".." || p === "")) return null;
   const stat = diffStatFor(db, source, run);
   const entry = stat?.files.find((f) => f.path === file);
@@ -157,26 +200,56 @@ export function fileDiffFor(db: Db, source: string, run: string, file: string, m
     try { onDisk = realpathSync(join(loc.repoReal, file)); } catch { /* deleted at head or never checked out: git reads its objects */ }
     if (onDisk !== null && !onDisk.startsWith(loc.repoReal + sep)) return null;
   }
-  const key = `${source}/${run}:${lineCap}:${file}`;
-  const hit = fileDiffCache.get(key);
-  if (hit) return hit;
-  const git = gitOf(db, loc, source, run);
-  if (!git) return null;
+  return { stat, entry, loc };
+}
+/** Every line of one file's diff from the first hunk head; null when git cannot read it whole. */
+function diffBody(git: string, range: string, file: string): string[] | null {
   let out: string;
-  try { out = safeGit(git, ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", `${stat.base}..${stat.head}`, "--", file], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }); } catch { return null; }
+  try { out = safeGit(git, ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", range, "--", file], { env: gitEnv(), timeout: GIT_TIMEOUT_MS }); } catch { return null; }
   const all = out.split("\n");
   const from = all.findIndex((l) => l.startsWith("@@"));
   const body = from < 0 ? [] : all.slice(from);
   if (body.length && body[body.length - 1] === "") body.pop();
+  return body;
+}
+function patchBody(db: Db, source: string, run: string, file: string): { added: number; removed: number; body: string[] } | null {
+  const ok = checkedFile(db, source, run, file);
+  if (!ok) return null;
+  const counts = { added: ok.entry.added ?? 0, removed: ok.entry.removed ?? 0 };
+  const key = `${source}/${run}:${ok.stat.base}:${ok.stat.head}:${file}`;
+  const hit = patchCache.get(key);
+  if (hit) return { ...counts, body: hit };
+  const git = gitOf(db, ok.loc, source, run);
+  const body = git ? diffBody(git, `${ok.stat.base}..${ok.stat.head}`, file) : null;
+  if (!body) return null;
+  if (patchCache.size >= 50) patchCache.clear();
+  patchCache.set(key, body);
+  return { ...counts, body };
+}
+export function fileDiffFor(db: Db, source: string, run: string, file: string, maxLines: number = DIFF_MAX_LINES): FileDiff | null {
+  const lineCap = Math.max(Math.floor(maxLines) || DIFF_MAX_LINES, DIFF_MAX_LINES), byteCap = Math.max(DIFF_MAX_BYTES, lineCap * 100);
+  const p = patchBody(db, source, run, file);
+  if (!p) return null;
   const lines: string[] = [];
   let bytes = 0;
-  for (const l of body) {
+  for (const l of p.body) {
     const size = Buffer.byteLength(l, "utf8") + 1;
     if (lines.length >= lineCap || bytes + size > byteCap) break;
     lines.push(l); bytes += size;
   }
-  const d: FileDiff = { added: entry.added ?? 0, removed: entry.removed ?? 0, truncated: lines.length < body.length, lines };
-  if (fileDiffCache.size >= 500) fileDiffCache.clear();
-  fileDiffCache.set(key, d);
-  return d;
+  return { added: p.added, removed: p.removed, truncated: lines.length < p.body.length, lines };
+}
+/** One piece of a file's patch for the change view: `lines` lines from line `from`, and how many follow. Nothing is cut in silence. */
+export function filePatchFor(db: Db, source: string, run: string, file: string, from = 0, lines: number = DIFF_MAX_LINES): { added: number; removed: number; lines: string[]; from: number; more: number } | null {
+  const p = patchBody(db, source, run, file);
+  if (!p) return null;
+  const start = Math.max(Math.floor(from) || 0, 0), size = Math.floor(lines) > 0 ? Math.floor(lines) : DIFF_MAX_LINES;
+  const page = p.body.slice(start, start + size);
+  return { added: p.added, removed: p.removed, lines: page, from: start, more: Math.max(p.body.length - start - page.length, 0) };
+}
+/** The lines of one file that changed after the commit a person marked it at; null when git cannot read that commit. */
+export function sinceLinesFor(db: Db, source: string, run: string, file: string, markHead: string): string[] | null {
+  const ok = SHA.test(markHead) ? checkedFile(db, source, run, file) : null;
+  const git = ok ? gitOf(db, ok.loc, source, run) : null;
+  return ok && git ? diffBody(git, `${markHead}..${ok.stat.head}`, file) : null;
 }

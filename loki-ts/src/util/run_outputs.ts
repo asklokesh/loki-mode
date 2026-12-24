@@ -7,6 +7,8 @@
 //   verify.changed_files / checks   <- verify stage.completed (the diff and the evidence)
 //   wall.files / wall.base_run      <- wall stage.completed
 import { joinUnderstood } from "./intent_card.ts";
+import { type Gauge, gaugeLine, type GaugeSide } from "./gauge.ts";
+import type { Receipt } from "../engine10/types.ts";
 import { clipWords } from "./term_width.ts";
 import { execFile, spawnSync } from "node:child_process";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
@@ -100,6 +102,21 @@ export const receiptSealAccuracy = (r: unknown): string | null => { const v = (r
 export function sealAccuracyBlock(changed: readonly string[], checks: readonly { cmd: string; result: string }[], model: string, env: NodeJS.ProcessEnv = process.env, nowMs: number = Date.now()): { seal_accuracy?: string } {
   const line = sealAccuracyLine(changed, checks, model, env, nowMs);
   return line === null ? {} : { seal_accuracy: line };
+}
+
+/** GAUGE: the receipt fields for the measured numbers. {} when there are none. A remembered number no line asks for (n 0) has no entry, only its sentence when it got worse. Names, commands and reasons come from the session's script, so every string is masked. */
+export function gaugesBlock(gauges: readonly Gauge[], asks: readonly string[], worse: readonly string[], mask: (s: string) => string): Pick<Receipt, "gauges" | "gauges_worse"> {
+  const side = (s: GaugeSide | null) => (s && Number.isFinite(s.mid) && Number.isFinite(s.spread) ? { mid: s.mid, spread: s.spread, runs: s.values.length } : null);
+  const clean = (s: string): string => mask(s).replace(/[\x00-\x1f\x7f]+/g, " ");
+  const entry = (g: Gauge) => ({ n: g.n, line: clean(asks[g.n - 1] ?? ""), name: clean(g.name), command: clean(g.command), unit: clean(g.unit), asked: clean(g.asked.words), before: side(g.before), after: side(g.after), verdict: g.verdict, said: clean(gaugeLine(g)) });
+  const asked = gauges.filter((g) => g.n >= 1);
+  return { ...(asked.length ? { gauges: asked.map(entry) } : {}), ...(worse.length ? { gauges_worse: worse.map(clean) } : {}) };
+}
+/** The one reader of those fields for every display: stored sentences only, nothing recomputed. */
+export function receiptNumbers(r: unknown): { said: string[]; worse: string[] } {
+  const v = r as { gauges?: unknown; gauges_worse?: unknown } | null | undefined;
+  const lines = (list: unknown[]): string[] => list.filter((s): s is string => typeof s === "string" && /^[^\x00-\x1f\x7f]+$/.test(s));
+  return { said: lines(Array.isArray(v?.gauges) ? v.gauges.map((g) => (g as { said?: unknown } | null)?.said) : []), worse: lines(Array.isArray(v?.gauges_worse) ? v.gauges_worse : []) };
 }
 
 const REVERTED = "unrelated edit reverted:";
@@ -835,7 +852,7 @@ export function resultFrom(runDir: string, runId: string, events: readonly Event
   return r.pr_url ? r : { ...r, pr_url: later };
 }
 /** The outcome event: the result in short, for a reader that has only the log. */
-export const outcomeData = (r: RunResult): Record<string, unknown> => ({ label: r.label, ended: r.ended, cause: r.cause, left: r.left.length, next: r.next.say, command: r.next.command });
+export const outcomeData = (r: RunResult): Record<string, unknown> => ({ label: r.label, ended: r.ended, cause: r.cause, left: r.left.length, next: r.next.say, command: r.next.command, ...(r.unrun ? { unrun: r.unrun } : {}), ...(r.not_opened ? { not_opened: r.not_opened } : {}) });
 /** What a notice about a run carries beside its result (util/slack_events.ts): the repository and the issue. */
 export function noticeOf(repoDir: string, runDir: string, result: RunResult): import("./slack_events.ts").SlackFields {
   const started = readEvents(join(runDir, "events.jsonl")).find((e) => e.type === "run.started")?.data, origin = started?.["origin_repo"], issue = started?.["issue_ref"];

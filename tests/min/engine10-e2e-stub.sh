@@ -1253,10 +1253,11 @@ console.log([a.handBack.map((h) => h.n).join(","), a.disputes.length, b.handBack
 RF4="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/implement.ts");
 const rev = x.combinedHandBack(["a"], ""), un = x.combinedHandBack([], "x"), both = x.combinedHandBack(["a"], "x");
-console.log([rev.startsWith("An independent reviewer read your whole change and found 1 problem:\n\n1. a\n"), rev.split("\n").includes("x"), un, both === `${rev}\n\nx`, JSON.stringify(x.combinedHandBack([], ""))].join(" | "));
+const L = x.HAND_BACK_RUNS_LINE;
+console.log([rev.startsWith("An independent reviewer read your whole change and found 1 problem:\n\n1. a\n"), rev.split("\n").includes("x"), un === `x\n\n${L}`, both === `${rev.slice(0, -L.length - 2)}\n\nx\n\n${L}`, JSON.stringify(x.combinedHandBack([], ""))].join(" | "));
 ' 2>&1)"
-[ "$RF4" = 'true | false | x | true | ""' ] \
-    && ok "REVIEW-FIRST unit 4: the one hand-back is the review's findings only, the unmet text only, both in that order, or empty" || bad "REVIEW-FIRST unit 4 gave: $RF4"
+[ "$RF4" = 'true | false | true | true | ""' ] \
+    && ok "REVIEW-FIRST unit 4: the one hand-back is the review's findings only, the unmet text only, both in that order, each ending with what Loki runs next, or empty" || bad "REVIEW-FIRST unit 4 gave: $RF4"
 grep -q 'gapOnce(' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && [ "$(grep -c 'combinedHandBack(' "$ROOT/loki-ts/src/engine10/stages/implement.ts")" -ge 2 ] \
     && ok "REVIEW-FIRST: the proof loop calls gapOnce and combinedHandBack" || bad "REVIEW-FIRST: implement.ts does not call gapOnce and combinedHandBack"
 
@@ -1516,10 +1517,19 @@ console.log([j(g([c("1", "a", true)], [c("1", "a", false)])), j(g([c("1", "a", f
 TW5B="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/implement.ts"), clause = "add a check for it to $LOKI_SCRATCH/loki-proof.sh";
 const r = x.thinHandBack(["x"], ""), f = x.thinHandBack([], "Loki ran the independent proof script by itself"), both = x.thinHandBack(["x"], "fail text");
-console.log([x.combinedHandBack(["x"], "").includes(clause), r.includes(clause), r.endsWith(x.THIN_FIX_LINE), r.includes("Where the reviewer is right, fix the product (and the documentation when the two disagree). Close each finding"), f.endsWith(x.THIN_FIX_LINE), both.includes("fail text"), JSON.stringify(x.thinHandBack([], "")), x.checkWrongLines("a\n CHECK WRONG 2: the check reads the old field\nCHECK WRONG x: no").join("|")].join(" "));
+console.log([x.combinedHandBack(["x"], "").includes(clause), r.includes(clause), r.endsWith(`${x.THIN_FIX_LINE}\n\n${x.HAND_BACK_RUNS_LINE}`), r.includes("Where the reviewer is right, fix the product (and the documentation when the two disagree). Close each finding"), f.endsWith(`${x.THIN_FIX_LINE}\n\n${x.HAND_BACK_RUNS_LINE}`), both.includes("fail text"), JSON.stringify(x.thinHandBack([], "")), x.checkWrongLines("a\n CHECK WRONG 2: the check reads the old field\nCHECK WRONG x: no").join("|")].join(" "));
 ' 2>&1)"
 [ "$TW5B" = 'true false true true true true "" CHECK WRONG 2: the check reads the old field' ] \
-    && ok "THIN-WRAP unit 5b: the thin hand-back drops the add-a-check sentence from the review paragraph and ends with the do-not-edit-the-proof line, also for failing checks alone; empty stays empty; CHECK WRONG lines are read by number" || bad "THIN-WRAP unit 5b gave: $TW5B"
+    && ok "THIN-WRAP unit 5b: the thin hand-back drops the add-a-check sentence from the review paragraph and ends with the do-not-edit-the-proof line and what Loki runs next, also for failing checks alone; empty stays empty; CHECK WRONG lines are read by number" || bad "THIN-WRAP unit 5b gave: $TW5B"
+# HAND-BACK-RUNS: every hand-back ends with what Loki runs next, once; no proof clause when no script is withheld. Plants: drop handBackRuns from thinHandBack (cell 3); put the "Do not run whole
+# suites" sentence back in linesNotShown (cells 5, 7); return HAND_BACK_RUNS_LINE for proof=false (cell 8); go back to .replace over the whole text (cell 10).
+HB1="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const x = await import("./src/engine10/stages/implement.ts"), L = x.HAND_BACK_RUNS_LINE, n = (t) => t.split("base commit").length - 1, clause = ", add a check for it to $LOKI_SCRATCH/loki-proof.sh under the acceptance item it belongs to, and run the proof again until it passes";
+const full = x.combinedHandBack(["a"], "u"), thin = x.thinHandBack(["a"], x.linesNotShown([{ item: "1", what: "w", ok: false }], ["l"], true)), bare = x.thinHandBack(["a"], "", false);
+console.log([L === "After this turn Loki runs the proof, the tests and the comparison with the base commit again. Fix what is named above and run only the tests that cover your fix. Do not run a whole suite to show that a failure was there before your change and never check out the base commit: name the test in your reply, and Loki compares it with the base commit.", full.endsWith(`u\n\n${L}`), thin.endsWith(`${x.THIN_FIX_LINE}\n\n${L}`), n(full), n(thin), thin.includes("failed both times"), thin.includes("Do not run whole suites"), bare.includes("runs the proof"), bare.endsWith(`${x.THIN_FIX_LINE}\n\nAfter this turn Loki runs the tests and the comparison with the base commit again.${L.slice(L.indexOf(" Fix what is named above"))}`), x.thinHandBack([`q${clause}`], "").includes(`1. q${clause}`), JSON.stringify(x.combinedHandBack([], "") + x.thinHandBack([], "", false))].join(" | "));
+' 2>&1)"
+[ "$HB1" = 'true | true | true | 3 | 3 | true | false | false | true | true | ""' ] \
+    && ok "HAND-BACK-RUNS: a hand-back ends with what Loki runs next, says it once, cuts the proof clause when no script is withheld, and leaves a finding's own words alone" || bad "HAND-BACK-RUNS gave: $HB1"
 TW5C="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/implement.ts"), c = (what, ok) => ({ item: "1", what, ok }), j = JSON.stringify;
 console.log([j(x.entryChecks([c("entry path: reads the record", true), c("item #: entry path: reads the record", false), c("history entry: x", true), c("re-entry path: x", true), c("creates the vote", true)])), j(x.entryChecks([])), j(x.entryChecks([c("# #: entry path: a", true)]))].join(" "));
@@ -2063,12 +2073,14 @@ const sb = buildFixBrief("t", g, "diff", { priorDiagnosis: "d", stepBack: ["a", 
 console.log("R5", sb.includes(stepBackBlock(["a", "b"])), sb.includes("1. a") && sb.includes("2. b"), sb.includes("Fix the whole class of each failure"), !sb.includes("ESCALATED ROUND"));
 const esc = buildFixBrief("t", g, "diff", { priorDiagnosis: "d" }), none = buildFixBrief("t", g, "diff", undefined);
 console.log("R5b", esc.includes("ESCALATED ROUND: the same failure repeated after your previous fix. Re-read the full failure output above, find the root cause, and do not repeat the earlier approach.\nYour previous diagnosis: d"), !esc.includes("STEP BACK"), !none.includes("ESCALATED ROUND") && !none.includes("STEP BACK"));
+console.log("R5c", none.includes("Each sample starts with what Loki ran") && !none.includes("command that reruns it") && none.indexOf("After this turn Loki runs the same checks again") >= 0 && none.indexOf("After this turn Loki runs the same checks again") < none.indexOf("Diff of the files this run changed"));
 const it = [{ kind: "review block", why: "DEFECT: x" }], cb = buildClosureBrief("t", it, "diff"), cs = buildClosureBrief("t", it, "diff", ["a"]);
 console.log("R6", cb.includes("DECLINED <number>: <why>"), !cb.includes("STEP BACK"), cs.includes(stepBackBlock(["a"])));
 ' 2>&1)"
 has "another approach R1b: fixChain starts such a round fresh on the round's model, and keeps the chain otherwise" "$RPU" 'R1b {"sessionId":null,"model":"m-act"} {"sessionId":"s-fix","model":"m-fix"} {"sessionId":null,"model":"m-run"}'
 has "another approach R5: the brief carries both summaries numbered and the class sentence, in place of the ESCALATED ROUND paragraph" "$RPU" "R5 true true true true"
 has "another approach R5: without it the ESCALATED ROUND paragraph is unchanged, and an ordinary brief has neither block" "$RPU" "R5b true true true"
+has "fix told R5c: the brief says each sample is what Loki ran, and ends the failure list, before the diff, with what Loki runs next" "$RPU" "R5c true"
 has "another approach R6: a round on the open items may answer one with a reason, and carries what was tried only when it starts again" "$RPU" "R6 true true true"
 
 # THE REPOSITORY'S CHECKLIST. A tracked .loki-checklist.json read only from the base commit; an item fires when the diff
@@ -6160,9 +6172,10 @@ at_run() { # at_run <name> <command a person types> [VAR=value...]: in a fresh c
     local n="$1" cmd="$2" d="$ATD/$1"; shift 2; cp -R "$FIX/repo" "$d"
     printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> "$d/calc.ts"
     printf 'import { expect, test } from "bun:test";\nimport { multiply } from "./calc";\n\ntest("multiply", () => { expect(multiply(3, 4)).toBe(12); });\n' > "$d/multiply.test.ts"
-    git -C "$d" init -q -b main; git -C "$d" config user.name e2e; git -C "$d" config user.email e2e@example.invalid; mkdir -p "$d/core"; printf 'export const product = (a: number, b: number): number => a * b;\n' > "$d/core/product.ts"; printf '# calc\n\nIt adds.\n' > "$d/README.md"; git -C "$d" add calc.ts calc.test.ts multiply.test.ts bunfig.toml core/product.ts README.md; git -C "$d" commit -q -m base
+    git -C "$d" init -q -b main; git -C "$d" config user.name e2e; git -C "$d" config user.email e2e@example.invalid; mkdir -p "$d/core"; printf 'export const product = (a: number, b: number): number => a * b;\n' > "$d/core/product.ts"; printf '# calc\n\nIt adds.\n' > "$d/README.md"; git -C "$d" add calc.ts calc.test.ts multiply.test.ts bunfig.toml core/product.ts README.md; case " $* " in *" AT_DB=1 "*) at_db "$d" ;; esac; git -C "$d" diff --cached --quiet || git -C "$d" commit -q -m base
+    case " $* " in *" AT_PR= "*) git init -q --bare -b main "$d.git"; git -C "$d" remote add origin "$d.git"; git -C "$d" push -q origin main ;; esac # a local origin: nothing leaves this machine
     (cd "$d" && loki() { bash "$ROOT/bin/loki" "$@"; }; export FIX LOKI_ISSUE_PREFLIGHT=0 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$ATD/bin/claude" PATH="$ATD/bin:$FIX/bin:$PATH" E2E_STUB_PROMPT_LOG="$ATD/$n.prompt" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem"
-        unset LOKI_MODEL_OVERRIDE LOKI_RECEIPT_SIGNING_KEY; for v in "$@"; do export "${v?}"; done; eval "$cmd --no-pr") </dev/null > "$ATD/$n.out" 2>&1; echo $? > "$ATD/$n.rc"
+        unset LOKI_MODEL_OVERRIDE LOKI_RECEIPT_SIGNING_KEY; for v in "$@"; do export "${v?}"; done; eval "$cmd ${AT_PR- --no-pr}") </dev/null > "$ATD/$n.out" 2>&1; echo $? > "$ATD/$n.rc"
     python3 -I -c 'import glob,json,sys; print(" ".join(e.get("stage") or "" for f in glob.glob(sys.argv[1]+"/.loki/runs/*/events.jsonl") for e in map(json.loads, open(f)) if e["type"]=="session.started"))' "$d" > "$ATD/$n.stages" 2>&1
 }
 at_run little "loki start acme/calc#7" AT_LEFT="multiply() is not in the README" & at_run there "loki start acme/calc#7"; ATO="$(cat "$ATD/there.out")"; ATCMD="$(sed -n 's/^Next: .*start over: //p' "$ATD/there.out")"
@@ -6213,6 +6226,28 @@ ATX="$(at_is half)"; [ "$ATX" = "6 | intake implement implement | $AT2W" ] && gr
 ATX="$(at_is later)"; [ "$ATX" = "6 | intake implement | $AT2W" ] && ok "AT12 the seal's own run of those checks decides before the reading does" || bad "AT12 '$ATX'"
 ATP="$(cat "$ATD"/part.prompt.implement0 2>/dev/null)"; case "$(at_is part) $ATP" in "0 |"*ALREADY*) bad "AT13 half a request ended as already there" ;; *" implement"*"Build only what is missing"*"Missing:
 - divide(a, b) returns a over b"*) ok "AT13 a line the second reading cites nothing for is what the build session is asked for" ;; *) bad "AT13 '$(at_is part)' $(tail -c 500 <<< "$ATP" | tr '\n' '|')" ;; esac
+# FireLater#109, to the end of the run, in a repository with a database: the merged pull request left a check unrun, and the reading names only that as left.
+#   AT14 the plan stage ends it: each line with its place and its test, the check beside the result, why there is no pull request, and no fresh-install line on a run that changed nothing
+#        (plants: plan.ts passes no `unrun`; seal.ts thereRows returns null; seal.ts freshCan back to `rawDiff.length === 0 ||`; supervisor.ts drops the NOTHING_CHANGED note)
+#   AT15 the same when only the build session finds it, with the checks it left: one session, the same end (plant: implement.ts keeps FRESH_INSTALL_ASK in claimOpen's lines)
+AT14L="Run core/race.test.ts, which that pull request left unrun, and confirm it passes"; AT14B="## Acceptance criteria\\n\\n- [ ] multiply(a, b) returns a times b\\n\\n## What an earlier pull request left open\\nhttps://github.com/acme/calc/pull/5 was merged.\\n<untrusted-holds>\\n- a check did not run: bun:core/race.test.ts\\n</untrusted-holds>\\n"
+at_db() { printf '{"name":"calc","private":true,"dependencies":{"pg":"8.0.0"}}\n' > "$1/package.json"; printf 'services:\n  db:\n    image: postgres:16\n' > "$1/docker-compose.yml"; printf 'import { test } from "bun:test";\ntest.skip("race", () => {});\n' > "$1/core/race.test.ts"; git -C "$1" add package.json docker-compose.yml core/race.test.ts; }
+at_run unrun "loki start acme/calc#7" AT_DB=1 AT_BODY="$AT14B" AT_LEFT="$AT14L" & at_run unrunclaim "loki start acme/calc#7" AT_DB=1 AT_BODY="$AT14B" AT_LEFT="$AT14L" AT_CITE=none AT_CLAIM="calc.ts:5 exports multiply" AT_PROOF=1 & wait
+at_there() { python3 -I - "$ATD" "$1" <<'PY' 2>&1
+import glob, json, sys
+a, n = sys.argv[1:]; d = glob.glob(f"{a}/{n}/.loki/runs/*/")[0]; r = json.load(open(d + "receipt.json")); x = json.load(open(d + "result.json")); ev = [json.loads(l) for l in open(d + "events.jsonl")]
+last = lambda t, s=None: [e["data"] for e in ev if e["type"] == t and (s is None or e["stage"] == s)][-1]
+rows = last("stage.completed", "seal")["issue_acceptance"]; o = last("outcome")
+print(open(f"{a}/{n}.rc").read().strip(), open(f"{a}/{n}.stages").read().strip(), r["verdict"], x["label"], len(x["left"]), [(q["status"], q["checks"], q.get("code"), q.get("test")) for q in rows], [u["check"] for u in o["unrun"]], o["not_opened"], [l for l in last("run.completed")["not_proven"] if l.startswith("PR not opened")], sep=" | ")
+PY
+}
+AT14W="[('met', 1, 'calc.ts:5', 'multiply.test.ts')] | ['bun:core/race.test.ts'] | nothing changed, so there is nothing to open | ['PR not opened: nothing changed, so there is nothing to open']"
+ATX="$(at_there unrun)"; [ "$ATX" = "0 | intake | ALREADY_SATISFIED | ALREADY_SATISFIED | 0 | $AT14W" ] && grep -Eq '^Left: +nothing\. One earlier check could not run and is not part of this: bun:core/race\.test\.ts \(to run it: bun test .*core/race\.test\.ts\)$' "$ATD/unrun.out" && ok "AT14 a check an earlier pull request left unrun starts no build: each line has its place and its test, the check is named, and the record says why there is no pull request" || bad "AT14 '$ATX' $(grep '^Left' "$ATD/unrun.out")"
+ATX="$(at_there unrunclaim)"; case "$ATX" in "0 | intake implement | ALREADY_SATISFIED | ALREADY_SATISFIED | 0 | [('met', 1, "*"] | ['bun:core/race.test.ts'] | nothing changed, so there is nothing to open | "*) ok "AT15 the build session's claim ends the same way, and no fresh-install line judges a run that changed nothing" ;; *) bad "AT15 '$ATX'" ;; esac
+#   AT16 with pull requests on, the comment on the issue says the same (plant: supervisor.ts back to `outcome !== "ALREADY_SATISFIED"` alone)
+at_run unruncomment "loki start acme/calc#7" AT_PR= AT_DB=1 AT_BODY="$AT14B" AT_LEFT="$AT14L"; ATC="$(cat "$ATD"/unruncomment/.loki/runs/*/status-comment.md 2>/dev/null)"
+grep -q '"type":"issue.commented"' "$ATD"/unruncomment/.loki/runs/*/events.jsonl && grep -q 'ALREADY' <<< "$ATC" && grep -Eq 'Left:\*\* nothing\. One earlier check could not run and is not part of this: bun:core/race' <<< "$ATC" && grep -q 'Next:\*\* Nothing to do' <<< "$ATC" && ! grep -Eqi 'not proven|no test found|not opened' <<< "$ATC" \
+    && ok "AT16 the comment on the issue says it is there, what could not run, and that nothing is to be done" || bad "AT16 rc $(cat "$ATD/unruncomment.rc") '$ATC' $(tail -5 "$ATD/unruncomment.out")"
 # ---- LANE 2 legs (12.0.0) end ----
 
 # ---- LANE 3 legs (12.0.0) begin ----

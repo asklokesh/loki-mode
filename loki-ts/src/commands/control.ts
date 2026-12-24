@@ -2064,7 +2064,7 @@ export async function jobsCmd(rest: string[], env: NodeJS.ProcessEnv, fetchImpl:
   const said = (r: { status: number; body: Record<string, unknown> }): string => r.status === 0 ? `nothing answered at ${url} (${String(r.body.error)})` : typeof r.body.error === "string" ? r.body.error : `HTTP ${r.status}`;
   if (bad || extra.length || (named ? !name : name || !["list", "move"].includes(act ?? "")) || (act === "add" ? !opts["when"] || !opts["what"] || json : ["when", "what", "owner", "stand-in"].some((k) => opts[k] !== undefined))) { err(JOBS_USAGE); return 2; }
   if (named && agentSeated(env)) { err("only a person can make a recurring job, turn one on or off or start it; an agent's session cannot\n"); return 1; }
-  const { oldWaits, readLine, slug, writeLine, parseLine, whatHere } = await import("../lines/line_file.ts");
+  const { oldWaits, readLine, slug, writeLineNew, parseLine, whatHere } = await import("../lines/line_file.ts");
   // the Hub reads the folders this machine knows, so the one the person stands in is made known first
   const here = async (): Promise<string | null> => {
     try { const dir = safeGit(cwd, ["rev-parse", "--show-toplevel"]).trim(); if (!dir) return null; repoRecord(dir, { env }); return dir; } catch { return null; }
@@ -2090,8 +2090,7 @@ export async function jobsCmd(rest: string[], env: NodeJS.ProcessEnv, fetchImpl:
     const spec = { version: 1 as const, name: name!, when: { kind: "schedule" as const, cron, zone: "local" as const }, what: what.what, where: ".", leave: { actions: [] }, owner: who, stand_in: opts["stand-in"] ?? who };
     const fits = parseLine(JSON.stringify(spec), `${name}.json`);
     if (!fits.ok) { err(`loki control jobs add: ${fits.why}${slug(name!) !== name ? `. ${slug(name!)} would do` : ""}\n`); return 2; }
-    if (existsSync(join(dir, file))) { err(`loki control jobs add: ${file} is there already. Change it there, then: loki control jobs on ${name}\n`); return 1; }
-    writeLine(dir, spec);
+    if (writeLineNew(dir, spec) === null) { err(`loki control jobs add: ${file} is there already. Change it there, then: loki control jobs on ${name}\n`); return 1; }
     out(`Wrote ${file}. Commit it with the repository.\n`);
     const sha = readLine(dir, name!)!.sha256, read = await call("POST", "/v1/jobs/read"), mine = list(read.body.jobs).find((x) => x.name === name && x.sha256 === sha);
     // the person who typed the job says yes to it with the same command

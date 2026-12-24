@@ -1,6 +1,6 @@
 # Bundled tools
 
-`tools/` holds 22 standalone scripts that ship with loki-mode. They read
+`tools/` holds 14 standalone scripts that ship with loki-mode. They read
 artifacts a run leaves behind and answer one question each. None of them starts
 a build or spends money on inference.
 
@@ -8,7 +8,7 @@ Two qualifications to that, because "read-only" is not true of all of them:
 `probe-model-catalog.py` makes network requests to provider documentation pages,
 and `index-codebase.py` writes the codebase index. Where a
 tool asserts read-only in its own help, this page repeats the assertion;
-`preflight.sh`, `cost-attribute.py` and `run-replay.py` do.
+`preflight.sh` does.
 
 Every command and every output on this page was executed against loki-mode
 9.8.1 before being written down. Where a tool reports UNKNOWN or refuses to
@@ -24,12 +24,13 @@ python3 tools/<name>.py [args]
 bash    tools/<name>.sh [args]
 ```
 
-Installed from npm, they live under the package root. `python3 tools/tool-index.py`
-lists what shipped.
+Installed from npm, they live under the package root. `ls tools/` lists what shipped.
 
 Tools that take a workspace as a positional argument and read nothing relative
-to cwd (`cost-attribute.py`, `run-replay.py`, `estimate-run.py`,
+to cwd (`estimate-run.py`,
 `model-advisor.py`, `preflight.sh`) can be run from anywhere.
+
+Searching the codebase is `loki ask` and `loki memory search`.
 
 The receipt and merge-gate tools (`receipt-*`, `ci-gate.py`, `gate-*`,
 `policy-*`, `baseline-pin.py`, `cost-guard.py`, `cost-history.py`,
@@ -41,8 +42,8 @@ run's receipt is checked with `loki verify <run id>`; see `loki receipt --help`.
 
 The tools that compose in CI share one convention.
 
-The convention covers the CI-composable tools and excludes three by name. The
-shell tool `preflight.sh` is never globbed by it; it follows the convention by
+The convention covers the CI-composable tools and excludes the maintenance
+tools. The shell tool `preflight.sh` is never globbed by it; it follows the convention by
 observation here, not by enforcement.
 
 | Code | Meaning |
@@ -67,7 +68,7 @@ a gate: its exit code is a verdict a machine branches on, and it may never exit
 `model-advisor.py` answering "NO BASIS" has answered the question honestly and
 exits 0. Forcing advisors non-zero would train operators to ignore them.
 
-Three Python tools are excluded from the convention by name, and are described
+The maintenance tools are excluded from the convention, and are described
 under [Internal and maintenance](#internal-and-maintenance) below. They are
 benchmark harnesses and repo-maintenance scripts that predate it.
 
@@ -145,16 +146,6 @@ Run cost ESTIMATE -- /tmp/ws
 Exit 0: "no basis" is an honest answer to the question asked, and no gate
 consumes this exit code.
 
-### `cost-attribute.py`
-
-**Answers:** where did a run's cost and time actually GO, stage by stage?
-
-```
-$ python3 tools/cost-attribute.py /tmp/ws
-NO DATA: no events at /tmp/ws/.loki/events.jsonl -- pass the workspace directory of a completed run
-```
-Exit 66. Needs `.loki/events.jsonl` from a completed run.
-
 ### `model-advisor.py`
 
 **Answers:** would a cheaper model have done this job, and what would it have
@@ -184,41 +175,9 @@ trains operators to ignore a failing advisor.
 
 ---
 
-## Diagnose a run
-
-### `run-replay.py`
-
-**Answers:** what did a completed run actually do, iteration by iteration?
-Reconstructs from artifacts; starts nothing, spends nothing.
-
-```
-$ python3 tools/run-replay.py /tmp/ws
-no events at /tmp/ws/.loki/events.jsonl -- pass the workspace directory of a completed run
-```
-Exit 66. Point it at the workspace of a run that finished.
-
-### `tool-index.py`
-
-**Answers:** what tools shipped, and which can a user reach?
-
-```
-$ python3 tools/tool-index.py
-loki tools
-
-        cost-attribute.py            Where did a run's cost and time actually GO, stage by stage.
-        ...
-```
-`--json` adds a `shipped` flag per tool. `--tools-dir` points at a different
-directory.
-
-Searching the codebase is `loki ask` and `loki memory search`.
-
----
-
 ## Internal and maintenance
 
-Three of the tools below are excluded from the exit-code convention **by name** in
-the convention. They are
+The tools below are excluded from the exit-code convention. They are
 benchmark harnesses and repo maintenance scripts, not CI-composable gates.
 
 Several of these carry version-stamped internal release notes as their
@@ -244,13 +203,6 @@ and add to models[]. Then re-run this script to confirm it disappears from new_c
 `--strict` exits nonzero when new models are found. Note it may still probe
 sections for removed providers; Loki no longer runs them, so
 those candidates are not adoptable.
-
-### `regen-state-machine-refs.py`
-
-Verifies that every `file:line (function)` reference in
-the state-machine reference doc still points at that function's definition.
-`--fix` rewrites stale numbers in place, `--strict` exits nonzero on drift (for
-CI).
 
 ### `index-codebase.py`
 

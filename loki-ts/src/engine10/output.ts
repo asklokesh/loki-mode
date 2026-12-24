@@ -202,14 +202,17 @@ export type PublishClass = (typeof PUBLISH_CLASSES)[number];
 const CLASS_MARK = / \[class: ([a-z-]+)\]/;
 /** The note of a pull request that was due and not opened, with its class when the push step gave one. */
 export const notOpenedNote = (reason: unknown, cls: unknown): string => `${PR_NOT_OPENED}${String(reason)}${PUBLISH_CLASSES.some((c) => c === cls) ? ` [class: ${String(cls)}]` : ""}`;
+/** The note of a run that changed nothing: no pull request was due, so it is no failure and nothing can publish it. */
+export const NOTHING_CHANGED = "nothing changed, so there is nothing to open";
+export const notOpenedWhy = (notProven: readonly string[]): string | null => (notProven.includes(`${PR_NOT_OPENED}${NOTHING_CHANGED}`) ? NOTHING_CHANGED : null);
 /** The command that puts a run's work where its pull request is: that pull request's own branch, else a new branch of the run's name. */
 export const pushByHand = (run: string, prBranch: string | null): string => (prBranch && prBranch !== run ? `git push origin ${run}:${prBranch}` : `git push -u origin ${run}`);
 /** True for a "PR not opened" note a publish can fix (the push or the pull request call failed): never a policy deny, a moved draft (continue:) or a
  *  refused stacked base, which a second try meets again. The one rule for the publish hint and for util/run_outputs.ts publishFinished. */
-export const publishableNote = (n: unknown): n is string => typeof n === "string" && n.startsWith(PR_NOT_OPENED) && !/^PR not opened: (policy denied|continue: |nothing to push: )/.test(n);
+export const publishableNote = (n: unknown): n is string => typeof n === "string" && n.startsWith(PR_NOT_OPENED) && !/^PR not opened: (policy denied|continue: |nothing to push: |nothing changed, )/.test(n);
 export function prFailureOf(notProven: readonly string[], runId: string): PrFailure | null {
   const no = notProven.find((n) => typeof n === "string" && n.startsWith("not pushed: ")); if (no) return { kind: "secret", branch: `loki/${runId}`, why: no.slice("not pushed: ".length), publish: null }; // a secret match (seal.ts secretPushLine): its own words name the place and the command
-  const l = notProven.find((n) => typeof n === "string" && n.startsWith(PR_NOT_OPENED)); if (!l) return null;
+  const l = notProven.find((n) => typeof n === "string" && n.startsWith(PR_NOT_OPENED)); if (!l || l === `${PR_NOT_OPENED}${NOTHING_CHANGED}`) return null;
   const cls = PUBLISH_CLASSES.find((c) => c === CLASS_MARK.exec(l)?.[1]), why = l.replace(CLASS_MARK, "").slice(PR_NOT_OPENED.length).replace(/^engine10-push(?:-gitlab)?\.sh push-(?:pr|mr) failed \(exit \d+\): /, "").replace(/^engine10-push(?:-gitlab)?: /, "").replace(/[\x00-\x1f\x7f]+/g, " ").trim();
   return { kind: /^policy denied\b/.test(why) ? (/fail-closed/.test(why) ? "policy check" : "policy") : why.startsWith("continue: ") ? "moved" : "failed", ...(cls ? { class: cls } : {}), branch: `loki/${runId}`, why: why || "the push script gave no reason", publish: publishableNote(l) ? `loki start --resume ${runId}` : null };
 }
@@ -236,9 +239,10 @@ export function mergeLine(r: RunResult, headSha: string | null, draft: boolean):
 }
 /** THE end of a run on the terminal: the label, the four lines (each open item on a line of its own), the pull request, what it cost and where the rest is.
  *  The supervisor prints this and nothing else. cost: a caller's own cost words (a partly measured run). more: the file that holds the details. */
-export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; models?: string | null; more?: string | null; dashboard?: string | null; unsigned?: string | null; kept?: readonly string[]; merge?: string | null } = {}): string[] {
+export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; models?: string | null; more?: string | null; dashboard?: string | null; unsigned?: string | null; kept?: readonly string[]; merge?: string | null; numbers?: { said: readonly string[]; worse: readonly string[] } | null } = {}): string[] {
   const row = (name: string, text: string): string => `${labelCol(name)}${plainLine(text, 600)}`, pad = " ".repeat(LABEL_WIDTH);
   return [row("Outcome", r.label === "CANCELLED" ? "Stopped" : labelWords(r.label)), ...(o.unsigned ? [row("Signed", o.unsigned)] : []), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, HOLD_LINES).map((i) => `${pad}${plainLine(leftAsk(i), 300)}`), ...(r.left.length > HOLD_LINES ? [`${pad}and ${r.left.length - HOLD_LINES} more`] : [])] : [])]),
+    ...[...(o.numbers?.said ?? []), ...(o.numbers?.worse ?? [])].map((s) => row("Number", s)),
     ...(r.pr_url ? [`${row("PR", r.pr_url)}${o.draft ? " (draft)" : ""}`] : []), ...(o.merge ? [row("Merge", `when the rules of the branch pass: ${o.merge}`)] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.models ? [row("Models", o.models)] : []), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.kept ?? []), ...(o.more ? [row("Details", o.more)] : [])];
 }
 /** The one line a run ends with: which part of it took longest, and what that part cost. null when no stage ended.

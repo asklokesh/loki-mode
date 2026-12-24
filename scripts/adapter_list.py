@@ -4,10 +4,10 @@
 One result file per adapter and agent version, providers/conformance/<adapter>-<agent version>.json, written by loki-ts/scripts/conformance.ts:
   {"adapter": "<name>", "model": "<model>", "listed": "full" | "limited" | "none", "missing": ["<capability>", ...]}
 The version read is the one Loki pins (agent_pins in providers/model_catalog.json), so an old result never speaks for a new agent. Only "full" and "limited" adapters are named anywhere. No file, or a file that says "none", names nothing, so a text can never promise an
-agent that has no passing result. release.yml (Homebrew formula) and scripts/generate-stale-zero.sh (the README install block) both call this.
+agent that has no passing result. release.yml (Homebrew formula) and scripts/generate-stale-zero.sh (the block of docs/coding-agents.md) both call this.
 
   adapter_list.py list                          one "<name>\\t<listed>\\t<missing, comma separated>" line per named adapter
-  adapter_list.py readme                        the README block
+  adapter_list.py readme                        the block of docs/coding-agents.md
   adapter_list.py formula VERSION SHA256        the Homebrew formula (scripts/homebrew-formula.rb.tpl rendered)
 Options: --root DIR reads DIR/providers and DIR/scripts/homebrew-formula.rb.tpl (default: the repository of this script).
 """

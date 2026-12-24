@@ -52,7 +52,7 @@ This module synthesizes ideas from multiple validated sources. Each technique is
 - `loki heal` command invoked
 - Working with legacy codebases (COBOL, FORTRAN, old Java, PHP 5, Python 2, jQuery-era JS)
 - Brownfield modernization projects
-- `--target` flag used with `loki migrate`
+- `loki modernize <repo> --to "<target>"` invoked
 - Codebase archaeology / knowledge extraction tasks
 
 ---

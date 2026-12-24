@@ -5,6 +5,158 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.71.0 - A goal that names a number is measured
+
+### New
+- **A number in a request is measured:** when a request says a page answers in under 500 ms, a build takes under 5 minutes, a bundle is under 200 kB, a query reads under 100 rows or coverage is at least 80 percent, the run finds or writes a command that measures it, and Loki runs that command on the change and on the code before the change, in the same place.
+- **It says how much the number moves by itself:** the command is run several times on each side, 5 by default. `LOKI_E10_GAUGE_RUNS` sets another count, 3 at least. A line is met only when the middle value meets the number beyond that spread. A line with two numbers needs both, and when several steps measure one number the worst one decides.
+- **You see which numbers were understood:** the card that says what Loki thinks you want has one line for each number in an acceptance line, for example "Number: the page answers, asked under 500 ms. Loki measures it on the code before and after the change."
+- **One line for each number in the result:** for example "asked under 500 ms | before 640 ms | after 410 ms, moves by 35 ms by itself | met". It is in the lines at the end of a run, in the receipt, in the pull request and in the Hub.
+- **The repository remembers its measured numbers:** a measured number is kept on the repository card with its command and commit. Later runs are asked to measure it again, and say so when it got worse or could not be measured.
+
+### Changed: please read
+- A line that names a number is no longer met by a passing check alone. It also needs a measurement. Without one it reads "not measured", and a value inside the spread reads "not shown". Such a run can now end with a lower label than before.
+- A number in a sentence that only says when a rule applies, such as "when there are more than 10 items", or that names a limit something is turned away at, such as "rejects files over 10 MB", is not read as a goal. A check decides that line, as before.
+- A run that measures a number takes longer: the command runs several times, and the proof script also runs once on the code before the change.
+- A proof script that prints a measured value itself, or redefines the measuring step, is refused. A command that only prints fixed words measures nothing.
+- A program built from several changes checks the numbers again on the joined code.
+- A number that got worse and that the request did not ask about is said in the result. It does not change the label.
+- The receipt has two new optional fields, `gauges` and `gauges_worse`, described in docs/STATEMENT-SPEC.md.
+
+### Replaced
+- A goal that names a number is now a measured line, so that known limit is gone.
+- A passing check is no longer enough on its own for a line that names a number.
+
+### Not in this version
+- A number is measured from the run's own copy of the code, not from live traffic.
+- A number with no comparison word (under, at least and the like) is not read as an ask.
+- A remembered command is cut at 200 characters and loses its shell quoting, so a long or quoted one may not run again as written.
+- On the shorter route for small changes, the session is not told that a number was missed. The result still says so.
+- The Hub shows the numbers of one result, not a line over time.
+- There is no command or Hub button to forget one remembered number.
+
+## v13.70.0 - Loki tells sessions what it runs next, so they do not repeat it
+
+### Changed: please read
+- **The builder knows what Loki runs after it.** A build session is now told which checks Loki runs itself once the session stops: the tests for the changed files, each new test on the base commit, the repository's suite with failing tests compared against the base commit, lint and type check, and a secret scan before anything is pushed. It is asked not to run a whole suite twice on an unchanged tree and not to run the base commit to compare. It still runs the tests of the code it changed.
+- **Sessions on issue runs do not review themselves.** On an issue run, the build session is told that a reviewer reads the whole change, and is asked not to start reviewers, sub-agents or workflows of its own.
+- **A hand-back fixes and stops.** When Loki hands a change back with findings or unmet lines, the session is told what Loki runs again afterwards. A session that thinks a failure is older than its change names the test, and Loki compares it with the base commit.
+- **A fix round starts on the failure.** For a check Loki runs itself, such as the secret scan or the checklist, the fix brief says it is not a command in the repository and gives what Loki recorded. It points to stored check output when that is safe to show, and says that Loki runs the checks again afterwards.
+- Labels are given by the same rules as before, and no time limit, token cap or cost stop was added.
+
+### Removed
+- The sentence in the build rules saying the full suite runs after the session only at medium or high risk, replaced by the list of what Loki runs.
+- The sentence in the fix brief saying each sample starts with the command that reruns it, which was not true for a failed scan.
+- The second sentence of the note for lines that failed twice, now covered by the hand-back text.
+
+## v13.69.1 - Finished work says it is finished
+
+### Fixed
+- **Work that is already merged ends at once.** When a merged pull request did everything you asked and only a check could not run, `loki start` answers in seconds, without a model, and names that check and its command. It used to build again and could end NOT PROVEN with nothing changed.
+- **What an earlier pull request left unrun is no longer counted as something you asked for.** Your own lines decide.
+- **A run that changes nothing is not asked for a fresh install,** and it says why there is no pull request.
+- **One story for each piece of work in the Hub.** The page shows the pull request that was merged, what a later look found, and at most one next step. A button is there only when it can work.
+- **Refusals are plain sentences.** What the command printed is folded under them.
+- Side by side in a change shows both columns at the normal size.
+- The incident card says its cause as one plain sentence.
+
+## v13.69.0 - Roads that stopped halfway are finished
+
+### New
+- **A signal finds its repository:** a signal sent to the Hub can name its repository, or the service it is about. When the service has the name of one connected repository, the signal lands there and can become an incident. The answer says how many signals could not be placed and what to send.
+- **A take-back by a person is told too:** the channels you chose hear of a change taken back from production also when a person took it back, with that person's name.
+
+### Changed: please read
+- The MCP tool `loki_get_doc_coverage` is gone. It read a file that no Loki command has written since `loki docs` was removed. The server has 42 tools.
+- `tools/cost-attribute.py` and `tools/run-replay.py` left the package. Nothing in Loki called them.
+
+### Fixed
+- Two requests that made a job with the same name at the same moment could overwrite each other. Now one makes the job and the other is told the name is taken.
+- The first answer of Needs you after a start waited behind git commands run one after another. What they read is kept until the repository changes.
+- A signal with no repository was taken and could never become an incident, and nothing said so.
+
+### Removed
+- `loki_get_doc_coverage`, `tools/cost-attribute.py`, `tools/run-replay.py`.
+
+## v13.68.0 - What happens in production comes back as one incident and ends in a fix
+
+### New
+- **One incident, one story:** an error, an alert or a slow page sent to the Hub by a source that names a repository is now one card on Needs you. It says what arrived and since when, which change most likely caused it and why Loki thinks so, and it keeps signals of the same cause together.
+- **Choices said in full:** "Take the change back" takes the change off production and is offered when exactly one change is the likely cause. "Repair it" starts one piece of work that proposes a fix as a new pull request. "This is not a problem" closes the card without starting anything. When a repair cannot start, the card says why.
+- **The likely cause, with its evidence:** Loki names the build that was live when the signal came and the change that build was the first to carry. When a build carried several changes it says so and names none as the cause.
+- **Well again:** the card reads "Well again" when the sender reported every problem of the incident resolved, or when the work has ended and the sender has since sent other signals but none of this kind. When the sender has sent nothing since, it reads "Not measured".
+- **More senders:** beside the plain webhook, the Hub takes OpenTelemetry logs as JSON and plain log lines that hold the words you choose. A plain signal can now say its kind, its own name for the problem, the release that was running, firing or resolved, and a number.
+
+### Changed: please read
+- Accept and Reject are gone from an incident: the choices above replace them. Other proposals keep them.
+- An incident can only start work in its own repository.
+- For one change, an accepted incident and "Start a repair" are now one start: only one repair runs.
+- A problem sent again after its work has ended says "Came back" on its card.
+- When one change is the likely cause, pressing a choice records the incident on the build for you. `loki deploy incident` still works in the terminal.
+- A signal's text is shown and quoted as data. Secrets in it are masked before it is stored.
+- A signal sent to the plain webhook address or with `loki control signals send` names no repository, so it does not open an incident. Add a source with a repository for that.
+- The older `/sentry` door on the trigger server still starts work with no press. Send alerts to the Hub, and do not point the same alert at both.
+
+## v13.67.0 - Review a whole change in the Hub, on a phone too
+
+### New
+- **One road through a change:** the Change part of a piece of work lists every file in the order to read it, with a line on why it is there. Nothing is behind a dialog, on a phone too.
+- **What you can skip is folded:** generated and lock files, and files that only moved, are folded into rows that say what they hold. Show them when you want, or mark them all as read in one press. A file moved into or out of a protected place is not folded as only moved.
+- **A mark for what you read:** tick Read on a file and the Hub keeps it for you. A file whose content changed afterwards says so, and the page can show only what changed since you read.
+- **A remark on a line or a range:** tap a line number, write, keep. Send the kept remarks to Loki with one press; it is one start. When they do not all fit in one start, the rest stay kept and are named. Loki's answer stands under the same line with the new lines.
+- **Remarks from the code host in the same place:** what reviewers wrote on the pull request stands under its line with the replies, and "Have Loki answer this" keeps it to send to the builder.
+- **Approve or ask for changes from the Hub:** the page says under which name on the code host you answer before you press. The answer goes only to the lines the page shows; when the pull request has moved past them, the Hub says so and writes nothing.
+
+### Changed: please read
+- The file list of a change is no longer sorted by size, risk or name. It is the reading order.
+- A long file is read in pieces with "Show the next lines". The limit of 200 listed files is gone.
+- "Read in this order" moved from "How this change fits together" into the Change part.
+- A file with something to check no longer carries an alert icon. The reading order and the line on why say it.
+- A run with no work id no longer lists its files on its page. The count and the pull request link stay.
+- An agent's credential, a run's token and an API token cannot mark a file as read, write a remark, approve or ask for changes. Loki never approves by itself.
+- The lines of a change are shown to the owner of the Hub, on the Hub's machine or with the Hub's token.
+- A read mark and an approval change no label and nothing about what may merge.
+- Approving from the Hub uses the code host sign-in of the Hub's machine, so it is offered to the owner on that machine. An answer given in the Hub is changed on the pull request.
+- A remark does not start work on a pull request the Hub knows as merged or closed.
+- A remark sent from the Hub gets no reply from Loki on the code host's thread.
+- Reviews are read and written on GitHub. On other code hosts the page says so and links to the pull request.
+
+### Removed
+- The Files dialog and the sort menu of the old line view, and its one file at a time view on a phone.
+
+## v13.66.0 - The Hub opens quickly, and a book is only ever a book
+
+### Fixed
+- **The Hub no longer waits for git:** opening Needs you started up to 44 git commands before it answered, and the list of runs up to 76 after a restart, while every other page stood still. What git said about a checkout is now kept until that checkout changes, and the changed lines of a list of runs are counted after the list is shown.
+- **The Book tab shows a book or says there is none:** raw notes and scripts that an older Loki stored are no longer shown as chapters. The page says that no book has been written yet, and "See what it takes" shows the time and the expected cost before anything starts.
+- **"For builders" holds sentences only:** stored scripts and command blocks stay with the runs that use them.
+
+### Changed: please read
+- After a restart of the Hub, the changed lines beside a run can appear a moment after the run itself.
+- The next book you write for a repository removes the old notes from the Hub's store.
+
+## v13.65.0 - A smaller command line that does less before it answers
+
+### Changed: please read
+- `loki migrate` was removed. Use `loki modernize <repo> --to "<target>"`, which moves a system in slices. `loki modernize migrate` is removed too and names the same replacement.
+- `loki docs` was removed. Use `loki wiki generate`, or `loki start "write the docs for <path>"`.
+- `loki checkpoint` and `loki cp` were removed. To restore a saved checkpoint, use `loki rollback list`, then `loki rollback to <id>`. To see what undoing a run would change, use `loki undo <run-id> --plan`.
+- Each removed command prints one line that names a replacement and exits 2.
+- Commands that stay keep their exit codes. The message for a removed provider is the same and still comes first.
+
+### Faster
+- `loki --version` answers from the launcher without starting Bun when its output is piped, in CI, air-gapped, or with the update check turned off. In a terminal it starts Bun as before, so the update notice still shows.
+- The launcher does less work before it hands a command to Bun.
+- `loki journeys`, `loki deliver` and `loki merge policy` go straight to Bun.
+
+### Fixed
+- On a machine where Bun cannot be used, `loki journeys`, `loki deliver`, `loki merge policy` and `loki stop <run-id>` now say why they could not run. Before, they exited with no message.
+
+### Removed
+- About 2,450 lines of bash from the old command line (`autonomy/loki`, from 17,185 lines to 14,732).
+- Five Python and shell files that nothing called, 2,059 lines, among them the migration engine of the removed dashboard.
+- The package ships 39,688 lines of bash (42,111 before) and 24,365 lines of Python (26,285 before).
+
 ## v13.64.0 - From install to a first piece of work without reading a document
 
 ### New
@@ -409,7 +561,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A change that was rolled back with no revert commit proposes no case.
 - The form says which tests were unsteady in the newest measurement, not how often over time.
 - A host that Loki refused in a run can still be allowed only with `LOKI_SANDBOX_ALLOW_HOSTS`.
-- A goal that names a number is not yet a measured line.
 
 ## v13.50.0 - A long wait no longer makes a session pay for its whole context again and again
 

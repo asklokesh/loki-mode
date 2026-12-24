@@ -99,7 +99,7 @@ const sz = (re: RegExp): { lines: number; bytes: number } => sheets.filter((f) =
 const tp = sz(/(tokens|parts)\.css$/);
 check("style guard: stylesheets (the frame is drawn by the shared parts, so it has none of its own)", sheets.length, 3, sheets.map(rel).join(" "));
 check("style guard: lines of tokens.css and parts.css (the end state is 520)", tp.lines, 520, "");
-check("style guard: bytes of tokens.css and parts.css (44,000, and 1,000 for the page and the print of the book, v13.57.0)", tp.bytes, 45000, "");
+check("style guard: bytes of tokens.css and parts.css (44,000)", tp.bytes, 44000, "");
 const units = hits(/(?<![\w.])[0-9.]+vh\b/g).concat(hits(/\(\s*hover\s*:\s*none\s*\)/g));
 check("style guard: a vh unit or (hover:none) in a sheet (dvh, and the touch block)", units.length, 0, show(units));
 const mine = code.filter((f) => rel(f) !== "lib/touch.ts").flatMap((f) => [...strip(readFileSync(f, "utf8")).matchAll(/navigator\.clipboard|setInterval\([^\n]*\b(?:read|load|fetch|refresh|poll)\w*/gi)].map((m) => `${rel(f)}: ${m[0].slice(0, 50)}`));
@@ -648,7 +648,7 @@ console.log([
 ST="$CP/ui/src/styles"; PC="$CP/ui/src/components"
 if [ -f "$ST/tokens.css" ] && [ -f "$ST/parts.css" ]; then
     n="$(cat "$ST/tokens.css" "$ST/parts.css" | wc -l | tr -d ' ')"; b="$(cat "$ST/tokens.css" "$ST/parts.css" | wc -c | tr -d ' ')"
-    [ "$n" -le 520 ] && [ "$b" -le 45000 ] && ok "styles: tokens.css and parts.css hold $n lines and $b bytes, inside 520 and 45000" || bad "styles: tokens.css and parts.css hold $n lines and $b bytes, over 520 or 45000"
+    [ "$n" -le 520 ] && [ "$b" -le 44000 ] && ok "styles: tokens.css and parts.css hold $n lines and $b bytes, inside 520 and 44000" || bad "styles: tokens.css and parts.css hold $n lines and $b bytes, over 520 or 44000"
     out="$(grep -nE '#[0-9A-Fa-f]{3,8}([^0-9A-Za-z_]|$)|font-size:[^;}]*[0-9.]+px|font:[^;}]*[0-9.]+px|border-radius:[^;}]*[0-9.]+px|box-shadow:[^;}]*[0-9.]+px|999px' "$ST/parts.css" | grep -v 'box-shadow:inset' | head -3)"
     [ -z "$out" ] && ok "styles: parts.css writes no colour, font size, corner or shadow of its own" || bad "styles: parts.css writes a value that belongs to tokens.css: $out"
     out="$(grep -nE 'style=\{\{' "$PC/Controls.tsx" "$PC/Table.tsx" "$PC/Status.tsx" "$PC/Run.tsx" "$PC/Chart.tsx" "$PC/Icon.tsx" | head -3)"

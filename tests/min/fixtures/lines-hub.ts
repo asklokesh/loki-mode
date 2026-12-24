@@ -25,11 +25,11 @@
 //   L21 an alert sender that is not proven starts nothing, and a resolved alert starts nothing and is counted
 //   L22 a second organisation cannot read the first one's problems
 //   L23 switch off stops new work, and the switch of look-after writes its job file once and turns it on and off
-//   L24 a job made from the Hub is one file that waits for its person's yes, starts nothing, is refused for a bad time or a name taken or for anyone but the owner here, and money reads "$2.55 a week"
+//   L24 a job made from the Hub is one file that waits for its person's yes, starts nothing, is refused for a bad time or a name taken or for anyone but the owner here, and money reads "$2.55 a week", and of two makes with one name the first is kept
 // Plants: scratch copy of the tree, one fix taken out at a time; each named leg turns red.
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2]!;
@@ -49,6 +49,7 @@ const wk = await import(`${cp}/server/lines_keeper.ts`), { startKeeper } = wk;
 const tn = await import(`${cp}/db/tenancy.ts`);
 const { lineId } = await import(`${cp}/db/lines.ts`);
 const { cardDir } = await import(`${cp}/../../../loki-ts/src/e10ext/repomemory.ts`);
+const { writeLineNew } = await import(`${root}/loki-ts/src/lines/line_file.ts`);
 
 const repo = join(scratch, "repo");
 mkdirSync(join(repo, "loki/jobs"), { recursive: true });
@@ -443,6 +444,12 @@ say("L23 off turns it off, and the read says so", lookOffR.body.on === false && 
   const noRepo = await call("POST", "/v1/jobs", "owner-token", body({ repo: "nobody/nothing" }));
   const theirs = await call("POST", "/v1/jobs", annToken, body({ name: "ann-job" }));
   say("L24 a name that is taken, a time that cannot be read, a repository that is not here and a person who is not the owner here are each refused, and no file is written", again.status === 409 && badTime.status === 400 && noRepo.status === 404 && theirs.status === 403 && !existsSync(join(repo, "loki/jobs/late-one.json")) && !existsSync(join(repo, "loki/jobs/ann-job.json")), [again.status, badTime.status, noRepo.status, theirs.status]);
+  const one = { version: 1, name: "once", when: { kind: "schedule", cron: "0 5 * * *" }, what: "first", where: ".", leave: { actions: [] }, owner: "a", stand_in: "a" } as any;
+  const p1 = writeLineNew(repo, one), p2 = writeLineNew(repo, { ...one, what: "second" });
+  const onceFile = join(repo, "loki/jobs/once.json");
+  say("L24 of two makes with one name the first is kept and the second is told the name is taken", p1 !== null && p2 === null && JSON.parse(readFileSync(onceFile, "utf8")).what === "first" && !readdirSync(join(repo, "loki/jobs")).some((n) => n.endsWith(".tmp")), [p1, p2]);
+  say("L24 a new job file is read by whoever reads the other files of the repository", (statSync(onceFile).mode & 0o777) === (0o666 & ~process.umask()), (statSync(onceFile).mode & 0o777).toString(8));
+  rmSync(onceFile);
 }
 
 // L25: upkeep from one sentence
