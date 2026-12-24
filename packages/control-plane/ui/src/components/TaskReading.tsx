@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { HttpError, notServed, postSteer } from "../api";
 import { Button } from "./Controls";
-import { Note } from "./Status";
+import { ListRow, ListRows } from "./Table";
 import { Section } from "./WorkDetail";
 
 /** The head of each of Loki's own fixed reading sentences (loki-ts/src/util/intent_card.ts readingLines), and what a person says when it is wrong. */
@@ -22,24 +22,19 @@ export const correctionFor = (line: string): string => CORRECTIONS.find(([head])
 
 type Said = { t: string; bad: boolean };
 
-export interface TaskReadingViewProps { lines: readonly string[]; busy: number | null; said: Record<number, Said>; onPress: (i: number) => void }
+export interface TaskReadingViewProps { lines: readonly string[]; busy: number | null; said: Record<number, Said>; onPress?: (i: number) => void }
 
 export function TaskReadingView({ lines, busy, said, onPress }: TaskReadingViewProps) {
   if (!lines.length) return null;
   return (
     <Section title="How Loki read it">
-      <p className="lk-f2">This is how Loki read the request before it built. Press a line that is wrong.</p>
-      <ul className="lk-text">
+      <p className="lk-f2">This is how Loki read the request before it built.{onPress ? " Say so when a line is wrong." : ""}</p>
+      <ListRows label="How Loki read it">
         {lines.map((line, i) => (
-          <li key={i}>
-            <div className="lk-line">
-              <span>{line}</span>
-              <Button small busy={busy === i} disabled={busy !== null} onClick={() => onPress(i)}>Not what I meant</Button>
-            </div>
-            {said[i] ? <Note tone={said[i].bad ? "bad" : "ok"}>{said[i].t}</Note> : null}
-          </li>
+          <ListRow key={i} title={line} facts={said[i]?.t}
+            right={onPress && (!said[i] || said[i].bad) ? <Button small kind="plain" busy={busy === i} disabled={busy !== null} onClick={() => onPress(i)}>Not what I meant</Button> : undefined} />
         ))}
-      </ul>
+      </ListRows>
     </Section>
   );
 }
@@ -61,7 +56,8 @@ const failedFor = (e: unknown, sentence: string): string =>
     : e instanceof HttpError && e.code === "run_not_running" ? `This run has ended, so nothing was kept. Start the work again with this sentence in the request: "${sentence}"`
     : e instanceof Error ? e.message : String(e);
 
-export function TaskReading({ source, run, reading }: { source: string; run: string; reading?: { lines: string[] } | null }) {
+/** running: only a run that still works can take a correction, so an ended one shows its lines and no button. */
+export function TaskReading({ source, run, reading, running }: { source: string; run: string; reading?: { lines: string[] } | null; running: boolean }) {
   const [busy, setBusy] = useState<number | null>(null);
   const [said, setSaid] = useState<Record<number, Said>>({});
   const lines = reading?.lines ?? [];
@@ -81,5 +77,5 @@ export function TaskReading({ source, run, reading }: { source: string; run: str
     setSaid((s) => ({ ...s, [i]: answer }));
     setBusy(null);
   };
-  return <TaskReadingView lines={lines} busy={busy} said={said} onPress={(i) => void press(i)} />;
+  return <TaskReadingView lines={lines} busy={busy} said={said} onPress={running ? (i) => void press(i) : undefined} />;
 }

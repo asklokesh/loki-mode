@@ -591,11 +591,11 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const noRemark = noRemarkWhy({ refused: edited && odd ? odd.say : decisions?.no_send_back ?? (fc.ok ? null : fc.why), prState: prRead?.state, rerun });
   const askedTab = (
     <>
-      <TaskReading source={r.source_id} run={r.run_id} reading={d?.reading} />
-      <Explained events={events ?? []} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />
       {promiseRows.length > 0 ? <PromiseRows rows={promiseRows} note={promiseNote} />
         : <Empty title={running ? "Nothing is checked yet" : "No promise list was recorded"}>{promiseNone ? `No promise list was written: ${promiseNone}.` : running ? "Checking happens in Verify, near the end." : "This run recorded no lines to prove."}</Empty>}
       {d?.split_note ? <p className="lk-f2 lk-sm">{d.split_note}</p> : null}
+      <TaskReading source={r.source_id} run={r.run_id} reading={d?.reading} running={running} />
+      <Explained events={events ?? []} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />
     </>
   );
   const leftTab = (

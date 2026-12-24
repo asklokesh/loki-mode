@@ -95,7 +95,7 @@ export function Practice({ repo }: { repo: string }) {
           <Button busy={busy} onClick={() => void press("/v1/repo/practice/stop", { repo }, () => {})}>Stop</Button>
           <Button onClick={() => void read()}>Look again</Button>
         </p>
-      ) : answer && !open ? <p className="lk-line"><Button onClick={() => setOpen(true)}>Practise on past changes</Button></p> : null}
+      ) : answer && !open ? <p className="lk-line"><Button onClick={() => setOpen(true)}>{summary ? "Practise again" : "Practise on past changes"}</Button></p> : null}
       {answer && !starting && !summary?.running && open ? (
         <>
           <TextField label="How many past changes" inputMode="numeric" value={text} onChange={(e) => setText(e.target.value)} error={text && n === null ? "Write a whole number, 1 or more." : undefined} />
@@ -103,7 +103,7 @@ export function Practice({ repo }: { repo: string }) {
           {price && n !== null ? <p className="lk-text">{priceSentence(price, n)}</p> : null}
           {answer.why_not ? <p className="lk-text">{answer.why_not}</p> : null}
           <p className="lk-line">
-            <Button kind="main" busy={busy} disabled={!price || !answer.can_start}
+            <Button busy={busy} disabled={!price || !answer.can_start}
               onClick={() => { if (price && n !== null) void press("/v1/repo/practice", { repo, n, price_seen: price.usd, unreviewed }, () => setOpen(false)); }}>
               {!price ? "Start" : price.usd ? `Start, ${money(price.usd)}` : "Start, price not measured"}
             </Button>
