@@ -3,7 +3,7 @@
 import { maskForModel } from "../util/redact.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import type { AfterDeployEvent, RunOutcome } from "../util/repo_record.ts";
-import { undoOf, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
+import { pressable, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
 import { isMove, nowOf, readShip, settled, type ReadLine } from "./ledger.ts";
 
 const holds = (repoDir: string, change: string, build: string): boolean => change === build || safeGitSpawn(repoDir, ["merge-base", "--is-ancestor", change, build]).status === 0;
@@ -104,8 +104,7 @@ export function causeOf(repoDir: string, recordDir: string, records: readonly De
     cause.changes = records
       .filter((r) => firstCarried(repoDir, [r.merge_commit, r.head].filter((s): s is string => typeof s === "string"), build, before))
       .sort((a, b) => (a.merged_at ?? "").localeCompare(b.merged_at ?? "") || a.change.localeCompare(b.change))
-      // the step a person can press to take it out of production, by the same rule as deliver.ts `pressable`
-      .map((r) => ({ change: r.change, title: titleOf(r.title), pr_url: r.pr_url, run_id: r.run_id, state: r.state, live_at: r.live_at, undo_step: r.steps.findLast((s) => undoOf(r, s.n) === "take_back_production")?.n ?? null }));
+      .map((r) => ({ change: r.change, title: titleOf(r.title), pr_url: r.pr_url, run_id: r.run_id, state: r.state, live_at: r.live_at, undo_step: pressable(r) }));
     const count = cause.changes.length;
     if (count === 1) evidence.push("It is the only change that build was the first to carry.");
     if (count > 1) evidence.push(`That build was the first to carry ${count} changes.`);

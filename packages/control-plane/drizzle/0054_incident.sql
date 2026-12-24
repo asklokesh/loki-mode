@@ -8,6 +8,8 @@ ALTER TABLE `signals` ADD `state` text;
 --> statement-breakpoint
 ALTER TABLE `signals` ADD `measure` text;
 --> statement-breakpoint
+ALTER TABLE `signals` ADD `last_at` text;
+--> statement-breakpoint
 ALTER TABLE `proposals` ADD `kind` text;
 --> statement-breakpoint
 ALTER TABLE `proposals` ADD `cause` text;

@@ -222,7 +222,8 @@ SOURCES["rule"] = {
     if (!words.length) return { error: "this source has no rule: give the words a line must hold" };
     const now = new Date().toISOString();
     const seen = new Map<string, Signal>();
-    for (const line of rawBody.split(/\r?\n/)) {
+    for (const whole of rawBody.split(/\r?\n/)) {
+      const line = whole.slice(0, 2000); // what the intake keeps of a text
       const lower = line.toLowerCase();
       const fold = words.every((w) => lower.includes(w)) ? groupKey(line) : "";
       if (!fold) continue;

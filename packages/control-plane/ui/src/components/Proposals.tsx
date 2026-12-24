@@ -103,26 +103,26 @@ const WELL: Record<string, string> = { well: "Well again", "not yet": "Not well 
 export function IncidentCard({ p, can, busy, said, onChoice, onReject, onWithdraw }: { p: Proposal; can: boolean; /** a press of this card is in flight */ busy?: IncidentChoice["id"] | null; said?: { say: string; bad: boolean } | null; onChoice: (c: IncidentChoice) => void; onReject: () => void; onWithdraw?: () => void }): ReactNode {
   const i = p.incident;
   if (!i) return null;
-  const well = WELL[i.well.state];
+  const well = i.well ? WELL[i.well.state] : undefined, evidence = i.cause?.evidence ?? [];
   return (
     <li className="lk-block" style={{ overflowWrap: "anywhere" }}>
       <strong>{p.title}</strong> <Tag>{stateName(p.state)}</Tag> {i.again ? <Tag>Came back</Tag> : null}
       <p>{i.story}</p>
       <div><strong>Most likely cause</strong></div>
-      <div>{i.cause.say}</div>
-      {i.cause.evidence.length ? <ul>{i.cause.evidence.map((e, n) => <li key={n}>{e}</li>)}</ul> : null}
-      {i.cause.changes.map((c) => <div key={c.change}>{c.pr_url.startsWith("https://") ? <a className="lk-link" href={c.pr_url} target="_blank" rel="noreferrer">{c.title}</a> : c.title}</div>)}
+      <div>{i.cause?.say ?? "Not known."}</div>
+      {evidence.length ? <ul>{evidence.map((e, n) => <li key={n}>{e}</li>)}</ul> : null}
+      {(i.cause?.changes ?? []).map((c) => <div key={c.change}>{c.pr_url?.startsWith("https://") ? <a className="lk-link" href={c.pr_url} target="_blank" rel="noreferrer">{c.title}</a> : c.title}</div>)}
       <Outcome p={p} />
-      {can ? i.choices.map((c) => (
+      {can ? (i.choices ?? []).map((c) => (
         <div key={c.id} className="lk-field">
           {c.instead ? <><div>{c.label}</div><div className="lk-f3 lk-sm">{c.instead}</div></> : <>
-            {c.path.startsWith("/v1/") ? <div><Button className="lk-tap" busy={busy === c.id} disabled={!!busy} onClick={() => onChoice(c)}>{c.label}</Button></div> : null}
+            {c.path?.startsWith("/v1/") ? <div><Button className="lk-tap" busy={busy === c.id} disabled={!!busy} onClick={() => onChoice(c)}>{c.label}</Button></div> : null}
             <div className="lk-f3 lk-sm">{c.does}</div>
           </>}
         </div>
       )) : null}
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.say}</Note> : null}
-      <div>{well ? <Tag tone={i.well.state === "well" ? "ok" : undefined}>{well}</Tag> : null} {i.well.say}</div>
+      <div>{well ? <Tag tone={i.well?.state === "well" ? "ok" : undefined}>{well}</Tag> : null} {i.well?.say}</div>
       {can ? <div className="lk-door">
         {p.state === "proposed" ? <Button disabled={!!busy} onClick={onReject}>This is not a problem</Button> : null}
         {p.state === "accepted" || p.state === "rejected" ? <Button disabled={!!busy} onClick={onWithdraw}>Take back</Button> : null}

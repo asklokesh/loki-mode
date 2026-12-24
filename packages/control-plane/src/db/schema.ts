@@ -1169,6 +1169,7 @@ export const signals = sqliteTable("signals", {
   release: text("release"),
   state: text("state"),
   measure: text("measure"),
+  lastAt: text("last_at"),
 }, (t) => [index("signals_proposal").on(t.proposalId), index("signals_org_key").on(t.orgId, t.key)]);
 export const proposals = sqliteTable("proposals", {
   id: text("id").primaryKey(),
