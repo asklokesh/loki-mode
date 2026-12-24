@@ -5,6 +5,12 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.85.3 - A failed test is told once, and never as no test at all
+
+### Fixed
+- A run whose test ran and failed no longer also lists "no tests ran" among what is left.
+- When the code host does not answer, a run asks it once for the repository's merged pull requests, not once in each stage.
+
 ## v13.85.2 - The Hub shows each person what they may see, and the last small Hub faults are gone
 
 ### Fixed
