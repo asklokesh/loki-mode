@@ -937,6 +937,11 @@ await leg("HUB retry carries: a Hub start's own options (provider, model, budget
   await put(t, "srcFar", "w-c9", { repo: "Other/Thing", verdict: "FAILED", task: "Tidy page 9", pr: PRU(9) }); setPr(t, PRU(9), "open");
   const c9 = await post(t, "/v1/runs/srcFar/w-c9/retry");
   eq([c9.status, c9.json.code, c9.json.pr_url, c9.json.error, spawned.length - s0], [409, "pull_request_open", PRU(9), "Start it again with the same words on the machine it ran on; it goes on with the open pull request.", 8], "a second pull request is never started");
+  // Plant: control.ts retry ignores the body's budget: the start carries the old 5 and the run stops on the same limit again.
+  await put(t, "srcCarry", "w-c10", { repo: "Acme/API", issue: "Acme/API#84", verdict: "FAILED", started: { max_cost_usd: 5 } });
+  const c10 = await post(t, "/v1/runs/srcCarry/w-c10/retry", { body: { budget: "12" } }), x10 = spawned.at(-1)!;
+  x10.exit();
+  eq([c10.status, x10.argv], [200, [BIN, "start", "Acme/API#84", "--provider", "claude", "--budget", "12"]], `a new limit in the body wins over the carried one ${c10.text.slice(0, 200)}`);
   t.close();
 });
 

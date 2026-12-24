@@ -716,7 +716,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       for (const h of await readAllowedHosts(ctx.repoDir)) { // before each stage, tail stages too: what a person allows or takes back holds from here
         if (toldHosts.has(h.host)) continue;
         toldHosts.add(h.host);
-        ctx.emit("network.allowed" as EventType, null, { host: h.host, by: h.by, until: h.until, grant: h.grant });
+        ctx.emit("network.allowed", null, { host: h.host, by: h.by, until: h.until, grant: h.grant });
       }
       if (!isTail && capReached()) markCap(todo[0] as StageName);
       if (capHit && !isTail) { jumped = true; continue; }

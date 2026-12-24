@@ -144,6 +144,8 @@ try {
   say(sent.length === 1 && JSON.stringify(sent[0]) === JSON.stringify(["/v1/grants", { actions: ["host.reach"], repos: ["acme/app"], targets: ["api.example.com"], until: press.until, why: "tests" }]), "the press sends the five fields and no second call", JSON.stringify(sent));
   const refused = await pressAllow(async (_m: string, path: string): Promise<unknown> => { if (path.endsWith("/resume")) throw new Error("Everything is stopped."); return {}; }, { ...press, then: "go_on" });
   say(refused === "Allowed until 2027-01-06. It was not started: Everything is stopped.", "a refused second call leaves the allowance and says both", refused);
+  const before = await pressAllow(async (): Promise<unknown> => ({ ok: true, note: "This host is already allowed for acme/app until 2026-12-30." }), { ...press, then: null });
+  say(before === "This host is already allowed for acme/app until 2026-12-30.", "a host that was allowed before is said with the end that stands", before);
   const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
   const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
   const view = (source: string, repo: string | null): string => renderToStaticMarkup(createElement(SafetyView, { error: null, source: SRC, run: RUN, onChanged: () => {}, x: { trace: { id: null, link: null }, agents: [], watch: [], trust: { state: "trusted", why: null, by: null, at: null }, network: { reached: [], refused: [{ host: "bad.example.net", count: 1 }], commands: 0, denied: 0, sessions: 1, log_sha256: null, source }, repo, paused: true, again: false } }));

@@ -1,12 +1,12 @@
 // The places a paused run was refused, each with the press that allows it and lets the run go on (Safety.tsx). Reads the safety answer
 // (GET /v1/runs/:source/:run/safety) for the repository; the list is the caller's when it holds it from the server's need. Draws nothing when none was refused.
 import { useEffect, useState } from "react";
-import { getRunSafety } from "../api";
-import { RefusedHosts, useHostGrants, type SafetyAnswer } from "./Safety";
+import { getRunSafety, type RunSafety } from "../api";
+import { RefusedHosts, useHostGrants } from "./Safety";
 import { Note } from "./Status";
 
 export function PausedPlaces({ source, run, places }: { source: string; run: string; /** from the server's need, when the caller has it */ places?: string[] }) {
-  const [read, setRead] = useState<SafetyAnswer | null>(null), [again, setAgain] = useState(0);
+  const [read, setRead] = useState<RunSafety | null>(null), [again, setAgain] = useState(0);
   useEffect(() => {
     let live = true;
     getRunSafety(source, run).then((x) => { if (live) setRead(x); }).catch(() => { if (live) setRead(null); });

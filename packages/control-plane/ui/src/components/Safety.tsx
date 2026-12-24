@@ -33,20 +33,17 @@ function Hosts({ title, rows, bytes }: { title: string; rows: { host: string; co
   );
 }
 
-/** What the safety answer also says for a host allowance, and a host row of GET /v1/grants?host_repo=. */
-export type SafetyAnswer = RunSafety & { repo?: string | null; paused?: boolean; again?: boolean };
-export type HostGrant = Grant & { why?: string | null };
 export type Then = "go_on" | "again" | null;
 type Send = (method: "POST", path: string, body: unknown) => Promise<unknown>;
 
 const day = (iso: string): string => iso.slice(0, 10);
-const liveGrant = (g: HostGrant, now = Date.now()): boolean => !g.taken_back_at && Date.parse(g.until) > now;
+const liveGrant = (g: Grant, now = Date.now()): boolean => !g.taken_back_at && Date.parse(g.until) > now;
 const ENDS = [{ value: "1", label: "Tomorrow" }, { value: "7", label: "In 7 days" }, { value: "30", label: "In 30 days" }, { value: "90", label: "In 90 days" }];
 
 /** One press: the allowance first, then what the button named. A refused second call leaves the allowance, and both are said. */
 export async function pressAllow(send: Send, p: { source: string; run: string; repo: string; host: string; then: Then; until: string; why: string }): Promise<string> {
-  await send("POST", "/v1/grants", { actions: ["host.reach"], repos: [p.repo], targets: [p.host], until: p.until, why: p.why });
-  const said = `Allowed until ${day(p.until)}.`;
+  const given = (await send("POST", "/v1/grants", { actions: ["host.reach"], repos: [p.repo], targets: [p.host], until: p.until, why: p.why })) as { grant?: Grant; /** it was allowed before: the row that stands, with its own end */ note?: string };
+  const said = given.note ?? `Allowed until ${day(given.grant?.until ?? p.until)}.`;
   if (!p.then) return said;
   try {
     await send("POST", `/v1/runs/${encodeURIComponent(p.source)}/${encodeURIComponent(p.run)}/${p.then === "go_on" ? "resume" : "retry"}`, {});
@@ -57,19 +54,19 @@ export async function pressAllow(send: Send, p: { source: string; run: string; r
 }
 
 /** The repository's host rows, read again when `tick` changes; an unread list is empty and leaves each button, which the server still checks. */
-export function useHostGrants(repo: string | null | undefined, tick: unknown): HostGrant[] {
-  const [rows, setRows] = useState<HostGrant[]>([]);
+export function useHostGrants(repo: string | null | undefined, tick: unknown): Grant[] {
+  const [rows, setRows] = useState<Grant[]>([]);
   useEffect(() => {
     if (!repo) { setRows([]); return; }
     let live = true;
-    get<{ grants: HostGrant[] }>(`/v1/grants?host_repo=${encodeURIComponent(repo)}`).then((r) => { if (live) setRows(r.grants ?? []); }).catch(() => { if (live) setRows([]); });
+    get<{ grants: Grant[] }>(`/v1/grants?host_repo=${encodeURIComponent(repo)}`).then((r) => { if (live) setRows(r.grants ?? []); }).catch(() => { if (live) setRows([]); });
     return () => { live = false; };
   }, [repo, tick]);
   return rows;
 }
 
 /** Beside one refused host: who allowed it, or the button, or what the press did. */
-function AllowHost({ source, run, repo, host, then, grant, onDone }: { source: string; run: string; repo: string; host: string; then: Then; grant: HostGrant | undefined; onDone: () => void }) {
+function AllowHost({ source, run, repo, host, then, grant, onDone }: { source: string; run: string; repo: string; host: string; then: Then; grant: Grant | undefined; onDone: () => void }) {
   const [open, setOpen] = useState(false), [days, setDays] = useState<string | null>(null), [why, setWhy] = useState("");
   const { busy, said, act } = useAct(onDone);
   if (said && !said.bad) return <Note tone="ok">{said.t}</Note>;
@@ -91,7 +88,7 @@ function AllowHost({ source, run, repo, host, then, grant, onDone }: { source: s
 }
 
 /** The refused hosts, each with its press. The name is an agent's choice: shown as text, in full. */
-export function RefusedHosts({ source, run, repo, rows, then, grants, onDone }: { source: string; run: string; repo: string | null | undefined; rows: { host: string; count?: number }[]; then: Then; grants: HostGrant[]; onDone: () => void }) {
+export function RefusedHosts({ source, run, repo, rows, then, grants, onDone }: { source: string; run: string; repo: string | null | undefined; rows: { host: string; count?: number }[]; then: Then; grants: Grant[]; onDone: () => void }) {
   return (
     <>
       <ul className="lk-text">{rows.map((r) => (
@@ -107,10 +104,10 @@ export function RefusedHosts({ source, run, repo, rows, then, grants, onDone }: 
 }
 
 /** What is allowed for the repository: the live rows with "Take back", then the newest five that ended or were taken back. */
-export function AllowedRows({ rows, onDone, now = Date.now() }: { rows: HostGrant[]; onDone: () => void; now?: number }) {
+export function AllowedRows({ rows, onDone, now = Date.now() }: { rows: Grant[]; onDone: () => void; now?: number }) {
   const { busy, said, act } = useAct(onDone);
   const live = rows.filter((g) => liveGrant(g, now)), over = rows.filter((g) => !liveGrant(g, now)).slice(0, 5);
-  const words = (g: HostGrant) => <><span className="lk-mono lk-long">{g.targets[0]}</span>, until {day(g.until)}, allowed by {g.given_by}: <span className="lk-long">{g.why ?? "no reason kept"}</span></>;
+  const words = (g: Grant) => <><span className="lk-mono lk-long">{g.targets[0]}</span>, until {day(g.until)}, allowed by {g.given_by}: <span className="lk-long">{g.why ?? "no reason kept"}</span></>;
   const back = (id: string): void => void act(async () => {
     await sendJson("POST", `/v1/grants/${encodeURIComponent(id)}/take-back`, {});
     return "Taken back. A stage that is running keeps it until it ends; the next one does not.";
@@ -166,7 +163,7 @@ function Withdrawn({ a }: { a: { withdrawn: string[]; used_by: string[] } }) {
   );
 }
 
-export interface SafetyViewProps { x: SafetyAnswer | null; error: string | null; source: string; run: string; onChanged: () => void }
+export interface SafetyViewProps { x: RunSafety | null; error: string | null; source: string; run: string; onChanged: () => void }
 /** Pure in its props. */
 export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps) {
   const grants = useHostGrants(x?.repo, x);

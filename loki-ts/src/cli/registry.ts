@@ -546,6 +546,8 @@ const ENTRY_STUB = codeOnly("Unproven with a real workspace. Shown by control-ui
 const hub = (part: string, state: FeatureState, behind: string, evidence: Evidence): FeatureSpec => ({ part, surface: "hub", state, behind, evidence });
 const feat = (part: string, behind: string, evidence: Evidence, state: FeatureState = "live"): FeatureSpec => ({ part, surface: "feature", state, behind, evidence });
 export const FEATURES: readonly FeatureSpec[] = [
+  feat("A person allows one host for one repository, with a reason and an end, and takes it back", "Allow beside a refused host on the run's page and on a paused run's card in the Hub; sessions in a container", codeOnly("unproven: stub legs only, not run yet; no real session has reached a host allowed this way")),
+  feat("A run that stopped on its cost limit, on the strongest model it was allowed or on a failed model session goes on from its card", "Start it again, with a new limit or a stronger model, in Needs you", codeOnly("unproven: stub legs only, not run yet; no real run was started again this way")),
   feat("A note a person agreed to is kept for the repository and said once to every session of a later run", "loki lessons approve; Yes, later runs may read it, in the Hub", codeOnly("unproven: stub legs only, not run yet; no real run has been told a note")),
   feat("Work a restart of the computer cut off goes on by itself", "the switch Go on after a restart, off until a person turns it on", codeOnly("unproven: stub legs only, not run yet; no computer was restarted")),
   feat("A run with no time or dollar cap waits while its model provider cannot be reached, then goes on in the same session", "on for the claude provider; a capped run ends as before", codeOnly("unproven: stub legs with a counting clock only, not run yet; no real connection was lost")),
@@ -924,7 +926,7 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_KUBE_TOKEN_FILE", type: "path", unset: "the service account's token file in the pod", desc: "The file the Kubernetes API token is read from.", group: "safety" },
   { name: "LOKI_KUBE_CA_FILE", type: "path", unset: "the service account's ca.crt in the pod", desc: "The certificate file that proves the Kubernetes API.", group: "safety" },
   { name: "LOKI_SANDBOX_IMAGE", type: "string", unset: "loki-mode:sandbox, built once for each version of Loki", desc: "The image those containers start from, when your project needs a tool that one does not have. Build it on loki-mode:sandbox.", group: "safety" },
-  { name: "LOKI_SANDBOX_ALLOW_HOSTS", type: "string", unset: "the model's endpoint and the package registries only", desc: "More hosts a session in a container may reach, separated by commas.", group: "safety" },
+  { name: "LOKI_SANDBOX_ALLOW_HOSTS", type: "string", unset: "the model's endpoint and the package registries only", desc: "More hosts a session in a container may reach, separated by commas. One host for one repository can also be allowed from the run's page in the Hub.", group: "safety" },
   { name: "LOKI_SANDBOX_MEMORY", type: "string", unset: "4g", desc: "Memory for each of those containers.", group: "safety" },
   { name: "LOKI_SANDBOX_CPUS", type: "string", unset: "2", desc: "CPUs for each of those containers.", group: "safety" },
   { name: "LOKI_SANDBOX_PIDS", type: "int", unset: "256", desc: "How many processes each of those containers may hold.", group: "safety" },
