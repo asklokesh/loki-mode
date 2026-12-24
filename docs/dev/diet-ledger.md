@@ -123,5 +123,6 @@ Files nobody calls:
 | `autonomy/lib/workspace_metrics.py` | 85 | kept | `docs/WORKSPACES.md` tells a person to run it. |
 | `autonomy/mobile-verify.sh` | 66 | kept | `docs/mobile-verify.md` tells a person to run it. |
 | `tools/token-guard.py` | 236 | kept | `docs/TOOLS.md` documents it as a command. |
-| `tools/cost-attribute.py` | 394 | kept | `docs/TOOLS.md` documents it as a command. |
-| `tools/run-replay.py` | 412 | kept | `docs/TOOLS.md` documents it as a command. |
+| `tools/cost-attribute.py` | 394 | deleted | `git grep -n cost-attribute` finds no line that runs it. |
+| `tools/run-replay.py` | 412 | deleted | `git grep -n run-replay` finds no line that runs it. |
+| `loki_get_doc_coverage` (MCP tool, in tools_project.ts) | 16 | deleted | Its manifest has no writer since `loki docs` was removed. |
