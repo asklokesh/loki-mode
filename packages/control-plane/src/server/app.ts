@@ -8,8 +8,8 @@ import { isPgUrl, openDb, storeLabel, type Db } from "../db/migrate.ts";
 import { runs } from "../db/schema.ts";
 import { ingest, strayRun } from "./ingest.ts";
 import { forgetFacts } from "./montrics_facts.ts";
-import { badAnswer, defaultAnswerDir, writeAnswer } from "./answer.ts";
-import { answersOf, askedOf, settle, unnamedAnswer } from "./answers.ts";
+import { badAnswer, defaultAnswerDir } from "./answer.ts";
+import { answersOf, askedOf, giveAnswer, unnamedAnswer } from "./answers.ts";
 import { fillRun, listRuns, recomputeLegacy, runDetail, runFilterQuery } from "./runs.ts";
 import { syncChanges } from "./changes.ts";
 import { actorLabel, anyToken, apiGuard, askedView, cameSecure, currentActor, hostGuard, tokenMatches, isLoopbackHost, openRoute, peerIsLoopback, phoneRoute, runInOrg } from "./auth.ts";
@@ -34,7 +34,7 @@ import { registerRoutes, type ServiceCtl } from "./routes/index.ts";
 import { numbersTick } from "./routes/numbers.ts";
 import { awayDoor, awayKeeps, awaySecure, cameAway, farHosts, type DoorSeams } from "./routes/door.ts";
 import { continueHere } from "./routes/control.ts";
-import { hubAnswerItem, hubWorkQueue, stopOf } from "./routes/queue.ts";
+import { hubWorkQueue, stopOf } from "./routes/queue.ts";
 
 const MAX_BODY = 1_000_000;
 
@@ -262,17 +262,13 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (bad) return c.json(bad.body, bad.status);
     // review 4 item 3: a scoped caller never replaces an answer nobody is written down for (the owner may, as before)
     if (scoped && unnamedAnswer(deps, at)) return c.json({ error: "this run already has an answer; it was not replaced", code: "answer_exists" }, 409);
-    // #1030: two people may answer one question; different answers wait until one is chosen
-    const got = settle(deps, at, typeof body?.choose === "number" ? { by: by.by, choose: body.choose } : { by: by.by, answer: typeof body?.answer === "string" ? body.answer : undefined, decide });
-    if ("status" in got) return c.json(got.body, got.status);
-    const r = writeAnswer(answerDir, source, run, got.go.answer, got.go.decide);
-    // HUB-QUEUE: a run whose folder is not here gets its answer as a queue item of kind answer: its repository's worker runs loki answer <run>
-    const q = r.status === 200 ? hubAnswerItem(sqlite, !!opts.queue, { source, run, originRepo: d.origin_repo ?? null, ...got.go, by: { ...by, by: got.go.by }, again: got.again }) : null;
-    // an answer from team chat has no resume button beside it, so a run whose folder is on this machine goes on at once
-    const on = r.status === 200 && q === null && by.from === "chat" ? await continueHere(sqlite, source, run, actor, c.req.url) : null;
-    const sent = q === null ? (on ? { resumed: on.ok, ...(on.ok ? {} : { resume_error: on.error }) } : {}) : "item_id" in q ? { queued: q } : { queued: null, queue_error: q.error, queue_code: q.code };
-    if (scoped && r.status === 200) { const { path: _path, ...rest } = r.body; return c.json({ ...rest, ...sent }, 200); }
-    return c.json(r.status === 200 ? { ...r.body, ...sent } : r.body, r.status);
+    const given = typeof body?.choose === "number" ? { by: by.by, choose: body.choose } : { by: by.by, answer: typeof body?.answer === "string" ? body.answer : undefined, decide };
+    const { status, body: out } = await giveAnswer(deps, at, given, by, { origin: d.origin_repo ?? null, queue: !!opts.queue, goOn: (s, r) => continueHere(sqlite, s, r, actor, c.req.url) });
+    if (scoped && status === 200) {
+      const { path: _path, ...rest } = out;
+      return c.json(rest, 200);
+    }
+    return c.json(out, status);
   });
   // Machine-touching actions exist ONLY on a loopback-bound server (otherwise they are never registered: 404).
   // Each request must also come from a loopback peer (the real socket address, not the spoofable Host header; unknown peer fails closed) and carry JSON (blocks cross-site form posts).

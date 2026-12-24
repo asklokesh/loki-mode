@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dropMember, getProvider, giveRole, removeProvider, setProvider } from "./people.ts";
 import { listCaps, setCap } from "./caps.ts";
-import { companyPlace, createCompany, endCompanyRoles, heldTo, holdTo, listCompanies, placeOrg, setCompanyMember, type CompanyPlace, type View } from "./company.ts";
+import { companyPlace, createCompany, endCompanyRoles, heldTo, holdTo, listCompanies, placeOrg, setCompanyMember, teamJoined, type CompanyPlace, type View } from "./company.ts";
 import { listEndpoints, setCheckerCount, setEndpoint } from "./endpoints.ts";
 import { getRetention, RETENTION_KINDS, setRetention } from "./prune.ts";
 import { actions, apiTokens, askThreads, audit, campaigns, changes, identities, memberships, orgs, projectRepos, projects, queueItems, runs, scorecards, teamMembers, teamRepos, teams, users } from "./schema.ts";
@@ -90,6 +90,7 @@ export function addTeamMember(db: Db, o: { orgId: string; teamId: string; userId
   if (!db.select().from(teams).where(and(eq(teams.orgId, o.orgId), eq(teams.id, o.teamId))).get()) fail(`no team ${o.orgId}/${o.teamId}`);
   if (!db.select().from(memberships).where(and(eq(memberships.orgId, o.orgId), eq(memberships.userId, o.userId))).get()) fail(`user ${o.userId} is not a member of ${o.orgId}`);
   db.insert(teamMembers).values(o).onConflictDoNothing().run();
+  teamJoined(db, o.orgId, o.teamId, o.userId, "command line");
 }
 
 export function createUser(db: Db, o: { id: string; email?: string; name?: string; at?: Date }): void {
