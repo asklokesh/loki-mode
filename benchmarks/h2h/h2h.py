@@ -907,9 +907,16 @@ def load_sequence(seq_id):
     return {"id": seq_id, "dir": d, "lang": meta["lang"], "steps": steps}
 
 
-def lesson_counts(repo):
-    """What Loki could learn from before a step: the repo's lessons file (util/pr_lessons.ts lessonsPath)."""
-    p = repo / ".loki" / "memory" / "semantic" / "pr-lessons.json"
+def lessons_file(repo, home):
+    """Where Loki keeps this repository's notes (util/pr_lessons.ts lessonsPath): in the repository's record or, with no record yet, in improve/
+    under the same HOME; an older Loki kept them in the checkout. One throwaway HOME serves one repository, so there is one file."""
+    kept = sorted((home / ".loki").glob("repos/**/improve/pr-lessons.json")) + sorted((home / ".loki" / "improve").glob("*/pr-lessons.json"))
+    return kept[0] if kept else repo / ".loki" / "memory" / "semantic" / "pr-lessons.json"
+
+
+def lesson_counts(repo, home):
+    """What Loki could learn from before a step: the repository's notes (lessons_file)."""
+    p = lessons_file(repo, home)
     try:
         data = json.loads(p.read_text())
     except (OSError, ValueError):
@@ -923,8 +930,8 @@ def lesson_counts(repo):
     }
 
 
-def run_lessons(repo):
-    p = repo / ".loki" / "memory" / "semantic" / "pr-lessons.json"
+def run_lessons(repo, home):
+    p = lessons_file(repo, home)
     try:
         data = json.loads(p.read_text())
     except (OSError, ValueError):
@@ -933,11 +940,11 @@ def run_lessons(repo):
     return [x for x in items if isinstance(x, dict) and x.get("kind") == "run"]
 
 
-def step_learning(repo, before_ids, run_id):
+def step_learning(repo, home, before_ids, run_id):
     """What one step taught and what it was told. `mistakes`: the recurring-class lessons this run added a
     sub-lesson to (its own mistakes, recorded in every arm); `repeats`: those whose class an earlier step in
     this repo had already made; `injected_*`: the run's lessons-injected.json (util/pr_lessons.ts lessonsForBrief)."""
-    mine = [l for l in run_lessons(repo) if l.get("category") in RECURRING
+    mine = [l for l in run_lessons(repo, home) if l.get("category") in RECURRING
             and any((s or {}).get("run_id") == run_id for s in l.get("subs") or [])] if run_id else []
     inj = {}
     if run_id:
@@ -989,13 +996,13 @@ def run_sequence(config, seq, rep, work, timeout_s, keep_dir, laps=1):
         base = git(repo, "rev-parse", "HEAD").strip()
         rec = {"config": config, "sequence": seq["id"], "step": i, "task": st["task_id"], "lang": seq["lang"], "rep": rep,
                "lap": lap, "run_index": (lap - 1) * nsteps + i,
-               "lessons_before": lesson_counts(repo),
+               "lessons_before": lesson_counts(repo, home),
                # Any step's hidden test file already in the repo when this step starts (must stay empty).
                "stale_hidden": sorted(dest for other in seq["steps"] for dest in other["hidden"].values() if (repo / dest).exists())}
         if i == 1:
             rec["lap_start_clean"] = git(repo, "rev-parse", "HEAD^{tree}").strip() == git(repo, "rev-parse", f"{base0}^{{tree}}").strip()
         before = loki_branches(repo)
-        before_ids = {l["id"] for l in run_lessons(repo) if l.get("category") in RECURRING and (l.get("seen") or 0) > 0}
+        before_ids = {l["id"] for l in run_lessons(repo, home) if l.get("category") in RECURRING and (l.get("seen") or 0) > 0}
         if config == "oracle":
             apply_oracle(st, repo)
             rc, secs, timed_out = 0, 0.0, False
@@ -1011,7 +1018,7 @@ def run_sequence(config, seq, rep, work, timeout_s, keep_dir, laps=1):
             m = loki_metrics(repo)
             m["loki_outcome"] = LOKI_EXIT.get(rc, "OTHER")
             m["loki_tail"] = tail_text(d / f"step{i}.out", 800)
-            m.update(step_learning(repo, before_ids, m.get("run_id")))
+            m.update(step_learning(repo, home, before_ids, m.get("run_id")))
         elif config.startswith("raw"):
             m = raw_metrics(d / f"step{i}.out")
         else:

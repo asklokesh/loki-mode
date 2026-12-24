@@ -528,7 +528,7 @@ r = Path(tempfile.mkdtemp(dir=sys.argv[1]))
 (r / ".loki/memory/semantic/pr-lessons.json").write_text(json.dumps({"version": 2, "lessons": [
     {"kind": "run"}, {"kind": "receipt", "example": {"files": []}, "justified_by": {"verdict": "VERIFIED"}},
     {"kind": "receipt", "example": {"files": []}, "justified_by": {"verdict": "NOT_PROVEN"}}, {"kind": "receipt"}]}))
-print("counts", h2h.lesson_counts(r))
+print("counts", h2h.lesson_counts(r, r / "no-home"))
 g = lambda *a: subprocess.run(["git", "-C", str(r), *a], capture_output=True, text=True, check=True).stdout.strip()
 g("init", "-q", "-b", "main"); g("config", "user.email", "t@example.invalid"); g("config", "user.name", "t")
 (r / "a").write_text("1"); g("add", "a"); g("commit", "-q", "-m", "base"); base = g("rev-parse", "HEAD")
@@ -554,7 +554,7 @@ sub = lambda rid: {"run_id": rid, "text": "x", "files": [], "at": "t"}
     {"id": "run-a", "kind": "run", "category": "check-failed", "seen": 2, "subs": [sub("e10-a"), sub("e10-b")]},
     {"id": "run-n", "kind": "run", "category": "edited-existing-test", "seen": 1, "subs": [sub("e10-b")]},
     {"id": "run-t", "kind": "run", "category": "stage-time-limit", "seen": 2, "subs": [sub("e10-a"), sub("e10-b")]}]}))
-sl = h2h.step_learning(r, {"run-a", "run-t"}, "e10-b")
+sl = h2h.step_learning(r, r / "no-home", {"run-a", "run-t"}, "e10-b")
 print("learning", sl["mistakes"], sl["repeats"], sl["injected_run_bytes"], sl["injected_ids"])
 ' "$T")"
 has "lessons: run, receipt and VERIFIED worked-example counts" "$learn_out" "counts {'run': 1, 'receipt': 3, 'worked_example': 1}"
