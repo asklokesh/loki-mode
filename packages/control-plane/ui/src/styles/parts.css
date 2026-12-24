@@ -8,6 +8,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-base,.lk-base *,.lk-base *::before,.lk-base *::after,[class^="lk-"],[class*=" lk-"]{box-sizing:border-box}
 :where(.lk-base) :is(h1,h2,h3,p,ul,dl,dd,figure){margin:0;padding:0}
 :where(.lk-base) ul{list-style:none}
+.lk-road{margin:0;padding:0;list-style:none}
 :where(.lk-base) a{color:var(--ac);text-decoration:none}
 :where(.lk-base) a:hover{text-decoration:underline}
 :where(.lk-base) :where(p,li,dd,summary,.lk-note) a:not([class]),.lk-base :is(a,p button).lk-link{text-decoration:underline}

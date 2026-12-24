@@ -7,7 +7,7 @@ import { readableRuns, UNREADABLE, WHY_UNREADABLE } from "../db/unreadable.ts";
 import { events, prState, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
 import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, textOnlyPlain, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
-import { diffStatFor, mergeFor, readRunJson, runDirFor, runJsonState } from "./diffstat.ts";
+import { diffStatFor, diffStatSoon, mergeFor, readRunJson, runDirFor, runJsonState } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { pubkeysFromEnv, readResult, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
 import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
@@ -283,14 +283,14 @@ export function holdingItems(plain: readonly PlainHold[], dlItems: readonly Disp
   for (const i of dlItems) if (!seen.has(i.raw)) { seen.add(i.raw); items.push({ id: holdItemId(i.raw), kind: i.kind, plain: i.what, file: i.file, raw: i.raw, ...(i.advice ? { advice: i.advice } : {}) }); }
   return items;
 }
-const withLive = (db: Db, r: typeof runs.$inferSelect) => {
+const withLive = (db: Db, r: typeof runs.$inferSelect, stat = diffStatFor) => {
   const intake = intakeData(db, r.sourceId, r.runId), full = fullTitleOf(intake), title = titleOf(intake);
   // Whether the pull request is a draft is what GitHub said when the Hub last read it; the run's own copy (as the pr step opened it) is only the answer until then.
   // pr_state is what the run's page says about its pull request; null until GitHub was read, so no page asks another route (which only this machine may) for it.
   const read = r.prUrl ? db.select().from(prState).where(eq(prState.prUrl, r.prUrl)).get() : undefined;
   const p = { ...parseRun(r), ...(read?.draft === null || read === undefined ? {} : { pr_draft: read.draft === 1 }), pr_state: read ? { state: read.state, merged_at: read.mergedAt, checked_at: read.checkedAt } : null, title, ...(full && full !== title && intake?.["source"] !== "text" ? { title_full: full } : {}) }; // CLEAN-TITLE: a text run's heading is its title; the request itself is under it (runDetail asked)
   // A finished run's events carry no diff; its receipt's base and head give one (git numstat, null when unmeasurable).
-  return r.endedAt ? { ...p, current_stage: null, files_touched: [] as string[], diff_stat: diffStatFor(db, r.sourceId, r.runId), ...displayFor(db, r.sourceId, r.runId, p.effective_verdict ?? null) } : { ...p, ...liveInfo(loadEvents(db, r.sourceId, r.runId)), diff_stat: null, display_label: null, display_reason: null, holds: null };
+  return r.endedAt ? { ...p, current_stage: null, files_touched: [] as string[], diff_stat: stat(db, r.sourceId, r.runId), ...displayFor(db, r.sourceId, r.runId, p.effective_verdict ?? null) } : { ...p, ...liveInfo(loadEvents(db, r.sourceId, r.runId)), diff_stat: null, display_label: null, display_reason: null, holds: null };
 };
 
 /** Live view of one run from its events so far: current stage, files touched. Elapsed is computed per request. */
@@ -369,7 +369,7 @@ export function listRuns(db: Db, q: ListQuery) {
   );
   const total = db.select({ n: sql<number>`count(*)` }).from(runs).where(where).get()?.n ?? 0;
   const rows = db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.runId)).limit(limit).offset(offset).all();
-  return { runs: rows.map((r) => withLive(db, r)), total, next_cursor: offset + rows.length < total ? String(offset + rows.length) : null };
+  return { runs: rows.map((r) => withLive(db, r, diffStatSoon)), total, next_cursor: offset + rows.length < total ? String(offset + rows.length) : null };
 }
 
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]|\[\d{1,3}(?:;\d{1,3})*m/g;

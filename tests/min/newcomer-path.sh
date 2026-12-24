@@ -66,6 +66,8 @@
 #   First label (#923): on a machine that never ran Loki, doctor and the run say how long it has been, the run that gives the first label says the total, and
 #              nothing is printed after it, in CI, or on a machine that ran Loki before. docs/QUICKSTART.md gives the four commands.
 #   30. util/first_label.ts open(): drop the USED check: the upgraded-machine check fails.
+#   31. util/first_label.ts roadNext: swap the git and model checks: the one-next-step check fails.
+#   32. util/first_label.ts firstFix: change the regex: the first-thing-to-fix check fails.
 # No network, no model, no real key: the fake key never leaves the machine (stubs answer every call).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -678,8 +680,25 @@ out.push(f.firstRunStep("doctor", "Z", { env: { HOME: home() }, root: T, now: t0
 console.log(out.join("|"));' "$ROOT" "$T" 2>&1)"
 [ "$FL" = "First run: 1 min 35 s since the install. Next: x|First run: 2 min 10 s since the install. Y.||First label: TESTED, 9 min 12 s after the install.|||TESTED,552,2|||First run: 0 s since your first Loki command. Z" ] \
     && ok "first label: each step says the time so far, the first label says the total and only once; nothing in CI or on a machine that ran Loki before" || bad "first label: $FL"
+RD="$(bun -e '
+const f = await import(process.argv[1] + "/loki-ts/src/util/first_label.ts");
+const ok = { git: true, model: "ok", host: "ok", inRepo: true, hub: null };
+const out = [{ ...ok, git: false, model: "no" }, { ...ok, model: "no", host: "no" }, { ...ok, host: "no" }, ok, { ...ok, model: "unknown", host: "none" }].map((x) => { const n = f.roadNext(x); return `${n.say} ${n.run}`; });
+out.push(f.firstFix("2 things to fix before this run can start:\n  1. A\n  2. B"), f.firstFix("A"));
+process.env.CI = "true";
+const all = "2 things to fix before this run can start:\n  1. A\n  2. B";
+out.push(String(f.refusalText(all) === all));
+console.log(out.join("|"));' "$ROOT" 2>&1)"
+[ "$RD" = "Git is missing. Install Git, then check again: loki doctor|The model is not signed in. Sign in: claude auth login|Pull requests need gh, the code host's command line tool. Install it, then check again: loki doctor|Open the Hub: loki dashboard|Open the Hub: loki dashboard|Do this first: A
+and 1 more after this. Loki names the next one when you start again.|A|true" ] \
+    && ok "first label: one next step in order, and a refused start names the first thing to fix" || bad "first label: next step: $RD"
+grep -q 'things to fix before this run can start:' "$ROOT/loki-ts/src/engine10/preflight.ts" && ok "first label: preflight still says the sentence firstFix reads" || bad "preflight no longer says 'things to fix before this run can start:'"
+! grep -q 'loki tour --live\|Do the fixes above' "$ROOT/loki-ts/src/cli.ts" && ok "first label: doctor's two old roads are gone" || bad "cli.ts still holds an old doctor next line"
 flh="$T/fl-doctor"; mkdir -p "$flh"; fl_out="$(cd "$T" && env -u CI HOME="$flh" bun "$ROOT/loki-ts/src/cli.ts" doctor 2>/dev/null | tail -1)"
 case "$fl_out" in "First run: "*" since your first Loki command. "*) ok "first label: loki doctor on a new machine ends with the time so far and what is next" ;; *) bad "first label: doctor ended with: $fl_out" ;; esac
+has_not "first label: the welcome names one next step" "$(sed -n '/^cmd_welcome_terminal() {/,/^}/p' "$ROOT/autonomy/loki")" "loki quickstart"
+has_not "first label: doctor's last line names no tour" "$fl_out" "loki tour"
+has_not "first label: doctor's last line asks for no issue number" "$fl_out" "owner/repo#N"
 grep -q "loki doctor --fix" "$ROOT/docs/QUICKSTART.md" && grep -q "loki tour --live" "$ROOT/docs/QUICKSTART.md" && grep -q "first label in 15 minutes" "$ROOT/docs/QUICKSTART.md" && ok "first label: docs/QUICKSTART.md gives the path" || bad "first label: the path is not in docs/QUICKSTART.md"
 
 finish

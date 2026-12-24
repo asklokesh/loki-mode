@@ -8,8 +8,8 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 
 - KEEP: 12
 - HIDE: 54
-- FOLD: 46
-- REMOVED: 47
+- FOLD: 42
+- REMOVED: 51
 - Total rows: 159
 - Registry paths (commands and nested subcommands): 382
 
@@ -71,7 +71,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | init | autonomy/loki | REMOVED |  | Templates predate v10 | Use: loki "<idea>" in an empty folder |
 | template | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki start "<one-line goal>" |
 | verify | loki-ts/src/cli.ts | KEEP | test suite | One command: the change in this folder, or the signed receipt of a run |  |
-| keys | autonomy/loki | FOLD | code only | Receipt signing | loki receipt key |
+| keys | loki-ts/src/cli.ts | FOLD | code only | Receipt signing | loki receipt key |
 | review | autonomy/loki | HIDE | code only | Gates are legacy-shaped |  |
 | dashboard | autonomy/loki | FOLD | code only | Overlaps Control Plane | loki control open |
 | config | autonomy/loki | KEEP | code only | Mixed legacy keys |  |
@@ -90,7 +90,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | github | autonomy/loki | HIDE | code only | Integration |  |
 | issue | autonomy/loki | REMOVED |  | Issue-mode | Use: loki start owner/repo#N |
 | ci | autonomy/loki | HIDE | code only | Engine-neutral |  |
-| modernize | bun route, bash fallthrough | HIDE | code only | transform/cli.ts; heal and migrate stay bash commands |  |
+| modernize | bun route, bash fallthrough | HIDE | code only | transform/cli.ts; heal stays a bash command; migrate was removed |  |
 | share | autonomy/loki | FOLD | code only | Engine-neutral | loki receipt share |
 | assets | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki chat |
 | export | autonomy/loki | FOLD | code only | Duplicates report export | loki verify <run> --sarif |
@@ -120,7 +120,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | telemetry | autonomy/loki | HIDE | code only | Privacy surface; no config key replaces it yet |  |
 | otel | autonomy/loki | HIDE | code only | Alias of telemetry |  |
 | explain | autonomy/loki | REMOVED |  | Knowledge | Use: loki chat |
-| docs | autonomy/loki | FOLD | code only | Core | loki help |
+| docs | autonomy/loki | REMOVED |  | Removed | Use: loki wiki generate, or loki start "write the docs for <path>" |
 | test | autonomy/loki | REMOVED |  | Removed | It wrote test stubs for the removed legacy loop; use: loki start "add tests for <path>" |
 | voice | autonomy/loki | REMOVED |  | Experimental | Use: loki start |
 | own | autonomy/loki | FOLD | code only | Legacy handoff | loki chat |
@@ -155,19 +155,19 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | trigger | autonomy/loki | HIDE | code only | Event automation server (FR03 extends it) |  |
 | failover | autonomy/loki | REMOVED |  | Removed | It configured the removed legacy loop; use: loki start "<goal>" |
 | reset | autonomy/loki | REMOVED |  | Legacy engine | It drove the removed legacy loop; use: loki start "<goal>" |
-| merge | autonomy/loki | HIDE | code only | Control Plane merge list and run |  |
-| journeys | autonomy/loki | HIDE | code only | What a change must keep working before it merges without a reviewer |  |
-| deliver | autonomy/loki | HIDE | code only | Delivery under journeys a person confirmed |  |
+| merge | autonomy/loki | HIDE | code only | Control Plane merge list and run; policy is answered by Bun |  |
+| journeys | loki-ts/src/cli.ts | HIDE | code only | What a change must keep working before it merges without a reviewer |  |
+| deliver | loki-ts/src/cli.ts | HIDE | code only | Delivery under journeys a person confirmed |  |
 | policy | autonomy/loki | HIDE | code only | Enterprise policy engine (src/policies/check.js) |  |
 | heal | autonomy/loki | HIDE | code only | Referenced by docs; no engine10 consumer verified |  |
-| migrate | autonomy/loki | FOLD | code only | Superseded by modernize | loki "modernize <what> to <target>" |
+| migrate | autonomy/loki | REMOVED |  | Superseded by modernize | Use: loki modernize <repo> --to "<target>" |
 | dogfood | autonomy/loki | REMOVED |  | Legacy engine | It drove the removed legacy loop; use: loki start "<goal>" |
 | steer | autonomy/loki | FOLD | code only | Session control | loki chat --attach |
 | outcomes | autonomy/loki | HIDE | code only | The local ledger is replaced by report scorecard |  |
 | worktree | autonomy/loki | REMOVED |  | Legacy parallel mode | It drove the removed legacy loop; use: loki start "<goal>" |
 | wt | autonomy/loki | REMOVED |  | Alias of worktree |  |
-| checkpoint | autonomy/loki | FOLD | code only | Legacy engine | loki undo |
-| cp | autonomy/loki | FOLD | code only | Alias of checkpoint |  |
+| checkpoint | autonomy/loki | REMOVED |  | Legacy engine | Use: loki rollback list, then loki rollback to <id>. To undo a run: loki undo <run-id> --plan |
+| cp | autonomy/loki | REMOVED |  | Alias of checkpoint |  |
 | analyze | autonomy/loki | REMOVED |  | Legacy analyze flow | Use: loki start "<goal>" |
 | demo | autonomy/loki | FOLD | code only | Legacy engine demo | loki start outside a repo |
 | run | autonomy/loki | FOLD | code only | Alias; use start | loki start |
@@ -188,7 +188,6 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 - context: 5
 - cost: 7
 - deploy: 1
-- docs: 4
 - enterprise: 2
 - explain: 5
 - export: 7
@@ -199,7 +198,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 - magic: 12
 - memory: 7
 - metrics: 7
-- modernize: 3
+- modernize: 2
 - next: 1
 - notify: 6
 - onboard: 5

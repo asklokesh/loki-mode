@@ -1032,6 +1032,14 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const fixIt = { id: "start_again", label: "Have Loki fix these 3", primary: true, method: "POST", path: `${base}/retry`, body: {}, ask: [], confirm: null, instead: null }, again = page("overview", { pr_url: "https://github.com/asklokesh/FireLater/pull/120", pr_draft: true }, { result: { ...result, lines: { ...result.lines, command: "loki start asklokesh/FireLater#102", can_rerun: true }, actions: [fixIt] } });
     eq([...again.matchAll(/class="lk-btn lk-main"[^>]*>([^<]+)</g)].map((m) => m[1]), ["Have Loki fix these 3"], "with a pull request the fix is the one primary action");
     eq([model.nextAction({ canPublish: true, canFix: true, findings: 2, holding: 2, canReady: false }), model.nextAction({ canPublish: false, canFix: true, findings: 0, holding: 1, canReady: false }), model.nextAction({ canPublish: false, canFix: true, findings: 0, holding: 1, canReady: true }), model.nextAction({ canPublish: false, canFix: true, findings: 0, holding: 0, canReady: false })], ["publish", "check", "ready", null], "the order");
+    eq([model.notOpenedDo(null, { canPublish: true, gone: false }), model.notOpenedDo("gh auth failed", { canPublish: true, gone: false }), model.notOpenedDo("push failed", { canPublish: false, gone: false }), model.notOpenedDo("x", { canPublish: true, gone: true })], ["Press Open the pull request.", "Sign in to GitHub on this machine with gh auth login, then press Open the pull request.", "", "The branch is not on this computer, so start the work again from New work."], "one press, or nothing");
+    const goneSaid = "This Hub no longer knows the repository of this run, so it cannot start it again. Add the repository again under Repositories, or start the task from New work";
+    eq([goneSaid, "This task ran in Loki's own copy of the repository, and this computer has no other folder of it. Start the task again from New work", "Review and merge the pull request"].map(model.isGoneNext), [true, true, false], "the gone sentences");
+    const goneRun = ["overview", "open"].map((s) => page(s, {}, { result: { ...result, actions: [], lines: { ...result.lines, next: goneSaid, command: null, can_rerun: false } } }));
+    if (goneRun.some((h) => h.includes("Not now.") || h.includes(">Start it again</button>")) || !goneRun[0]!.includes(goneSaid)) throw new Error("a run nobody can start again still promises a start");
+    // Plant: WorkDetail.tsx without the files check: a run that changed nothing is told its branch is missing and to start again.
+    const away = (files: object[]) => page("overview", { pr_url: null, diff_stat: { base: "a".repeat(40), head: "b".repeat(40), files, added: 1, removed: 0 } }, { caps: { act: true, queue: false, repo_local: false, start: true, start_who: null } }).includes("The branch is not on this computer");
+    eq([away([{ path: "a.ts", added: 1, removed: 0 }]), away([])], [true, false], "only a run with a change speaks of its branch");
     const failed = page("overview", { verdict: "FAILED", effective_verdict: "FAILED", display_label: "FAILED" });
     if (!/<button type="button" class="lk-btn[^"]*" aria-disabled="true" title="Loki opens a pull request only for work labelled[^"]*"[^>]*>Open the pull request<\/button>/.test(failed)) throw new Error("a FAILED run's Open the pull request is not off with its reason");
   });
@@ -1054,8 +1062,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   };
   const failing = "reviewer finding still open after the fix: DEFECT: The save button does nothing.";
   const failedWords = await words("e10-words-failed", { verdict: "FAILED", not_proven: ["a check fails: settings.test.ts"] }), openWords = await words("e10-words-open", { verdict: "NOT_PROVEN", not_proven: [failing], pr_url: "https://github.com/acme/api/pull/9", pr_draft: true });
-  await leg("W2 a failed run from a brief has a next step: Start it again, from the recorded task", () => {
-    ok0(/<button type="button" class="lk-btn lk-main"[^>]*>Start it again<\/button>/.test(failedWords.html), `no Start it again on a brief: ${JSON.stringify(failedWords.res.actions)}`); ok0(/<h2>What to do now<\/h2><p>Start it again with the same words/.test(failedWords.html), `the next step: ${failedWords.res.lines?.next}`);
+  await leg("W2 a failed run from a brief whose repository this Hub does not know names what can work, not a start", () => {
+    ok0(/<button type="button" class="lk-btn lk-main"[^>]*>Start it again<\/button>/.test(failedWords.html), `no Start it again on a brief: ${JSON.stringify(failedWords.res.actions)}`); ok0(/<h2>What to do now<\/h2><p>This Hub no longer knows the repository of this run[^<]*start the task from New work/.test(failedWords.html), `the next step: ${failedWords.res.lines?.next}`);
   });
   await leg("W2b a brief whose pull request is open whose record this Hub does not hold is not offered Start it again; Review the pull request and the one sentence of what a start does stand in its place", () => {
     ok0(!/>(Start it again|Have Loki fix [^<]*)</.test(openWords.html.replace(/<button[^>]* (aria-)?disabled="[^>]*>[^<]*<\/button>/g, "")), "a start on an open draft"); ok0(openWords.res.actions.every((a: { id: string }) => a.id !== "start_again") && openWords.res.lines.can_rerun === false, `the server offers a start: ${JSON.stringify(openWords.res.actions)}`);
@@ -2156,16 +2164,19 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     };
     const snap = async (p: { screenshot: (o: unknown) => Promise<unknown> }, name: string): Promise<void> => { if (shots) { mkdirSync(shots, { recursive: true }); await p.screenshot({ path: join(shots, `${name}.png`) }); } };
     try {
-      await leg("frame D1b: the real empty Hub, opened in a browser, lists no repository, shows no error and no tile, and offers the start box with Get started under it", async () => {
+      await leg("frame D1b: the real empty Hub, opened in a browser, lists no repository, shows no error and no tile, and leads step by step: the first open step is the one to do, and the start box stands in its own step", async () => {
         const worn = process.env.HOME; process.env.HOME = join(box, "new-person"); // no record either
         try {
-        const p = await open(`${E}#needs`, 1280, "light", "[data-testid=startbox] textarea");
+        const p = await open(`${E}#needs`, 1280, "light", ".lk-page ol > li.lk-sect");
         await p.waitForSelector("text=A check on your pull requests");
-        const got = await p.evaluate(() => ({ err: document.querySelectorAll(".lk-note.lk-bad").length, tiles: document.querySelectorAll("[data-testid=tile]").length, badge: document.querySelectorAll(".nav .n").length, focus: !!document.activeElement?.closest("[data-testid=startbox]"), steps: document.querySelectorAll(".lk-page ol > li.lk-sect").length, done: [...document.querySelectorAll(".lk-page ol > li.lk-sect")].filter((x) => x.textContent!.includes("Done")).length,
+        const field = "[data-testid=startbox] textarea";
+        if (!(await p.$(field))) await p.click("text=Say what to build or fix"); // a computer that misses something keeps its first step open
+        await p.waitForSelector(field);
+        const got = await p.evaluate(() => ({ err: document.querySelectorAll(".lk-note.lk-bad").length, tiles: document.querySelectorAll("[data-testid=tile]").length, badge: document.querySelectorAll(".nav .n").length, boxes: document.querySelectorAll("[data-testid=startbox]").length, steps: document.querySelectorAll(".lk-page ol > li.lk-sect").length, done: [...document.querySelectorAll(".lk-page ol > li.lk-sect")].filter((x) => x.textContent!.includes("Done")).length,
           press: [...document.querySelectorAll<HTMLElement>(".lk-page button, .lk-page a")].map((x) => x.innerText.trim()) }));
-        eq([got.err, got.tiles, got.badge, got.focus, got.steps], [0, 0, 0, true, 4], "needs: the start box is ready to type in, with the four steps under it");
-        eq([got.press.indexOf("Start") >= 0 && got.press.indexOf("Start") < got.press.indexOf("Set it up"), got.press.includes("Set it up"), got.press.includes("How to add a runner")], [true, true, true], "the start first, then the check and the runner among the steps");
-        ok(got.done < 4, "a new Hub has steps left");
+        eq([got.err, got.tiles, got.badge, got.boxes, got.steps], [0, 0, 0, 1, 6], "needs: six steps, with the start box once, in its own step");
+        eq([got.press.indexOf("Start") >= 0 && got.press.indexOf("Start") < got.press.indexOf("Set it up"), got.press.includes("Set it up"), got.press.includes("How to add a runner")], [true, true, false], "the start first, then the check; the runner only when all six are done");
+        ok(got.done < 6, "a new Hub has steps left");
         await p.goto(`${E}#repos`); await p.waitForSelector("text=No repository yet");
         eq(await p.evaluate(() => [document.querySelectorAll('.lk-page a[href^="#repo/"]').length, document.querySelectorAll("tr[data-row]").length, document.querySelectorAll(".lk-note.lk-bad").length]), [0, 0, 0], "repositories: none, in one sentence");
         await p.close();

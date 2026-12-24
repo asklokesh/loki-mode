@@ -900,7 +900,7 @@ LN="$(lean help.new 0 docs user-source | pair)|$(lean help.new 0 docs | pair)|$(
 [ "$LN" = "--setting-sources user|--setting-sources project|--setting-sources project|none" ] \
     && ok "#668 lean: user-source gives user, no argument keeps project, the knob gives project, an old CLI gives no pair" || bad "#668 lean gave: $LN"
 
-# --- loki_child_call_argv (claude-flags.sh) and its Python entry claude_child_call: grill, loki docs, the wiki and magic route their child claude
+# --- loki_child_call_argv (claude-flags.sh) and its Python entry claude_child_call: grill, the wiki and magic route their child claude
 # calls through it (edit, chat and the quickstart classifier use _loki_user_source_for) (written 2026-12-11, not yet run in this suite). Each gives the user source only and the repository's CLAUDE.md
 # text at the front of the prompt, with the prompt's own text (trailing newlines included) kept after it. Plant: drop the loki_prepend_instructions
 # line from loki_child_call_argv (both cells lose instr=1).

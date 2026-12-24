@@ -119,8 +119,30 @@ export function diffStatFor(db: Db, source: string, run: string): DiffStat | nul
     const files = parseNumstat(out);
     const stat: DiffStat = { base, head, files, added: files.reduce((n, f) => n + (f.added ?? 0), 0), removed: files.reduce((n, f) => n + (f.removed ?? 0), 0), source: "git" };
     cache.set(failKey, stat);
+    ranges.set(key, stat);
     return stat;
   } catch { failed.set(failKey, Date.now()); return null; }
+}
+
+const ranges = new Map<string, DiffStat>(); // the last counts of each run, whatever its range
+const later: { db: Db; source: string; run: string }[] = [];
+const waiting = new Set<string>();
+function measureNext(): void {
+  const next = later.shift();
+  if (!next) return;
+  try { diffStatFor(next.db, next.source, next.run); } catch { /* the store was closed: nobody asks for it any more */ }
+  waiting.delete(`${next.source}/${next.run}`);
+  setTimeout(measureNext, 20).unref();
+}
+/** For a list of runs: the counts when they are known, else null, and they are measured after the answer, one run at a time, so the next reading has them.
+ *  Measuring a hundred runs inside one answer held every page of the Hub for seconds after a restart. */
+export function diffStatSoon(db: Db, source: string, run: string): DiffStat | null {
+  const key = `${source}/${run}`, hit = ranges.get(key);
+  if (waiting.has(key)) return hit ?? null;
+  // a run that went on under the same id has a new range, so a known count is shown at once and measured again behind the answer
+  waiting.add(key);
+  if (later.push({ db, source, run }) === 1) setTimeout(measureNext, 20).unref();
+  return hit ?? null;
 }
 
 /** Whether the run's branch merges into its target (lane F1's branch_merges fact): the run directory's merge-state.json first (the latest), else the

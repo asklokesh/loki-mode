@@ -5,6 +5,8 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import type { Context } from "hono";
+import type { Expected } from "../../../../../loki-ts/src/measures/expected.ts";
+import type { FixGroup } from "../../../../../loki-ts/src/supply/findings.ts";
 import { pickForTake, sortBacklog, type Group, type Sorted, type SweepItem } from "../../../../../loki-ts/src/features/backlog_sweep.ts";
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
 import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
@@ -21,6 +23,7 @@ import { defaultGh, resolveRepo, type GhRunner } from "../repos.ts";
 import { resultLines } from "../result_lines.ts";
 import { stoppedFor } from "../stopper.ts";
 import { expectedFor } from "./expected.ts";
+import { holeRows } from "./holes.ts";
 import { syncWork } from "../work_index.ts";
 import type { RouteCtx } from "./index.ts";
 import { wroteOf } from "./needs.ts";
@@ -33,6 +36,8 @@ const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const JQ = '{n: length, items: [.[] | select(.pull_request | not) | {number, title, body: ((.body // "")[0:20000]), labels: [.labels[].name], by: .author_association}]}';
 const UNREAD = "The code host could not be read.";
 const OUTSIDE_PREFIX = "written by someone outside";
+const NOT_SORTED = "The open issues of this repository have not been sorted.";
+const SORT_OFF = "Sorting the backlog is off. An administrator turns it on in Settings.";
 const TICK_MS = 60_000, FIRST_PAUSE_MS = 60_000, LONGEST_PAUSE_MS = 3_600_000;
 /** A program is not a member: a comment made by an app or a bot account is marked, whoever it speaks for. */
 const COMMENT_JQ = '[.[] | {id, bot: (.user.type == "Bot" or .performed_via_github_app != null), url: .html_url, body: ((.body // "")[0:4000]), by: .author_association, login: .user.login, at: .created_at}]';
@@ -54,6 +59,72 @@ const today = (at: Date = new Date()): string => at.toLocaleDateString("sv-SE");
 const groupsOf = (v: unknown): Group[] | null => (Array.isArray(v) && v.length > 0 && v.every((g) => GROUPS.some(([k]) => k === g)) ? (v as Group[]) : null);
 type Read = { n: number; items: { number: number; title: string; body: string; labels: string[]; by: string }[] };
 type Row = { issue: string; title: string; grp: string; reason: string; question: string | null; same_as: string | null; expected: string | null; at: string };
+
+/** The stored expected range of a sorted issue; a broken cell reads as no figure. */
+function expectedOfRow(cell: string | null): Expected | null {
+  if (!cell) return null;
+  const range = (v: unknown): boolean => v === null || (Array.isArray(v) && v.length === 2 && v.every((n) => Number.isFinite(n)));
+  try {
+    const e = JSON.parse(cell) as Expected | null;
+    return e && range(e.usd) && range(e.minutes) ? e : null;
+  } catch { return null; }
+}
+
+export interface FirstWork {
+  kind: "issue" | "hole";
+  /** owner/name#N for an issue; the package and the version it moves to for a known hole */
+  ref: string;
+  /** shown as text only */
+  title: string;
+  /** one sentence: why this one is small and safe, from facts the Hub already holds */
+  why: string;
+  /** "about 8 to 14 minutes", from finished runs on this Hub; "not measured" when none finished */
+  time: string;
+  /** "about $0.60 to $1.10", the same way; "not measured" when no finished run has a measured cost */
+  cost: string;
+  /** how many finished runs the two figures come from; 0 with "not measured" */
+  from_runs: number;
+  /** what the existing start takes: the issue reference, or the words of the fix */
+  start: { repo: string; issue: string | null; words: string | null };
+}
+/** null with `none`: one sentence that says why nothing is proposed and the one press that changes it. */
+export interface FirstAnswer { first: FirstWork | null; none: string | null }
+
+type ReadyRow = { issue: string; title: string; reason: string; expected: Expected | null };
+
+/** The one small piece of work to propose, from stored facts only. `now` is the expected range asked at read time; only a range from finished runs is shown.
+ *  `sorted` is the number of sorted issues. Pure: reads nothing and starts nothing. */
+export function firstOf(repo: string, ready: readonly ReadyRow[], taken: ReadonlySet<string>, now: Expected, hole: FixGroup | null, o: { sorted: number; on: boolean; canSort: boolean }): FirstAnswer {
+  const measured = now.basis === "runs here" || now.basis === "runs in the organization";
+  const time = measured && now.minutes ? `about ${now.minutes[0]} to ${now.minutes[1]} minutes` : "not measured";
+  const cost = measured && now.usd ? `about $${now.usd[0].toFixed(2)} to $${now.usd[1].toFixed(2)}` : "not measured";
+  const figures = { time, cost, from_runs: time === "not measured" && cost === "not measured" ? 0 : now.runs };
+  const open = ready.filter((r) => !r.reason.startsWith(OUTSIDE_PREFIX));
+  // smallest stored range first, a missing figure last, then the oldest
+  const order = (a: number, b: number): number => (a === b ? 0 : a < b ? -1 : 1);
+  const top = (range: [number, number] | null | undefined): number => range?.[1] ?? Infinity;
+  const left = open.filter((r) => !taken.has(r.issue));
+  const pick = left.sort((a, b) =>
+    order(top(a.expected?.minutes), top(b.expected?.minutes)) || order(top(a.expected?.usd), top(b.expected?.usd)) || Number(a.issue) - Number(b.issue))[0];
+  if (pick) {
+    const ref = `${repo}#${pick.issue}`;
+    const sized = !!pick.expected?.minutes || !!pick.expected?.usd;
+    const why = left.length === 1 ? "It is the only ready issue not started yet." : sized ? "Of the ready issues not started yet, it is the oldest with the smallest expected run." : "It is the oldest ready issue not started yet.";
+    return { first: { kind: "issue", ref, title: pick.title, why: `Loki sorted this issue as ready: ${pick.reason.replace(/\.+$/, "")}. ${why}`, ...figures, start: { repo, issue: ref, words: null } }, none: null };
+  }
+  const step = hole?.steps[0];
+  if (hole && step) {
+    const more = hole.steps.length - 1;
+    const ref = `${step.name} ${step.from} to ${step.to}${more > 0 ? ` and ${more} more` : ""}`;
+    // no words: a start by words would not claim the finding, so the daily safe rule could start the same fix again
+    return { first: { kind: "hole", ref, title: `Update ${ref}`, why: "No issue is ready. This update clears a known hole and brings no new one.", ...figures, start: { repo, issue: null, words: null } }, none: null };
+  }
+  const none = !o.on ? SORT_OFF
+    : o.sorted === 0 ? `Loki has not read the open issues of this repository yet. ${o.canSort ? "Press Sort." : "An administrator sorts them on the repository page."}`
+    : open.length > 0 ? `Every ready issue is already queued or was started before.${o.canSort ? " Press Sort again after new issues arrive." : ""}`
+    : `None of the ${o.sorted} sorted issues is ready for a run yet. Open the repository page to answer one.`;
+  return { first: null, none };
+}
 
 /** Every open issue with its author's standing, a page of 100 at a time; null when the code host could not be read. */
 async function openIssues(gh: GhRunner, ownerName: string): Promise<SweepItem[] | null> {
@@ -119,7 +190,7 @@ export function mount(ctx: RouteCtx): void {
     rows.sort((a, b) => Number(a.issue) - Number(b.issue));
     const groups = GROUPS.map(([grp, name]) => ({
       grp, name,
-      rows: rows.filter((r) => r.grp === grp).map((r) => ({ issue: r.issue, title: r.title, reason: r.reason, question: r.question, same_as: r.same_as, expected: r.expected ? JSON.parse(r.expected) as unknown : null })),
+      rows: rows.filter((r) => r.grp === grp).map((r) => ({ issue: r.issue, title: r.title, reason: r.reason, question: r.question, same_as: r.same_as, expected: expectedOfRow(r.expected) })),
     })).filter((g) => g.rows.length > 0);
     const on = switchOn(sqlite, org, "backlog");
     const sort = on && mayDecide(org);
@@ -128,7 +199,7 @@ export function mount(ctx: RouteCtx): void {
     const ended = t ? null : (sqlite.query("select last_say from backlog_take where org_id = ? and repo = ? and on_now = 0").get(org, repo) as { last_say: string | null } | null)?.last_say ?? null;
     const take = t ? { per_day: t.per_day, groups: JSON.parse(t.groups) as Group[], taken_today: t.last_day === today() ? t.taken_today : 0, last_say: t.last_say, comments: (t.answer_comments & ON_WORDS) !== 0, itself: (t.answer_comments & ON_ITSELF) !== 0 } : null;
     const say = rows.length > 0 ? `${rows.length} open issue${rows.length === 1 ? "" : "s"} sorted: ${groups.map((g) => `${g.rows.length} ${g.name.toLowerCase()}`).join(", ")}.`
-      : on ? "The open issues of this repository have not been sorted." : "Sorting the backlog is off. An administrator turns it on in Settings.";
+      : on ? NOT_SORTED : SORT_OFF;
     return { repo, groups, sorted_at: rows[0]?.at ?? null, on, take, say: ended ? `${say} ${ended}` : say, can: { sort, take: on && mayDecide(org) }, answered_week: answeredWeek(org, repo) };
   };
   const nameOf = (given: string): string => normRepo(resolveRepo(db, given)?.ownerName ?? given);
@@ -156,16 +227,44 @@ export function mount(ctx: RouteCtx): void {
     return items;
   };
 
-  /** The issues of this repository a take already queued. */
-  const takenOf = (repo: string): Set<string> => {
+  /** The issues of this repository a take already queued. org: count this organisation's items only, for an answer a person reads. A start leaves it out, so no issue is ever started twice. */
+  const takenOf = (repo: string, org?: string): Set<string> => {
     const prefix = `take:${repo}#`, out = new Set<string>();
-    for (const r of sqlite.query("select request from queue_items where repo = ?").all(repo) as { request: string }[]) {
+    for (const r of sqlite.query("select request, org_id from queue_items where repo = ?").all(repo) as { request: string; org_id: string | null }[]) {
+      if (org !== undefined && r.org_id !== null && r.org_id !== org) continue;
       try {
         const via = (JSON.parse(r.request) as { via?: unknown }).via;
         if (typeof via === "string" && via.startsWith(prefix)) out.add(via.slice(prefix.length));
       } catch { /* not a request of a take */ }
     }
     return out;
+  };
+
+  /** The issues of this repository this organisation already gave to Loki, by any road: a take, a press, the command line. Each has its own page, so none is proposed as new. */
+  const begunOf = (org: string, repo: string): Set<string> => {
+    const out = takenOf(repo, org), prefix = `${repo.toLowerCase()}#`;
+    const had = sqlite.query(`select ref i, null o from queue_items where repo = ? and kind = 'start' and state in ('queued', 'leased') and coalesce(org_id, ?) = ?
+      union select issue_ref i, origin_repo o from runs where issue_ref is not null and coalesce(org_id, ?) = ?`).all(repo, org, org, org, org) as { i: string; o: string | null }[];
+    for (const r of had) {
+      const ref = canonicalIssueRef(r.i, r.o);
+      if (ref?.startsWith(prefix)) out.add(ref.slice(prefix.length));
+    }
+    return out;
+  };
+
+  /** The first piece of work to propose for a repository: reads only; starts nothing. A known hole is read only when no ready issue is left. */
+  const firstFor = (org: string, repo: string, made: ReturnType<typeof answer>): FirstAnswer => {
+    const ready = made.groups.find((g) => g.grp === "ready")?.rows ?? [], taken = begunOf(org, repo);
+    let hole: FixGroup | null = null;
+    if (!ready.some((r) => !taken.has(r.issue) && !r.reason.startsWith(OUTSIDE_PREFIX))) {
+      try {
+        const safe = holeRows(db, sqlite, { orgs: [org], repos: null }, new Date().toISOString()).rows.flatMap((h) =>
+          h.f.repo.toLowerCase() === repo.toLowerCase() && h.state === "open" && h.group?.kind === "safe" && h.group.steps.every((s) => s.to !== null && s.comes.length === 0) ? [h.group] : []);
+        hole = safe.sort((a, b) => a.key.localeCompare(b.key))[0] ?? null;
+      } catch (e) { background("the first piece of work", e); }
+    }
+    const sorted = made.groups.reduce((n, g) => n + g.rows.length, 0);
+    return firstOf(repo, ready, taken, expectedFor(db, org, repo, ""), hole, { sorted, on: made.on, canSort: made.can.sort });
   };
 
   /** Why the person who set the take may not start this work any more, or null. The Hub's own owner always may. */
@@ -565,7 +664,10 @@ export function mount(ctx: RouteCtx): void {
     if (a && a.kind !== "owner" && a.repos !== null && !a.repos.includes(repo)) return c.json({ error: "There is no such repository.", code: "not_found" }, 404);
     const org = orgOfCaller(), per = Number(c.req.query("per_day") ?? "");
     const made = answer(org, repo), groups = groupsOf((c.req.query("groups") ?? "ready").split(","));
-    return c.json(made.can.take && groups && Number.isInteger(per) && per > 0 ? { ...made, take_offer: offer(org, repo, per, groups, (c.req.query("comments") === "1" ? ON_WORDS : 0) | (c.req.query("itself") === "1" ? ON_ITSELF : 0)) } : made);
+    let first: FirstAnswer = { first: null, none: null };
+    try { first = firstFor(org, repo, made); } catch (e) { background("the first piece of work", e); } // a proposal that cannot be read never takes the sorted backlog away
+    const body = { ...made, first };
+    return c.json(made.can.take && groups && Number.isInteger(per) && per > 0 ? { ...body, take_offer: offer(org, repo, per, groups, (c.req.query("comments") === "1" ? ON_WORDS : 0) | (c.req.query("itself") === "1" ? ON_ITSELF : 0)) } : body);
   });
 
   app.post("/v1/backlog/sort", async (c) => {

@@ -90,7 +90,7 @@ These classic features have no Control Plane route today:
 - The `/lab/` web app and the memory browser.
 - Classic-server options: `loki dashboard --host` (non-loopback), `--tls-cert`, `--tls-key`, `LOKI_DASHBOARD_CORS`, `LOKI_DASHBOARD_PORT`. They refuse or do nothing now.
 - `~/.loki/dashboard/tokens.json`, which only the removed classic server read, is no longer written: `loki enterprise token` creates scoped tokens in the Control Plane store.
-- The migration routes (`/api/migration/*`): use `loki migrate status`.
+- The migration routes (`/api/migration/*`): use `loki modernize status` for a system you move with `loki modernize <repo> --to "<target>"`.
 
 ## Deploy
 

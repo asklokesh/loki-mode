@@ -268,6 +268,7 @@ export function buildersPart(repoDir: string, now: Date): BookSection[] {
   try {
     const made_at = now.toISOString();
     return readKnowledge(repoDir, instructionRef(repoDir), Number.MAX_SAFE_INTEGER).kept
+      .filter((f) => !/^\s*#!|\n[^\n]*\n/.test(f.text.trim())) // a book holds sentences: a stored script or command block is for a run, not for a reader
       .map((f, i) => ({ id: `builders-${i + 1}`, title: "For builders", text: clip(f.text), sources: [{ path: f.citation.path, symbol: f.citation.symbol }, { path: f.file, symbol: f.id }], made_at }));
   } catch { return []; }
 }

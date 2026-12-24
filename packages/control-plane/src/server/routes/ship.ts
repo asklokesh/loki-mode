@@ -61,15 +61,15 @@ import type { RouteCtx } from "./index.ts";
 import { goalWords } from "./programs.ts";
 
 /** The key of a folder's repository. The Hub asks for it of every checkout on every beat, and asking git takes two processes each time, so the answer is kept while the folder's git config is the same
- *  file at the same time. A folder with no remote, or a linked worktree, is asked every time: its name can change with no change to that file. */
+ *  file at the same time. The name of a folder with no remote is its first commit, so it is kept only while HEAD's own log is the same too. A linked worktree is asked every time. */
 const keysHeld = new Map<string, { mark: string; key: string }>();
 function keyOf(dir: string): string {
-  let mark = "";
-  try { const s = statSync(join(dir, ".git", "config")); mark = `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { /* a linked worktree, or no repository */ }
+  const stamp = (file: string): string => { try { const s = statSync(join(dir, ".git", file)); return `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return ""; } };
+  const mark = stamp("config"); // empty for a linked worktree, or no repository
   const held = keysHeld.get(dir);
-  if (mark && held?.mark === mark) return held.key;
-  const id = repoId(dir);
-  if (mark && !id.local) keysHeld.set(dir, { mark, key: id.key }); else keysHeld.delete(dir);
+  if (mark && (held?.mark === mark || held?.mark === `${mark} ${stamp("logs/HEAD")}`)) return held.key;
+  const log = stamp("logs/HEAD"), id = repoId(dir);
+  if (mark && (!id.local || log)) keysHeld.set(dir, { mark: id.local ? `${mark} ${log}` : mark, key: id.key }); else keysHeld.delete(dir);
   return id.key;
 }
 /** One folder for each repository this machine has a record of. */

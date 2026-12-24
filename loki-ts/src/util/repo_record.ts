@@ -18,6 +18,7 @@ import { homedir, hostname } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { RUN_SOURCE_FILE, runSource, sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { repoName } from "../e10ext/repomemory.ts";
+import { configDecides, configStamp } from "./engine_origin.ts";
 import { rawHostId } from "./outbox.ts";
 import { processStartTime } from "./run_pid.ts";
 import { safeGit } from "./safe_git.ts";
@@ -85,30 +86,13 @@ const pathHash = (repoDir: string): string => sha256(`${hostname()}:${realOr(rep
 const keptIds = new Map<string, { stamp: string; id: RepoId }>();
 const copyId = (id: RepoId): RepoId => ({ ...id, segments: [...id.segments] });
 
-/** The repository's git config file as it is now (path, inode, time, size; a worktree's file is its main repository's), found without a git process.
- *  null when that file is not the whole truth or cannot be found: no .git here, a stat that fails, or git pointed elsewhere by the environment. */
-function configStamp(dir: string): { file: string; stamp: string } | null {
-  if (process.env["GIT_DIR"] || process.env["GIT_COMMON_DIR"] || process.env["GIT_CONFIG"]) return null;
-  try {
-    let gitDir = join(dir, ".git");
-    if (statSync(gitDir).isFile()) {
-      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitDir, "utf8"));
-      if (!m) return null;
-      gitDir = resolve(dir, m[1]!.trim());
-      const common = join(gitDir, "commondir");
-      if (existsSync(common)) gitDir = resolve(gitDir, readFileSync(common, "utf8").trim());
-    }
-    const file = join(gitDir, "config"), st = statSync(file);
-    return { file, stamp: `${file}:${st.ino}:${st.mtimeMs}:${st.size}` };
-  } catch { return null; }
-}
-
-/** True when only a change to this file can move the remote: it holds the address itself and pulls in no other file (include, includeIf, worktreeConfig). */
-function configDecides(file: string, url: string): boolean {
-  try {
-    const text = readFileSync(file, "utf8");
-    return text.includes(url) && !/\[\s*include|worktreeconfig/i.test(text);
-  } catch { return false; }
+/** True when git would find no repository from this folder up (a person's home, say), so no git process is asked. A bare repository has HEAD and objects itself. */
+function noRepository(at: string): boolean {
+  if (process.env["GIT_DIR"] || !existsSync(at)) return false;
+  for (let d = at; ; d = resolve(d, "..")) {
+    if (existsSync(join(d, ".git")) || (existsSync(join(d, "HEAD")) && existsSync(join(d, "objects")))) return false;
+    if (resolve(d, "..") === d) return true;
+  }
 }
 
 /** Remote first; else local/<smallest root commit> so every clone of one history unifies; else local/path-<hash of host and path> (no commit yet).
@@ -117,6 +101,7 @@ function configDecides(file: string, url: string): boolean {
 export function repoId(repoDir: string): RepoId {
   const at = realOr(repoDir), now = configStamp(at), kept = keptIds.get(at);
   if (now && kept?.stamp === now.stamp) return copyId(kept.id);
+  if (!now && noRepository(at)) return { key: `local/path-${pathHash(repoDir)}`, host: "local", segments: [`path-${pathHash(repoDir)}`], local: true };
   const url = remoteUrl(repoDir), p = url ? parseRemote(url) : null;
   if (p) {
     if (now && url && configDecides(now.file, url)) keptIds.set(at, { stamp: now.stamp, id: copyId(p) });

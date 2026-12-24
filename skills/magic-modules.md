@@ -11,7 +11,6 @@
 - [Commands](#commands)
 - [Workflow Integration](#workflow-integration)
   - [With RARV Cycle](#with-rarv-cycle)
-  - [With Documentation System (`loki docs`)](#with-documentation-system-loki-docs)
   - [With Git Intelligence](#with-git-intelligence)
 - [File Layout](#file-layout)
 - [Design Tokens](#design-tokens)
@@ -93,17 +92,10 @@ The combination means: specs drive generation, debate drives quality, and the re
 - **Reflect** phase examines debate transcripts for unresolved persona concerns
 - **Verify**: run `loki magic debate` on newly-generated components and treat any persona `severity=block` as a fix item (a command you run; Loki 10 does not run it as a gate)
 
-### With Documentation System (`loki docs`)
-
-- Component specs auto-populate the COMPONENTS.md section of project docs
-- Registry metadata flows into the ARCHITECTURE.md component diagram
-- Freshness hashes appear in CHANGELOG entries when components are regenerated
-
 ### With Git Intelligence
 
 - Hotspot components (frequently regenerated) get prioritized debate rounds and additional personas
 - Co-change analysis: when a spec changes, debate considers downstream consumers identified by import graph
-- Stale-spec detection runs on every `loki docs update`
 
 ---
 

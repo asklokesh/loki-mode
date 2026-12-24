@@ -151,11 +151,11 @@ await leg("a writer that lost its claim stores nothing", async () => {
   eq([calls, kept()], [1, before], "store");
 });
 await leg("process 1 after a restart is another writer", async () => { eq(writerOf(1).start === writerOf(1).start, false, "start"); });
-await leg("a book made before chapters is not called missing", async () => {
+await leg("raw notes of an older Loki are not shown as a book", async () => {
   wipe();
   sql.query("insert into book_sections (org_id, repo, id, title, text, sources, commit_sha, made_at) values ('acme', 'acme/api', 'wiki-architecture-1', 'Architecture', 'Old words.', '[]', null, '2026-01-01T00:00:00Z')").run();
   const b = await read();
-  eq([b.sections.length, b.say.startsWith("No book")], [1, false], "answer");
+  eq([b.sections.length, b.chapters.length, b.made_at, b.say.startsWith("No book")], [0, 0, null, true], "answer");
 });
 await leg("book-cli-old-hub", async () => {
   const t = bookText({ say: "x", sections: [{ id: "a", title: "T", text: "p", sources: [], made_at: "2026-01-01T00:00:00Z" }] });
