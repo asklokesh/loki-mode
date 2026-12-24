@@ -298,6 +298,8 @@ export interface VerifyPrResult {
   /** Seconds per step: checkout, image, install, base, head, suites, total. */
   durations?: Record<string, number>;
 }
+/** The checks the result was judged by pass on the change: VERIFIED or TESTED. Read here, by the module that makes the result. */
+export const passedChecks = (r: VerifyPrResult): boolean => r.verdict === "VERIFIED" || r.verdict === "TESTED";
 
 type Shown = Pick<VerifyPrResult, "firstError" | "firstErrorTest" | "notInstalled" | "removedName">;
 /** The line above the first error in the check: whose text it is, and which test printed it or that this is not known. */

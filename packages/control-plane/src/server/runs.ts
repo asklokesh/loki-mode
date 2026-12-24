@@ -18,6 +18,7 @@ import { PUBLISH_ARGV } from "./spawn.ts";
 import { changeAt } from "../../../../loki-ts/src/integrations/host_names.ts";
 import { readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
 import { keptRun } from "../../../../loki-ts/src/util/repo_record.ts";
+import { readingLines, type TaskReading } from "../../../../loki-ts/src/util/intent_card.ts";
 import { realpathSync } from "node:fs";
 import { clipWords, taskTitle } from "../../../../loki-ts/src/util/term_width.ts"; import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts"; import { checksSaid, sessionWords, type CheckSaid } from "../../../../loki-ts/src/util/withheld.ts"; import { currentActor } from "./actor.ts";
 import { within, type View } from "../db/company.ts";
@@ -439,6 +440,16 @@ export function promiseView(evs: readonly { type: string; stage?: string | null;
   if (lines.length) return { source: raw?.source === "plan" ? "plan" : "judge", lines };
   return typeof pe?.promise_none === "string" && pe.promise_none ? { none: pe.promise_none.slice(0, 300) } : null;
 }
+/** How the plan stage's understand call read the request (data.understand.reading), in plain words. Outside text: redacted, clipped, shown as text only. Null when the run recorded none. */
+export function readingView(evs: Parameters<typeof promiseView>[0]): { lines: string[] } | null {
+  const u = evs.findLast((e) => (e.type === "stage.completed" || e.type === "stage.skipped" || e.type === "stage.failed") && e.stage === "plan")?.data["understand"];
+  const raw = (u as { reading?: unknown } | null | undefined)?.reading;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  try {
+    const lines = readingLines(raw as TaskReading).filter((l: string) => typeof l === "string" && l.trim() !== "").map((l: string) => redactSecrets(l).slice(0, 300));
+    return lines.length ? { lines } : null;
+  } catch { return null; }
+}
 /** #815: the plan stage's split sentence (engine10/sizing.ts splitSuggestion): the judge read a text task as several pieces of work and the run builds
  *  them as one. Display only; null when the stage recorded none. */
 export function splitNoteView(evs: readonly { type: string; stage?: string | null; data: Record<string, unknown> }[]): string | null {
@@ -527,6 +538,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
   const acceptance = accRows.map((x) => ({ line: String(x.line ?? ""), status: x.status === "met" ? "met" : x.status === "unmet" ? "unmet" : "waiting", checks: typeof x.checks === "number" ? x.checks : 0, reason: typeof x.reason === "string" ? x.reason : null }));
   const splitNote = splitNoteView(evs); // #815
   const promise = promiseView(evs); // RELEASE B: a run with no acceptance list of its own: what a model promised before the build, never mixed into acceptance
+  const reading = readingView(evs);
   const proof = proofEv ? { round: Number(proofEv.round ?? 1), exit: typeof proofEv.exit === "number" ? proofEv.exit : null, proved: Number(proofEv.proved ?? 0), failed: Number(proofEv.failed ?? 0), seconds: Number(proofEv.seconds ?? 0) } : null;
   return {
     ...withLive(db, r),
@@ -540,7 +552,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     not_proven: notProven, not_proven_plain: textOnly ? textOnlyPlain(plainLines) : plainLines, // #746: one plain sentence per line, the raw line kept
     ...saidToPerson(db, sourceId, runId),
     ...(intakeAcc?.["source"] === "text" && typeof intakeAcc["task"] === "string" && intakeAcc["task"].trim() ? { asked: intakeAcc["task"].slice(0, 20_000) } : {}), // CLEAN-TITLE: a free-text run's whole request, shown under its title ("What was asked")
-    acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof, ...(promise ? { promise } : {}), ...(splitNote ? { split_note: splitNote } : {}),
+    acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof, ...(promise ? { promise } : {}), ...(reading ? { reading } : {}), ...(splitNote ? { split_note: splitNote } : {}),
     ...(() => { const cf = continuedFrom(intakeAcc); return cf ? { continued_from: cf } : {}; })(), // Hub: a continued attempt's carry-over (key only when recorded)
     reading_order: readingOrderView(evs),
     review_since: reviewSinceView(evs),

@@ -40,7 +40,7 @@
 #   milestones: `loki start prd.md` on a two-milestone PRD in a folder with no remote runs each milestone as its own local run, in order, the
 #            second on milestone 1's sealed head, a receipt each, one plain summary; a rerun skips proven milestones; a milestone that is not
 #            VERIFIED stops the rest and nothing from it is merged (#676, features/speed/run_group.ts runMilestonesLocal).
-#   lean:    `loki start "fix the off-by-one in paginate()"` sizes small and takes the lean path (no plan, no Wall).
+#   lean:    `loki start "fix the off-by-one in paginate()"` takes the lean path (no plan, no Wall).
 #   intake:  that run, on a repo with 1246 files, 240 test files that each pay an 80 ms process startup (the cost
 #            shape of FireLater's vitest suite) and 20 stale loki/e10-* branches holding unpushed commits, reaches
 #            the end of intake and its first model session in under 15 s; the 20 branches are swept after the run.
@@ -251,7 +251,7 @@ for (const [k, t] of cases) { const s = sizeTask(t, map, tests); console.log(k +
 printf '%s\n' "$SIZES" | sed 's/^/    sizing: /'
 grep -Eq '^epic large \| structure: 8 solution part\(s\), 5 acceptance criteria' <<< "$SIZES" \
     && ok "multi-part epic sizes large by structure" || bad "multi-part epic did not size large by structure"
-grep -q '^bugfix small ' <<< "$SIZES" && ok "one-line bug fix sizes small" || bad "one-line bug fix did not size small"
+grep -q '^bugfix normal ' <<< "$SIZES" && ok "one-line bug fix with no model's reading sizes normal" || bad "one-line bug fix did not size normal"
 grep -Eq '^structured (small|normal) ' <<< "$SIZES" && ok "structured single-deliverable issue (3 parts, 3 criteria) is not large" || bad "structured single-deliverable issue sized large"
 # WHOLE-FIRST (LOKI_ISSUE_WHOLE_FIRST, default on) changes only whether `loki start owner/repo#N` asks for a split up front. Sizing is untouched:
 # the epic still sizes large inside an issue run (the measured whole run's plan stage did too), and triage still calls it large, saying it runs
@@ -936,7 +936,7 @@ console.log(out.join("|"));
     && ok "no plan session: a prose issue and one with its own list (shown as one line with its count; the lines are in loki status) skip the plan with their reasons, a large issue is planned, and with no plan a prose issue is judged on its title line where a plan's acceptance lines would be used" \
     || bad "no plan session gave: $PLB"
 # --- ONE SIZE: planStage.run on a fake context with a stubbed understand answer. The size the call reads is the run's size in both directions, and the variant event
-# says who decided: a short free-text task the rule sizes small that the call reads as large is planned as large; an epic the rule sizes large by structure that
+# says who decided: a free-text task the rule sizes normal that the call reads as large is planned as large; an epic the rule sizes large by structure that
 # the call reads as small runs small, with no plan session. With the judge off the rule decides.
 # Plants: sizing.ts effectiveSize keeps the rule when the judged size is smaller (the down row reads planned:large); effectiveSize returns the rule always (both).
 JUP="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
@@ -955,13 +955,12 @@ const run = async (name, task, judged) => {
 };
 const text = "Redesign the whole user interface of this application so every page follows one consistent modern design with a shared layout, navigation, typography and colour scheme, and add an AI chat assistant that can talk to several model providers and carry out every action the backend offers on behalf of the signed-in user, asking before anything destructive. Keep the existing behaviour working while both of these land, and make the assistant easy to switch between providers from a settings page.";
 const epic = process.env.EPIC_TITLE + "\n\n" + process.env.EPIC_BODY;
-console.log([text.length < sz.smallMaxChars() ? "short" : "long",
-  await run("none", text, null),
+console.log([await run("none", text, null),
   await run("up", text, "large"),
   await run("small", text, "small"),
   await run("down", epic, "small")].join("|"));
 ' 2>&1 | grep -v '^Loki reads this as ')" # the up row says the split sentence on stdout first
-[ "$JUP" = "short|skipped:small:true:rule:false|planned:large:false:model:true|skipped:small:true:model:true|skipped:small:true:model:true" ] \
+[ "$JUP" = "skipped:normal:true:rule:false|planned:large:false:model:true|skipped:small:true:model:true|skipped:small:true:model:true" ] \
     && ok "one size: the understand call's size is the run's, larger or smaller than the rule's, and the record says the model decided; with the judge off the rule does" \
     || bad "one size gave: $JUP"
 # --- RELEASE B promise list, RELEASE A form: the understand call writes it. A run with no acceptance list of its own gets one before implement: planStage.run on
@@ -2204,7 +2203,7 @@ PY
         && ok "intake on the 1246-file, 20-stale-branch fixture took ${intake_s}s (< 15s)" || bad "intake took ${intake_s}s (>= 15s)"
     python3 -I -c 'import sys; sys.exit(0 if sys.argv[1] != "none" and float(sys.argv[1]) < 15 else 1)' "$first_s" \
         && ok "first model session started ${first_s}s after intake began (< 15s)" || bad "first model session started ${first_s}s after intake began (>= 15s)"
-    grep -q '^variant small lean True$' <<< "$M" && ok "one-line bug fix stays on the lean path (small, plan skipped)" || bad "one-line bug fix left the lean path: $(printf '%s\n' "$M" | grep '^variant')"
+    grep -Eq '^variant (small|normal) lean True$' <<< "$M" && ok "one-line bug fix stays on the lean path (not large, plan skipped)" || bad "one-line bug fix left the lean path: $(printf '%s\n' "$M" | grep '^variant')"
     grep -q '^sealed True$' <<< "$M" && ok "the lean run ran to its sealed end" || bad "the lean run did not complete"
 else
     bad "the lean run left no events.jsonl (rc $RC)"; printf '%s\n' "$OUT" | tail -10 | sed 's/^/    | /'
@@ -4096,10 +4095,7 @@ mkdir -p "$T/parts-there"
 res="$(cd "$T/parts-there" && git init -q a && git -C a remote add origin "$T/parts-there/a.git" && git init -q b && git -C b remote add origin https://github.com/Acme/Api.git && env HOME="$T/parts-there" bun --no-env-file --config=/dev/null -e 'const d = await import(process.argv[1]); const { createHash } = await import("node:crypto"); const a = await d.remotePlace(process.argv[2] + "/a"), b = await d.remotePlace(process.argv[2] + "/b"); console.log([a.origin === process.argv[2] + "/a.git" && a.repo === "origin.local/" + createHash("sha256").update(a.origin).digest("hex").slice(0, 16), b.repo].join(" "))' "$D" "$T/parts-there" 2>&1)"
 if [ "$res" = "true acme/api" ]; then ok "parts-there: remotePlace gives the origin and the queue name"; else bad "parts-there: remotePlace gave $res"; fi
 
-# ---- The size a part runs at is the run's own reading when there is one (features/speed/decompose_check.ts checkDag) ----
-# red when: the unit sizer is sizeTask alone again (the judged size is not read)
-res="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e 'const c = await import(process.env.ROOT + "/loki-ts/src/features/speed/decompose_check.ts"); const u = (id) => ({ id, items: ["fix a typo"], writeSet: [id + ".ts"], modules: [], serialized: [] }); const dag = { units: [u("u1"), u("u2")], sharedFiles: [], edges: [] }; const large = { size: "large", plan_or_skip: "plan", reason: "r" }; const a = c.checkDag(dag, { map: null, judged: large }), b = c.checkDag(dag, { map: null, judged: null }), i = c.checkDag(dag, { map: null, judged: large, sizeUnit: () => "small" }); console.log([a.mode === "sequential" && a.reason.includes("by the run\x27s own reading"), b.mode === "parallel", i.mode === "parallel"].join(" "))' 2>&1)"
-if [ "$res" = "true true true" ]; then ok "judged-size: a part is sized by the run's own reading, an injected sizer still wins"; else bad "judged-size: checkDag gave $res"; fi
+# ---- Unused size helpers stay out ----
 if grep -q "concernsData" "$ROOT/loki-ts/src/engine10/sizing.ts"; then bad "judged-size: concernsData is back with no caller"; else ok "judged-size: concernsData stays deleted"; fi
 
 finish

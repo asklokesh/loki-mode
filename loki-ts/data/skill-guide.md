@@ -99,5 +99,5 @@ The previous bash loop was removed: `--engine legacy` and `LOKI_ENGINE=legacy` a
 <!-- generated:commands -->
 Commands (generated from `loki-ts/src/cli/registry.ts`; full reference in `docs/CLI-REFERENCE.md`):
 
-`start`, `chat`, `status`, `verify`, `receipt`, `stop`, `undo`, `deploy`, `doctor`, `config`, `control`
+`start`, `chat`, `status`, `verify`, `receipt`, `stop`, `undo`, `deploy`, `doctor`, `config`, `control`, `practice`
 <!-- /generated -->

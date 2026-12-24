@@ -462,6 +462,19 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return dispatch(asked);
     }
 
+    case "practice": {
+      const p = await import("./commands/practice.ts");
+      const { ghHost } = await import("./commands/verify_pr.ts");
+      const host = ghHost();
+      if (host === null) {
+        process.stderr.write("loki practice: GH_HOST is not a host name\n");
+        return 2;
+      }
+      const deps = p.productionPracticeDeps(process.env, host);
+      const out = (s: string): void => { process.stdout.write(s); };
+      if (rest[0] === "job") return p.runPracticeJob(rest[1] ?? "", deps, out);
+      return p.runPractice(rest, process.cwd(), host, deps, out, (s) => { process.stderr.write(s); });
+    }
     case "verify-pr": {
       // VPR-2: PR code runs only through the VPR-1 container sandbox.
       const { runVerifyPr } = await import("./commands/verify_pr.ts");
@@ -494,6 +507,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     }
 
     case "engine10": {
+      if (process.env["LOKI_E10_END_WITH"]) (await import("./util/run_control.ts")).endWithStarter();
       await runNotice(); // E3: loki start / loki "<task>" / loki owner/repo#N reach here from the shim
       const { runEngine10 } = await import("./engine10/cli.ts");
       const { registryLoader } = await import("./engine10/registry.ts");

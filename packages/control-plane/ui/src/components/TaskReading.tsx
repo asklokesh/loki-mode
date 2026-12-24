@@ -1,0 +1,81 @@
+// New file: WorkDetail.tsx is a page; this section is a part of its own, as KnowledgeFolder.tsx is.
+// How Loki read the request, one line each, with one press to correct a line. The press sends one sentence through the steer route
+// (routes/steer.ts). It starts no work and changes no label, hold or setting.
+import { useState } from "react";
+import { HttpError, notServed, postSteer } from "../api";
+import { Button } from "./Controls";
+import { ListRow, ListRows } from "./Table";
+import { Section } from "./WorkDetail";
+
+/** The head of each of Loki's own fixed reading sentences (loki-ts/src/util/intent_card.ts readingLines), and what a person says when it is wrong. */
+const CORRECTIONS: readonly (readonly [string, string])[] = [
+  ["A changelog line: not wanted", "A changelog line is wanted."],
+  ["A changelog line: wanted", "No changelog line is wanted."],
+  ["Every place is meant", "Only the place the request names is meant, not every place."],
+  ["Formatting changes were asked for", "Formatting changes were not asked for."],
+  ["Lint changes were asked for", "Lint changes were not asked for."],
+  ["The issue offers", "The request prefers none of the ways it offers."],
+];
+
+/** A line with no known head is quoted back, so a change of wording never breaks the press. */
+export const correctionFor = (line: string): string => CORRECTIONS.find(([head]) => line.startsWith(head))?.[1] ?? `Loki read the request as: "${line}" That is not what I meant.`;
+
+type Said = { t: string; bad: boolean };
+
+export interface TaskReadingViewProps { lines: readonly string[]; busy: number | null; said: Record<number, Said>; onPress?: (i: number) => void }
+
+export function TaskReadingView({ lines, busy, said, onPress }: TaskReadingViewProps) {
+  if (!lines.length) return null;
+  return (
+    <Section title="How Loki read it">
+      <p className="lk-f2">This is how Loki read the request before it built.{onPress ? " Say so when a line is wrong." : ""}</p>
+      <ListRows label="How Loki read it">
+        {lines.map((line, i) => (
+          <ListRow key={i} title={line} facts={said[i]?.t}
+            right={onPress && (!said[i] || said[i].bad) ? <Button small kind="plain" busy={busy === i} disabled={busy !== null} onClick={() => onPress(i)}>Not what I meant</Button> : undefined} />
+        ))}
+      </ListRows>
+    </Section>
+  );
+}
+
+/** FNV-1a as 8 hex: the same line pressed twice carries the same request_id, so the server answers what the first press did. */
+const hash = (s: string): string => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(16).padStart(8, "0");
+};
+
+const sentFor = (status: string): string =>
+  status === "kept" ? "Corrected for the next run. It is kept below under Kept for the next change and starts when you press Make this change."
+    : status === "started" ? "This was already started as the next change."
+    : "Sent to this run. It reads this before its next plan or build session.";
+
+const failedFor = (e: unknown, sentence: string): string =>
+  notServed(e) ? "This Hub does not take corrections from this address."
+    : e instanceof HttpError && e.code === "run_not_running" ? `This run has ended, so nothing was kept. Start the work again with this sentence in the request: "${sentence}"`
+    : e instanceof Error ? e.message : String(e);
+
+/** running: only a run that still works can take a correction, so an ended one shows its lines and no button. */
+export function TaskReading({ source, run, reading, running }: { source: string; run: string; reading?: { lines: string[] } | null; running: boolean }) {
+  const [busy, setBusy] = useState<number | null>(null);
+  const [said, setSaid] = useState<Record<number, Said>>({});
+  const lines = reading?.lines ?? [];
+  if (!lines.length) return null;
+  const press = async (i: number): Promise<void> => {
+    const line = lines[i];
+    if (line === undefined) return;
+    const sentence = correctionFor(line);
+    setBusy(i);
+    let answer: Said;
+    try {
+      const r = await postSteer(source, run, sentence, `reading-${i}-${hash(line)}`);
+      answer = { t: sentFor(String(r.status)), bad: false };
+    } catch (e) {
+      answer = { t: failedFor(e, sentence), bad: true };
+    }
+    setSaid((s) => ({ ...s, [i]: answer }));
+    setBusy(null);
+  };
+  return <TaskReadingView lines={lines} busy={busy} said={said} onPress={running ? (i) => void press(i) : undefined} />;
+}

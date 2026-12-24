@@ -222,9 +222,9 @@ const WAITING_MAX = 20;
 const isPerson = (): boolean => { const a = currentActor(); return a !== null && a.kind !== "owner"; };
 const isMachine = (): boolean => { const a = currentActor(); return !!a && (isAgentActor(a) || a.kind === "service"); };
 /** A remark becomes work only by the press of a person who may start work. */
-const mayStartWork = (): boolean => { const a = currentActor(); return !isMachine() && (!a || a.kind === "owner" || (a.scopes.includes("work:start") && mayAct(a, "retry").ok)); };
-const STOPPED = "Everything on this Hub is stopped, so nothing starts until a person lifts the stop.";
-const NOT_YOURS = "You may not start work on this Hub.";
+export const mayStartWork = (): boolean => { const a = currentActor(); return !isMachine() && (!a || a.kind === "owner" || (a.scopes.includes("work:start") && mayAct(a, "retry").ok)); };
+export const STOPPED = "Everything on this Hub is stopped, so nothing starts until a person lifts the stop.";
+export const NOT_YOURS = "You may not start work on this Hub.";
 const NO_REPO = "This run had no repository on a code host, so its remark cannot be started from here. Say it in New work instead.";
 
 export function registerSteer(ctx: RouteCtx): void {

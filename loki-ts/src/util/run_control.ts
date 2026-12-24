@@ -107,6 +107,14 @@ export function watchParent(onGone: () => void, everyMs = 5000, alive: () => boo
   t.unref();
   return () => { done = true; clearInterval(t); };
 }
+/** The process id of what started a run that must not outlive it (`loki practice`). The run stops as on Stop once that process is gone, a hard kill included. */
+export const END_WITH_ENV = "LOKI_E10_END_WITH";
+export function endWithStarter(env: NodeJS.ProcessEnv = process.env, everyMs = 2000): void {
+  const starter = Number(env[END_WITH_ENV]);
+  delete env[END_WITH_ENV]; // for this process only, never its worker or a session
+  if (!(starter > 1) || (process.ppid !== starter && process.ppid !== 1)) return;
+  watchParent(() => process.kill(process.pid, "SIGTERM"), everyMs, () => process.ppid === starter);
+}
 export interface BoundaryOpts { sleep?: () => Promise<void>; alive?: () => boolean; timeoutMs?: number; now?: () => number; beatMs?: number }
 /** Pause timeout in ms: LOKI_PAUSE_TIMEOUT_S (seconds, 0 = unlimited), default unlimited (one hour with LOKI_E10_DEFAULT_BUDGETS=1). */
 export function pauseTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {

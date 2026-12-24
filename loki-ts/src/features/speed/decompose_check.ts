@@ -1,18 +1,14 @@
 // D61 slice 9: decomposability check over the deterministic DAG, plus an optional cheap-model confirm
 // under a strict JSON schema. The model may only confirm or merge existing units; any invalid output
 // (or a throw) keeps the deterministic DAG. The confirm is injected; this module makes no provider call.
-import { effectiveSize, sizeTask, type JudgedSize } from "../../engine10/sizing.ts";
+import { sizeTask } from "../../engine10/sizing.ts";
 import type { RepoMap } from "../../engine10/repomap.ts";
-import type { TestMap } from "../../engine10/types.ts";
 import type { Dag, Edge, Unit } from "../decompose.ts";
 
 export const MAX_OVERLAP_RATIO = 0.2;
 
 export interface CheckOpts {
   map: RepoMap | null;
-  tests?: TestMap | null;
-  /** The run's own judged size (sizing.ts readJudgedSize); when present it is each unit's size. */
-  judged?: JudgedSize | null;
   /** Injected unit sizer; default is the deterministic sizeTask. Only "small" and "normal" may run in parallel. */
   sizeUnit?: (u: Unit) => string;
   /** Injected cheap-model confirm: receives the DAG JSON, returns the model's raw text. */
@@ -53,11 +49,10 @@ export function checkDag(dag: Dag, o: CheckOpts): { mode: "parallel" | "sequenti
   if (ratio >= MAX_OVERLAP_RATIO) return { mode: "sequential", reason: `write-set overlap ${ratio.toFixed(2)} >= ${MAX_OVERLAP_RATIO}` };
   const dep = crossSymbol(dag, o.map);
   if (dep) return { mode: "sequential", reason: `cross-unit symbol dependency: ${dep}` };
-  const size = o.sizeUnit ?? ((u: Unit) => effectiveSize(sizeTask(u.items.join("\n"), o.map, o.tests ?? null), o.judged ?? null).size);
-  const by = !o.sizeUnit && o.judged ? " by the run's own reading" : "";
+  const size = o.sizeUnit ?? ((u: Unit) => sizeTask(u.items.join("\n"), o.map).size);
   for (const u of dag.units) {
     const s = size(u);
-    if (s !== "small" && s !== "normal") return { mode: "sequential", reason: `${u.id} sizes ${s}${by}, needs small or normal` };
+    if (s !== "small" && s !== "normal") return { mode: "sequential", reason: `${u.id} sizes ${s}, needs small or normal` };
   }
   return { mode: "parallel", reason: `${dag.units.length} units, overlap ${ratio.toFixed(2)}, no cross-unit symbol reads` };
 }

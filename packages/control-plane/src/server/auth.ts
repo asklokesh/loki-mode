@@ -341,6 +341,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // a remark kept for after the run: a person starts it as the next change or drops it; the start also asks for the right to start work
   ["POST", "/v1/runs/:source/:run/steer/:id/start", "runs:write"],
   ["POST", "/v1/runs/:source/:run/steer/:id/drop", "runs:write"],
+  // practice on past work (routes/practice.ts): the route asks again for the right to start work and for open stops
+  ["GET", "/v1/repo/practice", "runs:write"],
+  ["POST", "/v1/repo/practice", "runs:write"],
+  ["POST", "/v1/repo/practice/stop", "runs:write"],
   ["POST", "/v1/runs/:source/:run/stop-after-step", "machine"],
   // long goals (routes/programs.ts): read from, and written in, the folders of this machine, so the owner's
   ["GET", "/v1/programs", "machine"],
