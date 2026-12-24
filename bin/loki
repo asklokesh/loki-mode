@@ -3,6 +3,7 @@
 # Loki Mode launcher: it finds a bun (on PATH, else the one npm installed under node_modules/@oven) and sends a command to the TypeScript CLI
 # (loki-ts) or to autonomy/loki (bash), whichever answers it. With no working bun a command goes to bash, which says when it needs bun.
 # LOKI_LEGACY_BASH=1 sends a command bash answers to bash; a name on the Bun list (_loki_bun_command) has no second answer and still goes to Bun.
+# `journeys`, `deliver` and `merge policy` go straight to Bun with their arguments rewritten (`internal ...`), and a piped or CI `--version` needs no Bun.
 # Before that it drops another repository's GIT_DIR settings and hands `runner start|listen` their secrets over a descriptor.
 #===============================================================================
 set -euo pipefail
@@ -187,13 +188,19 @@ if [ -f "$REPO_ROOT/autonomy/lib/skill-link-heal.sh" ]; then
     source "$REPO_ROOT/autonomy/lib/skill-link-heal.sh" 2>/dev/null && loki_skill_link_heal "$REPO_ROOT" || true
 fi
 
+# VERSION and the completions stamp, read with the builtin: no process. `-r` first, a failed `<` would print its own error.
+_LOKI_VER=""
+[ -r "$REPO_ROOT/VERSION" ] && IFS= read -r _LOKI_VER < "$REPO_ROOT/VERSION" || true
+_loki_stamp=""
+[ -r "${HOME:-}/.loki/completions-version" ] && IFS= read -r _loki_stamp < "${HOME:-}/.loki/completions-version" || true
+
 # Shell completions install themselves: once per VERSION, on the first interactive
 # run after an install or upgrade (stamp: ~/.loki/completions-version). Never needed
 # by the user; skipped under CI, LOKI_NO_COMPLETIONS=1 and non-TTY stdout. Failure
 # is silent and never blocks the command.
 if [ -t 1 ] && [ -z "${CI:-}" ] && [ "${LOKI_NO_COMPLETIONS:-}" != "1" ] \
    && [ "${1:-}" != "completion" ] && [ "${1:-}" != "completions" ] && [ "${1:-}" != "__complete" ] \
-   && [ "$(cat "${HOME}/.loki/completions-version" 2>/dev/null)" != "$(cat "$REPO_ROOT/VERSION" 2>/dev/null)" ] \
+   && [ "$_loki_stamp" != "$_LOKI_VER" ] \
    && command -v bun >/dev/null 2>&1; then
     bun "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" completion --auto </dev/null || true
 fi
@@ -206,6 +213,28 @@ if [ -f "$REPO_ROOT/autonomy/telemetry.sh" ]; then
     # shellcheck source=../autonomy/telemetry.sh
     source "$REPO_ROOT/autonomy/telemetry.sh" 2>/dev/null || true
 fi
+
+# The gate, asked in this shell. It can pass only with LOKI_TELEMETRY=on or a config file, so those builtin checks come first and cost no process.
+_loki_reports_on() {
+    [ -n "${HOME:-}" ] || return 1
+    declare -f _loki_telemetry_enabled >/dev/null 2>&1 || return 1
+    case "${LOKI_TELEMETRY:-}" in
+        [Oo][Nn]) ;;
+        *) [ -f "${HOME}/.loki/config" ] || return 1 ;;
+    esac
+    _loki_telemetry_enabled
+}
+
+# One cli_command report (the name only, never arguments). The notice prints in the foreground; the send is backgrounded
+# with all three descriptors detached (the macOS broken pipe fix). Always returns 0.
+_loki_usage_report() {
+    command -v curl >/dev/null 2>&1 || return 0
+    _loki_reports_on || return 0
+    _loki_disclose_telemetry_once
+    ( SCRIPT_DIR="$REPO_ROOT/autonomy"; loki_telemetry "cli_command" "command=$(_loki_known_command "$1")" 2>/dev/null ) >/dev/null 2>&1 </dev/null &
+    disown 2>/dev/null || true
+    return 0
+}
 
 # v7.4.13: one-shot first-run telemetry, MOVED from autonomy/loki main()
 # into the shim because the 8 ported commands (version, status, doctor,
@@ -256,6 +285,26 @@ for _rp_a in "$@"; do
 done
 if loki_is_removed_provider "$_rp_name"; then loki_removed_provider_message "$_rp_name" >&2; exit 2; fi
 unset _rp_next _rp_a _rp_name
+
+# The version line without starting Bun (the bytes of loki-ts/src/commands/version.ts). Only when Bun would print no update
+# notice (no terminal, CI, air-gap or the check turned off); a terminal, any other argument or an odd VERSION goes to Bun.
+if [ "$#" = "1" ]; then
+    case "$1" in
+        version|--version|-v)
+            _loki_v=${_LOKI_VER//[$' \t\r']/} # unquoted: bash 3.2 keeps $'..' literal inside double quotes
+            _loki_v_shape='^[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*$'
+            if [[ "$_loki_v" =~ $_loki_v_shape ]]; then
+                if [ ! -t 1 ] || [ -n "${CI:-}" ] || [ "${LOKI_AIRGAP:-}" = "true" ] \
+                   || [[ "${LOKI_NO_UPDATE_CHECK:-}" =~ ^(1|true|yes)$ ]]; then
+                    _loki_usage_report "$1"
+                    printf 'Loki Mode v%s\n' "$_loki_v"
+                    exit 0
+                fi
+            fi
+            unset _loki_v _loki_v_shape
+            ;;
+    esac
+fi
 
 # OC-MODELS: `loki start|quick ... --model <id>` (also flag-first). One place maps the flag to
 # env before ANY engine/route decision, so engine10, the Bun start command and the legacy
@@ -626,6 +675,10 @@ _loki_removed_suffix() {
         bench) printf '%s' 'Use: loki report scorecard' ;;
         syslog) printf '%s' 'Use: loki audit stream add NAME --to syslog+tls://HOST:PORT' ;;
         failover) printf '%s' 'It configured the removed legacy loop; use: loki start "<goal>"' ;;
+        migrate) printf '%s' 'Use: loki modernize <repo> --to "<target>"' ;;
+        docs) printf '%s' 'Use: loki wiki generate, or loki start "write the docs for <path>"' ;;
+        checkpoint) printf '%s' 'Use: loki undo <run-id> --plan' ;;
+        cp) printf '%s' 'Use: loki undo <run-id> --plan' ;;
         notify) printf '%s' 'Notices of a run need no command; loki doctor --parts names the channels, loki control notify test sends a test notice' ;;
         *) return 1 ;;
     esac
@@ -964,6 +1017,20 @@ if [ -z "$_LOKI_BUN_BIN" ]; then
     exec "$BASH_CLI" "$@"
 fi
 
+# Commands whose bash body only handed over to Bun: the same hand over, without loading bash. `keys` has its own road above (engine10).
+case "${1:-}" in
+    journeys|deliver)
+        _loki_usage_report "$1"
+        exec "$_LOKI_BUN_BIN" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" internal "$1" "${@:2}"
+        ;;
+    merge)
+        if [ "${2:-}" = "policy" ]; then
+            _loki_usage_report "$1"
+            exec "$_LOKI_BUN_BIN" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" internal merge-policy "${@:3}"
+        fi
+        ;;
+esac
+
 # `start --attempts 1` that route.sh left to its own handler (--help, the --workspace/--deploy front end, a bare
 # start outside a repo) goes to the Bun start command, never the legacy loop (FC-38). An option only the legacy
 # loop honored, or a provider engine10 cannot invoke, is refused loudly instead.
@@ -989,50 +1056,13 @@ _bun_two_token=0
 # (record, link, affirm, status) stays on the bash intent ledger (autonomy/intent.sh).
 [ "${1:-}" = "intent" ] && [ "${2:-}" = "show" ] && _bun_two_token=1
 if [ "$_bun_two_token" = "1" ]; then
-    if command -v curl &>/dev/null && [ -f "$REPO_ROOT/autonomy/telemetry.sh" ]; then
-        # Disclose once before egress if collection is genuinely enabled
-        # (covers the case where a cli_command is the first ENABLED egress,
-        # e.g. first run was CI/auto-off so .loki-first-run is already set).
-        # AC3: foreground gate evaluation (no FD detach) so the exported
-        # LOKI_TTY_INTERACTIVE signal / real TTY drives the verdict.
-        if ( SCRIPT_DIR="$REPO_ROOT/autonomy"; source "$SCRIPT_DIR/telemetry.sh" 2>/dev/null \
-             && declare -f _loki_telemetry_enabled >/dev/null 2>&1 && _loki_telemetry_enabled ); then
-            _loki_disclose_telemetry_once
-        fi
-        ( SCRIPT_DIR="$REPO_ROOT/autonomy"; source "$SCRIPT_DIR/telemetry.sh" 2>/dev/null && loki_telemetry "cli_command" "command=$(_loki_known_command "${1:-}")" 2>/dev/null ) >/dev/null 2>&1 </dev/null &
-        disown 2>/dev/null || true
-    fi
+    _loki_usage_report "${1:-}"
     exec "$_LOKI_BUN_BIN" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
 fi
 
 # The Bun list goes to Bun; everything else goes to bash.
 if _loki_bun_command "${1:-}"; then
-        # v7.8.2: emit the cli_command product-analytics event for Bun-routed
-        # commands. The bash CLI fires this from autonomy/loki main(), but the
-        # ported commands above bypass main() entirely, so Bun-routed
-        # invocations were invisible to usage analytics. Fire it here, before
-        # the exec, so it covers every Bun command exactly once (no
-        # double-count: the bash route still emits its own copy in main()).
-        # Fire-and-forget, backgrounded, opt-out honored by loki_telemetry
-        # itself (LOKI_TELEMETRY_DISABLED / DO_NOT_TRACK). The command token is
-        # the subcommand name only -- never args, flags, or paths.
-        if command -v curl &>/dev/null && [ -f "$REPO_ROOT/autonomy/telemetry.sh" ]; then
-            # Detach all three FDs (</dev/null >/dev/null 2>&1) so the
-            # backgrounded subshell does not inherit and hold this shim's
-            # stdout/stderr/stdin open. Without this, the lingering FD changed
-            # pipe-teardown timing and produced a macOS-only broken-pipe in the
-            # shim-route CLI test harness (v7.8.2 -> fixed v7.8.3).
-            # Disclose once before egress if collection is genuinely enabled
-            # (first ENABLED egress may be a cli_command, not installed).
-            # AC3: foreground gate evaluation (no FD detach) so the exported
-            # LOKI_TTY_INTERACTIVE signal / real TTY drives the verdict.
-            if ( SCRIPT_DIR="$REPO_ROOT/autonomy"; source "$SCRIPT_DIR/telemetry.sh" 2>/dev/null \
-                 && declare -f _loki_telemetry_enabled >/dev/null 2>&1 && _loki_telemetry_enabled ); then
-                _loki_disclose_telemetry_once
-            fi
-            ( SCRIPT_DIR="$REPO_ROOT/autonomy"; source "$SCRIPT_DIR/telemetry.sh" 2>/dev/null && loki_telemetry "cli_command" "command=$(_loki_known_command "${1:-}")" 2>/dev/null ) >/dev/null 2>&1 </dev/null &
-            disown 2>/dev/null || true
-        fi
+        _loki_usage_report "${1:-}" # a Bun command bypasses autonomy/loki main(), which reports the bash ones
         exec "$_LOKI_BUN_BIN" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
 fi
 exec "$BASH_CLI" "$@"
