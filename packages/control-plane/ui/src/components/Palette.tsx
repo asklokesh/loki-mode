@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { getWork } from "../api";
 import { workHref, workTitle } from "../lib/model";
 import { href, montricsRows } from "../lib/router";
-import { MENU } from "../lib/nav";
+import { MENU, MORE_LINKS } from "../lib/nav";
 import { Dialog } from "./Controls";
 import { Empty, Loading } from "./Status";
 import { Icon } from "./Icon";
@@ -13,29 +13,31 @@ import { Icon } from "./Icon";
 export interface PaletteAction { group: string; label: string; /** for a Keys row: the key (the Keys dialog of App.tsx lists them; the search does not) */ cli?: string; go: () => void; words?: string }
 
 
-/** The fixed entries: the six pages and their tabs, Start, and the theme switch. The pages come from MENU (lib/nav.ts), so the palette cannot list a page the menu lacks.
- *  org the People and Access tabs only for an admin with tenancy on. */
-export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () => void; onToggleTheme: () => void }): PaletteAction[] {
+/** The fixed entries: the pages and their parts, New work, Stop everything and the theme switch. The pages come from MENU and MORE_LINKS (lib/nav.ts), so the palette cannot list a page the menu lacks.
+ *  org the People and Access parts only for an admin with tenancy on. onStop only for a viewer who may stop everything. */
+export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () => void; onToggleTheme: () => void; onStop?: () => void }): PaletteAction[] {
   const to = (h: string) => () => { location.hash = h; };
   const a: PaletteAction[] = [
     // One row for Start: the contract preview is a button inside it, so a second row that opened the same dialog was a duplicate.
     { group: "Do", label: "Start from an issue, a PRD or one line (it can show what Loki promises before spending)", go: o.onNew, words: "new start build fix dry run preflight check contract estimate" },
     { group: "Do", label: "Switch between light and dark", go: o.onToggleTheme, words: "theme dark light" },
   ];
-  const words: Record<string, string> = { needs: "inbox waiting questions approvals approve holds queue answer", work: "runs list running delivered history all", repos: "repository repo issues pull request checks knowledge moves", deploys: "production staging preview rollback environments live", montrics: "numbers results money cost budget spend failures delivery delivered week measures", settings: "config providers about version connect runners people access" };
-  for (const m of MENU) a.push({ group: "Go to", label: m.label, go: to(m.href), words: words[m.id] });
+  if (o.onStop) a.push({ group: "Do", label: "Stop everything", go: o.onStop, words: "halt kill switch pause runs" });
+  const words: Record<string, string> = { Home: "inbox needs you waiting questions approvals approve holds queue answer first run setup get started", Work: "runs list running delivered done history all", Repositories: "repository repo issues pull request checks knowledge moves", Live: "deploys production staging preview rollback environments", Montrics: "numbers results money cost budget spend failures delivery delivered week measures", Settings: "config providers about version connect runners people access" };
+  for (const m of [...MENU, ...MORE_LINKS]) a.push({ group: "Go to", label: m.label, go: to(m.href), words: words[m.label] });
   const tabs: [string, string, string][] = [
-    ["Running work", "#work/running", "running now"], ["Delivered work", "#work/delivered", "done finished merged verified"], ["Work history", "#work/history", "failed stopped closed seen"],
-    ["Pull request checks", "#checks", "pull request verify check github merge"],
-    ["Knowledge", "#knowledge", "facts sources stale repositories tracker documents"],
-    ["Moves", "#moves", "transform modernize migrate slices equivalence cut over old system"],
+    ["Running work", href.state("running"), "running now"], ["Done work", href.state("delivered"), "delivered finished merged verified"], ["Closed work", href.state("history"), "history failed stopped closed seen"],
+    ["Pull request checks", href.hub("checks"), "pull request verify check github merge"],
+    ["Knowledge", href.hub("knowledge"), "facts sources stale repositories tracker documents"],
+    ["Moves", href.hub("moves"), "transform modernize migrate slices equivalence cut over old system"],
+    ["Known holes", href.hub("holes"), "security gaps weaknesses"],
     ["Spend", href.montrics(montricsRows("spent")), "money cost budget"], ["Why work was not delivered", href.montrics(montricsRows("not_delivered")), "causes failures"], ["Still standing after the merge", href.montrics(montricsRows("standing_known")), "scorecard outcomes stayed taken back"], ["Merged as delivered and stood", href.montrics(montricsRows("kept")), "kept settled edited reverted cost"],
-    ["Connections", "#settings/connections", "outside parts test remove put back notice webhook email slack teams deploy database secrets code host model"], ["Runners", "#settings/runners", "machines fleet"], ["What is real today", "#settings/real", "features code only proven"], ["Get started", "#settings/start", "first run setup connect"],
+    ["Connections", href.settings("connections"), "outside parts test remove put back notice webhook email slack teams deploy database secrets code host model"], ["Runners", href.settings("runners"), "machines fleet"], ["What is real today", href.settings("about"), "features code only proven"],
   ];
   for (const [label, h, w] of tabs) a.push({ group: "Go to", label, go: to(h), words: w });
   for (const [name, label] of PARTS) a.push({ group: "Go to", label: `Settings: ${label}`, go: to(`#settings/connections?part=${name}`), words: "switch turn on off part connections" });
   if (o.org) { a.push({ group: "Go to", label: "People and roles", go: to("#settings/people"), words: "organisation admin members" }); a.push({ group: "Go to", label: "Access, endpoints and audit", go: to("#settings/access"), words: "endpoints retention tenants tokens audit export" }); }
-  for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 4"], ["Start", "n"], ["Open this search", "/, Shift K or Ctrl K"], ["Show these keys", "?"]] as const)
+  for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 4"], ["New work", "n"], ["Open this search", "/, Shift K or Ctrl K"], ["Show these keys", "?"]] as const)
     a.push({ group: "Keys", label, cli, go: () => undefined });
   for (const r of o.repos) a.push({ group: "Repositories", label: r, go: to(href.repo(r)), words: "repository repo" });
   return a;

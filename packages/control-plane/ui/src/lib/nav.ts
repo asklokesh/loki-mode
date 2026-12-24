@@ -1,49 +1,45 @@
-// The menu: six entries, in this order, and which one an address belongs to. No file owned this before; Shell draws it, the palette lists the same pages.
-// A page is added only when no page can hold it (docs/dev/ui-rule.md). Saved views and recent repositories in the side bar are links into Work and Repositories, not entries.
+// The menu: three entries, in this order, the links under More, and which one an address belongs to. No file owned this before; Shell draws it, the palette lists the same pages.
+// A page is added only when no page can hold it (docs/dev/ui-rule.md). A saved view is a link into Work, not an entry.
 import type { IconId } from "../components/Icon";
 import type { SavedView } from "../api";
 import { href, HUB_TITLES, WORK_STATES, type Route } from "./router";
 
-export type MenuId = "needs" | "work" | "repos" | "deploys" | "montrics" | "settings";
+export type MenuId = "home" | "work" | "repos";
 
 export const MENU: readonly { id: MenuId; label: string; href: string; icon: IconId }[] = [
-  { id: "needs", label: "Needs you", href: "#needs", icon: "inbox" },
+  { id: "home", label: "Home", href: "#home", icon: "home" },
   { id: "work", label: "Work", href: "#work", icon: "work" },
   { id: "repos", label: "Repositories", href: "#repos", icon: "repo" },
-  { id: "deploys", label: "Deploys", href: "#deploys", icon: "ship" },
-  { id: "montrics", label: "Montrics", href: "#montrics", icon: "chart" },
-  { id: "settings", label: "Settings", href: "#settings", icon: "gear" },
+];
+/** The pages under More. */
+export const MORE_LINKS: readonly { label: string; href: string; icon: IconId }[] = [
+  { label: "Montrics", href: "#montrics", icon: "chart" },
+  { label: "Live", href: "#live", icon: "ship" },
+  { label: "Settings", href: "#settings", icon: "gear" },
 ];
 
-/** The entry an address is marked under. A piece of work, a run and a goal belong to Work; Pull request checks, Knowledge and Moves belong to Repositories. */
-export const menuOf = (r: Route): MenuId => {
+/** The entry an address is marked under, or "more". A piece of work, a run, a goal and a wide change belong to Work; a repository and the four pages over all repositories to Repositories. */
+export const menuOf = (r: Route): MenuId | "more" => {
   if (r.run || r.work || r.goal) return "work";
   switch (r.hub) {
-    case "needs": return "needs";
+    case "home": return "home";
     case "repos": case "holes": case "repo": case "checks": case "knowledge": case "moves": return "repos";
-    case "deploys": return "deploys";
-    case "montrics": return "montrics";
-    case "settings": case "runners": case "setup": case "connect": return "settings";
+    case "deploys": case "montrics": case "settings": case "runners": case "setup": case "connect": return "more";
     case "goals": case "wide": return "work";
-    default: return r.view === "needs" ? "needs" : "work";
+    default: return r.view === "needs" ? "home" : "work";
   }
 };
 
-/** The phone bar: four places. The rest are under More (rule 13). */
-export const PHONE: readonly MenuId[] = ["needs", "work", "deploys"];
-export const MORE: readonly MenuId[] = ["repos", "montrics", "settings"];
+/** The phone bar: two places, then New work and More (rule 13). */
+export const PHONE: readonly MenuId[] = ["home", "work"];
 export const entryOf = (id: MenuId): (typeof MENU)[number] => MENU.find((m) => m.id === id)!;
 
-/** A saved view is an address of Work with a name: three ship, and a person's own (GET /v1/views?page=work) follow. Its query is the state and the filters of WORK_QUERY_KEYS. */
+/** A saved view is an address of Work with a name: a person's own (GET /v1/views?page=work). Its query is the state and the filters of WORK_QUERY_KEYS. */
 export type ViewLink = { label: string; href: string; icon: IconId };
-export const DEFAULT_VIEWS: readonly ViewLink[] = [
-  { label: "Mine", href: href.state("all", { person: "me" }), icon: "user" },
-  { label: "Ready to merge", href: href.state("ready"), icon: "ready" },
-  { label: "Running", href: href.state("running"), icon: "running" },
-];
 export const viewLink = (v: Pick<SavedView, "name" | "query">): ViewLink => {
   const { state, ...rest } = Object.fromEntries(Object.entries(v.query).filter((e): e is [string, string] => typeof e[1] === "string"));
-  return { label: v.name, href: href.state(WORK_STATES.find((s) => s === state) ?? "all", rest), icon: "save" };
+  const name = state === "done" ? "delivered" : WORK_STATES.find((s) => s === state) ?? "all";
+  return { label: v.name, href: href.state(name, rest), icon: "save" };
 };
 
 /** One part of the breadcrumbs: its words, and where it leads (the last part leads nowhere). */
@@ -54,6 +50,6 @@ export const crumbsOf = (r: Route, tail: { repo?: string | null; title?: string 
   const last = (fallback: string): Crumb => ({ label: tail.title || fallback });
   if (r.run || r.work || r.goal) return [{ label: "Work", href: "#work" }, ...(tail.repo ? [{ label: tail.repo.split("/").pop()!, href: href.repo(tail.repo) }] : []), last(r.goal ? "Goal" : "One piece of work")];
   if (r.hub === "repo" && r.repo) return [{ label: "Repositories", href: "#repos" }, { label: r.repo }];
-  if (r.hub === "checks" || r.hub === "knowledge" || r.hub === "moves") return [{ label: "Repositories", href: "#repos" }, { label: HUB_TITLES[r.hub] }];
+  if (r.hub === "checks" || r.hub === "knowledge" || r.hub === "moves" || r.hub === "holes") return [{ label: "Repositories", href: "#repos" }, { label: HUB_TITLES[r.hub] }];
   return null;
 };
