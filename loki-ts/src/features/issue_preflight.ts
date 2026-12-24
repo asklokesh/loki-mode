@@ -298,11 +298,6 @@ export function preflightOverturnLine(before: PreflightReport | null, after: Pre
   const why = after.coverage.at(-1)?.text.split(": ").slice(1).join(": ") ?? "";
   return `loki: correction: ${after.issue} is not covered on this run's base after all${why ? ` (${why})` : ""}; the run goes on`;
 }
-/** The newest open pull request of Loki's for the issue that has a branch to go on in; null when there is none. */
-export function goOnIn(r: PreflightReport | null): { number: number; url: string; branch: string } | null {
-  const o = (r?.own_open ?? []).filter((x) => x.branch).sort((x, y) => y.number - x.number)[0];
-  return o ? { number: o.number, url: o.url, branch: o.branch } : null;
-}
 export const SUPERSEDED_SAY = (newer: number): string => `<!-- loki-superseded --> Closed by Loki: #${newer} is a newer answer to the same issue and replaces this one.`;
 /** One line for the terminal before any stage runs: the stop, or the open pull requests that say they close the issue (`goesOn`: the one this run works on). Loki's own
  *  are said apart from other people's, and "goes on in it" only when this run does. null when there is none. */
@@ -314,7 +309,7 @@ export function preflightStartLine(r: PreflightReport | null, goesOn: string | n
   const said: string[] = [];
   if (open.length) said.push(`loki: ${open.length === 1 ? `another open pull request says it closes` : "other open pull requests say they close"} ${r.issue}: ${open.join(", ")}. Not merged, so this run goes on and names ${open.length === 1 ? "it" : "them"} in its own`);
   const rest = own.filter((o) => o !== on).map((o) => `#${o.number}`).join(", ");
-  const closed = "closed once the newer one is open, unless a person reviewed it or committed to it.";
+  const closed = "closed once the newer one is open, unless that run failed or a person reviewed it or committed to it.";
   if (on) said.push(`loki: ${r.issue} has an open pull request of Loki's: #${on.number}. This run goes on in it.${rest ? ` ${rest} ${own.length === 2 ? "is an older answer of Loki's; it is" : "are older answers of Loki's; each is"} ${closed}` : ""}`);
   else if (own.length) said.push(`loki: ${r.issue} has ${own.length === 1 ? "an open pull request" : "open pull requests"} of Loki's: ${rest}. This run builds a new one; ${own.length === 1 ? "the older one is" : "each older one is"} ${closed}`);
   return said.length ? said.join(". ") : null;

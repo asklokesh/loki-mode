@@ -98,7 +98,7 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
   const cols: Column<SplitRow>[] = [
     { key: "name", label: head, cell: (r) => splitName(r.name ?? r.key, by === "repo" ? owner : null) },
     { key: "delivered", label: "Delivered", num: true, cell: (r) => link(r.delivered) },
-    { key: "kept", label: "Merged as delivered and stood", num: true, cell: (r) => link(r.kept, short(r.kept.text)) },
+    { key: "kept", label: "Kept: reviewed or checked, and stood", num: true, cell: (r) => link(r.kept, short(r.kept.text)) },
     { key: "per", label: "Per delivered piece", num: true, cell: (r) => r.per_delivered },
     { key: "time", label: "Time to delivered", num: true, cell: (r) => r.time },
     { key: "waiting", label: "Waiting now", num: true, cell: (r) => link(r.waiting) },
@@ -305,7 +305,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
           <section className="lk-sect">
             <h2>Are we delivering, week by week?</h2>
             <p className="lk-f2 lk-sm">Pieces of work by the week they were merged or given up, the last 13 weeks, UTC weeks from Monday. The filters apply; the period does not.</p>
-            <Columns id="weeks" aria="Delivered and not delivered by week." series={[{ name: "Delivered", hatch: "solid" }, { name: "Not delivered", hatch: "dots" }]} besideName="Merged as delivered and stood" items={weekItems} onOpen={onOpen} />
+            <Columns id="weeks" aria="Delivered and not delivered by week." series={[{ name: "Delivered", hatch: "solid" }, { name: "Not delivered", hatch: "dots" }]} besideName="Kept: reviewed or checked, and stood" items={weekItems} onOpen={onOpen} />
           </section>
           <Stages q={q} readAt={page.read_at.runs} />
           {target === "reading" ? <Loading what="Reading the target" rows={1} /> : target === "failed" ? <p className="lk-f2 lk-sm">The target could not be read.</p> : known ? <Target target={known} changed={targetChanged ?? (() => undefined)} /> : null}

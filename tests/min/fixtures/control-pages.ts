@@ -940,6 +940,30 @@ await leg("hub fix again: starting a task given in words again moves the same pi
   eq((await h.ask("GET", "/v1/work")).json.work.map((w: any) => w.id).sort(), ["change:chg-1", "change:e10-r1", "run:src-r/e10-r1"], "other sources");
   h.close();
 });
+// Plants, each alone: waitingOf without the checks; checksHeld with no age limit; needs.ts worded and mergeOne without `held`; checksFor without the organisation test.
+await leg("a red or running host check is said first, and the change is not offered for merging while it stands", async () => {
+  const { waitingOf, checkReads, checksHeld, checksFor } = await import(join(CP, "server/routes/work.ts"));
+  const now = Date.now(), url = "https://github.com/acme/shop/pull/11", ready = { verdict: "VERIFIED", pr: "open", hasPr: true, outcome: { ended: "finished", next: "Review and merge the pull request", label: "VERIFIED" } };
+  const why = (checks: object | null): string => waitingOf({ ...ready, checks }).waiting.why;
+  eq(why({ red: ["build"], running: [], at: now }), "A check is red: build. Do not merge yet.", "red");
+  eq(why({ red: [], running: ["build"], at: now }), "A check is still running: build. Wait for it.", "running");
+  eq(why(null), "Review and merge the pull request.", "no checks read");
+  const h = hub();
+  await h.ship("src-c", "e10-c1", [{ type: "run.started", data: { task_source: "issue", issue_ref: "acme/shop#7", origin_repo: "acme/shop" } }, { type: "pr.opened", data: { url, draft: false } }, { type: "receipt.sealed", data: { verdict: "VERIFIED", signed: true, receipt_sha256: "c".repeat(64), path: null, not_proven: [] } }, { type: "run.completed", data: { verdict: "VERIFIED", not_proven: [], pr_url: url } }]);
+  h.db.$client.query("update runs set tampered = 0, attested = 1, sig_checked = 1").run();
+  h.db.insert(schema.prState).values({ prUrl: url, state: "open", mergedAt: null, checkedAt: new Date().toISOString() }).run();
+  const { forgetFacts } = await import(join(CP, "server/montrics_facts.ts"));
+  const card = async (red: string[], at = Date.now()) => { checkReads.set(url, { red, running: [], at }); forgetFacts(h.db); return (await waitsOn(h)).cards[0]; };
+  const held = await card(["build"]), open = held.actions.find((x: any) => x.id === "open_pr");
+  eq([open?.label, held.short, held.actions.some((x: any) => x.id === "merge_one")], ["Review the change", "A check is red: build. Do not merge yet.", false], "the card");
+  eq((await card([])).actions.find((x: any) => x.id === "open_pr")?.label, "Review and merge", "green");
+  checkReads.set(url, { red: ["build"], running: [], at: now - 11 * 60_000 });
+  eq(checksHeld(url), null, "an old read says nothing");
+  checkReads.set(url, { red: ["build"], running: [], at: Date.now() });
+  eq([checksFor(h.db, "another-org", url), checksFor(h.db, null, url)?.red], [null, ["build"]], "another organisation learns nothing");
+  checkReads.delete(url);
+  h.close();
+});
 await leg("hub fix untrusted: a verified run with an open pull request that a person does not trust is never offered for merging, on the card, the work page or the list", async () => {
   const h = hub(), url = "https://github.com/acme/shop/pull/9";
   await h.ship("src-u", "e10-u1", [{ type: "run.started", data: { task_source: "text", origin_repo: "acme/shop" } }, { type: "pr.opened", data: { url, draft: false } }, { type: "receipt.sealed", data: { verdict: "VERIFIED", signed: true, receipt_sha256: "c".repeat(64), path: null, not_proven: [] } }, { type: "run.completed", data: { verdict: "VERIFIED", not_proven: [], pr_url: url } }]);

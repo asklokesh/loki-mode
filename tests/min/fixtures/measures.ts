@@ -147,7 +147,7 @@ const throwaway = join(process.env["TMPDIR"] ?? "/tmp", `loki-measures-${process
 const local = (await import("node:fs")).mkdirSync(throwaway, { recursive: true }) && localFacts(throwaway, at(NOW));
 leg("M26 a machine with no runs and no Hub gives sentences", local.pieces.length === 0 && C.figure("delivered", local, {}, P, addr).text === "Nothing recorded yet", local);
 (await import("node:fs")).rmSync(throwaway, { recursive: true, force: true });
-// ---- the one number (13.22.0): of the settled changes, how many were merged as delivered and stayed
+// ---- the one number (13.22.0): of the settled changes, how many were reviewed or checked and stood
 const K = await m("kept.ts");
 const outcome = (edit: Record<string, unknown> = {}, o: Record<string, unknown> = {}): any => ({ state: "merged", merged_at: "2026-11-01T00:00:00Z", read_at: NOW, reverted: false, edit: { kind: "as-delivered", commits: 0, base_merges: 0, ...edit }, verdict: "VERIFIED", review: { others: 1 }, later_fix: false, ...o });
 const ruled = (o: any): boolean => K.kept(K.settledOf(o, K.stayedOf(o, at(NOW))));

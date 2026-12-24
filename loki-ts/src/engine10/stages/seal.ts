@@ -438,7 +438,13 @@ export const commitStage: Stage = {
     const format = fmtRec.records.length ? { format: fmtRec.records } : {};
     if ((await git(ctx, ["diff", "--cached", "--quiet"])).code === 0) return { status: "completed", data: { committed: false, scope_notes: notes, ...late, ...format } };
     const title = maskOutbound((str(ctx.outputs().intake?.title) ?? `run ${ctx.runId}`).split("\n")[0]!.slice(0, 72)); // #741: a commit message is pushed with its commit
-    const trailers = [`Loki-Run: ${ctx.runId}`, ...aiTrailers({ runId: ctx.runId, provider: ctx.provider, model: externalRun(ctx.outputs()) ? EXTERNAL_MODEL_LABEL : ctx.model, receiptRel: receiptRel(ctx) })].join("\n");
+    let trailers = [`Loki-Run: ${ctx.runId}`, ...aiTrailers({ runId: ctx.runId, provider: ctx.provider, model: externalRun(ctx.outputs()) ? EXTERNAL_MODEL_LABEL : ctx.model, receiptRel: receiptRel(ctx) })].join("\n");
+    // The repository asks for a sign-off and the person's own git setting (never one of this checkout, which a session can write) says to add it: their name, only when the commit is theirs.
+    const mine = async (args: string[]): Promise<string> => (await git(ctx, args, { userHooks: true })).out.trim();
+    if ((await mine(["config", "--global", "--type=bool", "--get", "format.signoff"])) === "true" && (await import("../../project_model/conventions.ts")).reviewProfile(ctx.repoDir).sign_off) {
+      const who = `${await mine(["config", "--global", "--get", "user.name"])} <${await mine(["config", "--global", "--get", "user.email"])}>`;
+      if (/^\S.* <\S+@\S+>$/.test(who) && (await mine(["var", "GIT_AUTHOR_IDENT"])).startsWith(`${who} `)) trailers = `${trailers}\nSigned-off-by: ${who}`;
+    }
     const verified = (await git(ctx, ["write-tree"])).out.trim(), kept = staged.filter(({ f, st }) => !dropped.has(f) && st !== "D").map(({ f }) => f); // the tree verify judged, before any hook can restage it
     const commit = (subject: string, hooks = true) => git(ctx, [...(hooks ? [] : ["-c", "core.hooksPath=/dev/null"]), "commit", "-q", "-m", subject, "-m", trailers], { repoDrivers: true, userHooks: true }, 120000); // a repo pre-commit hook (lint-staged) can take longer than 20 s
     const putBack = async (): Promise<void> => { // a hook that ran a formatter and restaged leaves the index changed: the verified tree and the run's own files, never a dropped (user) file

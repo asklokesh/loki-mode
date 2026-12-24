@@ -21,7 +21,7 @@ export const allowSay = (kind: string): string => `From now on a ${kind} change 
 export type LearningAct = "try" | "take_back" | "allow" | "take_back_alone";
 
 const link = (url: string | null): ReactNode => { const h = safeHttpsHref(url ?? undefined); return h ? <a href={h} target="_blank" rel="noopener noreferrer">the pull request</a> : null; };
-const counts = (label: string, t: Tally): string => `${label}: ${t.n} runs, the mistake came back in ${t.recurred}, ${t.verified} VERIFIED, ${t.settled} settled, ${t.kept} merged as delivered and stood, ${t.taken_back} taken back.`;
+const counts = (label: string, t: Tally): string => `${label}: ${t.n} runs, the mistake came back in ${t.recurred}, ${t.verified} VERIFIED, ${t.settled} settled, ${t.kept} reviewed or checked and stood, ${t.taken_back} taken back.`;
 
 function NoteRow({ c, act, busy, onAct }: { c: CandidateView; act: boolean; busy: boolean; onAct: (a: LearningAct, id: string) => void }) {
   return (

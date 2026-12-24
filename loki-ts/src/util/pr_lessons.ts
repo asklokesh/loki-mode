@@ -1819,7 +1819,7 @@ export async function refreshPr(w: WorkRecord, gh: GhClient = defaultGh): Promis
     if (!pr || !ref) return kept;
     const run = w.attempts.find((a) => a.run_id === pr.run_id), receipt = run?.folder ? (() => { try { return JSON.parse(readFileSync(join(run.folder!, "receipt.json"), "utf8")) as { head_sha?: unknown }; } catch { return null; } })() : null;
     const delivered = typeof receipt?.head_sha === "string" ? receipt.head_sha : null;
-    const out = await readPrOutcome({ prUrl: pr.url, runId: pr.run_id ?? "", verdict: run?.verdict ?? null, delivered, gh: async (args) => { const r = await gh(args); return { ok: r.code === 0, out: r.stdout }; } });
+    const out = await readPrOutcome({ prUrl: pr.url, runId: pr.run_id ?? "", verdict: run?.verdict ?? null, delivered, gh: async (args) => { const r = await gh(args); return { ok: r.code === 0, out: r.stdout }; }, ...(run?.checkout ? { repoDir: run.checkout } : {}) });
     if (!out) return kept;
     const fresh = { ...pr, state: out.state, head: out.final_head, merged_at: out.merged_at, read_at: out.read_at }, own = w.items.filter((i) => !i.id.startsWith("pr:")), earlier = w.items.filter((i) => i.id.startsWith("pr:"));
     const run_id = pr.run_id ?? "";

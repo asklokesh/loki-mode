@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
 import { applyUndo } from "../commands/undo_apply.ts";
 import { readEvents } from "../engine10/events.ts";
-import { STATUS_NAME, allowedKinds, answeredFor, deliverLine, deliverOff, deliverSay, deliverState, mergeAnswer, takeBackAlone, type DeliverState } from "./merge_policy.ts";
+import { STATUS_NAME, allowedKinds, answeredFor, deliverLine, deliverOff, deliverSay, deliverState, mergeAnswer, takeBackAlone, type DeliverState, type HeadChecks } from "./merge_policy.ts";
 import { codeHost } from "../integrations/code_hosts.ts";
 import { unsupported, type AdapterResult } from "../integrations/adapter.ts";
 import { appendDeliveryEvent, originRepo } from "../integrations/delivery.ts";
@@ -394,6 +394,16 @@ export async function disarmAllByPerson(repoDir: string, by: string, env: NodeJS
   return failed;
 }
 
+/** The host's own checks of a change as they are now. Loki's own answer is not one of them. */
+export async function headChecks(repoDir: string, change: string, env: NodeJS.ProcessEnv): Promise<AdapterResult<NonNullable<HeadChecks>>> {
+  const pinnedOrigin = originOf(repoDir);
+  const seen = await codeHost(pinnedOrigin, env).checks({ repoDir, pinnedOrigin, env, change, ignore: STATUS_NAME });
+  if (!seen.ok) return seen;
+  const { state, red, running } = seen.value;
+  const unnamed = "its name was not read"; // a host that gives no names
+  return yes({ red: red ?? (state === "red" ? [unnamed] : []), running: running ?? (state === "pending" ? [unnamed] : []) });
+}
+
 export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env): DeliverDeps {
   const pinnedOrigin = originOf(repoDir);
   const host = codeHost(pinnedOrigin, env);
@@ -510,7 +520,11 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
       try {
         fetched(repoDir, r.base);
         fetched(repoDir, head);
-        const a = await mergeAnswer(placeOf(repoDir, env), git(repoDir, "rev-parse", `origin/${r.base}`), head);
+        const checks = await headChecks(repoDir, r.change, env);
+        if (!checks.ok) return checks;
+        // the answer is given once the checks have ended: a no because one still runs would send the change to a person for good. An armed merge waits for them on the host.
+        if (checks.value.running.length && !checks.value.red.length && r.armed_head === null) return no("The checks on the code host are still running.");
+        const a = await mergeAnswer(placeOf(repoDir, env), git(repoDir, "rev-parse", `origin/${r.base}`), head, { red: checks.value.red, running: [] });
         if (!on()) return no(OFF);
         const answer = { may: a.may, category: a.category as string, reasons: a.reasons };
         if (a.may && r.done.includes(mayKey(r))) return yes(answer); // the commit says so already

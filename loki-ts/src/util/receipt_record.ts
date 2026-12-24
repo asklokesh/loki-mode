@@ -276,7 +276,8 @@ async function reviewsOf(gh: OutcomeGh, host: string, base: string, number: numb
   type Review = { u: string; t: string; s: string; k: boolean; id: number; at: string };
   const all = await getJson(gh, host, `${base}/pulls/${number}/reviews?per_page=100`, String.raw`[.[] | {u: (.user.login // ""), t: (.user.type // ""), s: .state, k: ((.body // "") | test("^\\s*<!-- loki")), id: .id, at: (.submitted_at // "")}]`) as Review[] | undefined;
   if (!Array.isArray(all)) return null;
-  const sent = all.filter((r) => r.s !== "PENDING"), others = sent.filter((r) => r.u !== "" && r.u !== author && !isBot(r.u, r.t) && r.k === false);
+  const sent = all.filter((r) => r.s !== "PENDING"), { byOthers } = await import("./pr_lessons.ts"); // the one rule; not at the top: it would close an import circle
+  const others = byOthers(sent.map((r) => ({ ...r, user: { login: r.u, type: r.t }, body: r.k === false ? "" : "<!-- loki" })), author);
   let lined: unknown[] = [];
   if (others.some((r) => r.s === "COMMENTED")) {
     const c = await getJson(gh, host, `${base}/pulls/${number}/comments?per_page=100`, "[.[] | .pull_request_review_id]");

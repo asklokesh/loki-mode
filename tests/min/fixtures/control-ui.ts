@@ -2100,7 +2100,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const file = (p: string): Response => new Response(Bun.file(join(dist, p === "/" ? "index.html" : p)));
     const json = (x: unknown, status = 200): Response => new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
     // Montrics from fixed data: six numbers, each with exactly as many rows as it counts. `montricsPlant` drops one delivered row so a number and its list differ.
-    const MON: [string, string, number, string, string][] = [["delivered", "Delivered", 11, "11", "work"], ["kept", "Merged as delivered and still standing", 2, "Not enough yet: 2 of 3 settled (10 are needed)", "work"], ["waiting", "Waiting now", 4, "4", "work"],
+    const MON: [string, string, number, string, string][] = [["delivered", "Delivered", 11, "11", "work"], ["kept", "Kept: reviewed or checked, and still standing", 2, "Not enough yet: 2 of 3 settled (10 are needed)", "work"], ["waiting", "Waiting now", 4, "4", "work"],
       ["not_delivered", "Not delivered", 7, "7", "work"], ["time_to_delivered", "Time to delivered", 11, "2h 10m", "work"], ["spent", "Spent", 3, "Not measured", "session"]];
     let montricsPlant = false;
     const monRows = (id: string): Record<string, unknown>[] => {
@@ -2724,7 +2724,7 @@ const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane
 function learnAnswer(can: string[] | null = null, act = true): Record<string, unknown> {
   const tally = { runs: ["e10-a"], n: 3, recurred: 0, verified: 3, settled: 2, kept: 2, taken_back: 0 };
   const note = (id: string, kind_say: string, c: string[]) => ({ id, state: "ready", state_say: "Ready to try", kind: "lesson", kind_say, text: `Run the linter first (${id})`, evidence: "The mistake came back in 2 of 5 runs.", observe: tally, trial: tally, can: can ?? c, why: null, created_at: "2026-12-20T00:00:00Z" });
-  const record = { category: "docs", settled: 10, kept: 10, taken_back: 0, meets: true, say: "docs: 10 of the newest 10 merged as delivered and stayed, none taken back." };
+  const record = { category: "docs", settled: 10, kept: 10, taken_back: 0, meets: true, say: "docs: 10 of the newest 10 were reviewed or checked and stood, none taken back." };
   return { repo: "acme/api", local: true, can_act: act, people: { since: "2026-06-25", merged: 212, reverted: 9, say: "People merged 212 changes here since 2026-06-25 and reverted 9 within 14 days. This is people's own record, not Loki's." },
     loop: { mode: "watch", mode_say: "Loki counts and applies nothing.", runs_read: 5, waiting: 1, say: "Loki read 5 runs here.", note: "", candidates: [note("c1", "a note for the next session", ["try"]), note("c2", "advice about your setup (Loki never applies it)", [])] },
     alone: { repo: "acme/api", say: "Loki may merge nothing by itself here.", kinds: [{ category: "docs", allowed: false, by: null, at: null, taken_back: { at: "2026-12-01T00:00:00Z", why: "it was reverted", pr_url: "https://github.com/acme/api/pull/4", by: null }, record, can: can ?? ["allow"], say: "Loki does not merge docs changes by itself." }],
@@ -2749,13 +2749,13 @@ await leg("learning U1 to U4 and U7: the kept number leads with its sentence and
   ok0((view(empty).match(/>Read again</g) ?? []).length === 3, "each empty section has its button");
   const part = view({ ...learnAnswer(), loop: null, loop_say: "What Loki learned here could not be read: the ledger is unreadable" }); // plant: draw loop.say with no check for null
   ok0(part.includes("the ledger is unreadable") && part.includes(">Allow<"), "a part that failed says so and the others are drawn");
-  const fig = (id: string, text: string) => ({ id, name: id === "kept" ? "Merged as delivered and still standing" : id, value: 2, n: 2, of: 3, text, note: "", change: null, rows: `/v1/montrics/rows?measure=${id}`, unmeasured: null });
+  const fig = (id: string, text: string) => ({ id, name: id === "kept" ? "Kept: reviewed or checked, and still standing" : id, value: 2, n: 2, of: 3, text, note: "", change: null, rows: `/v1/montrics/rows?measure=${id}`, unmeasured: null });
   const page = { period: { from: "2026-11-22T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" }, days: 30, scope: {}, read_at: { runs: new Date().toISOString(), prs: null }, late: [], say: "", cost_per_delivered: "$2.25", cost_per_kept: "Not enough yet",
     six: [fig("delivered", "4"), fig("kept", "Not enough yet: 2 of 3 settled (10 are needed)"), fig("waiting", "3"), fig("not_delivered", "2"), fig("time_to_delivered", "5h"), fig("spent", "$9.00")],
     activity: { sessions: fig("sessions", "7"), pieces: 6, running: fig("running", "1"), lost: fig("lost", "0"), repositories: 2, people: 3 }, weeks: [{ from: "2026-12-14T00:00:00Z", to: "2026-12-21T00:00:00Z", delivered: 3, not_delivered: 1, settled: 3, kept: 2, spent_usd: 4.5, so_far: false }],
     causes: [], waits: [], deploys: { made: fig("deploys", "0"), taken_back: fig("rollbacks", "0"), held: fig("deploys_held", "0") }, time_buckets: [], removed: null, check: { checked_at: null, differences: null, say: "" }, filters: { orgs: [], teams: [], repos: [] }, people_names: false, definitions: [] };
   const mon = renderToStaticMarkup(createElement(m.MontricsView, { page, needs: null, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
-  for (const t of ["Not enough yet: 2 of 3 settled (10 are needed)", "Cost per such change: Not enough yet", "Merged as delivered and stood", "measure%3Dkept"]) ok0(mon.includes(t), `Montrics lacks: ${t}`);
+  for (const t of ["Not enough yet: 2 of 3 settled (10 are needed)", "Cost per such change: Not enough yet", "Kept: reviewed or checked, and stood", "measure%3Dkept"]) ok0(mon.includes(t), `Montrics lacks: ${t}`);
 });
 
 // Loki delivers (13.23.0): the journeys on the Checks tab, the delivery switch on the Delivery tab and the steps of one pull request. Legs V1 to V3 and fixed answers for D8.

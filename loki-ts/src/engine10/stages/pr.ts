@@ -11,12 +11,12 @@ import { tmpdir } from "node:os"; import { dirname, join } from "node:path";
 import { proveTable } from "./prove.ts";
 import { explainChange, explainSection } from "../explain.ts"; import { labelAsks } from "../proof_rerun.ts";
 import { type EventType, type PushArgs, type PushRefusal, type RunContext, type Stage, type StageResult, type Verdict, pushArgv, RETIRED_LABELS } from "../types.ts";
-import { aiMarkerLine, closedFindingRows, sinceSection, draftReason, faultSection, findingRows, holesSection, noteLines, prBody, provenByTests, readingInputs, readingOrder, readingRows, readPrTemplate, receiptProof, type PrBodySection, signedLine } from "../pr_body.ts"; import { SECTION } from "../../util/reviewer_brief.ts"; import { fragmentNoticeLine } from "../../project_model/conventions.ts"; import { evidenceSection } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
+import { aiMarkerLine, closedFindingRows, sinceSection, draftReason, faultSection, findingRows, holesSection, noteLines, prBody, provenByTests, readingInputs, readingOrder, readingRows, readPrTemplate, receiptProof, type PrBodySection, signOffSay, signedLine } from "../pr_body.ts"; import { SECTION } from "../../util/reviewer_brief.ts"; import { fragmentNoticeLine, reviewProfile, titleInForm } from "../../project_model/conventions.ts"; import { evidenceSection } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
 import { displayFactsOf, displayLabel, fourLines, labelOf, leftLine, noLocalPaths, quoteSafe, readMergeState, RESULT_BEGIN, runResultOf, withResultBlock, type ItemAdvice, type LastCheck, type RunResult } from "../hold_labels.ts"; import { findingKey, openFindings } from "../../util/label_gate.ts"; import { endOfRunAdvice } from "../../features/opus_consult.ts";
 import { specPrLine } from "../../util/spec_file.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
 import { mergeHoldNote, mergeLine, mergeState, type PrScope, prScope, prScopeLine, prTargetRef, writeMergeFact } from "../../util/base_guard.ts";
-import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine, taskTitle } from "../../util/term_width.ts"; import { readJudgedSize } from "../sizing.ts";
+import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine, taskTitle } from "../../util/term_width.ts"; import { readConcerns, readJudgedSize } from "../sizing.ts";
 import { branchHeadProblem, parseSliceHead, receiptNumbers, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts"; import { ghHost, GITHUB, pageRe, tokenVars } from "../../util/code_host.ts";
 import { buildProofFolder, postReceiptCommentLedgered, proofFilesNote, renderReceiptComment, unsignedReceiptNote } from "../../util/receipt_surface.ts";
 import { buildPassport } from "../../util/receipt_bundle.ts"; import { closeRunDraft, receiptCommentOn, recordRunDraft, repoIsPublic } from "../../util/receipt_record.ts";
@@ -277,7 +277,8 @@ export function issueLink(runDir: string, verdict: Verdict): string {
   } catch { return ""; }
 }
 /** FireLater#21: the PR title says what changed: the slice title with its epic reference "(#21 s2)", else the issue title "(#24)", else the task's
- *  first line; the outcome once, as a "[NOT PROVEN]" prefix, or "[FAILED: <first failing check> +N]" (a VERIFIED PR carries none); never the run id (it is in the body and the branch). Clipped
+ *  first line; the outcome once, as a "[NOT PROVEN]" prefix, or "[FAILED: <first failing check> +N]" (a VERIFIED PR carries none); never the run id (it is in the body and the branch). A repository
+ *  with a learned title form gets that form and no prefix: its label is the first line of the body. Clipped
  *  at a word boundary to TITLE_MAX characters. Task and issue text are untrusted: one line, control characters dropped. */
 const TITLE_MAX = 100;
 /** The bracket a title starts with; none when the result is done. */
@@ -288,7 +289,7 @@ export function failedLabel(failing: readonly string[]): string {
   const first = (failing[0] ?? "").replace(/[\u0000-\u001f\u007f\[\]]+/g, " ").replace(/\s+/g, " ").trim(), cut = first.length > 40 ? `${first.slice(0, 37)}...` : first;
   return cut ? `[FAILED: ${cut}${failing.length > 1 ? ` +${failing.length - 1}` : ""}] ` : "[FAILED] ";
 }
-export function prTitle(verdict: Verdict, runDir: string, task: string, failing: readonly string[] = [], display: string | null = null): string { // #760 F2: display is the display label of a NOT PROVEN receipt
+export function prTitle(verdict: Verdict, runDir: string, task: string, failing: readonly string[] = [], display: string | null = null, form: string | null = null, files: readonly string[] = []): string { // #760 F2: display is the display label of a NOT PROVEN receipt
   const one = (t: string): string => t.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
   const first = one(task.split("\n").find((l) => l.trim() !== "") ?? "").replace(/^#+\s*/, ""), slice = parseSliceHead(first);
   let what = slice?.title ?? "", ref = slice ? ` (#${slice.n} ${slice.id})` : "";
@@ -296,7 +297,8 @@ export function prTitle(verdict: Verdict, runDir: string, task: string, failing:
     try { const i = JSON.parse(readFileSync(join(runDir, "issue.json"), "utf8")) as { title?: unknown; number?: unknown }; if (typeof i.title === "string" && one(i.title)) { what = one(i.title); ref = Number.isInteger(i.number) && (i.number as number) > 0 ? ` (#${i.number as number})` : ""; } } catch { /* a text task has no issue.json */ }
     if (!what) what = taskTitle(task, readJudgedSize(runDir)?.title); // CLEAN-TITLE: a text task's PR gets the intake title (the model's, else the first clause), never a 90-word line
   }
-  const head = verdict === "FAILED" ? failedLabel(failing) : titleHead(verdict === "NOT_PROVEN" ? display ?? "NOT_PROVEN" : verdict === "SPEC_CONFLICT" ? "BLOCKED" : verdict), room = TITLE_MAX - head.length - ref.length;
+  what = titleInForm(form, what, files);
+  const head = form ? "" : verdict === "FAILED" ? failedLabel(failing) : titleHead(verdict === "NOT_PROVEN" ? display ?? "NOT_PROVEN" : verdict === "SPEC_CONFLICT" ? "BLOCKED" : verdict), room = TITLE_MAX - head.length - ref.length;
   if (!what) return `${head}Loki change${ref}`;
   const cps = Array.from(what), cut = cps.length <= room ? what : ((short) => `${short.replace(/\s+\S*$/, "") || short}...`)(cps.slice(0, room - 3).join("")); // code points: a surrogate pair is never split
   return `${head}${cut}${ref}`;
@@ -425,7 +427,7 @@ export async function publishResult(a: { r: RunResult; notes?: readonly string[]
   else if (pr.state !== "OPEN") out.push(`the pull request is ${String(pr.state).toLowerCase()}, so its text was left as it is`);
   else if (body === null) out.push("the pull request no longer holds Loki's result, so its text was left as it is");
   else {
-    const file = join(a.runDir, "pr-body.md"), title = `${titleHead(a.r.label)}${String(pr.title ?? "").replace(TITLE_HEAD, "")}`;
+    const file = join(a.runDir, "pr-body.md"), bare = String(pr.title ?? "").replace(TITLE_HEAD, ""), title = reviewProfile(a.repoDir).title_form ? bare : `${titleHead(a.r.label)}${bare}`;
     writeFileSync(file, body); if (push(["pr-ready", a.repoDir, String(pr.headRefName ?? ""), file, url, "--keep-draft", "--title", title]) !== 0) out.push("the pull request kept its earlier result");
   }
   const sent = async (act: "status.set" | "comment.post", intent: string, target: string, args: string[], look: () => ActOutcome): Promise<boolean> => (await publish<true>({ run: a.r.run_id, runDir: a.runDir, step: "result", act, intent, target, check: () => (theirs && act !== "status.set" ? "a later run owns what the pull request shows" : null) /* the status is on this run's own commit */, send: () => { if (push(args) !== 0) throw new Error(`${act} failed`); return true; }, look, flush: fullFlush })).outcome === "done"; // the ledger: intent before, result after
@@ -538,7 +540,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const scanLead = scanNote && !scanGap ? `**Check this before you merge**: ${quoteSafe(scanNote)}. This pull request is a draft for that reason.\n\n` : scanNote ? `**The security scan did not finish before this branch was pushed** (${quoteSafe(scanNote.replace(/^not run: security scan \(|\)$/g, ""))}). Check the diff for secrets before you merge.\n\n` : "";
   const rest = displayLabel({ ...displayFactsOf(atPr, sealedReceipt, capHit ? "BUDGET_STOP" : verdict, merge), ...known }).rest;
   const reading = baseOf ? readingInputs(ctx.repoDir, baseOf, ctx.headSha ?? "HEAD", notProven) : null;
-  const order = reading ? readingOrder(...reading) : null;
+  const order = reading ? readingOrder(...reading, readConcerns(ctx.runDir)) : null;
   const orderRows = reading ? readingRows(...reading) : [];
   if (orderRows.length) { ctx.emit("reading.order", "pr", { rows: orderRows.slice(0, 12).map(({ path, added, deleted, why }) => ({ path, added, deleted, why })), more: Math.max(0, orderRows.length - 12) }); } // display only: the same 12 and the same count as the pull request text
   const explained = reading && baseOf && !capHit ? await explainChange( // past a cap a person set, nothing more is bought
@@ -546,11 +548,18 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
     { asks: labelAsks(ctx.provider, ctx.outputs().intake, ctx.outputs().plan, ctx.repoDir).asks, files: reading[0], checks: (Array.isArray(vo?.checks) ? vo.checks as { name?: unknown; result?: unknown }[] : []).map((c) => ({ name: String(c.name), result: String(c.result) })) },
   ) : null;
   const how = explainSection(explained, order);
-  writeFileSync(bodyFile, noLocalPaths(resultBody({ runId: ctx.runId, verdict, result, receipt: sealedReceipt, outputs: ctx.outputs(), rest, assumed, lead: scanLead + mg.bodyLead, links: question + link + stackSection(process.env, base, link !== "", ctx.repoDir), evidence: evidenceSection(seal.receipt_path) + beforeAfter, notes: [goesOn, scopeGate.line.trim(), specPrLine(process.env).trim()],
-    sha: seal.receipt_sha256 ?? null, signed: typeof seal.signed === "boolean" ? seal.signed : null, route: typeof seal.route_line === "string" ? seal.route_line : null, template: readPrTemplate(ctx.repoDir), marker: aiMarkerLine({ runId: ctx.runId, provider: ctx.provider, model: ctx.model }), repoDir: ctx.repoDir, how, since: sinceSection(runEvents) }), ctx.repoDir), "utf8");
-  const title = prTitle(verdict === "VERIFIED" && result.label !== verdict ? "NOT_PROVEN" : verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing, result.label); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label
-  const scriptPath = opts.pushScriptPath ?? DEFAULT_PUSH_SH;
+  const profile = reviewProfile(ctx.repoDir);
+  const tipSigned = /^Signed-off-by:/m.test(((): string => { try { return safeGit(ctx.repoDir, ["log", "-1", "--format=%B", `refs/heads/${ctx.branch}`]); } catch { return ""; } })());
+  const onto = scopeGate.scope.target.startsWith("origin/") ? scopeGate.scope.target.slice("origin/".length) : base ?? "<base branch>";
+  const signLead = profile.sign_off && !tipSigned && !heldRun ? `${signOffSay(onto)}\n\n` : "";
   const env = pushEnv(ctx.repoDir, pinnedOrigin);
+  // Loki's older open pull requests of this issue: which ones this one replaces is read before the text is written, so the ones that stay open are named in it
+  const older = await im?.olderOwn({ repoDir: ctx.repoDir, runDir: ctx.runDir, branch: pushBranch, on: cont?.pr_url ?? null, replaces: verdict === "VERIFIED" || verdict === "NOT_PROVEN", env }) ?? { close: [], leave: [] };
+  const stillOpen = older.leave.length ? `- Also open for this issue and left open: ${older.leave.map((n) => `#${n}`).join(", ")}.` : "";
+  writeFileSync(bodyFile, noLocalPaths(resultBody({ runId: ctx.runId, verdict, result, receipt: sealedReceipt, outputs: ctx.outputs(), rest, assumed, lead: scanLead + mg.bodyLead + signLead, links: question + link + stackSection(process.env, base, link !== "", ctx.repoDir), evidence: evidenceSection(seal.receipt_path) + beforeAfter, notes: [goesOn, stillOpen, scopeGate.line.trim(), specPrLine(process.env).trim()],
+    sha: seal.receipt_sha256 ?? null, signed: typeof seal.signed === "boolean" ? seal.signed : null, route: typeof seal.route_line === "string" ? seal.route_line : null, template: readPrTemplate(ctx.repoDir), marker: aiMarkerLine({ runId: ctx.runId, provider: ctx.provider, model: ctx.model }), repoDir: ctx.repoDir, how, since: sinceSection(runEvents) }), ctx.repoDir), "utf8");
+  const title = prTitle(verdict === "VERIFIED" && result.label !== verdict ? "NOT_PROVEN" : verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing, result.label, profile.title_form, reading?.[0].map((f) => f.path) ?? []); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label
+  const scriptPath = opts.pushScriptPath ?? DEFAULT_PUSH_SH;
   const pushedSha = ((): string => { try { return safeGit(ctx.repoDir, ["rev-parse", "-q", "--verify", `refs/heads/${ctx.branch}^{commit}`]).trim(); } catch { return ""; } })();
   let fenceNote: string | null = null; // set by stillHeld below once the claimed branch moved off this run's tip; the ledger's check reads it
   const pr = await runPushPrLedgered({ repoDir: ctx.repoDir, branch: pushBranch, title, bodyFile, draft, pinnedOrigin, base, scriptPath, env, ...(lease ? { lease } : {}), ...(cont ? { src: `refs/heads/${ctx.branch}` } : {}) }, { run: ctx.runId, runDir: ctx.runDir, check: () => fenceNote, emit: (t, d) => ctx.emit(t as unknown as EventType, "pr", d) }); // the ledger records branch.push and pr.open; a resumed run looks at the remote first
@@ -573,6 +582,10 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   else if (!cont && existing === true && !localOk) { const rr = await refreshPr({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the open pull request kept its old body: ${rr.reason}`); } // ADR-0007: the one pull request of this branch is rewritten at the end, never a second one
   if (draft && !localOk && !otherHost(pinnedOrigin)) recordRunDraft(ctx.runDir, url, pushBranch);
   ctx.emit("pr.opened", "pr", { url, draft, existing });
+  if (older.close.length && !localOk && stillHeld()) {
+    const said = await im!.closeOlder({ ctx: { run: ctx.runId, runDir: ctx.runDir, check: () => fenceNote, emit: (t, d) => ctx.emit(t as unknown as EventType, "pr", d) }, repoDir: ctx.repoDir, numbers: older.close, newer: url, sh: im!.claimSh(ctx.repoDir, pinnedOrigin, { scriptPath, env }), env });
+    for (const line of said) process.stderr.write(`loki: ${line}\n`);
+  }
   const headSha = ctx.headSha ?? safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
   const notProvenOut: string[] = [];
   const statusHost = otherHostFor(pinnedOrigin), statusCan = statusHost && !localOk ? await statusHost.can(pinnedOrigin, hostEnv(statusHost, env)) : null; // another host: the status goes through its adapter when it can say so

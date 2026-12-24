@@ -23,7 +23,7 @@ const row = async (name: string, f: () => Promise<void>): Promise<void> => {
 };
 const eq = (a: unknown, b: unknown, w: string): void => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 
-const UNDER = "docs: 3 of the 10 settled changes that are needed; 3 merged as delivered and stayed, none taken back. Not enough yet.";
+const UNDER = "docs: 3 of the 10 settled changes that are needed; 3 reviewed or checked and stood, none taken back. Not enough yet.";
 const calls: string[] = [];
 let signed = "";
 const loop = () => ({ mode: "observe", candidates: [{ id: "c-1", can: ["try"] }] });
