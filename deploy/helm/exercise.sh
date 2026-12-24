@@ -2,7 +2,7 @@
 # deploy/helm/exercise.sh - install the Loki chart on a real cluster, use it, and write down what was seen (#793).
 # Rendering and linting a chart does not show that it installs. This makes one namespace of its own, never touches another, and removes it at the end.
 #
-# usage: deploy/helm/exercise.sh --context NAME [--chart DIR|FILE.tgz|URL] [--from DIR|FILE.tgz|URL] [--image REPO:TAG] [--issue OWNER/REPO#N --secret-env FILE] [--keep]
+# usage: deploy/helm/exercise.sh --context NAME [--chart DIR|FILE.tgz|URL] [--from DIR|FILE.tgz|URL] [--image REPO:TAG] [--issue OWNER/REPO#N --secret-env FILE] [--keep], or --render [--chart DIR]
 #   --context     the kubectl context to use. There is no default, so it never lands on whatever cluster happens to be current.
 #   --chart       the chart to exercise (default: deploy/helm/autonomi beside this script; a release carries loki-mode-chart-X.Y.Z.tgz)
 #   --from        an earlier chart: installed first, given data, then upgraded to --chart
@@ -10,16 +10,18 @@
 #   --issue       a real issue a worker pod builds, with a model: this one costs money. Needs --secret-env, a file of KEY=value lines
 #                 (a model key and a GitHub token) that becomes the chart's Secret. Its values are never printed.
 #   --keep        leave the namespace for a look
+#   --render      render only, no cluster and no --context: more than one Hub needs the database Secret
 # Steps, each PASS, FAIL or SKIP with what was seen:
 #   install   the chart installs with its default values, its own test pod passes, and a worker pod is running
 #   data      a run recorded in the Hub before a `helm upgrade` is there after it
 #   scaling   with KEDA in the cluster: worker pods are counted while items are queued and after they are gone (the pods sleep, so no model is used)
+#   render    with --render: two Hubs without the database Secret are refused; with it the manifest names the Secret and holds no address
 #   run       with --issue: a worker pod takes the item from the Hub, and the run ends with a receipt
 # Exit: 0 every step that ran passed, 1 one failed, 2 usage. A skipped step is named and is not a pass.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 usage() { sed -n '5p' "${BASH_SOURCE[0]}" | cut -c3- >&2; exit 2; }
-context="" chart="$HERE/autonomi" from="" image="" issue="" secret_env="" keep=0
+context="" chart="$HERE/autonomi" from="" image="" issue="" secret_env="" keep=0 render=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --context|--chart|--from|--image|--issue|--secret-env) [ -n "${2:-}" ] || usage ;;
@@ -32,10 +34,32 @@ while [ $# -gt 0 ]; do
         --issue) issue="$2"; shift ;;
         --secret-env) secret_env="$2"; shift ;;
         --keep) keep=1 ;;
+        --render) render=1 ;;
         *) usage ;;
     esac
     shift
 done
+if [ "$render" = 1 ]; then
+    command -v helm >/dev/null 2>&1 || { echo "exercise: helm is needed" >&2; exit 2; }
+    rc=0
+    out="$(helm template ex "$chart" --set controlplane.replicas=2 2>&1)"
+    got=$?
+    if [ "$got" != 0 ] && [[ "$out" == *"needs controlplane.database.existingSecret"* ]]; then
+        echo "PASS  render: two Hubs without the database Secret are refused"
+    else
+        echo "FAIL  render: two Hubs without the database Secret: exit $got: $(tail -2 <<< "$out" | tr '\n' ' ')"
+        rc=1
+    fi
+    out="$(helm template ex "$chart" --set controlplane.replicas=2 --set controlplane.database.existingSecret=ex-db 2>&1)"
+    got=$?
+    if [ "$got" = 0 ] && [[ "$out" == *'name: "ex-db"'* && "$out" == *"key: LOKI_CONTROL_DB"* && "$out" != *"postgres://"* && "$out" != *"claimName:"* && "$out" != *'control.db"'* ]]; then
+        echo "PASS  render: with the Secret the manifest names it and holds no address"
+    else
+        echo "FAIL  render: with the Secret: exit $got, $(grep -E 'postgres://|claimName:|control\.db"|Error' <<< "$out" | head -3 | tr '\n' ' ')"
+        rc=1
+    fi
+    exit "$rc"
+fi
 [ -n "$context" ] || usage
 [ -z "$issue" ] || [ -f "$secret_env" ] || usage
 for t in kubectl helm curl python3; do command -v "$t" >/dev/null 2>&1 || { echo "exercise: $t is needed" >&2; exit 2; }; done
