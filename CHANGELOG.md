@@ -5,6 +5,28 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.65.0 - A smaller command line that does less before it answers
+
+### Changed: please read
+- `loki migrate` was removed. Use `loki modernize <repo> --to "<target>"`, which moves a system in slices. `loki modernize migrate` is removed too and names the same replacement.
+- `loki docs` was removed. Use `loki wiki generate`, or `loki start "write the docs for <path>"`.
+- `loki checkpoint` and `loki cp` were removed. To restore a saved checkpoint, use `loki rollback list`, then `loki rollback to <id>`. To see what undoing a run would change, use `loki undo <run-id> --plan`.
+- Each removed command prints one line that names a replacement and exits 2.
+- Commands that stay keep their exit codes. The message for a removed provider is the same and still comes first.
+
+### Faster
+- `loki --version` answers from the launcher without starting Bun when its output is piped, in CI, air-gapped, or with the update check turned off. In a terminal it starts Bun as before, so the update notice still shows.
+- The launcher does less work before it hands a command to Bun.
+- `loki journeys`, `loki deliver` and `loki merge policy` go straight to Bun.
+
+### Fixed
+- On a machine where Bun cannot be used, `loki journeys`, `loki deliver`, `loki merge policy` and `loki stop <run-id>` now say why they could not run. Before, they exited with no message.
+
+### Removed
+- About 2,450 lines of bash from the old command line (`autonomy/loki`, from 17,185 lines to 14,732).
+- Five Python and shell files that nothing called, 2,059 lines, among them the migration engine of the removed dashboard.
+- The package ships 39,688 lines of bash (42,111 before) and 24,365 lines of Python (26,285 before).
+
 ## v13.64.0 - From install to a first piece of work without reading a document
 
 ### New
