@@ -5,6 +5,27 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.74.1 - Loki keeps its own order: loops end, a live build is told as live, a stop is a stop
+
+This release repairs faults where Loki's own states did not match what had happened. Nothing new to turn on and no new limit. Your data stays as it is.
+
+### Changed: please read
+- **A fix loop that repeats one failure now ends.** When the same check failed the same way every round and each round only added one more passing check, Loki counted that as progress and went on, round after paid round. More checks is now progress only when the failure changed. Such a run ends as stalled and says so. A loop that really moves goes on as before; no cap was added.
+- **A cancel during a wait for provider credit ends the run as cancelled.** It was read only after one more session had started, in capped and uncapped runs. During a build it is now read when the current pause ends, before the next session, and the run is recorded as cancelled, not as out of credit. The planning and proposal sessions do not read it during that wait yet.
+- **A session stopped at its limit is judged like a finished one.** It could ask for VERIFIED past a gap (a changed symbol no check names, a new public function no independent test names) that already held a finished session. It now reads NOT PROVEN there too.
+- **A verify that did not record its tree is a hold.** A complete verify with no recorded tree was read as a verify of the delivered tree. It now holds with "the last verify did not record the tree it measured". Both changes only make the label stricter.
+- **Delivery turned off no longer drops a cut-off action.** When the answer of a production deploy or a take-back was lost and delivery was then turned off, the record said "stopped" with the build live and nothing to press. Loki now reads what happened without acting: the record shows the step with its undo, or says its end is not known and a person looks. Without a Hub, records with no pending merge are read at the next `loki deliver step`.
+- **One money line for a lost answer.** A paid answer run whose answer was lost, followed by delivery off, wrote no cost line. It now writes one, marked not measured.
+- **A take-back that was refused is not told as taken back.** When the target or the code host refused a take-back for good, the record ended "taken back" and lost its undo. It now ends stopped, says that Loki could not take all of the change back, and keeps the undo for a build that is read as live in production. Needs you shows it as "Not taken back", the chosen channels are told that it could not be taken back whole, and no repair is started or offered for it.
+- **"Lost three times" holds again.** An item in the queue whose worker wrote one checkpoint and died was handed out again without end, because any other checkpoint id counted as progress. Progress is now a count of checkpoints higher than any seen before for that item.
+- **A long provider wait is not "24 hours of not now".** An item that waited for a provider reset more than a day away was held for a person at its next not-now. The stretch now starts again after progress, and after a wait that was longer than the longest pause between two tries. Short pauses still add up, so an item whose provider stays away is still held after 24 hours.
+
+### Fixed
+- The laptop file store took its lock from a holder that was only slow, so two Hubs could hold one run. A lock older than ten seconds is now taken only when the process that holds it is gone, or when the lock file is empty. A lock file holding other text has to be removed by hand. No run uses this store yet.
+
+### Replaced
+- "More checks ran" as progress by itself; the reset of lost leases on any other checkpoint id; the not-now clock that ran from the first not-now ever; a refused take-back counted as done; a lock removed by age alone.
+
 ## v13.74.0 - A new Hub: one box, a short menu, the result first, and a look of its own
 
 ### New
