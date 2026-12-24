@@ -5,6 +5,34 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.63.0 - One result for one run, on the list and on its receipt
+
+### New
+- **One reading of a run's result:** the run list, the work page, the run page, Needs you, the receipt check, the receipt card, the counts for leaders and the Hub API now take a run's word from one place.
+- **A lowered result says why:** the receipt card and the verify button say in one sentence that a run sealed VERIFIED reads NOT PROVEN under today's rule, then why, then what to do. The receipt and the run's log stay as they were sealed. For a change that is merged already, it says to start new work instead of fixing the pull request.
+- **The Hub API carries the reason:** run, work, change, job, program part and wide change answers add `lowered` when a run reads lower.
+- **Counts say what moved:** when earlier runs read lower, the leaders page says from which day the rule holds and how many there are. `loki stats` gives the count, without a day. The sentence on the leaders page covers the runs you can see in the chosen period and does not follow the team or repository filters.
+- **One more kind of wrong change is held:** an edit to a function beside the one the task asks for is held unless a passing check names that function, or names a function in another file that uses it.
+
+### Changed: please read
+- When a receipt check or a receipt card on the Hub finds that a run's latest sealed receipt reads lower than the list says, the list is lowered to match and the act is written to the audit log. This needs a receipt that is whole, and it never raises a word.
+- A right change that also tidies such a function is now held until a check names it or the edit is taken out.
+- The accuracy ledger keeps the word a run was sealed with and puts `lowered` beside it. Runs lowered before this version show VERIFIED there again, so ledger numbers can change. A run whose record is damaged stays NOT_PROVEN.
+- MCP: `cp_runs_compare` returns `effective_verdict` and `lowered`, and no raw `verdict`.
+- MCP: `loki_seal_diff` and `loki_v10_verify` give `verdict` by today's rule, with `sealed_as` and `why` beside it. In `loki_v10_verify` all three are null when the receipt does not check out.
+- `loki proof`, the review queue and the program parts in `loki status` say so when a receipt was sealed VERIFIED and reads lower today.
+
+### Removed or replaced
+- The separate readers of a run's result in the counts, the metrics, the cost ledger, lines, programs and wide changes. They use the one reader now.
+- The raw stored word in the MCP run comparison.
+- The rule that let an edited function pass because another file might call it.
+
+### Not in this version
+- Job rows, program parts, wide changes, change rows and work rows do not yet show the reason as text on the page.
+- The MCP answer for a single run and the Hub's own run comparison still include the raw word beside today's word, and `loki_v10_status` reports the word the run ended with.
+- A text Loki already wrote on a pull request is not changed. The next text `loki proof` renders for it carries the new line.
+- A task line that holds two parts in one sentence is still split only by a reading.
+
 ## v13.62.0 - The book costs less and keeps itself right
 
 ### New
