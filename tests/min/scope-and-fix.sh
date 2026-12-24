@@ -3371,6 +3371,26 @@ const go = async () => { const checks = [], np = new Set(); await ps.runPackageS
 prof(true); const r = [await go()]; prof(false); r.push(await go()); prof(true); process.env.LOKI_E10_EMPTY_SUBSUITE_NA = "0"; r.push(await go()); console.log(r.join(","));' 2>&1)"
 [ "$ES" = "subNA/app=not_run,noNA/app=not_run+sub=not_run,noNA/app=not_run+sub=not_run" ] && ok "empty-subsuite-na: a sub-module with 0 tests on base and head is not applicable without a target check; the root package, a sub-module that ran tests on base, and LOKI_E10_EMPTY_SUBSUITE_NA=0 keep the cap" || bad "empty-subsuite-na gave: $ES"
 fi
+# SUITE-VALUES: a package suite and its base run get the run's test values and keep none of them. Plants: package_suite.ts checks.push reads `out` in place of
+# `kept`; repo_profile.ts asyncShellRunner without given.mask; baselineSuiteOnDemand without the `given` test (the record of a run without values is kept).
+SV="$(cd "$ROOT/loki-ts" && G="$T/suitevalues" bun -e '
+const { mkdirSync, readFileSync, writeFileSync } = require("node:fs"), { join } = require("node:path"), g = process.env.G, V = { LOKI_T_VAL: "s3cr3t-value-xyz" };
+for (const d of ["sub", ".loki/state"]) mkdirSync(join(g, d), { recursive: true });
+writeFileSync(join(g, "package.json"), "{}"); writeFileSync(join(g, "sub/package.json"), JSON.stringify({ scripts: { test: "bash t.sh" } })); writeFileSync(join(g, "sub/t.sh"), "echo \"got $LOKI_T_VAL\"; exit 1\n");
+for (const a of [["init", "-q", "-b", "main"], ["add", "-A", "--", ".", ":!.loki"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "b"]]) Bun.spawnSync(["git", "-C", g, ...a]);
+const sha = Bun.spawnSync(["git", "-C", g, "rev-parse", "HEAD"]).stdout.toString().trim(), cite = ["sub/package.json"];
+writeFileSync(join(g, ".loki/project.json"), JSON.stringify({ schema: "loki.v10.project/1", key: "k", status: "ok", workspaceKind: "multi-root", workspaceCite: ["package.json"], fingerprintFiles: ["package.json", "sub/package.json"], packages: [{ name: "sub", root: "sub", runner: null, commands: { test: { cmd: "bash t.sh", cwd: "sub", cite }, lint: null, build: null, start: null }, ui: { present: false, boot: null, cite: [] }, cite, install: null }] }));
+const pf = join(g, ".loki/state/repo-profile.json"), old = { ran: true, exit_code: 0, duration_s: 1, timed_out: false, failing_ids: [], attributable: true };
+const ps = await import("./src/project_model/package_suite.ts"), rp = await import("./src/runner/repo_profile.ts"), checks = [], np = new Set(), r = [];
+await ps.runPackageSuites(g, new AbortController().signal, { timeoutMs: 120000, targetPassed: false, values: V }, checks, np);
+const kept = JSON.stringify(checks) + [...np].join("\n");
+r.push(checks[0]?.result, kept.includes("s3cr3t"), JSON.stringify(checks).includes("got [LOKI_T_VAL]"), [...np].some((n) => n.startsWith("n/a: test values: 1 given")));
+const given = ps.suiteGiven(g, V), spec = ps.fullSuiteSpecs(g, [])[0], rec = () => JSON.parse(readFileSync(pf, "utf8")).suites[0];
+writeFileSync(pf, JSON.stringify({ version: 1, revision: sha, manifest_hash: "h", created_at: "t", commands: [], baseline: { ...old, command: "true" }, suites: [{ name: spec.name, ...old, command: spec.cmd }] }));
+await rp.baselineSuiteOnDemand(g, sha, spec, g, rp.asyncShellRunner(), 60); r.push(rec().exit_code);
+await rp.baselineSuiteOnDemand(g, sha, spec, g, rp.asyncShellRunner(undefined, given), 60, () => false, given.names); r.push(rec().exit_code, rec().given, readFileSync(pf, "utf8").includes("s3cr3t"));
+r.push(ps.suiteGiven(g, {}) === undefined); console.log(r.join(","));' 2>&1)"
+[ "$SV" = "fail,false,true,true,0,1,LOKI_T_VAL,false,true" ] && ok "suite-values: a package suite gets the test values by name, nothing it keeps holds one, and base is measured again with the same values" || bad "suite-values gave: $SV"
 # REPORTED-KIND (verify-dev 2026-11-13: pyjwt's new test failed on the base with the raw `http.client.IncompleteRead` the issue reports, and samber/lo's with the
 # "panic: index out of range" its issue shows; neither counted, because reported errors had to end in Error/Exception with an exact message and go read no
 # reported errors at all). A base failure counts only when its exception type, or its panic message, is one the issue shows happening, in a test that

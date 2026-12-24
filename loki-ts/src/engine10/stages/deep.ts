@@ -12,7 +12,7 @@ import { harnessLoad } from "../../runner/load_owner.ts"; import { hangReason } 
 import { assertWorkerEnv } from "../worker.ts";
 import { canonicalJson, sha256, signReceipt } from "./seal.ts";
 import { baseMemo, changedFiles } from "./verify.ts";
-import { type DependentPlan, type DependentSuite, fullSuiteSpecs, NA_PREFIX, narrowRootSuite, naNote, naText, runPackageSuites, scopeJudgmentOf, type ScopeJudgment, suiteEnv, suiteTimeoutOn } from "../../project_model/package_suite.ts";
+import { type DependentPlan, type DependentSuite, fullSuiteSpecs, NA_PREFIX, narrowRootSuite, naNote, naText, runPackageSuites, scopeJudgmentOf, type ScopeJudgment, suiteEnv, suiteGiven, suiteTimeoutOn } from "../../project_model/package_suite.ts";
 import { dependentTests } from "../../features/dependents.ts"; import { loadProjectApi } from "../../project_model/resolve.ts";
 import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, type StartFacts, firstError, fullSuiteCmd, goRunner, NO_TESTS_REASON, stripAnsi } from "../../util/check_result.ts"; import { errorsById, failIds, unhandledBlock, lineNamesChange, changeLines, failedCount, unstartedSignature } from "../failures.ts"; import { asyncShellRunner, attributeFullSuite, baselineSuiteOnDemand, baseRedIds, BASELINE_CMD_TIMEOUT_S, changedForLines, suiteEmptyOnBase, type AsyncBaselineRunner } from "../../runner/repo_profile.ts";
 import { baseDepsLinker, baseDepsView, manifestBlocksBaseLink, zeroGate } from "../../util/base_guard.ts"; import { safeGit } from "../../util/safe_git.ts"; import { MANIFESTS } from "../../contrib/wall_snapshot.ts";
@@ -39,6 +39,7 @@ export interface DeepCheck extends ReceiptCheck { duration_s: number;
   reason?: string; exit?: number | null; shape?: string; executed?: number; load_errors?: string[]; start?: StartFacts; names_changed?: boolean; change_lines?: string[] | null; failed?: number | null; ids?: string[]; errors?: Record<string, string[]>; unhandled?: string[]; first_error?: string; excerpt?: string; unstarted?: string; base_red?: boolean; // first_error: the suite's first failing line (L005 stall signature); base_red: a full-suite fail whose every failing id already failed on base (repo-profile suites), never a red status; excerpt: redacted failure text for the fix brief; ids: failing test ids of the real run (failIds), read by verify's baseline attribution
 }
 export interface DeepOptions {
+  values?: Record<string, string>; // the run's test values (prove.ts valuesOf), for the package suites
   secretScanShPath?: string;
   appProbe?: (repoDir: string, lokiDir: string) => Promise<AppProbeResult>; // TEN-GATES-06: defaults to util/app_probe.ts appProbe (boots via app-runner.sh, always stops)
   secureScanPath?: string; // secure-scan.py override, tests only
@@ -113,7 +114,7 @@ export const verifyDependentPlan = (ctx: RunContext) => async (deps: DependentSu
 };
 /** One check per detected runner, run to completion (no retry: flaky-rerun  is a fast-verify concept, ENGINE.md never asks for it in deep verify). */
 export async function runFullSuite(ctx: RunContext, signal: AbortSignal, opts: DeepOptions, checks: DeepCheck[], notProven: Set<string>): Promise<void> {
-  if (await runPackageSuites(ctx.repoDir, signal, { dependentPlan: opts.scope ? verifyDependentPlan(ctx) : undefined, scopeJudge: verifyScopeJudge(ctx), path: opts.path, timeoutMs: opts.suiteTimeoutMs ?? opts.fullSuiteTimeoutMs ?? fullSuiteMs(), baseSha: ctx.baseSha, skip: installOwned(ctx.repoDir, ctx.outputs().intake?.install_created), changed: opts.changed, symbols: opts.symbols, proofFiles: opts.proofFiles, wallBaseRed: opts.wallBaseRed, targetPassed: opts.targetPassed, ...(opts.ownedOnly ? { ownedOnly: true } : {}), ...(opts.scope ? { scope: true } : {}), ...(opts.ensureBase ? { ensureBase: opts.ensureBase } : {}), ...(opts.reuse ? { reuse: opts.reuse } : {}) }, checks, notProven)) return;
+  if (await runPackageSuites(ctx.repoDir, signal, { dependentPlan: opts.scope ? verifyDependentPlan(ctx) : undefined, scopeJudge: verifyScopeJudge(ctx), path: opts.path, timeoutMs: opts.suiteTimeoutMs ?? opts.fullSuiteTimeoutMs ?? fullSuiteMs(), baseSha: ctx.baseSha, skip: installOwned(ctx.repoDir, ctx.outputs().intake?.install_created), changed: opts.changed, symbols: opts.symbols, proofFiles: opts.proofFiles, wallBaseRed: opts.wallBaseRed, targetPassed: opts.targetPassed, ...(opts.ownedOnly ? { ownedOnly: true } : {}), ...(opts.scope ? { scope: true } : {}), ...(opts.ensureBase ? { ensureBase: opts.ensureBase } : {}), ...(opts.reuse ? { reuse: opts.reuse } : {}), ...(opts.values ? { values: opts.values } : {}) }, checks, notProven)) return;
   const map = await ctx.tests.detect(ctx.repoDir);
   if (map.runners.length === 0) {
     notProven.add("full suite (no test runner detected)");
@@ -282,8 +283,8 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
  *  dependency dirs linked under the same guards verify's base tree uses (baseDepsLinker, baseDepsView, BASE-LINK-SCOPE), bounded by the head run's own
  *  timeout (none by default: the silence guard and deep's stage cap, as on head). The record goes to the repo profile (what attributeFullSuite and baseRedIds read) and to base-runs.json in
  *  the BASE-MEMO format. A suite whose deps cannot be linked is not run: a base run without them measures nothing. The worktree is removed on every path. */
-export async function measureSuiteBases(ctx: RunContext, signal: AbortSignal, checks: DeepCheck[], changed: readonly string[], timeoutMs: number, runner0?: AsyncBaselineRunner): Promise<void> {
-  const red = checks.filter((c) => c.result === "fail" && c.cmd && baseRedIds(ctx.repoDir, ctx.baseSha, c.cmd) === null);
+export async function measureSuiteBases(ctx: RunContext, signal: AbortSignal, checks: DeepCheck[], changed: readonly string[], timeoutMs: number, runner0?: AsyncBaselineRunner, values: Record<string, string> = {}): Promise<void> {
+  const given = suiteGiven(ctx.repoDir, values), red = checks.filter((c) => c.result === "fail" && c.cmd && (given || baseRedIds(ctx.repoDir, ctx.baseSha, c.cmd) === null)); // with values the record may be of a run without them: baselineSuiteOnDemand says
   if (!red.length || signal.aborted) return;
   let specs: { name: string; cmd: string; cwd: string; run: string }[] = [];
   try { specs = fullSuiteSpecs(ctx.repoDir, (await ctx.tests.detect(ctx.repoDir)).runners); } catch { return; }
@@ -296,9 +297,9 @@ export async function measureSuiteBases(ctx: RunContext, signal: AbortSignal, ch
       if (signal.aborted) break;
       const cwd = join(dir, sp.cwd), linked = link(cwd) && (cwd === dir || link(dir));
       if (!linked && [sp.cwd, "."].some((d) => ["node_modules", ".venv"].some((x) => existsSync(join(ctx.repoDir, d, x))))) continue; // not_measured: its deps cannot be given to the base run
-      const shell = runner0 ?? asyncShellRunner(signal);
-      const rec: AsyncBaselineRunner = async (cmd, at, ms) => { const r = await shell(cmd, at, ms); if (!r.timedOut && !r.missing && !signal.aborted) memo.put(memo.key(dir, { cmd: "sh", args: ["-c", cmd], cwd: at }, linked), { ok: r.code === 0, out: r.out } as never); return r; };
-      await baselineSuiteOnDemand(ctx.repoDir, ctx.baseSha, sp, dir, rec, Number.isFinite(timeoutMs) ? Math.floor(timeoutMs / 1000) : Infinity, () => signal.aborted);
+      const shell = runner0 ?? asyncShellRunner(signal, given);
+      const rec: AsyncBaselineRunner = async (cmd, at, ms) => { const r = await shell(cmd, at, ms); if (!given && !r.timedOut && !r.missing && !signal.aborted) memo.put(memo.key(dir, { cmd: "sh", args: ["-c", cmd], cwd: at }, linked), { ok: r.code === 0, out: r.out } as never); return r; };
+      await baselineSuiteOnDemand(ctx.repoDir, ctx.baseSha, sp, dir, rec, Number.isFinite(timeoutMs) ? Math.floor(timeoutMs / 1000) : Infinity, () => signal.aborted, given?.names);
     }
     memo.save();
   });
@@ -372,7 +373,7 @@ async function withDeepBase(ctx: RunContext, changed: readonly string[], use: (d
 /** DEEP-BASE: the full-suite checks' base side, in order: measure a red suite never measured on base, then the same base attribution verify uses (L003), so a
  *  suite already red on base never marks the PR red. Exported for the units: runDeep's own wiring. */
 export async function attributeDeep(ctx: RunContext, signal: AbortSignal, checks: DeepCheck[], changed: string[], opts: DeepOptions = {}): Promise<void> {
-  if (!opts.noBaseMeasure) await measureSuiteBases(ctx, signal, checks, changed, opts.fullSuiteTimeoutMs ?? fullSuiteMs(), opts.baseRunner);
+  if (!opts.noBaseMeasure) await measureSuiteBases(ctx, signal, checks, changed, opts.fullSuiteTimeoutMs ?? fullSuiteMs(), opts.baseRunner, opts.values);
   const fa = attributeFullSuite(ctx.repoDir, ctx.baseSha, checks, [], changed);
   for (const c of checks) if (fa.preExistingChecks.includes(c.name)) Object.assign(c, { base_red: true, reason: `every failing test id already failed on base ${ctx.baseSha.slice(0, 12)}` });
 }
@@ -408,8 +409,10 @@ export async function runDeep(ctx: DeepContext, signal: AbortSignal, opts: DeepO
   try { changed = changedFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created)); } catch (err) { return { status: "failed", data: {}, reason: `git diff against base failed: ${(err as Error).message}` }; }
   const checks: DeepCheck[] = [];
   const notProven = new Set<string>();
-  await runFullSuite(ctx, signal, { ...opts, changed }, checks, notProven);
-  await attributeDeep(ctx, signal, checks, changed, opts);
+  const stored = opts.values ? { values: opts.values, why: null } : (await import("./prove.ts")).valuesOf(ctx.repoDir, ctx.runDir), withValues: DeepOptions = { ...opts, values: stored.values };
+  if (stored.why) notProven.add(`${NA_PREFIX}test values: none given (${stored.why})`);
+  await runFullSuite(ctx, signal, { ...withValues, changed }, checks, notProven);
+  await attributeDeep(ctx, signal, checks, changed, withValues);
   const suiteNames = new Set(checks.map((c) => c.name)); // the full-suite checks: the only ones compared with a base run
   const appLog = await runAppBoot(ctx, opts, checks, notProven);
   await compareAppWithBase(ctx, signal, checks, changed, notProven, appLog, opts);

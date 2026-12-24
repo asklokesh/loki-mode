@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 100 are the settings Loki supports. The code reads 1232 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 102 are the settings Loki supports. The code reads 1237 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -17,6 +17,8 @@ These 100 are the settings Loki supports. The code reads 1232 `LOKI_` names in a
 | `LOKI_E10_ULTRACODE` | - | off: one session builds | Set to 1 to let the build session start many agents of its own. It costs more. |
 | `LOKI_PLAN_WAIT` | - | 0: the build starts at once; 10m for a long goal started from the Hub or by a queue worker | How long a long goal shows its plan and waits for your changes when nobody is at a terminal: a time such as 30s, 10m or 2h, or go to hold it until you say go. |
 | `LOKI_PR_AUTHOR` | - | me, or pr.author in loki.yaml | Who opens the pull request: me or bot. |
+| `LOKI_PROOF_ON_PR` | - | off | Publish the proof on the pull request: set to 1 for one comment that follows the head commit, written with your own gh. |
+| `LOKI_ISSUES_CLOSE_OLDER` | - | off: they are named in the new pull request and left open | Close older pull requests of the same issue that are not verified: set to 1. Only a verified one closes them. |
 | `LOKI_PR_FOOTER` | - | on | Set to 0 to leave the Built with Loki Mode line out of the pull request. |
 | `LOKI_PR_PUSH_TIMEOUT_MS` | - | 50000 | How long one push or pull request call may take, in milliseconds. |
 | `LOKI_E10_ISSUE_CAP_FACTOR` | - | 1.5 | How much more time a whole-issue run gets than its plan sizes, from 1 to 4. |

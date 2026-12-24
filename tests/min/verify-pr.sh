@@ -103,6 +103,13 @@ none"*"/work:rw,exec,nosuid,size=1g,uid=65534,gid=65534,mode=0700"*"--memory
 2g"*"--cpus
 2"*"$T/deps:/deps:ro"*) ok "S1 a check run: no network, a nobody-owned /work (Docker leaves a root-owned one under --workdir), 2g, 2 CPUs, dependencies read-only" ;;
     *) bad "S1 check argv: $(tr '\n' ' ' <<< "$argv")" ;; esac
+sargv="$(bash "$SB" --repo "$T/repo" --out "$T/out" --cmd true --image img:1 --git --setup-step 'echo a' --env A=b --print-argv)"
+case "$sargv" in *"-e
+A=b"*"
+1
+echo a") ok "S1b setup steps and env reach the container" ;; *) bad "S1b setup argv: $(tr '\n' ' ' <<< "$sargv")" ;; esac
+bash "$SB" --repo "$T/repo" --out "$T/out" --cmd true --image img:1 --env PATH=x --print-argv >/dev/null 2>&1; [ $? = 2 ] && ok "S1c --env may not set PATH" || bad "S1c --env PATH was accepted"
+bash "$SB" --repo "$T/repo" --out "$T/out" --deps "$T/deps" --install --setup-step x --cmd true --image img:1 --print-argv >/dev/null 2>&1; [ $? = 2 ] && ok "S1d an install takes no setup step" || bad "S1d --install --setup-step was accepted"
 iargv="$(bash "$SB" --repo "$T/repo" --out "$T/out" --deps "$T/deps" --install --cmd true --image img:1 --print-argv)"
 case "$iargv" in *"--network"*|*"/deps:ro"*) bad "S2 install argv: $(tr '\n' ' ' <<< "$iargv")" ;;
     *"$T/deps:/deps
