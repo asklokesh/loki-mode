@@ -108,9 +108,12 @@ runs without a bearer token:
   `helm.sh/resource-policy: keep` (survives `helm uninstall`) and
   `argocd.argoproj.io/sync-options: Prune=false` (survives an Argo CD prune);
   the provider-key Secret carries neither.
-- `controlplane.replicas` must be 1 (the render fails otherwise, whatever the
-  persistence settings); with `persistence.controlDb.enabled=true` that
-  Deployment uses the Recreate strategy.
+- `controlplane.replicas` above 1 needs `controlplane.database.existingSecret`,
+  a Secret you made that holds `LOKI_CONTROL_DB` (a postgres:// address).
+  Without it the render fails: a SQLite file has one writer. With it no pod
+  mounts the SQLite claim, and with more than one replica no pod mounts the
+  audit claim. While a pod mounts the SQLite claim, or a database is set and the
+  pod mounts the audit claim, the Deployment uses the Recreate strategy.
 - Workers get `LOKI_CONTROL_URL` (the in-release controlplane Service) and the
   same token, so they ship runs to the Control Plane automatically. Workers do
   not inherit `LOKI_CONTROL_HOST`; it is set on the controlplane container only.
@@ -119,7 +122,12 @@ runs without a bearer token:
   (`persistence.controlDb`, on by default from chart 0.2.0, a PVC mounted at the
   directory of `config.controlDb`), so it outlives a restart and an upgrade. Keep
   one replica; SQLite must not be shared by two pods. With
-  `persistence.controlDb.enabled=false` the database is lost on every restart.
+  `persistence.controlDb.enabled=false` the SQLite file is lost on every restart.
+- Every Hub on one database needs the same `LOKI_CONTROL_TOKEN`. A database
+  starts empty: the chart moves no runs from the SQLite file into it. Set
+  `persistence.controlDb.enabled=false` on a new install, and on an older one
+  only once the file is copied, since Helm then deletes the claim and the file in
+  it (unless `persistence.controlDb.retainOnUninstall` keeps the claim).
 
 ## Upgrade
 
@@ -166,7 +174,7 @@ See `values.yaml` for the full list of configurable parameters.
 
 | Section | Description |
 |---------|-------------|
-| `controlplane` | Dashboard/API Deployment (replicas, resources, probes). Serves traffic. Runs one replica: the store is single-writer SQLite, and high availability is not built. |
+| `controlplane` | Dashboard/API Deployment (replicas, resources, probes). Serves traffic. One replica on a SQLite file; more need `controlplane.database.existingSecret`. |
 | `worker` | The pods that build. `mode`, `replicas`, `hubQueue`, `autoscaling`, resources; `spec`, `backoffLimit` and `activeDeadlineSeconds` for job mode. |
 | `persistence` | PVC settings for the job-mode worker `/workspace` volume and the control-plane volumes |
 | `ingress` | Ingress with TLS and cert-manager support |
@@ -275,7 +283,7 @@ helm install autonomi ./deploy/helm/autonomi \
 ```
 
 Production values include:
-- 1 control plane replica (the Control Plane store is single-writer SQLite; see the profiles below)
+- 1 control plane replica (a SQLite file has one writer; more need `controlplane.database.existingSecret`)
 - Larger resource limits
 - Network policies enabled
 - Audit logging at WARNING level
@@ -297,8 +305,8 @@ helm install autonomi ./deploy/helm/autonomi \
   --set secrets.existingSecret=autonomi-api-keys
 ```
 
-Despite its name, `values-ha.yaml` does not make the Hub highly available: its
-store is one SQLite file with one writer. What the file does today:
+Despite its name, `values-ha.yaml` does not make the Hub highly available: it
+keeps the store on one SQLite file with one writer. What the file does today:
 - runs three workers, spread over nodes where that is possible, so a lost node
   takes one worker and its item is started again by another;
 - keeps `controlplane.replicas: 1`;
@@ -310,10 +318,11 @@ store is one SQLite file with one writer. What the file does today:
   blocks every voluntary eviction of the Control Plane pod, so a node drain
   waits until you delete the PDB or the pod yourself.
 
-Raising `controlplane.replicas` above 1 is refused at render time in every
-configuration: with persistence two pods would write one SQLite file, and
-without it each replica would hold its own store, so requests would see
-different data depending on the pod that answered.
+Raising `controlplane.replicas` above 1 needs
+`controlplane.database.existingSecret`, a Secret that holds `LOKI_CONTROL_DB`;
+without it the render fails, as each pod would write or hold its own SQLite
+store. With it no pod mounts the SQLite claim or, above one replica, the audit
+claim. Every Hub on one database needs the same `LOKI_CONTROL_TOKEN`.
 
 The job-mode worker is not made "highly available" by replicas: it is a single
 run-to-completion Job over one ReadWriteOnce `/workspace` PVC (see "When a worker
@@ -582,9 +591,10 @@ them without a refusal.
   `_KEY` (`valueFrom` is allowed). Free text the chart passes through (pod
   annotations, `queue.command`) is not inspected: do not put a credential there.
 - (refused) Persistence on: a PersistentVolumeClaim for the SQLite store, mounted at the
-  directory of `config.controlDb`.
+  directory of `config.controlDb`. With `controlplane.database.existingSecret`
+  set this rule and the next do not apply.
 - (refused) One replica with the Recreate strategy. SQLite is single-writer; a render
-  with `controlplane.replicas` above 1 fails with a message
+  with `controlplane.replicas` above 1 and no database Secret fails with a message
   saying so (in every profile, not only this one). That is a render-time guard:
   scaling by hand (`kubectl scale`) is not prevented by the chart. The profile
   sets the store claim to `ReadWriteOncePod` as the runtime guard, so a second
@@ -634,8 +644,9 @@ lists every outbound reach and what the profile does about each.
 
 What this is and is not:
 
-- This chart runs one Control Plane on a SQLite file, persistence on. Several on a
-  Postgres store: the Hub chart, docs/control-plane-container.md.
+- By default this chart runs one Control Plane on a SQLite file, persistence on.
+  Several on one Postgres database: set `controlplane.database.existingSecret` and
+  `controlplane.replicas`, as in the Hub chart, docs/control-plane-container.md.
 - Rendered and linted (`helm lint`, `helm template`, the legs in
   `tests/min/docker-and-zip-sources.sh`), not installed on a real cluster. The
   read-only root filesystem was derived from what `loki control serve` writes

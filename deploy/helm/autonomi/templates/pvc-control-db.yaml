@@ -1,3 +1,4 @@
+{{- /* Renders with a database too: dropping it on upgrade would delete the SQLite file when retainOnUninstall is false. */}}
 {{- if and .Values.persistence.controlDb.enabled (not .Values.persistence.controlDb.existingClaim) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
