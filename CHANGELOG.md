@@ -5,6 +5,34 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.44.0 - A run that waits is not a run that stalled, and a repair is told what Loki knows
+
+### Better
+- **A command that runs is not a stall:** while a session waits on a command that is working, Loki no longer calls the session idle or stalled, in the terminal, in the event log and in the Hub. The two stops for a session that is really silent keep their clocks.
+- **A check that gives two results goes to the session that can read it:** when a check of Loki's own proof fails, Loki runs the proof once more on the same code. A check that failed once and passed once is handed to the session that wrote it, to make it say the same thing every time. The session that built the change is asked only about lines that failed both times, and is told so.
+- **The failed run counts:** when two runs of a proof on the same code differ, the worse one is that code's result. A second run never makes a line met.
+- **Told which check failed:** where the building session wrote the proof itself, a failed run now names each failed check with its last lines, before the end of the output.
+- **What fails before any change is kept:** tests that failed, or gave two different results, on the base commit in Loki's own run are kept for the repository and said once to the sessions of the next run, with the commit they were measured on. They are never written into the card you can commit.
+- **The cost lines say when waiting cost the context again:** the report names a stage whose answers paid for the whole context again, with the tokens and the longest wait, beside the setting that fits, `LOKI_E10_CACHE_TTL=1h`.
+
+### Changed: please read
+- A run whose proof has a failing check takes one more run of the proof script on your machine before anyone is asked to fix it. No model is called for it.
+- The event `session.stalled` is no longer written while a command works. A reader that waited for it to notice a long command should read the `running` field of the heartbeat, which now also carries a short id of the code the command ran on.
+- `session.started` of a Claude session says which cache lifetime the session runs with.
+
+### Fixed
+- **The chart exercise ends its port-forward:** `deploy/helm/exercise.sh` left `kubectl port-forward` running after it stopped.
+
+### Replaced
+- The rule that only some kinds of session counted a running command as activity.
+- The sentence that guessed why a proof failed, where Loki can name the check.
+- The cache hint that came only from the middle gap between calls, for a stage with a measured answer that paid again.
+
+### Not in this version
+- Loki does not choose the one hour cache by itself yet. It now records what that choice needs.
+- A session can still run the same suite twice on the same code. Loki now records the code each command ran on.
+- What an independent proof runs stays hidden from the session that built the change.
+
 ## v13.43.0 - Less code, same product
 
 Nothing new to learn in this version. It removes what nothing used, and one check that was written five times is written once.
