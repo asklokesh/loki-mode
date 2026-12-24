@@ -886,6 +886,16 @@ console.log(look(real) === look(synth) ? "same" : look(real) + " vs " + look(syn
 ' 2>&1)"
 [ "$PAR" = same ] && ok "a batched vitest file gives the same count, ids, first error and result as the file run alone" || bad "batched vs per-file parse differs: $PAR"
 
+# A suite's count is read from the stream the runner wrote its summary on, only when the joined text gives none.
+# Red by: dropping the "other stream holds no summary" test (row 2), raising the 12 lines of tailLines (row 3).
+STRM="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const cr = await import(process.env.ROOT + "/loki-ts/src/util/check_result.ts");
+const sum = " Test Files  1 passed (1)\n      Tests  16 passed (16)", noise = Array.from({ length: 13 }, (_, i) => "warning " + i).join("\n");
+const n = (stdout, stderr, streams = true) => cr.classifyCheck({ kind: "test", ok: true, out: stdout + "\n" + stderr, ...(streams ? { streams: { stdout, stderr } } : {}) }).n ?? null;
+console.log(JSON.stringify([n(sum, noise), n(sum, noise, false), n(sum, sum + "\n" + noise), n(sum + "\n" + noise, "")]));
+' 2>&1)"
+[ "$STRM" = '[16,null,null,null]' ] && ok "a suite summary on one stream is read past the other stream's lines, never past a second summary" || bad "count by stream: $STRM"
+
 # A batch vouches only for what a file run alone would say: a file whose afterAll throws (status failed, every test passed) runs alone, and
 # an unhandled rejection anywhere makes the batch vouch for nothing, also when a failed file already explains the nonzero exit (a mixed
 # pass/fail/unhandled batch: only the unhandled banner catches it). Real vitest 2.1.9, 4.0.16, 4.1.12 and 5.1.0 report these this way; stand-in vitest.

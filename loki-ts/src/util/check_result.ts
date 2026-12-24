@@ -170,6 +170,26 @@ function perFileRunnerCount(out: string): number | null {
 export const stripAnsi = (s: string): string => s.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/(?:\u001b\[|\u009b)[0-9;?]*[ -\/]*[@-~]/g, "").replace(/\r\n?/g, "\n");
 /** The runner's own trailer: the last 12 non-empty lines. Earlier lines are test output and never a summary (forged-summary guard, M1). */
 const tailLines = (out: string): string[] => out.split("\n").filter((x) => x.trim()).slice(-12);
+/** A line shaped like a summary that testCount reads, wherever it stands. A stream holding one is never ignored beside the other stream's count. */
+const SUMMARY_LINE = [
+  /^(?:#|\u2139) (?:tests|pass|fail) \d+/, // node
+  /^\s*test result: /, // cargo
+  /^(?:ok|FAIL|\?)\s+\S+\s+(?:\(cached\)|[\d.]+s\b|\[(?:no test files|build failed|setup failed)\])|^\s*--- (?:PASS|FAIL):/, // go
+  /^\s*Results \([\d.]+m?s\):$/, // pytest-pretty
+  /^(?:=+ )?(?:\d+ \w+.*|no tests ran) in [\d.]+s|^\s*Tests?:?\s+\d|^No tests found|^=== Summary: /, // pytest, jest, vitest, per file
+  /^\s*Test (?:Files|Suites):?\s+\d|^\s*No test files found/,
+  /^Ran \d+ tests? (?:across|in) |^\s*\d+ (?:pass|fail)\s*$/, // bun, unittest
+  /^\s*\d+ (?:passed|failed|flaky|passing|failing)\b|^\s*\d+ tests? (?:passed|failed)\s*$/, // playwright, mocha, ava
+];
+export const summaryLine = (line: string): boolean => SUMMARY_LINE.some((re) => re.test(line));
+/** The count of one stream alone, for a joined text that gave none: the other stream must hold no summary line. Two summaries are never added or chosen between. */
+function oneStreamCount(s: { stdout: string; stderr: string }, path?: string, ok?: boolean): number | null {
+  const a = testCount(s.stdout, path, ok), b = testCount(s.stderr, path, ok);
+  const bare = (t: string): boolean => !stripAnsi(t).split("\n").some(summaryLine) && !javaSummary(t) && !dotnetSummary(t);
+  if (a !== null && b === null) return bare(s.stderr) ? a : null;
+  if (b !== null && a === null) return bare(s.stdout) ? b : null;
+  return null;
+}
 /** cargo test: one segment per "running N tests" header; a segment counts only through its LAST line being "test result:" (the real
  *  trailer). A "test result:" printed by a test (--nocapture) is followed by "test x ... ok" lines, so it never counts. The final
  *  segment must qualify, else nothing does. */
@@ -868,7 +888,7 @@ export function exitCodedId(cmd: string, out: string, repoDir = ""): string | nu
   const lines = stripAnsi(out).split("\n").map(norm).filter(Boolean).sort();
   return lines.length ? `exit-coded:${cmd.trim()}:${createHash("sha256").update(lines.join("\n")).digest("hex")}` : null;
 }
-export interface ClassifyInput { kind: "test" | "static"; ok: boolean; cut?: boolean; missing?: boolean; out: string; path?: string; runner?: "go"; exitCoded?: boolean /* FC-FULL-SUITE-EXIT-CODED-SCRIPT: the command is a plain script (isExitCodedScript), decided by exit code like a static check */ }
+export interface ClassifyInput { kind: "test" | "static"; ok: boolean; cut?: boolean; missing?: boolean; out: string; path?: string; runner?: "go"; exitCoded?: boolean /* FC-FULL-SUITE-EXIT-CODED-SCRIPT: the command is a plain script (isExitCodedScript), decided by exit code like a static check */; streams?: { stdout: string; stderr: string } /* out apart: read only when out gives no count */ }
 export interface Classified { result: "pass" | "fail" | "not_run"; n?: number; reason?: string; count?: string }
 /** A suite that discovered nothing: a parsed 0-test count with no skip, pending or todo wording left once explicit zero counts are removed. Skipped tests are not empty discovery (a change that skips the whole suite must never read as "nothing to run"). */
 /** A go test -json line that only says a package has no test files: its "[no test files]" output event, or its package-level skip event (no "Test" key). */
@@ -947,7 +967,7 @@ export function classifyCheck(i: ClassifyInput): Classified {
     // no usable -json stream (plain or -v output): exit 0 is never a pass from parsing; a failed run is a fail only with real failure evidence
     return FAIL_EVIDENCE.test(text) || GO_FAIL_EVIDENCE.test(text) ? { result: "fail" } : { result: "not_run", reason: UNCONFIRMED_REASON };
   }
-  const n = testCount(i.out, i.path, i.ok);
+  const n = testCount(i.out, i.path, i.ok) ?? (i.streams ? oneStreamCount(i.streams, i.path, i.ok) : null);
   if (i.exitCoded && n === null) return { result: i.ok ? "pass" : "fail", count: EXIT_CODED_COUNT }; // only when no runner summary parses (a wrapper that prints a real summary keeps its count); never carries n: not executed-test proof
   if (!i.ok && FAIL_EVIDENCE.test(text)) return { result: "fail", ...(n !== null ? { n } : {}) }; // L2: a failure is never downgraded by a zero count
   if (n === 0) return { result: "not_run", n: 0, reason: `${NO_TESTS_REASON} (ran 0 tests, empty or all skipped)` };
