@@ -1935,6 +1935,7 @@ await leg("P1 the first place is written once as one local target with one envir
   const yaml = appDir("approval_ttl_hours: 5\n", "policies.yaml");
   eq(targets.addTarget(yaml, spec).code, "policy_not_json", "yaml");
   yes(!existsSync(join(yaml, ".loki", "policies.json")), "nothing beside the yaml");
+  eq([targets.firstPlace(dir).port, targets.firstPlace(dir, undefined, [4300, 4301]).port], [4300, 4302], "a port no other place here has");
   const two = appDir();
   eq(targets.addTarget(two, { ...spec, environments: ["preview", "staging"] }).code, "bad_target", "two environments");
   yes(!existsSync(join(two, ".loki", "policies.json")), "nothing written");
@@ -1950,6 +1951,8 @@ await leg("P2 the Hub sets up a place only for the owner and a yes to the lines 
   const got = (await (await hub.app.request(`/v1/ship/place?repo=${encodeURIComponent(key)}`)).json()) as any;
   eq([got.has, got.proposal.start_from, got.proposal.port], [false, "not found", 4300], "proposal");
   eq(await post({ repo: key, start: "node server.js", port: 4300, shown: got.proposal.sha256 }), [409, "changed"], "the yes is to the lines");
+  const hidden = "node server.js\u202e", hiddenSha = (await import(src("ship/targets.ts"))).firstPlace(dir, { start: hidden, port: 4300 }).sha256;
+  eq(await post({ repo: key, start: hidden, port: 4300, shown: hiddenSha }), [400, "bad_start"], "a command with a hidden character is not what a person read");
   yes(!existsSync(path), "nothing written");
   const targets = await import(src("ship/targets.ts"));
   eq((await post({ repo: key, start: "node server.js", port: 4300, shown: targets.firstPlace(dir, { start: "node server.js", port: 4300 }).sha256 }))[0], 200, "set up");

@@ -320,6 +320,13 @@ await leg("S11 a late remark is kept, not refused; it starts once, after the run
   eq((await call(s.app, "POST", s.path(`steer/${other}/start`))).body.code, "remark_dropped", "a dropped remark");
   eq((await call(s.app, "POST", s.path(`steer/${kept.body.id}/start`), { origin: "http://evil.example" })).status, 403, "cross site");
   eq(s.audits().filter((x) => x.kind === "run.remark_start" && x.result === "intent").length, 0, "no claim by a refused press");
+  const now = async () => ((await call(s.app, "GET", s.path())).body as { feed: Record<string, unknown>[] }).feed.find((f) => f.id === kept.body.id)!;
+  eq([(await now()).can_start, String((await now()).why).includes("no repository on a code host")], [false, true], "why it cannot start is said");
+  const claimed = (result: string) => s.db.insert(schema.actions).values({ ts: new Date().toISOString(), actor: "ana", kind: "run.remark_start", target: `src1/${s.run}`, result, detail: JSON.stringify({ id: kept.body.id, ...(result === "ok" ? { work: "w1" } : {}) }) }).run();
+  claimed("intent");
+  eq((await now()).status, "kept", "a claim that was cut off before any work was written gives the remark back");
+  claimed("ok");
+  eq([(await now()).status, (await now()).work], ["started", "w1"], "a start that began holds it");
   // owed: one start with a stand-in starter, a second press making none, and the agent, service and open stop legs
   const early = await setup();
   eq((await call(early.app, "POST", early.path(), { body: { text: "x" } })).body.status, "received", "before the build session it is delivered");

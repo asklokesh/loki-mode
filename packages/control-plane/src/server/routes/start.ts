@@ -138,7 +138,7 @@ function dropUntaken(sqlite: Database): void {
   const now = new Date().toISOString();
   const left = sqlite.query("select id, org_id org, json_extract(request, '$.via') via from queue_items where kind = 'start' and state = 'queued' and leased_at is null and json_valid(request)").all() as { id: string; org: string | null; via: string | null }[];
   for (const q of left) {
-    if (!/^(take|repair|finding|signal|playbook|book|point|a2a):|^holes$/.test(q.via ?? "")) continue;
+    if (!/^(take|repair|finding|signal|playbook|book|point|remark|a2a):|^holes$/.test(q.via ?? "")) continue;
     sqlite.transaction(() => {
       sqlite.query("update queue_items set state = 'cancelled', finished_at = ?, updated_at = ?, last_error = ?, request = json_set(request, '$.via', ?) where id = ? and state = 'queued'")
         .run(now, now, "Never started: the queue of this Hub is off. Start it again.", `was:${q.via}`, q.id);
@@ -242,8 +242,12 @@ export function mount(ctx: RouteCtx): void {
       rememberRepo(db, plan.cwd);
       if (wanted) { // before the run, so its work ends as a pull request; a failure starts nothing and leaves the folder free for the next start
         const r = await makeRemote(db, ctx.ghImpl ?? cloneGh, plan.cwd, plan.newApp);
-        if (!r.ok || !r.pushed) { free(); const error = r.ok ? r.say : r.error; audit(db, { kind: "run.start", target, result: "refused", detail: error.slice(0, 500) }); return { status: 409, body: { error } }; }
-        repo = { repo_url: r.url, repo_say: r.say };
+        // a folder nobody used yet that has its repository: an earlier press made it and its run never began
+        const there = !r.ok && r.code === "has_remote" && !!r.url;
+        // a stop may have come while the code host answered
+        const late = mayMake(plan.newApp);
+        if (late || !(there || (r.ok && r.pushed))) { free(); const error = late?.error ?? (r.ok ? r.say : r.error); audit(db, { kind: "run.start", target, result: "refused", detail: error.slice(0, 500) }); return { status: 409, body: { error, ...(late ? { code: late.code } : {}) } }; }
+        repo = { repo_url: r.url!, repo_say: r.ok ? r.say : r.error };
       }
     }
     const issueM = target ? ISSUE_TARGET.exec(target.trim()) : null;

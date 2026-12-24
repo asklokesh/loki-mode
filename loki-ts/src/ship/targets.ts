@@ -80,10 +80,12 @@ function startFound(repoDir: string): string {
   return found.sort((a, b) => b.at - a.at)[0]?.command ?? "";
 }
 /** The first place of an app, as it would be written: on this computer, in preview (staging takes only a build that is on preview, and a local target has one
- *  environment). `lines` is the text a person reads and says yes to; `sha256` is of it. */
-export function firstPlace(repoDir: string, given?: { start: string; port: number }): { spec: TargetSpec; start: string; port: number; found: boolean; lines: string; sha256: string } {
+ *  environment). `lines` is the text a person reads and says yes to; `sha256` is of it. `used`: the ports other places on this computer have. */
+export function firstPlace(repoDir: string, given?: { start: string; port: number }, used: readonly number[] = []): { spec: TargetSpec; start: string; port: number; found: boolean; lines: string; sha256: string } {
   const found = given ? "" : startFound(repoDir);
-  const start = given ? given.start : found, port = given ? given.port : FIRST_PORT;
+  const start = given ? given.start : found;
+  let port = given ? given.port : FIRST_PORT;
+  while (!given && used.includes(port)) port++;
   const spec: TargetSpec & { local: LocalSpec } = { name: FIRST_PLACE, environments: ["preview"], provider: "local", local: { start: ["sh", "-c", start], port } };
   const lines = JSON.stringify(spec, null, 2);
   return { spec, start, port, found: found !== "", lines, sha256: createHash("sha256").update(lines).digest("hex") };

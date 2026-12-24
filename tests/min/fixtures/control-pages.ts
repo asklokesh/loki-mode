@@ -501,6 +501,8 @@ await leg("first place: Deploys offers the set-up to who decides, and a local ad
   const panel = text(draw(PlacePanel, { repo: "github.com/acme/notes", start: "", port: "4300", lines: "{}", found: false, fixed: false, busy: false, ready: false, onStart: none, onPort: none, onYes: none, onClose: none }));
   ok(panel.includes("not on the internet") && !/\blive\b|internet/i.test(panel.replace("not on the internet", "")), `the panel claims no more than this computer: ${panel}`);
   eq(JSON.parse((placeLinesFor as (l: string, s: string, p: number) => string)(JSON.stringify({ name: "this-computer", local: { start: ["sh", "-c", ""], port: 4300 } }, null, 2), "npm start", 4400)), { name: "this-computer", local: { start: ["sh", "-c", "npm start"], port: 4400 } }, "the lines follow the fields");
+  const { AppHome } = await view("GitHubCard.tsx");
+  ok(text(draw(AppHome, { app: { name: "notes" }, source: "s", run: "r", recordHref: "#x" })).includes("Reading whether it has a repository"), "the page of an app says what it reads");
   const href = appHref as (u: string) => string | null, here = globalThis.location as { hostname: string }, was = here.hostname;
   try {
     here.hostname = "hub.example.test";

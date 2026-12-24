@@ -41,6 +41,7 @@ export function SteerView({ st, text, busy, msg, onText, onSend, onStopAfterStep
           {kept.map((f) => (
             <li key={f.id}>
               <span>"{f.preview}" ({f.line})</span>
+              {f.status === "kept" && !f.can_start && f.why ? <p className="lk-f2">{f.why}</p> : null}
               {f.status === "kept" ? (
                 <div className="lk-line">
                   {f.can_start && f.id ? <Button kind="main" disabled={busy} onClick={() => onStart?.(f.id!)}>Make this change</Button> : null}

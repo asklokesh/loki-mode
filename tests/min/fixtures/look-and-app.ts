@@ -111,6 +111,10 @@ await leg("a plan carries the mark of its part, and a changed plan is refused", 
   const got = await at("/v1/ship/plan?target=web&environment=staging");
   const j = (await got.json()) as { plans: { tried: { mark: string } }[]; digest: string };
   eq([got.status, j.plans[0]!.tried.mark], [200, "stand-in"], "mark");
+  sq.query("insert into stops (id, kind, target, stopped_at, stopped_by) values ('ship-to', 'all', '', '2026-01-01', 'owner')").run();
+  const held = await asked(j.digest);
+  eq([held.status, ((await held.json()) as { code: string }).code], [409, "stopped"], "a stop holds a build back");
+  sq.query("delete from stops where id = 'ship-to'").run();
   const same = await asked(j.digest);
   eq(same.status, 200, "the plan looked at is the plan moved");
   plan([row({ commit: "def5678" })]);

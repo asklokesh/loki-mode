@@ -115,11 +115,12 @@ type RemoteState = { has?: boolean; url?: string | null; can?: boolean; why_not?
 /** The end of the road of a finished new app: whether it has a repository on a code host, one press that makes a private one, and what to do next. */
 export function AppHome({ app, source, run, recordHref }: { app: { name: string }; source: string; run: string; recordHref: string }) {
   const [state, setState] = useState<RemoteState | null>(null);
+  const [err, setErr] = useState<string | null>(null);
   const [name, setName] = useState(app.name);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
-  const read = (): Promise<void> => hubGet<RemoteState>(`/v1/repos/remote?source=${encodeURIComponent(source)}&run=${encodeURIComponent(run)}`).then(setState).catch(() => setState(null));
-  useEffect(() => { setState(null); setSaid(null); void read(); }, [source, run]); // eslint-disable-line react-hooks/exhaustive-deps
+  const read = (): Promise<void> => hubGet<RemoteState>(`/v1/repos/remote?source=${encodeURIComponent(source)}&run=${encodeURIComponent(run)}`).then((s) => { setState(s); setErr(null); }).catch((e: unknown) => { setState(null); setErr((e as Error).message); });
+  useEffect(() => { setState(null); setErr(null); setSaid(null); void read(); }, [source, run]); // eslint-disable-line react-hooks/exhaustive-deps
   const make = async (): Promise<void> => {
     setBusy(true);
     setSaid(null);
@@ -137,6 +138,7 @@ export function AppHome({ app, source, run, recordHref }: { app: { name: string 
   return (
     <div className="lk-sect">
       <p className="lk-f2">This is {app.name}, an app that lives in a folder on the machine that runs this Hub. <a className="lk-link" href={recordHref}>Its proof is in Record.</a></p>
+      {!state ? <p className="lk-note" role="status">{err === null ? "Reading whether it has a repository on a code host." : `Whether it has a repository on a code host could not be read here: ${err}`}</p> : null}
       {state && !state.has ? <p className="lk-note">This app has no repository on a code host, so it has no pull request and nothing to merge.</p> : null}
       {state && !state.has && state.can ? (
         <>

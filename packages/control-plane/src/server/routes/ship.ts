@@ -111,6 +111,10 @@ export function environmentsIn(dir: string): (target: string) => readonly Enviro
 function localIn(dir: string): string[] {
   try { return productionPolicy(dir).targets.filter((x) => x.provider === "local").map((x) => x.name); } catch { return []; }
 }
+/** The ports the places of this computer have, whichever repository names them: one port runs one build. */
+const portsHere = (repoDir: string): number[] => repositories(repoDir, null).flatMap(({ dir }) => {
+  try { return productionPolicy(dir).targets.map((t) => (t as { local?: { port?: number } }).local?.port).filter((p): p is number => typeof p === "number"); } catch { return []; }
+});
 /** The kind of app a folder holds when its policy file names no target; null when it holds none, has one, or cannot be read. */
 function noPlaceKind(dir: string): string | null {
   try { return (productionPolicy(dir).targets.length ? "" : detectType(dir)) || null; } catch { return null; }
@@ -615,6 +619,7 @@ export function mount(ctx: RouteCtx): void {
       if (!exact && named.length > 1) return refuse(409, { error: `More than one repository on this machine is called ${repo}. Name it in full: ${named.map((r) => r.key).join(", ")}.`, code: "repo_ambiguous" }, "more than one repository", name);
       const folder = (exact ?? named[0])?.dir;
       if (!folder) return refuse(404, { error: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", code: "repo_not_local" }, "repo not local", name);
+      if (kind === "to" && stoppedFor(ctx.sqlite ?? ctx.db.$client, { org: orgOfKey(ctx, (exact ?? named[0])!.key) })) return refuse(409, { error: "Everything on this Hub is stopped, so no build is put anywhere until a person lifts the stop.", code: "stopped" }, "stopped", name);
       const actor = actorLabel(), who = kind === "yes" ? by : personOf(actor).startsWith("error:") ? userInfo().username : actor;
       const base = [ctx.startBin ?? "loki", "deploy"];
       let build = ""; // of the plan the yes was said to: a commit that lands meanwhile is another build
@@ -806,7 +811,7 @@ export function mount(ctx: RouteCtx): void {
     let has = false, broken: string | null = null;
     try { has = productionPolicy(where.dir).targets.length > 0; } catch (e) { broken = unreadable((e as Error).message); }
     const why_not = broken ?? (has ? "This repository has a place already." : !ownerHere(ctx, c) ? NOT_OWNER : stopOn(where.key) ? STOPPED : null);
-    const p = has || broken ? null : firstPlace(where.dir);
+    const p = has || broken ? null : firstPlace(where.dir, undefined, portsHere(ctx.repoDir));
     const proposal = p && { target: FIRST_PLACE, environment: "preview", start: p.start, start_from: p.found ? "the app proof" : "not found", port: p.port, lines: p.lines, sha256: p.sha256 };
     return c.json({ has, can: why_not === null, why_not, proposal });
   });
@@ -827,11 +832,11 @@ export function mount(ctx: RouteCtx): void {
     if (where instanceof Response) return where;
     name = `${where.key} ${FIRST_PLACE}`;
     if (stopOn(where.key)) return refuse(409, "stopped", STOPPED);
-    if (typeof start !== "string" || !start.trim() || start.length > 300 || /[\u0000-\u001f\u007f]/.test(start)) return refuse(400, "bad_start", "The start command is one line of 1 to 300 characters.");
+    if (typeof start !== "string" || !start.trim() || start.length > 300 || /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/.test(start)) return refuse(400, "bad_start", "The start command is one line of 1 to 300 characters, with no hidden ones.");
     if (typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535) return refuse(400, "bad_port", "The port is a whole number from 1024 to 65535.");
     const place = firstPlace(where.dir, { start, port });
     if (b?.["shown"] !== place.sha256) return refuse(409, "changed", "The lines changed since you read them. Read them again.");
-    try { if (productionPolicy(where.dir).targets.length) return refuse(409, "has_target", HAS_PLACE); } catch (e) { return refuse(409, "policy_unreadable", unreadable((e as Error).message)); }
+    try { if (productionPolicy(where.dir).targets.length) return refuse(409, "has_target", "This repository has a place already."); } catch (e) { return refuse(409, "policy_unreadable", unreadable((e as Error).message)); }
     audit(ctx.db, { kind: "ship.place", target: name, result: "intent", detail: place.sha256 });
     const got = addTarget(where.dir, place.spec);
     if (!got.ok) {
@@ -841,7 +846,7 @@ export function mount(ctx: RouteCtx): void {
       return refuse(409, "policy_unreadable", unreadable(got.error));
     }
     audit(ctx.db, { kind: "ship.place", target: name, result: "ok", detail: place.sha256 });
-    return c.json({ ok: true, target: FIRST_PLACE, environment: "preview", say: `The place is set up: ${FIRST_PLACE}, preview, on port ${port}. Nothing was started. Press Start it on this computer to start the app here.` });
+    return c.json({ ok: true, target: FIRST_PLACE, environment: "preview", say: `The place is set up: ${FIRST_PLACE}, preview, on port ${port}. Nothing was started. Press Start it on this computer to start the app here. To change or remove the place, edit .loki/policies.json in the folder of the app.` });
   });
   ctx.act.get("/v1/ship/look-after", async (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
