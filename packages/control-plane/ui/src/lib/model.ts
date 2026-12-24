@@ -151,7 +151,7 @@ export const duration = (s: number | null | undefined): string => {
   if (m >= 60) return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
   return m ? `${m}m ${String(sec).padStart(2, "0")}s` : `${sec}s`;
 };
-export const runTitle = (r: Pick<RunRow, "title" | "issue_ref" | "run_id">): string => r.title || r.issue_ref || r.run_id;
+export const runTitle = (r: Pick<RunRow, "title" | "issue_ref" | "run_id"> & { ended_at?: string | null }): string => (r.title !== r.run_id && r.title) || r.issue_ref || (r.ended_at ? "Ended before its task was read" : "Reading its task");
 /** The repository a run or a piece of work names, else the folder it was made in (folder, from lib/data.ts), else "unknown". */
 export const repoName = (r: Pick<RunRow, "origin_repo" | "issue_ref" | "folder"> & { app?: { name: string } | null }): string =>
   r.origin_repo ?? (r.issue_ref && /^[^/\s]+\/[^#\s]+#\d+$/.test(r.issue_ref) ? r.issue_ref.split("#")[0]! : r.app?.name ?? r.folder ?? "unknown");

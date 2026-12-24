@@ -58,6 +58,15 @@ await leg("S4: a row says what the server last read of its pull request, and nev
   eq([t({}), t({}, null), t({ title: "Fix it" }), t({ title: "", issue_ref: "a/b#1" })], ["Ended before its task was read", "Reading its task", "Fix it", "a/b#1"], "titles");
   eq([model.workSub(3, 10, "x"), model.workSub(1, 1, "x"), model.workSub(0, 0, "x")], ["3 pieces of work, 10 attempts.", "1 piece of work.", "x"], "the line above the list");
 });
+await leg("hub words: a time ahead reads as in 3h and a next start that is due as now; the Needs you tab counts what GET /v1/needs counts; an unread run is never titled by its id", async () => {
+  const { ageText } = await import(join(ui, "components/Status.tsx")), { nextText } = await import(join(ui, "components/Lines.tsx")), { tabCount } = await import(join(ui, "components/WorkList.tsx"));
+  const at = (min: number): string => new Date(Date.now() + min * 60_000).toISOString();
+  eq([ageText(at(180)), ageText(at(20)), ageText(at(-180)), ageText(at(1)), ageText(at(3 * 1440), Date.now(), false)], ["in 3h", "in 20m", "3h ago", "just now", "in 3d"], "ages");
+  eq([nextText(at(180)), nextText(at(-5))], ["in 3h", "now"], "next start");
+  const counts = { waiting: 10, ready: 4, running: 2 } as never;
+  eq([tabCount("needs", counts, () => [], { count: 24, total: 24 }), tabCount("needs", counts, () => [], null), tabCount("running", counts, () => [], null)], [24, undefined, 2], "tab counts");
+  eq([model.runTitle(row({})), model.runTitle(row({ title: "r" })), model.runTitle(row({ ended_at: "2026-11-24T11:00:00Z" }))], ["Reading its task", "Reading its task", "Ended before its task was read"], "run titles");
+});
 await leg("an unattested VERIFIED is never plain VERIFIED (FC-08)", () => {
   const r = row({ verdict: "VERIFIED", status: "completed", attested: false });
   eq(model.verdictOf(r), "UNVERIFIED", "label");

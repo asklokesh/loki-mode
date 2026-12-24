@@ -65,15 +65,16 @@ const MIN = 60_000, DAY = 86_400_000;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const two = (n: number): string => String(n).padStart(2, "0");
 const ms = (at: number | string | Date): number => (at instanceof Date ? at.getTime() : typeof at === "number" ? at : Date.parse(at));
-/** "just now", 5m, 3h, 2d up to a week, then the date: 12 Dec, and with the year when it is another year. ago adds the word "ago" to the first three. */
+/** "just now", 5m, 3h, 2d (in 3h for a time ahead) up to a week, then the date: 12 Dec, and with the year when it is another year. ago adds the word "ago" to the first three. */
 export function ageText(at: number | string | Date, now: number = Date.now(), ago = true): string {
   const t = ms(at), m = (now - t) / MIN;
   if (!Number.isFinite(t)) return "";
-  if (m < 1) return "just now";
+  if (m < 1 && m > -2) return "just now"; // a little ahead is another computer's clock, not the future
+  if (m < 0 && -m < 7.5 * 1440) return `in ${-m < 59.5 ? `${Math.round(-m)}m` : -m < 1410 ? `${Math.round(-m / 60)}h` : `${Math.round(-m / 1440)}d`}`;
   const sfx = ago ? " ago" : "";
-  if (m < 60) return `${Math.floor(m)}m${sfx}`;
-  if (m < 1440) return `${Math.floor(m / 60)}h${sfx}`;
-  if (m < 7.5 * 1440) return `${Math.round(m / 1440)}d${sfx}`;
+  if (m >= 0 && m < 60) return `${Math.floor(m)}m${sfx}`;
+  if (m >= 0 && m < 1440) return `${Math.floor(m / 60)}h${sfx}`;
+  if (m >= 0 && m < 7.5 * 1440) return `${Math.round(m / 1440)}d${sfx}`;
   const d = new Date(t), y = new Date(now).getFullYear();
   return `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === y ? "" : ` ${d.getFullYear()}`}`;
 }

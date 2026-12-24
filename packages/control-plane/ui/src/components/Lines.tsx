@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { doAction, getLines, HttpError, type JobOffer, type LineRun, type LinesAnswer, type LineView, type NeedAction } from "../api";
 import { whenOf } from "../../../../../loki-ts/src/lines/schedule";
-import { ageText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Time, proofWord } from "./Status";
+import { ageText, Empty, ErrorNote, exactText, FactList, Money, Note, NotAllowed, Time, proofWord } from "./Status";
 import { LabelWord } from "./LabelWord";
 import { Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, Select, SidePanel, Switch, TextArea, TextField, toast } from "./Controls";
 import { DataTable, usePhone, type Column } from "./Table";
@@ -40,7 +40,9 @@ function Last({ l }: { l: LineView }) {
   const p = r.label ? proofWord(r.label) : undefined;
   return p ? <span className="lk-line"><LabelWord label={p} /><span className="lk-f3"><Time at={r.fired_at ?? r.due_at} /></span></span> : <span className="lk-line"><span>Started</span><span className="lk-f3"><Time at={r.fired_at ?? r.due_at} /></span></span>;
 }
-const nextOf = (l: LineView): string => (l.next_due ? ageText(l.next_due, Date.now(), false) : l.call ? "On a signed call" : "Not scheduled");
+/** When a job starts next: "in 3h", or "now" once its time has come. */
+export const nextText = (due: string): string => (Date.parse(due) <= Date.now() ? "now" : ageText(due));
+const nextOf = (l: LineView): string => (l.next_due ? nextText(l.next_due) : l.call ? "On a signed call" : "Not scheduled");
 const week = (l: LineView) => (l.pace_usd_week === null ? <span className="lk-f3">Not measured</span> : <span><Money usd={l.pace_usd_week} /> a week</span>);
 /** A job starts work only when it is not off and no yes is waited for: one that waits reads as off until a person turns it on. */
 const isOn = (l: LineView): boolean => !l.off && !l.waits;
@@ -102,7 +104,7 @@ function JobPanel({ l, onClose, act }: { l: LineView; onClose: () => void; act: 
     <SidePanel held title={<span className="lk-cut">{l.name}</span>} onClose={onClose} label="The open job"
       foot={l.actions.map((a) => <Button key={a.id} kind={a.id === "off" || a.id === "put_back" ? "plain" : "quiet"} busy={act.busy === a.id} onClick={() => act.go(a)}>{a.label}</Button>)}>
       <div><h3 className="lk-say">{l.lamp_why}</h3></div>
-      <FactList items={[["When", l.when], ["What", l.what], ["Where", l.where], ["It may", l.leave], ["Owner", l.owner], ["Stand-in", l.stand_in], ["Next", l.next_due ? <Time key="n" at={l.next_due} ago={false} /> : l.call ? "When a signed web call arrives." : "Nothing is set to start."],
+      <FactList items={[["When", l.when], ["What", l.what], ["Where", l.where], ["It may", l.leave], ["Owner", l.owner], ["Stand-in", l.stand_in], ["Next", l.next_due ? <span key="n" title={exactText(l.next_due)}>{nextText(l.next_due)}</span> : l.call ? "When a signed web call arrives." : "Nothing is set to start."],
         ["Cost", l.usd_total === null ? "Not measured." : <><Money usd={l.usd_total} /> in all. {l.usd_runs} of {l.runs_total} starts had a known price{l.pace_usd_week === null ? "." : `, ${l.pace_say}.`}</>]]} />
       <section className="lk-field"><h3 className="lk-label">Last starts</h3>
         {runs.length === 0 ? <p className="lk-f2">It has not started anything yet.</p> : (

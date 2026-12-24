@@ -6,7 +6,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, getDecisions, getDelivery, type DeliveryChangeView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, measuredAny, nextAction, NOT_BY_LINE, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, resultSay, sigUnchecked, isGoneNext, notOpenedDo } from "../lib/model";
 import { href, withQuery } from "../lib/router";
-import { copyText } from "../lib/touch";
+import { copyText, useLive } from "../lib/touch";
 import { applyUndo, planUndo } from "../lib/ship";
 import { BEAT, clock, downloadReceipt, extrasOf, feedLine, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, storyOf, STEP_WORDS, usd, verifyReceipt, verifySentence, watchRunEvents, engineNote, pieceTab, type RunEvent } from "../lib/detail";
 import { Decisions, HoldList, ItemSections, type FixAction } from "./CheckItems";
@@ -40,8 +40,8 @@ import { BuiltBy } from "./ModelLevels";
 import { TaskReading } from "./TaskReading";
 import { ToolCalls } from "./ToolDoor";
 
-/** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in Verify and the label is computed from them) and the words for what can check each line. */
-const PROMISE_NOT_PROVED = "Loki's own run proves each line in Verify, and the label is computed from them; a line marked not checkable holds the run.";
+/** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in the Check step and the label is computed from them) and the words for what can check each line. */
+const PROMISE_NOT_PROVED = "Loki's own run proves each line in the Check step, and the label is computed from them; a line marked not checkable holds the run.";
 /** RELEASE C: who started a run and which runner ran it, from the run row (run.started); null when an older Loki recorded neither. Pure. */
 export function ranOn(r: Pick<RunRow, "runner" | "actor" | "started_by">): { name: string; detail: string; by: string; href: string | null } | null {
   if (!r.runner && !r.started_by && !r.actor) return null;
@@ -188,6 +188,13 @@ function Waiting({ title }: { title?: string }) {
   );
 }
 
+/** The time a running piece has taken: what the server said, plus the seconds since it said it (at). Drawn only while the work runs, so its timer ends with the work. */
+function Elapsed({ seconds, at }: { seconds: number; at: number }) {
+  const [now, setNow] = useState(at);
+  useLive(() => setNow(Date.now()), 1000);
+  return <>{duration(seconds + Math.max(0, now - at) / 1000)}</>;
+}
+
 /** The page of one thing: head (title, state, proof, the one main button, a menu), notes, what is left, the result cards, the tabs and the foot, in that order.
  *  state is the State mark's word; proof, facts and actions are drawn in the head as given. */
 export function DetailPage({ title, seal, state, proof, facts, actions, notes, left, result, tabs, current, tabsLabel = "Sections", foot, children }: {
@@ -314,6 +321,8 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const [linedRun, setLinedRun] = useState<string | null>(null), [checksEnded, setChecksEnded] = useState(0);
   const [ask, setAsk] = useState<"delete" | null>(null), [asked, setAsked] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null }>({ busy: false, msg: null });
   useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null, url: null }); setStopOpen(false); setAsk(null); setAsked({ busy: false, msg: null }); setUndo(false); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const readAt = useMemo(() => Date.now(), [r.run_id, r.elapsed_s]);
+  const elapsed = running && typeof r.elapsed_s === "number" ? <Elapsed key={r.run_id} seconds={r.elapsed_s} at={readAt} /> : null;
   const stages = d?.stages ?? [];
   const now = runningStage(r.current_stage, stages);
   const folded = foldStages(stages, running, r.current_stage, r.pr_url);
@@ -463,7 +472,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const facts = (
     <>
       {r.issue_ref ? <span>{r.issue_ref}</span> : null}
-      {running ? <>{typeof r.elapsed_s === "number" ? <span>{duration(r.elapsed_s)} so far</span> : null}<Priced why={unpricedWhy(r)}>{spend?.now.replace(/ so far\.$/, " spent").replace(/\.$/, "") ?? spentPhrase(r)}</Priced></> : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
+      {running ? <>{elapsed ? <span>{elapsed} so far</span> : null}<Priced why={unpricedWhy(r)}>{spend?.now.replace(/ so far\.$/, " spent").replace(/\.$/, "") ?? spentPhrase(r)}</Priced></> : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}
       {goalIdOf(r.change_id ?? d?.change_id) ? <PartOfGoal changeId={r.change_id ?? d?.change_id} /> : null}
     </>
   );
@@ -479,7 +488,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     ["Asked by", work?.asked_by ?? r.actor ?? null],
     ["Started", r.started_at ? <Time at={r.started_at} /> : null],
     ["Updated", work?.updated_at ? <Time at={work.updated_at} /> : r.last_event_at ? <Time at={r.last_event_at} /> : null],
-    ["Took", (running ? duration(r.elapsed_s) : duration(r.wall_s ?? r.elapsed_s)) || null],
+    ["Took", running ? elapsed : duration(r.wall_s ?? r.elapsed_s) || null],
     ["Cost", <Priced why={unpricedWhy(r)}><Money usd={work && workPage && typeof work.cost_usd_total === "number" ? work.cost_usd_total : r.cost_usd} /></Priced>],
     ["Attempts", work ? String(work.attempts) : null],
     ["Model", r.model],
@@ -510,7 +519,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const steps: Step[] = folded.map((g) => ({ name: g.name, state: (g.status === "running" ? "now" : g.status === "failed" ? "broke" : g.status === "waiting" ? "idle" : g.status) as StepState, seconds: g.seconds }));
   const resultBody = running
     ? <>
-        <p>{waits ? work?.queue?.why : halted ? (doing === "HELD" ? "It is held for you. No process works on it now." : "It waits in the queue. No process works on it now.") : paused ? "Loki paused this run." : `${now.sentence}${typeof r.elapsed_s === "number" ? ` ${duration(r.elapsed_s)} so far.` : ""}`}</p>
+        <p>{waits ? work?.queue?.why : halted ? (doing === "HELD" ? "It is held for you. No process works on it now." : "It waits in the queue. No process works on it now.") : paused ? "Loki paused this run." : <>{now.sentence}{elapsed ? <> {elapsed} so far.</> : null}</>}</p>
         {halted || paused ? null : <StageLine steps={steps} onSelect={() => undefined} attempt={work && work.attempts > 1 ? { n: work.runs.findIndex((a) => a.run_id === r.run_id) < 0 ? work.attempts : work.attempts - work.runs.findIndex((a) => a.run_id === r.run_id), of: work.attempts, items: work.runs.filter((a) => a.run_id !== r.run_id).slice(0, 8).map((a) => ({ label: `${ago(a.started_at)}, ${workLabelWord(a.label)}`, href: href.run(a.source_id, a.run_id) })) } : undefined} />}
       </>
     : lines ? <>
@@ -592,7 +601,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const askedTab = (
     <>
       {promiseRows.length > 0 ? <PromiseRows rows={promiseRows} note={promiseNote} />
-        : <Empty title={running ? "Nothing is checked yet" : "No promise list was recorded"}>{promiseNone ? `No promise list was written: ${promiseNone}.` : running ? "Checking happens in Verify, near the end." : "This run recorded no lines to prove."}</Empty>}
+        : <Empty title={running ? "Nothing is checked yet" : "No promise list was recorded"}>{promiseNone ? `No promise list was written: ${promiseNone}.` : running ? "Checking happens in the Check step, near the end." : "This run recorded no lines to prove."}</Empty>}
       {d?.split_note ? <p className="lk-f2 lk-sm">{d.split_note}</p> : null}
       <TaskReading source={r.source_id} run={r.run_id} reading={d?.reading} running={running} />
       <Explained events={events ?? []} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />
