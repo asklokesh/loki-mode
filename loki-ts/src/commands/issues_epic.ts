@@ -5,47 +5,24 @@
 //      run branch (roots on HEAD), with the PR base set to that parent branch. The PR itself is the run's own PR stage;
 //   3. a slice that is not VERIFIED or NOT PROVEN with a PR stops its dependents and only its dependents (independent slices still run), which are recorded SKIPPED with the reason;
 //   4. renderEpicTree prints the epic as a tree of slice, outcome, PR and cost.
+import { extractJson, graphOrder, ID_RE, NO_JSON_REASON, oneLine, readSlice, strList, type Slice } from "../plan/orders.ts";
+import { BLOCKED_KINDS, clearOutcome, decomposeReply, invalidSplitNote, lastOutcome, PLAN_RULES, planSession, type DecomposeOutcome, type DecomposeSource, type PlanAsk } from "../plan/planner.ts";
+import { prLines, splitCost, splitCostText, type SliceResult } from "../plan/ledger.ts";
+// The names that moved to plan/ are handed on, so a caller of this file keeps its import line.
+export { extractJson, graphOrder, ID_RE, NO_JSON_REASON, oneLine, readSlice, strList, type Slice } from "../plan/orders.ts";
+export { BLOCKED_KINDS, clearOutcome, decomposeReply, invalidSplitNote, lastOutcome, PLAN_RULES, planSession, type DecomposeOutcome, type DecomposeSource, type PlanAsk } from "../plan/planner.ts";
+export { prLines, splitCost, splitCostText, type SliceResult } from "../plan/ledger.ts";
 import type { GhIssue } from "./issues_run.ts";
 import { exitCodeOf, labelCol, labelWords, partialCostText } from "../engine10/output.ts";
 import { label, notCounted, type ProofBlock, type Verified } from "../util/label_gate.ts";
 import { sliceHeadLine } from "../util/run_outputs.ts";
-import { existsSync, readFileSync } from "node:fs";
-import { defaultBudgetsOn, hangSilenceS, noProgressRounds, type SessionRunner } from "../engine10/types.ts";
-import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait, type WaitClock } from "../runner/retry_class.ts";
+import { hangSilenceS } from "../engine10/types.ts";
 
-export interface Slice {
-  id: string;
-  title: string;
-  acceptance: string[];
-  depends_on: string[];
-  files: string[];
-  /** Paths the model listed that were dropped (past the 50-path cap, or too long to be a path); the slice task says how many. */
-  files_dropped?: number;
-}
 export type Decomposition = { ok: true; slices: Slice[]; parent: Record<string, string | null> } | { ok: false; reason: string; over?: number; blocked?: string };
 
-export interface SliceResult {
-  id: string;
-  title: string;
-  parent: string | null;
-  outcome: string;
-  pr: string | null;
-  cost: string;
-  branch?: string | null;
-  rc?: number; // the slice run's exit code
-  usd?: number | null; // the slice run's own unrounded cost; null when it reported none
-  reason?: string; // the slice run's own Reason line (a SPEC_CONFLICT's question), when it printed one
-  partial?: { usd: number; measured: number; total: number } | null; // usd is null but some sessions priced: the known dollars (splitCost adds them, the slice still counts unmeasured)
-  budget?: boolean; // the slice hit its budget (exit 3, or an Outcome: BUDGET_STOP line when LOKI_DURABLE_STATE maps every failure to 20)
-  proof?: ProofBlock | null; // the last rule's record in the slice run's receipt (util/label_gate.ts); a VERIFIED slice without one is not counted
-  runId?: string; // ONE-PR (issues_combine.ts): the slice run's id (its receipt is kept under <receipts dir>/receipts/<id>), its worktree and task text
-  worktree?: string;
-  task?: string;
-}
 /** ONE-PR: what the combine step reports to epicOutcome (issues_combine.ts CombineResult, the fields read here). */
 export interface CombinedSummary { pr: string | null; branch: string; verdict: string; commits: { id: string }[]; fallback: { id: string; pr: string | null; reason: string }[]; notProven: string[]; reason?: string }
 
-export const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const MIN_SLICES = 2;
 /** LOKI_SPLIT_MAX_SLICES: the most slices one split may have (default 8; real issues span many services). An invalid or
  *  sub-minimum value keeps the default; a user value is used as given. */
@@ -55,71 +32,6 @@ export function maxSlices(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isInteger(n) && n >= MIN_SLICES ? n : DEFAULT_MAX_SLICES;
 }
 
-export const oneLine = (s: string): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
-
-/** The JSON object in the reply: the whole text, else each fenced block from the last one back (a reply log can repeat the split, fl24), else first "{" to last "}". */
-export function extractJson(text: string): unknown {
-  const tries = [text.trim()];
-  const fences = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)];
-  for (const f of fences.reverse()) tries.push(f[1]!.trim());
-  const a = text.indexOf("{"), b = text.lastIndexOf("}");
-  if (a >= 0 && b > a) tries.push(text.slice(a, b + 1));
-  for (const t of tries) {
-    try {
-      return JSON.parse(t) as unknown;
-    } catch {
-      /* next candidate */
-    }
-  }
-  return undefined;
-}
-
-const PATH_MAX = 500;
-/** A list of strings, repaired instead of refused (FireLater#24: one 520-character criterion threw the whole split away). Each entry goes on one
- *  line; empty, non-string and duplicate entries are dropped. With `merge` (criteria) nothing the model wrote is lost: no entry is shortened, and
- *  entries past `max` are joined into the last one kept. Without it (paths, ids) an entry over PATH_MAX characters cannot be a path and is dropped,
- *  as are entries past `max`. Null only for a non-list. */
-export const strList = (v: unknown, max: number, merge = false): string[] | null => {
-  if (!Array.isArray(v)) return null;
-  const items = [...new Set(v.filter((x): x is string => typeof x === "string").map(oneLine).filter((x) => x !== "" && (merge || x.length <= PATH_MAX)))];
-  if (merge && items.length > max) items.splice(max - 1, items.length, items.slice(max - 1).join("; "));
-  return items.slice(0, max);
-};
-
-export const NO_JSON_REASON = "no JSON object in the reply";
-/** One slice, or one work order's shared fields (plan/orders.ts): the checked object, or why it is refused. */
-export function readSlice(r: unknown, at: string, seen: Set<string>): Slice | string {
-  if (!r || typeof r !== "object" || Array.isArray(r)) return `${at} is not an object`;
-  const o = r as Record<string, unknown>;
-  if (typeof o.id !== "string" || !ID_RE.test(o.id)) return `${at}: id must match ${ID_RE.source}`;
-  if (seen.has(o.id)) return `duplicate slice id ${o.id}`;
-  seen.add(o.id);
-  if (typeof o.title !== "string" || !o.title.trim() || o.title.length > 200) return `${o.id}: title must be a non-empty string of at most 200 characters`;
-  const acceptance = strList(o.acceptance, 20, true);
-  if (!acceptance || acceptance.length === 0) return `${o.id}: acceptance must be a list holding at least one non-empty string`;
-  const deps = o.depends_on === undefined ? [] : strList(o.depends_on, Infinity); // every id is checked by the caller: an unknown one is refused, never dropped
-  if (!deps) return `${o.id}: depends_on must be a list of slice ids`;
-  const files = o.files === undefined ? [] : strList(o.files, 50);
-  if (!files) return `${o.id}: files must be a list of paths`;
-  const listed = Array.isArray(o.files) ? new Set(o.files.filter((x): x is string => typeof x === "string").map(oneLine).filter((x) => x !== "")).size : 0;
-  const dropped = listed - files.length;
-  return { id: o.id, title: oneLine(o.title), acceptance, depends_on: [...new Set(deps)], files, ...(dropped > 0 ? { files_dropped: dropped } : {}) };
-}
-/** The dependency order that keeps the model's own order wherever it is valid: each step takes the first item whose dependencies are done, so a stack runs
- *  bottom to top before the next root. Whatever is left is on a cycle. Pure. */
-export function graphOrder<T extends { id: string; depends_on: readonly string[] }>(items: readonly T[]): { ok: true; order: T[] } | { ok: false; cycle: string[] } {
-  const order: T[] = [];
-  const done = new Set<string>();
-  let rest = [...items];
-  while (rest.length) {
-    const next = rest.find((s) => s.depends_on.every((d) => done.has(d)));
-    if (!next) return { ok: false, cycle: rest.map((s) => s.id) };
-    order.push(next);
-    done.add(next.id);
-    rest = rest.filter((s) => s !== next);
-  }
-  return { ok: true, order };
-}
 /** Validate the model's split and order it. List fields are repaired (strList); a slice is never invented, merged or renamed. */
 export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = process.env): Decomposition {
   const MAX_SLICES = maxSlices(env);
@@ -168,16 +80,7 @@ export function parseDecomposition(text: string, env: NodeJS.ProcessEnv = proces
 /** The re-ask sent once when a split came back over the cap: names the cap and the count it got. */
 export const overCapNote = (got: number, env: NodeJS.ProcessEnv = process.env): string =>
   `Your previous split had ${got} slices but the limit is ${maxSlices(env)}. Merge related slices so the plan has at most ${maxSlices(env)}, and write the corrected JSON object to the file.`;
-/** The re-ask sent once for any other refused split: the exact validation error, so the model corrects that one thing. */
-export const invalidSplitNote = (reason: string): string =>
-  `Your previous split was refused: ${oneLine(reason)}. Fix that and write the corrected JSON object to the file, in the same form.`;
-
 export const epicTag = (n: number): string => (n > 0 ? `#${n}` : "task");
-export const PLAN_RULES = [
-  "When a criterion changes behavior an existing test asserts (for example replacing ILIKE search with full-text search), search the repository's tests for it, put that test file in the slice's files, and say in the criterion that the test is updated to the new behavior. Never write \"existing tests still pass\" for behavior the slice replaces: the implementer treats an unnamed existing test as read-only and stops on the contradiction.",
-  "Never write a criterion that requires a whole test suite, lint or build to pass (for example \"npm run test passes\"): the repository may already have failures the slice did not cause. Write the slice's own checks (named test files, typecheck of its files) and \"no new failures\", because the harness excuses failures already present on the base commit.",
-  "Do not edit, create or delete any repository file. You may read the repository to judge scope.",
-];
 export function decomposeBrief(slug: string, i: GhIssue, triageReason: string, outPath: string, note = "", env: NodeJS.ProcessEnv = process.env): string {
   const MAX_SLICES = maxSlices(env);
   return [
@@ -281,66 +184,6 @@ export function renderEpicTree(n: number, title: string, rows: readonly SliceRes
   return L.join("\n") + "\n";
 }
 
-/** fl24 (FireLater#24 on v11.139.0): where one decompose session's reply came from. "file": the JSON file the brief names. "log": no file, so the
- *  session's whole iteration log (the 4096-character summary tail had cut an 11 KB split in two, which read as "no JSON object in the reply").
- *  "summary": only that tail. "none": no file and no text at all (a transport failure, or a denied write with nothing printed). */
-export type DecomposeSource = "file" | "log" | "summary" | "none";
-export interface DecomposeOutcome { source: DecomposeSource; exit: number | null; killed: boolean; bytes: number; usd: number | null; kind?: string | null }
-/** The reply text of one decompose session: the output file when it holds text, else the full iteration log, else the summary tail. */
-export function decomposeReply(outPath: string, logPath: string, summary: string | undefined): { text: string; source: DecomposeSource } {
-  const read = (p: string): string => { try { return existsSync(p) ? readFileSync(p, "utf8") : ""; } catch { return ""; } };
-  const file = read(outPath); if (file.trim()) return { text: file, source: "file" };
-  const log = read(logPath); if (log.trim()) return { text: log, source: "log" };
-  return summary?.trim() ? { text: summary, source: "summary" } : { text: "", source: "none" };
-}
-/** The raw outcome of the last decompose session, recorded beside its output file as <out>.outcome.json; splitWithReask reads it through `lastOutcome`. */
-let lastDecompose: DecomposeOutcome | null = null;
-export const lastOutcome = (): DecomposeOutcome | null => lastDecompose;
-export const clearOutcome = (): void => { lastDecompose = null; };
-
-/** A planning session that could not answer for a reason outside the plan: a usage limit, exhausted credit or a failed login. */
-export const BLOCKED_KINDS = new Set(["usage_limit", "quota_exhausted", "auth"]);
-export interface PlanAsk { repoDir: string; lokiDir: string; provider: string; issue: GhIssue; brief: (outPath: string) => string; signal: AbortSignal; untilMs: number; env: NodeJS.ProcessEnv; onCost?: ((usd: number | null) => void) | undefined; sessions?: SessionRunner | undefined; clock?: WaitClock | undefined; onWait?: ((line: string) => void) | undefined }
-/** One Opus planning session through the engine's own session runner and the engine's own quota wait (rerunOnQuota, the same call machine.ts
- *  makes for every session): exhausted credit is waited out up to `untilMs`, and the session's failure class is kept, so a caller can tell
- *  "the planner could not answer now" from "the planner answered badly". The session has no time limit unless budgets are on
- *  (defaultBudgetsOn restores the old 600 s). */
-export async function planSession(a: PlanAsk): Promise<{ text: string; kind: string | null; limit: { line: string; resets: string | null } | null }> {
-  const { mkdirSync, writeFileSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const { envOverride } = await import("../runner/router/policy.ts");
-  const dir = join(a.lokiDir, "issues-run", "decompose");
-  mkdirSync(dir, { recursive: true });
-  const stamp = Date.now(), outPath = join(dir, `issue-${a.issue.number}-${stamp}.json`), iterationId = `issues-decompose-${a.issue.number}-${stamp}`;
-  let usd: number | null = null;
-  const runner = a.sessions ?? (await import("../engine10/session.ts")).createSessionRunner({ provider: a.provider, lokiRoot: a.lokiDir, emit: (type, _stage, data) => { if (type === "cost" && typeof data.usd === "number") usd = (usd ?? 0) + data.usd; } });
-  const opts = {
-    stage: "plan" as const,
-    brief: a.brief(outPath),
-    tier: "planning" as const,
-    iterationId,
-    limitS: defaultBudgetsOn(a.env) ? 600 : Infinity,
-    signal: a.signal,
-    cwd: a.repoDir,
-    // fl24: the brief names this one file under .loki/; unnamed, the engine10 .loki/ run-state deny (v11.137.0) refused the Write and every split since fell back to the reply.
-    outputs: [outPath],
-    // Opus decides the split (claude only, never over the user's own model override), like the routed plan stage.
-    ...(a.provider === "claude" && envOverride(a.env) === null ? { model: "opus" } : {}),
-  };
-  // With no deadline a plan usage limit is waited out too, as an uncapped run does (engine10/machine.ts usageWait): the planner asks again after the reset.
-  const usage: UsageWait<Awaited<ReturnType<typeof runner.run>>> = {
-    limitOf: (x) => usageLimitOf(x), resetAtMs: (x, now) => usageResetAtMs(x, now), rerun: () => runner.run(opts), beatMs: 300_000, pastResetLimit: noProgressRounds(a.env),
-    onWait: (w) => a.onWait?.(`the provider's usage limit was reached (${w.line}); planning goes on by itself ${w.resetAtMs === null ? "once it answers again" : `after ${new Date(w.resetAtMs).toISOString()}`}`),
-  };
-  const r = await rerunOnQuota(() => runner.run(opts), sessionKind, a.clock ?? { now: () => Date.now() }, a.signal, a.untilMs, undefined, Number.isFinite(a.untilMs) ? undefined : usage);
-  a.onCost?.(usd);
-  const kind = r.exit === 0 ? null : sessionKind(r);
-  const got = decomposeReply(outPath, join(a.repoDir, ".loki", `iteration-${iterationId}.log`), r.summary); // session.ts writes the log under its cwd's .loki/
-  lastDecompose = { source: got.source, exit: r.exit, killed: r.killed === true, bytes: got.text.length, usd, kind };
-  try { writeFileSync(`${outPath}.outcome.json`, JSON.stringify(lastDecompose) + "\n"); } catch { /* evidence only */ }
-  return { text: got.text, kind, limit: kind === "usage_limit" ? usageLimitOf(r) : null };
-}
-
 /** One Opus planning session for a split; returns the JSON text it wrote (or its reply). `onCost` gets each decompose session's cost (null when
  *  unmeasured), so the split's cost line counts the planning sessions too. Exhausted credit is waited out as long as an engine session with no
  *  cap waits (hangSilenceS); a session that still could not answer records its class in lastOutcome().kind. */
@@ -349,19 +192,6 @@ export function makeSessionDecompose(repoDir: string, lokiDir: string, provider:
     (await planSession({ repoDir, lokiDir, provider, issue, brief: (out) => decomposeBrief(slug, issue, triageReason, out, note), signal: new AbortController().signal, untilMs: Date.now() + hangSilenceS() * 1000, env: process.env, onCost })).text;
 }
 
-/** The one cost sum of a split: slices that ran (a SKIPPED slice never did) plus the planning sessions, from unrounded figures. `parts` counts
- *  every figure that should exist, `measured` those that do; a slice priced for some sessions only adds its known dollars to usd but stays unmeasured; usd is null when none does, never $0.00 for an unknown. */
-export function splitCost(rows: readonly SliceResult[], planUsd: readonly (number | null)[] = []): { usd: number | null; measured: number; parts: number; slices: number; planning: number } {
-  const ran = rows.filter((r) => r.cost !== "-"), figures = [...ran.map((r) => (typeof r.usd === "number" ? r.usd : null)), ...planUsd];
-  const known = figures.filter((u): u is number => u !== null);
-  const part = ran.filter((r) => typeof r.usd !== "number" && r.partial).reduce((a, r) => a + (r.partial?.usd ?? 0), 0), any = known.length > 0 || ran.some((r) => typeof r.usd !== "number" && r.partial);
-  return { usd: any ? known.reduce((a, u) => a + u, 0) + part : null, measured: known.length, parts: figures.length, slices: ran.length, planning: planUsd.length };
-}
-/** The cost text shared by the epic tree footer and the Cost line. */
-export function splitCostText(c: ReturnType<typeof splitCost>): string {
-  const what = `${c.slices} slice run${c.slices === 1 ? "" : "s"}${c.planning ? ` + ${c.planning} planning session${c.planning === 1 ? "" : "s"}` : ""}`;
-  return c.usd === null ? `not measured (${what})` : c.measured < c.parts ? `partial: $${c.usd.toFixed(2)} for ${c.measured} of ${c.parts} (${what})` : `$${c.usd.toFixed(2)} (${what})`;
-}
 /** The whole split issue as one run. FAILED (exit 1) when a slice really failed (not VERIFIED, NOT PROVEN, SKIPPED or SPEC_CONFLICT, and not a budget stop),
  *  else BUDGET_STOP (exit 3) when a slice hit its budget, else NOT PROVEN (exit 6) when any slice is NOT PROVEN, or when a slice stopped on its own
  *  SPEC_CONFLICT (a human answer is awaited, nothing crashed) while at least one other slice opened a PR; a SPEC_CONFLICT split with no PR at all
@@ -395,10 +225,4 @@ export function combinedText(c: CombinedSummary): string {
   if (fb === 0) return head;
   const reasons = [...new Set(c.fallback.map((f) => oneLine(f.reason)))];
   return `${head}; ${c.fallback.map((f) => f.id).join(", ")} opened ${fb === 1 ? "its own PR" : "their own PRs"}: ${reasons.join("; ").slice(0, 200)}`;
-}
-/** D48: at most `room` PR lines (the default output stays within 8 lines); past it the last line counts the rest, which the epic tree above lists. The first line is always a URL, so `loki backlog` still reads it. */
-export function prLines(urls: readonly string[], room: number): string[] {
-  const r = Math.max(1, room);
-  if (urls.length <= r) return urls.map((u) => `${labelCol("PR")}${u}`);
-  return [...urls.slice(0, r - 1).map((u) => `${labelCol("PR")}${u}`), `${labelCol("PR")}(+${urls.length - r + 1} more, one per slice; listed in the epic tree above)`];
 }
