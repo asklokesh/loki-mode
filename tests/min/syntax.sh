@@ -6,7 +6,8 @@
 # Planted defect used to prove this test can fail: append the line `if then fi`
 # to providers/claude.sh (bash -n must name it), and separately append `def (:`
 # to dashboard/__init__.py (the Python parse must name it). Both reverted with
-# git checkout after the proof. The SIGPIPE check: append `printf '%s\n' "$X" | grep -q x` to
+# git checkout after the proof. The import check: append `import workspace` to autonomy/lib/backlog.py
+# (13.43.0 deleted that module and left the import, so loki backlog did not start); it must name it. The SIGPIPE check: append `printf '%s\n' "$X" | grep -q x` to
 # tests/min/typecheck.sh; it must name that file and line.
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -68,12 +69,25 @@ for f in files:
         bad.append("%s:%s" % (f, e.lineno))
 print("N=%d" % len(files))
 print("BAD=" + " ".join(bad))
+# an import outside a try names a module of Python, a file of this repository, or one of the two packages their own file asks a person to install
+own = {n for f in files for n in (f.rsplit("/", 1)[-1][:-3], f.split("/")[0])}
+def names(node, tried=False):
+    for c in ast.iter_child_nodes(node):
+        t = tried or isinstance(c, ast.Try)
+        if isinstance(c, ast.Import) and not t: yield from ((a.name.split(".")[0], c.lineno) for a in c.names)
+        elif isinstance(c, ast.ImportFrom) and not t and not c.level: yield c.module.split(".")[0], c.lineno
+        yield from names(c, t)
+known = own | set(getattr(sys, "stdlib_module_names", ())) | {"chromadb", "pytest"}
+gone = [] if bad or not hasattr(sys, "stdlib_module_names") else ["%s:%d:%s" % (f, l, m) for f in files for m, l in names(ast.parse(open(f, encoding="utf-8").read())) if m not in known]
+print("GONE=" + " ".join(gone))
 PY
 )"
 py_n="$(printf '%s\n' "$py_out" | sed -n 's/^N=//p')"
 py_bad="$(printf '%s\n' "$py_out" | sed -n 's/^BAD=//p')"
 [ "${py_n:-0}" -gt 60 ] && ok "python parse covers $py_n files" || bad "only ${py_n:-0} python files found"
 [ -z "$py_bad" ] && ok "python parse clean" || bad "python syntax errors: $py_bad"
+py_gone="$(printf '%s\n' "$py_out" | sed -n 's/^GONE=//p')"
+grep -q '^GONE=' <<< "$py_out" && [ -z "$py_gone" ] && ok "every module a shipped Python file imports is there" || bad "imports of a module that is not there: ${py_gone:-the check did not run: $py_out}"
 
 # SIGPIPE class (CI on Linux, 2026-11-16: decompose-and-intake.sh:699 and host-guard.sh:377): in a script running under pipefail (its own `set -o pipefail`,
 # or tests/min/lib.sh), printf, echo or cat piped straight into grep -q or head lets the reader exit before the writer is done; the writer then dies of

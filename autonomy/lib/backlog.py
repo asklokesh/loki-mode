@@ -72,7 +72,6 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import loki_yaml  # noqa: E402
-import workspace  # noqa: E402
 import worktree_prep  # noqa: E402
 
 REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -688,7 +687,7 @@ def main(argv):
         wt = os.path.join(wt_root, s["wt"])
         if os.path.exists(wt):
             git("worktree", "remove", "--force", wt, cwd=top)
-        if workspace.enabled():
+        if os.environ.get("LOKI_WORKSPACES") != "0":  # on by default
             # Shared worktree prep (D51-B05): per-base lock, clean start point, deps copied.
             git("branch", "-D", s["branch"], cwd=top)
             try:
