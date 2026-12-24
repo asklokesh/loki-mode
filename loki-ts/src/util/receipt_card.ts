@@ -70,7 +70,10 @@ const duration = (seconds: number): string => {
 
 export function cardOf(facts: CardFacts, check: CardCheck, show?: Partial<CardShow>): ReceiptCard {
   const on: CardShow = { ...CARD_SHOW_DEFAULT, ...show };
-  const { label, tone, under } = cardLabel(check.integrity, check.outcome);
+  const said = cardLabel(check.integrity, check.outcome), shown = facts.shown_as?.replace(/_/g, " ") ?? "";
+  // The receipt is sealed before the last check and before a stop: when what came after took the result back, the big word is the result the run has now.
+  const good = (w: string): boolean => w === "VERIFIED" || w === "ALREADY SATISFIED", lowered = good(said.label) && shown !== "" && !good(shown);
+  const { label, tone, under } = !lowered ? said : { label: isOutcome(shown.replace(/ /g, "_")) ? shown : "UNREADABLE", tone: (shown === "FAILED" || shown === "TAMPERED" ? "bad" : "warn") as CardTone, under: "The receipt was sealed with a better result. What came after took it back." };
   const rows: ReceiptCard["rows"] = [];
   const p = facts.promises;
   if (p && measured(p.met) && measured(p.total)) rows.push(["Promises met", `${p.met} of ${p.total}`]);
@@ -81,7 +84,6 @@ export function cardOf(facts: CardFacts, check: CardCheck, show?: Partial<CardSh
   if (on.cost) rows.push(["Cost", facts.cost_known && measured(facts.cost_usd) ? `$${facts.cost_usd.toFixed(2)}` : "not measured"]);
   const sha = check.receipt_sha256 !== null && /^[0-9a-f]{64}$/.test(check.receipt_sha256) ? check.receipt_sha256.slice(0, 12) : null;
   const run = /^[A-Za-z0-9._-]{1,128}$/.test(facts.run_id) ? facts.run_id : "this run";
-  const shown = facts.shown_as?.replace(/_/g, " ") ?? "";
   const version = facts.loki_version !== null && /^\d+\.\d+\.\d+$/.test(facts.loki_version) ? ` ${facts.loki_version}` : "";
   return {
     v: 1,

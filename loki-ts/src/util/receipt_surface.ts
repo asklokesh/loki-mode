@@ -8,6 +8,7 @@ import { cardPdf } from "./receipt_card_pdf.ts";
 import { maskOutbound } from "./redact.ts";
 import { outcomeOf, runIdGuard } from "../features/receipt_dsse.ts";
 import { readEvents } from "../engine10/events.ts";
+import { resultOfRun } from "./run_outputs.ts";
 import { receiptUsd } from "../providers/provider_cost.ts";
 import { taskTitle } from "./term_width.ts";
 import type { Passport } from "./receipt_bundle.ts"; import { noLocalPaths, quoteSafe } from "../engine10/hold_labels.ts"; import { signedLine } from "../engine10/pr_body.ts";
@@ -253,22 +254,23 @@ function heldCheck(runDir: string, receipt: Record<string, unknown>, passport: P
 }
 
 /** What a run's receipt and event log say for its card. A part that neither holds is null, and the card leaves its row out. A caller hands over a receipt only when its check found it whole. */
-export function cardFacts(runDir: string, runId: string, receipt: Record<string, unknown> | null): CardFacts {
+export function cardFacts(runDir: string, runId: string, receipt: Record<string, unknown> | null, final?: string | null): CardFacts {
   const r = receipt ?? {};
   const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
   const rows = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object") : []);
   const checks = rows(r["checks"]), lines = rows(r["issue_acceptance"]);
   const wall = (r["time"] as { wall_s?: unknown } | undefined)?.wall_s, usd = receiptUsd(r["cost"]);
-  let ask: string | null = null, ended: string | null = null;
+  let ask: string | null = null, ended: string | null = null, now: string | null = final ?? null;
   try {
     const events = receipt ? readEvents(join(runDir, "events.jsonl")) : [];
     const intake = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data as Record<string, unknown> | undefined;
     const title = str(intake?.["title"]), task = str(intake?.["task"]);
     ask = title ?? (task ? taskTitle(task) : null);
     ended = events.findLast((e) => e.type === "run.completed")?.ts ?? null;
+    if (ended && !now) now = resultOfRun(runDir, runId)?.label ?? null;
   } catch { /* a log that cannot be read leaves both rows out */ }
   return {
-    run_id: runId, repo: str(r["repo"]), ask, files_changed: null, ended_at: ended, shown_as: null,
+    run_id: runId, repo: str(r["repo"]), ask, files_changed: null, ended_at: ended, shown_as: now,
     promises: lines.length ? { met: lines.filter((l) => l["status"] === "met").length, total: lines.length } : null,
     checks: checks.length ? { passed: checks.filter((c) => c["result"] === "pass").length, total: checks.length } : null,
     seconds: typeof wall === "number" && Number.isFinite(wall) ? wall : null,
@@ -277,12 +279,12 @@ export function cardFacts(runDir: string, runId: string, receipt: Record<string,
 }
 
 /** card.svg and card.pdf in the folder. A card that cannot be made costs only the card, and is said in `left`. */
-function writeCard(out: ProofFolder, runDir: string, runId: string, receipt: Record<string, unknown> | null, check: CardCheck | null, repoDir?: string): void {
+function writeCard(out: ProofFolder, runDir: string, runId: string, receipt: Record<string, unknown> | null, check: CardCheck | null, repoDir?: string, final?: string | null): void {
   if (!receipt || !check) return void out.left.push("no card: the receipt was not checked here");
   const names = ["card.svg", "card.pdf"] as const;
   try {
     const whole = check.integrity === "VERIFIED" || check.integrity === "UNSIGNED";
-    const card = cardOf(cardFacts(runDir, runId, whole ? receipt : null), check, { cost: false }); // the folder does not know whether the repository is private
+    const card = cardOf(cardFacts(runDir, runId, whole ? receipt : null, whole ? final : null), check, { cost: false }); // the folder does not know whether the repository is private
     writeFileSync(join(out.dir, names[0]), cardSvg(card, "wide"));
     writeFileSync(join(out.dir, names[1]), cardPdf(card, check.receipt_sha256));
     out.card = noLocalPaths(maskOutbound(cardText(card)), repoDir);
@@ -294,7 +296,7 @@ function writeCard(out: ProofFolder, runDir: string, runId: string, receipt: Rec
 }
 
 /** Writes the folder for a sealed run. Never throws: a failure is one line in `left` and no folder. */
-export function buildProofFolder(runDir: string, receipt: Record<string, unknown> | null, passport: Passport | null | undefined, repoDir?: string, check?: CardCheck | null): ProofFolder {
+export function buildProofFolder(runDir: string, receipt: Record<string, unknown> | null, passport: Passport | null | undefined, repoDir?: string, check?: CardCheck | null, final?: string | null): ProofFolder {
   const dir = join(runDir, PROOF_DIR), out: ProofFolder = { dir, files: [], pictures: 0, left: [] };
   try {
     rmSync(dir, { recursive: true, force: true });
@@ -332,7 +334,7 @@ export function buildProofFolder(runDir: string, receipt: Record<string, unknown
       out.files.push("receipt.dsse.json", "pubkey.jwk");
     }
     const runId = typeof receipt?.["run_id"] === "string" ? (receipt["run_id"] as string) : join(runDir).split("/").pop() ?? "";
-    writeCard(out, runDir, runId, receipt, check ?? (receipt ? heldCheck(runDir, receipt, passport) : null), repoDir);
+    writeCard(out, runDir, runId, receipt, check ?? (receipt ? heldCheck(runDir, receipt, passport) : null), repoDir, final);
     writeFileSync(join(dir, PROOF_PAGE), `${renderProofPage({ runId, receipt, passport, shown, left: out.left, ...(repoDir ? { repoDir } : {}) })}\n`);
     out.files.unshift(PROOF_PAGE);
     out.files.push(...shown.map((f) => f.rel));

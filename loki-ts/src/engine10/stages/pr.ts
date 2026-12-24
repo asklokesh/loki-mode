@@ -612,7 +612,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const passport = await buildPassport(ctx.runDir, process.env, { anyVerdict: true, inFlight: true }); // the run is still publishing: no run.completed yet
   const unsigned = commentOn && !localOk ? unsignedReceiptNote(passport) : null; // a local origin has no pull request to comment on
   if (unsigned) { notProvenOut.push(unsigned); ctx.emit("receipt.unsigned", "pr", { reason: unsigned }); } // an unsigned comment is never silent (LOKI_PR_PASSPORT=0 included)
-  const proofFiles = sealedReceipt ? proofFilesNote(buildProofFolder(ctx.runDir, sealedReceipt, passport, ctx.repoDir), ctx.runId) : null; // #849: files beside the record, never on the branch
+  const proofFiles = sealedReceipt ? proofFilesNote(buildProofFolder(ctx.runDir, sealedReceipt, passport, ctx.repoDir, undefined, result.label), ctx.runId) : null; // #849: files beside the record, never on the branch
   const receiptComment = renderReceiptComment({
     proofFiles, verdict, draft, draftReason: draftReason(verdict, capHit), notProven: [...notProven, ...notProvenOut].map((l) => noLocalPaths(l, ctx.repoDir)), signed: typeof seal.signed === "boolean" ? seal.signed : null,
     receiptSha256: seal.receipt_sha256 ?? null, runId: ctx.runId, mutationProof: seal.mutation_line ?? null, display: result.label === verdict ? null : labelOf(result.label).words,

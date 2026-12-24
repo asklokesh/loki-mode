@@ -45,6 +45,11 @@ row("card: the PDF writes the same label", [], pdfWrong);
 const lookalikes = ["VERIFIED_", "VERIFIED ", "VERIFIED_BY_ALL", "verified", "Verified", "VERIFIED\u200b", "PASSED <b>"].map((w) => card.cardOf(facts, { ...check, outcome: w })).map((c) => `${c.label}/${c.tone}`);
 row("card: a word that only looks like VERIFIED reads UNREADABLE", ["UNREADABLE/bad"], [...new Set(lookalikes)]);
 
+// what came after the seal can take the result back, and never raise it
+const later = (outcome: string, shown_as: string | null): string => { const c = card.cardOf({ ...facts, shown_as }, { ...check, outcome }); return `${c.label}/${c.tone}`; };
+row("card: a result taken back after the seal is the big word", ["NOT PROVEN/warn", "FAILED/bad", "UNREADABLE/warn", "VERIFIED/ok", "VERIFIED/ok", "NOT PROVEN/warn"],
+  [later("VERIFIED", "NOT_PROVEN"), later("VERIFIED", "FAILED"), later("VERIFIED", "VERIFIED_BY_ALL"), later("VERIFIED", null), later("VERIFIED", "VERIFIED"), later("NOT_PROVEN", "VERIFIED")]);
+
 // row 2
 const open = { id: "D-000000000001", text: "sum drops the last item", kind: "DEFECT", by: "reviewer", tree: "", place: null, expect: null, handed: false, closed: null };
 const outcome = outcomeOf({ schema: "loki.v10.receipt/1", run_id: "e10-card", verdict: "VERIFIED", proof: { ...PROOF, defects: [open] } });

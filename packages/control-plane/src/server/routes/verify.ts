@@ -79,7 +79,7 @@ export function mount(ctx: RouteCtx): void {
       facts.ask = d.title ?? facts.ask;
       facts.files_changed = d.diff_stat?.files.length ?? null;
       facts.ended_at = d.ended_at ?? facts.ended_at;
-      facts.shown_as = d.display_label ?? null;
+      facts.shown_as ??= d.display_label ?? null; // the run's own folder knows the last check; the list's word only when it does not
     }
     const card = cardOf(facts, { integrity: check.integrity, outcome: check.outcome, receipt_sha256: sha, kid: null }, show);
     if (c.req.query("format") === "pdf") return new Response(new Uint8Array(cardPdf(card, sha)), { headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="loki-receipt-${run}.pdf"`, "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox", "cache-control": "no-store" } });
