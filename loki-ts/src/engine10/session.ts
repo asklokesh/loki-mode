@@ -112,7 +112,7 @@ export function ultracodeEnded(nested: { started: number; done: number } | undef
 }
 /** The longest commands a session waited on, one row per call, from what each heartbeat saw running. A call is told apart by when it began: the same command
  *  seen at 30 s and again at 60 s is one call with 60 s, and the same command run twice is two. `recorded` is the stream parser's list, which holds a row per
- *  progress frame: it only lengthens a call's time to the one the session reported, and adds a command too short for a heartbeat to see, once. Pure. */
+ *  call: each row lengthens at most one seen call to the time the session reported, else it is a call of its own (too short for a heartbeat to see). Pure. */
 export function longestCommands(seen: readonly { at: number; tool: string; elapsed_s: number; what?: string }[], recorded: readonly RunningCommand[] = [], n = 5): RunningCommand[] {
   const calls: (RunningCommand & { began: number })[] = [];
   for (const s of seen) {
@@ -121,7 +121,14 @@ export function longestCommands(seen: readonly { at: number; tool: string; elaps
     else calls.push({ tool: s.tool, seconds: s.elapsed_s, ...(s.what ? { what: s.what } : {}), began });
   }
   calls.sort((a, b) => b.seconds - a.seconds);
-  for (const c of recorded) { const call = calls.find((x) => x.tool === c.tool && x.what === c.what); if (call) call.seconds = Math.max(call.seconds, c.seconds); else calls.push({ ...c, began: 0 }); }
+  const claimed = new Set<RunningCommand>();
+  for (const c of recorded) {
+    const call = calls.find((x) => !claimed.has(x) && x.tool === c.tool && x.what === c.what);
+    if (call) { claimed.add(call); call.seconds = Math.max(call.seconds, c.seconds); continue; }
+    const row = { ...c, began: 0 };
+    claimed.add(row);
+    calls.push(row);
+  }
   return calls.sort((a, b) => b.seconds - a.seconds).slice(0, n).map(({ began: _b, ...c }) => c);
 }
 /** Sessions running now in this process, by id, with the .loki folder each streams its usage to: their dollars so far join the run's total. */
@@ -740,7 +747,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
           const every = longestCommands(ranNow, readRunning(opts.cwd ?? process.cwd(), opts.iterationId)?.commands, Infinity), longest = every.slice(0, 5); // the five are a summary of the whole list, which goes to the outside log
           cfg.emit?.("session.commands", opts.stage, { session_id: sessionId, commands: longest.map(said), total: every.length });
           if (outer.sessionEnded.length > 0) { // the outside record of this session: what the proxy logged, what the stream reported, what Loki's guards refused
-            const end: SessionEnd = { exit: exitKind(guard.ok ? code : 1, killed, markers), requests: containerRequests.get(child) ?? [], commands: every.map((c) => ({ tool: c.tool, what: blind ? "" : c.what ?? "", elapsed_s: c.seconds })), denied: [...(guard.ok ? [] : guard.violations.map((v) => ({ what: blind ? "kept away: a session that writes independent tests" : v.detail, why: v.kind }))), ...boundsHit(env[BOUNDS_LOG_ENV]).map((b) => ({ what: b.bound, why: `limit ${b.limit} s reached after ${b.after_s} s` })), ...(blind ? fenceDenied.map((x) => ({ ...x, what: "kept away: a session that writes independent tests" })) : fenceDenied)] };
+            const end: SessionEnd = { exit: exitKind(guard.ok ? code : 1, killed, markers), requests: containerRequests.get(child) ?? [], commands: every.map((c) => ({ tool: c.tool, what: blind ? "" : c.what ?? "", elapsed_s: c.seconds, ...(c.timed === false ? { timed: false as const } : {}) })), denied: [...(guard.ok ? [] : guard.violations.map((v) => ({ what: blind ? "kept away: a session that writes independent tests" : v.detail, why: v.kind }))), ...boundsHit(env[BOUNDS_LOG_ENV]).map((b) => ({ what: b.bound, why: `limit ${b.limit} s reached after ${b.after_s} s` })), ...(blind ? fenceDenied.map((x) => ({ ...x, what: "kept away: a session that writes independent tests" })) : fenceDenied)] };
             for (const f of outer.sessionEnded) { try { f(seat, end, (t, d) => cfg.emit?.(t, opts.stage, d)); } catch { /* a record never fails a session */ } }
           }
           if (blind) keepAway(opts, fenceRunDir, log);

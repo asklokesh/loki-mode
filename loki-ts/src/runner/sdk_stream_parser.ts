@@ -111,7 +111,7 @@ export interface StreamMsg {
 // state travels through one small file beside the session id file.
 export const RUNNING_STALE_S = 75; // tool_progress frames arrive every 30 s (measured on SDK 0.3.330); two missed frames and the tool is no longer called running
 export const runningFilePath = (repoDir: string, iterationId: string): string => join(dirname(sessionFilePath(repoDir, iterationId)), `e10-running-${iterationId}.json`);
-export interface RunningCommand { tool: string; seconds: number; what?: string }
+export interface RunningCommand { tool: string; seconds: number; what?: string; /** no frame said how long: seconds is 0 and means not timed */ timed?: false }
 /** NESTED (ultracode): the session's nested agents and workflows (any task that is not a shell and not ambient): how many started, how many completed,
  *  and the time of the last task frame of any of them. Absent until the first such frame, so a session without one writes the same file as before. */
 export interface NestedTasks { started: number; done: number; at: number }
@@ -340,7 +340,7 @@ export async function consumeSdkStream(
     return {
       cold_turns: cold.length,
       cold_tokens: cold.reduce((a, u) => a + u["cache_creation_input_tokens"]!, 0),
-      ...(cmds.size > 0 ? { longest_wait_s: Math.round(Math.max(...[...cmds.values()].map((c) => c.seconds))) } : {}),
+      ...([...cmds.values()].some((c) => c.timed !== false) ? { longest_wait_s: Math.round(Math.max(...[...cmds.values()].map((c) => c.seconds))) } : {}),
     };
   };
   const endRunning = (id: string): void => { if (runNow?.id === id) { runNow = undefined; saveRunning(); } };
@@ -460,6 +460,10 @@ export async function consumeSdkStream(
           if (mod && !skillReads.includes(mod)) skillReads.push(mod);
           if (!productEditSeen) { if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(tool) || (tool === "Bash" && typeof input["command"] === "string" && BASH_WRITES.test(input["command"]))) productEditSeen = true; }
           if (tool === "Bash" && typeof input["command"] === "string" && isSuiteRun(input["command"], suiteCmds)) suiteRuns++;
+          if (tool === "Bash" && toolId && typeof input["command"] === "string" && !cmds.has(toolId)) { // on the record from the call itself; a progress or duration frame replaces this row with a timed one
+            cmds.set(toolId, { tool, seconds: 0, timed: false, what: cleanWhat(typeof input["description"] === "string" && input["description"] ? input["description"] : input["command"]) });
+            saveRunning();
+          }
           bumpOrchestratorTool(agents, tool, toolDesc(tool, input));
 
           if (tool === "Task") {
