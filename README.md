@@ -24,34 +24,50 @@
   <a href="https://www.autonomi.dev/">autonomi.dev</a>
 </p>
 
-## Try it
+## From an idea to a live preview
 
-**1. Install**
+```bash
+loki start "a booking page for a dog groomer"
+loki deploy --execute --destination preview
+```
 
+This is a preview, not production. Loki builds the app and puts it at a live link with its own empty database.
+
+<!-- generated:install -->
 ```bash
 npm install -g loki-mode
 ```
+<!-- /generated:install -->
 
-**2. Go to your project and say what you want**
+Loki uses the [Claude Code](https://docs.claude.com/en/docs/claude-code) login you already have. If something is missing, `loki doctor --fix` tells you what. **Only looking?** `npx loki-mode tour` shows a finished result in your terminal. No account, no key, no cost.
 
-```bash
-cd your-project
-loki start "add a dark mode switch to the settings page"
-```
+## Two ways in
 
-That is all. Loki plans the change, builds it on a branch of its own, runs the checks and opens a pull request for you to read. It uses the [Claude Code](https://docs.claude.com/en/docs/claude-code) login you already have. If something is missing, `loki doctor --fix` tells you what.
-
-**Only looking?** `npx loki-mode tour` shows a finished result in your terminal. No account, no key, no cost.
-
-## Start from what you have
+Start with an idea (`loki start "add a dark mode switch to the settings page"`) or with an issue (`loki start owner/repo#123`). Loki plans the change, builds it on a branch of its own, runs the checks and opens a pull request for you to read.
 
 | You have | Run |
 |---|---|
-| An idea | `loki start "a small to-do app with due dates"` |
-| A GitHub issue | `loki start owner/repo#123` |
 | A written spec | `loki start spec.md` |
 | Many issues with a label | `loki start owner/repo --label bug` |
-| Someone else's pull request to check | `loki verify-pr owner/repo#123` |
+
+## What is shown, and how
+
+"real run" means seen working on a real repository, "test suite" means a passing test shows it, and "code only" means the code exists and nothing has shown it working yet.
+
+| Claim | Command | Evidence |
+|---|---|---|
+| An issue becomes a pull request with a signed receipt | `loki start owner/repo#123` | real run |
+| A pull request is checked before and after the change (only a TESTED result is recorded) | `loki verify-pr owner/repo#123` | real run |
+| A result can be checked again | `loki verify` | test suite |
+| You can see what is running | `loki status` | test suite |
+| Your setup is checked | `loki doctor` | test suite |
+| A run stops at the next stage boundary (shown for `--graceful` only) | `loki stop --graceful` | test suite |
+| An idea becomes a live preview | `loki deploy --execute --destination preview` | code only: not yet shown on a real run |
+| The Hub opens in your browser | `loki dashboard` | code only: not yet shown on a real run |
+| A run can be taken back | `loki undo` | code only: not yet shown on a real run |
+| A receipt can be shared as a picture or a PDF | `loki receipt card` | code only: not yet shown on a real run |
+
+The pull request check needs Docker and calls no model; `loki verify-pr init` adds it to a repository: [verify a pull request](docs/verify-pr.md).
 
 ## Watch it work
 
@@ -81,8 +97,6 @@ This opens the Hub in your browser. Start work, answer a question, read a change
 
 **A signed receipt.** Every result comes with a record that anyone can check again, offline, with `loki verify`. Share it as a picture or a PDF with `loki receipt card`.
 
-**A way back.** `loki undo` takes a run back.
-
 ## How it works
 
 <p align="center">
@@ -102,13 +116,11 @@ This opens the Hub in your browser. Start work, answer a question, read a change
 
 | Command | What it does |
 |---|---|
-| `loki start` | Start work |
 | `loki status` | See what is running |
 | `loki dashboard` | Open the Hub |
 | `loki chat` | Talk it through, then build |
 | `loki stop` | Stop the work |
 | `loki undo` | Take a run back |
-| `loki verify` | Check a result again |
 | `loki start --answer "..."` | Answer a question Loki asked |
 
 `loki help` shows the rest, and every command is in the [reference](docs/CLI-REFERENCE.md).
@@ -192,19 +204,6 @@ What was shown to work with each one is on the [coding agents page](docs/coding-
 </details>
 
 <details>
-<summary><b>Check any pull request, also one Loki did not write</b></summary>
-
-<br>
-
-```bash
-loki verify-pr owner/repo#123
-```
-
-It runs the checks before and after the change, each in a fresh container with no network and no token. It needs Docker and calls no model. `loki verify-pr init` adds it to a repository as a check on every pull request. Details: [verify a pull request](docs/verify-pr.md).
-
-</details>
-
-<details>
 <summary><b>Exit codes, for scripts</b></summary>
 
 <br>
@@ -231,7 +230,7 @@ It runs the checks before and after the change, each in a fresh container with n
 - Loki runs on your computer, with the model you chose.
 - Loki sends no usage reports unless you turn them on with `loki telemetry on`. More: [privacy](docs/PRIVACY.md).
 - Loki holds no security certification. Its [controls and gaps](docs/security-controls.md) are listed.
-- Think Loki called a wrong change VERIFIED? [Report it](https://github.com/asklokesh/loki-mode/issues/new?template=false_verified.md). We answer in public and publish the cause ([what we do](docs/INCIDENT-RUNBOOK.md)).
+- Think Loki called a wrong change VERIFIED? [Report it](https://github.com/asklokesh/loki-mode/issues/new?template=false_verified.md). A maintainer answers a report of a false VERIFIED within 48 hours of the report, in the report thread. We publish the cause ([what we do](docs/INCIDENT-RUNBOOK.md)).
 - Using Loki at a company: [where to get help](docs/SUPPORT.md).
 
 </details>
