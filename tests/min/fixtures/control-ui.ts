@@ -1059,8 +1059,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   };
   const failing = "reviewer finding still open after the fix: DEFECT: The save button does nothing.";
   const failedWords = await words("e10-words-failed", { verdict: "FAILED", not_proven: ["a check fails: settings.test.ts"] }), openWords = await words("e10-words-open", { verdict: "NOT_PROVEN", not_proven: [failing], pr_url: "https://github.com/acme/api/pull/9", pr_draft: true });
-  await leg("W2 a failed run from a brief has a next step: Start it again, from the recorded task", () => {
-    ok0(/<button type="button" class="lk-btn lk-main"[^>]*>Start it again<\/button>/.test(failedWords.html), `no Start it again on a brief: ${JSON.stringify(failedWords.res.actions)}`); ok0(/<h2>What to do now<\/h2><p>Start it again with the same words/.test(failedWords.html), `the next step: ${failedWords.res.lines?.next}`);
+  await leg("W2 a failed run from a brief whose repository this Hub does not know names what can work, not a start", () => {
+    ok0(/<button type="button" class="lk-btn lk-main"[^>]*>Start it again<\/button>/.test(failedWords.html), `no Start it again on a brief: ${JSON.stringify(failedWords.res.actions)}`); ok0(/<h2>What to do now<\/h2><p>This Hub no longer knows the repository of this run[^<]*start the task from New work/.test(failedWords.html), `the next step: ${failedWords.res.lines?.next}`);
   });
   await leg("W2b a brief whose pull request is open whose record this Hub does not hold is not offered Start it again; Review the pull request and the one sentence of what a start does stand in its place", () => {
     ok0(!/>(Start it again|Have Loki fix [^<]*)</.test(openWords.html.replace(/<button[^>]* (aria-)?disabled="[^>]*>[^<]*<\/button>/g, "")), "a start on an open draft"); ok0(openWords.res.actions.every((a: { id: string }) => a.id !== "start_again") && openWords.res.lines.can_rerun === false, `the server offers a start: ${JSON.stringify(openWords.res.actions)}`);

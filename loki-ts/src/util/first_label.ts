@@ -72,6 +72,9 @@ export function firstFix(fatal: string): string {
   return m ? `Do this first: ${m[2]}\nand ${Number(m[1]) - 1} more after this. Loki names the next one when you start again.` : fatal;
 }
 
+/** What a refused start prints: the first thing to do on a first run; the whole list on any later run and in CI. loki start --dry-run always lists all. */
+export const refusalText = (fatal: string): string => (firstRunOpen() ? firstFix(fatal) : fatal);
+
 /** Starts the clock on a machine that has never run Loki. Called before a command does anything, because its own first files would make the machine look used. */
 export function startFirstRunClock(o: ClockEnv = {}): void {
   try {

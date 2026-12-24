@@ -4,6 +4,7 @@
 // choice, not a step. When all six are done the page says so and links to the docs.
 import { useEffect, useState, type ReactNode } from "react";
 import { getShipHistory, getStats, startIssues, type ShipRepo } from "../api";
+import { getBacklog } from "../lib/backlog";
 import { href } from "../lib/router";
 import { hubGet, missingFrom, openStep, stepStates, type DoctorCheck, type FirstAnswer, type FirstWork, type Missing, type StepFacts } from "../lib/pages";
 import { getSwitches, setUp, undoSetUp, type Profile, type SwitchesAnswer } from "../lib/switches";
@@ -146,7 +147,7 @@ export function GetStartedView({ d, onNew, onCheck, firstRepo = null, startBox =
   const something = <div className="lk-acts"><Button className="lk-tap" onClick={onNew}>Something else</Button></div>;
   const work = !first ? <><p className="lk-f2">This Hub knows no repository yet. Name one, or press Something else to describe a new app.</p><PickRepo />{something}</>
     : w ? <><Proposal key={w.ref} w={w} ready={st.machine === true && d.hostOk === true} blocked={blocked} />{something}</>
-    : d.first?.none ? <><p className="lk-f2">{d.first.none}</p>{something}</>
+    : d.first?.none ? <><p className="lk-f2">{d.first.none}</p><div className="lk-acts"><Button className="lk-tap" href={href.repo(first, "issues")}>Open its issues</Button></div>{startToday}</>
     : startToday;
   return (
     <>
@@ -205,7 +206,7 @@ export function GetStarted({ onNew, onSearch, tick = 0, firstRepo = null, startB
     let alive = true;
     setD((o) => ({ ...o, first: null }));
     // no answer (an older Hub, Backlog unreadable) leaves today's Start button
-    if (repo) hubGet<{ first?: FirstAnswer }>(`/v1/backlog?repo=${encodeURIComponent(repo)}`).then((r) => { if (alive) setD((o) => ({ ...o, first: r.first ?? null })); }).catch(() => { /* no proposal without an answer */ });
+    if (repo) getBacklog(repo).then((r) => { if (alive) setD((o) => ({ ...o, first: r.first ?? null })); }).catch(() => { /* no proposal without an answer */ });
     return () => { alive = false; };
   }, [repo]);
   useEffect(() => {

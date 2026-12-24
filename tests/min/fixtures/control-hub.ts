@@ -2077,6 +2077,43 @@ await leg("standing take: the sentence a person agrees to names the groups, and 
   eq((await send(t, "PUT", "/v1/backlog/take", { repo: "acme/api", per_day: 2, groups: ["ready"], yes: true, shown: each[1], comments: true, itself: true })).json.code, "text_changed", "the yes was for people's words only");
   t.close();
 });
+await leg("a first piece of work: the oldest ready issue nobody queued, from stored rows only, with a figure only when finished runs gave one", async () => {
+  const { firstOf } = await import(join(CP, "server/routes/backlog.ts"));
+  const t = mk(), sql = t.db.$client, org = onSwitch(t, "backlog");
+  await put(t, "s1", "w-first", { repo: "acme/api", title: "Paging", running: true });
+  const first = async () => (await call(t, "/v1/backlog?repo=acme%2Fapi")).json.first;
+  const none = await first();
+  ok(none.first === null && none.none.endsWith("Press Sort."), `nothing sorted: ${JSON.stringify(none)}`);
+  const title = "<img src=x onerror=1> [a](javascript:1)";
+  const row = (issue: string, name: string) => sql.query("insert into backlog_sort (org_id, repo, issue, title, grp, reason, sweep_id, at) values (?, 'acme/api', ?, ?, 'ready', 'It names one file.', 'sw', ?)").run(org, issue, name, ts());
+  row("7", "Seven");
+  row("3", title);
+  const count = () => ["queue_items", "actions"].map((x) => (sql.query(`select count(*) n from ${x}`).get() as { n: number }).n);
+  const before = count(), one = await first();
+  eq([one.first.ref, one.first.title, one.first.time, one.first.cost, one.first.from_runs, one.none], ["acme/api#3", title, "not measured", "not measured", 0, null], "the oldest, as text, with no invented figure");
+  ok(!one.first.why.includes("smallest"), "no size is claimed where none is stored");
+  eq(count(), before, "asking starts and records nothing");
+  const { enqueueHubBrief } = await import(join(CP, "server/routes/queue.ts"));
+  enqueueHubBrief(sql, { brief: "Three", repo: "acme/api", via: "take:acme/api#3", by: "mia" });
+  eq((await first()).first.ref, "acme/api#7", "an issue a take queued is not proposed");
+  sql.query("update queue_items set org_id = 'another'").run();
+  eq((await first()).first.ref, "acme/api#3", "the queue of another organisation is not read");
+  const now = { usd: [0.6, 1.1], minutes: [8, 14], basis: "runs here", runs: 4, assumptions: [], rough: false, text: "" };
+  const said = firstOf("acme/api", [{ issue: "3", title: "t", reason: "r", expected: null }], new Set(), now, null, { sorted: 1, on: true, canSort: true }).first;
+  eq([said.cost, said.time, said.from_runs], ["about $0.60 to $1.10", "about 8 to 14 minutes", 4], "the figures of finished runs");
+  t.close();
+});
+await leg("a run nobody can start again here: a sentence that named a start says what can work, and every other next step stays", async () => {
+  const { afterGone, goneWaiting } = work, { notLocalSentence } = await import(join(CP, "server/repos.ts"));
+  const gone = notLocalSentence("retry"), can = `${gone} Add the repository again under Repositories, or start the task from New work`;
+  const L = (next: string, more: Record<string, unknown> = {}) => ({ label: "FAILED", sig: "checked", done: "", left: "", left_raw: null, who: "you", next, command: null, left_items: [], left_count: 0, can_rerun: false, ended: "finished", ...more });
+  const start = L("Start it again; it works on what is left", { can_rerun: true, command: "loki start --resume r" }), told = afterGone(start, gone);
+  eq([told.next, told.command, told.can_rerun], [can, null, false], "a start");
+  eq([afterGone(start, null) === start, afterGone(null, gone)], [true, null], "nothing to change");
+  for (const next of ["Review and merge the pull request", "Do not merge it on this record alone: check the change yourself, or start the work again", "Do not use this result; start it again with the same words", "Take the secret out of the change on b before you push it; nothing has left this machine", "Start it again with the same words on the machine it ran on; it goes on with the open pull request"]) eq(afterGone(L(next, { can_rerun: true }), gone).next, next, "kept");
+  eq(afterGone(L("Look at the change, then merge it", { command: "git merge b" }), gone).command, "git merge b", "a merge command stays");
+  eq([goneWaiting({ on: "start_again", why: "Loki's turn. Start it again; it works on what is left." }, gone).why, goneWaiting({ on: "review", why: "r" }, gone).why], [`${can}.`, "r"], "what it waits for");
+});
 /** A Hub and its one-minute ticks, run by hand. */
 const ticking = (o: Parameters<typeof mk>[0]): { t: App; tick: () => Promise<void> } => {
   const real = globalThis.setInterval, fns: (() => void)[] = [];

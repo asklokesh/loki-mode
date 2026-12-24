@@ -107,7 +107,8 @@ export function firstOf(repo: string, ready: readonly ReadyRow[], taken: Readonl
     order(top(a.expected?.minutes), top(b.expected?.minutes)) || order(top(a.expected?.usd), top(b.expected?.usd)) || Number(a.issue) - Number(b.issue))[0];
   if (pick) {
     const ref = `${repo}#${pick.issue}`;
-    const why = open.length === 1 ? "It is the only ready issue." : "It is the oldest ready issue with the smallest expected run.";
+    const sized = !!pick.expected?.minutes || !!pick.expected?.usd;
+    const why = open.length === 1 ? "It is the only ready issue." : sized ? "It is the oldest ready issue with the smallest expected run." : "It is the oldest ready issue.";
     return { first: { kind: "issue", ref, title: pick.title, why: `Loki sorted this issue as ready: ${pick.reason.replace(/\.+$/, "")}. ${why}`, ...figures, start: { repo, issue: ref, words: null } }, none: null };
   }
   const step = hole?.steps[0];
@@ -225,10 +226,11 @@ export function mount(ctx: RouteCtx): void {
     return items;
   };
 
-  /** The issues of this repository a take already queued. */
-  const takenOf = (repo: string): Set<string> => {
+  /** The issues of this repository a take already queued. org: count this organisation's items only, for an answer a person reads. A start leaves it out, so no issue is ever started twice. */
+  const takenOf = (repo: string, org?: string): Set<string> => {
     const prefix = `take:${repo}#`, out = new Set<string>();
-    for (const r of sqlite.query("select request from queue_items where repo = ?").all(repo) as { request: string }[]) {
+    for (const r of sqlite.query("select request, org_id from queue_items where repo = ?").all(repo) as { request: string; org_id: string | null }[]) {
+      if (org !== undefined && r.org_id !== null && r.org_id !== org) continue;
       try {
         const via = (JSON.parse(r.request) as { via?: unknown }).via;
         if (typeof via === "string" && via.startsWith(prefix)) out.add(via.slice(prefix.length));
@@ -239,7 +241,7 @@ export function mount(ctx: RouteCtx): void {
 
   /** The first piece of work to propose for a repository: reads only; starts nothing. A known hole is read only when no ready issue is left. */
   const firstFor = (org: string, repo: string, made: ReturnType<typeof answer>): FirstAnswer => {
-    const ready = made.groups.find((g) => g.grp === "ready")?.rows ?? [], taken = takenOf(repo);
+    const ready = made.groups.find((g) => g.grp === "ready")?.rows ?? [], taken = takenOf(repo, org);
     let hole: FixGroup | null = null;
     if (!ready.some((r) => !taken.has(r.issue) && !r.reason.startsWith(OUTSIDE_PREFIX))) {
       try {

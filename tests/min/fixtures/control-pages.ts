@@ -285,7 +285,7 @@ await leg("959 queue: one list holds every question, approval and hold of the ca
   const q = a.items.find((n: any) => n.run?.run_id === "e10-q1");
   eq([q?.kind, q?.title, q?.question?.summary, q?.question?.choices, q?.link], ["question", "Export the invoices", "Which format should the export use?", ["CSV", "PDF"], `#work/e10-q1`], "the question itself");
   const held = a.items.find((n: any) => n.run?.run_id === "e10-t1");
-  eq([held?.kind, held?.why], ["hold", "Loki's turn. Start it again; it works on what is left."], "a hold with its next step");
+  eq([held?.kind, held?.why], ["hold", "This Hub no longer knows the repository of this run, so it cannot start it again. Add the repository again under Repositories, or start the task from New work."], "a hold with what can work here");
   eq((await h.ask("POST", "/v1/runs/src-a/e10-q1/answer", { answer: "CSV" })).status, 200, "the route chat answers on");
   // a finished run that reads TESTED: one edited test waits for a yes, as chat lists it
   const tested = JSON.parse(readFileSync(join(ROOT, "tests/min/fixtures/display-label-run.json"), "utf8")).events as { type: string; stage: string | null; data: any }[];
