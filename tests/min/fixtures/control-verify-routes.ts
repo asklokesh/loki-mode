@@ -11,6 +11,7 @@
 //   P6 (review fixes) query back to checkSuites(first:20) with no suite filter: V8 red. P7 -f back to -F for owner and name: V8 red.
 //   P8 ghRunner: drop the killed check: V9 red. P9 drop the SAML line of ghTrouble: V10 red. P10 drop the sec-fetch-site check: V11 red.
 //   P11 drop the gh limiter: V11 red. P12 checkoutOf compares the folder name, not the origin: S4 red. P13 branch rule back to the old regexp: S5 red.
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -275,7 +276,9 @@ const { readResult } = await import(join(CP, "server/integrity.ts"));
 const wi = await import(join(CP, "server/work_index.ts"));
 const HASH = "a".repeat(64);
 /** A receipt sealed VERIFIED that reads lower today: a reviewer finding is still open. */
-const openFinding = { verdict: "VERIFIED", receipt_sha256: HASH, review: { findings: [{ id: "D-0123456789ab", kind: "DEFECT", status: "open", text: "src/a.ts:1 the total is wrong." }] } };
+/** The record a VERIFIED receipt carries (loki-ts/src/util/label_gate.ts): without one it reads lower, whatever else it says. */
+const proof = { candidates: [{ id: "tests/old.test.ts", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] };
+const openFinding = { proof, verdict: "VERIFIED", receipt_sha256: HASH, review: { provider: "claude", findings: ["DEFECT src/a.ts:1 the total is wrong."] } };
 const addRun = (t: ReturnType<typeof mk>, id: string, over: Record<string, unknown> = {}) => {
   t.db.insert(schema.runs).values({ sourceId: "s", runId: id, verdict: "VERIFIED", endedAt: "2026-12-22T10:00:00Z", partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 1, tampered: 0, attested: 1, ...over }).run();
   t.db.insert(schema.events).values({ sourceId: "s", runId: id, seq: 1, ts: "2026-12-22T10:00:00Z", type: "receipt.sealed", stage: "seal", data: { verdict: "VERIFIED", receipt_sha256: HASH }, lineSha256: "x", receivedAt: "2026-12-22T10:00:00Z" }).run();
@@ -316,8 +319,9 @@ await leg("W4 a wrong hash, an unattested row and a receipt that stands change n
   const t = mk(setupGh(null));
   addRun(t, "r1"); addRun(t, "r2", { attested: 0 });
   const before = JSON.stringify([rowOf(t, "r1"), rowOf(t, "r2")]);
-  eq([wi.lowerNow(t.db, "s", "r1", { ...openFinding, receipt_sha256: "b".repeat(64) }), wi.lowerNow(t.db, "s", "r2", openFinding), wi.lowerNow(t.db, "s", "r1", { verdict: "VERIFIED", receipt_sha256: HASH })], [false, false, false], "refused");
+  eq([wi.lowerNow(t.db, "s", "r1", { ...openFinding, receipt_sha256: "b".repeat(64) }), wi.lowerNow(t.db, "s", "r2", openFinding), wi.lowerNow(t.db, "s", "r1", { proof, verdict: "VERIFIED", receipt_sha256: HASH })], [false, false, false], "refused");
   eq([JSON.stringify([rowOf(t, "r1"), rowOf(t, "r2")]), since(t)], [before, null], "untouched");
+  eq(wi.lowerNow(t.db, "s", "r1", { verdict: "VERIFIED", receipt_sha256: HASH }), true, "a receipt with no record of a shown check reads lower");
   t.close();
 });
 // Planted defect: accept the hash of any receipt.sealed event in lowerNow.
@@ -335,7 +339,9 @@ await leg("W6 the first check lowers and says so, the second gives the same word
   const repo = join(T, "co-word"), dir = join(repo, ".loki/runs/r1"); mkdirSync(dir, { recursive: true });
   // unsigned and hashed as seal hashes it, so the check reads it as whole (UNSIGNED)
   const { computeReceiptHash } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
-  const body: Record<string, unknown> = { ...openFinding, schema: "loki.v10.receipt/1", run_id: "r1", verification: { jwt: null } };
+  const log = `${JSON.stringify({ v: 1, seq: 0, run: "r1", ts: "2026-12-22T10:00:00Z", type: "run.started", stage: "intake", data: {} })}\n`;
+  writeFileSync(join(dir, "events.jsonl"), log); // a receipt without its log's hash reads as edited
+  const body: Record<string, unknown> = { ...openFinding, schema: "loki.v10.receipt/1", run_id: "r1", verification: { jwt: null }, time: { stages: { seal: 1 } }, events_sha256: createHash("sha256").update(log).digest("hex") };
   delete body.receipt_sha256;
   const sha = computeReceiptHash(body);
   writeFileSync(join(dir, "receipt.json"), JSON.stringify({ ...body, receipt_sha256: sha }));
