@@ -583,9 +583,9 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
 
   // ---- the tabs ----
   const promiseRows: PRow[] = acc.length
-    ? acc.map((a, i) => ({ key: `a${i}`, text: a.line, state: !byLine ? "unread" : a.status === "met" ? "proven" : a.status === "unmet" ? (/FAIL/.test(label) ? "failed" : "not") : running || !label ? "unchecked" : "not", evidence: byLine && typeof a.checks === "number" ? (a.checks === 0 && a.status !== "met" ? "no test found" : `${a.checks} check${a.checks === 1 ? "" : "s"}`) : "", reason: a.reason, checks: byLine && typeof a.checks === "number" ? a.checks : null, how: null }))
+    ? acc.map((a, i) => ({ key: `a${i}`, text: a.line, state: !byLine ? "unread" : a.status === "met" ? "proven" : a.status === "unmet" ? (/FAIL/.test(label) ? "failed" : "not") : running || !label ? "unchecked" : "not", evidence: byLine && typeof a.checks === "number" ? (a.checks === 0 && a.status !== "met" ? (running ? "" : "no test found") : `${a.checks} check${a.checks === 1 ? "" : "s"}`) : "", reason: a.reason, checks: byLine && typeof a.checks === "number" ? a.checks : null, how: null }))
     : (promise?.lines ?? []).map((l, i) => ({ key: `p${i}`, text: l.line, state: "unchecked" as PState, evidence: PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified!, reason: null, checks: null, how: PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified! }));
-  const promiseNote = acc.length ? `${acc.length} line${acc.length === 1 ? "" : "s"}${d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. ${contLine ?? (!byLine ? `${NOT_BY_LINE}.` : lines ? "" : `${promisedText(proven, acc.length)}.`)}`
+  const promiseNote = acc.length ? `${acc.length} line${acc.length === 1 ? "" : "s"}${d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. ${contLine ?? (!byLine ? `${NOT_BY_LINE}.` : lines || running ? "" : `${promisedText(proven, acc.length)}.`)}`
     : promise ? `${promise.lines.length} line${promise.lines.length === 1 ? "" : "s"}, ${promise.source === "plan" ? "from the plan Loki wrote" : "written by a model reading the task and the repository"}. ${PROMISE_NOT_PROVED}` : null;
   // An edited record starts nothing, a new start would not go on with this pull request, or this viewer cannot start one.
   const noRemark = noRemarkWhy({ refused: edited && odd ? odd.say : decisions?.no_send_back ?? (fc.ok ? null : fc.why), prState: prRead?.state, rerun });
@@ -703,7 +703,7 @@ export function StopRun({ source, run, small, button = true, open, onOpen, onCha
   // The dialog stands inside a table row or beside a row link, so a click in here goes no further.
   return (
     <span className="lk-line" onClick={(e) => e.stopPropagation()}>
-      {button && !stopped ? <Button kind="harm" icon="stop" small={small} busy={busy} onClick={(e) => { e?.preventDefault(); e?.stopPropagation(); show(true); }}>Stop</Button> : null}
+      {button && !stopped ? <Button kind={small ? "plain" : "harm"} icon="stop" small={small} busy={busy} onClick={(e) => { e?.preventDefault(); e?.stopPropagation(); show(true); }}>Stop</Button> : null}
       {after ? <span className="lk-sm">{after.t}</span> : null}
       {shown && !stopped ? <ConfirmDialog title="Stop this run?" say="Loki stops working on it. What it wrote so far is not deleted, and the log is kept. Nothing is merged." verb="Stop the run" busy={busy} onConfirm={go} onClose={() => show(false)} /> : null}
     </span>
