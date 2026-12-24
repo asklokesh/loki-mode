@@ -585,7 +585,7 @@ await leg("after a restart: cut is told only for a run older than the computer's
       eq(mayGoOnCut(db, told[0]), "a stop covers it", "an open stop");
       sqlite.query("delete from stops where id = 'cut-stop'").run();
       sqlite.query("insert into users (id, email, name, created_at) values ('u-in', null, 'In', '2029-01-01T00:00:00Z')").run();
-      sqlite.query("insert into memberships (org_id, user_id, role) values (?, 'u-in', 'member')").run(org);
+      sqlite.query("insert into memberships (org_id, user_id, role, created_at) values (?, 'u-in', 'member', '2029-01-01T00:00:00Z')").run(org);
       sqlite.query("update work_index set asked_by = 'u-gone' where latest_run = ?").run(told[0].runId);
       ok(String(mayGoOnCut(db, told[0])).includes("may no longer start work"), "a person without the right");
       sqlite.query("update work_index set asked_by = null where latest_run = ?").run(told[0].runId);
