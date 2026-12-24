@@ -41,7 +41,7 @@ Lines are `wc -l` at the base commit. The net line is filled from `python3 scrip
 | `dashboard/audit.py` | 456 | kept | Still checks old audit logs; `autonomy/lib/secure-scan.py:28` mirrors its shim. |
 | `dashboard/api_releases.py` | 242 | kept | `autonomy/loki` `loki proof releases` imports it (`from dashboard import api_releases`). |
 | `dashboard/rigour_integration.py` | 341 | kept | `autonomy/loki` imports `RigourIntegration` for the scan (lines 12687 and 12739). |
-| `dashboard/migration_engine.py` | 1,265 | deleted | `loki migrate` was removed; `git grep -n migration_engine -- autonomy bin loki-ts/src` finds no caller. |
+| `migration_engine.py` (in dashboard) | 1,265 | deleted | `loki migrate` was removed; `git grep -n migration_engine -- autonomy bin loki-ts/src` finds no caller. |
 | `tools/index-codebase.py` | 786 | kept | `loki-ts/src/mcp/tools_code.ts` runs it for the code-search tools (lines 58 and 116). |
 | `autonomy/trigger-server.py` | 3,660 | kept | `autonomy/loki` `loki trigger` starts it (line 9647); TypeScript comments name it as the shared steering rule. |
 | `trigger-schedule.py` (in autonomy) | 374 | deleted | Replaced by recurring jobs (`loki-ts/src/lines/`); `loki trigger list`, `add`, `remove` and `daemon` now name `loki control jobs` and exit 2. |
@@ -115,10 +115,10 @@ Files nobody calls:
 
 | File | Lines | Fate | Why |
 |---|---|---|---|
-| `magic/core/prd_scanner.py` | 265 | deleted | `git grep -n prd_scanner` finds no line that runs or imports it. |
-| `tools/tool-index.py` | 206 | deleted | `git grep -n tool-index` finds no line that runs it. |
-| `tools/regen-state-machine-refs.py` | 179 | deleted | `git grep -n regen-state-machine-refs` finds no line that runs it. |
-| `scripts/dogfood-stats.sh` | 144 | deleted | Not shipped; `git grep -n dogfood-stats` finds no line that runs it. |
+| `prd_scanner.py` (in magic/core) | 265 | deleted | `git grep -n prd_scanner` finds no line that runs or imports it. |
+| `tool-index.py` (in tools) | 206 | deleted | `git grep -n tool-index` finds no line that runs it. |
+| `regen-state-machine-refs.py` (in tools) | 179 | deleted | `git grep -n regen-state-machine-refs` finds no line that runs it. |
+| `dogfood-stats.sh` (in scripts) | 144 | deleted | Not shipped; `git grep -n dogfood-stats` finds no line that runs it. |
 | `magic/core/freshness.py` | 86 | kept | `magic/core/generator.py` uses it for `loki magic update`. |
 | `autonomy/lib/workspace_metrics.py` | 85 | kept | `docs/WORKSPACES.md` tells a person to run it. |
 | `autonomy/mobile-verify.sh` | 66 | kept | `docs/mobile-verify.md` tells a person to run it. |
