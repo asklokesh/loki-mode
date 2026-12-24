@@ -412,6 +412,11 @@ export function deliveryOf(evs: readonly EventEnvelope[], notProven: readonly st
   return { branch: b && BRANCH_NAME.test(b) && !b.includes("..") ? b : null, pr_url: prUrl ?? pub?.url ?? null, published: pub, not_opened: line ? line.slice(PR_NOT_OPENED.length).trim().slice(0, 1000) || null : null, publish_command: PUBLISH_ARGV("loki", runId).join(" ") };
 }
 
+/** deliveryOf for a stored run: a pull request opened after the run ended is read from the record the publish wrote in the run's folder. */
+export function deliveryIn(db: Db, sourceId: string, runId: string, prUrl: string | null, evs: readonly EventEnvelope[] = [], notProven: readonly string[] = []): ReturnType<typeof deliveryOf> {
+  const loc = prUrl ? null : runDirFor(db, sourceId, runId), published = loc ? readRunJson(loc.runDir, "published-pr.json") : null;
+  return deliveryOf(evs, notProven, runId, prUrl, published, (u) => changeAt((loc?.repoReal && readOriginUrl(loc.repoReal)) || "", u) !== null);
+}
 /** The intake event's continued_from.continues (the attempt this run continues, its met lines and findings), or null. Only that object is passed
  *  on, with its numbers and ids as recorded; the UI (lib/model.ts continuesOf) validates each field. */
 export function continuedFrom(intake: Record<string, unknown> | undefined | null): { continues: Record<string, unknown> } | null {
@@ -518,10 +523,6 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     reading_order: readingOrderView(evs),
     review_since: reviewSinceView(evs),
     merge: mergeFor(db, sourceId, runId), // Hub: does the branch merge into its target (merge-state.json, else the receipt's pr_base), null unknown
-    delivery: (() => {
-      const loc = r.prUrl ? null : runDirFor(db, sourceId, runId);
-      const published = loc ? readRunJson(loc.runDir, "published-pr.json") : null;
-      return deliveryOf(evs, notProven, runId, r.prUrl ?? null, published, (u) => changeAt((loc?.repoReal && readOriginUrl(loc.repoReal)) || "", u) !== null);
-    })(),
+    delivery: deliveryIn(db, sourceId, runId, r.prUrl ?? null, evs, notProven),
   };
 }

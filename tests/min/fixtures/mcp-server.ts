@@ -63,6 +63,11 @@ await leg("the running server lists exactly the tools server.json names, and the
     ok(names.length === jsonTools.length && names.every((x: string, i: number) => x === [...jsonTools].sort()[i]), `server lists ${names.length} tools, server.json names ${jsonTools.length}: ${names.filter((x: string) => !jsonTools.includes(x)).join(",")} / ${jsonTools.filter((x) => !names.includes(x)).join(",")}`);
     const said = /exposing (\d+) tools/.exec(serverJson.description)?.[1];
     ok(Number(said) === names.length, `server.json description says ${said} tools, the server runs ${names.length}`);
+    ok(!names.includes("loki_get_doc_coverage") && (await call(c, "loki_get_doc_coverage")).isError, "a removed tool is still offered or still answers");
+    const page = readFileSync(join(ROOT, "docs/TOOLS.md"), "utf8");
+    const missing = [...page.matchAll(/^### `([\w.-]+)`/gm)].map((m) => m[1]!).filter((x) => !existsSync(join(ROOT, "tools", x)));
+    const held = readdirSync(join(ROOT, "tools")).length, stated = /holds (\d+) standalone scripts/.exec(page)?.[1];
+    ok(missing.length === 0 && Number(stated) === held, `docs/TOOLS.md names ${missing.join(",")} or says ${stated} scripts, tools/ holds ${held}`);
     const doc = readFileSync(join(ROOT, "docs/dev/mcp-capabilities.md"), "utf8");
     const rows = [...doc.matchAll(/^\| ((?:loki_|mem_|cp_)\w+) \|/gm)].map((m) => m[1]!).sort();
     ok(rows.length === names.length && rows.every((x, i) => x === names[i]), `the capability list has ${rows.length} rows, the server ${names.length}`);
@@ -125,14 +130,12 @@ await leg("a path outside the project is refused: a symlink hopping out of it, a
 });
 
 // ---- Task queue, state and project tools ----
-await leg("task queue add, list, update; state, project status, completion claim, start project, checkpoints, documentation coverage", async () => {
+await leg("task queue add, list, update; state, project status, completion claim, start project, checkpoints", async () => {
   const d = proj();
   mkdirSync(join(d, ".loki/runs/e10-20261221-aaaa"), { recursive: true });
   writeFileSync(join(d, ".loki/runs/e10-20261221-aaaa/events.jsonl"), [{ type: "run.started", ts: "t0" }, { type: "stage.started", stage: "implement" }, { type: "run.completed", ts: "t1", data: { verdict: "VERIFIED" } }].map((e) => JSON.stringify(e)).join("\n") + "\n");
   mkdirSync(join(d, ".loki/state/checkpoints"), { recursive: true });
   writeFileSync(join(d, ".loki/state/checkpoints/cp1.json"), JSON.stringify({ phase: "x" }));
-  mkdirSync(join(d, ".loki/docs"), { recursive: true });
-  writeFileSync(join(d, ".loki/docs/docs-manifest.json"), JSON.stringify({ total_files: 4, documented_files: 3, stale_docs: ["a"], missing_docs: ["b"] }));
   writeFileSync(join(d, "prd.md"), "# PRD\nbuild a thing\n");
   const c = await open(d);
   try {
@@ -159,8 +162,6 @@ await leg("task queue add, list, update; state, project status, completion claim
     ok(cps.length === 1 && cps[0].id === "cp1", "checkpoint list");
     ok((await call(c, "loki_checkpoint_restore", { checkpoint_id: "cp1" })).obj.restored === true && JSON.parse(readFileSync(join(d, ".loki/state/orchestrator.json"), "utf8")).phase === "x", "checkpoint restore");
     ok((await call(c, "loki_checkpoint_restore", { checkpoint_id: "nope" })).obj.code === "not_found", "restore of a missing checkpoint");
-    const dc = (await call(c, "loki_get_doc_coverage")).obj;
-    ok(dc.coverage_pct === 75 && dc.untrusted_content.stale_docs[0] === "a", `doc coverage: ${JSON.stringify(dc)}`);
     ok((await call(c, "loki_metrics_efficiency")).obj.message === "No metrics collected yet", "metrics with no files");
     mkdirSync(join(d, ".loki/metrics/efficiency"), { recursive: true });
     writeFileSync(join(d, ".loki/metrics/efficiency/i1.json"), JSON.stringify({ cost_usd: 0, input_tokens: 0, output_tokens: 0 }));
@@ -234,12 +235,12 @@ await leg("memory: capture, search, get, timeline, retrieve, store a pattern, co
 });
 
 // ---- Read-only ----
-await leg("--read-only offers exactly the 20 read tools and writes no event and no signal", async () => {
+await leg("--read-only offers exactly the 19 read tools and writes no event and no signal", async () => {
   const d = proj();
   const c = await open(d, ["--read-only"]);
   try {
     const names = (await c.listTools()).tools.map((t: Rec) => t.name).sort();
-    const want = ["loki_memory_retrieve", "loki_state_get", "loki_metrics_efficiency", "loki_v10_status", "loki_project_status", "loki_agent_metrics", "loki_quality_report", "loki_code_search", "mem_search", "mem_timeline", "mem_get", "loki_get_doc_coverage", "cp_runs_search", "cp_run_get", "cp_run_events", "cp_run_artifact", "cp_runs_compare", "cp_stats", "cp_cost", "cp_repos_list"].sort();
+    const want = ["loki_memory_retrieve", "loki_state_get", "loki_metrics_efficiency", "loki_v10_status", "loki_project_status", "loki_agent_metrics", "loki_quality_report", "loki_code_search", "mem_search", "mem_timeline", "mem_get", "cp_runs_search", "cp_run_get", "cp_run_events", "cp_run_artifact", "cp_runs_compare", "cp_stats", "cp_cost", "cp_repos_list"].sort();
     ok(JSON.stringify(names) === JSON.stringify(want), `read-only tools: ${names.join(",")}`);
     ok((await call(c, "loki_task_queue_add", { title: "t", description: "d" })).isError, "a write tool ran in read-only mode");
     await call(c, "loki_state_get");

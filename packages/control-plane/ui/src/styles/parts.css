@@ -17,7 +17,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-panel:focus-visible{outline:none}
 :where(.lk-base) :focus-visible{outline:2px solid var(--fg);outline-offset:2px}
 .lk-i{width:var(--icon);height:var(--icon);flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;display:block}
-.lk-f2{color:var(--fg-2)} .lk-f3,.lk-help,.lk-asof{color:var(--fg-3)} .lk-fg{color:var(--fg)} 
+.lk-f2{color:var(--fg-2)} .lk-f3,.lk-help,.lk-asof{color:var(--fg-3)} .lk-fg{color:var(--fg)}
 .lk-asTable summary,.lk-crumb,.lk-empty details,.lk-files button,.lk-recent a,.lk-row1-r,.lk-steps button,.lk-token,.lk-wordmark{font-size:var(--t-sm)}
 .lk-btn,.lk-chip,.lk-chips,.lk-code>header,.lk-dhead,.lk-files button,.lk-hbars button,.lk-head,.lk-left li,.lk-nav a,.lk-who,.lk-new,.lk-org,.lk-panel header,.lk-pick,.lk-pickrow label,.lk-reorder li,.lk-row1,.lk-row1-r,.lk-skel i,.lk-tabs a,.lk-toast,.lk-token,.lk-trace .lk-sp{align-items:center}
 .lk-acts,.lk-askbox,.lk-btn,.lk-door-act,.lk-empty,.lk-list-head,.lk-notes,.lk-sect,.lk-steps,.lk-toasts{gap:var(--s-2)}
@@ -45,7 +45,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-parts,.lk-home,.lk-try,.lk-list,.lk-rcard,.lk-foldline-body,.lk-blocks,.lk-block{grid-template-columns:minmax(0,1fr)}
 .lk-left,.lk-quiet,.lk-left1,.lk-foldline{overflow-wrap:anywhere}
 .lk-top,.lk-code>header,.lk-tiles,.lk-row1,.lk-left1{border-bottom:1px solid var(--line)}
-.lk-app,.lk-sect,.lk-box,.lk-slot,.lk-skel,.lk-log,.lk-dl,.lk-home,.lk-try,.lk-list,.lk-row1{display:grid}
+.lk-app,.lk-sect,.lk-box,.lk-slot,.lk-skel,.lk-log,.lk-dl,.lk-home,.lk-try,.lk-list,.lk-row1,.lk-hbars,.lk-trace{display:grid}
 .lk-xs,.lk-label,.lk-help,.lk-error{font-size:var(--t-xs);line-height:var(--l-xs)} .lk-sm{font-size:var(--t-sm);line-height:var(--l-sm)}
 .lk-mono{font-family:var(--mono);font-size:var(--t-xs)}
 .lk-spin{animation:lk-spin 1.2s linear infinite} .lk-cut,.lk-tight th,.lk-tight .lk-line>.lk-mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
@@ -250,11 +250,11 @@ dialog.lk-dialog footer{display:flex;justify-content:flex-end;gap:var(--s-2);pad
 div.lk-spacer{height:var(--h)}
 .lk-tall{max-height:70dvh}
 .lk-log.is-nowrap{white-space:pre}
-.lk-dl.lk-pair{grid-template-columns:repeat(2,minmax(0,1fr));min-width:0;padding:0;border:0;font:inherit;letter-spacing:0;white-space:normal}
-.lk-dl.lk-pair>.lk-dl{min-width:0;padding:0;overflow:hidden}
+.lk-dl.lk-sides{grid-template-columns:repeat(2,minmax(0,1fr));min-width:0;padding:0;white-space:normal}
+.lk-dl.lk-sides>.lk-dl{min-width:0;padding:0;overflow:hidden}
 .lk-wideonly{display:none}
 .lk-files button{display:flex;gap:var(--s-2);width:100%;min-height:32px;padding:0 var(--s-2)}
-.lk-files button:hover{background:var(--bg-hover)} .lk-files [aria-current]{background:var(--bg-selected)}
+.lk-files button:hover,.lk-hbars button:hover{background:var(--bg-hover)} .lk-files [aria-current]{background:var(--bg-selected)}
 .lk-under{padding:0 var(--s-2) var(--s-2) 32px;border-bottom:1px solid var(--line)}
 .lk-dl{grid-template-columns:40px 16px max-content;white-space:pre;min-width:max-content;padding-right:var(--s-3)}
 .lk-dl>:first-child{color:var(--fg-3);text-align:right;padding-right:var(--s-2)} .lk-dl.is-add{background:var(--add-bg)} .lk-dl.is-del{background:var(--del-bg)}
@@ -267,15 +267,13 @@ div.lk-spacer{height:var(--h)}
 .lk-tiles .lk-few{font-size:var(--t-lg);line-height:var(--l-lg);font-weight:var(--w-head);color:var(--fg-2)} .lk-tiles.lk-flat{border-top:0}
 .lk-chart{height:248px;position:relative;margin-top:var(--s-4)} .lk-chart svg{display:block;width:100%;height:100%;overflow:visible}
 .lk-chart text{font:var(--w-text) var(--t-xs) var(--font);fill:var(--fg-3);font-variant-numeric:tabular-nums} .lk-chart .lk-hit{fill:transparent}
-.lk-chart g:hover .lk-hit,.lk-chart g:focus-visible .lk-hit{fill:var(--bg-hover)} .lk-chart g:focus-visible{outline:none}
+.lk-chart g:is(:hover,:focus-visible) .lk-hit{fill:var(--bg-hover)} .lk-chart g:focus-visible{outline:none}
 .lk-chart.lk-small{height:120px}
 .lk-asTable{margin-top:var(--s-3)}
 .lk-asTable summary{cursor:pointer;line-height:var(--l-sm)}
-.lk-hbars{display:grid}
 .lk-hbars button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-3);width:100%;padding:var(--s-1) 0}
-.lk-hbars button:hover{background:var(--bg-hover)} .lk-hbars .lk-track{display:block;margin-top:var(--s-1)}
+.lk-hbars .lk-track{display:block;margin-top:var(--s-1)}
 .lk-hbars .lk-fill{display:block;height:100%;width:calc(var(--w) * 1%)}
-.lk-trace{display:grid}
 .lk-trace .lk-sp{display:grid;grid-template-columns:minmax(0,200px) minmax(0,1fr) 64px;gap:var(--s-3);min-height:var(--row)}
 .lk-trace .lk-lane{position:relative;height:8px;background:var(--bg-sub)}
 .lk-trace .lk-lane i{position:absolute;top:0;bottom:0;background:var(--fg);left:calc(var(--l) * 1%);width:calc(var(--w) * 1%)}
@@ -383,7 +381,7 @@ body:has(.lk-book) :not(:has(.lk-book),.lk-book,.lk-book *){display:none!importa
 body:has(.lk-book) .lk-pad{padding:0}
 .lk-book{max-width:none} .lk-book .lk-book-acts,.lk-book .lk-book-src:not([open]){display:none}
 }
-/* ---- The calm Hub: Home, the box, rows, one piece of work ---- */
+/* Home, the box, rows, a piece of work */
 .lk-home{max-width:calc(var(--read) + 2 * var(--s-6));width:100%;margin:0 auto;padding:var(--s-6);gap:var(--s-5);align-content:start}
 .lk-ask{font-size:var(--t-2xl);line-height:var(--l-2xl);letter-spacing:var(--track-head);margin-bottom:calc(-1 * var(--s-2))}
 .lk-askbox{display:grid;min-width:0;border:var(--rule) solid var(--fg);padding:var(--s-3)}
@@ -398,7 +396,6 @@ body:has(.lk-book) .lk-pad{padding:0}
 .lk-list-head{display:flex;align-items:baseline;flex-wrap:wrap;padding-bottom:var(--s-1)}
 .lk-list-head>:is(a,.lk-chip,.lk-btn):last-child{margin-left:auto}
 .lk-list-head>:not(h2){text-transform:none;letter-spacing:0;font-weight:var(--w-text);font-size:var(--t-sm)}
-/* a row: one line when wide */
 .lk-row1{grid-template-columns:auto minmax(0,1fr) auto;column-gap:var(--s-3);width:100%;min-height:var(--row);padding:var(--s-2) 0}
 a.lk-row1:hover,button.lk-row1:hover{background:var(--bg-hover);text-decoration:none}
 .lk-row1[aria-current]{box-shadow:inset var(--rule) 0 0 var(--fg)} .lk-row1[aria-current] .lk-row1-t{font-weight:var(--w-head)}

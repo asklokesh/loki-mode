@@ -36,7 +36,7 @@ export function namesPath(line: string, path: string): boolean {
 export function readingRows(files: ReadFiles, facts: ReadFacts, min = 4): ReadRow[] {
   if (files.length < min) return [];
   const kinds: FileKind[] = ["not_proven", "protected", "code", "test", "moved", "generated"];
-  const why = ["named as not proven", "the repository protects it", "by lines changed", "a test", "only moved from", "generated or lock file"];
+  const why = ["named as not proven", "the repository protects it", "changed code", "a test", "only moved from", "generated or lock file"];
   const moved = new Map((facts.moved ?? []).map((m) => [m.path, m.from]));
   const rank = (f: ReadFiles[number]): number => {
     // a file moved into or out of a protected place is never folded away as only moved

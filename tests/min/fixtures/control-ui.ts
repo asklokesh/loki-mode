@@ -38,7 +38,7 @@ await leg("S2: nothing in the pages decides a list, counts one or keeps what was
 await leg("S3: Mark as seen names the attempt on screen; a newer attempt is said and opened, nothing is hidden; once marked, who and when with a way back; nothing is drawn for work that waits on nobody", async () => {
   const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js")), { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
   const { Seen } = await import(join(ui, "components/WorkDetail.tsx")), api = await import(join(ui, "api.ts")), draw = (o: Record<string, unknown>): string => renderToStaticMarkup(createElement(Seen, { work: { id: "issue:acme/api#1", bucket: "needs", waiting: { on: "review", why: "Its pull request is open." }, ack: null, latest: { run_id: "r2" }, ...o }, onChange: () => {} }));
-  const text = (x: string): string => x.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(), h = draw({}); ok0(text(h) === "Needs you. Its pull request is open. Mark as seen", `the button: ${h}`);
+  const text = (x: string): string => x.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(), h = draw({}); ok0(text(h) === "Needs you. Its pull request is open. Mark as seen What this does", `the button: ${h}`);
   const seen = draw({ bucket: "history", waiting: null, ack: { by: "ana", at: new Date().toISOString() } }); ok0(seen.includes("Marked as seen by ana just now") && seen.includes(">Put it back</button>") && !seen.includes(">Mark as seen<"), `who and when: ${seen}`);
   eq(draw({ bucket: "delivered", waiting: null }), "", "nothing waits");
   const was = globalThis.fetch, sent: unknown[] = []; let status = 200, body: unknown = { ok: true, by: "ana", at: "t" };
@@ -690,7 +690,8 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const held = open.lastIndexOf("An existing test was changed."), info = open.indexOf("Notes that hold nothing");
     if (held < 0 || info < 0 || held > info) throw new Error("the holding item is not first");
     if (open.includes("Tests that were already failing before this change") || open.includes("renders search input")) throw new Error("an information group is open by default (the holding item is listed above them, open)");
-    for (const s of ["open", "promised"]) { const h = page(s), p = h.slice(h.indexOf('data-testid="promises"')); if (!p.includes("2 of 2 promises proven.") || !p.includes("creates an alert") || p.includes("renders search input")) throw new Error(`${s}: the promised lines are missing or mixed with other lines`); }
+    if (open.includes('data-testid="promises"')) throw new Error("the promised lines stand under What is left");
+    for (const s of ["promised"]) { const h = page(s), p = h.slice(h.indexOf('data-testid="promises"')); if (!h.includes(">2 of 2</span>") || !p.includes("2 lines.") || !p.includes("creates an alert") || p.includes("renders search input")) throw new Error(`${s}: the promised lines are missing or mixed with other lines`); }
   });
   // Hub review fixes (2026-12-09): one count of what needs a person, a lead sentence that never contradicts the label, the Wall shown before Build,
   // and "Mark as seen" applied to the server's work list and the sidebar counts.
@@ -766,7 +767,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (!signed.includes("alice-signed")) throw new Error("the signed approval is missing from the signed group");
     if (signed.includes("mallory") || signed.includes("oldserver")) throw new Error("an unsigned entry is in the signed group");
     const uns = html.slice(html.indexOf("Not part of the signed record"));
-    if (!/<details><summary>Not part of the signed record \(2\)/.test(html)) throw new Error("the unsigned group is not a separate closed group");
+    if (!/<details><summary[^>]*>Not part of the signed record \(2\)/.test(html)) throw new Error("the unsigned group is not a separate closed group");
     if (!uns.includes("mallory-unsigned") || !uns.includes("Unsigned approval claim") || /st ok|Approved by|approved by mallory/i.test(uns)) throw new Error("an unsigned item is shown as an approval");
   });
   await leg("changes (3d): signed true counts as signed only with counted true; neither flag is unsigned", () => {
@@ -981,7 +982,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const line = "3 things keep it from verified: 2 reviewer findings are still open, and 1 check did not run.";
     eq(model.holdingLine(model.groupHolding(work.work[0].holds)), line, "what the work list says holds it");
     const over = page("overview"), open = page("open");
-    if (!text(open).includes(line)) throw new Error("To check does not name the two kinds");
+    for (const kind of ["2 reviewer findings are still open", "check did not run"]) if (!text(open).toLowerCase().includes(kind)) throw new Error(`What is left does not name the kind: ${kind}: ${text(open)}`);
         if (/class="tiles"/.test(over)) throw new Error("the Overview repeats the tabs as tiles");
     if (!open.includes("<h2>3 things to check</h2>")) throw new Error("What is left does not say 3 things");
     const nums = (h: string): string[] => [...h.matchAll(/<span class="lk-mono">(\d+)<\/span>/g)].map((m) => m[1]!);
@@ -1016,13 +1017,13 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq([f.tag, f.short, f.more, f.cut], ["UNMET", "First sentence here is long enough.", true, true], "finding reading");
     eq([model.notRunWhy("no tests executed (ran 0 tests, empty or all skipped)")?.startsWith("The file ran"), model.notRunWhy("odd reason"), model.notRunWhy(null)], [true, "Loki recorded: odd reason", null], "why a check did not run");
   });
-  await leg("hub actions: delivery comes right after the result: no pull request names why, the branch, the command and Open the pull request as the primary button; with a pull request it is a link and the next action is the fix", () => {
+  await leg("hub actions: delivery comes right after the result: no pull request names why, the branch, the command and Open the pull request as the primary button; with a pull request it is a link and the next action is the fix; merged, unchanged and refused by policy each read as one story", async () => {
     const over = page("overview");
     const top = over.indexOf("No pull request was opened."), lead = over.indexOf('data-testid="detail-left"'), bar = over.indexOf('data-testid="tabs"');
     if (lead < 0 || top < lead || bar < top) throw new Error("the change is not between what is left and the tabs");
     for (const want of ["Loki could not push the branch: the push was refused or failed.", "engine10-push: push refused or failed (rc=1)", `loki/${fx.run_id}`, `loki start --resume ${fx.run_id}`]) if (!over.includes(want)) throw new Error(`delivery lacks: ${want}`);
     if (!new RegExp(`<p[^>]*>Branch <span class="lk-mono">loki/${fx.run_id}</span>( at commit <span class="lk-mono">[0-9a-f]{7}</span>)?, in this machine`).test(over)) throw new Error("the branch (and commit) are not on one line");
-    if (!/<details open=""><summary>What the run recorded<\/summary>/.test(over)) throw new Error("the generic push reason does not show the run's own line open");
+    if (!/<details open=""><summary[^>]*>What the run recorded<\/summary>/.test(over)) throw new Error("the generic push reason does not show the run's own line open");
     eq((over.match(/class="lk-btn lk-main"/g) ?? []).length, 1, "one primary button");
     // the run's next step and the main button are the same thing (WorkDetail.tsx prFirst)
     eq([result.lines.next, result.lines.command === d.delivery.publish_command], [`The work is safe on loki/${fx.run_id}; open its pull request`, true], "the next step");
@@ -1043,7 +1044,28 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const away = (files: object[]) => page("overview", { pr_url: null, diff_stat: { base: "a".repeat(40), head: "b".repeat(40), files, added: 1, removed: 0 } }, { caps: { act: true, queue: false, repo_local: false, start: true, start_who: null } }).includes("The branch is not on this computer");
     eq([away([{ path: "a.ts", added: 1, removed: 0 }]), away([])], [true, false], "only a run with a change speaks of its branch");
     const failed = page("overview", { verdict: "FAILED", effective_verdict: "FAILED", display_label: "FAILED" });
-    if (!/<button type="button" class="lk-btn[^"]*" aria-disabled="true" title="Loki opens a pull request only for work labelled[^"]*"[^>]*>Open the pull request<\/button>/.test(failed)) throw new Error("a FAILED run's Open the pull request is not off with its reason");
+    if (/>Open the pull request<\/button>/.test(failed) || !failed.includes("Loki opens a pull request only for work labelled")) throw new Error("a FAILED run offers to open a pull request, or does not say why it cannot");
+    // One story (2026-12-23): the page reads the server's one answer. Red if the to check button comes back when nothing is left to do, or if an unmeasured run counts zero proven.
+    const told = (delivery: object, more: object = {}, over2: object = {}) => page("overview", over2, { result: { ...result, actions: [], lines: { ...result.lines, delivery: { url: null, at: null, can_open: false, say: "", ...delivery }, ...more } } });
+    const merged = told({ state: "merged", url: "https://github.com/o/r/pull/112", at: "2026-12-23T22:09:37Z", say: "Pull request #112 was merged." }, { nothing: true, next: "Nothing to do: the pull request was merged", done: "all 5 things asked for are proven. Checked again 2026-12-24T03:35:26.516Z: nothing needed to change" }, { acceptance: ["a", "b"].map((line) => ({ line, status: "waiting", checks: 0, reason: null })) });
+    for (const no of ["things to check</a>", "No pull request was opened.", ">Open the pull request<", "lk-btn lk-main", "0 of 2", "2026-12-24T03:35", "It is fair</button>", "draft pull request"]) ok0(!merged.includes(no), `a merged piece still says: ${no}`);
+    for (const yes of ["https://github.com/o/r/pull/112", 'data-state="merged">Merged</span>', ">See the pull request</a>", "Not checked line by line", "Checked again ", "What was not proven when it ended"]) ok0(merged.includes(yes), `a merged piece does not say: ${yes}`);
+    const same = told({ state: "unchanged", say: "Nothing changed, so there is no pull request." }, { no_open: { code: "nothing_to_publish", say: "Nothing changed, so there is no pull request." } });
+    ok0(same.includes("Nothing changed, so there is no pull request.") && !same.includes("No pull request was opened.") && !same.includes(">Open the pull request<"), "a run that changed nothing");
+    const policy = told({ state: "none", say: "No pull request was opened." }, { no_open: { code: "refused_by_policy", say: "A policy of this repository does not allow this pull request." } });
+    ok0(policy.includes("No pull request was opened.") && policy.includes("A policy of this repository does not allow this pull request.") && !policy.includes(">Open the pull request<") && !policy.includes("Or from a terminal"), "refused by policy");
+    ok0(!/>What is left<span[^>]*data-testid="count"/.test(merged) && />What is left<span[^>]*data-testid="count"/.test(over), "a merged piece has no count on What is left, an open one has");
+    // the measured numbers stand with the result, one paragraph each, and a record without them shows none
+    const said = "asked under 500 ms | before 810 ms | after 410 ms | met", worse = "p95 got worse with this change", numbers = told({ state: "none" }, { numbers: [{ asked: "under 500 ms", before: "810 ms", after: "410 ms", verdict: "met", said }], numbers_worse: [worse] }), leftOf = (h: string): string => h.slice(h.indexOf('data-testid="detail-left"'), h.indexOf('data-testid="card-change"'));
+    ok0(leftOf(numbers).includes(`</p><p>${said}</p><p>${worse}</p>`) && !leftOf(told({ state: "none" })).includes("<p></p>"), "the numbers are not under the result");
+    // a run that came after the merge: its one sentence and the way to the work; its own unmeasured lines never speak for the merged attempt
+    const later = page("overview", { acceptance: [{ line: "a", status: "waiting", checks: 0, reason: null }] }, { work: { id: "w1", change_id: "chg-1", bucket: "delivered", state: "merged", waiting: null, ack: null, attempts: 2, runs: [], latest: { source_id: d.source_id, run_id: d.run_id }, shown: { source_id: d.source_id, run_id: "first" }, proof: { label: "tested", proven: 2, total: 2 }, lines: null, odd: null, app: null, trust: null } });
+    ok0(later.includes("This run came after the work was merged.") && later.includes('href="#work/chg-1">Open the work</a>') && later.includes(">2 of 2</span>") && !later.includes("Not checked line by line"), "a later run of merged work");
+    // what a command printed is folded under the plain sentence, wherever the page shows it
+    const api = await import(join(ui, "api.ts")), st = await import(join(ui, "components/Status.tsx"));
+    api.keepCommand("The pull request could not be opened.", "error: raw text (exit 2)");
+    const note = renderToStaticMarkup(createElement(st.Note, { tone: "bad" }, "The pull request could not be opened. Try again."));
+    ok0(/<details><summary[^>]*>What the command said<\/summary><pre[^>]*>error: raw text \(exit 2\)<\/pre><\/details>/.test(note), `the fold: ${note}`);
   });
   // The work page (lane 8, 12.0.0). Plants (each turned its leg red, then restored): the overview draws the tiles again (W1); WorkSummary's cost card back above the verdict (W1);
   // `again` asks for an issue ref (W2); a tab is a button again (W3); App.tsx steps on ArrowDown (W4).
@@ -1628,7 +1650,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq((h.match(/>It is fair<\/button>/g) ?? []).length, 4, "every item keeps its decision buttons");
     if (!h.includes(">Have Loki fix this</button>")) throw new Error("the fix button does not count only the one helpable finding");
     if (!t.includes("Add the key.") || !t.includes("Another run cannot fix this: it needs a secret. It needs your decision.")) throw new Error("the advice is not shown under its item");
-    if (!/<details[^>]* open=""><summary>Notes: 1, 1 not decided yet/.test(h)) throw new Error("undecided notes are hidden");
+    if (!/<details[^>]* open=""><summary[^>]*>Notes: 1, 1 not decided yet/.test(h)) throw new Error("undecided notes are hidden");
     const none = renderToStaticMarkup(createElement(ci.DecisionsView, { dec, checks, busy: false, msg: null, onDecide: () => {}, onReady: () => {}, onSendBack: () => {} }));
     if (none.includes("Have Loki fix")) throw new Error("a fix button without a fix action");
   });

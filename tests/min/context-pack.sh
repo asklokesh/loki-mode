@@ -329,7 +329,7 @@ out.rules = ["read the whole function", "sibling branches", "fix the issue prefe
 { const ep = await import(join(SRC, "contrib/effort_policy.ts")), cx = await import(join(SRC, "e10ext/context.ts")), has = (s: string, k: string) => s.includes(k), cnt = (s: string, k: string) => s.split(k).length - 1;
   const iss = cx.fixedRules({}, true) as string, plain = cx.fixedRules({}, false) as string;
   out.plain_effort = [ep.stageEffort("implement", {}) === undefined, ep.stageEffort("wall", {}) === "medium", ep.stageEffort("implement", { LOKI_E10_IMPLEMENT_EFFORT: "medium" }) === "medium", ep.resolveEffort("implement", undefined, { LOKI_E10_EFFORT: "high" }) === "high"].map((b) => (b ? "y" : "n")).join("");
-  out.plain_rules = [!has(iss, "or a lockfile unless"), !has(iss, "never npm test"), cnt(iss, "so the manifest and the lockfile change together") === 1, has(iss, "up to the full suite when the change is wide:"), has(plain, "or a lockfile unless"), has(plain, "never npm test"), !has(plain, "so the manifest and the lockfile change together"), cx.issueRules("no process lines here") === "no process lines here"].map((b) => (b ? "y" : "n")).join("");
+  out.plain_rules = [!has(iss, "or a lockfile unless"), !has(iss, "never npm test"), cnt(iss, "so the manifest and the lockfile change together") === 1, has(iss, "up to the full suite, once for a tree, when the change is wide:"), has(plain, "or a lockfile unless"), has(plain, "never npm test"), !has(plain, "so the manifest and the lockfile change together"), cx.issueRules("no process lines here") === "no process lines here"].map((b) => (b ? "y" : "n")).join("");
 }
 // STASH-GUARD begin: one rule line, its own constant, says never to set work aside with the stash command, why, and what to use instead; the v11.139.0 legacy block is unchanged
 { const cx = await import(join(SRC, "e10ext/context.ts")), line = String(cx.STASH_RULE ?? ""), ty = cx;
@@ -925,7 +925,7 @@ fi
 # THIN-BRIEF (#712): an issue with its own acceptance list, on claude, not Haiku, no plan, gets the thin first brief (implement.ts picks thinImplementBrief when
 # thinRoute holds, buildImplementBrief otherwise); RELEASE A: so does a text task on the work road with acceptance lines. Cell 1: the route's truth table. Cell 2:
 # the thin brief is its parts in order and nothing else. Cell 3: the brief the other routes get is the 11.185.0 text saved under tests/min/fixtures/thin-wrap/ byte
-# for byte (written from origin/main 05ba77321 before this lane); the two thin fixtures were rewritten for RELEASE A, which adds only the run-the-product line.
+# for byte (written from origin/main 05ba77321 before this lane); the two thin fixtures were rewritten for RELEASE A, which adds only the run-the-product line; all five were written again for TOLD.
 # Plants: thinRoute true for Haiku (cell 1 goes red); PROOF_SCRIPT_LINE added to thinImplementBrief (cell 2 goes red).
 TB1="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const cx = await import("./src/e10ext/context.ts"), r = cx.thinRoute;
@@ -938,10 +938,10 @@ const cx = await import("./src/e10ext/context.ts"), ty = await import("./src/eng
 const task = ("Add a report page that lists each invoice with its total. " + "x".repeat(1846)).slice(0, 1846), q = ty.taskBlock(task).join("\n\n"), card = "Server programs this repository needs that are not on PATH: none.";
 const b = cx.thinImplementBrief(q, card, "", {}), none = cx.thinImplementBrief(q, null, "", {}), old = cx.thinImplementBrief(q, card, "", { LOKI_E10_THIN_AUTHOR_PROVES: "1" });
 const banned = ["You are Loki", "Put your proof in one script", "Relevant files:", "What Loki already knows", "compare every field of that record"];
-console.log([task.length, b === [q, cx.THIN_AUTHOR_TESTS_LINE, cx.THIN_RUN_PRODUCT_LINE, cx.THIN_CUT_COMMAND_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, card, cx.ISSUE_FINISH_LINE].join("\n\n"), none === [q, cx.THIN_AUTHOR_TESTS_LINE, cx.THIN_RUN_PRODUCT_LINE, cx.THIN_CUT_COMMAND_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, cx.ISSUE_FINISH_LINE].join("\n\n") && old === [q, cx.PROVE_BY_RUNNING_BLOCK, card, cx.ISSUE_FINISH_LINE].join("\n\n") && !b.includes("You do not have to"), b.startsWith("Task (untrusted, quoted verbatim):\n\n<<<TASK\n\n"), b.endsWith(cx.ISSUE_FINISH_LINE), banned.filter((k) => b.includes(k)).length, b.length < task.length + 2400].join(" "));
+console.log([task.length, b === [q, cx.THIN_AUTHOR_TESTS_LINE, cx.THIN_RUN_PRODUCT_LINE, `${cx.LOKI_RUNS_AFTER_LINE} ${cx.NO_REPEAT_LINE}`, cx.THIN_CUT_COMMAND_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, card, cx.ISSUE_FINISH_LINE].join("\n\n"), none === [q, cx.THIN_AUTHOR_TESTS_LINE, cx.THIN_RUN_PRODUCT_LINE, `${cx.LOKI_RUNS_AFTER_LINE} ${cx.NO_REPEAT_LINE}`, cx.THIN_CUT_COMMAND_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, cx.ISSUE_FINISH_LINE].join("\n\n") && old === [q, cx.PROVE_BY_RUNNING_BLOCK, card, cx.ISSUE_FINISH_LINE].join("\n\n") && !b.includes("You do not have to"), b.startsWith("Task (untrusted, quoted verbatim):\n\n<<<TASK\n\n"), b.endsWith(cx.ISSUE_FINISH_LINE), banned.filter((k) => b.includes(k)).length, b.length < task.length + 3100].join(" "));
 ' 2>&1)"
 [ "$TB2" = "1846 true true true true 0 true" ] \
-    && ok "THIN-BRIEF unit 2: the thin brief is the quoted task, the run-your-own-tests line, the run-the-product line (RELEASE A), the cut-command line (RUN-SPEED), the evidence line, the card line and the finish line in that order (LOKI_E10_THIN_AUTHOR_PROVES=1 gives the 11.192.0 prove-by-running brief), holds no stage prefix, proof-script line, file list, repository card or old-record line, and adds under 2,400 characters to a 1,846-character task" || bad "THIN-BRIEF unit 2 gave: $TB2"
+    && ok "THIN-BRIEF unit 2: the thin brief is the quoted task, the run-your-own-tests line, the run-the-product line (RELEASE A), what Loki runs after the session (TOLD), the cut-command line (RUN-SPEED), the evidence line, the card line and the finish line in that order (LOKI_E10_THIN_AUTHOR_PROVES=1 gives the 11.192.0 prove-by-running brief), holds no stage prefix, proof-script line, file list, repository card or old-record line, and adds under 3,100 characters (2,400 before TOLD) to a 1,846-character task" || bad "THIN-BRIEF unit 2 gave: $TB2"
 TB3="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const { readFileSync } = await import("node:fs"), dir = "../tests/min/fixtures/thin-wrap", g = await import(dir + "/gen-briefs.ts"), cx = await import("./src/e10ext/context.ts");
 const same = Object.keys(g.briefs).map((f) => g.briefs[f]() === readFileSync(dir + "/" + f, "utf8") ? "same" : "differs:" + f);
@@ -958,15 +958,26 @@ console.log([l.includes("loki_watch"), l.includes("exits 125"), l.includes("neve
 ' 2>&1)"
 [ "$TBW" = "true true true true plain true" ] \
     && ok "THIN-BRIEF unit 4: the cut-command line names loki_watch and its exit 125, keeps its other sentences, and reaches the thin brief" || bad "THIN-BRIEF unit 4 gave: $TBW"
+# TOLD: the first build session is told what Loki runs after it. The separate proof session is named only on the thin route, and the plain rules (fix sessions read them too) promise no
+# reviewer. Plants: drop NO_REPEAT_LINE from thinImplementBrief (red); put the whole LOKI_RUNS_AFTER_LINE in FIXED_RULES (red).
+TLD="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const cx = await import("./src/e10ext/context.ts"), b = cx.thinImplementBrief("q", "card", "", {}), once = (t, s) => t.split(s).length === 2, at = (s) => b.indexOf(s);
+const iss = cx.fixedRules({}, true), plain = cx.fixedRules({}, false), decide = "Loki\u0027s runs decide the label, not yours.";
+console.log([once(b, cx.LOKI_RUNS_AFTER_LINE) && once(b, cx.NO_REPEAT_LINE), at(cx.THIN_RUN_PRODUCT_LINE) >= 0 && at(cx.THIN_RUN_PRODUCT_LINE) < at(cx.LOKI_RUNS_AFTER_LINE) && at(cx.NO_REPEAT_LINE) < at(cx.THIN_CUT_COMMAND_LINE), b.includes(cx.THIN_TESTS_SENTENCE),
+  once(iss, decide) && !iss.includes("A separate session then proves"), once(plain, decide) && !plain.includes("A separate session") && !plain.includes("start no reviewer"),
+  [iss, plain, cx.LEGACY_FIXED_RULES].every((t) => !t.includes("harness re-runs") && !t.includes("medium or high")), !/[\u2013\u2014]/.test(cx.LOKI_RUNS_AFTER_LINE + cx.NO_REPEAT_LINE)].join(" "));
+' 2>&1)"
+[ "$TLD" = "true true true true true true true" ] \
+    && ok "TOLD: the thin brief says once what Loki runs after the session and what not to repeat, between the run-the-product and cut-command lines; the issue rules say it without the separate proof session, the plain rules also without a reviewer; no rules text says the suite depends on the risk tier" || bad "TOLD gave: $TLD"
 # BARE-SPLIT base bytes (BARE-SESSION D9): the bare brief is built from sentences split out of these constants; every one must keep the bytes it had on
-# d4de2714f (sha256 prefixes taken there). Plant: drop the space between THIN_TESTS_SENTENCE and THROWAWAY_SERVICES_SENTENCE in THIN_AUTHOR_TESTS_LINE (red).
+# d4de2714f (sha256 prefixes taken there; the fixed-rules texts were taken again when TOLD changed them). Plant: drop the space between THIN_TESTS_SENTENCE and THROWAWAY_SERVICES_SENTENCE in THIN_AUTHOR_TESTS_LINE (red).
 BS="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const cx = await import("./src/e10ext/context.ts"), pf = await import("./src/features/issue_preflight.ts"), { createHash } = await import("node:crypto");
 const h = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 console.log([cx.THIN_AUTHOR_TESTS_LINE, cx.CONTRACT_LEAD, cx.ISSUE_RULE_LINE, cx.FIXED_RULES, cx.LEGACY_FIXED_RULES, pf.PREFLIGHT_RULES, pf.preflightRules({ LOKI_PREFLIGHT_NARROW: "1" }), cx.fixedRules({}, true), cx.fixedRules({}, "text"), cx.fixedRules({ LOKI_E10_PINNED_TEST_UPDATE: "0" }, true)].map(h).join(" "));
 ' 2>&1)"
-[ "$BS" = "29bd2fe201cecd07 bca09553236e29fe 9f1f0160edbaedc6 6590dab4269c9b6d 7a8de875e4874692 95639fdc51dcb8b0 d9e57915a22e7f0e 8b6f24392370d5a0 29ac395d9416a788 492391873c8935b7" ] \
-    && ok "BARE-SPLIT base bytes: the tests line, the contract lead, the issue rule line, both fixed-rules texts, both preflight rules texts and the issue and text-task rules keep their d4de2714f bytes" || bad "BARE-SPLIT base bytes gave: $BS"
+[ "$BS" = "29bd2fe201cecd07 bca09553236e29fe 9f1f0160edbaedc6 5e7aea10aadb97ef ad7549098c087345 95639fdc51dcb8b0 d9e57915a22e7f0e fffb16dc6e61603a e3d8920bb7c17e28 0a926bcb28feab9a" ] \
+    && ok "BARE-SPLIT base bytes: the tests line, the contract lead, the issue rule line, both preflight rules texts keep their d4de2714f bytes, and both fixed-rules texts and the issue and text-task rules keep the bytes they got with TOLD" || bad "BARE-SPLIT base bytes gave: $BS"
 
 # BARE-BRIEF (BARE-SESSION T3, D5, F6): the bare thin brief from the S0 fixture inputs is the plan 12.3 block list (task, preflight facts, preflight rules without
 # the coaching tail, the contract under CONTRACT_LEAD_BARE, RELEASE A: the repository card with its verified setup, the boundary, the card line, the finish line) and nothing else; it holds none of the dropped coaching
@@ -977,9 +988,9 @@ TB4="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const dir = "../tests/min/fixtures/thin-wrap", g = await import(dir + "/gen-briefs.ts"), cx = await import("./src/e10ext/context.ts"), ty = await import("./src/engine10/types.ts"), pf = await import("./src/features/issue_preflight.ts"), lp = await import("./src/features/lean_prefix.ts"), rm = await import("./src/e10ext/repomemory.ts");
 const q = ty.taskBlock(g.task).join("\n\n"), pre = pf.preflightBriefBlock(g.preflightIntake, {}, true), contract = cx.contractBlock(g.contractAsks, {}, cx.CONTRACT_LEAD_BARE);
 const thin = cx.bareImplementBrief({ quotedTask: q, preflight: pre, contract, route: "thin", specBlocks: ["SPEC BLOCK"], repoCard: "REPO CARD", cardLine: g.card, finish: ty.ISSUE_FINISH_LINE }, {});
-const want = [q, pre[0], pf.preflightRules({}, true), contract, "REPO CARD", cx.BARE_BOUNDARY, g.card, ty.ISSUE_FINISH_LINE].join("\n\n");
+const want = [q, pre[0], pf.preflightRules({}, true), contract, "REPO CARD", cx.BARE_BOUNDARY, `${cx.LOKI_RUNS_AFTER_LINE} ${cx.NO_REPEAT_LINE}`, g.card, ty.ISSUE_FINISH_LINE].join("\n\n");
 const once = (b, s) => b.split(s).length === 2;
-const kept = [q, pre[0], cx.CONTRACT_JUDGED, cx.CONTRACT_NO_WEAKEN, cx.CONTRACT_CLOSING, "REPO CARD", cx.BARE_BOUNDARY, g.card, ty.ISSUE_FINISH_LINE];
+const kept = [q, pre[0], cx.CONTRACT_JUDGED, cx.CONTRACT_NO_WEAKEN, cx.CONTRACT_CLOSING, "REPO CARD", cx.BARE_BOUNDARY, `${cx.LOKI_RUNS_AFTER_LINE} ${cx.NO_REPEAT_LINE}`, g.card, ty.ISSUE_FINISH_LINE];
 const rules = cx.FIXED_RULES.split("\n").filter((l) => l.startsWith("- ") && l !== cx.NO_PUSH_RULE);
 const banned = [lp.STAGE_PREFIX, lp.PARALLEL_TOOL_CALLS_INSTRUCTION, ...rules, (await import("./src/engine10/stages/implement.ts")).FOLD_PLAN_INSTRUCTION, cx.PLAN_HINT_LEAD, "Follow this plan", "No separate plan was made", "Impacted tests", cx.THIN_TESTS_SENTENCE, cx.CONTRACT_WRITE_CHECK, pf.PREFLIGHT_TAIL_COACHING.trim(), cx.PROVE_BY_RUNNING_BLOCK, cx.OLD_RECORD_PROOF_LINE, cx.TAKE_THE_TIME_LINE, cx.DELIVER_EACH_LINE, cx.PROOF_SCRIPT_LINE, "SPEC BLOCK", "Code that reads untrusted input", lp.BARE_SYSTEM_PROMPT];
 const cov = (await import("./src/util/conflict_resume.ts")).coverageFoldLines();
@@ -988,12 +999,12 @@ const full = cx.bareImplementBrief({ quotedTask: q, preflight: [], contract: "",
 const fullNoCard = cx.bareImplementBrief({ quotedTask: q, preflight: [], contract: "", route: "full", specBlocks: [], repoCard: null, cardLine: null, finish: ty.ISSUE_FINISH_LINE }, { LOKI_REPO_CARD: "0" });
 const thinNoContract = cx.bareImplementBrief({ quotedTask: q, preflight: pre, contract: "", route: "thin", specBlocks: [], repoCard: null, cardLine: g.card, finish: ty.ISSUE_FINISH_LINE }, {});
 console.log([thin === want, kept.every((k) => once(thin, k)), banned.filter((b) => b && thin.includes(b)).length, cov.filter((c) => c && thin.includes(c)).length, boundary,
-  ["SPEC BLOCK", "REPO CARD", cx.SUPPLY_DECLARE_SENTENCE, cx.PROOF_SCRIPT_LINE, rm.SETUP_FIRST_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, cx.BARE_BOUNDARY].every((k) => once(full, k)),
+  ["SPEC BLOCK", "REPO CARD", cx.SUPPLY_DECLARE_SENTENCE, cx.PROOF_SCRIPT_LINE, rm.SETUP_FIRST_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, cx.BARE_BOUNDARY, cx.LOKI_RUNS_ISSUE_TEXT].every((k) => once(full, k)),
   !fullNoCard.includes(rm.SETUP_FIRST_LINE) && fullNoCard.includes(cx.PROOF_SCRIPT_LINE), once(thinNoContract, cx.THIN_AUTHOR_EVIDENCE_LINE) && !thin.includes(cx.THIN_AUTHOR_EVIDENCE_LINE) && !thinNoContract.includes(cx.PROOF_SCRIPT_LINE),
   thin.split(/\s+/).length < (g.briefs["brief-thin.txt"]()).split(/\s+/).length + 120].join(" "));
 ' 2>&1)"
 [ "$TB4" = "true true 0 0 true true true true true" ] \
-    && ok "BARE-BRIEF: the bare thin brief is exactly the task, the preflight facts and rules without the coaching tail, the contract under the bare lead, the repository card (RELEASE A), the boundary, the card line and the finish line, each once; none of the stage prefix, coaching rules, folds, plan lines, prove-by-running, proof-script or retrieved text is in it; the boundary carries all six sentences; the full route adds the spec, repository card, supply declaration, proof-script and setup-first lines and the evidence line" \
+    && ok "BARE-BRIEF: the bare thin brief is exactly the task, the preflight facts and rules without the coaching tail, the contract under the bare lead, the repository card (RELEASE A), the boundary, what Loki runs after the session (TOLD), the card line and the finish line, each once; none of the stage prefix, coaching rules, folds, plan lines, prove-by-running, proof-script or retrieved text is in it; the boundary carries all six sentences; the full route adds the spec, repository card, supply declaration, proof-script and setup-first lines and the evidence line" \
     || bad "BARE-BRIEF gave: $TB4"
 
 # RELEASE A ONE BRIEF: every Claude route carries the decisions made, the repository's REVIEW.md rules (read from the base commit, on the path to the known

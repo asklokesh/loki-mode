@@ -1,11 +1,11 @@
-# MCP capability list (the 43 tools of `server.json`)
+# MCP capability list (the 42 tools of `server.json`)
 
 The Loki MCP server is TypeScript: `loki-ts/src/mcp/`, started by `loki mcp` over stdio (or loopback HTTP with `--transport http`). The language-server
 proxy is a second server, `loki mcp lsp` (section at the end). `tests/min/mcp-server.sh` starts the server, lists its tools and checks that the list equals
 `server.json` (`_meta` publisher-provided `tools`), this table and the code registry (`loki-ts/src/mcp/registry.ts`). Add a tool in all four places or the
 test fails.
 
-Read-only column: offered by `loki mcp --read-only` (the 20 tools of the former allowlist; every other tool is absent there).
+Read-only column: offered by `loki mcp --read-only` (the 19 tools of the former allowlist; every other tool is absent there).
 
 | Tool | Group | Read-only | Backing | Port status |
 |---|---|---|---|---|
@@ -28,7 +28,6 @@ Read-only column: offered by `loki mcp --read-only` (the 20 tools of the former 
 | loki_agent_metrics | project | yes | .loki/metrics/efficiency and token-economics.json | kept, token_economics has no writer |
 | loki_checkpoint_restore | project | no | .loki/state/checkpoints (runner/checkpoint.ts) | kept |
 | loki_quality_report | project | yes | .loki/state/quality-gates.json, council-results.json, metrics/coverage.json | kept, council has no writer |
-| loki_get_doc_coverage | project | yes | .loki/docs/docs-manifest.json (no Loki command writes it since `loki docs` was removed) | kept |
 | loki_v10_run | run | no | bin/loki | kept |
 | loki_v10_status | run | yes | .loki/runs/<id>/events.jsonl | kept |
 | loki_v10_verify | run | no | bin/loki verify | kept |
@@ -55,7 +54,7 @@ Read-only column: offered by `loki mcp --read-only` (the 20 tools of the former 
 
 ## Where the backing is gone or outside Loki (for the lead to decide)
 
-These tools are ported, so the count stays 43, but what stands behind them is thin. Each line names the command that shows it.
+These tools are ported, so the count stays 42, but what stands behind them is thin. Each line names the command that shows it.
 
 1. `loki_task_queue_list`, `loki_task_queue_add`, `loki_task_queue_update` and the `loki://queue/pending` resource read and write `.loki/state/task-queue.json`.
    `grep -rIl "task-queue.json" loki-ts/src autonomy packages/control-plane/src tools scripts providers` finds only these tools (`loki-ts/src/mcp/tools_project.ts`):
@@ -68,6 +67,8 @@ These tools are ported, so the count stays 43, but what stands behind them is th
    They cannot be proven without that container. PLAN-FINAL section 5 keeps the vector path "only if test D shows it wins".
 6. `loki_memory_redact` needs a real API key and a managed-memory store; it is tested with a stand-in client only.
 7. `loki_magic_generate`, `loki_magic_update` and `loki_magic_debate` run `loki magic`, a bash command on the Python `magic/` package (class HIDE, "Legacy UI generator" in the registry). `loki_magic_tokens_extract`, `_list`, `_get` and `_stats` are TypeScript and need no Python.
+
+Removed: `loki_get_doc_coverage`. It read `.loki/docs/docs-manifest.json`, which no Loki command writes.
 
 ## Where the TypeScript tool differs from the Python one
 

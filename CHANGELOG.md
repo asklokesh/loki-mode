@@ -5,6 +5,35 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.69.1 - Finished work says it is finished
+
+### Fixed
+- **Work that is already merged ends at once.** When a merged pull request did everything you asked and only a check could not run, `loki start` answers in seconds, without a model, and names that check and its command. It used to build again and could end NOT PROVEN with nothing changed.
+- **What an earlier pull request left unrun is no longer counted as something you asked for.** Your own lines decide.
+- **A run that changes nothing is not asked for a fresh install,** and it says why there is no pull request.
+- **One story for each piece of work in the Hub.** The page shows the pull request that was merged, what a later look found, and at most one next step. A button is there only when it can work.
+- **Refusals are plain sentences.** What the command printed is folded under them.
+- Side by side in a change shows both columns at the normal size.
+- The incident card says its cause as one plain sentence.
+
+## v13.69.0 - Roads that stopped halfway are finished
+
+### New
+- **A signal finds its repository:** a signal sent to the Hub can name its repository, or the service it is about. When the service has the name of one connected repository, the signal lands there and can become an incident. The answer says how many signals could not be placed and what to send.
+- **A take-back by a person is told too:** the channels you chose hear of a change taken back from production also when a person took it back, with that person's name.
+
+### Changed: please read
+- The MCP tool `loki_get_doc_coverage` is gone. It read a file that no Loki command has written since `loki docs` was removed. The server has 42 tools.
+- `tools/cost-attribute.py` and `tools/run-replay.py` left the package. Nothing in Loki called them.
+
+### Fixed
+- Two requests that made a job with the same name at the same moment could overwrite each other. Now one makes the job and the other is told the name is taken.
+- The first answer of Needs you after a start waited behind git commands run one after another. What they read is kept until the repository changes.
+- A signal with no repository was taken and could never become an incident, and nothing said so.
+
+### Removed
+- `loki_get_doc_coverage`, `tools/cost-attribute.py`, `tools/run-replay.py`.
+
 ## v13.68.0 - What happens in production comes back as one incident and ends in a fix
 
 ### New
@@ -488,7 +517,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A change that was rolled back with no revert commit proposes no case.
 - The form says which tests were unsteady in the newest measurement, not how often over time.
 - A host that Loki refused in a run can still be allowed only with `LOKI_SANDBOX_ALLOW_HOSTS`.
-- A goal that names a number is not yet a measured line.
 
 ## v13.50.0 - A long wait no longer makes a session pay for its whole context again and again
 

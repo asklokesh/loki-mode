@@ -326,6 +326,9 @@ export function nextAction(o: { canPublish: boolean; canFix: boolean; findings: 
  *  files: the changed files counted, or 1 when the change was not measured (an unmeasured change is not called empty). */
 export const publishable = (label: string | null | undefined, files: number): boolean => files > 0 && ["VERIFIED", "TESTED", "NOT PROVEN"].includes(String(label ?? "").toUpperCase().replace(/_/g, " "));
 
+/** Whether a finished run found any of its lines met or unmet; with none, "0 of 5 proven" would read as five that failed. */
+export const measuredAny = (lines: readonly { status: string }[]): boolean => lines.some((l) => l.status === "met" || l.status === "unmet");
+export const NOT_BY_LINE = "Not checked line by line";
 /** "17 of 17 promises proven": promises are the acceptance lines only, never the information lines. */
 export const promisedText = (proven: number, total: number): string => (total === 0 ? "No promise list" : `${proven} of ${total} promise${total === 1 ? "" : "s"} proven`);
 
@@ -553,7 +556,7 @@ export const continuesLine = (c: Continues): string =>
 
 /** A finished run's Result: what is done, then what is left only when something is. */
 export function resultSay(l: { done: string; left: string }): string {
-  const up = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1), done = up(l.done.trim()), left = l.left.trim();
+  const up = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1), when = (t: string): string => t.replace(/\b\d{4}-\d\d-\d\dT[\d:.]+Z/g, (s) => ago(s)), done = when(up(l.done.trim())), left = when(l.left.trim());
   if (!left || left.toLowerCase() === "nothing") return done;
   return done ? `${done.replace(/\.$/, "")}. Left: ${left}` : `Left: ${left}`;
 }

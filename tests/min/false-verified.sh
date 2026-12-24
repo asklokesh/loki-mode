@@ -738,6 +738,9 @@ fv_unit() {
     LOKI_CONTROL=0 bun "$ROOT/tests/min/fixtures/checker-rules.ts" "$ROOT" "$T" > "$T/rules.out" 2>&1 || true
     while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) fv_fail "${l#  FAIL: }" ;; esac; done < "$T/rules.out"
     grep -qx RULES-DONE "$T/rules.out" || fv_fail "the unit rows did not finish: $(tail -3 "$T/rules.out" | tr '\n' ' ' | cut -c1-300)"
+    LOKI_CONTROL=0 bun "$ROOT/tests/min/fixtures/gauge.ts" "$ROOT" "$T" > "$T/gauge.out" 2>&1 || true
+    while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) fv_fail "${l#  FAIL: }" ;; esac; done < "$T/gauge.out"
+    grep -qx GAUGE-DONE "$T/gauge.out" || fv_fail "the gauge rows did not finish: $(tail -3 "$T/gauge.out" | tr '\n' ' ' | cut -c1-300)"
 }
 fv_go fv_unit
 # Label version 2 (#935 to #938), measured beside version 1: a test that passes regardless, a change written for one example, and flaky tests, each through the

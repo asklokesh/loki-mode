@@ -1,7 +1,7 @@
 // The branch part of a piece of work: whether the branch merges into its target (the run's merge field) and the pull request's state (GET /v1/pr-state, which
 // records only open, merged or closed). Also the delivery part (the pull request, or why none was opened) and the live previews. Each draws nothing it was not told.
 import { useEffect, useState } from "react";
-import type { Delivery, MergeState, Preview, PrStateEntry } from "../api";
+import type { Delivery, DeliverySay, MergeState, Preview, PrStateEntry } from "../api";
 import { ago, hostOf, notOpenedPlain, PUSH_FAILED, safeHttpsHref } from "../lib/model";
 import { prNumber, shortSha } from "../lib/detail";
 import { Button, CopyButton, TextField } from "./Controls";
@@ -33,7 +33,7 @@ function MergeRow({ m }: { m: MergeState }) {
 /** The Hub updates a pull request on github.com only. Its state is read on other hosts too, and each sentence names the host from the link. */
 const onGitHub = (url: string): boolean => hostOf(safeHttpsHref(url) ?? "") === "github.com";
 function PrRow({ url, draft, state, checking }: { url: string; draft: boolean | null; state: PrStateEntry | null; checking: boolean }) {
-  const safe = safeHttpsHref(url), num = prNumber(url), name = `${draft ? "draft " : ""}pull request${num ? ` #${num}` : ""}`;
+  const safe = safeHttpsHref(url), num = prNumber(url), over = state?.state === "merged" || state?.state === "closed", name = `${draft && !over ? "draft " : ""}pull request${num ? ` #${num}` : ""}`;
   const link = safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{name} on {hostOf(safe)}</a> : <span>{name}</span>;
   const at = safe && !onGitHub(url) ? hostOf(safe) : null;
   if (!state) return <Fact aside={link}>{checking ? `Reading this pull request's state from ${at ?? "GitHub"}.` : at ? `Loki has not read this pull request on ${at}. It is read when this Hub's machine has a checkout of the repository and a key for that host.` : "Loki has not read this pull request's state from GitHub yet."}</Fact>;
@@ -60,25 +60,25 @@ export interface PublishAction { can: boolean; whyNot: string | null; busy: bool
 
 /** Delivery, at the top of a finished run on every tab: the pull request as a link with its state, or, when none was opened, that it was not, why
  *  (the run's own words beside the plain sentence), the branch and commit the work is on, the command that publishes it, and Open the pull request. */
-export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, head, publish, gone, primary, changeId }: {
-  prUrl: string | null; prDraft: boolean | null; prState: PrStateEntry | null; checking: boolean; delivery: Delivery | null | undefined; head: string | null; publish: PublishAction; /** the work of this run is not on this Hub's computer any more */ gone: boolean; primary: boolean; /** the piece of work, whose pull request can be brought up to date from here */ changeId: string | null;
+export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, say, head, publish, gone, primary, changeId }: {
+  prUrl: string | null; prDraft: boolean | null; prState: PrStateEntry | null; checking: boolean; delivery: Delivery | null | undefined; /** the server's one answer on how this work was delivered; absent on an older server */ say?: DeliverySay; head: string | null; publish: PublishAction; /** the work of this run is not on this Hub's computer any more */ gone: boolean; primary: boolean; /** the piece of work, whose pull request can be brought up to date from here */ changeId: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const said = publish.msg ? <Note tone={publish.msg.bad ? "bad" : "ok"}>{publish.msg.t}</Note> : null;
   if (prUrl) return <section className="lk-sect" aria-label="Pull request"><h2>Pull request</h2><PrRow url={prUrl} draft={prDraft} state={prState} checking={checking} />{changeId && onGitHub(prUrl) && prState?.state !== "merged" && prState?.state !== "closed" ? <UpdateOnMain changeId={changeId} /> : null}{said}</section>;
+  if (say && (say.state === "unchanged" || say.state === "unknown") && !publish.can) return <section className="lk-sect" aria-label="Pull request"><h2>Pull request</h2><Fact>{say.say}</Fact></section>;
   const why = delivery?.not_opened ?? null, plain = notOpenedPlain(why);
   // The generic reason says little on its own, so the run's own line is shown open beside it.
   const generic = plain === PUSH_FAILED;
   return (
     <section className="lk-sect" aria-label="Pull request">
       <h2>Pull request</h2>
-      <Fact><b>No pull request was opened.</b> {why ? plain : "The run did not say why."}</Fact>
+      <Fact><b>No pull request was opened.</b> {why ? plain : publish.whyNot ?? "The run did not say why."}</Fact>
       <p className="lk-text lk-f2">{delivery?.branch ? <>Branch <span className="lk-mono">{delivery.branch}</span>{head ? <> at commit <span className="lk-mono">{shortSha(head)}</span></> : null}{gone ? "." : ", in this machine's checkout."}</> : "The run did not record its branch."}</p>
       {why ? <details open={generic || open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}><summary className="lk-tap">What the run recorded</summary><pre className="lk-code">{why}</pre></details> : null}
-      <div><Button kind={primary ? "main" : "quiet"} disabled={!publish.can} busy={publish.busy} reason={publish.whyNot ?? undefined} onClick={publish.onPublish}>{publish.busy ? "Opening the pull request" : "Open the pull request"}</Button></div>
-      {!publish.can && publish.whyNot ? <p className="lk-f3 lk-xs">{publish.whyNot}</p> : null}
+      {publish.can ? <div><Button kind={primary ? "main" : "quiet"} busy={publish.busy} onClick={publish.onPublish}>{publish.busy ? "Opening the pull request" : "Open the pull request"}</Button></div> : why && publish.whyNot ? <p className="lk-f2">{publish.whyNot}</p> : null}
       {said}
-      {delivery?.publish_command && !gone ? <details><summary className="lk-tap">Or from a terminal in the repository</summary><Command cmd={delivery.publish_command} /></details> : null}
+      {delivery?.publish_command && !gone && (say ? say.can_open : true) ? <details><summary className="lk-tap">Or from a terminal in the repository</summary><Command cmd={delivery.publish_command} /></details> : null}
     </section>
   );
 }

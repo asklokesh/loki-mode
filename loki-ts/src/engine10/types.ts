@@ -401,6 +401,9 @@ export interface Receipt {
   could_not_run?: string[];
   /** OWN-PROOF (G3): Loki's run of the kept proof script in a copy of the checkout with the change's non-test files put back to the base commit. */
   own_proof?: { ok: boolean; steps: string[]; seconds: number; checks_control: number; checks_without: number; built?: true; why?: string; by_item?: Record<string, { change: number; before: number }>; before?: { step: string; lines: string[] }[] };
+  /** GAUGE: one entry per number the task asks for. Both left out when no line names a number, so other receipts keep their hash. */
+  gauges?: { n: number; line: string; name: string; command: string; unit: string; asked: string; before: { mid: number; spread: number; runs: number } | null; after: { mid: number; spread: number; runs: number } | null; verdict: import("../util/gauge.ts").GaugeVerdict; said: string }[];
+  gauges_worse?: string[];
   /** The record of the last rule (util/label_gate.ts): the checks the label rests on, or for a label built from parts the record of each part. A reader judges it again. */
   proof?: import("../util/label_gate.ts").ProofBlock;
   seal_steps?: { step: string; seconds: number; reused?: true }[];
