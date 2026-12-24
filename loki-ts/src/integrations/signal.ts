@@ -13,6 +13,8 @@ export interface Signal {
   key?: string;
   /** The commit or version the sender says was running. */
   release?: string;
+  /** The sender's name for the service the signal is about; it only helps find the repository. */
+  service?: string;
   /** Missing means firing. */
   state?: "firing" | "resolved";
   measure?: SignalMeasure;
@@ -56,6 +58,9 @@ function toSignal(o: Record<string, unknown>, now: string): Signal | null {
   if (kind === "error" || kind === "alert" || kind === "slow" || kind === "complaint") s.kind = kind;
   if (key) s.key = key;
   if (release) s.release = release;
+  const repo = str(o["repo"]), service = str(o["service"]);
+  if (repo) s.repo = repo;
+  if (service) s.service = service;
   if (state === "firing" || state === "resolved") s.state = state;
   const name = str(o["measure_name"]), raw = o["measure_value"];
   const value = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : NaN;
@@ -69,7 +74,7 @@ export function readSignals(body: string, contentType: string): Signal[] | { err
   if (contentType.toLowerCase().includes("csv")) {
     const [head, ...rows] = csvRows(body);
     const cols = (head ?? []).map((h) => h.trim().toLowerCase());
-    if (!["id", "source", "text"].every((c) => cols.includes(c))) return { error: "CSV needs a header with id, source and text; customer, count, at, kind, key, release, state, measure_name, measure_value and measure_unit are optional" };
+    if (!["id", "source", "text"].every((c) => cols.includes(c))) return { error: "CSV needs a header with id, source and text; customer, count, at, kind, key, release, state, repo, service, measure_name, measure_value and measure_unit are optional" };
     raw = rows.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i] ?? ""])));
   } else {
     let v: unknown;
@@ -193,6 +198,7 @@ SOURCES["otlp"] = {
           const s: Signal = { id: idOf(service, time, str(r["traceId"]), str(r["spanId"]), text), source: "otlp", customer: null, text, count: 1, at: nanoTime(time, now), kind: "error" };
           const key = `${service} ${attribute(r["attributes"], "exception.type")}`.trim();
           if (key) s.key = key;
+          if (service) s.service = service;
           if (release) s.release = release;
           out.push(s);
         }

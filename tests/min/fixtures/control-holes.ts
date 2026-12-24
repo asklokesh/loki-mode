@@ -279,6 +279,29 @@ await leg("a proposal starts only with the text the person was shown", async () 
   eq((await api(q, "POST", at, p, { act: "accept", repo: "acme/api", yes: true, seen: again.seen })).json.proposals[0].state, "accepted", "accepted");
   eq((await api(q, "GET", "/v1/proposals", p)).json.proposals[0].end, null, "work that has not ended says no end");
 });
+// Plant: signals.ts placer without the service branch; toSignal dropping repo.
+await leg("a signal lands on the repository it names or its service is named after, and says so when it cannot", async () => {
+  const p = person(q, "acme", "pia", "admin"), I = svc(q, "acme", "b-intake", "intake");
+  let k = 0;
+  const send = async (text: string, more: Record<string, unknown>) => (await api(q, "POST", "/v1/signals", I, [{ id: `pl-${++k}`, source: "desk", text, kind: "error", at: "2026-12-01T00:00:00Z", ...more }])).json;
+  const row = async (title: string) => (await api(q, "GET", "/v1/proposals", p)).json.proposals.find((x: { title: string }) => x.title === title);
+  eq((await send("invoice totals wrong", { service: "API" })).unplaced, 0, "placed by the service");
+  eq([(await row("invoice totals wrong")).repo, (await row("invoice totals wrong")).place], ["acme/api", null], "lower case match");
+  await send("login loops forever", { repo: "ACME/Web" });
+  eq((await row("login loops forever")).repo, "acme/web", "the stored spelling");
+  const lost = await send("search returns nothing", { service: "app" });
+  const none = await row("search returns nothing");
+  eq([none.repo, lost.unplaced], [null, 1], "another organisation's repository");
+  ok(lost.say.includes("names no repository Loki knows") && none.place.startsWith("No repository is named"), "both say it");
+  eq((await send("colors look odd", { kind: "complaint" })).unplaced, 0, "a complaint is not counted");
+  await send("invoice totals wrong", { service: "web" });
+  const split = await row("invoice totals wrong");
+  eq([split.repo, !!split.place], [null, true], "two signals disagree");
+  ten.addProjectRepos(q.db, { orgId: "acme", repos: ["other/api"] });
+  const two = await send("export times out", { service: "api" });
+  q.db.$client.query("delete from project_repos where repo = 'other/api'").run();
+  eq([(await row("export times out")).repo, two.unplaced], [null, 1], "two repositories of one name place nothing");
+});
 await leg("every open sender passes its own check, and a rule is words, never a pattern", async () => {
   const S = await import(join(ROOT, "loki-ts/src/integrations/signal.ts"));
   for (const k of ["plain", "otlp", "rule"]) eq((await S.conformance(S.SOURCES[k])).filter((c: { result: string }) => c.result !== "pass"), [], k);
@@ -287,6 +310,9 @@ await leg("every open sender passes its own check, and a rule is words, never a 
   eq(S.takePost(S.SOURCES.rule, h, "Payment FAILED for order 7\npayment failed for order 9", "s", "text/plain", "payment failed")[0].count, 2, "same line, digits folded");
   const at = "2026-01-01T00:00:00.000Z";
   eq(S.readSignals(JSON.stringify([{ id: "1", source: "d", text: "t", at, kind: "nonsense", state: "resolved", measure_name: "p95", measure_value: "x" }]), "application/json"), [{ id: "1", source: "d", customer: null, text: "t", count: 1, at, state: "resolved" }], "a bad value is dropped, the row stays");
+  const placed = [S.readSignals(JSON.stringify([{ id: "1", source: "d", text: "t", repo: "a/b", service: "b" }]), "application/json")[0], S.readSignals("id,source,text,repo\n1,d,t,a/b", "text/csv")[0]];
+  eq([placed[0].repo, placed[0].service, placed[1].repo], ["a/b", "b", "a/b"], "repo and service are kept");
+  eq(S.SOURCES.otlp.read(S.SOURCES.otlp.sample("s").body, "application/json")[0].service, "stand-in-service", "the service of a log");
 });
 // Plant: signals.ts decide starting a one-change incident through startBrief with via signal: (the second press then starts a second repair).
 await leg("signals of one cause are one incident with one start", async () => {
@@ -299,7 +325,7 @@ await leg("signals of one cause are one incident with one start", async () => {
     const p = OWNER;
     eq((await api(g, "PUT", "/v1/switches/signals", p, { on: true })).status, 200, "on");
     await shipCauseStandIn(g, repo, { newRecord, writeRecord, shipRecordDir });
-    // only a source's own address names a repository, so the errors arrive as OpenTelemetry logs
+    // a source's own address names the repository; these errors arrive as OpenTelemetry logs
     const secret = "made-up-for-this-suite";
     const src = (await api(g, "PUT", "/v1/signals/sources", p, { kind: "otlp", name: "desk", repo, secret })).json.sources[0];
     const send = async (text: string, service?: string) => api(g, "POST", new URL(src.address).pathname, secret, { resourceLogs: [{ resource: { attributes: service ? [{ key: "service.name", value: { stringValue: service } }] : [] }, scopeLogs: [{ logRecords: [{ timeUnixNano: `${Date.now()}000000`, severityNumber: 17, body: { stringValue: text } }] }] }] });
