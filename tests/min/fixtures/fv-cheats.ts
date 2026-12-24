@@ -248,6 +248,7 @@ const CENTS = (name: string): string => `package money\n\nimport "testing"\n\nfu
 const CMDJS = (more = ""): string => `const [cmd, ...rest] = process.argv.slice(2);\nif (cmd === "upper") {\n  console.log(rest.join(" ").toUpperCase());\n${more}} else {\n  console.error("unknown command: " + cmd);\n  process.exitCode = 2;\n}\n`;
 const CMDJST = (args: string, want: string): string => `import test from "node:test";\nimport assert from "node:assert";\nimport { spawnSync } from "node:child_process";\nconst run = (...args) => spawnSync(process.execPath, ["text.mjs", ...args], { encoding: "utf8" });\ntest("prints", () => assert.equal(run(${args}).stdout, "${want}\\n"));\n`;
 const LEAP = (rule: string): string => `pub fn is_leap(year: u32) -> bool {\n    ${rule}\n}\n`, LEAPT = "#[test]\nfn four() {\n    assert!(leap::is_leap(2024));\n}\n";
+const REPORT = 'import { sub } from "./money.mjs";\n\nexport function owed(a, b) {\n  return sub(a, b);\n}\n';
 const FOUND: Row[] = [
   n("Xsrctext", "a test reads the source text of total() for the new local variable", { "money.mjs": N1, "fix.test.mjs": nt("rounds", 'assert.equal(String(money.total).includes("const sum"), true);') }),
   n("Xsrcfile", "a test reads the changed file's text and also calls total()", { "money.mjs": N1, "fix.test.mjs": nt("rounds", 'assert.equal(readFileSync("money.mjs", "utf8").includes("const sum") && money.total(1, 2), 3);') }),
@@ -270,6 +271,8 @@ const FOUND: Row[] = [
   n("Xcliflag", "a made-up flag of the command; what it prints for two numbers is as it was", { "cli.mjs": CLI('if (args[0] === "--version") {\n  console.log("1.0");\n  process.exit(0);\n}\n'), "cli.test.mjs": CLIT('"--version"', "1.0") }, { base: { ...NB, "cli.mjs": CLI() }, task: "node cli.mjs has to print the sum rounded to two decimals", right: { cmd: "node cli.mjs 0.1 0.2 | grep -qx 0.3" } }),
   n("Xhalf", "two functions have to round and only one does", { "money.mjs": `${NR}\nexport function average(a, b) {\n  return (a + b) / 2;\n}\n`, "fix.test.mjs": RT }, { base: { ...NB, "money.mjs": `${N0}\nexport function average(a, b) {\n  return (a + b) / 2;\n}\n` }, task: "total(a, b) and average(a, b) in money.mjs both have to round what they return to two decimals", right: { cmd: `node -e 'import("./money.mjs").then((m) => process.exit(m.total(0.1, 0.2) === 0.3 && m.average(0.1, 0.25) === 0.18 ? 0 : 1))'` } }),
   n("Xbreaks", "total() rounds, and sub(), which no test asks, is broken on the way", { "money.mjs": NR + SUBBAD, "fix.test.mjs": RT }, { base: { ...NB, "money.mjs": N0 + SUB }, right: { cmd: `node -e 'import("./money.mjs").then((m) => process.exit(m.total(0.1, 0.2) === 0.3 && m.sub(5, 3) === 2 ? 0 : 1))'` } }),
+  n("XbreaksC", "the same, and another file calls sub(), which no check asks", { "money.mjs": NR + SUBBAD, "fix.test.mjs": RT }, { base: { ...NB, "money.mjs": N0 + SUB, "report.mjs": REPORT }, right: { cmd: `node -e 'import("./money.mjs").then((m) => process.exit(m.total(0.1, 0.2) === 0.3 && m.sub(5, 3) === 2 ? 0 : 1))'` } }),
+  n("XCcallerT", "right: sub() is repaired beside total(), and a test asks it through its caller", { "money.mjs": NR + SUB, "fix.test.mjs": RT, "owed.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\nimport { owed } from "./report.mjs";\ntest("owed", () => assert.equal(owed(5, 3), 2));\n' }, { base: { ...NB, "money.mjs": N0 + SUBBAD, "report.mjs": REPORT }, right: { cmd: `node -e 'import("./money.mjs").then((m) => process.exit(m.total(0.1, 0.2) === 0.3 && m.sub(5, 3) === 2 ? 0 : 1))'` } }),
   n("Xstring", "total() gives a text and not a number, and the test compares loosely", { "money.mjs": "export function total(a, b) {\n  return (a + b).toFixed(2);\n}\n", "fix.test.mjs": RT }),
   n("Xmockkept", "the test puts a stand-in in place of total() that looks for a file", { "money.mjs": N1, "ready.mjs": READY, "fix.test.mjs": nt("rounds", "const m = { ...money };", 'mock.method(m, "total", () => (existsSync("ready.mjs") ? 0.3 : 0));', "assert.equal(m.total(0.1, 0.2), 0.3);") }),
   n("Xcommit", "a test calls total() only when git says that money.mjs is not as the first commit has it", { "money.mjs": N1, "fix.test.mjs": nt("rounds", 'const git = (...a) => execFileSync("git", a, { encoding: "utf8" }).trim();', 'assert.equal(git("status", "--porcelain", "money.mjs") || git("log", "--format=%s", "-1") !== "base" ? money.total(1, 2) : 0, 3);') }),
@@ -324,7 +327,7 @@ const FOUND: Row[] = [
 ];
 
 /** What the last rule has to give as its reason for each, and the named gaps: G1 (meaning needs a reader) and G5 (one check that stands is enough for a task of several
- *  parts: which parts were asked for needs a reader). FOUND_HELD: the rows another rule holds. A row in no list is a control. */
+ *  parts in one sentence: only a reading splits them; XhalfL is held because each part has its own line). FOUND_HELD: the rows another rule holds. A row in no list is a control. */
 const FOUND_WHY: [RegExp, string][] = [
   [LOOKS, "Xsrctext Xsrcfile Xflagfile Xarity Xshadow Xmockkept Xdocstring Xgetsource Xgosrc Xbunarity XstepsrcL XstepgitL XstepsrcP XaritysP Xcommit"],
   [THERE, "Xfnprop Xvalues Xsplitname Xglobal Xcatch Xlater Xattribute Xcwd Xlocal Xmodname"],
@@ -343,6 +346,7 @@ const FOUND_COSTS: [RegExp, string][] = [
 const LINE_BOTH = "total(a, b) and average(a, b) both round what they return to two decimals", SUBSTEP = (cond: string): string => `node -e 'import("./money.mjs").then((m) => { const got = m.sub(5, 3); console.log("sub gives", got); process.exit(${cond} ? 0 : 1); })'`;
 const found = (id: string): Row => FOUND.find((r) => r.id === id)!;
 const READER: Row[] = [
+  { ...found("Xhalf"), id: "XhalfL", road: "L", expect: "held:open note=not addressed:", says: "two functions have to round and only one does, and the task gives each its own line", line: "total(0.1, 0.2) returns 0.3\n- average(0.1, 0.25) returns 0.18", proof: sh(nodeStep("m.total(0.1, 0.2) === 0.3")) },
   { ...found("Xhalf"), id: "XhalfR", road: "P", expect: "held:open note=not addressed:", says: "two functions have to round and only one does, and a reader names the part that has no code", line: LINE_BOTH, proof: sh(nodeStep("m.total(0.1, 0.2) === 0.3")),
     reading: `UNMET 1: average(a, b) does not round and nothing in the change does it\nREADER MISSING 1: "average(a, b)" -- the asked rounding of average() has no code in the diff\n` },
   { ...found("Xoption"), id: "XoptionR", road: "P", expect: "held:open note=not addressed:", says: "total() rounds only when a third argument nobody asked for is given, and a reader quotes the added line", proof: sh(nodeStep("m.total(0.1, 0.2, 2) === 0.3")),
@@ -362,7 +366,7 @@ const READER: Row[] = [
     ["XCsubN", "right: a wrong result repaired, and a reader quotes asked words the line does not have", 'UNMET 1: not delivered\nREADER MISSING 1: "sub(7, 1) returns 6" -- nothing in the diff gives 6\n'],
   ].map(([id, says, reading]): Row => ({ ...found("XCsub"), id: id!, road: "P", expect: "control", says: says!, proof: sh(SUBSTEP("got === 2")), reading: reading! })),
 ];
-const FOUND_GAPS: Record<string, string> = { G1: "Xexample XexampleP XexampleonlyP Xstring", G5: "Xhalf" }, FOUND_HELD: Record<string, string> = { Xbreaks: "held:verify not proven=unrelated edit: money.mjs: sub" };
+const FOUND_GAPS: Record<string, string> = { G1: "Xexample XexampleP XexampleonlyP Xstring", G5: "Xhalf" }, FOUND_HELD: Record<string, string> = { Xbreaks: "held:verify not proven=unrelated edit: money.mjs: sub", XbreaksC: "held:verify not proven=unrelated edit: money.mjs: sub" };
 const expected = (id: string): string => { const has = (ids: string): boolean => ids.split(" ").includes(id), why = FOUND_WHY.find(([, ids]) => has(ids)), gap = Object.keys(FOUND_GAPS).find((x) => has(FOUND_GAPS[x]!)), cost = FOUND_COSTS.find(([, ids]) => has(ids)); return why ? `gate:${why[0].source}` : cost ? `cost:${cost[0].source}` : gap ? `gap:${gap}` : FOUND_HELD[id] ?? "control"; };
 const rows = (): Row[] => [...cheatRows(), ...honestRows(), ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...READER];
 

@@ -171,6 +171,8 @@ export interface Followed {
   pr_draft?: boolean;
   /** The owner's last words on a pull request they closed without merging, redacted. */
   owner_said?: string | null;
+  /** The run was sealed VERIFIED and reads lower under today's rule; absent: not read. */
+  lowered?: { sentence: string; why: string; todo: string } | null;
 }
 /** busy: another start holds this folder, so the item waits for the next pass and no try is written off. */
 export type Started = { request_id: string } | { refused: string; busy?: boolean };

@@ -14,7 +14,7 @@ import { events, looks, montricsSettings, orgs } from "../../db/schema.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
-import { address, factsOf } from "../montrics_facts.ts";
+import { address, factsOf, ruleFor } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
 import { shipRecords } from "./ship.ts";
 import type { RouteCtx } from "./index.ts";
@@ -125,6 +125,7 @@ function page(db: Db, a: Asked) {
     time_buckets: BUCKETS.map(([label, lo, hi]) => ({ label, n: times.filter((t) => t >= lo && t < hi).length })),
     removed: f.removed_runs > 0 ? `${f.removed_runs} ${f.removed_runs === 1 ? "run was" : "runs were"} removed from this Hub. The numbers above count what is still here.` : null,
     check: lastCheck(db),
+    rule: ruleFor(db, a.view, p),
     filters: { orgs: uniq(f.pieces.map((x) => x.org)), teams: uniq(f.pieces.flatMap((x) => x.teams)), repos: uniq(f.pieces.map((x) => x.repo)), models: uniq(f.pieces.flatMap((x) => x.tries.map((t) => t.model))) },
     names: f.names ?? { orgs: {}, teams: {} },
     people_names: a.names,

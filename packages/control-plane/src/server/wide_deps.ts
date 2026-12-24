@@ -31,7 +31,7 @@ import { BATCH, runSource, sourceId } from "../shipper/ship.ts";
 import { actorStore, HUB_SERVICE, actorLabel } from "./actor.ts";
 import { audit } from "./audit.ts";
 import { ingest } from "./ingest.ts";
-import { effectiveVerdict } from "./integrity.ts";
+import { readResult } from "./integrity.ts";
 import { diffStatFor } from "./diffstat.ts";
 import { knownToKnowledge, listedRepos, prSoon, rememberRepo, runFolderOf } from "./repos.ts";
 import { resultLines } from "./result_lines.ts";
@@ -306,7 +306,8 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
         return { ...none, ended: true, waits: over.why ?? "Loki ended before a run began." };
       }
       const base = { source_id: row.sourceId, run_id: row.runId };
-      const word = row.verdict === null ? null : effectiveVerdict({ verdict: row.verdict, tampered: row.tampered === 1, attested: row.attested === 1, sig_checked: row.sigChecked === 1 });
+      const read = row.verdict === null ? null : readResult({ verdict: row.verdict, tampered: row.tampered === 1, attested: row.attested === 1, sig_checked: row.sigChecked === 1, reread: row.reread });
+      const word = read?.word ?? null;
       if (row.endedAt && word !== null && /^SPEC[_ ]CONFLICT\b/.test(word)) return { ...none, ...base, waits: "Loki has one question for you." };
       if (!row.endedAt) {
         const k = `${row.sourceId}/${row.runId}`, why = pausedNow().get(k);
@@ -323,7 +324,7 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       const seen = row.prUrl ? prNow()[row.prUrl] : undefined;
       const state = seen && (seen.state === "open" || seen.state === "merged" || seen.state === "closed") ? seen.state : null;
       const left = isGoodLabel(word) ? null : resultLines(ctx.db, row.sourceId, row.runId), why = left ? cut(left.left_items[0]?.what ?? left.left) : null;
-      return { ended: true, ...base, label: word, pr_url: row.prUrl, pr_state: state, cost_usd: row.costUsd, waits: null, why: why || null,
+      return { ended: true, ...base, label: word, lowered: read?.lowered ?? null, pr_url: row.prUrl, pr_state: state, cost_usd: row.costUsd, waits: null, why: why || null,
         ...(state === "open" && typeof seen?.draft === "boolean" ? { pr_draft: seen.draft } : {}), ...(state === "closed" && t.pr_state !== "closed" && row.prUrl ? { owner_said: await closedWords(row.prUrl, process.env, item.folder) } : {}) };
     },
     async stop(rec, item, t) {

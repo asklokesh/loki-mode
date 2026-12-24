@@ -16,7 +16,8 @@ import { covers, within, type View } from "../db/company.ts";
 import type { Db } from "../db/migrate.ts";
 import { tenantOf } from "../db/tenancy.ts";
 import { changes, events, localRepos, orgs, runs, scorecards, teamRepos, teams } from "../db/schema.ts";
-import { effectiveVerdict } from "./integrity.ts";
+import { readResult } from "./integrity.ts";
+import { ruleOf, type Rule } from "./routes/stats.ts";
 import { titleOf } from "./runs.ts";
 import { goalOfChange, type GoalView } from "./routes/programs.ts";
 import { goalWaits, groupOf, hiddenRun, outcomeRows, pausedRuns, pausedSay, prReads, retriedRuns, standReader } from "./routes/work.ts";
@@ -136,7 +137,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
       url, state: state === "merged" || state === "open" || state === "closed" ? state : null, merged_at: seen?.merged_at ?? null,
       reverted: outcome.get(url)?.reverted ?? null, stayed: state === "merged" ? outcome.get(url)?.stayed ?? null : null, edited: outcome.get(url)?.edited ?? null, checked_at: seen?.checked_at ?? null,
     } : null;
-    const verdict = (r: Run): string => String(effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }) ?? "UNKNOWN");
+    const verdict = (r: Run): string => String(readResult({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1, reread: r.reread }).word ?? "UNKNOWN");
     const sayOutcome = outcomes.get(keyOf(latest)) ?? null;
     const delivered = pr?.state === "merged", openPr = pr?.state === "open";
     const tries: Try[] = list.map((r, i) => {
@@ -222,6 +223,12 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     now: iso(now), pieces, deploys, delivered, ship_records: ships.length, read_at: { runs: lastRun || iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
     late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removed.n, names,
   };
+}
+
+/** The rule line of the page: the caller's runs that ended in the period, or all of them when none is given. */
+export function ruleFor(db: Db, view: View | undefined, period?: { from: string; to: string }): Rule {
+  const rows = db.select().from(runs).where(view ? within(view, runs.orgId, runs.originRepo) : undefined).all();
+  return ruleOf(db, period ? rows.filter((r) => r.endedAt !== null && r.endedAt >= period.from && r.endedAt < period.to) : rows);
 }
 
 const cache = new WeakMap<object, Map<string, { at: number; facts: Facts }>>();

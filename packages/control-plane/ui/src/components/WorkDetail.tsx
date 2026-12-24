@@ -429,7 +429,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     ["Branch", d?.delivery?.branch ? <span className="lk-line"><span className="lk-mono lk-long">{d.delivery.branch}</span><CopyButton text={d.delivery.branch} label="Copy the branch" small iconOnly /></span> : null],
     ["Issue", r.issue_ref],
     ["Pull request", prSafe ? <a className="lk-link" href={prSafe} target="_blank" rel="noopener noreferrer">{prNum ? `#${prNum}` : "Open"}{r.pr_state?.state ? ` ${r.pr_state.state}` : r.pr_draft ? " draft" : ""}</a> : null],
-    ["App", app ? <a className="lk-link" href={withQuery("#deploys", { q: app.name })}>{app.name}</a> : null],
+    ["App", app ? <a className="lk-link" href={withQuery("#deploys", { repo: app.name })}>{app.name}</a> : null],
     ["Asked by", work?.asked_by ?? r.actor ?? null],
     ["Started", r.started_at ? <Time at={r.started_at} /> : null],
     ["Updated", work?.updated_at ? <Time at={work.updated_at} /> : r.last_event_at ? <Time at={r.last_event_at} /> : null],
@@ -847,7 +847,7 @@ function ReceiptSection({ r, d }: { r: RunRow; d: RunDetail | null }) {
         {p ? <FactList items={[["Passed", `${p.proved} passed, ${p.failed} failed`], ["Time", `${durText(p.seconds)}, round ${p.round}`], ["Fix rounds", typeof fix === "number" ? (fix === 0 ? "none needed" : `${fix} to make the checks pass`) : "not recorded"]]} />
           : <p className="lk-f2">No proof result was recorded for this run.</p>}
       </Section>
-      {rc ? <Section title="Receipt card"><ReceiptCard source={r.source_id} run={r.run_id} /></Section> : null}
+      {rc ? <Section title="Receipt card"><ReceiptCard source={r.source_id} run={r.run_id} merged={r.pr_state?.state === "merged"} /></Section> : null}
       <Section title="For agents and auditors">
         {rc ? (
           <>
@@ -855,7 +855,7 @@ function ReceiptSection({ r, d }: { r: RunRow; d: RunDetail | null }) {
               {signedV && shownLabel && shownLabel.toUpperCase() !== signedV.toUpperCase() ? <>{shownLabel} is how the Hub reads it for you. </> : null}
               The label is a reading of the receipt; every gate reads the signed verdict, never the label.</p>
             <div className="lk-line">
-              <Button disabled={busy} onClick={() => void run(async () => verifySentence(await verifyReceipt(r.source_id, r.run_id)))}>Verify the signature</Button>
+              <Button disabled={busy} onClick={() => void run(async () => verifySentence(await verifyReceipt(r.source_id, r.run_id), r.pr_state?.state === "merged"))}>Verify the signature</Button>
               <Button disabled={busy} onClick={() => void run(async () => { await downloadReceipt(r.source_id, r.run_id); return null; })}>Download the receipt</Button>
             </div>
             <Say said={msg} />

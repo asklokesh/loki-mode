@@ -495,7 +495,7 @@ start_worktree_sandbox() {
     # Set environment
     export LOKI_SANDBOX_MODE=true
     export LOKI_SANDBOX_TYPE=worktree
-    export LOKI_NOTIFICATIONS=false
+    export LOKI_NOTIFY_DESKTOP=0
 
     log_info ""
     log_info "Commands (in another terminal):"
@@ -1743,7 +1743,7 @@ start_sandbox() {
     docker_args+=(
         "--env" "LOKI_PROVIDER=$provider"
         "--env" "LOKI_SANDBOX_MODE=true"
-        "--env" "LOKI_NOTIFICATIONS=false"
+        "--env" "LOKI_NOTIFY_DESKTOP=0"
         "--env" "LOKI_DASHBOARD=true"
         "--env" "LOKI_CONTROL_PUBLIC_URL=http://localhost:$API_PORT"
     )

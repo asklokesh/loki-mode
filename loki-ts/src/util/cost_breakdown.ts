@@ -55,7 +55,7 @@ export function savingsUsd(rows: { usd: unknown; tokens: Record<string, unknown>
 }
 
 /** #306: the components of the cached prefix. prefixParts hashes each one; prefixSha is the hash of all of them, so a change to ANY component moves it
- *  and cacheColdText can name which one moved. Add a component here and it is covered everywhere (emit, key, label). */
+ *  so a reader can name which one moved. Add a component here and it is covered everywhere (emit, key, label). */
 export const PREFIX_COMPONENTS = ["system", "tools", "thinking", "effort", "brief"] as const;
 export type PrefixComponent = (typeof PREFIX_COMPONENTS)[number];
 export type PrefixParts = Record<PrefixComponent, string>;
@@ -63,7 +63,7 @@ const h12 = (s: string): string => createHash("sha256").update(s).digest("hex").
 export const prefixParts = (i: { system?: string; tools: readonly string[]; thinking?: string; effort?: string; brief: string }): PrefixParts => ({
   system: h12(i.system ?? ""), tools: h12(i.tools.join(",")), thinking: h12(i.thinking ?? ""), effort: h12(i.effort ?? ""), brief: h12(i.brief.slice(0, 2048)),
 });
-/** Hash of every prefix component. cacheColdText compares it across a stage's calls to name a changed prefix. */
+/** Hash of every prefix component. Compared across a stage's calls so a reader can name which one moved. */
 export const prefixSha = (parts: PrefixParts): string => h12(PREFIX_COMPONENTS.map((c) => `${c}=${parts[c]}`).join(";"));
 const UNATTRIBUTED = "unattributed";
 const validUsd = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
@@ -96,108 +96,12 @@ export function costBreakdown(recs: { iter: string; rec: Record<string, unknown>
   return out;
 }
 
-/** TEN-COST-28: per-stage share of spend from the run's cost events, for the cost summary. Shares cover the metered stages and sum to
- *  exactly 100 (largest remainder); a stage with an unpriced or unmetered session says "unmetered", never 0. null when nothing was metered
- *  or only one stage exists (a share of 100% says nothing). */
-export function stageShareText(events: { type: string; stage: string | null; ts?: string; data: Record<string, unknown> }[], runUsd: number | null = null): string | null {
-  const line = shareLine(events, runUsd), shares = line && `${line}; ${savingsText(events)}`, hints = [cacheColdText(events), cacheTtlText(events)].filter((h): h is string => h !== null);
-  return [...(shares ? [shares] : []), ...hints].join(`\n${" ".repeat(12)}`) || null; // 12 = output.ts LABEL_WIDTH: the hints line up under the Spend value
-}
-/** #760 (c): the stage a session ran inside when its own stage name has no stage events (the proof session is booked "prove" and runs inside the
- *  implement stage, whose time the Time line shows). null when the stage has events of its own or no stage was open at that time. */
-function hostStage(events: readonly { type: string; stage: string | null; ts?: string }[], stage: string, ts: string | undefined): string | null {
-  if (!ts || events.some((e) => e.stage === stage && e.type.startsWith("stage."))) return null;
-  const t = Date.parse(ts), open: string[] = [];
-  for (const e of events) {
-    if (!e.ts || Date.parse(e.ts) > t || !e.stage) continue;
-    if (e.type === "stage.started") open.push(e.stage); else if (/^stage\.(completed|failed|skipped)$/.test(e.type)) { const i = open.lastIndexOf(e.stage); if (i >= 0) open.splice(i, 1); }
-  }
-  return open.at(-1) ?? null;
-}
-const OTHER_SESSIONS = "other sessions"; // #760 (c): child sessions (acceptance check, reviewer, judge calls) in the run total but in no stage's cost event
-function shareLine(events: { type: string; stage: string | null; ts?: string; data: Record<string, unknown> }[], runUsd: number | null = null): string | null {
-  const order: string[] = [], usd = new Map<string, number>(), unmetered = new Set<string>(), host = new Map<string, string>();
-  for (const e of events) {
-    if (e.type !== "cost") continue;
-    const stage = e.stage || UNATTRIBUTED;
-    if (!usd.has(stage)) { order.push(stage); usd.set(stage, 0); const h = hostStage(events, stage, e.ts); if (h && h !== stage) host.set(stage, h); }
-    if (validUsd(e.data["usd"]) && e.data["source"] !== "cli-invoker-unmetered") usd.set(stage, usd.get(stage)! + e.data["usd"]);
-    else unmetered.add(stage);
-  }
-  const staged = [...usd.values()].reduce((a, b) => a + b, 0); // the run total also holds child sessions no stage event books; shown as their own part so the shares are of what the Cost line says
-  if (runUsd !== null && unmetered.size === 0 && order.length > 0 && runUsd - staged >= 0.005) { order.push(OTHER_SESSIONS); usd.set(OTHER_SESSIONS, runUsd - staged); }
-  const metered = order.filter((s) => !unmetered.has(s) && usd.get(s)! > 0);
-  const total = metered.reduce((a, s) => a + usd.get(s)!, 0);
-  if (order.length < 2 || total <= 0) return null;
-  const raw = metered.map((s) => (usd.get(s)! / total) * 100), pct = raw.map(Math.floor);
-  let left = 100 - pct.reduce((a, b) => a + b, 0);
-  [...raw.keys()].sort((a, b) => (raw[b]! - pct[b]!) - (raw[a]! - pct[a]!) || a - b).forEach((i) => { if (left-- > 0) pct[i]!++; });
-  const top = metered.reduce((a, s) => (usd.get(s)! > usd.get(a)! ? s : a), metered[0]!);
-  const parts = order.map((s) => { const i = metered.indexOf(s), at = host.has(s) ? ` (inside ${host.get(s)})` : ""; return i >= 0 ? `${s} ${pct[i]}%${at}` : `${s} unmetered${at}`; });
-  return `${parts.join(", ")}; top: ${top}`;
-}
-
-/** #409: "saved $X vs top tier" (or "cost $X more than top tier" when negative, "no difference vs top tier" when it rounds to 0.00) from the cost events, or "savings not measured" when any session is unmetered or lacks tokens. Same math as CostBreakdown.savings_usd. */
-function savingsText(events: { type: string; data: Record<string, unknown> }[]): string {
-  const v = savingsUsd(events.filter((e) => e.type === "cost").map((e) => ({ usd: e.data["usd"], tokens: e.data, unmetered: e.data["source"] === "cli-invoker-unmetered" })));
-  if (v === null) return "savings not measured";
-  const r = Number(v.toFixed(2));
-  if (r > 0) return `saved $${r.toFixed(2)} vs top tier`;
-  return r < 0 ? `cost $${(-r).toFixed(2)} more than top tier` : "no difference vs top tier";
-}
-
-/** TEN-COST-29: stages whose prefix cache ran cold (cache read under 30 percent of input-side tokens) as one "cache cold: a, b" line, for the
- *  cost summary. Only metered sessions with token figures count; an unmetered or token-less stage is skipped, never called cold. A cold stage
- *  whose calls carry differing `prefix_sha` values (the hash of every prefix component, emitted by engine10/session.ts) is suffixed
- *  "(prefix changed: tools, effort)", naming the components whose `prefix_parts` differ between its calls (bare "(prefix changed)" when the events carry no parts). Without the hash the cause is not named. null when all warm. */
-function cacheColdText(events: { type: string; stage: string | null; ts?: string; data: Record<string, unknown> }[]): string | null {
-  const order: string[] = [], read = new Map<string, number>(), all = new Map<string, number>(), shas = new Map<string, Set<string>>(), parts = new Map<string, Record<string, Set<string>>>();
-  for (const e of events) {
-    if (e.type !== "cost" || e.data["source"] === "cli-invoker-unmetered" || typeof e.data["input_tokens"] !== "number") continue;
-    const stage = e.stage || UNATTRIBUTED;
-    if (!all.has(stage)) { order.push(stage); read.set(stage, 0); all.set(stage, 0); shas.set(stage, new Set()); }
-    const r = Math.max(0, tok(e.data["cache_read_tokens"]));
-    read.set(stage, read.get(stage)! + r);
-    all.set(stage, all.get(stage)! + Math.max(0, tok(e.data["input_tokens"])) + r + Math.max(0, tok(e.data["cache_creation_tokens"])));
-    if (typeof e.data["prefix_sha"] === "string") shas.get(stage)!.add(e.data["prefix_sha"]);
-    const pp = e.data["prefix_parts"];
-    if (pp && typeof pp === "object") {
-      const m = parts.get(stage) ?? {}; parts.set(stage, m);
-      for (const c of PREFIX_COMPONENTS) { const v = (pp as Record<string, unknown>)[c]; if (typeof v === "string") (m[c] ??= new Set()).add(v); }
-    }
-  }
-  const changed = (s: string): string => { const m = parts.get(s) ?? {}, names = PREFIX_COMPONENTS.filter((c) => (m[c]?.size ?? 0) > 1); return names.length > 0 ? `: ${names.join(", ")}` : ""; };
-  const cold = order.filter((s) => all.get(s)! > 0 && read.get(s)! / all.get(s)! < 0.3).map((s) => (shas.get(s)!.size > 1 ? `${s} (prefix changed${changed(s)})` : s));
-  return cold.length > 0 ? `cache cold: ${cold.join(", ")}` : null;
-}
-
 export const CACHE_TTL_5M_MS = 5 * 60_000;
 export const CACHE_TTL_1H_MS = 60 * 60_000;
 /** Idle time between two same-stage sessions: this session's start (end minus its own runtime) minus the previous session's end. Never negative. */
 export const idleGapMs = (endedAtMs: number, durationMs: number, prevEndedAtMs: number): number => Math.max(0, (endedAtMs - durationMs) - prevEndedAtMs);
 /** The one TTL rule: 1h only when the wait is over 5m (a 5m cache expires between calls) and under 60m (past that neither TTL hits). */
 export const cacheTtlFor = (waitMs: number): "5m" | "1h" => (waitMs > CACHE_TTL_5M_MS && waitMs < CACHE_TTL_1H_MS ? "1h" : "5m");
-/** The answers that paid for the whole context again (`cold_turns` on a cost event), one part per stage and cache lifetime. The lifetime is the `cache_ttl` of
- *  that session's session.started event. A session that ran with five minutes, or whose lifetime is not in the events, ends the line with the setting
- *  (LOKI_E10_CACHE_TTL, read by engine10CacheTtlEnv in runner/providers.ts); one that already had the one hour cache is said so and offered nothing.
- *  null when no answer paid again. */
-function cacheTtlText(events: { type: string; stage: string | null; data: Record<string, unknown> }[]): string | null {
-  const ttl = new Map<unknown, unknown>(events.filter((e) => e.type === "session.started").map((e) => [e.data["session_id"], e.data["cache_ttl"]]));
-  const cold = new Map<string, { stage: string; hour: boolean; turns: number; tokens: number; wait: number }>();
-  const n = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-  for (const e of events) {
-    const turns = e.type === "cost" ? n(e.data["cold_turns"]) : 0;
-    if (turns <= 0) continue;
-    const stage = e.stage || UNATTRIBUTED, hour = ttl.get(e.data["session_id"]) === "1h", key = `${stage} ${hour}`;
-    const had = cold.get(key) ?? { stage, hour, turns: 0, tokens: 0, wait: 0 };
-    cold.set(key, { stage, hour, turns: had.turns + turns, tokens: had.tokens + n(e.data["cold_tokens"]), wait: Math.max(had.wait, n(e.data["longest_wait_s"])) });
-  }
-  const size = (t: number): string => (t >= 1_000_000 ? `${(t / 1_000_000).toFixed(1)}M` : t >= 1000 ? `${Math.round(t / 1000)}k` : `${t}`);
-  const parts = [...cold.values()];
-  const named = parts.map((c) => `${c.stage} (${c.turns} ${c.turns === 1 ? "answer" : "answers"} paid for the whole context again${c.hour ? " though the one hour cache was on" : ""}, ${size(c.tokens)} tokens${c.wait > 0 ? `, longest wait ${c.wait} s` : ""})`);
-  const setting = parts.some((c) => !c.hour) ? "; LOKI_E10_CACHE_TTL=1h" : "";
-  return named.length > 0 ? `cache ttl: ${named.join(", ")}${setting}` : null;
-}
 
 /** IMPLEMENT-COST: the implement stage's cost split by phase, from each session's own record (<lokiRoot>/metrics/result-cost-<id>.json) and the stage's
  *  tool-less calls. A number a session or route did not record is null, never a guess: the CLI invoker writes an unmetered placeholder (usd, tokens,

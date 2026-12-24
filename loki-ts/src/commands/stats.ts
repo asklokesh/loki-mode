@@ -14,8 +14,9 @@ import { contextRecallMedian } from "../util/context_pack.ts";
 import { sizingAgreement } from "../engine10/sizing.ts";
 import { quoteAccuracy } from "../runner/router/cost_preview.ts";
 import { projectRun } from "../../../packages/control-plane/src/server/runs.ts"; import { runJsonState } from "../../../packages/control-plane/src/server/diffstat.ts";
-import { cacheReadShare, computeOutcomes, outcomesReport } from "../../../packages/control-plane/src/server/routes/stats.ts";
-import { effectiveVerdict } from "../../../packages/control-plane/src/server/integrity.ts";
+import { cacheReadShare, computeOutcomes, loweredIn, outcomesReport, ruleSay } from "../../../packages/control-plane/src/server/routes/stats.ts";
+import { readResult } from "../../../packages/control-plane/src/server/integrity.ts";
+import { getVersion } from "../version.ts";
 
 function padRight(s: string, width: number): string {
   return s.length >= width ? s : s + " ".repeat(width - s.length);
@@ -68,15 +69,17 @@ function renderOutcomes(rows: LocalRun[], json: boolean, dirs: readonly string[]
   const cr = contextRecallMedian(dirs); // L022: how often the brief named the files the run changed
   const qa = quoteAccuracy(dirs); // FR09: how accurate the start-line quote was
   const sizing = sizingAgreement(dirs); // #971: how often the size read before the build was the size the change turned out to be
+  const rule = { since: null, by: getVersion(), lowered: loweredIn(rows) }; // the day is the Hub's to say; this machine keeps none
   if (json) {
+    const read = (r: LocalRun) => readResult({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1, reread: r.reread ?? null });
     const runs = rows.map((r) => ({
       run_id: r.runId, origin_repo: r.originRepo, status: r.endedAt ? "completed" : "running",
-      verdict: effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }),
+      verdict: read(r).word, lowered: read(r).lowered,
       size: r.size, sessions: r.totalSessions, fix_rounds: r.fixRounds, escalations: r.escalations,
       input_tokens: r.inputTokens, cache_read_tokens: r.cacheReadTokens, cache_creation_tokens: r.cacheCreationTokens, cache_read_share: cacheReadShare(r),
       cost_usd: r.costUsd, wall_s: r.wallS,
     }));
-    return JSON.stringify({ source: "events.jsonl", runs_total: rows.length, ...report, context_recall: { median: cr.median, n: cr.n, last_sealed_runs: cr.runs_considered }, quote_accuracy: qa, sizing: { runs: sizing.runs, model_agrees: sizing.model_agrees, word_rule_agrees: sizing.rule_agrees }, runs }, null, 2);
+    return JSON.stringify({ source: "events.jsonl", runs_total: rows.length, ...report, context_recall: { median: cr.median, n: cr.n, last_sealed_runs: cr.runs_considered }, quote_accuracy: qa, sizing: { runs: sizing.runs, model_agrees: sizing.model_agrees, word_rule_agrees: sizing.rule_agrees }, rule, runs }, null, 2);
   }
   const lines = [`${BOLD}Loki Mode -- run outcomes${NC} (${rows.length} runs, ${report.runs_finished} finished, those in a worktree of their own included)`, ""];
   lines.push(...outcomeLines(report, "  "));
@@ -87,6 +90,7 @@ function renderOutcomes(rows: LocalRun[], json: boolean, dirs: readonly string[]
   for (const [v, o] of apart) lines.push(`  Counted apart, ${labelVersionWords(Number(v))}: ${o.runs_finished} finished, cost per VERIFIED run ${o.cost_per_verified_usd.value === null ? nm : `$${o.cost_per_verified_usd.value}`}`);
   const repos = Object.entries(report.by_repo);
   if (repos.length > 1) for (const [repo, o] of repos) lines.push("", `${BOLD}${repo}${NC}`, ...outcomeLines(o, "  "));
+  if (rule.lowered > 0) lines.push("", ruleSay(rule));
   return lines.join("\n");
 }
 

@@ -315,6 +315,8 @@ function headApprovals(): () => Set<string> {
   return () => (ids ??= approvedOnBase(process.cwd(), null));
 }
 const PROPOSED_NOTE = "later runs read a proposed lesson only once it is approved: see loki lessons";
+/** The line for comments whose note a person dropped before; empty when there are none. */
+const droppedSay = (n: number): string => (n ? `${n} ${n === 1 ? "note was" : "notes were"} dropped before and ${n === 1 ? "stays" : "stay"} dropped.\n` : "");
 const LESSONS_USAGE = "Usage: loki lessons [--json]          list the lessons, where each stands and its proposed guidance edit\n       loki lessons approve <id>     approve one so every later run here is told it (on this machine)\n       loki lessons apply <id>       write its proposed AGENTS.md line or .loki-checklist.json item for you to commit\n(also: loki memory lessons ...)";
 
 // "Did you mean" line for a mistyped flag, or empty when no allowed flag is close.
@@ -474,6 +476,7 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
           for (const r of rows) process.stdout.write(`${r.pr}: ${r.error ? `error: ${r.error}` : `${r.added} added, ${r.duplicates} already known, ${r.skipped} skipped${r.reason ? ` (${r.reason})` : ""}`}\n`);
           const t = rows.reduce((a, r) => a + r.added, 0), pr = rows.reduce((a, r) => a + (r.proposed ?? 0), 0);
           process.stdout.write(`Learned from ${rows.length} merged PR(s): ${t} added${pr ? `, ${pr} proposed (${PROPOSED_NOTE})` : ""}\n`);
+          process.stdout.write(droppedSay(rows.reduce((a, r) => a + (r.dropped_before ?? 0), 0)));
           return 0;
         } catch (e) {
           if (e instanceof GhError) { process.stderr.write(`Error: ${e.message}\n`); return 1; }
@@ -484,7 +487,8 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
       try {
         const r = await learnFromPr(process.cwd(), argv[1]);
         if (r.reason) process.stdout.write(`${r.reason}\n`);
-        process.stdout.write(`Learned from ${argv[1]}: ${r.added} added, ${r.duplicates} already known, ${r.skipped} skipped (empty)${r.proposed ? `; ${r.proposed} proposed (${PROPOSED_NOTE})` : ""}\n`);
+        process.stdout.write(`Learned from ${argv[1]}: ${r.added} added, ${r.duplicates} already known, ${r.skipped - (r.dropped_before ?? 0)} skipped (empty)${r.proposed ? `; ${r.proposed} proposed (${PROPOSED_NOTE})` : ""}\n`);
+        process.stdout.write(droppedSay(r.dropped_before ?? 0));
         return 0;
       } catch (e) {
         if (e instanceof GhError) { process.stderr.write(`Error: ${e.message}\n`); return 1; }

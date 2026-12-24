@@ -172,7 +172,7 @@ export async function runArtifact(c: CpClient, sourceId: string, runId: string, 
 
 /** Two runs side by side (the Hub has no compare route): ids, verdicts, costs, delta b minus a. */
 export async function runsCompare(c: CpClient, sa: string, ra: string, sb: string, rb: string): Promise<Rec> {
-  const keep = ["source_id", "run_id", "origin_repo", "verdict", "effective_verdict", "status", "provider", "model", "cost_usd", "partial_usd", "input_tokens", "output_tokens", "wall_s", "pr_url", "tampered"];
+  const keep = ["source_id", "run_id", "origin_repo", "effective_verdict", "lowered", "status", "provider", "model", "cost_usd", "partial_usd", "input_tokens", "output_tokens", "wall_s", "pr_url", "tampered"];
   const rows: Rec[] = [];
   for (const [s, r] of [[sa, ra], [sb, rb]] as const) {
     const d = await runGet(c, s, r);
@@ -236,7 +236,7 @@ export function cpTools(factory: () => CpClient = () => new CpClient()): readonl
       { name: "source_id", type: "string", required: true, description: "Source id" }, { name: "run_id", type: "string", required: true, description: "Run id" },
       { name: "name", type: "string", required: true, description: "One of issue.json, plan.json, receipt.json, receipt.md, report.md, task.md, diff.patch" },
     ], (a) => runArtifact(factory(), String(a["source_id"]), String(a["run_id"]), String(a["name"]))),
-    s("cp_runs_compare", "Compare two runs: ids, verdicts, costs, tokens and the cost delta (b minus a).\nUse it to put two known runs side by side on verdict, cost and tokens. Do not use it for more than two runs or for fleet-wide totals (use cp_stats or cp_cost).", [
+    s("cp_runs_compare", "Compare two runs: ids, the word each run reads as today, costs, tokens and the cost delta (b minus a).\nUse it to put two known runs side by side on the word each run reads as today, cost and tokens. Do not use it for more than two runs or for fleet-wide totals (use cp_stats or cp_cost).", [
       { name: "source_a", type: "string", required: true, description: "Source id of the first run" }, { name: "run_a", type: "string", required: true, description: "Run id of the first run" },
       { name: "source_b", type: "string", required: true, description: "Source id of the second run" }, { name: "run_b", type: "string", required: true, description: "Run id of the second run" },
     ], (a) => runsCompare(factory(), String(a["source_a"]), String(a["run_a"]), String(a["source_b"]), String(a["run_b"]))),

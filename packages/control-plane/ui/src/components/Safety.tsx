@@ -1,7 +1,7 @@
 // The safety of one run on its page: one plain sentence first (which sessions reached which hosts, what was refused), the detail on expand, and the run's trust state.
 // New file: no component owns what a run reached or whether its facts may be trusted. Reads GET /v1/runs/:source/:run/safety; marking a run not trusted is a person's act.
 // A refused host is allowed here, or on the card of a paused run (PausedPlaces.tsx), by one press of a person: POST /v1/grants, then the run goes on or starts again.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { distrustRun, get, getRunSafety, sendJson, type Grant, type RunSafety } from "../api";
 import { useAct } from "../lib/data";
 import { ago } from "../lib/model";
@@ -66,14 +66,40 @@ export function useHostGrants(repo: string | null | undefined, tick: unknown): {
   return read && read.repo === repo ? read : { rows: null, error: null };
 }
 
+/** What stands beside a host. The sentence of a press holds until the rows are read again; after that the row decides. */
+export function hostShows(pressed: boolean, readAgain: boolean, live: boolean): { sentence: boolean; row: boolean; button: boolean } {
+  if (pressed && !readAgain) return { sentence: true, row: false, button: false };
+  // under a live row the sentence stays: it alone says whether the run was started
+  if (live) return { sentence: pressed, row: true, button: false };
+  return { sentence: false, row: false, button: true };
+}
+
+/** Whether the rows were read since the press. A read that failed (null) is none: the button would come back, and a second press starts the run a second time. */
+export const readSince = (held: Grant[] | null, read: Grant[] | null): boolean => held !== null && read !== null && held !== read;
+
+/** An empty list has one identity, so that a new render is not taken for a new read. */
+const NONE: Grant[] = [];
+
 /** Beside one refused host: who allowed it, or the button, or what the press did. */
-function AllowHost({ source, run, repo, host, then, grant, onDone }: { source: string; run: string; repo: string; host: string; then: Then; grant: Grant | undefined; onDone: () => void }) {
+function AllowHost({ source, run, repo, host, then, grant, read, onDone }: { source: string; run: string; repo: string; host: string; then: Then; grant: Grant | undefined; read: Grant[] | null; onDone: () => void }) {
   const [open, setOpen] = useState(false), [days, setDays] = useState<string | null>(null), [why, setWhy] = useState("");
   const { busy, said, act } = useAct(onDone);
-  if (said && !said.bad) return <Note tone="ok">{said.t}</Note>;
-  if (grant) return <p className="lk-f3 lk-sm">allowed until {day(grant.until)} by {grant.given_by}</p>;
+  const now = useRef(read);
+  now.current = read;
+  const [held, setHeld] = useState<Grant[] | null>(null);
+  const shows = hostShows(said !== null && !said.bad, readSince(held, read), grant !== undefined);
+  const sentence = shows.sentence && said ? <Note tone="ok">{said.t}</Note> : null;
+  if (shows.row && grant) return <>{sentence}<p className="lk-f3 lk-sm">allowed until {day(grant.until)} by {grant.given_by}</p></>;
+  if (!shows.button) return sentence;
   if (!open) return <div className="lk-line"><Button small aria-label={`Allow ${host}`} onClick={() => setOpen(true)}>Allow</Button></div>;
-  const go = (): void => void act(() => pressAllow(sendJson, { source, run, repo, host, then, until: new Date(Date.now() + Number(days) * 86_400_000 - 60_000).toISOString(), why: why.trim() }));
+  const go = (): void => {
+    setHeld(null);
+    void act(() => pressAllow(sendJson, { source, run, repo, host, then, until: new Date(Date.now() + Number(days) * 86_400_000 - 60_000).toISOString(), why: why.trim() })).then((ok) => {
+      if (!ok) return;
+      setHeld(now.current ?? NONE);
+      setOpen(false);
+    });
+  };
   return (
     <div className="lk-sect">
       <p className="lk-text">Every run of <span className="lk-long">{repo}</span> will be able to send to and fetch from <span className="lk-mono lk-long">{host}</span> until the day you choose. Loki still refuses every other place.</p>
@@ -89,14 +115,15 @@ function AllowHost({ source, run, repo, host, then, grant, onDone }: { source: s
 }
 
 /** The refused hosts, each with its press. The name is an agent's choice: shown as text, in full. */
-export function RefusedHosts({ source, run, repo, rows, then, grants, onDone }: { source: string; run: string; repo: string | null | undefined; rows: { host: string; count?: number }[]; then: Then; grants: Grant[]; onDone: () => void }) {
+export function RefusedHosts({ source, run, repo, rows, then, grants, onDone }: { source: string; run: string; repo: string | null | undefined; rows: { host: string; count?: number }[]; then: Then; /** null while they are not read, or could not be */ grants: Grant[] | null; onDone: () => void }) {
+  const read = grants?.length === 0 ? NONE : grants;
   return (
     <>
       <ul className="lk-text">{rows.map((r) => (
         <li key={r.host}>
           <span className="lk-mono lk-long">{r.host}</span>{r.count === undefined ? "" : `: ${r.count} request${s(r.count)}`}
           {r.host.split(".").some((l) => l.startsWith("xn--")) ? <p className="lk-sm">This name has letters that are not plain Latin. Read it letter by letter before you allow it.</p> : null}
-          {repo ? <AllowHost key={`${source}/${run}/${r.host}`} source={source} run={run} repo={repo} host={r.host} then={then} grant={grants.find((g) => g.targets[0] === r.host.toLowerCase() && liveGrant(g))} onDone={onDone} /> : null}
+          {repo ? <AllowHost key={`${source}/${run}/${r.host}`} source={source} run={run} repo={repo} host={r.host} then={then} grant={grants?.find((g) => g.targets[0] === r.host.toLowerCase() && liveGrant(g))} read={read} onDone={onDone} /> : null}
         </li>
       ))}</ul>
       {repo ? null : <p className="lk-f3 lk-sm">This run recorded no repository, so a host cannot be allowed for it from here.</p>}
@@ -185,7 +212,7 @@ export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps
             <Hosts title="Hosts reached" rows={x.network.reached} bytes />
             <div className="lk-sect">
               <h2 className="lk-h2">Hosts refused</h2>
-              {x.network.refused.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : <RefusedHosts source={source} run={run} repo={x.repo} rows={x.network.refused} then={x.paused ? "go_on" : x.again ? "again" : null} grants={grants.rows ?? []} onDone={onChanged} />}
+              {x.network.refused.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : <RefusedHosts source={source} run={run} repo={x.repo} rows={x.network.refused} then={x.paused ? "go_on" : x.again ? "again" : null} grants={grants.rows} onDone={onChanged} />}
             </div>
             {!x.repo ? null : grants.rows ? <AllowedRows rows={grants.rows} onDone={onChanged} /> : grants.error ? <ErrorNote title="Could not read what is allowed for this repository" what={grants.error} /> : <Loading what="Reading what is allowed for this repository" />}
             <p className="lk-f3 lk-sm">{x.network.commands} command{s(x.network.commands)} run, {x.network.denied} denied.</p>

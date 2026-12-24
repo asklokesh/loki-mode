@@ -9,7 +9,7 @@ import { readEvents } from "../engine10/events.ts";
 import { deployEnds, readShip } from "../ship/ledger.ts";
 import { readOutcomes, recordDir, repoId, repoRuns, type RunOutcome } from "../util/repo_record.ts";
 import { projectRun, titleOf } from "../../../packages/control-plane/src/server/runs.ts"; import { runJsonState } from "../../../packages/control-plane/src/server/diffstat.ts";
-import { effectiveVerdict } from "../../../packages/control-plane/src/server/integrity.ts";
+import { readResult } from "../../../packages/control-plane/src/server/integrity.ts";
 import { appFolders, groupOf, hiddenRun, waitingOf } from "../../../packages/control-plane/src/server/routes/work.ts";
 import { currentLabel } from "../engine10/types.ts";
 import { wideOfChange } from "../wide/types.ts";
@@ -34,7 +34,7 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
   const id = repoId(repoDir), outcomes = readOutcomes(recordDir(id));
   for (const { evs, row } of rows) {
     const group = groupOf(row as Parameters<typeof groupOf>[0], (_source, id) => ids.has(id)), last = evs[evs.length - 1], ended = row.endedAt !== null;
-    const label = effectiveVerdict({ verdict: row.verdict, tampered: row.tampered === 1, attested: row.attested === 1, sig_checked: row.sigChecked === 1 }) ?? (ended ? "UNKNOWN" : "running");
+    const label = readResult({ verdict: row.verdict, tampered: row.tampered === 1, attested: row.attested === 1, sig_checked: row.sigChecked === 1, reread: row.reread ?? null }).word ?? (ended ? "UNKNOWN" : "running");
     const title = titleOf(evs.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data);
     const paused = !ended && /pause/.test(last?.type ?? "");
     const piece = groups.get(group) ?? { id: group, title: "", org: null, teams: [], repo: row.originRepo, asked_at: row.startedAt, goal_id: null, tries: [], pr: null, waiting: null };

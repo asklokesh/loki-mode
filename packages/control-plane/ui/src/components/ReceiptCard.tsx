@@ -1,6 +1,7 @@
 // The receipt card on a run's Record tab: the picture, what is on it, and the buttons that share it. New file: WorkDetail.tsx holds the tab, not a card.
 import { useEffect, useState } from "react";
 import { canCopyImage, canShareImage, copyImage, getCard, pngOf, saveCardPdf, saveImage, shareImage, svgSrc, type CardAnswer, type CardShape, type CardShow } from "../lib/card";
+import { todoOf } from "../lib/detail";
 import { copyText } from "../lib/touch";
 import { Button, Segmented, Switch, toast } from "./Controls";
 import { FactList, Loading, Note } from "./Status";
@@ -8,7 +9,7 @@ import { FactList, Loading, Note } from "./Status";
 const PARTS: [key: keyof CardShow, label: string][] = [["repo", "Repository name"], ["ask", "What was asked"], ["cost", "Cost"]];
 const SHAPES = [{ value: "wide", label: "Wide, 1200 by 630" }, { value: "tall", label: "Tall, 1080 by 1350" }];
 
-export function ReceiptCard({ source, run }: { source: string; run: string }) {
+export function ReceiptCard({ source, run, merged }: { source: string; run: string; merged: boolean }) {
   const [show, setShow] = useState<CardShow>({ repo: true, ask: true, cost: true });
   const [shape, setShape] = useState<CardShape>("wide");
   const [answer, setAnswer] = useState<CardAnswer | null>(null);
@@ -61,7 +62,13 @@ export function ReceiptCard({ source, run }: { source: string; run: string }) {
             {picture && canShareImage(picture, run) ? <Button onClick={() => void act(() => shareImage(picture, run), null, "Could not share the picture. Download it instead.")}>Share</Button> : null}
           </div>
           {png === "none" ? <Note>This browser cannot make the picture. Download the PDF instead.</Note> : canCopyImage() ? null : <p className="lk-f2">This browser cannot copy a picture from this page. Download it instead.</p>}
-          <p><b>{card.label}</b>. {card.under}{card.shown_as ? ` Shown on the Hub as ${card.shown_as}.` : ""}</p>
+          <p><b>{card.label}</b>. {answer.lowered ? answer.lowered.sentence : card.under}{card.shown_as ? ` Shown on the Hub as ${card.shown_as}.` : ""}</p>
+          {answer.lowered ? (
+            <>
+              <p>Why: {answer.lowered.why}</p>
+              <p>What to do: {todoOf(answer.lowered, merged)}</p>
+            </>
+          ) : null}
           <FactList items={[["What was asked", card.ask], ["Repository", card.repo], ...card.rows, ["Date", card.date], ["Receipt", card.id]]} />
           <p className="lk-f2">{card.check}</p>
         </>

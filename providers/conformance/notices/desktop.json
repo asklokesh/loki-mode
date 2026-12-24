@@ -1,0 +1,26 @@
+{
+  "contract": "notices",
+  "adapter": "desktop",
+  "title": "A notice on your own screen",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Shows the title and the first line of a notice on the computer the run was started on.",
+    "Shown only in a terminal on a computer with a screen, never in CI."
+  ],
+  "cannot": [
+    {
+      "call": "receive",
+      "why": "Notices go out only; nothing here takes an answer back."
+    }
+  ],
+  "key_where": "on by default in a terminal on a computer with a screen; LOKI_NOTIFY_DESKTOP=0 turns it off",
+  "secret_names": [],
+  "mark": "not run",
+  "against": null,
+  "checked_at": null,
+  "loki_version": null,
+  "failed": [],
+  "removable": true,
+  "remove_instead": null
+}

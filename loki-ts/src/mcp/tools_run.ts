@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import { verifyFast as runFast } from "../verify/fast.ts";
 import { runHome } from "../util/repo_record.ts";
+import { maskForModel } from "../util/redact.ts";
 import { LokiToolError, validatePath, type ToolDef } from "./contract.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -240,15 +241,22 @@ export function v10Status(runId: string, repoPath: string): Rec {
 }
 
 // ---- loki_v10_verify ----
+/** What a receipt reads as today beside the word it was sealed with (commands/proof.ts sealedRead). `why` can quote a reviewer, so it is masked. */
+async function receiptWords(receipt: unknown): Promise<{ words: { verdict: string; sealed_as: string | null; why: string | null }; is_verified: boolean }> {
+  const { verdict, sealed_as, why, is_verified } = (await import("../commands/proof.ts")).sealedRead(receipt as Rec);
+  return { words: { verdict, sealed_as, why: why === null ? null : maskForModel(why) }, is_verified };
+}
 export async function v10Verify(receiptPath: string, repoPath: string): Promise<Rec> {
   const args: string[] = ["verify"];
   let cwd: string;
+  let given = "";
   try {
     if (receiptPath) {
       const receipt = inProject(receiptPath);
       if (!existsSync(receipt) || !statSync(receipt).isFile())
         return { error: `receipt not found: ${receiptPath}` };
       args.push(receipt);
+      given = receipt;
       cwd = dirname(receipt);
     }
     else if (repoPath) {
@@ -268,7 +276,19 @@ export async function v10Verify(receiptPath: string, repoPath: string): Promise<
   if (p.error)
     return { error: `could not run loki verify: ${p.error}` };
   const out = `${p.stdout}${p.stderr}`.trim();
-  return { exit_code: p.status, verified: p.status === 0, output: out.slice(-2000) };
+  let words: { verdict: string | null; sealed_as: string | null; why: string | null } = { verdict: null, sealed_as: null, why: null };
+  try {
+    // the run the command itself checked, by the name it printed
+    const id = given ? "" : /^run: ([A-Za-z0-9][\w.-]*)$/m.exec(p.stdout)?.[1] ?? "";
+    const path = given || (id ? join(runsRoot(cwd, id).root, id, "receipt.json") : "");
+    // 0: signed and verified; 4: whole, and it reads lower. Any other (edited, unsigned, unknown key) could have been typed in, so no word of it is repeated.
+    if (path && (p.status === 0 || p.status === 4))
+      words = (await receiptWords(JSON.parse(readFileSync(path, "utf8")))).words;
+  }
+  catch {
+    // no receipt that can be read: the three words stay null
+  }
+  return { exit_code: p.status, verified: p.status === 0, ...words, output: out.slice(-2000) };
 }
 
 // ---- loki_seal_diff ----
@@ -345,9 +365,9 @@ export async function sealDiff(repoPath: string, intent: string): Promise<Rec> {
     const head = receipt["head_sha"];
     if (typeof head === "string" && /^[0-9a-f]{40,64}$/.test(head) && git(clone, ["update-ref", ref, head]).status === 0 && git(repo, ["fetch", "--quiet", "--no-tags", clone, `${ref}:${ref}`]).status === 0)
       sealedRef = ref;
-    const verdict = receipt["verdict"];
+    const read = await receiptWords(receipt);
     return {
-      run_id: runId, verdict, verdict_is_verified: verdict === "VERIFIED", // the receipt's own verdict string; no signature is checked here, run loki_v10_verify for that
+      run_id: runId, ...read.words, verdict_is_verified: read.is_verified,
       receipt_path: join(dest, "receipt.json"), sealed_ref: sealedRef, not_proven: receipt["not_proven"] ?? [], exit_code: p.status,
       note: "the new untracked .loki/ directory in the repo is expected (loki start creates it the same way); HEAD, the index and tracked files are unchanged",
     };
@@ -400,24 +420,24 @@ const v10Status_: ToolDef = {
 
 const v10Verify_: ToolDef = {
   name: "loki_v10_verify",
-  description: "Run `loki verify` on a receipt (or the newest run of a repo).\nUse it to re-verify a finished run's receipt through the same check as `loki verify`. Do not use it to follow a run in progress (use loki_v10_status) or to check changed files quickly (use loki_verify_fast). Returns exit_code, verified and an output summary.",
+  description: "Run `loki verify` on a receipt (or the newest run of a repo).\nUse it to re-verify a finished run's receipt through the same check as `loki verify`. Do not use it to follow a run in progress (use loki_v10_status) or to check changed files quickly (use loki_verify_fast). Returns exit_code, verified, verdict, sealed_as, why (all three null when the receipt does not check out) and an output summary.",
   params: [
     { name: "receipt_path", type: "string", default: "", description: "Path to a receipt.json (takes priority)" },
     { name: "repo_path", type: "string", default: "", description: "Repository directory; verifies its newest run" },
   ],
-  untrusted: ["output"],
+  untrusted: ["output", "why"],
   log: ["receipt_path", "repo_path"],
   run: (a) => v10Verify(String(a["receipt_path"]), String(a["repo_path"])),
 };
 
 const sealDiff_: ToolDef = {
   name: "loki_seal_diff",
-  description: "Seal changes you already made in a repo into a signed Loki receipt.\nUse it after editing a repo yourself, to get the same Wall-verified receipt a Loki run gives. The Wall is written from the intent alone, without seeing the diff. Do not use it to build something (use loki_v10_run) or to re-check an existing receipt (use loki_v10_verify). Returns run_id, verdict, verdict_is_verified (the receipt verdict string, not a signature check), receipt_path, sealed_ref and not_proven.",
+  description: "Seal changes you already made in a repo into a signed Loki receipt.\nUse it after editing a repo yourself, to get the same Wall-verified receipt a Loki run gives. The Wall is written from the intent alone, without seeing the diff. Do not use it to build something (use loki_v10_run) or to re-check an existing receipt (use loki_v10_verify). Returns run_id, verdict (what the receipt reads as today), sealed_as (the word it was sealed with), why, verdict_is_verified (verdict is VERIFIED; not a signature check), receipt_path, sealed_ref and not_proven.",
   params: [
     { name: "repo_path", type: "string", required: true, description: "Git repository with uncommitted changes to seal" },
     { name: "intent", type: "string", required: true, description: "What the changes are meant to do, in plain words" },
   ],
-  untrusted: ["not_proven"],
+  untrusted: ["not_proven", "why"],
   log: ["repo_path", "intent"],
   run: (a) => sealDiff(String(a["repo_path"]), String(a["intent"])),
 };

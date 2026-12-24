@@ -9,7 +9,7 @@ import { blockedCard } from "./answer.ts";
 import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, textOnlyPlain, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor, mergeFor, readRunJson, runDirFor, runJsonState } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
-import { effectiveVerdict, pubkeysFromEnv, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
+import { pubkeysFromEnv, readResult, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
 import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
 import { namedChangeIds, refoldSafely } from "./changes.ts";
 import { tenantOf } from "../db/tenancy.ts";
@@ -41,7 +41,7 @@ const saysVerified = (r: Sealed): boolean => r.verdict === "VERIFIED" && r.tampe
 /** What the receipt of a run sealed VERIFIED reads as under today's rule, by the engine's own reader (hold_labels.ts displayFactsOf): "" when it stands, else why
  *  not. A receipt that is there and cannot be read holds nothing up, so the label does not stand on it. Null for no receipt, or one that names no verdict:
  *  nothing is known then and nothing is guessed. */
-function rereadOf(receipt: ReceiptRead): string | null {
+export function rereadOf(receipt: ReceiptRead): string | null {
   if (receipt === "unreadable") return "sealed VERIFIED; its receipt is there and could not be read";
   if (!receipt || typeof receipt["verdict"] !== "string" || receipt["verdict"] === "") return null;
   const f = displayFactsOf([], receipt, "NOT_PROVEN");
@@ -177,6 +177,10 @@ export function readReceipts(db: Db): { s: string; r: string }[] {
 
 const reasonsOf = (j: string | null): string[] => { try { const x = JSON.parse(j ?? "[]"); return Array.isArray(x) ? x.filter((s): s is string => typeof s === "string") : []; } catch { return []; } };
 
+const wordOf = (r: typeof runs.$inferSelect) => {
+  const read = readResult({ verdict: r.verdict, tampered: r.tampered, attested: r.attested, sig_checked: r.sigChecked, reread: r.reread });
+  return { effective_verdict: read.word, lowered: read.lowered };
+};
 export const parseRun = (r: typeof runs.$inferSelect) => ({
   source_id: r.sourceId, run_id: r.runId, origin_repo: r.originRepo, issue_ref: r.issueRef, task_source: r.taskSource,
   group_id: r.groupId, unit_id: r.unitId, provider: r.provider, model: r.model, started_at: r.startedAt, ended_at: r.endedAt, verdict: r.verdict === null ? null : currentLabel(r.verdict),
@@ -186,7 +190,7 @@ export const parseRun = (r: typeof runs.$inferSelect) => ({
   cache_read_share: cacheReadShare(r), fix_rounds: r.fixRounds, escalations: r.escalations, size: r.size, wall_s: r.wallS, last_seq: r.lastSeq,
   last_event_at: r.lastEventAt, tampered: r.tampered === 1, conflict: r.conflict === 1,
   attested: r.attested === 1, sig_checked: r.sigChecked === 1, integrity_reasons: reasonsOf(r.integrityReasons),
-  effective_verdict: effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }),
+  ...wordOf(r),
   status: r.endedAt ? "completed" : "running", elapsed_s: elapsedS(r),
   change_id: r.changeId ?? r.runId, // A1: the Change this run belongs to (GET /v1/changes/:id)
   // RELEASE C: which runner ran it and who started it, as run.started recorded them (null on an older Loki's run)

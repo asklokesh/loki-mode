@@ -1,5 +1,6 @@
 // The receipt of a run: the file, its check, and the public key (CPE-16). Calls the engine's own verifyReceipt in process (loki-ts verify_cmd.ts), never reimplements the crypto.
-// Read-only: it reads receipt.json (and events.jsonl beside it) from the run's folder or the record's copy (repos.ts runFileOf). The public key stays on `act`.
+// It reads receipt.json (and events.jsonl beside it) from the run's folder or the record's copy (repos.ts runFileOf). A check may lower the run's row (work_index.ts lowerNow) and changes
+// nothing else. The public key stays on `act`.
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { createPublicKey } from "node:crypto";
@@ -14,6 +15,8 @@ import { cardFacts } from "../../../../../loki-ts/src/util/receipt_surface.ts";
 import { readRecord } from "../../../../../loki-ts/src/util/atomic.ts";
 import { currentActor } from "../actor.ts";
 import { readVerdict } from "../../../../../loki-ts/src/util/label_gate.ts";
+import { readResult, type ReadResult } from "../integrity.ts";
+import { lowerNow } from "../work_index.ts";
 import { audit } from "../audit.ts";
 import { runFileOf } from "../repos.ts";
 import { runDetail } from "../runs.ts";
@@ -23,18 +26,20 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const safeId = (s: string) => ID.test(s) && !s.includes("..");
 
 /** The one check of a receipt file, for the button that checks it and for its card. Same order as `loki verify <run-id>`: the envelope must describe this run, then integrity, then the run outcome. */
-async function checkAt(file: string, run: string): Promise<{ integrity: string; reasons: string[]; sha: string | null; outcome: string; signed: string | null; readAs: string | null }> {
-  let integrity: string, reasons: string[], sha: string | null = null, outcome = "UNREADABLE", signed: string | null = null, readAs: string | null = null;
+async function checkAt(file: string, run: string): Promise<{ integrity: string; reasons: string[]; sha: string | null; outcome: string; receipt: Record<string, unknown> | null }> {
+  let integrity: string, reasons: string[], sha: string | null = null, outcome = "UNREADABLE", receipt: Record<string, unknown> | null = null;
   try {
     const bad = runIdGuard(file, run);
     if (bad) { integrity = "TAMPERED"; reasons = [bad]; }
     else { const r = await verifyReceipt(file); integrity = r.verdict; reasons = r.reasons; sha = r.receiptSha256 ?? null; }
-    try { const j = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>; outcome = outcomeOf(j); signed = typeof j["verdict"] === "string" ? j["verdict"] : null; readAs = signed && signed !== outcome ? readVerdict(j).why ?? null : null; } catch { outcome = "UNREADABLE"; }
+    try { const j = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>; outcome = outcomeOf(j); receipt = j; } catch { outcome = "UNREADABLE"; }
   } catch (e) {
     integrity = "UNCHECKED"; reasons = [`verifier error: ${(e as Error).message}`];
   }
-  return { integrity, reasons, sha, outcome, signed, readAs };
+  return { integrity, reasons, sha, outcome, receipt };
 }
+const isIntact = (integrity: string): boolean => integrity === "VERIFIED" || integrity === "UNSIGNED";
+const isPassing = (outcome: string): boolean => outcome === "VERIFIED" || outcome === "ALREADY_SATISFIED";
 
 export function mount(ctx: RouteCtx): void {
   const { app, act, db } = ctx;
@@ -56,6 +61,15 @@ export function mount(ctx: RouteCtx): void {
     return { file };
   };
 
+  /** A whole receipt that reads lower than its row lowers the row; the answer is then read from the row, the word the list and the page show. */
+  const settle = (source: string, run: string, check: Awaited<ReturnType<typeof checkAt>>): { effective_verdict: string | null; lowered: ReadResult["lowered"]; lowered_now?: true } => {
+    const now = isIntact(check.integrity) && check.receipt !== null && !isPassing(check.outcome) && lowerNow(db, source, run, check.receipt);
+    const row = db.select({ verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sig_checked: runs.sigChecked, reread: runs.reread }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+    const read = row ? readResult(row) : { word: null, lowered: null };
+    if (now) audit(db, { kind: "receipt.lowered", target: `${source}/${run}`.slice(0, 300), result: "ok", detail: read.lowered?.sentence });
+    return { effective_verdict: read.word, lowered: read.lowered, ...(now ? { lowered_now: true as const } : {}) };
+  };
+
   // The signed file itself, for everybody who may read the run (the guard checks that), on this computer and from any other.
   app.get("/v1/runs/:source/:run/receipt", (c) => {
     const at = receiptAt(c.req.param("source"), c.req.param("run"));
@@ -63,12 +77,13 @@ export function mount(ctx: RouteCtx): void {
     return new Response(new Uint8Array(readFileSync(at.file)), { headers: { "content-type": "application/json; charset=utf-8", "content-disposition": 'attachment; filename="receipt.json"', "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox", "cache-control": "no-store" } });
   });
 
-  // The receipt as a card a person can share: the pictures, the text, or the PDF. Given only where the receipt itself is, and it changes nothing.
+  // The receipt as a card a person can share: the pictures, the text, or the PDF. Given only where the receipt itself is; its check may lower the run's row and changes nothing else.
   app.get("/v1/runs/:source/:run/card", async (c) => {
     const source = c.req.param("source"), run = c.req.param("run");
     const at = receiptAt(source, run);
     if ("error" in at) return c.json(at, 404);
-    const check = await checkAt(at.file, run), whole = check.integrity === "VERIFIED" || check.integrity === "UNSIGNED";
+    const check = await checkAt(at.file, run), whole = isIntact(check.integrity);
+    const settled = settle(source, run, check); // before runDetail, so shown_as is the lowered word
     const show: CardShow = { repo: c.req.query("repo") !== "0", ask: c.req.query("ask") !== "0", cost: c.req.query("cost") !== "0" };
     // A receipt that is not whole gives its label only: no number of it, and none of the Hub's beside it.
     const receipt = whole ? readRecord(at.file) : null, own = receipt?.["receipt_sha256"];
@@ -83,7 +98,7 @@ export function mount(ctx: RouteCtx): void {
     }
     const card = cardOf(facts, { integrity: check.integrity, outcome: check.outcome, receipt_sha256: sha, kid: null }, show);
     if (c.req.query("format") === "pdf") return new Response(new Uint8Array(cardPdf(card, sha)), { headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="loki-receipt-${run}.pdf"`, "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox", "cache-control": "no-store" } });
-    return c.json({ card, svg: { wide: cardSvg(card, "wide"), tall: cardSvg(card, "tall") }, text: cardText(card), plain: cardPlain(card), show }, 200, { "cache-control": "no-store" });
+    return c.json({ card, svg: { wide: cardSvg(card, "wide"), tall: cardSvg(card, "tall") }, text: cardText(card), plain: cardPlain(card), show, lowered: settled.lowered, ...(settled.lowered_now ? { lowered_now: true } : {}) }, 200, { "cache-control": "no-store" });
   });
 
   app.post("/v1/runs/:source/:run/verify", async (c) => {
@@ -93,15 +108,17 @@ export function mount(ctx: RouteCtx): void {
     const at = receiptAt(source, run);
     if ("error" in at) { audit(db, { kind: "receipt.verify", target, result: "not_found", detail: at.error }); return c.json(at, 404); }
     const file = at.file;
-    const { integrity, sha, outcome, signed, readAs, ...read } = await checkAt(file, run);
-    let reasons = read.reasons;
+    const check = await checkAt(file, run);
+    const { integrity, sha, outcome, receipt } = check;
+    let reasons = check.reasons;
+    const settled = settle(source, run, check);
+    const signed = typeof receipt?.["verdict"] === "string" ? receipt["verdict"] : null;
+    const readWhy = signed && signed !== outcome ? settled.lowered?.why ?? readVerdict(receipt!).why ?? null : null;
     // Intact does not mean passing: an intact receipt of a run that did not verify is NOT_VERIFIED, as in the CLI (exit 4).
-    const intact = integrity === "VERIFIED" || integrity === "UNSIGNED";
-    const passing = outcome === "VERIFIED" || outcome === "ALREADY_SATISFIED";
     let verdict = integrity;
-    if (intact && !passing) { verdict = "NOT_VERIFIED"; reasons = [`run outcome ${outcome}; receipt integrity ${integrity === "UNSIGNED" ? "unattested" : "intact"}`, ...reasons]; }
+    if (isIntact(integrity) && !isPassing(outcome)) { verdict = "NOT_VERIFIED"; reasons = [`run outcome ${outcome}; receipt integrity ${integrity === "UNSIGNED" ? "unattested" : "intact"}`, ...reasons]; }
     audit(db, { kind: "receipt.verify", target, result: verdict.toLowerCase(), detail: reasons[0] });
-    return c.json({ run, verdict, integrity, outcome, signed, read_why: readAs, reasons, receipt_sha256: sha, verified_at: new Date().toISOString() });
+    return c.json({ run, verdict, integrity, outcome, signed, read_why: readWhy, reasons, receipt_sha256: sha, verified_at: new Date().toISOString(), ...settled });
   });
 
   // The public half of the receipt signer as a JWK. The private key never leaves loadSigningKey.
