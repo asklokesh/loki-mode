@@ -1,6 +1,6 @@
 // The preview calls, what there is to see of a run, and their shapes. New file: the calls of routes/preview.ts have no other owner.
 // Every field a newer Hub adds is optional: an answer without it draws the sentence and the remarks.
-import { authToken, failIfNotOk, sendJson } from "../api";
+import { authToken, base, failIfNotOk, sendJson } from "../api";
 import type { Expected } from "./expected";
 import { hubGet } from "./pages";
 
@@ -45,8 +45,7 @@ export const getSeen = (source: string, run: string): Promise<Seen> => hubGet<Se
 /** A picture's bytes, fetched with the sign-in, as an object address. The caller gives it back with URL.revokeObjectURL. */
 export async function pictureOf(source: string, run: string, name: string): Promise<string> {
   const t = authToken();
-  const base = (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
-  const res = await fetch(`${base}${seenPath(source, run)}/${name.split("/").map(encodeURIComponent).join("/")}`, { headers: t ? { authorization: `Bearer ${t}` } : {} });
+  const res = await fetch(`${base()}${seenPath(source, run)}/${name.split("/").map(encodeURIComponent).join("/")}`, { headers: t ? { authorization: `Bearer ${t}` } : {} });
   await failIfNotOk(res);
   return URL.createObjectURL(await res.blob());
 }

@@ -2,8 +2,8 @@
 // An issue link or owner/name#N picks its own repository; words with no repository named and none chosen start a new app in a new folder. The second
 // button shows what Loki promises and what it should cost before anything is spent. These are the fields POST /v1/start takes (server/spawn.ts planStart),
 // plus new_app; POST /v1/contract takes the same input for the preview and POST /v1/repos/add puts a repository on this machine.
-import { useEffect, useState, type ReactNode } from "react";
-import { Button, Checkbox, Dialog, Field, Fold, Segmented, Select, TextArea, TextField } from "./Controls";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Button, Checkbox, Chip, Dialog, Field, Fold, Segmented, Select, TextArea, TextField } from "./Controls";
 import { useTalk } from "./Talk";
 import { useTouch } from "../lib/touch";
 import { usePhone } from "./Table";
@@ -12,7 +12,7 @@ import { Empty, Note } from "./Status";
 import { getRepos, getWorkCaps, previewContract, sendJson, startContract, type ContractView, type StartAck, type WorkCaps } from "../api";
 import { canDo, startQueueLine } from "../lib/model";
 import { choiceFor, readGoals, startChoices, type RepoChoice } from "../lib/data";
-import { noteStarted, startedFrom, type Started } from "../lib/started";
+import { keepDraft, noteStarted, startedFrom, takeDraft, type Started } from "../lib/started";
 import { StartedLine } from "./Started";
 import { appNameFrom, dollarText, plainRefusal, readStartText, startLine } from "../lib/issues";
 import { createWide } from "../lib/wide";
@@ -68,11 +68,12 @@ export function ContractCard({ c, busy, onStart, onChange, startOff = null, queu
   );
 }
 
-export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow, ids = "sb", fill, frame }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void; /** starts the ids in the box: the dialog opens over a page that may hold the same box */ ids?: string; /** words handed over from Talk; nothing starts */ fill?: { text: string } | null; /** the dialog around the box; on a phone the start buttons go to its footer */ frame?: (body: ReactNode, foot?: ReactNode) => ReactNode }) {
+export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow, ids = "sb", fill, frame, chips = false, hint }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void; /** starts the ids in the box: the dialog opens over a page that may hold the same box */ ids?: string; /** words handed over from Talk or an example, with the repository they are about ("" is a new app); nothing starts */ fill?: { text: string; repo?: string } | null; /** the dialog around the box; on a phone the start buttons go to its footer */ frame?: (body: ReactNode, foot?: ReactNode) => ReactNode; /** the short box of Home: a row of chips; the other choices stay in New work */ chips?: boolean; hint?: string }) {
   const touch = useTouch(), phone = usePhone(), inFoot = !!frame && phone;
   const framed = (body: ReactNode) => (frame ? <>{frame(body)}</> : <>{body}</>);
   const [text, setText] = useState("");
-  useEffect(() => { if (fill) setText(fill.text); }, [fill]);
+  const [where, setWhere] = useState(false);
+  const sending = useRef(false); // two presses in one tick start one run
   const [choices, setChoices] = useState<RepoChoice[] | null>(null);
   const [pick, setPick] = useState(""); // the repository the person chose (a folder name); "" is none: words then start a new app
   const [app, setApp] = useState<string | null>(null); // the new folder's name, once the person edited it; emptied it stays empty while they type another
@@ -97,7 +98,24 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const loadChoices = (): Promise<void> => getRepos().then((r) => { const c = startChoices(r, origins); setChoices(c); setPick((p) => p || (choiceFor(c, defaultRepo)?.value ?? "")); })
     .catch((e: unknown) => { setChoices([]); setErr(plainRefusal((e as Error).message)); });
   useEffect(() => { getWorkCaps().then(setCaps).catch(() => setCaps(null)); }, []);
-  useEffect(() => { setPick(""); void loadChoices(); }, [defaultRepo, origins.join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setPick(""); }, [defaultRepo]);
+  useEffect(() => { void loadChoices(); }, [defaultRepo, origins.join("|")]); // eslint-disable-line react-hooks/exhaustive-deps -- a new repository in the list never undoes the choice a person made
+  useEffect(() => {
+    if (!fill) return;
+    setText(fill.text);
+    // before the list is read the folder name stands in; a name the list does not hold is no choice
+    if (fill.repo === undefined) return;
+    const at = choices ? choiceFor(choices, fill.repo)?.value ?? "" : fill.repo.split("/").pop()!;
+    setPick(at);
+    setErr(fill.repo && !at ? `${fill.repo} is not on this machine yet. Choose another place, or these words start a new app.` : null);
+  }, [fill]); // eslint-disable-line react-hooks/exhaustive-deps
+  // after the effect that empties the choice, so what was chosen on Home stays chosen here
+  useEffect(() => {
+    const d = ids === "nw" ? takeDraft() : null;
+    if (!d) return;
+    setText(d.text);
+    setPick(d.pick);
+  }, [ids]);
 
   const list = choices ?? [];
   const chosen = list.find((c) => c.value === pick) ?? null;
@@ -122,7 +140,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const fail = (e: unknown): void => setErr(plainRefusal((e as Error).message));
 
   const submit = async (): Promise<void> => {
-    if (!idle || !can.ok || contract) return;
+    if (sending.current || !idle || !can.ok || contract) return;
+    sending.current = true;
     setBusy(true); setErr(null);
     try {
       if (wide) { // nothing is built here: Loki reads the repositories it knows and the page of the change waits for the person
@@ -134,7 +153,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       noted(r, kindOf()); setText(""); setApp(null); setGoal(false); onStarted();
       if (goal) for (const ms of [3000, 8000, 20000]) setTimeout(() => readGoals(true), ms);
       if (newApp) void loadChoices(); // the new folder is a repository from now on
-    } catch (e) { fail(e); } finally { setBusy(false); }
+    } catch (e) { fail(e); } finally { sending.current = false; setBusy(false); }
   };
   const showPromise = async (): Promise<void> => {
     setChecking(true); setErr(null); setContract(null);
@@ -144,12 +163,13 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     } catch (e) { fail(e); } finally { setChecking(false); }
   };
   const startFromPromise = async (): Promise<void> => {
-    if (!contract) return;
+    if (sending.current || !contract) return;
+    sending.current = true;
     setBusy(true); setErr(null);
     try {
       const r = await startContract(contract.id) as StartAck;
       noted(r, kindOf()); setContract(null); setText(""); setApp(null); onStarted();
-    } catch (e) { fail(e); } finally { setBusy(false); }
+    } catch (e) { fail(e); } finally { sending.current = false; setBusy(false); }
   };
   const addIt = async (): Promise<void> => {
     if (!read.repo) return;
@@ -157,7 +177,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     try { await sendJson("POST", "/v1/repos/add", { repo: read.repo }); await loadChoices(); } catch (e) { fail(e); } finally { setAdding(false); }
   };
 
-  if (caps && caps.start === false) return framed(<Empty icon="lock" title="You cannot start here">{caps.start_who ?? "You cannot start from this page."}</Empty>);
+  if (caps && caps.start === false) return framed(<Empty title="You cannot start here">{caps.start_who ?? "You cannot start from this page."}</Empty>);
   if (contract) return framed(
     <div className="lk-startbox" data-testid="startbox">
       <ContractCard c={contract} busy={busy} onStart={() => void startFromPromise()} onChange={() => { setContract(null); setErr(null); }} startOff={can.ok ? null : can.why} queueLine={queueLine} />
@@ -170,18 +190,41 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
           <Button kind="main" type={inFoot ? "button" : "submit"} onClick={inFoot ? () => void submit() : undefined} busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : wide ? "Find the repositories" : goal ? "Start the goal" : "Start"}</Button>
         </div>
   );
+  const whereField = <Field label="Where">{(p) => <Select id={p.id} label="Where" value={pick} disabled={asIssue && read.own} onChange={setPick} options={[{ value: "", label: "A new app" }, ...list.map((c) => ({ value: c.value, label: c.label === c.value ? c.label : `${c.label} (${c.value})` }))]} />}</Field>;
+  const notes = (
+    <>
+      {waits ? <p className="lk-note" role="status">{waits}</p> : null}
+      {!can.ok ? <p className="lk-note" role="status">{can.why}</p> : queueLine ? <p className="lk-note">{queueLine}</p> : null}
+      {err ? <Note tone="bad">{err}</Note> : null}
+      <StartedLine onFollow={onFollow} />
+    </>
+  );
   const form = (
     <form className="lk-startbox" data-testid="startbox" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <div className={chips ? "lk-askbox" : "lk-startbox"}>
       <TextArea label="What should Loki build or fix" kind="text" enterKeyHint="enter" value={text} autoFocus={autoFocus} onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !touch && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
-        placeholder="Write an idea, paste an issue link, or say owner/name#123" help={text.trim() ? line : undefined} />
+        placeholder={hint ?? (chips ? "Write an idea, or paste an issue link" : "Write an idea, paste an issue link, or say owner/name#123")} help={text.trim() ? line : undefined} />
       {text.trim() && !wide && (needsAdd || (asIssue && !read.known && read.repo)) ? (
         <div className="lk-sect">
           {needsAdd ? <Button busy={adding} onClick={() => void addIt()}>{adding ? "Adding" : `Add ${read.repo} to this machine`}</Button> : <p className="lk-note">{read.repo} is not on this machine. Write owner/name#{read.target.split("#")[1]} to add it.</p>}
         </div>
       ) : null}
+      {chips ? (
+        <>
+          <div className="lk-chips">
+            <Chip label={(asIssue && read.own ? read.choice?.label : chosen?.label) ?? "A new app"} onClick={() => setWhere(!where)} />
+            <Button kind="plain" onClick={() => { keepDraft({ text, pick }); setText(""); onMore?.(); }}>More options</Button>
+            <Button kind="main" type="submit" busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : "Start"}</Button>
+          </div>
+          {where ? whereField : null}
+        </>
+      ) : null}
+      </div>
+      {chips ? notes : (
+        <>
       <div className="lk-sect">
-        {wide ? null : <Field label="Where">{(p) => <Select id={p.id} label="Where" value={pick} disabled={asIssue && read.own} onChange={setPick} options={[{ value: "", label: "A new app" }, ...list.map((c) => ({ value: c.value, label: c.label === c.value ? c.label : `${c.label} (${c.value})` }))]} />}</Field>}
+        {wide ? null : whereField}
         {newApp && words && !wide ? <TextField label="Folder name" kind="code" value={app ?? appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" /> : null}
         {newApp && words && !wide ? <Checkbox label="Make a private repository for it" checked={makeRepo} onChange={setMakeRepo} /> : null}
         {newApp && words && !wide ? <p className="lk-help">Loki makes a private repository named {appName} under the login of this computer and pushes the first commit there. The app is built as a pull request you can merge. Without it the app stays in a folder on this computer.</p> : null}
@@ -215,11 +258,10 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       <div className="lk-sect">
         {triesCost ? <p className="lk-note" role="status">{triesCost}</p> : null}
         {inFoot ? null : acts}
-        {waits ? <p className="lk-note" role="status">{waits}</p> : null}
-        {!can.ok ? <p className="lk-note" role="status">{can.why}</p> : queueLine ? <p className="lk-note">{queueLine}</p> : null}
-        {err ? <Note tone="bad">{err}</Note> : null}
-        <StartedLine onFollow={onFollow} />
+        {notes}
       </div>
+        </>
+      )}
     </form>
   );
   return frame ? <>{frame(form, inFoot ? acts : undefined)}</> : form;

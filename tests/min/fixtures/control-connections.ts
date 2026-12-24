@@ -218,6 +218,11 @@ await tellDelivery(a.db, own, { ...pressed, say: "Said by the pass.", by: null }
 say("K11 the pass after the press does not tell it again", got.length === 2 && a.db.$client.query("select 1 from notice_record where outcome = 'delivered' and question_key like 'delivery:taken:red/api:5:%'").all().length === 1, [got, toldRows()]);
 await Promise.all([tellDelivery(a.db, own, { ...pressed, change: "6" }, env), tellDelivery(a.db, own, { ...pressed, change: "6", by: null }, env)]);
 say("K11 two at once tell it once", got.length === 3, got);
+// plant: tellDelivery without its notAllBack half (a take-back that was refused is told to nobody)
+const { NOT_ALL_BACK } = await import(join(cp, "../../../loki-ts/src/ship/deliver.ts"));
+for (const say of [`${NOT_ALL_BACK} the target refused.`, "Delivery is off for this repository."]) await tellDelivery(a.db, own, { repo: "red/api", change: "9", state: "stopped", say, by: null }, env);
+say("K11 a take-back that was refused is told as not taken back whole, and another stop is not told", got.length === 4 && got[3]?.includes("A change could not be taken back whole") && !got[3].includes("was taken back from production"), got);
+got.pop();
 // the press itself, on a checkout of a repository of the Hub owner's organisation
 const checkout = join(scratch, "tool");
 mkdirSync(checkout, { recursive: true });

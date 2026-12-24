@@ -68,7 +68,9 @@ export interface LessonProposal { file: string; line?: string; item?: ChecklistI
 export interface LessonApproval { state: "proposed" | "approved"; text_sha256: string; proposal?: LessonProposal; by?: "engineer"; at?: string }
 export interface Citation { run_id: string; receipt_sha256: string | null; verdict: string }
 export interface CiteDeps { verify?: (receiptPath: string) => Promise<{ verdict: string; receiptSha256?: string }> }
-interface LessonFile { version: 2; lessons: Lesson[]; dropped?: string[] }
+/** A note a person dropped, kept so it can be brought back. */
+export interface DroppedNote { note: Lesson; dropped_at: string }
+interface LessonFile { version: 2; lessons: Lesson[]; dropped?: string[]; dropped_notes?: DroppedNote[] }
 
 export class GhError extends Error {}
 
@@ -127,10 +129,23 @@ export function loadDropped(repoDir: string): string[] {
   const { dropped } = readStore(repoDir);
   return Array.isArray(dropped) ? dropped.filter((x): x is string => typeof x === "string" && /^[\w-]{1,80}$/.test(x)) : [];
 }
-function save(repoDir: string, lessons: Lesson[], dropped: readonly string[] = loadDropped(repoDir)): void {
+/** The dropped notes themselves, newest first, one per id. A drop made before the words were kept is only in loadDropped. */
+export function loadDroppedNotes(repoDir: string): DroppedNote[] {
+  const { dropped_notes } = readStore(repoDir);
+  if (!Array.isArray(dropped_notes)) return [];
+  const byId = new Map<string, DroppedNote>();
+  for (const e of dropped_notes) {
+    const n = e?.note;
+    if (!n || typeof n !== "object" || typeof n.id !== "string" || !/^[\w-]{1,80}$/.test(n.id) || typeof n.text !== "string" || typeof e.dropped_at !== "string") continue;
+    const held = byId.get(n.id);
+    if (!held || held.dropped_at <= e.dropped_at) byId.set(n.id, e);
+  }
+  return [...byId.values()].sort((a, b) => b.dropped_at.localeCompare(a.dropped_at));
+}
+function save(repoDir: string, lessons: Lesson[], dropped: readonly string[] = loadDropped(repoDir), notes: readonly DroppedNote[] = loadDroppedNotes(repoDir)): void {
   const p = lessonsPath(repoDir);
   mkdirSync(dirname(p), { recursive: true });
-  atomicWriteJson(p, { version: 2, lessons, ...(dropped.length ? { dropped: [...new Set(dropped)].sort() } : {}) } satisfies LessonFile);
+  atomicWriteJson(p, { version: 2, lessons, ...(dropped.length ? { dropped: [...new Set(dropped)].sort() } : {}), ...(notes.length ? { dropped_notes: [...notes] } : {}) } satisfies LessonFile);
 }
 
 /** User-level store of lessons the user promoted out of one repo. Everything else stays in its own repo's .loki. */
@@ -840,16 +855,32 @@ export function recordRunVerdict(repoDir: string, runId: string, verdict: string
   });
 }
 
-/** Drop exactly one lesson by id, keep its id among `dropped` so a later read of its pull request does not bring it back; null (file untouched) when the id is unknown. */
-export function removeLesson(repoDir: string, id: string): Lesson | null {
+/** Drop exactly one lesson by id, keep its id among `dropped` so a later read of its pull request does not bring it back; null (file untouched) when the id is unknown.
+ *  The note itself is kept among `dropped_notes` for restoreLesson. */
+export function removeLesson(repoDir: string, id: string, now: () => Date = () => new Date()): Lesson | null {
   const promoted = loadPromoted();
   if (promoted.some((l) => l.id === id)) savePromoted(promoted.filter((l) => l.id !== id));
   return locked(repoDir, () => {
     const lessons = loadLessons(repoDir), idx = lessons.findIndex((l) => l.id === id);
     if (idx < 0) return null;
     const [gone] = lessons.splice(idx, 1);
-    save(repoDir, lessons, [...loadDropped(repoDir), id]);
-    return gone ?? null;
+    if (!gone) return null;
+    save(repoDir, lessons, [...loadDropped(repoDir), id], [...loadDroppedNotes(repoDir).filter((e) => e.note.id !== id), { note: gone, dropped_at: now().toISOString() }]);
+    return gone;
+  });
+}
+/** A dropped note comes back as one that waits for a yes, never as an approved one. Null (file untouched) with the approval switch off, when no
+ *  words were kept for the id, when the id is a lesson again, and for a receipt fact (read with no approval test, so it cannot be held). */
+export function restoreLesson(repoDir: string, id: string): Lesson | null {
+  return locked(repoDir, () => {
+    if (!approvalOn()) return null;
+    const notes = loadDroppedNotes(repoDir), found = notes.find((e) => e.note.id === id), lessons = loadLessons(repoDir);
+    if (!found || found.note.kind === "receipt" || lessons.some((l) => l.id === id)) return null;
+    const { approval, worked: _worked, hit: _hit, ...note } = found.note;
+    const back: Lesson = { ...note, approval: { state: "proposed", text_sha256: textSha(note.text), ...(approval?.proposal ? { proposal: approval.proposal } : {}) } };
+    lessons.push(back);
+    save(repoDir, lessons, loadDropped(repoDir).filter((x) => x !== id), notes.filter((e) => e.note.id !== id));
+    return back;
   });
 }
 

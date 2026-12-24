@@ -1,8 +1,8 @@
 // The chat door's shapes and calls. New file: no lib module owned chat.
-import { sendJson } from "../api";
+import { sendJson, type PartMark } from "../api";
 import { hubGet } from "./pages";
 
-export type ChatMark = "stand-in" | "real" | "not run";
+export type ChatMark = PartMark;
 export interface ThreadAnswer { lines: { id: string; who: string; person: string | null; kind: string; text: string; at: string }[]; say: string; mark: ChatMark }
 export interface PeopleAnswer { people: { adapter: string; chat_user: string; person: string; by: string; at: string }[]; /** who may be matched */ members: { id: string; label: string }[]; adapter: string | null; say: string; mark: ChatMark; can: { change: boolean } }
 export interface ChatTestAnswer { checks: { id: number; name: string; result: "pass" | "fail" | "not_run"; why: string }[]; say: string; mark: ChatMark }

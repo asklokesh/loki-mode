@@ -13330,13 +13330,13 @@ cmd_outcomes() {
             ;;
     esac
     if [ "${LOKI_OUTCOMES_SOURCE:-}" = "control" ] && { [ $# -eq 0 ] || [ "${1:-}" = "override" ] || { [ $# -eq 1 ] && [ "$1" = "--json" ]; }; }; then
-        local _oc_cli="$SKILL_DIR/loki-ts/dist/loki.js" _oc_rc=0
-        [ -f "$_oc_cli" ] || _oc_cli="$SKILL_DIR/loki-ts/src/cli.ts"
-        if command -v bun >/dev/null 2>&1; then
-            bun --no-env-file --config=/dev/null "$_oc_cli" outcomes "$@" || _oc_rc=$?
+        local _oc_rc=0
+        if _loki_bun_ready; then
+            "$_LOKI_BUN_BIN" --no-env-file --config=/dev/null "$_LOKI_BUN_CLI" outcomes "$@" || _oc_rc=$?
             [ "$_oc_rc" -eq 69 ] || return "$_oc_rc"
         else
-            echo "loki outcomes: LOKI_OUTCOMES_SOURCE=control needs bun; nothing was read" >&2
+            echo "loki outcomes: the ledger was not read: ${_LOKI_DELEGATE_WHY:-no runtime was found}. ${_LOKI_DELEGATE_FIX:-Reinstall loki-mode (npm install -g loki-mode)}" >&2
+            return 1
         fi
     fi
     echo "loki outcomes: the local ledger was removed. Use: loki report scorecard" >&2

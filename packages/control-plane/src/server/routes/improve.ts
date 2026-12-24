@@ -25,7 +25,7 @@ import { allowAlone, aloneState, takeBackAlone } from "../../../../../loki-ts/sr
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
 import { caseOf, type EvalCase } from "../../../../../loki-ts/src/commands/review_eval.ts";
 import { recordDir, repoId, writeAtomic } from "../../../../../loki-ts/src/util/repo_record.ts";
-import { approvalOn, approvedOnBase, approveLesson, learnFromPr, loadLessons, removeLesson, textSha, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
+import { approvalOn, approvedOnBase, approveLesson, learnFromPr, loadDropped, loadDroppedNotes, loadLessons, removeLesson, restoreLesson, textSha, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
 import { stoppedFor } from "../stopper.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -180,8 +180,15 @@ export function notesWaiting(db: Db): { org: string; repo: string; notes: Review
   return [...out.values()];
 }
 
+/** The review notes of one repository that a person dropped and can bring back. */
+function droppedIn(dir: string, repo: string): { id: string; text: string; dropped_at: string }[] {
+  const mine = `${repo.toLowerCase()}#`;
+  return loadDroppedNotes(dir).filter(({ note }) => note.kind !== "receipt" && typeof note.source?.pr === "string" && note.source.pr.toLowerCase().startsWith(mine))
+    .map(({ note, dropped_at }) => ({ id: note.id, text: cleanQuoted(note.text, 4000), dropped_at }));
+}
+
 /** What GET /v1/learning says about the reviews of one repository. */
-function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | null): { read: LearningRead; review_notes: ReviewNote[]; reviewer_scores: ReviewerScores | null } {
+function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | null): { read: LearningRead; review_notes: ReviewNote[]; reviewer_scores: ReviewerScores | null; dropped: ReturnType<typeof droppedIn> } {
   let changes = 0, closed = 0, last_at: string | null = null;
   try {
     // a closed pull request that is not Loki's was skipped, not read: it counts in neither number
@@ -196,7 +203,7 @@ function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | nu
   const waits = `${n} ${n === 1 ? "note waits" : "notes wait"} for you.`;
   const counted = changes ? `Read ${changes} pull ${changes === 1 ? "request" : "requests"}: ${changes - closed} merged, ${closed} closed without merging. ${waits}` : n ? waits : "Loki has read no review yet.";
   const say = approvalOn() ? counted : "Loki does not read reviews by itself here: LOKI_PR_LESSONS_APPROVAL is off, so a run would read a note nobody approved.";
-  return { read: { changes, notes_waiting: n, last_at, say }, review_notes, reviewer_scores };
+  return { read: { changes, notes_waiting: n, last_at, say }, review_notes, reviewer_scores, dropped: dir ? droppedIn(dir, repo) : [] };
 }
 
 /** The /v1/learning routes. */
@@ -295,7 +302,21 @@ function mountLearning(ctx: RouteCtx): void {
   };
   const gone = { ok: false, say: "This note is not here any more. Read the page again." };
   ctx.app.post("/v1/learning/reviews/:id/approve", (c) => onNote(c, "learning.review.approve", (dir, id) => (approveLesson(dir, id) ? { ok: true, say: "Approved. Later runs here are told this once, at their start." } : gone)));
-  ctx.app.post("/v1/learning/reviews/:id/drop", (c) => onNote(c, "learning.review.drop", (dir, id) => (removeLesson(dir, id) ? { ok: true, say: "Dropped. Runs never read this note." } : gone)));
+  /** `undo` on the drop route: the note comes back to wait. No words are shown with it, so there is nothing to bind a yes to. */
+  const bringBack = (c: Context): Promise<Response> => {
+    let repo = "";
+    return act(c, "learning.review.bring_back", (body) => { repo = String(body["repo"]); return c.req.param("id") ?? ""; }, async (dir, id) => {
+      if (!approvalOn()) return { ok: false, say: "Not brought back: LOKI_PR_LESSONS_APPROVAL is off here, so a run would read the note before anyone said yes." };
+      if (droppedIn(dir, repo).some((n) => n.id === id) && restoreLesson(dir, id)) return { ok: true, say: "Brought back. It waits for your yes before any run reads it." };
+      if (loadDropped(dir).includes(id) && !loadDroppedNotes(dir).some((e) => e.note.id === id)) return { ok: false, say: "The words of this note were not kept when it was dropped, so it cannot be brought back." };
+      return { ok: false, say: "This note is not among the dropped ones any more. Read the page again." };
+    });
+  };
+  ctx.app.post("/v1/learning/reviews/:id/drop", async (c) => {
+    let undo = false;
+    try { const v = JSON.parse(await c.req.text()) as unknown; undo = isObj(v) && v["undo"] === true; } catch { /* act() refuses a body it cannot read */ }
+    return undo ? bringBack(c) : onNote(c, "learning.review.drop", (dir, id) => (removeLesson(dir, id) ? { ok: true, say: "Dropped. Runs never read this note. You can bring it back from Dropped." } : gone));
+  });
   // a taken back change becomes a test for the reviewer: a person's yes to the case as shown (act() refuses a run, an agent and a service)
   ctx.app.post("/v1/learning/reviews/:id/case", (c) => {
     let shown = "";

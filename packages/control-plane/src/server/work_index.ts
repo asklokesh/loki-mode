@@ -17,7 +17,9 @@ import { refoldSafely } from "./changes.ts";
 import { readResult } from "./integrity.ts";
 import { riskOf } from "./risk_reading.ts";
 import { hubVersion } from "./repos.ts";
-import { resultLines } from "./result_lines.ts";
+import { HOLD_LABELS, plainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { resultLines, shownOf, type ResultLines } from "./result_lines.ts";
+import { runDirFor } from "./diffstat.ts";
 import { DISPLAY_TYPES, displayFor, readReceipts, rereadOf, titleOf, underReceipt } from "./runs.ts";
 import { goalOfChange } from "./routes/programs.ts";
 import { folderSources } from "./routes/workspace.ts";
@@ -54,25 +56,46 @@ export const heldAllMet = (label: string, proven: number, total: number): boolea
 const MISSING_MAX = 160;
 /** The attempt whose proof a row holds: the one whose pull request was merged, else the newest (routes/work.ts derive, shown), for a reader that has the row and not the piece. */
 export function toldBy(db: Db, r: Pick<IndexRow, "id" | "state" | "latestSource" | "latestRun">): { source_id: string; run_id: string } {
-  const newest = { source_id: r.latestSource, run_id: r.latestRun };
-  if (r.state !== "merged" || db.select({ s: runTrust.state }).from(runTrust).where(and(eq(runTrust.sourceId, r.latestSource), eq(runTrust.runId, r.latestRun), eq(runTrust.state, "not_trusted"))).get()) return newest;
+  const at = (source: string, run: string) => and(eq(runs.sourceId, source), eq(runs.runId, run));
+  const latest = { source_id: r.latestSource, run_id: r.latestRun, endedAt: db.select({ e: runs.endedAt }).from(runs).where(at(r.latestSource, r.latestRun)).get()?.e ?? null };
   const merged = (t: typeof prState | typeof prOutcomes) => db.select({ u: t.prUrl }).from(t).where(eq(t.state, "merged"));
-  return db.select({ source_id: runs.sourceId, run_id: runs.runId }).from(workRuns).innerJoin(runs, and(eq(runs.sourceId, workRuns.sourceId), eq(runs.runId, workRuns.runId)))
-    .where(and(eq(workRuns.workId, r.id), sql`${runs.endedAt} is not null`, hasTable(db.$client, "pr_outcomes") ? sql`(${inArray(runs.prUrl, merged(prState))} or ${inArray(runs.prUrl, merged(prOutcomes))})` : inArray(runs.prUrl, merged(prState)))).orderBy(desc(runs.startedAt)).limit(1).get() ?? newest;
+  const prRun = r.state !== "merged" ? null : db.select({ source_id: runs.sourceId, run_id: runs.runId, endedAt: runs.endedAt }).from(workRuns).innerJoin(runs, and(eq(runs.sourceId, workRuns.sourceId), eq(runs.runId, workRuns.runId)))
+    .where(and(eq(workRuns.workId, r.id), hasTable(db.$client, "pr_outcomes") ? sql`(${inArray(runs.prUrl, merged(prState))} or ${inArray(runs.prUrl, merged(prOutcomes))})` : inArray(runs.prUrl, merged(prState)))).orderBy(desc(runs.startedAt)).limit(1).get() ?? null;
+  const distrust = !!db.select({ s: runTrust.state }).from(runTrust).where(and(eq(runTrust.sourceId, r.latestSource), eq(runTrust.runId, r.latestRun), eq(runTrust.state, "not_trusted"))).get();
+  const told = shownOf({ latest, prRun, prState: prRun ? "merged" : null, bucket: r.state === "merged" ? "delivered" : "", distrust });
+  return { source_id: told.source_id, run_id: told.run_id };
 }
-/** What the run a row is told by names as missing (its own "Left" line, cached per run); null when it names nothing, undefined for every other row. */
+/** The first thing a run left open, in its plain sentence when it is the only one: the line itself may say nothing any more once the work was merged. */
+function firstLeft(lines: ResultLines, more: boolean): string {
+  const i = lines.left_items[0];
+  if (!i) return lines.left === "nothing" ? "" : lines.left;
+  const p = more ? null : plainHold(i.raw, { verdict: null, heldByKinds: [] });
+  return p && HOLD_LABELS.some((h) => h.plain === p.plain) ? p.plain : i.what;
+}
+const NOTHING_KNOWN = "the run's folder cannot be read any more and the store holds nothing about how it ended";
+/** What the store still says about how a run ended, for a run whose record names nothing: its label, end time and last step; a part not known is left out. */
+function storeSay(db: Db, at: { source_id: string; run_id: string }, label: string): string {
+  const ended = db.select({ e: runs.endedAt }).from(runs).where(and(eq(runs.sourceId, at.source_id), eq(runs.runId, at.run_id))).get()?.e;
+  let stage: string | null = null;
+  try { stage = text(db.select({ s: events.stage }).from(events).where(and(eq(events.sourceId, at.source_id), eq(events.runId, at.run_id), sql`${events.stage} is not null`)).orderBy(desc(events.seq)).limit(1).get()?.s)?.slice(0, 40) ?? null; } catch { /* a store that cannot answer: the step is left out */ }
+  const there = !!runDirFor(db, at.source_id, at.run_id);
+  const has = ended || stage ? [PROOF_WORDS[label] ?? label, ended ? `ended ${ended.slice(0, 16).replace("T", " ")} UTC` : null, stage ? `last step ${stage}` : null].filter(Boolean).join(", ") : null;
+  if (there) return `the run's record names nothing that is missing${has ? `. The store has: ${has}` : ""}`;
+  return has ? `the run's folder cannot be read any more. The store has: ${has}` : NOTHING_KNOWN;
+}
+/** What the run a row is told by names as missing (its own "Left" line, cached per run), else what the store still holds about its end; undefined for every other row. */
 export function proofMissing(db: Db, r: Pick<IndexRow, "proofLabel" | "proofProven" | "proofTotal" | "latestSource" | "latestRun">, at = { source_id: r.latestSource, run_id: r.latestRun }): string | null | undefined {
   if (!heldAllMet(r.proofLabel, r.proofProven, r.proofTotal)) return undefined;
   const lines = resultLines(db, at.source_id, at.run_id);
-  if (!lines) return null;
+  if (!lines) return storeSay(db, at, r.proofLabel);
   const more = lines.left_count > 1 ? ` (and ${lines.left_count - 1} more)` : "";
-  const named = lines.label === "TAMPERED" ? "the record was changed after it was sealed" : more ? lines.left_items[0]?.what ?? "" : lines.left === "nothing" ? "" : lines.left;
+  const named = lines.label === "TAMPERED" ? "the record was changed after it was sealed" : firstLeft(lines, !!more);
   const said = named.slice(0, MISSING_MAX).replace(/[.\s]+$/, "");
-  return said ? `${said}${lines.label === "TAMPERED" ? "" : more}` : null;
+  return said ? `${said}${lines.label === "TAMPERED" ? "" : more}` : storeSay(db, at, r.proofLabel);
 }
 const metSaid = (label: string, total: number, missing: string | null): string =>
-  `${PROOF_WORDS[label] ?? label}: ${total} of ${total} met, but ${missing ?? "the run does not say why. Open it to read the record"}.`;
-/** The proof as a sentence: the word, the count, and that the signature was not checked where the word is Verified and this Hub could not check it. With `missing` (null: the run names nothing), a row whose promises are all met says what holds it back. */
+  `${PROOF_WORDS[label] ?? label}: ${total} of ${total} met, but ${missing ?? NOTHING_KNOWN}.`;
+/** The proof as a sentence: the word, the count, and that the signature was not checked where the word is Verified and this Hub could not check it. With `missing` (what proofMissing said), a row whose promises are all met says what holds it back. */
 export const proofSaid = (label: string, proven: number, total: number, sig: SigState, missing?: string | null): string => (missing !== undefined && heldAllMet(label, proven, total) ? metSaid(label, total, missing)
   : `${PROOF_WORDS[label] ?? label}${total > 0 ? ` ${proven} of ${total}` : ""}${label === "verified" && sig === "not_checked" ? ", signature not checked here" : ""}`);
 /** Whether a finished run measured any line: a line Loki found met or unmet, never one it did not get to. */

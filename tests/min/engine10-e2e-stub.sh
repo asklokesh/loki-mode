@@ -325,6 +325,38 @@ awe() { python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.ar
 [ "$(awe card_never_green)" = "false,false,false,false" ] && ok "awe honesty: a no, inconclusive, absent or unsealed proof is never green and shows no passing test" || bad "awe proof card never green: got $(awe card_never_green)"
 [ "$(awe card_states)" = "not shown,not run,not run,not run" ] && ok "awe proof card: no reads 'not shown', inconclusive and absent read 'not run'" || bad "awe proof card states: got $(awe card_states)"
 [ "$(awe card_after_red)" = "False" ] && ok "awe honesty: a yes proof whose proving test did not pass after the change is not green" || bad "awe proof card after red: got $(awe card_after_red)"
+# WAITS (liveline.ts Waits, not yet run): the status line and the terminal panel name what the run waits for, from events only. W1 installs, W2 the already-there read and the task
+# being read, W3 the proof session, W4 a stream with no start row and no session id reads as before (but for the first word of plan), W5 a hostile package name, W6 a start with no
+# end does not outlive its stage, W7 the panel (console.ts) reads the same words. Plants: Waits.words returns null always (W1 to W3 and W7 go red); a deps.install end row does not
+# close its wait (W1 goes red).
+WT="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const { LiveLine } = await import("./src/e10ext/liveline.ts"), { LiveConsole } = await import("./src/e10ext/console.ts");
+const mk = () => new LiveLine({ tty: true, write: () => {}, now: () => 1000, columns: 200, graceS: 0, repoDir: "/nonexistent-repo", env: {}, spend: () => "" });
+const ev = (type, stage, data = {}) => ({ type, stage, data }), head = (l) => String(l.text()).split("  ")[0];
+const go = (l, ...e) => { l.onEvent(ev(...e)); return head(l); };
+const inst = (name, more = { when: "started" }) => ["deps.install", "intake", { name: "install:" + name, cmd: "npm ci", cwd: name, ...more }];
+const out = [], a = mk(); go(a, "stage.started", "intake");
+out.push("W1 " + [go(a, ...inst("web")), go(a, ...inst("api")), go(a, ...inst("web", { result: "pass" })), go(a, ...inst("api", { result: "pass" })), go(a, ...inst("."))].join(" / "));
+const b = mk(); go(b, "stage.started", "intake"); go(b, "session.started", "intake", { session_id: "r1-already-done" });
+out.push("W2 " + [go(b, "stage.started", "plan"), go(b, "session.ended", "intake", { session_id: "r1-already-done" }), go(b, "session.started", "plan", { session_id: "r1-plan" })].join(" / "));
+const c = mk(); go(c, "stage.started", "implement");
+out.push("W3 " + ["r1-prv", "r1-prv-r", "r1-prv-rn"].flatMap((id) => [go(c, "session.started", "prove", { session_id: id }), go(c, "session.ended", "prove", { session_id: id })]).join(" / "));
+const d = mk(); out.push("W4 " + [go(d, "stage.started", "intake"), go(d, ...inst("web", { result: "pass" })), go(d, "stage.started", "plan"), go(d, "session.started", "implement"), go(d, "stage.started", "implement"), go(d, "session.started", "implement")].join(" / "));
+const e = mk(); go(e, "stage.started", "intake"); go(e, ...inst("\u001b" + "z".repeat(200))); const t5 = String(e.text());
+out.push("W5 " + [t5.includes("\u001b"), (/installing what (.*) needs/.exec(t5) ?? ["", ""])[1].length].join(" "));
+const f = mk(); go(f, "stage.started", "intake"); go(f, ...inst("web")); out.push("W6 " + go(f, "stage.started", "plan"));
+const con = new LiveConsole({ write: () => {}, hookStd: false, stdin: null, columns: 160, rows: 60, env: { NO_COLOR: "1" }, now: () => 1000, spend: () => "", repoDir: "/nonexistent-repo" });
+const now = (...x) => { con.onEvent(ev(...x)); return con.frame().find((l) => l.startsWith("Now:")); };
+out.push("W7 " + [now("stage.started", "intake"), now(...inst("web")), now(...inst("web", { result: "pass" }))].join(" / ")); con.clear?.();
+console.log(out.join("\n"));' 2>&1)"
+WT_WANT="W1 [intake] installing what web needs / [intake] installing what 2 packages need / [intake] installing what api needs / [intake] reading the task / [intake] installing what the repository needs
+W2 [plan] checking whether this is already there / [plan] reading what the task asks / [plan] planning
+W3 [implement] a separate session writes Loki's proof / [implement] implementing / [implement] the proof session writes it again / [implement] implementing / [implement] the proof session writes it again / [implement] implementing
+W4 [intake] reading the task / [intake] reading the task / [plan] reading what the task asks / [plan] reading what the task asks / [implement] implementing / [implement] implementing
+W5 false 60
+W6 [plan] reading what the task asks
+W7 Now: reading the task / Now: installing what web needs / Now: reading the task"
+[ "$WT" = "$WT_WANT" ] && ok "waits: the status line and the panel name an install, the already-there read, the task being read and the proof session; an event stream without them reads as before" || bad "waits gave: $WT"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # ONE-PROOF-LINE (receipt_surface.ts proofCardOf): an own proof is a green card naming the step; a failed own proof is not;
 # a fail-then-pass test still wins when both exist.
@@ -1468,23 +1500,30 @@ console.log(cell4 + " | " + [o.brief.includes(MARK), o.stage, o.iterationId, o.c
 ' 2>&1)"
 [ "$TW4" = 'true true true true true true | false prove r1-prv true true true | true ["a.ts"] ["new.ts"] true false | true true false | true true true true true true true' ] \
     && ok "THIN-WRAP unit 4 and 4b: the prover brief carries the proof-script line, the old-record line, the expectation and no-edit rules and PRODUCT FAILS; the fresh session (stage prove, r1-prv, cwd the repository, the author's scratch) never gets the author's reply; its edit to a tracked file is restored and its new file removed, each named; a later round carries what changed and the rule for changing a check; the entry-path line sits after the old-record line and before the proves-nothing line, is gone with LOKI_E10_PROOF_ENTRY_PATH=0 or with no author session, never rides a later round, and the switch reads 1 on and 0/off/false/no off" || bad "THIN-WRAP unit 4 gave: $TW4"
-# PROOF-WRITE (speed, LOKI_E10_PROOF_WRITE_LINE) cell 4c: the first-round prover brief carries the write-with-Write line right after the proof-script line, and
-# never a later round; with the knob at 0 the brief is the 11.197 text. Plant: the line removed from proofAuthorBrief (this cell goes red).
+# PROOF-WRITE and PROOF-KNOWS-THE-CHANGE cell 4c: the first-round prover brief always carries the write-with-Write line right after the proof-script line and never in a
+# later round; with a changed-files block it holds the block after the repo card text and before the rules, and without one it is byte-equal to the brief with no block; a later
+# round never holds it; a path with a line break is left out and counted. Plant: the changed argument dropped from the first-round array, or the control character test dropped
+# from changeFacts (this cell goes red).
 # REVIEW-BESIDE-PROOF and VERIFY-STEPS pure cells: earlyReadUsable keeps the early read only for the same tree with nothing put back; stepClock's laps are
 # consecutive and sum to its total. Plant: the tree-equality term dropped from earlyReadUsable (this cell and stub leg 16 go red).
 TW4C="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const p = await import("./src/engine10/stages/prove.ts"), cx = await import("./src/e10ext/context.ts"), im = await import("./src/engine10/stages/implement.ts"), v = await import("./src/engine10/stages/verify.ts");
 const W = p.PROOF_WRITE_LINE, b = p.proofAuthorBrief("Add b", null, null, true, ""), off = p.proofAuthorBrief("Add b", null, null, true, "", { ...process.env, LOKI_E10_PROOF_WRITE_LINE: "0" });
 const again = p.proofAuthorBrief("Add b", null, null, false, "x"), noAuth = p.proofAuthorBrief("Add b", null, null, true, "", process.env, false);
-const s1 = [b.includes(cx.PROOF_SCRIPT_LINE + "\n\n" + W), !off.includes(W), off === b.replace("\n\n" + W, ""), !again.includes(W), noAuth.includes(W), /Write tool/.test(W) && /cp is fine/.test(W), p.proofWriteLineOn({}), ["0", "off", "false", "no"].every((x) => !p.proofWriteLineOn({ LOKI_E10_PROOF_WRITE_LINE: x }))].join(" ");
+const cf = p.changeFacts([{ path: "src/a.ts", kind: "file" }, { path: "bad\nname.ts", kind: "file" }, { path: "bad\u0085next.ts", kind: "file" }, { path: "FILES", kind: "delete" }]), card = "CARD-TEXT";
+const withC = p.proofAuthorBrief("Add b", null, card, true, "", process.env, true, false, cf), noC = p.proofAuthorBrief("Add b", null, card, true, "", process.env, true, false, null), againC = p.proofAuthorBrief("Add b", null, card, false, "x", process.env, true, false, cf);
+const s1 = [b.includes(cx.PROOF_SCRIPT_LINE + "\n\n" + W), off === b, !again.includes(W), noAuth.includes(W), /Write tool/.test(W) && /cp is fine/.test(W), p.proofWriteLineOn === undefined, p.changeFacts([]) === null,
+  cf.startsWith(p.PROOF_CHANGE_LEAD + "\n\n") && cf.includes("\nsrc/a.ts\n") && !cf.includes("bad") && cf.includes("\n./FILES\n") && cf.includes("2 paths are not listed") && cf.endsWith("\nFILES"),
+  withC.includes(card + "\n\n" + cf + "\n\n" + p.PROOF_AUTHOR_RULES), withC.replace("\n\n" + cf, "") === noC && noC === p.proofAuthorBrief("Add b", null, card, true, ""),
+  !againC.includes(p.PROOF_CHANGE_LEAD) && againC === p.proofAuthorBrief("Add b", null, card, false, "x")].join(" ");
 const u = (o) => im.earlyReadUsable({ tree0: "t", tree: "t", restored: [], created: [], runRestored: [], ...o });
 const s2 = [u({}), u({ tree: "u" }), u({ tree: null }), u({ tree0: null, tree: null }), u({ restored: ["a.ts"] }), u({ created: ["n.txt"] }), u({ runRestored: ["a.ts"] }), im.reviewBesideProofOn({}), im.reviewBesideProofOn({ LOKI_E10_REVIEW_BESIDE_PROOF: "0" })].join(" ");
 let t = 1000; const c = v.stepClock(() => t); t = 1500; c.lap("a"); t = 4000; c.lap("b"); t = 4000; c.lap("c");
 const s4 = [JSON.stringify(c.steps), c.total(), v.verifyStepsOn({}), v.verifyStepsOn({ LOKI_E10_VERIFY_STEPS: "0" })].join(" ");
 console.log(s1 + " | " + s2 + " | " + s4);
 ' 2>&1)"
-[ "$TW4C" = 'true true true true true true true true | true false false false false false false true false | [{"step":"a","at_s":0,"seconds":0.5},{"step":"b","at_s":0.5,"seconds":2.5},{"step":"c","at_s":3,"seconds":0}] 3 true false' ] \
-    && ok "THIN-WRAP unit 4c (speed): the first-round prover brief carries the PROOF-WRITE line right after the proof-script line, a later round never does, LOKI_E10_PROOF_WRITE_LINE=0 gives the 11.197 brief; the early review is usable only for the same tree with nothing put back by the prover or Loki's run; verify's laps are consecutive and sum to the total" || bad "THIN-WRAP unit 4c gave: $TW4C"
+[ "$TW4C" = 'true true true true true true true true true true true | true false false false false false false true false | [{"step":"a","at_s":0,"seconds":0.5},{"step":"b","at_s":0.5,"seconds":2.5},{"step":"c","at_s":3,"seconds":0}] 3 true false' ] \
+    && ok "THIN-WRAP unit 4c (speed): the first-round prover brief always carries the PROOF-WRITE line right after the proof-script line, a later round never does; the changed-files block comes after the repo card text, is absent byte for byte without a list and in a later round, and leaves out and counts a path with a line break; the early review is usable only for the same tree with nothing put back by the prover or Loki's run; verify's laps are consecutive and sum to the total" || bad "THIN-WRAP unit 4c gave: $TW4C"
 # SAME TREE pure cell: a proof result stands for a second run only when the turn changed no file, the tree hash is known and equal, and the result passed whole.
 # Plant: the not_run term dropped from passedWhole, or the equality dropped from sameTreeAsMeasured (this cell goes red).
 TW4S="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
@@ -4690,7 +4729,7 @@ SPDD="$(mktemp -d "$T/spd.XXXXXX")"; cp -R "$SPD/base" "$SPDD/repo"
 (cd "$SPDD/repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$SPD/bin:$FIX/bin:$PATH" \
     E2E_STUB_MODE=done E2E_STUB_LOG="$SPDD/stub.log" LOKI_E10_PLAN=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$SPDD/k.pem" ${TO[@]+"${TO[@]}"} \
     bash "$ROOT/bin/loki" "make add(a, b) in calc.js round its result to the nearest integer" --no-pr --seal-existing "$T/spd.patch" > "$SPDD/out.log" 2>&1)
-SPDE="$(python3 -I -c 'import glob,json,sys; f=glob.glob(sys.argv[1]+"/.loki/runs/*/events.jsonl"); print(" ".join(e["stage"]+":"+e["data"].get("cmd","")+":"+e["data"].get("result","")+(":patch" if e["data"].get("patch") else "") for e in (json.loads(l) for l in open(f[0])) if e["type"]=="deps.install") if f else "no-run")' "$SPDD/repo")"
+SPDE="$(python3 -I -c 'import glob,json,sys; f=glob.glob(sys.argv[1]+"/.loki/runs/*/events.jsonl"); print(" ".join(e["stage"]+":"+e["data"].get("cmd","")+":"+e["data"].get("result","")+(":patch" if e["data"].get("patch") else "") for e in (json.loads(l) for l in open(f[0])) if e["type"]=="deps.install" and e["data"].get("when")!="started") if f else "no-run")' "$SPDD/repo")"
 [ "$SPDE" = "intake:npm ci:pass implement:npm ci:pass:patch" ] && [ "$(grep -c '^npm ci' "$SPD/npm.log" 2>/dev/null)" = 2 ] && ok "patch deps: a sealed patch that edits the lockfile runs the package's install once more after it is applied, recorded as an implement-stage install ($SPDE)" || bad "patch deps: events '$SPDE', npm calls $(tr '\n' ',' < "$SPD/npm.log" 2>/dev/null)"
 # The same patch while its new packages cannot be installed (npm fails once the lockfile names is-odd): no test runs on the older packages, so none reads
 # pass or fail, and the run is NOT PROVEN with the install named. Plant: verify.ts drop the depsBlockOf line of runCheck (the tests read pass).
@@ -5554,9 +5593,9 @@ mkdir -p "$l801_d/bin" && printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/gh.log"
 L801="$(python3 -I -c 'import json, sys, glob
 ev = [json.loads(l) for f in glob.glob(sys.argv[1] + "/repo/.loki/runs/*/events.jsonl") for l in open(f) if l.strip()]
 rg = next((e["data"] for e in ev if e["type"] == "rungs"), {})
-note = "noted" if "gh is not logged in" in open(sys.argv[1] + "/out.log").read() else "silent"
+note = "noted" if "gh is installed but signed out" in open(sys.argv[1] + "/out.log").read() else "silent"
 print("%s|%s|%s" % (rg.get("level"), ";".join(sorted(set(n.get("reason", "") for n in rg.get("not_reached", [])))), note))' "$l801_d")"
-case "$L801" in "0|gh is missing or not signed in"*"|noted") ok "#801 rungs reason: a gh that is missing or not signed in turns pull requests off and the rungs event says so ($L801)" ;; *) bad "#801 rungs reason gave '$L801' ($(grep -E '^(Outcome|publish)' "$l801_d/out.log" | tr '\n' ' '))" ;; esac
+case "$L801" in "0|gh is installed but signed out"*"|noted") ok "#801 rungs reason: a gh that is signed out turns pull requests off and the rungs event says so ($L801)" ;; *) bad "#801 rungs reason gave '$L801' ($(grep -E '^(Outcome|publish)' "$l801_d/out.log" | tr '\n' ' '))" ;; esac
 # ---- #801 RUNGS REASON end ----
 
 # ---- #230 SEALED HEAD: branchHeadProblem (util/run_outputs.ts, called by stages/pr.ts runPr before any push) passes a branch at the receipt's head_sha
@@ -6024,7 +6063,7 @@ leg("JE11 nothing else goes that way: product code, another hold, a line not met
 const after = { head: H0, url: "https://github.com/acme/calc/pull/5", body: "<!-- loki-result e10-first -->\n## Loki: VERIFIED\n<!-- /loki-result -->\nCloses #7", origin: "x", was: "success", follows: false, start: "loki start acme/calc#7" }, un = pl.uncheckedResult(after), ub = hl.withResultBlock(after.body, un), ust = pr.receiptStatusOf(un);
 leg("JE11 when no check of the whole pull request follows a fix, body, label and status say together what was not run again", un.run_id === "e10-first" && ub.includes("did not check the whole pull request again after the last fix") && ub.includes("loki start acme/calc#7") && !ub.includes("VERIFIED") && ust.state === hl.labelOf(un.label).state && ust.state !== "success" && ust.description.startsWith(hl.labelOf(un.label).words) && pl.uncheckedResult({ ...after, body: "no block" }) === null, [un, ub, ust]);
 const OUTSIDE = /\.loki\/|e10-|\bNOT[_ ]PROVEN\b|\bVERIFIED\b|receipt|trigger server|\/private\/|\/var\/|bundle/, replies = [...no.map((x) => pl.replyWords(x.posts[0] ?? "")), words, pl.replyWords((await go({ verdict: "VERIFIED", held_by: [] })).posts[0] ?? ""), ...["its receipt is unreadable", "the fix changed .github/workflows/ci.yml, a rule file a follow-up never changes on its own; a person makes that change", "the run changed nothing against the branch tip", "its security scan refused the push (push_refused in the receipt)"].map((reason) => pl.replyWords(pl.renderAddressReply({ kind: "thread", id: 1, url: "" }, { ok: false, reason, at: H0 })))];
-leg("JE11 every reply is at most three short sentences without a folder, a run id or a label, and says what is open and what happens next", replies.every((t) => t.length > 20 && t.length < 420 && !OUTSIDE.test(t) && (t.match(/[.](?= [A-Z]|$)/g) ?? []).length <= 3) && /^Loki made a change for this and did not push it: 1 of 2 things asked for is proven\. Still open: .+\. Loki tries it again when this branch changes\.$/.test(replies[3]!), replies);
+leg("JE11 every reply is at most three short sentences without a folder, a run id or a label, and says what is open and what happens next", replies.every((t) => t.length > 20 && t.length < 420 && !OUTSIDE.test(t) && (t.match(/[.](?= [A-Z]|$)/g) ?? []).length <= 3) && /^Loki made a change for this and did not push it: 1 of 2 things asked for passed its checks, so Loki cannot call it proven yet\. Still open: .+\. Loki tries it again when this branch changes\.$/.test(replies[3]!), replies);
 }
 // JE12
 { const ev = await at("engine10/events.ts"), e = (seq: number, type: string, stage: string | null, data: object = {}) => ({ v: 1, seq, ts: "2026-12-20T00:00:00Z", run: "r", type, stage, data }), late = ev.fold([e(0, "stage.started", "intake"), e(1, "cost", "intake", { usd: 0.1 }), e(2, "stage.completed", "intake", { base_sha: "b" }), e(3, "cost", "intake", { usd: 0.1 })]).stages.intake, again = ev.fold([e(0, "stage.completed", "verify", { n: 1 }), e(1, "stage.started", "verify"), e(2, "heartbeat", "verify")]).stages.verify;
@@ -6425,11 +6464,39 @@ console.log("CUT", n, JSON.stringify(seen));
 // a run stopped inside a fix round goes on: the blind test it had taken out of the tree is back before verify looks
 const blindTest = join(R, "loki_wall_x.test.ts"), D3 = join(D, "m3"); let back = ""; mkdirSync(D3, { recursive: true }); stages.verify = st("verify", async () => { try { back = readFileSync(blindTest, "utf8"); } catch { back = "missing"; } return { status: "completed", data: { checks: [], failures_grouped: [], not_proven: [] } }; });
 await m.runMachine({ ...ctx, repoDir: R, runDir: D3, deep: false, capS: 2000, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now() } } as never, { load: async (x: string) => (stages[x] ?? null) as never, flow: ["verify"] as never, startedAtMs: Date.now(), restored: { implement: { exit: "done" }, wall: { files: [{ path: "loki_wall_x.test.ts" }], readOnlyFiles: [{ path: blindTest, content: "blind" }] } } as never });
-console.log("BACK", back); process.exit(0);
+console.log("BACK", back);
+// the fix loop, no cap: every round fails the same way; grow adds one more passing check a round, flat adds none. The stand-in gives up after 12 rounds.
+const { noProgressRounds } = await import(`${S}/engine10/types.ts`);
+for (const mode of ["grow", "flat"]) {
+  const L = join(D, `loop-${mode}`), LR = join(L, "repo"), LD = join(L, "run"); mkdirSync(LR, { recursive: true }); mkdirSync(LD, { recursive: true });
+  git(LR, "init", "-q", "-b", "main"); git(LR, "config", "user.name", "e2e"); git(LR, "config", "user.email", "e2e@example.invalid"); writeFileSync(join(LR, "a.ts"), "export const a = 1;\n"); git(LR, "add", "a.ts"); git(LR, "commit", "-q", "-m", "base");
+  let verifies = 0, fixes = 0;
+  const loop: Record<string, unknown> = {
+    implement: stages.implement, commit: st("commit", async () => ({ status: "completed", data: { committed: true } })), seal: st("seal", async () => ({ status: "completed", data: {} })),
+    verify: st("verify", async () => { verifies++; const up = fixes >= 12, more = Array.from({ length: mode === "grow" ? verifies : 1 }, (_, i) => ({ name: `tests:new${i}.test.ts`, result: "pass", n: 1 }));
+      return { status: "completed", data: { checks: [{ name: "tests:pay.test.ts", result: up ? "pass" : "fail", n: 1, ids: ["pay.test.ts::total"] }, ...more], failures_grouped: up ? [] : [{ signature: "tests:pay.test.ts [total]", checks: ["tests:pay.test.ts"] }], blocking_checks: up ? [] : ["tests:pay.test.ts"], not_proven: [] } }; }),
+    fix: st("fix", async () => { fixes++; writeFileSync(join(LR, "a.ts"), `export const a = ${fixes + 1};\n`); return { status: "completed", data: { round: fixes, exit: "done", diagnosis: `try ${fixes}`, changed: true, files_changed: ["a.ts"] } }; }),
+  };
+  const end = await m.runMachine({ ...ctx, repoDir: LR, runDir: LD, runId: `e10-loop-${mode}`, branch: "loki/loop", baseSha: git(LR, "rev-parse", "HEAD"), outputs: () => ({}), deep: false, capS: Infinity, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now() } } as never, { load: async (x: string) => (loop[x] ?? null) as never, flow: ["implement", "verify", "commit", "seal"] as never, startedAtMs: Date.now() });
+  console.log("LOOP", mode, end.stopped, fixes > 0 && fixes <= noProgressRounds() + 2);
+}
+// a person cancels while the run waits for provider credit
+const { writeRunControl } = await import(`${S}/util/run_control.ts`), QD = join(D, "quotacancel"), told: string[] = []; mkdirSync(QD, { recursive: true });
+let paid = 0;
+const spent = { run: async () => { paid++; writeRunControl(QD, "cancel"); return { exit: 1, markers: {}, durationS: 0, stderrTail: "Your credit balance is too low" }; } };
+const waits = { ...st("implement", async () => null), run: async (c: { sessions: { run: (x: unknown) => Promise<unknown> } }) => { await c.sessions.run({ stage: "implement", iterationId: "i1", brief: "b", limitS: 60, repoDir: R }); return { status: "failed", data: {}, reason: "session" }; } };
+const gone = await m.runMachine({ ...ctx, repoDir: R, runDir: QD, deep: false, capS: Infinity, emit: (t: string) => { told.push(t); }, outputs: () => ({}), sessions: spent, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now(), sleep: async () => {} } } as never, { load: async (x: string) => (x === "implement" ? waits : null) as never, flow: ["implement"] as never, startedAtMs: Date.now() });
+console.log("QUOTACANCEL", gone.stopped, paid, told.filter((t) => t === "cancel_effective").length);
+process.exit(0);
 TS
 HU="$(cd "$ROOT/loki-ts" && HU_SRC="$ROOT/loki-ts/src" HU_DIR="$T/hookunit" bun "$T/hookunit.ts" 2>&1)"
 has "commit hook H6: a file name is progress, a time, a line number or a random word is not" "$HU" "KEY true false true"
 has "commit hook H8: a part whose worktree is removed leaves its refused work under a ref, on no branch, and one command brings it back" "$HU" "PART failed no ticket main | export const a = 2;"
+# plant: drop "&& !same" in machine.ts fixRoundMoved (grow runs until the stand-in gives up)
+has "C9 a fix loop that repeats one failure ends as stalled, also when every round adds a passing check" "$HU" "LOOP grow stalled true"
+has "C9 the same with no added check" "$HU" "LOOP flat stalled true"
+# plant: drop the CANCELLED_STOP lines in machine.ts (the end reads fatal:quota_exhausted, which a runner takes for spent credit)
+has "C8 a cancel while waiting for provider credit ends the run as cancelled, after one session" "$HU" "QUOTACANCEL cancelled by request 1 1"
 has "blind tests: a run stopped inside a fix round has them back in the tree before its next check" "$HU" "BACK blind"
 # CUT 3 since 13.21.0: the cut verify after the rewrite, then the one full pass on the final commit, which is cut too
 has "commit hook H9: when the verify after the hook's rewrite does not end, the label says so" "$HU" 'CUT 3 ["the files changed around the commit (the repository'"'"'s commit hook) and Loki did not finish checking them again"]'
@@ -6476,7 +6543,7 @@ has "served test SV2: one that skips itself on the code before the change shows 
 has "served test SV3: a database that does not start there is no result either" "$SV" "SV3 inconclusive:"
 has "served test SV9: a test that passed only on data the proof had put in its service proves nothing: it fails on an empty one with the change too" "$SV" "SV9 1 true inconclusive: true"
 has "served test SV4: each side had a new empty database, stopped and removed at its end" "$SV" "SV4 5 5 true true"
-has "what is left SV6: the requirement that is not met comes first" "$SV" "SV6 3 true 1 of 2 things asked for is proven"
+has "what is left SV6: the requirement that is not met comes first" "$SV" "SV6 3 true 1 of 2 things asked for passed its checks, so Loki cannot call it proven yet"
 has "what is left SV7: Loki goes on while something is open that is not a person's to decide, whatever the advice; a question or a review is the person's" "$SV" "SV7 loki:loki start a/b#7 loki:loki start a/b#7 loki:loki start a/b#7 you:null you:null"
 case "$SV" in *SV7*) ;; *) printf '%s\n' "$SV" | tail -6 | cut -c1-300 | sed 's/^/    | /' ;; esac
 E2E_STUB_FIX=noprogress run_engine wrong; SV5="$(python3 -I -c 'import json,sys; d=sys.argv[1]; r=json.load(open(d+"/receipt.json")); x=json.load(open(d+"/result.json")); print(r["verdict"], sum(h["detail"].startswith("not addressed: ") for h in r["held_by"]), sum(h["kind"]=="check fails" for h in r["held_by"]) > 0, x["left"][0]["kind"], x["who"])' "$RUNDIR" 2>&1 | tail -1)"
@@ -6536,7 +6603,7 @@ const runs: Record<string, { label: string; r: ReturnType<typeof of> }> = {
   partial: { label: "NOT_PROVEN", r: of(run({ verdict: "NOT_PROVEN" }), { verdict: "NOT_PROVEN", issue_acceptance: acc(3, 2), held_by: [{ kind: "acceptance line not addressed", detail: "acceptance line not addressed: thing 3 works" }, { kind: "base not measured", detail: "bun:b.test.ts" }] }) },
   failed: { label: "FAILED", r: of(run({ verdict: "FAILED" }), { verdict: "FAILED", checks: [{ name: "bun:a.test.ts", result: "fail" }], held_by: [] }) },
   blocked: { label: "BLOCKED", r: of(run({ verdict: "SPEC_CONFLICT" }, [conflict]), { verdict: "SPEC_CONFLICT", held_by: [] }) },
-  stopped: { label: "CANCELLED", r: of(run({ verdict: "FAILED", cancelled: true, outcome: "CANCELLED", pr_url: null }), null) },
+  stopped: { label: "CANCELLED", r: of(run({ verdict: "FAILED", cancelled: true, signal: "SIGINT", outcome: "CANCELLED", pr_url: null }), null) },
   capped: { label: "BUDGET_STOP", r: of(run({ verdict: "FAILED", pr_url: null }, [ev("cap.hit", "implement", { elapsed_s: 60 })], { max_cost_usd: 5 }), null) },
   already: { label: "ALREADY_SATISFIED", r: of(run({ verdict: "ALREADY_SATISFIED", pr_url: null }), { verdict: "ALREADY_SATISFIED" }) },
 };
@@ -6586,9 +6653,9 @@ const V2 = { verdict: "VERIFIED", issue_acceptance: acc(2, 2), proof }, endOf = 
 const ends = [endOf({ verdict: "FAILED", not_proven: ["worker killed by the supervisor backstop (cap minus grace)"] }), endOf({ verdict: "FAILED" }), endOf({ verdict: "FAILED", cancelled: true, outcome: "CANCELLED", not_proven: ["run cancelled by SIGINT"] }), of(run({ verdict: "FAILED", pr_url: null }), { ...V2, verdict: "NOT_PROVEN" })];
 res("ended: a run that failed or was stopped after its receipt was signed VERIFIED says so, says why, and names no merge", says(ends[0]!) === "FAILED | finished | it reached the time limit set for it | Start it again and a higher limit" && says(ends[1]!) === "FAILED | finished | Loki stopped with an error after the checks, before it handed the change over | Start it again" && says(ends[2]!) === "CANCELLED | stopped | you stopped it before it finished | Start it again; it goes on from where it stopped" && ends[3]!.label === "FAILED" && ends.every((r) => !/merge/.test(JSON.stringify(r.next)) && p.receiptStatusOf(r).state === "failure"), ends.map(says));
 // done: what is counted as proven
-const doneOf = (rows: Ev[], verdict = "NOT_PROVEN"): string => of(run({ verdict }), { verdict, issue_acceptance: rows, held_by: [] }).done;
+const doneOf = (rows: Ev[], verdict = "NOT_PROVEN"): string => of(run({ verdict }), { verdict, issue_acceptance: rows, held_by: [], ...(verdict === "VERIFIED" ? { proof } : {}) }).done;
 const counts = [doneOf([acc(1, 1)[0]!, { ...acc(1, 1)[0]!, disputed: true }]), doneOf([acc(1, 1)[0]!, { line: "x", status: "unmet", optional: true }], "VERIFIED"), doneOf([{ ...acc(1, 1)[0]!, optional: true }, ...acc(1, 1)])];
-res("done: a line the reviewer disputes is not proven, and an optional line left undone is named and not counted", JSON.stringify(counts) === JSON.stringify(["1 of 2 things asked for is proven; the reviewer disputes 1", "the one thing asked for is proven; 1 optional, not done", "all 2 things asked for are proven"]), counts);
+res("done: a line the reviewer disputes is not proven, and an optional line left undone is named and not counted", JSON.stringify(counts) === JSON.stringify(["1 of 2 things asked for passed its checks (the reviewer disputes 1), so Loki cannot call it proven yet", "the one thing asked for is proven; 1 optional, not done", "all 2 things asked for passed their checks, but Loki cannot call it proven yet"]), counts);
 // refused: each refusal has its own step, and none is answered with the command that goes round it
 const no = (note: string, receipt: Ev = V2): ReturnType<typeof of> => of(run({ verdict: receipt["verdict"], pr_url: null, not_proven: [note] }), receipt), secretLine = `not pushed: the security scan matched a secret at a.ts:3; review it, then push by hand: git push -u origin loki/${ID}`;
 const deny = no("PR not opened: policy denied (too many files)"), blind = no("PR not opened: policy denied (policy check failed (fail-closed))"), secret = no(secretLine, { ...V2, verdict: "FAILED", checks: [{ name: "security scan", result: "fail" }], held_by: [{ kind: "secret match", detail: secretLine }] }), push = no("PR not opened: engine10-push.sh push-pr failed (exit 1): remote rejected");

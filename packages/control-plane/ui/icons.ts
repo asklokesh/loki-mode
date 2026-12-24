@@ -1,17 +1,15 @@
-// Draws the Hub's icons into public/icons: the L on the brand square, as PNG and SVG. Run by hand (bun icons.ts) when the mark changes.
+// Draws the Hub's icons into public/icons: Autonomi's six dots in violet on the brand paper, as PNG and SVG. Run by hand (bun icons.ts) when the mark changes.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 
-const BRAND = [0x3d, 0x3a, 0x9c];
-const WHITE = [0xff, 0xff, 0xff];
+const VIOLET = [0x6d, 0x3a, 0xe8];
+const PAPER = [0xf4, 0xf3, 0xf1];
 const out = join(import.meta.dir, "public", "icons");
 
-// The L on a 100 by 100 grid, as two rectangles: the upright and the foot.
-const L = [
-  { x: 33, y: 24, w: 13, h: 52 },
-  { x: 33, y: 63, w: 36, h: 13 },
-];
+// The six dots of docs/images/autonomi.svg (a 24 box, radius 3) on a 100 by 100 grid. A maskable icon may be cut to a circle of radius 40, so its dots are smaller.
+const DOTS = [[12, 4], [8, 12], [16, 12], [4, 20], [12, 20], [20, 20]] as const;
+const dots = (maskable: boolean) => DOTS.map(([x, y]) => { const k = maskable ? 2.7 : 3.4; return { x: 50 + (x - 12) * k, y: 50 + (y - 12) * k, r: 3 * k }; });
 const RADIUS = 22;
 
 // Is the point inside the rounded square that fills the grid? A maskable icon has no corners: the system cuts its own.
@@ -31,15 +29,22 @@ function chunk(type: string, data: Uint8Array): Buffer {
   return Buffer.concat([head, body, tail]);
 }
 
+const FINE = 8; // each pixel is read at 8 by 8 points, so an edge is smooth
+
 function png(size: number, maskable: boolean): Buffer {
-  const rows = Buffer.alloc(size * (size * 4 + 1)); // each row starts with filter byte 0
+  const mark = dots(maskable), rows = Buffer.alloc(size * (size * 4 + 1)); // each row starts with filter byte 0
   for (let py = 0; py < size; py++) {
     for (let px = 0; px < size; px++) {
-      const x = ((px + 0.5) * 100) / size;
-      const y = ((py + 0.5) * 100) / size;
-      if (!inSquare(x, y, maskable)) continue;
-      const mark = L.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
-      rows.set([...(mark ? WHITE : BRAND), 255], py * (size * 4 + 1) + 1 + px * 4);
+      let square = 0, dot = 0;
+      for (let i = 0; i < FINE * FINE; i++) {
+        const x = ((px + ((i % FINE) + 0.5) / FINE) * 100) / size, y = ((py + (Math.floor(i / FINE) + 0.5) / FINE) * 100) / size;
+        if (!inSquare(x, y, maskable)) continue;
+        square++;
+        if (mark.some((d) => (x - d.x) ** 2 + (y - d.y) ** 2 <= d.r * d.r)) dot++;
+      }
+      if (!square) continue;
+      const color = PAPER.map((c, i) => Math.round(c + ((VIOLET[i]! - c) * dot) / square));
+      rows.set([...color, Math.round((255 * square) / (FINE * FINE))], py * (size * 4 + 1) + 1 + px * 4);
     }
   }
   const header = Buffer.alloc(13);
@@ -50,7 +55,8 @@ function png(size: number, maskable: boolean): Buffer {
 }
 
 const hex = (c: number[]) => `#${c.map((n) => n.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
-const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="${RADIUS}" fill="${hex(BRAND)}"/>${L.map((r) => `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="${hex(WHITE)}"/>`).join("")}</svg>\n`;
+const at = (n: number) => String(Math.round(n * 100) / 100);
+const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="${RADIUS}" fill="${hex(PAPER)}"/><g fill="${hex(VIOLET)}">${dots(false).map((d) => `<circle cx="${at(d.x)}" cy="${at(d.y)}" r="${at(d.r)}"/>`).join("")}</g></svg>\n`;
 
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, "icon.svg"), svg);

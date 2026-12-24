@@ -218,12 +218,14 @@ export const USAGE_RESET_SLACK_MS = 60_000, USAGE_POLL_MS = 5_000;
  * in the future, else the same 30 s to 300 s backoff, then `usage.rerun`. It returns the limit result (the caller's resumable pause) on a cancel,
  * on `signal` or `stop`, and when usage.pastResetLimit reruns after a parsed reset in a row still hit the limit.
  * With `usage`, a "provider_away" result (a lost connection) is waited out with the same backoff and no deadline, unless usage.sameAsBefore says the last try went in a circle.
+ * Every wait, the quota wait included, ends on a cancel, `signal` or `stop`.
  */
 export async function rerunOnQuota<R>(run: () => Promise<R>, kindOf: (r: R) => string | null, clock: WaitClock, signal: AbortSignal | undefined, untilMs: number, stop?: () => boolean, usage?: UsageWait<R>): Promise<R> {
   const sleep = clock.sleep ?? realSleep;
   let r = await run();
   const start = clock.now(); let slept = 0; // a clock that never advances still spends the requested waits, so the loop is bounded by untilMs
   const nowMs = (): number => Math.max(clock.now(), start + slept);
+  const ended = (): boolean => signal?.aborted === true || stop?.() === true || usage?.cancelled?.() === true;
   let qi = 0, ui = 0, ai = 0, pastReset = 0;
   /** One wait of an uncapped run, with its beats; false when a cancel, `signal` or `stop` ended it. */
   const waitOut = async (u: UsageWait<R>, w: { reason: "usage_limit" | "provider_away"; line: string; resets: string | null; resetAtMs: number | null }, until: number): Promise<boolean> => {
@@ -232,19 +234,19 @@ export async function rerunOnQuota<R>(run: () => Promise<R>, kindOf: (r: R) => s
     while (nowMs() < until) { // the clock is read every step, so a machine that slept past the reset goes on at once
       const step = Math.min(USAGE_POLL_MS, until - nowMs());
       await sleep(step, signal); slept += step;
-      if (signal?.aborted || stop?.() || u.cancelled?.()) return false;
+      if (ended()) return false;
       if (nowMs() - beatAt >= u.beatMs && nowMs() < until) { beatAt = nowMs(); u.onWait({ ...w, leftMs: until - nowMs(), beat: true }); }
     }
     return true;
   };
   for (;;) {
-    if (signal?.aborted || stop?.()) return r;
+    if (ended()) return r;
     const k = kindOf(r);
     if (k === "quota_exhausted") {
       const left = untilMs - nowMs(), wait = Math.min(QUOTA_WAIT_BASE_MS * 2 ** qi++, QUOTA_WAIT_MAX_MS);
-      if (wait >= left) { for (let n = 0; n < 5 && clock.now() < untilMs && !signal?.aborted; n++) await sleep(Math.max(0, untilMs - clock.now()), signal); return r; } // a timer that fires early is re-armed, so the caller sees the deadline as reached
+      if (wait >= left) { for (let n = 0; n < 5 && clock.now() < untilMs && !ended(); n++) await sleep(Math.max(0, untilMs - clock.now()), signal); return r; } // a timer that fires early is re-armed, so the caller sees the deadline as reached
       await sleep(wait, signal); slept += wait;
-      if (signal?.aborted || stop?.()) return r; // stop: the dollar cap, checked between waits
+      if (ended()) return r; // a cancel, or stop (the dollar cap), checked between waits
       r = await run();
       continue;
     }

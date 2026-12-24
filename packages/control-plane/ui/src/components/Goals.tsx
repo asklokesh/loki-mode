@@ -13,12 +13,13 @@ import { href, useRoute } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
 import { RepoDoor } from "./AppDoor";
 import { Button, Checkbox, ConfirmDialog, Fold, PageHead, TextArea, TextField } from "./Controls";
-import { Icon, type IconId, type Tone } from "./Icon";
+import { LabelWord, StateWord, type Weight } from "./LabelWord";
+import { Mark } from "./Mark";
 import { PlanStep } from "./PlanStep";
 import { cardOf, firstSentence, hasMore } from "./QuestionCard";
 import { choiceOptions, NO_CHOICE, RunChoices, type RunChoice } from "./RunChoices";
 import { DataTable, type Column, type Group } from "./Table";
-import { Empty, ErrorNote, FactList, Loading, Note, Proof, Tag, type WorkState, proofWord } from "./Status";
+import { Empty, ErrorNote, FactList, LineBar, Loading, Note, Tag, type LineState, type WorkState, proofWord } from "./Status";
 import { useFrame } from "./Shell";
 import { dollarText } from "../lib/issues";
 
@@ -130,13 +131,13 @@ export function nextOf(g: Goal): string {
   return g.state === "waiting" ? "Nothing to do. It goes on by itself." : "Nothing to do now.";
 }
 /** The word and the mark of a goal that has no State mark of its own (finished, stopped, stopping, not known), and for the one that has. */
-export function chipOf(g: Goal): { word: string; tone: Tone; icon: IconId } {
-  if (g.state === "finished") return g.acceptance.total > 0 && countOf(g).proven === g.acceptance.total ? { word: "Finished", tone: "ok", icon: "check" } : { word: "Finished", tone: "warn", icon: "half" };
-  if (goalWait(g)) return { word: "Needs you", tone: "warn", icon: "needs" };
-  if (stopping(g)) return { word: "Stopping", tone: "f3", icon: "pause" };
-  if (isStopped(g)) return { word: "Stopped", tone: "f3", icon: "pause" };
-  if (g.state === "running") return { word: "Running", tone: "ac", icon: "running" };
-  return g.state === "waiting" ? { word: "Waiting", tone: "f3", icon: "queued" } : { word: "Not known", tone: "f3", icon: "dash" };
+export function chipOf(g: Goal): { word: string; /** a person should look at it, or nothing moves */ weight?: Weight } {
+  if (g.state === "finished") return g.acceptance.total > 0 && countOf(g).proven === g.acceptance.total ? { word: "Finished" } : { word: "Finished", weight: "look" };
+  if (goalWait(g)) return { word: "Needs you", weight: "look" };
+  if (stopping(g)) return { word: "Stopping", weight: "quiet" };
+  if (isStopped(g)) return { word: "Stopped", weight: "quiet" };
+  if (g.state === "running") return { word: "Running" };
+  return g.state === "waiting" ? { word: "Waiting", weight: "quiet" } : { word: "Not known", weight: "quiet" };
 }
 /** What it cost so far. A run without a price is named, never counted as nothing. */
 export function costOf(g: Goal): string {
@@ -161,7 +162,7 @@ const resultOf = (p: GoalPart): string | null => { const l = p.run?.label ?? p.l
 const brokenProof = (g: Goal, l: GoalLine): boolean => l.state === "proven" && !!l.proven_by && tampered(partOf(g, l.proven_by.part, l.proven_by.receipt));
 const tampered = (p: GoalPart | undefined): boolean => /^TAMPERED/i.test(p ? resultOf(p) ?? "" : "");
 /** The Proof mark of a result label (the one display mapper, lib/model.ts through labelText); a label with no mark of its own is a Tag with its words. */
-const ResultMark = ({ label }: { label: string }) => { const p = proofWord(labelText(label)); return p ? <Proof label={p} /> : <Tag>{labelText(label)}</Tag>; };
+const ResultMark = ({ label }: { label: string }) => { const p = proofWord(labelText(label)); return p ? <LabelWord label={p} /> : <Tag>{labelText(label)}</Tag>; };
 /** What came of an act, as a note; focus goes to it when the sender asks, so a screen reader hears it. */
 const Told = ({ t, bad, hold }: { t: string; bad: boolean; hold?: RefObject<HTMLDivElement | null> }) => <div ref={hold} tabIndex={-1}><Note tone={bad ? "bad" : "ok"}>{t}</Note></div>;
 /** One section of the goal's page. */
@@ -170,10 +171,10 @@ function Sect({ title, count, id, children }: { title: string; count?: string; i
 }
 
 /** The marks of a list of lines: a mark, the words, the state, and under them why. */
-function LineList({ rows, label }: { rows: { id: string; icon: IconId; tone: Tone; text: string; word: ReactNode; why?: ReactNode }[]; label: string }) {
+function LineList({ rows, label }: { rows: { id: string; bar: LineState; text: string; word: ReactNode; why?: ReactNode }[]; label: string }) {
   return (
     <ul className="lk-left" aria-label={label} data-testid="goal-lines">
-      {rows.map((r) => <li key={r.id}><Icon id={r.icon} tone={r.tone} /><div><span>{r.text}</span>{r.why ? <p className="lk-f2 lk-sm">{r.why}</p> : null}</div><span className="lk-sm">{r.word}</span></li>)}
+      {rows.map((r) => <li key={r.id}><LineBar state={r.bar} /><div><span>{r.text}</span>{r.why ? <p className="lk-f2 lk-sm">{r.why}</p> : null}</div><span className="lk-sm">{r.word}</span></li>)}
     </ul>
   );
 }
@@ -188,7 +189,7 @@ function Promises({ g }: { g: Goal }) {
       {rows.length ? <LineList label="What the goal promised" rows={rows.map((l) => {
         const by = l.proven_by ? partOf(g, l.proven_by.part, l.proven_by.receipt) : undefined, broken = brokenProof(g, l);
         return {
-          id: l.id, text: l.text, icon: l.state === "proven" ? (broken ? "alert" : "check") : l.state === "dropped" ? "x" : "dash", tone: l.state === "proven" ? (broken ? "warn" : "ok") : "f3",
+          id: l.id, text: l.text, bar: broken ? "failed" : l.state === "proven" ? "proven" : l.state === "dropped" ? "unchecked" : "not",
           word: broken ? "Check this" : say[l.state],
           why: l.state === "proven" ? <>{broken ? "The proof was changed after it was sealed, so do not rely on it: " : "Proven by "}{by ? <PartName p={by} /> : "an earlier part"}</>
             : l.state === "dropped" ? (l.reason ? `Why: ${l.reason}` : "No reason was written down.") : undefined,
@@ -206,7 +207,7 @@ function Order({ g, id, statement }: { g: Goal; id: string; statement?: string }
   if (!p) return <>an order this page does not know ({id})</>;
   return <><PartName p={p} />{statement && p.run ? <> (<a href={href.run(p.run.source_id, p.run.run_id, "proof")}>its statement</a>)</> : null}</>;
 }
-function ledgerRow(g: Goal, l: LedgerLine): { id: string; icon: IconId; tone: Tone; text: string; word: ReactNode; why: ReactNode } {
+function ledgerRow(g: Goal, l: LedgerLine): { id: string; bar: LineState; text: string; word: ReactNode; why: ReactNode } {
   const broken = !!l.shown_by && tampered(partOf(g, l.shown_by.order, l.shown_by.statement));
   const asks = l.state === "open" && !!l.proposed_drop;
   const word = broken ? "Check this" : l.state === "shown" ? "Shown" : l.state === "dropped" ? "Left out" : asks ? "Needs you" : g.state === "finished" ? "Not shown" : "Not shown yet";
@@ -220,7 +221,7 @@ function ledgerRow(g: Goal, l: LedgerLine): { id: string; icon: IconId; tone: To
       {l.state === "open" && !orders.length && !asks ? "No order carries it yet." : null}
     </>
   );
-  return { id: l.id, text: l.text, word, why, icon: l.state === "shown" ? (broken ? "alert" : "check") : l.state === "dropped" ? "x" : asks ? "half" : "dash", tone: broken || asks ? "warn" : l.state === "shown" ? "ok" : "f3" };
+  return { id: l.id, text: l.text, word, why, bar: broken ? "failed" : l.state === "shown" ? "proven" : l.state === "dropped" ? "unchecked" : "not" };
 }
 /** The goal line by line, from its ledger: what is shown and by which order, what is left and who works on it, what was left out and who agreed. */
 function LedgerLines({ g, ledger }: { g: Goal; ledger: Ledger }) {
@@ -247,16 +248,16 @@ function Needed({ g, ledger }: { g: Goal; ledger: Ledger }) {
     <Sect title="Who is needed now" id="goal-needed">
       {!you ? <p className="lk-f2">{g.state === "finished" ? "Nobody. The goal is finished." : isStopped(g) ? "Nobody, until someone continues it." : "Nobody. It goes on by itself."}</p> : <>
         <p><b>You.</b> {words || (g.plan_waits ? "Its plan needs your go" : "Loki asked something about the goal")}.</p>
-        {said.length ? <ul className="lk-left" aria-label="What Loki asked">{said.map((t) => <li key={t}><Icon id="ask" tone="warn" /><span>{t}</span><span /></li>)}</ul> : null}
-        <div><Button href={href.hub("needs")}>Everything waiting on you</Button></div>
+        {said.length ? <ul className="lk-left" aria-label="What Loki asked">{said.map((t) => <li key={t}><span>{t}</span><span /></li>)}</ul> : null}
+        <div><Button href={href.home()}>Everything waiting on you</Button></div>
       </>}
     </Sect>
   );
 }
 
-const GROUPS: { name: string; /** once the goal is finished */ over?: string; /** while it is stopped */ still?: string; has: GoalPart["state"][]; tone: Tone; icon: IconId }[] = [
-  { name: "Running", still: "Stopped midway", has: ["running"], tone: "ac", icon: "running" }, { name: "Done", has: ["done"], tone: "ok", icon: "check" },
-  { name: "Not started", has: ["not started"], tone: "f3", icon: "queued" }, { name: "Needs another try", over: "Left out of the result", has: ["held", "lost"], tone: "warn", icon: "pause" },
+const GROUPS: { name: string; /** once the goal is finished */ over?: string; /** while it is stopped */ still?: string; has: GoalPart["state"][] }[] = [
+  { name: "Running", still: "Stopped midway", has: ["running"] }, { name: "Done", has: ["done"] },
+  { name: "Not started", has: ["not started"] }, { name: "Needs another try", over: "Left out of the result", has: ["held", "lost"] },
 ];
 /** Why a part stands where it stands, in plain words, worked out from its state: the record's own note is written for a terminal, and is under Details. */
 function noteOf(g: Goal, p: GoalPart): string | null {
@@ -279,9 +280,8 @@ const partId = (p: GoalPart): string => `${p.wave}-${p.id}`;
 function Parts({ g }: { g: Goal }) {
   const live = liveParts(g), done = live.filter((p) => p.state === "done").length, again = g.parts.length - live.length;
   const groups: Group<GoalPart>[] = GROUPS.flatMap(({ name, over, still, has }) => { const ps = live.filter((p) => has.includes(p.state)); return ps.length ? [{ id: name, label: (g.state === "finished" ? over : isStopped(g) ? still : null) ?? name, count: ps.length, rows: ps }] : []; });
-  const mark = (p: GoalPart): { icon: IconId; tone: Tone } => { const x = GROUPS.find((q) => q.has.includes(p.state))!; return { icon: x.icon, tone: x.tone === "ac" && isStopped(g) ? "f3" : x.tone }; };
   const columns: Column<GoalPart>[] = [
-    { key: "title", label: "Part", cell: (p) => <span className="lk-line"><Icon id={mark(p).icon} tone={mark(p).tone} spin={mark(p).icon === "running" && !isStopped(g)} /><span className="lk-cut"><PartName p={p} /></span></span> },
+    { key: "title", label: "Part", cell: (p) => <span className="lk-cut"><PartName p={p} /></span> },
     ...(severalRepos(g) ? [{ key: "repo", label: "Repository", w: 160, cell: (p: GoalPart) => <span className="lk-f2 lk-cut">{partRepo(g, p)}</span> }] : []),
     ...(live.some((p) => p.where) ? [{ key: "where", label: "Runs on", w: 220, cell: (p: GoalPart) => <span className="lk-f2">{p.where?.say}</span> }] : []),
     { key: "result", label: "Result", w: 150, cell: (p) => { const l = resultOf(p); return l ? <ResultMark label={l} /> : null; } },
@@ -290,7 +290,7 @@ function Parts({ g }: { g: Goal }) {
   return (
     <Sect title="Parts" id="goal-parts" count={live.length ? `${done} of ${live.length} done` : undefined}>
       <DataTable label="Parts of the goal" columns={columns} rows={live} rowId={partId} groups={groups.length ? groups : undefined} wrap
-        summary={(p) => ({ ...mark(p), spin: mark(p).icon === "running" && !isStopped(g), title: p.title, facts: `${p.where?.say ?? noteOf(g, p) ?? (resultOf(p) ? labelText(resultOf(p)) : sentenceCase(p.state))} · ${partRepo(g, p)}`, href: p.run ? href.run(p.run.source_id, p.run.run_id) : undefined })}
+        summary={(p) => ({ title: p.title, facts: `${p.where?.say ?? noteOf(g, p) ?? (resultOf(p) ? labelText(resultOf(p)) : sentenceCase(p.state))} · ${partRepo(g, p)}`, href: p.run ? href.run(p.run.source_id, p.run.run_id) : undefined })}
         empty={<p className="lk-f2">{g.state === "finished" ? "No part was recorded." : "Loki is still planning. Each part shows here as soon as it is planned."}</p>} />
       {again ? <p className="lk-f3 lk-sm">{again} earlier part{s(again)} {again === 1 ? "was" : "were"} planned again and {again === 1 ? "is" : "are"} not listed.</p> : null}
     </Sect>
@@ -329,7 +329,7 @@ function Repositories({ g, prs }: { g: Goal; prs: PrStates | null }) {
   return (
     <Sect title="Repositories of this goal" id="goal-repos">
       <DataTable label="Repositories of this goal" columns={columns} rows={g.repos!} rowId={(r) => r.name} wrap
-        summary={(r) => ({ icon: r.parts_done === r.parts ? "check" : "dash", tone: r.parts_done === r.parts ? "ok" : "f3", title: repoWords(g, r.name), facts: [done(r), turn(r)].filter(Boolean).join(" · "), right: pr(r) })} />
+        summary={(r) => ({ title: repoWords(g, r.name), facts: [done(r), turn(r)].filter(Boolean).join(" · "), right: pr(r) })} />
       {order.length > 1 ? <p>Merge in this order: {order.map((n) => repoWords(g, n)).join(", then ")}. No merge across repositories happens at once, so merge and deploy each pull request after the ones before it.</p> : null}
     </Sect>
   );
@@ -364,7 +364,7 @@ function Waiting({ g, lead, onActed, onAnswered }: { g: Goal; lead: Lead } & Pic
   };
   const stuck = liveParts(g).filter((p) => p.where?.waits);
   const onRunners = stuck.length ? (
-    <ul className="lk-left" aria-label="Parts that wait for you">{stuck.map((p) => <li key={partId(p)}><Icon id="ask" tone="warn" /><span>{`Part ${p.title}: ${p.where!.say}`}</span>{p.where!.no_runner ? <Button kind="plain" small className="lk-tap" href={href.hub("runners")}>Runners</Button> : null}</li>)}</ul>
+    <ul className="lk-left" aria-label="Parts that wait for you">{stuck.map((p) => <li key={partId(p)}><span>{`Part ${p.title}: ${p.where!.say}`}</span>{p.where!.no_runner ? <Button kind="plain" small className="lk-tap" href={href.hub("runners")}>Runners</Button> : null}</li>)}</ul>
   ) : null;
   // a sign-in, credit or the limit: the card above says what to do, and the one below does it
   if (!msg && !q && wait?.kind !== "folder") return onRunners ? <Sect title="Waiting on you" id="goal-waiting">{onRunners}</Sect> : null;
@@ -415,7 +415,7 @@ function Waiting({ g, lead, onActed, onAnswered }: { g: Goal; lead: Lead } & Pic
       {onRunners}
       {rest.length ? (
         <div><h3 className="lk-label">Also waiting</h3>
-          <ul className="lk-left" aria-label="Also waiting">{rest.map((x) => <li key={x.run_id}><Icon id="ask" tone="warn" /><span>{x.question}</span><Button kind="plain" small className="lk-tap" disabled={busy} onClick={() => setAt(x.run_id)} aria-label={`Answer this one: ${x.question}`}>Answer this one</Button></li>)}</ul>
+          <ul className="lk-left" aria-label="Also waiting">{rest.map((x) => <li key={x.run_id}><span>{x.question}</span><Button kind="plain" small className="lk-tap" disabled={busy} onClick={() => setAt(x.run_id)} aria-label={`Answer this one: ${x.question}`}>Answer this one</Button></li>)}</ul>
         </div>
       ) : null}
     </Sect>
@@ -497,8 +497,8 @@ export function GoalRecord({ g, codeOnly }: { g: Goal; codeOnly: boolean }) {
         ["Record", g.record], ["Next, from the command line", g.next], ["Recorded reason", g.stop_reason && g.state !== "finished" ? g.stop_reason : ""],
         ["Continue it from a terminal", still ? "loki start --program with the same goal, in its folder" : ""],
       ]} />
-      {kept.length ? <div><h3 className="lk-label">Receipts</h3><ul className="lk-left" aria-label="Receipts">{kept.map((p) => <li key={partId(p)}><Icon id="file" tone="f3" /><span className="lk-long">{p.title}: <code>{p.receipt}</code></span><span /></li>)}</ul></div> : null}
-      {wrote.length ? <div><h3 className="lk-label">What Loki wrote about the parts</h3><ul className="lk-left" aria-label="What Loki wrote about the parts">{wrote.map((p) => <li key={partId(p)}><Icon id="file" tone="f3" /><span>{p.title}: <code>{p.note}</code></span><span /></li>)}</ul></div> : null}
+      {kept.length ? <div><h3 className="lk-label">Receipts</h3><ul className="lk-left" aria-label="Receipts">{kept.map((p) => <li key={partId(p)}><span className="lk-long">{p.title}: <code>{p.receipt}</code></span><span /></li>)}</ul></div> : null}
+      {wrote.length ? <div><h3 className="lk-label">What Loki wrote about the parts</h3><ul className="lk-left" aria-label="What Loki wrote about the parts">{wrote.map((p) => <li key={partId(p)}><span>{p.title}: <code>{p.note}</code></span><span /></li>)}</ul></div> : null}
     </>
   );
 }
@@ -511,13 +511,13 @@ function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; pr
   }, [effect, still, going]);
   const heldPlan = planHeld(g), lead: Lead = g.plan_waits && showsPlan(g) ? "plan" : still ? "continue" : goalWait(g)?.kind === "question" ? "answer" : null;
   const [more, setMore] = useState(false);
-  const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), rest = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, mark = stateOf(g), pr = safeHttpsHref(g.pull_request?.url);
+  const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), rest = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, mark = stateOf(g), n = countOf(g), pr = safeHttpsHref(g.pull_request?.url);
   useFrame({ title, repo: g.repo });
   const next = <p ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>;
   return (
     <div className="lk-split" data-testid="goal-page">
-      <PageHead title={title} state={mark ?? undefined}
-        facts={<>{mark ? null : <span className="lk-mark" data-testid="goal-state"><Icon id={chip.icon} tone={chip.tone} /><span>{chip.word}</span></span>}{codeOnly ? <Tag>Preview</Tag> : null}<span className="lk-f3">{g.repo}</span></>}
+      <PageHead title={title} state={mark ?? undefined} seal={<Mark size="page" state={mark ?? (g.state === "finished" ? "ready" : "queued")} proven={n.proven} total={n.total} label={n.changed ? "not_proven" : undefined} say={`${chip.word}, ${n.proven} of ${n.total} lines proven`} />}
+        facts={<>{mark ? null : <StateWord word={chip.word} weight={chip.weight} data-testid="goal-state" />}{codeOnly ? <Tag>Preview</Tag> : null}<span className="lk-f3">{g.repo}</span></>}
         actions={<><Button kind="plain" icon="back" href={back.href}>{back.label}</Button><Button onClick={acts.onActed}>Refresh</Button></>} />
       <div className="lk-grow">
         {notes}
@@ -596,7 +596,7 @@ export function GrantsView({ grants, error, goal, repo, onChanged }: { grants: G
   return (
     <Sect title="What it may do without asking" id="goal-grants">
       {!grants ? (error ? <ErrorNote title="Its leave could not be read" what={error} /> : <Loading what="Reading its leave" rows={2} />) : grants.length === 0 ? <p className="lk-f2">No limits were set here, so it opens pull requests as your policy says. Once you give leave, it opens them alone only inside what you gave; any other is a draft.</p> : (
-        <ul className="lk-left" aria-label="Leave given">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}><Icon id={l.live ? "check" : "dash"} tone={l.live ? "ok" : "f3"} /><span>{l.say}</span>{l.live ? <Button small className="lk-tap" disabled={busy} onClick={() => back(gr.id)}>Take back</Button> : <span />}</li>; })}</ul>
+        <ul className="lk-left" aria-label="Leave given">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}><span>{l.say}</span>{l.live ? <Button small className="lk-tap" disabled={busy} onClick={() => back(gr.id)}>Take back</Button> : <span />}</li>; })}</ul>
       )}
       {said ? <Told t={said.t} bad={said.bad} /> : null}
       <GiveForm goal={goal} repo={repo} onGiven={onChanged} />
@@ -626,19 +626,19 @@ export function GoalsView({ list, id, repo = null, one = null, prs = null, codeO
   const row = pick(list.data?.programs ?? [], id, repo);
   const open = one?.data && (row ? keyOf(one.data) === keyOf(row) : one.data.program_id === id) ? one.data : row;
   const gone = <Button href={back.href}>{back.label}</Button>;
-  if ((away(list) && !list.data) || (away(one) && !open)) return <div className="lk-pad" data-testid="goal-page"><Empty icon="lock" title="Goals are not shown here" action={gone} center>{NOT_HERE}</Empty></div>;
+  if ((away(list) && !list.data) || (away(one) && !open)) return <div className="lk-pad" data-testid="goal-page"><Empty title="Goals are not shown here" action={gone} center>{NOT_HERE}</Empty></div>;
   if (open) {
     const kept = !one?.data && list.data?.fresh === false ? Math.max(0, Math.round((Date.now() - Date.parse(list.data.read_at)) / 1000)) : null;
     const notes = <>
       {kept === null ? null : <p className="lk-f3 lk-sm" role="status">Read {kept} s ago, reading again</p>}
-      {one?.error ? <Note icon="alert">Could not read this goal again. {one.error}</Note> : null}
+      {one?.error ? <Note>Could not read this goal again. {one.error}</Note> : null}
     </>;
     return <Detail key={keyOf(open)} g={open} prs={prs} going={going} back={back} notes={notes} codeOnly={codeOnly} {...acts} />;
   }
   return (
     <div className="lk-pad" data-testid="goal-page">
       {!one || (one.loading && !one.error) ? <Loading what="Reading the goal" rows={5} />
-        : one.status === 404 ? <Empty icon="inbox" title="This goal is not shown here" action={gone} center>This goal is not shown on this machine now. Its folder may be gone, or a newer goal took its place.</Empty>
+        : one.status === 404 ? <Empty title="This goal is not shown here" action={gone} center>This goal is not shown on this machine now. Its folder may be gone, or a newer goal took its place.</Empty>
         : <ErrorNote what={one.error ?? "The goal could not be read."} action={gone} />}
     </div>
   );

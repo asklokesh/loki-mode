@@ -5,9 +5,11 @@
 //   POST /v1/book/make { repo }         starts nothing: answers with the plan, the expected time and cost
 //   { only: "older" }                   the chapters older than the code alone; { language: "documents" } writes in the documents' language
 //   POST /v1/book/make { repo, yes }    claims the write and writes the chapters one by one in this process; { go_on } keeps the written ones
+//   { take_over }                       writes here a book another process is writing, keeping the written chapters; refused without it
 //   PUT  /v1/book/sections/:id          { repo, text }: stores a proposed edit
 //   POST /v1/book/edits/:id/decide      { act: "start" | "drop", yes? }: start needs yes after the expected cost was shown
 import { randomBytes } from "node:crypto";
+import { hostname } from "node:os";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { bookAsk, bookModel, bookOff, buildersPart, CHAPTER_KINDS, CHAPTERS, expectedBook, fitBook, gatherBook, staleChapters, writeChapter, type BookAsk, type BookLanguage, type BookSection, type ChapterKey } from "../../../../../loki-ts/src/knowledge/book.ts";
@@ -35,14 +37,20 @@ const isAgent = (): boolean => { const a = currentActor(); return !!a && (isAgen
 const mayWrite = (): boolean => { const a = currentActor(); return !isAgent() && !(a && a.kind !== "owner" && a.role === "viewer"); };
 const mayStart = (): boolean => { const a = currentActor(); return !isAgent() && (!a || a.kind === "owner" || (a.scopes.includes("work:start") && mayAct(a, "retry").ok)); };
 
-interface BookJob { state: "running" | "done" | "stopped" | "failed"; step: number; of: number; chapter: string | null; started_at: string; ended_at: string | null; by: string; usd: number | null; say: string; go_on: boolean; language: BookLanguage; keys: ChapterKey[] }
+interface BookJob { beat_at: string; state: "running" | "done" | "stopped" | "failed" | "writing_elsewhere"; step: number; of: number; chapter: string | null; started_at: string; ended_at: string | null; by: string; usd: number | null; say: string; go_on: boolean; language: BookLanguage; keys: ChapterKey[] }
 interface BookPlan { chapters: string[]; minutes_low: number; minutes_high: number; usd_low: number | null; usd_high: number | null; model: string | null; say: string; read_files: number; of_files: number }
 /** The job as it is stored: with the process that writes, and since when this book is being written (going on keeps the time). */
-type JobRow = BookJob & { pid: number; start: string | null; since: string };
+type JobRow = BookJob & { pid: number; start: string | null; host?: string; since: string };
 /** This process as a writer. Process 1 of a container has no start time to read, so it gets a name of its own: after a restart its old row is not taken for a running one. */
 export const writerOf = (pid: number): { pid: number; start: string } => ({ pid, start: processStartTime(pid) ?? randomBytes(8).toString("hex") });
-const ME = writerOf(process.pid);
+const ME = { ...writerOf(process.pid), host: hostname() };
 const mine = (j: JobRow): boolean => j.pid === ME.pid && j.start === ME.start;
+/** The writer was a process of this computer and is gone, so no other Hub is writing. False when that cannot be told. It changes the sentence only: a person still takes the book over. */
+const writerGone = (j: JobRow): boolean => {
+  if (j.host !== ME.host || mine(j)) return false;
+  if (j.pid === ME.pid) return true;
+  return j.pid > 1 && processStartTime(process.pid) !== null && processStartTime(j.pid) !== j.start;
+};
 const WRITTEN = CHAPTERS.filter((c) => c.written);
 /** The order of writing: chapters that read the same kinds of file follow one another. */
 const ORDER: ChapterKey[] = WRITTEN.map((c) => c.key).sort((a, b) => CHAPTER_KINDS[a as Exclude<ChapterKey, "builders">].length - CHAPTER_KINDS[b as Exclude<ChapterKey, "builders">].length);
@@ -51,6 +59,9 @@ const chaptersSay = (n: number): string => `${n} ${n === 1 ? "chapter" : "chapte
 const NONE_OLDER = "No chapter is older than the code. Nothing was written.";
 const NO_MODEL = "No model answers on the computer that runs this Hub, so the book cannot be written here.";
 const UNREADABLE = "Loki could not read this repository on this computer.";
+const NOT_ELSEWHERE = "No other Hub is writing this book now, so there is nothing to take over. Nothing was started.";
+const TAKE_OVER_HINT = " To write it here instead, press Take over the writing.";
+const at = (iso: string): string => `${iso.slice(0, 16).replace("T", " ")} UTC`;
 let testAsk: BookAsk | null = null;
 const running = new Set<Promise<void>>();
 /** TEST SEAM: replace the model call. Production code must never call this. */
@@ -91,18 +102,36 @@ export function mount(ctx: RouteCtx): void {
   const rowOf = (org: string, repo: string): JobRow | null => {
     const r = sqlite().query("select text from book_sections where org_id = ? and repo = ? and id = '_job'").get(org, repo) as { text: string } | null;
     // a row from before language and keys is a write of the whole book in English
-    try { const v: unknown = r ? JSON.parse(r.text) : null; return v && typeof v === "object" ? { language: "english", keys: ORDER, ...(v as object) } as JobRow : null; } catch { return null; }
+    try {
+      const v: unknown = r ? JSON.parse(r.text) : null;
+      if (!v || typeof v !== "object") return null;
+      const j = { language: "english", keys: ORDER, ...(v as object) } as JobRow;
+      return { ...j, beat_at: j.beat_at ?? j.started_at };
+    } catch { return null; }
   };
-  const putJob = (org: string, repo: string, j: JobRow): void => {
+  const putJob = (org: string, repo: string, j: Omit<JobRow, "beat_at">): void => {
     sqlite().query("insert into book_sections (org_id, repo, id, title, text, sources, commit_sha, made_at) values (?, ?, '_job', '', ?, '[]', null, ?) on conflict(org_id, repo, id) do update set text = excluded.text, made_at = excluded.made_at")
-      .run(org, repo, JSON.stringify(j), j.started_at);
+      .run(org, repo, JSON.stringify({ ...j, beat_at: new Date().toISOString() }), j.started_at);
   };
-  /** What a viewer reads of the job. A running row of another process reads as stopped; a read writes nothing. */
+  /** Who writes the book elsewhere, since when, and how far it got. */
+  const elsewhereSay = (org: string, repo: string, row: JobRow): string => {
+    const written = (sqlite().query("select id, made_at from book_sections where org_id = ? and repo = ? and made_at >= ?").all(org, repo, row.since) as { id: string; made_at: string }[])
+      .filter((r) => row.keys.some((k) => r.id.startsWith(`${k}-`)));
+    const n = row.keys.filter((k) => written.some((r) => r.id.startsWith(`${k}-`))).length;
+    const head = writerGone(row)
+      ? `The Hub on this computer that was writing this book stopped before it was done. ${row.by} started it at ${at(row.started_at)}.`
+      : `Another Hub is writing this book since ${at(row.started_at)}, started by ${row.by}.`;
+    if (!n) return `${head} It has written no chapter yet; its last sign was at ${at(row.beat_at)}.`;
+    const last = written.reduce((m, r) => (r.made_at > m ? r.made_at : m), "");
+    return `${head} It last wrote chapter ${n} of ${row.keys.length} at ${at(last)}.`;
+  };
+  const elsewhere = (j: JobRow | null): j is JobRow => j?.state === "running" && !mine(j);
+  /** What a viewer reads of the job. A running row of another process reads as written elsewhere until a person takes it over; a read writes nothing. */
   const jobOf = (org: string, repo: string): BookJob | null => {
     const row = rowOf(org, repo);
     if (!row) return null;
-    const { pid: _pid, start: _start, since: _since, ...job } = row;
-    return job.state === "running" && !mine(row) ? { ...job, state: "stopped", go_on: true, say: "The writing stopped before it was done. The chapters already written are kept." } : job;
+    const { pid: _pid, start: _start, host: _host, since: _since, ...job } = row;
+    return elsewhere(row) ? { ...job, state: "writing_elsewhere", go_on: false, say: elsewhereSay(org, repo, row) } : job;
   };
   const dirOf = (repo: string): string | undefined => repositories(ctx.repoDir, repo).find((x) => x.key === repo || x.key.endsWith(`/${repo}`))?.dir;
   /** The written chapters that are older than the code; none when the repository cannot be read here. "For builders" is rebuilt with every write. */
@@ -128,7 +157,7 @@ export function mount(ctx: RouteCtx): void {
       older, language: rowOf(org, repo)?.language ?? "english",
       repo, chapters, sections, edits, job,
       made_at: sections.reduce<string | null>((m, s) => (m === null || s.made_at > m ? s.made_at : m), null),
-      say: say ?? (job?.state === "running" ? job.say : chapters.length ? `The book of ${repo} has ${chaptersSay(chapters.length)}.${olderSay}` : `No book has been written for ${repo} yet.`),
+      say: say ?? (job?.state === "running" || job?.state === "writing_elsewhere" ? job.say : chapters.length ? `The book of ${repo} has ${chaptersSay(chapters.length)}.${olderSay}` : `No book has been written for ${repo} yet.`),
       can: { make: mayStart(), edit: mayWrite(), start: mayStart() && canStart(sqlite(), !!ctx.queue) },
     };
   };
@@ -158,15 +187,20 @@ export function mount(ctx: RouteCtx): void {
     return true;
   }).immediate();
 
-  /** Writes the claimed book, one chapter after another. Only a person's press reaches this. prior is the cost of the job it goes on from. */
-  const run = async (org: string, repo: string, dir: string, goOn: boolean, prior: number | null): Promise<void> => {
+  /** Writes the claimed book, one chapter after another. Only a person's press reaches this. prior is the cost of the job it goes on from; lost: it took over while a chapter was being paid for. */
+  const run = async (org: string, repo: string, dir: string, goOn: boolean, prior: number | null, lost: boolean): Promise<void> => {
     await new Promise<void>((done) => setImmediate(done)); // the press is answered first
-    let title: string | null = null, last: string | null = null, total = 0, measured = false, unmeasured = false, dropped = 0;
+    let title: string | null = null, last: string | null = null, total = 0, measured = false, unmeasured = lost, dropped = 0;
     const usd = (): number | null => (measured && !unmeasured ? total : null);
     const end = (job: JobRow, state: BookJob["state"], say: string): void => putJob(org, repo, { ...job, state, say, go_on: state !== "done", usd: usd(), ended_at: new Date().toISOString() });
     const failed = (job: JobRow, say: string, why: string): void => {
       end(job, "failed", say);
       note("book.make", repo, "write the product book", null, org, "failed", { failed: maskForModel(why).slice(0, 300), dropped, usd: usd() });
+    };
+    /** Another process holds the claim: this write ends, and the log says so with what it had paid. */
+    const takenOver = (): void => {
+      const now = rowOf(org, repo);
+      if (now && !mine(now)) note("book.make", repo, "write the product book", null, org, "taken_over", { dropped, usd: usd() });
     };
     const sayFailed = (): string => (title ? `Loki could not write the chapter ${title}. The chapters before it are kept.` : UNREADABLE);
     try {
@@ -188,18 +222,23 @@ export function mount(ctx: RouteCtx): void {
           else putJob(org, repo, { ...job, step: i + 1, chapter: titleOf(key), usd: usd(), say: `Writing chapter ${i + 1} of ${keys.length}: ${titleOf(key)}.` });
         });
         if (halted) note("book.make", repo, "write the product book", null, org, "stopped", { dropped, usd: usd() });
+        if (!held) takenOver();
         if (!held || halted) return; // without the claim this process writes nothing more
         title = titleOf(key);
         const w = await writeChapter(m, key, testAsk ?? bookAsk, new Date(), language);
-        const now = rowOf(org, repo);
-        if (!now || !mine(now)) return;
         if (w.usd === null) unmeasured = true;
         else { total += w.usd; measured = true; }
         dropped += w.dropped;
+        const now = rowOf(org, repo);
+        if (!now || !mine(now)) { takenOver(); return; }
         if (w.failed || !w.sections.length) { failed(now, sayFailed(), w.failed ?? "no paragraph was kept"); return; }
         // stamped when it is stored: an edit proposed while the model wrote is of the paragraph before
         const made_at = new Date().toISOString();
-        if (!asWriter(org, repo, () => putChapter(org, repo, key, w.sections.map((s) => ({ ...s, made_at })), g.commit))) return;
+        const stored = asWriter(org, repo, (job) => {
+          putChapter(org, repo, key, w.sections.map((s) => ({ ...s, made_at })), g.commit);
+          putJob(org, repo, { ...job, usd: usd() });
+        });
+        if (!stored) { takenOver(); return; }
         last = titleOf(key);
       }
       title = null;
@@ -213,11 +252,13 @@ export function mount(ctx: RouteCtx): void {
         end(job, "done", `${wrote}${usd() === null ? " The cost was not measured." : ""}`);
       });
       if (done) note("book.make", repo, "write the product book", null, org, "ok", { chapters: keys.length, dropped, usd: usd() });
+      else takenOver();
     } catch (e) {
       try {
         const job = rowOf(org, repo);
         if (job && mine(job) && job.state === "running") failed(job, sayFailed(), e instanceof Error ? e.message : String(e));
-      } catch { /* the store is closed: the row reads as stopped once this process is gone */ }
+        else takenOver();
+      } catch { /* the store is closed: once this process is gone the row reads as written elsewhere until a person takes it over */ }
     }
   };
 
@@ -236,10 +277,14 @@ export function mount(ctx: RouteCtx): void {
     const held = orgFor(c, repo);
     if (held instanceof Response) return held;
     if ((b.only !== undefined && b.only !== "older") || (b.language !== undefined && b.language !== "documents" && b.language !== "english")) return bad(c, "only is older, and language is documents or english.", "bad_body");
+    const before = rowOf(held.org, repo);
+    if (elsewhere(before) && b.take_over !== true) return bad(c, `${elsewhereSay(held.org, repo, before)}${TAKE_OVER_HINT}`, "writing_elsewhere", 409);
+    if (b.take_over === true && !elsewhere(before)) return bad(c, NOT_ELSEWHERE, "not_elsewhere", 409);
+    const takeOver = b.take_over === true;
     const dir = dirOf(repo);
     if (!dir) return bad(c, "This repository is not on the machine that runs this Hub, so its book cannot be written here.", "not_here", 409);
     if (bookOff(process.env) || !bookModel(process.env)) return bad(c, NO_MODEL, "no_model", 409);
-    const goOn = b.go_on === true;
+    const goOn = b.go_on === true || takeOver;
     // going on finishes the same part: its chapters and language are in the row, not in this body
     const from = goOn ? rowOf(held.org, repo) : null;
     const language: BookLanguage = from?.language ?? (b.language === "documents" ? "documents" : "english");
@@ -258,19 +303,27 @@ export function mount(ctx: RouteCtx): void {
     if (!plan.model) return bad(c, NO_MODEL, "no_model", 409);
     if (b.yes !== true) return c.json({ ...answer(held.org, repo), plan });
     // the stop check, the running check and the claim are one transaction, so two presses start one write
-    const claim = sqlite().transaction((): "stopped" | "writing" | { prior: number | null } => {
+    const claim = sqlite().transaction((): "stopped" | "writing" | "not_elsewhere" | { elsewhere: string } | { prior: number | null; lost: boolean; from: { by: string; started_at: string } | null } => {
       if (openStops(sqlite(), held.org).length) return "stopped";
       const was = rowOf(held.org, repo);
       if (was?.state === "running" && mine(was)) return "writing";
+      if (elsewhere(was) && !takeOver) return { elsewhere: elsewhereSay(held.org, repo, was) };
+      if (takeOver && !elsewhere(was)) return "not_elsewhere";
+      // the yes was to take it from the writer that was shown: a third Hub that took it over meanwhile is not taken over by the same press
+      if (takeOver && was && (was.pid !== before?.pid || was.start !== before.start)) return { elsewhere: elsewhereSay(held.org, repo, was) };
+      // the writer taken over may be paying for a chapter that is not stored: then the cost of the whole is not known
+      const lost = takeOver && !!was && was.step > 0 && !hasChapter(held.org, repo, was.keys[was.step - 1]!, was.since);
       const now = new Date().toISOString();
       putJob(held.org, repo, { since: goOn && was?.since ? was.since : now, state: "running", step: 0, of: keys.length, language, keys, chapter: null, started_at: now, ended_at: null, by: actorLabel(), usd: null, say: "Writing the book. The first chapter is on its way.", go_on: false, ...ME });
-      return { prior: goOn ? (was?.usd ?? null) : null };
+      return { prior: goOn && !lost ? (was?.usd ?? null) : null, lost, from: takeOver && was ? { by: was.by, started_at: was.started_at } : null };
     }).immediate();
     if (claim === "stopped") return bad(c, "Work is stopped for this organisation, so the book was not started. Lift the stop, then press Write the book again.", "stopped", 409);
     if (claim === "writing") return bad(c, "The book is being written now. It can be read as the chapters arrive.", "writing", 409);
-    note("book.make", repo, "write the product book", null, held.org, "started", { go_on: goOn, only, language, chapters: keys.length }); // names the person at the press, whatever happens after
+    if (claim === "not_elsewhere") return bad(c, NOT_ELSEWHERE, "not_elsewhere", 409);
+    if ("elsewhere" in claim) return bad(c, `${claim.elsewhere}${TAKE_OVER_HINT}`, "writing_elsewhere", 409);
+    note("book.make", repo, "write the product book", null, held.org, "started", { go_on: goOn, only, language, chapters: keys.length, take_over: takeOver, ...(claim.from ? { from: claim.from } : {}) }); // names the person at the press, whatever happens after
     const started = answer(held.org, repo);
-    const p: Promise<void> = run(held.org, repo, dir, goOn, claim.prior).finally(() => running.delete(p));
+    const p: Promise<void> = run(held.org, repo, dir, goOn, claim.prior, claim.lost).finally(() => running.delete(p));
     running.add(p);
     return c.json(started);
   });

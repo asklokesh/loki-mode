@@ -198,6 +198,10 @@ await leg("F9 the delivery pass steps only a repository whose delivery is on, an
   eq(await deliveryPass(h9.db, { run }), { repos: 1, steps: 0 }, "off but armed, under a stop");
   writeRecord(shipRecordDir(a), left);
   eq(await deliveryPass(h9.db, { run }), { repos: 0, steps: 0 }, "off and not armed");
+  // off with a deploy that was cut off: it is stepped, which only reads how that ended. plant: reposToStep without owesAnEnd
+  writeRecord(shipRecordDir(a), { ...left, intent: { key: "deploy_production:web:abc", act: "deploy_production", at: new Date().toISOString() } });
+  eq(await deliveryPass(h9.db, { run }), { repos: 1, steps: 0 }, "off with an act cut off");
+  writeRecord(shipRecordDir(a), left);
   // a merge a person armed is no delivery of Loki's: no pass steps it, and Stop everything reaches it. plant: stop only the repositories that deliver
   const { deliverLine } = await import(src("ship/merge_policy.ts"));
   const { reposToStop } = await import(cp("server/follow.ts"));
@@ -300,6 +304,55 @@ await leg("F12 a note a person dropped stays dropped when its pull request is re
   eq(proposeFromTakenBack(dir, back).added, true, "taken back");
   removeLesson(dir, loadLessons(dir).find((l: { id: string }) => l.id.startsWith("tb-"))!.id);
   eq(proposeFromTakenBack(dir, back).added, false, "taken back again");
+});
+
+await leg("F13 a dropped note comes back held, never approved", async () => { // plant: restore keeps the old approval; leaves the id in `dropped`; restores with the switch off
+  const { learnFromPr, loadLessons, loadDroppedNotes, removeLesson, restoreLesson, approveLesson, readForRuns, textSha, lessonsPath } = await import(src("util/pr_lessons.ts"));
+  const dir = checkout("returned").dir;
+  const comment = { html_url: "https://github.com/acme/returned/pull/44#r1", body: "Keep the old name.", user: { login: "dana" } };
+  const api = (args: string[]) => {
+    const path = args.at(-1)!;
+    const out = path.endsWith("/pulls/44") ? { state: "closed", merged_at: new Date(NOW).toISOString() } : path.endsWith("/comments") ? [comment] : [];
+    return Promise.resolve({ code: 0, stdout: JSON.stringify(out), stderr: "" });
+  };
+  const file = () => JSON.parse(readFileSync(lessonsPath(dir), "utf8"));
+  await learnFromPr(dir, "acme/returned#44", api);
+  const id = loadLessons(dir)[0].id;
+  approveLesson(dir, id);
+  removeLesson(dir, id);
+  eq([file().dropped_notes[0].note.id, typeof file().dropped_notes[0].dropped_at], [id, "string"], "kept");
+  const back = restoreLesson(dir, id);
+  eq([back?.id, back?.approval?.state, back?.approval?.by, back?.approval?.text_sha256 === textSha(back!.text)], [id, "proposed", undefined, true], "held");
+  eq([file().dropped, file().dropped_notes], [undefined, undefined], "off the lists");
+  eq(readForRuns(back!, () => new Set()), false, "not read");
+  eq(restoreLesson(dir, id), null, "twice");
+  const again = await learnFromPr(dir, "acme/returned#44", api);
+  eq([again.added, again.duplicates], [0, 1], "read again");
+
+  removeLesson(dir, id);
+  const before = readFileSync(lessonsPath(dir), "utf8");
+  process.env["LOKI_PR_LESSONS_APPROVAL"] = "0";
+  const off = restoreLesson(dir, id);
+  delete process.env["LOKI_PR_LESSONS_APPROVAL"];
+  eq([off, readFileSync(lessonsPath(dir), "utf8") === before], [null, true], "switch off");
+
+  // the routes: the same drop route, with undo
+  const h13 = hub([dir]);
+  const post = () => h13.app.request(`/v1/learning/reviews/${id}/drop`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ repo: "acme/returned", undo: true }) });
+  const res = await post();
+  eq([res.status, ((await res.json()) as { say: string }).say], [200, "Brought back. It waits for your yes before any run reads it."], "route");
+  eq(((await (await h13.app.request("/v1/learning?repo=acme/returned")).json()) as { dropped: unknown[] }).dropped, [], "listed");
+  eq((await post()).status, 409, "a second press");
+  h13.close();
+
+  const old = "prl-000000000001", held = loadLessons(dir)[0];
+  const write = (o: object) => writeFileSync(lessonsPath(dir), JSON.stringify({ version: 2, lessons: [], ...o }));
+  write({ dropped: [old] });
+  eq(restoreLesson(dir, old), null, "words not kept");
+  write({ dropped: [id], dropped_notes: [{ note: { ...held, kind: "receipt" }, dropped_at: new Date(NOW).toISOString() }] });
+  eq([loadDroppedNotes(dir).length, restoreLesson(dir, id)], [1, null], "a receipt fact");
+  write({ dropped: [id], dropped_notes: [{ note: { ...held, approval: { state: "approved", text_sha256: textSha(held.text), by: "engineer" } }, dropped_at: new Date(NOW).toISOString() }] });
+  eq(restoreLesson(dir, id)?.approval?.state, "proposed", "a hand-written yes");
 });
 
 process.exit(bad ? 1 : 0);

@@ -71,16 +71,22 @@ await leg("SQLite's SQL means the same on Postgres: order of nulls, letter case,
   both("select created_at from ask_threads where id = 'a'"); both("select id, json_extract(detail, '$.change_id') c, json_extract(detail, '$.none') d from audit where action = 'x'");
   for (const h of [pg, lite]) h.query("insert into audit (ts, action, actor, detail) values ('1', 'deep', 'y', '{\"resume\":{\"run_id\":\"r1\"}}')").run();
   both("select json_extract(detail, '$.resume.run_id') r from audit where action = 'deep'"); both("select json_extract(detail, '$.resume.run_id') r from audit where action = 'x'"); // a value inside another: routes/queue.ts itemOfRun
+  both("select ifnull(model, 'none') m, instr(ifnull(title, ''), 'e') at from ask_threads order by id"); both("select id from audit where json_valid(detail) and action = ?", "deep");
+  for (const h of [pg, lite]) h.query("update audit set detail = json_set(detail, '$.via', ?) where action = 'deep'").run("was:take:1");
+  both("select json_extract(detail, '$.via') v, json_extract(detail, '$.resume.run_id') r from audit where action = 'deep'");
   eq(toPg("select '?' q, \"a?\" from t where x = ? and y = ?"), "select '?' q, \"a?\" from t where x = $1 and y = $2", "a question mark inside quotes is text");
   let threw = false; try { pg.transaction(() => { pg.query("insert into audit (ts, action, actor, detail) values ('1', 'undone', 'y', '{}')").run(); try { pg.transaction(() => { pg.query("select nope").get(); })(); } catch { /* the inner one alone is undone */ } eq((pg.query("select count(*) n from audit where action = 'undone'").get() as { n: number }).n, 1, "after an inner failure"); throw new Error("stop"); })(); } catch { threw = true; }
   eq([threw, (pg.query("select count(*) n from audit where action = 'undone'").get() as { n: number }).n], [true, 0], "a failed transaction leaves nothing");
   pg.close(); lite.close();
 });
-await leg("no Hub statement holds a SQLite JSON function that toPg leaves in: refused requests are counted on both stores, past a damaged record", () => {
-  const left = (q: string): boolean => /\bjson_(valid|type|each)\s*\(/i.test(toPg(q)), sent: string[] = [];
+// Plants: pg.ts toPg without its ifnull line (13.39.1 to 13.64.0 a Hub on Postgres with its queue off did not start); runners.ts waitRows asking "?1 is null or" again (13.54.0 to 13.64.0 no runner could report there).
+await leg("no Hub statement holds a function only SQLite has that toPg leaves in: refused requests are counted on both stores, past a damaged record", () => {
+  const only = /\b(?:ifnull|iif|instr|json_(?:set|valid|type|each|insert|remove|replace|patch|array_length|group_array|group_object)|strftime|datetime|unixepoch|julianday|group_concat|typeof|randomblob|last_insert_rowid)\s*\(/i;
+  const left = (q: string): boolean => only.test(toPg(q)) || /\$\d+ is (?:not )?null\b/i.test(toPg(q)) /* a parameter with no type */, sent: string[] = [];
   refusedRuns({ $client: { query: (q: string) => { sent.push(q); return { all: () => [] }; } } } as never);
-  const literal = [...readFileSync(join(CP, "server/routes/work.ts"), "utf8").matchAll(/\.query\(\s*(`[^`]*`|"(?:[^"\\]|\\.)*")/g)].map((m) => m[1]!.slice(1, -1)).filter((q) => /^\s*(select|with|insert|update|delete)\b/i.test(q));
-  ok(sent.length === 1 && literal.length > 1, `statements read: ${sent.length}, ${literal.length}`);
+  const files = (readdirSync(CP, { recursive: true }) as string[]).filter((f) => f.endsWith(".ts") && f !== "db/unreadable.ts"); // that one writes each query for the store it reads
+  const literal = files.flatMap((f) => [...readFileSync(join(CP, f), "utf8").matchAll(/\.(?:query|prepare)(?:<[^>]*>)?\(\s*(`[^`]*`|"(?:[^"\\]|\\.)*")/g)].map((m) => m[1]!.slice(1, -1))).filter((q) => /^\s*(select|with|insert|update|delete)\b/i.test(q));
+  ok(sent.length === 1 && literal.length > 200, `statements read: ${sent.length}, ${literal.length}`);
   eq([...sent, ...literal].filter(left), [], "statements Postgres cannot read");
   for (const store of [":memory:", database()]) {
     const { sqlite, db } = openDb(store), at = (m: number) => new Date(Date.now() - m * 60_000).toISOString();

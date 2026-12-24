@@ -117,7 +117,7 @@ export function IncidentCard({ p, can, busy, said, onChoice, onReject, onWithdra
         </div>
       ))}</div> : null}
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.say}</Note> : null}
-      <div>{well ? <Tag tone={i.well?.state === "well" ? "ok" : undefined}>{well}</Tag> : null} {i.well?.say}</div>
+      <div>{well ? <Tag>{well}</Tag> : null} {i.well?.say}</div>
       {can ? <div className="lk-door">
         {p.state === "proposed" ? <Button disabled={!!busy} onClick={onReject}>This is not a problem</Button> : null}
         {p.state === "accepted" || p.state === "rejected" ? <Button disabled={!!busy} onClick={onWithdraw}>Take back</Button> : null}
@@ -237,7 +237,7 @@ export function SignalDoor() {
         <Sources repos={data.repos} />
         <p>Any other sender: send a JSON array or CSV with id, source, customer, text, count and at to <code className="lk-long">{data.address}</code> with an intake token.</p>
         {data.recent.length ? <ul>{data.recent.map((s) => (
-          <li key={s.id}><Tag>{s.mark === "stand-in" ? "stand-in, not run" : "real"}</Tag> {s.source}{s.customer ? `, ${s.customer}` : ""}: {s.text} <Time at={s.at} /></li>
+          <li key={s.id}><Tag>{s.mark === "stand-in" ? "test copy, not run" : "real"}</Tag> {s.source}{s.customer ? `, ${s.customer}` : ""}: {s.text} <Time at={s.at} /></li>
         ))}</ul> : <Empty small title="Nothing received yet">The last signals will be listed here.</Empty>}
       </>}
     </section>

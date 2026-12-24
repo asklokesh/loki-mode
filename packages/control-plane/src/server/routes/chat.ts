@@ -25,7 +25,7 @@ import { policyFor } from "../../db/endpoints.ts";
 import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf, type ScopedActor } from "../../db/tenancy.ts";
 import { actorLabel, actorStore, type Actor } from "../actor.ts";
 import { badAnswer, defaultAnswerDir } from "../answer.ts";
-import { askedOf, giveAnswer, unnamedAnswer } from "../answers.ts";
+import { answerStands, askedOf, giveAnswer, unnamedAnswer } from "../answers.ts";
 import { audit } from "../audit.ts";
 import { currentActor, runInOrg } from "../auth.ts";
 import { background } from "../error_words.ts";
@@ -440,9 +440,14 @@ export function mount(ctx: RouteCtx): void {
     const lines = sql().query("select distinct work from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and kind = 'start' and work is not null").all(org(), a.name, m.channel, m.thread) as { work: string }[];
     if (!lines.length) return false;
     syncWork(db);
+    // a question somebody has answered already leaves the waiting work, but a second person who answers it must hear what becomes of their answer
+    const answeredAsk = (work: string): WorkEnd["asks"] => {
+      const at = sql().query("select latest_source source, latest_run run from work_index where org_id = ? and change_id = ? and bucket not in ('delivered', 'history') order by updated_at desc limit 1").get(org(), work) as { source: string; run: string } | null;
+      return at && answerStands(db, at.source, at.run) ? askedOf(db, at.source, at.run) : null;
+    };
     const waiting = new Map<string, NonNullable<WorkEnd["asks"]> & { work: string }>();
     for (const { work } of lines) {
-      const asks = workEndSay(sql(), org(), work)?.asks;
+      const asks = workEndSay(sql(), org(), work)?.asks ?? answeredAsk(work);
       if (asks) waiting.set(`${asks.source}/${asks.run}`, { ...asks, work });
     }
     const [asks, second] = [...waiting.values()];

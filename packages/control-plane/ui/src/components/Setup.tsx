@@ -5,8 +5,9 @@ import { keepToken, sendJson } from "../api";
 import { href } from "../lib/router";
 import { Button, PageHead, TextField } from "./Controls";
 import { CompanySignIn, InviteHere } from "./Org";
-import { Note, Tag } from "./Status";
+import { Note } from "./Status";
 import { useDo } from "./Admin";
+import { StateWord } from "./LabelWord";
 
 /** What the page reads of the door the server shows before sign-in; only what it uses. */
 export interface SetupDoor { here?: boolean; hub?: string | null }
@@ -17,7 +18,7 @@ export interface SetupViewProps {
   /** a Hub on a server: its address was set when it was installed, so step one only shows it */ fixed?: boolean;
 }
 const NEEDED_FIRST = "Do step 2 first: tell Loki who you are.";
-function Step({ n, title, tag, children }: { n: number; title: string; tag: ReturnType<typeof Tag>; children: React.ReactNode }) {
+function Step({ n, title, tag, children }: { n: number; title: string; tag: React.ReactNode; children: React.ReactNode }) {
   return <section className="lk-sect" aria-label={title}><h2>{n}. {title} {tag}</h2>{children}</section>;
 }
 /** The four steps, pure in their props. Open the Hub waits for step two. */
@@ -27,14 +28,14 @@ export function SetupView({ address, name, email, youDone, addressDone, busy, in
   return (
     <>
       <PageHead title="Set up this Hub" facts={<span>Four steps. Only the second is needed; the others can wait.</span>} />
-      <Step n={1} title="Address" tag={fixed || addressDone ? <Tag icon="check" tone="ok">{fixed ? "Set" : "Saved"}</Tag> : <Tag>Later is fine</Tag>}>
+      <Step n={1} title="Address" tag={fixed || addressDone ? <StateWord word={fixed ? "Set" : "Saved"} /> : <StateWord word="Later is fine" weight="quiet" />}>
         {fixed ? <><p className="lk-line"><code className="lk-cut">{address}</code></p><p className="lk-f2">People open this Hub here. It was set when the Hub was installed.</p>{plain ? <Note tone="warn" icon="alert">The connection is not encrypted.</Note> : null}</> : <>
         <TextField kind="url" label="The address people will type to reach this Hub" value={address} autoComplete="off" spellCheck={false} onChange={(e) => onAddress(e.target.value)} placeholder="https://loki.example.com" />
         {plain ? <Note tone="warn" icon="alert">Without a certificate the connection is not encrypted.</Note> : null}
         <div><Button busy={busy} disabled={address.trim() === ""} onClick={onSaveAddress}>Save the address</Button></div>
         </>}
       </Step>
-      <Step n={2} title="You" tag={youDone ? <Tag icon="check" tone="ok">Done</Tag> : <Tag icon="alert" tone="warn">Needed</Tag>}>
+      <Step n={2} title="You" tag={youDone ? <StateWord word="Done" /> : <StateWord word="Needed" weight="look" />}>
         {youDone ? <p className="lk-f2">You are an admin of this Hub{name.trim() ? `, as ${name.trim()}` : ""}.</p> : (
           <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (okYou && !busy) onSaveYou(); }}>
             <TextField kind="name" label="Your name" value={name} autoComplete="name" onChange={(e) => onName(e.target.value)} />
@@ -43,10 +44,10 @@ export function SetupView({ address, name, email, youDone, addressDone, busy, in
           </form>
         )}
       </Step>
-      <Step n={3} title="Company sign-in" tag={<Tag>Later is fine</Tag>}>
+      <Step n={3} title="Company sign-in" tag={<StateWord word="Later is fine" weight="quiet" />}>
         {youDone ? <CompanySignIn org={undefined} /> : <p className="lk-f2">{NEEDED_FIRST}</p>}
       </Step>
-      <Step n={4} title="Invite people" tag={<Tag>Later is fine</Tag>}>
+      <Step n={4} title="Invite people" tag={<StateWord word="Later is fine" weight="quiet" />}>
         <p className="lk-f2">Give each person a link, or let them in through the company sign-in.</p>
         <div><Button icon="plus" disabled={!youDone} reason={NEEDED_FIRST} onClick={() => onInvite(true)}>Invite people</Button></div>
         {inviting ? <InviteHere onClose={() => onInvite(false)} /> : null}

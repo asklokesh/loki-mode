@@ -97,9 +97,9 @@ check("style guard: inline style={{ in a component", inline, 178, "(a page's own
 // 3. the size of the style: what it is today cannot grow back (the end state of 6.4 is tokens.css plus parts.css at 520 lines and 40,000 bytes)
 const sz = (re: RegExp): { lines: number; bytes: number } => sheets.filter((f) => re.test(f)).reduce((a, f) => { const t = readFileSync(f, "utf8"); return { lines: a.lines + t.split("\n").length - 1, bytes: a.bytes + Buffer.byteLength(t) }; }, { lines: 0, bytes: 0 });
 const tp = sz(/(tokens|parts)\.css$/);
-check("style guard: stylesheets (the frame is drawn by the shared parts, so it has none of its own)", sheets.length, 3, sheets.map(rel).join(" "));
+check("style guard: stylesheets (the frame is drawn by the shared parts, so it has none of its own; seal.css is the seal, the label word and the fonts)", sheets.length, 4, sheets.map(rel).join(" "));
 check("style guard: lines of tokens.css and parts.css (the end state is 520)", tp.lines, 520, "");
-check("style guard: bytes of tokens.css and parts.css (the end state is 44,000)", tp.bytes, 44000, "");
+check("style guard: bytes of tokens.css and parts.css (44,000)", tp.bytes, 44000, "");
 const units = hits(/(?<![\w.])[0-9.]+vh\b/g).concat(hits(/\(\s*hover\s*:\s*none\s*\)/g));
 check("style guard: a vh unit or (hover:none) in a sheet (dvh, and the touch block)", units.length, 0, show(units));
 const mine = code.filter((f) => rel(f) !== "lib/touch.ts").flatMap((f) => [...strip(readFileSync(f, "utf8")).matchAll(/navigator\.clipboard|setInterval\([^\n]*\b(?:read|load|fetch|refresh|poll)\w*/gi)].map((m) => `${rel(f)}: ${m[0].slice(0, 50)}`));
@@ -597,7 +597,7 @@ const view = (items: object[]) => { const x = renderToStaticMarkup(h(NeedsView, 
 const steps = view([need({ steps: ["Open a terminal.", "Run claude auth login."], actions: [act("start_again", "Start it again", "POST", "/v1/runs/s/r/retry"), act("seen", "Mark as seen", "POST", "/v1/work/w1/ack")] })]);
 const app = view([need({ app: { name: "todo-app", folder: "/apps/todo-app" }, actions: [act("open", "Open its page", "LINK", "#work/w1")] })]);
 const rec = view([need({ lines: null, odd: { kind: "edited", say: "x", record: "edited" } })]);
-const none = (can: boolean) => renderToStaticMarkup(h(Shell, { menu: "needs", title: "Needs you", open: false, onStart() {}, onToggleTheme() {}, theme: null, canStart: can }, null));
+const none = (can: boolean) => renderToStaticMarkup(h(Shell, { menu: "home", title: "Home", open: false, onStart() {}, onToggleTheme() {}, theme: null, canStart: can }, null));
 const css = await Bun.file(ui + "/src/styles/parts.css").text(), data = await Bun.file(ui + "/src/lib/data.ts").text();
 console.log([
   /<ol[^>]*>[\s\S]*Open a terminal\.[\s\S]*Run claude auth login\.[\s\S]*<\/ol>[\s\S]*Start it again[\s\S]*Mark as seen/.test(steps),

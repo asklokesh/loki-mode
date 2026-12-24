@@ -1,10 +1,9 @@
 // The work detail's own data: a run's events (paged, then live), the receipt verify and download calls, and the pure readings the detail tabs draw
 // (the stage bar, the running sentence, cost per stage, the plain feed). New file: api.ts belongs to the Foundation lane and has no client for the
 // events, run stream, verify or artifact routes; these use its exported authToken and failIfNotOk so every call is authorised and worded the same way.
-import { authToken, failIfNotOk, type Lowered, type RunDetail, type RunRow, type TimelineStage } from "../api";
-import { STAGES, STAGE_MAP, duration, moneyText, stageIndex } from "./model";
+import { authToken, base, failIfNotOk, type Lowered, type RunDetail, type RunRow, type TimelineStage } from "../api";
+import { STAGES, STAGE_MAP, duration, moneyText, stageIndex, type RunSection } from "./model";
 
-export const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
 export const headers = (extra: Record<string, string> = {}): Record<string, string> => { const t = authToken(); return t ? { ...extra, authorization: `Bearer ${t}` } : extra; };
 export const runPath = (source: string, run: string): string => `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}`;
 
@@ -135,7 +134,7 @@ export async function verifyReceipt(source: string, run: string): Promise<Verify
   return (await res.json()) as VerifyResult;
 }
 /** What to do about a result that reads lower today. A merged change has no pull request left to fix it in. */
-export const todoOf = (l: { todo: string }, merged: boolean): string => (merged ? "The change is merged already. Start new work in this repository to fix or prove it" : l.todo);
+export const todoOf = (l: { todo: string }, merged: boolean): string => (merged ? "The change is merged already. Start a piece of work in this repository to fix or prove it" : l.todo);
 /** The verify answer in plain words, from integrity and outcome (verdict folds the two together: an intact NOT PROVEN receipt reads NOT_VERIFIED there). */
 export function verifySentence(v: Pick<VerifyResult, "integrity" | "outcome" | "signed" | "read_why" | "lowered" | "reasons">, merged = false): { t: string; bad: boolean } {
   const word = (x: string): string => x.replace(/_/g, " ");
@@ -405,6 +404,17 @@ export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string |
     case BEAT: return "Still working.";
     default: return null;
   }
+}
+/** The three tabs of a piece of work, and the fold an old address opens. Every section address ever drawn lands on one. */
+export type PieceTab = "left" | "asked" | "history";
+export function pieceTab(s: RunSection): { tab: PieceTab; fold: "change" | "rounds" | "attempts" | "details" | null } {
+  if (s === "change") return { tab: "left", fold: "change" };
+  if (s === "cost") return { tab: "left", fold: "details" };
+  if (s === "promised") return { tab: "asked", fold: null };
+  if (s === "rounds") return { tab: "history", fold: "rounds" };
+  if (s === "history") return { tab: "history", fold: "attempts" };
+  if (s === "activity" || s === "proof" || s === "record") return { tab: "history", fold: null };
+  return { tab: "left", fold: null };
 }
 export const clock = (iso: string): string => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleTimeString("en-GB", { hour12: false }) : ""; };
 

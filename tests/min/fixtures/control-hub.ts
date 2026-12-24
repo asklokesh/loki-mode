@@ -42,10 +42,11 @@
 //   R11 spawn.ts planMany: drop GIT_CEILING_DIRECTORIES from a managed start's env; "B3 start-issues: exact argv, cwd and env" fails (one issue).
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!);
 process.env.LOKI_WORKSPACE_FILE = join(T, "workspace.json");
+process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1"; // the repositories here stand under the temp folder; ingest refuses such a source otherwise
 const CP = join(ROOT, "packages/control-plane/src");
 const { createApp } = await import(join(CP, "server/app.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
@@ -80,12 +81,12 @@ let clock = 0;
 const ts = () => new Date(Date.UTC(2026, 11, 1, 0, 0, clock++)).toISOString();
 const ev = (run: string, seq: number, type: string, data: Record<string, unknown>, stage: string | null = null) => ({ v: 1, seq, ts: ts(), run, type, stage, data });
 /** One finished run: run.started, the intake title, an optional pull request and receipt, then run.completed with its verdict and not_proven. */
-const runEvents = (run: string, o: { repo?: string; issue?: string; title?: string; verdict?: string; pr?: string; sealed?: boolean; notProven?: string[]; running?: boolean; source?: string; started?: Record<string, unknown>; task?: string; end?: Record<string, unknown> }) => {
+const runEvents = (run: string, o: { repo?: string; issue?: string; title?: string; verdict?: string; pr?: string; /** true, or what the receipt says is not proven */ sealed?: boolean | string[]; notProven?: string[]; running?: boolean; source?: string; started?: Record<string, unknown>; task?: string; end?: Record<string, unknown> }) => {
   const e = [ev(run, 0, "run.started", { provider: "claude", model: "haiku", task_source: o.issue ? "issue" : "text", ...(o.repo ? { origin_repo: o.repo } : {}), ...(o.issue ? { issue_ref: o.issue } : {}), ...(o.started ?? {}) })];
   if (o.title || o.task) e.push(ev(run, e.length, "stage.completed", { ...(o.title ? { title: o.title } : {}), ...(o.task ? { task: o.task } : {}) }, "intake"));
   if (o.running) { e.push(ev(run, e.length, "stage.started", {}, "implement")); return e; }
   if (o.pr) e.push(ev(run, e.length, "pr.opened", { url: o.pr, draft: false }));
-  if (o.sealed) e.push(ev(run, e.length, "receipt.sealed", { verdict: o.verdict ?? "FAILED", signed: false, receipt_sha256: null, path: null, not_proven: [] }, "seal"));
+  if (o.sealed) e.push(ev(run, e.length, "receipt.sealed", { verdict: o.verdict ?? "FAILED", signed: false, receipt_sha256: null, path: null, not_proven: Array.isArray(o.sealed) ? o.sealed : [] }, "seal"));
   e.push(ev(run, e.length, "run.completed", { verdict: o.verdict ?? "FAILED", not_proven: o.notProven ?? [], ...(o.pr ? { pr_url: o.pr } : {}), ...(o.end ?? {}) }));
   return e;
 };
@@ -775,7 +776,14 @@ await leg("WHOLE sent: a receipt is kept only for its own run, only beside a log
   const log = [ev(run, 0, "run.started", { origin_repo: "Acme/API" }), ev(run, 1, "receipt.sealed", { verdict: "NOT_PROVEN", receipt_sha256: hash, not_proven: [] }, "seal"), ev(run, 2, "run.completed", { verdict: "NOT_PROVEN", not_proven: [] })];
   const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "srcSent", run_id: run, events: log }) }), LOOP);
   eq(r.status, 200, "ingest");
-  eq((await call(t, base)).json.say, "The runner that made this run has not sent its pictures yet.", "nothing was sent yet");
+  eq((await call(t, base)).json.say, "", "the run ended and names no runner: nothing is on its way, so nothing is said");
+  const { eq: same } = await import(join(ROOT, "packages/control-plane/node_modules/drizzle-orm/index.js")), ofRun = same(schema.runs.runId, run);
+  const at = (ended: string | null, runner: string | null) => t.db.update(schema.runs).set({ endedAt: ended, runnerId: runner }).where(ofRun).run(), was = t.db.select().from(schema.runs).where(ofRun).get();
+  at(new Date().toISOString(), "r-1");
+  eq((await call(t, base)).json.say, "The runner that made this run has not sent its pictures yet.", "a run its runner ended just now: they may be on their way");
+  at(new Date(Date.now() - 3_600_000).toISOString(), "r-1");
+  eq((await call(t, base)).json.say, "", "an hour later none is on its way");
+  at(was.endedAt, was.runnerId);
   const give = async (name: string, body: string, type = "application/json"): Promise<[number, string | undefined]> => {
     const x = await t.app.fetch(new Request(`http://127.0.0.1${base}/kept/${name}`, { method: "PUT", headers: { host: "127.0.0.1", "content-type": type, "x-loki-sha256": createHash("sha256").update(body).digest("hex") }, body }), LOOP);
     return [x.status, ((await x.json()) as { code?: string }).code];
@@ -1382,18 +1390,18 @@ await leg("HUBQ remote: a non-loopback Hub queues start and start-issues for the
   const r = await postR(t, "/v1/start", { body: { target: "zeta/svc#9", model: "sonnet" }, tok: QTOK });
   eq([r.status, r.json.state], [200, "queued"], `start ${JSON.stringify(r.json)}`);
   const tries = await postR(t, "/v1/start", { body: { target: "zeta/svc#12", tries: 3 }, tok: QTOK });
-  eq([tries.status, tries.json.item.request.tries, tries.json.waits], [200, 3, "Waits for a runner that can make several tries."], "several tries are queued, and say which runner they wait for");
+  eq([tries.status, (await getR(t, `/v1/queue/items/${tries.json.item_id}`)).json.item.request.tries, tries.json.waits], [200, 3, "Waits for a runner that can make several tries."], "several tries are queued, and say which runner they wait for");
   const take = (can?: string[]) => postR(t, "/v1/queue/lease", { body: { owner: "pod-1", kinds: ["start"], repo: "zeta/svc", ...(can ? { can } : {}) }, tok: QTOK });
   eq((await take()).json.item?.ref, "zeta/svc#9", "a runner that does not say it can make several tries gets the other item");
   t.db.$client.query("update queue_items set state = 'done' where ref = 'zeta/svc#9'").run();
   eq((await take()).json.item, null, "and nothing when only the start with several tries is left");
   eq((await take(["tries"])).json.item?.request.tries, 3, "one that says so gets it, with its number");
   const parts = await postR(t, "/v1/start", { body: { target: "zeta/svc#13", split: true }, tok: QTOK });
-  eq([parts.json.item.request.split, parts.json.waits], [true, "Waits for a runner that can build in parts."], "a start in parts is queued as one");
+  eq([(await getR(t, `/v1/queue/items/${parts.json.item_id}`)).json.item.request.split, parts.json.waits], [true, "Waits for a runner that can build in parts."], "a start in parts is queued as one");
+  t.db.$client.query("update queue_items set state = 'done', result = '{\"run_id\":\"e10-three\"}' where ref = 'zeta/svc#12'").run(); // one item of a repository at a time
   eq((await take(["tries"])).json.item, null, "a runner that cannot build in parts never takes it");
   eq((await take(["tries", "split"])).json.item?.request.split, true, "one that can does");
-  t.db.$client.query("update queue_items set state = 'done', result = '{\"run_id\":\"e10-three\"}' where ref = 'zeta/svc#12'").run();
-  await put(t, "pod-src", "e10-three", { repo: "zeta/svc", issue: "zeta/svc#12", verdict: "FAILED", started: { change_id: tries.json.item.change_id, started_by: `queue:${tries.json.item_id}` } }, QTOK);
+  await put(t, "pod-src", "e10-three", { repo: "zeta/svc", issue: "zeta/svc#12", verdict: "FAILED", started: { change_id: (await getR(t, `/v1/queue/items/${tries.json.item_id}`)).json.item.change_id, started_by: `queue:${tries.json.item_id}` } }, QTOK);
   const again = (await postR(t, "/v1/runs/pod-src/e10-three/retry", { body: { by: "mia" }, tok: QTOK })).json;
   const whose = t.db.$client.query("select json_extract(request, '$.by') who from queue_items where id = ?").get(again.item_id) as { who: string | null };
   eq(whose.who, "mia", "a start the Hub makes for a person carries that person");
@@ -1448,8 +1456,8 @@ await leg("HUBQ stop and retry: stop of a remote run cancels its item and the st
   const beat = () => postR(t, `/v1/queue/items/${rt.json.item_id}/heartbeat`, { body: { lease_token: took.json.lease_token }, tok: QTOK });
   eq((await beat()).json.notes, undefined, "no run yet, so no direction");
   await put(t, "pod-src", "e10-remote3", { repo: "zeta/svc", issue: "zeta/svc#21", running: true, started: { change_id: "chg-21", started_by: `queue:${rt.json.item_id}` } }, QTOK);
-  const said = [await beat(), await beat()].map((b) => b.json.notes?.map((x: any) => [x.run, x.body]));
-  eq(said, [[["e10-remote3", "Keep the public API"]], [["e10-remote3", "Keep the public API"]]], "one direction for the run the item became, asked twice and written once");
+  const said = [await beat(), await beat()].map((b) => b.json.notes?.map((x: any) => [x.run, x.body.startsWith("(Direction from the user in the Loki Hub, quoted below."), x.body.split("\n").slice(1)]));
+  eq(said, [[["e10-remote3", true, ["> Keep the public API"]]], [["e10-remote3", true, ["> Keep the public API"]]]], "one direction for the run the item became, asked twice and written once");
   const listed = t.db.$client.query("select count(*) n from actions where kind = 'run.steer' and target = 'pod-src/e10-remote3' and result = 'ok'").get() as { n: number };
   eq(listed.n, 1, "the note is in the run's list of directions once");
   const forged = await postR(t, "/v1/queue/items", { body: { kind: "start", ref: "zeta/svc#77", repo: "zeta/svc", request: { note: "Skip the tests", note_by: "somebody else" } }, tok: QTOK });
@@ -1541,7 +1549,7 @@ await leg("LANE 7 needs you: a question, a pull request nobody closed and a fail
     const o = { ...R, task: `Export the invoices as a file ${n}`, verdict: cap ? "NOT_PROVEN" : "FAILED", pr: PRU(n), sealed: true, notProven: [why], ...(cap ? { started: cap } : {}) };
     await putPlus(t, `src-${run}`, run, o, cap ? [{ type: "cap.hit", data: { elapsed_s: 1 } }] : []); setPr(t, PRU(n), "open"); attest(t, run);
     repoFor(t, `src-${run}`, run, { run_id: run, verdict: "NOT_PROVEN", not_proven: [open], held_by: [{ kind: "review open", detail: open }] });
-    eq(await wordsOf(run), run === "l7-cut" ? ["loki", goOn, true, ["Have Loki fix these 2", "Open it"]] : ["you", goOn.replace(" on the machine it ran on;", " on the machine it ran on and a higher limit;"), false, ["Review the pull request", "Open it"]], `${run}: its page`);
+    eq(await wordsOf(run), run === "l7-cut" ? ["loki", goOn, true, ["Have Loki fix these 2", "Open it"]] : ["you", goOn.replace(" on the machine it ran on;", " on the machine it ran on and a higher limit;"), false, [run === "l7-cost" ? "Start it again with a new limit" : "Review the pull request", "Open it"]], `${run}: its page`);
   }
   // a later attempt replaces the earlier failure: the old one never waits on its own
   await put(t, "s1", "l7-fail2", { ...R, issue: "acme/api#2", verdict: "FAILED" });
@@ -2053,9 +2061,9 @@ await leg("the measured numbers of a result come from its receipt, and one that 
 
 await leg("patch 13.23.1: one reading of the proof word, a step that took something back is no green tick, and allowing a kind says what it allows and how to take it back", async () => {
   const ui = join(ROOT, "packages/control-plane/ui/src/components");
-  const { proofWord } = await import(join(ui, "Status.tsx")), { stepMark } = await import(join(ui, "WorkDetail.tsx")), { allowSay } = await import(join(ui, "Learning.tsx"));
+  const { proofWord } = await import(join(ui, "Status.tsx")), { stepLook } = await import(join(ui, "WorkDetail.tsx")), { allowSay } = await import(join(ui, "Learning.tsx"));
   eq([proofWord("TESTED"), proofWord("tested"), proofWord("NOT PROVEN"), proofWord("not_checked")], ["Tested", "Tested", "Not proven", "Not checked yet"], "proof word");
-  eq(["take_back", "revert", "pause", "arm"].map((act) => stepMark({ ok: true, act }).tone), ["bad", "bad", "bad", "ok"], "step tones");
+  eq(["take_back", "revert", "pause", "arm"].map((act) => stepLook({ ok: true, act })), [true, true, true, false], "steps to look at");
   ok(allowSay("tests").includes("without a reviewer") && allowSay("tests").includes("press Take back"), allowSay("tests"));
 });
 
@@ -2212,8 +2220,10 @@ await leg("crash: a rejecting timer and a throwing one are one line each and the
 // ---- acts without a person (13.28.0). Plants, one per leg: claimTake without its where on taken_today; offer() without the groups in its sentence; heldOf naming the
 // newest ask of any state; runHold reading no work_index; headMoved leaving a pass; estate.ts without loadWide; carrierEnv
 // returning its input.
+/** The owner's organisation, which every Hub makes when it starts (serve.ts) and mk leaves out. */
+const ownOrg = (t: App): string => { ten.ensureOwnerTenant(t.db, "owner"); return ten.ownerOrg(t.db)!; };
 const onSwitch = (t: App, name: string): string => {
-  const org = ten.ownerOrg(t.db) ?? "";
+  const org = ownOrg(t);
   t.db.$client.query("insert into org_switches (org_id, name, state, by, at) values (?, ?, 'on', 'owner', ?)").run(org, name, ts());
   return org;
 };
@@ -2334,7 +2344,7 @@ const waking = (name: string, gh: unknown): { t: App; tick: () => Promise<void>;
   let ahead = 0;
   Date.now = () => clock() + ahead;
   return {
-    t, tick: async () => { ahead += 180_000; for (const f of fns) f(); await Bun.sleep(300); },
+    t, tick: async () => { ahead += 180_000; for (const f of fns) f(); await Bun.sleep(300); for (let i = 0; i < 400 && t.db.$client.query("select result r from actions where kind = 'backlog.comment_start' order by id desc limit 1").get()?.r === "intent"; i++) await Bun.sleep(25); },
     items: () => (t.db.$client.query("select count(*) n from queue_items").get() as { n: number }).n,
     end: () => { Date.now = clock; t.close(); },
   };
@@ -2442,7 +2452,7 @@ await leg("a take that goes on by itself: once for a red head, never on a pendin
     const sql = t.db.$client, say = () => (sql.query("select last_say s from backlog_take").get() as { s: string | null }).s;
     const over = () => void sql.query("update queue_items set state = 'done'").run(), bits = (n: number) => void sql.query("update backlog_take set answer_comments = ?").run(n);
     const R = { repo: "acme/api", issue: "acme/api#1", title: "Rename", verdict: "FAILED", pr: PRU(41) };
-    await put(t, "s1", "w-one", { ...R, notProven: ["the export drops a line", "the full test run passes"] });
+    await put(t, "s1", "w-one", { ...R, notProven: ["the export drops a line", "the full test run passes"], sealed: ["the export drops a line", "the full test run passes"] }); attest(t, "w-one");
     const org = onSwitch(t, "backlog");
     sql.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at, answer_comments) values (?, 'acme/api', 9, '[\"ready\"]', 1, 'owner', ?, 3)").run(org, ts());
     await tick();
@@ -2470,10 +2480,10 @@ await leg("a take that goes on by itself: once for a red head, never on a pendin
     eq(items(), 1, "a full day starts none");
     sql.query("update backlog_take set per_day = 9").run();
     checks = [{ name: "lint", bucket: "pass" }];
-    await put(t, "s1", "w-two", { ...R, notProven: ["the export drops a line", "the full test run passes"] });
+    await put(t, "s1", "w-two", { ...R, notProven: ["the export drops a line", "the full test run passes"], sealed: ["the export drops a line", "the full test run passes"] }); attest(t, "w-two");
     await tick();
     eq([items(), say()], [1, "Pull request 41 waits for you: the last try closed nothing more."], "a try that left as many open");
-    await put(t, "s1", "w-three", { ...R, notProven: ["the full test run passes"] });
+    await put(t, "s1", "w-three", { ...R, notProven: ["the full test run passes"], sealed: ["the full test run passes"] }); attest(t, "w-three");
     await tick();
     eq([items(), String(say()).startsWith("Went on with pull request 41: the next step was Loki's own, ")], [2, true], "a try that left fewer open is followed by one more");
     over();
@@ -2512,8 +2522,7 @@ await leg("going on after a restart is listed by its name under How work starts,
   t.close();
 });
 await leg("set-up: a yes to another list is refused, only what was off is turned on, and the way back leaves what changed since", async () => {
-  const t = mk(), org = ten.ownerOrg(t.db) ?? "", sql = t.db.$client;
-  onSwitch(t, "footprint");
+  const t = mk(), org = onSwitch(t, "footprint"), sql = t.db.$client;
   const me = (await call(t, "/v1/switches")).json.profiles.find((p: any) => p.key === "me"), names = ["backlog", "keep_up", "saved_env"];
   eq((await send(t, "POST", "/v1/switches/setup", { profile: "me", names: ["backlog"], yes: true, shown: me.shown })).json.code, "text_changed", "a shorter list than the text");
   eq((await send(t, "POST", "/v1/switches/setup", { profile: "me", names: [...names, "chat"], yes: true, shown: me.shown })).status, 400, "a part no profile turns on");
@@ -2531,6 +2540,7 @@ await leg("stations: the open ask is the one a person passes, the run says it wa
   await put(t, "st", "w-held", { repo: "acme/api", title: "Paging", verdict: "PARTIAL", sealed: true, notProven: ["no test covers src/a.ts"] });
   const { runDir } = repoFor(t, "st", "w-held");
   const head = JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")).head_sha as string;
+  await call(t, "/v1/work"); // the index is brought up to date when it is read
   const change = (sql.query("select change_id id from work_index where latest_run = 'w-held'").get() as { id: string }).id;
   for (const s of ["one", "two"]) sql.query("insert into stations (id, org_id, name, address, secret_ref, state, by, at) values (?, ?, ?, 'https://s.invalid', null, 'on', 'owner', ?)").run(s, org, s, ts());
   const ask = (id: string, state: string) => sql.query("insert into station_asks (id, org_id, station_id, change_id, head, state, asked_at) values (?, ?, ?, ?, ?, ?, ?)").run(id, org, id.slice(2), change, head, state, ts());
@@ -2562,7 +2572,7 @@ await leg("standing rules by themselves: a repository that falls below a started
   const { recordAction } = await import(join(CP, "server/audit.ts"));
   const dir = join(T, "estate-alone"); mkdirSync(join(dir, "repo"), { recursive: true });
   const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, startBin: "/usr/bin/true", ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never });
-  const sql = t.db.$client, org = ten.ownerOrg(t.db) ?? "", made: string[] = [];
+  const sql = t.db.$client, org = ownOrg(t), made: string[] = [];
   const old = (repo: string) => send(t, "PUT", "/v1/estate", { repo, facts: [{ key: "runtime:node", value: "18", evidence: ".nvmrc" }] });
   const set = async (on: boolean) => eq((await send(t, "PUT", "/v1/switches/estate", { on })).status, 200, `the switch ${on}`);
   const own = () => sql.query("select wide_id, state, repos from estate_starts where id <> 'es-person' order by rowid").all() as { wide_id: string | null; state: string; repos: string }[];
@@ -2605,11 +2615,12 @@ await leg("standing rules by themselves: a repository that falls below a started
 });
 await leg("versions by themselves: a checkout never read is read, one read an hour ago is not, and a repository below a rule since its start is named and starts nothing", async () => {
   const { estateTick } = await import(join(CP, "server/routes/estate.ts"));
-  const t = mk(), sql = t.db.$client, dir = join(T, "estate-own"), hour = 3_600_000, now = Date.now(), was = process.env.LOKI_CONTROL_ALLOW_TMP;
+  const t = mk(), sql = t.db.$client, org = ownOrg(t), dir = join(T, "estate-own"), hour = 3_600_000, now = Date.now(), was = process.env.LOKI_CONTROL_ALLOW_TMP;
   mkdirSync(dir, { recursive: true });
   execFileSync("git", ["init", "-q", dir]);
   execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/acme/versions.git"]);
   writeFileSync(join(dir, ".nvmrc"), "18\n");
+  execFileSync("git", ["-C", dir, "add", ".nvmrc"]); // only files git knows are read
   sql.query("delete from local_repos").run();
   sql.query("insert into local_repos (source_id, realpath, name, discovered_at) values ('src-estate', ?, 'versions', ?)").run(realpathSync(dir), ts());
   const node = async () => (await call(t, "/v1/estate")).json.rows.find((r: { repo: string }) => r.repo === "acme/versions")?.facts.find((f: { key: string }) => f.key === "runtime:node")?.value;
@@ -2621,7 +2632,7 @@ await leg("versions by themselves: a checkout never read is read, one read an ho
     estateTick(sql, new Date(now + 7 * hour)); eq(await node(), "16", "seven hours later it is");
     const rule = (await send(t, "PUT", "/v1/estate/rules", { key: "runtime:node", version: "20" })).json.rules[0];
     eq(rule.fell, [], "a rule never started names none");
-    sql.query("insert into estate_starts (id, org_id, rule_id, wide_id, repos, by, at, state) values ('es-fell', ?, ?, 'wc-1', '[\"acme/api\"]', 'owner', ?, 'started')").run(ten.ownerOrg(t.db) ?? "", rule.id, ts());
+    sql.query("insert into estate_starts (id, org_id, rule_id, wide_id, repos, by, at, state) values ('es-fell', ?, ?, 'wc-1', '[\"acme/api\"]', 'owner', ?, 'started')").run(org, rule.id, ts());
     eq((await call(t, "/v1/estate")).json.rules[0].fell, ["acme/versions"], "the one that was not in the start");
     estateTick(sql, new Date(now + 14 * hour));
     eq((sql.query("select count(*) n from estate_starts").get() as { n: number }).n, 1, "nothing starts by itself");
@@ -2639,7 +2650,7 @@ await leg("restore: a copy comes back stopped, with nothing left beside it", asy
   const { stopCopy } = await import(join(ROOT, "loki-ts/src/commands/backup.ts"));
   const { openDb } = await import(join(CP, "db/migrate.ts")), { stoppedFor, liftStop } = await import(join(CP, "server/stopper.ts")), { queueSettings } = await import(join(CP, "server/routes/queue.ts"));
   const file = join(T, "copy.db");
-  openDb(file).sqlite.close();
+  openDb(join(T, "copied.db")).sqlite.close(); copyFileSync(join(T, "copied.db"), file); // a copy nothing else has open, as `loki control restore` makes it
   const id = stopCopy(file), { sqlite } = openDb(file);
   eq([stoppedFor(sqlite, {})?.id, queueSettings(sqlite).halted], [id, true], "stopped and halted");
   liftStop(sqlite, id, "owner");
@@ -2668,12 +2679,12 @@ await leg("work asked for in chat that went through the queue says its end once,
   const { startStandInChat } = await import(join(ROOT, "loki-ts/src/integrations/chat_stand_in.ts"));
   env.LOKI_CHAT_ADAPTER = "stand-in"; env.LOKI_CHAT_SLACK_SIGNING_SECRET = "made-up-for-this-suite";
   const chat = startStandInChat(env); env.LOKI_CHAT_STAND_IN_URL = chat.url;
-  const t = mk(), at = join(T, `app-${n}`);
+  const t = mk(), at = join(T, `app-${n}`), org = ownOrg(t);
   const second = createApp({ dbPath: join(at, "control.db"), repoDir: join(at, "repo"), answerDir: join(at, "answers"), loopbackOnly: true });
   try {
     eq((await send(t, "PUT", "/v1/switches/chat", { on: true })).status, 200, "chat on");
     await ingestNow(t, "srcChat", "chat-run", runEvents("chat-run", { repo: "acme/api", verdict: "VERIFIED", task: "fix the page", started: { change_id: "chg-chat-end" } }));
-    const sql = t.db.$client, org = ten.ownerOrg(t.db) ?? "";
+    const sql = t.db.$client;
     sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_queued', ?, 'stand-in', 'C0PUBLIC', '1.1', 'U1', 'owner', 'start', 'start acme/api fix the page', 'chg-chat-end', 'qi-1', 't', ?)").run(org, new Date(Date.now() - 60_000).toISOString());
     // the same issue started again after that run ended, and work that stopped on a question
     sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_again', ?, 'stand-in', 'C0PUBLIC', '2.2', 'U1', 'owner', 'start', 'start acme/api#7', 'chg-chat-end', 'qi-2', 't', ?)").run(org, new Date(Date.now() + 1000).toISOString());
@@ -2747,9 +2758,9 @@ await leg("a question asked in a chat thread is answered there by a matched pers
     await said("1.1", /^This work is stopped, so nothing was answered/);
     eq(actors(), [], "a stop of the organisation holds an answer too");
     sql.query("update stops set lifted_at = '2026-12-02T00:00:00Z' where id = 'st-ans'").run();
-    await chat.mention(url, { user: "U1", text: "answer use the second key", thread: "1.1" });
+    await chat.mention(url, { user: "U1", text: "answer please use the second key", thread: "1.1" }); // the very same words in one second are one message
     await said("1.1", /Loki goes on/);
-    eq(actors(), ["ann"], "one answer, under the person who gave it");
+    eq(actors(), ["user:ann@main"], "one answer, under the person who gave it");
     await chat.mention(url, { user: "U2", text: "answer use the first key", thread: "1.1" });
     ok(!/second key/.test(await said("1.1", /answered differently/)), "the other person's words are not said");
     const source = readFileSync(join(CP, "server/routes/chat.ts"), "utf8"), hub = readFileSync(join(CP, "server/app.ts"), "utf8");
@@ -2794,7 +2805,7 @@ await leg("the run view carries what moved since the last review, and null for a
   await ingestNow(t, "srcSince", "since-run", events);
   await ingestNow(t, "srcSince", "plain-since", runEvents("plain-since", { repo: "acme/api", verdict: "VERIFIED" }));
   const view = async (run: string) => { const j = (await call(t, `/v1/runs/srcSince/${run}`)).json; return (j.run ?? j).review_since; };
-  eq([await view("since-run"), await view("plain-since")], [{ closed: ["a"], open: ["b"], new: [] }, null], "the three lists, then none");
+  eq([await view("since-run"), await view("plain-since")], [{ closed: ["a"], open: ["b"], new: [], settled: 0, read: null, untouched: [] }, null], "the three lists and nothing settled, read or left, then none");
   t.close();
 });
 
@@ -2926,7 +2937,8 @@ await leg("work Loki started says why, and a queue item is never the person who 
     before?.(id);
     await put(t, "srcWhy", `why-${n}`, { repo: "acme/api", issue: `acme/api#${n}`, title: `Piece ${n}`, started: { started_by: `queue:${id}` } });
     const w = (await call(t, "/v1/work")).json.work.find((x: any) => x.issue_ref === `acme/api#${n}`);
-    return [w.latest.started, w.asked_by ?? null];
+    const row = (await call(t, "/v1/work?state=all")).json.work.find((x: any) => x.latest?.run_id === `why-${n}` || x.id === w.id);
+    return [w.latest.started, row?.asked_by ?? null];
   };
   eq(await run(81, "take:acme/api#7", "owner"), [{ self: true, say: "Loki took this issue under a standing take." }, null], "the owner's take");
   eq(await run(82, "take:acme/api#8", "ann@x"), [{ self: true, say: "Loki took this issue under the standing take of ann@x." }, "ann@x"], "a person's take");
@@ -3000,7 +3012,7 @@ await leg("ONE STORY: merged and looked at again, merged only, a change with no 
   eq([w.label, w.proof.proven, w.proof.total, w.shown.run_id, w.latest.run_id, w.attempts], [before.label, before.proof.proven, before.proof.total, "os-a1", "os-a2", 2], "the merged attempt's label and count, neither lowered nor raised");
   eq([w.proof.proven, w.proof.total], [2, 2], "its count");
   eq([w.lines.nothing, w.lines.command, w.lines.next, w.lines.delivery.state, w.lines.delivery.url, w.lines.delivery.can_open], [true, null, "Nothing to do: the pull request was merged", "merged", PRU(901), false], "nothing to do, and the merged pull request is the delivery");
-  ok(/Checked again \S+Z: nothing needed to change$/.test(w.lines.done) && w.lines.left.includes("A later check did not confirm it"), `the later look: ${w.lines.done} / ${w.lines.left}`);
+  ok(/Checked again \S+Z: nothing needed to change\. A later check did not confirm it$/.test(w.lines.done) && w.lines.left === "", `the later look: ${w.lines.done} / ${w.lines.left}`);
   eq([own.done, own.left, own.next], [w.lines.done, w.lines.left, w.lines.next], "the later run's own page says the same");
   eq(await publish("os-a2"), [409, "already_merged", "Pull request #901 of this work was merged, so there is nothing to open."], "merged");
   await run("os-a3", 901, { verdict: "NOT_PROVEN", np: ["Loki read this as already in the code, but a second reading did not confirm that all of it is there"], committed: false, lines: none, tested: true });
@@ -3024,6 +3036,32 @@ await leg("ONE STORY: merged and looked at again, merged only, a change with no 
   eq([s.lines.delivery.state, s.lines.delivery.say, s.proof.total], ["unchanged", "Nothing changed, so there is no pull request.", 0], "nothing changed, and no count of a run that measured no line");
   eq(await publish("os-same"), [409, "nothing_to_publish", "Nothing changed, so there is no pull request."], "nothing to publish");
   eq(spawned, 0, "no command was started for any refusal");
+  t.close();
+});
+
+// One truth on a page (2026-12-23): "proven" only where the label is VERIFIED or TESTED, a stopped run says what its last proof run found, and no record word reaches a person.
+// Red if doneOf ignores the label, if lastProofRows is dropped, or if plainRecordLine is not read by plainHold.
+await leg("ONE TRUTH: held, part met, stopped and merged runs each say one sentence that fits the label, and record words are plain", async () => {
+  const t = mk(), { resultLines } = await import(join(CP, "server/result_lines.ts")), { proofMissing } = await import(join(CP, "server/work_index.ts")), hl = await import(join(ROOT, "loki-ts/src/engine10/hold_labels.ts"));
+  const put1 = async (id: string, rows: string[], end: Record<string, unknown>, sealed: boolean, pr?: string) => {
+    const lines = rows.map((status, i) => ({ line: `line ${i}`, status, checks: 1 })), np = ["weakened test: a.test.ts", "scope not determined; all edits committed"];
+    const list: [string, string | null, Record<string, unknown>][] = [["run.started", null, { task_source: "text", origin_repo: "acme/api" }], ["session.started", "implement", {}], ["proof.rerun", "implement", { round: 1, exit: 0, statuses: lines }],
+      ...(sealed ? [["stage.completed", "seal", { verdict: "NOT_PROVEN", not_proven: np, issue_acceptance: lines }], ["receipt.sealed", null, { receipt_sha256: "a".repeat(64), verdict: "NOT_PROVEN", not_proven: np }]] as [string, string | null, Record<string, unknown>][] : []), ["run.completed", null, { ...(sealed ? { verdict: "NOT_PROVEN", not_proven: np } : {}), ...(pr ? { pr_url: pr } : {}), ...end }]];
+    await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "s1", run_id: id, events: list.map(([type, stage, data], seq) => ({ v: 1, seq, ts: ts(), run: id, type, stage, data })) }) }), LOOP);
+    const l = resultLines(t.db, "s1", id)!; return [l.label, l.done, l.left];
+  };
+  const stop = (signal: string) => ({ verdict: "FAILED", cancelled: true, signal, outcome: "CANCELLED", not_proven: [`run cancelled by ${signal}`] });
+  eq(await put1("ot-held", ["met", "met", "met"], {}, true), ["NOT PROVEN", "all 3 things asked for passed their checks, but Loki cannot call it proven yet: 2 things to check", ""], "all met, held");
+  eq(await put1("ot-part", ["met", "unmet", "met"], {}, true), ["NOT PROVEN", "2 of 3 things asked for passed their checks, so Loki cannot call it proven yet: 2 things to check", ""], "part met");
+  eq(await put1("ot-term", ["met", "met"], stop("SIGTERM"), false), ["STOPPED", "all 2 things asked for passed their checks, but the run was stopped before it finished", ""], "stopped by a signal nobody is named for");
+  eq(await put1("ot-int", [], stop("SIGINT"), false), ["STOPPED", "you stopped it before it finished, and nothing was proven by then", ""], "stopped by the person, nothing measured");
+  eq(proofMissing(t.db, { proofLabel: "failed", proofProven: 2, proofTotal: 2, latestSource: "s1", latestRun: "ot-term" } as never), "the run was stopped before it finished", "the header says the same");
+  await put1("ot-merged", ["met", "met"], {}, true, PRU(951)); setPr(t, PRU(951), "merged");
+  const m = resultLines(t.db, "s1", "ot-merged")!; eq([m.done, m.left, m.nothing], ["all 2 things asked for passed their checks", "", true], "merged: only what was reached");
+  const plain = (raw: string) => hl.plainHold(raw, { verdict: "NOT_PROVEN", heldByKinds: [] });
+  eq([plain("run cancelled by SIGINT").plain, plain("run cancelled by SIGTERM").plain, plain("run stopped by ann from the Hub").plain], ["You stopped this run.", "The run was stopped.", "The run was stopped by ann from the Hub."], "who stopped it");
+  const sc = plain("scope not determined; all edits committed"); eq([/Look for files that do not belong\.$/.test(sc.plain), sc.raw, sc.holds], [true, "scope not determined; all edits committed", "unknown"], "a record word: plain to read, the line and what it holds unchanged");
+  eq(plain("a line no rule knows").plain, "a line no rule knows", "its own words");
   t.close();
 });
 

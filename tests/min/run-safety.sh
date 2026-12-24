@@ -315,7 +315,7 @@ run_case failed wrong ""
 check_case failed 'FAILED|STALLED'
 run_case sigterm done TERM
 check_case sigterm Stopped
-grep -Eq '^Who:[[:space:]]+you$' <<< "$OUT" && grep -Eq '^Left:[[:space:]]+you stopped it before it finished$' <<< "$OUT" && [ "$RC" != 0 ] && python3 -I -c 'import glob, json, sys; e = [json.loads(l) for f in glob.glob(sys.argv[1] + "/.loki/runs/*/events.jsonl") for l in open(f) if l.strip()]; d = [x["data"] for x in e if x["type"] == "run.completed"]; sys.exit(0 if d and d[-1].get("outcome") == "CANCELLED" else 1)' "$R" && ok "sigterm: the screen says Stopped, whose turn it is and what is left; the log keeps CANCELLED and the exit code is not 0" || bad "sigterm: rows, log or exit code: rc $RC $(grep -E '^(Outcome|Left|Who):' <<< "$OUT" | tr '\n' '|')"
+grep -Eq '^Who:[[:space:]]+you$' <<< "$OUT" && grep -Eq '^Left:[[:space:]]+the run was stopped before it finished$' <<< "$OUT" && [ "$RC" != 0 ] && python3 -I -c 'import glob, json, sys; e = [json.loads(l) for f in glob.glob(sys.argv[1] + "/.loki/runs/*/events.jsonl") for l in open(f) if l.strip()]; d = [x["data"] for x in e if x["type"] == "run.completed"]; sys.exit(0 if d and d[-1].get("outcome") == "CANCELLED" else 1)' "$R" && ok "sigterm: the screen says Stopped, whose turn it is and what is left; the log keeps CANCELLED and the exit code is not 0" || bad "sigterm: rows, log or exit code: rc $RC $(grep -E '^(Outcome|Left|Who):' <<< "$OUT" | tr '\n' '|')"
 has "sigterm: the summary names the branch holding the run's work" "$OUT" "the run's work is on branch loki/"
 }
 
@@ -352,6 +352,19 @@ const incident = "[rate_limit]\n\n[rate_limit]\n" + LIMIT + "\n" + LIMIT; // the
 console.log("incident_old_log=" + JSON.stringify(rc.usageLimitOf({ exit: 1, stderrTail: tailOf(incident) })));
 let reruns = 0; await rc.rerunOnQuota(async () => { reruns++; return { exit: 1, stderrTail: tailOf(real.capturedText) }; }, rc.sessionKind, { now: () => 0, sleep: async () => {} }, undefined, 10_000_000);
 console.log("reruns=" + reruns);
+// Loop ends. Plants: drop "&& !same" in fixRoundMoved (c9 reads true first); drop usage?.cancelled from ended (c8b reads 2); restore the single return of fullPassGap (c2 reads false).
+const mc = await import("./src/engine10/machine.ts"), clo = await import("./src/engine10/closure.ts");
+console.log("c9=" + [mc.fixRoundMoved(1, 6, 1, 5, true), mc.fixRoundMoved(1, 6, 1, 5, false), mc.fixRoundMoved(0, 5, 1, 5, true)].join(","));
+const quotaCancel = async (byStop) => {
+  let t = 0, n = 0, cancel = false;
+  const clock = { now: () => t, sleep: async (ms) => { t += ms; cancel = true; } };
+  const run = async () => { n++; return { k: n === 1 ? "quota_exhausted" : null }; };
+  const usage = byStop ? undefined : { limitOf: () => null, resetAtMs: () => null, onWait: () => {}, rerun: run, beatMs: 60000, pastResetLimit: 2, cancelled: () => cancel };
+  await rc.rerunOnQuota(run, (r) => r.k, clock, undefined, Infinity, () => byStop && cancel, usage);
+  return n;
+};
+console.log("c8a=" + (await quotaCancel(true)) + " c8b=" + (await quotaCancel(false)));
+console.log("c2=" + [clo.fullPassGap({ verify_scope: "complete" }, "T2"), clo.fullPassGap({ verify_scope: "complete", tree: "" }, "T2")].every((g) => g === clo.FULL_PASS_LEAD + "the last verify did not record the tree it measured") + "," + (clo.fullPassGap({ verify_scope: "complete", tree: "T2" }, "T2") === null));
 ' 2>&1)"
     has "usage limit: the parser writes the engine-only usage-limit line from the rate_limit frame" "$U" "parser_line=yes"
     has "usage limit: the classifier reads the provider line and its reset" "$U" 'hit={"line":"You'"'"'ve hit your weekly limit · resets Nov 18 at 12pm (America/New_York)","resets":"Nov 18 at 12pm (America/New_York)"}'
@@ -363,6 +376,9 @@ console.log("reruns=" + reruns);
     has "usage limit: an allowed rate_limit_event heartbeat writes no limit line" "$U" "allowed=none"
     has "usage limit: the incident's old log carried no engine line (why the parser line exists)" "$U" "incident_old_log=null"
     has "usage limit: with no usage wait passed (a capped run), rerunOnQuota runs the limited call once, never waits and reruns it" "$U" "reruns=1"
+    has "fix loop: more checks ran is progress only when the failure changed; fewer failing ids always is" "$U" "c9=false,true,true"
+    has "quota wait: a cancel during the wait starts no further session, with or without a usage wait" "$U" "c8a=1 c8b=1"
+    has "full pass: a complete verify that recorded no tree, or an empty one, is a hold; the sealed tree is none" "$U" "c2=true,true"
 
     # e2e (CLI invoker, stub claude, a 1800 s time cap): the limit cuts a fix round, then an implement session; each run pauses and the next start resumes it
     for name in fix implement; do
@@ -2806,7 +2822,7 @@ console.log("reset=" + [rc.usageResetAtMs(both, NOW) === NOW + H, rc.usageResetA
 has "usage wait: a parsed future reset is waited to plus 60 s, in heartbeats at most every 5 min, then the call goes on once" "$UW" "parsed=ok,1,7260,1,24,true"
 has "usage wait: an unparsed reset (CLI wording) polls 30 s then 60 s and never counts toward giving up" "$UW" "cli=ok,2,90,2,null"
 has "usage wait: a reset that has passed while the limit holds ends after noProgressRounds reruns with the limit (the resumable pause)" "$UW" "passed=usage_limit,2,"
-has "usage wait: a cancel ends the wait at the first step, no rerun" "$UW" "cancel=usage_limit,0,5"
+has "usage wait: a cancel already asked for starts no wait and no rerun" "$UW" "cancel=usage_limit,0,0"
 has "usage wait: credit exhaustion keeps its deadline (never waits without bound)" "$UW" "quota=quota_exhausted,true,true"
 has "usage wait: the ISO reset of the rate_limit_event marker is read past the wording marker; a past, unparsed or absent reset is null" "$UW" "reset=true,null,null,null"
 
