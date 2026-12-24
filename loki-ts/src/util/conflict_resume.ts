@@ -174,13 +174,28 @@ export const pinConflictBrief = (cite: string): string =>
 // FC-19b: under this much of the implement window the resume would only die at the limit; the first conflict stands and the run ends BLOCKED with its question.
 export const RESUME_MIN_LEFT_S = 60;
 
+/** Ms since the record of an iteration was last written (its session's end), or null when it cannot be read. */
+function waitSince(ctx: RunContext, iterationId: string): number | null {
+  try {
+    return Math.max(0, Date.now() - statSync(resultCostPath(join(ctx.repoDir, ".loki"), iterationId)).mtimeMs);
+  } catch {
+    return null;
+  }
+}
+
+/** The options of a call that goes back to the conversation `sid`: the session's own wait travels with it and picks the cache lifetime (engine10CacheTtlEnv). */
+function goingBack(ctx: RunContext, first: SessionRunOptions, sid: string): Partial<SessionRunOptions> {
+  const wait = waitSince(ctx, first.iterationId);
+  return { resumeSessionId: sid, ...(wait === null ? {} : { sessionEnv: { ...first.sessionEnv, LOKI_E10_CACHE_GAP_MS: String(Math.round(wait)) } }) };
+}
+
 /** Re-runs the implement session once after a spec conflict, with the first call's options: resumes the provider session when one was recorded, else starts fresh with the original brief plus the correction. */
 export async function resumeAfterConflict(ctx: RunContext, first: SessionRunOptions, firstSession: SessionResult): Promise<{ session: SessionResult; iterationId: string; pinnedTest?: string }> {
   if ((ctx.implementLeftS?.() ?? Infinity) < RESUME_MIN_LEFT_S) return { session: firstSession, iterationId: first.iterationId };
   const task = String(ctx.outputs?.().intake?.task ?? ""), pin = pinConflictEnabled() && ctx.baseSha ? pinnedTestCite(ctx.repoDir, ctx.baseSha, firstSession.markers.specConflict ?? "", task) : null; // Z1: a conflict on a test that pins the reported behavior gets the update-the-value correction
   const correction = pin ? pinConflictBrief(pin) : CONFLICT_CORRECTION;
   const iterationId = `${first.iterationId}-r`, sid = ctx.provider === "claude" ? readSessionId(ctx.repoDir, first.iterationId) : null;
-  const session = await ctx.sessions.run({ ...first, iterationId, brief: sid ? correction : `${first.brief}\n\n${correction}`, ...(sid ? { resumeSessionId: sid } : {}) });
+  const session = await ctx.sessions.run({ ...first, iterationId, brief: sid ? correction : `${first.brief}\n\n${correction}`, ...(sid ? goingBack(ctx, first, sid) : {}) });
   const terminal = !session.killed && (session.markers.done || session.markers.alreadyDone !== null || session.markers.specConflict !== null);
   const durationS = firstSession.durationS + session.durationS;
   // A resume that errors, is killed or ends without a marker must not erase the question: the first session's conflict stands.
@@ -206,7 +221,7 @@ const EMPTY_DONE_CHALLENGED = EMPTY_DONE_HEAD + "Before you claim LOKI_ALREADY_D
  *  `reply` is the resumed session itself, whatever it ended with (S1b reads what an unfinished reply says is outstanding). */
 async function resumeWith(ctx: RunContext, first: SessionRunOptions, firstSession: SessionResult, correction: string, suffix: string): Promise<{ session: SessionResult; iterationId: string; reply: SessionResult }> {
   const iterationId = `${first.iterationId}${suffix}`, sid = ctx.provider === "claude" ? readSessionId(ctx.repoDir, first.iterationId) : null;
-  const session = await ctx.sessions.run({ ...first, iterationId, brief: sid ? correction : `${first.brief}\n\n${correction}`, ...(sid ? { resumeSessionId: sid } : {}) });
+  const session = await ctx.sessions.run({ ...first, iterationId, brief: sid ? correction : `${first.brief}\n\n${correction}`, ...(sid ? goingBack(ctx, first, sid) : {}) });
   const terminal = !session.killed && (session.markers.done || session.markers.alreadyDone !== null || session.markers.specConflict !== null);
   return { session: { ...(terminal ? session : firstSession), durationS: firstSession.durationS + session.durationS }, iterationId, reply: session };
 }
@@ -671,7 +686,7 @@ export async function adjudicateWallConflict(ctx: RunContext, first: SessionRunO
     ids.push(rid);
     let s2: SessionResult;
     try {
-      s2 = await ctx.sessions.run({ ...first, iterationId: rid, brief: sid ? brief : `${first.brief}\n\n${brief}`, ...(sid ? { resumeSessionId: sid } : {}) });
+      s2 = await ctx.sessions.run({ ...first, iterationId: rid, brief: sid ? brief : `${first.brief}\n\n${brief}`, ...(sid ? goingBack(ctx, first, sid) : {}) });
     } finally {
       unseen?.();
     }
