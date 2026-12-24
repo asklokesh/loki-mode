@@ -25,6 +25,8 @@
 //   F6 work.ts waitingOf: the sign-in line after the one of Loki's turn (hub fix needs). F7 FourLines.tsx: left_raw always drawn (hub fix pages).
 //   Hub review fixes: G1 work.ts groupOf: `change:` for every retry (hub fix again). G2 waitingOf without the DISTRUSTED_SAY line (hub fix untrusted). G3 mayStart: any caller on
 //   this machine (hub fix leave to start). G4 routes/montrics.ts: `held` left out of the note (hub fix held deploy).
+//   X7 proof_page.ts refusalOf: the stop check dropped (hands check view). X8 0055_proof_asks: the index made non-unique (hands check claim). X9 costSay: null counted
+//   as 0 (hands check cost). X10 AppProof.tsx: the button drawn when `can` is empty (hands check card).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1110,6 +1112,41 @@ await leg("hub open audit: the Sign-ins filter stands for sign_in, sign_in.*, in
   const f = (auditFilters as any)({ people: [], actions: ["run.start"] }, {}, () => undefined).find((x: any) => x.key === "action");
   eq(f.options[0], { value: SIGN_INS, label: "Sign-ins" }, "the first option");
   eq(String(SIGN_INS).split(","), ["sign_in", "sign_in.", "invite.use", "open.", "session.", "setup.admin", "computer.connect"], "what it covers");
+});
+
+// hands: the check in the running app
+const checkFacts = (o: Record<string, unknown> = {}) => ({ who: null, folder: true, stopped: false, trusted: true, other: null, cost: null, ...o });
+await leg("hands check view: no button where the start would be refused, one line says why", async () => {
+  const { proofRunView } = await import(join(CP, "server/routes/proof_page.ts"));
+  const no = (o: Record<string, unknown>, say: string): void => { const v = proofRunView(null, checkFacts(o)); eq(v.can, [], say); eq(v.say, say, "the sentence"); };
+  no({ folder: false }, "This run's folder is not on this computer, and no connected runner can check an app.");
+  no({ stopped: true }, "Everything on this Hub is stopped, so nothing starts until a person lifts the stop.");
+  no({ trusted: false }, "This run is marked as not trusted, so Loki does not check it.");
+  no({ who: "Your role does not start work." }, "Your role does not start work.");
+  eq(proofRunView(null, checkFacts()).can, ["start"], "offered");
+  eq(proofRunView({ state: "running", where_at: "here", by: "sam", asked_at: "2026-12-24T00:00:00Z", note: null }, checkFacts()).can, ["stop"], "running");
+});
+await leg("hands check claim: one open check per run, and a done one allows the next", () => {
+  const { Database } = require("bun:sqlite");
+  const d = new Database(":memory:");
+  for (const s of readFileSync(join(CP, "../drizzle/0055_proof_asks.sql"), "utf8").split("--> statement-breakpoint")) d.run(s);
+  const add = (id: string): number => d.query(`insert into proof_asks (id, org_id, source_id, run_id, state, where_at, "by", asked_at) values (?, 'o', 's', 'r', 'running', 'here', 'sam', 'now') on conflict do nothing`).run(id).changes;
+  eq([add("a"), add("b")], [1, 0], "two presses");
+  d.run("update proof_asks set state = 'done' where id = 'a'");
+  eq(add("c"), 1, "after it ended");
+});
+await leg("hands check cost: only a measured number is said, never $0 for one that was not", async () => {
+  const { costSay } = await import(join(CP, "server/routes/proof_page.ts"));
+  eq(costSay([null]), "What it costs is not measured here yet.", "none");
+  eq(costSay([null, 0.4]), "The last check of this repository cost $0.40.", "one");
+  eq(costSay([1.5, null, 0.4]), "Earlier checks of this repository cost between $0.40 and $1.50.", "two");
+});
+await leg("hands check card: no button when nothing can be started, and no word of a folder", async () => {
+  const { AppProofCard } = await view("AppProof.tsx");
+  const card = (can: string[]): string => draw(AppProofCard, { a: { proof: null, problem: null, videos: 0, page: null, reach: "network" }, busy: false, msg: null, origin: "", onShare: () => undefined, onUnshare: () => undefined, check: { can, state: "none", where: null, say: "Your role does not start work.", cost: null, by: null, asked_at: null } });
+  ok(!card([]).includes("<button") && text(card([])).includes("Your role does not start work."), "no button, one line");
+  ok(text(card(["start"])).includes("Check it in the running app"), "the button");
+  ok(!readFileSync(join(CP, "server/routes/proof_page.ts"), "utf8").includes("in its folder"), "no road to a terminal");
 });
 
 console.log(out.join("\n"));

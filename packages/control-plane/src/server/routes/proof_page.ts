@@ -4,12 +4,15 @@
 //   GET    /v1/runs/:source/:run/app-proof        what the run's app proof says, and the page made for its app, if there is one
 //   POST   /v1/runs/:source/:run/app-proof/page   { videos? }: makes the app's page from this run, or puts this run on the page the app has
 //   DELETE /v1/runs/:source/:run/app-proof/page   takes the page down
+//   GET, POST, DELETE /v1/runs/:source/:run/app-proof/run   the check in the running app: what stands, start it (`loki app-proof run`), stop it
 //   GET    /proof/:id                             the page, open to whoever has the address; ?save=1 is the same page as one file to send
 //   GET    /proof/:id/line-<n>-<here|live>.webm   one recording of the page
 //
 // Nothing is public until a person makes the page. What it holds is written once, when it is made: a copy with secrets, tokens, paths of this machine and
 // local addresses taken out (publicText), so a file of the run is never read for a stranger. A video is a picture of the app and cannot be read that way,
 // so videos go on the page only when the person says so. A proof that was edited, or is not signed here, makes no page.
+import { spawn } from "node:child_process";
+import type { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
@@ -17,13 +20,26 @@ import { dirname, join } from "node:path";
 import type { Context } from "hono";
 import { APP_PROOF_DIR, readRecord, recordProblem, type AppProof, type LineState, type Outcome } from "../../../../../loki-ts/src/features/app_proof.ts";
 import { openFindings } from "../../../../../loki-ts/src/features/app_safety.ts";
+import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
+import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/company_endpoints.ts";
+import { readPromise } from "../../../../../loki-ts/src/util/intent_card.ts";
+import { policyFor } from "../../db/endpoints.ts";
 import { currentLabel } from "../../../../../loki-ts/src/engine10/types.ts";
 import { asAccepted } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { maskOutbound, stripInvisible } from "../../../../../loki-ts/src/util/redact.ts";
+import { actorLabel } from "../actor.ts";
+import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
-import { runDirFor } from "../diffstat.ts";
+import { currentActor } from "../auth.ts";
+import { readRunJson, runDirFor } from "../diffstat.ts";
+import { runDirsOf } from "../repos.ts";
 import { runDetail } from "../runs.ts";
+import { childEnv } from "../spawn.ts";
+import { stoppedFor } from "../stopper.ts";
+import { heldRepo } from "./assess.ts";
+import { mayAct } from "./decisions.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
+import { queueSettings } from "./queue.ts";
 import { sameOrigin } from "./session_control.ts";
 import { escapeRegex } from "../../../../../loki-ts/src/util/regex_escape.ts";
 
@@ -233,6 +249,69 @@ function recordingFile(runDir: string, name: string, max: number): string | null
   }
 }
 
+// ---- the check in the running app ----
+/** The same shape as ui/src/lib/preview.ts ProofRunView. */
+export interface ProofRunView { can: ("start" | "stop")[]; state: "none" | "waiting" | "running" | "done" | "stopped" | "failed"; where: "here" | "runner" | null; say: string; cost: string | null; by: string | null; asked_at: string | null }
+export interface AskRow { id: string; org_id: string; source_id: string; run_id: string; state: Exclude<ProofRunView["state"], "none">; where_at: "here" | "runner"; by: string; asked_at: string; pid: number | null; ended_at: string | null; note: string | null }
+/** Why this viewer is offered no start, each read now. who: the caller's own right. other: any further reason, as a sentence. */
+export interface CheckFacts { who: string | null; folder: boolean; stopped: boolean; trusted: boolean; other: string | null; cost: string | null }
+const INTRO = "Loki opens the running app and tries each line of the acceptance list. It uses model calls.";
+const NOTHING_NEW = "Stopped. Nothing new was recorded.";
+const KEPT_LINES = "Stopped. The lines already checked are kept.";
+const RESTARTED = "The Hub restarted while it checked.";
+function refusalOf(f: CheckFacts): { say: string; code: string } | null {
+  if (f.who) return { say: f.who, code: "role_cannot" };
+  if (!f.folder) return { say: "This run's folder is not on this computer, and no connected runner can check an app.", code: "no_folder" };
+  if (f.stopped) return { say: "Everything on this Hub is stopped, so nothing starts until a person lifts the stop.", code: "stopped" };
+  if (!f.trusted) return { say: "This run is marked as not trusted, so Loki does not check it.", code: "not_trusted" };
+  return f.other ? { say: f.other, code: "cannot_check" } : null;
+}
+export function proofRunView(row: AskRow | null, f: CheckFacts): ProofRunView {
+  const state = row?.state ?? "none", no = refusalOf(f);
+  const can: ProofRunView["can"] = state === "running" ? (f.who ? [] : ["stop"]) : no ? [] : ["start"];
+  const say = state === "running" ? "Loki is using the app." : no ? no.say : state === "stopped" ? row!.note ?? NOTHING_NEW : state === "failed" ? `The check did not finish: ${(row!.note ?? "no reason was given").replace(/\.+$/, "")}.` : INTRO;
+  return { can, state, where: row?.where_at ?? null, say, cost: f.cost, by: row?.by ?? null, asked_at: row?.asked_at ?? null };
+}
+/** What earlier checks cost, from the measured numbers only: a cost that was not measured is left out, never read as 0. */
+export function costSay(measured: readonly (number | null | undefined)[]): string {
+  const usd = measured.filter((x): x is number => typeof x === "number" && Number.isFinite(x));
+  if (usd.length === 0) return "What it costs is not measured here yet.";
+  if (usd.length === 1) return `The last check of this repository cost $${usd[0]!.toFixed(2)}.`;
+  return `Earlier checks of this repository cost between $${Math.min(...usd).toFixed(2)} and $${Math.max(...usd).toFixed(2)}.`;
+}
+/** The checks this process started and that still run, by source and run. No other process is ever signalled. */
+interface Going { sqlite: Database; org: string; pid: number; stopped: boolean }
+const going = new Map<string, Going>();
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
+};
+/** SIGINT, which `loki app-proof run` answers by ending its looks and stopping the app it started. Returns why it could not be reached. */
+function endCheck(key: string, g: Going): string | null {
+  g.stopped = true;
+  const [source, run] = key.split("/");
+  g.sqlite.query("update proof_asks set state = 'stopped', ended_at = ?, note = ? where source_id = ? and run_id = ? and state = 'running'").run(new Date().toISOString(), NOTHING_NEW, source!, run!);
+  if (g.pid <= 1) return null;
+  try {
+    process.kill(g.pid, "SIGINT");
+    return null;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ESRCH" ? null : (e as Error).message;
+  }
+}
+/** Stop everything ends the checks too; org null is every organisation. Returns what could not be reached. */
+export function endChecks(sqlite: Database, org: string | null): string[] {
+  const missed: string[] = [];
+  for (const [key, g] of going) {
+    if (g.sqlite !== sqlite || (org !== null && g.org !== org)) continue;
+    const why = endCheck(key, g);
+    if (why) missed.push(`the check of ${key}: ${why}`);
+  }
+  return missed;
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const dir = pagesDir(ctx);
@@ -278,7 +357,7 @@ export function mount(ctx: RouteCtx): void {
     const body = (await c.req.json().catch(() => null)) as { videos?: unknown } | null;
     const { source, run } = c.req.param();
     const f = find(source, run);
-    if (!f) return c.json({ error: "This run has no app proof on this machine. Make one in its folder first.", code: "no_app_proof" }, 404);
+    if (!f) return c.json({ error: "This run has no app proof yet. Start one with Check it in the running app.", code: "no_app_proof" }, 404);
     if (f.problem) return c.json({ error: `No page was made, because the app proof cannot be relied on: ${f.problem}.`, code: "proof_not_trusted" }, 409);
     const videos = body?.videos === true;
     const proof = f.view(videos);
@@ -312,6 +391,137 @@ export function mount(ctx: RouteCtx): void {
     rmSync(join(dir, had.id), { recursive: true, force: true });
     audit(db, { kind: "proof_page.remove", target: `${c.req.param("source")}/${c.req.param("run")}`, result: "ok", detail: had.proof.app });
     return c.json(answer(source, run, f));
+  });
+
+  const sqlite = ctx.sqlite ?? db.$client;
+  const askOf = (source: string, run: string): AskRow | null => sqlite.query("select * from proof_asks where source_id = ? and run_id = ? order by asked_at desc, rowid desc limit 1").get(source, run) as AskRow | null;
+  const whoRefused = (): string | null => {
+    const a = currentActor();
+    if (a && (a.kind === "service" || isAgentActor(a))) return "Only a person can start a check.";
+    return a && a.kind !== "owner" && !mayAct(a, "retry").ok ? "Your role does not start work." : null;
+  };
+  /** Measured costs of the checks this Hub holds for one repository, oldest first. */
+  const costsOf = (repo: string): (number | null)[] => {
+    const seen = new Set<string>(), made: { at: string; usd: number | null }[] = [];
+    for (const r of sqlite.query("select source_id s, run_id r from runs where lower(origin_repo) = lower(?)").all(repo) as { s: string; r: string }[]) {
+      const d = runDirsOf(db, r.s, r.r)[0]?.dir;
+      if (!d || seen.has(d)) continue;
+      seen.add(d);
+      const p = readRecord(d);
+      if (p) made.push({ at: p.made_at, usd: p.cost?.usd ?? null });
+    }
+    return made.sort((a, b) => a.at.localeCompare(b.at)).map((x) => x.usd);
+  };
+  /** Everything the start asks, for the button and again at the press. The run is one the sign-in layer already let this caller reach. */
+  const canOf = (c: Context, source: string, run: string): { facts: CheckFacts; org: string; cwd: string | null; runDir: string | null } => {
+    const at = runDirFor(db, source, run);
+    const owner = (): string => (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
+    // the folder's own remote first: the repository an ingesting client wrote on the run does not say whose folder this is
+    const repo = runDirsOf(db, source, run)[0]?.repo ?? runDetail(db, source, run)?.origin_repo ?? null;
+    const held = repo ? heldRepo(db, c, repo) : null;
+    const a = currentActor();
+    let who = whoRefused();
+    if (!who && a && a.kind !== "owner" && (!held || held instanceof Response)) who = "Your role does not start work.";
+    const org = held && !(held instanceof Response) ? held.org || owner() : a && a.kind !== "owner" ? a.orgId : owner();
+    const cwd = at?.repoReal ?? null;
+    const facts: CheckFacts = {
+      who,
+      folder: cwd !== null,
+      stopped: !!stoppedFor(sqlite, { org, run }) || queueSettings(sqlite).halted,
+      trusted: !sqlite.query("select 1 x from run_trust where source_id = ? and run_id = ? and state = 'not_trusted'").get(source, run),
+      other: null,
+      cost: costSay(repo && !(held instanceof Response) ? costsOf(repo) : []),
+    };
+    if (at && cwd) {
+      const receipt = readRunJson(at.runDir, "receipt.json");
+      const lines = (readPromise(at.runDir)?.lines.length ?? 0) > 0 || (Array.isArray(receipt?.["issue_acceptance"]) && receipt["issue_acceptance"].length > 0);
+      const env = { ...process.env };
+      setPolicy(env, policyFor(db, org));
+      if (!receipt) facts.other = "This run has not finished, so there is nothing to check yet.";
+      else if (!lines) facts.other = "This run has no acceptance list, so there is nothing to check.";
+      else if (going.get(`${source}/${run}`)?.stopped) facts.other = "The stopped check is still ending.";
+      else facts.other = endpointRefusal(modelEndpoint("claude", env), env);
+    }
+    return { facts, org, cwd, runDir: at?.runDir ?? null };
+  };
+  const checkView = (c: Context, source: string, run: string): ProofRunView => {
+    let row = askOf(source, run);
+    // a claim whose process is gone, or was never recorded, and that this process does not hold: the start is lost, never doubled
+    if (row?.state === "running" && !going.has(`${source}/${run}`) && !(row.pid && alive(row.pid))) {
+      sqlite.query("update proof_asks set state = 'failed', ended_at = ?, note = ? where id = ? and state = 'running'").run(new Date().toISOString(), RESTARTED, row.id);
+      row = askOf(source, run);
+    }
+    return proofRunView(row, canOf(c, source, run).facts);
+  };
+  const start = (id: string, key: string, org: string, cwd: string, runDir: string, run: string, askedAt: string): void => {
+    const g: Going = { sqlite, org, pid: 0, stopped: false };
+    going.set(key, g);
+    let last = "", over = false;
+    const fresh = (): boolean => (readRecord(runDir)?.made_at ?? "") >= askedAt;
+    const end = (why: string): void => {
+      if (over) return;
+      over = true;
+      if (going.get(key) === g) going.delete(key);
+      const at = new Date().toISOString();
+      if (g.stopped) {
+        if (fresh()) sqlite.query("update proof_asks set note = ? where id = ? and state = 'stopped'").run(KEPT_LINES, id);
+        return;
+      }
+      const done = fresh();
+      sqlite.query("update proof_asks set state = ?, ended_at = ?, note = ? where id = ? and state = 'running'").run(done ? "done" : "failed", at, done ? null : publicText(why, [cwd, runDir]).slice(0, 300), id);
+    };
+    try {
+      const env = childEnv();
+      delete env["LOKI_DIR"]; // the run is looked up in the .loki of the folder it ran in
+      setPolicy(env, policyFor(db, org));
+      const child = spawn(ctx.startBin ?? "loki", ["app-proof", "run", run], { cwd, env, detached: true, stdio: ["ignore", "ignore", "pipe"], shell: false });
+      child.stderr?.on("data", (b: Buffer) => { last = b.toString("utf8").trim().split("\n").pop() || last; });
+      child.once("error", (e) => end(`could not start loki: ${e.message}`));
+      child.once("spawn", () => {
+        g.pid = child.pid ?? 0;
+        child.unref();
+        if (g.pid > 1) sqlite.query("update proof_asks set pid = ? where id = ?").run(g.pid, id);
+        if (g.stopped && g.pid > 1) child.kill("SIGINT");
+      });
+      child.once("close", (code) => end(last || `loki ended with code ${code ?? "none"}`));
+    } catch (e) {
+      end(`could not start loki: ${(e as Error).message}`);
+    }
+  };
+  app.get("/v1/runs/:source/:run/app-proof/run", (c) => {
+    if (!probeAllowed(ctx, c)) return c.json({ error: "loopback only without a token" }, 403);
+    const { source, run } = c.req.param();
+    return c.json(checkView(c, source, run));
+  });
+  app.post("/v1/runs/:source/:run/app-proof/run", (c) => {
+    const no = refused(c);
+    if (no) return no;
+    const { source, run } = c.req.param();
+    checkView(c, source, run); // a lost claim is closed first
+    if (askOf(source, run)?.state === "running") return c.json(checkView(c, source, run));
+    const k = canOf(c, source, run), why = refusalOf(k.facts);
+    if (why || !k.cwd || !k.runDir) return c.json({ error: why?.say ?? "This run cannot be checked here.", code: why?.code ?? "cannot_check" }, why?.code === "role_cannot" ? 403 : 409);
+    const id = `ask-${randomBytes(8).toString("hex")}`, at = new Date().toISOString();
+    const kept = sqlite.query('insert into proof_asks (id, org_id, source_id, run_id, state, where_at, "by", asked_at, pid, ended_at, note) values (?, ?, ?, ?, \'running\', \'here\', ?, ?, null, null, null) on conflict do nothing')
+      .run(id, k.org, source, run, actorLabel(), at);
+    if (Number(kept.changes) === 0) return c.json(checkView(c, source, run)); // the same press reached the store a moment earlier
+    audit(db, { kind: "app_proof.start", target: `${source}/${run}`, result: "ok", org: k.org || undefined });
+    start(id, `${source}/${run}`, k.org, k.cwd, k.runDir, run, at);
+    return c.json(checkView(c, source, run));
+  });
+  app.delete("/v1/runs/:source/:run/app-proof/run", (c) => {
+    const no = refused(c);
+    if (no) return no;
+    const { source, run } = c.req.param();
+    const k = canOf(c, source, run);
+    if (k.facts.who) return c.json({ error: k.facts.who, code: "role_cannot" }, 403);
+    checkView(c, source, run);
+    if (askOf(source, run)?.state !== "running") return c.json({ error: "No check is running for this run.", code: "no_check" }, 404);
+    const g = going.get(`${source}/${run}`);
+    if (!g) return c.json({ error: "This check was started before the Hub restarted. It ends by itself.", code: "not_ours" }, 409);
+    const missed = endCheck(`${source}/${run}`, g);
+    audit(db, { kind: "app_proof.stop", target: `${source}/${run}`, result: missed ? "failed" : "ok", org: k.org || undefined });
+    return c.json(checkView(c, source, run));
   });
 
   // Outside /v1, so it needs no sign-in. It reads only what the person put on the page, by an address nobody can guess.
