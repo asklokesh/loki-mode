@@ -15,7 +15,7 @@ import { GITHUB_TOKEN_VARS } from "../util/credential_env.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { isTestFile, isTestSidePath } from "../util/test_file_text.ts";
-import { defaultCheckout, defaultPrMeta, ghText, judgeMerged, parsePrRef, type PrMeta, type PrRef, type VerifyPrResult } from "./verify_pr.ts";
+import { defaultCheckout, defaultPrMeta, ghText, judgeMerged, parsePrRef, passedChecks, type PrMeta, type PrRef, type VerifyPrResult } from "./verify_pr.ts";
 
 export const PRACTICE_SCHEMA = "loki.practice/1";
 /** null reads "not measured", never 0. basis is one plain sentence: where the numbers come from. */
@@ -216,7 +216,7 @@ function removeRecordedTmp(dir: string): void {
 }
 
 /** What would tell the Hub, a chat or a tracker about a practice build as if it were a delivered change, or write to the person's own data folder. */
-const REPORTS = /^(?:LOKI_CONTROL|LOKI_WRITEBACK|LOKI_SLACK|LOKI_TEAMS|LOKI_WEBHOOK|LOKI_NOTIFY)(?:_|$)|^LOKI_(?:STARTED_BY|DATA_DIR)$/;
+const REPORTS = /^LOKI_(?:CONTROL|WRITEBACK|SLACK|TEAMS|WEBHOOK|NOTIFY)(?:_|$)|^LOKI_(?:STARTED_BY|DATA_DIR)$/;
 /** The environment of the build: no token, no login, no path back to the person's folders. Its HOME also moves the repository record. The person's own time cap stays. */
 function buildEnv(env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env };
@@ -282,7 +282,7 @@ function scoreOf(r: VerifyPrResult): Score {
   const n = r.notes.reduce((s, x) => s + Number(/^(\d+) test\(s\) in .* fail on the base commit and pass/.exec(x)?.[1] ?? 0), 0);
   const no = (result: PracticeResult, reason: string): Score => ({ result, reason, failed_on_base: 0, passed_on_change: 0 });
   if (r.blocked) return no("blocked", `Its tests could not run here: ${(r.reasons.at(-1) ?? "no reason given").slice(0, 200)}.`);
-  if (r.verdict === "VERIFIED" || r.verdict === "TESTED") return { result: "built", reason: "The tests the merged change added pass on Loki's change.", failed_on_base: n, passed_on_change: n };
+  if (passedChecks(r)) return { result: "built", reason: "The tests the merged change added pass on Loki's change.", failed_on_base: n, passed_on_change: n };
   if ((r as { onlyNew?: true }).onlyNew || r.noProof || r.reasons.some((x) => x.includes("also pass on the base commit"))) return no("no_judge", "The tests of the merged change do not show what it does, so there is nothing to judge by.");
   return no("not_built", "The tests the merged change added do not pass on Loki's change.");
 }
