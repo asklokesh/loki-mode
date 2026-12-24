@@ -125,6 +125,8 @@ export function nextOf(g: Goal): string {
   if (stopping(g)) return `No new part starts. When ${running(g).length === 0 ? "that step ends" : running(g).length === 1 ? "that part ends" : "those parts end"}, you can continue the goal.`;
   if (isStopped(g)) return "Continue it when you like. Finished parts are kept.";
   if (g.state === "unknown") return "Open the Hub on that computer to follow it.";
+  const stuck = liveParts(g).filter((p) => p.where?.waits).length; // a part on a runner that a person has to help, listed under Waiting on you
+  if (stuck) return `${stuck === 1 ? "One part waits" : `${stuck} parts wait`} for you. See Waiting on you below.`;
   return g.state === "waiting" ? "Nothing to do. It goes on by itself." : "Nothing to do now.";
 }
 /** The word and the mark of a goal that has no State mark of its own (finished, stopped, stopping, not known), and for the one that has. */
