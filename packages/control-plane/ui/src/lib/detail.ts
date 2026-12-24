@@ -171,6 +171,18 @@ export function saveBlob(blob: Blob, name: string): void {
 // the current stage at Contract or after Build: it never moves the bar back, and its sentence names the tests, never Verify.
 /** The five steps in plain words, in the order of the engine's five shown stages (STAGES in lib/model.ts). Engine names stay in the raw log and in Record. */
 export const STEP_WORDS = ["Read the task", "Plan", "Build", "Check", "Hand over"] as const;
+/** A raw note of the engine as a person may read it, or null when it says no more than the plain sentence: a line that is only a code in capitals is left out,
+ *  a line that is only a stage name is said as its step, and a path of this computer is cut to its last two parts. */
+export function engineNote(raw: string, plain: string): string | null {
+  const bare = (t: string): string => t.toLowerCase().replace(/[.\s]+/g, " ").trim();
+  const text = raw.split("\n").flatMap((line) => {
+    const t = line.trim();
+    if (!t || /^[A-Z]*_[A-Z_]*$|^[A-Z]{4,}$/.test(t)) return [];
+    if (Object.hasOwn(STAGE_MAP, t)) return [STEP_WORDS[STAGE_MAP[t]!] ?? t];
+    return [line.replace(/(?<![\w.\/-])(?:\/(?:Users|home|private|tmp)\/|[A-Za-z]:[\\\/])[^\s'"`(),;:]+/g, (p) => p.split(/[\\\/]/).filter(Boolean).slice(-2).join("/"))];
+  }).join("\n");
+  return text && !bare(plain).includes(bare(text)) ? text : null;
+}
 export function runningStage(current: string | null | undefined, stages: readonly { stage: string }[]): { index: number; name: string; sentence: string } {
   let at = 0;
   for (const s of stages) at = Math.max(at, stageIndex(s.stage, at));
@@ -407,7 +419,8 @@ export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string |
 }
 /** The three tabs of a piece of work, and the fold an old address opens. Every section address ever drawn lands on one. */
 export type PieceTab = "left" | "asked" | "history";
-export function pieceTab(s: RunSection): { tab: PieceTab; fold: "change" | "rounds" | "attempts" | "details" | null } {
+export function pieceTab(s: RunSection, running = false): { tab: PieceTab; fold: "change" | "rounds" | "attempts" | "details" | null } {
+  if (s === "overview" && running) return { tab: "asked", fold: null }; // nothing is left to show while it builds
   if (s === "change") return { tab: "left", fold: "change" };
   if (s === "cost") return { tab: "left", fold: "details" };
   if (s === "promised") return { tab: "asked", fold: null };
