@@ -5,6 +5,34 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.48.0 - A finished change leaves less for you to settle, and a repair goes where the fault is
+
+### Better
+- **Loki's proof and Loki's check read a test run the same way:** a step of Loki's own proof now runs its command with plain output, as Loki's checks always did. Before, a step could fail on a test run in which every test passed, because the output carried colour codes.
+- **A check that contradicts itself is repaired by the session that wrote it:** when a check of Loki's own proof fails while the test runner it started printed that every test passed, Loki hands that check back to the session that wrote it. The session that built the change is not sent to look for a fault that is not in the change. The line stays not shown until the check passes.
+- **A suite's count is read from the right place:** when a test runner writes its summary on one stream and other lines follow on the other, Loki now reads the summary. Before, such a suite read "executed count unmeasured". A suite Loki still cannot count keeps its reason in the run's record.
+- **The base is run before you are asked:** for a test that needs a database or a cache, Loki now runs the base commit's copy with the same services of its own. A failure that was there before the change is said as such; one that comes with the change goes back to the builder as a failing check.
+- **Decisions rest on what Loki measured:** when Loki decides what a run does next, it is given the results of its own checks on the code as it is now, above what a session wrote.
+- **The same question once:** files that raise the same question are listed in one line with one question. A limit of Loki's own is a note and no longer a question, and one check is one line.
+
+### Changed: please read
+- A step of Loki's proof runs with NO_COLOR=1 and FORCE_COLOR=0. A proof of a change that is about colour sets them in its own step.
+- A test that fails with Loki's own services, while the base commit's copy passes with them, is now a failing check of the change. Before, it was a question to you. A test that fails only now and then can cost one more repair round this way.
+- The result block of a pull request and the Hub list count lines, so "Left" can be a smaller number than before. Every item is still in the record, and each still has its own row where you decide it.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge or deploy more by itself.
+
+### Replaced
+- The question "Can the change merge without this check?" on an item that is Loki's own limit.
+- One line for each file where the words were the same.
+- The builder's turn for a proof check that misread its own test runner.
+- A not run suite with no reason in the run's record.
+
+### Not in this version
+- A check that still misreads its own test runner after its one repair stays not shown, with the same words as before.
+- A test file that timed out with Loki's services is run again on every check of a run, also when the file did not change.
+- The base comparison still gives no result in a repository whose copy of the base commit cannot load its packages. Loki says so and asks.
+- What an independent proof runs stays hidden from the session that built the change.
+
 ## v13.47.0 - One Loki, not two
 
 ### Changed: please read
