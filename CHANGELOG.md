@@ -5,6 +5,130 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.56.0 - You understand a change in one minute, and a second review reads only what moved
+
+### New
+- **The change explained:** the pull request has a new part, "How this change fits together". It holds up to eight sentences on how the parts fit and which decisions mattered. Each sentence names the file or the check it is about; what could not be pointed at is left out. Under them are the checks Loki ran with their results, and the order to read the files in.
+- **The same on the work page:** the Promises tab of a piece of work shows the explanation. Every sentence has "Remark on this part". What you write there goes on with the same pull request while Loki has something left to do on it. When it has not, the page says to write it on the pull request.
+- **A later review reads only what moved:** when Loki goes on with a pull request that a model already passed, the next review reads what changed since the reviewed commit, together with the findings that are still open. The pull request and the work page say which commit that was.
+- **Findings nobody touched:** an open finding whose lines nobody edited since the last review is listed as such, in the pull request and on the work page.
+- **Rounds in Montrics:** under "Where does the time go?" one sentence says how many delivered changes went back to the builder, how often in the middle and at most.
+
+### Changed: please read
+- Every run that opens a pull request makes one more model call, for the explanation. Its size follows the size of the diff. A run that reached a cap you set does not make it. It counts among the judge calls: `LOKI_JUDGE=0` and `LOKI_JUDGE_MAX` hold for it, and `LOKI_E10_EXPLAIN=0` turns it off alone.
+- The explanation is written by a model. It is not part of the proof, it is not in the signed record, and no label reads it.
+- The whole change is still reviewed again when what is asked for changed, when another reviewer read it before, when the signature on the earlier record does not hold, when the base moved, when the risk class went up, when a protected file changed, when the reviewed commit is no longer under the branch, and when the earlier review left findings. The pull request says which of these it was.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge more by itself.
+- The sentence about money in Montrics no longer speaks of later runs. They are part of the new sentence about rounds. `loki stats stages` no longer says how later runs began.
+
+### Removed or replaced
+- "Read in this order" as a part of its own, in the pull request and on the work page. It is now the last part of "How this change fits together".
+- The whole diff as the only thing a later run's first review reads.
+
+### Not in this version
+- A review of only what moved after an earlier review that left findings. The whole change is read then.
+- The rounds sentence in a terminal.
+- An explanation for work that opened no pull request.
+- A remark where going on would open a second pull request. The page says so in place of the field.
+
+## v13.55.0 - From one sentence to an app in a repository, running on your computer, that you change by saying so
+
+### New
+- **A repository for a new app:** when you start a new app from an idea, tick "Make a private repository for it". Loki makes the repository under the login of the Hub's computer, pushes the first commit, and builds the app as a pull request you can merge. It is off until you tick it.
+- **A repository for an app you built already:** the page of a finished app in a folder has "Make a private repository". The next change is then built as a pull request.
+- **The first place, from the Hub:** the Deploys page lists each app with no place and offers "Set up a place on this computer". It shows the start command, the port and the exact lines it will write, and writes them after your press. Then "Put it in staging" starts the app.
+- **Open an app that runs on this computer:** a place on the Hub's computer shows its address. On that computer the page opens it; elsewhere it says where it answers.
+- **A remark made late is kept:** when a run is past the point where it reads a direction, write it anyway. Loki keeps it and offers it when the run ends. "Make this change" starts it as the next piece of work. For an app with no repository, use New work.
+- **Start here follows the idea:** check this computer, say what to build, read the result, open it on this computer, change it. A repository is a choice, not a first step.
+
+### Changed: please read
+- A repository Loki makes is always private. Everything committed in the app's folder is pushed to it.
+- Work that ended before its repository was made stays as it is, with no pull request. The next change gets one.
+- While "Make a private repository for it" is ticked, the preview of cost and promises is not shown before the start.
+- While everything is stopped, putting a build in staging or live is refused, also from the Deploys page. "Take back" still works.
+- A place on this computer is one environment on one port. The app runs on that computer only, not on the internet.
+- Setting up a place writes .loki/policies.json in the repository on the Hub's computer. Only the person the Hub belongs to can do it, on that computer.
+- The start command of a place comes from the repository. Read it before you say yes: it runs on the Hub's computer when you put a build there.
+- A kept remark is not read by the run it was written under. It starts only on a person's press, and not while a stop is open.
+- A remark made before the build session is delivered as before.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge, deploy or spend more by itself.
+
+### Removed or replaced
+- "Stop it after this step and start again with the direction in the task." A late remark is kept.
+- The hand edit of .loki/policies.json for a first place on this computer.
+- "An app appears here after its first deploy." on the Deploys page.
+- The step "Add a repository" as the second step of Start here, and its sentence that promised "Merge it" for every run.
+- The end of a new app's page at "Its proof is in Record."
+
+### Not in this version
+- A look at a new app while it is still being built. The first look comes when its run has ended.
+- A place on an outside host or with an outside database from the Hub. Those are still set up by hand.
+- A repository on a code host other than the one the Hub's computer is signed in to with its tool.
+- A pull request for work that ended before its repository was made.
+- A kept remark that goes on with the same pull request. It starts as new work.
+- The questions Loki answers itself with a default are not asked in the Hub. They are listed with the result.
+
+## v13.54.0 - Work left alone for days finishes
+
+### New
+- **A lost connection with no code is waited out:** when the model provider answers only "Connection error", a run now waits and goes on in the same session, as it already did for a reset or a refused connection. A queue item comes back by itself and counts no failed try.
+- **A part moves to another runner:** when a runner cannot reach the model provider twice in a row, it hands the part of a long goal back, and another runner goes on with it.
+- **A runner that lost its sign-in waits for it:** it holds one item, says on which runner to sign in, takes no more work, and takes work again by itself once it is signed in. The Runners page shows "Waits for a sign-in".
+- **The Hub comes back after a restart:** where you installed the login helper (`loki control unattended install`), it now also starts the Hub when it is not running. Work the restart cut, the queue and recurring jobs then go on as your switches allow.
+- **Settings says what happens after a restart:** the Hub's card says whether it starts with the computer, after you sign in, or not at all.
+
+### Changed: please read
+- The login helper starts the Hub after a restart unless you stopped it with `loki dashboard stop` or in Settings. A Hub that a shutdown ended no longer counts as stopped by you.
+- A run that stopped while the Hub was off is no longer called cut by the restart, and Loki does not go on with it by itself. Its card says so and offers "Start it again".
+- **On Linux, run `loki control unattended install` once more** if you installed the login helper before. Until then the Hub does not come back after a restart, and Settings says so.
+- `loki dashboard stop`, or Stop in Settings, is the stop that stands. Ctrl-C or a plain kill no longer keeps the Hub down after the computer restarts.
+- A runner no longer ends itself when its sign-in expired during a part of a long goal. It waits and goes on. `loki queue run`, and a worker started with `--once`, still end and say why.
+- Labels are given by the same rules as before. Nothing in this version lets Loki start or merge more by itself.
+
+### Fixed
+- A runner with an expired sign-in held every item in the queue, one after another.
+- A part of a long goal stayed on a runner that could not reach the model provider.
+- Words that a test or git printed about a failed sign-in could stop a runner.
+
+### Removed or replaced
+- Four separate lists of words for "the provider is away" are one.
+- The stop record a shutdown left for the Hub.
+
+### Not in this version
+- The Hub does not install its own start at login from Settings; the command is named there.
+- A runner on your own machine outside a container does not start again by itself after a restart; the container does.
+
+## v13.53.0 - A refused host and a run that stopped on a limit go on from the Hub
+
+### New
+- **Allow a refused host where you read it:** on a run's page, and on the card of a paused run, each host the run was refused has "Allow". You choose an end and say why. Every run of that repository can then reach that one host, from its next stage on. The same press lets a paused run go on, or starts an ended one again; the button says which.
+- **Who allowed what:** the run's page lists the hosts allowed for the repository, with who allowed each, why and until when, and "Take back". A stage that is running keeps a host until it ends; the next one, or the next round of fixes, does not.
+- **The run's record says it:** beside the hosts of `LOKI_SANDBOX_ALLOW_HOSTS`, the network sentence names each host allowed in the Hub, by whom and until when.
+- **A new cost limit from the card:** a run that stopped on its cost limit has "Start it again with a new limit" in Needs you. You type the amount.
+- **A stronger model from the card:** a run that stopped because no stronger model was allowed has "Start it again with a stronger model". You type the model's name.
+- **A failed model session:** such a run has "Start it again" on its card.
+
+### Changed: please read
+- An allowed host can be sent to and fetched from by every run of that repository until the end you chose, at most 90 days. Only a person who may start work can allow one or take it back; a run, an agent or a service cannot.
+- One host at a time, for one repository. Addresses, wildcards and local names are refused, and so are names that look like production, data, sign-in, payments or access rights. For those, the person who runs the machine still sets `LOKI_SANDBOX_ALLOW_HOSTS`.
+- When the Hub does not answer, a run reaches none of the hosts allowed there.
+- A run that has a Hub asks it before each stage which hosts are allowed. With no Hub nothing changes. An allowance matters only to sessions in containers; other sessions have no such wall.
+- `loki control grants list` also shows the allowed hosts.
+- Starting a run again with a higher limit or a stronger model costs what that run costs. Nothing starts without your press.
+- While everything is stopped, "Start it again" on the computer that runs the Hub starts nothing either, until a person lifts the stop.
+- Who gave an allowance that still stands, and why, is kept until it ends, also when your organisation removes older audit rows.
+- A person held to some repositories sees and takes back only what was allowed for those.
+
+### Replaced
+- The list "Hosts refused" with nothing to press.
+- A command with a blank as the only way on for the three stops above.
+- `LOKI_SANDBOX_ALLOW_HOSTS` as the only way to let a session reach one more host.
+
+### Not in this version
+- Allowing a host from the command line or from chat, or for more than one repository at once.
+- A new time limit from the card.
+- Allowed hosts in sessions that are not part of a run, such as `loki plan`.
+
 ## v13.52.0 - You see the change work before you merge it
 
 ### New
