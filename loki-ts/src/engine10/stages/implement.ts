@@ -124,6 +124,24 @@ export function regressedChecks(before: ProofCheck[] | undefined, after: ProofCh
 }
 /** The checks that failed in one of two runs of one tree and passed in the other, keyed and counted like regressedChecks. Pure. */
 export const flickerChecks = (a: ProofCheck[] | undefined, b: ProofCheck[] | undefined): string[] => [...new Set([...regressedChecks(a, b), ...regressedChecks(b, a)])];
+/** A failed check whose own test runner printed that every test passed (says_passed, the count it printed): the check reads its runner wrongly. It never makes a line met. Pure. */
+const selfSaid = (c: ProofCheck): number | null => {
+  const n = (c as { says_passed?: unknown }).says_passed;
+  return !c.ok && typeof n === "number" && n > 0 ? n : null;
+};
+/** The checks whose failure the builder is asked about: not one that flickers, and not one that misreads its own test runner. Pure. */
+export const steadyChecks = (checks: ProofCheck[], flicker: { has(key: string): boolean }): ProofCheck[] => checks.filter((c) => !flicker.has(`${c.item}: ${c.what}`) && selfSaid(c) === null);
+/** What the session that wrote the proof is told about its checks that misread their own runner: item and what, never more output. A check is handed
+ *  over once in a run (`handed` remembers it): one that still says passed after that turn is handed to nobody again. A flickering check has its own paragraph. */
+export function selfSaidText(checks: ProofCheck[], flicker: { has(key: string): boolean }, handed: Set<string>): string {
+  const fresh = checks.filter((c) => {
+    const key = `${c.item}: ${c.what}`;
+    return selfSaid(c) !== null && !flicker.has(key) && !handed.has(key);
+  });
+  if (fresh.length === 0) return "";
+  for (const c of fresh) handed.add(`${c.item}: ${c.what}`);
+  return ["These checks exited with a failure, and the test runner each of them started printed that every test passed, none failed and none was left out. So the check reads its runner's result wrongly. Make each one pass or fail by the exit code of the test runner, never by words in its output. Do not weaken what it checks.", "", ...fresh.map((c) => `- item ${c.item}: ${c.what}`)].join("\n");
+}
 /** The CHECK WRONG lines of an author reply (THIN_FIX_LINE asks for them), in order. */
 export const checkWrongLines = (reply: string): string[] => reply.split("\n").map((l) => l.trim()).filter((l) => /^CHECK WRONG \d+:/.test(l)).slice(0, 20);
 
@@ -371,6 +389,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   for (const f of [SETUP_FILE, SETUP_FIX_FILE]) if (existsSync(join(d.scratch.dir, f))) copyFileSync(join(d.scratch.dir, f), join(sd.dir, f)); // what the repo card handed the author
   const measure = (): Promise<{ pr: ProofRerun | null; pb: ProofBase | null }> => measureProof(ctx, signal, d.proofRounds);
   const twice = new Set<string>(), flicker = new Map<string, ProofCheck>(); // the trees run a second time (never a third), and each check that did not say the same thing both times
+  const handed = new Set<string>(); // each check that misread its own runner and was given to the prover: never given to anyone again in this run
   const keptProof = async (paths: readonly string[], before: string | null, last: ProofRerun | null): Promise<boolean> => { // true: the earlier result of this same tree stands, and no second run is made
     const after = await worktreeTree(ctx.repoDir);
     if (!sameTreeAsMeasured(paths, before, after) || !last || !(passedWhole(last) || twice.has(after!))) return false;
@@ -437,7 +456,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     bothRan = !!other && (pr1.checks ?? []).every((c) => c.ok || flicker.has(`${c.item}: ${c.what}`) || (other.checks ?? []).some((x) => !x.ok && x.item === c.item && x.what === c.what));
     standing = read(kept);
   }
-  const steady = (checks: ProofCheck[]): ProofCheck[] => checks.filter((c) => !flicker.has(`${c.item}: ${c.what}`));
+  const steady = (checks: ProofCheck[]): ProofCheck[] => steadyChecks(checks, flicker);
   // T3: the first review, whether or not the proof passed. Beside the proof: the early read is recorded here, so review.early still follows proof.rerun round 1;
   // when the prover or Loki's run touched the repository, or the tree moved, it is thrown away (its cost kept) and the review runs again in today's order.
   const tree = await worktreeTree(ctx.repoDir); let found: string[];
@@ -488,11 +507,13 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     const noCheck = asks.flatMap((l, i) => { const e = last.lines[String(i + 1)]; return optionalAsk(l) || (e && e.proved + e.failed + (e.not_run ?? 0) > 0 /* a step that could not run is a check of its line: the prover was told once already (T2b) */) ? [] : [i + 1]; });
     const facts = baseFacts(asks, last, lastBase), lastFailing = (last.checks ?? []).filter((c) => !c.ok);
     const fault = last.refused ? `Loki did not run your script: ${last.refused}.` : last.exit !== 0 && !lastFailing.length ? `Your script did not pass when Loki ran it (exit ${last.exit === null ? "none, it did not finish in time" : last.exit}) and no check failed. The end of its output:\n${last.tail.slice(-2000)}` : "";
-    if ((fix && (fix.paths.length > 0 || wrong.length > 0 || lastFailing.length > 0)) || noCheck.length || facts.length || fault || flicker.size) { // a turn that changed nothing and left nothing open gives the prover nothing new
+    const misread = selfSaidText(lastFailing, flicker, handed);
+    if ((fix && (fix.paths.length > 0 || wrong.length > 0 || lastFailing.length > 0)) || noCheck.length || facts.length || fault || flicker.size || misread) { // a turn that changed nothing and left nothing open gives the prover nothing new
       const extra = [
         fix && fix.paths.length ? `After your script ran, the author changed: ${fix.paths.slice(0, 30).join(", ")}.` : "",
         wrong.length ? `The author says these checks are wrong against the issue:\n${wrong.join("\n")}` : "",
         steady(lastFailing).length ? thinFailingText(steady(lastFailing)).replace(/\n\nEnd with the same finish line as before\.$/, "") : "",
+        misread,
         flicker.size ? `These checks failed in one of two runs Loki made of your script on the same code, so they do not say the same thing each time. Make each one say the same thing every time: check what its line asks and nothing wider. Do not add a retry and do not weaken what it checks.\n\n${thinFailingText([...flicker.values()]).replace(/\n\nEnd with the same finish line as before\.$/, "")}` : "",
         noCheck.length ? `These acceptance items have no check in your script: ${noCheck.join(", ")}. Give each at least one real check of the product.` : "",
         ...facts, fault,
