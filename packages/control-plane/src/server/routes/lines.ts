@@ -6,7 +6,7 @@ import type { Context } from "hono";
 import { actorStore, currentActor, actorLabel } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
-import { effectiveVerdict } from "../integrity.ts";
+import { readResult, type Lowered } from "../integrity.ts";
 import { stoppedFor } from "../stopper.ts";
 import { costedRuns, firingsOf, getLine, lineId, listLines, newestDue, runOfFiring, startsOf, turnOff, turnOn, undecided, usdOf, webhookSeen, type FiringRow, type LineRow } from "../../db/lines.ts";
 import { existsSync } from "node:fs";
@@ -24,7 +24,7 @@ import { unsteadyOf } from "../../../../../loki-ts/src/e10ext/repomemory.ts";
 import { maskForModel, stripInvisible } from "../../../../../loki-ts/src/util/redact.ts";
 import { repositories } from "./ship.ts";
 
-export interface LineRun { firing: string; due_at: string; fired_at: string | null; cause: "schedule" | "webhook" | "once"; late: boolean; state: "fired" | "refused" | "skipped_off"; note: string | null; by: string | null; run: { source_id: string; run_id: string } | null; label: string | null; usd: number | null }
+export interface LineRun { firing: string; due_at: string; fired_at: string | null; cause: "schedule" | "webhook" | "once"; late: boolean; state: "fired" | "refused" | "skipped_off"; note: string | null; by: string | null; run: { source_id: string; run_id: string } | null; label: string | null; lowered: Lowered | null; usd: number | null }
 export interface LineView {
   id: string; name: string; repo: string; file: string; /** the version of the file this answer shows: what a yes is said to */ sha256: string; when: string; what: string; where: string; leave: string; owner: string; stand_in: string;
   off: boolean; off_by: string | null; off_at: string | null; /** the version that is shown waits for a person's yes: a job moved from an old schedule, a new file, or one that changed */ waits: "moved" | "new" | "changed" | null; on_by: string | null;
@@ -158,10 +158,11 @@ export function mount(ctx: RouteCtx): void {
   const view = (c: Context, line: LineRow, now = new Date()): LineView & { failed: boolean } => {
     const org = orgOfCaller(), { spec, sha256, file } = fileOf(line), t = spec ? trigger(spec.when) : null;
     const f = firingsOf(sqlite, line.id, org, 10), found = f.map((x) => runOfFiring(sqlite, x, org));
-    const labelOf = (r: (typeof found)[number]): string | null => (r?.verdict ? effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sig_checked === 1 }) : null);
+    const readOf = (r: (typeof found)[number]) => (r?.verdict ? readResult({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sig_checked === 1, reread: (r as { reread?: string | null }).reread ?? null }) : null);
+    const labelOf = (r: (typeof found)[number]): string | null => readOf(r)?.word ?? null;
     const runs: LineRun[] = f.map((x, i) => {
       const r = found[i] ?? null;
-      return { firing: x.id, due_at: x.due_at, fired_at: x.fired_at, cause: x.cause, late: x.late === 1, state: x.state === "starting" ? "fired" : x.state, note: x.note, by: x.by, run: r ? { source_id: r.source_id, run_id: r.run_id } : null, label: labelOf(r), usd: r?.cost_usd ?? null };
+      return { firing: x.id, due_at: x.due_at, fired_at: x.fired_at, cause: x.cause, late: x.late === 1, state: x.state === "starting" ? "fired" : x.state, note: x.note, by: x.by, run: r ? { source_id: r.source_id, run_id: r.run_id } : null, label: labelOf(r), lowered: readOf(r)?.lowered ?? null, usd: r?.cost_usd ?? null };
     });
     const total = usdOf(sqlite, line.id, org), costs = costedRuns(sqlite, line.id, org, 10);
     const weekly = costs.length && t?.next ? dueIn(t, now) : 0;

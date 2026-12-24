@@ -40,6 +40,7 @@ import { localRepos, queueItems, runs } from "../../db/schema.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { managedWorktree, ownCheckout } from "../repos.ts";
+import { readResult } from "../integrity.ts";
 import { displayFor, parseRun } from "../runs.ts";
 import { childEnv, registryRepos } from "../spawn.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -250,7 +251,7 @@ function partRuns(db: Db, ids: string[], changeId: string): Map<string, Rec> {
   for (const row of rows) {
     if (out.has(row.runId)) continue;
     const r = parseRun(row);
-    out.set(row.runId, { source_id: r.source_id, run_id: r.run_id, label: displayFor(db, r.source_id, r.run_id, r.effective_verdict).display_label, status: r.status, cost_usd: r.cost_usd, pr_url: r.pr_url, link: `#run/${encodeURIComponent(r.source_id)}/${encodeURIComponent(r.run_id)}` });
+    out.set(row.runId, { source_id: r.source_id, run_id: r.run_id, label: displayFor(db, r.source_id, r.run_id, r.effective_verdict).display_label, lowered: readResult({ verdict: row.verdict, tampered: row.tampered === 1, attested: row.attested === 1, sig_checked: row.sigChecked === 1, reread: row.reread }).lowered, status: r.status, cost_usd: r.cost_usd, pr_url: r.pr_url, link: `#run/${encodeURIComponent(r.source_id)}/${encodeURIComponent(r.run_id)}` });
   }
   return out;
 }
