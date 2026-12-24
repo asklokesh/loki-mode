@@ -9195,14 +9195,14 @@ main() {
         merge)
             if [ "${1:-}" = policy ]; then # which VERIFIED changes may merge without a reviewer: loki-ts/src/ship/cli.ts
                 shift
-                _loki_bun_delegate internal merge-policy "$@"
+                _loki_bun_delegate internal merge-policy "$@" || true # a bare failure would end the script (set -e) before the line below
                 echo "loki merge policy needs the Bun engine: ${_LOKI_DELEGATE_WHY}" >&2
                 return 1
             fi
             cmd_merge "$@"
             ;;
         journeys|deliver)
-            _loki_bun_delegate internal "$command" "$@"
+            _loki_bun_delegate internal "$command" "$@" || true # a bare failure would end the script (set -e) before the line below
             echo "loki $command needs the Bun engine: ${_LOKI_DELEGATE_WHY}" >&2
             return 1
             ;;
