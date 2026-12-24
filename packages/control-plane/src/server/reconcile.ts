@@ -8,7 +8,7 @@ import { uptime } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { readRunControl } from "../../../../loki-ts/src/util/run_control.ts";
-import { readAliveBeat, verifyRunPid } from "../../../../loki-ts/src/util/run_pid.ts";
+import { ALIVE_BEAT_MS, readAliveBeat, verifyRunPid } from "../../../../loki-ts/src/util/run_pid.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, localRepos, runs } from "../db/schema.ts";
 import { startRight } from "../db/tenancy.ts";
@@ -72,13 +72,14 @@ function cutNow(db: Db, source: string, run: string, last: number, bootAt: numbe
 }
 
 /** Whether this Hub had gone quiet before the run did: the newest thing it wrote before the computer started is older, by more than the grace, than the run's last sign of life
- *  (its last event, or the sign its own process kept writing). Then the run may have ended at any time while the Hub was off. */
+ *  (its last event, or the sign its own process kept writing). Then the run may have ended at any time while the Hub was off. A silent run writes an event every two
+ *  minutes, found at its next beat, so two beats are allowed on top of the grace: a long quiet step beside a Hub that runs is not a Hub that was off. */
 function hubWasOff(db: Db, dir: string, last: number, bootAt: number, grace: number): boolean {
   const boot = new Date(bootAt).toISOString();
   const wrote = db.$client.query("select max(t) t from (select max(received_at) t from events where received_at < ? union all select max(ts) t from actions where ts < ?)")
     .get(boot, boot) as { t: string | null } | null;
   if (!wrote?.t) return true;
-  return Math.max(last, readAliveBeat(dir) ?? 0) - Date.parse(wrote.t) > grace;
+  return Math.max(last, readAliveBeat(dir) ?? 0) - Date.parse(wrote.t) > grace + 2 * ALIVE_BEAT_MS;
 }
 
 const settledOf = (db: Db, source: string, run: string): number =>

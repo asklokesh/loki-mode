@@ -225,6 +225,16 @@ await leg("at_login is null in a home with no unit file, and names the login hel
   mkdirSync(join(file, ".."), { recursive: true });
   writeFileSync(file, "x");
   eq(atLogin(env, "darwin"), "helper", "the helper's file");
+  // red when a unit of an older Loki counts: systemd ends the Hub it starts as soon as the pass is over
+  const box = { HOME: home, LOKI_IN_CONTAINER: "0" };
+  const [unit, timer] = unattendedFiles(box, "linux", "unattended");
+  mkdirSync(join(unit, ".."), { recursive: true });
+  writeFileSync(timer, "x");
+  writeFileSync(unit, "[Service]\nType=oneshot\n");
+  eq(atLogin(box, "linux"), null, "a unit that cannot keep the Hub up");
+  writeFileSync(unit, "[Service]\nType=oneshot\nKillMode=process\n");
+  eq(atLogin(box, "linux"), "helper", "a unit that can");
+  eq([atLogin({ ...box, LOKI_IN_CONTAINER: "1" }, "linux"), atLogin(env, "win32")], [undefined, undefined], "in a container, and where there is no helper, nothing is said");
 });
 
 // E4: PUT /v1/config stores a realistic sentence (long, double quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines) in a

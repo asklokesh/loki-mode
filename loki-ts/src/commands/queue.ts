@@ -1148,7 +1148,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   const lostSignIn = (): void => {
     distrusted = cleared;
     signIn = { since: d.now().toISOString() };
-    d.err("loki queue work: this runner lost its sign-in to the model provider; it takes no work until it is signed in again (it asks every poll)\n");
+    if (!o.drain) d.err("loki queue work: this runner lost its sign-in to the model provider; it takes no work until it is signed in again (it asks every poll)\n");
   };
   const askable = (provider: unknown): boolean => String(provider || o.env.LOKI_PROVIDER || "claude") === "claude"; // the one command line that can say whether it is signed in
   const reportsOn = !!runnerReportsOn(o.env, discovered), stopReports = reportsOn ? startWorkerReports({ env: o.env, holding: () => (held ? 1 : 0), waits: () => (signIn ? "sign_in" : null), discovered, fetchImpl: o.ci.fetchImpl }) : null;
@@ -1166,6 +1166,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   if (!o.task) await ship();
   try {
     while (!stop.signal.aborted) {
+      if (signIn && o.drain) { end = "this runner lost its sign-in to the model provider; sign in, then run it again"; break; } // a run that ends by itself never waits for a person
       if (signIn) {
         const a = o.ci.loginAnswer ? o.ci.loginAnswer() : (await import("./doctor.ts")).claudeAuthStatusAnswer("claude", work.runEnvOf(o.ci.env ?? process.env, authEnv));
         const mark = `${a.loggedIn} ${a.method ?? ""} ${a.expiresAt ?? ""}`;
@@ -1527,11 +1528,18 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       // could not go on for now is handed back with a time, one a person must look at is held. Only a failed one counts against the three tries.
       const tail = res.output.replace(ANSI_RE, "").trim().split("\n").slice(-12).join("\n").slice(-2000);
       const dec = endingOf({ rc: res.rc, verdict: res.verdict ?? null, text: tail, openIntents: endRunDir ? openIntents(endRunDir).filter((i) => i.kind !== "repeat_safe").length : 0 }, d.now(), item.attempts);
-      // only the model provider's own sign-in stops the worker: a refused code host login is that item's question, which the command line cannot answer
-      if (dec.cause === "login_expired" && askable(item.request?.provider) && (sdkAuthCause(tail) !== null || providerCause(tail)?.startsWith("auth:"))) {
+      // only the model provider's own sign-in stops the worker: a refused code host login is that item's question, which the command line cannot answer. A run
+      // that left its log says so there; what its checks or git printed never stops a worker, or one item could keep it from all work.
+      const lostLogin = async (): Promise<boolean> => {
+        if (sdkAuthCause(tail) !== null) return true;
+        if (endRunDir === null) return providerCause(tail.replace(/^.*fatal: Authentication failed.*$/gim, ""))?.startsWith("auth:") === true;
+        const evs = (await import("../engine10/events.ts")).readEvents(join(endRunDir, "events.jsonl"));
+        return evs.findLast((e) => e.type === "escalated" && Date.parse(e.ts) >= t0)?.data?.["stop"] === "fatal:auth";
+      };
+      if (dec.cause === "login_expired" && askable(item.request?.provider) && (await lostLogin())) {
         if (!once) lostSignIn();
         const runner = runnerIdentity(o.env, "queue", {}, undefined, cp.url)?.name;
-        if (runner) dec.reason = `${dec.reason} It happened on the runner ${runner}.${once || distrusted ? " Sign in there." : " Sign in there; the runner takes work again by itself."}`;
+        if (runner) dec.reason = `${dec.reason} It happened on the runner ${runner}.${once || o.drain || distrusted ? " Sign in there." : " Sign in there; the runner takes work again by itself."}`;
       } else if (dec.ending === "done" || dec.ending === "failed") { cleared = null; distrusted = null; }
       const how = dec.ending === "done" ? "complete" : dec.ending === "failed" ? "fail" : dec.ending === "not_now" ? "release" : "hold";
       const ending = how === "complete" ? leased(token, epoch, { result })

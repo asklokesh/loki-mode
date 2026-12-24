@@ -925,7 +925,7 @@ const lh = join(home, "..", "ua-home-linux"); mkdirSync(lh, { recursive: true })
 rc = c.unattended(["install"], { ...env, HOME: lh, USER: "u", XDG_CONFIG_HOME: "/nowhere" }, { platform: "linux", run, out, entry });
 const lfiles: string[] = []; const lw = (p: string): void => { for (const n of readdirSync(p)) { const f = join(p, n); if (statSync(f).isDirectory()) lw(f); else lfiles.push(relative(lh, f)); } }; lw(lh);
 const svc = existsSync(join(lh, ".config/systemd/user/loki-unattended.service")) ? readFileSync(join(lh, ".config/systemd/user/loki-unattended.service"), "utf8") : "";
-res.install_linux = rc === 0 && JSON.stringify(lfiles.sort()) === JSON.stringify([".config/systemd/user/loki-unattended.service", ".config/systemd/user/loki-unattended.timer"]) && /Type=oneshot/.test(svc) && !/Restart=/.test(svc)
+res.install_linux = rc === 0 && JSON.stringify(lfiles.sort()) === JSON.stringify([".config/systemd/user/loki-unattended.service", ".config/systemd/user/loki-unattended.timer"]) && /Type=oneshot/.test(svc) && /^KillMode=process$/m.test(svc) && !/Restart=/.test(svc)
   && sink.join("").includes("loginctl enable-linger u") && !runs.some((a) => a.includes("loginctl")) && !existsSync("/nowhere") ? "ok" : `rc ${rc} files ${lfiles} runs ${JSON.stringify(runs)}`;
 // unsupported platform
 const wh = join(home, "..", "ua-home-win"); mkdirSync(wh, { recursive: true });
@@ -1000,6 +1000,15 @@ res.stop_all = s2.wanted === "stopped" && typeof s2.stop_reason === "string" && 
   res.hub_stop_stands = byCli === 0 && !!cliHeld && late === 0 && !!lateHeld ? "ok" : `cli ${byCli} late signal ${late}`;
   stop("signal", bootAt - 1000); const shut = pass();
   res.hub_shutdown = shut === 1 && !held() ? "ok" : `started ${shut} stopped ${JSON.stringify(held())}`;
+  // a person's stop typed after a signal ended the Hub is the stop that stands
+  stop("signal", bootAt - 1000); await c.stopControlPlane(henv); const typed = pass();
+  res.hub_typed_stop = typed === 0 && (held() as { by?: string } | null)?.by === "cli" ? "ok" : `started ${typed} stopped ${JSON.stringify(held())}`;
+  // a systemd unit of an older Loki would end the Hub it starts; a Hub at another address is not this machine's to start
+  rmSync(svcf, { force: true });
+  const unit = c.unattendedFiles(henv, "linux")![0]!, more = (e: NodeJS.ProcessEnv, platform: NodeJS.Platform): number => { const n = hubs.length; c.reconcileUnattended(e, { spawn: hspawn, entry, out, bootAt, platform }); return hubs.length - n; };
+  mkdirSync(join(unit, ".."), { recursive: true }); writeFileSync(unit, "[Service]\nType=oneshot\n");
+  const old = more(henv, "linux"), away = more({ ...henv, LOKI_CONTROL_URL: "http://127.0.0.1:9" }, "darwin");
+  res.hub_old_unit = old === 0 && away === 0 ? "ok" : `old unit ${old} another address ${away}`;
   writeFileSync(c.stopMarkerPath(henv), "{}"); const marked = pass(); rmSync(c.stopMarkerPath(henv), { force: true });
   res.hub_marker = marked === 0 ? "ok" : "the stop marker did not win";
 }
@@ -1010,7 +1019,7 @@ res.uninstall = rc === 0 && !existsSync(plist) && existsSync(join(home, "Library
 console.log(JSON.stringify(res));
 UAEOF
 ua_out="$(cd "$ROOT/loki-ts" && run bun --no-env-file --config=/dev/null "$T/ua-legs.ts" "$ROOT" "$ua_home" "$ua_repo" | tail -1)"
-for ua_k in install_mac install_linux refuse_other stopped no_field marker resume live_holder no_progress rerun progress_resets status stop_all kill_switch hub_started hub_stop_stands hub_shutdown hub_marker uninstall; do
+for ua_k in install_mac install_linux refuse_other stopped no_field marker resume live_holder no_progress rerun progress_resets status stop_all kill_switch hub_started hub_stop_stands hub_shutdown hub_typed_stop hub_old_unit hub_marker uninstall; do
     ua_v="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]) if sys.argv[1].startswith("{") else {}; print(d.get(sys.argv[2], "missing: " + sys.argv[1][:300]))' "$ua_out" "$ua_k" 2>&1)"
     [ "$ua_v" = ok ] && ok "unattended helper: $ua_k" || bad "unattended helper: $ua_k: $ua_v"
 done

@@ -512,7 +512,7 @@ export async function claimHubPort(env: NodeJS.ProcessEnv, db: string, o: ClaimO
  *  brings the dashboard back until the next real start. A wrapper waiting to restart its crashed server reads that record and exits by itself. */
 export async function stopControlPlane(env: NodeJS.ProcessEnv, opts: { alive?: (pid: number) => boolean; waitMs?: number; throwaway?: boolean; fetchImpl?: typeof fetch; kill?: (pid: number, sig: NodeJS.Signals) => void; by?: string } = {}): Promise<number> {
   const alive = opts.alive ?? pidAlive;
-  writeService(serviceFile(env, opts), (s) => (s.stopped ? {} : { stopped: { at: new Date().toISOString(), by: opts.by ?? "cli" } })); // the first writer wins
+  writeService(serviceFile(env, opts), (s) => (s.stopped && (s.stopped.by !== "signal" || opts.by === "signal") ? {} : { stopped: { at: new Date().toISOString(), by: opts.by ?? "cli" } })); // the first writer wins, but a person's stop replaces a signal's: the login helper lifts only that one
   const file = recordFile(env, opts);
   let inst: { pid?: unknown; url?: unknown; state_file?: unknown; supervised?: unknown };
   try { inst = JSON.parse(readFileSync(file, "utf8")); } catch { process.stdout.write("loki control: not running\n"); return 0; }
@@ -1180,11 +1180,21 @@ export interface UnattendedDeps {
   out?: (s: string) => void;
 }
 
+/** Whether the installed login helper can bring the Hub back. A systemd unit written before 13.54.0 has no KillMode=process, so systemd ends what the pass started
+ *  as soon as the pass is over: it counts only once it is installed again. */
+export function helperStartsHub(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
+  const files = unattendedFiles(env, platform);
+  if (!files?.every((f) => existsSync(f))) return false;
+  if (platform !== "linux") return true;
+  try { return /^KillMode=process$/m.test(readFileSync(files[0]!, "utf8")); } catch { return false; }
+}
+
 /** The pass's half of a restart: starts the Hub when none runs and nothing but the shutdown ended it. A person's stop (cli, ui, or a signal since
  *  this computer started) and a give-up since then stand, and the Hub's own service, where installed, is left to do it. */
 function startHubAfterRestart(env: NodeJS.ProcessEnv, d: UnattendedDeps, entry: string[], spawn: NonNullable<UnattendedDeps["spawn"]>, out: (s: string) => void): void {
-  if (env.LOKI_CONTROL === "0" || !mayOwnHub(env, false).ok) return;
-  if (unattendedFiles(env, d.platform ?? process.platform, "hub")?.some((f) => existsSync(f))) return;
+  if (env.LOKI_CONTROL === "0" || env.LOKI_CONTROL_URL || !mayOwnHub(env, false).ok) return; // the same refusals as ensureControlPlane
+  const platform = d.platform ?? process.platform;
+  if (unattendedFiles(env, platform, "hub")?.some((f) => existsSync(f))) return;
   const bootAt = d.bootAt ?? (d.now ?? Date.now)() - uptime() * 1000;
   try {
     const file = recordFile(env), rec = JSON.parse(readFileSync(file, "utf8")) as { pid?: unknown };
@@ -1194,9 +1204,13 @@ function startHubAfterRestart(env: NodeJS.ProcessEnv, d: UnattendedDeps, entry: 
   const svc = serviceFile(env), st = readService(svc), since = (at: string): boolean => !(Date.parse(at) < bootAt);
   if (st.stopped && (st.stopped.by !== "signal" || since(st.stopped.at))) return;
   if (st.failed && since(st.failed.at)) return;
+  if (platform === "linux" && existsSync(unattendedFiles(env, platform)![0]!) && !helperStartsHub(env, platform)) {
+    out("loki unattended: the Hub is not running, and this helper was installed by an older Loki that cannot keep it up. Run once: loki control unattended install\n");
+    return;
+  }
   try {
     mkdirSync(controlDir(env), { recursive: true, mode: 0o700 });
-    if (st.stopped) writeService(svc, { stopped: null });
+    if (st.stopped) writeService(svc, (s) => (s.stopped?.by === "signal" && !since(s.stopped.at) ? { stopped: null } : {})); // read again: a stop a person made meanwhile stands, and serve honours it
     const pid = spawn([...entry, "control", "serve"], { cwd: controlDir(env), env: { ...env, LOKI_CONTROL: "1", LOKI_NO_BROWSER: "1", LOKI_CONTROL_SPAWNED_BY: "ensure" }, log: unattendedLogPath(env) });
     out(`loki unattended: started the Hub, which was not running after the restart${pid ? ` (process ${pid})` : ""}\n`);
   } catch (e) { out(`loki unattended: could not start the Hub: ${(e as Error).message.split("\n")[0]}\n`); }

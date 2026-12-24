@@ -3,7 +3,7 @@
 // Neither POST sends a signal: the server exits (75 = start me again, 0 = stay down) and its `loki control serve` wrapper acts on the code.
 import { existsSync } from "node:fs";
 import type { Context } from "hono";
-import { unattendedFiles, type UnitKind } from "../../../../../loki-ts/src/commands/control.ts";
+import { helperStartsHub, inContainer, unattendedFiles } from "../../../../../loki-ts/src/commands/control.ts";
 import { audit } from "../audit.ts";
 import { readService, writeService } from "../../shipper/discover.ts";
 import { originOk } from "./start.ts";
@@ -12,10 +12,12 @@ import type { RouteCtx } from "./index.ts";
 /** The youngest a server may be and still be asked to restart or stop: a page cannot loop restarts faster than this. */
 export const MIN_UPTIME_MS = 10_000;
 
-/** What starts this Hub after a restart of the computer: its own service, else the login helper, else nothing. */
-export function atLogin(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): "service" | "helper" | null {
-  const has = (kind: UnitKind): boolean => !!unattendedFiles(env, platform, kind)?.some((f) => existsSync(f));
-  return has("hub") ? "service" : has("unattended") ? "helper" : null;
+/** What starts this Hub after a restart of the computer: its own service, else the login helper, else nothing (null). Undefined, and so left out of the answer, where
+ *  Loki cannot tell or has no helper to offer: in a container its own restart rule decides, and only macOS and Linux have the helper. */
+export function atLogin(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): "service" | "helper" | null | undefined {
+  const hub = unattendedFiles(env, platform, "hub");
+  if (hub === null || (platform === "linux" && inContainer(env))) return undefined;
+  return hub.some((f) => existsSync(f)) ? "service" : helperStartsHub(env, platform) ? "helper" : null;
 }
 
 export function mount(ctx: RouteCtx): void {

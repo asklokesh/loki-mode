@@ -664,8 +664,11 @@ await leg("after a restart: a run that died while the Hub was off asks a person 
       const held = join(cwd, ".loki", "runs", r.id);
       mkdirSync(held, { recursive: true });
       writeFileSync(join(held, "alive"), `${boot - 5_000}\n`);
-      run(130_000);
+      run(160_000);
       eq(told[0]?.unsure, true, "a sign of life newer than the last event counts as the last sign");
+      // red when the grace alone is allowed: a long quiet step writes an event only every two minutes
+      run(135_000);
+      eq(told[0]?.unsure, undefined, "a quiet step beside a Hub that runs is not a Hub that was off");
       rmSync(join(held, "alive"));
     } finally { sqlite.close(); }
   } finally { b.close(); }
