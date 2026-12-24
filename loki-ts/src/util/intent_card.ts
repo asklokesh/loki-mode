@@ -3,6 +3,7 @@
 import { cleanQuoted, redactSecrets } from "./redact.ts";
 import { defaultBudgetsOn } from "../engine10/types.ts";
 import { stderrIsTty } from "./term_width.ts";
+import { numberAsks, numberCardLine } from "./gauge.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -344,10 +345,19 @@ export function joinUnderstood(intake: Record<string, unknown> | undefined, plan
   if (names) intake["line_names"] = names;
 }
 /** The intent card the understand answer prints before the build (the plan session's card, moved here): the title, the issue's own lines and the stated lines
- *  as "Acceptance:" lines (the only ones acceptanceLines and the label read), then the implied and added lines as "Also (...)" lines, then the assumptions. */
+ *  as "Acceptance:" lines (the only ones acceptanceLines and the label read), then the implied and added lines as "Also (...)" lines, then one "Number:" line
+ *  for each number an Acceptance line asks for (util/gauge.ts; an "Also" line never decides a label, so it gets none), then the assumptions. */
 export function understandCard(u: Understanding, issueLines: readonly string[] = []): string[] {
   const own = new Set(issueLines.map((l) => l.toLowerCase()));
-  return [`${INTENT_HEADER} ${oneLine(u.title, 120)}`, ...issueLines.map((l) => `Acceptance: ${l}`), ...u.acceptance.filter((a) => !own.has(a.line.toLowerCase())).map((a) => (a.source === "stated" ? `Acceptance: ${oneLine(a.line, 300)}` : `Also (${a.source === "implied" ? `implied by ${oneLine(a.from, 120)}` : "added by Loki"}): ${oneLine(a.line, 300)}`)), ...u.assumptions.map((a) => `Assumed: ${oneLine(a.assumption, 300)}`)];
+  const rest = u.acceptance.filter((a) => !own.has(a.line.toLowerCase()));
+  const asked = [...issueLines, ...rest.filter((a) => a.source === "stated").map((a) => a.line)];
+  return [
+    `${INTENT_HEADER} ${oneLine(u.title, 120)}`,
+    ...issueLines.map((l) => `Acceptance: ${l}`),
+    ...rest.map((a) => (a.source === "stated" ? `Acceptance: ${oneLine(a.line, 300)}` : `Also (${a.source === "implied" ? `implied by ${oneLine(a.from, 120)}` : "added by Loki"}): ${oneLine(a.line, 300)}`)),
+    ...numberAsks(asked).map((a) => oneLine(numberCardLine(a), 400)),
+    ...u.assumptions.map((a) => `Assumed: ${oneLine(a.assumption, 300)}`),
+  ];
 }
 
 export function readPromise(runDir: string): PromiseList | null {
