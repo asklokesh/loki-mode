@@ -145,13 +145,32 @@ export function createAdapter(def: AdapterDefinition): AgentAdapter {
       if (e.type === "limit_hit") limitSaid = true;
       s.push(e);
     };
+    const one = async (text: string, id: string | undefined): Promise<AdapterTurnResult> => {
+      try {
+        return await def.turn({ ...s.policy, provider: def.provider, prompt: text, cwd: s.workdir, sandbox: s.sandbox, signal: abort.signal, emit, ...(id ? { resumeId: id } : {}) });
+      } catch (e) {
+        return { exitCode: 1, output: `${def.name} could not run: ${e instanceof Error ? e.message : String(e)}\n` };
+      }
+    };
+    // Checks before done. claude has them as its Stop hook (providers.ts). Loaded lazily: stop_checks.ts pulls the project model and engine10.
+    let gate: ((signal?: AbortSignal) => Promise<string | null>) | null = null;
     try {
-      r = await def.turn({ ...s.policy, provider: def.provider, prompt, cwd: s.workdir, sandbox: s.sandbox, signal: abort.signal, emit, ...(resumeId ? { resumeId } : {}) });
-    } catch (e) {
-      r = { exitCode: 1, output: `${def.name} could not run: ${e instanceof Error ? e.message : String(e)}\n` };
+      if (def.provider !== "claude") gate = (await import("./stop_checks.ts")).stopGate();
+    } catch { /* no gate: the turn ends on its first reply */ }
+    r = await one(prompt, resumeId);
+    let last = r.output;
+    while (gate && r.exitCode === 0 && !abort.signal.aborted && def.capabilities().resume && r.sessionId) {
+      let reason: string | null = null;
+      try {
+        reason = await gate(abort.signal);
+      } catch { /* a gate that cannot run never holds a turn */ }
+      if (!reason || abort.signal.aborted) break;
+      const next: AdapterTurnResult = await one(reason, r.sessionId);
+      last = next.output;
+      r = { ...next, output: `${r.output}\n${next.output}`, sessionId: next.sessionId ?? r.sessionId };
     }
     if (r.sessionId) s.id = r.sessionId;
-    const limit = r.exitCode !== 0 ? usageLimitOf({ exit: r.exitCode, stderrTail: `${r.stderr ?? ""}\n${r.output}` }) : null;
+    const limit = r.exitCode !== 0 ? usageLimitOf({ exit: r.exitCode, stderrTail: `${r.stderr ?? ""}\n${last}` }) : null;
     const waitS = r.rateLimitWaitSeconds;
     if (!limitSaid && (limit || waitS !== undefined)) emit({ type: "limit_hit", text: limit?.line ?? "the provider named a limit", ...(waitS !== undefined ? { reset_s: waitS } : {}) });
     const question = questionOf(r.output);

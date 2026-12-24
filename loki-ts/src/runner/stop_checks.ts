@@ -1,5 +1,5 @@
-// In-session fix rounds. One owner for the Stop hook the claude SDK route installs (providers.ts) and for choosing which checks it runs (engine10 implement stage).
-// A failing check blocks the stop and goes back into the SAME session instead of a separate fix session. The round cap is per query() call: a resumed or retried session gets its own rounds.
+// In-session fix rounds. One owner for the Stop hook the claude SDK route installs (providers.ts) and stopGate asks for every other provider (agent_adapter.ts), and for choosing which checks it runs (engine10 implement stage).
+// A failing check blocks the stop and goes back into the SAME session instead of a separate fix session. The round cap is per turn: a resumed or retried session gets its own rounds.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { classifyCheck, commandFor, firstError, goRunner } from "../util/check_result.ts";
@@ -93,5 +93,17 @@ export function createStopChecksHook(spec: StopChecksSpec): (input: unknown, too
     if (!failures.length) return {};
     used++;
     return { decision: "block", reason: `The repo checks still fail (fix round ${used} of ${spec.rounds}). Fix the code. Do not edit the read-only Wall test files; if another existing test asserts old behaviour that this task changes, you may update that assertion.\n\n${failures.join("\n\n")}`.slice(0, STOP_FEEDBACK_CHARS * 2) };
+  };
+}
+
+/** The same hook for a road with no Stop hook of its own (agent_adapter.ts runTurn): null when this session has no checks, else a question asked at
+ *  each stop that answers the hook's reason to go back in, or null to let the turn end. One hook per call, so spec.rounds counts once per turn. */
+export function stopGate(env: NodeJS.ProcessEnv = process.env): ((signal?: AbortSignal) => Promise<string | null>) | null {
+  const spec = env["LOKI_E10_STAGE"] ? parseStopChecks(env["LOKI_E10_STOP_CHECKS"]) : null;
+  if (!spec) return null;
+  const hook = createStopChecksHook(spec);
+  return async (signal) => {
+    const out = await hook(undefined, undefined, signal ? { signal } : undefined);
+    return out["decision"] === "block" && typeof out["reason"] === "string" ? out["reason"] : null;
   };
 }
