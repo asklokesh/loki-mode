@@ -1545,6 +1545,8 @@ await leg("J5 a take-back never moves another build and never goes back to one t
   const held = (text: string): boolean => (writeFileSync(lock, text), passRuns(record));
   const mine = { host: rawHostId(), pid: process.pid, start: processStartTime(process.pid) ?? "", at: Date.now() };
   eq([held(""), held(JSON.stringify({ ...mine, start: "another start" })), held(JSON.stringify(mine))], [false, false, true], "empty, reused, held");
+  const { holderLive } = await import(src("util/repo_record.ts"));
+  if (/\/bt\d+$/.test(mine.host)) eq([holderLive(mine.host.replace(/\d+$/, "1"), mine.pid, "before the restart", false), holderLive(mine.host.replace(/\d+$/, "1"), mine.pid, mine.start, false), holderLive("another.local/bt1", mine.pid, "x", false)], [false, true, true], "a restart ends a holder, a corrected clock does not, another machine is judged by age");
 });
 await leg("J5b the folders of an answer whose process died go once their work is kept; one still worked in stays", async () => { // plant: delete the clone without its worktrees; delete before the patch is written
   const { endLeftClones } = await import(src("commands/issues_watch.ts"));

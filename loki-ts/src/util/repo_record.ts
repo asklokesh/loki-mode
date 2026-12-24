@@ -683,11 +683,14 @@ export const START_UNKNOWN = "unknown";
 const startOf = (pid: number): string => processStartTime(pid) ?? processStartTime(pid) ?? START_UNKNOWN;
 /** Only a certain answer: the kernel says no such process. EPERM or any other error is not "gone". */
 const pidGone = (pid: number): boolean => { try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH"; } };
+/** A machine without a boot id (macOS) is named with its boot time in minutes, which a restart or a corrected clock changes. The same name is the same
+ *  machine, so pid and start time decide; else a holder that died in a restart keeps its lock until it expires. */
+const sameMac = (a: string, b: string): boolean => /\/bt\d+$/.test(a) && /\/bt\d+$/.test(b) && a.replace(/\d+$/, "") === b.replace(/\d+$/, "");
 /** Liveness of a holder (lead rulings 8 and 9). Another host: only the expiry speaks. This host: a pid the kernel says is gone is dead; a known start
  *  time decides alone (match: live even past expires_at, so a suspended or blocked run keeps its lease; differ: the pid was reused, dead); an unknown
  *  start time, written or read now, means live until expires_at, never dead. */
 export function holderLive(host: string, pid: number, start: string, expired: boolean): boolean {
-  if (host !== rawHostId()) return !expired;
+  if (host !== rawHostId() && !sameMac(host, rawHostId())) return !expired;
   if (pidGone(pid)) return false;
   if (start === "" || start === START_UNKNOWN) return !expired;
   const cur = processStartTime(pid);
