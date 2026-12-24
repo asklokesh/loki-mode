@@ -55,7 +55,7 @@ to be run, so it is not done here.
 | `rollback` | FOLD | both | Restore .loki/ state from a checkpoint | TypeScript only; the bash twin is deleted |
 | `backup` | HIDE | bash | Back up dashboard state (audit log, checkpoint) with a sha256 manifest | removed in the slimming release, exit 2 with a migration line |
 | `restore` | HIDE | bash | Restore dashboard state from a verified backup archive | removed in the slimming release, exit 2 with a migration line |
-| `wiki` | FOLD | both | Cited codebase wiki and Q&A | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `wiki` | FOLD | bun | Cited codebase wiki and Q&A | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `runs` | FOLD | bun | List runs across registered projects; --remote lists this repository's Loki pull requests with each receipt's verdict and trust | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `intent` | FOLD | bun | Show a past run's intent card | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `kpis` | HIDE | bun | KPI snapshot (alias of report kpis) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
@@ -85,7 +85,7 @@ to be run, so it is not done here.
 | `setup` | FOLD | bash | Guided first-run setup wizard | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `quick` | FOLD | bash | One small task | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `quickstart` | FOLD | bash | Guided first build | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
-| `keys` | FOLD | bash | Receipt-signing keys | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `keys` | FOLD | bun | Receipt-signing keys | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `review` | HIDE | bash | Standalone code review with quality gates | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `dashboard` | FOLD | bash | Operations UI server | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `mcp` | HIDE | bash | Launch the MCP server (stdio) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
@@ -132,8 +132,8 @@ to be run, so it is not done here.
 | `backlog` | FOLD | bash | Run matching issues in parallel | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `workspace` | HIDE | bash | Multi-repo workspace runs | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `wide` | HIDE | bun | One change in every repository it applies to: scope, pilot, the approved way, waves, undo | kept (new in 13.17.0; the Hub page and this command share one record) |
-| `journeys` | HIDE | bash | The journeys of this repository that a person confirmed: list, propose, confirm, remove, check | kept (new in 13.23.0; the Hub and this command share one record) |
-| `deliver` | HIDE | bash | Carry this repository's changes from pull request to live: on, off, status, step, undo, wrong-call | kept (new in 13.23.0; the Hub and this command share one record) |
+| `journeys` | HIDE | bun | The journeys of this repository that a person confirmed: list, propose, confirm, remove, check | kept (new in 13.23.0; the Hub and this command share one record) |
+| `deliver` | HIDE | bun | Carry this repository's changes from pull request to live: on, off, status, step, undo, wrong-call | kept (new in 13.23.0; the Hub and this command share one record) |
 | `state` | FOLD | bash | Legacy state store | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `agent` | FOLD | bash | Legacy agent types | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `agents` | HIDE | bash | User-configurable child agents (.loki/agents) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
@@ -142,10 +142,10 @@ to be run, so it is not done here.
 | `merge` | HIDE | bash | Gated PR merge queue (pr, watch, run); also merges parallel worktrees | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `policy` | HIDE | bash | Policy decisions: check an action, approve a decision that requires approval, list approvals and decisions | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `heal` | HIDE | bash | Legacy healing | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
-| `migrate` | FOLD | bash | Legacy migration | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `migrate` | REMOVED | bash | Legacy migration | removed in slim, exit 2 with a migration line |
 | `steer` | FOLD | bash | Nudge a running build | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `outcomes` | HIDE | bash | Outcome analytics: revert, survival and change-failure per receipt; canary {plan,record,evaluate,receipt,verify} | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
-| `checkpoint` | FOLD | bash | Legacy checkpoints | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `checkpoint` | REMOVED | bash | Legacy checkpoints | removed in slim, exit 2 with a migration line |
 | `demo` | FOLD | bash | Build the sample todo app | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `run` | FOLD | bash | Deprecated alias of start | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `serve` | FOLD | bash | Deprecated alias of api start | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
