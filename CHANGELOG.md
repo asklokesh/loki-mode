@@ -5,6 +5,38 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.45.0 - Answer Loki in the thread, a Hub that stays quick with many repositories, and teams kept in one place
+
+### New
+- **Answer in the thread:** when Loki has a question about work that was started from team chat, answer it right there. Mention Loki and write "answer", then your words. The run goes on with that answer. Only a chat user who is matched to a person on the Hub, and who may answer questions there, is heard. The link to the Hub stays in the question for everyone else.
+- **Teams and repositories on the People page:** a person's panel has a new part, "Teams and repositories". An admin holds a person to teams and to single repositories there, and gives the whole organisation back by clearing both.
+
+### Better
+- **A Hub with hundreds of repositories keeps answering:** the Hub no longer asks git about every folder each minute. A folder is asked again only when its git settings changed.
+- **Delivery keeps its minute:** while the Hub reads the pull requests of many repositories, the delivery steps of each repository still run every minute.
+- **A part in another repository says what to do:** in a goal started with remote parts, such a part still does not run. It now says so at once and names the two ways on: start the goal again without remote parts, or give that repository its own goal.
+
+### Changed: please read
+- **A team your identity provider keeps is the one place for that team.** A person who is held to such a team has its repositories only while the provider lists them in it. Someone the provider takes out loses them at once; someone held to teams who is put into another one gets its repositories at once. If you held a person to a provider's team they are not a member of, they lose those repositories with this version: add them to the group, or hold them to the repositories by name.
+- **A team made by hand has one list.** Holding a person to such a team also makes them a member of it, for budgets and for what they may search; ending the hold ends the membership.
+- A reply in a thread that starts with "answer", while a question of Loki's waits there, is an answer and no longer a question to Ask. It counts only for the question asked in that thread; when the run already waits on another one, the thread gives the link and keeps nothing.
+- If two people answer differently, the thread says so and the run waits until one answer is chosen on the Hub. The thread never repeats what the other person wrote.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge or deploy more by itself.
+
+### Fixed
+- "Merged in 30 days" on the page of a repository opened a page that said something went wrong. It opens the merged work of that repository.
+
+### Replaced
+- "Answer it here" with a link as the only way to answer from chat.
+- Two git processes for every look at a repository that did not change.
+- The second list of who is in a team, which rights never read.
+
+### Not in this version
+- "Let Loki decide", and choosing between two answers, from the thread: both stay on the Hub.
+- A reply without a mention is not read.
+- `loki runner listen` keeps its own list of people for now.
+- Parts of a goal in another repository do not run on a runner yet. A goal still needs a folder of every repository it changes on the machine that drives it.
+
 ## v13.44.0 - A run that waits is not a run that stalled, and a repair is told what Loki knows
 
 ### Better
