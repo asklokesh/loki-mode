@@ -985,6 +985,24 @@ res.stop_all = s2.wanted === "stopped" && typeof s2.stop_reason === "string" && 
   const k = get();
   res.kill_switch = rc === 0 && k.wanted === "stopped" && existsSync(c.stopMarkerPath(env)) && ended ? "ok" : `rc ${rc} wanted ${k.wanted} marker ${existsSync(c.stopMarkerPath(env))} ended ${ended}`;
 }
+// the pass and the Hub after a restart: a boot an hour ago, a HOME of its own with no program, the dashboard not switched off
+{
+  const hh = join(home, "..", "ua-home-hub"); mkdirSync(hh, { recursive: true });
+  const henv: NodeJS.ProcessEnv = { ...env, HOME: hh, LOKI_CONTROL: "1" }, bootAt = Date.now() - 3_600_000, svcf = c.serviceFile(henv);
+  const hubs: string[][] = [], hspawn = (argv: string[], o: { env: NodeJS.ProcessEnv }): number => { hubs.push([...argv.slice(-2), String(o.env.LOKI_CONTROL_SPAWNED_BY)]); return 4343; };
+  const pass = (): number => { const n = hubs.length; c.reconcileUnattended(henv, { spawn: hspawn, entry, out, bootAt, platform: "darwin" }); return hubs.length - n; };
+  const stop = (by: string, at: number): void => { mkdirSync(join(svcf, ".."), { recursive: true }); writeFileSync(svcf, JSON.stringify({ stopped: { at: new Date(at).toISOString(), by }, failed: null, restarts: [] })); };
+  const held = (): unknown => JSON.parse(readFileSync(svcf, "utf8")).stopped;
+  const none = pass();
+  res.hub_started = none === 1 && JSON.stringify(hubs[0]) === JSON.stringify(["control", "serve", "ensure"]) ? "ok" : `started ${none} ${JSON.stringify(hubs)}`;
+  stop("cli", bootAt - 1000); const byCli = pass(), cliHeld = held();
+  stop("signal", bootAt + 1000); const late = pass(), lateHeld = held();
+  res.hub_stop_stands = byCli === 0 && !!cliHeld && late === 0 && !!lateHeld ? "ok" : `cli ${byCli} late signal ${late}`;
+  stop("signal", bootAt - 1000); const shut = pass();
+  res.hub_shutdown = shut === 1 && !held() ? "ok" : `started ${shut} stopped ${JSON.stringify(held())}`;
+  writeFileSync(c.stopMarkerPath(henv), "{}"); const marked = pass(); rmSync(c.stopMarkerPath(henv), { force: true });
+  res.hub_marker = marked === 0 ? "ok" : "the stop marker did not win";
+}
 // uninstall removes exactly the plist
 writeFileSync(join(home, "Library/LaunchAgents/other.plist"), "x"); runs.length = 0;
 rc = c.unattended(["uninstall"], env, { platform: "darwin", run, out, uid: 501 });
@@ -992,7 +1010,7 @@ res.uninstall = rc === 0 && !existsSync(plist) && existsSync(join(home, "Library
 console.log(JSON.stringify(res));
 UAEOF
 ua_out="$(cd "$ROOT/loki-ts" && run bun --no-env-file --config=/dev/null "$T/ua-legs.ts" "$ROOT" "$ua_home" "$ua_repo" | tail -1)"
-for ua_k in install_mac install_linux refuse_other stopped no_field marker resume live_holder no_progress rerun progress_resets status stop_all kill_switch uninstall; do
+for ua_k in install_mac install_linux refuse_other stopped no_field marker resume live_holder no_progress rerun progress_resets status stop_all kill_switch hub_started hub_stop_stands hub_shutdown hub_marker uninstall; do
     ua_v="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]) if sys.argv[1].startswith("{") else {}; print(d.get(sys.argv[2], "missing: " + sys.argv[1][:300]))' "$ua_out" "$ua_k" 2>&1)"
     [ "$ua_v" = ok ] && ok "unattended helper: $ua_k" || bad "unattended helper: $ua_k: $ua_v"
 done
