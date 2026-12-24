@@ -20,9 +20,13 @@ export interface DrawPage { w: number; h: number; ops: DrawOp[] }
 const SIGNED = "Signed, and the receipt is exactly what was signed.";
 const UNSIGNED = "Not signed: where it came from cannot be proven.";
 
-export function cardLabel(integrity: string, outcome: string): { label: string; tone: CardTone; under: string } {
+/** A stored outcome is text from a file: a word that is no outcome, or only looks like VERIFIED, is never drawn as the label. */
+const isOutcome = (word: string): boolean => /^[A-Z]+(?:_[A-Z]+)*$/.test(word) && word.length <= 32 && !word.startsWith("VERIFIED_");
+
+export function cardLabel(integrity: string, said: string): { label: string; tone: CardTone; under: string } {
   if (integrity === "TAMPERED") return { label: "TAMPERED", tone: "bad", under: "This receipt was changed after it was sealed." };
   if (integrity !== "VERIFIED" && integrity !== "UNSIGNED") return { label: "NOT CHECKED", tone: "bad", under: "Loki could not check this receipt." };
+  const outcome = said === "" || isOutcome(said) ? said : "UNREADABLE";
   const label = outcome.replace(/_/g, " ") || "NO RESULT";
   const half = integrity === "VERIFIED" ? SIGNED : UNSIGNED;
   if (outcome === "VERIFIED" || outcome === "ALREADY_SATISFIED") return { label, tone: integrity === "VERIFIED" ? "ok" : "plain", under: half };

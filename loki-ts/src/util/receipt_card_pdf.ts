@@ -54,7 +54,7 @@ const wrapped = (text: string): string[] => {
 
 /** Page two: how a reader checks the receipt. An empty entry is a blank line. */
 const howToCheck = (card: ReceiptCard, sha256: string | null): string => {
-  const sha = sha256 ? `Receipt sha256: ${sha256}` : card.id === "no receipt" ? "" : `Receipt sha256 begins: ${card.id}`;
+  const sha = sha256 && /^[0-9a-f]{64}$/.test(sha256) ? `Receipt sha256: ${sha256}` : card.id === "no receipt" ? "" : `Receipt sha256 begins: ${card.id}`;
   const body = [card.check, sha, "", ...MEANINGS, "", "The whole signed record is receipt.json: for agents and auditors."];
   let y = PAGE_H - MARGIN;
   const ops = [textOp(MARGIN, y, 14, "F2", "#000000", "How to check this receipt")];

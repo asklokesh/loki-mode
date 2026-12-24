@@ -41,6 +41,10 @@ for (const integrity of ["VERIFIED", "UNSIGNED", "TAMPERED", "UNCHECKED", ""]) {
 row("card: VERIFIED is the label only when the check and the outcome say so", [], wrong);
 row("card: the PDF writes the same label", [], pdfWrong);
 
+// a stored word that only looks like an outcome is never the label
+const lookalikes = ["VERIFIED_", "VERIFIED ", "VERIFIED_BY_ALL", "verified", "Verified", "VERIFIED\u200b", "PASSED <b>"].map((w) => card.cardOf(facts, { ...check, outcome: w })).map((c) => `${c.label}/${c.tone}`);
+row("card: a word that only looks like VERIFIED reads UNREADABLE", ["UNREADABLE/bad"], [...new Set(lookalikes)]);
+
 // row 2
 const open = { id: "D-000000000001", text: "sum drops the last item", kind: "DEFECT", by: "reviewer", tree: "", place: null, expect: null, handed: false, closed: null };
 const outcome = outcomeOf({ schema: "loki.v10.receipt/1", run_id: "e10-card", verdict: "VERIFIED", proof: { ...PROOF, defects: [open] } });
@@ -72,6 +76,9 @@ const table = Number(/startxref\n(\d+)\n%%EOF\n$/.exec(odd)?.[1]);
 const offsets = [...odd.slice(table).matchAll(/^(\d{10}) 00000 n $/gm)].map((m) => Number(m[1]));
 row("card: the PDF's table points at each of its nine objects", [true, true, 9, true], [odd.startsWith("%PDF-1.4\n"), odd.startsWith("xref\n", table), offsets.length, offsets.every((o, i) => odd.startsWith(`${i + 1} 0 obj\n`, o))]);
 row("card: outside text is escaped in the PDF", [true, false], [odd.includes("(a \\) Tj ET \\(x \\\\ ?)"), odd.includes("(a ) Tj")]);
+
+const forged = Buffer.from(pdf.cardPdf(card.cardOf(facts, { ...check, integrity: "TAMPERED", receipt_sha256: "checked by nobody" }), "checked by nobody")).toString("latin1");
+row("card: a hash that is not a hash is not printed in the PDF", false, forged.includes("checked by nobody"));
 
 // the proof folder
 const T = mkdtempSync(join(tmpdir(), "loki-card-")), runDir = join(T, "e10-card");

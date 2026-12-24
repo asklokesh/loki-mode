@@ -69,6 +69,19 @@ await leg("stage table folds unknown stages into the one before", () => {
   eq(model.stageIndex("something_new", 3), 3, "unknown");
   eq(model.stageNow([{ stage: "intake" }, { stage: "plan" }, { stage: "mystery" }], null), 1, "furthest");
 });
+await leg("the receipt card: an answer that lacks a part is an error the page says, not a broken tab", async () => {
+  const lib = await import(join(ui, "lib/card.ts")), real = globalThis.fetch, show = { repo: true, ask: true, cost: true };
+  const whole = { card: { label: "VERIFIED", rows: [] }, svg: { wide: "<svg/>", tall: "<svg/>" }, text: "", plain: "", show };
+  const read = async (body: unknown): Promise<string> => {
+    globalThis.fetch = (async () => Response.json(body)) as never;
+    return lib.getCard("s", "e10-1", show).then(() => "read", () => "error");
+  };
+  try {
+    const got: string[] = [];
+    for (const body of [whole, { ...whole, svg: undefined }, { ...whole, card: { label: "VERIFIED" } }, {}, null]) got.push(await read(body));
+    eq(got, ["read", "error", "error", "error", "error"], "what the page gets");
+  } finally { globalThis.fetch = real; }
+});
 await leg("a cost nobody measured reads not measured, never $0", () => {
   eq(model.money({ cost_usd: null, partial_usd: null }), "not measured", "null");
   eq(model.money({ cost_usd: null, partial_usd: 1.5 }), "$1.50 so far, not all measured", "partial");

@@ -21,7 +21,12 @@ async function read(source: string, run: string, show: CardShow, pdf: boolean): 
   await failIfNotOk(res);
   return res;
 }
-export const getCard = async (source: string, run: string, show: CardShow): Promise<CardAnswer> => (await (await read(source, run, show, false)).json()) as CardAnswer;
+/** The card, or an error the page can say: an answer that lacks a part would break the whole tab. */
+export async function getCard(source: string, run: string, show: CardShow): Promise<CardAnswer> {
+  const a = (await (await read(source, run, show, false)).json()) as Partial<CardAnswer> | null;
+  if (typeof a?.svg?.wide !== "string" || typeof a.svg.tall !== "string" || !Array.isArray(a.card?.rows)) throw new Error("The Hub's answer about this card could not be read. Reload the page.");
+  return a as CardAnswer;
+}
 export const saveCardPdf = async (source: string, run: string, show: CardShow): Promise<void> => saveBlob(await (await read(source, run, show, true)).blob(), `loki-receipt-${run}.pdf`);
 
 export const svgSrc = (svg: string): string => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;

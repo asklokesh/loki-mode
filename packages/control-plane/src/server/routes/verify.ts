@@ -71,7 +71,9 @@ export function mount(ctx: RouteCtx): void {
     const check = await checkAt(at.file, run), whole = check.integrity === "VERIFIED" || check.integrity === "UNSIGNED";
     const show: CardShow = { repo: c.req.query("repo") !== "0", ask: c.req.query("ask") !== "0", cost: c.req.query("cost") !== "0" };
     // A receipt that is not whole gives its label only: no number of it, and none of the Hub's beside it.
-    const facts = cardFacts(dirname(at.file), run, whole ? readRecord(at.file) : null), d = whole ? runDetail(db, source, run) : null;
+    const receipt = whole ? readRecord(at.file) : null, own = receipt?.["receipt_sha256"];
+    const sha = check.sha ?? (typeof own === "string" ? own : null); // the check of a combined receipt compares the hash and does not hand it back
+    const facts = cardFacts(dirname(at.file), run, receipt), d = whole ? runDetail(db, source, run) : null;
     if (d) {
       facts.repo = d.origin_repo ?? facts.repo;
       facts.ask = d.title ?? facts.ask;
@@ -79,8 +81,8 @@ export function mount(ctx: RouteCtx): void {
       facts.ended_at = d.ended_at ?? facts.ended_at;
       facts.shown_as = d.display_label ?? null;
     }
-    const card = cardOf(facts, { integrity: check.integrity, outcome: check.outcome, receipt_sha256: check.sha, kid: null }, show);
-    if (c.req.query("format") === "pdf") return new Response(new Uint8Array(cardPdf(card, check.sha)), { headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="loki-receipt-${run}.pdf"`, "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox", "cache-control": "no-store" } });
+    const card = cardOf(facts, { integrity: check.integrity, outcome: check.outcome, receipt_sha256: sha, kid: null }, show);
+    if (c.req.query("format") === "pdf") return new Response(new Uint8Array(cardPdf(card, sha)), { headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="loki-receipt-${run}.pdf"`, "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox", "cache-control": "no-store" } });
     return c.json({ card, svg: { wide: cardSvg(card, "wide"), tall: cardSvg(card, "tall") }, text: cardText(card), plain: cardPlain(card), show }, 200, { "cache-control": "no-store" });
   });
 

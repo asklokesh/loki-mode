@@ -1515,7 +1515,7 @@ loki receipt <subcommand> [args]
 | `open <run_id>` | Open the receipt file |
 | `share <run_id>` | Publish the receipt bundle (receipt, event log, public key, VERIFY.md) as a GitHub Gist after a secret scan |
 | `md <run_id>` | Paste-able Markdown summary for a PR comment or Slack |
-| `badge <run_id>` | Print a copy-paste markdown badge with the receipt's label |
+| `card <run_id>` | Write the receipt as a card to share: SVG, PDF and text (see Receipt card below) |
 | `bundle <run_id>` | Write a portable receipt bundle for offline verification |
 
 An id that has no receipt (for example a proof id from a release before
