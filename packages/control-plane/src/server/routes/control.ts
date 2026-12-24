@@ -66,6 +66,13 @@ export const actHere = async (sqlite: Database, kind: Kind, source: string, run:
   const act = ACT_HERE.get(sqlite);
   return !act ? null : actor ? actorStore.run(actor, () => act(kind, source, run, text, url)) : act(kind, source, run, text, url);
 };
+/** Start it again, pressed by the Hub itself: the app that spawns takes it, for a request the Hub makes to itself comes from no address and is refused there. A Hub on a server hands it to its own queue route. */
+export const startAgain = async (ctx: RouteCtx, sqlite: Database, source: string, run: string, text: string, actor: Actor | null, url?: string): Promise<Response> =>
+  await actHere(sqlite, "retry", source, run, text, actor, url) ?? await ctx.app.request(`http://127.0.0.1/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/retry`, {
+    method: "POST",
+    headers: { "content-type": "application/json", host: "127.0.0.1", ...(ctx.token ? { authorization: `Bearer ${ctx.token}` } : {}) },
+    body: text,
+  });
 /** The signed-in owner's phone on a one computer Hub may press what the computer's own page presses; never a service, an agent or a scoped token. */
 export const actsFromAway = (ctx: RouteCtx): boolean => !!ctx.far && !ctx.queue && !!ctx.sqlite && ACT_HERE.has(ctx.sqlite) && currentActor()?.kind === "owner";
 /** An answered run goes on in its folder on this machine, through the checks of the Hub's own resume button, for an answer that was given where there is no such button (team chat, a

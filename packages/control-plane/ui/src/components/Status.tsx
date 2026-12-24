@@ -41,8 +41,8 @@ export const proofWord = (label: string | null | undefined): ProofLabel | undefi
 const WORDS: ProofLabel[] = ["Verified", "Tested", "Not proven", "Failed", "Not checked yet", "Did not start"];
 /** The sentence after the word, when every promise is met and the word is still not a pass; "" otherwise. The server's export words it the same (work_index.ts). */
 export function metWords(label: ProofLabel | undefined, n: number, total: number, missing: string | null | undefined): string {
-  if (missing === undefined || (label !== "Not proven" && label !== "Failed") || total <= 0 || n < total) return "";
-  return `${total} of ${total} met, but ${missing ?? "the run does not say why. Open it to read the record"}.`;
+  if (missing == null || (label !== "Not proven" && label !== "Failed") || total <= 0 || n < total) return "";
+  return `${total} of ${total} met, but ${missing}.`;
 }
 /** What stands beside a label word when the word alone would say too much or too little: why all lines met is still no pass, or a signature nobody checked here. "" when there is nothing to add. */
 export const proofSay = (p: WorkProof | null | undefined): string => (p ? metWords(proofWord(p.label), p.proven, p.total, p.missing) || (sigUnchecked(p) ? "signature not checked here" : "") : "");

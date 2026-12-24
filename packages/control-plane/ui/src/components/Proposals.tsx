@@ -237,7 +237,7 @@ export function SignalDoor() {
         <Sources repos={data.repos} />
         <p>Any other sender: send a JSON array or CSV with id, source, customer, text, count and at to <code className="lk-long">{data.address}</code> with an intake token.</p>
         {data.recent.length ? <ul>{data.recent.map((s) => (
-          <li key={s.id}><Tag>{s.mark === "stand-in" ? "stand-in, not run" : "real"}</Tag> {s.source}{s.customer ? `, ${s.customer}` : ""}: {s.text} <Time at={s.at} /></li>
+          <li key={s.id}><Tag>{s.mark === "stand-in" ? "test copy, not run" : "real"}</Tag> {s.source}{s.customer ? `, ${s.customer}` : ""}: {s.text} <Time at={s.at} /></li>
         ))}</ul> : <Empty small title="Nothing received yet">The last signals will be listed here.</Empty>}
       </>}
     </section>

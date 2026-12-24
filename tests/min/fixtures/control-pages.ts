@@ -315,7 +315,7 @@ await leg("proof sentence: a row with every promise met and no pass says what is
   ok(proof("e10-all").missing && csv.includes(`Not proven: 17 of 17 met, but ${String(proof("e10-all").missing).replace(/"/g, '""')}.`), `the sentence names it: ${csv}`);
   ok(csv.includes('"Not proven 3 of 17"') && csv.includes('"Verified 17 of 17"'), "the other rows read as before");
   const { metWords } = await view("Status.tsx");
-  ok(metWords("Not proven", 17, 17, null) === "17 of 17 met, but the run does not say why. Open it to read the record.", "nothing named");
+  ok(!metWords("Not proven", 17, 17, null).includes("but"), "the page makes up no sentence of its own");
   ok(metWords("Failed", 9, 9, "the record was changed after it was sealed") === "9 of 9 met, but the record was changed after it was sealed.", "a changed record");
   h.close();
 });

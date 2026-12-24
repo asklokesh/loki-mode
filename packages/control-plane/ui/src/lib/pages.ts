@@ -1,14 +1,14 @@
 // Pure helpers for the Hub pages (Repo, Runners, Spend, Get started): label colours, totals from GET /v1/work and the first-run
 // step states. New file: model.ts owns one run's words; these read the Hub contract's shapes.
 // Only hubGet fetches; everything else is pure, so each page's numbers can be checked from fixed inputs.
-import { authToken, failIfNotOk, refuseOwnerOnly } from "../api";
+import { authToken, base, failIfNotOk, refuseOwnerOnly } from "../api";
 import { labelWord, moneyText } from "./model";
 
 /** GET a route api.ts has no function for (doctor, fleet summary), with the same token header and the same error sentences api.ts uses. */
 export async function hubGet<T>(path: string): Promise<T> {
   await refuseOwnerOnly(path);
   const t = authToken();
-  const res = await fetch(`${(globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? ""}${path}`, { headers: t ? { authorization: `Bearer ${t}` } : {} });
+  const res = await fetch(`${base()}${path}`, { headers: t ? { authorization: `Bearer ${t}` } : {} });
   await failIfNotOk(res);
   return (await res.json()) as T;
 }

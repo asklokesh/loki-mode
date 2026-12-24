@@ -11,6 +11,8 @@
 //   RW5. commands/queue.ts: heartbeat every third of the lease again (drop STOP_HEAR_S): the stop legs (not within the bound).
 //   RW6. engine10/supervisor.ts: drop stopped_by and stopped_from: the stop legs.
 //   RW8. commands/queue.ts: do not keep the end (drop `end:` from the writeHeld before the end is sent): away (the finished work is started again).
+//   RT1. (written, not run; expected) server/changes.ts hubKeys: pass every state: trust (a claimed key is used).
+//   RT2. (written, not run; expected) server/integrity.ts: do not recompute an extra key's kid: trust (a wrong kid is accepted).
 //   RW9. util/runner_work.ts hasAnswer: return false: answered (the same answer joins the task twice).
 //   RW10. (written at review, not run yet; expected) features/runner_entry.ts heard: drop the command-word branch before start: chat ("approve all" is queued as a goal).
 //   RW7. util/runner_work.ts runEnvOf: return env: restart (a deploy credential reaches a session and a check).
@@ -174,6 +176,67 @@ async function entry(w: { env: Record<string, string>; dir: string }): Promise<D
 }
 
 const legs: Record<string, () => Promise<void>> = {
+  // A runner key the owner trusted checks a receipt on the Hub; a claimed or revoked one never does. In process, on a store of its own.
+  async trust() {
+    const CP = join(ROOT, "packages/control-plane/src");
+    const { createPublicKey, generateKeyPairSync, sign } = await import("node:crypto");
+    const { pubkeysFromEnv, verifyRunIntegrity } = await import(join(CP, "server/integrity.ts"));
+    const { hubKeys } = await import(join(CP, "server/changes.ts"));
+    const { rebuildRun, runDetail, signerSay } = await import(join(CP, "server/runs.ts"));
+    const { events } = await import(join(CP, "db/schema.ts"));
+    const { openDb } = await import(join(CP, "db/migrate.ts"));
+    const { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+    const signer = generateKeyPairSync("ed25519").privateKey, pub = createPublicKey(signer);
+    const kid = kidOf(pub) as string, jwk = pub.export({ format: "jwk" }) as { kty: string; crv: string; x: string };
+    const extra = { kid, jwk, name: "box" };
+    const base = pubkeysFromEnv(), withKey = pubkeysFromEnv([extra]);
+    eq(pubkeysFromEnv([]).fingerprint, base.fingerprint, "no extra key, the same fingerprint");
+    eq([!!withKey(kid), withKey.fingerprint !== base.fingerprint, withKey.strict === base.strict], [true, true, true], "an extra key");
+    for (const bad of [{ ...extra, kid: "0".repeat(kid.length) }, { ...extra, jwk: { ...jwk, x: jwk.x.slice(1) } }, { ...extra, jwk: { ...jwk, d: jwk.x } }]) eq(pubkeysFromEnv([bad]).fingerprint, base.fingerprint, "a malformed extra key is skipped");
+
+    mkdirSync(join(T, "trust"), { recursive: true });
+    const { db } = openDb(join(T, "trust", "hub.db"));
+    db.$client.query("insert into runners (org_id, id, name, kind, key_kid, key_jwk, key_state, first_seen, last_heard_at) values ('', 'r1', 'box', 'runner', ?, ?, 'claimed', ?, ?)").run(kid, JSON.stringify(jwk), "2026-12-23T00:00:00.000Z", "2026-12-23T00:00:00.000Z");
+    const state = (s: string): void => { db.$client.query("update runners set key_state = ? where id = 'r1'").run(s); };
+    for (const s of ["claimed", "revoked"]) {
+      state(s);
+      eq([!!hubKeys(db)(kid), hubKeys(db).fingerprint], [false, base.fingerprint], `a ${s} key is not used`);
+    }
+    state("trusted");
+    eq(!!hubKeys(db)(kid), true, "a trusted key is used");
+
+    type Line = { v: 1; seq: number; ts: string; run: string; type: string; stage: null; data: Record<string, unknown> };
+    const sha = (x: string): string => createHash("sha256").update(x).digest("hex");
+    const steps: [string, Record<string, unknown>][] = [["run.started", { origin_repo: "acme/api" }], ["receipt.sealed", { verdict: "VERIFIED", signed: true, kid, receipt_sha256: "a".repeat(64) }], ["log.sealed", {}], ["run.completed", { verdict: "VERIFIED" }], ["log.sealed", {}]];
+    const log = steps.reduce<Line[]>((all, [type, data]) => {
+      const sum = sha(all.map((e) => `${JSON.stringify(e)}\n`).join(""));
+      const d = type === "log.sealed" ? { kid, events_sha256: sum, tampered: false, sig: sign(null, Buffer.from(`${sum}:false`), signer).toString("base64url") } : data;
+      return [...all, { v: 1, seq: all.length, ts: "2026-12-23T00:00:00.000Z", run: "rt1", type, stage: null, data: d }];
+    }, []);
+    const judge = (evs: Line[], k: unknown): string => {
+      const r = verifyRunIntegrity(evs, { pubkeyFor: k });
+      return r.tampered ? "tampered" : `${r.attested ? "attested" : "unattested"}${r.sig_checked ? ", signature checked" : ""}`;
+    };
+    eq([judge(log, base), judge(log, hubKeys(db))], ["attested", "attested, signature checked"], "without and with the trusted key");
+    const edited = log.map((e, i) => (i === 0 ? { ...e, data: { origin_repo: "acme/other" } } : e));
+    eq(judge(edited, hubKeys(db)), "tampered", "an edited line");
+    // plant: signerOf without its look at the checked signature
+    const said = (source: string, evs: Line[]): string | undefined => {
+      for (const e of evs) db.insert(events).values({ sourceId: source, runId: e.run, seq: e.seq, ts: e.ts, type: e.type, stage: e.stage, data: e.data, lineSha256: sha(JSON.stringify(e)), receivedAt: e.ts }).run();
+      rebuildRun(db, source, "rt1");
+      return runDetail(db, source, "rt1").receipt.signer_say;
+    };
+    eq([said("good", log), said("forged", edited)], ["Sealed on the runner box, whose key this Hub trusts.", undefined], "a log that only claims the trusted key names no runner");
+    state("revoked");
+    eq(judge(log, hubKeys(db)), "attested", "revoked reads as without the key");
+
+    const row = (s: "claimed" | "trusted" | "revoked") => [{ id: "r1", name: "box", kid, jwk, state: s, state_at: null }];
+    eq([signerSay(kid, row("trusted")), signerSay(kid, row("revoked")), signerSay(kid, row("claimed"))], ["Sealed on the runner box, whose key this Hub trusts.", "Sealed on the runner box, whose key was revoked.", "Sealed with a key this Hub does not know, so the Hub could not check it."], "a runner's key");
+    const { loadSigningKey } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+    loadSigningKey(true);
+    eq(signerSay(kidOf(createPublicKey(loadSigningKey(false)!)), []), "Sealed with this Hub's own key.", "the Hub's own key");
+    db.$client.close();
+  },
   // A marked run's pictures and record go to the Hub after its events, pictures first, then its log, app proof and receipt. A changed picture is not
   // sent, a refused log keeps the receipt back, and a Hub without the route (404) leaves no mark.
   async seen() {

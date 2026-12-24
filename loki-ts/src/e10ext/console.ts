@@ -4,6 +4,7 @@
 // on a TTY (LOKI_CONSOLE=0 keeps the one-line status); pipes and CI keep LiveLine's plain lines. ASCII only, colors off under NO_COLOR.
 // (New file: liveline.ts owns the one-line status and the candidate diff; a multi-line panel with keys is a different surface.)
 import { decisionLine } from "../engine10/fix_in_run.ts";
+import { Waits } from "./liveline.ts";
 import { formatDuration, spendSoFar, spentWords } from "../engine10/output.ts";
 import { labelOf } from "../engine10/hold_labels.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
@@ -61,6 +62,7 @@ export class LiveConsole {
   private readonly stage = new Map<string, { state: StageState; at: number; s?: number }>();
   private lines: { text: string; state: LineState; checks: number; why?: string; disputed?: boolean }[] = []; private questioned = new Set<number>(); /* REVIEW-CONVERGE: acceptance lines the run put to the person as a question (review.early question_lines) */ private lineSource = "the issue's own lines";
   private readonly seen: EventEnvelope[] = []; private readonly recent: string[] = [];
+  private readonly waits = new Waits();
   private diff = ""; private proof = ""; private tests = { pass: 0, fail: 0 }; private outcome = ""; private pr = "";
   private out: (s: string) => void; private unhook: (() => void)[] = []; private midLine = false;
   constructor(private o: ConsoleOpts) { this.t0 = (o.now ?? Date.now)(); this.out = o.write ?? ((x) => { process.stdout.write(x); }); if (o.hookStd !== false) this.hook(); this.keys(); }
@@ -161,6 +163,7 @@ export class LiveConsole {
 
   onEvent(e: Ev): void {
     if (this.closed) return;
+    this.waits.onEvent(e);
     const d = e.data ?? {};
     if (e.type === "run.started" || e.type === "run.resumed") { const ref = d["issue_ref"] ?? d["task_title"]; if (typeof ref === "string" && ref) this.title = ref; if (typeof d["model"] === "string") this.model = String(d["model"]); }
     const cp = d["control_plane_url"]; if (typeof cp === "string" && cp) this.url = cp;
@@ -221,7 +224,7 @@ export class LiveConsole {
     });
     const met = this.lines.filter((l) => l.state === "met").length, recent = this.details && !final ? this.recent.slice(-8).map((x) => this.c("2", `  ${this.safe(x, w - 2)}`)) : [];
     const cur = [...this.stage.entries()].reverse().find(([, v]) => v.state === "running")?.[0], low: string[] = [];
-    if (!final && cur) low.push(`${this.c("1", "Now:")} ${this.safe(`${NOW[cur] ?? cur}${cur === "implement" && this.diff ? ` (${this.diff})` : ""}${cur === "verify" && this.tests.pass + this.tests.fail ? ` (${this.tests.pass} passed, ${this.tests.fail} failed so far)` : ""}`, w - 6)}`);
+    if (!final && cur) low.push(`${this.c("1", "Now:")} ${this.safe(`${this.waits.words(cur) ?? NOW[cur] ?? cur}${cur === "implement" && this.diff ? ` (${this.diff})` : ""}${cur === "verify" && this.tests.pass + this.tests.fail ? ` (${this.tests.pass} passed, ${this.tests.fail} failed so far)` : ""}`, w - 6)}`);
     if (!final && this.dashFail !== null) { // one line; the reason gives way (first its "(see ...)" part, then its tail, then all of it) so the command to run is never cut
       const head = "could not start the dashboard", tail = "; run `loki control serve`", room = w - head.length - 2 - tail.length, why = this.dashFail.length > room ? this.dashFail.replace(/ \(see [^)]*\)$/, "") : this.dashFail;
       low.push(room >= 12 ? `${head}: ${this.safe(why, room)}${tail}` : head.length + tail.length <= w ? `${head}${tail}` : "run `loki control serve`");

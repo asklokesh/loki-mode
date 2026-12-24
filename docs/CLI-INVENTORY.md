@@ -11,7 +11,7 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 - FOLD: 42
 - REMOVED: 51
 - Total rows: 159
-- Registry paths (commands and nested subcommands): 382
+- Registry paths (commands and nested subcommands): 384
 
 ## Commands
 
@@ -30,8 +30,8 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | ask | loki-ts/src/cli.ts | HIDE | code only | Reads the same knowledge sources as the first implement brief; the visible command list stays at 11 |  |
 | wide | loki-ts/src/cli.ts | HIDE | code only | Reads the knowledge layer of this machine; the visible command list stays at 11 |  |
 | rollback | loki-ts/src/cli.ts | FOLD | code only | Checkpoint restore is engine-neutral | loki undo <run> |
-| backup | autonomy/loki | REMOVED |  | Removed | loki control backup <file> |
-| restore | autonomy/loki | REMOVED |  | Removed | loki control restore <file> |
+| backup | autonomy/loki | REMOVED |  | Removed | Use: loki control backup <file> |
+| restore | autonomy/loki | REMOVED |  | Removed | Use: loki control restore <file> |
 | receipt | bun route, bash fallthrough | KEEP | code only | The Evidence Receipt |  |
 | proof | bun route, bash fallthrough | KEEP | code only | Alias of receipt |  |
 | wiki | bun route, bash fallthrough | FOLD | code only | Bun-native knowledge feature | loki chat |
