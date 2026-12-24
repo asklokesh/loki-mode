@@ -34,7 +34,7 @@ export function hasFrontFlag(args: readonly string[]): boolean {
 }
 
 const VALUE_FLAGS = new Set(["--provider", "--brief", "--budget", "--cost", "--prd", "--issue", "--isolation", "--compliance", "--max-duration", "--max-time", "--log-level", "--bmad-project", "--openspec", "--mirofish-rounds", "--mirofish-timeout", "--output", "--config", "--vars", "--env-file", "--remote", "--attempts", "--mirofish-docker"]);
-const BOOL_FLAGS = new Set(["--parallel", "--allow-haiku", "--haiku", "--regen-prd", "--regenerate-prd", "--regen", "--fresh-prd", "--bg", "--background", "--simple", "--complex", "--github", "--no-dashboard", "--api", "--sandbox", "--skip-memory", "--yes", "-y", "--quiet", "--mirofish-bg", "--no-mirofish", "--no-plan", "--fast", "--repo-fast", "--full", "--repo-full", "--dry-run", "--no-start", "--worktree", "-w", "--pr", "--prepare-pr", "--ship", "--detach", "-d", "--help", "-h", "--resume", "--"]);
+const BOOL_FLAGS = new Set(["--parallel", "--allow-haiku", "--regen-prd", "--regenerate-prd", "--regen", "--fresh-prd", "--bg", "--background", "--simple", "--complex", "--github", "--no-dashboard", "--api", "--sandbox", "--skip-memory", "--yes", "-y", "--quiet", "--mirofish-bg", "--no-mirofish", "--no-plan", "--fast", "--repo-fast", "--full", "--repo-full", "--dry-run", "--no-start", "--worktree", "-w", "--pr", "--prepare-pr", "--ship", "--detach", "-d", "--help", "-h", "--resume", "--"]);
 
 const fail = (msg: string, code = 2): { error: string; code: number } => ({ error: `${RED}${msg}${NC}\n`, code });
 

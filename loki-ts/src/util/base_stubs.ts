@@ -1,7 +1,7 @@
 // STUBS OF THE ADDED NAMES (#890). A test that calls a name the change adds fails on the base commit because the name is not there, whatever the test checks.
 // To learn whether it checks behavior, the base commit is given a stand-in for each added name: one that exists, can be called, and returns a value that is
 // equal to nothing (Go: the zero values of its results). A test that then fails on an assertion asks something of the code; one that passes, or fails for another reason, only shows that a name
-// is new. New file: no other module makes stand-ins for code (features/exec_spec.ts and util/wall_cases.ts write tests, never code). No I/O.
+// is new. New file: no other module makes stand-ins for code (util/wall_cases.ts writes tests, never code). No I/O.
 import { codeText } from "./check_result.ts";
 import { symbolSpans } from "./context_pack.ts";
 

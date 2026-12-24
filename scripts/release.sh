@@ -614,7 +614,7 @@ release_rebuild_dist() {
         if ! ( cd "$ROOT_DIR/loki-ts" && bun run build ); then
             release_bump_only_fail "loki-ts build failed"
         fi
-        if [ -f "$dist_file" ] && grep -q "$new" "$dist_file"; then
+        if [ -f "$dist_file" ] && grep -rqF --include='*.js' "\"$new\"" "$ROOT_DIR/loki-ts/dist"; then
             if ! release_dist_maps_clean; then
                 release_bump_only_fail "loki-ts/dist source maps contain absolute or repo-escaping paths (is loki-ts/node_modules a symlink to another checkout?)"
             fi

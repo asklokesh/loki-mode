@@ -149,7 +149,6 @@ const startFlags: FlagSpec[] = [
   { ...bool("--hub", "Experimental. With --program: every part runs on a Hub worker (loki queue work) instead of this machine; this machine still merges, re-checks and labels the parts, and counts a part only under a key loki.yaml lists or the Hub owner trusts (loki control runners). Refused at start when no Hub work queue answers or the checkout has no origin a worker can fetch"), evidence: codeOnly("fleet lane 5 (#828): legs RP1 to RP9 on an in-process Hub, a local bare origin and stand-in workers with stub runs; no real-engine or cross-machine run measured") },
   { ...bool("--split", "Build a text task the intake judge reads as several independent deliverables as ordered parts, each with its own promise lines, verify and receipt (also LOKI_TEXT_SPLIT=1; off by default)"), evidence: codeOnly("#815: written with legs on an injected judge and split; no real split run measured, and the one measured issue split did worse than the whole run") },
   str("--budget", "<usd>", "Cost budget limit in USD"),
-  { name: "--cost", type: "enum", values: ["lean", "off"], desc: "Cost profile (also LOKI_COST_PROFILE)" },
 ];
 
 export const REGISTRY: readonly CmdSpec[] = [
@@ -980,9 +979,17 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_E10_COMMIT_HOOK_BYPASS", type: "bool", unset: "off: a commit hook that refuses is obeyed", desc: "Set to 1 to commit past a hook that refuses Loki's commit.", group: "safety" },
   { name: "LOKI_E10_CAP_S", config: "budgets.run_cap_s", flag: "--max-duration", type: "int", unset: "no cap", desc: "A run time cap in seconds.", group: "spend" },
   { name: "LOKI_RUN_DEADLINE_S", flag: "--max-time", type: "int", unset: "no limit", desc: "An outer wall-clock limit in seconds that the run finishes inside, sealing what is done with a draft pull request.", group: "spend" },
-  { name: "LOKI_COST_PROFILE", flag: "--cost", type: "enum", values: ["lean", "off"], unset: "off", desc: "lean is the opt-in cost profile; off is the default.", group: "spend" },
   { name: "LOKI_PLAN_WAIT", type: "string", unset: "0: the build starts at once; 10m for a long goal started from the Hub or by a queue worker", desc: "How long a long goal shows its plan and waits for your changes when nobody is at a terminal: a time such as 30s, 10m or 2h, or go to hold it until you say go.", group: "run" },
-  { name: "LOKI_ROUTER", type: "string", unset: "off: the build uses Sonnet", desc: "Set to auto to start the build on Haiku and move up to Sonnet, then Opus, when work stalls (--haiku and --cost lean set it). A value you set wins over those flags.", group: "spend" },
+  { name: "LOKI_PR_AUTHOR", type: "string", unset: "me, or pr.author in loki.yaml", desc: "Who opens the pull request: me or bot.", group: "run" },
+  { name: "LOKI_PR_FOOTER", type: "string", unset: "on", desc: "Set to 0 to leave the Built with Loki Mode line out of the pull request.", group: "run" },
+  { name: "LOKI_PR_PUSH_TIMEOUT_MS", type: "string", unset: "50000", desc: "How long one push or pull request call may take, in milliseconds.", group: "run" },
+  { name: "LOKI_E10_ISSUE_CAP_FACTOR", type: "string", unset: "1.5", desc: "How much more time a whole-issue run gets than its plan sizes, from 1 to 4.", group: "run" },
+  { name: "LOKI_E10_ISSUE_MIN_CAP_S", type: "string", unset: "2400", desc: "The least time a whole-issue run is sized to, in seconds; 0 turns the floor off.", group: "run" },
+  { name: "LOKI_UNIT_USD_PER_MTOK", type: "string", unset: "15", desc: "The price per million tokens that turns a unit spec's token cap into a spend line.", group: "spend" },
+  { name: "LOKI_E10_HYGIENE_BOX_MS", type: "string", unset: "20000", desc: "How long the review waits for git to say which added files are ignored, in milliseconds.", group: "run" },
+  { name: "LOKI_E10_REVIEW_BOX_S", type: "string", unset: "no limit", desc: "How long one review may take, in seconds.", group: "run" },
+  { name: "LOKI_STATUS_PROBE_TIMEOUT_MS", type: "string", unset: "10000", desc: "How long loki status waits for the health address of a deploy, in milliseconds.", group: "run" },
+  { name: "LOKI_ISSUES_GH_TIMEOUT_MS", type: "string", unset: "120000", desc: "How long one gh call of an issues run may take, in milliseconds.", group: "run" },
   { name: "LOKI_MODEL_ROUTE", type: "string", unset: "the Claude models", desc: "Route the Claude harness to another model: kind is openrouter, ollama, lmstudio, llamacpp, vllm or custom.", group: "models" },
   { name: "LOKI_MODEL_BASE_URL", type: "string", unset: "none", desc: "The base URL a custom route needs.", group: "models" },
   { name: "LOKI_MODEL_OVERRIDE", type: "string", unset: "the provider's own choice", desc: "Use this model for every session. A route such as ollama/qwen3-coder works too.", group: "models" },

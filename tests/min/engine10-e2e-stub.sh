@@ -600,7 +600,7 @@ DROWS="$(sed -E 's/:.*//' <<< "$DSUM" | tr '\n' ' ')"
 [ "$DHEAD" -ge 1 ] && [ "$DHEAD" -le 3 ] && [ "$DROWS" = "Outcome Done Left Who Next Cost Details " ] && grep -Eq '^Left: +nothing$' <<< "$DSUM" && grep -Eq '^Done: +the one thing asked for is proven$' <<< "$DSUM" && ok "D48: a done run starts with $DHEAD lines and ends with the label, the four lines, the cost and where the rest is" || { bad "D48: start lines $DHEAD, end rows '$DROWS'"; printf '%s\n' "$DSUM" | sed 's/^/    | /'; }
 grep -Eq '^Next: +Look at the change, then merge it: git merge loki/e10-' <<< "$DSUM" && ok "D48: with no pull request the one next step is the merge command of the run's branch" || bad "D48: Next reads '$(grep '^Next:' <<< "$DSUM")'"
 [ -n "$RUNDIR" ] && [ "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["label"], r["ended"], len(r["left"]), r["who"])' "$RUNDIR/result.json" 2>/dev/null)" = "VERIFIED finished 0 you" ] && ok "D48: the result is stored beside the receipt once the run ends" || bad "D48: result.json reads '$(tr -d '\n' < "$RUNDIR/result.json" 2>&1 | cut -c1-200)'"
-# BARE-SESSION T6 (D8): a default run (LOKI_SESSION unset) carries no session_mode on run.started and prints no Build line, so the D48 header above is unchanged.
+# DEFAULT HEADER: a default run carries no session_mode on run.started and prints no Build line, so the D48 header above is unchanged.
 started_mode() { python3 -I -c 'import json, sys
 ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip().startswith("{")]
 d = next((e["data"] for e in ev if e["type"] == "run.started"), None)
@@ -5591,15 +5591,11 @@ console.log(out.join("|"));' "$ROOT" "$l353_d" 2>&1)"
 case "$L353" in "no run branch was created|the run branch loki/"*" holds no change and the working tree has no changes, so no work was kept|the run branch loki/"*" holds no change; the working tree has uncommitted changes: a.txt, new.ts|old work is kept on loki/"*) ok "#353 kept work: an empty branch and a claim-commit-only branch list the changed paths, a branch with a change is named ($L353)" ;; *) bad "#353 kept work gave '$L353'" ;; esac
 # ---- #353 KEPT WORK end ----
 
-# ---- #756 ROUTE --session: the shell route refuses a missing, empty, flag-shaped or repeated --session value as commands/start.ts does, and never takes the
-# next flag as the mode. Plant: put back `--session) session_mode="$val"; continue ;;` in autonomy/route.sh and no --session refusal is printed.
+# ---- #756 ROUTE --session: a missing, empty, flag-shaped or repeated --session value starts nothing, with the removed-setting sentence. Plant: drop the
+# `--session)` line from autonomy/route.sh and no refusal is printed.
 L756="$(bash -c '. "$1/autonomy/route.sh"; for c in "--session" "--session=" "--session --no-pr" "--session bare --session full"; do read -ra a <<< "$c"; loki_route_resolve start "do a thing" "${a[@]}" 2>/dev/null; printf "%s|" "$R_ERR"; done' _ "$ROOT")"
-case "$L756" in "loki: --session needs a value, got nothing "*"|loki: --session needs a value, got an empty value "*"|loki: --session needs a value, got '--no-pr' "*"|loki: --session was given more than once; pass it a single time|") ok "#756 route --session: missing, empty, flag-shaped and repeated values are refused with the start.ts wording" ;; *) bad "#756 route --session gave '$L756'" ;; esac
-# The bare boundary keeps the issue rule's local bind and own-database sentences, and the guard sentence no longer reads as the guard's full list.
-# Plant: drop OWN_DB_SENTENCE from BARE_BOUNDARY in e10ext/context.ts.
-L756B="$(bun --no-env-file --config=/dev/null -e 'const cx = await import(process.argv[1] + "/loki-ts/src/e10ext/context.ts");
-console.log([cx.BARE_BOUNDARY.includes(cx.BIND_LOCAL_SENTENCE), cx.BARE_BOUNDARY.includes(cx.OWN_DB_SENTENCE), cx.ISSUE_RULE_LINE.includes(cx.BIND_LOCAL_SENTENCE) && cx.ISSUE_RULE_LINE.endsWith(cx.OWN_DB_SENTENCE), cx.OWN_DB_SENTENCE.includes("never apply migrations"), cx.GUARD_BODY_SENTENCE.includes("refuses some command shapes")].join(","));' "$ROOT" 2>&1)"
-[ "$L756B" = "true,true,true,true,true" ] && ok "#756 bare boundary: the bare brief keeps the local bind and own-database sentences of the issue rule, and the guard sentence says its list is not complete" || bad "#756 bare boundary gave '$L756B'"
+S756="Every build session is the full one."
+[ "$L756" = "loki: --session was removed. $S756|loki: --session was removed. $S756|loki: --session --no-pr was removed. $S756|loki: --session bare was removed. $S756|" ] && ok "#756 route --session: missing, empty, flag-shaped and repeated values are refused with the removed-setting sentence" || bad "#756 route --session gave '$L756'"
 # ---- #756 ROUTE --session end ----
 
 # ---- BIG-SPEC begin: a spec of any size runs on the default engine (written 2026-12-11, not yet run in this suite) ----

@@ -30,7 +30,6 @@ const NO_SPAN: Record<string, string> = {
   "loki-ts/src/runner/providers.ts roundTripArgv": "the fixed sentence of loki doctor's provider check: one word each way, no run",
   "loki-ts/src/runner/stop_checks.ts createStopChecksHook": OUTSIDE_RUN,
   "loki-ts/src/runner/compact_card.ts createCompactCardHook": OUTSIDE_RUN,
-  "loki-ts/src/runner/sdk_stream_parser.ts createTurnMeter": OUTSIDE_RUN,
   "packages/control-plane/src/ask/invoke.ts buildInvocation": "the Hub's ask: a question a person put to a model from the Hub, no run",
 };
 

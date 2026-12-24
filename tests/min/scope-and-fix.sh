@@ -161,8 +161,6 @@
 #  61. check_result.ts stallSignature: bucket a full-suite group by log2 of its id count again (the disjoint, 100-to-70 and zero-vs-one id legs read true).
 #  62. check_result.ts stallSame: drop the count tolerance test (the near-equal truncated legs read false) or widen it to 50 percent (the 100-to-70 leg reads true).
 #  63. machine.ts: compare sigs with === again instead of stallSame (the machine.ts stallSame grep leg reads bad).
-# 225. implement.ts: drop the recoverTournamentUndo call at stage start (the kill leg leaves the half-written file).
-# 226. implement.ts: run the tournament gate before restoreReadOnly again (the gate-order leg fails).
 #  64. assert_delta.ts reportedValues: drop the WANTED_BEFORE skip (the "should return" value reads as a symptom; the finder unit legs fail).
 #  65. seal.ts failThenPass: drop the rewritten-file exclusion (the lone rewritten pinned assertion reads VERIFIED).
 #  67. seal.ts pinDropped: key on the file only again (the F1 unit leg fails); drop the pinLift gate (the F2 unit leg fails); drop CALLED_RIGHT in assert_delta.ts (the called-right unit leg fails).
@@ -755,7 +753,8 @@ nd_run $'{"next":"send_back","reason":"a small mistake"}\n{"next":"change_model"
 nd_check "what next ND8 no stronger model: the run stops instead of trying the same again" "send_back/model change_model/model" "" "STALLED"
 has "what next ND8: the result says a stronger model is not allowed and which one stalled" "$(rnp)" "no stronger model is allowed: sonnet, the last one allowed, made no progress"
 has "what next ND8: the advice is to allow one, not to run it again" "$OUT" "Allow a stronger model and start it again, or finish the rest in the change yourself"
-nd_run "" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_ROUTER=auto LOKI_SESSION_MODEL=
+mkdir -p "$T/nd-policy"; printf 'model_policy:\n  claude:\n    build: [haiku, sonnet, opus]\n' > "$T/nd-policy/loki.yaml"
+SEED="$T/nd-policy" nd_run "" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_SESSION_MODEL=
 nd_check "what next ND9: a move that also stalls goes on to the next model, and stops after the last" "send_back/rule/fallback change_model/rule/fallback change_model/rule/fallback hold/rule/fallback" "haiku>sonnet sonnet>opus" "STALLED"
 [ "$(nd_receipt | tr ';' '\n' | grep -c ' to ')" = 2 ] && ok "what next ND9: the receipt lists both moves" || bad "what next ND9: receipt moves '$(nd_receipt)'"
 nd_run "" E2E_STUB_MODE=wrong E2E_STUB_FIX=fixit E2E_STUB_WALL=multiply
@@ -4608,7 +4607,7 @@ out.push(`${Object.keys(hedge).length},${Object.keys(real).join("")}`);
 const seen = [], done = (summary) => ({ exit: 0, markers: { done: true, specConflict: null, alreadyDone: null }, durationS: 1, killed: false, summary });
 const sctx = { provider: "stub", repoDir: d, baseSha: b, sessions: { run: async (o) => { seen.push(o.iterationId + ":" + o.brief.includes("Mirror (svc/mirror.py:1)") + ":" + o.brief.includes("is not a reason")); return done("SITE svc/mirror.py:1: unchanged - Mirror reads its key through Router, so it already gets the fix\nLOKI_DONE"); } } };
 const opts = { stage: "implement", brief: "b", tier: "development", iterationId: "it", limitS: 600, signal: new AbortController().signal };
-const a = await cr.resumeForNamedSites(sctx, opts, done("LOKI_DONE"), task, {});
+const a = await cr.resumeForNamedSites(sctx, opts, done("LOKI_DONE"), task);
 out.push(`${seen.join(",")}|${a.record?.resumed}|${Object.keys(a.record?.reasons ?? {}).join("")}`);
 const seal = (impl) => cr.namedUnchangedOf(d, b, impl).map((s) => `${s.symbol}:${s.why === null ? "open" : "why"}`).join(",") || "none";
 out.push([seal({ named_sites: a.record }), seal({ named_sites: { ...a.record, reasons: {} } }), seal({ named_sites: a.record, attempts: { winner: "x1", winner_site_lines: [] } }), seal({ named_sites: { ...a.record, reasons: {} }, attempts: { winner: "x1", winner_site_lines: ["SITE svc/mirror.py:1: unchanged - Mirror reads its key through Router, so it already gets the fix"] } }), seal({})].join(";"));
@@ -4863,7 +4862,7 @@ const body = JSON.parse(JSON.stringify({ ...old, verification: {}, receipt_sha25
 res("cut: a receipt of an older run with the four keys still passes its hash check", seal.receiptSha256(body) === body.receipt_sha256);
 res("cut: a stored comparison line of an older run still holds", seal.openDecisionNotes({ implement: { no_regression: { receipt: ["NOT PROVEN: x"] } } }).join().includes("x"));
 process.env.LOKI_E10_NAMED_SITES = "0";
-res("cut: LOKI_E10_NAMED_SITES=0 is ignored", cr.coverageFoldLines().includes(cr.NAMED_SITE_LINE) && cr.namedUnchangedOf(dir, "HEAD", undefined).length === 0 && cr.namedSitesEnabled(process.env));
+res("cut: LOKI_E10_NAMED_SITES=0 is ignored", cr.coverageFoldLines().includes(cr.NAMED_SITE_LINE) && cr.namedUnchangedOf(dir, "HEAD", undefined).length === 0);
 TS
 out="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" T="$T" timeout 120 bun "$T/cut-routes.ts" 2>&1)"
 while IFS= read -r line; do
@@ -4946,7 +4945,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 const root = process.argv[2]!;
-for (const k of ["CARGO_MERGED_DOCTEST", "AVA_TARGETED", "PYTEST_PRETTY", "SOURCE_SITES", "PLAN_HINTS", "UNCAUSED_NO_FIX", "UV_REQUIRED", "BASE_CRASH_ENV", "NO_TEST_FALLBACK"]) process.env[`LOKI_E10_${k}`] = "1"; // 11.141.0: these ship off (A3.2); the unit tests them opted in
+for (const k of ["CARGO_MERGED_DOCTEST", "AVA_TARGETED", "PYTEST_PRETTY", "PLAN_HINTS", "UNCAUSED_NO_FIX", "UV_REQUIRED", "BASE_CRASH_ENV", "NO_TEST_FALLBACK"]) process.env[`LOKI_E10_${k}`] = "1"; // 11.141.0: these ship off (A3.2); the unit tests them opted in
 const cr = await import(root + "/loki-ts/src/util/check_result.ts");
 const tm = await import(root + "/loki-ts/src/engine10/testmap.ts");
 const ps = await import(root + "/loki-ts/src/project_model/package_suite.ts");
@@ -5049,10 +5048,10 @@ process.env.LOKI_E10_PYTEST_PRETTY = "0"; res("PRETTY =0 reads the block as unme
 }
 // 11.141.0 (GOALS A3.2): every mechanism with no bench measurement ships OFF: its accessor reads false with nothing set and true with =1.
 { const sr = await import(root + "/loki-ts/src/features/self_review.ts"), cf = await import(root + "/loki-ts/src/e10ext/commit_filter.ts"), mc = await import(root + "/loki-ts/src/engine10/machine.ts"), wk = await import(root + "/loki-ts/src/util/wall_knobs.ts");
-  const acc: [string, (e: NodeJS.ProcessEnv) => boolean][] = [["SR_COVERAGE", sr.srCoverageOn], ["DOC_ENUM", sr.docEnumOn], ["WALL_CASES", sr.wallCasesOn], ["REGEN_DROP", cf.regenDropOn], ["DIFF_NEED", cf.diffNeedOn], ["DOC_UPDATE_RULE", cx.docUpdateRuleOn], ["PLAN_HINTS", cx.planHintsOn], ["CARGO_MERGED_DOCTEST", cr.cargoMergedDoctestOn], ["AVA_TARGETED", cr.avaTargetedOn], ["PYTEST_PRETTY", cr.pytestPrettyOn], ["NO_TEST_FALLBACK", vf.noTestFallbackOn], ["BASE_CRASH_ENV", vf.baseCrashEnvOn], ["UNCAUSED_NO_FIX", vf.uncausedOn], ["UV_REQUIRED", inst.uvRequiredOn], ["SOURCE_SITES", es.sourceSitesOn], ["HAIKU_INDEP_FIX", mc.haikuIndepFixOn], ["WALL_ON_LEAN", wk.wallOnLeanOn], ["CASCADE_V0", wk.cascadeV0On]];
-  const offStill = new Set(["WALL_ON_LEAN", "CASCADE_V0"]); // 11.141.3: the 16 measured knobs are on by default; these two stay off
+  const acc: [string, (e: NodeJS.ProcessEnv) => boolean][] = [["SR_COVERAGE", sr.srCoverageOn], ["DOC_ENUM", sr.docEnumOn], ["WALL_CASES", sr.wallCasesOn], ["REGEN_DROP", cf.regenDropOn], ["DIFF_NEED", cf.diffNeedOn], ["DOC_UPDATE_RULE", cx.docUpdateRuleOn], ["PLAN_HINTS", cx.planHintsOn], ["CARGO_MERGED_DOCTEST", cr.cargoMergedDoctestOn], ["AVA_TARGETED", cr.avaTargetedOn], ["PYTEST_PRETTY", cr.pytestPrettyOn], ["NO_TEST_FALLBACK", vf.noTestFallbackOn], ["BASE_CRASH_ENV", vf.baseCrashEnvOn], ["UNCAUSED_NO_FIX", vf.uncausedOn], ["UV_REQUIRED", inst.uvRequiredOn], ["HAIKU_INDEP_FIX", mc.haikuIndepFixOn], ["WALL_ON_LEAN", wk.wallOnLeanOn], ["CASCADE_V0", wk.cascadeV0On]];
+  const offStill = new Set(["WALL_ON_LEAN", "CASCADE_V0"]); // 11.141.3: the 15 measured knobs are on by default; these two stay off
   const wrong = acc.filter(([k, f]) => offStill.has(k) ? (f({}) !== false || f({ [`LOKI_E10_${k}`]: "1" }) !== true) : (f({}) !== true || f({ [`LOKI_E10_${k}`]: "0" }) !== false)).map(([k]) => k);
-  res(`DEFAULTS the 16 measured knobs read on with nothing set and off with =0; WALL_ON_LEAN and CASCADE_V0 stay off${wrong.length ? `; wrong: ${wrong.join(",")}` : ""}`, wrong.length === 0 && acc.length === 18);
+  res(`DEFAULTS the 15 measured knobs read on with nothing set and off with =0; WALL_ON_LEAN and CASCADE_V0 stay off${wrong.length ? `; wrong: ${wrong.join(",")}` : ""}`, wrong.length === 0 && acc.length === 17);
   res("DEFAULTS with nothing set, briefs carry the doc-update rules, and an ava package maps its test", cx.fixedRules({}) === cx.FIXED_RULES && (() => { const a = mkdtempSync(join(tmpdir(), "acc162o-")); try { mkdirSync(join(a, "test"), { recursive: true }); writeFileSync(join(a, "package.json"), JSON.stringify({ devDependencies: { ava: "6" } })); writeFileSync(join(a, "test/x.ts"), "x\n"); return tm.avaTargets(a, ["test/x.ts"], {}).length === 1 && tm.avaTargets(a, ["test/x.ts"], { LOKI_E10_AVA_TARGETED: "0" }).length === 0; } finally { rmSync(a, { recursive: true, force: true }); } })()); }
 res("PLAN-HINTS the plan and the relevant-file list are hints when on, the old wording when off", cx.planHintsOn() && /a hint, not the scope/.test(cx.PLAN_HINT_LEAD) && !cx.planHintsOn({ LOKI_E10_PLAN_HINTS: "0" }) && cx.planHintsOn({}));
 TS

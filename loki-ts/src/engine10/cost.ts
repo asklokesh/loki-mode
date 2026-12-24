@@ -42,7 +42,7 @@ export interface CostResult {
   source: string; // comma-joined result-cost file paths that were read
   missing: string[]; // iterations with no dollar figure: no file, a file with no total_cost_usd, or all-zero usage (see noUsage below)
 }
-/** R1-08: router telemetry is recorded only when the router flag is on (1/true/on, same as the router flag readers), so LOKI_ROUTER unset or 0  leaves the result-cost file and CostResult byte-identical to pre-router. Shared by the stream parser. */
+/** Advisor telemetry is recorded only when the advisor is asked for, so the result-cost file and CostResult hold no extra field without it. Shared by the stream parser. */
 export function routerTelemetryOn(env: Record<string, string | undefined> = process.env): boolean {
   return advisorOnlyEnabled(env); // #246: a parity run must show the advisor attached
 }

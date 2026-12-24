@@ -234,13 +234,9 @@ export interface SessionMarkers {
   done: boolean;
   alreadyDone: string | null; // evidence after LOKI_ALREADY_DONE:
   specConflict: string | null; // reason after LOKI_SPEC_CONFLICT:
-  /** ROUTER-1 R1-09: reason after LOKI_ESCALATE: (the advisor recommended a stronger executor). Present only with LOKI_ROUTER on and a match. */
-  escalate?: string | null;
   /** S1b FINISH-LINE (session.ts finishLineOf): the finish line of the session's final text, null when it has none; absent on a synthetic result (patch green). Read only by S1b. */
   finishLine?: "done" | "already_done" | "spec_conflict" | null;
 }
-/** ROUTER-1 R1-08/R1-09: optional per-session cost telemetry copied onto the cost event when the cost record carries it. */
-export const ROUTER_COST_FIELDS = ["requests_total", "requests_over_100k", "advisor_calls", "advisor_input_tokens", "advisor_output_tokens"] as const;
 export interface SessionRunOptions {
   role?: import("../util/claude_model.ts").Role; // ROLE-MODELS: the role this call belongs to when the stage alone does not say it (stageRole); "escalate" for a repeated-failure fix round
   pinSource?: "specific" | "policy" /* policy: opts.model is the model policy's own pick, exact */; roleModel?: string; // ROLE-MODELS: set by the session runner only: the role pin this call runs on
@@ -378,7 +374,7 @@ export interface Receipt {
   context?: import("../util/context_pack.ts").ContextCoverage; seal_accuracy?: string; // L022: brief coverage of the changed files. GAME10-03: signed line read from the measured wrong-pass results, absent when nothing was measured
   /** #932 to #934: the models the run was allowed to build with, the checker's own models and who chose them, and each move to a stronger model with its cost. */
   model_policy?: import("../runner/router/policy.ts").PolicyStatement;
-  named_unchanged?: { symbol: string; path: string; line: number; reason: string | null }[]; // R2 LOKI_E10_NAMED_SITES: each named site the diff left unchanged, with the run's reason (null: none given, which caps VERIFIED); omitted (hash unchanged) when none
+  named_unchanged?: { symbol: string; path: string; line: number; reason: string | null }[]; // R2: each named site the diff left unchanged, with the run's reason (null: none given, which caps VERIFIED); omitted (hash unchanged) when none
   pinned_test_updates?: import("../util/test_guard.ts").PinnedTestUpdate[]; // Z2 LOKI_E10_PINNED_TEST_UPDATE: each existing test updated to the issue's stated behavior; omitted (hash unchanged) when none
   env_card?: Record<string, unknown>; // Q1 ENV CARD (e10ext/env_card.ts): the services the repository needs and where they are on this machine; only when the card was built (issue runs on claude)
   prove?: Record<string, unknown>; // Q1 PROVE (stages/prove.ts proveReceiptBlock): asks, command, result on head and base, repair rounds; written only when the stage left a record (issue runs on claude)

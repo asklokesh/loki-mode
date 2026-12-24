@@ -52,9 +52,7 @@ export function planForBrief(raw: string, planPath: string, env: NodeJS.ProcessE
   return [`The plan has ${lines.length} lines, too many to repeat here; the first ${head.length} are below. Read the whole plan in ${planPath} before you change anything: every step in it is part of the work.`, ...head].join("\n");
 }
 
-/** A cheap-first run (LOKI_ROUTER): Opus plans a hard task for a smaller model, so the plan names places, decisions and the proving test. */
-export const HAND_OFF_INSTRUCTION = "A smaller model will implement your plan without re-deriving it. In those lines name the exact files and functions to change, the steps, the pitfalls (edge cases the task implies, behaviour that must not change) and the test to add or run that proves the fix.";
-export function buildPlanBrief(task: string, relevantFiles: string[], outputPath: string, scopePath: string = outputPath.replace(PLAN_OUTPUT_FILENAME, PLAN_SCOPE_FILE), handOff: boolean = false, intentCard: boolean = false, behaviorChange: boolean = false, riskDecl: boolean = false, assumptions: unknown = undefined, hasIssueLines: boolean = false): string {
+export function buildPlanBrief(task: string, relevantFiles: string[], outputPath: string, scopePath: string = outputPath.replace(PLAN_OUTPUT_FILENAME, PLAN_SCOPE_FILE), intentCard: boolean = false, behaviorChange: boolean = false, riskDecl: boolean = false, assumptions: unknown = undefined, hasIssueLines: boolean = false): string {
   return withStagePrefix([
     "You are the Loki 10 plan stage.",
     ...taskBlock(task),
@@ -64,7 +62,6 @@ export function buildPlanBrief(task: string, relevantFiles: string[], outputPath
       : "No relevant files were found by keyword overlap; use your own judgement.",
     defaultBudgetsOn() ? `Write a plan of at most ${MAX_PLAN_LINES} short lines, no other prose, to this exact file path: ${outputPath}` : `Write a plan of short lines, one step per line, every step the task needs and no other prose, to this exact file path: ${outputPath}`, // NO-LIMITS (#827)
     `Also write a JSON object {"files":["<repo-relative path>", ...]} naming every file your plan changes or creates, to this exact file path: ${scopePath}`,
-    ...(handOff ? [HAND_OFF_INSTRUCTION] : []),
     ...(intentCard ? [intentCardInstruction(hasIssueLines)] : []),
     ...(behaviorChange ? [behaviorChangeInstruction(scopePath)] : []),
     ...(riskDecl ? [`In the same JSON object (${scopePath}) also add "risky_hunks": up to 3 objects {"path":"<repo-relative path>","risk":<1 to 3, 3 highest>,"why":"<one short sentence>"} naming where a reviewer should look first.`] : []), // REVIEWER-BRIEF-V2
@@ -297,7 +294,7 @@ export const planStage: Stage = {
     { const known = [...new Set([...relevantFiles, ...(readUnderstand(ctx.runDir)?.files ?? [])])].slice(0, 200); if (known.length) process.env[GUIDANCE_PATHS_ENV] = JSON.stringify(known); } // RELEASE A: the plan session reads CLAUDE.md and AGENTS.md on the path to the files it is given and the understand call named (runner/providers.ts projectGuidanceRead)
     const session = await ctx.sessions.run({
       stage: "plan",
-      brief: buildPlanBrief(task, relevantFiles, outputPath, join(ctx.runDir, PLAN_SCOPE_FILE), false, cardOn, true, true, understoodAssumptions(prior.intake, und.data) ?? prior.intake?.assumptions, issueAcceptanceOf(prior.intake).length > 0) + preflightBriefBlock(prior.intake).map((b) => `\n\n${b}`).join(""),
+      brief: buildPlanBrief(task, relevantFiles, outputPath, join(ctx.runDir, PLAN_SCOPE_FILE), cardOn, true, true, understoodAssumptions(prior.intake, und.data) ?? prior.intake?.assumptions, issueAcceptanceOf(prior.intake).length > 0) + preflightBriefBlock(prior.intake).map((b) => `\n\n${b}`).join(""),
       tier: "fast",
       iterationId,
       limitS: planStage.limitS,

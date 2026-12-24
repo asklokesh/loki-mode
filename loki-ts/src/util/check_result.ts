@@ -2424,9 +2424,9 @@ export function jsAssertionFailure(out: string): boolean { const t = stripAnsi(o
  *  inside the block, which pytest reports as that error). cal300: 2 of the 25 merged fixes whose own test failed on the base were held on this reading alone. */
 export const proofDidNotRaiseOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PROOF_DID_NOT_RAISE"] ?? "").trim());
 export const pytestDidNotRaise = (kinds: string[]): boolean => kinds.some((k) => /^Failed: DID NOT RAISE\b/.test(k)) && kinds.every((k) => /^(?:assert\b|AssertionError\b|Failed: DID NOT RAISE\b)/.test(k));
-/** The one pytest red-by-assertion rule (assertionFailure per file, features/exec_spec.ts per case): at least one failure kind is an assertion and none is a missing-API error. */
+/** The one pytest red-by-assertion rule (assertionFailure per file): at least one failure kind is an assertion and none is a missing-API error. */
 export const pytestKindsAreAssertion = (kinds: string[]): boolean => kinds.some((k) => /^(?:assert\b|AssertionError\b)/.test(k)) && !kinds.some((k) => /^(?:Import|ModuleNotFound|Attribute|Name|UnboundLocal|Type|Syntax|Indentation)Error\b/.test(k));
-/** The one vitest red-by-assertion rule (assertionFailure per file, features/exec_spec.ts per case): every reported error is an AssertionError. */
+/** The one vitest red-by-assertion rule (assertionFailure per file): every reported error is an AssertionError. */
 export const vitestErrorsAreAssertion = (text: string): boolean => { const e = [...stripAnsi(text).matchAll(/^\s*((?:[A-Za-z]*Error))(?:\s*\[[^\]]*\])?:/gm)].map((m) => m[1]!); return e.length > 0 && e.every((k) => k === "AssertionError"); };
 /** PROOF-PER-CASE (LOKI_E10_PROOF_PER_CASE, default on, =0 opts out): the unit of a fail-then-pass proof is the failing test CASE, not the file. A red file counts as red by
  *  assertion when at least one failing case fails by assertion alone and every other failing case fails with the runtime's own absent-value error (a call or read of

@@ -1,6 +1,6 @@
 // LOKI_E10_OPUS_CONSULT (off by default under LOKI_E10_LEAN_CALLS, =1 turns it on): one tool-less strong-model consult at the points where a cheap run is most likely
-// to go wrong, plus the never-stop policy. New file: no existing module owns a strong-model advisory call (tournament.ts and
-// patch_protocol.ts own their own Haiku calls; this one reuses their call path and the child ledger).
+// to go wrong, plus the never-stop policy. New file: no existing module owns a strong-model advisory call (this one uses
+// the shared tool-less call path and the child ledger).
 //
 // Triggers, as many as LOKI_E10_CONSULT_MAX allows when set (no count by default; 1 with LOKI_E10_DEFAULT_BUDGETS=1), counted in <runDir>/opus-consult.json:
 //   stop        the run would end SPEC_CONFLICT (implement or a fix round)
@@ -54,9 +54,9 @@ export function readConsults(runDir: string): ConsultRecord[] {
 export const consultAvailable = (runDir: string, env: NodeJS.ProcessEnv = process.env): boolean => consultEnabled(env) && readConsults(runDir).length < consultMax(env);
 
 export type ConsultCall = (system: string, prompt: string, phase: string) => Promise<{ text: string | null; usd: number | null; outcome: string }>;
-/** The tool-less call: the CLI invoker (tests/min e2e stub, legacy installs) runs `claude -p` with no tools, priced by withChildLedger exactly like
- *  patch_protocol.ts patchCallFor; otherwise sdk_invoker toolLessCall (ledgered, run-cap aware). Opus 5.5 rejects disabled thinking, so "low". */
-export function consultCallFor(model: string, lokiDir: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = 180_000, opts: { maxTokens?: number; thinking?: "off" | "low"; role?: Role } = {}): ConsultCall { // opts: the ranked-remedy check (conflict_resume.ts) runs Haiku at 50 tokens with thinking off
+/** The tool-less call: the CLI invoker (tests/min e2e stub, legacy installs) runs `claude -p` with no tools, priced by withChildLedger;
+ *  otherwise sdk_invoker toolLessCall (ledgered, run-cap aware). Opus 5.5 rejects disabled thinking, so "low". */
+export function consultCallFor(model: string, lokiDir: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = 180_000, opts: { maxTokens?: number; thinking?: "off" | "low"; role?: Role } = {}): ConsultCall {
   if (env.LOKI_E10_INVOKER === "cli") return async (system, prompt, phase) => {
     noteRoleModel(opts.role ?? "advisor", model); // ROLE-MODELS: the receipt's models_by_role
     const r = await toolLessViaCli({ model, system, prompt, timeoutMs, ledger: { lokiDir, phase } });
@@ -135,7 +135,7 @@ export function consultNotes(runDir: string): string[] {
 // same question over the same evidence on an unchanged tree (HEAD and the working tree, .loki left out) is answered from judgments.jsonl with no new call, so a
 // long fix or closure loop does not pay twice for one question. Only a schema-checked model answer is reused; with no git tree nothing is. Dollars go to the child ledger (phase judge-<key>), so the run total counts them.
 // Both invokers judge by default. On the CLI invoker (LOKI_E10_INVOKER=cli) the call is consultCallFor's `claude -p` with no tools, no MCP, no hooks and a
-// bounded timeout, priced by withChildLedger like patch_protocol.ts; a failure or timeout is null and the rule decides. The hermetic suites (tests/min/lib.sh) run with the judges on; their stub claude answers every judge question with no usable answer, so the rule decides.
+// bounded timeout, priced by withChildLedger; a failure or timeout is null and the rule decides. The hermetic suites (tests/min/lib.sh) run with the judges on; their stub claude answers every judge question with no usable answer, so the rule decides.
 export const JUDGE_FILE = "judgments.jsonl";
 let judgeOverride: ConsultCall | null = null;
 /** TEST SEAM: replace the judge call. Production code must never call this. */

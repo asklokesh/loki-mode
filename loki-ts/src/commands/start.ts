@@ -44,7 +44,8 @@ export const REMOVED_SETTINGS: ReadonlyArray<{ name: string; now: string }> = [
   ...["--haiku", "--cost-first", "ROUTER", "ROUTER_EXECUTOR", "IMPLEMENT_HAIKU_FIRST"].map((name) => ({ name, now: PICK_MODEL })),
   ...["--cost", "COST_PROFILE"].map((name) => ({ name, now: SPEND_LINE })),
   ...["--session", "SESSION"].map((name) => ({ name, now: FULL_SESSION })),
-  ...["E10_PATCH", "E10_EXEC_SPEC", "E10_TOURNAMENT", "E10_NRD", "E10_RANKED_REMEDY", "E10_NAMED_SITES", "E10_TASK_MEMORY"].map((name) => ({ name, now: ROUTE_GONE })),
+  ...["E10_PATCH", "E10_EXEC_SPEC", "E10_TOURNAMENT", "E10_NRD", "E10_RANKED_REMEDY", "E10_TASK_MEMORY"].map((name) => ({ name, now: ROUTE_GONE })),
+  { name: "E10_NAMED_SITES", now: "A site the task names is always checked." },
 ];
 /** loki.yaml cost.profile went with --cost: the line for a repository that still sets it, or null. */
 export function removedYamlLine(dir: string): string | null {

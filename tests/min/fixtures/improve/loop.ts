@@ -19,7 +19,6 @@ const data = await import(src("metrics/improve_data.ts"));
 const { blameKey } = await import(src("metrics/blame.ts"));
 const { redactSecrets } = await import(src("util/redact.ts"));
 const { cardDir } = await import(src("e10ext/repomemory.ts"));
-const { repoHistoryFloor } = await import(src("runner/router/history.ts"));
 for (const k of ["LOKI_PR_LESSONS", "LOKI_WORKED_EXAMPLE", "LOKI_NO_PR_LESSONS", "LOKI_IMPROVE_LOOP", "LOKI_RUN_LESSONS", "LOKI_DIR", "LOKI_IMPROVE_MIN_OBSERVE", "LOKI_IMPROVE_MIN_TRIAL", "LOKI_IMPROVE_MAX_OPEN", "LOKI_IMPROVE_WINDOW", "LOKI_E10_STAGE"]) delete process.env[k];
 
 const out: string[] = [];
@@ -462,14 +461,13 @@ await leg("C6 a setup fact is advice only: counted and shown, never ready; promo
   ok(show.stdout.includes("advice about your setup"), "shown");
   eq(existsSync(card), cardBefore, "repo card folder");
 });
-await leg("C7 a route raise is advice only; promote exits 2; repoHistoryFloor is the same before and after", async () => {
-  const repo = newRepo("c7"), floor = JSON.stringify(repoHistoryFloor(repo));
+await leg("C7 a route raise is advice only; promote exits 2", async () => {
+  const repo = newRepo("c7");
   addRun(repo, { task: 1, cascade: true }); addRun(repo, { task: 2, cascade: true }); tick(); step(repo);
   const c = ledger(repo).candidates.find((x: { kind: string }) => x.kind === "route_raise");
   ok(c && c.advise_only && c.target === "claude-sonnet-5-5", `candidate: ${JSON.stringify(c)}`);
   const p = await cli(repo, ["promote", c.id]);
   eq(p.rc, 2, "promote"); ok(/advice only/.test(p.stderr), `reason: ${p.stderr}`);
-  eq(JSON.stringify(repoHistoryFloor(repo)), floor, "repoHistoryFloor");
 });
 
 // ---- C8 history

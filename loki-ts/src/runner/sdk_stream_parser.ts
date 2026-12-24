@@ -151,26 +151,6 @@ export interface ParserContext {
   /** BARE-SESSION meter: after every assistant message's usage is stored, the turn count of this session so far and that message's context size. */
   onTurn?: (turn: number, contextTokens: number) => void;
 }
-/** BARE-SESSION meter (D4): on unless LOKI_SESSION_METER=0. */
-export const meterOn = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_SESSION_METER"] !== "0";
-/** The one meter line: turn, elapsed time and context size. The turn count restarts with each resumed session child, so the line says "of this session". */
-export const meterLine = (turn: number, elapsedMs: number, contextTokens: number): string => {
-  const s = Math.max(0, Math.floor(elapsedMs / 1000));
-  return `[loki] turn ${turn} of this session, ${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s elapsed, context ${Math.round(contextTokens / 1000)}k tokens`;
-};
-/** BARE-SESSION meter: onTurn feeds consumeSdkStream's counters in; hook is an in-process PostToolUse callback that adds the meter line to the model's context
- *  (PostToolUseHookSpecificOutput.additionalContext) at most once per turn, and returns {} otherwise. It carries no cost: the loop has none before the result. */
-export function createTurnMeter(startMs: number, now: () => number = Date.now): { onTurn: (turn: number, contextTokens: number) => void; hook: (input?: unknown) => Promise<Record<string, unknown>> } {
-  let turn = 0, context = 0, said = 0;
-  return {
-    onTurn: (t, c) => { turn = t; context = c; },
-    hook: async () => {
-      if (turn === 0 || turn === said) return {};
-      said = turn;
-      return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: meterLine(turn, now() - startMs, context) } };
-    },
-  };
-}
 /** turns: assistant turns; newTokens: input + output + cache-write tokens summed over turns (cache reads are not counted); noEditByTurn: stop when no edit was made by that turn. */
 export interface StopRules { turns?: number; newTokens?: number; noEditByTurn?: number }
 export interface StopFired { rule: "turns" | "new_tokens" | "no_product_edit"; turn: number; new_tokens: number; limit: number }

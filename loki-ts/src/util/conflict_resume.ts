@@ -425,14 +425,13 @@ export const coverageResumeEnabled = (env = process.env): boolean => coverageMod
 export const COVERAGE_FOLD = "Before you finish, go over every site, symbol, example or case the task names and map each one to the hunk and the test that cover it. Fix any that is not covered, and add a test for any that has none.";
 export const COVERAGE_FOLD_CLAIM = COVERAGE_FOLD + " Before the last line, write one line per site in the current file: `SITE <path>:<line>: changed` or `SITE <path>:<line>: unchanged - <why>`.";
 /** The fixed lines a plan-skipped implement brief adds right after FOLD_PLAN_INSTRUCTION: one line in fold mode (the claim variant when LOKI_E10_CLAIM_CHECK is on), none otherwise. */
-export const coverageFoldLines = (env = process.env): string[] => coverageMode(env) === "fold" ? [claimCheckEnabled(env) ? COVERAGE_FOLD_CLAIM : COVERAGE_FOLD, ...(namedSitesEnabled(env) ? [NAMED_SITE_LINE] : [])] : [];
+export const coverageFoldLines = (env = process.env): string[] => coverageMode(env) === "fold" ? [claimCheckEnabled(env) ? COVERAGE_FOLD_CLAIM : COVERAGE_FOLD, NAMED_SITE_LINE] : [];
 
 // R2 named-site accountability, an extension of the coverage map above. Every symbol the task names (a site atom of
 // e10ext/scope.ts, resolved to its definition in the repo; a callee it was not named for is left out) is either changed by the diff (its file is) or written by the
 // model as `SITE <path>:<line>: unchanged - <why>` with a reason about the code. A hedge in the task ("may need", "might also") is not a reason. One "-ns" resume asks
 // for each unaccounted site; seal reads the final diff and caps VERIFIED at NOT PROVEN for any that is still unaccounted (receipt key named_unchanged). The failure it targets:
 // an issue said one more class "may need the same change", the run read the hedge as out of scope, and left the half a reviewer and the grading test both checked.
-export const namedSitesEnabled = (_env?: NodeJS.ProcessEnv): boolean => true;
 export const NAMED_SITE_LINE = "A site the task names stays in scope even where the task only says it may need the change: change it, or, before the last line, write `SITE <path>:<line>: unchanged - <why>` for it, where the reason is about the code (a hedge in the task is not a reason).";
 export interface NamedSite { symbol: string; path: string; line: number; instead_of?: string /* SRC-SITES fire marker */ }
 /** The named sites: the task's site atoms that resolve to a definition in the repo (resolveSites' one-hop callees are not named, so they are dropped). */
@@ -461,8 +460,7 @@ export function namedUnchanged(repoDir: string, baseSha: string, sites: NamedSit
 export const namedSitesBrief = (open: NamedSite[]): string => `The task names these sites and your change leaves each one as it was on the base: ${open.map((s) => `${s.symbol} (${s.path}:${s.line})`).join(", ")}. Make the change each one needs. If one truly needs none, write \`SITE <path>:<line>: unchanged - <why>\` for it with a reason about the code; that the task says it "may need" the change is not a reason. ` + FINISH_LINE;
 export interface NamedSitesRecord { sites: NamedSite[]; reasons: Record<string, string>; resumed: boolean }
 /** One "-ns" resume when a named site is unchanged and unexplained. Only a clean LOKI_DONE reply replaces the first result; the reasons kept are the final reply's. */
-export async function resumeForNamedSites(ctx: RunContext, first: SessionRunOptions, firstSession: SessionResult, task: string, env: NodeJS.ProcessEnv = process.env): Promise<{ session: SessionResult; iterationIds: string[]; record: NamedSitesRecord | null }> {
-  if (!namedSitesEnabled(env)) return { session: firstSession, iterationIds: [], record: null };
+export async function resumeForNamedSites(ctx: RunContext, first: SessionRunOptions, firstSession: SessionResult, task: string): Promise<{ session: SessionResult; iterationIds: string[]; record: NamedSitesRecord | null }> {
   const sites = namedSites(task, ctx.repoDir);
   if (!sites.length) return { session: firstSession, iterationIds: [], record: null };
   const reasons = unchangedReasons(firstSession.summary ?? ""), open = namedUnchanged(ctx.repoDir, ctx.baseSha, sites, reasons).filter((s) => s.why === null);
@@ -475,7 +473,7 @@ export async function resumeForNamedSites(ctx: RunContext, first: SessionRunOpti
 /** Seal: the named sites the final diff leaves unchanged, from the implement record (the winning attempt's own SITE reasons replace the first attempt's). */
 export function namedUnchangedOf(repoDir: string, baseSha: string, implement: Record<string, unknown> | undefined): (NamedSite & { why: string | null })[] {
   const rec = implement?.named_sites as NamedSitesRecord | undefined;
-  if (!rec || !Array.isArray(rec.sites) || !namedSitesEnabled()) return [];
+  if (!rec || !Array.isArray(rec.sites)) return [];
   const att = implement?.attempts as { winner?: unknown; winner_site_lines?: unknown } | undefined, extraWon = typeof att?.winner === "string" && att.winner !== "incumbent";
   return namedUnchanged(repoDir, baseSha, rec.sites, extraWon ? unchangedReasons(Array.isArray(att?.winner_site_lines) ? att!.winner_site_lines.map(String).join("\n") : "") : rec.reasons ?? {});
 }

@@ -59,7 +59,7 @@ export function isUnresolvedClaudeAlias(model: string): boolean {
  * Rank of a model in one provider's catalog entry: the order tiers first appear in that provider's models[] (the catalog says position
  * is load-bearing), skipping legacy. 0 is the first tier listed. Claude resolves its cli_aliases first. Null for an unknown model, an
  * unknown provider or an unreadable catalog, so a caller never rejects on a guess. For claude the order is strength (claudeTierRank);
- * for another provider the catalog does not promise that, so no caller reads it as strength (sessionModeChoice uses claude only).
+ * for another provider the catalog does not promise that, so no caller reads it as strength.
  */
 export function catalogTierRank(model: string, provider = "claude"): number | null {
   try {

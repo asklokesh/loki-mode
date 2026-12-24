@@ -2720,34 +2720,6 @@ IFS='|' read -r -a RM5A <<<"$RM5P"; IFS='|' read -r -a RM5B <<<"$RM5S"
     && ok "RM5: a session with no frame emits today's heartbeat (no running key); one with a fresh frame emits running with tool and what" || bad "RM5 heartbeat gave: ${RM5B[0]} ${RM5B[1]}"
 [ "${RM5B[2]}" = "stall:true/true:1/1:true/true" ] && ok "RM5: the stall flag and the silence stop fire at the same second with and without frames (a running tool never counts as output)" || bad "RM5 stall gave: ${RM5B[2]}"
 [ "${RM5B[3]}" = 'cmds:[[{"tool":"Bash","seconds":120,"what":"npm test"}]]:false' ] && ok "RM5: the session records its longest commands once at its end, and none when it ran no command" || bad "RM5 commands event gave: ${RM5B[3]}"
-# BARE-SESSION C3: a bare session waiting on a Bash call whose tool_progress frames are fresh is alive, so a quiet long command is not ended as a stalled session;
-# a truly dead session still ends. Same harness as above, on a claude bare implement call (stage implement, the scratch, LOKI_E10_SESSION_MODE=bare). (a) fresh
-# frames for 5 s: not killed, no session.stalled; (b) no frame: killed at the same second as a full session; (c) one frame 80 s old, then silence: killed;
-# (d) the same fresh frames in a full session (mode unset): killed as before, so the alive signal is bare-only; (e) the loop threshold (loopKillFor). Plants:
-# session.ts: pass `running !== null` as alive for every session (d goes red); watchdog.ts tick: ignore alive (a goes red).
-C3="$(cd "$ROOT/loki-ts" && RD="$T/c3" bun -e '
-import { createSessionRunner, loopKillFor } from "./src/engine10/session.ts";
-import { bareBashMaxMs } from "./src/runner/worker_proc.ts";
-import { mkdirSync, writeFileSync } from "node:fs"; import { execSync } from "node:child_process"; import { join } from "node:path";
-const frame = (ago: number) => `mkdir -p .loki/sessions; printf "{\\"running\\":{\\"tool\\":\\"Bash\\",\\"elapsed_s\\":30,\\"what\\":\\"npm test\\",\\"at\\":%s000},\\"commands\\":[]}" $(( $(date +%s) - ${ago} )) > .loki/sessions/e10-running-$LOKI_ITERATION.json`;
-const idle = (ms: number) => `exec bun -e "setTimeout(() => {}, ${ms})"`; // hung, as above: not `sleep`
-const freshJs = `${process.env.RD}-frames.js`; writeFileSync(freshJs, `const f = require("fs"), w = () => f.writeFileSync(".loki/sessions/e10-running-" + process.env.LOKI_ITERATION + ".json", JSON.stringify({ running: { tool: "Bash", elapsed_s: 30, what: "npm test", at: Math.floor(Date.now() / 1000) * 1000 }, commands: [] })); w(); setInterval(w, 100); setTimeout(() => process.exit(0), 5000);`);
-const fresh = `mkdir -p .loki/sessions; exec bun ${freshJs}`;
-const one = async (name: string, script: string, mode: string | undefined) => {
-  const d = `${process.env.RD}-${name}`; mkdirSync(join(d, ".loki"), { recursive: true }); execSync("git init -q", { cwd: d });
-  for (const [k, v] of Object.entries({ LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_E10_HANG_WATCH_S: "1", LOKI_E10_HANG_SAMPLE_S: "0.25", LOKI_RETRY_WATCHDOG: "0", LOKI_E10_SESSION_MODE: mode })) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
-  const ev: { type: string; data: Record<string, unknown> }[] = [];
-  const rn = createSessionRunner({ provider: "claude", lokiRoot: join(d, ".loki"), heartbeatMs: 200, emit: (type: string, _s: string | null, data: Record<string, unknown>) => ev.push({ type, data }), childCommand: ["bash", ["-c", script]] });
-  const res = await rn.run({ stage: "implement", brief: "b", tier: "development", iterationId: "it" + name, limitS: 30, signal: new AbortController().signal, cwd: d, sessionEnv: { LOKI_SCRATCH: d } });
-  return `${res.killed}:${ev.some((e) => e.type === "session.stalled")}:${res.durationS < 3.5}`;
-};
-const out = [await one("a", fresh, "bare"), await one("b", idle(5000), "bare"), await one("c", `${frame(80)}; ${idle(5000)}`, "bare"), await one("d", fresh, undefined)];
-const noLimit = bareBashMaxMs(Infinity, {}) / 1000;
-out.push(`${loopKillFor(3600, true, Infinity, {}) === 3600 + noLimit}:${loopKillFor(3600, false, Infinity, {})}:${loopKillFor(40, true, Infinity, { LOKI_E10_LOOP_KILL_S: "40" })}:${loopKillFor(0, true, 900, {})}`);
-console.log(out.join("|"));' 2>&1)"
-[ "$C3" = "false:false:false|true:true:true|true:true:true|true:true:true|true:3600:40:0" ] \
-    && ok "BARE-SESSION C3: a bare session waiting on a command with fresh progress frames is not ended as stalled; with no frame, or a frame 80 s old, it is ended at the same second as before; the same frames in a full session change nothing; the loop threshold of a bare session adds its Bash maximum, a set LOKI_E10_LOOP_KILL_S wins and 0 stays 0" \
-    || bad "BARE-SESSION C3 gave: $C3"
 # A command that runs is not a stall. Edits that turn these red: watchdog.ts tick, drop the `working` return (first row); set lastChange = t under `working` (second row);
 # session.ts, stop passing `running !== null && treeOn && !idleFresh()` to tick (third row).
 WRK="$(cd "$ROOT/loki-ts" && bun -e '
@@ -2759,34 +2731,6 @@ console.log(`${[...new Set(seen)].join(",")}:${flagged}:${idle >= 1000} ${a.cls}
 [ "${WRK%% *}" = "progressing:0:true" ] && ok "a working command: 1000 s with no output and no tree move read progressing, never stalled" || bad "working command class gave: $WRK"
 [ "${WRK#* }" = "stalled:true:false" ] && ok "a working command: the silence clock ran the whole time, so the first tick without it reads stalled, once" || bad "working command clock gave: $WRK"
 grep -qF 'running !== null && treeOn && !idleFresh()' "$ROOT/loki-ts/src/engine10/session.ts" && ok "a working command: session.ts tells the watchdog only while the process tree is judged working" || bad "session.ts does not pass the working command to the watchdog"
-# BARE-SESSION meter (D4): consumeSdkStream reports each assistant message's turn and context size (input + cache read + cache write + output) to onTurn; the
-# meter's PostToolUse hook gives one line per turn ("[loki] turn N of this session, XmYYs elapsed, context Kk tokens") and {} for a second tool call in the same
-# turn; LOKI_SESSION_METER=0 turns it off; postToolUseHooks keeps today's single trim entry for a full session and gives a bare session only the meter on Bash
-# (no trim, which would cut its file reads), or nothing with the meter off. Delivery of the line to the model is checked only in a real run. Plants:
-# sdk_stream_parser.ts createTurnMeter: drop the said-turn check (the second call is not {}); providers.ts postToolUseHooks: keep trim for bare (red).
-MTR="$(cd "$ROOT/loki-ts" && RD="$T/mtr" bun -e '
-import { consumeSdkStream, createTurnMeter, meterOn } from "./src/runner/sdk_stream_parser.ts";
-import { postToolUseHooks } from "./src/runner/providers.ts";
-import { mkdirSync } from "node:fs";
-const cwd = process.env.RD!; mkdirSync(cwd, { recursive: true });
-let now = 0; const m = createTurnMeter(0, () => now), turns: string[] = [], lines: unknown[] = [];
-const ctxOf = (r: Record<string, unknown>) => ((r["hookSpecificOutput"] as { additionalContext?: string } | undefined)?.additionalContext ?? "{}");
-const u = (i: number, o: number, cr: number, cw: number) => ({ input_tokens: i, output_tokens: o, cache_read_input_tokens: cr, cache_creation_input_tokens: cw });
-await consumeSdkStream((async function* () {
-  lines.push(ctxOf(await m.hook()));
-  yield { type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }], usage: u(1000, 200, 5000, 0) } };
-  now = 65_000; lines.push(ctxOf(await m.hook())); lines.push(ctxOf(await m.hook()));
-  yield { type: "assistant", message: { id: "m2", content: [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "cat a" } }], usage: u(2000, 300, 9000, 700) } };
-  now = 130_000; lines.push(ctxOf(await m.hook()));
-  yield { type: "result", subtype: "success", is_error: false, result: "LOKI_DONE", num_turns: 2, total_cost_usd: 0, usage: u(0, 0, 0, 0) };
-})() as never, { cwd, iteration: "i1", hookEventsEnabled: false, write: () => {}, onTurn: (t, c) => { turns.push(`${t}:${c}`); m.onTurn(t, c); } });
-const shape = (l: Array<{ matcher?: string; hooks: unknown[] }>) => JSON.stringify(l.map((e) => [e.matcher ?? "-", e.hooks.length]));
-const full = postToolUseHooks({ bare: false, trim: true, meter: m }), fullOff = postToolUseHooks({ bare: false, trim: false, meter: m }), bare = postToolUseHooks({ bare: true, trim: true, meter: m }), bareOff = postToolUseHooks({ bare: true, trim: true, meter: null });
-console.log([turns.join(","), JSON.stringify(lines), meterOn({}), meterOn({ LOKI_SESSION_METER: "0" }), shape(full), shape(fullOff), shape(bare), bare[0]?.hooks[0] === m.hook, shape(bareOff)].join(" "));
-' 2>&1)"
-[ "$MTR" = '1:6200,2:12000 ["{}","[loki] turn 1 of this session, 1m05s elapsed, context 6k tokens","{}","[loki] turn 2 of this session, 2m10s elapsed, context 12k tokens"] true false [["-",1]] [] [["Bash",1]] true []' ] \
-    && ok "BARE-SESSION meter: one line per turn with the turn, the elapsed time and the context size, nothing before the first turn or twice in a turn, off with LOKI_SESSION_METER=0; a full session keeps the single trim entry, a bare one gets only the meter on Bash" \
-    || bad "BARE-SESSION meter gave: $MTR"
 # RM5 end
 
 # RELEASE D1 and D3 (written 2026-12-10, not run: suites deferred to the final pass).
@@ -2983,7 +2927,7 @@ SK3="$(sk_run "$SKR" "$SKR/sk-inside")"
 has "session keep: a settings file that resolves inside the working directory is refused" "$SK3" "sentry=false cloud=false stripe=false kept=0:"
 # The list wins for connection settings: a listed PGPASSWORD reaches a session given the run's scratch folder (implement, prove) and a container
 # session's allowlist; an unlisted DB_PASSWORD is still removed there and counted as withheld. A non-session model call (modelCallEnv: tool-less
-# judges, the patch protocol, the review agent; claudeCallOverlay through run()) keeps only the provider login, never the person's list. Plants: drop `&& !userKeepsName(k)` at the
+# judges, the review agent; claudeCallOverlay through run()) keeps only the provider login, never the person's list. Plants: drop `&& !userKeepsName(k)` at the
 # connection delete (pg=false); drop the connection count (withheld=1); drop the container userKeepsName arm (container=false).
 SK4="$(cd "$T/sk-empty" && env -i PATH="$PATH" HOME="$T/sk-home2" TMPDIR="${TMPDIR:-/tmp}" SK_SRC="$ROOT/loki-ts/src" PGPASSWORD=x DB_PASSWORD=x STRIPE_SECRET_KEY=x ANTHROPIC_API_KEY=x \
   bun --no-env-file --config=/dev/null -e '
