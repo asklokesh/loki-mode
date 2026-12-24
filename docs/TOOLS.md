@@ -1,6 +1,6 @@
 # Bundled tools
 
-`tools/` holds 8 standalone scripts that ship with loki-mode. They read
+`tools/` holds 7 standalone scripts that ship with loki-mode. They read
 artifacts a run leaves behind and answer one question each. None of them starts
 a build or spends money on inference.
 

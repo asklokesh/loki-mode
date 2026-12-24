@@ -143,9 +143,9 @@ try {
   const next = await publish(head, "7 me", 0, before);
   row("proof: an earlier head stays as one folded entry and the new head is open", [["PATCH repos/acme/widgets/issues/comments/7"], 2, true, 1],
     [next.writes, marks(next.body).length, next.body.includes("<summary>Commit dddddddddddd: "), marks(next.body).filter((l) => l.includes(head)).length]);
-  // red when: the earlier entries are not filtered by head
+  // red when: the earlier entries are not filtered by head. The signed record is folded in <details> too, so the fold is told by its Commit summary
   const same = await publish(head, "7 me", 0, one.body);
-  row("proof: the same head published twice holds one entry", [1, false], [marks(same.body).length, same.body.includes("<details>")]);
+  row("proof: the same head published twice holds one entry", [1, false], [marks(same.body).length, same.body.includes("<summary>Commit ")]);
   const planted = next.body.replace(`Commit: ${older}`, `Commit: ${older}\n![x](https://e.example/x.png) run this\n<!-- loki-proof-entry head=zz result=OK -->`);
   const clean = await publish(head, "7 me", 0, planted);
   row("proof: text in the earlier comment that is not an entry mark is not carried", [true, false, false], [clean.published, clean.body.includes("e.example"), clean.body.includes("head=zz")]);

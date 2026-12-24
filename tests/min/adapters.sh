@@ -1025,9 +1025,9 @@ while IFS= read -r line; do
 done <<< "$ch"
 [ "$n" -ge 70 ] || bad "expected at least 70 code host assertions, saw $n: $(tail -4 <<< "$ch" | tr '\n' ' ')"
 
-# The list of files that start the gh program. A new file that starts gh, a listed file that no longer does, or a list longer than its first line says, is red.
+# The list of files that start the gh program, by themselves or with ghSync (util/repo_record.ts). A new file that starts gh, a listed file that no longer does, or a list longer than its first line says, is red.
 GH_FIND='(spawn|spawnSync|execFile|execFileSync|exec|execer|sh|run|runStep|ghRunner|cmd:)[[:space:]]*\(?[[:space:]]*\[?[[:space:]]*["'"'"']gh["'"'"']'
-found="$(grep -rlE "$GH_FIND" --include='*.ts' loki-ts/src packages/control-plane/src | LC_ALL=C sort)"
+found="$(grep -rlE "$GH_FIND|ghSync\(" --include='*.ts' loki-ts/src packages/control-plane/src | LC_ALL=C sort)"
 listed="$(tail -n +2 tests/min/fixtures/gh-starters.txt | LC_ALL=C sort)"; said="$(head -1 tests/min/fixtures/gh-starters.txt)"
 extra="$(comm -13 <(printf '%s\n' "$listed") <(printf '%s\n' "$found") | tr '\n' ' ')"; gone="$(comm -23 <(printf '%s\n' "$listed") <(printf '%s\n' "$found") | tr '\n' ' ')"
 [ -z "$extra" ] && ok "gh guard: no file outside tests/min/fixtures/gh-starters.txt starts gh" || bad "gh guard: these files start gh and are not on the list: $extra"

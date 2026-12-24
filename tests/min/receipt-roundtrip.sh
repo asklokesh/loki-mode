@@ -1486,7 +1486,8 @@ const prRows = rows(part("Fields of a pull request check"));
 const paths = (o: any, at: string): string[] => Array.isArray(o) ? (o[0] && typeof o[0] === "object" ? paths(o[0], `${at}[]`) : [at]) : o && typeof o === "object" ? Object.entries(o).flatMap(([k, v]) => paths(v, at ? `${at}.${k}` : k)) : [at];
 const covered = (f: string): boolean => prRows.some((r) => f === r || f.startsWith(`${r}.`) || f.startsWith(`${r}[]`));
 console.log(`receipt:${fields.length > 60 ? "" : " (fields not read)"} ${fields.filter((f) => !receiptRows.includes(f)).join(" ")}`);
-console.log(`receipt-gone: ${receiptRows.filter((r) => !fields.includes(r)).join(" ")}`);
+const older = [...part("Fields of a receipt").matchAll(/^\| `([^`]+)` \| Only in receipts of older runs; read as data\. \|$/gm)].map((m) => m[1]!); // a field no run writes any more keeps its row and says so; one still written may not say it
+console.log(`receipt-gone: ${receiptRows.filter((r) => fields.includes(r) === older.includes(r)).join(" ")}`);
 console.log(`pull-request: ${paths(p, "").filter((f) => !covered(f)).join(" ")}`);
 console.log(`label: ${spec.includes(`\`label_definition_version\` is ${LABEL_DEFINITION_VERSION}`) ? "" : LABEL_DEFINITION_VERSION}`);
 TS

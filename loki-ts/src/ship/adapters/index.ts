@@ -8,21 +8,16 @@ import { rehearsalDatabase, rehearsalDeploy, type DatabaseProvider, type DeployP
 import { namedSecretValues, secretStore, secretStoreConformance } from "../secret_stores.ts";
 import { productionPolicy } from "../targets.ts";
 import { offSentence, partOff } from "../../util/parts_off.ts";
-import { HOST_CLI_CREDENTIAL_NAMES, HOST_CLI_CREDENTIAL_PATTERNS, hostTool } from "./host_cli.ts";
+import { hostTool } from "./host_cli.ts";
 import { commandDeploy } from "./command.ts";
 import { gitopsDeploy } from "./gitops.ts";
 import { kubernetesDeploy } from "./kubernetes.ts";
 import { localDeploy } from "./local.ts";
-import { NEON_CREDENTIAL_NAMES, neonDatabase } from "./neon.ts";
-import { POSTGRES_ADMIN_KEY, postgresDatabase } from "./postgres.ts";
+import { neonDatabase } from "./neon.ts";
+import { postgresDatabase } from "./postgres.ts";
 
 export const DEPLOY_ADAPTERS: Record<string, DeployProvider> = { local: localDeploy, gitops: gitopsDeploy, kubernetes: kubernetesDeploy, command: commandDeploy, pipeline: pipelineDeploy, cli: hostTool, rehearsal: rehearsalDeploy };
 export const DATABASE_ADAPTERS: Record<string, DatabaseProvider> = { postgres: postgresDatabase(), neon: neonDatabase(), rehearsal: rehearsalDatabase };
-
-/** True for a name an adapter reads as its login. A function, so the lists are read at the call: host_cli.ts is in an import circle. */
-export function isAdapterCredential(name: string): boolean {
-  return HOST_CLI_CREDENTIAL_NAMES.includes(name) || NEON_CREDENTIAL_NAMES.includes(name) || name === POSTGRES_ADMIN_KEY || HOST_CLI_CREDENTIAL_PATTERNS.some((p) => p.test(name));
-}
 
 /** One sentence for a name Loki has no adapter for, listing the names it has. */
 export const unknownSentence = (kind: "deploy" | "database", name: string): string => `Loki has no ${kind} provider ${name} (it has ${Object.keys(kind === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS).join(", ")})`;
