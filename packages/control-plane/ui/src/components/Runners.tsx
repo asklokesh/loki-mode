@@ -40,12 +40,19 @@ export function groupRunners(rows: readonly Runner[], by: RunnerGroup): { key: s
   return [...m].sort(([a], [b]) => a.localeCompare(b)).map(([key, rs]) => ({ key, rows: rs, live: rs.filter((r) => r.state === "live").length, quiet: rs.filter((r) => r.state === "quiet").length, gone: rs.filter((r) => r.state === "gone").length }));
 }
 const STATE_MARK: Record<Runner["state"], [IconId, Tone, string]> = { live: ["check", "ok", "Live"], quiet: ["clock", "f3", "Quiet"], gone: ["closed", "f3", "Gone"] };
+/** What the server adds to a row for a runner that says it waits. */
+type Waiting = Runner & { waits?: "sign_in" | null };
+const waiting = (r: Waiting): boolean => r.state !== "gone" && r.waits === "sign_in";
+const markOf = (r: Runner): [IconId, Tone, string] => (waiting(r) ? ["clock", "warn", "Waits for a sign-in"] : STATE_MARK[r.state]);
 const mins = (s: number): string => (s % 3600 === 0 ? `${s / 3600} hour${s === 3600 ? "" : "s"}` : `${Math.round(s / 60)} minutes`);
 /** Only a reported runner that is gone can be forgotten, and only by the owner: the button is not drawn otherwise. */
 export const canForget = (r: Runner, owner: boolean): boolean => owner && r.identity === "reported" && r.state === "gone";
-/** "3 live, 1 quiet, 9 gone" of the rows the server sent, with the gone ones it kept back. */
-export const factsOf = (rows: readonly Runner[], hiddenGone = 0): string => { const n = (s: Runner["state"]): number => rows.filter((r) => r.state === s).length; return `${n("live")} live, ${n("quiet")} quiet, ${n("gone") + hiddenGone} gone`; };
-const stateMark = (s: Runner["state"]): React.ReactNode => { const [icon, tone, word] = STATE_MARK[s]; return <span className="lk-mark"><Icon id={icon} tone={tone} />{word}</span>; };
+/** "3 live, 1 waits for a sign-in, 1 quiet, 9 gone" of the rows the server sent, with the gone ones it kept back. A waiting runner is not counted as live or quiet. */
+export const factsOf = (rows: readonly Runner[], hiddenGone = 0): string => {
+  const n = (s: Runner["state"]): number => rows.filter((r) => r.state === s && !waiting(r)).length, w = rows.filter(waiting).length;
+  return `${n("live")} live, ${w ? `${w} wait${w === 1 ? "s" : ""} for a sign-in, ` : ""}${n("quiet")} quiet, ${n("gone") + hiddenGone} gone`;
+};
+const stateMark = (r: Runner): React.ReactNode => { const [icon, tone, word] = markOf(r); return <span className="lk-mark"><Icon id={icon} tone={tone} />{word}</span>; };
 const nameNote = (r: Runner): string => (r.identity === "local" ? "This Hub's machine" : r.identity === "recorded" ? "From its runs" : "");
 const seen = (r: Runner): React.ReactNode => (r.identity !== "reported" ? <>Last run <Time at={r.last_heard_at} /></> : <Time at={r.last_heard_at} />);
 
@@ -69,7 +76,8 @@ function AddPanel({ origin, onClose }: { origin: string | null; onClose: () => v
 function RunnerPanel({ r, owner, busy, onForget, onClose, th }: { r: Runner; owner: boolean; busy: boolean; onForget: () => void; onClose: () => void; th: RunnersData["thresholds"] }) {
   return (
     <SidePanel held title={r.name} onClose={onClose} label={`${r.name}, details`}>
-      <p className="lk-line">{stateMark(r.state)}<span className="lk-f3">{seen(r)}</span></p>
+      <p className="lk-line">{stateMark(r)}<span className="lk-f3">{seen(r)}</span></p>
+      {waiting(r) ? <p>This runner lost its sign-in to the model provider and takes no work. Sign in on that machine; it takes work again by itself.</p> : null}
       <FactList rail items={[["Kind", KIND_WORD[r.kind] ?? r.kind], ["Where", r.where ? WHERE_WORD[r.where] ?? r.where : "Not reported"], ["Pool", r.pool ?? ""], ["Version", r.version ? `${r.version}${r.version_behind ? ", behind the newest" : ""}` : "Not reported"], ["Repositories", (r.repos ?? []).join(", ")],
         ["Running now", r.capacity !== null ? `${r.running} run${r.running === 1 ? "" : "s"}, ${r.holding ?? 0} of ${r.capacity} slot${r.capacity === 1 ? "" : "s"} held` : r.running > 0 ? `${r.running} run${r.running === 1 ? "" : "s"}` : "Idle"], ["Runs", r.runs_total === undefined ? "" : String(r.runs_total)], ["Note", nameNote(r)], ["Id", <code key="i">{r.id}</code>]]} />
       {th ? <p className="lk-f2 lk-sm">A runner reports itself when a run starts and every minute while it works. Live: heard in the last {mins(th.live_s)}. Quiet: heard within {mins(th.gone_s)}. Gone: older. Loki forgets a gone pod, container or CI runner by itself, unless its key was trusted or revoked; a gone machine stays until the owner forgets it. A later report brings a runner back.</p> : null}
@@ -110,7 +118,7 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
   const filtered = Object.keys(query).some((k) => ["state", "repo", "where", "pool", "version", "q"].includes(k) && query[k]);
   const cols: Column<Runner>[] = [
     { key: "name", label: "Runner", cell: (r) => <span className="lk-line"><Tip text={r.id}><b className="lk-name lk-cut">{r.name}</b></Tip>{nameNote(r) ? <span className="lk-f3 lk-cut">{nameNote(r)}</span> : null}</span> },
-    { key: "state", label: "State", w: 100, cell: (r) => stateMark(r.state) },
+    { key: "state", label: "State", w: 160, cell: (r) => stateMark(r) },
     { key: "where", label: "Where", from: 1280, w: 110, cell: (r) => (r.where ? WHERE_WORD[r.where] ?? r.where : <span className="lk-f3">Not reported</span>) },
     { key: "pool", label: "Pool", from: 1280, w: 120, cell: (r) => r.pool ?? "" },
     { key: "version", label: "Version", from: 1400, w: 110, cell: (r) => (r.version ? <span>{r.version}{r.version_behind ? <span className="lk-f3"> behind</span> : null}</span> : <span className="lk-f3">Not reported</span>) },
@@ -119,7 +127,7 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
     { key: "seen", label: "Last seen", w: 130, num: true, cell: (r) => seen(r) },
   ];
   const groups: Group<Runner>[] | undefined = group === "none" ? undefined : groupRunners(rows, group).map((g) => ({ id: g.key, label: g.key, count: g.rows.length, note: `${g.live} live, ${g.quiet} quiet${g.gone ? `, ${g.gone} gone` : ""}`, rows: g.rows }));
-  const summary = (r: Runner): { icon: IconId; tone: Tone; title: string; facts: string } => ({ icon: STATE_MARK[r.state][0], tone: STATE_MARK[r.state][1], title: r.name, facts: `${STATE_MARK[r.state][2]} · ${r.where ? WHERE_WORD[r.where] ?? r.where : "Not reported"} · ${r.version ?? "no version"}` });
+  const summary = (r: Runner): { icon: IconId; tone: Tone; title: string; facts: string } => ({ icon: markOf(r)[0], tone: markOf(r)[1], title: r.name, facts: `${markOf(r)[2]} · ${r.where ? WHERE_WORD[r.where] ?? r.where : "Not reported"} · ${r.version ?? "no version"}` });
   const noneText = filtered ? "No runner matches these filters." : (d.hiddenGone ?? 0) > 0 ? `No runner is live. ${d.hiddenGone} ${d.hiddenGone === 1 ? "is" : "are"} gone.` : "No runner has reported here yet.";
   const body = d.missing ? <Empty icon="server" title="This Hub does not list runners yet">Update Loki and restart the Hub, then come back.</Empty>
     : d.err ? <ErrorNote what="Runners could not be read." who={d.err} />
