@@ -10,7 +10,7 @@ export interface OutcomeLike {
   edit: { kind: string; commits: number | null; base_merges: number | null };
   verdict?: string | null; review?: { others: number } | null; later_fix?: { sha: string } | false | null; checks?: { passed: number; failed: number; pending: number } | null;
 }
-/** reviewed: by somebody else. checked: no such review, but VERIFIED with every host check green (a team of one). not_read: the reviews are not known. */
+/** reviewed: by somebody else. checked: no such review, but VERIFIED with every host check green. not_read: the reviews are not known. */
 export type Grade = "reviewed" | "checked" | "unreviewed" | "not_read";
 export interface Settled { state: "open" | "draft" | "merged" | "closed" | null; stayed: boolean | null; edited: boolean | null; grade: Grade | null; fixed: boolean | null }
 /** Did it stay: false when never merged or taken back, true when merged STAY_DAYS ago and read after that with no revert, null when too early or not read. */

@@ -13,7 +13,7 @@ interface, code) it shows:
 
 - per label: merged as delivered, edited first, not merged, reverted, checks that failed after the merge, rolled back or linked to an incident;
 - how many stayed: merged, and 14 days passed with no revert, rollback or incident. Younger ones are "too early to say";
-- kept: merged as delivered, reviewed by somebody else (or, in a team of one, VERIFIED with every host check green), not repaired later on the same
+- kept: merged as delivered, reviewed by somebody else (or VERIFIED with every host check green), not repaired later on the same
   lines, and still standing after 14 days; beside it the number merged and not reviewed, and the number whose reviews could not be read;
 - wrong holds: a change held below VERIFIED that somebody else reviewed, that was merged as delivered, not repaired later, and that stayed;
 - cost per kept change, questions per change and minutes to an answer;
