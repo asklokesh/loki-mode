@@ -14,3 +14,10 @@ export const getStages = (q: Record<string, string>): Promise<StagesAnswer> => {
 export const getTarget = (): Promise<TargetView> => get<TargetView>("/v1/montrics/target");
 export const setTarget = (speed: Speed, goal_ms: number): Promise<unknown> => sendJson("PUT", "/v1/montrics/target", { speed, goal_ms });
 export const removeTarget = (): Promise<unknown> => sendJson("DELETE", "/v1/montrics/target", {});
+
+/** The sentence beside a number that moved; server/routes/stats.ts holds the same text (that module cannot be loaded in a browser). */
+export interface Rule { since: string | null; by: string; lowered: number }
+export function ruleSay(rule: Rule): string {
+  const from = rule.since ? `From ${rule.since} (Loki ${rule.by})` : `Under today's rule (Loki ${rule.by})`;
+  return `${from} a run with an open reviewer finding, or without a check that stands, no longer counts as verified. ${rule.lowered} earlier run(s) read lower because of it.`;
+}

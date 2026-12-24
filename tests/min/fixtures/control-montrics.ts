@@ -306,6 +306,27 @@ for (const [who, token] of askers) {
   say("M7 an admin's check mends their own organisation's rows and leaves another's to its own", mended.status === 200 && JSON.stringify([c1, cost()]) === JSON.stringify([[{ r: "blue-1", c: 9 }, { r: "red-1", c: 0.5 }], [{ r: "blue-1", c: 0.5 }, { r: "red-1", c: 0.5 }]]), [mended.status, c1, cost()]);
 }
 
+// ---- counts-since: a lowered run is counted by the word every page uses, and the count says from which day ----
+// Planted fault: a reader in computeStats that drops `reread` -> "counts-since one word" fails on rule.lowered.
+{
+  const { a: h } = hub(), sql = h.db.$client, stats = await import(`${cp}/server/routes/stats.ts`), { readFileSync } = await import("node:fs");
+  await ingest(h, "src-since", "since-1", eventsOf("since-1", "red/api", "verified_no_pr", 1));
+  await call(h, "GET", "/v1/work", "owner-token"); // the work index makes work_meta
+  const quiet = (await call(h, "GET", "/v1/stats", "owner-token")).body;
+  say("counts-since quiet: with no lowered run the rule counts 0", quiet.rule?.lowered === 0, quiet.rule);
+  sql.query("update runs set verdict = 'NOT_PROVEN', reread = 'sealed VERIFIED; its receipt says NOT_PROVEN: a reviewer finding is still open' where run_id = 'since-1'").run(); // as underReceipt leaves it
+  sql.query("insert into work_meta (k, v) values ('receipts_lowered_since', '2026-12-24') on conflict(k) do update set v = excluded.v").run();
+  const got = (await call(h, "GET", "/v1/stats", "owner-token")).body;
+  const want = `From 2026-12-24 (Loki ${got.rule?.by}) a run with an open reviewer finding, or without a check that stands, no longer counts as verified. 1 earlier run(s) read lower because of it.`;
+  say("counts-since one word: a lowered run is in no VERIFIED count and is named with its day", !Object.keys(got.by_verdict).some((k) => k.startsWith("VERIFIED")) && got.rule?.lowered === 1 && got.rule?.since === "2026-12-24" && stats.ruleSay(got.rule) === want, [got.by_verdict, got.rule]);
+  const text = (f: string): string => readFileSync(join(root, f), "utf8"), SERVER = "packages/control-plane/src/server";
+  const sentence = (f: string): string => text(f).split("\n").filter((l) => /no longer counts as verified|const from = rule\.since/.test(l)).join("\n");
+  const two = [sentence(`${SERVER}/routes/stats.ts`), sentence("packages/control-plane/ui/src/lib/montrics.ts")];
+  say("counts-since same text: the Hub and the page write one sentence", two[0] !== "" && two[0] === two[1], two);
+  const own = [`${SERVER}/routes/stats.ts`, `${SERVER}/montrics_facts.ts`, `${SERVER}/routes/metrics.ts`, `${SERVER}/routes/cost_ledger.ts`, "loki-ts/src/commands/stats.ts", "loki-ts/src/measures/local.ts"].filter((f) => /effectiveVerdict\(|readVerdict/.test(text(f)));
+  say("counts-since no own reader: no count works a word out by itself", own.length === 0, own);
+}
+
 // ---- M8: a person held to some repositories ----
 {
   const { a: h } = hub({ queue: true }), sql = h.db.$client;
