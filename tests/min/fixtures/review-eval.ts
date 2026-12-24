@@ -51,7 +51,7 @@ const scores = (): { cases: number; rows: { found: number; of: number; model: st
 await cli(["report"]);
 const before = scores();
 const unchanged = readFileSync(file, "utf8");
-const refused = await cli(["confirm", id], { LOKI_AGENT_ROLE: (await import(`${ROOT}/loki-ts/src/util/agent_identity.ts`)).AGENT_ROLES[0] });
+const refused = await cli(["confirm", id], { LOKI_AGENT_ROLE: (await import(`${ROOT}/loki-ts/src/util/safe_types.ts`)).AGENT_ROLES[0] });
 say("E5 confirm as an agent is refused and the file is unchanged", refused === 1 && err === "Only a person can confirm a case.\n" && readFileSync(file, "utf8") === unchanged, [refused, err]);
 await cli(["confirm", id, "--bug", "b was upper case"]);
 await cli(["report"]);
