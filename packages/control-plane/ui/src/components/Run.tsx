@@ -331,11 +331,10 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
             <Icon id={o ? "down" : "right"} /><span className="lk-long lk-grow">{f.path}</span>{counted(f.added, "+")}{counted(f.removed, "-")}
           </button>
         </div>
-        {f.why ? <p className="lk-sm lk-f2 lk-long">{f.why}</p> : null}
-        {f.promise ? <p className="lk-sm lk-long">{f.promise}</p> : f.promise === null ? <p className="lk-sm lk-f3">No promise names this file.</p> : null}
-        <div className="lk-line">
+        <div className="lk-line lk-under">
+          <span className="lk-sm lk-f2 lk-long lk-grow">{[f.why, f.promise].filter(Boolean).join(". ")}</span>
+          {f.read === "changed" ? <span className="lk-sm">Changed since you read it</span> : null}
           {road.can_mark !== undefined ? <Checkbox label="Read" checked={f.read === "read"} disabled={road.can_mark !== true} onChange={(v) => mark(f.path, { file: f.path, read: v }, [f.path])} /> : null}
-          {f.read === "changed" ? <span className="lk-sm">Changed since you read it.</span> : null}
         </div>
         {rowErr[f.path] ? <p className="lk-sm lk-bad" role="alert">{rowErr[f.path]}</p> : null}
         {mine.filter((m) => !drawn.has(m.id)).map(thread)}
