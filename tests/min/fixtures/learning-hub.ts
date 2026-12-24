@@ -135,12 +135,48 @@ await row("H8 a failing loopView leaves loop null and alone still there", async 
   const r = await api("GET", "/v1/learning?repo=acme/api", OWNER);
   eq([r.status, r.json.loop, typeof r.json.loop_say, r.json.alone?.kinds.length], [200, null, "string", 1], "answer");
 });
-await row("H9 the five routes each have a scope row", async () => {
+// the reviewer's test cases: a taken back note and its case file in the repository's record, under a home of this run
+process.env["LOKI_HOME"] = join(T, "home");
+const { repoRecord } = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
+const { proposeFromTakenBack } = await import(join(ROOT, "loki-ts/src/util/pr_lessons.ts"));
+const { readFileSync } = await import("node:fs");
+proposeFromTakenBack(repoDir, { run_id: "r9", pr: "acme/api#41", pr_url: "https://github.com/acme/api/pull/41", how: "reverted", title: "Add an export", files: ["a.ts"] });
+const evalHome = join(repoRecord(repoDir).dir, "review-eval");
+mkdirSync(join(evalHome, "cases"), { recursive: true });
+const noteId = `tb-${createHash("sha256").update("acme/api#41").digest("hex").slice(0, 12)}`, casePath = join(evalHome, "cases", `${noteId}.json`);
+writeFileSync(casePath, JSON.stringify({ format: "loki-review-eval-case/1", id: noteId, repository: "acme/api", base: "a".repeat(40), head: "b".repeat(40), kind: "bug", bug: "Add an export", fix: { commit: "c".repeat(40), files: [{ path: "a.ts", lines: [[1, 2]] }] }, source: "taken back", held_back: false, date: "2026-12-01", confirmed: false, method: "taken-back" }));
+const caseNote = async () => ((await api("GET", "/v1/learning?repo=acme/api", OWNER)).json.review_notes as any[]).find((n) => n.id === noteId);
+const press = (tok: string, shown: string) => api("POST", `/v1/learning/reviews/${noteId}/case`, tok, { repo: "acme/api", shown });
+await row("H19 a service token and an agent credential cannot confirm a case, and the file stays", async () => { // plant: drop the person check in act()
+  eq((await caseNote()).case.state, "proposed", "state");
+  const shown = (await caseNote()).case.shown, before = readFileSync(casePath, "utf8");
+  const s = await press(ten.createToken(hub.db, { orgId: "acme", name: "c-admin", role: "admin" }).token as string, shown);
+  eq([s.status, s.json?.code], [403, "person_only"], "service");
+  eq((await press(mintAgentToken(SHA, { v: 1, run: "r1", session: "it1", for: "ada", exp: Math.floor(Date.now() / 1000) + 600, role: "builder" }), shown)).status, 403, "agent");
+  eq(readFileSync(casePath, "utf8"), before, "file");
+});
+await row("H20 a changed case is refused; a person's press confirms it and writes the audit row", async () => {
+  const no = await press(OWNER, "0".repeat(64));
+  eq([no.status, no.json.error], [409, "This case changed since you read it. Read it again."], "changed");
+  eq((await press(OWNER, (await caseNote()).case.shown)).status, 200, "press");
+  eq([JSON.parse(readFileSync(casePath, "utf8")).confirmed, (await caseNote()).case.state], [true, "confirmed"], "confirmed");
+  eq([rows().at(-1)!.kind, rows().at(-1)!.result], ["learning.review.case", "ok"], "audit row");
+});
+await row("H21 scores of another format answer null, and a cost that was not measured stays null", async () => {
+  const scores = async () => (await api("GET", "/v1/learning?repo=acme/api", OWNER)).json.reviewer_scores;
+  writeFileSync(join(evalHome, "scores.json"), JSON.stringify({ format: "other/1", at: "2026-12-23", cases: 1, rows: [] }));
+  eq(await scores(), null, "other format");
+  const line = { arm: "A", model: null, runs: 1, found: 0, of: 1, extra: null, usd: null };
+  writeFileSync(join(evalHome, "scores.json"), JSON.stringify({ format: "loki-review-eval-scores/1", at: "2026-12-23", cases: 1, rows: [line] }));
+  eq((await scores()).rows, [line], "rows");
+});
+await row("H9 the routes each have a scope row", async () => {
   eq((ROUTE_SCOPES as [string, string, string][]).filter(([, p]) => p.startsWith("/v1/learning")), [
     ["GET", "/v1/learning", "runs:read"],
     ["POST", "/v1/learning/lessons/:id/try", "work:start"],
     ["POST", "/v1/learning/lessons/:id/take-back", "work:start"],
     ["POST", "/v1/learning/reviews/:id/approve", "work:start"],
+    ["POST", "/v1/learning/reviews/:id/case", "work:start"],
     ["POST", "/v1/learning/alone/allow", "org:admin"],
     ["POST", "/v1/learning/alone/take-back", "work:start"],
   ], "rows");
