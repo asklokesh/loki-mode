@@ -269,7 +269,7 @@ export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> 
     text = choices[n - 1];
   }
   const own = answerOwnSource(d.env, d.repoDir);
-  const file = text === undefined && !decide ? readAnswerFile(d.answerDir, id, own) : null;
+  const file = text === undefined && !decide ? readAnswerFile(d.answerDir, id, own ?? sourceId(d.repoDir)) ?? (own === undefined ? readAnswerFile(d.answerDir, id) : null) : null;
   if (text === undefined && !decide && !file && own !== undefined) {
     const others = answerElsewhere(d.answerDir, id, own);
     if (others.length > 1) d.err(`loki answer: answers for ${id} exist under other source ids (${others.join(", ")}), none of them this checkout's (${own}); only this checkout's own answer is used`);

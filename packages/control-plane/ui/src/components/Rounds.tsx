@@ -104,7 +104,7 @@ export function Rounds({ rounds, built, running, cut, story = null }: { rounds: 
         )}
         {story ? <Argument story={story} prUrl={prUrl} /> : null}
         <FactList items={[
-          ["Built with", st.adapter ? `${st.adapter}${st.adapter_version ? ` ${st.adapter_version}` : ""}` : "not recorded"], ["Model", built.model ?? "not recorded"], [running ? "Spent so far" : "Spent", roundMoney(total)], ["Odd input", story?.odd_input ?? null]]} />
+          ["Built with", st.adapter ? `${st.adapter}${st.adapter_version ? ` ${st.adapter_version}` : ""}` : "not recorded"], ["Model", built.model ?? "not recorded"], ["Built at", st.endpoint ?? "not recorded"], ["Label rules", st.label_version ?? "not recorded"], [running ? "Spent so far" : "Spent", roundMoney(total)], ["Odd input", story?.odd_input ?? null]]} />
         {cut ? <p className="lk-f3 lk-sm">This run has more events than the page reads, so rounds and dollars may be missing.</p> : null}
       </div>
       <ol className="lk-rows">{rounds.map((r, i) => <One key={r.n} r={r} last={i === rounds.length - 1} running={running} />)}</ol>
