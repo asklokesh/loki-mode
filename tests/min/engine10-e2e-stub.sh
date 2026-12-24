@@ -7168,7 +7168,7 @@ console.log(out.join("\n"));
 # going away under it (npm -g over a working run) changes nothing; a home that cannot hold the copy says so on run.started and runs as before.
 # Plant: engine_copy.ts handOverToKeptCopy returns null: the first row fails.
 ONEV="$T/onev"; INST="$ONEV/prefix/lib/node_modules/loki-mode"; mkdir -p "$INST/loki-ts/dist" "$ONEV/bin" "$ONEV/nohome/.loki"; : > "$ONEV/nohome/.loki/engines"
-(cd "$ROOT" && cp -R bin autonomy providers src VERSION package.json skills vendor schemas "$INST/" && cp -R loki-ts/data loki-ts/package.json "$INST/loki-ts/" && cp loki-ts/dist/loki.js "$INST/loki-ts/dist/")
+(cd "$ROOT" && cp -R bin autonomy providers src VERSION package.json skills vendor schemas "$INST/" && cp -R loki-ts/data loki-ts/package.json "$INST/loki-ts/" && cp loki-ts/dist/*.js "$INST/loki-ts/dist/")
 printf '#!/usr/bin/env bash\nif [ -e "%s" ]; then mv "%s" "%s.gone"; fi\nexec "%s/bin/claude" "$@"\n' "$INST" "$INST" "$INST" "$FIX" > "$ONEV/bin/claude"; chmod +x "$ONEV/bin/claude"
 onev() { # onev <home> <claude> -> ONEVOUT, ONEVSTART (run.started data)
     rm -rf -- "$ONEV/repo"; cp -R "$FIX/repo" "$ONEV/repo"; git -C "$ONEV/repo" init -q -b main; git -C "$ONEV/repo" config user.name e2e; git -C "$ONEV/repo" config user.email e2e@example.invalid
@@ -7181,5 +7181,25 @@ grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ONEVOUT" && grep -q '"engine_note
 onev "$ONEV/home" "$ONEV/bin/claude"
 grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ONEVOUT" && [ ! -e "$INST" ] && ! grep -q '"engine_note"' <<< "$ONEVSTART" && ls "$ONEV"/home/.loki/engines/*/loki-ts/dist/loki.js >/dev/null 2>&1 \
     && ok "ONE VERSION: the install moved away while the run works and the run ends VERIFIED from its kept copy" || bad "ONE VERSION kept copy: $(printf '%s\n' "$ONEVOUT" | tail -5)"
+# The bundle is an entry and the parts it loads on demand. A copy that lacks a part is made again, an install that lacks one is never kept, and the
+# programs that stay up (a queue worker, a runner, the issue watch, the chat door) work from the copy too, so an install over a worker cannot take
+# away the part that reports a paid run. Plants: engine_copy.ts wholeBundle returns true after the entry check (parts); staysUp returns false (stays).
+ONEVP="$(cd "$ROOT/loki-ts" && P="$INST.gone" S="$ONEV/store" bun -e '
+import { existsSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { keptCopy, staysUp } from "./src/util/engine_copy.ts";
+const P = process.env.P!, S = process.env.S!;
+const part = (root: string): string => join(root, "loki-ts/dist", readdirSync(join(root, "loki-ts/dist")).find((n) => n.endsWith(".js") && n !== "loki.js")!);
+const dir = keptCopy(P, S).dir, lost = part(dir);
+rmSync(lost);
+rmSync(join(dir, ".users"), { recursive: true });
+keptCopy(P, S);
+rmSync(part(P));
+let kept = true;
+try { keptCopy(P, `${S}-2`); } catch { kept = false; }
+const up = [["queue", "work"], ["queue", "run"], ["runner", "start"], ["issues", "watch"], ["slack", "serve"], ["queue", "list"], ["runner", "give"], ["queue", "run", "--help"]].map((a) => staysUp(a) ? 1 : 0).join("");
+console.log(`parts:${existsSync(lost)}:${kept} stays:${up}`);
+' 2>&1)"
+[ "$ONEVP" = "parts:true:false stays:11111000" ] && ok "ONE VERSION: a kept copy holds every part of the bundle, and a worker that stays up works from one" || bad "ONE VERSION parts gave: $ONEVP"
 
 finish

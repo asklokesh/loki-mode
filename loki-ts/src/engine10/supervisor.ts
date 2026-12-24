@@ -711,6 +711,11 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       process.env[ROLE_FLAG_ENV.get(name)!] = v;
     }
     else if (a === "--" && !eoo) eoo = true; // TEN-STABILITY-37: `--` ends options, the rest is task text
+    else if (a.startsWith("--") && gone.removedSettingLines([a, args[i + 1] ?? ""], {}).length > 0) { // the flag after a bare task, which route.sh hands on unread
+      process.stderr.write(`${gone.removedSettingLines([a, args[i + 1] ?? ""], {})[0]}\n`);
+      noteRefusal("unsupported_flag");
+      return 2;
+    }
     else if (!eoo && /^--?[A-Za-z][\w-]*(=\S*)?$/.test(a)) { process.stderr.write(`loki: unknown flag ${a}\nusage: loki "<task>" [--no-pr] [--deep] [--verified] [--json] [--verbose] [--quiet] [--max-cost N] [--max-time DUR] [--verify-max-time DUR] [--provider P] [--host HOST] [--spec F] [--seal-existing PATCH] [--resume] [--fresh] [--program [--hub]] [--base-current] [--allow-unpinned-agent] [--isolation none|worktree|checkout[,container|,host]] [--plan-model M --dev-model M --test-model M --review-model M --advisor-model M --helper-model M --escalate-model M | --models plan=M,...] [-- <task>]\n`); noteRefusal("unsupported_flag"); return 2; } // flag-shaped only: a PRD body starting with "- item" or "---" has whitespace and stays task text
     else words.push(a);
   }

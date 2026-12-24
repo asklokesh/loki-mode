@@ -379,6 +379,8 @@ while IFS=$'\t' read -r typed line; do
     if [ "$typed" = "bad" ]; then [ -z "$line" ] || rg_bad="$rg_bad ts:$line"; continue; fi
     out="$(HOME="$T/rg-home" E2E_STUB_LOG="$T/rg-stub.log" LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" bash "$ROOT/bin/loki" start "add multiply" $typed --no-pr 2>&1)"; rc=$?
     [ "$rc" = 2 ] && grep -qxF "$line" <<< "$out" || rg_bad="$rg_bad $typed:rc=$rc"
+    out="$(HOME="$T/rg-home" E2E_STUB_LOG="$T/rg-stub.log" LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" bash "$ROOT/bin/loki" "add multiply" $typed --no-pr 2>&1)"; rc=$?
+    [ "$rc" = 2 ] && grep -qxF "$line" <<< "$out" || rg_bad="$rg_bad bare:$typed:rc=$rc"
 done <<< "$RG"
 grep -q '^bad' <<< "$RG" && [ -z "$rg_bad" ] && [ ! -s "$T/rg-stub.log" ] \
     && ok "removed settings: every flag and variable has its one sentence, a flag exits 2 before any session, --session full says nothing" \

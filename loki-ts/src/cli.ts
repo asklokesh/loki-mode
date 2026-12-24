@@ -522,7 +522,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
 }
 
 // Crash handlers go in before dispatch: a scrubbed local report, then log and exit 1. Nothing leaves the machine.
-{ // ONE VERSION PER RUN: a command that does a run goes on from a kept copy of this package, so an install over it changes nothing under it
+{ // ONE VERSION PER RUN: a command that does a run, or stays up and starts them, goes on from a kept copy of this package, so an install over it changes nothing under it
   const { handOverToKeptCopy } = await import("./util/engine_copy.ts"), kept = await handOverToKeptCopy(Bun.argv.slice(2));
   if (kept) await import(kept); // the whole command runs from the copy and exits there
 }

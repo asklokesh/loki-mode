@@ -328,8 +328,7 @@ export function escalateBuild(ctx: BuildCtx, stage: "implement" | "fix", reason:
   ctx.emit("route.escalated", stage, { unit: "run", trigger, ...moved });
   return moved;
 }
-/** One redo of the first build session on the next allowed model, when it ended without doing the work: stopped at its limit, a conflict, its own ask for a
- *  stronger model, or a claim that nothing is left while nothing changed. Only where the person asked to start on a cheaper model. */
+/** One redo of the first build session on the next allowed model, when it ended without doing the work: stopped at its limit, a conflict, or a claim that nothing is left while nothing changed. Only where the person asked to start on a cheaper model. */
 export async function redoOnNext(ctx: RunContext, first: SessionRunOptions, session: SessionResult, ids: string[], changedNothing: () => boolean): Promise<{ session: SessionResult; trigger: string | null }> {
   const m = session.markers;
   const claim = !session.killed && m.alreadyDone !== null && changedNothing();
