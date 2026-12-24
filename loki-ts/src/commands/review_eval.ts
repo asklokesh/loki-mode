@@ -1,5 +1,5 @@
 // `loki review eval`: measures a reviewer on changes whose outcome is known. `build` mines cases from a repository's own history (a change that
-// introduced a bug a later fix commit repaired, found by blaming the lines the fix changed, and changes no fix in the window blames); `run` reviews
+// introduced a bug a later fix commit repaired, found by blaming the lines the fix changed, and reviewed, 14 day old changes no fix in the window blames); `run` reviews
 // each case's change with one arm (A: today's reviewer prompt, B: a plain review prompt on the same CLI and model) N times; `report` matches the
 // findings to the known bugs and states recall, noise, cost, time and the run-to-run spread, with a sample of matches for a person to check.
 // `propose` makes a case from each change of Loki that was taken back, `confirm` is a person's yes to one, and `report` writes the score of the
@@ -16,7 +16,10 @@ import { ensureClaudeHelpCache } from "../providers/claude_flags.ts";
 import { claudeCallOverlay } from "../util/credential_env.ts";
 import { roleModel } from "../util/claude_model.ts";
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
-import { loadLessons, type Lesson } from "../util/pr_lessons.ts";
+import { byOthers, loadLessons, type Lesson } from "../util/pr_lessons.ts";
+import { STAY_DAYS } from "../measures/kept.ts";
+import { originRepo } from "../integrations/delivery.ts";
+import { ghText } from "./verify_pr.ts";
 import { repoRecord, stripUserinfo, writeAtomic } from "../util/repo_record.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { run } from "../util/shell.ts";
@@ -72,9 +75,9 @@ const repositoryOf = (repo: string): string => stripUserinfo(git(repo, ["config"
 const oneLine = (s: string, n = 200): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
 
 /** Mines cases from the last `max` commits of `repo`: one bug case per change a fix commit's changed lines blame to (base = its parent), and up to
- *  `healthy` healthy cases among the other changes (not a fix, not blamed by any fix in the window, one parent). Every case is unconfirmed: a person
- *  confirms it and rewrites its sentence. */
-export function buildCases(repo: string, o: { max: number; healthy: number; repository?: string }): { cases: EvalCase[]; fixes: number; skipped: string[] } {
+ *  `healthy` healthy cases (absent: as many as bug cases) among the other changes (not a fix, not blamed by any fix in the window, one parent, STAY_DAYS old
+ *  and reviewed by somebody else). Every case is unconfirmed: a person confirms it and rewrites its sentence. */
+export function buildCases(repo: string, o: { max: number; healthy?: number; repository?: string; reviewed?: (sha: string) => boolean | null; now?: number }): { cases: EvalCase[]; fixes: number; skipped: string[]; left_out: { young: number; unreviewed: number; not_read: number } } {
   const log = git(repo, ["log", "--no-color", `-n${o.max}`, "--format=%H%x00%P%x00%cI%x00%s"]);
   if (log === null) throw new Error(`${repo} is not a git repository with history`);
   const commits = log.split("\n").filter(Boolean).map((l) => { const [sha, parents, date, subject] = l.split("\0"); return { sha: sha!, parents: (parents ?? "").split(" ").filter(Boolean), date: date ?? "", subject: subject ?? "" }; });
@@ -99,13 +102,31 @@ export function buildCases(repo: string, o: { max: number; healthy: number; repo
     cases.push({ format: CASE_FORMAT, id: `bug-${intro.sha.slice(0, 12)}`, repository, base: intro.parents[0]!, head: intro.sha, kind: "bug", bug: `Unconfirmed: fixed later by "${oneLine(f.subject)}" (${f.sha.slice(0, 12)})`, fix: { commit: f.sha, files: [...files].map(([path, ns]) => ({ path, lines: toRanges(ns) })) }, source: `history: fix commit ${f.sha}`, held_back: false, date: intro.date, confirmed: false, method: "git-blame" });
   }
   let h = 0;
+  const want = o.healthy ?? Math.max(1, cases.length), now = o.now ?? Date.now(), left_out = { young: 0, unreviewed: 0, not_read: 0 };
   for (const c of commits) {
-    if (h >= o.healthy) break;
+    if (h >= want) break;
     if (c.parents.length !== 1 || blamed.has(c.sha) || isFixSubject(c.subject)) continue;
     const names = git(repo, ["diff", "--no-color", "--name-only", c.parents[0]!, c.sha]); if (!names || !names.trim()) continue;
-    cases.push({ format: CASE_FORMAT, id: `healthy-${c.sha.slice(0, 12)}`, repository, base: c.parents[0]!, head: c.sha, kind: "healthy", bug: null, fix: null, source: "history: no fix commit in the window blames it", held_back: false, date: c.date, confirmed: false, method: "git-blame" }); h++;
+    if (!(now - Date.parse(c.date) >= STAY_DAYS * 86_400_000)) { left_out.young++; continue; }
+    const reviewed = o.reviewed?.(c.sha) ?? null;
+    if (reviewed !== true) { left_out[reviewed === false ? "unreviewed" : "not_read"]++; continue; }
+    cases.push({ format: CASE_FORMAT, id: `healthy-${c.sha.slice(0, 12)}`, repository, base: c.parents[0]!, head: c.sha, kind: "healthy", bug: null, fix: null, source: "history: reviewed, 14 days old, no fix commit in the window blames it", held_back: false, date: c.date, confirmed: false, method: "git-blame" }); h++;
   }
-  return { cases, fixes, skipped };
+  return { cases, fixes, skipped, left_out };
+}
+/** Whether the pull request a commit's "(#N)" subject names had a review by somebody else; null when that cannot be read. */
+function reviewedOnHost(repo: string, env: NodeJS.ProcessEnv): (sha: string) => boolean | null {
+  const name = originRepo(repo);
+  return (sha) => {
+    const num = /\(#(\d+)\)\s*$|^Merge pull request #(\d+)/.exec((git(repo, ["show", "-s", "--format=%s", sha]) ?? "").trim());
+    if (!name || !num) return null;
+    const at = `repos/${name}/pulls/${num[1] ?? num[2]}`;
+    try {
+      const meta = JSON.parse(ghText(["api", at], env, "github.com")) as { user?: { login?: string } };
+      const rows = JSON.parse(ghText(["api", "--paginate", `${at}/reviews`], env, "github.com").trim().replace(/\]\s*\[/g, ",") || "[]") as { user?: { login?: string; type?: string }; body?: string }[];
+      return byOthers(rows, String(meta.user?.login ?? "")).length > 0;
+    } catch { return null; }
+  };
 }
 /** The case of one taken back change (a "tb-" note): the commit that landed its pull request on the default branch, and the lines the later revert
  *  changed, numbered as the landed commit has them. A sentence says why when there is no case. Git reads only. */
@@ -306,7 +327,7 @@ export function mergeResults(dirs: readonly string[]): { cases: EvalCase[]; recs
 const USAGE = `Usage:
   loki review eval build [--repo DIR] [--out DIR] [--max N] [--healthy N]
       Mine cases from the last N commits (default 500): a change a later fix commit's changed lines blame to is a bug case,
-      and up to --healthy (default: as many as bug cases) other changes are healthy cases. Writes one JSON file per case.
+      and up to --healthy (default: as many as bug cases) other changes that were reviewed and are 14 days old are healthy cases. Writes one JSON file per case.
       Every case is unconfirmed until a person reads it and runs loki review eval confirm.
   loki review eval propose [--repo DIR] [--json]
       One case for each change of Loki that was merged and then taken back, from its note and the revert commit.
@@ -325,7 +346,7 @@ A folder not named is under this repository's own record on this machine: review
 Exit: 0 done, 1 nothing to do or a run failed, 2 usage error.
 `;
 const writeJson = (p: string, v: unknown): void => writeAtomic(p, JSON.stringify(v, null, 2) + "\n"); // whole or not at all: the Hub reads these files while they are written
-export interface EvalDeps { out: (s: string) => void; err: (s: string) => void; cwd: string; now?: () => number; env?: NodeJS.ProcessEnv }
+export interface EvalDeps { out: (s: string) => void; err: (s: string) => void; cwd: string; now?: () => number; env?: NodeJS.ProcessEnv; reviewed?: (sha: string) => boolean | null }
 const DEPS: EvalDeps = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s), cwd: process.cwd() };
 export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise<number> {
   const sub = argv[0];
@@ -341,12 +362,13 @@ export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise
     const max = int(a.max, 500), healthyArg = a.healthy === undefined ? null : int(a.healthy, 0);
     if (max === null || (a.healthy !== undefined && healthyArg === null)) { d.err(`loki review eval build: --max and --healthy take a positive whole number\n`); return 2; }
     let res: ReturnType<typeof buildCases>;
-    try { res = buildCases(repo, { max, healthy: Number.MAX_SAFE_INTEGER }); } catch (e) { d.err(`loki review eval build: ${(e as Error).message}\n`); return 1; }
-    const bugs = res.cases.filter((c) => c.kind === "bug"), healthy = res.cases.filter((c) => c.kind === "healthy").slice(0, healthyArg ?? Math.max(1, bugs.length));
+    try { res = buildCases(repo, { max, ...(healthyArg === null ? {} : { healthy: healthyArg }), reviewed: d.reviewed ?? reviewedOnHost(repo, d.env ?? process.env), ...(d.now ? { now: d.now() } : {}) }); } catch (e) { d.err(`loki review eval build: ${(e as Error).message}\n`); return 1; }
+    const bugs = res.cases.filter((c) => c.kind === "bug"), healthy = res.cases.filter((c) => c.kind === "healthy");
     const outDir = a.out === undefined ? join(evalHome(repo), "cases") : resolve(d.cwd, String(a.out)); mkdirSync(outDir, { recursive: true });
     const kept = new Set(readCases(outDir).cases.filter((c) => c.confirmed).map((c) => c.id)); // a person's yes is never written over
     for (const c of [...bugs, ...healthy]) if (!kept.has(c.id)) writeJson(join(outDir, `${c.id}.json`), c);
     d.out(`review eval build: ${bugs.length} bug case(s) from ${res.fixes} fix commit(s) and ${healthy.length} healthy case(s) in the last ${max} commits, written to ${outDir}\n`);
+    d.out(`  left out as healthy cases: ${res.left_out.young} younger than ${STAY_DAYS} days, ${res.left_out.unreviewed} merged without review, ${res.left_out.not_read} whose reviews could not be read\n`);
     for (const s of res.skipped) d.out(`  skipped: ${s}\n`);
     d.out("Every case is unconfirmed: read each one, then run loki review eval confirm <id> (or delete the file) before you trust a number.\n");
     return bugs.length + healthy.length ? 0 : 1;
