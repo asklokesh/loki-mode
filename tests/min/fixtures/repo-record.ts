@@ -94,6 +94,58 @@ await leg("B2 a repository with no commit gets local/path-*, and links after its
   yes(old.aliases.includes(r1.record.id), "old record names the new key");
 });
 
+// ---- kept answers: git is counted through a shim first on PATH ----
+const gitLog = join(T, "git-calls"), shim = join(T, "gitshim");
+mkdirSync(shim, { recursive: true });
+const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+writeFileSync(join(shim, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${gitLog}'\nexec '${realGit}' "$@"\n`); chmodSync(join(shim, "git"), 0o755);
+const asked = <R>(f: () => R, only = /./): [R, number] => {
+  const path = process.env["PATH"];
+  writeFileSync(gitLog, ""); process.env["PATH"] = `${shim}:${path}`;
+  try { const r = f(); return [r, readFileSync(gitLog, "utf8").split("\n").filter((l) => l && only.test(l)).length]; } finally { process.env["PATH"] = path; }
+};
+const commit = (d: string, f: string) => { writeFileSync(join(d, f), f + "\n"); g(d, "add", f); g(d, "commit", "-qm", f); };
+await leg("B3 a local id is answered again with no git process; a new commit makes git run and the id is the same", () => {
+  const d = mkRepo("kept"), [first, n1] = asked(() => rr.repoId(d).key), [again, n2] = asked(() => rr.repoId(d).key);
+  yes(n1 > 0 && n2 === 0, `git calls ${n1} then ${n2}`); eq(again, first, "kept");
+  commit(d, "b.txt");
+  const [after, n3] = asked(() => rr.repoId(d).key); yes(n3 > 0, "no git after a commit"); eq(after, first, "after commit");
+});
+await leg("B4 git remote add turns a kept local id into the remote key on the next call", () => {
+  const d = mkRepo("later-remote"); rr.repoId(d);
+  g(d, "remote", "add", "origin", "https://github.com/acme/later");
+  eq(rr.repoId(d).key, "github.com/acme/later", "key");
+});
+await leg("B5 a shallow file, an include in the config or GIT_DIR: every call asks git", () => {
+  const twice = (d: string, w: string) => { rr.repoId(d); const [, n] = asked(() => rr.repoId(d)); yes(n > 0, `${w}: kept`); };
+  const s = mkRepo("shallow"); writeFileSync(join(s, ".git", "shallow"), ""); twice(s, "shallow");
+  const i = mkRepo("included"); g(i, "config", "include.path", "none.cfg"); twice(i, "include");
+  const e = mkRepo("gitdir"); process.env["GIT_DIR"] = join(e, ".git");
+  try { twice(e, "GIT_DIR"); } finally { delete process.env["GIT_DIR"]; }
+});
+await leg("B6 the checkout head equals git's for a loose ref, packed refs, a detached HEAD and a linked worktree, with no rev-parse; unborn is null", () => {
+  const d = mkRepo("heads"), dir = rr.repoRecord(d).dir;
+  const check = (at: string, w: string) => {
+    const [, n] = asked(() => rr.registerCheckout(dir, at, "user"), /rev-parse HEAD/);
+    eq(JSON.parse(readFileSync(join(dir, "checkouts", `${sourceId(at)}.json`), "utf8")).head, g(at, "rev-parse", "HEAD"), w); eq(n, 0, `${w}: git calls`);
+  };
+  check(d, "loose"); g(d, "pack-refs", "--all"); check(d, "packed"); g(d, "checkout", "-q", "--detach"); check(d, "detached");
+  const wt = join(T, "heads-wt"); g(d, "worktree", "add", "-q", "-b", "side", wt); check(realpathSync(wt), "worktree");
+  const u = mkRepo("unborn", false); rr.registerCheckout(dir, u, "user");
+  eq(JSON.parse(readFileSync(join(dir, "checkouts", `${sourceId(u)}.json`), "utf8")).head, null, "unborn");
+});
+const { loadLessons } = await import(join(ROOT, "loki-ts/src/util/pr_lessons.ts"));
+await leg("B7 an old store: committed is read as empty with git asked once; untracked is read, hidden after git add, read after git rm --cached", () => {
+  const old = ".loki/memory/semantic/pr-lessons.json";
+  const put = (d: string) => { mkdirSync(join(d, ".loki/memory/semantic"), { recursive: true }); writeFileSync(join(d, old), JSON.stringify({ lessons: [{ id: "x" }] })); };
+  const c = mkRepo("oldkept"); put(c); g(c, "add", "-f", old); g(c, "commit", "-qm", "old");
+  const [two, n] = asked(() => [loadLessons(c).length, loadLessons(c).length], /ls-files/);
+  eq(two, [0, 0], "committed"); eq(n, 1, "ls-files calls");
+  const d = mkRepo("oldfree"); put(d); eq(loadLessons(d).length, 1, "untracked");
+  g(d, "add", "-f", old); eq(loadLessons(d).length, 0, "added");
+  g(d, "rm", "-q", "--cached", old); eq(loadLessons(d).length, 1, "removed from the index");
+});
+
 // ---- record ----
 const repo = mkRepo("app", true, "https://x-access-token:ghp_SECRET123@ghe.example.com/Owner/Name.git");
 g(repo, "remote", "add", "upstream", "git@ghe.example.com:Parent/Name.git");
