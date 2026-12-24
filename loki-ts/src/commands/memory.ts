@@ -10,7 +10,7 @@ import { BOLD, GREEN, YELLOW, CYAN, NC } from "../util/colors.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { orgKnowledgeBlock } from "../knowledge/knowledge.ts";
-import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel } from "../util/pr_lessons.ts";
+import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel, lessonsPath } from "../util/pr_lessons.ts";
 import { exportRepoCard, mergedCard, renderCardText } from "../e10ext/repomemory.ts";
 import { LAYER_COMMANDS, LAYER_USAGE, runLayer } from "./knowledge.ts";
 import { compactKnowledge, KNOW_DIR, KNOW_INDEX, knowledgeShow, renderKnowledgeShow, setKnowledgeWrite } from "../e10ext/knowledge_facts.ts";
@@ -294,7 +294,10 @@ export function searchMemory(root: string, text: string, unread: string[] = []):
     for (const f of names(resolve(base, "runs", id))) scan(resolve(base, "runs", id, f), `.loki/runs/${id}/${f}`, id);
   }
   for (const f of names(resolve(base, "decisions"))) scan(resolve(base, "decisions", f), `.loki/decisions/${f}`, "-");
-  for (const f of names(resolve(base, "memory", "semantic"))) scan(resolve(base, "memory", "semantic", f), `.loki/memory/semantic/${f}`, "-");
+  let notes: string | null = null;
+  try { notes = realpathSync(lessonsPath(root)); } catch { /* no notes kept here yet */ }
+  for (const f of names(resolve(base, "memory", "semantic"))) if (!(notes && f === "pr-lessons.json")) scan(resolve(base, "memory", "semantic", f), `.loki/memory/semantic/${f}`, "-");
+  if (notes) scan(notes, "pr-lessons.json", "-");
   return hits;
 }
 
@@ -388,7 +391,7 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
         if (act === "approve") {
           const l = approveLesson(process.cwd(), id);
           if (!l) { process.stderr.write(`Error: no such lesson '${id}'\n`); return 1; }
-          process.stdout.write(`Approved ${l.id}: later runs read it (lessons reach a brief with LOKI_PR_LESSONS=1). This approval lives in this checkout's .loki; to share it with the team, run 'loki lessons apply ${l.id}' and merge the edit.\n`);
+          process.stdout.write(`Approved ${l.id}: every later run in this repository is told it once, on this machine. To share it with the team, run 'loki lessons apply ${l.id}' and merge the edit.\n`);
           return 0;
         }
         try {
