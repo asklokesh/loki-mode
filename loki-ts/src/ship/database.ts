@@ -34,3 +34,7 @@ export async function createDatabase(p: Place, a: { target: string; environment:
   await sendShip([p.recordDir], p.env);
   return { id: made.id, names: Object.keys(made.secrets) };
 }
+
+/** What in a repository shows that its app asks for PostgreSQL (an extended regular expression for git grep), and the sentence when none is installed for a preview. */
+export const PG_NAMES = "DATABASE_URL|POSTGRES|(^|[^A-Z0-9_])PG(HOST|PORT|USER|DATABASE|PASSWORD)";
+export const NO_PG = "This app asks for a PostgreSQL database and none is installed on this computer, so no preview was started. Install PostgreSQL, or run the preview on a computer that has it.";
