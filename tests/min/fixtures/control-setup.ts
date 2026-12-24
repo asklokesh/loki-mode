@@ -18,6 +18,7 @@ const { createElement } = await import(join(CP, "ui/node_modules/react/index.js"
 const { renderToStaticMarkup } = await import(join(CP, "ui/node_modules/react-dom/server.js"));
 const vs = await import(join(ui, "components/VerifySetup.tsx"));
 const gs = await import(join(ui, "components/GetStarted.tsx"));
+const { stepStates } = await import(join(ui, "lib/pages.ts"));
 const cn = await import(join(ui, "components/Connect.tsx"));
 const rp = await import(join(ui, "components/Repo.tsx"));
 const { HttpError } = await import(join(ui, "api.ts"));
@@ -112,12 +113,20 @@ await leg("U4 each state has its own sentence: reading, not signed in, not on th
   for (const l of ["12 files: vitest in web, pytest in api", "npm ci, install scripts off", FIT[0]!]) has(card(), l);
   for (const [t, want] of [["acme/api", "acme/api"], [" https://github.com/acme/.github/pull/3?x=1 ", "acme/.github"], ["github.com/a/b.git", "a/b"], ["control-plane", null], ["a/..", null], ["a/b c", null], ["https://evil.example/a/b", null]] as const) ok(vs.ownerName(t) === want, `ownerName(${t}) = ${vs.ownerName(t)}`);
 });
-const start = (firstRepo: string | null): string => html(createElement(gs.GetStartedView, { d: { facts: { doctor: null, reporters: null, runs: null, finished: null }, doctorErr: null, failing: [] }, onNew: noop, firstRepo }));
-await leg("U5 Get started offers the check under its four steps, links the Checks tab of the first repository, and asks for one when the Hub knows none on GitHub; the four steps stay", () => {
+const start = (firstRepo: string | null): string => html(createElement(gs.GetStartedView, { d: { facts: { doctor: null, runs: null, finished: null }, doctorErr: null, failing: [] }, onNew: noop, firstRepo }));
+await leg("U5 Get started offers the check under its five steps, links the Checks tab of the first repository, and asks for one when the Hub knows none on GitHub; the five steps stay", () => {
   const h = start("acme/api"), none = start(null), folder = start("control-plane");
-  has(h, "A check on your pull requests One file of about ten lines. It uses no AI model, so there is no model bill.", "uses your Actions minutes, which GitHub may charge for on private repositories.", "Set it up on acme/api", "Say what to build or fix", "Check this machine", "Read the result and decide");
+  has(h, "A check on your pull requests One file of about ten lines. It uses no AI model, so there is no model bill.", "uses your Actions minutes, which GitHub may charge for on private repositories.", "Set it up on acme/api", "Say what to build or fix", "Check this computer", "Add a repository", "Read the result and merge", "More than one computer? A runner lets another machine do work for this Hub.", "How to add a runner");
   hasNot(h, "no cost", "your own GitHub runners"); ok(words(h).indexOf("Say what to build or fix") < words(h).indexOf("A check on your pull requests"), "the start box comes first (13.6.0)"); ok(hrefs(h).includes("#repo/acme%2Fapi/checks"), "no link to the tab that holds the card");
   for (const x of [none, folder]) { has(x, "Repository on GitHub, as owner/name"); hasNot(x, "Set it up on"); }
+});
+await leg("U5b the second step is ticked by a known repository alone, the runner line is not counted, and unknown facts tick nothing", () => {
+  const facts = { doctor: null, runs: null, finished: null }, st = stepStates(facts);
+  ok(st.machine === null && st.repo === null && st.handedIn === null && st.decided === null, "null facts ticked a step");
+  ok(stepStates(facts, "acme/api").repo === true, "a known repository did not tick the step");
+  has(start(null), "Set up: 0 of 5 done");
+  has(start("acme/api"), "Set up: 1 of 5 done");
+  hasNot(start(null), "Point it at the Hub");
 });
 await leg("U7 a repository's page draws the setup card on its Checks tab, above the checks, and only there", () => {
   const draw = (tab: string): string => html(createElement(rp.RepoView, { name: "acme/api", tab, checks: createElement("div", {}, "CHECKS LIST"), d: { work: [], workErr: null, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));

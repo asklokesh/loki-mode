@@ -393,19 +393,6 @@ export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string |
     default: return null;
   }
 }
-/** The feed: known events in plain words, oldest first, consecutive heartbeats collapsed to the latest, the last `max` lines. */
-export function feedOf(events: readonly RunEvent[], max = 12): { ts: string; text: string; quiet: boolean }[] {
-  const out: { ts: string; text: string; quiet: boolean }[] = [];
-  for (const e of events) {
-    if (e.type === "cost") continue;
-    const t = feedLine(e);
-    if (!t) continue;
-    const quiet = e.type === BEAT;
-    if (quiet && out.length && out[out.length - 1]!.quiet) { out[out.length - 1] = { ts: e.ts, text: t, quiet }; continue; }
-    out.push({ ts: e.ts, text: t, quiet });
-  }
-  return out.slice(-max);
-}
 export const clock = (iso: string): string => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleTimeString("en-GB", { hour12: false }) : ""; };
 
 /** Fields a run detail carries that api.ts does not type yet. */

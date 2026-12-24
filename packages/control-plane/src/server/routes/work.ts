@@ -26,12 +26,13 @@ import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loa
 import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
 import { queueEnds, type QueueEnd } from "./queue.ts";
+import { canStart } from "./start.ts";
 import { folderSources } from "./workspace.ts";
 import { resultLines, whoOf, type ResultLines } from "../result_lines.ts";
 import { actionsOf, deliveryNeeds, deliveryRepos, heldDeployNeeds, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
 import { wideNeeds } from "./wide.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
-import { proofMissing, proofSaid, sigOf, type SigState, everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, runsOfPieces, SORTS, STATES, syncWork, waitingRows, type IndexQuery, type IndexRow } from "../work_index.ts";
+import { proofMissing, proofSaid, sigOf, type SigState, everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, runsOfPieces, SORTS, STATES, syncWork, waitingRows, fromQueue, type IndexQuery, type IndexRow } from "../work_index.ts";
 import { actRefusal } from "./decisions.ts";
 import { damagedRuns } from "../../db/unreadable.ts";
 
@@ -400,6 +401,22 @@ export function derive(db: Db, q: WorkQuery, rows: Row[], knownIsRun?: IsRun) {
   return { groups, by, items, titles, readTitles, prs, prOf, outcomeOf, pausedBy, refusedBy, doing, verdictOf, isRun };
 }
 
+/** Why the queue started a run, in one sentence. self: nobody pressed, Loki took it itself (a standing take, a rule). Null when the item is gone or came a way not listed here. */
+function startedSay(db: Db, r: Row): { self: boolean; say: string } | null {
+  const q = fromQueue(db, r);
+  if (!q) return null;
+  const kind = q.via.split(":")[0]!, by = q.by && q.by !== "owner" ? q.by : null;
+  if (kind === "take") return { self: true, say: by ? `Loki took this issue under the standing take of ${by}.` : "Loki took this issue under a standing take." };
+  if (kind === "holes") return q.by ? { self: true, say: `Loki started this fix of known holes under the rule of ${by ?? "the owner"}.` } : { self: false, say: "A fix of known holes, started from the Hub." };
+  if (kind === "repair") return { self: false, say: `A repair of change ${q.via.slice(q.via.lastIndexOf("#") + 1)} that was taken back.` };
+  const say = STARTED_FROM[kind];
+  return say ? { self: false, say } : null;
+}
+const STARTED_FROM: Readonly<Record<string, string>> = {
+  signal: "Started from a proposal.", playbook: "Started from a playbook.", book: "Started from the book.", point: "Started from a point on a preview.",
+  a2a: "Handed over by another agent.", start: "Started from the Hub.", "start-issues": "Started from the Hub.", talk: "Started from the Hub.", chat: "Started from the Hub.", finding: "A fix of known holes, started from the Hub.",
+};
+
 export function listWork(db: Db, q: WorkQuery) {
   const where = and(
     q.repo ? inRepo(db, q.repo) : undefined,
@@ -482,7 +499,7 @@ export function listWork(db: Db, q: WorkQuery) {
       pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
       latest: {
         source_id: latest.sourceId, run_id: latest.runId, status: lp.status, current_stage: latest.endedAt ? null : liveInfo(stageEvs.get(keyOf(latest)) ?? []).current_stage,
-        started_at: latest.startedAt, ended_at: latest.endedAt, cost_usd: lp.cost_usd, elapsed_s: lp.elapsed_s, pr_url: latest.prUrl, ...(latest.startedBy?.startsWith("job:") ? { job: latest.startedBy.slice(4) } : {}), ...statementFor(latest),
+        started_at: latest.startedAt, ended_at: latest.endedAt, cost_usd: lp.cost_usd, elapsed_s: lp.elapsed_s, pr_url: latest.prUrl, ...(latest.startedBy?.startsWith("job:") ? { job: latest.startedBy.slice(4) } : {}), started: startedSay(db, latest), ...statementFor(latest),
       },
       runs: w.list.slice(0, WORK_MAX_ATTEMPTS).map((r) => { const x = parseRun(r); return { source_id: r.sourceId, run_id: r.runId, change_id: changeOf(r), started_at: r.startedAt, label: (r === latest ? l : label(r)).label, cost_usd: x.cost_usd, elapsed_s: x.elapsed_s, ...statementFor(r) }; }),
     };
@@ -579,11 +596,11 @@ export const ownerHere = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"
   const a = currentActor();
   return ctx.act === ctx.app && ctx.peerIsLoopback(c) && (!a || a.kind === "owner");
 };
-/** True for a person who may start work from this page: the owner on this machine, or, on a Hub other machines reach, one who may hand work to its queue. On a Hub only this
+/** True for a person who may start work from this page: the owner on this machine, or, on a Hub other machines reach, one who may hand work to its queue or to the computer of the Hub. On a Hub only this
  *  machine reaches, POST /v1/start is the owner's alone (auth.ts ROUTE_SCOPES and REMOTE_SCOPES), so nobody else is offered it there. */
 export const mayStart = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0]): boolean => {
   const who = currentActor();
-  return ownerHere(ctx, c) || (ctx.act !== ctx.app && !!ctx.queue && (!who || who.kind === "owner" || who.scopes.includes("work:start")));
+  return ownerHere(ctx, c) || (ctx.act !== ctx.app && !!ctx.sqlite && canStart(ctx.sqlite, !!ctx.queue) && (!who || who.kind === "owner" || who.scopes.includes("work:start")));
 };
 /** A goal and its parts are one thing: the piece that holds a goal's part runs (they share the change id program-<id>) is the goal's row and card. */
 export const goalPieces = (goals: readonly Pick<GoalView, "program_id">[]): string[] => goals.map((g) => `change:program-${g.program_id}`);

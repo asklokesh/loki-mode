@@ -12,7 +12,7 @@ import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/comp
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { policyFor } from "../../db/endpoints.ts";
-import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf } from "../../db/tenancy.ts";
+import { ownerOrg, startRight, tenantOf } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
 import { currentActor, personKey } from "../auth.ts";
 import { background } from "../error_words.ts";
@@ -170,11 +170,8 @@ export function mount(ctx: RouteCtx): void {
 
   /** Why the person who set the take may not start this work any more, or null. The Hub's own owner always may. */
   const lostRight = (org: string, person: string, repo: string): string | null => {
-    if (person === personKey(null)) return null;
-    const role = (sqlite.query("select role from memberships where org_id = ? and user_id = ?").get(org, person) as { role: string } | null)?.role;
-    if (!role) return "is no longer in this organisation";
-    const held = standingNow(db, org, person).repos;
-    return isRole(role) && ROLE_SCOPES[role].includes("work:start") && (held === null || held.includes(repo.toLowerCase())) ? null : "may no longer start work here";
+    const right = startRight(db, org, person, [repo]);
+    return right === "ok" ? null : right === "gone" ? "is no longer in this organisation" : "may no longer start work here";
   };
   const pauses = new Map<string, { tries: number; at: number; why: string }>();
   /** A take that could not go on waits, each time longer. True when the reason is a new one, which is the only time it is written in the audit log. */

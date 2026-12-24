@@ -521,12 +521,11 @@ await leg("C15 review S2: two checkouts with no GitHub origin on one store: #3 q
   eq(Q.enqueue((a.db as unknown as { $client: import("bun:sqlite").Database }).$client, { kind: "start", ref: "#4" }).body.code, "bad_repo", "the server refuses a bare #N with no checkout repo");
   a.close();
 });
-await leg("C16 review S4: two workers in one checkout never run at once; a run refused because another loki run is active is handed back (queued, no attempt), never failed, and runs later", async () => {
+await leg("C16 review S4: two workers in one checkout never run at once", async () => {
   const a = mk({ queue: true }), d = checkout("c16"), c = cli(a, d);
   await c.run(["add", "#1", "#2", "#3", "#4"]);
-  let now = 0, top = 0, refused = 0; const ran: string[] = [];
+  let now = 0, top = 0; const ran: string[] = [];
   const runner = async (ref: string) => {
-    if (ref.endsWith("#2") && refused++ === 0) { const e = GUARD_STDERR(4242, d); return { rc: 1, output: e, stderr: e }; }
     now++; top = Math.max(top, now); await new Promise((r) => setTimeout(r, 30)); now--; ran.push(ref); return { rc: 0, output: "" };
   };
   const stop = new AbortController();
@@ -540,8 +539,6 @@ await leg("C16 review S4: two workers in one checkout never run at once; a run r
   if (capWas === undefined) delete process.env.LOKI_QUEUE_MAX_ACTIVE_PER_REPO; else process.env.LOKI_QUEUE_MAX_ACTIVE_PER_REPO = capWas;
   eq(top, 1, "at most one run at a time in one checkout");
   eq((sqlite.query("select state, count(*) n from queue_items group by state").all() as { state: string; n: number }[]).map((r) => [r.state, r.n]), [["done", 4]], "all four done, none failed");
-  eq((sqlite.query("select attempts from queue_items where ref = 'acme/api#2'").get() as { attempts: number }).attempts, 0, "no attempt counted");
-  eq((sqlite.query("select count(*) n from actions where kind = 'queue.release'").get() as { n: number }).n, 1, "one queue.release row");
   ok(!existsSync(join(d, ".loki/queue-work.lock")), "the lock is gone after both stop");
   a.close();
 });
@@ -630,16 +627,13 @@ await leg("C20 review 2 item 5: the store took #5 but the answer was lost, so #5
   ok(!existsSync(join(d, ".loki/queue-ran-offline.json")) || JSON.parse(readFileSync(join(d, ".loki/queue-ran-offline.json"), "utf8")).items.length === 0, "the record is cleared");
   a.close();
 });
-await leg("C21 review 2 item 1: a run that fails while quoting the guard's sentence is a failed run (not handed back); the guard's own block after a run directory was made is a run too", async () => {
+await leg("C21: a run that exits 1 with the old shared-checkout refusal on stderr is a failed run like any other, never handed back", async () => {
   const a = mk({ queue: true }), d = checkout("c21"), c = cli(a, d);
-  await c.run(["add", "#1", "#2"]);
-  const quote = `building...\nlog: Error: another loki run (pid 4242) is active in this checkout (${d}).\ntests failed\n`;
-  eq(await c.run(["work", "--once"], { runner: async () => ({ rc: 1, output: quote, stderr: quote }) }), 1, "a failed run");
-  eq(await c.run(["work", "--once"], { runner: async () => { mkdirSync(join(d, ".loki/runs/e10-x"), { recursive: true }); const e = GUARD_STDERR(4242, d); return { rc: 1, output: e, stderr: e }; } }), 1, "a run that made its run directory");
-  eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[]).map((i) => i.state), ["failed", "failed"], "both failed, none released");
+  await c.run(["add", "#1"]);
+  eq(await c.run(["work", "--once"], { runner: async () => { const e = GUARD_STDERR(4242, d); return { rc: 1, output: e, stderr: e }; } }), 1, "a failed run");
+  eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[]).map((i) => i.state), ["failed"], "failed, not released");
   const sqlite = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
   eq((sqlite.query("select count(*) n from actions where kind = 'queue.release'").get() as { n: number }).n, 0, "no hand-back");
-  ok(queueCmd.isGuardRefusal({ rc: 1, stderr: GUARD_STDERR(7, "/r") }, false) && !queueCmd.isGuardRefusal({ rc: 2, stderr: GUARD_STDERR(7, "/r") }, false), "the guard block itself, exit 1 only");
   a.close();
 });
 await leg("C22 review 2 item 2: the checkout lock is taken over when empty or unreadable past 5 s, a symlink, another host's past 10 min, or this host's with a dead or reused pid; it is respected when fresh", async () => {

@@ -397,17 +397,17 @@ await leg("RN26 the signed run.started never records user@host: neutral without 
 });
 
 // HUB FILTERS R2 (written 2026-12-10, not run): every list the Hub shows filters by repository, runner, person, model and date on the server, with the run
-// list's own rule (runs.ts runFilterSql): /v1/stats, /v1/stats/outcomes, /v1/improve/causes, /v1/changes, and /v1/audit (actor, kind or a kind group
+// list's own rule (runs.ts runFilterSql): /v1/stats, /v1/stats/outcomes, /v1/changes, and /v1/audit (actor, kind or a kind group
 // ending in ".", since, until; a bad date is 400). Defects: runs.ts runKeysMatching returns null (stats reads 2 for the runner); changes.ts drops
 // changeRunsMatch (changes for ana reads chR,chS); audit.ts compares a "runner." group exactly (the group reads 0).
-await leg("R2 filters: stats, outcomes, causes, changes and the audit log filter by runner, person, model and repository on the server", async () => {
+await leg("R2 filters: stats, outcomes, changes and the audit log filter by runner, person, model and repository on the server", async () => {
   const a = mk();
   await ingestStarted(a, SRC, "fr", { runner: { id: RID, name: "pod-7" }, actor: "ana", model: "sonnet", change_id: "chR" }, { done: true });
   await ingestStarted(a, SRC2, "fs", { actor: "bo", model: "haiku", change_id: "chS" }, { done: true });
   const g = async (p: string) => (await call(a, "GET", p)).body;
   const total = async (p: string) => (await g(p)).runs_total;
   eq([await total("/v1/stats"), await total(`/v1/stats?runner=${RID}`), await total("/v1/stats?actor=bo"), await total("/v1/stats?repo=ACME/API"), await total("/v1/stats?model=opus")], [2, 1, 1, 2, 0], "stats");
-  eq([(await g("/v1/stats/outcomes?actor=ana")).runs_finished, ((await g(`/v1/improve/causes?runner=${RID}`)).window as { runs_read: number }).runs_read], [1, 1], "outcomes and causes");
+  eq((await g("/v1/stats/outcomes?actor=ana")).runs_finished, 1, "outcomes");
   const ch = async (q: string) => ((await g("/v1/changes" + q)).changes as { change_id: string }[]).map((x) => x.change_id).sort().join(",");
   eq([await ch(""), await ch("?actor=ana"), await ch(`?runner=${RID}`), await ch("?model=haiku")], ["chR,chS", "chR", "chR", "chS"], "changes");
   eq((await call(a, "POST", "/v1/runners/report", { body: { runner: ident({ id: "rn_EEEEEEEEEEEEEEEEEEEEEE" }) } })).status, 200, "an audited action");

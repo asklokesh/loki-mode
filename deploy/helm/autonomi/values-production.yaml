@@ -45,10 +45,6 @@ persistence:
     enabled: true
     size: 100Gi
 
-config:
-  logLevel: "WARNING"
-  maxWorkers: "8"
-
 security:
   networkPolicy:
     enabled: true

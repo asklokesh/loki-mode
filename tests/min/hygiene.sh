@@ -572,4 +572,17 @@ for (const f of new Bun.Glob("tests/min/**/*.{ts,tsx}").scanSync(".")) { n++; tr
 console.log(bad || (n > 100 ? "ok" : `only ${n} files read`));') > "$T/parse.txt" 2>&1
 [ "$(cat "$T/parse.txt")" = ok ] && ok "every test file parses" || bad "a test file does not parse: $(head -c 300 "$T/parse.txt")"
 
+# ---- Every name the Hub's page code exports is named somewhere else, in ui/src or in a test.
+# Planted defect: add `export const plantedDeadName = 1;` to packages/control-plane/ui/src/lib/real.ts. This file is not read as a test: it holds the names it lets stay.
+echo "TEST: no Hub export that nothing names"
+(cd "$ROOT" && bun -e '
+const word = /[A-Za-z_$][\w$]*/g, seen = new Map(), tested = new Set(), lib = [];
+// labelTone, workTone, workLabelText word a label; deleteView is a road not finished.
+const keep = new Set("labelTone workTone workLabelText deleteView".split(" "));
+for (const f of new Bun.Glob("packages/control-plane/ui/src/**/*.{ts,tsx}").scanSync(".")) { const s = await Bun.file(f).text(); for (const w of s.match(word) ?? []) seen.set(w, (seen.get(w) ?? 0) + 1); if (/ui\/src\/(api\.ts|lib\/[^/]+\.ts)$/.test(f)) lib.push(s); }
+for (const f of new Bun.Glob("tests/**/*.{ts,tsx,sh,py,js,mjs}").scanSync(".")) if (!f.endsWith("min/hygiene.sh")) for (const w of (await Bun.file(f).text()).match(word) ?? []) tested.add(w);
+const dead = lib.flatMap((s) => [...s.matchAll(/^export (?:async )?(?:function|const|let|interface|type|class|enum) ([A-Za-z_$][\w$]*)/gm)].map((m) => m[1])).filter((n) => seen.get(n) === 1 && !tested.has(n) && !keep.has(n));
+console.log(lib.length > 3 ? dead.join(" ") || "ok" : "page code not read");') > "$T/dead.txt" 2>&1
+[ "$(cat "$T/dead.txt")" = ok ] && ok "every Hub export is named somewhere else" || bad "exported and named nowhere: $(head -c 300 "$T/dead.txt")"
+
 finish

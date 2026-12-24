@@ -363,16 +363,16 @@ need = {"autonomy/loki"}
 need |= {p for p, v in cur.items() if p.startswith("autonomy/") and p.endswith(".sh")}
 need |= {p for p, v in cur.items() if v[0] == "python" and p.split("/")[0] in per_file}
 need |= {p.split("/")[0] + "/" for p, v in cur.items() if v[0] == "python" and p.split("/")[0] not in per_file and p.split("/")[0] != "autonomy"}
-need |= {"autonomy/trigger-server.py", "autonomy/lib/workspace.py"}
+need |= {"autonomy/trigger-server.py"}
 missing = sorted(p for p in need if f"`{p}`" not in doc and f"`{p}` (" not in doc)
 rows = [l for l in doc.splitlines() if l.startswith("| `")]
 bad_fate = [l[:60] for l in rows if not re.search(r"\| (ported|deleted|kept|index and search ported|decided by)", l)]
-named = all(re.search(r"`autonomy/(trigger-server\.py|lib/workspace\.py)` \(named\) \| (3,660|1,029) \|", doc) for _ in [0]) and "3,660" in doc and "1,029" in doc
+named = bool(re.search(r"`autonomy/trigger-server\.py` \(named\) \| 3,660 \|", doc))
 print(len(missing), ",".join(missing)[:300], len(bad_fate), named)
 FATEPY
 )"
-check "fates: the checklist has a row for every shipped Python folder, every autonomy/**/*.sh file and both named rows ($fates_out)" test "${fates_out%% *}" = 0
-check "fates: every fate row names ported, deleted or kept, and the two named rows carry their line counts" test "$(printf '%s' "$fates_out" | awk '{print $(NF-1), $NF}')" = "0 True"
+check "fates: the checklist has a row for every shipped Python folder, every autonomy/**/*.sh file and the named row ($fates_out)" test "${fates_out%% *}" = 0
+check "fates: every fate row names ported, deleted or kept, and the named row carries its line count" test "$(printf '%s' "$fates_out" | awk '{print $(NF-1), $NF}')" = "0 True"
 cmds_out="$(python3 -I - "$ROOT" <<'CMDPY'
 import re, sys
 root = sys.argv[1]

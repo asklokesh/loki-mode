@@ -317,7 +317,6 @@ export const ledgerDefinitions = (minAgeDays: number) => ({
   min_sample: `a rate is withheld (value null, "below minimum sample") when its denominator is under ${LEDGER_MIN_SAMPLE}`,
   revert_rules: "trailer: a default-branch commit after the merge whose own line says \"This reverts commit <merge sha>.\"; revert_pr: another pull request merged after it whose body has the line \"Reverts owner/name#N\"",
 });
-export const LEDGER_DEFINITIONS = ledgerDefinitions(LEDGER_MIN_AGE_DAYS);
 
 const ledgerRate = (num: number, known: number, unknown: number, extra = ""): LedgerRate => ({
   value: known >= LEDGER_MIN_SAMPLE ? r6(num / known) : null, n: known,

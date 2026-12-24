@@ -602,10 +602,6 @@ config:
   # Hub's actions (GET /v1/audit). Neither has a switch.
   # NOTE: there is intentionally no auditLogPath / checkpointDir knob: run state
   # is written relative to the working directory (/workspace).
-  # Log level (DEBUG, INFO, WARNING, ERROR)
-  logLevel: "INFO"
-  # Exported as LOKI_MAX_WORKERS; no runtime code reads it today
-  maxWorkers: "4"
   # Provider (claude, opencode)
   provider: "claude"
   # Control Plane bind address (LOKI_CONTROL_HOST). Name kept for compatibility.
@@ -619,13 +615,6 @@ config:
   # SQLite file for the Control Plane (LOKI_CONTROL_DB). Lost on pod restart
   # unless persistence.controlDb.enabled is true.
   controlDb: "/home/loki/.loki/control/control.db"
-  # Comma-separated Host headers the dashboard accepts besides loopback
-  # (LOKI_DASHBOARD_ALLOWED_HOSTS), e.g. "loki.example.com". Needed when the
-  # dashboard is bound to 0.0.0.0 WITHOUT enterprise auth; with enterprise auth
-  # enabled any Host is accepted. /health is always exempt.
-  # DEPRECATED and ignored: the Control Plane has no Host allowlist off loopback;
-  # it is protected by the bearer token (secrets.controlToken) instead.
-  dashboardAllowedHosts: ""
 
 # ---------------------------------------------------------------------------
 # Secrets

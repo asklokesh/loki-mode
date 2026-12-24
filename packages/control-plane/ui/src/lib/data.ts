@@ -2,7 +2,6 @@
 import { useLive } from "./touch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { answerAsk, authToken, followSignIn, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, ownsHub, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
-import { stageWord } from "./detail";
 import { repoName, startView, tenancyFrom, type GoalRow } from "./model";
 import { hubGet } from "./pages";
 import { pulse } from "./pulse";
@@ -60,35 +59,6 @@ export async function readWork(q: WorkQuery, want = WORK_PAGE, get: typeof getWo
     cursor = p.next_cursor;
   }
   return { ...first, work: [...work.values()], next_cursor: cursor };
-}
-/** A reading of work that stays true: again when refresh changes (the event stream's tick, the goals' last read), and every 3 s while the Hub reads pull requests from
- *  GitHub, at most 10 times. The last answer stays on screen while a new one loads, and an answer that arrives after a newer request started is dropped. */
-export interface WorkState { data: WorkResponse | null; error: string | null; loading: boolean; retry: () => void }
-export function useWork(q: WorkQuery, refresh: unknown, want = WORK_PAGE): WorkState {
-  const [data, setData] = useState<WorkResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [again, setAgain] = useState(0);
-  const seq = useRef(0), asked = useRef(0);
-  // A new list (bucket, repository, filter) clears the rows on screen; a new search text keeps them until its answer comes.
-  const { q: words, ...rest } = q, list = JSON.stringify(rest), key = `${list}|${words ?? ""}|${want}`;
-  const lastList = useRef(list);
-  useEffect(() => { asked.current = 0; }, [key, refresh]);
-  useEffect(() => {
-    const my = ++seq.current;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    if (lastList.current !== list) { lastList.current = list; setData(null); setError(null); }
-    setLoading(true);
-    readWork(q, want).then((w) => {
-      if (my !== seq.current) return;
-      setData(w); setError(null);
-      if (w.checking && asked.current++ < 10) timer = setTimeout(() => setAgain((n) => n + 1), 3000);
-    }).catch((e: unknown) => { if (my !== seq.current) return; setError((e as Error).message || "Could not load the work list."); })
-      .finally(() => { if (my === seq.current) setLoading(false); });
-    return () => { if (timer) clearTimeout(timer); };
-  }, [key, refresh, again]); // eslint-disable-line react-hooks/exhaustive-deps -- key holds q
-  const retry = useCallback((): void => setAgain((n) => n + 1), []);
-  return { data, error, loading, retry };
 }
 
 /** The same run or piece of work, with the folder its source is (GET /v1/workspace folders) when it names no repository of its own. */
@@ -276,17 +246,6 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
     }
   };
   return { busy, said, act };
-}
-
-/** The one line under a work row: the server's own words only. Odd work says what is odd, running work says its stage in plain words, finished work says what comes next
- *  (ResultLines.next). Nothing is made up when the server sent nothing. Pure. */
-export function rowLine(i: Pick<WorkItem, "label" | "bucket" | "odd" | "lines" | "latest" | "queue">): string {
-  if (i.odd?.kind === "paused") return i.odd.say;
-  if (i.odd?.kind === "edited") return i.lines?.label === "UNVERIFIED" ? "Record not signed, do not merge on it" : "Record edited, do not merge";
-  if (i.queue) return i.queue.why;
-  if (i.label === "ANSWERED") return "Your answer is given. The run goes on with it.";
-  if (i.bucket === "running") return i.latest.current_stage ? stageWord(i.latest.current_stage) : "Running";
-  return i.lines?.next ?? "";
 }
 
 /** The Needs you page's reading of GET /v1/needs: loaded again when tick changes or retry is called, a page more on request. An answer is kept unless a newer one is already
