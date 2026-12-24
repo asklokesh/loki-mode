@@ -61,8 +61,8 @@ management.
 **Dependencies:**
 - `providers/` for provider-aware invocation and model selection.
 - `events/` for event emission.
-- `loki-ts/` as the default modern runner (bash route is the fallback via
-  `LOKI_LEGACY_BASH=1`).
+- `loki-ts/` as the default modern runner (`LOKI_LEGACY_BASH=1`
+  sends the commands bash still answers to bash).
 
 ---
 

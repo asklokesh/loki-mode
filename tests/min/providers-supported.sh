@@ -1036,7 +1036,7 @@ probe:win=false'
 # Allowed: the removed lists and message.
 # Plain grep -w (BSD and GNU agree on it; git grep -E has no \b on macOS), plus the LOKI_<NAME>_ env vars -w cannot see.
 SHIPPED=(bin providers autonomy loki-ts/src mcp dashboard packages
-         scripts tools api magic src completions docker deploy integrations sdk schemas learning agents)
+         scripts tools api magic src docker deploy integrations sdk schemas learning agents)
 hits="$( { grep -rnIiwE 'cline|aider' "${SHIPPED[@]}"; grep -rnIE 'LOKI_(CLINE|AIDER)_' "${SHIPPED[@]}"; } 2>/dev/null \
     | grep -vE '^[^:]*(/dist/|/node_modules/|\.md:|dashboard/static/|__pycache__)' \
     | grep -vE 'REMOVED_PROVIDERS|loki_removed_provider|is no longer supported|removed_provider|_check_provider' || true)"

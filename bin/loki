@@ -192,7 +192,7 @@ fi
 # by the user; skipped under CI, LOKI_NO_COMPLETIONS=1 and non-TTY stdout. Failure
 # is silent and never blocks the command.
 if [ -t 1 ] && [ -z "${CI:-}" ] && [ "${LOKI_NO_COMPLETIONS:-}" != "1" ] \
-   && [ "${1:-}" != "completion" ] && [ "${1:-}" != "__complete" ] \
+   && [ "${1:-}" != "completion" ] && [ "${1:-}" != "completions" ] && [ "${1:-}" != "__complete" ] \
    && [ "$(cat "${HOME}/.loki/completions-version" 2>/dev/null)" != "$(cat "$REPO_ROOT/VERSION" 2>/dev/null)" ] \
    && command -v bun >/dev/null 2>&1; then
     bun "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" completion --auto </dev/null || true
@@ -384,7 +384,6 @@ _loki_trim_default() {
         export LOKI_TRIM_DEFAULTED=1
     fi
 }
-# Same text as loki_trim_banner in autonomy/loki.
 # stderr, so a --json run's stdout stays one JSON document.
 _loki_trim_banner() {
     if [ "${LOKI_TRIM_DEFAULTED:-}" = "1" ]; then
@@ -496,7 +495,6 @@ _loki_role_preview() {
 }
 # FR02: --detach/-d on a Loki 10 run. Re-launches the same engine10 argv in its own session, so closing the terminal
 # sends it no SIGHUP (a foreground run stops on SIGHUP by design, runner/worker_proc.ts). stdin /dev/null, output to a log.
-# Same launcher ladder as autonomy/loki _loki_new_session_exec (a copy, since bin/loki cannot source it).
 _loki_e10_detach() { # $1 = bun, rest = engine10 args with --detach/-d already removed
     local lb="$1" top ldir log pid rc=0 settle i=0
     shift

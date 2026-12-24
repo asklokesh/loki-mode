@@ -41,9 +41,7 @@ references/                 # Detailed documentation (21 files)
   cursor-learnings.md       # Cursor scaling patterns
   prompt-repetition.md      # Haiku prompt optimization
   agents.md                 # Agent dispatch patterns
-events/                     # Unified Event Bus (v5.17.0)
-  bus.py                    # Python event bus
-  bus.ts                    # TypeScript event bus
+events/                     # Event files
   emit.sh                   # Bash helper for emitting events
 docs/                       # Architecture documentation
   CLI-INVENTORY.md          # Generated command inventory (from loki-ts/src/cli/registry.ts)

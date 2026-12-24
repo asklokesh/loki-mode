@@ -5622,8 +5622,7 @@ cmd_doctor() {
         return $?
     fi
 
-    # LOKI_LEGACY_BASH stays set: doctor.ts reads it to report the bash runtime
-    # and print the warning; it never re-routes on it.
+    # LOKI_LEGACY_BASH stays set: doctor.ts reads it only to print its line about it.
     _loki_bun_delegate doctor "$@" || true
 
     # Reached only when the delegate could not exec.

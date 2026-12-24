@@ -155,7 +155,7 @@ const startFlags: FlagSpec[] = [
 export const REGISTRY: readonly CmdSpec[] = [
   // ---- Bun-native (loki-ts dispatcher) ----
   cmd("version", "HIDE", "bun", "Show version", "Bun-native, no legacy dependency", { aliases: ["--version", "-v"] }),
-  cmd("status", "KEEP", "both", "Show the current run, and what the next loki start will do with an interrupted one", "Reads both engines; fold legacy fields into the v10 view", { flags: [json, bool("--badge", "Print the verified deploy badge"), bool("--probe", "Re-probe the last deploy health URL; exit 1 on regression")], example: "loki status --json", evidence: suite("repo-record, on the code after 13.12.1: status in one folder names the live run in another") }),
+  cmd("status", "KEEP", "bun", "Show the current run, and what the next loki start will do with an interrupted one", "Reads both engines; fold legacy fields into the v10 view", { flags: [json, bool("--badge", "Print the verified deploy badge"), bool("--probe", "Re-probe the last deploy health URL; exit 1 on regression")], example: "loki status --json", evidence: suite("repo-record, on the code after 13.12.1: status in one folder names the live run in another") }),
   cmd("stats", "HIDE", "bun", "Run statistics: stages for where the time and dollars went, --outcomes for this repository's runs, --metering for usage per period", "Numbers per run (stats stages: where the time, dollars and tokens of a piece go); what became of changes is report scorecard", { subcommands: [{ ...sub("stages", "Where the time and dollars of the work delivered in the last 30 days went, part by part, with the longest one named", { flags: [bool("--json", "Print the answer as JSON")] }), evidence: codeOnly("not run") }], flags: [json, bool("--outcomes", "Cost per VERIFIED run, first-pass rate, sessions and wall time of this repository's runs"), bool("--metering", "Usage per organisation, team, repository or change, from the Control Plane")] }),
   cmd("doctor", "KEEP", "both", "System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes)", "Core onboarding gate", { flags: [json, bool("--fix", "Apply safe fixes; with --repo, build or refresh the repo profile"), bool("--yes", "With --fix: run the claude install and login without asking"), bool("--airgap", "Air-gapped check"), bool("--repo", "Print the repo profile and readiness score"), bool("--requirements", "Requirements per execution path"), bool("--fetch-agent", "Download the Agent SDK and its binary now (otherwise on first use of the API-key path)"), { ...bool("--cluster", "What this cluster or this machine's container runtime offers a box"), evidence: codeOnly("read from a stand-in cluster only; not run against a real cluster") }, { ...bool("--parts", "List every replaceable part with its mark; with an id and --test, --off or --on, act on that part"), evidence: codeOnly("local stand-ins only; no real system") }, { ...str("--model", "<name or address>", "Say what a model endpoint can do"), evidence: codeOnly("a stand-in endpoint only") }, bool("--test", "With --parts <id>: run the part's checks"), bool("--off", "With --parts <id>: turn the part off"), bool("--on", "With --parts <id>: put the part back"), { ...bool("--yes-stand-in", "With --model: say yes, on this machine, to a stand-in model on that host taking over when the model before it stops"), evidence: codeOnly("shown with stand-in models only") }, { ...str("--name-host", "<system>", "With --repo: say which system this repository's code host runs: gitlab or forgejo"), evidence: codeOnly("checked against local answerers only; no real server") }], example: "loki doctor --json", evidence: suite("cli-entrypoints and repo-record, on the code after 13.12.1: doctor --json is valid JSON; doctor prints the record section") }),
   cmd("provider", "FOLD", "both", "Show, list or set the AI provider", "Provider-agnostic core", { migrate: "loki config set provider NAME",
@@ -271,7 +271,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("ask", "Ask a question", { positionals: [{ name: "question", type: "string" }] }),
     ],
   }),
-  cmd("control", "KEEP", "both", "Dashboard and Control Plane (open, serve, share, service, link, connect, backfill, prune, stop, status, jobs)", "D56 control plane, on by default", {
+  cmd("control", "KEEP", "bun", "Dashboard and Control Plane (open, serve, share, service, link, connect, backfill, prune, stop, status, jobs)", "D56 control plane, on by default", {
     evidence: suite("control-ui, on the code after 13.12.1"),
     subcommands: [
       sub("notify", "Send a test notice through each channel that is set", { positionals: [{ name: "action", type: "enum", values: ["test"] }], flags: [str("--channel", "<name>", "One channel only"), json] }),
@@ -366,7 +366,7 @@ export const REGISTRY: readonly CmdSpec[] = [
     subcommands: [sub("run", "Run the v10 engine"), sub("status", "v10 status"), sub("verify", "v10 verify"), sub("keys", "v10 keys"), sub("dashboard", "v10 dashboard"), sub("modernize", "Move a system in slices proven equal to the old one")],
   }),
   cmd("internal", "HIDE", "bun", "Internal plumbing for the bash CLI", "Hidden plumbing", {}),
-  cmd("completion", "HIDE", "bun", "Generate shell completions", "Hidden plumbing; completions install themselves", { positionals: [{ name: "shell", type: "enum", values: ["bash", "zsh", "fish"] }] }),
+  cmd("completion", "HIDE", "bun", "Generate shell completions", "Hidden plumbing; completions install themselves", { aliases: ["completions"], positionals: [{ name: "shell", type: "enum", values: ["bash", "zsh", "fish", "install"] }] }),
   cmd("__complete", "HIDE", "bun", "Dynamic completion values", "Hidden plumbing for generated completions", { positionals: [{ name: "kind", type: "enum", values: ["providers", "models", "branches", "runs", "issues", "workspaces"] }] }),
 
   // ---- bash-dispatched, modern ----
@@ -471,7 +471,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("magic", "HIDE", "bash", "Magic modules", "Legacy UI generator"),
 
   // ---- legacy-flow entries: no subtree (HIDE, FOLD or REMOVED per docs/CLI-INVENTORY.md) ----
-  cmd("estimate", "FOLD", "bash", "Cost estimate for a PRD", "Estimates the legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
+  cmd("estimate", "FOLD", "bun", "Cost estimate for a PRD", "Estimates the legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
   cmd("plan", "FOLD", "bash", "Dry-run PRD analysis", "Legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
   cmd("grill", "FOLD", "bash", "Spec interrogation", "Legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
   cmd("spec", "FOLD", "bash", "Living-spec drift", "Legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
@@ -486,7 +486,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("watch", "REMOVED", "bash", "Rerun on PRD change", "PRD flow", { migrate: "Rerun with: loki start <PRD>" }),
   cmd("watchdog", "REMOVED", "bash", "Legacy run watchdog", "Legacy engine", { migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("cleanup", "REMOVED", "bash", "Kill orphaned processes", "Legacy run.sh orphans", { migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
-  cmd("state", "FOLD", "bash", "Legacy state store", "Legacy engine", { migrate: "loki start \"<goal>\"" }),
+  cmd("state", "REMOVED", "bash", "Legacy state store", "Removed", { migrate: "It read a store that nothing writes; use: loki status" }),
   cmd("agent", "FOLD", "bash", "Legacy agent types", "Legacy engine", { migrate: "loki start \"<goal>\"" }),
   cmd("agents", "HIDE", "bash", "User-configurable child agents (.loki/agents)", "Custom child agents are still read by reviewers"),
   cmd("trigger", "HIDE", "bash", "Event triggers", "Event automation server (FR03 extends it)"),

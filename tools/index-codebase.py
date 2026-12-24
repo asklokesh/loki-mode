@@ -75,8 +75,6 @@ PYTHON_GLOBS = [
     "dashboard/*.py",
     "mcp/*.py",
     "swarm/*.py",
-    "events/*.py",
-    "state/*.py",
 ]
 
 OTHER_GLOBS = [

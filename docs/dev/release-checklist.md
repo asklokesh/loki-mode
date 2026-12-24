@@ -223,7 +223,7 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 
 | File | Lines | Fate | Target release | Basis |
 | --- | ---: | --- | --- | --- |
-| `autonomy/loki` (bash, no extension) | 17,980 | ported, then deleted with the bash CLI | Scale | plan 6 |
+| `autonomy/loki` (bash, no extension) | 17,182 | ported, then deleted with the bash CLI | Scale | plan 6 |
 | `autonomy/app-runner.sh` | 1,944 | ported | 12.1 Base | proposed: plan 6 names deploy and workspace paths in bash for 12.1; this file is read as a deploy path |
 | `autonomy/crash.sh` | 106 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/docker-run.sh` | 464 | ported | 12.1 Base | proposed: plan 6 names deploy and workspace paths in bash for 12.1; this file is read as a deploy path |

@@ -2018,14 +2018,12 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   process.stdout.write(`${CYAN}Runtime route:${NC}\n`);
   const isBun = (process.versions as Record<string, string | undefined>)["bun"] !== undefined;
   const argv0 = process.argv[0] ?? "(unknown)";
-  // With LOKI_LEGACY_BASH set the user's `loki` is the bash shim target, which
-  // delegates here, so the route they are on is bash even though this process is
-  // Bun. Report what they selected, not the delegate's engine.
+  // doctor always runs here; LOKI_LEGACY_BASH moves only the commands bash still answers.
   const legacyBash = process.env["LOKI_LEGACY_BASH"] === "1" || process.env["LOKI_LEGACY_BASH"] === "true";
-  const runtimeLabel = legacyBash ? "Bash (autonomy/loki)" : `${isBun ? "Bun" : "Node"} (${argv0})`;
+  const runtimeLabel = `${isBun ? "Bun" : "Node"} (${argv0})`;
   process.stdout.write(`  ${badge("pass")}  Active runtime: ${runtimeLabel}\n`);
   if (legacyBash) {
-    process.stdout.write(`  ${badge("warn")}  LOKI_LEGACY_BASH set: shim routes every command to autonomy/loki (bash)\n`);
+    process.stdout.write(`  ${badge("warn")}  LOKI_LEGACY_BASH set: commands that bash still answers run in autonomy/loki; the others, doctor included, run in TypeScript\n`);
   }
   if (process.env["LOKI_TS_ENTRY"]) {
     process.stdout.write(`  ${badge("pass")}  LOKI_TS_ENTRY override: ${process.env["LOKI_TS_ENTRY"]}\n`);

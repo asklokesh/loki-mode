@@ -294,8 +294,8 @@ EOF
 
 # Write event file atomically.
 #
-# A bare `echo "$EVENT" > "$EVENT_FILE"` is NON-atomic: a reader (bus.py
-# get_pending_events / from_dict, dashboard) that globs `*.json` mid-write sees
+# A bare `echo "$EVENT" > "$EVENT_FILE"` is NON-atomic: a reader
+# (dashboard) that globs `*.json` mid-write sees
 # a truncated/partial file and either fails json.loads (event silently dropped)
 # or, worse, reads a half-written record. Write to a sibling temp file in the
 # SAME directory (so rename(2) is an atomic same-filesystem operation) and then
