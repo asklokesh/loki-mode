@@ -319,6 +319,50 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   say(kept.ok && kept.value.settled.length === 0 && sent.join() === "reply thread=T_c2", "github: a thread a person answered stays open, and a thread Loki did not start is never touched");
   say(first.ok && again.ok && again.value.placed.join() === "d1" && again.value.skipped.map((x) => x.id).join() === "d2" && !blind.ok && posted.length === 1 && posted[0]!.startsWith("body=<!-- loki-finding:d1 -->"), "github: an open finding is placed once under Loki's own mark, a refused line is skipped, and unread comments place nothing");
 }
+// GitHub's review on the lines: the threads with their lines and writers, the sign-in, and one write that names the head
+{
+  const head = "a".repeat(40), url = "https://github.com/o/r/pull/7", sent: string[][] = [];
+  const note = (body: string, id: number) => ({ body, databaseId: id, createdAt: "2026-01-02T03:04:05Z", url: `${url}#r${id}`, author: { login: "kim" } });
+  let now = { headRefOid: head, state: "OPEN" }, write = { code: 0, stdout: "{}", stderr: "" }, more = false, login = "kim";
+  const host = githubAdapter({ gh: async (argv) => {
+    sent.push(argv);
+    const ok = (v: unknown) => ({ code: 0, stderr: "", stdout: JSON.stringify(v) });
+    if (argv.includes("POST")) return write;
+    if (argv[0] === "pr") return ok(now);
+    if (argv.at(-1) === "user") return ok({ login });
+    return ok({ data: { repository: { pullRequest: { headRefOid: head, reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [
+      { id: "T1", isResolved: false, path: "a.ts", startLine: 3, line: 5, diffSide: "RIGHT", comments: { pageInfo: { hasNextPage: more }, nodes: [note("why", 11), note("two", 12), note("three", 13)] } },
+      { id: "T2", isResolved: true, path: "b.ts", startLine: null, line: null, diffSide: "LEFT", comments: { pageInfo: { hasNextPage: false }, nodes: [note("<!-- loki-finding:d1 -->", 21)] } } ] } } } } });
+  } });
+  const read = await host.lineRemarks!({ url, env: {} });
+  const [one, two] = read.ok ? read.value.rows : [];
+  say(read.ok && read.value.whole && read.value.rows.length === 2 && one!.id === "11" && one!.replies.length === 2 && one!.path === "a.ts" && one!.line_from === 3 && one!.line_to === 5 && one!.side === "+" && one!.by === "kim" && !one!.loki, "github: a thread of 3 comments is one remark with 2 replies, its path, lines and writer");
+  say(two?.loki === true && two.line_from === null && two.line_to === null && two.side === "-", "github: a remark that starts with Loki's mark is Loki's, and a thread with no line has null lines");
+  more = true;
+  const long = await host.lineRemarks!({ url, env: {} });
+  say(long.ok && !long.value.whole, "github: more than 100 comments in a thread says the reading is not whole");
+  const posts = () => sent.filter((x) => x.includes("POST"));
+  const answer = (verdict: "approve" | "changes", body: string, at = url) => host.writeReview!({ url: at, head, verdict, body, env: {} });
+  sent.length = 0;
+  const yes = await answer("approve", "Looks right.");
+  say(yes.ok && posts().length === 1 && [`commit_id=${head}`, "event=APPROVE", "body=Looks right."].every((x) => posts()[0]!.includes(x)) && !posts()[0]!.join(" ").includes("<!-- loki"), "github: an approval is one write that carries the head and the person's words unchanged");
+  sent.length = 0;
+  now = { headRefOid: "b".repeat(40), state: "OPEN" };
+  const no = [await answer("approve", "")];
+  now = { headRefOid: head, state: "MERGED" };
+  no.push(await answer("approve", ""), await answer("approve", "", "https://github.com/o/r/issues/7"), await answer("changes", " "));
+  say(no.every((r) => !r.ok) && posts().length === 0, "github: a moved head, a closed pull request, an address not in form or empty words for changes write nothing");
+  now = { headRefOid: head, state: "OPEN" };
+  const cut = [];
+  for (write of [{ code: 137, stdout: "", stderr: "" }, { code: 1, stdout: "", stderr: "HTTP 502 ghp_secret" }]) cut.push(await answer("approve", ""));
+  say(cut.every((r) => !r.ok && r.unsure === true && r.retryable === false && !r.reason.includes("ghp_")), "github: a cut answer after the write is unsure and not retryable, and no token is in the reason");
+  sent.length = 0;
+  const me = await host.whoAmI!({ url, env: {} });
+  const reads = sent.length;
+  login = "--x";
+  say(me.ok && me.value.login === "kim" && me.value.host === "github.com" && reads === 1 && !(await host.whoAmI!({ url, env: {} })).ok, "github: the sign-in is read by one call and a login not in form is refused");
+  say([forgejoAdapter(), gitlabAdapter()].every((x) => x.whoAmI === undefined && x.lineRemarks === undefined && x.writeReview === undefined), "forgejo and gitlab: the three review calls are left out");
+}
 // GitHub's merge calls: the exact argument lists, and no call ever passes --admin or a force flag
 {
   const sent: string[][] = [];
