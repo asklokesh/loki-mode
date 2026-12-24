@@ -94,7 +94,7 @@ function changeOf(db: Db, source: string, run: string, events: readonly { type: 
   const listed = events.findLast((e) => e.type === "run.completed")?.data?.["not_proven"], notes = (Array.isArray(listed) ? listed : []).filter((x): x is string => typeof x === "string");
   const note = notes.find((n) => n.startsWith(PR_NOT_OPENED)), why = note?.slice(PR_NOT_OPENED.length) ?? "", secret = notes.some((n) => n.startsWith("not pushed: ")) || (receipt?.["push_refused"] ?? null) !== null;
   const changed = ((): boolean | null => {
-    if (prUrl || secret || (note && !why.startsWith("nothing to push: "))) return true;
+    if (prUrl || secret || (note && !/^nothing (to push: |changed, )/.test(why))) return true;
     if (why || verdict?.startsWith("ALREADY_SATISFIED")) return false;
     const committed = events.findLast((e) => e.type === "stage.completed" && e.stage === "commit")?.data?.["committed"];
     if (committed === true) return true;

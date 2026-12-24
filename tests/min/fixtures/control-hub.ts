@@ -3000,6 +3000,10 @@ await leg("ONE STORY: merged and looked at again, merged only, a change with no 
   await run("os-push", 904, { verdict: "NOT_PROVEN", np: [hold, "PR not opened: engine10-push.sh push-pr failed (exit 2): engine10-push: push refused or failed (rc=1)"], committed: true, lines: met });
   for (const issue of [903, 904]) { const l = (await read(issue)).lines; eq([l.nothing, l.no_open, l.delivery.state, l.delivery.can_open], [false, null, "none", true], `#${issue}: a change with no pull request can be opened`); }
   await run("os-policy", 905, { verdict: "NOT_PROVEN", np: [hold, "PR not opened: policy denied: no pull requests on Friday"], committed: true, lines: met });
+  // an already there run writes why it has no pull request in the same words as a failed one: it made no change all the same
+  await run("os-there", 906, { verdict: "ALREADY_SATISFIED", np: ["PR not opened: nothing changed, so there is nothing to open"], committed: false, lines: met });
+  const there = (await read(906)).lines;
+  eq([there.changed, there.no_open?.code, there.delivery.state, there.delivery.can_open, there.delivery.say], [false, "nothing_to_publish", "unchanged", false, "Nothing changed, so there is no pull request."], "already there: no change, nothing to open");
   const p = (await read(905)).lines;
   eq([p.delivery.state, p.delivery.can_open, p.no_open.code], ["none", false, "refused_by_policy"], "refused by policy: no button");
   eq((await publish("os-policy")).slice(0, 2), [409, "refused_by_policy"], "policy");
