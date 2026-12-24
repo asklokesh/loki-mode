@@ -6,7 +6,6 @@ import { getVersion } from "../version.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { type Args, ToolArgError, capResult, classifyException, errorPayload, inputSchemaOf, legacyErrorPayload, markUntrusted, maxResultBytes, parseArgs, type ResourceDef, type ToolDef } from "./contract.ts";
 import { allTools } from "./registry.ts";
-import { setMemoryReadOnly } from "./memory_store.ts";
 import { PROJECT_RESOURCES } from "./tools_project.ts";
 import { setCodeReadOnly } from "./tools_code.ts";
 import { setTelemetryOff, toolFinished, toolStarted } from "./telemetry.ts";
@@ -38,7 +37,7 @@ const PROMPTS: Record<string, {
 }> = {
   loki_start: {
     description: "Initialize a Loki Mode session with optional PRD", args: [{ name: "prd_path", description: "Path to a PRD file", required: false }],
-    text: (a) => `You are now operating in Loki Mode - autonomous agent orchestration.\n\nRARV Cycle: Reason -> Act -> Reflect -> Verify\n\nCurrent PRD: ${a["prd_path"] || "None specified"}\n\nSteps:\n1. Analyze the PRD and extract requirements\n2. Break down into actionable tasks\n3. Execute tasks following RARV cycle\n4. Verify completion against acceptance criteria\n\nUse loki_* tools to manage tasks and memory.\nBegin by analyzing the requirements.`,
+    text: (a) => `You are now operating in Loki Mode - autonomous agent orchestration.\n\nRARV Cycle: Reason -> Act -> Reflect -> Verify\n\nCurrent PRD: ${a["prd_path"] || "None specified"}\n\nSteps:\n1. Analyze the PRD and extract requirements\n2. Break down into actionable tasks\n3. Execute tasks following RARV cycle\n4. Verify completion against acceptance criteria\n\nUse loki_* tools to manage tasks.\nBegin by analyzing the requirements.`,
   },
   loki_phase_report: {
     description: "Generate a status report for the current phase", args: [],
@@ -124,7 +123,6 @@ export async function buildServer(opts: ServerOptions = {}): Promise<import("@mo
   const types = await import("@modelcontextprotocol/sdk/types.js");
   const ro = opts.readOnly === true || agentSeated(process.env); // a server started with an agent's seat offers read-only tools only
   if (ro) {
-    setMemoryReadOnly(true);
     setTelemetryOff(true);
     setCodeReadOnly(true);
   }
