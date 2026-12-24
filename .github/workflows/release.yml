@@ -2,18 +2,19 @@ name: Release
 
 # MINIMAL RELEASE PIPELINE (founder directive 2026-10-19). This is the only
 # publishing workflow in the repo (converge-dist-tags.yml only re-runs the
-# dist-tag script every 15 min). A push to main that changes VERSION publishes every
-# channel the product ships to, in parallel, with nothing in front of npm:
+# dist-tag script every 15 min). A push to main that changes VERSION publishes, in
+# parallel and with nothing in front of npm, every channel that has something new:
 #   pack-npm -> publish-npm      npm loki-mode under latest AND next
 #   release                      git tag vX.Y.Z + GitHub Release (CHANGELOG notes, skill zips, brew tarball)
 #   update-homebrew              asklokesh/homebrew-tap formula (needs the release asset)
 #   publish-plugin               loki-seal plugin tarball on the release, then a marketplace install smoke at the release version (fails the release)
 #   notify-slack                 release announcement
-#   publish-ts-sdk               npm loki-mode-sdk under latest AND next
+#   publish-ts-sdk               npm loki-mode-sdk under latest AND next, only when sdk/typescript changed since the last release tag
 #   verify-sdk-registry          converges loki-mode-sdk dist-tags once the version resolves
-#   publish-python-sdk           PyPI loki-mode-sdk
-#   docker-build -> docker       Docker Hub asklokesh/loki-mode multi-arch, cosign keyless signature
-#   attach-sbom                  SPDX SBOMs (npm tarball, image) attached to the GitHub Release; provenance attested; all continue-on-error
+#   publish-python-sdk           PyPI loki-mode-sdk, only when sdk/python changed since the last release tag
+#   docker-build -> docker       Docker Hub asklokesh/loki-mode multi-arch, cosign keyless signature; latest only when no newer release tag exists; day layer cache
+#   publishing-done              last job of the publishing part: the next release may start when it is green
+#   attach-sbom                  generates the image SBOM from the pushed digest and attaches the SPDX SBOMs (npm tarball, image) to the GitHub Release; all continue-on-error
 #   publish-mcp-registry         server.json to the MCP registry (GitHub OIDC) once npm serves the version; continue-on-error
 #   smoke-channels               once every publish job has ended: each channel serves this version and what it serves starts (scripts/smoke-channels.sh);
 #                                nothing waits on it, and a red one names the channel that does not
@@ -583,6 +584,11 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           set -euo pipefail
+          if line="$(bash scripts/release.sh --is-newest "$VERSION")"; then rc=0; else rc=$?; fi
+          if [ "$rc" -eq 1 ]; then
+            echo "formula stays: ${line}" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           ASSET="loki-mode-${VERSION}.tar.gz"
           gh release download "v${VERSION}" --repo asklokesh/loki-mode --pattern "${ASSET}" --dir "$RUNNER_TEMP" --clobber
           file "${RUNNER_TEMP}/${ASSET}" | grep -q 'gzip compressed' || { echo "ERROR: asset is not a gzip tarball"; exit 1; }
@@ -696,6 +702,8 @@ jobs:
   # Idempotent (--skip-existing), so it needs nothing and starts at t=0.
   publish-python-sdk:
     runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.new.outputs.published }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -703,12 +711,35 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Is there a change in sdk/python since the last release tag
+        id: new
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_republish == 'true' }}
+        run: |
+          set -uo pipefail
+          VERSION="$(tr -d '\n' < VERSION)"
+          published=true
+          if [ "$FORCE" != "true" ]; then
+            PREV="$( { git ls-remote --tags --refs origin 'v*' | sed -n 's#.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p'; echo "$VERSION"; } | sort -V -u | awk -v v="$VERSION" '$0==v{print p}{p=$0}')" || PREV=""
+            if [ -n "$PREV" ] && git fetch --depth 1 origin tag "v${PREV}"; then
+              if git diff --quiet "v${PREV}" HEAD -- sdk/python; then
+                published=false
+              fi
+            fi
+          fi
+          echo "published=${published}" >> "$GITHUB_OUTPUT"
+          if [ "$published" = "false" ]; then
+            echo "loki-mode-sdk not published: sdk/python unchanged since v${PREV}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Setup Python
+        if: steps.new.outputs.published == 'true'
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
 
       - name: Build and publish to PyPI
+        if: steps.new.outputs.published == 'true'
         working-directory: sdk/python
         env:
           TWINE_USERNAME: __token__
@@ -724,6 +755,8 @@ jobs:
   # Idempotent, so it needs nothing and starts at t=0.
   publish-ts-sdk:
     runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.new.outputs.published }}
     timeout-minutes: 5
     concurrency:
       group: release-npm-sdk
@@ -734,7 +767,29 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Is there a change in sdk/typescript since the last release tag
+        id: new
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_republish == 'true' }}
+        run: |
+          set -uo pipefail
+          VERSION="$(tr -d '\n' < VERSION)"
+          published=true
+          if [ "$FORCE" != "true" ]; then
+            PREV="$( { git ls-remote --tags --refs origin 'v*' | sed -n 's#.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p'; echo "$VERSION"; } | sort -V -u | awk -v v="$VERSION" '$0==v{print p}{p=$0}')" || PREV=""
+            if [ -n "$PREV" ] && git fetch --depth 1 origin tag "v${PREV}"; then
+              if git diff --quiet "v${PREV}" HEAD -- sdk/typescript; then
+                published=false
+              fi
+            fi
+          fi
+          echo "published=${published}" >> "$GITHUB_OUTPUT"
+          if [ "$published" = "false" ]; then
+            echo "loki-mode-sdk not published: sdk/typescript unchanged since v${PREV}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Setup Node.js
+        if: steps.new.outputs.published == 'true'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           package-manager-cache: false  # setup-node v5+ caches npm automatically; a cache an issue-triggered job can write must never reach a job holding secrets
@@ -742,6 +797,7 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Build and publish loki-mode-sdk under next, then latest and next if highest
+        if: steps.new.outputs.published == 'true'
         working-directory: sdk/typescript
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -772,8 +828,8 @@ jobs:
   verify-sdk-registry:
     needs: publish-ts-sdk
     # Converge dist-tags even when the publish job's tag step failed (RQ-102). !cancelled() so a
-    # cancelled run stops this job too; skipped publish means nothing was uploaded.
-    if: ${{ !cancelled() && needs.publish-ts-sdk.result != 'skipped' }}
+    # cancelled run stops this job too; skipped or unchanged means nothing was uploaded.
+    if: ${{ !cancelled() && needs.publish-ts-sdk.result != 'skipped' && needs.publish-ts-sdk.outputs.published == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -869,6 +925,10 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Cache name of the day
+        id: day
+        run: echo "day=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push by digest (${{ matrix.platform }}, native)
         id: build
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
@@ -877,6 +937,9 @@ jobs:
           file: docker/Dockerfile
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=asklokesh/loki-mode,push-by-digest=true,name-canonical=true,push=true
+          # Today's name only, so layers without a pinned version are rebuilt once a day. Written with the Docker Hub secret only.
+          cache-from: type=registry,ref=asklokesh/loki-mode:buildcache-${{ matrix.arch }}-${{ steps.day.outputs.day }}
+          cache-to: type=registry,ref=asklokesh/loki-mode:buildcache-${{ matrix.arch }}-${{ steps.day.outputs.day }},mode=max,ignore-error=true
 
       - name: Export digest
         env:
@@ -899,16 +962,20 @@ jobs:
     needs: docker-build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     # id-token: write mints the OIDC token for cosign KEYLESS signing.
     permissions:
       contents: read
       id-token: write
       attestations: write
     steps:
-      - name: Checkout (VERSION only)
+      - name: Checkout (VERSION and the release script)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: VERSION
+          sparse-checkout: |
+            VERSION
+            scripts/release.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -938,11 +1005,16 @@ jobs:
           sources=()
           for d in "$RUNNER_TEMP"/digests/*; do sources+=("asklokesh/loki-mode@sha256:$(basename "$d")"); done
           test "${#sources[@]}" -ge 2 || { echo "FATAL: expected 2 per-arch digests, found ${#sources[@]}"; exit 1; }
-          docker buildx imagetools create \
-            -t "asklokesh/loki-mode:v${VERSION}" \
-            -t "asklokesh/loki-mode:${VERSION}" \
-            -t "asklokesh/loki-mode:latest" \
-            "${sources[@]}"
+          tags=(-t "asklokesh/loki-mode:v${VERSION}" -t "asklokesh/loki-mode:${VERSION}")
+          if line="$(bash scripts/release.sh --is-newest "$VERSION")"; then rc=0; else rc=$?; fi
+          if [ "$rc" -eq 0 ]; then
+            tags+=(-t "asklokesh/loki-mode:latest")
+          else
+            [ -n "$line" ] || line="the release tags could not be read"
+            echo "::warning::latest stays: ${line}"
+            echo "latest stays: ${line}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
           digest="sha256:$(docker buildx imagetools inspect "asklokesh/loki-mode:v${VERSION}" --raw | sha256sum | cut -d' ' -f1)"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
@@ -969,27 +1041,27 @@ jobs:
           subject-name: index.docker.io/asklokesh/loki-mode
           subject-digest: ${{ steps.build.outputs.digest }}
 
-      - name: Generate the image SBOM (SPDX JSON)
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-        with:
-          image: asklokesh/loki-mode@${{ steps.build.outputs.digest }}
-          format: spdx-json
-          output-file: ${{ runner.temp }}/sbom-out/loki-mode-image.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-
-      - name: Upload the image SBOM
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: sbom-image
-          overwrite: true
-          path: ${{ runner.temp }}/sbom-out/loki-mode-image.spdx.json
-          if-no-files-found: error
-          retention-days: 14
+  # The end of the publishing part: scripts/release.sh lets the next release start once this job has completed. No publishing job may need a job
+  # that only checks or attaches afterwards.
+  publishing-done:
+    needs: [publish-npm, release, update-homebrew, publish-plugin, publish-ts-sdk, publish-python-sdk, docker]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Publishing done
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "## Publishing done" >> "$GITHUB_STEP_SUMMARY"
+          bad=0
+          while read -r job result; do
+            echo "- ${job}: ${result}" >> "$GITHUB_STEP_SUMMARY"
+            case "$result" in failure | cancelled) bad=1 ;; esac
+          done <<< "$(jq -r 'to_entries[]|"\(.key) \(.value.result)"' <<< "$RESULTS")"
+          [ "$bad" -eq 0 ] || { echo "FATAL: a publishing job failed or was cancelled"; exit 1; }
 
   # Additive: nothing depends on this job and it never fails the run.
   attach-sbom:
@@ -1018,6 +1090,18 @@ jobs:
           pattern: sbom-*
           merge-multiple: true
 
+      - name: Generate the image SBOM (SPDX JSON)
+        if: needs.docker.result == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          image: asklokesh/loki-mode@${{ needs.docker.outputs.digest }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom/loki-mode-image.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
       - name: Attach the SBOMs to the GitHub release
         continue-on-error: true
         timeout-minutes: 3
@@ -1045,6 +1129,7 @@ jobs:
           sparse-checkout: |
             VERSION
             scripts/smoke-channels.sh
+            scripts/release.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -1060,8 +1145,22 @@ jobs:
           bun-version: 1.3.13
           no-cache: true
 
+      - name: Channels of this run
+        env:
+          TS: ${{ needs.verify-sdk-registry.result }}
+          PY: ${{ needs.publish-python-sdk.outputs.published }}
+        run: |
+          set -uo pipefail
+          c="npm,docker,mcp-registry"
+          [ "$TS" = "skipped" ] || c="${c},npm-sdk"
+          [ "$PY" != "true" ] || c="${c},pypi"
+          if bash scripts/release.sh --is-newest "$(tr -d '\n' < VERSION)"; then rc=0; else rc=$?; fi
+          [ "$rc" -eq 1 ] || c="${c},homebrew"
+          echo "CHANNELS=$c" >> "$GITHUB_ENV"
+          echo "Channels checked: $c" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Each channel serves this version and it starts
         env:
           LOKI_SMOKE_TRIES: '15'
           LOKI_SMOKE_SLEEP: '20'
-        run: bash scripts/smoke-channels.sh
+        run: bash scripts/smoke-channels.sh --only "$CHANNELS"
