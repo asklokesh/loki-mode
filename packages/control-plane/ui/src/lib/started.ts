@@ -55,3 +55,8 @@ export function useStarted(): Started | null {
   const now = (): Started | null => current;
   return useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, now, now);
 }
+
+let draft = "";
+/** Words typed on Home that follow the person into New work: kept in memory, read once. */
+export function keepDraft(text: string): void { draft = text; }
+export function takeDraft(): string { const t = draft; draft = ""; return t; }

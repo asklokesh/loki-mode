@@ -1,5 +1,5 @@
-// The line that says what was started and links to it. It lives outside the start box, so it is still there when the first screen turns into
-// Needs you or the dialog has closed (lib/started.ts keeps the start and reads its poll address until the run is known).
+// The line that says what was started and links to it. It lives outside the start box, so it is still there when Home draws
+// again or the dialog has closed (lib/started.ts keeps the start and reads its poll address until the run is known).
 import { useState } from "react";
 import { clearStarted, useStarted } from "../lib/started";
 import { href } from "../lib/router";
