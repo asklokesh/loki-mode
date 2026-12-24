@@ -81,15 +81,17 @@ export function measuredLines(records: readonly CheckRecord[], tree: string | nu
 }
 const measuredBlock = (lines: readonly string[]): string[] => (lines.length ? [`Measured by Loki on this code (facts of Loki's own runs, each on the code as it is now; they stand above what a session wrote):\n${lines.join("\n")}`] : []);
 /** The test files the Wall sealed, from the run's event log: their results are not said to a judge whose words go to the builder. */
-function sealedFiles(runDir: string): string[] {
+/** Null when the log cannot be read: what is sealed is then unknown. */
+function sealedFiles(runDir: string): string[] | null {
   try {
     return readFileSync(join(runDir, "events.jsonl"), "utf8").split("\n").filter((l) => l.includes('"wall.sealed"'))
       .flatMap((l) => ((JSON.parse(l) as { data?: { files?: { path?: unknown }[] } }).data?.files ?? []).map((f) => String(f.path ?? "")));
-  } catch { return []; }
+  } catch { return null; }
 }
-/** The measured lines of the tree as it is now, for either judge: never a result of a test file the Wall sealed. */
+/** The measured lines of the tree as it is now, for either judge: never a result of a test file the Wall sealed, and nothing at all when that cannot be told. */
 export function measuredNow(runDir: string, repoDir: string): string[] {
   const sealed = sealedFiles(runDir);
+  if (!sealed) return [];
   const records = readChecks(runDir).filter((r) => !sealed.some((p) => p.endsWith(`/${fileOfCheck(r.name)}`)));
   return measuredLines(records, records.length ? resultTree(repoDir) : null);
 }
