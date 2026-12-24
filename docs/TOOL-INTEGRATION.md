@@ -140,8 +140,6 @@ What Loki remembers about a repository is the folder `.loki-knowledge/` in the c
 | `.loki-knowledge/*` | Loki; a session under `notes/` | Every session, Hub |
 | `.loki/events/*` | Event Bus | All |
 
-## Synergy Examples
-
 ## Configuration Files
 
 | File | Purpose | Used By |
