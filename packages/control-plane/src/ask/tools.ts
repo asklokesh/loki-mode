@@ -2,17 +2,13 @@
 // Nothing here writes, spawns a build, or returns a path, URL or token. Run, event and artifact text is untrusted data.
 // Cost and events reuse the route handlers through an in-process Hono (no HTTP, no duplicated logic); the artifact
 // allowlist and read cap come from routes/artifacts.ts.
-import { realpathSync } from "node:fs";
-import { join, sep } from "node:path";
-import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import type { Db } from "../db/migrate.ts";
-import { localRepos } from "../db/schema.ts";
 import { mount as mountArtifacts, NAME, readCapped, safeId } from "../server/routes/artifacts.ts";
 import { mount as mountCost } from "../server/routes/cost.ts";
 import { computeStats } from "../server/routes/stats.ts";
 import type { RouteCtx } from "../server/routes/index.ts";
-import { repoNames } from "../server/repos.ts";
+import { repoNames, runFileOf } from "../server/repos.ts";
 import { listRuns, runDetail } from "../server/runs.ts";
 
 export type ToolResult = Record<string, unknown>;
@@ -62,14 +58,9 @@ export function runArtifact(db: Db, a: { source_id: string; run_id: string; name
   if (typeof a.name !== "string" || !NAME.test(a.name)) return err("artifact is not on the allowlist");
   if (a.name.endsWith(".png")) return err("binary artifacts are not readable through this tool");
   if (!runDetail(db, a.source_id, a.run_id)) return err("run not found");
-  const repo = db.select({ p: localRepos.realpath }).from(localRepos).where(eq(localRepos.sourceId, a.source_id)).get();
-  if (!repo) return err("artifact not available");
+  const file = runFileOf(db, a.source_id, a.run_id, a.name);
+  if (!file) return err("artifact not available");
   try {
-    const runsRoot = realpathSync(join(repo.p, ".loki", "runs"));
-    const runDir = realpathSync(join(runsRoot, a.run_id));
-    if (runDir !== join(runsRoot, a.run_id)) return err("artifact not found");
-    const file = realpathSync(join(runDir, a.name));
-    if (!file.startsWith(runDir + sep)) return err("artifact not found");
     const r = readCapped(file);
     if (r.status !== 200) return err(r.status === 413 ? "artifact too large" : "artifact not found");
     return { name: a.name, content: r.body.toString("utf8") };
