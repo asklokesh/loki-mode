@@ -182,5 +182,10 @@ leg("K9 a piece whose edit is not known is settled, not kept, and named in the n
   fsx.rmSync(dir, { recursive: true, force: true });
   fsx.rmSync(home, { recursive: true, force: true });
 }
+const trips = [{ ...one[0], id: "p1", runs: ["s/a", "s/b"] }, { ...one[0], id: "p2", runs: ["s/c"] }];
+const gone = S.stageRows(trips, [], [], [cost("implement", "r-impl", 1)], [], [{ run: "s/b", step: "continue_pr" }], [{ run: "s/a", back: 1 }, { run: "s/b", back: 2 }]);
+const unasked = S.stageRows(trips, [], [], []);
+leg("M41 rounds inside runs and later runs are one count, a run with no record is not zero rounds, and the money sentence says nothing of later runs",
+  gone.rounds.went_back === 1 && gone.rounds.most === 4 && gone.rounds.no_record === 1 && /1 has no record of rounds/.test(gone.rounds_say) && /went on from the run before/.test(gone.rounds_say) && !/later run/.test(gone.money_say) && unasked.rounds === null && unasked.rounds_say === "", gone);
 const same = readFileSync(join(root, "docs/montrics.md"), "utf8") === docText();
 leg("M27 docs/montrics.md is exactly what MEASURES prints", same, "regenerate: bun tests/min/fixtures/measures.ts <root> doc > docs/montrics.md");
