@@ -54,6 +54,26 @@ const scan = (repo: string, commit: string, o: { holes?: { group: string; name: 
 };
 const ONE = { group: "CVE-2026-1001", name: "left-pad", version: "1.0.0", fixed: ["1.0.1"] };
 
+// A folder of the repository with one delivered change that the first production build carried, registered on the Hub.
+const incidentStandIn = async () => ({
+  shipCauseStandIn: async (g: Hub, repo: string, ship: { newRecord: (a: any) => any; writeRecord: (d: string, r: any) => void; shipRecordDir: (d: string) => string }) => {
+    const dir = join(T, `inc-${++n}`);
+    mkdirSync(dir, { recursive: true });
+    const git = (...a: string[]) => spawnSync("git", ["-c", "user.name=s", "-c", "user.email=s@invalid", ...a], { cwd: dir, encoding: "utf8" }).stdout.trim();
+    git("init", "-q", "-b", "main");
+    git("remote", "add", "origin", `https://github.com/${repo}.git`);
+    git("commit", "-q", "--allow-empty", "-m", "paging");
+    const sha = git("rev-parse", "HEAD"), at = new Date(Date.now() - 600_000), ids = { goal: null, work: null, run: null, session: null };
+    const records = ship.shipRecordDir(dir);
+    const rec = ship.newRecord({ repo, change: "7", pr_url: `https://github.com/${repo}/pull/7`, branch: "loki/x", base: "main", title: "Paging", head: sha, run_id: null, ids, trace_id: null, targets: [], now: at });
+    ship.writeRecord(records, { ...rec, state: "watching", merge_commit: sha });
+    const { appendShip, newShipId } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+    appendShip(records, { id: newShipId(at), kind: "deploy", at: at.toISOString(), target: "prod", environment: "production", commit: sha, by: "suite", data: { result: "live" } });
+    const schema = await import(join(CP, "db/schema.ts"));
+    g.db.insert(schema.localRepos).values({ sourceId: "00000000000000a1", realpath: dir, name: "inc", discoveredAt: at.toISOString() }).run();
+  },
+});
+
 const h = hub(false);
 const A = svc(h, "acme", "a-admin"), B = svc(h, "beta", "b-admin");
 await leg("a scan is stored and found; a second with the hole absent shows it gone; a third shows it came back", async () => {
@@ -258,6 +278,43 @@ await leg("a proposal starts only with the text the person was shown", async () 
   const again = (await api(q, "POST", at, p, { act: "accept", repo: "acme/api" })).json;
   eq((await api(q, "POST", at, p, { act: "accept", repo: "acme/api", yes: true, seen: again.seen })).json.proposals[0].state, "accepted", "accepted");
   eq((await api(q, "GET", "/v1/proposals", p)).json.proposals[0].end, null, "work that has not ended says no end");
+});
+// Plant: signals.ts decide starting a one-change incident through startBrief with via signal: (the second press then starts a second repair).
+await leg("signals of one cause are one incident with one start", async () => {
+  const { newRecord, writeRecord } = await import(join(ROOT, "loki-ts/src/ship/deliver.ts")), { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { shipCauseStandIn } = await incidentStandIn();
+  const g = hub(true), repo = "acme/inc", sql = g.db.$client;
+  try {
+    const p = OWNER;
+    eq((await api(g, "PUT", "/v1/switches/signals", p, { on: true })).status, 200, "on");
+    await shipCauseStandIn(g, repo, { newRecord, writeRecord, shipRecordDir });
+    // only a source's own address names a repository, so the errors arrive as OpenTelemetry logs
+    const secret = "made-up-for-this-suite";
+    const src = (await api(g, "PUT", "/v1/signals/sources", p, { kind: "otlp", name: "desk", repo, secret })).json.sources[0];
+    const send = async (text: string, service?: string) => api(g, "POST", new URL(src.address).pathname, secret, { resourceLogs: [{ resource: { attributes: service ? [{ key: "service.name", value: { stringValue: service } }] : [] }, scopeLogs: [{ logRecords: [{ timeUnixNano: `${Date.now()}000000`, severityNumber: 17, body: { stringValue: text } }] }] }] });
+    await send("paging breaks");
+    await send("the list is empty");
+    await send("token refused", "ghp_" + "0123456789".repeat(3) + "012345");
+    const read = async () => (await api(g, "GET", "/v1/proposals", p)).json.proposals;
+    const one = await read();
+    eq([one.length, !!one[0].incident], [1, true], "one incident");
+    ok(!String((sql.query("select group_concat(key) k from signals").get() as { k: string }).k).includes("ghp_0123"), "the key is masked");
+    const at = `/v1/proposals/${one[0].id}/decide`, shown = (await api(g, "POST", at, p, { act: "accept", repo })).json;
+    eq((await api(g, "POST", at, p, { act: "accept", repo, yes: true, seen: shown.seen })).status, 200, "accepted");
+    const change = one[0].incident.cause.changes[0].change;
+    ok((await api(g, "POST", "/v1/ship/delivery/repair", p, { repo, change })).status === 409, "the second start is refused");
+    const via = (v: string) => (sql.query("select count(*) n from queue_items where json_extract(request, '$.via') like ?").get(v) as { n: number }).n;
+    eq([via(`repair:${repo}#${change}`), via("signal:%")], [1, 0], "one repair, no signal start");
+    const items = via("%");
+    const stored = (sql.query("select key from signals where text = 'paging breaks'").get() as { key: string }).key;
+    eq((await api(g, "POST", "/v1/signals", p, [{ id: "r1", source: "desk", text: "paging breaks", state: "resolved", ...(stored.startsWith("key:") ? { key: stored.slice(4) } : {}) }])).status, 200, "resolved taken");
+    eq([(await read())[0].incident.well.state, via("%")], ["well", items], "well, nothing started");
+    sql.query("update work_index set bucket = 'history' where change_id in (select change_id from queue_items)").run();
+    await send("paging breaks");
+    const back = (await read())[0];
+    eq([back.state, back.incident.again], ["proposed", true], "came back");
+    ok(back.incident.choices.find((x: { id: string }) => x.id === "repair").instead, "no second repair is offered");
+  } finally { g.stop(); }
 });
 await leg("imported findings follow a repository that moves to another organisation", async () => {
   const sarif = { version: "2.1.0", runs: [{ tool: { driver: { name: "lint" } }, results: [{ ruleId: "r1", message: { text: "a finding" }, locations: [{ physicalLocation: { artifactLocation: { uri: "a.js" }, region: { startLine: 1 } } }] }] }] };
