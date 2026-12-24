@@ -41,7 +41,7 @@ Lines are `wc -l` at the base commit. The net line is filled from `python3 scrip
 | `dashboard/audit.py` | 456 | kept | Still checks old audit logs; `autonomy/lib/secure-scan.py:28` mirrors its shim. |
 | `dashboard/api_releases.py` | 242 | kept | `autonomy/loki` `loki proof releases` imports it (`from dashboard import api_releases`). |
 | `dashboard/rigour_integration.py` | 341 | kept | `autonomy/loki` imports `RigourIntegration` for the scan (lines 12687 and 12739). |
-| `dashboard/migration_engine.py` | 1,265 | kept | Its last caller, `loki migrate`, is removed in this release; the file goes with the orphans part. |
+| `dashboard/migration_engine.py` | 1,265 | deleted | `loki migrate` was removed; `git grep -n migration_engine -- autonomy bin loki-ts/src` finds no caller. |
 | `tools/index-codebase.py` | 786 | kept | `loki-ts/src/mcp/tools_code.ts` runs it for the code-search tools (lines 58 and 116). |
 | `autonomy/trigger-server.py` | 3,660 | kept | `autonomy/loki` `loki trigger` starts it (line 9647); TypeScript comments name it as the shared steering rule. |
 | `trigger-schedule.py` (in autonomy) | 374 | deleted | Replaced by recurring jobs (`loki-ts/src/lines/`); `loki trigger list`, `add`, `remove` and `daemon` now name `loki control jobs` and exit 2. |
@@ -92,6 +92,7 @@ Every command `autonomy/loki` carried, who answers it, and what happens to it. T
 |---|---|---|---|---|
 | Bun list of the launcher (`_loki_bun_command`) | version status stats metrics doctor provider memory lessons knowledge ask rollback internal estimate proof receipt wiki crash control contract slack queue runner outbox issues claim answer address app-proof undo runs verify verify-pr improve completion completions __complete onboard deploy workspace wide mcp acp | yes | the GitHub action and workflows call verify-pr and start | answered by Bun; the bash copies of receipt, proof and wiki are removed, the rest already say they need Bun |
 | Bun list, bash copy kept | version, doctor, provider | yes | `doctor --airgap` goes to bash; `provider set` stays in bash | kept: they tell a machine with no Bun what to do |
+| Bun list, bash answers some words | receipt (proof), wiki | most words | `proof.ts` hands `releases`, `passport`, `chain` and unknown words to bash; `wiki.ts` hands `generate` and `ask` | kept |
 | Hand over only | keys, journeys, deliver, merge policy | yes (`engine10 keys`, `internal journeys`, `internal deliver`, `internal merge-policy`) | none found | straight to Bun from `bin/loki` |
 | Removed in this release | migrate, docs, checkpoint, cp | migrate: modernize; docs: wiki; checkpoint: undo | none (`git grep`) | exit 2 with one line |
 | Already removed | analyze assets backup bench cleanup cluster cockpit code compound context council dogfood explain failover import init issue kpis legacy monitor next notify open optimize remote reset restore secure sentrux ship state syslog template test trust trust-metrics try ultracode voice watch watchdog web why worktree | none | none | answered by `_loki_removed_suffix` in `bin/loki` |
@@ -102,10 +103,25 @@ Every command `autonomy/loki` carried, who answers it, and what happens to it. T
 | Integration, hidden | ci, github, trigger, docker, sandbox, review, merge, policy, audit, compliance, enterprise, secrets, telemetry, self-update, magic, outcomes, cost, report, heal | review queue and eval, report scorecard | the Helm chart starts `trigger-server.py`; the action reads `issue-providers.sh`; a workflow reads `engine10-push.sh` | kept |
 | Old Hub names | dashboard, api, serve, preview, logs, diff, models, export, share, own, spec, grill, intent, edit | `intent show` | not listed | kept; the registry names each replacement |
 
-Line counts. "Before" is at commit fed4afecf: `wc -l` for `autonomy/loki`, a count of the `package.json` "files" list against `git ls-files` for the other two. "After" is expected until the parts of this release are joined.
+Line counts at commit fed4afecf and after the parts of this release were joined: `wc -l` for `autonomy/loki`, a count of the `package.json` "files" list against the files in git for the other two.
 
-| Files | Before | After (expected) |
+| Files | Before | After |
 |---|---|---|
-| `autonomy/loki` | 17,185 | about 14,550 |
-| Shipped bash, 51 files | 42,111 | about 39,400 |
-| Shipped Python, 64 files | 26,285 | 23,157 |
+| `autonomy/loki` | 17,185 | 14,732 |
+| Shipped bash, 51 files | 42,111 | 39,688 |
+| Shipped Python, 64 files before, 60 after | 26,285 | 24,365 |
+
+Files nobody calls:
+
+| File | Lines | Fate | Why |
+|---|---|---|---|
+| `magic/core/prd_scanner.py` | 265 | deleted | `git grep -n prd_scanner` finds no line that runs or imports it. |
+| `tools/tool-index.py` | 206 | deleted | `git grep -n tool-index` finds no line that runs it. |
+| `tools/regen-state-machine-refs.py` | 179 | deleted | `git grep -n regen-state-machine-refs` finds no line that runs it. |
+| `scripts/dogfood-stats.sh` | 144 | deleted | Not shipped; `git grep -n dogfood-stats` finds no line that runs it. |
+| `magic/core/freshness.py` | 86 | kept | `magic/core/generator.py` uses it for `loki magic update`. |
+| `autonomy/lib/workspace_metrics.py` | 85 | kept | `docs/WORKSPACES.md` tells a person to run it. |
+| `autonomy/mobile-verify.sh` | 66 | kept | `docs/mobile-verify.md` tells a person to run it. |
+| `tools/token-guard.py` | 236 | kept | `docs/TOOLS.md` documents it as a command. |
+| `tools/cost-attribute.py` | 394 | kept | `docs/TOOLS.md` documents it as a command. |
+| `tools/run-replay.py` | 412 | kept | `docs/TOOLS.md` documents it as a command. |

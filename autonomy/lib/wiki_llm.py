@@ -5,8 +5,7 @@ generator and the ask script behave identically.
 
 LLM stub contract (CI-safe, zero paid calls in tests):
   LOKI_WIKI_LLM_STUB unset       -> call the real provider (claude)
-                                    via the same mechanism loki docs uses, the
-                                    text masked on the way (model_call); if no
+                                    with the text masked on the way (model_call); if no
                                     provider is on PATH, return None (callers then
                                     fall back to extractive/template output).
   LOKI_WIKI_LLM_STUB=<file path> -> read the completion from that file.
@@ -39,7 +38,7 @@ def invoke_llm(prompt, timeout=120, lean=False):
     """Return the LLM completion string, or None if unavailable.
 
     Honors LOKI_WIKI_LLM_STUB for CI. Otherwise shells out to the configured
-    provider, mirroring loki docs `_docs_invoke_provider`. Every claude call loads
+    provider. Every claude call loads
     the user source only (#668); lean=True also gives it no tools.
     """
     stub = os.environ.get("LOKI_WIKI_LLM_STUB")

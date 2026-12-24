@@ -136,7 +136,7 @@ runs, plus auth, tenancy, telemetry, and migration tooling.
   multi-tenancy, secret storage.
 - `database.py`, `models.py`, `registry.py` - Persistence and models.
 - `activity_logger.py`, `audit.py`, `telemetry.py` - Logging and telemetry.
-- `migration_engine.py`, `rigour_integration.py` - Healing and migration.
+- `rigour_integration.py` - The audit scan.
 - `static/` - Built frontend (`index.html`, served by the API).
 - `frontend/` - Frontend source assets.
 - `run.py`, `Dockerfile`, `docker-compose.yml`, `requirements.txt` - Runtime.

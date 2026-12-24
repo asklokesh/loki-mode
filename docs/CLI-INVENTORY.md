@@ -32,9 +32,9 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | rollback | loki-ts/src/cli.ts | FOLD | code only | Checkpoint restore is engine-neutral | loki undo <run> |
 | backup | autonomy/loki | REMOVED |  | Removed | loki control backup <file> |
 | restore | autonomy/loki | REMOVED |  | Removed | loki control restore <file> |
-| receipt | loki-ts/src/cli.ts | KEEP | code only | The Evidence Receipt |  |
-| proof | loki-ts/src/cli.ts | KEEP | code only | Alias of receipt |  |
-| wiki | loki-ts/src/cli.ts | FOLD | code only | Bun-native knowledge feature | loki chat |
+| receipt | bun route, bash fallthrough | KEEP | code only | The Evidence Receipt |  |
+| proof | bun route, bash fallthrough | KEEP | code only | Alias of receipt |  |
+| wiki | bun route, bash fallthrough | FOLD | code only | Bun-native knowledge feature | loki chat |
 | control | loki-ts/src/cli.ts | KEEP | test suite | D56 control plane, on by default |  |
 | runs | loki-ts/src/cli.ts | FOLD | code only | R100-008: one list over the loki projects registry | loki status |
 | intent | loki-ts/src/cli.ts | FOLD | code only | Read-only intent view | loki status <run> |
@@ -206,6 +206,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 - pause: 1
 - preview: 1
 - projects: 8
+- proof: 2
 - provider: 3
 - quick: 1
 - resume: 1

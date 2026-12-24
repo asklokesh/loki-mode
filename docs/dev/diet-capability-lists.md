@@ -55,7 +55,7 @@ to be run, so it is not done here.
 | `rollback` | FOLD | both | Restore .loki/ state from a checkpoint | TypeScript only; the bash twin is deleted |
 | `backup` | HIDE | bash | Back up dashboard state (audit log, checkpoint) with a sha256 manifest | removed in the slimming release, exit 2 with a migration line |
 | `restore` | HIDE | bash | Restore dashboard state from a verified backup archive | removed in the slimming release, exit 2 with a migration line |
-| `wiki` | FOLD | bun | Cited codebase wiki and Q&A | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
+| `wiki` | FOLD | both | Cited codebase wiki and Q&A | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `runs` | FOLD | bun | List runs across registered projects; --remote lists this repository's Loki pull requests with each receipt's verdict and trust | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `intent` | FOLD | bun | Show a past run's intent card | deleted in 12.2 Launch if it has no stored run (owed: the check below) |
 | `kpis` | HIDE | bun | KPI snapshot (alias of report kpis) | deleted in 12.2 Launch if it has no stored run (owed: the check below) |

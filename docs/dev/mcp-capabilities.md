@@ -28,7 +28,7 @@ Read-only column: offered by `loki mcp --read-only` (the 20 tools of the former 
 | loki_agent_metrics | project | yes | .loki/metrics/efficiency and token-economics.json | kept, token_economics has no writer |
 | loki_checkpoint_restore | project | no | .loki/state/checkpoints (runner/checkpoint.ts) | kept |
 | loki_quality_report | project | yes | .loki/state/quality-gates.json, council-results.json, metrics/coverage.json | kept, council has no writer |
-| loki_get_doc_coverage | project | yes | .loki/docs/docs-manifest.json (written by loki docs) | kept |
+| loki_get_doc_coverage | project | yes | .loki/docs/docs-manifest.json (no Loki command writes it since `loki docs` was removed) | kept |
 | loki_v10_run | run | no | bin/loki | kept |
 | loki_v10_status | run | yes | .loki/runs/<id>/events.jsonl | kept |
 | loki_v10_verify | run | no | bin/loki verify | kept |

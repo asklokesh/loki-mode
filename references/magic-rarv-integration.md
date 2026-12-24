@@ -14,10 +14,6 @@ This reference describes which phase does what.
     language. Result is stored at `.loki/magic/tokens.json`.
   - Token extraction runs once per project; subsequent iterations read from
     the saved file. Force re-extract with `rm .loki/magic/tokens.json`.
-- PRD scanner (`magic.core.prd_scanner.scan_and_seed`) reads the PRD and
-  seeds stub specs at `.loki/magic/specs/<Name>.md` for every UI component
-  the PRD mentions with high or medium confidence. Agents refine these
-  stubs during REASON and ACT phases.
 
 ## REASON (start of each iteration)
 - Agents read existing specs from `.loki/magic/specs/` as part of the

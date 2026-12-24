@@ -245,6 +245,10 @@ rm_reg="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; for (const c of 
 rm_tab="$(sed -n '/^_loki_removed_suffix() {/,/^}/p' "$ROOT/bin/loki" | sed -n "s/^        \([a-z0-9-]*\)) printf '%s' '.*/\1/p" | words)"
 rm_names="$(printf '%s\n' "$rm_reg" | cut -d'|' -f1 | words)"
 [ -n "$rm_names" ] && [ "$rm_tab" = "$rm_names" ] && ok "bin/loki removed-command table equals the registry REMOVED names and aliases" || bad "removed table '$rm_tab' differs from registry '$rm_names'"
+# Answered by Bun without loading bash (bin/loki). Planted defect (not yet seen red): set keys back to "bash" in registry.ts.
+for n in keys journeys deliver; do
+    [ "$(rb "import { REGISTRY } from './src/cli/registry.ts'; console.log(REGISTRY.find((c) => c.name === '$n')?.where)")" = bun ] && ok "registry: $n is marked bun" || bad "registry: $n is not marked bun"
+done
 mkdir -p "$T/rm-empty"
 rm_bad=""
 while IFS='|' read -r rn rmig; do
@@ -256,6 +260,43 @@ done <<EOF_RM
 $rm_reg
 EOF_RM
 [ -z "$rm_bad" ] && ok "each removed command exits 2 with one stderr line naming its replacement, with no bun and a bogus provider" || bad "removed commands with a wrong exit, stdout or message:$rm_bad"
+# A shorter start (bin/loki; written, not run): a stub bun logs its arguments. Planted defects (not yet seen red): drop the version block of bin/loki;
+# drop the journeys|deliver case; move the version block above the removed-provider check; make _loki_reports_on return 0.
+mkdir -p "$T/launch-bin" "$T/launch-home" "$T/launch-dir"
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$T/launch-log" > "$T/launch-bin/bun"
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$T/launch-curl" > "$T/launch-bin/curl"
+chmod +x "$T/launch-bin/bun" "$T/launch-bin/curl"
+launch() { # launch [NAME=VALUE...] -- <loki arguments>
+    local e=()
+    while [ "$1" != "--" ]; do e+=("$1"); shift; done
+    shift
+    (cd "$T/launch-dir" && env -u LOKI_TELEMETRY -u LOKI_TELEMETRY_DISABLED -u DO_NOT_TRACK -u LOKI_PROVIDER HOME="$T/launch-home" LOKI_NO_COMPLETIONS=1 PATH="$T/launch-bin:$PATH" ${e[@]+"${e[@]}"} bash "$ROOT/bin/loki" "$@" </dev/null 2>"$T/launch-err")
+}
+: > "$T/launch-log"; : > "$T/launch-curl"
+launch_bad=""
+for a in --version -v version; do
+    l_out="$(launch CI=1 -- "$a")"; l_rc=$?
+    [ "$l_rc" = 0 ] && [ "$l_out" = "Loki Mode v$VERSION_NOW" ] || launch_bad="$launch_bad [$a rc $l_rc: $l_out]"
+done
+[ -z "$launch_bad" ] && [ ! -s "$T/launch-log" ] && ok "a piped loki --version, -v and version print the VERSION line and start no bun" || bad "loki --version without bun:$launch_bad log: $(cat "$T/launch-log")"
+launch LOKI_PROVIDER=codex -- --version >/dev/null; l_rc=$?
+[ "$l_rc" = 2 ] && [ -s "$T/launch-err" ] && [ ! -s "$T/launch-log" ] && ok "loki --version with a removed provider still exits 2 with its line" || bad "loki --version with a removed provider: rc $l_rc"
+launch -- version --json >/dev/null
+grep -q ' version --json$' "$T/launch-log" && ok "loki version --json goes to bun" || bad "loki version --json did not reach bun"
+launch_bad=""
+while IFS='|' read -r l_in l_want; do
+    : > "$T/launch-log"
+    # shellcheck disable=SC2086
+    launch -- $l_in >/dev/null
+    grep -q -- " $l_want\$" "$T/launch-log" || launch_bad="$launch_bad [$l_in: $(cat "$T/launch-log")]"
+done <<'EOF'
+journeys x|internal journeys x
+deliver x|internal deliver x
+merge policy x|internal merge-policy x
+keys export|engine10 keys export
+EOF
+[ -z "$launch_bad" ] && ok "journeys, deliver, merge policy and keys reach bun with the arguments bash handed over" || bad "straight roads to bun:$launch_bad"
+[ ! -s "$T/launch-curl" ] && ok "with usage reports not turned on, no launcher command calls curl" || bad "the launcher called curl with reports off: $(head -1 "$T/launch-curl")"
 # loki review --ultra was removed: anywhere among the review arguments it exits 2 with one stderr line naming claude ultrareview, and calls nothing
 mkdir -p "$T/ultra-bin" "$T/ultra-empty"; printf '#!/bin/sh\necho called >> "%s"\n' "$T/ultra-called" > "$T/ultra-bin/claude"; chmod +x "$T/ultra-bin/claude"
 ultra_bad=""

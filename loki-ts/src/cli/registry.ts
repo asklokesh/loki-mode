@@ -249,7 +249,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   }),
   cmd("backup", "REMOVED", "bash", "Back up dashboard state (audit log, checkpoint) with a sha256 manifest", "Removed", { migrate: "loki control backup <file>" }),
   cmd("restore", "REMOVED", "bash", "Restore dashboard state from a verified backup archive", "Removed", { migrate: "loki control restore <file>" }),
-  cmd("receipt", "KEEP", "bun", "Inspect and share proof-of-run receipts", "The Evidence Receipt", {
+  cmd("receipt", "KEEP", "both", "Inspect and share proof-of-run receipts", "The Evidence Receipt", {
     evidence: codeOnly("receipts are signed on real runs, but only receipt key has a suite leg; show, share, card and bundle have none"),
     aliases: ["proof"],
     subcommands: [
@@ -264,7 +264,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("bundle", "Write a self-verifying receipt bundle", { positionals: [runId] }),
     ],
   }),
-  cmd("wiki", "FOLD", "bun", "Cited codebase wiki and Q&A", "Bun-native knowledge feature", { migrate: "loki chat",
+  cmd("wiki", "FOLD", "both", "Cited codebase wiki and Q&A", "Bun-native knowledge feature", { migrate: "loki chat",
     subcommands: [
       sub("generate", "Generate the wiki"),
       sub("show", "Show a section", { positionals: [{ name: "section", type: "string" }] }),
@@ -766,7 +766,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Example text in quotes inside an acceptance line is not read as something the change must add", "loki start", realRun("11.216.1: the lines a 11.216.0 run held were met")),
   feat("The receipt is posted as one comment on the pull request for every outcome; cost left out on public repositories", "loki start owner/repo#N", realRun("comments on three pull requests, none with a cost line")),
   feat("The receipt comment carries the signed envelope that verifies offline", "loki verify", codeOnly("on real runs the comment said the envelope was not issued; the local receipt is signed")),
-  feat("Every text the shell and Python commands send to a model (migrate, heal, docs, agent, grill, quickstart, edit, chat, plan, the wiki, magic) has its tokens masked first", "loki docs, loki agent, loki grill, loki migrate", codeOnly("recorded with a stand-in for the model program; no real session has gone through it")),
+  feat("Every text the shell and Python commands send to a model (heal, agent, grill, quickstart, edit, chat, plan, the wiki, magic) has its tokens masked first", "loki agent, loki grill, loki wiki", codeOnly("recorded with a stand-in for the model program; no real session has gone through it")),
   feat("The check of a change without a run is one TypeScript command: build, tests, syntax, made-up data, secrets, dependencies, the running app, the spec", "loki verify [base], loki verify --fast", codeOnly("compared with the old verifier on two small made-up repositories; no real project measured")),
   feat("Label definition version 2, measured beside the label and gating nothing: a session that never saw the change writes a test for each line; three runs before and after, and the change taken back, decide what is shown", "loki verify <run> --label-version 2 [--writers 2]; LOKI_E10_WALL=blind", codeOnly("legs on played writer sessions only; no real writer, cost or error rate measured, and gate C2 has not run")),
   feat("A test the base commit already has is read as proof of a pull request, beside the verdict", "loki verify-pr --label-version 2", codeOnly("legs on a made-up sandbox; no real pull request measured")),

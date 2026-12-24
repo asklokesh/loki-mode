@@ -608,7 +608,7 @@ _loki_bun_why() {
 }
 
 # `loki modernize` is two things: the slice by slice move of a system (loki-ts/src/transform/cli.ts, Bun) and the older
-# noun over `heal` and `migrate` (autonomy/loki cmd_modernize). Bun gets the words only it knows, and any line with --to
+# noun over `heal` (autonomy/loki cmd_modernize, which also refuses the removed `migrate`). Bun gets the words only it knows, and any line with --to
 # or --resume; everything else (heal, migrate, --help, an unknown word) goes on to the bash command and its messages.
 if [ "${1:-}" = "modernize" ]; then
     _loki_mod=0

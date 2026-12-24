@@ -568,7 +568,7 @@ function validateCheckpointMetadataDetailed(
   };
 }
 
-// Validation: matches bash autonomy/loki cmd_checkpoint() regex.
+// Validation: the regex of the former bash checkpoint command.
 const CHECKPOINT_ID_RE = /^[a-zA-Z0-9_-]+$/;
 
 export class CheckpointNotFoundError extends Error {
@@ -608,11 +608,10 @@ export function readCheckpoint(
 }
 
 // Restore plan: list of (src in checkpoint, dst in .loki) file pairs that the
-// caller should copy to perform the rollback. Matches autonomy/loki cmd_checkpoint() rollback.
+// caller should copy to perform the rollback. Matches the rollback of the former bash checkpoint command.
 // We return a plan rather than performing the copy so that the caller can
 // orchestrate any extra steps (event emission, pre-rollback snapshot, audit
-// log). The bash function calls create_checkpoint("pre-rollback snapshot",
-// "rollback") before restoring; the caller is expected to do the same.
+// log). The caller is expected to take a "pre-rollback snapshot" checkpoint first.
 export type RestorePlanEntry = { from: string; to: string };
 
 export type RollbackPlan = {
@@ -622,8 +621,8 @@ export type RollbackPlan = {
   restore: readonly RestorePlanEntry[];
 };
 
-// Files restored on rollback (autonomy/loki cmd_checkpoint() rollback -- note: omits
-// autonomy-state.json, matching bash exactly).
+// Files restored on rollback (as the former bash checkpoint command did -- note: omits
+// autonomy-state.json).
 // R6: CONTINUITY.md restored too, so an undo also reverts the iteration /
 // conversation handoff context. Only present in checkpoints created after R6;
 // older checkpoints simply skip it (rollbackToCheckpoint only plans files that

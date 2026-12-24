@@ -124,6 +124,8 @@ projects ls
 projects remove
 projects rm
 projects sync
+proof releases
+proof verify
 provider current
 provider help
 provider models
