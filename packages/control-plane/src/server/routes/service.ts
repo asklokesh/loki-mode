@@ -1,7 +1,9 @@
 // #743: the server's own lifecycle, for the Settings page. New file: no route file owns the service itself (routes/control.ts is run control).
 // GET /v1/service reads; POST /v1/service/restart and /v1/service/stop are on the loopback-only router (never registered on a non-loopback bind).
 // Neither POST sends a signal: the server exits (75 = start me again, 0 = stay down) and its `loki control serve` wrapper acts on the code.
+import { existsSync } from "node:fs";
 import type { Context } from "hono";
+import { unattendedFiles, type UnitKind } from "../../../../../loki-ts/src/commands/control.ts";
 import { audit } from "../audit.ts";
 import { readService, writeService } from "../../shipper/discover.ts";
 import { originOk } from "./start.ts";
@@ -10,13 +12,19 @@ import type { RouteCtx } from "./index.ts";
 /** The youngest a server may be and still be asked to restart or stop: a page cannot loop restarts faster than this. */
 export const MIN_UPTIME_MS = 10_000;
 
+/** What starts this Hub after a restart of the computer: its own service, else the login helper, else nothing. */
+export function atLogin(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): "service" | "helper" | null {
+  const has = (kind: UnitKind): boolean => !!unattendedFiles(env, platform, kind)?.some((f) => existsSync(f));
+  return has("hub") ? "service" : has("unattended") ? "helper" : null;
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, act, db, local } = ctx, svc = ctx.service;
   const supervised = (): boolean => typeof svc?.keeperPid === "number";
   let asked = false; // a restart or stop already accepted: the server is on its way out
   app.get("/v1/service", (c) => {
     const st = svc?.stateFile ? readService(svc.stateFile) : null;
-    return c.json({ pid: process.pid, keeper_pid: svc?.keeperPid ?? null, supervised: supervised(), ...(ctx.versions?.() ?? { version: "unknown", installed_version: "unknown", latest_version: null }), started_at: svc ? new Date(svc.startedAt).toISOString() : null, restarts: st?.restarts ?? [], stopped: null, failed: st?.failed ?? null });
+    return c.json({ pid: process.pid, keeper_pid: svc?.keeperPid ?? null, supervised: supervised(), ...(ctx.versions?.() ?? { version: "unknown", installed_version: "unknown", latest_version: null }), started_at: svc ? new Date(svc.startedAt).toISOString() : null, restarts: st?.restarts ?? [], stopped: null, failed: st?.failed ?? null, at_login: atLogin() });
   });
   // The /v1/start guards plus one: an Origin, when a browser sends one, must be this very host (a page on another localhost port is refused too).
   const guard = async (c: Context, kind: string): Promise<Response | null> => {

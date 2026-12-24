@@ -5,7 +5,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
-import { homedir, hostname, userInfo } from "node:os";
+import { homedir, hostname, uptime, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { discoveryRefusal, gitOrigin, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
@@ -1065,6 +1065,9 @@ Opt-in: lets an open program continue after a reboot, a logout or a closed termi
 
 \`loki control stop --all\` (the same kill switch as \`loki stop --all\`) marks every registered open program stopped, sets a stop marker the helper
 checks before anything else, and stops every live Loki 10 run in the registered checkouts.
+
+It also starts the Hub when it is not running, unless you stopped it. A Hub ended by a plain kill or Ctrl-C before a restart of this
+computer counts as ended by the restart; \`loki dashboard stop\` is the stop that stands.
 `;
 const UNATTENDED_LIMITS = [
   "What it cannot do:",
@@ -1151,7 +1154,7 @@ export function systemdUnits(entry: string[], env: NodeJS.ProcessEnv, kind: Unit
   }
   const head = `# Written by \`loki control unattended install\`. Remove it with: loki control unattended uninstall\n# (by hand: systemctl --user disable --now loki-unattended.timer; rm ${svc} ${tim})\n`;
   return {
-    service: `${head}[Unit]\nDescription=Loki Mode: resume open programs that should be running (one pass)\n\n[Service]\nType=oneshot\nEnvironment=${sdq(`PATH=${env.PATH ?? "/usr/bin:/bin"}`)}\nEnvironment=${sdq(`HOME=${home}`)}\nExecStart=${[...entry, "control", "unattended", "reconcile"].map(sdq).join(" ")}\nStandardOutput=append:${log}\nStandardError=append:${log}\n`,
+    service: `${head}[Unit]\nDescription=Loki Mode: resume open programs that should be running (one pass)\n\n[Service]\nType=oneshot\nKillMode=process\nEnvironment=${sdq(`PATH=${env.PATH ?? "/usr/bin:/bin"}`)}\nEnvironment=${sdq(`HOME=${home}`)}\nExecStart=${[...entry, "control", "unattended", "reconcile"].map(sdq).join(" ")}\nStandardOutput=append:${log}\nStandardError=append:${log}\n`,
     timer: `${head}[Unit]\nDescription=Loki Mode: unattended resume pass every 15 minutes\n\n[Timer]\nOnStartupSec=1min\nOnUnitActiveSec=${UNATTENDED_INTERVAL_S / 60}min\nUnit=loki-unattended.service\n\n[Install]\nWantedBy=timers.target\n`,
   };
 }
@@ -1172,7 +1175,31 @@ export interface UnattendedDeps {
   entry?: string[];
   uid?: number;
   now?: () => number;
+  /** when this computer started, in ms since the epoch */
+  bootAt?: number;
   out?: (s: string) => void;
+}
+
+/** The pass's half of a restart: starts the Hub when none runs and nothing but the shutdown ended it. A person's stop (cli, ui, or a signal since
+ *  this computer started) and a give-up since then stand, and the Hub's own service, where installed, is left to do it. */
+function startHubAfterRestart(env: NodeJS.ProcessEnv, d: UnattendedDeps, entry: string[], spawn: NonNullable<UnattendedDeps["spawn"]>, out: (s: string) => void): void {
+  if (env.LOKI_CONTROL === "0" || !mayOwnHub(env, false).ok) return;
+  if (unattendedFiles(env, d.platform ?? process.platform, "hub")?.some((f) => existsSync(f))) return;
+  const bootAt = d.bootAt ?? (d.now ?? Date.now)() - uptime() * 1000;
+  try {
+    const file = recordFile(env), rec = JSON.parse(readFileSync(file, "utf8")) as { pid?: unknown };
+    // a record from before this computer started names a process that is gone, whoever has its pid now
+    if (typeof rec.pid === "number" && pidAlive(rec.pid) && statSync(file).mtimeMs >= bootAt) return;
+  } catch { /* no record: no Hub that this machine knows of */ }
+  const svc = serviceFile(env), st = readService(svc), since = (at: string): boolean => !(Date.parse(at) < bootAt);
+  if (st.stopped && (st.stopped.by !== "signal" || since(st.stopped.at))) return;
+  if (st.failed && since(st.failed.at)) return;
+  try {
+    mkdirSync(controlDir(env), { recursive: true, mode: 0o700 });
+    if (st.stopped) writeService(svc, { stopped: null });
+    const pid = spawn([...entry, "control", "serve"], { cwd: controlDir(env), env: { ...env, LOKI_CONTROL: "1", LOKI_NO_BROWSER: "1", LOKI_CONTROL_SPAWNED_BY: "ensure" }, log: unattendedLogPath(env) });
+    out(`loki unattended: started the Hub, which was not running after the restart${pid ? ` (process ${pid})` : ""}\n`);
+  } catch (e) { out(`loki unattended: could not start the Hub: ${(e as Error).message.split("\n")[0]}\n`); }
 }
 
 function defaultRun(env: NodeJS.ProcessEnv): (argv: string[]) => { ok: boolean; out: string } {
@@ -1250,6 +1277,7 @@ export function reconcileUnattended(env: NodeJS.ProcessEnv, d: UnattendedDeps = 
   else {
     const entry = d.entry ?? lokiEntryArgv(env), n = noProgressRounds(env);
     const spawn = d.spawn ?? ((argv: string[], o: { cwd: string; env: NodeJS.ProcessEnv; log: string }): number | undefined => { const why = unattendedRefusal(env); if (why) throw new Error(`not started here (${why})`); return startDetached(argv, o); });
+    if (entry) startHubAfterRestart(env, d, entry, spawn, out);
     for (const folder of registeredCheckouts(env)) {
       const progs = openProgramRecords(folder);
       if (!progs.length) continue;
