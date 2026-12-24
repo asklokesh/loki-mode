@@ -1246,6 +1246,44 @@ await leg("O2 a rehearsed rollback is nobody's outcome, and an incident of a bui
   eq([of(first), of(second), of(elsewhere)], [[], [], ["incident"]], "an incident of an unknown build");
 });
 
+await leg("O3 a signal names the build that was live and one change only when that build carried no other", async () => { // plant: take the first change of several
+  const { newRecord } = await import(src("ship/deliver.ts"));
+  const dir = mkRepo({ targets: [piped] });
+  for (const e of ledger.ENVIRONMENTS) secrets.putSecret(box(dir, e), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: 3600 }, process.env, new Date());
+  seal(dir);
+  await toProduction(dir);
+  const first = head(dir);
+  const second = put(dir, { "app.js": "// second\n" });
+  const third = put(dir, { "app.js": "// third\n" });
+  seal(dir);
+  await toProduction(dir);
+  const record = place(dir).recordDir;
+  const liveAt = (sha: string): number => Date.parse(ledger.readShip(record).find((l: { kind: string; environment: string; commit: string; data: { end: string } }) => l.kind === "deploy" && l.environment === "production" && l.commit === sha && l.data.end === "accepted")!.at);
+  const later = new Date(liveAt(third) + 14 * 60_000).toISOString();
+  const rec = (change: string, merge_commit: string, extra: Record<string, unknown> = {}) => ({ ...newRecord({ repo: "o/n", change, pr_url: `https://example.test/pull/${change}`, branch: "loki/x", base: "main", title: "A change", head: null, run_id: null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, targets: ["web"], now: new Date() }), merge_commit, ...extra });
+  const one = ship.causeOf(dir, record, [rec("1", second)], later);
+  eq([one.say, one.named_by, one.build], ["Most likely pull request A change.", "time", third], "one change");
+  eq(one.evidence, ["It went live 14 minutes before the first signal.", "It is the only change that build was the first to carry."], "evidence");
+  const two = ship.causeOf(dir, record, [rec("1", second), rec("2", third)], later);
+  eq([two.say, two.say.includes("Most likely")], ["One of these 2 changes; Loki cannot tell which.", false], "several");
+  const early = ship.causeOf(dir, record, [rec("1", second)], new Date(liveAt(first) - 60_000).toISOString());
+  eq([early.build, early.changes, early.say], [null, [], "Loki cannot tell which change this belongs to: no deploy to production is in the record before the signal."], "before any deploy");
+  const named = ship.causeOf(dir, record, [], later, first);
+  eq([named.build, named.named_by, named.evidence[0]], [first, "release", "The sender names this build."], "release");
+  eq(ship.causeOf(dir, record, [], later, "--not-a-commit").named_by, "time", "a release the record does not hold");
+  const step = { n: 3, at: later, state: "live", act: "deploy_production", by: null, say: "live", ok: true, undo: "take_back_production", undone: false, ids: { goal: null, work: null, run: null, session: null }, trace_id: null };
+  const undo = (state: string) => ship.causeOf(dir, record, [rec("1", second, { state, steps: [step] })], later).changes[0]!.undo_step;
+  eq([undo("live"), undo("taken_back")], [3, null], "take back");
+  const none = ship.causeOf(dir, join(T, "no-record"), [], later);
+  eq([none.build, none.say], [null, early.say], "no record");
+  const elsewhere = put(dir, { "app.js": "// deployed by hand\n" });
+  eq([ship.firstCarried(dir, [elsewhere], elsewhere, undefined), ship.firstCarried(dir, [second], elsewhere, undefined)], [true, false], "a build Loki did not put there");
+  const rehearsed = mkRepo();
+  seal(rehearsed);
+  await toProduction(rehearsed);
+  eq(ship.causeOf(rehearsed, place(rehearsed).recordDir, [], new Date(Date.now() + 86_400_000).toISOString()).build, null, "a rehearsal is never the cause");
+});
+
 // ---------- W: the Hub (#1006, #1014, #1015) ----------
 await leg("W1 GET /v1/ship/history gives each environment with its build and every check and rollback, to the owner on this machine only", async () => {
   const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));

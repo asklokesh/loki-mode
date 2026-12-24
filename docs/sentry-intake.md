@@ -12,13 +12,18 @@ From a URL (needs `SENTRY_AUTH_TOKEN`; without it nothing is fetched):
 
 The token is sent only to the Sentry host through a curl config on stdin, never on argv, and is never printed. Implementation: `autonomy/issue-providers.sh` (`normalize_sentry_json`).
 
-## Webhook: self-healing entry point
+## Webhook: send the alert to the Hub first
 
-`autonomy/trigger-server.py` accepts `POST /sentry`, a Sentry integration webhook authenticated by Sentry's own HMAC (`sentry-hook-signature`, hex HMAC-SHA256 of the body).
+Send an alert to the Hub's signal address, not straight to a start. There it joins the other signals of the same problem and a person chooses what happens; nothing starts without a press. `loki control signals sources` prints the address of each source. Three kinds read an open format: a plain webhook (JSON or CSV rows with kind, key, release, state and a measure), OpenTelemetry logs as JSON, and a log line rule. The Hub has no source that reads this tracker's own alert format, so send its alerts as plain rows or as OpenTelemetry logs.
+
+The older door `POST /sentry` on `autonomy/trigger-server.py` still exists and starts `loki start "<brief>" --pr` with no press. Do not point the same alert at both doors: the Hub makes a proposal and the older door starts a run, so the same problem is worked on twice.
+
+### If you still use the older door
+
+It is authenticated by the integration's own HMAC (`sentry-hook-signature`, hex HMAC-SHA256 of the body). A bad signature gets 401.
 
 1. Set the client secret: `LOKI_SENTRY_WEBHOOK_SECRET` (or `SENTRY_CLIENT_SECRET`). It must differ from the GitHub webhook secret and the API token. With no secret the route answers 503 and nothing is enqueued.
-2. Start the server: `python3 autonomy/trigger-server.py --port 8080` and point the Sentry alert webhook at `/sentry`.
-3. A valid alert is normalized with `normalize_sentry_json` and enqueues `loki start "<brief>" --pr`. A bad signature gets 401.
+2. Start the server: `python3 autonomy/trigger-server.py --port 8080` and point the alert webhook at `/sentry`.
 
 The brief also carries the event's release and environment, the newest `.loki/deploys` record (`last deploy <sha7> <finished_at> health=<status>`) and, when the culprit file resolves inside the project, its last `git log -1` author. All of it is sanitized to one line and capped; it adds no authority.
 

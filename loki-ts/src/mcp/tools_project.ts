@@ -426,24 +426,7 @@ const qualityReport: ToolDef = {
   },
 };
 
-const docCoverage: ToolDef = {
-  name: "loki_get_doc_coverage",
-  description: "Get documentation coverage status for the project.\nUse it to decide where documentation work is needed, based on the docs manifest. Do not use it to search code (use loki_code_search). It reads .loki/docs/docs-manifest.json and reports which files are documented, which have stale documentation and which are missing docs.",
-  params: [],
-  untrusted: ["stale_docs", "missing_docs"],
-  readOnly: true,
-  run: () => {
-    const file = safePathJoin(".loki", "docs", "docs-manifest.json");
-    if (!existsSync(file))
-      throw new LokiToolError("not_found", "Documentation manifest not found", "Create .loki/docs/docs-manifest.json with file documentation status");
-    const m = loadJson(file) as Rec;
-    const total = Number(m["total_files"] ?? 0);
-    const documented = Number(m["documented_files"] ?? 0);
-    return { coverage_pct: Math.round((total > 0 ? (documented / total) * 100 : 0) * 10) / 10, total_files: total, documented_files: documented, stale_docs: (m["stale_docs"] ?? []).slice(0, 20), missing_docs: (m["missing_docs"] ?? []).slice(0, 20) };
-  },
-};
-
-export const PROJECT_TOOLS: readonly ToolDef[] = [taskQueueList, taskQueueAdd, taskQueueUpdate, stateGet, metricsEfficiency, completeTask, startProject, projectStatus, agentMetrics, checkpointRestore, qualityReport, docCoverage];
+export const PROJECT_TOOLS: readonly ToolDef[] = [taskQueueList, taskQueueAdd, taskQueueUpdate, stateGet, metricsEfficiency, completeTask, startProject, projectStatus, agentMetrics, checkpointRestore, qualityReport];
 
 // ---- Resources ----
 export const PROJECT_RESOURCES: readonly ResourceDef[] = [

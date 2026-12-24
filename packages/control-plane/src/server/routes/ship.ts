@@ -34,7 +34,7 @@ import { detectType, digest } from "../../../../../loki-ts/src/ship/providers.ts
 import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts";
 import type { NeedAction } from "./needs.ts";
-import { alive, deployEnds, ENVIRONMENTS as PLACES, readShip, settled, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { alive, deployEnds, ENVIRONMENTS as PLACES, readShip, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { goesBackTo } from "../../../../../loki-ts/src/ship/environments.ts";
 import { addTarget, FIRST_PLACE, firstPlace, productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
@@ -49,6 +49,8 @@ import { deliverState } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
 import { auditSteps, cliAnswer, repairHeld, startRepair } from "../follow.ts";
 import { personKey } from "../auth.ts";
+import { incidentLine } from "./signals.ts";
+import { tellDelivery } from "../notices.ts";
 import { getLine, lineId, runOfFiring, turnOff, turnOn, upsertLine } from "../../db/lines.ts";
 import { problemsOf, setClosing, type ProblemRow, type ProblemState } from "../../db/problems.ts";
 import { readResult } from "../integrity.ts";
@@ -116,7 +118,7 @@ function folderOf(ctx: RouteCtx, repo: string | null, keep: (key: string) => boo
   return copy && { ...copy, copy: true };
 }
 /** The folder for an owner/name. Where two hosts have that name, github.com's is meant, as everywhere else an owner/name is read. */
-function slugDir(ctx: RouteCtx, repo: string): Found | null {
+export function slugDir(ctx: RouteCtx, repo: string): Found | null {
   const found = folderOf(ctx, `github.com/${repo}`) ?? folderOf(ctx, repo);
   return Array.isArray(found) ? null : found;
 }
@@ -533,7 +535,26 @@ function mountDelivery(ctx: RouteCtx): void {
         row("intent", "", org);
       }
       const done = own ? await own(b, repo, org, by, dir) : await runActs(ctx, row, list, dir, repo, org, !!gate);
-      return done.ok ? c.json({ ok: true, say: done.say, ...done.more }) : c.json({ ok: false, say: done.say, error: done.say, code: done.code, ...done.more }, 409);
+      let unwritten: string | null = null;
+      if (done.ok && kind === "delivery.undo") {
+        const change = text(b, "change");
+        const unsent = (e: unknown): void => {
+          process.stderr.write(`loki-control: the notice for ${repo}#${change} could not be sent: ${e instanceof Error ? e.message : String(e)}\n`);
+        };
+        try {
+          // the rule incidentLine uses: only an undo that took the change back from production is told
+          const last = readRecords(shipRecordDir(dir, process.env)).find((x) => x.change === change && x.state === "taken_back")?.steps.at(-1);
+          if (last) {
+            // the name and organisation the delivery pass uses, so the press and the pass keep one key and tell once
+            const named = repoId(dir).key.split("/").slice(1).join("/");
+            void tellDelivery(ctx.db, tenantOf(ctx.db, named) ?? tenantOf(ctx.db, null) ?? "", { repo: named, change, state: "taken_back", say: last.say, by: actorLabel() }, process.env).catch(unsent);
+          }
+        } catch (e) {
+          unsent(e);
+        }
+        unwritten = await incidentLine(ctx, { undo: true, org: org ?? "", repo, change, by, dir, origin: new URL(c.req.url).origin });
+      }
+      return done.ok ? c.json({ ok: true, say: unwritten ? `${done.say} ${unwritten}` : done.say, ...done.more }) : c.json({ ok: false, say: done.say, error: done.say, code: done.code, ...done.more }, 409);
     });
   };
   const text = (b: Body, k: string): string => (typeof b[k] === "string" ? (b[k] as string) : "");

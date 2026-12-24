@@ -54,6 +54,26 @@ const scan = (repo: string, commit: string, o: { holes?: { group: string; name: 
 };
 const ONE = { group: "CVE-2026-1001", name: "left-pad", version: "1.0.0", fixed: ["1.0.1"] };
 
+// A folder of the repository with one delivered change that the first production build carried, registered on the Hub.
+const incidentStandIn = async () => ({
+  shipCauseStandIn: async (g: Hub, repo: string, ship: { newRecord: (a: any) => any; writeRecord: (d: string, r: any) => void; shipRecordDir: (d: string) => string }) => {
+    const dir = join(T, `inc-${++n}`);
+    mkdirSync(dir, { recursive: true });
+    const git = (...a: string[]) => spawnSync("git", ["-c", "user.name=s", "-c", "user.email=s@invalid", ...a], { cwd: dir, encoding: "utf8" }).stdout.trim();
+    git("init", "-q", "-b", "main");
+    git("remote", "add", "origin", `https://github.com/${repo}.git`);
+    git("commit", "-q", "--allow-empty", "-m", "paging");
+    const sha = git("rev-parse", "HEAD"), at = new Date(Date.now() - 600_000), ids = { goal: null, work: null, run: null, session: null };
+    const records = ship.shipRecordDir(dir);
+    const rec = ship.newRecord({ repo, change: "7", pr_url: `https://github.com/${repo}/pull/7`, branch: "loki/x", base: "main", title: "Paging", head: sha, run_id: null, ids, trace_id: null, targets: [], now: at });
+    ship.writeRecord(records, { ...rec, state: "watching", merge_commit: sha });
+    const { appendShip, newShipId } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+    appendShip(records, { id: newShipId(at), kind: "deploy", at: at.toISOString(), target: "prod", environment: "production", commit: sha, by: "suite", data: { result: "live" } });
+    const schema = await import(join(CP, "db/schema.ts"));
+    g.db.insert(schema.localRepos).values({ sourceId: "00000000000000a1", realpath: dir, name: "inc", discoveredAt: at.toISOString() }).run();
+  },
+});
+
 const h = hub(false);
 const A = svc(h, "acme", "a-admin"), B = svc(h, "beta", "b-admin");
 await leg("a scan is stored and found; a second with the hole absent shows it gone; a third shows it came back", async () => {
@@ -258,6 +278,119 @@ await leg("a proposal starts only with the text the person was shown", async () 
   const again = (await api(q, "POST", at, p, { act: "accept", repo: "acme/api" })).json;
   eq((await api(q, "POST", at, p, { act: "accept", repo: "acme/api", yes: true, seen: again.seen })).json.proposals[0].state, "accepted", "accepted");
   eq((await api(q, "GET", "/v1/proposals", p)).json.proposals[0].end, null, "work that has not ended says no end");
+});
+// Plant: signals.ts placer without the service branch; toSignal dropping repo.
+await leg("a signal lands on the repository it names or its service is named after, and says so when it cannot", async () => {
+  const p = person(q, "acme", "pia", "admin"), I = svc(q, "acme", "b-intake", "intake");
+  let k = 0;
+  const send = async (text: string, more: Record<string, unknown>) => (await api(q, "POST", "/v1/signals", I, [{ id: `pl-${++k}`, source: "desk", text, kind: "error", at: "2026-12-01T00:00:00Z", ...more }])).json;
+  const row = async (title: string) => (await api(q, "GET", "/v1/proposals", p)).json.proposals.find((x: { title: string }) => x.title === title);
+  eq((await send("invoice totals wrong", { service: "API" })).unplaced, 0, "placed by the service");
+  eq([(await row("invoice totals wrong")).repo, (await row("invoice totals wrong")).place], ["acme/api", null], "lower case match");
+  await send("login loops forever", { repo: "ACME/Web" });
+  eq((await row("login loops forever")).repo, "acme/web", "the stored spelling");
+  const lost = await send("search returns nothing", { service: "app" });
+  const none = await row("search returns nothing");
+  eq([none.repo, lost.unplaced], [null, 1], "another organisation's repository");
+  ok(lost.say.includes("names no repository Loki knows") && none.place.startsWith("No repository is named"), "both say it");
+  eq((await send("colors look odd", { kind: "complaint" })).unplaced, 0, "a complaint is not counted");
+  const sql = q.db.$client, query = sql.query;
+  let lists = 0;
+  sql.query = ((text: string) => { if (text.startsWith("select distinct repo from project_repos")) lists++; return query.call(sql, text); }) as typeof query;
+  try { await api(q, "POST", "/v1/signals", I, [1, 2, 3].map((i) => ({ id: `many-${i}`, source: "desk", text: "rows of a repository nobody connected", repo: `none/r${i}` }))); } finally { sql.query = query; }
+  eq(lists, 1, "the repositories are listed once for a delivery");
+  await send("invoice totals wrong", { service: "web" });
+  const split = await row("invoice totals wrong");
+  eq([split.repo, !!split.place], [null, true], "two signals disagree");
+  ten.addProjectRepos(q.db, { orgId: "acme", repos: ["other/api"] });
+  const two = await send("export times out", { service: "api" });
+  q.db.$client.query("delete from project_repos where repo = 'other/api'").run();
+  eq([(await row("export times out")).repo, two.unplaced], [null, 1], "two repositories of one name place nothing");
+});
+await leg("every open sender passes its own check, and a rule is words, never a pattern", async () => {
+  const S = await import(join(ROOT, "loki-ts/src/integrations/signal.ts"));
+  for (const k of ["plain", "otlp", "rule"]) eq((await S.conformance(S.SOURCES[k])).filter((c: { result: string }) => c.result !== "pass"), [], k);
+  const h = new Headers({ authorization: "Bearer s" });
+  eq(S.takePost(S.SOURCES.rule, h, "payment failed for order 7\nall fine", "s", "text/plain", ".* (a+)+$").error, "no line holds every word of the rule", "a pattern is only words");
+  eq(S.takePost(S.SOURCES.rule, h, "Payment FAILED for order 7\npayment failed for order 9", "s", "text/plain", "payment failed")[0].count, 2, "same line, digits folded");
+  const at = "2026-01-01T00:00:00.000Z";
+  eq(S.readSignals(JSON.stringify([{ id: "1", source: "d", text: "t", at, kind: "nonsense", state: "resolved", measure_name: "p95", measure_value: "x" }]), "application/json"), [{ id: "1", source: "d", customer: null, text: "t", count: 1, at, state: "resolved" }], "a bad value is dropped, the row stays");
+  const placed = [S.readSignals(JSON.stringify([{ id: "1", source: "d", text: "t", repo: "a/b", service: "b" }]), "application/json")[0], S.readSignals("id,source,text,repo\n1,d,t,a/b", "text/csv")[0]];
+  eq([placed[0].repo, placed[0].service, placed[1].repo], ["a/b", "b", "a/b"], "repo and service are kept");
+  eq(S.SOURCES.otlp.read(S.SOURCES.otlp.sample("s").body, "application/json")[0].service, "stand-in-service", "the service of a log");
+});
+// Plant: signals.ts decide starting a one-change incident through startBrief with via signal: (the second press then starts a second repair).
+await leg("signals of one cause are one incident with one start", async () => {
+  const { newRecord, writeRecord } = await import(join(ROOT, "loki-ts/src/ship/deliver.ts")), { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { shipCauseStandIn } = await incidentStandIn();
+  const g = hub(true), repo = "acme/inc", sql = g.db.$client;
+  const { deliveryIo } = await import(join(CP, "server/routes/ship.ts")), run = deliveryIo.run;
+  deliveryIo.run = async () => ({ exit: 0, stdout: "", stderr: "" }); // the incident line runs no real command here
+  try {
+    const p = OWNER;
+    eq((await api(g, "PUT", "/v1/switches/signals", p, { on: true })).status, 200, "on");
+    await shipCauseStandIn(g, repo, { newRecord, writeRecord, shipRecordDir });
+    // a source's own address names the repository; these errors arrive as OpenTelemetry logs
+    const secret = "made-up-for-this-suite";
+    const src = (await api(g, "PUT", "/v1/signals/sources", p, { kind: "otlp", name: "desk", repo, secret })).json.sources[0];
+    const send = async (text: string, service?: string) => api(g, "POST", new URL(src.address).pathname, secret, { resourceLogs: [{ resource: { attributes: service ? [{ key: "service.name", value: { stringValue: service } }] : [] }, scopeLogs: [{ logRecords: [{ timeUnixNano: `${Date.now()}000000`, severityNumber: 17, body: { stringValue: text } }] }] }] });
+    await send("paging breaks");
+    await send("the list is empty");
+    await send("token refused", "ghp_" + "0123456789".repeat(3) + "012345");
+    const read = async () => (await api(g, "GET", "/v1/proposals", p)).json.proposals;
+    const one = await read();
+    eq([one.length, !!one[0].incident], [1, true], "one incident");
+    ok(!String((sql.query("select group_concat(key) k from signals").get() as { k: string }).k).includes("ghp_0123"), "the key is masked");
+    eq(one[0].incident.cause.changes.length, 1, "the cause is read from the checkout, not from the record folder");
+    const at = `/v1/proposals/${one[0].id}/decide`;
+    await api(g, "POST", at, p, { act: "reject" });
+    const reopened = (await api(g, "POST", at, p, { act: "withdraw" })).json.proposals[0];
+    eq([reopened.state, reopened.repo, reopened.incident.choices.find((x: { id: string }) => x.id === "repair")?.instead], ["proposed", repo, null], "a reopened incident keeps its repository and its one repair");
+    const shown = (await api(g, "POST", at, p, { act: "accept", repo })).json;
+    eq((await api(g, "POST", at, p, { act: "accept", repo, yes: true, seen: shown.seen })).status, 200, "accepted");
+    const change = one[0].incident.cause.changes[0].change;
+    ok((await api(g, "POST", "/v1/ship/delivery/repair", p, { repo, change })).status === 409, "the second start is refused");
+    const via = (v: string) => (sql.query("select count(*) n from queue_items where json_extract(request, '$.via') like ?").get(v) as { n: number }).n;
+    eq([via(`repair:${repo}#${change}`), via("signal:%")], [1, 0], "one repair, no signal start");
+    const items = via("%");
+    const resolved = (sql.query("select text, key from signals order by text").all() as { text: string; key: string }[]).map((s, i) => ({ id: `r${i}`, source: "desk", text: s.text, state: "resolved", ...(s.key.startsWith("key:") ? { key: s.key.slice(4) } : {}) }));
+    eq((await api(g, "POST", "/v1/signals", p, resolved.slice(0, 1))).status, 200, "one resolved");
+    eq((await read())[0].incident.well.state, "not yet", "one of three resolved is not well");
+    eq((await api(g, "POST", "/v1/signals", p, resolved.slice(1))).status, 200, "resolved taken");
+    eq([(await read())[0].incident.well.state, via("%")], ["well", items], "well, nothing started");
+    sql.query("update work_index set bucket = 'history' where change_id in (select change_id from queue_items)").run();
+    await send("paging breaks");
+    const back = (await read())[0];
+    eq([back.state, back.incident.again], ["proposed", true], "came back");
+    ok(back.incident.choices.find((x: { id: string }) => x.id === "repair").instead, "no second repair is offered");
+    const joined = (await api(g, "POST", "/v1/signals", p, [{ id: "j1", source: "desk", text: "paging breaks", kind: "error" }])).json;
+    eq([joined.added, joined.proposals, joined.unplaced], [1, 0, 0], "a signal that joined the incident is not said to be lost");
+  } finally { deliveryIo.run = run; g.stop(); }
+});
+// Plants: signals.ts take() dropping a repeated id without last_at (the second post then reads as well again); decide sending live: true for a change that is not live.
+await leg("a line sent again after the take back is not well, and the choices follow the record as it is now", async () => {
+  const D = await import(join(ROOT, "loki-ts/src/ship/deliver.ts")), { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { shipCauseStandIn } = await incidentStandIn();
+  const g = hub(true), repo = "acme/inc2", p = OWNER, secret = "made-up-for-this-suite";
+  let records = "";
+  try {
+    eq((await api(g, "PUT", "/v1/switches/signals", p, { on: true })).status, 200, "on");
+    await shipCauseStandIn(g, repo, { newRecord: D.newRecord, writeRecord: (d: string, r: unknown) => { records = d; D.writeRecord(d, r); }, shipRecordDir });
+    const src = (await api(g, "PUT", "/v1/signals/sources", p, { kind: "rule", name: "lines", repo, secret, rule: "payment failed" })).json.sources[0];
+    const post = async () => (await fetch(`${g.url}${new URL(src.address).pathname}`, { method: "POST", headers: { authorization: `Bearer ${secret}`, "content-type": "text/plain" }, body: "payment failed for order 7" })).json() as Promise<{ added: number; repeated: number }>;
+    eq((await post()).added, 1, "taken");
+    await Bun.sleep(5);
+    D.writeRecord(records, { ...D.readRecords(records)[0], state: "taken_back", ended_at: new Date().toISOString() });
+    await Bun.sleep(5);
+    eq((await post()).repeated, 1, "counted once");
+    const one = (await api(g, "GET", "/v1/proposals", p)).json.proposals[0];
+    eq([one.incident.well.state, one.incident.choices.map((x: { id: string }) => x.id)], ["not yet", ["repair"]], "not well, and nothing left to take back");
+    const brief = (await api(g, "POST", `/v1/proposals/${one.id}/decide`, p, { act: "accept", repo })).json.brief as string;
+    ok(brief.includes("was taken back"), "the brief says the change is not live");
+  } finally { g.stop(); }
+  const { repairBrief } = await import(join(CP, "server/follow.ts"));
+  const long = repairBrief(repo, "7", "Paging", "live", true, "> words\n".repeat(4000)) as string;
+  ok(long.length <= 8000 && long.endsWith("</untrusted-signals>"), "many signals still make a brief the queue takes");
 });
 await leg("imported findings follow a repository that moves to another organisation", async () => {
   const sarif = { version: "2.1.0", runs: [{ tool: { driver: { name: "lint" } }, results: [{ ruleId: "r1", message: { text: "a finding" }, locations: [{ physicalLocation: { artifactLocation: { uri: "a.js" }, region: { startLine: 1 } } }] }] }] };

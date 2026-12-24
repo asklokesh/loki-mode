@@ -149,7 +149,7 @@ const REVERT_OPEN = "Loki opened a pull request that reverts the change.";
 /** Kept as a line of its own, so a reader of the record can tell this hold from another. */
 export const LIVE_FAILS = "Something people do with the app fails on what is live.";
 /** What a person can press to take this change out of production, or null. */
-const pressable = (r: DeliveryRecord): number | null => r.steps.findLast((s) => undoOf(r, s.n) === "take_back_production")?.n ?? null;
+export const pressable = (r: DeliveryRecord): number | null => r.steps.findLast((s) => undoOf(r, s.n) === "take_back_production")?.n ?? null;
 const PRESS = " To take this change back: ";
 /** What a person is asked while a journey fails on what is live: since when, what fails on which build, and the step whose undo takes this change back. Null when nothing fails. */
 export const liveFails = (r: DeliveryRecord): { at: string; say: string; step: number | null } | null =>
