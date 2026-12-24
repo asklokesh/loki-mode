@@ -1,9 +1,10 @@
-// How a change fits together, on the work page: the sentences the run had a model write (its "judge" event of key "explain"), a remark on any one of them, the
-// commands Loki ran and the reading order. New file: PreviewPoint.tsx belongs to another release and WorkDetail.tsx to the joining agent. A model's words are
-// text only, never markup.
+// How a change fits together, on the work page: the sentences the run had a model write (its "judge" event of key "explain"), a remark on any one of them and the
+// commands Loki ran. Also the parts of the review road that hold a person's words: a remark on lines, the thread under them and the verdict. A model's words, a
+// line of a file and words from the code host are text only, never markup.
 import { useState } from "react";
 import type { RunEvent } from "../lib/detail";
-import type { ReadingOrder } from "../lib/model";
+import { safeHttpsHref } from "../lib/model";
+import { dropRemark, keepRemark, sendRemarks, sendVerdict, type Remark, type Remarks, type Road } from "../lib/review";
 import { Button, TextArea } from "./Controls";
 
 export interface ExplainPart { says: string; at: string }
@@ -39,7 +40,7 @@ export function remarkNote(part: ExplainPart, words: string): string {
 export function noRemarkWhy(a: { refused: string | null; prState: string | null | undefined; rerun: boolean }): string | null {
   if (a.refused) return a.refused;
   if (a.prState === "merged" || a.prState === "closed") return `The pull request is ${a.prState}, so a remark cannot go on with it.`;
-  return a.rerun ? null : "Loki would not go on with this change now, so a remark here would be lost. Write it on the pull request: Loki reads the comments there when it next starts on this work.";
+  return a.rerun ? null : "Loki would not go on with this change now, so a remark on a sentence here would be lost. Keep your remark on a line of the change below: it stays there until you send it.";
 }
 
 /** What the page says after a send: the refusal's or the queue's own words, else that Loki goes on. */
@@ -86,15 +87,13 @@ function Part({ part, send, instead }: { part: ExplainPart; send: (note: string)
   );
 }
 
-export function Explained({ events, order, send, instead }: { events: readonly RunEvent[]; order: ReadingOrder | null; send: (note: string) => Promise<unknown>; instead: string | null }) {
+export function Explained({ events, send, instead }: { events: readonly RunEvent[]; send: (note: string) => Promise<unknown>; instead: string | null }) {
   const x = explainedOf(events);
-  const parts = x?.parts ?? [], ran = x?.ran ?? [], rows = order?.rows ?? [];
-  if (parts.length === 0 && ran.length === 0 && rows.length === 0) return null;
-  // With nothing explained the block is the reading order alone, under its own heading.
-  const explained = parts.length > 0 || ran.length > 0;
+  const parts = x?.parts ?? [], ran = x?.ran ?? [];
+  if (parts.length === 0 && ran.length === 0) return null;
   return (
     <section className="lk-sect">
-      <h2>{explained ? "How this change fits together" : "Read in this order"}</h2>
+      <h2>How this change fits together</h2>
       {parts.length > 0 ? (
         <>
           <p className="lk-f2 lk-sm">A model wrote these sentences from the diff and from the checks Loki ran. They are not part of the proof.</p>
@@ -107,13 +106,141 @@ export function Explained({ events, order, send, instead }: { events: readonly R
           <ul>{ran.map((c, i) => <li key={i} style={wrap}><span className="lk-mono">{c.name}</span>: {c.result}</li>)}</ul>
         </>
       ) : null}
-      {rows.length > 0 ? (
+    </section>
+  );
+}
+
+const lineName = (from: number, to: number): string => (from === to ? `line ${from}` : `lines ${from} to ${to}`);
+const Lines = ({ rows }: { rows: readonly string[] }) => (rows.length ? <div className="lk-mono lk-sm" style={{ ...wrap, whiteSpace: "pre-wrap" }}>{rows.join("\n")}</div> : null);
+const PrLink = ({ url }: { url: string | null | undefined }) => {
+  const to = safeHttpsHref(url);
+  return to ? <a className="lk-tap" href={to} target="_blank" rel="noreferrer">Open the pull request</a> : null;
+};
+
+/** One press at a time, and what it answered or why it failed. */
+function usePress(onDone: () => void): { busy: boolean; say: string | null; press: (act: () => Promise<string | null>) => Promise<void> } {
+  const [busy, setBusy] = useState(false);
+  const [say, setSay] = useState<string | null>(null);
+  const press = async (act: () => Promise<string | null>): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    setSay(null);
+    try {
+      setSay(await act());
+      onDone();
+    } catch (e) {
+      setSay((e as Error).message || "That was not sent.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, say, press };
+}
+
+export function RemarkBox({ workId, path, side, from, to, quote, hostId, onDone }: { workId: string; path: string; side: "+" | "-"; from: number; to: number; quote: string[]; hostId?: string; onDone: () => void }) {
+  const [words, setWords] = useState("");
+  const { busy, say, press } = usePress(onDone);
+  const keep = async (): Promise<string | null> => {
+    await keepRemark(workId, { file: path, side, from, to, words: words.trim(), ...(hostId ? { host_id: hostId } : {}) });
+    setWords("");
+    return null;
+  };
+  return (
+    <div>
+      <Lines rows={quote} />
+      <TextArea label={`Your remark on ${lineName(from, to)}`} value={words} onChange={(e) => setWords(e.target.value)} />
+      <Button small busy={busy} disabled={!words.trim() && !hostId} reason="Write your remark first." onClick={() => void press(keep)}>Keep the remark</Button>
+      {say ? <p className="lk-text" role="status">{say}</p> : null}
+    </div>
+  );
+}
+
+export function RemarkThread({ workId, remark, onDone }: { workId: string; remark: Remark; onDone: () => void }) {
+  const { busy, say, press } = usePress(onDone);
+  const host = remark.origin === "host";
+  // a remark of the code host that nobody has kept here carries the host's id
+  const hostId = host && remark.id.startsWith("host:") ? remark.id.slice(5) : null;
+  const fromLoki = (remark as Remark & { loki?: boolean }).loki === true;
+  const from = remark.line_from ?? remark.line_to ?? 0, to = remark.line_to ?? from;
+  const again = async (id: string | undefined): Promise<string | null> => {
+    await keepRemark(workId, { file: remark.path, side: remark.side, from, to, words: id ? "" : remark.words, ...(id ? { host_id: id } : {}) });
+    return null;
+  };
+  const drop = async (): Promise<string | null> => {
+    await dropRemark(workId, remark.id);
+    return null;
+  };
+  return (
+    <div style={wrap}>
+      <Lines rows={remark.quote} />
+      {host ? <p className="lk-sm">{remark.by} wrote on the code host:</p> : null}
+      {remark.words ? <p className="lk-text" style={wrap}>{remark.words}</p> : null}
+      {remark.replies.map((r, i) => <p key={i} className="lk-text lk-sm" style={wrap}>{r.by}: {r.words}</p>)}
+      {hostId ? (
+        fromLoki ? null : <Button small busy={busy} onClick={() => void press(() => again(hostId))}>Have Loki answer this</Button>
+      ) : remark.state === "kept" || remark.state === "moved" ? (
         <>
-          {explained ? <h3 className="lk-h2">Read in this order</h3> : null}
-          <ol>{rows.map((f) => <li key={f.path} style={wrap}><span className="lk-mono">{f.path}</span> <span className="lk-f2 lk-sm">{f.added.toLocaleString("en-US")} added, {f.deleted.toLocaleString("en-US")} deleted: {f.why}</span></li>)}</ol>
-          {order && order.more > 0 ? <p className="lk-f2 lk-sm">and {order.more.toLocaleString("en-US")} more</p> : null}
+          <p className="lk-f2 lk-sm">{remark.state === "moved" ? "These lines are gone from the file. The remark is kept." : "Kept. Not sent yet."}</p>
+          <Button small busy={busy} onClick={() => void press(drop)}>Remove</Button>
+        </>
+      ) : remark.state === "answered" && remark.answer ? (
+        <>
+          <p className="lk-sm">Loki answered in the attempt of {new Date(remark.answer.at).toLocaleString()}:</p>
+          <p className="lk-text" style={wrap}>{remark.answer.say}</p>
+          <Lines rows={remark.answer.lines} />
+        </>
+      ) : remark.run ? (
+        <p className="lk-f2 lk-sm">Sent to Loki. The answer will stand here.</p>
+      ) : (
+        <>
+          <p className="lk-f2 lk-sm">Sent, but the start was not confirmed. Keep the remark again to send it once more.</p>
+          <Button small busy={busy} onClick={() => void press(() => again(undefined))}>Keep the remark again</Button>
+        </>
+      )}
+      {host ? <PrLink url={remark.url} /> : null}
+      {say ? <p className="lk-text" role="status">{say}</p> : null}
+    </div>
+  );
+}
+
+export function ReviewEnd({ workId, road, remarks, onDone }: { workId: string; road: Road; remarks: Remarks; onDone: () => void }) {
+  const [words, setWords] = useState("");
+  const { busy, say, press } = usePress(onDone);
+  const v = remarks.verdict;
+  const url = (v as Remarks["verdict"] & { url?: string | null }).url;
+  const n = remarks.kept, unread = road.read.of - road.read.n;
+  const send = async (): Promise<string | null> => (await sendRemarks(workId)).text;
+  const answer = (verdict: "approve" | "changes") => async (): Promise<string | null> => {
+    const a = await sendVerdict(workId, { verdict, words, head: v.head ?? "" });
+    if (a.ok) setWords("");
+    return a.say;
+  };
+  return (
+    <div>
+      {n > 0 ? (
+        <>
+          <p>You have {n} remark{n === 1 ? " that is" : "s that are"} not sent.</p>
+          {remarks.can_send === true
+            ? <Button busy={busy} onClick={() => void press(send)}>Send {n} remark{n === 1 ? "" : "s"} to Loki</Button>
+            : <p className="lk-f2 lk-sm">{remarks.can_send}</p>}
         </>
       ) : null}
-    </section>
+      {v.last ? <p className="lk-f2 lk-sm">Your answer of {new Date(v.last.at).toLocaleString()} was sent. Open the pull request to see it.</p> : null}
+      {unread > 0 ? <p className="lk-f2 lk-sm">{unread} file{unread === 1 ? " is" : "s are"} not marked as read.</p> : null}
+      {v.can === true ? (
+        <>
+          <p>You answer as {v.as} on {v.on}.</p>
+          <TextArea label="Your words for the pull request" value={words} onChange={(e) => setWords(e.target.value)} />
+          <Button busy={busy} onClick={() => void press(answer("approve"))}>Approve</Button>
+          <Button busy={busy} onClick={() => void press(answer("changes"))}>Ask for changes</Button>
+        </>
+      ) : (
+        <>
+          <p className="lk-text">{v.can}</p>
+          <PrLink url={url} />
+        </>
+      )}
+      {say ? <p className="lk-text" role="status">{say}</p> : null}
+    </div>
   );
 }
