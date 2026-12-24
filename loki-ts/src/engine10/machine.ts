@@ -273,6 +273,14 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   /** FIX IN RUN: the reading closeOpenItems kept. The seal stage then publishes exactly it (one evaluation per run, as a run with nothing open had
    *  before), instead of evaluating again. Used once; null means the seal stage evaluates as always. */
   let sealKept: import("./stages/seal.ts").SealEvaluation | null = null;
+  const toldHosts = new Set<string>();
+  const hostsNow = async (): Promise<void> => {
+    for (const h of await readAllowedHosts(ctx.repoDir)) {
+      if (toldHosts.has(h.host)) continue;
+      toldHosts.add(h.host);
+      ctx.emit("network.allowed", null, { host: h.host, by: h.by, until: h.until, grant: h.grant });
+    }
+  };
   const runStage = async (name: StageName, underCap: boolean): Promise<StageResult | null> => {
     if (limited) throw new UsageLimitCut(); // USAGE-LIMIT: nothing runs after a limit, the tail (commit, seal) included
     const st0 = await load(name), kept = name === "seal" ? sealKept : null; if (name === "seal") sealKept = null;
@@ -282,6 +290,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       return null;
     }
     if (underCap && capReached()) { markCap(name); return null; }
+    if (name === "fix") await hostsNow(); // fix rounds run inside one step of the flow, for hours at times: a host taken back is gone at the next round
     const limitS0 = name === "implement" ? (ctx.deep ? DEEP_IMPLEMENT_LIMIT_S : st.limitS >= STAGE_BUDGETS.implement.limitS ? implementLimitS(st.limitS) : st.limitS) : (name === "verify" && st.limitS >= STAGE_BUDGETS.verify.limitS ? verifyLimitS(st.limitS) : name === "fix" ? fixLimitS(st.limitS) : name === "prove" ? (sctx.proveBudgetS ?? st.limitS) : st.limitS) + (st.extraLimitS?.(sctx) ?? 0), limitS = unbounded && !(name === "verify" || (name === "implement" && Number.isFinite(ctx.capS))) ? Infinity : limitS0; /* a user time limit still sizes implement and verify from the time left */ if (name === "implement") { implementBudgetS = limitS; implementStartMs = ctx.clock.now(); } // FC-19: implement gets the run budget left, not a fixed 480s
     ctx.emit("stage.started", name, { target_s: st.targetS, limit_s: limitS, ...(name === "wall" ? { start_ms: ctx.clock.now() } : {}) });
     const t0 = ctx.clock.now();
@@ -704,7 +713,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       outputs.verify = { checks: p.checks ?? [], flaky: [], failures_grouped: [], changed_files: [], ...(built ? { already_satisfied: true } : {}) }; return true; // a build's claim: the seal also runs the checks that session left
     };
     let jumped = foundThere(), resized = false, stopped: string | null = null;
-    const sigs: string[] = [], toldHosts = new Set<string>();
+    const sigs: string[] = [];
     const sigOf = (d: Obj | undefined, r?: StageResult | null): string => r && r.status !== "completed" ? `verify-crashed-${sigs.length}` : JSON.stringify([...((d?.failures_grouped ?? []) as { signature?: string; carried?: boolean }[]).filter((g) => !g.carried).map((g) => stallSignature(String(g.signature))).sort(), `holdout_failed=${d?.holdout_failed ?? 0}`]); // a crashed or timed-out verify leaves outputs.verify stale: record a marker that never matches (A-113b)
     for (const step of opts.flow ?? FLOW) {
       const group = (typeof step === "string" ? [step] : [...step]) as StageName[];
@@ -713,11 +722,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const isTail = todo.every((n) => TAIL.includes(n));
       if (jumped && !isTail) continue;
       if (!isTail && !jumped && await runControlBoundary(ctx.runDir, (t, d) => ctx.emit(t as EventType, null, d ?? {}))) { jumped = true; stopped = "cancelled by request"; continue; } // P12-10: pause/cancel read at stage boundaries only
-      for (const h of await readAllowedHosts(ctx.repoDir)) { // before each stage, tail stages too: what a person allows or takes back holds from here
-        if (toldHosts.has(h.host)) continue;
-        toldHosts.add(h.host);
-        ctx.emit("network.allowed", null, { host: h.host, by: h.by, until: h.until, grant: h.grant });
-      }
+      await hostsNow(); // before each stage, tail stages too: what a person allows or takes back holds from here
       if (!isTail && capReached()) markCap(todo[0] as StageName);
       if (capHit && !isTail) { jumped = true; continue; }
       if (wallConcurrent() && wallEnabled() && todo.includes("plan") && todo.includes("wall") && !wallJob && await startWallAuthor()) todo = todo.filter((n) => n !== "wall"); // the Wall is now a background job, joined before verify

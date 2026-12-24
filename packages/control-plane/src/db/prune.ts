@@ -123,6 +123,8 @@ export const RETENTION_KINDS = ["runs", "events", "audit", "facts"] as const;
 export type RetentionKind = (typeof RETENTION_KINDS)[number];
 export type Retention = Record<RetentionKind, number | null>;
 const DAY_MS = 86_400_000;
+/** Who gave an allowance that still stands, and why: kept until it ends, because it holds only while its giver may start work (routes/grants.ts liveHosts). */
+const LIVE_LEAVE = "kind in ('grant.give', 'grant.by') and target in (select id from grants where taken_back_at is null and julianday(until) > julianday(?))";
 /** Rows that are settings or marks kept as audit rows, and the record of the retention itself: never pruned. */
 const KEPT_ACTIONS = "kind not in ('hub.queue_settings', 'switch.repair_by') and kind not like 'retention.%'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
 
@@ -174,7 +176,7 @@ export function applyRetention(sqlite: Database, now = new Date()): Pruned[] {
         for (const k of keys) removed.events = (removed.events ?? 0) + drop("delete from events where source_id = ? and run_id = ?", k.source_id, k.run_id);
         if (keys.length) removed.logs = keys.length;
       } else if (kind === "audit") {
-        removed = { actions: drop(`delete from actions where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_ACTIONS}`, org, before), audit: drop(`delete from audit where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_AUDIT}`, org, before) };
+        removed = { actions: drop(`delete from actions where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_ACTIONS} and not (${LIVE_LEAVE})`, org, before, now.toISOString()), audit: drop(`delete from audit where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_AUDIT}`, org, before) };
       } else if (hasTable(sqlite, "knowledge_items")) {
         const owner = !!sqlite.query("select 1 x from orgs where id = ? and owner = 1").get(org); // facts written before this Hub had an organisation carry no tenant name until its next start
         removed = { facts: drop(`delete from knowledge_items where tenant in (?, ?) and julianday(at) < julianday(?)`, org, owner ? "" : org, before) };

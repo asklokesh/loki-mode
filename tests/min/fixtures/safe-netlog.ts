@@ -65,7 +65,7 @@ try {
   const plan = (): string[] => net.egressPlan(access, checkout, {}).hosts;
   await net.readAllowedHosts(checkout, { HOME: home, LOKI_CONTROL: "0" });
   check("no Hub: the registries and the setting only", plan().join() === net.REGISTRY_HOSTS.join() && net.egressPlan(access, checkout, { LOKI_SANDBOX_ALLOW_HOSTS: "x.test" }).hosts.join() === [...net.REGISTRY_HOSTS, "x.test"].join(), plan().join());
-  let answer: () => Response | Promise<Response> = () => Response.json({ hosts: [row("api.example.com"), row("old.example.com", "2000-01-01T00:00:00Z"), row("a b"), row("*.x.com"), row("10.0.0.1:80")] });
+  let answer: () => Response | Promise<Response> = () => Response.json({ hosts: [row("api.example.com"), row("old.example.com", "2000-01-01T00:00:00Z"), row("a b"), row("*.x.com"), row("10.0.0.1:80"), row("10.0.0.1"), row("localhost")] });
   const hub = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => answer() });
   try {
     const env = { HOME: home, LOKI_CONTROL_URL: `http://127.0.0.1:${hub.port}` };
@@ -82,6 +82,23 @@ try {
       await net.readAllowedHosts(checkout, env);
       check(`${name}: nothing stays allowed`, !plan().includes("api.example.com"), plan().join());
     }
+    // Plant: worker.ts without holdHubToken, or supervisor.ts without `handed`: a run that reports to a Hub elsewhere asks with no token and reaches nothing a person allowed.
+    const { hubUrl } = await import(join(root, "loki-ts/src/util/credential_env.ts")), inEnv: NodeJS.ProcessEnv = { LOKI_CONTROL_TOKEN: "lkr-stand-in" };
+    net.holdHubToken(inEnv);
+    let bearer: string | null = null;
+    const asks = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (q) => { bearer = q.headers.get("authorization"); return Response.json({ hosts: [] }); } });
+    try {
+      await net.readAllowedHosts(checkout, { HOME: home, LOKI_CONTROL_URL: hubUrl({}, `http://127.0.0.1:${asks.port}`) });
+    } finally {
+      asks.stop(true);
+      net.holdHubToken({});
+    }
+    check("the run's Hub token is asked with and is in no environment", bearer === "Bearer lkr-stand-in" && !("LOKI_CONTROL_TOKEN" in inEnv), String(bearer));
+    const { spawnWorker } = await import(join(root, "loki-ts/src/runner/worker_proc.ts")), lines: string[] = [];
+    await spawnWorker(["bash", "-c", 'read -r x <&3; echo "$x"; env | grep -c stand-in'], { PATH: process.env["PATH"] }, home, 20_000, 500, (l: string) => lines.push(l), undefined, () => {}, () => 0, { LOKI_CONTROL_TOKEN: "lkr-stand-in" });
+    check("the worker is handed the token over a pipe, not in what it was started with", lines.join("|") === '{"LOKI_CONTROL_TOKEN":"lkr-stand-in"}|0', lines.join("|"));
+    const machine = readFileSync(join(root, "loki-ts/src/engine10/machine.ts"), "utf8");
+    check("a fix round asks again which hosts are allowed", machine.includes('if (name === "fix") await hostsNow();'));
   } finally {
     hub.stop(true);
   }

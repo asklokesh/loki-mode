@@ -21,7 +21,7 @@ sqlite.exec("insert into queue_items values ('abc', 'o1'), ('xyz', 'o2')"); // a
 const app = new Hono();
 app.use("*", (c, next) => {
   const who = c.req.header("x-actor") ?? "owner";
-  const actor = who === "owner" ? { kind: "owner", label: "owner:test" } : who === "user" ? { kind: "user", label: "user:ann", orgId: "o1", tokenId: "", userId: "u1", role: "admin", scopes: [], repos: null, company: null } : who === "stranger" ? { kind: "user", label: "user:bo", orgId: "o2", tokenId: "", userId: "u2", role: "admin", scopes: [], repos: null, company: null } : { kind: "service", label: who, orgId: "", tokenId: "", userId: null, role: "viewer", scopes: [], ...(who.startsWith("run:") ? { item: who.slice(4) } : {}), repos: null, company: null };
+  const actor = who === "owner" ? { kind: "owner", label: "owner:test" } : who === "user" ? { kind: "user", label: "user:ann", orgId: "o1", tokenId: "", userId: "u1", role: "admin", scopes: [], repos: null, company: null } : who === "held" ? { kind: "user", label: "user:cy", orgId: "o1", tokenId: "", userId: "u3", role: "member", scopes: [], repos: ["acme/other"], company: null } : who === "stranger" ? { kind: "user", label: "user:bo", orgId: "o2", tokenId: "", userId: "u2", role: "admin", scopes: [], repos: null, company: null } : { kind: "service", label: who, orgId: "", tokenId: "", userId: null, role: "viewer", scopes: [], ...(who.startsWith("run:") ? { item: who.slice(4) } : {}), repos: null, company: null };
   return actorStore.run(actor, next);
 });
 mount({ app, act: app, db: { $client: sqlite }, sqlite, repoDir: process.cwd(), peerIsLoopback: () => true });
@@ -138,6 +138,8 @@ check("the pull request gate sets LOKI_GOAL_ID", (await Bun.file(join(ROOT, "lok
   const two = (await call("POST", "/v1/grants", hostGive)).j["grant"].id as string;
   await call("POST", `/v1/grants/${two}/take-back`);
   check("a taken back row is left out", (await hosts()).length === 0);
+  const listed = async (who: string) => (await call("GET", "/v1/grants", undefined, who)).j["grants"] as any[];
+  check("a person held to other repositories sees and takes back none of these", (await listed("user")).length > 0 && (await listed("held")).length === 0 && (await call("POST", `/v1/grants/${(await listed("user"))[0].id}/take-back`, undefined, "held")).status === 404);
 }
 
 process.exit(bad ? 1 : 0);

@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import { githubRepoFromUrl, readOriginUrl } from "../util/engine_origin.ts";
-import { hubBase } from "../util/grants.ts";
+import { hostRefusal, hubBase } from "../util/grants.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 import { installId, labelArgs } from "./box/labels.ts";
 import type { EgressLine } from "../util/safe_types.ts";
@@ -114,16 +114,21 @@ function pythonLogin(env: NodeJS.ProcessEnv): RegistryLogin[] {
 export interface AllowedHost { host: string; by: string; until: string; grant: string }
 // Held in the engine's own process only: never in a file a session could write, never in the environment a session is given.
 let allowed: AllowedHost[] = [];
-const plainHost = /^[a-z0-9.-]{1,253}$/;
+let runToken: string | undefined;
+/** The run's Hub token, which the supervisor handed this process over a pipe: held here and taken out of the environment, so no check and no session is started with it. */
+export function holdHubToken(env: NodeJS.ProcessEnv = process.env): void {
+  runToken = env["LOKI_CONTROL_TOKEN"];
+  delete env["LOKI_CONTROL_TOKEN"];
+}
 /** Asks the Hub what is allowed now. No Hub, no remote, or any failure: nothing, so a take-back is never outlived by a Hub that does not answer. */
 export async function readAllowedHosts(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<AllowedHost[]> {
   let next: AllowedHost[] = [];
   try {
     const repo = githubRepoFromUrl(readOriginUrl(repoDir)), base = repo ? await hubBase(env) : null;
     if (repo && base) {
-      const r = await fetch(`${base}/v1/grants/hosts`, { method: "POST", headers: { ...hubHeaders(env, base), "content-type": "application/json" }, body: JSON.stringify({ repo }), signal: AbortSignal.timeout(8000) });
+      const r = await fetch(`${base}/v1/grants/hosts`, { method: "POST", headers: { ...hubHeaders(runToken ? { ...env, LOKI_CONTROL_TOKEN: runToken } : env, base), "content-type": "application/json" }, body: JSON.stringify({ repo }), signal: AbortSignal.timeout(8000) });
       const rows = r.ok ? ((await r.json()) as { hosts?: unknown }).hosts : null;
-      if (Array.isArray(rows)) next = (rows as Partial<AllowedHost>[]).filter((h): h is AllowedHost => typeof h?.host === "string" && plainHost.test(h.host) && typeof h.until === "string" && !Number.isNaN(Date.parse(h.until)) && typeof h.by === "string" && typeof h.grant === "string");
+      if (Array.isArray(rows)) next = (rows as Partial<AllowedHost>[]).filter((h): h is AllowedHost => typeof h?.host === "string" && hostRefusal(h.host) === null && typeof h.until === "string" && !Number.isNaN(Date.parse(h.until)) && typeof h.by === "string" && typeof h.grant === "string");
     }
   } catch { next = []; }
   allowed = next;

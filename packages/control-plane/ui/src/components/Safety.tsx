@@ -45,24 +45,25 @@ export async function pressAllow(send: Send, p: { source: string; run: string; r
   const given = (await send("POST", "/v1/grants", { actions: ["host.reach"], repos: [p.repo], targets: [p.host], until: p.until, why: p.why })) as { grant?: Grant; /** it was allowed before: the row that stands, with its own end */ note?: string };
   const said = given.note ?? `Allowed until ${day(given.grant?.until ?? p.until)}.`;
   if (!p.then) return said;
+  let went: { state?: string } | null;
   try {
-    await send("POST", `/v1/runs/${encodeURIComponent(p.source)}/${encodeURIComponent(p.run)}/${p.then === "go_on" ? "resume" : "retry"}`, {});
+    went = (await send("POST", `/v1/runs/${encodeURIComponent(p.source)}/${encodeURIComponent(p.run)}/${p.then === "go_on" ? "resume" : "retry"}`, {})) as { state?: string } | null;
   } catch (e) {
     return `${said} It was not started: ${(e as Error).message}`;
   }
-  return p.then === "go_on" ? `${said} The run goes on; its next stage can reach ${p.host}.` : `${said} Started again.`;
+  return p.then === "go_on" ? `${said} The run goes on; its next stage can reach ${p.host}.` : went?.state === "queued" ? `${said} It is in the queue again and waits for a runner.` : `${said} Started again.`;
 }
 
-/** The repository's host rows, read again when `tick` changes; an unread list is empty and leaves each button, which the server still checks. */
-export function useHostGrants(repo: string | null | undefined, tick: unknown): Grant[] {
-  const [rows, setRows] = useState<Grant[]>([]);
+/** The repository's host rows, read again when `tick` changes. rows is null until the first answer; an unread list leaves each button, which the server still checks. */
+export function useHostGrants(repo: string | null | undefined, tick: unknown): { rows: Grant[] | null; error: string | null } {
+  const [read, setRead] = useState<{ repo: string; rows: Grant[] | null; error: string | null } | null>(null);
   useEffect(() => {
-    if (!repo) { setRows([]); return; }
+    if (!repo) return;
     let live = true;
-    get<{ grants: Grant[] }>(`/v1/grants?host_repo=${encodeURIComponent(repo)}`).then((r) => { if (live) setRows(r.grants ?? []); }).catch(() => { if (live) setRows([]); });
+    get<{ grants: Grant[] }>(`/v1/grants?host_repo=${encodeURIComponent(repo)}`).then((r) => { if (live) setRead({ repo, rows: r.grants ?? [], error: null }); }).catch((e: Error) => { if (live) setRead({ repo, rows: null, error: e.message }); });
     return () => { live = false; };
   }, [repo, tick]);
-  return rows;
+  return read && read.repo === repo ? read : { rows: null, error: null };
 }
 
 /** Beside one refused host: who allowed it, or the button, or what the press did. */
@@ -184,9 +185,9 @@ export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps
             <Hosts title="Hosts reached" rows={x.network.reached} bytes />
             <div className="lk-sect">
               <h2 className="lk-h2">Hosts refused</h2>
-              {x.network.refused.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : <RefusedHosts source={source} run={run} repo={x.repo} rows={x.network.refused} then={x.paused ? "go_on" : x.again ? "again" : null} grants={grants} onDone={onChanged} />}
+              {x.network.refused.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : <RefusedHosts source={source} run={run} repo={x.repo} rows={x.network.refused} then={x.paused ? "go_on" : x.again ? "again" : null} grants={grants.rows ?? []} onDone={onChanged} />}
             </div>
-            {x.repo ? <AllowedRows rows={grants} onDone={onChanged} /> : null}
+            {!x.repo ? null : grants.rows ? <AllowedRows rows={grants.rows} onDone={onChanged} /> : grants.error ? <ErrorNote title="Could not read what is allowed for this repository" what={grants.error} /> : <Loading what="Reading what is allowed for this repository" />}
             <p className="lk-f3 lk-sm">{x.network.commands} command{s(x.network.commands)} run, {x.network.denied} denied.</p>
           </>
         )}

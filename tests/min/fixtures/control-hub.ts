@@ -942,6 +942,16 @@ await leg("HUB retry carries: a Hub start's own options (provider, model, budget
   const c10 = await post(t, "/v1/runs/srcCarry/w-c10/retry", { body: { budget: "12" } }), x10 = spawned.at(-1)!;
   x10.exit();
   eq([c10.status, x10.argv], [200, [BIN, "start", "Acme/API#84", "--provider", "claude", "--budget", "12"]], `a new limit in the body wins over the carried one ${c10.text.slice(0, 200)}`);
+  // Plant: control.ts checks the stronger model before it knows the run's provider: a model id with a slash is refused.
+  await put(t, "srcCarry", "w-c11", { repo: "Acme/API", issue: "Acme/API#85", verdict: "FAILED", started: { provider: "opencode" } });
+  const c11 = await post(t, "/v1/runs/srcCarry/w-c11/retry", { body: { stronger: "openrouter/some/model-2" } }), x11 = spawned.at(-1)!;
+  x11.exit();
+  eq([c11.status, x11.argv], [200, [BIN, "start", "Acme/API#85", "--provider", "opencode", "--escalate-model", "openrouter/some/model-2"]], `a stronger model is read by the run's own provider ${c11.text.slice(0, 200)}`);
+  // Plant: control.ts retryRun without everythingStopped: a press starts a run while everything is stopped.
+  const s1 = spawned.length;
+  t.db.$client.query("insert into stops(id, kind, target, org_id, stopped_by, stopped_at) values('st-retry', 'all', 'all', null, 'test', '2026-12-01T00:00:00Z')").run();
+  const c12 = await post(t, "/v1/runs/srcCarry/w-c11/retry");
+  eq([c12.status, c12.json.code, spawned.length - s1], [409, "stopped", 0], "nothing starts while everything is stopped");
   t.close();
 });
 

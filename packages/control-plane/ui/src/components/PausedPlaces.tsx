@@ -20,7 +20,7 @@ export function PausedPlaces({ source, run, places }: { source: string; run: str
   return (
     <>
       <Note icon="lock">It asked for:</Note>
-      <RefusedHosts source={source} run={run} repo={read.repo} rows={list.map((host) => ({ host }))} then="go_on" grants={grants} onDone={() => setAgain((n) => n + 1)} />
+      <RefusedHosts source={source} run={run} repo={read.repo} rows={list.map((host) => ({ host }))} then="go_on" grants={grants.rows ?? []} onDone={() => setAgain((n) => n + 1)} />
     </>
   );
 }

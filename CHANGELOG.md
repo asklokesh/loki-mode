@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### New
 - **Allow a refused host where you read it:** on a run's page, and on the card of a paused run, each host the run was refused has "Allow". You choose an end and say why. Every run of that repository can then reach that one host, from its next stage on. The same press lets a paused run go on, or starts an ended one again; the button says which.
-- **Who allowed what:** the run's page lists the hosts allowed for the repository, with who allowed each, why and until when, and "Take back". A stage that is running keeps a host until it ends; the next one does not.
+- **Who allowed what:** the run's page lists the hosts allowed for the repository, with who allowed each, why and until when, and "Take back". A stage that is running keeps a host until it ends; the next one, or the next round of fixes, does not.
 - **The run's record says it:** beside the hosts of `LOKI_SANDBOX_ALLOW_HOSTS`, the network sentence names each host allowed in the Hub, by whom and until when.
 - **A new cost limit from the card:** a run that stopped on its cost limit has "Start it again with a new limit" in Needs you. You type the amount.
 - **A stronger model from the card:** a run that stopped because no stronger model was allowed has "Start it again with a stronger model". You type the model's name.
@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A run that has a Hub asks it before each stage which hosts are allowed. With no Hub nothing changes. An allowance matters only to sessions in containers; other sessions have no such wall.
 - `loki control grants list` also shows the allowed hosts.
 - Starting a run again with a higher limit or a stronger model costs what that run costs. Nothing starts without your press.
+- While everything is stopped, "Start it again" on the computer that runs the Hub starts nothing either, until a person lifts the stop.
+- Who gave an allowance that still stands, and why, is kept until it ends, also when your organisation removes older audit rows.
+- A person held to some repositories sees and takes back only what was allowed for those.
 
 ### Replaced
 - The list "Hosts refused" with nothing to press.

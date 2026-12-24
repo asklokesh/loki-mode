@@ -157,6 +157,9 @@ export function mount(ctx: RouteCtx): void {
     return done(x.status, res.view.state === "refused" ? "refused" : "ok", x.body, `request ${r.id}; ${res.view.command}${res.view.state === "refused" ? `; ${res.view.reason ?? ""}` : ""}`.slice(0, 2000));
   };
 
+  /** A press starts nothing on this machine while everything, or everything of this organisation, is stopped. */
+  const everythingStopped = (org: string | null): Record<string, unknown> | null => ctx.sqlite && stoppedFor(ctx.sqlite, { org }) ? { error: "everything here is stopped, so nothing starts until a person lifts the stop", code: "stopped" } : null;
+
   // loki has no `retry` command: retry is a fresh `loki start` of the same issue ref (or the recorded task text), never the original argv.
   const retryRun = async (a: At & { text: string; url: string | undefined }, done: Done): Promise<Response> => {
     if (a.repo && verifyRunPid(a.runDir, a.run).ok) return done(409, "refused", { error: "this run is still running; stop it first", code: "still_running" });
@@ -179,11 +182,7 @@ export function mount(ctx: RouteCtx): void {
       if (!limit.ok) return done(400, "refused", { error: limit.error, code: "bad_options" });
       budget = limit.budget;
       const model = more?.stronger;
-      if (model !== undefined && model !== null && model !== "") {
-        const checked = runFlags({ roles: { escalate: model } });
-        if (!checked.ok) return done(400, "refused", { error: checked.error, code: "bad_options" });
-        stronger = String(model);
-      }
+      if (model !== undefined && model !== null && model !== "") stronger = String(model); // checked below, with the carried provider
       const named = (b as { by?: unknown } | null)?.by, actor = currentActor();
       if ((!actor || actor.kind === "owner") && typeof named === "string" && /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$/.test(named)) by = named;
       const n = (b as { note?: unknown } | null)?.note;
@@ -212,7 +211,7 @@ export function mount(ctx: RouteCtx): void {
       changed.push(`new limit $${budget}`);
     }
     if (stronger !== null) {
-      // checked again with the carried provider, which decides what a model name may look like
+      // checked with the carried provider, which decides what a model name may look like
       const checked = runFlags({ provider: carry.opts.provider, roles: { escalate: stronger } });
       if (!checked.ok) return done(400, "refused", { error: checked.error, code: "bad_options" });
       carry.opts.roles = { ...(carry.opts.roles as Record<string, unknown> | undefined), escalate: stronger };
@@ -220,7 +219,7 @@ export function mount(ctx: RouteCtx): void {
     }
     if (changed.length) {
       const plain = done;
-      done = (status, result, body, detail) => plain(status, result, body, [...changed, detail].filter(Boolean).join("; ").slice(0, 2000));
+      done = (status, result, body, detail) => plain(status, result, body, [...changed, detail ?? (typeof body.code === "string" ? `${body.code}: ${String(body.error ?? "")}` : undefined)].filter(Boolean).join("; ").slice(0, 2000));
     }
     const said = (n: number) => ({ tries: n, tries_before: before, ...(n === 1 && before > 1 ? { tries_note: `This start makes one try. The first start asked for ${before}.` } : {}) });
     const fl = runFlags({ provider: carry.opts.provider, model: carry.opts.model, roles: carry.opts.roles, tries: carry.opts.tries });
@@ -231,11 +230,14 @@ export function mount(ctx: RouteCtx): void {
       const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : null;
       const queued = enqueueHubStart(ctx.sqlite!, { ref: row.issueRef!, opts: carry.opts, via: "retry", from_run: a.run, changeId: change, note, by });
       const joined = queued.body.deduped === true; // the item that was already open keeps its own request
+      if (joined && changed.length) return done(409, "refused", { error: `This issue is already in the queue, so the ${changed.join(" and the ")} was not taken. Take it out of the queue first, then start it again.`, code: "already_queued" });
       const kept = (queued.body.item as { request?: { tries?: number } | null } | undefined)?.request?.tries; // an item already open keeps its own number
       const x = hubQueuedAnswer(ctx.sqlite!, queued, { where: "queue", ...said(joined ? kept ?? 1 : tries), carried: shownCarry, note_carried: note !== null && !joined && queued.status < 300, ...(note !== null && joined ? { note_reason: "this issue was already queued, so the note was not added; send it as a direction once the run has begun" } : {}), from_run: a.run });
       return done(x.status as 200 | 400 | 409, x.status === 200 ? "queued" : "refused", x.body);
     };
     if (ref && hubQueues(ctx, true)) return viaQueue();
+    const stop = everythingStopped(row.orgId);
+    if (stop) return done(409, "refused", stop);
     if (ref) {
       const key = parseRemote(`https://github.com/${ref[1]}`)?.key ?? null, n = Number(ref[2]);
       const lease = key ? liveLease(recordOf(key), n) : null;
@@ -281,6 +283,8 @@ export function mount(ctx: RouteCtx): void {
     const row = db.select().from(runs).where(and(eq(runs.sourceId, a.source), eq(runs.runId, a.run))).get();
     if (!row) return done(404, "refused", { error: "No run with this id on this machine.", code: "run_not_found" });
     if (!blockedQuestion(loadEvents(db, a.source, a.run), row.verdict)) return done(409, "refused", { error: "This run is not waiting for an answer, so there is nothing to go on with. Reload the page to see where it stands.", code: "not_blocked" });
+    const stop = everythingStopped(row.orgId);
+    if (stop) return done(409, "refused", stop);
     const asked = askedOf(db, a.source, a.run);
     if (asked && answersOf(db, asked, actorLabel()).conflict) return done(409, "refused", { error: "two people answered differently; the run waits until one of the answers is chosen", code: "answers_conflict" });
     if (!existsSync(join(answerDir, a.source, `${a.run}.answer.txt`))) return done(409, "refused", { error: "no answer recorded for this run; answer it first", code: "no_answer" });

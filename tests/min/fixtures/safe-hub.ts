@@ -144,12 +144,15 @@ try {
   say(sent.length === 1 && JSON.stringify(sent[0]) === JSON.stringify(["/v1/grants", { actions: ["host.reach"], repos: ["acme/app"], targets: ["api.example.com"], until: press.until, why: "tests" }]), "the press sends the five fields and no second call", JSON.stringify(sent));
   const refused = await pressAllow(async (_m: string, path: string): Promise<unknown> => { if (path.endsWith("/resume")) throw new Error("Everything is stopped."); return {}; }, { ...press, then: "go_on" });
   say(refused === "Allowed until 2027-01-06. It was not started: Everything is stopped.", "a refused second call leaves the allowance and says both", refused);
+  const queued = await pressAllow(async (_m: string, path: string): Promise<unknown> => (path.endsWith("/retry") ? { ok: true, state: "queued" } : {}), { ...press, then: "again" });
+  say(queued === "Allowed until 2027-01-06. It is in the queue again and waits for a runner.", "a start that waits in the queue is not called started", queued);
   const before = await pressAllow(async (): Promise<unknown> => ({ ok: true, note: "This host is already allowed for acme/app until 2026-12-30." }), { ...press, then: null });
   say(before === "This host is already allowed for acme/app until 2026-12-30.", "a host that was allowed before is said with the end that stands", before);
   const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
   const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
   const view = (source: string, repo: string | null): string => renderToStaticMarkup(createElement(SafetyView, { error: null, source: SRC, run: RUN, onChanged: () => {}, x: { trace: { id: null, link: null }, agents: [], watch: [], trust: { state: "trusted", why: null, by: null, at: null }, network: { reached: [], refused: [{ host: "bad.example.net", count: 1 }], commands: 0, denied: 0, sessions: 1, log_sha256: null, source }, repo, paused: true, again: false } }));
   say(view("proxy", "acme/app").includes(">Allow</button>") && !view("none", "acme/app").includes(">Allow</button>") && !view("proxy", null).includes(">Allow</button>"), "a button only with a recorded network and a repository", view("proxy", null));
+  say(view("proxy", "acme/app").includes("Reading what is allowed for this repository"), "an unread list of allowed hosts is not shown as none", view("proxy", "acme/app"));
   const ended = renderToStaticMarkup(createElement(AllowedRows, { onDone: () => {}, rows: [{ id: "g1", targets: ["api.example.com"], until: "2020-01-01T00:00:00.000Z", given_by: "ada", taken_back_at: null, why: "old" }] }));
   say(ended.includes("api.example.com") && !ended.includes("Take back"), "an ended row has no Take back", ended);
   // with organisations on, an agent's credential names none: its own run answers, no other run and no list does

@@ -49,7 +49,12 @@ export function mount(ctx: RouteCtx): void {
     const b: unknown = (c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json") ? await c.req.json().catch(() => null) : null;
     return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
   };
-  const mine = (id: string): Row | null => { const h = held(); return sqlite.query(`select * from grants where id = ? and ${h.sql}`).get(id, ...h.args) as Row | null; };
+  /** A person held to some repositories sees and takes back only what is for those. */
+  const sees = (r: Row): boolean => {
+    const a = currentActor(), own = a?.kind === "user" ? a.repos : null;
+    return !own || list(r.repos).every((x) => own.includes(x.toLowerCase()));
+  };
+  const mine = (id: string): Row | null => { const h = held(), r = sqlite.query(`select * from grants where id = ? and ${h.sql}`).get(id, ...h.args) as Row | null; return r && sees(r) ? r : null; };
 
   /** A host row's reason, from the audit row the give wrote. A press from away gets ", away" behind the detail (audit.ts). */
   const whyOf = (id: string): string | null => {
@@ -110,12 +115,12 @@ export function mount(ctx: RouteCtx): void {
     if (repo) {
       const h = held();
       const rows = sqlite.query(`select * from grants where ${h.sql} and actions = ? order by given_at desc, id desc`).all(...h.args, HOST_ACTIONS) as Row[];
-      return c.json({ grants: rows.filter((r) => list(r.repos).some((x) => x.toLowerCase() === repo)).map(shown) });
+      return c.json({ grants: rows.filter((r) => sees(r) && list(r.repos).some((x) => x.toLowerCase() === repo)).map(shown) });
     }
     const goal = (c.req.query("goal") ?? "").trim().slice(0, 200), h = held();
     const rows = sqlite.query(`select * from grants where ${h.sql}${goal ? " and goal = ?" : ""} order by given_at desc, id desc`).all(...h.args, ...(goal ? [goal] : [])) as Row[];
     const words = ownerHere(ctx, c) ? goalWords(ctx.db, ctx.repoDir) : () => null; // the goal's own words are of this machine, so its owner alone reads them
-    return c.json({ grants: rows.map((r) => ({ ...shown(r), goal_words: words(r.goal) })) });
+    return c.json({ grants: rows.filter(sees).map((r) => ({ ...shown(r), goal_words: words(r.goal) })) });
   });
 
   ctx.app.post("/v1/grants", async (c) => {
