@@ -1058,6 +1058,20 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     for (const r of hl.HOLD_LABELS) for (const k of r.kinds) yes([null, "change", "environment", "loki", "person"].includes(hl.causeOfKind(k)), k); eq([hl.causeOfKind("check fails"), hl.causeOfKind("review did not run"), hl.causeOfKind("spec conflict"), hl.causeOfKind("never heard of")], ["change", "loki", "person", null], "causes");
     const dir = join(root, "e10-b"); eq(hl.readRunResult(dir, "e10-b"), null, "none yet"); hl.writeRunResult(dir, p); eq(hl.readRunResult(dir, "e10-b"), p, "read back"); eq(hl.readRunResult(dir, "e10-v"), null, "another run's is not read");
   });
+  await leg("RR2 the same question is asked once with its files, and Loki's own limit is a note", () => {
+    const edited = ["a.ts", "b.ts", "c.ts"].map((f) => `protected file changed: ${f} (runner config): a person must accept it`);
+    const dir = seedRun(join(T, "work", "rr2"), { ...partial, id: "e10-once", end: { verdict: "NOT_PROVEN", not_proven: [...edited, "the helper did not answer (harness-owned)"] } });
+    const r = hl.runResultOf({ runId: "e10-once", events: ev.readEvents(join(dir, "events.jsonl")), receipt: hl.readReceipt(dir) });
+    const files = r.left.filter((i: { kind: string }) => i.kind === "protected file changed"), one = hl.leftLines(files);
+    eq([files.length, one.length, one[0].n, one[0].id, one[0].question], [3, 1, 3, files[0].id, "Is this right?"], "one line, one question, every item kept");
+    yes(["3 files", "a.ts", "b.ts", "c.ts"].every((x) => one[0].what.includes(x)), one[0].what);
+    const own = r.left.filter((i: { cause: string }) => i.cause === "loki");
+    eq([own.length, own[0].question], [1, undefined], "Loki's own limit asks nothing"); // red when runResultOf keeps the question for cause "loki"
+    const it = (id: string, kind: string, what: string, cause: string, question?: string) => ({ id, kind, what, cause, raw: what, ...(question ? { question } : {}) });
+    const pair = hl.leftLines([it("1", "check not run", "a check did not run: full suite: web (count unmeasured)", "environment"), it("2", "harness-owned failure", "a failure of Loki's own (full suite: web)", "loki")]);
+    eq([pair.length, pair[0].question, pair[0].what.includes("Loki's own limit")], [1, null, true], "one check, one line");
+    eq(hl.leftLines([it("3", "open note", "is it wanted", "person", "Is this right?")])[0].question, "Is this right?", "a person's item keeps its question");
+  });
   await leg("RP1 the replay prints what a function returns, reaches no network and leaves the run folder as it was", () => {
     const root = join(T, "work", "rp1"), a = seedRun(root, stopped), b = seedRun(root, partial), list = () => readdirSync(b).sort().join();
     const run = (...x: string[]) => spawnSync("bun", [join(ROOT, "loki-ts/scripts/replay.ts"), ...x], { encoding: "utf8", env: { ...process.env, ANTHROPIC_API_KEY: "k-secret" } }), was = list();

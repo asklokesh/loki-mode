@@ -681,7 +681,11 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const pr = s(end["pr_url"]) ?? s(o.events.findLast((e) => e.type === "pr.opened")?.data["url"]), clean = (t: string): string => noLocalPaths(t, o.repoDir).replace(UNSAFE_TERMINAL_CHARS_RE, " ").replace(/\uFFFD+/g, "?"); // a provider can end its session with any bytes: only printable characters reach a person
   const unopened = pr || facts.prExists ? null : prFailureOf(np, o.runId), notOpen: DisplayItem[] = unopened ? [{ ...UNOPENED[unopened.kind], ...(unopened.kind === "failed" && unopened.class ? { what: `${UNOPENED.failed.what} (${unopened.class})`, cause: unopened.class === "policy" ? "person" as const : unopened.class === "no-diff" ? "change" as const : "environment" as const } : {}), file: unopenedAt(unopened), todo: "", raw: unopened.why }] : [];
   const items = [...notOpen, ...(given || tampered ? [] : askedFirst([...failing, ...dl.items]).filter((i) => unopened?.kind !== "secret" || (i.kind !== "secret match" && i.file !== "security scan")))], dead = good || say || ended === "stopped" || why?.kind === "provider" ? null : deadSessionItem(ev), all = [...(dead ? [dead] : []), ...(why ? [why] : []), ...items]; // the failed scan and the seal's hold are the same match: one item
-  const left = all.map((i): LeftItem => ({ id: holdItemId(i.raw), kind: i.kind, what: clean(plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`)), cause: i.cause !== undefined ? i.cause : causeOfKind(i.kind), raw: clean(i.raw), ...(i === why || i === dead ? {} : cleanBasis(basisOfItem(i), clean)) })); // `why` is how the run ended, not a hold
+  const left = all.map((i): LeftItem => {
+    const cause = i.cause !== undefined ? i.cause : causeOfKind(i.kind), basis: HoldBasis = i === why || i === dead ? {} : cleanBasis(basisOfItem(i), clean); // `why` is how the run ended, not a hold
+    if (cause === "loki") delete basis.question; // Loki's own limit is a note: there is nothing for a person to answer
+    return { id: holdItemId(i.raw), kind: i.kind, what: clean(plainWords(`${i.what}${i.file ? `: ${i.file}` : ""}`)), cause, raw: clean(i.raw), ...basis };
+  });
   const label = !tampered && !short && (dl.label === DISPLAY_READY || dl.label === "NOT_PROVEN" || good) && outcome !== "BUDGET_STOP" ? dl.label : outcome;
   const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : dead ? dead.kind : why ? "other" : null, items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), prBranch: s((o.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data["continued_from"] as { branch?: unknown } | undefined)?.branch), signIn: started["no_pr"] === "gh_unauthenticated", hostOff: started["no_pr"] === "host_not_ready", waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ranOut: workRanOut(o.events), ...(say ? { say } : {}) });
   return {
@@ -697,13 +701,51 @@ const CAUSE_NOTE: Readonly<Record<Cause, string>> = { change: "", person: "", en
 /** One open item as a person reads it, with whose fault it is not. */
 export const leftLine = (i: LeftItem, max = 220): string => `${clipWords(i.what, max).replace(/(?<!\.)\.$/, "")}${i.cause && !/not from the change/.test(i.what) ? CAUSE_NOTE[i.cause] : ""}`;
 /** An open item in a list, where the Next line does not speak of it alone: with the question it asks, when no check decides it. */
-export const leftAsk = (i: LeftItem, max = 220): string => `${leftLine(i, max)}${i.question ? `. ${i.question}` : ""}`;
+export const leftAsk = (i: LeftItem, max = 220): string => lineAsk({ what: leftLine(i, max), question: i.question ?? null });
+/** A sentence that counts its files, where one sentence stands for several items. A kind with no row says its own sentence once. */
+const SAY_MANY: Readonly<Record<string, (n: number) => string>> = {
+  "protected file changed": (n) => `the change edits ${n} files that decide how the tests run. Read them and accept them if they are what you want`,
+};
+const CHECK_KINDS: ReadonlySet<string> = new Set(["check not run", "check fails", "a check fails"]);
+/** The open items as printed lines. For printing only: `left`, its ids and its count keep every item. Items that differ only in the file they name are one
+ *  line, and Loki's own limit about a check another item names is a note on that item's line. */
+export function leftLines(left: readonly LeftItem[]): { id: string; what: string; question: string | null; raw: string; n: number }[] {
+  const split = (i: LeftItem): [head: string, name: string] => { const at = i.what.indexOf(": "); return at < 0 ? [i.what, ""] : [i.what.slice(0, at).replace(/\.$/, ""), i.what.slice(at + 2)]; };
+  const checkOf = (i: LeftItem): string => CHECK_KINDS.has(i.kind) ? split(i)[1].replace(/ \(.*\)$/, "") : "";
+  const notes = new Map<LeftItem, string[]>(), folded = new Set<LeftItem>();
+  for (const i of left) {
+    if (i.cause !== "loki") continue;
+    const host = left.find((j) => j !== i && !folded.has(j) && checkOf(j) !== "" && (j.cause !== "loki" || !CHECK_KINDS.has(i.kind)) && `${i.what}\n${i.raw}`.includes(checkOf(j)));
+    if (!host) continue;
+    folded.add(i);
+    const why = i.raw.split(`(${checkOf(host)}`)[0]!.replace(/,? ?;? ?\bharness-owned\b/g, "").trim();
+    notes.set(host, [...(notes.get(host) ?? []), ...(why && why !== i.raw.trim() && !host.what.includes(why) ? [why] : [])]);
+  }
+  const groups = new Map<string, LeftItem[]>();
+  for (const i of left) {
+    if (folded.has(i)) continue;
+    const [head, name] = split(i), key = name && !notes.has(i) ? JSON.stringify([i.kind, i.question ?? "", i.cause, head]) : i.id;
+    groups.set(key, [...(groups.get(key) ?? []), i]);
+  }
+  return [...groups.values()].map((g) => {
+    const first = g[0]!, question = first.question ?? null, why = notes.get(first);
+    if (g.length === 1) {
+      const line = leftLine(first), added = why ? `${why.map((w) => ` (${clipWords(w, 160)})`).join("")}${line.includes(CAUSE_NOTE.loki) ? "" : CAUSE_NOTE.loki}` : "";
+      return { id: first.id, what: `${line}${added}`, question, raw: first.raw, n: 1 };
+    }
+    const names = g.map((i) => split(i)[1]), tail = /: [^:]* [^:]*$/.exec(names[0]!)?.[0] ?? ""; // words after the name that every item repeats are not part of a name
+    const shared = tail && names.every((x) => x.endsWith(tail)) ? names.map((x) => x.slice(0, -tail.length)) : names;
+    const head = SAY_MANY[first.kind]?.(g.length) ?? split(first)[0];
+    return { id: first.id, what: `${head}: ${namesAndMore(shared, 5)}${first.cause ? CAUSE_NOTE[first.cause] : ""}`, question, raw: first.raw, n: g.length };
+  });
+}
+const lineAsk = (l: { what: string; question: string | null }): string => `${l.what}${l.question ? `. ${l.question}` : ""}`;
 const WHO: Readonly<Record<RunResult["who"], string>> = { you: "you", loki: "Loki", nobody: "nobody" };
 /** THE four lines. Every surface prints these and words none of them again: what is done, what is left, whose turn it is, and the one next step. */
 export function fourLines(r: RunResult): [name: "Done" | "Left" | "Who" | "Next", text: string][] {
-  const n = r.left.length;
+  const lines = leftLines(r.left), n = lines.length, only = n === 1 ? lines[0]! : null;
   return [["Done", r.done ?? (r.label === "ALREADY_SATISFIED" ? "the repository already did this before the run" : r.label === "VERIFIED" ? "the change is made, and the checks that cover it pass" : r.ended === "finished" ? "the request was not checked line by line" : "nothing was proven before it ended")],
-    ["Left", n === 0 ? "nothing" : n === 1 ? leftLine(r.left[0]!) : `${n} things`], ["Who", WHO[r.who]], ["Next", `${r.next.say.replace(/\.$/, "")}${r.next.command ? `: ${r.next.command}` : ""}`]];
+    ["Left", n === 0 ? "nothing" : only ? (only.n > 1 ? lineAsk(only) : only.what) : `${n} things`], ["Who", WHO[r.who]], ["Next", `${r.next.say.replace(/\.$/, "")}${r.next.command ? `: ${r.next.command}` : ""}`]];
 }
 /** How a label reads for a person, and which GitHub label and status it gets. The one table. The four labels of definition version 1 are VERIFIED, TESTED,
  *  NOT PROVEN and FAILED (docs/PROOF-PASSPORT.md); the other rows say how a run ended before it had one. */
@@ -717,7 +759,8 @@ export const LABELS: Readonly<Record<string, { words: string; github: "safe" | "
 const resultBegin = (runId: string): string => `<!-- loki-result ${runId} -->`;
 export const RESULT_BEGIN = /<!-- loki-result (\S+) -->/, RESULT_END = "<!-- /loki-result -->";
 export function resultBlock(r: RunResult, notes: readonly string[] = []): string {
-  return [resultBegin(r.run_id), `## Loki: ${labelOf(r.label).words}`, ...fourLines(r).flatMap(([name, text]) => [`- **${name}:** ${quoteSafe(text)}`, ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, 10).map((i) => `  - ${quoteSafe(leftAsk(i))}`), ...(r.left.length > 10 ? [`  - and ${r.left.length - 10} more`] : [])] : [])]), ...(notes.length ? ["", "<details><summary>The last check</summary>", "", ...notes.map((n) => `- ${quoteSafe(n)}`), "", "</details>"] : []), RESULT_END].join("\n");
+  const lines = leftLines(r.left);
+  return [resultBegin(r.run_id), `## Loki: ${labelOf(r.label).words}`, ...fourLines(r).flatMap(([name, text]) => [`- **${name}:** ${quoteSafe(text)}`, ...(name === "Left" && lines.length > 1 ? [...lines.slice(0, 10).map((l) => `  - ${quoteSafe(lineAsk(l))}`), ...(lines.length > 10 ? [`  - and ${lines.length - 10} more`] : [])] : [])]), ...(notes.length ? ["", "<details><summary>The last check</summary>", "", ...notes.map((n) => `- ${quoteSafe(n)}`), "", "</details>"] : []), RESULT_END].join("\n");
 }
 /** A text with this run's result block in place of the one it holds; null when it holds none of this run. */
 export function withResultBlock(text: string, r: RunResult, notes: readonly string[] = []): string | null {

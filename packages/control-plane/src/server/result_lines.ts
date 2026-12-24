@@ -1,7 +1,7 @@
 // The engine's four lines for a finished run, for the Hub. New file: no file owns turning a stored run (its events and receipt) into the lines the engine words.
 // Nothing here words a result: runResultOf builds it from what the run stored, fourLines and LABELS say it, and the Hub shows those words as they are.
 import { and, eq } from "drizzle-orm";
-import { fourLines, HOLD_LABELS, labelOf, leftLine, NO_RERUN_NEXT, plainHold, runResultOf, WORDS_PR_NEXT } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { fourLines, HOLD_LABELS, labelOf, leftLines, NO_RERUN_NEXT, plainHold, runResultOf, WORDS_PR_NEXT } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { Db } from "../db/migrate.ts";
 import { prState, runs } from "../db/schema.ts";
 import { effectiveVerdict } from "./integrity.ts";
@@ -51,7 +51,7 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
     const engineLeft = four.get("Left") ?? "", plainLeft = only ? plainHold(only.raw, { verdict: r.label, heldByKinds: [] }).plain : null;
     lines = {
       label: labelOf(r.label).words, sig: checked ? "checked" : "not_checked", done: four.get("Done") ?? "", left: plainLeft ?? engineLeft, left_raw: plainLeft ? engineLeft : null, who: r.who, next: r.next.say, command,
-      left_items: r.left.slice(0, 5).map((i) => ({ id: i.id, what: leftLine(i), question: i.question ?? null, raw: i.raw })), left_count: r.left.length,
+      left_items: leftLines(r.left).slice(0, 5).map(({ n: _n, ...line }) => line), left_count: r.left.length,
       can_rerun: !tampered && ((r.who === "loki" && r.next.say !== NO_RERUN_NEXT) || goesOn), ended: r.ended,
     };
   } catch { return null; }
