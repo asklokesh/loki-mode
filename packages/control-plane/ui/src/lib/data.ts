@@ -2,7 +2,8 @@
 import { useLive } from "./touch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { answerAsk, authToken, followSignIn, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, ownsHub, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
-import { repoName, startView, tenancyFrom, type GoalRow } from "./model";
+import { repoName, runKey, runTitle, startView, tenancyFrom, workHref, type GoalRow } from "./model";
+import type { RecentWork } from "../components/Shell";
 import { hubGet } from "./pages";
 import { pulse } from "./pulse";
 
@@ -32,6 +33,7 @@ export function useData(): Data {
         // no answer, 502 and 503 are the Hub starting again: never a sign-out. 401 is signed out, or ended when a token was held (and stays ended on the next try). 403 is no rights.
         setRestarting(status === 0 || status === 502 || status === 503); setSignedOut(status === 401); setEnded((was) => status === 401 && (held || was)); setForbidden(status === 403);
         setError((e as Error).message);
+        if (status === 401) clearKept(); // signed out or ended: the lists this browser kept go with the sign-in
       }
       finally { busy.current = false; setLoading(false); if (again.current) { again.current = false; reload(); } }
     })();
@@ -45,6 +47,63 @@ export function useData(): Data {
     return () => window.removeEventListener("loki-hub-changed", reload);
   }, [reload]);
   return { runs, repos: ws.repos, folders: ws.folders, error, signedOut, loading, tick, reload, down, ended, forbidden, restarting };
+}
+
+// ---- Kept lists: what this browser saw last, drawn in the first second and marked with its age ----
+const KEPT = "loki.kept.";
+/** Which sign-in a kept list belongs to: a one-way digest (FNV-1a) of the token, "local" with none. The token itself is never stored. */
+const who = (): string => {
+  const t = authToken();
+  if (!t) return "local";
+  let h = 0x811c9dc5;
+  for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0");
+};
+export function keep<T>(key: string, v: T): void {
+  try { localStorage.setItem(KEPT + key, JSON.stringify({ v, at: Date.now(), who: who() })); } catch { /* storage blocked or full: nothing is kept */ }
+}
+/** Null unless this same sign-in kept it; another sign-in's record, or a broken one, is removed. */
+export function kept<T>(key: string): { v: T; at: number } | null {
+  try {
+    const raw = localStorage.getItem(KEPT + key);
+    if (raw === null) return null;
+    type Rec = { v?: T; at?: unknown; who?: unknown } | null;
+    let r: Rec = null;
+    try { r = JSON.parse(raw) as Rec; } catch { /* half written: removed below */ }
+    if (r && r.who === who() && typeof r.at === "number" && r.v !== undefined) return { v: r.v, at: r.at };
+    localStorage.removeItem(KEPT + key);
+  } catch { /* storage blocked */ }
+  return null;
+}
+export function clearKept(): void {
+  try { for (const k of Object.keys(localStorage)) if (k.startsWith(KEPT)) localStorage.removeItem(k); } catch { /* storage blocked */ }
+}
+/** The live list when there is one (and it is kept), else the kept copy with the time it was read. */
+export function useKept<T>(key: string, live: T | null): { shown: T | null; asOf: number | null } {
+  const [, draw] = useState(0);
+  // only a new answer is written: a key that changes while the old answer is still held must not file it under the new key
+  useEffect(() => { if (live !== null) keep(key, live); }, [live]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { // a sign out in another tab empties this one
+    const on = (e: StorageEvent): void => { if (e.newValue === null && (e.key === null || e.key.startsWith(KEPT))) draw((n) => n + 1); };
+    addEventListener("storage", on);
+    return () => removeEventListener("storage", on);
+  }, []);
+  if (live !== null) return { shown: live, asOf: null };
+  const k = kept<T>(key);
+  return { shown: k?.v ?? null, asOf: k?.at ?? null };
+}
+/** The last five pieces of work, newest first, one row a piece. */
+export function recentWork(rows: readonly RunRow[]): RecentWork[] {
+  const seen = new Set<string>(), out: RecentWork[] = [];
+  for (const r of [...rows].sort((a, b) => (b.started_at ?? "").localeCompare(a.started_at ?? ""))) {
+    const id = r.change_id ?? runKey(r);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const running = r.status === "running";
+    out.push({ id, title: runTitle(r), href: workHref({ change_id: r.change_id, latest: r }), icon: running ? "running" : "work", spin: running });
+    if (out.length === 5) break;
+  }
+  return out;
 }
 
 /** The first `want` pieces of work of a list, page by page through next_cursor, as one answer: a refresh reads them all again, so what is on screen is one reading of the

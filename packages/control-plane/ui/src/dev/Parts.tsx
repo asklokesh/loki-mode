@@ -1,11 +1,12 @@
 // The parts page: every shared part in every state, with made-up data. Dev build only (served at /parts.html, never built into the Hub). Not used by any page of the Hub.
 // ?only=marks|buttons|menu|fields|tabs|table|overlays|run|numbers|states|frame shows one section. ?view=frame shows the frame with the Work list, ?view=frame&page=needs&open=1 the Needs you list with its panel: these are the pictures compared with the draft.
 import { useEffect, useState, type ReactNode } from "react";
-import { Button, Checkbox, ConfirmDialog, CopyButton, Tip, ReorderList, Dialog, Field, Fold, Frame, IconButton, MenuButton, PageHead, PhoneBar, Radio, Segmented, Select, SideBar, SidePanel, Switch, Tabs, TextArea, TextField, ToastHost, TopBar, focusFirstInvalid, toast, type NavEntry } from "../components/Controls";
+import { Button, Checkbox, ConfirmDialog, CopyButton, Tip, ReorderList, Dialog, Field, Fold, Frame, IconButton, MenuButton, PageHead, PhoneBar, Radio, Segmented, Select, SideBar, SidePanel, Switch, Tabs, TextArea, TextField, ToastHost, TopBar, focusFirstInvalid, toast, type MenuItem, type NavEntry } from "../components/Controls";
+import type { RecentWork } from "../components/Shell";
 import { Columns, Bars, Tile, Tiles } from "../components/Chart";
 import { Icon, Sprite } from "../components/Icon";
 import { ChangeView, LogView, PromiseList, StageLine, type LogGroup } from "../components/Run";
-import { STATE_WORD, ageText, stateIcon, Count, Empty, ErrorNote, FactList, Loading, Money, Note, NotAllowed, Person, Proof, StateMark, Tag, Time, type ProofLabel, type WorkState } from "../components/Status";
+import { STATE_WORD, ageText, stateIcon, AsOf, Bar, Quiet, StillReading, Count, Empty, ErrorNote, FactList, Loading, Money, Note, NotAllowed, Person, Proof, StateMark, Tag, Time, type ProofLabel, type WorkState } from "../components/Status";
 import { BulkBar, ColumnsMenu, DataTable, FilterBar, ListGroup, ListRow, ListRows, ViewMenu, type Column } from "../components/Table";
 
 const NOW = Date.UTC(2026, 11, 22, 17, 15), MIN = 60_000, DAY = 86_400_000;
@@ -28,17 +29,15 @@ const WORK: W[] = [
 ];
 const at = (m: number): number => NOW - m * MIN;
 const ENTRIES: NavEntry[] = [
-  { id: "needs", label: "Needs you", icon: "inbox", href: "#needs", count: 22, hot: true }, { id: "work", label: "Work", icon: "work", href: "#work" }, { id: "repos", label: "Repositories", icon: "repo", href: "#repos" },
-  { id: "deploys", label: "Deploys", icon: "ship", href: "#deploys" }, { id: "montrics", label: "Montrics", icon: "chart", href: "#montrics" }, { id: "settings", label: "Settings", icon: "gear", href: "#settings" },
+  { id: "home", label: "Home", icon: "home", href: "#home", count: 22, hot: true }, { id: "work", label: "Work", icon: "work", href: "#work" }, { id: "repos", label: "Repositories", icon: "repo", href: "#repos" },
 ];
 const PERSON_MENU = [{ group: "Theme" }, { label: "System", checked: true }, { label: "Light", checked: false }, { label: "Dark", checked: false }, { group: "Density" }, { label: "Comfortable", checked: true }, { label: "Compact", checked: false }, "line" as const, { label: "Keys", icon: "key" as const, hint: "?" }, { label: "Sign out", harm: true }];
 
-const MORE = { current: false, groups: [{ heading: "Places", items: [{ label: "Repositories", icon: "repo" as const, href: "#repos" }, { label: "Montrics", icon: "chart" as const, href: "#montrics" }, { label: "Settings", icon: "gear" as const, href: "#settings" }, ] }, { heading: "This Hub", items: PERSON_MENU.slice(0, 4) }] };
+const MORE: MenuItem[] = [{ label: "Montrics", icon: "chart", href: "#montrics" }, { label: "Live", icon: "ship", href: "#live" }, { label: "Settings", icon: "gear", href: "#settings" }, { label: "Search", icon: "search", hint: "/" }];
+const RECENT: RecentWork[] = WORK.slice(0, 3).map((w) => ({ id: w.id, title: w.title, href: `#work/${w.id}`, icon: w.state === "running" ? "running" : "work", spin: w.state === "running" }));
 const Side = ({ current, onFold }: { current: string; onFold?: () => void }) => (
-  <SideBar entries={ENTRIES} current={current} onFold={onFold}
-    views={[{ label: "Mine", href: "#work?by=me", icon: "user" }, { label: "Ready to merge", href: "#work/ready", icon: "ready" }, { label: "Running", href: "#work/running", icon: "running" }, { label: "Billing, waiting", href: "#work/needs", icon: "save" }]}
-    recent={[{ label: "ledger-api", href: "#repo/ledger-api" }, { label: "storefront-web", href: "#repo/storefront-web" }, { label: "search-service", href: "#repo/search-service" }]}
-    org={{ name: "Fennelwick", menu: [{ label: "Fennelwick", checked: true }, { label: "Another organisation", checked: false }] }} runners={{ text: "3 runners live", tone: "ok", href: "#settings/runners" }} person={{ name: "Maren Voss", role: "Owner", menu: PERSON_MENU }} />
+  <SideBar entries={ENTRIES} current={current} onFold={onFold} onNew={() => undefined} recent={RECENT} onStop={() => undefined} more={MORE}
+    org={{ name: "Fennelwick", menu: [{ label: "Fennelwick", checked: true }, { label: "Another organisation", checked: false }] }} note={undefined} person={{ name: "Maren Voss", role: "Owner", menu: PERSON_MENU }} />
 );
 
 function workColumns(_select: boolean): Column<W>[] {
@@ -135,9 +134,9 @@ function FrameView({ page, open }: { page: string; open: boolean }) {
 }
 function NeedsOrWork({ page, open, folded, setFolded }: { page: string; open: boolean; folded: boolean; setFolded: (v: boolean) => void }) {
   const frame = (view: ReactNode, panel?: ReactNode): ReactNode => (
-      <Frame folded={folded} side={<Side current={page === "needs" ? "needs" : "work"} onFold={() => setFolded(true)} />}
-        top={<TopBar crumbs={[{ label: page === "needs" ? "Needs you" : "Work" }]} onSearch={() => undefined} onStart={() => undefined} quietStart={page === "needs" && open} unfold={folded ? () => setFolded(false) : undefined} />}
-        phone={<PhoneBar current={page === "needs" ? "needs" : "work"} entries={[ENTRIES[0]!, ENTRIES[1]!, ENTRIES[3]!]} more={MORE} />}>
+      <Frame folded={folded} side={<Side current={page === "needs" ? "home" : "work"} onFold={() => setFolded(true)} />}
+        top={<TopBar crumbs={[{ label: page === "needs" ? "Needs you" : "Work" }]} onSearch={() => undefined} unfold={folded ? () => setFolded(false) : undefined} />}
+        phone={<PhoneBar current={page === "needs" ? "home" : "work"} entries={ENTRIES.slice(0, 2)} onNew={() => undefined} more={MORE} />}>
         {view}{panel}
       </Frame>);
   return page === "needs" ? <NeedsState open={open}>{(v, p) => frame(v, p)}</NeedsState> : <>{frame(<WorkPage />)}</>;
@@ -280,10 +279,14 @@ function All() {
           <div className="col"><NotAllowed>Only the owner of this Hub can start work here. Ask Maren.</NotAllowed><Note icon="alert">Two checks wait for a person.</Note><Note tone="bad" icon="alert">A password is in the change.</Note><Note tone="ok" icon="check">Every promise is proven.</Note></div></div>
       </S>
 
+      <S id="late" title="Late facts" text="A grey bar for a fact not read yet, the age of a kept list, a slow read and a quiet line.">
+        <div className="box"><div className="lk-pad"><p><Bar w="s" /> <Bar /> <Bar w="l" /></p><p><AsOf at={Date.now() - 2 * MIN} /></p><StillReading what="the work list" on /><Quiet action={<a href="#x">Connect its folder</a>}>This cannot be read.</Quiet></div></div>
+      </S>
+
       <S id="frame" title="Frame parts" text="Top bar, page head and the phone bar. The side bar is in the frame view.">
-        <div className="box"><TopBar crumbs={[{ label: "Work", href: "#work" }, { label: "acme/billing-api", href: "#" }, { label: "Send every customer one statement a month" }]} onSearch={() => undefined} onStart={() => undefined} /></div>
+        <div className="box"><TopBar crumbs={[{ label: "Work", href: "#work" }, { label: "acme/billing-api", href: "#" }, { label: "Send every customer one statement a month" }]} onSearch={() => undefined} /></div>
         <div className="box"><div className="lk-pad"><PageHead title="Send every customer one statement a month" state="waiting" facts={<><span>billing-worker</span><span>Maren Voss</span><Time at={at(1)} now={NOW} /></>} actions={<><Button kind="main">Go</Button><Button>Change the plan</Button><MenuButton ariaLabel="More" items={[{ label: "Copy link", icon: "copy" }, "line", { label: "Stop", harm: true }]} /></>} /></div></div>
-        <div className="box w"><PhoneBar current="work" entries={[ENTRIES[0]!, ENTRIES[1]!, ENTRIES[3]!]} more={MORE} /></div>
+        <div className="box w"><PhoneBar current="work" entries={ENTRIES.slice(0, 2)} onNew={() => undefined} more={MORE} /></div>
       </S>
       <ToastHost />
     </main>

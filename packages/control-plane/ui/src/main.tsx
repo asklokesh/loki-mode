@@ -15,5 +15,5 @@ const tell = (): void => {
 window.addEventListener("error", tell);
 window.addEventListener("unhandledrejection", tell);
 
-// The outer boundary: the side bar, the dialogs and the pages before sign-in are outside the one around a page (Shell.tsx).
+// The outer boundary: the side bar, the dialogs and the pages before sign-in are outside the one around a page (Shell.tsx). Drawing replaces the plain frame index.html holds for the first paint.
 createRoot(document.getElementById("root")!).render(<ErrorBoundary whole><App /></ErrorBoundary>);

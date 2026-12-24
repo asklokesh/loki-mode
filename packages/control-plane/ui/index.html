@@ -16,7 +16,31 @@
     <link rel="apple-touch-icon" href="./icons/icon-180.png" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- The frame before the script answers: plain markup, no data. main.tsx replaces it. -->
+      <div class="lk-base lk-app">
+        <div class="lk-side">
+          <div class="lk-brand"></div>
+          <a class="lk-new" href="#home">New work</a>
+          <nav class="lk-nav" aria-label="Main">
+            <a href="#home">Home</a>
+            <a href="#work">Work</a>
+            <a href="#repos">Repositories</a>
+          </nav>
+        </div>
+        <div class="lk-body">
+          <div class="lk-top"></div>
+          <div class="lk-scroll">
+            <div class="lk-pad">
+              <div class="lk-home">
+                <h1 class="lk-ask">What should Loki build or fix?</h1>
+                <div class="lk-startbox"><textarea class="lk-in" aria-label="What should Loki build or fix?" readonly></textarea></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

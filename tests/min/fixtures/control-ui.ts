@@ -775,12 +775,12 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(sp.signed.map((x: { f: { data: { status: string } } }) => x.f.data.status), ["a-signed"], "signed group");
     eq(sp.unsigned.map((x: { f: { data: { status: string } } }) => x.f.data.status).sort(), ["b-uncounted", "c-noflag"], "unsigned group");
   });
-  await leg("router (E1/E2): the addresses round-trip, a hash that names no page opens Needs you, and the pages that became tabs or rows have no address of their own", () => {
+  await leg("router (E1/E2): the addresses round-trip, a hash that names no page opens Home, and the pages that became tabs or rows have no address of their own", () => {
     // since 13.6.0 the organisation's pages are two tabs of Settings: an old address opens the tab that holds its page
-    eq([router.parse("#org/tokens"), router.parse("#org"), router.parse("#org/company").hub], [{ view: "all", run: null, hub: "settings", tab: "access", org: "tokens" }, { view: "all", run: null, hub: "settings", tab: "people", org: "members" }, "montrics"], "old organisation addresses");
-    eq([router.href.org("tokens"), router.href.org("members"), router.parse(router.href.org("tokens")).tab], ["#settings/access", "#settings/people", "access"], "organisation links");
-    const needs = { view: "needs", run: null, hub: "needs" }, settings = { view: "all", run: null, hub: "settings", tab: "hub" };
-    const old: [string, unknown][] = [["#needs", needs], ["#all", { view: "all", run: null, show: "all", state: "all" }], ["#work/running", { view: "running", run: null, show: "running", state: "running" }], ["#delivered", { view: "delivered", run: null, show: "delivered", state: "delivered" }], ["#runners", { ...settings, tab: "runners" }], ["#spend", { view: "all", run: null, hub: "montrics", query: { open: "/v1/montrics/rows?measure=spent" } }], ["#causes", { view: "all", run: null, hub: "montrics", query: { open: "/v1/montrics/rows?measure=not_delivered" } }],
+    eq([router.parse("#org/tokens"), router.parse("#org"), router.parse("#org/company").hub], [{ view: "all", run: null, hub: "settings", tab: "people", part: "access", org: "tokens" }, { view: "all", run: null, hub: "settings", tab: "people", org: "members" }, "montrics"], "old organisation addresses");
+    eq([router.href.org("tokens"), router.href.org("members"), router.parse(router.href.org("tokens")).tab], ["#settings/access", "#settings/people", "people"], "organisation links");
+    const needs = { view: "needs", run: null, hub: "home" }, settings = { view: "all", run: null, hub: "settings", tab: "hub" };
+    const old: [string, unknown][] = [["#needs", needs], ["#all", { view: "all", run: null, show: "all", state: "all" }], ["#work/running", { view: "running", run: null, show: "running", state: "running" }], ["#delivered", { view: "delivered", run: null, show: "delivered", state: "done" }], ["#runners", { ...settings, tab: "connections", part: "runners" }], ["#spend", { view: "all", run: null, hub: "montrics", query: { open: "/v1/montrics/rows?measure=spent" } }], ["#causes", { view: "all", run: null, hub: "montrics", query: { open: "/v1/montrics/rows?measure=not_delivered" } }],
       ["#settings", settings], ["#setup", { view: "all", run: null, hub: "setup" }], ["", needs], ["#junk", needs],
       ["#changes", needs], ["#overview", needs], ["#change/chg-1", needs], ["#goals", needs], ["#real", needs], ["#get-started", needs], ["#connect", needs],
       ["#run/s/r/promised", { view: "all", run: { source: "s", run: "r", section: "promised" } }], ["#runs/s/r", { view: "all", run: { source: "s", run: "r", section: "overview" } }],
@@ -1675,11 +1675,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   const tags = (h: string, re: RegExp): string[] => [...h.matchAll(re)].map((m) => m[1]!);
 
   (globalThis as Record<string, unknown>).location ??= { hash: "", origin: "http://127.0.0.1", hostname: "127.0.0.1", reload: () => undefined }; // the pages read their address since 13.18.0
-  await leg("frame D1: only a repository a run names is listed; the menu is six pages, and Spend and Why runs fail are not among them: Montrics holds both", () => {
+  await leg("frame D1: only a repository a run names is listed; the menu is three pages, and Spend and Why runs fail are not among them: Montrics holds both", () => {
     eq(data.repoList([]), [], "no run");
     eq(data.repoList([row({}), row({ origin_repo: null }), row({ origin_repo: null, issue_ref: "a/b#3" })]), ["a/b", "o/r"], "named by runs");
     eq(data.repoList([row({}), data.inFolder(row({ origin_repo: null }), "s", { s: "plain" }), data.inFolder(row({}), "s", { s: "other" })], ["O/R", "a/recorded"]), ["a/recorded", "o/r", "plain"], "a folder with no remote, and a recorded repository, once each");
-    eq(tags(shell(), /<a href="(#[^"]+)"/g), ["#needs", "#work", "#repos", "#deploys", "#montrics", "#settings"], "links in order");
+    eq(tags(shell(), /<a href="(#[^"]+)"/g), ["#home", "#work", "#repos"], "links in order");
   });
   await leg("frame D2: an unknown repository reads in plain words with a next step and no error; the sentence the server sends for one is recognised, no other failure is", async () => {
     const h = draw(sh.RepoUnknown, { onHandIn: () => {} });
@@ -1716,7 +1716,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq(["Pull request checks", "Changes", "Changes overview", "Get started", "Deploy and connect", "What is real today", "Goals"].map((l) => a.filter((x) => x.label === l).length), [1, 0, 0, 1, 0, 1, 0], "rows");
     const g = globalThis as { location?: { hash: string } }, was = g.location, at: string[] = [];
     try { for (const x of a as { group?: string; go: () => void }[]) if (x.group === "Go to") { g.location = { hash: "" }; x.go(); at.push(g.location.hash); } } finally { g.location = was; }
-    eq([new Set(at).size === at.length, at.filter((h) => h !== "#needs" && router.parse(h).view === "needs")], [true, []], "an address twice, or one that opens no page");
+    eq([new Set(at).size === at.length, at.filter((h) => h !== "#home" && router.parse(h).view === "needs")], [true, []], "an address twice, or one that opens no page");
     ok(["Keys"].every((g) => a.some((x) => (x as { group?: string }).group === g)) && a.filter((x) => (x as { group?: string }).group === "Keys").length >= 5, "the keys are listed in the palette");
     const st = readFileSync(join(ui, "components/Settings.tsx"), "utf8"); ok(st.includes("<Connect />") && st.includes("<Real />"), "Connections and What is real today are in Settings, not pages");
   });
@@ -1812,7 +1812,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       ok(!/\blines?\b/i.test(t), "no word line");
     });
     await leg("frame D15b: an old question address says what became of it above the list, and opens as it always did", () => {
-      eq([router.questionOf(router.parse("#needs/answer?run=src-api%2Fe10-1")), router.questionOf(router.parse("#needs/answer")), router.parse("#needs/answer").hub], [{ source: "src-api", run: "e10-1" }, null, "needs"], "address");
+      eq([router.questionOf(router.parse("#needs/answer?run=src-api%2Fe10-1")), router.questionOf(router.parse("#needs/answer")), router.parse("#needs/answer").hub], [{ source: "src-api", run: "e10-1" }, null, "home"], "address");
       const t = plain(needs(answer([]), "", { state: "answered", by: "ana", at: "2026-12-20", say: "This question was answered by ana on 2026-12-20." }));
       ok(t.includes("This question was answered by ana on 2026-12-20.") && !t.includes("Nothing waits on you."), t);
     });
@@ -1903,7 +1903,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq(draw(sh.PartOfGoal, { changeId: `program-${gid}`, whole: true }), draw(sh.PartOfGoal, { changeId: `program-${gid}` }), "one wording: a part of a long goal");
   });
   await leg("goals H3: #goal/<id> is the route of one goal and marks no sidebar entry; #goals is no page, and Goals is no sidebar entry", () => {
-    eq([router.parse("#goals").hub ?? null, router.parse("#goals").view, router.parse(`#goal/${gid}`).hub, router.parse(`#goal/${gid}`).goal, router.href.goal(gid)], ["needs", "needs", "goals", gid, `#goal/${gid}`], "routes");
+    eq([router.parse("#goals").hub ?? null, router.parse("#goals").view, router.parse(`#goal/${gid}`).hub, router.parse(`#goal/${gid}`).goal, router.href.goal(gid)], ["home", "needs", "goals", gid, `#goal/${gid}`], "routes");
     ok(!shell({}).includes("#goals"), "a Goals entry in the sidebar");
   });
   await leg("palette: the keys are text to read, not rows to choose, and a search that did not answer says so instead of saying nothing matches", async () => {
@@ -2156,7 +2156,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const b = await chromium.launch({ executablePath: browser });
     const newer = await import("./hub-pages.ts"), standIn = newer.serveHub(dist, row, montricsAs); // the pages of 13.0 and every text field
     // the one badge of the menu: its number, without the words a screen reader gets
-    const badge = (p: { evaluate: (f: () => unknown) => Promise<unknown> }): Promise<number> => p.evaluate(() => parseInt(document.querySelector('.nav a[href="#needs"] .n')?.textContent ?? "0", 10)) as Promise<number>;
+    const badge = (p: { evaluate: (f: () => unknown) => Promise<unknown> }): Promise<number> => p.evaluate(() => parseInt(document.querySelector('.nav a[href="#home"] .n')?.textContent ?? "0", 10)) as Promise<number>;
     const F = `http://127.0.0.1:${fixed.port}/`, E = `http://127.0.0.1:${real.port}/`, W = `http://127.0.0.1:${busy.port}/`, S = `http://127.0.0.1:${slow.port}/`;
     const open = async (url: string, width: number, colorScheme: "light" | "dark", ready: string) => {
       const p = await b.newPage({ viewport: { width, height: width < 620 ? 812 : 900 }, colorScheme, reducedMotion: "reduce" });
@@ -2512,7 +2512,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             await p.evaluate(axe); eq(await p.evaluate(async () => (await (globalThis as any).axe.run(document)).violations.map((x: any) => x.id)), [], "axe"); await p.close();
           }
           no.length = 0; const p = await open(auth.openLink(base, "t".repeat(40), "#all"), 1280, "light", ".lk-page h1"); await p.waitForFunction(() => location.hash === "#all");
-          for (const h of ["#needs", "#history", "#montrics", "#runners", "#checks", "#settings"]) { await p.evaluate((x: string) => { location.hash = x; }, h); await p.waitForLoadState("networkidle").catch(() => undefined); await p.waitForTimeout(150); }
+          for (const h of ["#home", "#history", "#montrics", "#runners", "#checks", "#settings"]) { await p.evaluate((x: string) => { location.hash = x; }, h); await p.waitForLoadState("networkidle").catch(() => undefined); await p.waitForTimeout(150); }
           eq([...new Set(no)], [], "calls the Hub refused for want of the token"); await p.close();
         } finally { srv.stop(true); kept.close(); }
       });
@@ -2606,7 +2606,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const p = await open(`${W}#work/r-plain`, 1280, "light", "[data-testid=seen] button"), before = await badge(p);
         await p.click('[data-testid=seen] button:text-is("Mark as seen")'); await p.waitForSelector('[data-testid=seen]:has-text("Marked as seen by owner just now")');
         const at = async (): Promise<string> => (await ask("/v1/work/r-plain")).work.bucket; eq(await at(), "history", "the server keeps it");
-        await p.reload(); await p.waitForFunction((x: number) => parseInt(document.querySelector('.nav a[href="#needs"] .n')?.textContent ?? "0", 10) === x, before - 1); await p.waitForSelector('[data-testid=seen] button:text-is("Put it back")'); await p.click('[data-testid=seen] button:text-is("Put it back")'); await p.waitForSelector('[data-testid=seen] button:text-is("Mark as seen")'); eq(await at(), "needs", "back");
+        await p.reload(); await p.waitForFunction((x: number) => parseInt(document.querySelector('.nav a[href="#home"] .n')?.textContent ?? "0", 10) === x, before - 1); await p.waitForSelector('[data-testid=seen] button:text-is("Put it back")'); await p.click('[data-testid=seen] button:text-is("Put it back")'); await p.waitForSelector('[data-testid=seen] button:text-is("Mark as seen")'); eq(await at(), "needs", "back");
         await p.close();
         // the page does not hear of the new attempt (its event stream is cut), so the person presses on the old one
         const q = await b.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" }); q.setDefaultTimeout(10_000); await q.route("**/v1/stream", (x: { abort: () => unknown }) => x.abort());
@@ -2619,10 +2619,10 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       await leg("T1 the tab title carries the Needs you count and the page, so a background tab says when it is needed; the same number as the menu", async () => {
         eq(model.tabTitle(3, "Needs you"), "(3) Needs you - Loki Hub", "with a count"); eq([model.tabTitle(0, "All work"), model.tabTitle(null, "Settings")], ["All work - Loki Hub", "Settings - Loki Hub"], "none waiting");
         ok(readFileSync(join(dist, "index.html"), "utf8").includes("<title>Loki Hub</title>"), "the page's own title");
-        for (const [hash, page] of [["#needs", "Needs you"], ["#all", "Work"], ["#repos", "Repositories"], ["#settings", "Settings"]] as const) {
+        for (const [hash, page] of [["#home", "Home"], ["#all", "Work"], ["#repos", "Repositories"], ["#settings", "Settings"]] as const) {
           const p = await open(`${W}${hash}`, 1280, "light", "h1");
           try {
-            await p.waitForFunction(() => !!document.querySelector('.nav a[href="#needs"] .n'));
+            await p.waitForFunction(() => !!document.querySelector('.nav a[href="#home"] .n'));
             const n = await badge(p), want = `${n ? `(${n}) ` : ""}${page} - Loki Hub`;
             await p.waitForFunction((w: string) => document.title === w, want, { timeout: 5000 }).catch(async () => { throw new Error(`${hash}: the title reads "${await p.title()}", the menu says ${n}`); });
           } finally { await p.close(); }
@@ -2879,6 +2879,39 @@ await leg("review road: words from outside are text, a remark Loki wrote starts 
   const bare = renderToStaticMarkup(createElement(E.ReviewEnd, { workId: "w", road: {}, remarks: { rows: [], kept: 0 }, onDone: noop }));
   ok0(!bare.includes(">Approve<"), "an answer without the verdict part offers no approval");
   ok0(thread({ replies: undefined, quote: undefined }).includes("Have Loki answer this"), "a remark without its newer fields is still drawn");
+});
+
+// Plants to turn this leg red: kept ignores who; clearKept is removed from the 401 branch of lib/data.ts; "Opening" is put back in App.tsx alone.
+await leg("first second: a kept list is shown only to the sign-in that kept it, sign out empties it, and no screen says Opening", async () => {
+  const data = await import(join(ui, "lib/data.ts")), st = await import(join(ui, "components/Status.tsx"));
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js")), { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  const g = globalThis as { localStorage?: unknown; sessionStorage?: unknown }, was = [g.localStorage, g.sessionStorage];
+  // a stand-in store whose keys are its own properties, as Object.keys(localStorage) reads them
+  const store = (set?: () => never): Record<string, string> => Object.create({
+    getItem(this: Record<string, string>, k: string) { return Object.hasOwn(this, k) ? this[k]! : null; },
+    setItem(this: Record<string, string>, k: string, v: string) { if (set) set(); this[k] = v; },
+    removeItem(this: Record<string, string>, k: string) { delete this[k]; },
+  }) as Record<string, string>;
+  try {
+    const s = store(); g.localStorage = s; g.sessionStorage = store();
+    s["loki-control-token"] = "one"; s["loki-control-theme"] = "dark";
+    data.keep("home.needs", [1]);
+    const k = data.kept("home.needs"); eq([k?.v, typeof k?.at], [[1], "number"], "kept");
+    ok0(!s["loki.kept.home.needs"]!.includes('"one"'), "the token is stored");
+    s["loki-control-token"] = "two"; eq([data.kept("home.needs"), "loki.kept.home.needs" in s && Object.hasOwn(s, "loki.kept.home.needs")], [null, false], "another sign-in");
+    data.keep("repos", [2]); data.clearKept(); eq(Object.keys(s).sort(), ["loki-control-theme", "loki-control-token"], "sign out");
+    s["loki.kept.repos"] = "{"; eq(data.kept("repos"), null, "a half written record");
+    g.localStorage = store(() => { throw new Error("full"); }); data.keep("repos", [1]); eq(data.kept("repos"), null, "storage full");
+  } finally { [g.localStorage, g.sessionStorage] = was; }
+  const draw = (c: unknown, p: Record<string, unknown>): string => renderToStaticMarkup(createElement(c, p));
+  eq([draw(st.AsOf, { at: null }), draw(st.StillReading, { what: "the work list", on: true })], ["", ""], "nothing to say yet");
+  ok0(draw(st.AsOf, { at: Date.now() - 120_000 }).includes("as of 2 minutes ago"), "the age of a kept list");
+  ok0(draw(st.Bar, { w: "l" }).includes("lk-greybar is-l"), "the grey bar");
+  for (const f of ["App.tsx", "components/Status.tsx"]) ok0(!/Opening/.test(readFileSync(join(ui, f), "utf8")), `${f} says Opening`);
+  const html = readFileSync(join(ui, "../index.html"), "utf8"), root = html.slice(html.indexOf('<div id="root">'), html.indexOf("<script"));
+  for (const c of ["lk-side", "lk-new", "lk-ask", "lk-startbox"]) ok0(root.includes(c), `the static frame lacks ${c}`);
+  ok0(html.split("<script").length === 2 && html.includes('<script type="module"'), "one script, the module");
+  ok0(/status === 401\) clearKept\(\)/.test(readFileSync(join(ui, "lib/data.ts"), "utf8")), "a 401 leaves the kept lists");
 });
 
 await leg("book reads, never writes by itself", async () => {
