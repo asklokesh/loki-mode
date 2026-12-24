@@ -123,6 +123,25 @@ export function diffStatFor(db: Db, source: string, run: string): DiffStat | nul
   } catch { failed.set(failKey, Date.now()); return null; }
 }
 
+const later: { db: Db; source: string; run: string }[] = [];
+const waiting = new Set<string>();
+function measureNext(): void {
+  const next = later.shift();
+  if (!next) return;
+  try { diffStatFor(next.db, next.source, next.run); } catch { /* the store was closed: nobody asks for it any more */ }
+  waiting.delete(`${next.source}/${next.run}`);
+  setTimeout(measureNext, 20).unref();
+}
+/** For a list of runs: the counts when they are known, else null, and they are measured after the answer, one run at a time, so the next reading has them.
+ *  Measuring a hundred runs inside one answer held every page of the Hub for seconds after a restart. */
+export function diffStatSoon(db: Db, source: string, run: string): DiffStat | null {
+  const key = `${source}/${run}`, hit = cache.get(key);
+  if (hit || waiting.has(key)) return hit ?? null;
+  waiting.add(key);
+  if (later.push({ db, source, run }) === 1) setTimeout(measureNext, 20).unref();
+  return null;
+}
+
 /** Whether the run's branch merges into its target (lane F1's branch_merges fact): the run directory's merge-state.json first (the latest), else the
  *  receipt's pr_base.branch_merges, else null. Display only; nothing that gates reads it. */
 export interface MergeFact { state: true | false | "unknown"; target: string; conflicts: string[]; behind: number | null }

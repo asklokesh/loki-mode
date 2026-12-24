@@ -1,8 +1,8 @@
 // loki-ts/src/util/engine_origin.ts -- run-marker and origin-URL helpers the v10 supervisor uses
 // (moved out of engine10/supervisor.ts to keep the core under its line cap, D29/D33).
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { atomicWriteText } from "./atomic.ts";
 import { hostUrl, slugOnHost } from "./code_host.ts";
 import { safeGit } from "./safe_git.ts";
@@ -15,9 +15,40 @@ export function writeEngineMarker(repoDir: string, runId: string): void { // EV-
   const dir = join(repoDir, ".loki");
   atomicWriteText(join(dir, "engine.json"), JSON.stringify({ engine: "v10", run_id: runId, events: eventsRelPath(runId) }) + "\n");
 }
+/** The repository's git config file as it is now (path, inode, time, size; a worktree's file is its main repository's), found without a git process.
+ *  null when that file is not the whole truth or cannot be found: no .git here, a stat that fails, or git pointed elsewhere by the environment. */
+export function configStamp(dir: string): { file: string; stamp: string } | null {
+  if (process.env["GIT_DIR"] || process.env["GIT_COMMON_DIR"] || process.env["GIT_CONFIG"]) return null;
+  try {
+    let gitDir = join(dir, ".git");
+    if (statSync(gitDir).isFile()) {
+      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitDir, "utf8"));
+      if (!m) return null;
+      gitDir = resolve(dir, m[1]!.trim());
+      const common = join(gitDir, "commondir");
+      if (existsSync(common)) gitDir = resolve(gitDir, readFileSync(common, "utf8").trim());
+    }
+    const file = join(gitDir, "config"), st = statSync(file);
+    return { file, stamp: `${file}:${st.ino}:${st.mtimeMs}:${st.size}` };
+  } catch { return null; }
+}
+
+/** True when only a change to this file can move the remote: it holds the address itself and pulls in no other file (include, includeIf, worktreeConfig). */
+export function configDecides(file: string, url: string): boolean {
+  try {
+    const text = readFileSync(file, "utf8");
+    return text.includes(url) && !/\[\s*include|worktreeconfig/i.test(text);
+  } catch { return false; }
+}
+
+const originHeld = new Map<string, { stamp: string; url: string }>();
+/** The address of origin. One that came from the checkout's own config file is kept until that file changes: the Hub asks for it of every checkout with every page. */
 export function readOriginUrl(repoDir: string): string | null {
   try {
+    const at = resolve(repoDir), now = configStamp(at), held = originHeld.get(at);
+    if (now && held?.stamp === now.stamp) return held.url;
     const url = safeGit(repoDir, ["config", "--get", "remote.origin.url"]).trim();
+    if (now && url && configDecides(now.file, url)) originHeld.set(at, { stamp: now.stamp, url }); else originHeld.delete(at);
     return url || null;
   } catch {
     return null;

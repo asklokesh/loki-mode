@@ -205,17 +205,21 @@ export function proposalFor(repoDir: string, id: string, text: string, src: { pr
 }
 /** The lesson ids the base commit's guidance carries: a `loki-lesson:<id>` marker in a guide file (project_model/guides.ts GUIDE_FILES) or a checklist item id,
  *  each read with `git show <base>:<file>`; the working tree is never read. No base sha: HEAD. No readable base: none. */
+const approvedHeld = new Map<string, { base: string; ids: ReadonlySet<string> }>(); // a commit's files never change, so the last commit read for a checkout is kept
 export function approvedOnBase(repoDir: string, baseSha?: string | null): Set<string> {
   const ids = new Set<string>();
   let base = (baseSha ?? "").trim();
   if (!base) try { base = safeGit(repoDir, ["rev-parse", "--verify", "HEAD"]).trim(); } catch { return ids; }
   if (!/^[0-9a-f]{7,64}$/.test(base)) return ids;
+  const held = approvedHeld.get(repoDir);
+  if (held?.base === base) return new Set(held.ids);
   for (const f of GUIDE_FILES) {
     let t = "";
     try { t = safeGit(repoDir, ["show", `${base}:${f}`]); } catch { continue; }
     for (const m of t.matchAll(MARK_RE)) ids.add(m[1]!);
   }
   try { for (const it of readChecklist(repoDir, base).items) if (LESSON_ID.test(it.id)) ids.add(it.id); } catch { /* an unreadable checklist approves nothing */ }
+  approvedHeld.set(repoDir, { base, ids: new Set(ids) });
   return ids;
 }
 /** Whether runs may read this lesson: no approval field or the switch off, as before; otherwise its text is the text it was proposed or approved
