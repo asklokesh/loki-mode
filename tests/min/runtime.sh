@@ -12,7 +12,7 @@ for k in keep hub store box kube charts stop ledger; do
     if HOME="$T/home-$k" bun "$f" "$ROOT" >"$T/out-$k.txt" 2>&1; then
         ok "runtime-$k"
     else
-        sed 's/^/    /' "$T/out-$k.txt" | tail -20
+        { grep '^bad' "$T/out-$k.txt"; tail -8 "$T/out-$k.txt"; } | sed 's/^/    /' # the red lines first: the last lines alone hid them
         bad "runtime-$k"
     fi
 done
