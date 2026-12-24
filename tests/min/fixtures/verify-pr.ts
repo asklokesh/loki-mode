@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 const [, , ROOT, TMP] = process.argv;
 const vp = await import(join(ROOT!, "loki-ts/src/commands/verify_pr.ts"));
 const f2p = await import(join(ROOT!, "loki-ts/src/contrib/verify_pr_f2p.ts"));
+const vs = await import(join(ROOT!, "loki-ts/src/commands/verify_pr_services.ts"));
 const rcfg = await import(join(ROOT!, "loki-ts/src/features/runner_config.ts"));
 type SR = import("../../../loki-ts/src/contrib/verify_pr_f2p.ts").SandboxResult;
 type Deps = import("../../../loki-ts/src/commands/verify_pr.ts").VerifyPrDeps;
@@ -38,14 +39,14 @@ const BASE = { "package.json": PKG, "package-lock.json": "{}", "src/calc.ts": "e
 const wrote = (text: string, author = "o", at = "2026-01-01T00:00:00Z", bot = false) => ({ at, author, bot, text });
 /** judgePr with a fake sandbox: `answer(dir, cmd, opts)` decides each run; image and install are stubs unless given. Records every sandbox call. */
 function run(t: ReturnType<typeof trees>, answer: (side: string, cmd: string, dir: string, deps?: string) => SR, over: Partial<Deps> & { issueRefs?: string[]; issueBody?: string; assoc?: string; files?: string[]; author?: string; sideBase?: string | null } = {}) {
-  const calls: { side: string; cmd: string; deps?: string }[] = [];
+  const calls: { side: string; cmd: string; deps?: string; network?: string }[] = [];
   const side = (dir: string): string => (dir === t.headDir ? "head" : dir === t.baseDir ? "base" : basename(dir));
   const deps: Deps = {
     prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: over.issueRefs ?? [], files: "files" in over ? over.files : t.changed, author: over.author, sideBase: over.sideBase, change: { logins: [over.author ?? "dev"], firstCommitAt: "2026-01-02T00:00:00Z" } }),
     issue: (r: string) => ({ body: over.issueBody ?? "", versions: [wrote(over.issueBody ?? "")], repo: r.split("#")[0], author: "o", authorAssociation: over.assoc ?? "OWNER" }),
     checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed, merge: { state: "same" as const } }),
     current: () => ({ head: "b".repeat(40), target: "a".repeat(40) }),
-    sandbox: (dir: string, cmd: string, opts?: { deps?: string }) => { calls.push({ side: side(dir), cmd, deps: opts?.deps }); return answer(side(dir), cmd, dir, opts?.deps); },
+    sandbox: (dir: string, cmd: string, opts?: { deps?: string; network?: string }) => { calls.push({ side: side(dir), cmd, deps: opts?.deps, network: opts?.network }); return answer(side(dir), cmd, dir, opts?.deps); },
     packageSuites: vp.defaultPackageSuites,
     image: () => ({ image: "img", kind: "node" as const }),
     install: (_d: string, s: "base" | "head") => ({ deps: `/deps-${s}`, note: `installed ${s}` }),
@@ -816,5 +817,33 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   // plant: the RUNNER_CONFIGS test taken out of `wrote` in verify_pr.ts judgePrSteps
   const k = run(trees(BASE, headChange), (s, cmd) => ({ ...answer(s, cmd), setup: { failed: [], made: ["dist/a.js", "vitest.config.mts"] } }) as SR);
   expect("V2k a setup step that wrote a test runner's config makes the run not count", k.res.verdict === "NOT PROVEN" && k.res.reasons.join(" ").includes("so this run does not count: vitest.config.mts"), JSON.stringify(k.res));
+}
+// SERVICES (#870). V2o planted fault: in verify_pr_services.ts stopServices, remove by `--filter name=loki-vpr` in place of the recorded ids.
+{
+  const yml = "name: ci\non: push\njobs:\n  t:\n    runs-on: x\n    services:\n      postgres:\n        image: postgres:16@sha256:abc\n        env:\n          POSTGRES_PASSWORD: ${{ secrets.P }}\n    steps:\n      - run: sudo apt-get install -y libpq-dev pkg-config\n      - run: npm test\n";
+  const compose = "services:\n  web:\n    build: .\n  redis:\n    image: redis:7\n";
+  const base = trees({ ...BASE, ".github/workflows/ci.yml": yml, "compose.yml": compose }, srcOnly).baseDir, ci = vp.ciSetup(base);
+  const named = vs.servicesOf(base, ci), composed = vs.servicesOf(trees({ ...BASE, "compose.yml": compose }, srcOnly).baseDir, null);
+  expect("V2l the CI file's service keeps its image text and gets a stand-in secret, and compose is not read beside it; a compose service that only builds is named", JSON.stringify(named.specs) === JSON.stringify([{ name: "postgres", image: "postgres:16@sha256:abc", env: ["POSTGRES_PASSWORD=loki-stand-in"], from: ".github/workflows/ci.yml" }]) && named.left_out.length === 0 && composed.specs.map((s: { name: string }) => s.name).join() === "redis" && composed.left_out.join() === "web (compose.yml builds it and names no image)", JSON.stringify([named, composed]));
+  expect("V2m system packages come from the CI file's install step only", vs.systemPackagesOf(ci).join() === "libpq-dev,pkg-config" && vs.systemPackagesOf(vp.ciSetup(trees({ ...BASE, Dockerfile: "RUN apt-get install -y curl\n" }, srcOnly).baseDir)).length === 0, JSON.stringify(vs.systemPackagesOf(ci)));
+  const net = "loki-vpr-net-0123456789abcdef";
+  let starts = 0;
+  const stops: string[] = [];
+  const services = { start: () => { starts++; return { network: net, ids: ["i1"], started: ["postgres"], failed: [] }; }, stop: (s: { network: string | null; ids: string[] }) => { stops.push(`${s.network} ${s.ids.join()}`); } };
+  const files = { ...BASE, ".github/workflows/ci.yml": yml };
+  const r = run(trees(files, headChange), () => done(0, junit([{ name: "doubles" }])), { services });
+  const notes = r.res.notes.join(" ");
+  expect("V2n services start once, every run joins their network, they are stopped once, and the notes say what started and what did not", starts === 1 && stops.join() === `${net} i1` && r.calls.length > 0 && r.calls.every((c) => c.network === net) && notes.includes("Services started beside the box: postgres (postgres:16@sha256:abc)") && notes.includes("Could not be prepared: system packages libpq-dev, pkg-config") && !notes.includes("Service containers are not started"), JSON.stringify([starts, stops, r.calls, r.res.notes]));
+  stops.length = 0;
+  try { run(trees(files, headChange), () => { throw new Error("boom"); }, { services }); } catch { /* the stop is what is measured */ }
+  expect("V2n2 services are stopped when the sandbox throws", stops.join() === `${net} i1`, JSON.stringify(stops));
+  const fake = join(TMP!, "fake-docker"), log = join(TMP!, "fake-docker.log"), id = "a".repeat(64);
+  writeFileSync(fake, `#!/bin/sh\necho "$@" >> '${log}'\ncase "$1" in create) echo ${id} ;; inspect) echo "true " ;; esac\n`);
+  chmodSync(fake, 0o755);
+  const env = { PATH: process.env["PATH"], LOKI_VPR_DOCKER: fake };
+  const got = vs.startServices(named.specs, env);
+  vs.stopServices(got, env);
+  const argv = readFileSync(log, "utf8").trim().split("\n");
+  expect("V2o the network is internal, no container gets a mount, a port or privilege, and only the recorded id and network are removed", got.started.join() === "postgres" && argv[0] === `network create --internal ${got.network}` && argv.filter((l) => l.startsWith("create ")).every((l) => !/ (-v|-p|--privileged|--volume|--publish|--mount) /.test(l)) && argv.slice(-2).join("\n") === `rm -f -v ${id}\nnetwork rm ${got.network}`, JSON.stringify([got, argv]));
 }
 console.log("VPR-DONE");
