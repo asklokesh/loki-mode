@@ -5,6 +5,19 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.85.2 - The Hub shows each person what they may see, and the last small Hub faults are gone
+
+### Fixed
+- A member of an organisation no longer meets errors on pages that ask for something only the owner of the Hub may read: the page now shows what that person can see.
+- The j and k keys step through the rows of Work and the other lists again, as the keyboard help says.
+- Work done in a folder with no remote shows the name of its folder on Home and on Work, in place of no repository at all.
+- A card that Loki goes on with by itself says so again on a Hub with organisations turned off.
+- Montrics opens in about half the time on a Hub with many runs.
+- A long branch name no longer pushes the pull request checks page sideways on a phone.
+
+### Removed or replaced
+- The inline styles of the security page; it uses the shared parts now.
+
 ## v13.85.1 - A Hub on PostgreSQL works again, the backlog starts again, and seven small Hub fixes
 
 ### Fixed
