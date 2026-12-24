@@ -5,6 +5,29 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.84.0 - The Hub says when a run used something withdrawn, and the proof comment keeps its history
+
+### New
+- **A run that used something withdrawn says so in the Hub:** on a run's page, inside "What it reached and who acted", one quiet line reads "Note: this run used N items that were later withdrawn." It is the sentence `loki status` already prints, and it shows where the run's record is on the Hub's machine. The label of the run does not change.
+- **The proof comment keeps its history:** with proof publishing on (`LOKI_PROOF_ON_PR=1`, off unless you set it), the comment now holds one entry for each head commit. The newest is open; earlier ones are folded and name the commit and the result. Where your workflow uploaded the run's folder, the entry names the pictures and the recording on separate lines with the link.
+- **The agent contract on a runner:** in a source checkout, `bun loki-ts/scripts/conformance.ts --adapter <name> --runner` runs the time bound and canary cases with what a runner's worker is started with, on the stand-in model.
+
+### Fixed
+- A slow publish no longer writes an older proof over the proof of a newer head commit: the head is asked for just before the write.
+
+### Changed: please read
+- `python3 dashboard/audit.py verify|tip|prefix <dir>` is now `python3 autonomy/lib/audit_verify.py verify|tip|prefix <dir>`. It still reads a log an older version wrote. The old path has no forwarding line.
+- The deployment guide lists what must hold before the Hub's one-file store could go. Postgres stays the way to more than one replica.
+
+### Removed or replaced
+- `tools/outcome-router.py`. Nothing called it.
+- The folder `dashboard/` and the Python package of that name. The project list that `loki stop` and `loki projects` use moved to `autonomy/lib/project_registry.py`.
+- The overwrite of the proof comment at every new commit.
+
+### Not in this version
+- `loki trigger` and its server stay: the chart's receiver and the PagerDuty, Linear, Jira and Teams doors have no other home yet.
+- The bash CLI is not ported in full, and other shipped Python stays.
+
 ## v13.83.0 - Agents are named, leave a fuller record, can ask first and can be stopped
 
 ### New
