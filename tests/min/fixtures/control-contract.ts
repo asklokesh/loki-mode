@@ -313,5 +313,38 @@ await leg("NEW-APP the folder of a preview goes when the preview is changed or e
   } finally { if (was === undefined) delete process.env.LOKI_APPS_DIR; else process.env.LOKI_APPS_DIR = was; }
 });
 
+await leg("NEW-APP-REPO a repository only when asked, private, claimed before the tool runs; a failure starts nothing; an origin, a bad name and a stop are refused", async () => {
+  const apps = join(T, "repo-apps"), was = process.env.LOKI_APPS_DIR;
+  process.env.LOKI_APPS_DIR = apps;
+  try {
+    const calls: string[][] = [];
+    let fail = false;
+    const a = mk();
+    const h = new Hono();
+    const spawns: string[] = [];
+    const gh = async (argv: string[]) => {
+      calls.push(argv);
+      eq((a.db.$client.query("select result from actions where kind = 'repo.remote' order by id desc limit 1").get() as { result: string }).result, "intent", "claimed first");
+      if (fail) return { code: 1, stdout: "", stderr: "not logged in" };
+      spawnSync("git", ["remote", "add", "origin", "https://github.com/me/x.git"], { cwd: argv[argv.indexOf("--source") + 1] });
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    mountStart({ app: h, act: h, db: a.db, repoDir: R, peerIsLoopback: auth.peerIsLoopback, local: () => true, startBin: "loki", ghImpl: gh, spawnImpl: async (_argv: string[], cwd: string, onExit: () => void) => { spawns.push(cwd); onExit(); return { pid: 1 }; } });
+    const post = (path: string, body: unknown) => h.fetch(new Request(`http://127.0.0.1${path}`, { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify(body) }), { requestIP: () => ({ address: "127.0.0.1" }) });
+    eq((await post("/v1/start", { target: "one thing", new_app: "plain-app" })).status, 200, "without the tick");
+    eq(calls.length, 0, "no tool call");
+    fail = true;
+    eq((await post("/v1/start", { target: "one thing", new_app: "repo-app", make_repo: true })).status, 409, "a failed tool");
+    eq(spawns.length, 1, "nothing started");
+    fail = false;
+    eq((await post("/v1/start", { target: "one thing", new_app: "repo-app", make_repo: true })).status, 200, "the folder is used again");
+    eq(calls[1], ["repo", "create", "repo-app", "--private", "--source", join(apps, "repo-app"), "--remote", "origin", "--push"], "argv");
+    for (const [name, why] of [["plain-app", "a b"], ["plain-app", "a/b"]]) eq((await post("/v1/repos/remote", { repo: name, name: why })).status, 400, why!);
+    a.db.$client.query("insert into stops (id, kind, target, stopped_at, stopped_by) values ('s', 'all', '', '2026-01-01', 'owner')").run();
+    eq((await post("/v1/repos/remote", { repo: "plain-app", name: "plain-app" })).status, 409, "a stop");
+    eq(calls.length, 2, "no tool call for a refusal");
+  } finally { if (was === undefined) delete process.env.LOKI_APPS_DIR; else process.env.LOKI_APPS_DIR = was; }
+});
+
 for (const l of out) console.log(l);
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

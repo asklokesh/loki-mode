@@ -79,6 +79,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [choice, setChoice] = useState<RunChoice>(NO_CHOICE);
   const [budget, setBudget] = useState("");
   const [split, setSplit] = useState(false);
+  const [makeRepo, setMakeRepo] = useState(false); // a new app gets a private repository before it is built
   const [waits, setWaits] = useState<string | null>(null); // the Hub said which runner this start waits for
   const [tries, setTries] = useState("1"); // more than one: the same choice again when the first try does not pass every check, and checks choose
   const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts
@@ -115,8 +116,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const several = tries !== "1" && !goal && !split && !wide;
   const triesCost = several ? `Up to ${tries} tries, so up to ${tries} times the cost of one, plus a short review when two tie. ${dollarText(budget) ? "The cost you set holds for all tries together." : "No cost limit is set."}` : null;
   const options = () => ({ ...choiceOptions(choice), ...(dollarText(budget) ? { budget: dollarText(budget) } : {}), ...(goal ? { program: true, ...(onRunners ? { hub: true } : {}) } : split ? { split: true } : {}), ...(several ? { tries: Number(tries) } : {}) });
-  const body = () => ({ target: read.target, ...(repoValue ? { repo: repoValue } : {}), ...(newApp ? { new_app: appName } : {}), ...options() });
-  const noted = (r: StartAck, kind: Started["kind"]): void => { setWaits(r.waits ?? null); noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo })); };
+  const body = () => ({ target: read.target, ...(repoValue ? { repo: repoValue } : {}), ...(newApp ? { new_app: appName, ...(makeRepo ? { make_repo: true } : {}) } : {}), ...options() });
+  const noted = (r: StartAck, kind: Started["kind"]): void => { setWaits(r.waits ?? (r as StartAck & { repo_say?: string | null }).repo_say ?? null); noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo })); };
   const kindOf = (): Started["kind"] => (goal ? "goal" : asIssue ? "issue" : newApp ? "app" : "idea");
   const fail = (e: unknown): void => setErr(plainRefusal((e as Error).message));
 
@@ -165,7 +166,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   );
   const acts = (
         <div className="lk-acts">
-          {goal || wide || several || caps?.act === false /* the promise is read on the computer of the Hub only */ ? null : <Button disabled={!idle} busy={checking} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</Button>}
+          {goal || wide || several || (newApp && makeRepo) /* the preview makes no repository */ || caps?.act === false /* the promise is read on the computer of the Hub only */ ? null : <Button disabled={!idle} busy={checking} onClick={() => void showPromise()}>{checking ? "Reading what it promises" : "See what it promises and costs first"}</Button>}
           <Button kind="main" type={inFoot ? "button" : "submit"} onClick={inFoot ? () => void submit() : undefined} busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : wide ? "Find the repositories" : goal ? "Start the goal" : "Start"}</Button>
         </div>
   );
@@ -182,6 +183,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       <div className="lk-sect">
         {wide ? null : <Field label="Where">{(p) => <Select id={p.id} label="Where" value={pick} disabled={asIssue && read.own} onChange={setPick} options={[{ value: "", label: "A new app" }, ...list.map((c) => ({ value: c.value, label: c.label === c.value ? c.label : `${c.label} (${c.value})` }))]} />}</Field>}
         {newApp && words && !wide ? <TextField label="Folder name" kind="code" value={app ?? appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" /> : null}
+        {newApp && words && !wide ? <Checkbox label="Make a private repository for it" checked={makeRepo} onChange={setMakeRepo} /> : null}
+        {newApp && words && !wide ? <p className="lk-help">Loki makes a private repository named {appName} under the login of this computer and pushes the first commit there. The app is built as a pull request you can merge. Without it the app stays in a folder on this computer.</p> : null}
         <Checkbox label="Work on it in parts (a long goal)" checked={goal} onChange={(v) => { setGoal(v); if (v) setWide(false); else setOnRunners(false); }} />
         <p className="lk-help" id={`${ids}-goal`}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</p>
         {goal ? <Checkbox label="Run the parts on runners" checked={onRunners} onChange={setOnRunners} /> : null}
