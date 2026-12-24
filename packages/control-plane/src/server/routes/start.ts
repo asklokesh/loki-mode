@@ -305,7 +305,7 @@ export function mount(ctx: RouteCtx): void {
     if (plan.argv[1] === "workspace") return c.json({ error: "Check first is not available for workspace runs" }, 400);
     if (plan.newApp) { const made = await makeAppFolder(plan.cwd); if (!made.ok) return c.json({ error: made.error }, 409); }
     const goal = plan.argv.at(-1) === "--program"; // the CLI's dry run has no goal preview and refuses the flag: the other options are checked, and the answer says so
-    const r = await (ctx.checkImpl ?? runCheck)([...(goal ? plan.argv.slice(0, -1) : plan.argv), "--dry-run"], plan.cwd, plan.env);
+    const r = await (ctx.checkImpl ?? runCheck)([...(goal ? plan.argv.slice(0, -1).filter((a) => a !== "--hub") : plan.argv), "--dry-run"], plan.cwd, plan.env);
     audit(db, { kind: "run.check", target, result: r.exit === 0 ? "ok" : "failed", detail: `exit ${r.exit}` });
     return c.json({ ok: r.exit === 0, exit: r.exit, output: goal ? `${r.output}\nA long goal has no preview: Loki plans its parts after you start it. Only the options above were checked.` : r.output });
   });

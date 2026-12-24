@@ -619,6 +619,17 @@ await leg("B3 work: grouping and the repo filter match Owner/Name and owner/name
   t.close();
 });
 
+await leg("PARTS ON RUNNERS: a long goal started with hub carries --hub before --program, hub without a long goal is refused, and a goal without it has no --hub", async () => {
+  // Red when runFlags puts --hub after --program, when the check of hub without program is removed, or when the b.hub === true condition is dropped.
+  const go = (extra: Record<string, unknown>) => sp.planStart({ target: "add an export", repo: userCo, ...extra }, [userCo], BIN);
+  const on = go({ program: true, hub: true }), off = go({ program: true });
+  ok(on.ok && off.ok, `planStart refused ${JSON.stringify([on, off])}`);
+  eq([on.argv.includes("--hub"), on.argv.at(-1)], [true, "--program"], "--hub is there and --program stays last");
+  eq([off.argv.includes("--hub"), off.argv.at(-1)], [false, "--program"], "no --hub unless asked for");
+  eq(go({ hub: true }), { ok: false, error: "Runners for the parts go with a long goal: tick the long goal too." }, "hub alone");
+  eq(go({ program: true, hub: "yes" }), { ok: false, error: "hub must be true or false" }, "not a boolean");
+});
+
 await leg("B3 cap (F1): a several-issue start's --max-cost reaches the engine's own cap reader as the total, in whole cents; one issue keeps its own cap", async () => {
   const bc = await import(join(ROOT, "loki-ts/src/e10ext/budget_cap.ts"));
   const capOf = (argv: string[]) => { const k = argv.indexOf("--max-cost"); return k < 0 ? null : argv[k + 1]!; };

@@ -217,6 +217,10 @@ await leg("check: the same plan runs with --dry-run appended and starts nothing"
   eq(checks.length, m + 1, "one check");
   eq(calls.length, n, "no run spawned");
 });
+await leg("check: a long goal with its parts on runners is checked without --program and --hub, which the dry run refuses", async () => {
+  eq((await postTo("/v1/start/check", { target: "add an export", repo: ROOT, program: true, hub: true })).status, 200, "status");
+  eq(checks.at(-1)?.argv, ["loki", "start", "--brief", "add an export", "--dry-run"], "argv");
+});
 await leg("check: a bad request is a 400, a workspace run is refused, and nothing runs", async () => {
   const m = checks.length;
   eq((await postTo("/v1/start/check", { target: "acme/api#1", repo: ROOT, roles: { plan: "bad value" } })).status, 400, "bad role");
