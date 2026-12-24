@@ -585,4 +585,13 @@ const dead = lib.flatMap((s) => [...s.matchAll(/^export (?:async )?(?:function|c
 console.log(lib.length > 3 ? dead.join(" ") || "ok" : "page code not read");') > "$T/dead.txt" 2>&1
 [ "$(cat "$T/dead.txt")" = ok ] && ok "every Hub export is named somewhere else" || bad "exported and named nowhere: $(head -c 300 "$T/dead.txt")"
 
+# ---- Every list of work the Hub links to by a word is a list the router knows: any other word is read as the id of one piece of work and the page says it went wrong.
+# Planted defect: write "#work/merged" in packages/control-plane/ui/src/components/Repo.tsx.
+echo "TEST: every link to a list of work names a list"
+(cd "$ROOT" && bun -e '
+const known = new Set([.../WORK_STATES = \[([^\]]*)\]/.exec(await Bun.file("packages/control-plane/ui/src/lib/router.ts").text())[1].matchAll(/"(\w+)"/g)].map((m) => m[1])), bad = []; let n = 0;
+for (const g of ["packages/control-plane/ui/src/**/*.{ts,tsx}", "packages/control-plane/src/**/*.ts", "loki-ts/src/**/*.ts"]) for (const f of new Bun.Glob(g).scanSync(".")) if (!f.includes("/ui/src/dev/")) for (const m of (await Bun.file(f).text()).matchAll(/["`]#work\/([a-z]+)["`?]/g)) { n++; if (!known.has(m[1])) bad.push(`${f} ${m[1]}`); }
+console.log(bad.join(", ") || (known.size > 5 && n > 0 ? "ok" : `read ${known.size} lists and ${n} links`));') > "$T/lists.txt" 2>&1
+[ "$(cat "$T/lists.txt")" = ok ] && ok "every link to a list of work names a list" || bad "a link names no list: $(head -c 300 "$T/lists.txt")"
+
 finish

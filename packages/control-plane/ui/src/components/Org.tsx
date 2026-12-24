@@ -102,7 +102,7 @@ function HeldPart({ m, org, teams, onHold }: { m: Person & { held_to?: Hold | nu
     return "Saved.";
   });
   return (<>
-    <form onSubmit={(e) => {
+    <form className="lk-blocks" onSubmit={(e) => {
       e.preventDefault();
       if (busy) return;
       if (widens) setWiden(true);
