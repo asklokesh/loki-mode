@@ -17,10 +17,14 @@
 // ErrorBoundary {at?, whole?, children}       a whole page that breaks: the error note with Reload and Copy details. It draws again when at (the address) changes.
 //                                             whole: around the app itself, where nothing else is left to work.
 // UnreadableNote                              the Hub's own sentence when it holds records it cannot read; nothing when all read.
+// Bar {w?: "s"|"m"|"l"}       a grey bar where a fact is not read yet.
+// AsOf {at}                    "as of 2 minutes ago" beside a list shown from a kept copy; nothing when the list is live.
+// StillReading {what, on}      after 3 seconds of on: "Still reading the work list". A sentence, never a cut off.
+// Quiet {children, action?}    one muted sentence about the Hub's own state inside the part it concerns.
 // Pure helpers for tests and tables: ageText, exactText, durText, moneyText, countText.
 import { Button, CopyButton } from "./Controls";
 import { useLive, useOnline } from "../lib/touch";
-import { Component, Fragment, useState, type CSSProperties, type ReactNode } from "react";
+import { Component, Fragment, useState, type CSSProperties, type ReactNode, useEffect } from "react";
 import { get } from "../api";
 import { Icon, type IconId, type Tone } from "./Icon";
 
@@ -143,6 +147,27 @@ export function Empty({ icon = "inbox", title, children, action, center = false,
   return <div className={`lk-empty${center ? " lk-center" : ""}`} role="status" data-testid="empty"><Icon id={icon} /><h2>{title}</h2>{children ? <p className="lk-f2">{children}</p> : null}{action}</div>;
 }
 
+export function Bar({ w = "m" }: { w?: "s" | "m" | "l" }) {
+  return <span className={`lk-greybar is-${w}`} aria-hidden />;
+}
+export function AsOf({ at }: { at: number | null }) {
+  if (at === null) return null;
+  const m = Math.floor((Date.now() - at) / 60_000);
+  const [n, unit] = m < 60 ? [m, "minute"] : m < 1440 ? [Math.floor(m / 60), "hour"] : [Math.floor(m / 1440), "day"];
+  return <span className="lk-asof">as of {n < 1 ? "just now" : `${n} ${unit}${n === 1 ? "" : "s"} ago`}</span>;
+}
+export function StillReading({ what, on }: { what: string; on: boolean }) {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!on) { setLate(false); return; }
+    const t = setTimeout(() => setLate(true), 3000);
+    return () => clearTimeout(t);
+  }, [on]);
+  return on && late ? <p className="lk-quiet" role="status">Still reading {what}</p> : null;
+}
+export function Quiet({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  return <p className="lk-quiet">{children} {action}</p>;
+}
 export function Loading({ what, rows = 3, shape = "rows" }: { what: string; rows?: number; shape?: "rows" | "tiles" }) {
   return <div className={`lk-skel${shape === "tiles" ? " lk-tilesk" : ""}`} role="status" aria-live="polite" data-testid="loading"><span className="lk-sr">{what}</span>{Array.from({ length: rows }, (_, i) => <i key={i} />)}</div>;
 }
