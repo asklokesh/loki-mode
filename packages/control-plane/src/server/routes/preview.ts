@@ -16,6 +16,7 @@ import { hubEnv } from "../spawn.ts";
 import { stoppedFor } from "../stopper.ts";
 import { syncWork } from "../work_index.ts";
 import { checkoutOf } from "./assess.ts";
+import { actHere } from "./control.ts";
 import { mayAct } from "./decisions.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
@@ -53,7 +54,7 @@ const startClean = (argv: string[], cwd: string, env: Record<string, string>): P
 });
 
 export function mount(ctx: RouteCtx): void {
-  const { app, act, db } = ctx;
+  const { app, db } = ctx;
   const orgOfCaller = (sqlite: Database): string => {
     const a = currentActor();
     if (a && a.kind !== "owner") return a.orgId;
@@ -84,6 +85,10 @@ export function mount(ctx: RouteCtx): void {
     if (org !== (ownerOrg(db) ?? "")) return bad(c, "A preview runs on this Hub's own machine, for the owner organisation only.", "owner_only", 403);
     return null;
   };
+
+  /** Presses come from any page a person signs in to; what a running preview says of itself comes from this computer only. */
+  const elsewhere = (c: Context): Response | null =>
+    ctx.act === app || ctx.peerIsLoopback(c) ? null : bad(c, "Only the computer that runs this Hub reports a preview.", "loopback_only", 403);
 
   const workOf = (sqlite: Database, org: string, id: string): Work | null => {
     if (!id) return null;
@@ -161,7 +166,7 @@ export function mount(ctx: RouteCtx): void {
 
   app.get("/v1/preview", (c) => (ctx.sqlite ? c.json(view(ctx.sqlite, c.req.query("work") ?? "")) : bad(c, "This Hub cannot keep previews.", "no_store", 503)));
 
-  act.put("/v1/preview", async (c) => {
+  app.put("/v1/preview", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return bad(c, "This Hub cannot keep previews.", "no_store", 503);
     const org = orgOfCaller(sqlite), no = refused(c, sqlite, org);
@@ -206,6 +211,8 @@ export function mount(ctx: RouteCtx): void {
       note("preview.start", repo, org, work, trace, "ok");
       return c.json({ id, say: "The change is starting on the Hub's computer." });
     }
+    const far = elsewhere(c);
+    if (far) return far;
     const held = typeof b?.["id"] === "string" && b["id"] ? sqlite.query("select * from previews where id = ? and org_id = ?").get(b["id"], org) as Preview | null : null;
     if (state === "failed") {
       if (!held || !sees(held.repo)) return bad(c, "No such preview.", "no_preview", 404);
@@ -237,12 +244,14 @@ export function mount(ctx: RouteCtx): void {
     if (stoppedFor(sqlite, { org })) return bad(c, "Everything is stopped, so no preview is added.", "stopped", 409);
     const id = `prv-${randomBytes(8).toString("hex")}`, trace = traceOfAct(null, `preview.up:${id}`);
     note("preview.up", repo, org, work, trace, "intent");
-    sqlite.query("insert into previews (id, org_id, work, repo, address, state, by, at) values (?, ?, ?, ?, ?, 'up', ?, ?)").run(id, org, work, repo, address, actorLabel(), new Date().toISOString());
+    const data = typeof b?.["data"] === "string" ? redactSecrets(b["data"]).slice(0, 300) : null;
+    const commit = typeof b?.["commit"] === "string" && COMMIT.test(b["commit"]) ? b["commit"] : null;
+    sqlite.query("insert into previews (id, org_id, work, repo, address, state, by, at, data, commit_sha) values (?, ?, ?, ?, ?, 'up', ?, ?, ?, ?)").run(id, org, work, repo, address, actorLabel(), new Date().toISOString(), data, commit);
     note("preview.up", repo, org, work, trace, "ok");
     return c.json({ id, say: `The preview of ${repo} is up.` });
   });
 
-  act.put("/v1/preview/points", async (c) => {
+  app.put("/v1/preview/points", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return bad(c, "This Hub cannot keep previews.", "no_store", 503);
     const org = orgOfCaller(sqlite), no = refused(c, sqlite, org);
@@ -266,6 +275,8 @@ export function mount(ctx: RouteCtx): void {
         row = sqlite.query("select * from previews where id = ? and org_id = ?").get(made, org) as Preview;
       }
     } else {
+      const far = elsewhere(c);
+      if (far) return far;
       row = sqlite.query("select * from previews where id = ? and org_id = ?").get(String(b?.["preview_id"] ?? ""), org) as Preview | null;
       if (!row || !sees(row.repo)) return bad(c, "No such preview.", "no_preview", 404);
       if (row.state !== "up") return bad(c, "That preview is down.", "preview_down", 409);
@@ -280,7 +291,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ id, say: work ? "Kept. It becomes work only after a yes." : "Kept. It starts only after a yes on the Hub." });
   });
 
-  act.post("/v1/preview/points/:id/decide", async (c) => {
+  app.post("/v1/preview/points/:id/decide", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return bad(c, "This Hub cannot keep previews.", "no_store", 503);
     if (currentActor()?.kind === "service") return bad(c, "A person decides on a change; an agent cannot.", "person_only", 403);
@@ -319,10 +330,12 @@ export function mount(ctx: RouteCtx): void {
     };
     if (on) {
       const by = personKey(currentActor());
-      const res = await app.request(`http://127.0.0.1/v1/runs/${encodeURIComponent(on.source)}/${encodeURIComponent(on.run)}/retry`, {
+      const asked = JSON.stringify({ note: maskForModel(brief), ...(by === personKey(null) ? {} : { by }) });
+      // The app that spawns takes it, also for a phone's press; a Hub on a server hands it to its own queue route.
+      const res = await actHere(sqlite, "retry", on.source, on.run, asked, by === personKey(null) ? currentActor() : { kind: "owner", label: ctx.owner ?? "owner" }, c.req.url) ?? await app.request(`http://127.0.0.1/v1/runs/${encodeURIComponent(on.source)}/${encodeURIComponent(on.run)}/retry`, {
         method: "POST",
         headers: { "content-type": "application/json", host: "127.0.0.1", ...(ctx.token ? { authorization: `Bearer ${ctx.token}` } : {}) },
-        body: JSON.stringify({ note: maskForModel(brief), ...(by === personKey(null) ? {} : { by }) }),
+        body: asked,
       });
       const got = (await res.json().catch(() => null)) as { error?: string; note_carried?: boolean; note_reason?: string; item?: { id?: unknown } } | null;
       // an item that was already open keeps its own request, so the remark would be lost

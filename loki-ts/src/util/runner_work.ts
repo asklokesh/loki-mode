@@ -189,7 +189,7 @@ function pictureBytes(runDir: string, name: string, sha256: string): Uint8Array<
   } catch { return null; }
 }
 /** What there is to see of a run (before_after/seen.json): its pictures, then the record. True once the Hub has the record, or never will: no record, a
- *  refusal, or a Hub too old to have the route (404). False leaves the run marked for the next pass. */
+ *  refusal, or a Hub too old to have the route (404 to its owner, 403 to a scoped token). False leaves the run marked for the next pass. */
 async function shipSeen(runDir: string, base: string, token: string | undefined, f: typeof fetch): Promise<boolean> {
   type Shot = { path?: unknown; sha256?: unknown } | null;
   type Answer = { before?: { body?: unknown } | null; after?: { body?: unknown } | null };
@@ -205,14 +205,14 @@ async function shipSeen(runDir: string, base: string, token: string | undefined,
     const bytes = pictureBytes(runDir, shot.path, shot.sha256);
     if (!bytes) continue;
     const r = await f(`${base}/${shot.path}`, { method: "PUT", headers: { "content-type": "image/png", "x-loki-sha256": shot.sha256, ...auth }, body: bytes });
-    if (r.status === 404) return true;
+    if (r.status === 404 || r.status === 403) return true;
     if (!r.ok && !REFUSED.includes(r.status)) return false;
   }
   for (const a of Array.isArray(seen.answers) ? seen.answers : []) {
     for (const side of [a?.before, a?.after]) if (typeof side?.body === "string") side.body = redactSecrets(side.body);
   }
   const r = await f(base, { method: "PUT", headers: { "content-type": "application/json", ...auth }, body: JSON.stringify(seen) });
-  return r.ok || r.status === 404 || REFUSED.includes(r.status);
+  return r.ok || r.status === 404 || r.status === 403 || REFUSED.includes(r.status);
 }
 /** Sends what the Hub has not taken yet of every marked run. The run's own live shipping stops with its process, so its last events, and all of them while
  *  the Hub was away, go from here, and after them the run's pictures. Returns the runs still waiting. */

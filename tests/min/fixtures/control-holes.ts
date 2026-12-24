@@ -559,6 +559,11 @@ await leg("one press opens a change once: not with the switch off, for a token o
     eq([(await wanted(OWNER)).status, rows().filter((r) => r.state === "starting").length], [409, 0], "a stop starts nothing");
   } finally { h.stop(); }
 });
+await leg("a preview is the commit itself: no secret, a loopback address, no database on another host, and nothing left after its stop", async () => {
+  const { conformance, localHost } = await import(join(ROOT, "loki-ts/src/ship/preview_host.ts"));
+  const rows = (await conformance(localHost(async () => ({ ok: true, say: "" })))) as { id: number; name: string; result: string; why: string }[];
+  eq([rows.map((r) => r.id).sort(), rows.filter((r) => r.result !== "pass").map((r) => `${r.name}: ${r.why}`)], [[1, 2, 3, 4, 5, 6], []], "every check");
+});
 q.stop();
 console.log(out.join("\n"));
 process.exit(0);
