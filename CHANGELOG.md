@@ -5,6 +5,37 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.53.0 - A refused host and a run that stopped on a limit go on from the Hub
+
+### New
+- **Allow a refused host where you read it:** on a run's page, and on the card of a paused run, each host the run was refused has "Allow". You choose an end and say why. Every run of that repository can then reach that one host, from its next stage on. The same press lets a paused run go on, or starts an ended one again; the button says which.
+- **Who allowed what:** the run's page lists the hosts allowed for the repository, with who allowed each, why and until when, and "Take back". A stage that is running keeps a host until it ends; the next one, or the next round of fixes, does not.
+- **The run's record says it:** beside the hosts of `LOKI_SANDBOX_ALLOW_HOSTS`, the network sentence names each host allowed in the Hub, by whom and until when.
+- **A new cost limit from the card:** a run that stopped on its cost limit has "Start it again with a new limit" in Needs you. You type the amount.
+- **A stronger model from the card:** a run that stopped because no stronger model was allowed has "Start it again with a stronger model". You type the model's name.
+- **A failed model session:** such a run has "Start it again" on its card.
+
+### Changed: please read
+- An allowed host can be sent to and fetched from by every run of that repository until the end you chose, at most 90 days. Only a person who may start work can allow one or take it back; a run, an agent or a service cannot.
+- One host at a time, for one repository. Addresses, wildcards and local names are refused, and so are names that look like production, data, sign-in, payments or access rights. For those, the person who runs the machine still sets `LOKI_SANDBOX_ALLOW_HOSTS`.
+- When the Hub does not answer, a run reaches none of the hosts allowed there.
+- A run that has a Hub asks it before each stage which hosts are allowed. With no Hub nothing changes. An allowance matters only to sessions in containers; other sessions have no such wall.
+- `loki control grants list` also shows the allowed hosts.
+- Starting a run again with a higher limit or a stronger model costs what that run costs. Nothing starts without your press.
+- While everything is stopped, "Start it again" on the computer that runs the Hub starts nothing either, until a person lifts the stop.
+- Who gave an allowance that still stands, and why, is kept until it ends, also when your organisation removes older audit rows.
+- A person held to some repositories sees and takes back only what was allowed for those.
+
+### Replaced
+- The list "Hosts refused" with nothing to press.
+- A command with a blank as the only way on for the three stops above.
+- `LOKI_SANDBOX_ALLOW_HOSTS` as the only way to let a session reach one more host.
+
+### Not in this version
+- Allowing a host from the command line or from chat, or for more than one repository at once.
+- A new time limit from the card.
+- Allowed hosts in sessions that are not part of a run, such as `loki plan`.
+
 ## v13.52.0 - You see the change work before you merge it
 
 ### New
