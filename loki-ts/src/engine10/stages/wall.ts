@@ -137,7 +137,7 @@ export type WallAuthorOutcome = { kind: "done"; result: StageResult } | WallAuth
  *  and intake's exec-spec prefetch (SPEED-EXEC-SPEC-PREFETCH), so both take the same decision on the same inputs. */
 export function wallRoute(ctx: Pick<RunContext, "repoDir" | "externalPatch" | "tests"> & { runDir?: string }, task: string, repoMap: ReturnType<typeof loadRepoMap>, testMap: TestMap | null): { sz: ReturnType<typeof sizeTask>; runners: RunnerName[]; lean: boolean; api: ProjectApi | null; targetRoot: string } {
   const existingTests: TestRef[] = testMap?.tests ?? [];
-  const sz = sizeFor(ctx.runDir, task, repoMap, testMap); // JUDGE INTAKE: the size plan used (sizing.ts effectiveSize)
+  const sz = sizeFor(ctx.runDir, task, repoMap); // JUDGE INTAKE: the size plan used (sizing.ts effectiveSize)
   const scopeDir = wallTargetDir(ctx.repoDir, existingTests), api = loadProjectApi(ctx.repoDir), scopePkg = api?.packageOf(`${relative(ctx.repoDir, scopeDir)}/x`);
   const engineMap = testMap as EngineTestMap | null;
   const firstTest = existingTests[0]?.path;

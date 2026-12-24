@@ -403,9 +403,7 @@ if [ "$_hk_has" = "1" ]; then
     esac
     : "${LOKI_ROUTER:=auto}"
     : "${LOKI_E10_TRIM:=1}"
-    : "${LOKI_E10_SMALL_NO_RUNNER:=1}"
-    : "${LOKI_E10_SMALL_MAX_CHARS:=1200}"
-    export LOKI_ROUTER LOKI_E10_TRIM LOKI_E10_SMALL_NO_RUNNER LOKI_E10_SMALL_MAX_CHARS
+    export LOKI_ROUTER LOKI_E10_TRIM
     _hk_out=()
     for _hk_a in "$@"; do
         [ "$_hk_a" = "--haiku" ] || _hk_out+=("$_hk_a")
@@ -500,7 +498,7 @@ esac
 # The Bun list: names TypeScript answers. memory, rollback and crash have no bash twin.
 _loki_bun_command() {
     case "$1" in
-        version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|improve|completion|completions|__complete|onboard|deploy|workspace|wide|mcp|acp) return 0 ;;
+        version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|practice|improve|completion|completions|__complete|onboard|deploy|workspace|wide|mcp|acp) return 0 ;;
     esac
     return 1
 }
@@ -855,8 +853,8 @@ if [ -f "$REPO_ROOT/autonomy/route.sh" ]; then
         if [ "$R_E10" = "1" ] && [ -n "${R_DEADLINE_S:-}" ]; then export LOKI_RUN_DEADLINE_S="$R_DEADLINE_S"; fi # --max-time
         if [ "$R_E10" = "1" ] && [ -n "${R_VERIFY_MAX_S:-}" ]; then export LOKI_E10_VERIFY_MAX_S="$R_VERIFY_MAX_S"; fi # --verify-max-time
         if [ "$R_E10" = "1" ] && [ "${R_COST:-}" = "lean" ]; then # --cost lean: the --haiku levers; an explicit env value wins
-            : "${LOKI_ROUTER:=auto}"; : "${LOKI_E10_TRIM:=1}"; : "${LOKI_E10_SMALL_NO_RUNNER:=1}"; : "${LOKI_E10_SMALL_MAX_CHARS:=1200}"
-            export LOKI_ROUTER LOKI_E10_TRIM LOKI_E10_SMALL_NO_RUNNER LOKI_E10_SMALL_MAX_CHARS LOKI_COST_PROFILE=lean
+            : "${LOKI_ROUTER:=auto}"; : "${LOKI_E10_TRIM:=1}"
+            export LOKI_ROUTER LOKI_E10_TRIM LOKI_COST_PROFILE=lean
         fi
         if [ "$R_ENGINE" = "verify-pr" ]; then
             set -- verify-pr "${R_PR_ARGS[@]}"

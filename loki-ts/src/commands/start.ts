@@ -154,7 +154,7 @@ export const START_USAGE =
   "  <spec> = a PRD path, an issue ref, or a one-line brief. Every spec runs on the Loki 10\n" +
   "  engine; --workspace and --deploy can be combined: the deploy runs as its own step after the build, with its credentials held back from it.\n" +
   "  --workspace NAME  run the loki.yaml workspace NAME for the brief; --deploy deploys after the run through the gated loki deploy --execute\n" +
-  "  --cost lean|off   opt-in cost profile (also LOKI_COST_PROFILE=lean): sets LOKI_ROUTER=auto, LOKI_E10_TRIM=1, LOKI_E10_SMALL_NO_RUNNER=1 and LOKI_E10_SMALL_MAX_CHARS=1200 unless already set; recorded in .loki/cost-profile.json\n" +
+  "  --cost lean|off   opt-in cost profile (also LOKI_COST_PROFILE=lean): sets LOKI_ROUTER=auto and LOKI_E10_TRIM=1 unless already set; recorded in .loki/cost-profile.json\n" +
   "  --haiku          opt in to Haiku for implement and fix (LOKI_ROUTER=auto and the lean levers). Work that stalls moves to Sonnet, then Opus. Without it the model is the provider default, same as a raw session\n" +
   "  Proof            A change to code is not VERIFIED when its own tests also pass on the old code. Tool logs are trimmed before the next turn; LOKI_E10_TRIM=0 turns that off\n" +
   "  --plan-model M ... --models plan=M,dev=M,test=M,review=M,advisor=M,helper=M,escalate=M\n" +

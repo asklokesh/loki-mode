@@ -37,6 +37,7 @@ import { Explained, noRemarkWhy } from "./Explained";
 import { PreviewPoint } from "./PreviewPoint";
 import { SavePlaybook } from "./Playbooks";
 import { BuiltBy } from "./ModelLevels";
+import { TaskReading } from "./TaskReading";
 import { ToolCalls } from "./ToolDoor";
 
 /** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in Verify and the label is computed from them) and the words for what can check each line. */
@@ -579,6 +580,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const noRemark = noRemarkWhy({ refused: edited && odd ? odd.say : decisions?.no_send_back ?? (fc.ok ? null : fc.why), prState: prRead?.state, rerun });
   const askedTab = (
     <>
+      <TaskReading source={r.source_id} run={r.run_id} reading={d?.reading} />
       <Explained events={events ?? []} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />
       {promiseRows.length > 0 ? <PromiseRows rows={promiseRows} note={promiseNote} />
         : <Empty title={running ? "Nothing is checked yet" : "No promise list was recorded"}>{promiseNone ? `No promise list was written: ${promiseNone}.` : running ? "Checking happens in Verify, near the end." : "This run recorded no lines to prove."}</Empty>}

@@ -336,7 +336,7 @@ out.rules = ["read the whole function", "sibling branches", "fix the issue prefe
   out.stash_rule = [FIXED_RULES.split("\n").includes(line) && line.startsWith("- "), /never .*git stash/i.test(line), line.includes("stopped"), line.includes("git diff") && line.includes("git show HEAD:<file>") && line.includes("temporary copy"), cx.FIXED_RULES_DOC_V139.includes(line), !cx.LEGACY_FIXED_RULES.includes("stash"), ty.issueRules(FIXED_RULES).includes(line) && ty.issueRules(FIXED_RULES).endsWith(ty.ISSUE_FINISH_LINE), FIXED_RULES.endsWith(ty.FINISH_LINE)].map((b) => (b ? "y" : "n")).join(""); }
 // STASH-GUARD end
 // L3 fragment writer: deterministic release-note fragment from the repo's own convention (LOKI_E10_SCAFFOLD).
-const { writeReleaseNoteFragment: wf, summaryNote, taskForbidsReleaseNote, fragmentWriterOn, fragmentNoticeLine } = await import(join(SRC, "project_model/conventions.ts"));
+const { writeReleaseNoteFragment: wf, summaryNote, fragmentWriterOn, fragmentNoticeLine } = await import(join(SRC, "project_model/conventions.ts"));
 const { readFileSync: rf, existsSync: ex, readdirSync: rd } = await import("node:fs");
 const csFiles = (extra: Record<string, string> = {}) => ({ ".changeset/config.json": '{"ignore":["@acme/ignored"]}', ".changeset/old.md": '---\n"@acme/core": patch\n---\n\nOlder fix.\n', "package.json": '{"name":"root","private":true,"workspaces":["packages/*"]}', "packages/core/package.json": '{"name":"@acme/core"}', "packages/core/src/a.ts": "export const a = 1;\n", "packages/priv/package.json": '{"name":"@acme/priv","private":true}', "packages/priv/src/p.ts": "x\n", "packages/ignored/package.json": '{"name":"@acme/ignored"}', "packages/ignored/src/i.ts": "x\n", "fixtures/demo/package.json": '{"name":"demo-fixture"}', "fixtures/demo/d.ts": "x\n", ...extra });
 const TITLE = "Fix wrong total when the invoice has no lines (#12)", SUMMARY = "I read the code.\n\nThe total now returns 0 for an invoice without line items instead of NaN.\n\nLOKI_DONE";
@@ -349,7 +349,7 @@ out.fw_validated = r1.validated;
 const w1q = mk("w1q", csFiles({ ".changeset/old.md": "---\n'@acme/core': patch\n---\n\nOlder fix.\n" })), r1q = wf(w1q, ["packages/core/src/a.ts"], TITLE, "", { tools: false }) as { path?: string };
 out.fw_quote = r1q.path && rf(join(w1q, r1q.path), "utf8").startsWith("---\n'@acme/core': patch") ? "ok" : "bad";
 const skip = (name: string, repo: string, files: string[], task = TITLE, sum = SUMMARY) => { const r = wf(repo, files, task, sum, { tools: false }) as { skipped?: string; path?: string }; return r.skipped ? "skipped" : `wrote:${r.path}`; };
-out.fw_no_task = skip("a", mk("w2", csFiles()), ["packages/core/src/a.ts"], "Fix the total, no changelog needed");
+out.fw_no_task = ((read) => [read("not_wanted"), read("wanted")].map((r) => (r.skipped ? "skipped" : "wrote")).join(","))((value: string) => wf(mk(`w2-${value}`, csFiles()), ["packages/core/src/a.ts"], TITLE, SUMMARY, { tools: false, reading: { changelog: { value, quote: "the changelog" } } } as never) as { skipped?: string });
 out.fw_has_frag = skip("b", mk("w3", csFiles({ ".changeset/mine.md": "---\n'@acme/core': patch\n---\n\nx\n" })), ["packages/core/src/a.ts", ".changeset/mine.md"]);
 out.fw_no_conv = skip("c", mk("w4", { "package.json": '{"name":"p"}', "CHANGELOG.md": "# c", "a.ts": "x" }), ["a.ts"]);
 out.fw_tests_only = skip("d", mk("w5", csFiles({ "packages/core/src/a.test.ts": "x\n" })), ["packages/core/src/a.test.ts"]);
@@ -569,12 +569,11 @@ out.tc_unclear = tw(mk("w19", tcFiles()), "Rework the cache layout for clarity (
 out.tc_dup = tw(mk("w20", tcFiles({ "changes/42.bugfix.rst": "Old.\n" })), "Fix crash when the cache is empty (#42)").skipped ? "skipped" : "wrote";
 out.tc_no_example = tw(mk("w21", { "pyproject.toml": '[tool.towncrier]\ndirectory = "changes"\n', "changes/.gitkeep": "", "pkg/mod.py": "x" }), "Fix crash when the cache is empty (#42)").skipped ? "skipped" : "wrote";
 out.tc_orphan = ((r) => r.path && /\/\+fix-crash-when-the-cache-is\.bugfix\.rst$/.test(r.path) ? "ok" : `bad:${r.path ?? r.skipped}`)(tw(mk("w22", tcFiles({ "changes/+abc.feature.rst": "Added.\n" })), "Fix crash when the cache is empty"));
-// summaryNote and the task veto
+// summaryNote
 out.sn_pick = summaryNote("Done.\n\nI changed the loader.\n\nThe loader now skips unreadable files instead of aborting the whole scan.\n\nLOKI_DONE", "Fix loader crash");
 out.sn_chatter = summaryNote("Running the unit suite passes in every package now.\n\nLet me know if you want more.\n\nLOKI_DONE", "Fix loader crash") === "" ? "empty" : "picked";
 out.sn_restate = summaryNote("Fixed the loader crash when a file is unreadable.", "Fix the loader crash when a file is unreadable") === "" ? "empty" : "picked";
 out.sn_table = summaryNote("| a | b |\n| - | - |\n\n```\ncode here is long enough to count as text\n```\n", "Fix x") === "" ? "empty" : "picked";
-out.veto = [taskForbidsReleaseNote("Fix x, no changelog entry"), taskForbidsReleaseNote("skip the changeset"), taskForbidsReleaseNote("do not add a news fragment"), taskForbidsReleaseNote("Update the changelog generator to sort entries"), taskForbidsReleaseNote("Fix the release notes page")].join(",");
 { const { resultBody } = await import(join(SRC, "engine10/stages/pr.ts")), { runResultOf } = await import(join(SRC, "engine10/hold_labels.ts")), L = fragmentNoticeLine(".changeset/x.md");
   const body = (outputs: Record<string, Record<string, unknown>>) => resultBody({ runId: "r", verdict: "VERIFIED", result: runResultOf({ runId: "r", events: [], receipt: null }), receipt: null, outputs, rest: [], assumed: "", lead: "", links: "", evidence: "", notes: [], sha: null, signed: null, route: null, template: null, marker: null } as never);
   out.pr_line = [body({ implement: { scaffold: { path: ".changeset/x.md", kind: "changeset" } } }).includes(`- ${L}`), body({ implement: {} }).includes("Loki added")].join(","); }
@@ -753,7 +752,7 @@ eqv fw_internal "skipped,skipped,skipped,skipped,skipped,skipped,skipped,skipped
 eqv fw_internal_ok "www" "FW: fix, feat and perf titles still write"
 eqv fw_strip ok "FW: a conventional prefix is dropped from the body and still decides the bump (feat -> minor)"
 eqv fw_keep_prefix ok "FW: a conventional prefix is kept when the repo's own newest fragment carries one"
-eqv fw_no_task skipped "FW veto: the task says no changelog, nothing is written"
+eqv fw_no_task "skipped,wrote" "FW veto: the reading says no changelog line is wanted, nothing is written; wanted, one is"
 eqv fw_has_frag skipped "FW: the diff already carries a fragment, nothing is written"
 eqv fw_no_conv skipped "FW: a repo with only CHANGELOG.md has no convention, nothing is written"
 eqv fw_tests_only skipped "FW: a test-only change writes nothing"
@@ -853,7 +852,6 @@ eqv sn_pick "The loader now skips unreadable files instead of aborting the whole
 eqv sn_chatter empty "FW summary: test-status and sign-off chatter yields nothing"
 eqv sn_restate empty "FW summary: a sentence that restates the title yields nothing"
 eqv sn_table empty "FW summary: tables and code fences yield nothing"
-eqv veto "true,true,true,false,false" "FW veto: no/skip/do-not phrasings forbid, a task about changelogs or release notes does not"
 eqv pr_line "true,false" "FW notice: the PR body carries the added-fragment line only when the writer wrote one"
 eqv knob "true,true,false" "FW knob: the writer is on by default and LOKI_E10_SCAFFOLD=0 opts out"
 case "$(get fw_real_cs)" in offline) ok "FW real changeset: skipped (registry unreachable)";; ok) ok "FW real changeset: the repo's own changeset status accepts the written fragment";; *) bad "FW real changeset: $(get fw_real_cs)";; esac

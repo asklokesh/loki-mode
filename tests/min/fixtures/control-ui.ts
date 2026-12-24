@@ -3094,5 +3094,17 @@ await leg("seal: only a proven piece is the heavy closed ring; tested is light, 
   ok0([null, "VERIFIED_", "nonsense"].every((l) => word(l).includes("<b>No record</b>") && !word(l).includes("9/10")), "a word that is no label");
 });
 
+await leg("practice on past work stands on the About tab of a repository on a code host, not of a folder, and offers no start before its first answer", async () => {
+  const ui = join(ROOT, "packages/control-plane/ui/src");
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+  const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  const { RepoView } = await import(join(ui, "components/Repo.tsx"));
+  const about = (name: string, folder: boolean): string => renderToStaticMarkup(createElement(RepoView, { name, tab: "about", folder, d: { work: [], workErr: null, know: null, knowErr: "none" }, onShowWork: () => {}, issues: null }));
+  const page = about("acme/api", false);
+  if (!page.includes("Practice on past work")) throw new Error("the section is not on About");
+  if (/<button[^>]*>Start/.test(page)) throw new Error("a start before the first press");
+  if (about("notes", true).includes("Practice on past work")) throw new Error("a folder offers practice");
+});
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

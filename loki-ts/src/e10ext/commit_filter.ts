@@ -10,6 +10,7 @@ import { recoverRunWork } from "../util/base_guard.ts";
 /** WORK-RECOVERY: before a run-end commit (backstop or WIP), the run's own set-aside work returns to the tree and the checkout to the run branch (util/base_guard.ts). */
 const rescueRunWork = (repoDir: string, runId: string): void => { if (/^e10-[A-Za-z0-9-]+$/.test(runId)) recoverRunWork({ repoDir, runDir: join(repoDir, ".loki", "runs", runId), branch: `loki/${runId}`, where: "run-end", moveBranch: true }); };
 import { escapeRegex } from "../util/regex_escape.ts";
+import type { TaskReading } from "../util/intent_card.ts";
 
 export const WALL_FILE = /(^|\/)loki_wall_[^/]*$/; // a Wall test file: the commit stage never publishes it
 export type Staged = { st: string; f: string };
@@ -156,9 +157,10 @@ export function formattingOnly(f: string, base: string, head: string): boolean {
 }
 const SUPPRESS = /\s*(?:#\s*(?:noqa\b[^\n]*|type:\s*ignore\b[^\n]*|pylint:\s*disable[^\n]*|rubocop:disable[^\n]*)|\/\/\s*(?:eslint-disable[^\n]*|@ts-(?:ignore|expect-error|nocheck)[^\n]*|nolint\b[^\n]*|NOLINT[^\n]*)|\/\*\s*eslint-disable[^*]*\*\/|#\[allow\([^)]*\)\]|@SuppressWarnings\([^)]*\))/g;
 export const suppressionOnly = (base: string, head: string): boolean => base !== head && base.replace(SUPPRESS, "").replace(/[ \t]+$/gm, "").replace(/\n{2,}/g, "\n") === head.replace(SUPPRESS, "").replace(/[ \t]+$/gm, "").replace(/\n{2,}/g, "\n");
-export function needDrops(staged: Staged[], task: string, read: (f: string) => { base: string | null; head: string | null }, scopeOutside: string[] | null, env: NodeJS.ProcessEnv = process.env): { st: string; f: string; why: string }[] {
+export function needDrops(staged: Staged[], task: string, read: (f: string) => { base: string | null; head: string | null }, scopeOutside: string[] | null, env: NodeJS.ProcessEnv = process.env, reading?: TaskReading): { st: string; f: string; why: string }[] {
   if (!diffNeedOn(env)) return [];
-  const asksFormat = /\b(?:format(?:ting|ter)?|re-?format|prettier|black|ruff format|gofmt|rustfmt|whitespace|indent(?:ation)?)\b/i.test(task), asksLint = /\b(?:lint(?:er|ing)?|noqa|eslint|suppress(?:ion)?|warnings?|type:\s*ignore|ts-ignore)\b/i.test(task);
+  const asksFormat = reading?.formatting?.value === true;
+  const asksLint = reading?.lint?.value === true;
   const out: { st: string; f: string; why: string }[] = [];
   for (const { st, f } of staged) {
     if (st !== "M" || f.startsWith(".loki/") || f.startsWith(".loki-knowledge/") || task.includes(f) || task.includes(basename(f))) continue; // KNOWLEDGE: a fact file is data, never a formatting or suppression change

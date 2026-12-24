@@ -89,6 +89,11 @@ res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr.
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
 grep -qx 'VPR-DONE' <<< "$res" || { bad "the verify-pr fixture did not finish"; tail -15 <<< "$res" | sed 's/^/    | /'; }
 
+# ---- practice on past work (loki-ts/src/commands/practice.ts, fake deps: no docker, no gh, no model) ----
+res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/practice.ts" "$ROOT" "$T/fx-practice" 2>&1)"
+while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
+grep -qx 'PRACTICE-DONE' <<< "$res" || { bad "the practice fixture did not finish"; tail -15 <<< "$res" | sed 's/^/    | /'; }
+
 # ---- sandbox ----
 SB="$ROOT/scripts/verify-pr-sandbox.sh"
 mkdir -p "$T/repo" "$T/deps" "$T/out"; echo hi > "$T/repo/a.txt"

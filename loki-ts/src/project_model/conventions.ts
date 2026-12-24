@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { escapeRegex } from "../util/regex_escape.ts";
+import type { TaskReading } from "../util/intent_card.ts";
 import { isGeneratedSource } from "../util/check_result.ts";
 import { isVendoredOrGenerated } from "./linguist.ts";
 
@@ -272,9 +273,6 @@ export function releaseNoteBrief(repoDir: string, files: string[] = []): string 
 }
 
 // ---- release-note fragment writer (LOKI_E10_SCAFFOLD): the deterministic half of the L3 convention line. No model call. ----
-/** The task itself says not to touch release notes ("no changelog", "skip the changeset", "do not add a news fragment"). */
-export const taskForbidsReleaseNote = (task: string): boolean =>
-  /\b(?:no|without|skip|omit|leave\s+out|don'?t\s+(?:add|write|create|touch|update|need)|do\s+not\s+(?:add|write|create|touch|update|need))\b[^.\n]{0,40}\b(?:change\s?logs?|changesets?|release[\s-]+notes?|news\s?fragments?|fragments?)\b/i.test(task);
 const FRAGMENT_CODE = /\.(ts|tsx|js|jsx|mjs|cjs|go|py|rs|java|kt|rb|php|cs|swift|scala|c|cc|cpp|h|hpp)$/;
 const clean = (t: string): string => t.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
 /** The first meaningful task line as a release-note lead: heading marks, a "Title:" label, a "(#12)" or "(#12 s2)" ref and a trailing period dropped. */
@@ -428,13 +426,13 @@ export function runCode(repoDir: string, files: string[], ref = "HEAD"): string[
 /** Writes the release-note fragment the repo's own convention asks for, when the run's diff has none. `files` are the repo-relative paths the run changed
  *  (changedFiles); `summary` is the tail of the implement session's final message. Writes only for a convention this function can follow exactly
  *  (changesets, towncrier) and only from a real example or config; every other case returns the reason it did not. A fragment the repo's own tool rejects is removed again. */
-export function writeReleaseNoteFragment(repoDir: string, files: string[], task: string, summary = "", opts: { tools?: boolean; base?: string } = {}): FragmentOutcome {
+export function writeReleaseNoteFragment(repoDir: string, files: string[], task: string, summary = "", opts: { tools?: boolean; base?: string; reading?: TaskReading } = {}): FragmentOutcome {
   const conv = releaseNoteConvention(repoDir);
   if (!conv) return { skipped: NO_CONVENTION };
   const live = files.filter((f) => existsSync(join(repoDir, f)));
   if (live.some((f) => f === conv.dir || (f.startsWith(`${conv.dir}/`) && !/readme|config\.json$|\.toml$/i.test(basename(f))))) return { skipped: ALREADY_CARRIES }; // a changelog-file entry counts too
   if (conv.kind !== "changeset" && conv.kind !== "towncrier") return { skipped: `the ${conv.kind} convention is not written automatically` };
-  if (taskForbidsReleaseNote(task)) return { skipped: "the task says no release note" };
+  if (opts.reading?.changelog?.value === "not_wanted") return { skipped: "the task says no release note" };
   const code = runCode(repoDir, live, opts.base).filter((f) => FRAGMENT_CODE.test(f) && !isTestFile(f) && !f.startsWith(`${conv.dir}/`));
   if (code.length === 0) return { skipped: "no non-test code changed" };
   const example = conv.kind === "towncrier" ? towncrierExample(repoDir, conv.dir) : conv.example;

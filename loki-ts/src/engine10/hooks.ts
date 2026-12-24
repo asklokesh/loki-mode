@@ -1,5 +1,6 @@
 // Typed hook slots filled at startup by the extension layer (registerContrib). Core never imports it; an empty slot means the feature is absent and core falls back to its pre-feature behavior.
 import type { OuterHooks } from "../util/safe_types.ts";
+import type { TaskReading } from "../util/intent_card.ts";
 import type { CostRecords, ReceiptTime, RunContext, StageName } from "./types.ts";
 type Rec = Record<string, unknown>;
 
@@ -10,7 +11,7 @@ export interface Hooks {
   wall?: { snapshotTree(repoDir: string, signal: AbortSignal): Promise<string | null>; changedSinceBase(repoDir: string, baseSha: string): string[] | null; manifests: RegExp };
   sealed?(runDir: string, receipt: { run_id: string; provider: string; model: string; receipt_sha256: string; cost?: { per_model?: Record<string, unknown> } }): void; // after the receipt files are final; failures never reach the seal
   runtimeEvidence?(task: string): Rec | null;
-  scaffold?(repoDir: string, baseSha: string, task: string, summary: string): Rec | null; // zero-model release-note fragment, run once on the implemented tree right before the first verify; null when off or nothing written
+  scaffold?(repoDir: string, baseSha: string, task: string, summary: string, reading?: TaskReading): Rec | null; // zero-model release-note fragment, run once on the implemented tree right before the first verify; null when off or nothing written
   standards?(p: { repoDir: string; runDir: string; baseSha: string; budgetS: number; changed: () => string[]; emit: (type: string, data: Rec) => void }): Promise<void> | null; // D1 standards packs: after the build, right before seal; null (synchronously, nothing awaited) when no pack is configured; reported only (events), never an output, the verdict or the label
 }
 export const hooks: Hooks = {};

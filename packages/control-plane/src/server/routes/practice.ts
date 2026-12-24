@@ -15,10 +15,9 @@ import { mayAct } from "./decisions.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { queueSettings } from "./queue.ts";
 import { sameOrigin } from "./session_control.ts";
+import { mayStartWork, NOT_YOURS, STOPPED } from "./steer.ts";
 import { repoDirsOf } from "./workspace.ts";
 
-const STOPPED = "Everything on this Hub is stopped, so nothing starts until a person lifts the stop.";
-const NOT_YOURS = "You may not start work on this Hub.";
 const RUNNING = "Practice is already running on this repository.";
 const UNKNOWN = "Loki has not seen this repository on this machine.";
 const IDLE = "Nothing is practising here.";
@@ -26,7 +25,6 @@ const NO_PRICE: PracticePrice = { usd: null, minutes: null, runs: 0, basis: "" }
 
 type Rec = Record<string, unknown>;
 const isMachine = (): boolean => { const a = currentActor(); return !!a && (isAgentActor(a) || a.kind === "service"); };
-const mayStart = (): boolean => { const a = currentActor(); return !isMachine() && (!a || a.kind === "owner" || (a.scopes.includes("work:start") && mayAct(a, "retry").ok)); };
 /** A signed-in person held to some repositories sees no other one. */
 const held = (repo: string): boolean => { const a = currentActor(); return !!a && a.kind !== "owner" && !!a.repos && !a.repos.includes(repo.toLowerCase()); };
 const wholeFrom1 = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
@@ -46,7 +44,7 @@ export function registerPractice(ctx: RouteCtx): void {
     return stoppedFor(db.$client, { org }) !== null || queueSettings(db.$client).halted;
   };
   const running = (repo: string, s: PracticeSummary | null): boolean => !!s?.running || inflight.has(`practice:${repo}`);
-  const whyNot = (repo: string, s: PracticeSummary | null): string | null => (running(repo, s) ? RUNNING : !mayStart() ? NOT_YOURS : stopOpen() ? STOPPED : null);
+  const whyNot = (repo: string, s: PracticeSummary | null): string | null => (running(repo, s) ? RUNNING : !mayStartWork() ? NOT_YOURS : stopOpen() ? STOPPED : null);
 
   /** The guard of a press: JSON from this origin, and on a bind without sign-in from this machine only. */
   const opened = async (c: Context): Promise<{ b: Rec } | Response> => {
@@ -86,7 +84,7 @@ export function registerPractice(ctx: RouteCtx): void {
     const dir = dirs[0];
     if (!dir) return no(404, UNKNOWN, "repo_unknown");
     if (dirs.length > 1) return no(409, `${dirs.length} checkouts on this machine are named ${repo}. Start it in the terminal of the one you mean: loki practice ${n}`, "many_checkouts");
-    if (!mayStart()) return no(403, NOT_YOURS, "role_cannot");
+    if (!mayStartWork()) return no(403, NOT_YOURS, "role_cannot");
     if (stopOpen()) return no(409, STOPPED, "stopped");
     if (running(repo, practiceSummary(practiceDir(dir, repo)))) return no(409, RUNNING, "practice_running");
     const usd = practicePrice(dir, n).usd;

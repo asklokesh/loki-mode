@@ -7,7 +7,7 @@ import { routerEnabled } from "../runner/router/flag.ts";
 
 export const COST_PROFILES: Record<string, Record<string, string>> = {
   // LOKI_ROUTER=auto (runner/router/flag.ts): the build starts on Haiku, Opus plans only a hard task (sizing.ts hardReason); an explicit LOKI_ROUTER wins.
-  lean: { LOKI_ROUTER: "auto", LOKI_E10_TRIM: "1", LOKI_E10_SMALL_NO_RUNNER: "1", LOKI_E10_SMALL_MAX_CHARS: "1200" },
+  lean: { LOKI_ROUTER: "auto", LOKI_E10_TRIM: "1" },
   off: {},
 };
 
