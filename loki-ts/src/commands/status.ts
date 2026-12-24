@@ -25,7 +25,8 @@ export function otherFoldersLine(repoDir: string): string | null {
 // not one), so status output is then unchanged. Read only: never opens, stamps or writes the record. Never throws.
 export interface ProgramPartRow { id: string; wave: number; title: string; state: "done" | "running" | "held" | "lost" | "superseded" | "not started"; run_id: string | null; receipt: string | null;
   /** The verdict the part's own receipt holds, when that receipt verifies (partLabel below); never worked out from `state`. null: no receipt, or one that does not verify here. */
-  label: string | null; note: string | null; repo?: string }
+  label: string | null; note: string | null; repo?: string;
+  /** Set on a part that went to a Hub's work queue: the item it became (null until it is sent) and the attempt. */ remote?: { item: string | null; attempt: number } }
 /** Fleet lane 10: one repository of a program of several: where its checkout is, its program branch and tip, how many of its parts are done, the tree its
  *  label was computed on, and its pull request. "." is the home repository (this folder). */
 export interface ProgramRepoRow { name: string; path: string; branch: string | null; tip: string | null; parts_done: number; parts: number; label_on: string | null; pull_request: string | null; draft: boolean | null }
@@ -36,6 +37,7 @@ export interface ProgramStatus {
   counts: Record<ProgramPartRow["state"], number>; parts: ProgramPartRow[];
   /** lines: every goal line in the record's order, whole, with the part and receipt that proved it or the reason it was dropped. */
   acceptance: { proven: number; total: number; open: number; dropped: { id: string; text: string; reason: string | null }[]; lines: Pick<import("../plan/record.ts").AcceptanceLine, "id" | "text" | "state" | "proven_by" | "reason">[]; /** Checks the parts added for themselves, counted apart from the goal's own lines. Absent when there are none. */ part_checks?: { proven: number; total: number } };
+  /** The Hub whose queue the parts go to, when the goal runs them on runners. */ remote_hub?: string;
   questions: ProgramQuestion[]; answers: number; usd_so_far: number | null; cost_measured: number; cost_runs: number;
   elapsed_s: number | null; opened_by: { host: string; pid: number; this_host: boolean; alive: boolean | null }; next: string;
   /** The record's own words: what the program should be doing (stopped: only `loki start --program` with its goal goes on with it) and why it stopped or is held. `state`
@@ -109,7 +111,7 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       }
       const receipt = x.result?.receipt ?? (got && existsSync(join(got.root, got.run, "receipt.json")) ? relative(repoDir, join(got.root, got.run, "receipt.json")) : null);
       const run_id = x.run_id ?? got?.run ?? null;
-      rows.push({ id: x.id, wave: w.n, title: x.title.replace(/\s+/g, " ").slice(0, 100), state, run_id, receipt, label: await partLabel(repoDir, receipt, run_id), note: x.note, ...(x.repo ? { repo: x.repo } : {}) });
+      rows.push({ id: x.id, wave: w.n, title: x.title.replace(/\s+/g, " ").slice(0, 100), state, run_id, receipt, label: await partLabel(repoDir, receipt, run_id), note: x.note, ...(x.repo ? { repo: x.repo } : {}), ...(x.remote ? { remote: { item: x.remote.item, attempt: x.remote.attempt } } : {}) });
     }
     const counts = { done: 0, running: 0, held: 0, lost: 0, superseded: 0, "not started": 0 } as ProgramStatus["counts"];
     for (const r of rows) counts[r.state]++;
@@ -135,7 +137,7 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       : state === "unknown" ? `It was opened on host ${ob.host}; check it there, or run loki start here to continue it on this machine.`
       : "Run loki start here: it continues the program.";
     const lg = await import("../plan/ledger.ts"), ledger = lg.goalLedger(repoDir, rec, lg.judgedCosts(p.path), nowMs);
-    const status: ProgramStatus = { program_id: id, goal: rec.goal, record: relative(repoDir, p.path), wave: rec.waves.length, state, waiting_for, counts, parts: rows, acceptance: { proven, total: acc.length, open, dropped, lines: goalLines, ...(acc !== all && checks.length ? { part_checks: { proven: checks.filter((l) => l.state === "proven").length, total: checks.length } } : {}) }, questions, answers: answers.length,
+    const status: ProgramStatus = { program_id: id, goal: rec.goal, record: relative(repoDir, p.path), wave: rec.waves.length, state, waiting_for, counts, parts: rows, acceptance: { proven, total: acc.length, open, dropped, lines: goalLines, ...(acc !== all && checks.length ? { part_checks: { proven: checks.filter((l) => l.state === "proven").length, total: checks.length } } : {}) }, questions, answers: answers.length, ...(rec.remote?.hub ? { remote_hub: rec.remote.hub } : {}),
       usd_so_far: measured ? usd : null, cost_measured: measured, cost_runs: costRuns, elapsed_s: elapsed, opened_by: { host: ob.host, pid: ob.pid, this_host: here, alive }, ledger, next, wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null,
       pull_request: rec.publish?.url ? { url: rec.publish.url, draft: rec.publish.draft !== false } : null }; // not recorded as ready: a draft, as programPublish reads it
     if (rec.repos && Object.keys(rec.repos).length) { // fleet lane 10: each repository's own state
