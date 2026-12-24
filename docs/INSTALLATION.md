@@ -2,7 +2,7 @@
 
 Loki Mode, by [Autonomi](https://www.autonomi.dev/), turns a spec or an issue into a verified pull request with a receipt you can check. This page covers installing it, a first run, and the options around it.
 
-**Version:** v13.45.0
+**Version:** v13.48.0
 
 **Engine note:** `loki start` is the primary command. `loki start`, `loki "<task>"` and `loki owner/repo#N` all run the Loki 10 engine, whatever the flag order or input form (PRD file, issue ref, task or one-word brief). The previous loop was removed: `--engine legacy` and `LOKI_ENGINE=legacy` are refused with one line. See the [user guide](v10/GUIDE.md) and the [first-hour page](QUICKSTART.md).
 
@@ -235,6 +235,8 @@ The npm install sets them up for you. To install them by hand:
 loki completions install          # detects bash or zsh
 loki completions bash > ~/.loki-completion.bash   # or print the script
 ```
+
+`install` writes the completion file where your shell loads it. It no longer adds a line to your rc file; a line an older version added keeps working.
 
 ---
 

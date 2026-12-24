@@ -482,7 +482,7 @@ jobs:
           cp SKILL.md README.md VERSION CHANGELOG.md release/loki-mode/
           cp LICENSE release/loki-mode/ 2>/dev/null || true
           for d in references autonomy dashboard skills providers \
-                   events templates completions integrations; do
+                   events templates integrations; do
             cp -r "$d" release/loki-mode/
           done
           # Runtime-read files only (the tests/detect-*.sh quality-gate detectors, sandbox verify, queue governor); no test suites.

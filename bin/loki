@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
 #===============================================================================
-# Loki Mode shim
-#
-# Routes commands ported in Phase 2 (bash->Bun migration) to the Bun CLI;
-# everything else falls through to autonomy/loki (bash).
-#
-# Set LOKI_LEGACY_BASH=1 to force bash for every command (rollback flag).
-# See docs/architecture/ADR-001-runtime-migration.md and
-# /Users/lokesh/.claude/plans/polished-waddling-stardust.md.
+# Loki Mode launcher: it finds a bun (on PATH, else the one npm installed under node_modules/@oven) and sends a command to the TypeScript CLI
+# (loki-ts) or to autonomy/loki (bash), whichever answers it. With no working bun a command goes to bash, which says when it needs bun.
+# LOKI_LEGACY_BASH=1 sends a command bash answers to bash; a name on the Bun list (_loki_bun_command) has no second answer and still goes to Bun.
+# Before that it drops another repository's GIT_DIR settings and hands `runner start|listen` their secrets over a descriptor.
 #===============================================================================
 set -euo pipefail
 
@@ -121,50 +117,25 @@ case "${1:-}" in
         ;;
 esac
 
-# LOKI_SDK_LOOP once routed `loki start` to a separate Bun loop; that loop is gone and every start runs
-# the default engine.
 if [ "${1:-}" = "start" ]; then
     case "${LOKI_SDK_LOOP:-}" in
         1|true) echo "loki: LOKI_SDK_LOOP no longer selects a separate loop; the default engine is Loki 10 (engine10)." >&2 ;;
     esac
 fi
 
-# v7.89.0 telemetry TTY fix (council cH_r1): resolve interactivity EXACTLY ONCE
-# here, while this shim still owns the user's real TTY, and export it as an
-# explicit signal. The telemetry gates (telemetry.sh / crash.sh / dashboard
-# telemetry.py) must NOT re-probe `-t` later: the gate is evaluated inside
-# subshells that redirect FDs (the `) </dev/null >/dev/null 2>&1` gate-check
-# subshells below), and the backgrounded emit subshell also detaches its FDs, so
-# a fresh `-t` probe there always sees non-TTY and would auto-off a REAL
-# interactive user (killing on-by-default + the disclosure). Set the var only
-# when a terminal is actually present at this entry point; leave it UNSET
-# otherwise so an isolated unit test that bypasses this entry point falls back to
-# the gate's own `-t` probe (documented precedence in the *_auto_off helpers).
+# Telemetry gates run in subshells with redirected descriptors, so a `-t` probe there always reads non-TTY: ask once here and export the answer.
 if [ -t 1 ] || [ -t 0 ]; then
     export LOKI_TTY_INTERACTIVE=1
 fi
 
-# Resolve which Bun entry to use:
-#   1. LOKI_TS_ENTRY=...   -- explicit override (custom builds, tests)
-#   2. BUN_FROM_SOURCE=1   -- prefer src/cli.ts (used by bench --compare-dist
-#                             and during Phase 3 development before dist ships)
-#   3. dist/loki.js exists -- production path (npm/Docker/Homebrew artifact; built at publish time)
-#   4. src only (git clone) -- builds dist once when loki-ts/node_modules exists, else runs src
-#
-# v7.4.2 fix (BUG-1): BUN_FROM_SOURCE=1 used to hard-fail on npm/Docker/brew
-# installs because src/ is excluded by .npmignore. Now we warn once and fall
-# back to dist if src/cli.ts is missing.
+# The Bun entry: LOKI_TS_ENTRY, else src with BUN_FROM_SOURCE=1, else dist (npm, Docker, Homebrew), else a git clone's src.
 # Bun auto-loads bunfig.toml (preload scripts) and .env from its cwd, and the cwd is the
 # user's repo, which may be hostile. Every Bun entry below passes these flags: no .env, and
 # an empty config (/dev/null) instead of the repo's bunfig.toml. The cwd itself is unchanged,
 # so commands still operate on the user's repo.
 _LOKI_BUN_SAFE=(--no-env-file --config=/dev/null)
 if [ -n "${LOKI_TS_ENTRY:-}" ]; then
-    # v7.5.1 fix B18: validate that the explicit override actually exists.
-    # Pre-v7.5.1 a typo (LOKI_TS_ENTRY=/nonexistent) produced a raw Bun
-    # "Module not found" error with no hint about the env var. Now we warn
-    # to stderr and fall through to the bash CLI so the user can still
-    # invoke commands while they fix the path.
+    # A wrong path is named, not left to Bun's "Module not found"; bash still answers meanwhile.
     if [ ! -f "$LOKI_TS_ENTRY" ]; then
         echo "ERROR: LOKI_TS_ENTRY=$LOKI_TS_ENTRY does not exist; falling through to bash CLI. Unset the variable or fix the path." >&2
         _loki_bash_or_refuse "$@"
@@ -182,20 +153,7 @@ elif [ "${BUN_FROM_SOURCE:-0}" = "1" ] || [ "${BUN_FROM_SOURCE:-}" = "true" ]; t
     fi
 elif [ -f "$REPO_ROOT/loki-ts/dist/loki.js" ]; then
     BUN_CLI="$REPO_ROOT/loki-ts/dist/loki.js"
-    # Stale-dist freshness guard. dist/loki.js is untracked (gitignored in loki-ts/.gitignore)
-    # and built by package.json's prepack, the release Docker build and the brew asset, so on
-    # released channels (npm/Docker/brew) src/cli.ts is absent and this guard is
-    # a no-op -- dist is always current there. On a DEV machine / worktree the
-    # gitignored dist can predate the current dispatcher: e.g. a new shim->Bun
-    # route (`report scorecard`) added in src that the old dist bundle does not know,
-    # which would make the canonical form fail with "Unknown command" while a
-    # deprecated alias the old dist still knows silently works -- the exact
-    # deprecation inversion the report-kpis route exists to prevent. So when src
-    # exists AND any file under loki-ts/src is newer than dist (one early-exit
-    # `find -newer`, portable to bash 3.2 and BSD/GNU; cli.ts alone is not enough
-    # because an edit to any other src file also leaves dist stale), prefer the src
-    # form so dev runs never execute a stale dispatcher. Released channels have no
-    # src, so they keep using dist unchanged.
+    # A git clone's dist is untracked and can be older than the source: when any file under src is newer, run src, never a stale dispatcher.
     if [ -f "$REPO_ROOT/loki-ts/src/cli.ts" ] && [ -n "$(find "$REPO_ROOT/loki-ts/src" -type f -newer "$REPO_ROOT/loki-ts/dist/loki.js" -print -quit 2>/dev/null)" ]; then
         BUN_CLI="$REPO_ROOT/loki-ts/src/cli.ts"
     fi
@@ -234,7 +192,7 @@ fi
 # by the user; skipped under CI, LOKI_NO_COMPLETIONS=1 and non-TTY stdout. Failure
 # is silent and never blocks the command.
 if [ -t 1 ] && [ -z "${CI:-}" ] && [ "${LOKI_NO_COMPLETIONS:-}" != "1" ] \
-   && [ "${1:-}" != "completion" ] && [ "${1:-}" != "__complete" ] \
+   && [ "${1:-}" != "completion" ] && [ "${1:-}" != "completions" ] && [ "${1:-}" != "__complete" ] \
    && [ "$(cat "${HOME}/.loki/completions-version" 2>/dev/null)" != "$(cat "$REPO_ROOT/VERSION" 2>/dev/null)" ] \
    && command -v bun >/dev/null 2>&1; then
     bun "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" completion --auto </dev/null || true
@@ -426,7 +384,6 @@ _loki_trim_default() {
         export LOKI_TRIM_DEFAULTED=1
     fi
 }
-# Same text as loki_trim_banner in autonomy/loki.
 # stderr, so a --json run's stdout stays one JSON document.
 _loki_trim_banner() {
     if [ "${LOKI_TRIM_DEFAULTED:-}" = "1" ]; then
@@ -491,9 +448,15 @@ case "${1:-}" in
         ;;
 esac
 
-# Force-fall-through to bash when the rollback flag is set.
+# The Bun list: names TypeScript answers. memory, rollback and crash have no bash twin.
+_loki_bun_command() {
+    case "$1" in
+        version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|improve|completion|completions|__complete|onboard|deploy|workspace|wide|mcp|acp) return 0 ;;
+    esac
+    return 1
+}
 if [ "${LOKI_LEGACY_BASH:-0}" = "1" ] || [ "${LOKI_LEGACY_BASH:-}" = "true" ]; then
-    _loki_bash_or_refuse "$@"
+    _loki_bun_command "${1:-}" || _loki_bash_or_refuse "$@"
 fi
 
 # Loki 10 bun resolver: bun on PATH, then an npm-installed @oven/bun-* optional
@@ -532,7 +495,6 @@ _loki_role_preview() {
 }
 # FR02: --detach/-d on a Loki 10 run. Re-launches the same engine10 argv in its own session, so closing the terminal
 # sends it no SIGHUP (a foreground run stops on SIGHUP by design, runner/worker_proc.ts). stdin /dev/null, output to a log.
-# Same launcher ladder as autonomy/loki _loki_new_session_exec (a copy, since bin/loki cannot source it).
 _loki_e10_detach() { # $1 = bun, rest = engine10 args with --detach/-d already removed
     local lb="$1" top ldir log pid rc=0 settle i=0
     shift
@@ -632,6 +594,7 @@ _loki_removed_suffix() {
         ctx) printf '%s' 'Use: loki chat' ;;
         voice) printf '%s' 'Use: loki start' ;;
         secure) printf '%s' 'Use: loki doctor' ;;
+        state) printf '%s' 'It read a store that nothing writes; use: loki status' ;;
         council) printf '%s' 'It drove the removed legacy loop; use: loki start "<goal>"' ;;
         compound) printf '%s' 'It drove the removed legacy loop; use: loki start "<goal>"' ;;
         cluster) printf '%s' 'It drove the removed legacy loop; use: loki start "<goal>"' ;;
@@ -927,21 +890,21 @@ case "v10" in
         # checked for them.
         # `plan --spec` drafts the spec with a model session, so it is checked like a run.
         if [ "$_e10" = "1" ]; then
+            _LOKI_BUN_BIN="$(_loki_bun)" # asked once: each ask starts `bun --version`
             case "${1:-}" in
                 keys|export|status|verify)
-                    [ -n "$(_loki_bun)" ] || _loki_no_bun_exit
+                    [ -n "$_LOKI_BUN_BIN" ] || _loki_no_bun_exit
                     ;;
                 *)
                     if ! validate_provider "${LOKI_PROVIDER:-claude}"; then
                         echo "loki: provider ${LOKI_PROVIDER:-} is not supported; use one of: $(loki_supported_providers_joined) (LOKI_PROVIDER)." >&2; exit 2
                     fi
-                    [ -n "$(_loki_bun)" ] || _loki_no_bun_exit
+                    [ -n "$_LOKI_BUN_BIN" ] || _loki_no_bun_exit
                     ;;
             esac
         fi
         if [ "$_e10" = "1" ]; then
-            _lb=$(_loki_bun)
-            [ -n "$_lb" ] || { echo "Error: the Loki 10 engine needs bun. Install bun from https://bun.sh." >&2; exit 1; }
+            _lb="$_LOKI_BUN_BIN"
             # Only a run prints the policy lines, and only with --verbose: the default Loki 10 output is
             # held to 8 lines (D48). keys, export, status, verify and plan --spec are data
             # commands whose output callers parse, so they never print them.
@@ -979,9 +942,21 @@ case "v10" in
         ;;
 esac
 
-# Bun must be installed for the new path; if it isn't, fall through to bash
-# silently rather than fail. This keeps users on systems without Bun working.
-if ! command -v bun &>/dev/null; then
+# The last routes: a bun on PATH as it is, else the bundled one, else bash. `runner start|listen` never takes the bundled one: its secrets are
+# handed over above with a bun on PATH only, and without that step they would stay readable in the process's environment.
+# doctor is what a person runs when bun is broken, so for it a bun on PATH counts only when it starts.
+_LOKI_BUN_BIN="$(command -v bun 2>/dev/null || true)"
+[ "${1:-}" != "doctor" ] || _LOKI_BUN_BIN=""
+if [ -z "$_LOKI_BUN_BIN" ]; then
+    case "${1:-} ${2:-}" in
+        "runner start"|"runner listen")
+            echo "loki: 'loki runner $2' needs a bun on your PATH, so its secrets stay out of the process list. Install bun from https://bun.sh." >&2
+            exit 1
+            ;;
+    esac
+    _LOKI_BUN_BIN="$(_loki_bun)"
+fi
+if [ -z "$_LOKI_BUN_BIN" ]; then
     if [ "${1:-}" = "start" ] && [ "$_LOKI_START_ATTEMPTS" = "1" ]; then
         echo "loki: 'loki start' runs the Loki 10 engine, which needs bun. Install bun from https://bun.sh. The legacy loop is not reachable from start." >&2
         exit 1
@@ -994,33 +969,14 @@ fi
 # loop honored, or a provider engine10 cannot invoke, is refused loudly instead.
 if [ "${1:-}" = "start" ] && [ "$_LOKI_START_ATTEMPTS" = "1" ]; then
     _loki_attempts_refuse "${@:2}"
-    exec bun "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
+    exec "$_LOKI_BUN_BIN" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
 fi
 
-# `doctor --airgap` (egress audit) lives only in bash (_loki_airgap_audit).
-# The Bun doctor rejected the flag, so the default route had no audit at all.
-# Routed here, flag-anywhere, so the committed dist needs no rebuild and bash
-# stays the single implementation; bash main() fires the one cli_command event.
+# `doctor --airgap` (the egress audit, _loki_airgap_audit) lives only in bash. Every other doctor is the Bun one, on the Bun list below.
 if [ "${1:-}" = "doctor" ]; then
     for _doctor_arg in "${@:2}"; do
-        if [ "$_doctor_arg" = "--airgap" ]; then
-            exec "$BASH_CLI" "$@"
-        fi
+        if [ "$_doctor_arg" = "--airgap" ]; then exec "$BASH_CLI" "$@"; fi
     done
-    # FC-DUP: bun is the single doctor. A crashing or missing Bun route must not
-    # leave the user with a stack trace and no verdict, so preflight it here and
-    # fall to bash, whose cmd_doctor prints the minimal diagnostic and exits 1.
-    # Uses the _loki_bun resolver (PATH, then @oven/bun-*), not bare `command -v`.
-    _doctor_bun="$(_loki_bun)"
-    if [ -z "$_doctor_bun" ] || [ -z "${BUN_CLI:-}" ]; then
-        exec "$BASH_CLI" "$@"
-    fi
-    _doctor_t=$(command -v timeout || command -v gtimeout || true)
-    if [ -n "$_doctor_t" ]; then
-        "$_doctor_t" -k 1 5 "$_doctor_bun" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" version >/dev/null 2>&1 || exec "$BASH_CLI" "$@"
-    else
-        "$_doctor_bun" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" version >/dev/null 2>&1 || exec "$BASH_CLI" "$@"
-    fi
 fi
 
 # `report scorecard` is Bun-only; `report` stays bash for every other form. Exactly the first two tokens, so an export file with that name is never hijacked.
@@ -1046,20 +1002,11 @@ if [ "$_bun_two_token" = "1" ]; then
         ( SCRIPT_DIR="$REPO_ROOT/autonomy"; source "$SCRIPT_DIR/telemetry.sh" 2>/dev/null && loki_telemetry "cli_command" "command=$(_loki_known_command "${1:-}")" 2>/dev/null ) >/dev/null 2>&1 </dev/null &
         disown 2>/dev/null || true
     fi
-    exec bun "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
+    exec "$_LOKI_BUN_BIN" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
 fi
 
-# Commands ported in Phase 2 -- route to Bun. Everything else goes to bash.
-# Two-token routes (provider show/list) match on the first token only. memory,
-# rollback and crash have no bash twin: with no bun they say so and exit 1.
-# The Bun dispatcher handles subcommand routing internally.
-case "${1:-}" in
-    version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|improve|completion|__complete|onboard|deploy|workspace|wide|mcp|acp)
-        # v7.5.2: rollback added (wires loki-ts/src/commands/rollback.ts).
-        # v7.5.3: internal added (hidden runtime hooks for Loki's own bash commands).
-        # crash added (Crash Reporting Phase 0: inspect/manually submit local
-        # scrubbed crash reports).
-        #
+# The Bun list goes to Bun; everything else goes to bash.
+if _loki_bun_command "${1:-}"; then
         # v7.8.2: emit the cli_command product-analytics event for Bun-routed
         # commands. The bash CLI fires this from autonomy/loki main(), but the
         # ported commands above bypass main() entirely, so Bun-routed
@@ -1086,9 +1033,6 @@ case "${1:-}" in
             ( SCRIPT_DIR="$REPO_ROOT/autonomy"; source "$SCRIPT_DIR/telemetry.sh" 2>/dev/null && loki_telemetry "cli_command" "command=$(_loki_known_command "${1:-}")" 2>/dev/null ) >/dev/null 2>&1 </dev/null &
             disown 2>/dev/null || true
         fi
-        exec bun "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
-        ;;
-    *)
-        exec "$BASH_CLI" "$@"
-        ;;
-esac
+        exec "$_LOKI_BUN_BIN" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
+fi
+exec "$BASH_CLI" "$@"

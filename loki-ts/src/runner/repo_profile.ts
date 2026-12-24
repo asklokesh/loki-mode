@@ -1315,12 +1315,33 @@ export async function staticPreExisting(tool: StaticTool, prefix: string[], file
   return attributeStatic(tool, head.out, baseOut, 1).preExisting;
 }
 
+/** The seconds `cmd` took on commit `rev` in Loki's own run; null when it was not measured there, did not run to its end or was cut. */
+export function tookS(repoDir: string, rev: string, cmd: string): number | null {
+  const p = loadProfile(repoDir);
+  if (!p || p.revision !== rev) return null;
+  const same = (other: string | null): boolean => !!other && repoRelCmd(repoDir, other) === repoRelCmd(repoDir, cmd);
+  const run = [p.baseline, ...(p.suites ?? [])].find((b) => b.ran && !b.timed_out && b.exit_code !== null && b.exit_code !== 127 && b.duration_s !== null && same(b.command));
+  if (run) return run.duration_s;
+  return p.commands.find((c) => c.validated === true && c.exit_code !== 127 && c.duration_s !== null && same(c.cmd))?.duration_s ?? null;
+}
+/** The one wording of a measured time, "" when there is none. */
+export function tookText(s: number | null | undefined): string {
+  if (s === null || s === undefined || !Number.isFinite(s) || s < 0) return "";
+  const sec = Math.max(1, Math.round(s));
+  return ` (took about ${sec < 60 ? `${sec} s` : `${Math.round(sec / 60)} min`} in Loki's own run)`;
+}
+export function tookField(repoDir: string, rev: string, cmd: string): { took_s?: number } {
+  const s = tookS(repoDir, rev, cmd);
+  return s === null ? {} : { took_s: s };
+}
+
 /** Stable text for the implementer brief: fixed order, no timestamps, so the bytes change only when the profile's content does. */
 export function profileBrief(repoDir: string): string {
   const p = loadProfile(repoDir);
   if (!p || p.commands.length === 0) return "";
-  const lines = (["test", "lint", "typecheck", "build"] as const).flatMap((k) => p.commands.filter((c) => c.kind === k).map((c) => `${k}: ${c.cmd}${c.validated === true ? " (validated on the untouched tree)" : c.validated === false ? " (could not run)" : ""}`));
-  const base = p.baseline.attributable && p.baseline.failing_ids.length ? `Tests already failing before your change (not yours, do not fix): ${p.baseline.failing_ids.slice(0, 20).join("; ")}.` : "";
+  const took = (cmd: string): string => tookText(tookS(repoDir, p.revision, cmd));
+  const lines = (["test", "lint", "typecheck", "build"] as const).flatMap((k) => p.commands.filter((c) => c.kind === k).map((c) => `${k}: ${c.cmd}${c.validated === true ? " (validated on the untouched tree)" : c.validated === false ? " (could not run)" : ""}${took(c.cmd)}`));
+  const base = p.baseline.attributable && p.baseline.failing_ids.length ? `Tests already failing before your change${took(p.baseline.command ?? "")} (not yours, do not fix): ${p.baseline.failing_ids.slice(0, 20).join("; ")}.` : "";
   return ["Repo commands (from the repo's manifests, do not rediscover):", ...lines, ...(base ? [base] : [])].join("\n");
 }
 

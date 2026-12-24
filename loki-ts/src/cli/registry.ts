@@ -155,7 +155,7 @@ const startFlags: FlagSpec[] = [
 export const REGISTRY: readonly CmdSpec[] = [
   // ---- Bun-native (loki-ts dispatcher) ----
   cmd("version", "HIDE", "bun", "Show version", "Bun-native, no legacy dependency", { aliases: ["--version", "-v"] }),
-  cmd("status", "KEEP", "both", "Show the current run, and what the next loki start will do with an interrupted one", "Reads both engines; fold legacy fields into the v10 view", { flags: [json, bool("--badge", "Print the verified deploy badge"), bool("--probe", "Re-probe the last deploy health URL; exit 1 on regression")], example: "loki status --json", evidence: suite("repo-record, on the code after 13.12.1: status in one folder names the live run in another") }),
+  cmd("status", "KEEP", "bun", "Show the current run, and what the next loki start will do with an interrupted one", "Reads both engines; fold legacy fields into the v10 view", { flags: [json, bool("--badge", "Print the verified deploy badge"), bool("--probe", "Re-probe the last deploy health URL; exit 1 on regression")], example: "loki status --json", evidence: suite("repo-record, on the code after 13.12.1: status in one folder names the live run in another") }),
   cmd("stats", "HIDE", "bun", "Run statistics: stages for where the time and dollars went, --outcomes for this repository's runs, --metering for usage per period", "Numbers per run (stats stages: where the time, dollars and tokens of a piece go); what became of changes is report scorecard", { subcommands: [{ ...sub("stages", "Where the time and dollars of the work delivered in the last 30 days went, part by part, with the longest one named", { flags: [bool("--json", "Print the answer as JSON")] }), evidence: codeOnly("not run") }], flags: [json, bool("--outcomes", "Cost per VERIFIED run, first-pass rate, sessions and wall time of this repository's runs"), bool("--metering", "Usage per organisation, team, repository or change, from the Control Plane")] }),
   cmd("doctor", "KEEP", "both", "System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes)", "Core onboarding gate", { flags: [json, bool("--fix", "Apply safe fixes; with --repo, build or refresh the repo profile"), bool("--yes", "With --fix: run the claude install and login without asking"), bool("--airgap", "Air-gapped check"), bool("--repo", "Print the repo profile and readiness score"), bool("--requirements", "Requirements per execution path"), bool("--fetch-agent", "Download the Agent SDK and its binary now (otherwise on first use of the API-key path)"), { ...bool("--cluster", "What this cluster or this machine's container runtime offers a box"), evidence: codeOnly("read from a stand-in cluster only; not run against a real cluster") }, { ...bool("--parts", "List every replaceable part with its mark; with an id and --test, --off or --on, act on that part"), evidence: codeOnly("local stand-ins only; no real system") }, { ...str("--model", "<name or address>", "Say what a model endpoint can do"), evidence: codeOnly("a stand-in endpoint only") }, bool("--test", "With --parts <id>: run the part's checks"), bool("--off", "With --parts <id>: turn the part off"), bool("--on", "With --parts <id>: put the part back"), { ...bool("--yes-stand-in", "With --model: say yes, on this machine, to a stand-in model on that host taking over when the model before it stops"), evidence: codeOnly("shown with stand-in models only") }, { ...str("--name-host", "<system>", "With --repo: say which system this repository's code host runs: gitlab or forgejo"), evidence: codeOnly("checked against local answerers only; no real server") }], example: "loki doctor --json", evidence: suite("cli-entrypoints and repo-record, on the code after 13.12.1: doctor --json is valid JSON; doctor prints the record section") }),
   cmd("provider", "FOLD", "both", "Show, list or set the AI provider", "Provider-agnostic core", { migrate: "loki config set provider NAME",
@@ -193,7 +193,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   }),
   cmd("lessons", "HIDE", "bun", "Review lessons learned from merged PRs: list them, approve one so later runs read it, or write its proposed guidance edit", "R3 approved learning; the same subtree as loki memory lessons", {
     flags: [json], subcommands: [
-      sub("approve", "Approve one lesson so later runs read it (local to this checkout)", { positionals: [{ name: "id", type: "string" }] }),
+      sub("approve", "Approve one lesson so every later run in this repository is told it (on this machine)", { positionals: [{ name: "id", type: "string" }] }),
       sub("apply", "Write the lesson's proposed AGENTS.md line or .loki-checklist.json item into the working tree for you to commit", { positionals: [{ name: "id", type: "string" }] }),
     ], example: "loki lessons approve prl-0123456789ab",
   }),
@@ -271,7 +271,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("ask", "Ask a question", { positionals: [{ name: "question", type: "string" }] }),
     ],
   }),
-  cmd("control", "KEEP", "both", "Dashboard and Control Plane (open, serve, share, service, link, connect, backfill, prune, stop, status, jobs)", "D56 control plane, on by default", {
+  cmd("control", "KEEP", "bun", "Dashboard and Control Plane (open, serve, share, service, link, connect, backfill, prune, stop, status, jobs)", "D56 control plane, on by default", {
     evidence: suite("control-ui, on the code after 13.12.1"),
     subcommands: [
       sub("notify", "Send a test notice through each channel that is set", { positionals: [{ name: "action", type: "enum", values: ["test"] }], flags: [str("--channel", "<name>", "One channel only"), json] }),
@@ -366,7 +366,7 @@ export const REGISTRY: readonly CmdSpec[] = [
     subcommands: [sub("run", "Run the v10 engine"), sub("status", "v10 status"), sub("verify", "v10 verify"), sub("keys", "v10 keys"), sub("dashboard", "v10 dashboard"), sub("modernize", "Move a system in slices proven equal to the old one")],
   }),
   cmd("internal", "HIDE", "bun", "Internal plumbing for the bash CLI", "Hidden plumbing", {}),
-  cmd("completion", "HIDE", "bun", "Generate shell completions", "Hidden plumbing; completions install themselves", { positionals: [{ name: "shell", type: "enum", values: ["bash", "zsh", "fish"] }] }),
+  cmd("completion", "HIDE", "bun", "Generate shell completions", "Hidden plumbing; completions install themselves", { aliases: ["completions"], positionals: [{ name: "shell", type: "enum", values: ["bash", "zsh", "fish", "install"] }] }),
   cmd("__complete", "HIDE", "bun", "Dynamic completion values", "Hidden plumbing for generated completions", { positionals: [{ name: "kind", type: "enum", values: ["providers", "models", "branches", "runs", "issues", "workspaces"] }] }),
 
   // ---- bash-dispatched, modern ----
@@ -471,7 +471,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("magic", "HIDE", "bash", "Magic modules", "Legacy UI generator"),
 
   // ---- legacy-flow entries: no subtree (HIDE, FOLD or REMOVED per docs/CLI-INVENTORY.md) ----
-  cmd("estimate", "FOLD", "bash", "Cost estimate for a PRD", "Estimates the legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
+  cmd("estimate", "FOLD", "bun", "Cost estimate for a PRD", "Estimates the legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
   cmd("plan", "FOLD", "bash", "Dry-run PRD analysis", "Legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
   cmd("grill", "FOLD", "bash", "Spec interrogation", "Legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
   cmd("spec", "FOLD", "bash", "Living-spec drift", "Legacy PRD flow", { migrate: "loki start <PRD> --dry-run" }),
@@ -486,7 +486,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("watch", "REMOVED", "bash", "Rerun on PRD change", "PRD flow", { migrate: "Rerun with: loki start <PRD>" }),
   cmd("watchdog", "REMOVED", "bash", "Legacy run watchdog", "Legacy engine", { migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("cleanup", "REMOVED", "bash", "Kill orphaned processes", "Legacy run.sh orphans", { migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
-  cmd("state", "FOLD", "bash", "Legacy state store", "Legacy engine", { migrate: "loki start \"<goal>\"" }),
+  cmd("state", "REMOVED", "bash", "Legacy state store", "Removed", { migrate: "It read a store that nothing writes; use: loki status" }),
   cmd("agent", "FOLD", "bash", "Legacy agent types", "Legacy engine", { migrate: "loki start \"<goal>\"" }),
   cmd("agents", "HIDE", "bash", "User-configurable child agents (.loki/agents)", "Custom child agents are still read by reviewers"),
   cmd("trigger", "HIDE", "bash", "Event triggers", "Event automation server (FR03 extends it)"),
@@ -546,6 +546,11 @@ const ENTRY_STUB = codeOnly("Unproven with a real workspace. Shown by control-ui
 const hub = (part: string, state: FeatureState, behind: string, evidence: Evidence): FeatureSpec => ({ part, surface: "hub", state, behind, evidence });
 const feat = (part: string, behind: string, evidence: Evidence, state: FeatureState = "live"): FeatureSpec => ({ part, surface: "feature", state, behind, evidence });
 export const FEATURES: readonly FeatureSpec[] = [
+  feat("A note a person agreed to is kept for the repository and said once to every session of a later run", "loki lessons approve; Yes, later runs may read it, in the Hub", codeOnly("unproven: stub legs only, not run yet; no real run has been told a note")),
+  feat("Work a restart of the computer cut off goes on by itself", "the switch Go on after a restart, off until a person turns it on", codeOnly("unproven: stub legs only, not run yet; no computer was restarted")),
+  feat("A run with no time or dollar cap waits while its model provider cannot be reached, then goes on in the same session", "on for the claude provider; a capped run ends as before", codeOnly("unproven: stub legs with a counting clock only, not run yet; no real connection was lost")),
+  feat("The Hub says why a run waits for its provider and when it goes on", "Work, the run's own page, Montrics and Runners in the Hub", codeOnly("unproven: stub legs only, not run yet; no real run has waited under it")),
+  feat("A session is told how long each known command took in Loki's own run on the same commit", "the repository commands and the repo card in the brief", codeOnly("unproven: stub legs only, not run yet; no real session has read a time")),
   feat("A change carried from pull request to live under journeys a person confirmed", "loki journeys; loki deliver on --by NAME", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
   feat("A change across repositories deployed in its order and rolled back in reverse", "loki deploy program <id> --target T --environment E; --rollback", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
   feat("Time to change a line of the plan before the build, without a terminal", "LOKI_PLAN_WAIT; GET and POST /v1/programs/:id/plan; loki answer --text", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
@@ -880,6 +885,12 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("A long goal started from the Hub with its parts on runners", "Run the parts on runners, under the long goal in New work; POST /v1/start hub", codeOnly("typecheck only; no start from the Hub has sent a part to a runner")),
   feat("Talk takes a start without the repository, starts a named issue as the issue, and says a question and the end in the words of chat", "Talk in the Hub; POST /v1/talk", codeOnly("typecheck only; no chat system, no second repository and no sender was called")),
   feat("A proposal knows which repository it is about and says how its work ended", "Proposals in the Hub; GET /v1/proposals", codeOnly("typecheck only; no chat system, no second repository and no sender was called")),
+  feat("A proof step and Loki's own check read the same plain output of a test run, and a failed step whose runner passed every test is marked", "loki start, the proof re-run", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("A proof check that misreads its own test runner is repaired by the session that wrote it", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("A suite's count read from the stream that holds the runner's summary, and a suite that could not be counted kept with its reason", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("Before a person is asked about a test that needs a database or a cache, the base commit's copy is run with the same services", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("The judges of a run read the results of Loki's own checks on the code as it is now, above what a session wrote", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("The same question asked once with its files, and a limit of Loki's own said as a note", "the result block of a run and its pull request; Work in the Hub", codeOnly("guard rows only, not run yet; no real run has shown it")),
 ];
 
 /** The settings a person is supported in setting. Every other LOKI_ name in the code is internal and may change without notice. The page

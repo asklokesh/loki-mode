@@ -7330,4 +7330,33 @@ grep -q '&& cachedRerun(ctx.repoDir, ctx.runDir) ? await worktreeTree' "$IMP" &&
 [ "$(grep -c '} putBack(); ' "$IMP")" = 2 ] && ok "flicker: both undone turns put back the result of the tree that was run twice" || bad "flicker: an undone turn leaves seal to run a flickering proof a third time"
 grep -q 'if (flicker.size && cachedRerun(ctx.repoDir, ctx.runDir)) ctx.emit("proof.kept"' "$IMP" && ok "flicker: a script the prover left as it was is not run a third time" || bad "flicker: an unchanged flickering script is run until it passes"
 
+# BASE WITH SERVICES (verify.ts runOnTree, baseOnServices): a file that needs a variable runs in the base copy on the road its check took. The stand-in road
+# gives the variable. Red when: runOnTree ignores `served`; baseOnServices reads a base pass as anything but a failure, or another base error as "same";
+# `served` is dropped from either runOnTree call of baseTestsOnChange.
+BS="$T/base-served"; mkdir -p "$BS" && printf '{"name":"b","private":true,"type":"module"}\n' > "$BS/package.json" && printf 'import { test } from "node:test";\nimport assert from "node:assert";\ntest("needs", () => assert.ok(process.env.NEEDED));\n' > "$BS/a.test.mjs" && git -C "$BS" init -q && git -C "$BS" add -A . && git -C "$BS" -c user.name=t -c user.email=t@t commit -qm base
+r="$(cd "$ROOT/loki-ts" && BS="$BS" bun -e '
+const v = await import("./src/engine10/stages/verify.ts");
+const repoDir = process.env.BS, baseSha = Bun.spawnSync(["git", "-C", repoDir, "rev-parse", "HEAD"]).stdout.toString().trim();
+const ctx = { repoDir, baseSha, runDir: repoDir + "-run", emit() {}, outputs: () => ({}) }, t = { path: "a.test.mjs", runner: "node:test" }, sig = new AbortController().signal;
+const road = (env) => () => async (c) => { const p = Bun.spawnSync([c.cmd, ...c.args], { cwd: c.cwd, env: { ...process.env, ...env } }); return { status: p.exitCode, output: p.stdout.toString() + p.stderr.toString() }; };
+const run = async (served) => (await v.runOnTree(ctx, sig, { rev: baseSha, tests: [t], deps: "guarded", served }))[0].result;
+const ask = async (env, by = road(env)) => { const c = { name: "node:test:a.test.mjs", result: "not_run", reason: "r" }; return [await v.baseOnServices(ctx, sig, c, t, "w", by), c.result].join(":"); };
+const mute = () => async () => ({ status: 1, output: "Error: it did not load\n" }), off = async () => { process.env.LOKI_E10_TOUCHED_BASE_RED = "0"; const x = await ask({ NEEDED: "" }); delete process.env.LOKI_E10_TOUCHED_BASE_RED; return x; };
+console.log([await run(road({ NEEDED: "1" })), await run(undefined), await ask({ NEEDED: "1" }), await ask({ NEEDED: "" }), await ask({}, mute), await off()].join("|"));
+' 2>&1 | tail -1)"
+[ "$r" = 'pass|fail|fails:fail|same:fail|:not_run|:not_run' ] && ok "base with services: the base copy runs on the road the check took, a base pass fails the check, the same failure reads same, and one with no parsed test, or with the rule off, stays open" || bad "base with services gave: $r"
+[ "$(grep -c 'prepare, served });\|deps: "guarded", served }) ?? ' "$ROOT/loki-ts/src/engine10/stages/verify.ts")" = 2 ] && ok "base with services: both runs of the base commit copy take the served road" || bad "base with services: a run of the base commit copy lost the served road"
+[ "$(grep -c 'servedLikeCheck(ctx.repoDir, ctx.runDir, process.env, signal)' "$ROOT/loki-ts/src/engine10/stages/verify.ts")" = 2 ] && ok "base with services: a stop ends the base copy's run too" || bad "base with services: a run of the base copy does not hear a stop"
+
+# MISREAD (implement.ts): a failed check whose own runner printed all passed goes to the prover, once, never to the builder.
+# Red when: `&& selfSaid(c) === null` leaves steadyChecks (the first field); `&& !handed.has(key)` leaves selfSaidText (the fifth).
+r="$(cd "$ROOT/loki-ts" && env HOME="$T/misread-home" bun -e '
+const m = await import("./src/engine10/stages/implement.ts");
+const said = [{ item: "1", what: "a", ok: false, says_passed: 3 }], plain = [{ item: "1", what: "a", ok: false }], h = new Set(), none = new Map();
+const builder = (c) => m.linesNotShown(m.steadyChecks(c, none), ["the line"]);
+const one = m.selfSaidText(said, none, h), two = m.selfSaidText(said, none, h);
+console.log([builder(said) === "", builder(plain).includes("item 1: the line"), one.includes("- item 1: a"), one.includes("by the exit code"), two === "", m.selfSaidText(plain, none, new Set()) === ""].join("|"));
+' 2>&1 | tail -1)"
+[ "$r" = 'true|true|true|true|true|true' ] && ok "misread check: the builder is not asked about it, the prover is told once, an ordinary failing check goes to the builder as before" || bad "misread check gave: $r"
+
 finish

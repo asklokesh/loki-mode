@@ -103,6 +103,8 @@ export { optionalAsk };
 export const PROOF_SCRIPT = "loki-proof.sh", SETUP_FILE = "loki-setup.sh", SETUP_FIX_FILE = "loki-setup-fix.patch"; // the last two are the names e10ext/repomemory.ts writes into the session's scratch
 const HANDED = [SETUP_FILE, SETUP_FIX_FILE, HOSTILE_ROWS];
 export const PROOF_HELPER = "loki-check.sh", ACCEPTANCE_FILE = "acceptance.txt";
+/** Plain output of a test run: a proof step (loki_cmd) and Loki's own check (runServed) read the same words. */
+const PLAIN_OUT = { FORCE_COLOR: "0", NO_COLOR: "1" } as const;
 /** The check functions the proof script must use. Loki writes this file (the session never edits it) and writes it again, with a random token, into the
  *  directory of its own run: only lines these functions print with that token are counted, so the label is a tally of checks Loki executed, never a reading
  *  of free text. Each check names the acceptance line number it proves. */
@@ -265,9 +267,11 @@ loki_watch() {
 # loki_cmd <item number> "<what is proved>" <command...>
 #   Runs the command. Passes when it exits 0. Use it for a test run, a query plan, a file that must exist, anything that is not one HTTP request.
 #   A command whose inputs were fixed before it ran (test 201 = 201, true, echo ok) is not counted: send the request with loki_http, or run the real command here.
+#   The command runs with NO_COLOR=1 and FORCE_COLOR=0, as Loki's own checks do; a step about colour itself sets them in its own command.
 #   The command runs in its own process group under the hang watch above: one that stopped working is stopped (its group only) and printed as "NOTRUN": it could not run, which is neither a pass nor a failure.
 loki_cmd() {
   local n="$1" what="$2"; shift 2
+  local -x ${Object.entries(PLAIN_OUT).map(([k, v]) => `${k}=${v}`).join(" ")}
   what="\${what//|//}"
   local out rc snip t0 lim="\${LOKI_STEP_MAX_S:-}" of
   local cmdline; cmdline="$(printf '%s ' "$@" | tr '\\n' ' ' | cut -c1-200)"; cmdline="\${cmdline//|/%7C}"  # a pipe in the command is printed as %7C
@@ -371,6 +375,7 @@ export function writeProofKit(dir: string, asks: string[] | null): void {
 }
 /** One check line of a run: the acceptance item it names, what it says it proves (run-specific values removed, see checkKey) and whether it passed. */
 export interface ProofCheck { item: string; what: string; ok: boolean; real?: true /* OWN-PROOF: a passing step that ran repository code (realStep) */; cmd?: string /* that step's command, kept in memory only */; exit?: number; out?: string /* a failed step: its exit code, and its command with the last lines it printed */; printed?: string /* a failed step: the last lines it printed, alone */; kind?: StepKind /* a passing step: what it ran (stepKind) */
+  says_passed?: number /* a failed step: the test file it ran whole exited non-zero though its runner printed this many tests run, all passed; the check still failed */
   more?: string /* a failed step of the run without the change: the last 40 lines it printed, from the result file; in memory only, never saved or sent */ }
 /** A check's description as a key that is the same in two runs of one script: the text before the helper's own result part, lower case, with ids, hashes
  *  and every number replaced (a port, a row id or a duration differs between two runs of the same check). Two checks of one item that then read the same
@@ -417,12 +422,12 @@ export function tallyProof(out: string, token: string, repoDir?: string, fns?: S
 }
 /** The whole command of each helper line, in proofLines order, from the RAN record the helper writes before a loki_cmd result (the printed command is cut at 200
  *  characters). Masked after it is decoded. `cd` names the folder of the repository the step ran in, when it is not the root. */
-function ranCommands(out: string, token: string, repoDir?: string): ({ cmd: string; cd: string } | undefined)[] {
-  const found: ({ cmd: string; cd: string } | undefined)[] = []; let last: { n: string; cmd: string; cd: string } | null = null;
+function ranCommands(out: string, token: string, repoDir?: string): ({ cmd: string; cd: string; line: string } | undefined)[] {
+  const found: ({ cmd: string; cd: string; line: string } | undefined)[] = []; let last: { n: string; cmd: string; cd: string; line: string } | null = null;
   const un = (x: string): string => Buffer.from(x, "base64").toString("utf8"), real = (p: string): string => { try { return realpathSync(p); } catch { return p; } };
   for (const l of out.split("\n")) {
     const r = /^LOKI-PROOF (\S+) RAN (\d{1,3}): \d+ (\S+) (\S+)/.exec(l.trim());
-    if (r && r[1] === token) { const at = repoDir ? relative(real(repoDir), real(un(r[3]!).trim())) : ""; last = { n: r[2]!, cmd: maskCaptured(un(r[4]!).split("\0").slice(0, -1).join(" ")), cd: at && !at.startsWith("..") && !isAbsolute(at) ? `cd ${at} && ` : "" }; continue; }
+    if (r && r[1] === token) { const at = repoDir ? relative(real(repoDir), real(un(r[3]!).trim())) : ""; last = { n: r[2]!, cmd: maskCaptured(un(r[4]!).split("\0").slice(0, -1).join(" ")), cd: at && !at.startsWith("..") && !isAbsolute(at) ? `cd ${at} && ` : "", line: l.trim() }; continue; }
     const m = /^LOKI-PROOF (\S+) (PROVED|FAILED|NOTRUN) (\d{1,3}): /.exec(l.trim()); if (!m || m[1] !== token) continue;
     if (m[2] !== "NOTRUN") found.push(last && last.n === m[3] ? last : undefined);
     last = null;
@@ -584,7 +589,13 @@ function moreLines(out: string, token: string): (string | undefined)[] {
   }
   return found;
 }
-export const proofChecks = (out: string, token: string, repoDir?: string, fns?: ScriptFunctions, opts: { more?: boolean } = {}): ProofCheck[] => { const more = opts.more ? moreLines(out, token) : []; return proofLines(out, token).map((c, i) => ({ item: c.item, what: checkKey(c.text), ok: c.ok, ...(c.ok && repoDir && realStep(c.text, repoDir, fns) ? { real: true as const, cmd: checkCmd(c.text, fns) } : {}), ...(c.ok && repoDir ? { kind: stepKind(c.text, repoDir, fns) } : {}), ...(!c.ok && more[i] !== undefined ? { more: more[i] } : {}), ...(c.ok ? {} : { exit: Number(/ \| exit (\d+)(?: \||$)/.exec(c.text)?.[1] ?? NaN), out: c.text.split(" | cmd: ").slice(1).join(" | cmd: "), printed: (() => { const t = c.text.split(" | cmd: ").slice(1).join(" | cmd: "), i = t.indexOf("| "); return i < 0 ? "" : t.slice(i + 2).trim(); })() }) })); };
+/** For a failed step: what the runner of its one test file printed, when the whole file ran, every test passed, and the step exited non-zero
+ *  with nothing after the test but a reading of its output. A step that also ran or read the product may have failed on the product: the builder hears of it. */
+function saysPassed(line: string | undefined, repoDir: string): { says_passed?: number } {
+  const m = line ? RAN_RECORD.exec(line) : null, f = m && m[2] !== "0" ? ranTestFile(m, repoDir) : null;
+  return f?.whole && !f.other && f.passed > 0 ? { says_passed: f.passed } : {};
+}
+export const proofChecks = (out: string, token: string, repoDir?: string, fns?: ScriptFunctions, opts: { more?: boolean } = {}): ProofCheck[] => { const more = opts.more ? moreLines(out, token) : [], ran = repoDir ? ranCommands(out, token, repoDir) : []; return proofLines(out, token).map((c, i) => ({ ...(!c.ok && repoDir ? saysPassed(ran[i]?.line, repoDir) : {}), item: c.item, what: checkKey(c.text), ok: c.ok, ...(c.ok && repoDir && realStep(c.text, repoDir, fns) ? { real: true as const, cmd: checkCmd(c.text, fns) } : {}), ...(c.ok && repoDir ? { kind: stepKind(c.text, repoDir, fns) } : {}), ...(!c.ok && more[i] !== undefined ? { more: more[i] } : {}), ...(c.ok ? {} : { exit: Number(/ \| exit (\d+)(?: \||$)/.exec(c.text)?.[1] ?? NaN), out: c.text.split(" | cmd: ").slice(1).join(" | cmd: "), printed: (() => { const t = c.text.split(" | cmd: ").slice(1).join(" | cmd: "), i = t.indexOf("| "); return i < 0 ? "" : t.slice(i + 2).trim(); })() }) })); };
 const MAX_SCRIPT_BYTES = 200_000, TAIL_CHARS = 8000;
 /** Seconds Loki gives its own re-run (LOKI_E10_PROOF_RERUN_S overrides). */
 export const proofRerunS = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number(env["LOKI_E10_PROOF_RERUN_S"]); return n > 0 ? n : defaultBudgetsOn(env) ? 600 : Infinity; }; // NO-DEFAULT-BUDGET: no limit unless set (shell.run's silence guard ends a silent proof)
@@ -708,31 +719,33 @@ export interface ProofRerun { /** The reviewer's hostile rows this run was given
  *  token never reads as a secret and a key block cut short cannot swallow the next result line. A RAN line is numbers and base64, left as written: each of its
  *  fields is masked where it is decoded (proofTestRuns). */
 export const maskKept = (s: string, token: string): string => s.split(new RegExp(`(LOKI-PROOF ${token} (?:RAN [^\\n]*)?)`)).map((part, i) => { if (i % 2) return part; const end = /\n*$/.exec(part)![0]; return maskCaptured(part.slice(0, part.length - end.length)) + end; }).join("");
+/** A run's output as text: colour codes taken out first, then the other control characters replaced (a broken escape code would stay readable as "[2m"). */
+const plain = (s: string): string => stripAnsi(s.replace(/\r/g, " ")).replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " ");
 /** One run of a proof script by Loki: a new scratch directory, the helper with a token that exists only in this run, an empty directory as the argument,
  *  the user's own database settings blanked, and the ownership cleanup afterwards. `plan` gets the scratch directory and names the script and where it runs
  *  (null: nothing is run). Null when no scratch directory could be made. Never throws. */
-async function runProofScript(env: NodeJS.ProcessEnv, signal: AbortSignal | undefined, runDir: string, plan: (scratchDir: string) => Promise<{ script: string; cwd: string; extra?: Record<string, string>; limitS?: number; after?: () => void; keepFiles?: true } | null>): Promise<{ ran: boolean; exit: number | null; timedOut: boolean; seconds: number; text: string; results: string; token: string; stopped: number; left: number } | null> {
+async function runProofScript(env: NodeJS.ProcessEnv, signal: AbortSignal | undefined, runDir: string, plan: (scratchDir: string) => Promise<{ script: string; cwd: string; extra?: Record<string, string>; limitS?: number; after?: () => void; keepFiles?: true } | null>): Promise<{ ran: boolean; exit: number | null; timedOut: boolean; seconds: number; text: string; stdout: string; stderr: string; results: string; token: string; stopped: number; left: number } | null> {
   let scratch: ReturnType<typeof createSessionScratch>;
   try { scratch = createSessionScratch(); } catch { return null; }
   const blank: Record<string, string> = {}; for (const k of Object.keys(env)) if (CONNECTION_ENV.test(k)) blank[k] = ""; // the re-run never sees the user's own database settings either
   const token = randomBytes(8).toString("hex"); writeProofKit(scratch.dir, null); // Loki's own copy of the helper and a token that exists only in this run
-  let exit: number | null = null, out = "", ran = false, timedOut = false, seconds = 0, after: (() => void) | undefined, keepFiles = false; const resultLog = join(scratch.dir, "loki-proof-results.log"); // the helper appends every result to the file: a script that sent its checks' output to a log or to /dev/null (one did, and 16 passing checks counted as 0) is still counted
+  let exit: number | null = null, out = "", stdout = "", stderr = "", ran = false, timedOut = false, seconds = 0, after: (() => void) | undefined, keepFiles = false; const resultLog = join(scratch.dir, "loki-proof-results.log"); // the helper appends every result to the file: a script that sent its checks' output to a log or to /dev/null (one did, and 16 passing checks counted as 0) is still counted
   try {
     const p = await plan(scratch.dir); after = p?.after; keepFiles = p?.keepFiles === true;
     if (p) {
       for (const f of HANDED) { try { const su = withheldFile(runDir, f); if (existsSync(su)) copyFileSync(su, join(scratch.dir, f)); } catch { /* a script that needs it says so */ } } // what Loki handed the session (the card's setup, and the setup fix when the setup check found one)
       const emptyDir = join(scratch.dir, "run"); mkdirSync(emptyDir, { mode: 0o700 }); // the script's argument is an EMPTY directory: the scratch itself holds Loki's helper, and a script that checks for emptiness refused it
       const t0 = Date.now(); ran = true;
-      try { const r = await run(withScratchMarker(scratch, ["bash", p.script, emptyDir]), { check: true, cwd: p.cwd, timeoutMs: (p.limitS ?? proofRerunS(env)) * 1000, group: true, hangWatchS: 2 * hangWatchS(env), signal, env: { ...blank, ...cardPathEnv(runDir, env), ...scratchSessionEnv(scratch), ...(p.extra ?? {}), LOKI_PROOF_TOKEN: token, LOKI_PROOF_LOG: resultLog } }); exit = r.exitCode; timedOut = r.timedOut === true; out = `${r.stdout}\n${r.stderr}`; }
+      try { const r = await run(withScratchMarker(scratch, ["bash", p.script, emptyDir]), { check: true, cwd: p.cwd, timeoutMs: (p.limitS ?? proofRerunS(env)) * 1000, group: true, hangWatchS: 2 * hangWatchS(env), signal, env: { ...blank, ...cardPathEnv(runDir, env), ...scratchSessionEnv(scratch), ...(p.extra ?? {}), LOKI_PROOF_TOKEN: token, LOKI_PROOF_LOG: resultLog } }); exit = r.exitCode; timedOut = r.timedOut === true; stdout = r.stdout; stderr = r.stderr; out = `${r.stdout}\n${r.stderr}`; }
       finally { seconds = Math.round((Date.now() - t0) / 1000); } // #713: withScratchMarker hands the script the run's marker, kept by a daemon that leaves the group and drops the nonce
     }
   } catch (e) { out = `Loki's re-run did not complete: ${(e as Error).message}`; }
-  let logged = ""; try { logged = readFileSync(resultLog, "utf8").replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " "); } catch { /* no result file: the output alone is counted */ }
+  let logged = ""; try { logged = plain(readFileSync(resultLog, "utf8")); } catch { /* no result file: the output alone is counted */ }
   if (ran && keepFiles) try { keepRunFiles(join(scratch.dir, "run"), withheldPath(runDir, PROOF_RUN_FILES)); } catch { /* the logs are evidence only */ } // RUN-FILES (#739): before the scratch is removed
   try { after?.(); } catch { /* what the plan could not undo is left to the scratch cleanup */ }
   const clean = cleanupSessionScratch(scratch);
-  const text = maskKept(out.replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " "), token); logged = maskKept(logged, token);
-  return { ran, exit, timedOut, seconds, text, results: proofLines(logged, token).length || notRunLines(logged, token).length ? logged : text, token, stopped: clean.stopped.length, left: clean.left.length };
+  const text = maskKept(plain(out), token); logged = maskKept(logged, token);
+  return { ran, exit, timedOut, seconds, text, stdout: maskKept(plain(stdout), token), stderr: maskKept(plain(stderr), token), results: proofLines(logged, token).length || notRunLines(logged, token).length ? logged : text, token, stopped: clean.stopped.length, left: clean.left.length };
 }
 /** Runs a copy of the kept script once, from the repository root, in a new scratch directory that the same ownership cleanup stops and removes afterwards. The copy
  *  lies there beside the helper, as it did where it was written, and a container is given that directory.
@@ -778,6 +791,8 @@ function proofVars(runDir: string, tree: string, path: string): Record<string, s
   try { const c = JSON.parse(readFileSync(withheldFile(runDir, RERUN_CACHE), "utf8")) as { tree?: string; vars?: Record<string, Record<string, string>> }; return c.tree === tree ? c.vars?.[path] ?? {} : {}; } catch { return {}; }
 }
 
+/** The variables of a record that name a database or a cache. A record verify kept whole (`check`) lists the run's whole environment, so none of its names is one Loki started. */
+export const serviceVars = (r: CheckRecord): string[] => ("check" in r ? [] : r.vars.filter((v) => /DATABASE|POSTGRES|REDIS|^PG|^DB_|_DB_/.test(v)));
 // ---- A TEST FILE'S OWN RESULT ----
 // A test that needs a database skips itself when nobody gives it one, so verify reads "ran 0 tests" for a file the proof ran for real on the same tree. The
 // proof's result for that file is read first, when the proof ran the whole file; with none, Loki starts the services the file asks for, sets the variables the
@@ -794,27 +809,43 @@ export function shellSegments(cmd: string): string[] {
   for (const ch of cmd) { if (q) { cur += ch; if (ch === q) q = ""; } else if (ch === "'" || ch === '"' || ch === "`") { q = ch; cur += ch; } else if (/[\n;|&]/.test(ch)) { segs.push(cur); cur = ""; } else cur += ch; }
   return [...segs, cur];
 }
+/** What may stand after the test in a step that only reads what its runner printed; with READERS. */
+const PASSES_ON = /^(?:echo|printf|tee|sed|awk|cut|tr|sort|uniq|exit|true|false|rm)$/, SHELL_WORD = /^(?:|!|\{|\}|\(|\)|if|then|else|fi|do|done|\d+)$/;
+/** The test file a RAN record ran: null unless the step's command names exactly one test file of the repository and does not only read it. `whole`: it ran
+ *  the whole file. `passed`: the number of tests its runner printed as run with none failed and none left out, else 0. `other`: after the test the step ran
+ *  or read something else than that output, so its exit code can be about the product. */
+function ranTestFile(m: RegExpExecArray, repoDir: string): (ProofTestRun & { whole: boolean; passed: number; other: boolean }) | null {
+  const un = (x: string): string => maskCaptured(Buffer.from(x, "base64").toString("utf8")), bare = (w: string): string => w.replace(/^["']+|["']+$/g, "");
+  let root: string; try { root = realpathSync(repoDir); } catch { return null; }
+  const words = un(m[4]!).split("\0").slice(0, -1), out = un(m[5]!), hits: (ProofTestRun & { whole: boolean })[] = []; let at = un(m[3]!).trim(), exported: Record<string, string> = {}, other = false;
+  for (const seg of SHELLS.test(words[0] ?? "") && words[1] === "-c" ? shellSegments(words[2] ?? "") : [words.join(" ")]) {
+    const set = { ...exported }; let rest = seg.trim().replace(/^(?:env|export)\s+(?:-u\s+\S+\s+)*/, "");
+    for (let v = SET_VAR.exec(rest); v; v = SET_VAR.exec(rest)) { const value = bare(v[2]!); if (!/[$`]/.test(value) && redactSecrets(value) === value) set[v[1]!] = value; rest = rest.slice(v[0].length); }
+    if (/^\s*export\s/.test(seg)) { exported = set; continue; }
+    const w = rest.split(/\s+/).map(bare); if (w[0] === "cd" && w[1]) { at = resolve(at, w[1]); continue; }
+    if (hits.length > 0) {
+      const from = w.findIndex((x) => !SHELL_WORD.test(x)), head = w[from] ?? "", args = w.slice(from + 1).filter(Boolean);
+      const inRepo = (x: string): boolean => { if (!/[./]/.test(x)) return false; try { return !relative(root, realpathSync(resolve(at, x))).startsWith(".."); } catch { return false; } };
+      if (from >= 0 && ((!READERS.test(head) && !PASSES_ON.test(head)) || (/^(?:test|\[)$/.test(head) && args.some((x) => /^-[a-mo-y]$/i.test(x))) || args.some(inRepo))) other = true;
+    }
+    const whole = w.every((x, i) => !x.startsWith("-") || WHOLE_FLAG.test(x) || (x === "-m" && /^(?:pytest|unittest)$/.test(w[i + 1] ?? "")));
+    for (const x of w) { let rel = ""; try { rel = relative(root, realpathSync(resolve(at, x))); } catch { continue; } if (rel && !rel.startsWith("..") && isTestFile(rel) && statSync(join(root, rel)).isFile()) hits.push({ path: rel, cwd: relative(root, realpathSync(at)) || ".", command: seg.replace(/\s*\d?>+\s*$/, "").trim(), n: 0, vars: set, whole }); }
+  }
+  if (hits.length !== 1 || READERS.test(hits[0]!.command.split(/\s+/)[0]!)) return null;
+  const c = classifyCheck({ kind: "test", ok: true, cut: false, missing: false, out, path: hits[0]!.path });
+  return { ...hits[0]!, other, passed: c.result === "pass" && !failedCount(out) && !skipped(out) && !PARTLY_RUN.test(stripAnsi(out)) ? c.n ?? 0 : 0 };
+}
 /** The test files Loki's own run of the proof ran: a step whose command names exactly one test file of the repository. It is the file's result only when the
  *  step ran the whole file, exited 0, and its test runner printed at least one test run, none failed and none left out. */
 export function proofTestRuns(results: string, token: string, repoDir: string): ProofTestRun[] {
-  const un = (x: string): string => maskCaptured(Buffer.from(x, "base64").toString("utf8")), bare = (w: string): string => w.replace(/^["']+|["']+$/g, "");
-  let root: string; try { root = realpathSync(repoDir); } catch { return []; }
   return results.split("\n").flatMap((l) => {
-    const m = /^LOKI-PROOF (\S+) RAN \d{1,3}: (\d+) (\S+) (\S+) ?(\S*)/.exec(l.trim()); if (!m || m[1] !== token) return [];
-    const words = un(m[4]!).split("\0").slice(0, -1), out = un(m[5]!), hits: (ProofTestRun & { whole: boolean })[] = []; let at = un(m[3]!).trim(), exported: Record<string, string> = {};
-    for (const seg of SHELLS.test(words[0] ?? "") && words[1] === "-c" ? shellSegments(words[2] ?? "") : [words.join(" ")]) {
-      const set = { ...exported }; let rest = seg.trim().replace(/^(?:env|export)\s+(?:-u\s+\S+\s+)*/, "");
-      for (let v = SET_VAR.exec(rest); v; v = SET_VAR.exec(rest)) { const value = bare(v[2]!); if (!/[$`]/.test(value) && redactSecrets(value) === value) set[v[1]!] = value; rest = rest.slice(v[0].length); }
-      if (/^\s*export\s/.test(seg)) { exported = set; continue; }
-      const w = rest.split(/\s+/).map(bare); if (w[0] === "cd" && w[1]) { at = resolve(at, w[1]); continue; }
-      const whole = w.every((x, i) => !x.startsWith("-") || WHOLE_FLAG.test(x) || (x === "-m" && /^(?:pytest|unittest)$/.test(w[i + 1] ?? "")));
-      for (const x of w) { let rel = ""; try { rel = relative(root, realpathSync(resolve(at, x))); } catch { continue; } if (rel && !rel.startsWith("..") && isTestFile(rel) && statSync(join(root, rel)).isFile()) hits.push({ path: rel, cwd: relative(root, realpathSync(at)) || ".", command: seg.replace(/\s*\d?>+\s*$/, "").trim(), n: 0, vars: set, whole }); }
-    }
-    if (hits.length !== 1 || READERS.test(hits[0]!.command.split(/\s+/)[0]!)) return [];
-    const { whole, ...one } = hits[0]!, c = classifyCheck({ kind: "test", ok: true, cut: false, missing: false, out, path: one.path });
-    return [{ ...one, n: whole && m[2] === "0" && c.result === "pass" && !failedCount(out) && !skipped(out) && !PARTLY_RUN.test(stripAnsi(out)) ? c.n ?? 0 : 0 }];
+    const m = RAN_RECORD.exec(l.trim()); if (!m || m[1] !== token) return [];
+    const f = ranTestFile(m, repoDir); if (!f) return [];
+    const { whole, passed, other: _other, ...one } = f;
+    return [{ ...one, n: whole && m[2] === "0" ? passed : 0 }];
   });
 }
+const RAN_RECORD = /^LOKI-PROOF (\S+) RAN \d{1,3}: (\d+) (\S+) (\S+) ?(\S*)/;
 const SET_VAR = /^([A-Za-z_]\w*)=('[^']*'|"[^"]*"|[^\s'"]*)(?:\s+|$)/;
 /** The key of a test command: `env -u NAME` takes a name away and sets none. */
 const testKey = (tree: string, command: string, cwd: string): ReturnType<typeof checkRecordKey> => checkRecordKey(tree, command.replace(/^env\s+((?:-u\s+\S+\s+)+)/, "env ").replace(/^env\s+(?![A-Za-z_]\w*=)/, ""), cwd);
@@ -847,17 +878,17 @@ function runServed(runDir: string, need: ReturnType<typeof serviceNames>, given:
   const quote = (x: string): string => `'${x.replace(/'/g, "'\\''")}'`;
   const script = [`. "$LOKI_SCRATCH/${PROOF_HELPER}"`, "trap loki_services_stop EXIT", ...Object.entries(given).map(([n, v]) => `export ${n}=${quote(v)}`), ...(need.postgres.length ? ['loki_pg_start "$1" || exit 97'] : []), ...(need.redis.length ? ['loki_redis_start "$1" || exit 98'] : []),
     ...need.postgres.filter((n) => !/^PG/.test(n)).map((n) => `export ${n}="$DATABASE_URL"`), ...need.redis.filter((n) => !/^REDIS_(HOST|PORT)$/.test(n)).map((n) => `export ${n}="$REDIS_URL"`), [t.cmd, ...t.args].map(quote).join(" ")].join("\n");
-  return runProofScript(env, signal, runDir, async (dir) => { const f = join(dir, "test-with-services.sh"); writeFileSync(f, script, { mode: 0o700 }); return { script: f, cwd: t.cwd, extra: { FORCE_COLOR: "0", NO_COLOR: "1", CI: "1", ...o.extra }, ...(o.limitS ? { limitS: o.limitS } : {}) }; });
+  return runProofScript(env, signal, runDir, async (dir) => { const f = join(dir, "test-with-services.sh"); writeFileSync(f, script, { mode: 0o700 }); return { script: f, cwd: t.cwd, extra: { ...PLAIN_OUT, CI: "1", ...o.extra }, ...(o.limitS ? { limitS: o.limitS } : {}) }; });
 }
 /** How a test file's check got its result on this tree, for a run of the same file in a copy of the base commit (seal.ts failThenPass): with its own new services and
  *  the same variables. Null: the check needed none, so the plain run is the same. A service that does not start gives no exit code, which is no result. */
-export function servedLikeCheck(repoDir: string, runDir: string, env: NodeJS.ProcessEnv = process.env): (path: string) => ServedRun | null {
-  const tree = resultTree(repoDir), ran = tree ? readChecks(runDir).filter((r) => r.tree === tree && r.result === "pass" && r.vars.length > 0) : [];
+export function servedLikeCheck(repoDir: string, runDir: string, env: NodeJS.ProcessEnv = process.env, signal?: AbortSignal): (path: string) => ServedRun | null {
+  const tree = resultTree(repoDir), ran = tree ? readChecks(runDir).filter((r) => r.tree === tree && r.result !== "not_run" && r.vars.length > 0) : [];
   return (path) => {
     if (!ran.some((r) => r.name === path)) return null;
     let src = ""; try { src = readFileSync(join(repoDir, path), "utf8"); } catch { return null; }
     const need = serviceNames(src), given = proofVars(runDir, tree!, path);
-    return async (c) => { const r = await runServed(runDir, need, given, c, env, undefined, { extra: c.env, limitS: Math.max(1, Math.floor(c.ms / 1000)) }); return { status: !r?.ran || r.timedOut || r.exit === 97 || r.exit === 98 ? null : r.exit, output: r?.text ?? "" }; };
+    return async (c) => { const r = await runServed(runDir, need, given, c, env, signal, { extra: c.env, limitS: Math.max(1, Math.floor(c.ms / 1000)) }); return { status: !r?.ran || signal?.aborted || r.timedOut || r.exit === 97 || r.exit === 98 ? null : r.exit, output: r?.text ?? "" }; };
   };
 }
 /** One test file that ran no test by itself: the proof's result for it on this tree, else one run by Loki of the whole file, with the services it asks for and
@@ -872,7 +903,7 @@ export async function testFileResult(repoDir: string, runDir: string, tree: stri
   const r = await withTrackedRestored(repoDir, () => runServed(runDir, need, given, t, env, signal), (p) => noteHarnessRestored(runDir, p), env);
   if (!r?.ran) return { ran: null, why: "" };
   const what = [need.postgres.length ? "PostgreSQL" : "", need.redis.length ? "Redis" : ""].filter(Boolean).join(" and "), down = r.exit === 97 ? "PostgreSQL" : r.exit === 98 ? "Redis" : null;
-  const c = classifyCheck({ kind: "test", ok: r.exit === 0, cut: r.timedOut, missing: false, out: r.text, path: t.path }), result = down || (c.result === "pass" && !c.n) ? "not_run" : c.result, error = [...errorsById(r.text).values()].flat()[0] ?? firstError(r.text);
+  const c = classifyCheck({ kind: "test", ok: r.exit === 0, cut: r.timedOut, missing: false, out: r.text, path: t.path, streams: { stdout: r.stdout, stderr: r.stderr } }), result = down || (c.result === "pass" && !c.n) ? "not_run" : c.result, error = [...errorsById(r.text).values()].flat()[0] ?? firstError(r.text);
   const why = result === "pass" ? "" : down ? `it needs ${down}, which did not start on this machine: ${r.text.trim().split("\n").pop()!.slice(0, 160)}` : `Loki ${what ? `started an empty ${what} for it` : "ran it with what the proof gave it"} (${names.join(", ")}) and it ${result === "fail" ? `failed there: ${error.slice(0, 240) || `exit ${r.exit}`}` : r.timedOut ? "did not end" : `still ran no test${asks ? `: ${asks}` : ""}`}`;
   const rec: CheckRecord = { v: 1, ...checkRecordKey(tree, [t.cmd, ...t.args].join(" "), relative(repoDir, t.cwd) || ".", names), name: t.path, by: "verify", result, n: result === "pass" ? c.n! : null, seconds: r.seconds, ...(why ? { reason: maskOutbound(why) } : {}), at: new Date().toISOString() };
   try { saveCheck(runDir, rec); } catch { /* the result still counts for this reading */ }
@@ -1198,7 +1229,7 @@ async function runOwned(repoDir: string, script: (scratchDir: string) => string,
   const seconds = Math.round((Date.now() - t0) / 1000);
   let logged = ""; try { logged = readFileSync(join(scratch.dir, RESULT_LOG), "utf8"); } catch { /* no result file: the output alone is counted */ }
   const clean = cleanupSessionScratch(scratch);
-  return { exit, out: out.replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " "), logged: logged.replace(/[\x00-\x08\x0b-\x1f\x7f]+/g, " "), seconds, stopped: clean.stopped.length, left: clean.left.length, dir: scratch.dir };
+  return { exit, out: plain(out), logged: plain(logged), seconds, stopped: clean.stopped.length, left: clean.left.length, dir: scratch.dir };
 }
 const SETUP_CHECK_S = 120, SETUP_TAIL_CHARS = 1000;
 /** SETUP CHECK (e10ext/repomemory.ts): runs a stored setup, the part of an earlier proof script before its first check, by itself on this checkout. A cut

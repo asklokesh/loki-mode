@@ -184,4 +184,49 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   const not = [inFn(`m1() { grep -q multiply calc.ts; }\n`), inFn(`m1() {\n  # multiply -2 3 -6\n  true # multiply -2 3 -6\n}\n`), inFn(`ask() { ${call}; }\nm1() { true; }\n`)];
   expect("EX13 a function that does not hold the example, holds it in a comment only, or does not run the one that does, asks nothing", not.join() === "unmet,unmet,unmet", not);
 }
+// PO: a proof step reads the same plain output as Loki's own check, and a check that misreads its runner says so (proof_rerun.ts loki_cmd, says_passed, servedLikeCheck).
+{
+  const pr = await src("engine10/proof_rerun.ts");
+  const runner = 'const esc = String.fromCharCode(27); console.log(process.env.FORCE_COLOR === "1" ? `${esc}[32mTests  3 passed${esc}[0m (3)` : "Tests  3 passed (3)");\n';
+  const r = repo({ "calc.js": "exports.a = 1;\n", "test/calc.test.js": runner }, { "calc.js": "exports.a = 2;\n" });
+  const proofRun = async (steps: string[]) => {
+    const runDir = join(TMP!, `rules-run-${n++}`);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, pr.PROOF_SCRIPT), [`. "$LOKI_SCRATCH/${pr.PROOF_HELPER}"`, ...steps, ""].join("\n"));
+    return await pr.rerunProof(r.dir, runDir, undefined, { ...process.env, FORCE_COLOR: "1" });
+  };
+  const force = process.env["FORCE_COLOR"];
+  process.env["FORCE_COLOR"] = "1";
+  // Plant: loki_cmd without its `local -x` line; PO1 reads failed.
+  const plainStep = await proofRun([`loki_cmd 1 "the summary reads plain" bash -c 'node test/calc.test.js | grep -q "Tests  3 passed (3)"'`]);
+  expect("PO1 a step reads its runner's summary without colour codes, with FORCE_COLOR=1 in Loki's process", plainStep?.proved === 1 && plainStep.failed === 0, plainStep?.tail);
+  // Plant: the pair set on the command itself, after the step's own variables; PO2 reads failed.
+  const ownColour = await proofRun([`loki_cmd 1 "colour is what the step asks for" env FORCE_COLOR=1 bash -c 'test "$FORCE_COLOR" = 1'`]);
+  expect("PO2 a variable the step's own command sets still wins", ownColour?.proved === 1 && ownColour.failed === 0, ownColour?.tail);
+  // Plant: ranTestFile without its skipped() test; PO4 reads says_passed.
+  const late = async (summary: string) => {
+    writeFileSync(join(r.dir, "test/calc.test.js"), `console.log(${JSON.stringify(summary)});\n`);
+    const got = await proofRun([`loki_cmd 1 "a later pattern misses" bash -c 'node test/calc.test.js; exit 1'`, `loki_cmd 2 "the file" node test/calc.test.js`]);
+    return got?.checks?.[0];
+  };
+  const misread = await late("Tests  3 passed (3)");
+  expect("PO3 a failed step whose runner passed everything carries says_passed and stays failed", misread?.says_passed === 3 && misread.ok === false, misread);
+  const partly = [await late("Tests  2 passed | 1 skipped (3)"), await late("Tests  1 failed | 2 passed (3)")];
+  expect("PO4 a runner that skipped or failed a test gives no says_passed", partly.every((c) => !!c && c.says_passed === undefined), partly);
+  // Plant: saysPassed without its `!f.other` test; PO6 reads 3.
+  writeFileSync(join(r.dir, "test/calc.test.js"), 'console.log("Tests  3 passed (3)");\n');
+  const product = await proofRun([`loki_cmd 1 "the product after the test" bash -c 'node test/calc.test.js && node -e "process.exit(1)"'`, `loki_cmd 2 "the output is read" bash -c 'node test/calc.test.js 2>&1; echo "$?" | grep -q 4'`]);
+  expect("PO6 a step that failed on the product after its test stays the builder's; one that only read the output does not", product?.checks?.[0]?.ok === false && product.checks[0].says_passed === undefined && product.checks[1]?.says_passed === 3, product?.checks);
+  if (force === undefined) delete process.env["FORCE_COLOR"];
+  else process.env["FORCE_COLOR"] = force;
+  // Plant: servedLikeCheck takes passed records only; PO5 reads null.
+  const tree = (await src("util/safe_git.ts")).resultTree(r.dir);
+  const served = (vars: string[]) => {
+    const runDir = join(TMP!, `rules-run-${n++}`);
+    mkdirSync(runDir, { recursive: true });
+    cr.saveCheck(runDir, { v: 1, tree, cwd: ".", command: "node test/calc.test.js", vars, name: "test/calc.test.js", by: "verify", result: "fail", n: null, seconds: null, at: new Date().toISOString() });
+    return pr.servedLikeCheck(r.dir, runDir)("test/calc.test.js");
+  };
+  expect("PO5 a file that failed with services is run on the base with the same services; one without variables is not", typeof served(["DATABASE_URL"]) === "function" && served([]) === null, "wrong road");
+}
 console.log("RULES-DONE");

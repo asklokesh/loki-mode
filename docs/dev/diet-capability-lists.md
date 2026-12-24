@@ -275,3 +275,28 @@ The legs for all six: the registry REMOVED rows equal the `bin/loki` table, each
 | Integration command, signed composite, plan file | `runIntegration`, `sealComposite`, `loadPlan` (`loki-ts/src/workspace/run.ts`) |
 | Pull request comment | `loki-ts/src/workspace/comment.ts` |
 | `affected <name> <goal>` | No command since 177a6758f: selection runs inside a run (`selectAffected`); ask `loki wide` which repositories a goal touches |
+
+## 13.47: files with no caller, completions, the state store
+
+Files nothing could start:
+
+| What the file did | Where it is now |
+| --- | --- |
+| `voice.sh`: voice dictation | Nowhere, the command was removed |
+| `issue-parser.sh`: read an issue | `fetchIssue` (`loki-ts/src/engine10/fetch_issue.ts`) |
+| `migration-agents.sh`: migration helpers | `loki-ts/src/transform` |
+| `quality-gate.sh`, `track-metrics.sh`: session hooks | Nowhere, no hook list started them |
+| `openspec-adapter.py`, `openspec-integration.md`: OpenSpec input | Nowhere, `loki start` refuses `--openspec` |
+| `events/bus.py`, `bus.ts`, `__init__.py`: event bus | The Hub's `events` table |
+
+Completions:
+
+| What the files did | Where it is now |
+| --- | --- |
+| `completions/_loki`, `completions/loki.bash`: hand-written shell completion | `generate` (`loki-ts/src/commands/completion.ts`) |
+
+State store:
+
+| What the files did | Where it is now |
+| --- | --- |
+| `state/sqlite_backend.py`: query a local state database | Nowhere, the store has no writer |

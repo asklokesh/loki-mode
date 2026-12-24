@@ -68,14 +68,8 @@ _loki_py() {
 log_info()  { echo -e "${GREEN}[INFO]${NC} $*"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
 log_warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
-log_debug() { echo -e "${CYAN}[DEBUG]${NC} $*"; }
 
-# Source TUI library if available (spinners, progress bars, tables, diffs)
 _LOKI_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -f "$_LOKI_SCRIPT_DIR/tui.sh" ]; then
-    # shellcheck source=tui.sh
-    source "$_LOKI_SCRIPT_DIR/tui.sh"
-fi
 
 # Guarded browser opener (loki_open_url). Every browser open goes through it
 # so tests, CI and non-TTY runs never pop a tab. If missing, nothing opens.
@@ -305,48 +299,6 @@ EMIT_SH="$SKILL_DIR/events/emit.sh"
 _LOKI_DIR_GIVEN="${LOKI_DIR:-}"
 LOKI_DIR="${LOKI_DIR:-.loki}"
 export LOKI_DIR
-
-# v7.7.34: launch the autonomous runner as a SESSION/PROCESS-GROUP LEADER so the
-# whole tree (orchestrator + the claude/opencode agent pipeline + monitors)
-# shares one process group and can be killed atomically with `kill -- -PGID`.
-# Without this, stopping the orchestrator pid orphans the agent child (it
-# reparents to init and keeps editing files), which is the "dashboard says
-# stopped but it keeps running" bug. macOS has no `setsid` binary, so prefer the
-# real binary (Linux/Docker), then perl POSIX::setsid, then python3 os.setsid,
-# then degrade to a plain exec (the cwd+sentinel agent sweep is the backstop).
-# This execs (replaces the current process); callers use it exactly like `exec`.
-#
-# IMPORTANT: setsid detaches the new session from the controlling terminal, so a
-# foreground INTERACTIVE `loki start` would then ignore Ctrl+C (breaking the
-# documented pause/exit-on-Ctrl+C UX). In an interactive shell, job control
-# ALREADY places the runner in its own process group, so the agent child shares
-# it and group-kill on stop works WITHOUT setsid. We therefore only create a new
-# session when stdin is NOT a tty (scripts / CI / detached launches), where the
-# runner would otherwise inherit the caller's group and escape group-kill.
-# Interactive runs keep Ctrl+C. Opt out entirely with LOKI_NO_NEW_SESSION=1;
-# force it on (e.g. for testing) with LOKI_FORCE_NEW_SESSION=1.
-_loki_new_session_exec() {
-    if [ "${LOKI_NO_NEW_SESSION:-}" = "1" ]; then
-        exec "$@"
-    elif [ -t 0 ] && [ "${LOKI_FORCE_NEW_SESSION:-}" != "1" ]; then
-        # Interactive terminal: keep the controlling tty so Ctrl+C still works.
-        # We do NOT setsid here, so the runner may SHARE the interactive shell's
-        # process group. Therefore we do NOT export LOKI_OWN_SESSION, and the
-        # runner will NOT record loki.pgid -- group-kill is unsafe on a shared
-        # shell group (it could kill the user's shell). Stop falls back to the
-        # cwd + [LOKI-AUTONOMY-AGENT] sentinel sweep, which is safe and reaps the
-        # agent by identity rather than by group.
-        exec "$@"
-    elif command -v setsid >/dev/null 2>&1; then
-        LOKI_OWN_SESSION=1 exec setsid "$@"
-    elif command -v perl >/dev/null 2>&1; then
-        LOKI_OWN_SESSION=1 exec perl -e 'use POSIX qw(setsid); setsid(); exec @ARGV or exit 127;' "$@"
-    elif command -v python3 >/dev/null 2>&1; then
-        LOKI_OWN_SESSION=1 exec python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@"
-    else
-        exec "$@"
-    fi
-}
 
 # Anonymous usage telemetry
 PROJECT_DIR="$SKILL_DIR"
@@ -714,6 +666,12 @@ PY
     printf '%s\n' "$url"
 }
 
+# The bun and the entry bin/loki would use (the bundled bun too): a Hub that one started, these commands can open, ask and stop.
+_loki_bun_ready() {
+    # shellcheck source=autonomy/lib/bun-entry.sh
+    . "${_LOKI_SCRIPT_DIR}/lib/bun-entry.sh" 2>/dev/null && loki_bun_entry
+}
+
 _loki_control_ui() {
     local url="" arg
     local -a open_args=()
@@ -724,7 +682,7 @@ _loki_control_ui() {
     # it must never start a detached `control serve` that writes ~/.loki/control.
     # With it, or with no bun, only a Control Plane that is already running is used,
     # and its address is printed: only `control open` can sign a browser in.
-    if [ "${LOKI_CONTROL:-}" = "0" ] || ! command -v bun >/dev/null 2>&1; then
+    if [ "${LOKI_CONTROL:-}" = "0" ] || ! _loki_bun_ready; then
         url=$(_loki_control_live_url) || url=""
         if [ -z "$url" ]; then
             if [ "${LOKI_CONTROL:-}" = "0" ]; then
@@ -743,9 +701,7 @@ _loki_control_ui() {
     # (loki-ts/src/commands/control.ts): it starts the Control Plane or reuses
     # one that is this install's own and this version, opens the private sign-in
     # page in the browser, and prints the URL first.
-    local cli="$SKILL_DIR/loki-ts/dist/loki.js"
-    [ -f "$cli" ] || cli="$SKILL_DIR/loki-ts/src/cli.ts"
-    LOKI_CONTROL=1 LOKI_CONTROL_START_WAIT_MS="${LOKI_CONTROL_START_WAIT_MS:-10000}" bun --no-env-file --config=/dev/null "$cli" control open ${open_args[@]+"${open_args[@]}"} </dev/null && return 0
+    LOKI_CONTROL=1 LOKI_CONTROL_START_WAIT_MS="${LOKI_CONTROL_START_WAIT_MS:-10000}" "$_LOKI_BUN_BIN" --no-env-file --config=/dev/null "$_LOKI_BUN_CLI" control open ${open_args[@]+"${open_args[@]}"} </dev/null && return 0
     [ $? -ne 2 ] || return 1 # a refusal said why itself (a source checkout beside an installed Loki); nothing was started, so there is no log to read
     echo "loki: the Control Plane did not start (see ${HOME}/.loki/control/serve.log)." >&2
     return 1
@@ -874,12 +830,6 @@ loki_trim_default() {
     if [ -z "${LOKI_E10_TRIM:-}" ]; then
         export LOKI_E10_TRIM=1
         export LOKI_TRIM_DEFAULTED=1
-    fi
-}
-# Printed only when this run turned it on (an explicit 0 or 1 is the user's, not a default).
-loki_trim_banner() {
-    if [ "${LOKI_TRIM_DEFAULTED:-}" = "1" ]; then
-        echo "Factory: tool logs are trimmed before the next turn. Opt out: LOKI_E10_TRIM=0." >&2
     fi
 }
 
@@ -1197,53 +1147,6 @@ is_session_running() {
         done
     fi
     return 1
-}
-
-# List all running session IDs
-list_running_sessions() {
-    local sessions=()
-    # Check global session
-    if [ -f "$LOKI_DIR/loki.pid" ]; then
-        local pid
-        pid=$(cat "$LOKI_DIR/loki.pid" 2>/dev/null)
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            sessions+=("global:$pid")
-        fi
-    fi
-    # Check per-session PIDs
-    if [ -d "$LOKI_DIR/sessions" ]; then
-        for session_dir in "$LOKI_DIR/sessions"/*/; do
-            [ -d "$session_dir" ] || continue
-            local sid pid_file pid
-            sid=$(basename "$session_dir")
-            pid_file="${session_dir}loki.pid"
-            if [ -f "$pid_file" ]; then
-                pid=$(cat "$pid_file" 2>/dev/null)
-                if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-                    sessions+=("$sid:$pid")
-                fi
-            fi
-        done
-    fi
-    # Check legacy run-*.pid files
-    for run_pid_file in "$LOKI_DIR"/run-*.pid; do
-        [ -f "$run_pid_file" ] || continue
-        local sid pid
-        sid=$(basename "$run_pid_file" .pid)
-        sid="${sid#run-}"
-        pid=$(cat "$run_pid_file" 2>/dev/null)
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            # Avoid duplicates (if also in sessions/)
-            local dup=false
-            for s in ${sessions[@]+"${sessions[@]}"}; do
-                if [[ "$s" == "$sid:"* ]]; then dup=true; break; fi
-            done
-            if ! $dup; then
-                sessions+=("$sid:$pid")
-            fi
-        fi
-    done
-    printf '%s\n' ${sessions[@]+"${sessions[@]}"}
 }
 
 # Kill a PID with SIGTERM, wait, then SIGKILL if needed
@@ -2023,255 +1926,6 @@ cmd_resume() {
     fi
 }
 
-# Show current status
-cmd_status() {
-    # Check for flags
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --json) _loki_bun_delegate status --json; return $? ;; # the Loki 10 run status (run_status.ts); the legacy JSON read dashboard-state.json
-            --badge) echo "loki status --badge requires the Bun CLI (loki-ts); not available on the bash fallback" >&2; return 1 ;;
-            --probe) echo "loki status --probe requires the Bun CLI (loki-ts); not available on the bash fallback" >&2; return 1 ;;
-            --help|-h) echo "Usage: loki status [--json|--badge|--probe]"; return 0 ;;
-            *)
-                echo -e "${RED}Unknown flag: $1${NC}"
-                echo "Usage: loki status [--json|--badge|--probe]"
-                return 1
-                ;;
-        esac
-    done
-
-    require_jq || return 1
-
-    if [ ! -d "$LOKI_DIR" ]; then
-        echo -e "${BOLD}Loki Mode Status${NC}"
-        echo ""
-        echo -e "${YELLOW}No active session found.${NC}"
-        echo "Loki Mode has not been initialized in this directory."
-        echo ""
-        echo "To start a session:"
-        echo "  loki start <prd>              - Start with a PRD file"
-        echo "  loki start                    - Start without a PRD"
-        echo ""
-        echo -e "${DIM}Current directory: $(pwd)${NC}"
-        return 0
-    fi
-
-    echo -e "${BOLD}Loki Mode Status${NC}"
-    echo ""
-
-    # Show current provider
-    local saved_provider=""
-    if [ -f "$LOKI_DIR/state/provider" ]; then
-        saved_provider=$(cat "$LOKI_DIR/state/provider" 2>/dev/null)
-    fi
-    local current_provider="${LOKI_PROVIDER:-${saved_provider:-claude}}"
-    # Show provider with capability
-    local capability="full features"
-    case "$current_provider" in
-        opencode)
-            capability="model-agnostic mode"
-            ;;
-        codex | gemini)
-            capability="in a container, through the Agent Client Protocol"
-            ;;
-        loki)
-            capability="Loki's own loop, in a container"
-            ;;
-    esac
-    echo -e "${CYAN}Provider:${NC} $current_provider ($capability)"
-    echo -e "${DIM}  Switch with: loki provider set <$(loki_supported_providers_joined "|")>${NC}"
-    echo ""
-
-    # Show running sessions (v6.4.0 - concurrent session support)
-    local running_sessions=()
-    while IFS= read -r line; do
-        [ -n "$line" ] && running_sessions+=("$line")
-    done < <(list_running_sessions 2>/dev/null)
-
-    if [ ${#running_sessions[@]} -gt 0 ]; then
-        echo -e "${GREEN}Active Sessions: ${#running_sessions[@]}${NC}"
-        for entry in "${running_sessions[@]}"; do
-            local sid="${entry%%:*}"
-            local spid="${entry#*:}"
-            if [ "$sid" = "global" ]; then
-                echo -e "  ${CYAN}[global]${NC} PID $spid"
-            else
-                echo -e "  ${CYAN}[#$sid]${NC} PID $spid"
-            fi
-        done
-        echo ""
-        echo -e "${DIM}  Stop specific: loki stop <session-id>${NC}"
-        echo -e "${DIM}  Stop all:      loki stop${NC}"
-        echo ""
-    fi
-
-    # Check for signals first (more prominent)
-    if [ -f "$LOKI_DIR/PAUSE" ]; then
-        echo -e "${YELLOW}Status: PAUSED${NC}"
-        echo -e "${DIM}  Resume with: loki resume${NC}"
-        echo ""
-    elif [ -f "$LOKI_DIR/STOP" ]; then
-        echo -e "${RED}Status: STOPPED${NC}"
-        echo -e "${DIM}  Clear with: loki resume${NC}"
-        echo ""
-    fi
-
-    # Check status file
-    if [ -f "$LOKI_DIR/STATUS.txt" ]; then
-        echo -e "${CYAN}Session Info:${NC}"
-        cat "$LOKI_DIR/STATUS.txt"
-        echo ""
-    fi
-
-    # Check orchestrator state
-    if [ -f "$LOKI_DIR/state/orchestrator.json" ]; then
-        echo -e "${CYAN}Orchestrator State:${NC}"
-        local orch_phase
-        # An empty orchestrator.json makes jq exit 0 with no output, so the
-        # `|| echo unknown` fallback never fires and the phase line is blank.
-        # Capture and normalize an empty result to "unknown".
-        orch_phase=$(jq -r '.currentPhase // "unknown"' "$LOKI_DIR/state/orchestrator.json" 2>/dev/null || echo "unknown")
-        [ -n "$orch_phase" ] || orch_phase="unknown"
-        echo "$orch_phase"
-    fi
-
-    # Check pending tasks
-    if [ -f "$LOKI_DIR/queue/pending.json" ]; then
-        local task_count
-        task_count=$(jq 'if type == "array" then length elif .tasks then .tasks | length else 0 end' "$LOKI_DIR/queue/pending.json" 2>/dev/null || echo "0")
-        # An empty or whitespace-only pending.json makes jq exit 0 while
-        # printing nothing, so the `|| echo 0` fallback never fires and the
-        # status line renders a blank count. Normalize any non-numeric result
-        # (empty string, null, parse noise) back to 0.
-        case "$task_count" in
-            ''|*[!0-9]*) task_count=0 ;;
-        esac
-        echo -e "${CYAN}Pending Tasks:${NC} $task_count"
-    fi
-
-    # Check budget with visual gauge
-    if [ -f "$LOKI_DIR/metrics/budget.json" ]; then
-        local budget_limit budget_used budget_remaining
-        budget_limit=$(LOKI_BUDGET_FILE="$LOKI_DIR/metrics/budget.json" _loki_py -c "import json,os; d=json.load(open(os.environ['LOKI_BUDGET_FILE'])); print(d.get('budget_limit', 0))" 2>/dev/null || echo "0")
-        budget_used=$(LOKI_BUDGET_FILE="$LOKI_DIR/metrics/budget.json" _loki_py -c "import json,os; d=json.load(open(os.environ['LOKI_BUDGET_FILE'])); v=d.get('budget_used'); print('unmeasured' if not v else round(v, 2))" 2>/dev/null || echo "0")
-        if [ "$budget_used" = "unmeasured" ]; then
-            if [ "$budget_limit" != "0" ]; then
-                echo -e "${CYAN}Budget:${NC} cost not recorded / \$$budget_limit"
-            else
-                echo -e "${CYAN}Cost:${NC} cost not recorded"
-            fi
-        elif [ "$budget_limit" != "0" ]; then
-            echo -e "${CYAN}Budget:${NC} \$$budget_used / \$$budget_limit"
-            # Show budget gauge if TUI is loaded
-            if type context_gauge &>/dev/null; then
-                local used_cents remaining_cents limit_cents
-                used_cents=$(echo "scale=0; $budget_used * 100" | bc 2>/dev/null || echo "0")
-                limit_cents=$(echo "scale=0; $budget_limit * 100" | bc 2>/dev/null || echo "100")
-                # Render as integer cents for the gauge
-                used_cents=${used_cents%.*}
-                limit_cents=${limit_cents%.*}
-                [ -z "$used_cents" ] && used_cents=0
-                [ -z "$limit_cents" ] && limit_cents=100
-                context_gauge "$used_cents" "$limit_cents" "Budget"
-            fi
-        else
-            echo -e "${CYAN}Cost:${NC} \$$budget_used (no limit)"
-        fi
-    fi
-
-    # Context window usage (token tracking)
-    if [ -f "$LOKI_DIR/state/context-usage.json" ]; then
-        local ctx_used ctx_total
-        ctx_total=$(_LOKI_CTX_FILE="$LOKI_DIR/state/context-usage.json" _loki_py -c "import json, os; d=json.load(open(os.environ['_LOKI_CTX_FILE'])); print(d.get('window_size', 200000))" 2>/dev/null || echo "200000")
-        ctx_used=$(_LOKI_CTX_FILE="$LOKI_DIR/state/context-usage.json" _loki_py -c "import json, os; d=json.load(open(os.environ['_LOKI_CTX_FILE'])); print(d.get('used_tokens', 0))" 2>/dev/null || echo "0")
-        if type context_gauge &>/dev/null; then
-            context_gauge "$ctx_used" "$ctx_total" "Context"
-        else
-            local ctx_pct=0
-            if [ "$ctx_total" -gt 0 ] 2>/dev/null; then
-                ctx_pct=$((ctx_used * 100 / ctx_total))
-            fi
-            echo -e "${CYAN}Context:${NC} ${ctx_pct}% (${ctx_used} / ${ctx_total} tokens)"
-        fi
-    fi
-
-    # Check dashboard
-    if [ -f "$LOKI_DIR/dashboard/dashboard.pid" ]; then
-        local pid=$(cat "$LOKI_DIR/dashboard/dashboard.pid" 2>/dev/null)
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            local port=${LOKI_DASHBOARD_PORT:-57374}
-            echo -e "${CYAN}Dashboard:${NC} http://127.0.0.1:$port/"
-        fi
-    fi
-
-    # P12-19: freshness of the newest Loki 10 run, same wording as the Bun route
-    # ("last event Ns ago (seq N)"). Display-only; silent when there is no run or no parseable event.
-    local _e10_last _e10_ev _e10_seq _e10_ts _e10_epoch
-    _e10_last=$(ls -d "$LOKI_DIR"/runs/e10-*/ 2>/dev/null | sort | tail -1) || _e10_last=""
-    _e10_ev="${_e10_last%/}/events.jsonl"
-    if [ -n "$_e10_last" ] && [ -s "$_e10_ev" ]; then
-        _e10_seq=$(tail -n 1 "$_e10_ev" | jq -r '.seq // empty' 2>/dev/null) || _e10_seq=""
-        _e10_ts=$(tail -n 1 "$_e10_ev" | jq -r '.ts // empty' 2>/dev/null) || _e10_ts=""
-        _e10_epoch=$(_loki_py -c "import sys,datetime; print(int(datetime.datetime.fromisoformat(sys.argv[1].replace('Z','+00:00')).timestamp()))" "$_e10_ts" 2>/dev/null) || _e10_epoch=""
-        if [ -n "$_e10_seq" ] && [ -n "$_e10_epoch" ]; then
-            local _e10_age=$(( $(date +%s) - _e10_epoch ))
-            [ "$_e10_age" -lt 0 ] && _e10_age=0
-            echo -e "${CYAN}Freshness:${NC} last event ${_e10_age}s ago (seq ${_e10_seq})"
-        fi
-    fi
-
-    # v7.82: surface the single most valuable, most shareable fact -- where the
-    # built app is running -- when the app runner reports a live app. Display-only
-    # read of .loki/app-runner/state.json (same shape build_completion_summary
-    # reads); silent when no app is running. The --json path is the Bun run status.
-    if [ -f "$LOKI_DIR/app-runner/state.json" ]; then
-        local app_url
-        app_url=$(_LOKI_APP_STATE="$LOKI_DIR/app-runner/state.json" _loki_py -c "
-import json, os
-try:
-    d = json.load(open(os.environ['_LOKI_APP_STATE']))
-    print(d.get('url', '') if d.get('status') == 'running' else '')
-except Exception:
-    print('')" 2>/dev/null)
-        if [ -n "$app_url" ]; then
-            echo ""
-            echo -e "${GREEN}App running:${NC} ${BOLD}${app_url}${NC}  ${DIM}- open it to try it${NC}"
-        fi
-    fi
-
-    # 133-F4: newest sealed receipt's verdict, read from the receipt field only
-    # (never recomputed). Missing, empty or unparseable receipts never read as
-    # VERIFIED. This replaces the old completion.json one-liner (Bun never had it).
-    local receipt_line
-    receipt_line=$(_LOKI_RUNS="$LOKI_DIR/runs" _loki_py -c "
-import json, os, re
-runs = os.environ['_LOKI_RUNS']
-try:
-    ids = sorted(d for d in os.listdir(runs) if os.path.isdir(os.path.join(runs, d)))
-except Exception:
-    ids = []
-if not ids:
-    print('Last run: no receipt (verdict NOT AVAILABLE)')
-else:
-    try:
-        d = json.load(open(os.path.join(runs, ids[-1], 'receipt.json')))
-        v = d['verdict']
-        h = d['receipt_sha256']
-        if not (isinstance(v, str) and re.fullmatch(r'[A-Z_]+', v) and isinstance(h, str)):
-            raise ValueError
-        h = h[7:] if h.startswith('sha256:') else h
-        if not re.fullmatch(r'[0-9a-f]{12,}', h):
-            raise ValueError
-        print('Last run: %s (receipt sha256:%s)' % (v, h[:12]))
-    except Exception:
-        print('Last run: receipt unreadable')
-" 2>/dev/null)
-    [ -n "$receipt_line" ] || receipt_line="Last run: receipt unreadable"
-    echo -e "${DIM}${receipt_line}${NC}"
-
-    echo ""
-}
-
 # Session statistics
 
 # Provider management
@@ -2749,10 +2403,8 @@ _loki_stop_classic_dashboard() {
 
 # `loki control <sub>` through bun (stop and status). Returns 127 without bun.
 _loki_control_cli() {
-    command -v bun >/dev/null 2>&1 || { echo "loki: the Control Plane needs bun (https://bun.sh)" >&2; return 127; }
-    local cli="$SKILL_DIR/loki-ts/dist/loki.js"
-    [ -f "$cli" ] || cli="$SKILL_DIR/loki-ts/src/cli.ts"
-    bun --no-env-file --config=/dev/null "$cli" control "$@" </dev/null
+    _loki_bun_ready || { echo "loki: the Control Plane needs bun (https://bun.sh)" >&2; return 127; }
+    "$_LOKI_BUN_BIN" --no-env-file --config=/dev/null "$_LOKI_BUN_CLI" control "$@" </dev/null
 }
 
 cmd_dashboard() {
@@ -2769,7 +2421,7 @@ cmd_dashboard() {
         stop)
             # #743: the Control Plane's stop is recorded, so nothing automatic brings it back until the next loki start.
             # LOKI_CONTROL=0 skips it. A classic server an older install started is stopped by its PID file.
-            if [ "${LOKI_CONTROL:-}" != "0" ] && command -v bun >/dev/null 2>&1; then
+            if [ "${LOKI_CONTROL:-}" != "0" ]; then
                 if [ "${2:-}" = "--from-source" ]; then export LOKI_CONTROL_FROM_SOURCE=1; fi
                 _loki_control_cli stop || true
             fi
@@ -5972,8 +5624,7 @@ cmd_doctor() {
         return $?
     fi
 
-    # LOKI_LEGACY_BASH stays set: doctor.ts reads it to report the bash runtime
-    # and print the warning; it never re-routes on it.
+    # LOKI_LEGACY_BASH stays set: doctor.ts reads it only to print its line about it.
     _loki_bun_delegate doctor "$@" || true
 
     # Reached only when the delegate could not exec.
@@ -6181,7 +5832,7 @@ cmd_api() {
             return 1
             ;;
         stop)
-            if [ "${LOKI_CONTROL:-}" != "0" ] && command -v bun >/dev/null 2>&1; then
+            if [ "${LOKI_CONTROL:-}" != "0" ]; then
                 _loki_control_cli stop || true
             fi
             _loki_stop_classic_dashboard
@@ -6932,90 +6583,6 @@ cmd_demo() {
     fi
 
     return $start_exit
-}
-
-# R7: synthesize a forward-looking PRD from a one-line brief. Writes to a
-# unique path (caller-provided) and echoes nothing -- the file is the output.
-# Kept DISTINCT from .loki/generated-prd.md (codebase-analysis artifact) so it
-# never pollutes the v7.8.1 generated-PRD-reuse signature logic. The brief text
-# is the project intent; the rest is a minimal scaffold the agent fills in.
-# Usage: synthesize_brief_prd <output_file> <brief_text>
-synthesize_brief_prd() {
-    local out_file="$1"
-    local brief_text="$2"
-    local out_dir
-    out_dir="$(dirname "$out_file")"
-    mkdir -p "$out_dir" 2>/dev/null || true
-    cat > "$out_file" << BRIEFEOF
-# Project Brief
-
-## Overview
-$brief_text
-
-## Requirements
-- Build the smallest working version of the above that a user can see and run.
-- Prefer a runnable artifact (a page, a CLI, an API endpoint) over scaffolding.
-- Follow conventional structure for the chosen stack; keep dependencies minimal.
-- Write a short README describing how to run it.
-
-## Success Criteria
-- A user can run the result and observe the core behavior described above.
-- No errors on a clean start; the happy path works end to end.
-
-## Constraints
-- This is a fast first pass (zero-config first run). Keep scope tight.
-- Do not over-engineer; depth and hardening come on a later full run.
-- No emojis, no em dashes in code, comments, or docs.
-
----
-
-**Mode:** Brief (zero-config first run, lightweight first pass)
-BRIEFEOF
-}
-
-# Build a bounded input for `loki start <repo-directory>`. This intentionally
-# contains no caller-controlled path: repository identity comes from cwd, while
-# the task remains stable, reviewable, and safe to render into a prompt.
-#
-# The trailing Mode line is the only variable part, and it must match what the
-# run actually does: a fast pass runs with the council off, so a PRD telling the
-# agent it is under "full verification" would be a false claim in the prompt
-# itself. The body stays a quoted heredoc (no expansion, nothing injectable);
-# the Mode line is appended from a fixed string chosen by a validated depth.
-# Usage: synthesize_repo_prd <output_file> [full|fast]
-synthesize_repo_prd() {
-    local out_file="$1"
-    local depth="${2:-full}"
-    mkdir -p "$(dirname "$out_file")" 2>/dev/null || true
-    cat > "$out_file" <<'REPOEOF'
-# Existing Repository Improvement
-
-## Outcome
-Inspect this repository's instructions, product signals, and current tests.
-Select one small, high-value user-facing improvement and implement it completely.
-
-## Success Criteria
-- The improvement has a clear user outcome and a bounded diff.
-- Focused tests or checks prove the changed behavior.
-- Existing unrelated work is preserved.
-- Loki's normal outcome evidence identifies what changed and what passed.
-
-## Constraints
-- Make one coherent improvement, not a broad rewrite.
-- Reuse the repository's established architecture and dependencies.
-- Keep the change easy to review and roll back.
-- Do not claim deployment, adoption, or customer value without evidence.
-REPOEOF
-    if [ "$depth" = "fast" ]; then
-        printf '%s\n' \
-            "- This is a fast, capped pass. Keep the change small enough to finish and prove." \
-            "" \
-            "**Mode:** Existing repository improvement (fast pass, reduced gates)." \
-            "The completion council and heavy review phases are OFF on this run." \
-            "Do not describe the result as council-verified or fully verified." >> "$out_file"
-    else
-        printf '\n**Mode:** Existing repository improvement (full verification)\n' >> "$out_file"
-    fi
 }
 
 # Quick mode - lightweight single-task execution
@@ -10408,36 +9975,6 @@ cmd_plan() {
     show_prd_plan "$prd_path" "$show_json" "$show_verbose"
 }
 
-# Helper: decide whether to auto-show the plan from a major command.
-# v6.81.1: default ON, opt-out via --no-plan. Also auto-skipped when stdout is
-# not a TTY and --no-plan was not explicitly set (CI/automation contexts),
-# logging a one-line "plan skipped: non-interactive" to stderr for visibility.
-maybe_show_auto_plan() {
-    local prd_path="$1"
-    local no_plan_flag="${2:-false}"  # user passed --no-plan explicitly
-
-    # Explicit opt-out wins.
-    if [[ "$no_plan_flag" == "true" ]]; then
-        return 0
-    fi
-
-    # PRD missing: silently skip (other commands will emit their own errors).
-    if [ -z "$prd_path" ] || [ ! -f "$prd_path" ]; then
-        return 0
-    fi
-
-    # Non-TTY heuristic: keep CI / pipe output clean. Log to stderr so it is
-    # still surfaced in logs without corrupting stdout parsers.
-    if [ ! -t 1 ]; then
-        echo "plan skipped: non-interactive (pass --no-plan to silence, or run 'loki plan <PRD>' explicitly)" >&2
-        return 0
-    fi
-
-    local abs_prd
-    abs_prd="$(cd "$(dirname "$prd_path")" && pwd)/$(basename "$prd_path")"
-    show_prd_plan "$abs_prd" "false" "false"
-}
-
 # Suggest the closest live command for a typo (the did-you-mean hint). The registry decides (suggestCommand in loki-ts/src/cli/registry.ts);
 # silent (returns 1) when nothing is close enough or Bun is not there.
 _suggest_command() {
@@ -10611,7 +10148,7 @@ main() {
                 git diff "$@" HEAD
             fi
             ;;
-        init|template|ship|import|issue|assets|try|remote|rc|code|context|ctx|voice|secure|council|compound|cluster|optimize|ultracode|monitor|watch|watchdog|cleanup|reset|dogfood|worktree|wt|trust-metrics|open|trust|legacy|bench|syslog)
+        init|template|ship|import|issue|assets|try|remote|rc|code|context|ctx|voice|secure|council|compound|cluster|optimize|ultracode|monitor|watch|watchdog|cleanup|reset|dogfood|worktree|wt|trust-metrics|open|trust|legacy|bench|syslog|state)
             # Removed commands. bin/loki refuses them first, one line each with the replacement (_loki_removed_suffix); this covers a direct call.
             echo "loki: 'loki $command' was removed. Run 'loki help' for the commands that replace it." >&2
             exit 2
@@ -10669,7 +10206,7 @@ main() {
             cmd_resume "$@"
             ;;
         status)
-            cmd_status "$@"
+            _loki_needs_bun status "$@"
             ;;
         stats)
             echo "loki stats needs the Bun engine (https://bun.sh)." >&2
@@ -10866,9 +10403,6 @@ main() {
         agents)
             cmd_agents "$@"
             ;;
-        state)
-            cmd_state "$@"
-            ;;
         metrics)
             _loki_needs_bun metrics "$@"
             ;;
@@ -10878,7 +10412,7 @@ main() {
             cmd_report cost "$@"
             ;;
         estimate)
-            cmd_estimate "$@"
+            _loki_needs_bun estimate "$@"
             ;;
         telemetry|otel)
             # CLI consolidation (Phase A): 'otel' is a deprecated alias of 'telemetry'.
@@ -10903,7 +10437,7 @@ main() {
             cmd_wiki "$@"
             ;;
         control)
-            cmd_control "$@"
+            _loki_needs_bun control "$@"
             ;;
         magic)
             cmd_magic "$@"
@@ -10938,8 +10472,8 @@ main() {
         version|--version|-v)
             cmd_version "$@"
             ;;
-	completions)
-            cmd_completions "$@"
+        completions)
+            _loki_needs_bun completion "$@"
             ;;
         verify-pr)
             # Bun-only (loki-ts). bin/loki routes it to Bun when Bun is on PATH; this arm is the no-Bun path.
@@ -11555,128 +11089,6 @@ $(cat "$f" 2>/dev/null)
     return "$exit_code"
 }
 
-
-# SQLite queryable state inspection
-cmd_state() {
-    local subcmd="${1:-help}"
-    shift 2>/dev/null || true
-
-    case "$subcmd" in
-        --help|-h|help)
-            echo -e "${BOLD}loki state${NC} - Query the SQLite state layer"
-            echo ""
-            echo "Usage: loki state <command> [options]"
-            echo ""
-            echo "Commands:"
-            echo "  db                 Print path to SQLite database file"
-            echo "  query events       Query events [--agent ID] [--type TYPE] [--limit N]"
-            echo "  query messages     Query messages [--topic TOPIC] [--cluster ID] [--limit N]"
-            echo "  query checkpoints  Query checkpoints [--migration ID] [--limit N]"
-            echo ""
-            echo "Examples:"
-            echo "  loki state db"
-            echo "  loki state query events --agent arch_001 --limit 20"
-            echo "  loki state query messages --topic 'task.*'"
-            echo "  loki state query checkpoints --migration mig_123"
-            ;;
-        db)
-            local db_path="${LOKI_DATA_DIR:-${HOME}/.loki}/state.db"
-            echo "$db_path"
-            if [[ -f "$db_path" ]]; then
-                local size
-                size=$(ls -lh "$db_path" 2>/dev/null | awk '{print $5}')
-                echo -e "${DIM}Size: ${size}${NC}"
-            else
-                echo -e "${YELLOW}Database not yet created${NC}"
-            fi
-            ;;
-        query)
-            local query_type="${1:-}"
-            shift 2>/dev/null || true
-
-            if [[ -z "$query_type" ]]; then
-                echo -e "${RED}Usage: loki state query <events|messages|checkpoints> [options]${NC}"
-                return 1
-            fi
-
-            local agent_id="" event_type="" topic="" cluster_id="" migration_id="" limit="20"
-            while [[ $# -gt 0 ]]; do
-                case "$1" in
-                    --agent) agent_id="$2"; shift 2 ;;
-                    --type) event_type="$2"; shift 2 ;;
-                    --topic) topic="$2"; shift 2 ;;
-                    --cluster) cluster_id="$2"; shift 2 ;;
-                    --migration) migration_id="$2"; shift 2 ;;
-                    --limit) limit="$2"; shift 2 ;;
-                    *) shift ;;
-                esac
-            done
-
-            PYTHONPATH="${SKILL_DIR:-.}" \
-            LOKI_STATE_QUERY_TYPE="$query_type" \
-            LOKI_STATE_AGENT_ID="$agent_id" \
-            LOKI_STATE_EVENT_TYPE="$event_type" \
-            LOKI_STATE_TOPIC="$topic" \
-            LOKI_STATE_CLUSTER_ID="$cluster_id" \
-            LOKI_STATE_MIGRATION_ID="$migration_id" \
-            LOKI_STATE_LIMIT="$limit" \
-            LOKI_STATE_SKILL_DIR="${SKILL_DIR:-.}" \
-            _loki_py << 'STATE_QUERY_PY'
-import json, sys, os
-sys.path.insert(0, os.environ.get('LOKI_STATE_SKILL_DIR', '.'))
-from state.sqlite_backend import SqliteStateBackend
-db = SqliteStateBackend()
-
-query_type = os.environ.get('LOKI_STATE_QUERY_TYPE', '')
-agent_id = os.environ.get('LOKI_STATE_AGENT_ID', '') or None
-event_type = os.environ.get('LOKI_STATE_EVENT_TYPE', '') or None
-topic = os.environ.get('LOKI_STATE_TOPIC', '') or None
-cluster_id = os.environ.get('LOKI_STATE_CLUSTER_ID', '') or None
-migration_id = os.environ.get('LOKI_STATE_MIGRATION_ID', '') or None
-limit = int(os.environ.get('LOKI_STATE_LIMIT', '20'))
-
-if query_type == 'events':
-    results = db.query_events(
-        event_type=event_type,
-        agent_id=agent_id,
-        migration_id=migration_id,
-        limit=limit
-    )
-elif query_type == 'messages':
-    results = db.query_messages(
-        topic=topic,
-        cluster_id=cluster_id,
-        limit=limit
-    )
-elif query_type == 'checkpoints':
-    results = db.query_checkpoints(
-        migration_id=migration_id,
-        limit=limit
-    )
-else:
-    print(f'Unknown query type: {query_type}')
-    sys.exit(1)
-
-if not results:
-    print('No results found.')
-else:
-    for r in results:
-        print(json.dumps(r, indent=2))
-        print('---')
-    print(f'{len(results)} result(s)')
-STATE_QUERY_PY
-            2>&1 || {
-                echo -e "${RED}Error querying state database${NC}"
-                return 1
-            }
-            ;;
-        *)
-            echo -e "${RED}Unknown state command: $subcmd${NC}"
-            echo "Run 'loki state --help' for usage."
-            return 1
-            ;;
-    esac
-}
 
 # Agent action audit log and quality scanning
 # Resolve the repo root (where src/audit lives) from the loki script dir.
@@ -13688,27 +13100,6 @@ for ev, props in s["events"].items():
     esac
 }
 
-# loki estimate: one estimator. The estimate is loki-ts/src/runner/router/cost_preview.ts,
-# the same one 'loki start' prints; this arm only hands off to the Bun CLI (bin/loki is the
-# normal route; this covers 'loki help estimate' and a direct bash invocation). tools/estimate-run.py
-# stays for its other callers (preflight, model-advisor) but is no longer reachable from here.
-cmd_estimate() {
-    local entry="${LOKI_TS_ENTRY:-}"
-    if [ -z "$entry" ]; then
-        if [ -f "$SKILL_DIR/loki-ts/dist/loki.js" ]; then
-            entry="$SKILL_DIR/loki-ts/dist/loki.js"
-        elif [ -f "$SKILL_DIR/loki-ts/src/cli.ts" ]; then
-            entry="$SKILL_DIR/loki-ts/src/cli.ts"
-        fi
-    fi
-    if [ -z "$entry" ] || [ ! -f "$entry" ] || ! command -v bun >/dev/null 2>&1; then
-        echo -e "${RED}loki estimate requires the Bun runtime and is not available on the bash route.${NC}" >&2
-        echo "Install Bun (https://bun.sh) or remove LOKI_LEGACY_BASH=1." >&2
-        return 1
-    fi
-    bun --no-env-file --config=/dev/null "$entry" estimate "$@"
-}
-
 # Transparent cost view (R3): per-run + per-project spend, model routing, and
 # budget status with the 80% warn line. Reuses efficiency_cost.collect_efficiency
 # for the current-run aggregate (single source of truth) and reads .loki/proofs/
@@ -14235,112 +13626,6 @@ print()
 print(DIM + "Dashboard cost panel: /cost   |   JSON: loki cost --json" + NC)
 print()
 COST_SCRIPT
-}
-
-# Output shell completion scripts
-cmd_completions() {
-    local shell="${1:-bash}"
-    # Consume the subcommand so the install arm can read an optional shell
-    # override as its own positional ($1). bash/zsh raw-output arms ignore $@.
-    shift 2>/dev/null || true
-    local skill_dir
-
-    # Find the skill directory (where autonomy/loki is located)
-    skill_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    local completions_dir="$skill_dir/completions"
-
-    case "$shell" in
-        bash)
-            if [ -f "$completions_dir/loki.bash" ]; then
-                cat "$completions_dir/loki.bash"
-            else
-                echo -e "${RED}Error: Bash completion script not found at $completions_dir/loki.bash${NC}" >&2
-                exit 1
-            fi
-            ;;
-        zsh)
-            if [ -f "$completions_dir/_loki" ]; then
-                cat "$completions_dir/_loki"
-            else
-                echo -e "${RED}Error: Zsh completion script not found at $completions_dir/_loki${NC}" >&2
-                exit 1
-            fi
-            ;;
-        install)
-            # One-command install: detect the current shell, append a single
-            # guarded line to the right rc file exactly once (idempotent via a
-            # sentinel comment), then tell the user how to activate it. This
-            # replaces the error-prone manual recipe with something that just
-            # works after one command.
-            local detected target_shell rc_file
-            detected="$(basename "${SHELL:-}" 2>/dev/null)"
-            # Allow an explicit override: loki completions install bash|zsh
-            target_shell="${1:-$detected}"
-            case "$target_shell" in
-                bash)
-                    rc_file="${HOME}/.bashrc"
-                    ;;
-                zsh)
-                    rc_file="${HOME}/.zshrc"
-                    ;;
-                *)
-                    echo -e "${RED}Could not detect a supported shell (got: ${target_shell:-unknown}).${NC}" >&2
-                    echo "Specify one explicitly: loki completions install bash | loki completions install zsh" >&2
-                    exit 1
-                    ;;
-            esac
-            local sentinel="# loki-mode completions"
-            if [ -f "$rc_file" ] && grep -qF "$sentinel" "$rc_file" 2>/dev/null; then
-                echo "Loki completions already installed in ${rc_file} (no change)."
-                echo "Activate now with: source ${rc_file}"
-                return 0
-            fi
-            # Append the sentinel plus a single eval line that re-loads the
-            # completion script at shell start. eval (not redirect) is the
-            # correct persistent form: it sources the script into the
-            # interactive shell each time the rc file runs.
-            {
-                printf '\n%s\n' "$sentinel"
-                printf '%s\n' "eval \"\$(loki completions ${target_shell})\""
-            } >> "$rc_file" || {
-                echo -e "${RED}Failed to write to ${rc_file}.${NC}" >&2
-                exit 1
-            }
-            echo "Installed Loki ${target_shell} completions into ${rc_file}."
-            echo "Activate now with: source ${rc_file}  (or restart your shell)"
-            return 0
-            ;;
-        *)
-            echo -e "${BOLD}Loki Shell Completions${NC}"
-            echo ""
-            echo "Output shell completion scripts for bash or zsh."
-            echo ""
-            echo "Usage: loki completions <shell>"
-            echo "       loki completions install [bash|zsh]"
-            echo ""
-            echo "Shells:"
-            echo "  bash       Bash completion script"
-            echo "  zsh        Zsh completion script"
-            echo "  install    Auto-install completions into your shell rc file"
-            echo ""
-            echo "Installation:"
-            echo ""
-            echo "  One command (recommended):"
-            echo "    loki completions install"
-            echo ""
-            echo "  Manual (persistent), Bash:"
-            echo "    echo 'eval \"\$(loki completions bash)\"' >> ~/.bashrc"
-            echo "  Manual (persistent), Zsh:"
-            echo "    echo 'eval \"\$(loki completions zsh)\"' >> ~/.zshrc"
-            echo ""
-            echo "  Session only (current shell), Bash:"
-            echo "    eval \"\$(loki completions bash)\""
-            echo "  Session only (current shell), Zsh:"
-            echo "    eval \"\$(loki completions zsh)\""
-            echo ""
-            exit 1
-            ;;
-    esac
 }
 
 # User-configurable child agents: .loki/agents/<name>.md, ~/.config/loki/agents/<name>.md
@@ -16544,51 +15829,6 @@ cmd_outcomes() {
     return 2
 }
 
-# loki control -- D56 control plane (on by default). The live route is the Bun CLI
-# (loki-ts/src/commands/control.ts); this is the LOKI_LEGACY_BASH / no-shim
-# fallback. It keeps the off switch and help in bash and hands the work to Bun.
-cmd_control() {
-    local sub="${1:-}"
-    case "$sub" in
-        ""|-h|--help|help)
-            echo "Usage: loki control <command> [options]   (on by default; LOKI_CONTROL=0 turns it off; requires bun)"
-            echo ""
-            echo "Commands:"
-            echo "  serve [--port N] [--db PATH]   Run the control plane + UI on 127.0.0.1"
-            echo "  open [--no-open]               Open the dashboard in your browser and print its URL; starts it first when needed (also: loki dashboard)"
-            echo "  serve, stop, open --from-source"
-            echo "                                 From a source checkout: act on this machine's Hub even when it belongs to another installed Loki"
-            echo "  backfill [DIR]                 Ship DIR/.loki/runs to the control plane"
-            echo "  prune --repo OWNER/NAME | --before ISO_DATE [--dry-run] [--db PATH]"
-            echo "                                 Delete matching runs, their events and orphaned sources"
-            echo "  stop                           Stop the running control plane; it stays down until the next loki start or loki dashboard"
-            echo "  status [--json]                Show whether the control plane is reachable, a stop or a give-up, and recent restarts (--json: one JSON object)"
-            echo "  unattended <install|uninstall|status|resume>"
-            echo "                                 Opt-in login helper: open programs that should be running continue after a reboot or logout"
-            echo "  stop --all                     Mark every registered open program stopped and set the stop marker the helper checks first"
-            echo ""
-            echo "loki start brings the dashboard up when none is running and restarts it after a crash (5 tries in 10 minutes)."
-            echo "LOKI_CONTROL_AUTOSTART=0 leaves it alone; LOKI_CONTROL_RESTART_MAX=0 never restarts it."
-            return 0
-            ;;
-    esac
-    # tenancy only edits the store file and starts nothing, so it runs with LOKI_CONTROL=0 too (an "off" line with exit 0 would make a
-    # revoke that did nothing look like it worked). The unattended helper and its kill switch (stop --all) work with the Hub off too.
-    local _ctl_exempt=""
-    case "${1:-}" in tenancy|unattended) _ctl_exempt=1 ;; stop) [ "${2:-}" = "--all" ] && _ctl_exempt=1 ;; esac
-    if [ "${LOKI_CONTROL:-}" = "0" ] && [ -z "$_ctl_exempt" ]; then
-        echo "loki control is off (LOKI_CONTROL=0). Unset it to turn the Control Plane back on."
-        return 0
-    fi
-    local cli="$SKILL_DIR/loki-ts/dist/loki.js"
-    if ! command -v bun >/dev/null 2>&1; then
-        echo "loki control requires bun (https://bun.sh)" >&2
-        return 1
-    fi
-    [ -f "$cli" ] || cli="$SKILL_DIR/loki-ts/src/cli.ts"
-    exec bun --no-env-file --config=/dev/null "$cli" control "$@"
-}
-
 cmd_wiki() {
     local subcmd="${1:-}"
     shift 2>/dev/null || true
@@ -16597,7 +15837,7 @@ cmd_wiki() {
 
     case "$subcmd" in
         generate) _wiki_generate "$lib_dir" "$@" ;;
-        show)     _wiki_show "$@" ;;
+        show)     _loki_needs_bun wiki show "$@" ;;
         ask)      _wiki_ask "$lib_dir" "$@" ;;
         --help|-h|help|"")
             echo -e "${BOLD}loki wiki${NC} - Auto-generated, cited codebase wiki + Q&A"
@@ -16633,42 +15873,6 @@ _wiki_generate() {
         return 1
     fi
     python3 "$lib_dir/wiki-generator.py" "$@"
-}
-
-_wiki_show() {
-    local section=""
-    local target="."
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --help|-h)
-                echo "Usage: loki wiki show [section]"
-                echo "Sections: architecture, modules, data-flow"
-                return 0
-                ;;
-            -*) log_error "Unknown option: $1"; return 1 ;;
-            *) section="$1"; shift ;;
-        esac
-    done
-    local wiki_dir="$target/.loki/wiki"
-    if [ ! -d "$wiki_dir" ]; then
-        log_error "No wiki found. Run 'loki wiki generate' first."
-        return 1
-    fi
-    if [ -n "$section" ]; then
-        local f="$wiki_dir/${section}.md"
-        if [ ! -f "$f" ]; then
-            log_error "No such section: $section (try: architecture, modules, data-flow)"
-            return 1
-        fi
-        cat "$f"
-    else
-        if [ -f "$wiki_dir/index.md" ]; then
-            cat "$wiki_dir/index.md"
-        else
-            log_error "Wiki index not found. Run 'loki wiki generate'."
-            return 1
-        fi
-    fi
 }
 
 _wiki_ask() {

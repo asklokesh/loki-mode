@@ -1,13 +1,13 @@
 // Memory with proof v1 (11.3.0 T6): lessons learned from the review comments on a merged PR.
-// Stored in the existing per-repo memory tree (.loki/memory/semantic/pr-lessons.json). Lesson text is
+// Stored in the repository's own store (metrics/improve.ts improveDir), shared by every clone and managed worktree. Lesson text is
 // the comment body verbatim; nothing is paraphrased. Each lesson carries its source (PR + comment URL)
 // and use tags (run id + that run's final verdict) so the list can show whether a lesson helps.
-import { maskOutbound, redactSecrets } from "./redact.ts";
+import { maskForModel, maskOutbound, redactSecrets } from "./redact.ts";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
-import { atomicWriteJson } from "./atomic.ts";
+import { atomicWriteJson, withFileLockSync } from "./atomic.ts";
 import { diffAgainstBase, safeGit } from "./safe_git.ts";
 import { REPO_ROOT } from "./paths.ts";
 import { spawnSync } from "node:child_process";
@@ -27,7 +27,9 @@ import { isTestFile } from "./test_file_text.ts"; import { clipWords } from "./t
 import { DEEP_COMMENT_LEAD } from "./receipt_surface.ts";
 import { AGENT_RULE_FILES } from "../project_model/gather.ts";
 import { liveLessonCandidates, stepLoop } from "../metrics/improve_loop.ts"; // used inside function bodies only: improve_loop.ts reaches this module back through metrics/improve.ts
-import type { AppliedItem } from "../metrics/improve.ts";
+import { improveDir, type AppliedItem } from "../metrics/improve.ts"; // used inside function bodies only
+import { standingOf } from "./provenance.ts";
+import { knowledgeOn } from "./knowledge.ts";
 import type { WorkRecord, WorkRef } from "./work_record.ts";
 
 export interface GhResult { code: number; stdout: string; stderr: string }
@@ -69,7 +71,13 @@ interface LessonFile { version: 2; lessons: Lesson[] }
 
 export class GhError extends Error {}
 
-export const lessonsPath = (repoDir: string): string => join(repoDir, ".loki", "memory", "semantic", "pr-lessons.json");
+export const lessonsPath = (repoDir: string): string => join(improveDir(repoDir), "pr-lessons.json");
+/** Every load, change, save of the store: several runs of one repository share it. */
+function locked<T>(repoDir: string, fn: () => T): T {
+  const p = lessonsPath(repoDir);
+  mkdirSync(dirname(p), { recursive: true });
+  return withFileLockSync(p, fn);
+}
 
 export const defaultGh: GhClient = async (args) => {
   try {
@@ -81,9 +89,14 @@ export const defaultGh: GhClient = async (args) => {
   }
 };
 
+const OLD_STORE = ".loki/memory/semantic/pr-lessons.json"; // an older Loki's file, read until the next save
+/** The old file came with the repository's commits: anyone who can open a pull request could have written its approvals, so none of it is read. */
+function oldIsCommitted(repoDir: string): boolean {
+  try { return safeGit(repoDir, ["ls-files", "-z", "--", ".loki"]).split("\0").some((f) => f !== "" && `${OLD_STORE}/`.startsWith(`${f}/`)); } catch { return false; } // no git here: nothing is committed
+}
 export function loadLessons(repoDir: string): Lesson[] {
-  const p = lessonsPath(repoDir);
-  if (!existsSync(p)) return [];
+  const kept = lessonsPath(repoDir), p = existsSync(kept) ? kept : join(repoDir, OLD_STORE);
+  if (!existsSync(p) || (p !== kept && oldIsCommitted(repoDir))) return [];
   try {
     const j = JSON.parse(readFileSync(p, "utf-8")) as Partial<LessonFile>;
     return Array.isArray(j.lessons) ? j.lessons : [];
@@ -217,18 +230,23 @@ export function approvalLabel(l: Lesson, onBase: () => Set<string>): string | nu
 /** `loki lessons approve <id>`: an engineer approves one lesson, bound to its current text, here and in the promoted copy. Null when the id is unknown. */
 export function approveLesson(repoDir: string, id: string, now: () => Date = () => new Date()): Lesson | null {
   const stamp = (l: Lesson): Lesson => ({ ...l, approval: { ...(l.approval ?? {}), state: "approved", text_sha256: textSha(l.text), by: "engineer", at: now().toISOString() } });
-  const lessons = loadLessons(repoDir), i = lessons.findIndex((x) => x.id === id);
+  const mine = locked(repoDir, () => {
+    const lessons = loadLessons(repoDir), i = lessons.findIndex((x) => x.id === id);
+    if (i < 0) return null;
+    lessons[i] = stamp(lessons[i]!);
+    save(repoDir, lessons);
+    return lessons[i]!;
+  });
   const promoted = loadPromoted(), j = promoted.findIndex((x) => x.id === id);
-  if (i < 0 && j < 0) return null;
-  if (i >= 0) { lessons[i] = stamp(lessons[i]!); save(repoDir, lessons); }
   if (j >= 0) { promoted[j] = stamp(promoted[j]!); savePromoted(promoted); }
-  return i >= 0 ? lessons[i]! : promoted[j]!;
+  return mine ?? (j >= 0 ? promoted[j]! : null);
 }
 /** A change of Loki that was merged and then taken back leaves one proposed note, read by no run until a person approves it. Nothing is added with
  *  the approval switch off, where a proposed note would be read unapproved. */
 export function proposeFromTakenBack(repoDir: string, a: { run_id: string; pr: string; pr_url: string; how: "reverted" | "rolled back"; title: string; files: string[] }, now: () => Date = () => new Date()): { added: boolean } {
   if (!approvalOn()) return { added: false };
   const id = `tb-${createHash("sha256").update(a.pr).digest("hex").slice(0, 12)}`;
+  return locked(repoDir, () => {
   const lessons = loadLessons(repoDir);
   if (lessons.some((l) => l.id === id)) return { added: false };
   const to = a.files.length ? ` to ${a.files.slice(0, 3).join(", ")}` : "";
@@ -241,6 +259,7 @@ export function proposeFromTakenBack(repoDir: string, a: { run_id: string; pr: s
   });
   save(repoDir, lessons);
   return { added: true };
+  });
 }
 /** The guide text with `line` added at the end of its GUIDE_SECTION (created at the end of the file when absent). */
 export function withGuideLine(text: string, line: string): string {
@@ -377,8 +396,9 @@ export async function learnFromPr(repoDir: string, ref: string, gh: GhClient = d
   const edits: NonNullable<Awaited<ReturnType<typeof humanEditItem>>>[] = [];
   if (runId) for (const c of humanCommits(commits)) { const e = await humanEditItem(gh, pr.repo, c); if (e) edits.push(e); }
   if (rejected && edits.length === 0 && !items.some((it) => it.url !== "" && it.body.trim() !== "")) return { added: 0, duplicates: 0, skipped: 0, closed: true, reason: `${ref} was closed without merge and has no human comments; nothing to learn` };
+  return locked(repoDir, () => {
   const lessons = loadLessons(repoDir);
-  const have = new Set(lessons.map((l) => l.id));
+  const have = new Set(lessons.map((l) => l.id)), before = lessons.length;
   const res: LearnResult = { added: 0, duplicates: 0, skipped: 0, proposed: 0, ...(rejected ? { closed: true } : {}) };
   // R3: stored as proposed (observe) while the switch is on; a review comment worth keeping also carries its proposed guidance edit.
   const approval = (id: string, text: string, kind: string, author: string, url: string, path?: string): { approval?: LessonApproval } => {
@@ -403,8 +423,10 @@ export async function learnFromPr(repoDir: string, ref: string, gh: GhClient = d
       ...approval(id, e.body, "human_edit", e.author, e.url, e.path) });
     res.added++;
   }
+  if (runId) markRecurred(lessons.slice(0, before), lessons.slice(before), runId);
   if (res.added > 0) save(repoDir, lessons);
   return res;
+  });
 }
 
 export const MAX_RECENT = 20;
@@ -438,7 +460,8 @@ export const DEMOTE_AFTER = 3;
 /** v2: 3+ verdict-bearing uses and none VERIFIED. Retrieval filter only; the lesson is never deleted. */
 export function isDemoted(l: Lesson): boolean {
   const { decided, verified } = lessonStats(l);
-  if (l.kind === "run" && verified === 0 && l.uses.filter((u) => u.recurred === true).length >= RECUR_DEMOTE) return true; // in the brief twice and the mistake came back both times
+  // said twice and it came back both times; a run lesson also needs no VERIFIED use, a person's note does not (the runs a reviewer sent back sealed VERIFIED)
+  if (l.uses.filter((u) => u.recurred === true).length >= RECUR_DEMOTE && (l.kind !== "run" || verified === 0)) return true;
   return decided >= DEMOTE_AFTER && verified === 0;
 }
 export const RECUR_DEMOTE = 2;
@@ -504,6 +527,45 @@ function loopLessons(repoDir: string): { apply: Set<string>; watch: Set<string> 
   try { for (const c of liveLessonCandidates(repoDir)) (c.state === "trial" || c.state === "kept" ? out.apply : out.watch).add(c.target); } catch { /* the loop never breaks a brief */ }
   return out;
 }
+/** How much of the agreed notes one brief carries: these two shape a text, they hold no run back. */
+export const SAID_MAX = 5, SAID_BYTES = 900;
+const AGREED_KINDS: ReadonlySet<string> = new Set(["pr", "ticket", "rejected"]);
+/** The notes a person agreed to for this repository, said once to every session, with no task. No date, run id or count in the text:
+ *  its bytes change only when a note or its order does. Read by the builder only; nothing in verify, seal or a label calls this. */
+export function learnedHere(repoDir: string, baseSha?: string | null, env: NodeJS.ProcessEnv = process.env): { ids: string[]; lines: string[] } {
+  const out: { ids: string[]; lines: string[] } = { ids: [], lines: [] };
+  if (env["LOKI_NO_PR_LESSONS"] === "1") return out;
+  const local = loadLessons(repoDir).filter((l) => AGREED_KINDS.has(l.kind ?? "pr") && !isDemoted(l));
+  if (local.length === 0) return out;
+  let base: Set<string> | null = null;
+  const onBase = (): Set<string> => (base ??= approvedOnBase(repoDir, baseSha));
+  const inTree = (path: string): boolean => { try { safeGit(repoDir, ["cat-file", "-e", `${(baseSha ?? "").trim() || "HEAD"}:${path}`]); return true; } catch { return false; } };
+  const standing = standingOf(repoDir, env);
+  const agreed = local.filter((l) => {
+    const a = l.approval;
+    if (a && a.text_sha256 !== textSha(l.text)) return false; // edited since: held again
+    if (a?.state !== "approved" && !onBase().has(l.id)) return false;
+    return standing.item(`lesson:${l.id}`) === "ok" && (!l.source.path || inTree(l.source.path));
+  }).sort((a, b) => lessonConfidence(b) - lessonConfidence(a) || b.learned_at.localeCompare(a.learned_at) || a.id.localeCompare(b.id));
+  let bytes = 0;
+  for (const l of agreed.slice(0, SAID_MAX)) {
+    const line = maskForModel(`- ${guideText(l.text).slice(0, 160)}${l.source.path ? ` (${guideText(l.source.path)})` : ""}`);
+    bytes += Buffer.byteLength(line) + 1;
+    if (bytes > SAID_BYTES) break;
+    out.ids.push(l.id);
+    out.lines.push(line);
+  }
+  return out;
+}
+/** A later pull request's note on the same file, sharing three words with an agreed note its run was told: that telling did not hold. */
+function markRecurred(older: Lesson[], added: readonly Lesson[], runId: string): void {
+  for (const l of older) {
+    const use = l.uses.find((u) => u.run_id === runId);
+    if (!use || !l.source.path || l.approval?.state !== "approved") continue;
+    const mine = identWords(l.text);
+    if (added.some((n) => n.source.path === l.source.path && [...identWords(n.text)].filter((w) => mine.has(w)).length >= 3)) use.recurred = true;
+  }
+}
 /** retrieveLessons plus `held`: how many stored lessons runs may not read yet (R3: proposed, not approved; their ids and text never reach a brief),
  *  and `improve`: what the improvement loop applied (a trial or kept candidate's lesson, eligible with LOKI_PR_LESSONS unset, rendered in the run-lessons
  *  block) or only observed (a match recorded, never rendered, never tagged as used). With no loop candidate this is exactly the retrieval it was. */
@@ -514,7 +576,9 @@ function retrieve(repoDir: string, task: string, limit: number, likelyFiles: rea
   let base: Set<string> | null = null;
   const onBase = (): Set<string> => (base ??= approvedOnBase(repoDir, baseSha)); // read from the base commit at most once, and only when a proposed lesson asks
   const pool = [...local, ...loadPromoted().filter((l) => !have.has(l.id))].filter((l) => !isDemoted(l) && l.kind !== "receipt");
-  const all = pool.filter((l) => readForRuns(l, onBase)), held = pool.length - all.length;
+  const read = pool.filter((l) => readForRuns(l, onBase)), held = pool.length - read.length;
+  const said = new Set(knowledgeOn() ? learnedHere(repoDir, baseSha).ids : []); // an agreed note the brief already says is not said twice
+  const all = read.filter((l) => !said.has(l.id));
   const tw = words(task), ti = identWords(task), likely = [...new Set([...likelyFiles.filter((f) => typeof f === "string" && f !== ""), ...named(task, all.flatMap((l) => l.files ?? []))])];
   if (tw.size === 0 && likely.length === 0) return { lessons: [], held, improve: [] };
   const scored = all
@@ -571,6 +635,7 @@ export interface ReceiptFact { runId: string; verdict: string; receiptSha256: st
  *  Reuse past runs: the fact also keeps the replay key (L007) and, for a VERIFIED run, its exemplar (L043). */
 export function appendReceiptFact(repoDir: string, f: ReceiptFact, now: () => Date = () => new Date()): boolean {
   const id = `rcp-${createHash("sha256").update(f.runId).digest("hex").slice(0, 12)}`;
+  return locked(repoDir, () => {
   const lessons = loadLessons(repoDir);
   if (lessons.some((l) => l.id === id)) return false;
   const cited = f.receiptSha256 !== null;
@@ -586,6 +651,7 @@ export function appendReceiptFact(repoDir: string, f: ReceiptFact, now: () => Da
   });
   save(repoDir, lessons);
   return true;
+  });
 }
 
 // Reuse past runs, part 1 (L007): an identical rerun returns its known verdict at zero cost. The key is everything that decides
@@ -712,32 +778,38 @@ export const fence = (s: string): string => s.replace(/[<>]/g, "");
 /** Tag lessons as used by a run; the verdict is filled in at run end. */
 export function recordUse(repoDir: string, runId: string, ids: string[], now: () => Date = () => new Date()): void {
   if (ids.length === 0) return;
+  locked(repoDir, () => {
   const lessons = loadLessons(repoDir);
   let dirty = false;
   for (const l of lessons) {
     if (ids.includes(l.id) && !l.uses.some((u) => u.run_id === runId)) { l.uses.push({ run_id: runId, verdict: null, at: now().toISOString() }); dirty = true; }
   }
   if (dirty) save(repoDir, lessons);
+  });
 }
 
 /** Run end: stamp the final verdict onto every open use tag of this run. No-op when the run used no lessons. */
 export function recordRunVerdict(repoDir: string, runId: string, verdict: string): void {
+  if (loadLessons(repoDir).length === 0) return;
+  locked(repoDir, () => {
   const lessons = loadLessons(repoDir);
   let dirty = false;
   for (const l of lessons) for (const u of l.uses) if (u.run_id === runId && u.verdict === null) { u.verdict = verdict; dirty = true; }
   if (dirty) save(repoDir, lessons);
+  });
 }
 
 /** Delete exactly one lesson by id and return it; null (file untouched) when the id is unknown. */
 export function removeLesson(repoDir: string, id: string): Lesson | null {
-  const lessons = loadLessons(repoDir);
-  const idx = lessons.findIndex((l) => l.id === id);
   const promoted = loadPromoted();
   if (promoted.some((l) => l.id === id)) savePromoted(promoted.filter((l) => l.id !== id));
-  if (idx < 0) return null;
-  const [gone] = lessons.splice(idx, 1);
-  save(repoDir, lessons);
-  return gone ?? null;
+  return locked(repoDir, () => {
+    const lessons = loadLessons(repoDir), idx = lessons.findIndex((l) => l.id === id);
+    if (idx < 0) return null;
+    const [gone] = lessons.splice(idx, 1);
+    save(repoDir, lessons);
+    return gone ?? null;
+  });
 }
 
 export function formatLessonsForBrief(all: Lesson[]): string {
@@ -875,7 +947,9 @@ function learnRunLessons(repoDir: string, runId: string, events: readonly RunEve
   const found = deriveRunLessons(events, repoDir, stops);
   if (found.length === 0) return found;
   const terms = [...words(String(events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data?.["task"] ?? ""))].slice(0, 24);
-  const lessons = loadLessons(repoDir), at = now().toISOString();
+  const at = now().toISOString();
+  locked(repoDir, () => {
+  const lessons = loadLessons(repoDir);
   for (const m of found) {
     const id = `run-${createHash("sha256").update(`${m.category}\0${m.key}`).digest("hex").slice(0, 12)}`;
     let l = lessons.find((x) => x.id === id);
@@ -888,6 +962,7 @@ function learnRunLessons(repoDir: string, runId: string, events: readonly RunEve
     l.terms = [...new Set([...(l.terms ?? []), ...terms])].slice(-40);
   }
   save(repoDir, lessons);
+  });
   return found;
 }
 

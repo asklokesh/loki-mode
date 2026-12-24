@@ -62,7 +62,7 @@ These tools are ported, so the count stays 43, but what stands behind them is th
    the engine, the commands and the Hub keep no such queue (`loki queue` holds issue refs in another store). A client can use them as a scratch task list; nothing else acts on it.
 2. `loki_complete_task` writes `.loki/signals/TASK_COMPLETION_CLAIMED` and one line in `.loki/events.jsonl`. The same grep for `TASK_COMPLETION_CLAIMED` finds no reader:
    the loop that stopped on this signal was removed with the legacy loop.
-3. `loki_quality_report` field `council` reads `.loki/state/council-results.json`: no writer exists (`grep -rIl council-results ...` finds only the tool); the `loki council` command is removed. `gates` is written by `autonomy/hooks/quality-gate.sh`.
+3. `loki_quality_report` field `council` reads `.loki/state/council-results.json`: no writer exists (`grep -rIl council-results ...` finds only the tool); the `loki council` command is removed. `gates` reads `.loki/state/quality-gates.json`: no writer exists since 13.47.0 (the hook that wrote it was never started by Loki and is gone).
 4. `loki_agent_metrics` field `token_economics` reads `.loki/metrics/token-economics.json`: no writer exists.
 5. `loki_code_search` and `loki_code_search_stats` need a ChromaDB container (`docker start loki-chroma`), the `chromadb` Python client (it embeds the query text) and an index built by `tools/index-codebase.py`, which indexes the loki-mode repository only.
    They cannot be proven without that container. PLAN-FINAL section 5 keeps the vector path "only if test D shows it wins".

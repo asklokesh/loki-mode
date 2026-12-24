@@ -5,6 +5,98 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.48.0 - A finished change leaves less for you to settle, and a repair goes where the fault is
+
+### Better
+- **Loki's proof and Loki's check read a test run the same way:** a step of Loki's own proof now runs its command with plain output, as Loki's checks always did. Before, a step could fail on a test run in which every test passed, because the output carried colour codes.
+- **A check that contradicts itself is repaired by the session that wrote it:** when a check of Loki's own proof fails while the test runner it started printed that every test passed, Loki hands that check back to the session that wrote it. The session that built the change is not sent to look for a fault that is not in the change. The line stays not shown until the check passes.
+- **A suite's count is read from the right place:** when a test runner writes its summary on one stream and other lines follow on the other, Loki now reads the summary. Before, such a suite read "executed count unmeasured". A suite Loki still cannot count keeps its reason in the run's record.
+- **The base is run before you are asked:** for a test that needs a database or a cache, Loki now runs the base commit's copy with the same services of its own. A failure that was there before the change is said as such; one that comes with the change goes back to the builder as a failing check.
+- **Decisions rest on what Loki measured:** when Loki decides what a run does next, it is given the results of its own checks on the code as it is now, above what a session wrote.
+- **The same question once:** files that raise the same question are listed in one line with one question. A limit of Loki's own is a note and no longer a question, and one check is one line.
+
+### Changed: please read
+- A step of Loki's proof runs with NO_COLOR=1 and FORCE_COLOR=0. A proof of a change that is about colour sets them in its own step.
+- A test that fails with Loki's own services, while the base commit's copy passes with them, is now a failing check of the change. Before, it was a question to you. A test that fails only now and then can cost one more repair round this way.
+- The result block of a pull request and the Hub list count lines, so "Left" can be a smaller number than before. Every item is still in the record, and each still has its own row where you decide it.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge or deploy more by itself.
+
+### Replaced
+- The question "Can the change merge without this check?" on an item that is Loki's own limit.
+- One line for each file where the words were the same.
+- The builder's turn for a proof check that misread its own test runner.
+- A not run suite with no reason in the run's record.
+
+### Not in this version
+- A check that still misreads its own test runner after its one repair stays not shown, with the same words as before.
+- A test file that timed out with Loki's services is run again on every check of a run, also when the file did not change.
+- The base comparison still gives no result in a repository whose copy of the base commit cannot load its packages. Loki says so and asks.
+- What an independent proof runs stays hidden from the session that built the change.
+
+## v13.47.0 - One Loki, not two
+
+### Changed: please read
+- **`loki state` is removed.** It read a store that nothing has written since 13.0. It now prints one line that names `loki status` and exits 2.
+- **`loki completions install` writes a completion file** where your shell already loads completions, for bash, zsh and fish. It no longer adds a line to your rc file. A line an older version added keeps working. `loki completions` with no shell prints one usage line and exits 2; before, it printed a help page and exited 1.
+- **An npm install with no bun on your PATH** now runs the same command line as every other install, on the bun that npm brought. Before, `loki status`, `loki doctor`, `loki control` and 38 other commands fell back to older bash copies there. `loki runner start` and `loki runner listen` still need bun on your PATH, and now say so in one line.
+- **On a machine with no working bun**, `loki status`, `loki control`, `loki estimate` and `loki wiki show` print one line that says so and exit 1. The older status page is gone: it read files of the removed loop and said "No active session found" for every run of today's engine.
+- **`LOKI_LEGACY_BASH=1`** no longer moves a command that TypeScript answers. It still applies to the commands only bash answers.
+- **`loki completions install` always writes the file when you ask for it,** also when an update already wrote it once.
+- `loki dashboard stop` and `loki api stop` say so when they cannot look for a running Hub because bun is missing.
+- Labels are given by the same rules as before. No command that stops, pauses or cancels a run changed.
+
+### Faster
+- `loki doctor` starts once. Before, the launcher started the whole command line a first time to see whether it would start.
+- A start with a task looks for bun once, not twice.
+
+### Removed or replaced
+- Two hand-written completion files (1,044 lines). Completions are generated from the command list, the same list help is printed from.
+- The bash copies of `status`, `control`, `estimate` and `wiki show`, and a terminal drawing file only the old status page used.
+- Ten files nothing could start: the voice script (its command left earlier), an issue parser, the agents of the first migration road, two hooks, the adapter and the skill page of the `--openspec` flag that `loki start` refuses, and an event bus in Python and TypeScript that nothing read.
+- The Python reader of the state store, with its command.
+
+### Diet
+- Diet ledger: shipped lines 150295 (python 26285, bash 42110, typescript 33318, javascript 4051, other 44531); net change since v13.46.0: -6466 (python -1681, bash -3535, typescript -480); lines added 139, removed 6605.
+
+### Not in this version
+- `loki stop`, `loki config` and `loki chat` are still answered by bash.
+- `loki heal` and `loki migrate` stay as they are.
+
+## v13.46.0 - Loki remembers what you agreed to, and goes on after a restart or a lost connection
+
+### New
+- **A note you agreed to is told to every run:** when you say "Yes, later runs may read it" to a note from a review, every later run in that repository is told it once, at its start, in a few short lines. Before, a run read such a note only with `LOKI_PR_LESSONS=1` set.
+- **Notes belong to the repository, not to a folder:** what Loki learned from reviews and from its own runs is kept once for a repository on this machine. Work the Hub starts, which runs in its own copy of the repository, now reads the same notes as work you start in your folder.
+- **Go on after a restart:** a new switch, "Go on after a restart", under Settings, Connections, "How work starts". It is off until you turn it on. With it, work that was cut off when this computer restarted goes on by itself from where it was. Steps that were finished are kept and not paid again. Loki asks first whether the person who started the work may still start work there, and whether anything is stopped.
+- **A lost connection is a wait:** when the model provider cannot be reached, a run with no limit of yours waits, tries again, and goes on in the same session. Before, the session ended as failed. A try that reached the provider, cost something and changed nothing ends the run as before, so Loki does not pay for the same thing again and again.
+- **Why a run waits, in one sentence:** the Hub says "Waiting for your AI provider's usage limit. It goes on by itself in about 2 hours." or "Your AI provider cannot be reached. Loki tries again in about 4 minutes and goes on by itself." Before, such a run only read as running.
+- **How long a command took:** where Loki measured a repository's test or build command in its own run, the next session is told how long it took.
+
+### Changed: please read
+- A note you agreed to is now read by every run of that repository on this machine, with nothing to set. To stop that, drop the note in the Hub, or set `LOKI_NO_PR_LESSONS=1`. `LOKI_PR_LESSONS=1` still adds the notes that fit the task and the lessons of earlier runs.
+- A note is no longer told once reviewers sent the same thing back twice after runs that were told it. It is kept, and you can drop it.
+- Notes that were kept in a folder's `.loki/memory` are carried over the first time Loki reads them from that folder. Other copies of the same repository see them after that.
+- Only a person can agree to a note: `loki lessons approve` refuses an agent. A notes file that came with the commits of a repository is not read.
+- "Go on after a restart" does not start work that a person paused or stopped, work of a run marked not trusted, or work whose record was changed.
+- With "Go on after a restart" on, Loki starts once for each time a restart cuts a run. When it went on and stopped again before it finished a step, it waits for you.
+- A run you ended yourself, and a run that stopped while the computer stayed up, is never started again by itself.
+- A run with a time or cost limit you set does not wait for a lost connection. It ends as before.
+- A script that waited for the event `session.waiting` should read its `reason`: it is now "usage_limit" or "provider_away".
+- Labels are given by the same rules as before. Nothing Loki remembers is read when a label is given, and nothing in this version lets Loki merge or deploy more by itself.
+
+### Replaced
+- `LOKI_PR_LESSONS=1` as the only way a note you agreed to reaches a run.
+- The notes file inside the folder a run worked in.
+- The press on "Start it again" after a restart, where the switch is on.
+- "Running" with nothing more for a run that waits.
+- The failed session at the first lost connection.
+
+### Not in this version
+- A long goal that a restart cut off goes on when you start it again. Its finished parts are kept.
+- Lessons from Loki's own earlier runs ("this check failed last time") still reach a run only on the full route, or with `LOKI_PR_LESSONS=1`.
+- The time a command took is kept on this machine. It is not written into the card you can commit.
+- The result line of a run that a restart cut off still says it was stopped. The card in Needs you says what happened.
+
 ## v13.45.0 - Answer Loki in the thread, a Hub that stays quick with many repositories, and teams kept in one place
 
 ### New

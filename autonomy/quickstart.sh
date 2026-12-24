@@ -907,14 +907,8 @@ Request: $brief") || return 1
 # existing-codebase framing for a project that does not exist yet. Both callers
 # set the mode explicitly at the point they decide what the spec IS.
 #
-# Why not reuse cmd_start's existing seams: `--brief` runs synthesize_brief_prd
-# (loki:15759), which says "Build the smallest working version of the above" and
-# stamps "Mode: Brief (zero-config first run)" -- greenfield framing that would
-# reproduce the original bug one layer down. `loki start <dir>` runs
-# synthesize_repo_prd (loki:15802), a quoted heredoc carrying NO caller text: it
-# tells the agent to pick its own improvement and would discard what the user
-# actually asked for. Neither carries a user-specified change against existing
-# code, so this writes that spec and hands it to the normal PRD path.
+# It writes the change the user asked for, against the existing code, and hands
+# that spec to the normal PRD path.
 #
 # The brief is written via printf argument, never expanded into the heredoc, so
 # no shell metacharacter in user input is interpreted.

@@ -15,7 +15,9 @@ export interface RunEvent { seq: number; ts: string; type: string; stage: string
 export const BEAT = "heartbeat";
 /** Only the event types the detail reads are kept, so a long run's heartbeats and check results do not fill memory. */
 const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "proof.kept", "receipt.sealed", "pr.opened", "issue.preflight", BEAT, "cost", "spend.now", "blocked", "fix.round", "next.decided", "route.escalated", "wall.sealed"]);
-export const keepEvent = (e: RunEvent): boolean => KEEP.has(e.type);
+/** A wait for a model provider that could not be reached, once per wait: its beats say nothing new. */
+const providerAway = (e: Pick<RunEvent, "type" | "data">): boolean => e.type === "session.waiting" && e.data?.reason === "provider_away" && e.data.heartbeat !== true;
+export const keepEvent = (e: RunEvent): boolean => KEEP.has(e.type) || providerAway(e);
 const MAX_KEPT = 2000;
 /** The newest MAX_KEPT events, the oldest heartbeats dropped first: a run of many hours sends thousands, and its rounds and dollars are counted from the rest. */
 function capped(es: RunEvent[]): RunEvent[] {
@@ -373,6 +375,7 @@ export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string |
     case "stage.failed": { const r = str(d.reason); return `${stageWord(e.stage)} stopped${r ? `: ${clip(r)}` : ""}.`; }
     case "contract.frozen": { const t = n(d.total) ?? n(d.lines); return t !== null ? `Contract frozen: ${t} acceptance line${t === 1 ? "" : "s"} to prove.` : "Contract frozen."; }
     case "session.started": return `${e.stage === "prove" ? "Proof" : e.stage === "intake" ? "Reading the task" : stageWord(e.stage)} session started${str(d.model) ? ` on ${str(d.model)}` : ""}.`;
+    case "session.waiting": return providerAway(e) ? "The model provider could not be reached. Loki waited and tried again." : null;
     case "session.stalled": return "The session has gone quiet. Loki is watching it.";
     case "proof.rerun": { const p = n(d.proved), f = n(d.failed); return p !== null ? `Proof ran: ${p} passed, ${f ?? 0} failed.` : "Proof ran."; }
     case "proof.kept": {

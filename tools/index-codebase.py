@@ -59,14 +59,11 @@ SHELL_PATTERNS = [
     "autonomy/run.sh",
     "autonomy/completion-council.sh",
     "autonomy/issue-providers.sh",
-    "autonomy/issue-parser.sh",
     "autonomy/prd-checklist.sh",
     "autonomy/app-runner.sh",
     "autonomy/playwright-verify.sh",
     "autonomy/sandbox.sh",
-    "autonomy/migration-agents.sh",
     "autonomy/telemetry.sh",
-    "autonomy/voice.sh",
     "autonomy/council-v2.sh",
     "providers/claude.sh",
     "providers/opencode.sh",
@@ -78,8 +75,6 @@ PYTHON_GLOBS = [
     "dashboard/*.py",
     "mcp/*.py",
     "swarm/*.py",
-    "events/*.py",
-    "state/*.py",
 ]
 
 OTHER_GLOBS = [

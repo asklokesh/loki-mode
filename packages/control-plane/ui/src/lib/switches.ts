@@ -21,7 +21,7 @@ export const undoSetUp = (id: string): Promise<SwitchesAnswer & { say: string }>
 
 /** The parts of Connections behind an organisation switch: the name the server knows and the words a person reads. */
 export const PARTS: readonly (readonly [string, string])[] = [
-  ["backlog", "Backlog"], ["chat", "Chat"], ["signals", "Signals"], ["a2a", "Other agents"], ["estate", "Version rules"],
+  ["backlog", "Backlog"], ["chat", "Chat"], ["signals", "Signals"], ["a2a", "Other agents"], ["estate", "Version rules"], ["after_restart", "Go on after a restart"],
   ["choose_model", "Choose for me"], ["saved_env", "Environments"], ["footprint", "Overlapping work"], ["tools", "Company tools"], ["preview", "Preview pointing"],
   ["keep_up", "Changes kept up to date"], ["stations", "Your own steps"], ["repair", "Repair after a take-back"],
   ["events_out", "Events out"], ["numbers", "Numbers after release"],

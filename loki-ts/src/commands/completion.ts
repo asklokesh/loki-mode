@@ -1,7 +1,7 @@
 // Hidden plumbing: `loki completion <bash|zsh|fish>` prints a generated script;
-// `loki completion --auto|--postinstall` is the automatic installer (never needed
-// by users); `loki __complete <kind>` feeds dynamic values to the generated
-// scripts. See loki-ts/src/cli/completions.ts.
+// `loki completion install` installs on request, `--auto|--postinstall` is the
+// automatic installer; `loki __complete <kind>` feeds dynamic values to the
+// generated scripts. See loki-ts/src/cli/completions.ts.
 import { autoInstall, completeKind, generate, type Shell } from "../cli/completions.ts";
 import { getVersion } from "../version.ts";
 
@@ -18,6 +18,20 @@ export function runCompletion(args: readonly string[]): number {
       /* ignore */
     }
     return 0;
+  }
+  if (first === "install") {
+    // Asked for by name: no terminal needed, and the CI and opt-out switches of the automatic run do not apply.
+    const r = autoInstall({ version: getVersion(), requireTty: false, env: {}, force: true });
+    if (r.status === "installed") {
+      process.stdout.write(`Completions are installed: ${r.written.join(", ")}.\n`);
+      return 0;
+    }
+    if (r.status === "nolocation") {
+      process.stdout.write("Found no folder your shell loads completions from. Print them with: loki completion bash\n");
+    } else {
+      process.stderr.write(`loki: completions were not installed: ${r.note}\n`);
+    }
+    return 1;
   }
   if (first === "bash" || first === "zsh" || first === "fish") {
     process.stdout.write(generate(first as Shell));

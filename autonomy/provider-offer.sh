@@ -183,7 +183,7 @@ _po_assume_yes() {
 }
 
 # _po_non_interactive: true when we must NEVER prompt (non-TTY or CI).
-# Mirrors cmd_welcome_maybe_firstrun (loki:4286) and maybe_show_auto_plan.
+# Mirrors cmd_welcome_maybe_firstrun.
 _po_non_interactive() {
     [ ! -t 1 ] && return 0
     [ ! -t 0 ] && return 0

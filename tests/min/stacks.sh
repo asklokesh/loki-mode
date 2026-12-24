@@ -603,4 +603,15 @@ console.log(out.join(" | "));' 2>&1 | tail -1)"
 NLW="tsx=npx --no-install tsx --test ./tests/a.test.ts | suite=npx --no-install tsx --test tests/**/*.test.ts | ran=0:--test ./tests/a.test.ts | imp=node --import tsx --test ./tests/a.test.ts | hop=npx --no-install tsx --test ./tests/a.test.ts | bare=node --test ./tests/a.test.ts | baresuite=node --test | shell=node --test ./tests/a.test.ts | off=node --test ./tests/a.test.ts"
 [ "$NLO" = "$NLW" ] && ok "declared node launcher: a node:test file and the node full suite run through the launcher the package's test script names (tsx, node --import, through a run hop); a bare node --test, a shell construct and =0 keep the default ($NLO)" || bad "declared node launcher: got '$NLO' want '$NLW'"
 
+# COMMANDS-TIMED: a time is said only from Loki's own run on the same commit, and only of a run that ended. Plant: tookS without the revision test.
+TK="$T/took"; mkdir -p "$TK/.loki/state" "$TK/none/.loki/state"
+TKO="$(cd "$ROOT" && TK="$TK" bun --no-env-file --config=/dev/null -e '
+const m = await import("./loki-ts/src/runner/repo_profile.ts"), fs = await import("node:fs"), d = process.env.TK!;
+const run = (command: string, s: number, cut: boolean) => ({ name: command, ran: true, command, exit_code: cut ? null : 0, duration_s: s, timed_out: cut, failing_ids: [], attributable: !cut });
+const cmd = (s: number | null) => ({ kind: "test", cmd: "npm test", source: "package.json", validated: s === null ? null : true, exit_code: s === null ? null : 0, duration_s: s, failing_ids: [] });
+const write = (dir: string, s: number | null, suites: unknown[]) => fs.writeFileSync(m.commandProfilePath(dir), JSON.stringify({ version: 1, revision: "aaa", manifest_hash: "h", created_at: "x", commands: [cmd(s)], baseline: { ran: false, command: "npm test", exit_code: null, duration_s: null, timed_out: false, failing_ids: [], attributable: false }, suites }));
+write(d, 40, [run("pytest -q", 190, false), run("go test ./...", 300, true)]); write(d + "/none", null, []);
+console.log([m.tookS(d, "aaa", "pytest -q"), m.tookS(d, "bbb", "pytest -q"), m.tookS(d, "aaa", "go test ./..."), m.profileBrief(d).includes("npm test (validated on the untouched tree) (took about 40 s in"), m.profileBrief(d + "/none") === "Repo commands (from the repo\x27s manifests, do not rediscover):\ntest: npm test"].join(" "));' 2>&1 | tail -1)"
+[ "$TKO" = "190 null null true true" ] && ok "commands timed: a suite measured on the revision is timed, another revision and a cut run are not, the brief says the time and is unchanged without one" || bad "commands timed: got '$TKO' want '190 null null true true'"
+
 finish

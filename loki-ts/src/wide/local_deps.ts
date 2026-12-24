@@ -432,6 +432,7 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
       }
       const last = events.at(-1);
       if (last?.type === "session.waiting" && last.data["reason"] === "usage_limit") return { ...none, ...found, waits: "Your AI provider's usage limit is holding this run. It goes on by itself when the limit resets." };
+      if (last?.type === "session.waiting" && last.data["reason"] === "provider_away") return { ...none, ...found, waits: "Your AI provider cannot be reached. Loki tries again and goes on by itself." };
       if (last?.type === "session.waiting" || rc.readRunControl(hit.dir, env) === "pause") return { ...none, ...found, waits: `This run is paused. Resume it with loki resume, in ${item.folder}.` };
       const quietS = last ? (Date.now() - Date.parse(last.ts)) / 1000 : 0;
       if (quietS > 60 && !rp.runOwnerAlive(hit.dir)) return { ...none, ...found, ended: true, pr_url: s.pr_url, waits: GONE };

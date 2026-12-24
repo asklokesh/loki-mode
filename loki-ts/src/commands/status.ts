@@ -319,7 +319,6 @@ async function runStatusProbe(json = false): Promise<number> {
 }
 
 export async function runStatus(argv: readonly string[]): Promise<number> {
-  // Flag parsing mirrors bash while-loop at the top of autonomy/loki cmd_status().
   const args = [...argv];
   // Validate every flag before dispatching: a valid flag must not mask a
   // later unknown one (`--json --bogus`). --help/-h wins when reached first.
