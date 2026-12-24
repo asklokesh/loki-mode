@@ -348,6 +348,7 @@ await leg("folder: the list carries no text, a path outside it is refused, a cor
   const t = mk();
   await put(t, "kf", "w-folder", { repo: "acme/api", title: "Folder", verdict: "FAILED" });
   const { dir } = repoFor(t, "kf", "w-folder");
+  git(dir, "remote", "add", "origin", "https://github.com/acme/api.git"); // a folder of another name is the repository by its origin
   mkdirSync(join(dir, ".loki-knowledge/checked"), { recursive: true });
   writeFileSync(join(dir, ".loki-knowledge/checked/in-git.md"), "checked\nsubject: in git\n\nkept in git\n");
   git(dir, "add", ".loki-knowledge/checked/in-git.md"); git(dir, "commit", "-qm", "a committed file");
@@ -362,13 +363,13 @@ await leg("folder: the list carries no text, a path outside it is refused, a cor
     return { status: r.status as number, json: (await r.json()) as any };
   };
   const list = (await call(t, "/v1/knowledge/folder?repo=acme%2Fapi")).json;
-  ok(typeof list.notice === "string" && list.files.length === 2 && list.files.every((f: any) => f.text === ""), "two files, no text");
+  ok(typeof list.notice === "string" && list.files.length === 2 && list.files.every((f: any) => f.text === ""), `two files, no text: ${JSON.stringify(list).slice(0, 700)}`);
   for (const p of ["../x", "/etc/x", "a//b"]) eq((await send("PUT", p, { text: "x" })).status, 400, `refused path ${p}`);
   const bytes = readFileSync(join(dir, ".loki-knowledge/checked/in-git.md"), "utf8");
   for (const m of ["PUT", "DELETE"]) { const r = await send(m, "checked/in-git.md", { text: "x" }); eq([r.status, typeof r.json.refused], [409, "string"], `${m} of a committed file`); }
   eq(readFileSync(join(dir, ".loki-knowledge/checked/in-git.md"), "utf8"), bytes, "the committed file is untouched");
   eq((await send("PUT", "checked/quirk-tz.md", { text: "mine" }, "text/plain")).status, 403, "not JSON");
-  eq((await send("PUT", "checked/quirk-tz.md", { text: "mine" }, "application/json", { kind: "service", label: "agent:r/s for x" })).json.code, "person_only", "an agent");
+  { const r = await send("PUT", "checked/quirk-tz.md", { text: "mine" }, "application/json", { kind: "service", label: "agent:r/s for x", orgId: "", tokenId: "", userId: null, role: "viewer", scopes: ["runs:read"], item: "r", repos: null, company: null }); eq([r.status, r.json.code], [403, "scope_missing"], "an agent: its credential reads and nothing else, so it is refused before the route asks for a person"); }
   const done = await send("PUT", "checked/quirk-tz.md", { text: "tests need TZ=Etc/UTC" });
   eq([done.status, done.json.word, typeof done.json.by], [200, "review", "string"], "corrected");
   eq((await send("DELETE", done.json.path, {})).json, { deleted: true }, "deleted");
@@ -524,7 +525,7 @@ await leg("tenancy: a scoped token sees only its organisation's work and runners
 // (stop, steer and ready on a run whose folder is only in the record), /v1/work across case. gh and spawn are stubs; startBin names no real file;
 // the records live under the throwaway HOME the suite sets ($T/hub); a sleep child stands in for a live run and is killed by its pid.
 const { spawn } = await import("node:child_process");
-const { existsSync, readdirSync, readFileSync, statSync } = await import("node:fs");
+const { existsSync, readdirSync, statSync } = await import("node:fs");
 if (!process.env.HOME || !realpathSync(process.env.HOME).startsWith(T)) { out.push("FAIL record legs: HOME is not a throwaway directory under the temp dir; refusing to write records"); for (const l of out) process.stdout.write(`${l}\n`); process.exit(0); }
 process.env.LOKI_RECORD_LOOKUP = "0"; // no gh api call when a record is created
 const RR = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
@@ -906,12 +907,13 @@ await leg("SIGHT See it: a signed app proof gives its lines, no path of this com
     t.db.insert(schema.localRepos).values({ sourceId: "srcSight", realpath: L, name: "local-sight", discoveredAt: ts() }).run();
     writeFileSync(join(runDir, "app-proof", "line-1.local.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
     const line = (n: number, picture: string, base: object) => ({ n, line: `line ${n}`, state: "shown", steps: ["Opened /"], local: { state: "shown", picture }, base });
+    const { APP_PROOF_SCHEMA } = await import(join(ROOT, "loki-ts/src/features/app_proof.ts"));
     const write = (run_id: string): void => writeFileSync(join(runDir, "app-proof.json"), JSON.stringify(signDeployRecord({
-      run_id, receipt_sha256: null, cost: { usd: null, calls: 3 }, browser: `Loki uses the browser at ${L}/browser.`,
+      schema: APP_PROOF_SCHEMA, run_id, receipt_sha256: null, cost: { usd: null, calls: 3 }, browser: `Loki uses the browser at ${L}/browser.`,
       lines: [line(1, "app-proof/line-1.local.png", { state: "not_shown", reason: `at ${L}` }), line(2, "app-proof/../receipt.json", { state: "not_shown", reason: "", unanswered: true })],
     })));
     write("sight-run");
-    const r = await call(t, "/v1/runs/srcSight/sight-run/seen");
+    const r = await call(t, "/v1/runs/srcSight/sight-run/seen"); ok(Array.isArray(r.json.lines), `no lines: ${r.text.slice(0, 400)}`);
     eq(r.json.lines.map((l: any) => [l.n, l.after, l.base]), [[1, "app-proof/line-1.local.png", "Before the change this failed, as it should."], [2, null, "Before the change this could not be run."]], "the lines");
     eq([r.json.cost, r.json.browser, r.text.includes(L)], ["This look cost: not measured, in 3 model calls.", "Loki uses the browser.", false], "cost, browser, no path");
     write("another-run");
