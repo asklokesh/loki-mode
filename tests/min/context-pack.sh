@@ -475,7 +475,7 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
     const ig = await import(join(SRC, "engine10/integrate.ts")), said = ig.concernOf({ units: [{ id: "u1", items: ["Fixes #12 for @octocat\nand more"] }] }, "u1");
     out.rp_commit = [/fixes #12/i.test(said), said.includes("@octocat"), said.includes("\n"), rf(join(SRC, "engine10/stages/seal.ts"), "utf8").includes("Signed-off-by")].join(",");
     const today = pb.readingOrder(files, facts)!.text;
-    out.rp_order = [pb.readingOrder(files, facts, two)!.text.startsWith("This change has 2 parts."), pb.readingOrder(files, facts, [two[0]!])!.text === today, pb.readingOrder(files, facts, [two[0]!, { name: "x", files: ["a/1.ts", "b/1.ts", "b/2.ts"] }])!.text === today].join(",");
+    out.rp_order = [pb.readingOrder(files, facts, two)!.text.startsWith("This change has 2 parts."), pb.readingOrder(files, facts, [two[0]!])!.text === today, pb.readingOrder(files, facts, [two[0]!, { name: "x", files: ["a/1.ts", "b/1.ts", "b/2.ts"] }])!.text === today].join(","); }
   // TG LOKI_E10_REVIEW_TURN_GUARD: the turn's edits are taken back only when a test that passes without them fails with them; the implement diff stays.
   { const ts = await import(join(SRC, "e10ext/treeswap.ts")), rd = (d: string, f: string) => { try { return rf(join(d, f), "utf8"); } catch { return "<gone>"; } };
     const runT = (d: string) => (t: { path: string }) => (rd(d, t.path).includes("bad") ? "fail" : "pass") as "pass" | "fail";
