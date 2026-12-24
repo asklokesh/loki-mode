@@ -523,15 +523,23 @@ const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(
   const others = [await from(far, "POST", `${at}/e10-p2/retry`, service, {}), await from(far, "POST", `${at}/e10-p2/retry`, tokens.ann!, {}), await from(far, "POST", `${at}/e10-p2/stop`, service, {}), await from(far, "POST", `${at}/e10-p2/retry`, phone, {}, { origin: "https://elsewhere.example" })];
   say("H3 a service, another person's token and a page of another site press nothing", others.every((r) => r.status === 403) && went.length === 2, others);
   const items = (): number => (a.db.$client.query("select count(*) n from queue_items").get() as { n: number }).n;
-  const begun = await from(far, "POST", "/v1/start", phone, { target: "tidy the readme", repo: "red/api" });
+  // with the queue off a start from away is for the Hub's own organisation (routes/start.ts why), so this one is in a repository no other organisation holds
+  const own = `${checkout}-own`;
+  mkdirSync(own, { recursive: true });
+  git(own, "init", "-q");
+  git(own, "remote", "add", "origin", "https://github.com/me/site.git");
+  a.db.insert(localRepos).values({ sourceId: "src-me-site", realpath: own, name: "site", discoveredAt: "2026-12-01T00:00:00Z" }).run();
+  const other = await from(far, "POST", "/v1/start", phone, { target: "tidy the readme", repo: "red/api" });
+  say("H4b with the queue off a start from the phone in another organisation's repository is refused and starts nothing", other.status === 409 && other.body.code === "not_here" && went.length === 2, other);
+  const begun = await from(far, "POST", "/v1/start", phone, { target: "tidy the readme", repo: "me/site" });
   say("H4 a start from the phone runs on the computer of the Hub, as one piece of work", begun.status === 200 && begun.body.here === true && begun.body.queued === false && went.length === 3 && items() === 1, [begun, items()]);
   went[2]?.exit(0);
-  const no = [await from(far, "POST", "/v1/start", service, { target: "tidy the docs", repo: "red/api" }), await from(far, "POST", "/v1/start", phone, { target: "tidy the docs", repo: "red/api", program: true })];
+  const no = [await from(far, "POST", "/v1/start", service, { target: "tidy the docs", repo: "me/site" }), await from(far, "POST", "/v1/start", phone, { target: "tidy the docs", repo: "me/site", program: true })];
   say("H5 a service starts nothing here, and a long goal says where it starts", no[0]!.status === 403 && no[1]!.body.error === "A long goal or a new app starts at the computer that runs this Hub." && went.length === 3 && items() === 1, no);
   const queued = await from(away(true), "POST", `${at}/e10-p1/resume`, phone, {});
   say("H7 with the work queue on this road is not there", queued.status === 404 && went.length === 3, queued);
   await stopNow(a.db.$client, { kind: "all", target: "*", org: null, reason: null, by: "suite", driver: null });
-  const held = [await from(far, "POST", `${at}/e10-p2/retry`, phone, {}), await from(far, "POST", "/v1/start", phone, { target: "tidy the docs", repo: "red/api" })];
+  const held = [await from(far, "POST", `${at}/e10-p2/retry`, phone, {}), await from(far, "POST", "/v1/start", phone, { target: "tidy the docs", repo: "me/site" })];
   say("H6 while everything is stopped the phone starts nothing", held[0]!.body.code === "stopped" && held[1]!.status === 409 && went.length === 3 && items() === 1, held);
   delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES;
   a.close();

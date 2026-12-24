@@ -2125,7 +2125,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       const q = Object.fromEntries(u.searchParams), g = listWork(noRuns, { ...q, goals: goals.map(placed) } as never) as any, all = (answers["/v1/work"] as { work: Record<string, any>[] }).work;
       const work = all.filter((i) => (!q.bucket || q.bucket === "all" || i.bucket === q.bucket) && (!q.label || (q.label === "work" && i.label === "NOT_PROVEN")) && (!q.q || `${i.title} ${i.issue_ref}`.toLowerCase().includes(q.q)));
       for (const i of all) { g.counts[i.bucket]++; g.counts.all++; }
-      return { ...g, work, total: work.length, runs: work.length, results: { ...g.results, pieces: 2, ended: 2, verified: 0, unchecked: 1, spend_usd: 2.5, unpriced: 0 }, facets: q.state ? { repos: ["acme/api", "acme/web"].map((value) => ({ value, n: 1 })), people: [] } : { actors: one(), models: one("a-model"), runners: one(), repos: one("acme/api", "acme/web") } }; // asked by state it is the work index, whose facets are plain lists
+      const listed = q.state && q.state !== "all" ? [] : work; // Home's two short lists: nothing runs and nothing was merged
+      return { ...g, states: { queued: 0, running: 0, waiting: 1, ready: 1, merged: 0, closed: 0, all: 2 }, work: listed, total: listed.length, runs: work.length, results: { ...g.results, pieces: 2, ended: 2, verified: 0, unchecked: 1, spend_usd: 2.5, unpriced: 0 }, facets: q.state ? { repos: ["acme/api", "acme/web"].map((value) => ({ value, n: 1 })), people: [] } : { actors: one(), models: one("a-model"), runners: one(), repos: one("acme/api", "acme/web") } }; // asked by state it is the work index, whose facets are plain lists
     };
     const one = (...v: string[]) => ({ values: v.map((value) => ({ value, n: 1 })), more: false });
     const file = (p: string): Response => new Response(Bun.file(join(dist, p === "/" ? "index.html" : p)));
@@ -2215,8 +2216,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const p = await open(`${E}#needs`, 1280, "light", "[data-testid=startbox] textarea"); // the old address opens Home
         await p.waitForSelector("text=Try one:");
         const got = await p.evaluate(() => ({ err: document.querySelectorAll(".lk-note.lk-bad").length, tiles: document.querySelectorAll("[data-testid=tile]").length, badge: document.querySelectorAll(".nav .n").length, boxes: document.querySelectorAll("[data-testid=startbox]").length, tries: document.querySelectorAll(".lk-try button").length }));
-        eq(got, { err: 0, tiles: 0, badge: 0, boxes: 1, tries: 3 }, "Home of an empty Hub");
-        await p.click(".lk-try button >> nth=0"); ok((await p.inputValue("[data-testid=startbox] textarea")).length > 0, "a line to try does not fill the box");
+        eq(got, { err: 0, tiles: 0, badge: 0, boxes: 1, tries: 1 }, "Home of an empty Hub: an example about a repository waits for one (13.74.0)");
+        await p.click(".lk-try button >> nth=0"); await p.waitForFunction(() => document.querySelector<HTMLTextAreaElement>("[data-testid=startbox] textarea")!.value !== "").catch(() => { throw new Error("a line to try does not fill the box"); });
         await p.goto(`${E}#repos`); await p.waitForSelector("text=No repository yet");
         eq(await p.evaluate(() => [document.querySelectorAll('.lk-page a[href^="#repo/"]').length, document.querySelectorAll("[data-testid=list-row]").length, document.querySelectorAll(".lk-note.lk-bad").length]), [0, 0, 0], "repositories: none, in one sentence");
         await p.close();
@@ -2354,7 +2355,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       });
       await leg("goals H1b: with one goal waiting and one piece of work waiting, the badge, the line and the cards of Needs you all say two, and each card opens its own page", async () => {
         const p = await open(`${F}#home`, 1280, "light", "section[aria-label=\"Needs you\"] [data-testid=list-row]");
-        eq([await badge(p), await p.evaluate(() => ({ rows: document.querySelectorAll("section[aria-label=\"Needs you\"] [data-testid=list-row]").length, text: (document.querySelector("section[aria-label=\"Needs you\"] h2") as HTMLElement).innerText.replace(/\s+/g, " ") }))], [2, { rows: 2, text: "Needs you 2" }], "count and rows");
+        eq([await badge(p), await p.evaluate(() => ({ rows: document.querySelectorAll("section[aria-label=\"Needs you\"] [data-testid=list-row]").length, text: document.querySelector("section[aria-label=\"Needs you\"] h2")!.textContent!.replace(/\s+/g, " ") }))], [2, { rows: 2, text: "Needs you 2" }], "count and rows");
         await snap(p, "needs-goal-1280-light"); await p.close();
       });
       await leg("goals H1d: the pill's number, the line above the list and the rows agree on the goals and the pieces of work, and j and k keep the list on screen", async () => {
@@ -2549,7 +2550,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
               ["Sign in - Loki Hub", "Open your Loki Hub This browser is not signed in to your Hub. Open in this browser Other ways", true, 0, 0], "a tab with no sign-in: one button, and the token and the command under the fold");
             await p.evaluate(axe); eq(await p.evaluate(async () => (await (globalThis as any).axe.run(document)).violations.map((x: any) => x.id)), [], "axe"); await p.close();
           }
-          no.length = 0; const p = await open(auth.openLink(base, "t".repeat(40), "#all"), 1280, "light", ".lk-page h1"); await p.waitForFunction(() => location.hash === "#all");
+          no.length = 0; const p = await open(auth.openLink(base, "t".repeat(40), "#all"), 1280, "light", ".lk-page .lk-tabs"); await p.waitForFunction(() => location.hash === "#all");
           for (const h of ["#home", "#history", "#montrics", "#runners", "#checks", "#settings"]) { await p.evaluate((x: string) => { location.hash = x; }, h); await p.waitForLoadState("networkidle").catch(() => undefined); await p.waitForTimeout(150); }
           eq([...new Set(no)], [], "calls the Hub refused for want of the token"); await p.close();
         } finally { srv.stop(true); kept.close(); }

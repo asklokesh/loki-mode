@@ -284,7 +284,7 @@ try {
       if (p === "/v1/runs/0123456789abcdef/e10-p4") return json({ question: CARD });
       if (p === "/v1/providers") return json({ providers: [{ id: "claude", installed: true }, { id: "opencode", installed: true }] });
       if (p === "/v1/repos") return json({ repos: ["web", "api"], default_repo: "web" });
-      if (p === "/v1/work") { const q = Object.fromEntries(u.searchParams); return json({ ...listed(programs, { bucket: q["bucket"], q: q["q"], label: q["label"], repo: q["repo"] }), caps: { act: true, queue: false, repo_local: null } }); }
+      if (p === "/v1/work") { const q = Object.fromEntries(u.searchParams); return json({ ...listed(programs, { bucket: q["bucket"], q: q["q"], label: q["label"], repo: q["repo"] }), states: { queued: 0, running: 0, waiting: 0, ready: 0, merged: 0, closed: 0, all: 0 }, caps: { act: true, queue: false, repo_local: null } }); }
       if (p === "/v1/pr-state") return json({ states: {}, checking: false });
       if (p === "/v1/stream") return new Response(new ReadableStream({ start() { /* held open: no run changes */ } }), { headers: { "content-type": "text/event-stream" } });
       if (p === "/v1/runs") return json({ runs: [], next_cursor: null });
@@ -303,23 +303,23 @@ try {
     const idOf = (g: O): string => g["program_id"] as string;
 
     await leg("G9 the New work checkbox sends program: true, and the dialog then leads to All work, where the goal is in every state, and not to the run of one part; without it nothing about a goal is sent", async () => {
-      const { page, close } = await open("desktop", "light", "running", 'button[aria-label="Start"]');
+      const { page, close } = await open("desktop", "light", "running", 'button[aria-label="New work"]');
       const inParts = page.locator("dialog").getByLabel("Work on it in parts (a long goal)");
       try {
-        await page.click('button[aria-label="Start"]'); eq(await page.evaluate("[...document.querySelectorAll('[id]')].map((e) => e.id).filter((id, i, all) => all.indexOf(id) !== i)"), [], "an empty Hub shows the box twice, and every id is still used once, so the dialog's label belongs to the dialog's box");
+        await page.click('button[aria-label="New work"]'); eq(await page.evaluate("[...document.querySelectorAll('[id]')].map((e) => e.id).filter((id, i, all) => all.indexOf(id) !== i)"), [], "an empty Hub shows the box twice, and every id is still used once, so the dialog's label belongs to the dialog's box");
         await page.fill('dialog textarea', "Let teams share one account"); await page.click('dialog [data-testid=select][aria-label="Where"]'); await page.click('.lk-menu [role^=menuitem]:has-text("web")');
         await inParts.check(); if (shots) await page.screenshot({ path: join(shots, "desktop-light-new-work.png") });
         await page.evaluate(axeSrc); eq(await page.evaluate("axe.run(document.querySelector('dialog')).then((r) => r.violations.map((v) => v.id + ': ' + v.nodes[0].html.slice(0, 120)))"), [], "axe on the dialog");
         await page.click('button:text-is("Start the goal")'); eq(await page.getAttribute('dialog a:text-is("Follow it")', "href"), "#work", "where the goal is followed: the one list that holds it while it builds and while its plan waits for a go");
         eq(posts.at(-1), { path: "/v1/start", body: { target: "Let teams share one account", repo: "web", program: true } }, "what was sent");
         await inParts.check(); await page.fill('dialog textarea', "https://github.com/acme/web/issues/12"); await page.waitForSelector('dialog [role="alert"]:has-text("not as an issue link")'); ok(await page.isDisabled('button:text-is("Start the goal")'), "an issue is not a long goal"); await inParts.uncheck();
-        await page.fill('dialog textarea', "Fix the footer"); await page.click('dialog button:text-is("Start")'); await page.waitForFunction("!document.querySelector('dialog textarea').value"); eq(posts.at(-1)!.body, { target: "Fix the footer", repo: "web" }, "an ordinary start");
+        await page.fill('dialog textarea', "Fix the footer"); await page.click('dialog .lk-acts button:text-is("Start")'); await page.waitForFunction("!document.querySelector('dialog textarea').value"); eq(posts.at(-1)!.body, { target: "Fix the footer", repo: "web" }, "an ordinary start");
         await page.setViewportSize(SIZES.phone); if (shots) await page.screenshot({ path: join(shots, "phone-light-new-work.png") });
       } finally { await close(); programs = []; }
     });
     await leg("G10 axe-core finds nothing on the list with goals in it and on a goal, at desktop width and at 375 px, light and dark, Details closed and open; nothing scrolls sideways", async () => {
       const bad: string[] = [];
-      for (const size of ["desktop", "phone"] as const) for (const scheme of ["light", "dark"] as const) for (const [name, hash, ps] of [["list", "all", ALL], ["working", `goal/${idOf(G.working)}`, ALL], ["asking", `goal/${idOf(G.asking)}`, ALL], ["finished", `goal/${idOf(G.finished)}`, ALL], ["stopped", `goal/${idOf(G.stopped)}`, ALL], ["limit", `goal/${idOf(G.capped)}`, [...ALL, G.capped]], ["stopping", `goal/${idOf(G.stopping)}`, [...ALL, G.stopping]], ["none", "all", []]] as const) {
+      for (const size of ["desktop", "phone"] as const) for (const scheme of ["light", "dark"] as const) for (const [name, hash, ps] of [["list", "all", ALL], ["working", `goal/${idOf(G.working)}`, ALL], ["asking", `goal/${idOf(G.asking)}`, ALL], ["finished", `goal/${idOf(G.finished)}`, ALL], ["stopped", `goal/${idOf(G.stopped)}`, ALL], ["limit", `goal/${idOf(G.capped)}`, [...ALL, G.capped]], ["stopping", `goal/${idOf(G.stopping)}`, [...ALL, G.stopping]], ["none", "home", []]] as const) {
         programs = [...ps];
         const { page, errors, close } = await open(size, scheme, hash, name === 'none' ? '[data-testid=startbox] textarea' : name === 'list' ? '[data-row^="goal:"], [data-testid=list-row]' : name === 'asking' ? '[aria-label="Answers to choose from"]' : '[data-testid=goal-page] h1'), where = `${size} ${scheme} ${name}`;
         try {
@@ -336,11 +336,11 @@ try {
     });
     await leg("G11 from the keyboard: j steps onto a goal row without opening it, Enter opens it, Escape goes back to the list it came from; on a phone the goal replaces the list and the arrows scroll", async () => {
       programs = [...ALL]; const hash = (p: { evaluate: (f: string) => Promise<unknown> }): Promise<unknown> => p.evaluate("location.hash");
-      const { page, close } = await open("desktop", "light", "all", '[data-row^="goal:"]');
+      const { page, close } = await open("desktop", "light", "all", 'main a[href^="#goal/"]');
       try {
-        await page.keyboard.press("j"); await page.waitForFunction("(document.activeElement.dataset.row || '').startsWith('goal:')").catch(async () => { throw new Error(`j did not focus a goal row: active ${await page.evaluate("document.activeElement.outerHTML.slice(0, 120)")}, rows ${await page.evaluate("document.querySelectorAll('tr[data-row]').length")}`); }); eq(await hash(page), "#all", "j only moves the focus onto a goal row");
+        await page.keyboard.press("j"); await page.waitForFunction("(document.activeElement.getAttribute('href') || '').startsWith('#goal/')").catch(async () => { throw new Error(`j did not focus a goal row: active ${await page.evaluate("document.activeElement.outerHTML.slice(0, 120)")}, rows ${await page.evaluate("document.querySelectorAll('tr[data-row]').length")}`); }); eq(await hash(page), "#all", "j only moves the focus onto a goal row");
         await page.keyboard.press("Enter"); await page.waitForSelector('[data-testid=goal-page] h1'); ok(String(await hash(page)).startsWith("#goal/"), "Enter opens it");
-        await page.keyboard.press("Escape"); await page.waitForFunction("location.hash === '#work'"); await page.waitForSelector('[data-row^="goal:"]');
+        await page.keyboard.press("Escape"); await page.waitForFunction("location.hash === '#work'"); await page.waitForSelector('main a[href^="#goal/"]');
         await page.goto(`${url}#goal/${idOf(G.asking)}`); await page.waitForSelector('[data-testid=goal-page] h1'); await page.keyboard.press("ArrowDown"); eq(await hash(page), `#goal/${idOf(G.asking)}`, "an arrow does not change the goal");
       } finally { await close(); }
     });
@@ -391,10 +391,10 @@ try {
       } finally { await close(); }
     });
     await leg("G16 a goal started from the New work dialog shows as a row under Running once Loki has opened it, without a reload", async () => {
-      programs = []; opening = 1500; const { page, close } = await open("desktop", "light", "running", 'button[aria-label="Start"]');
+      programs = []; opening = 1500; const { page, close } = await open("desktop", "light", "running", 'button[aria-label="New work"]');
       try {
-        await page.click('button[aria-label="Start"]'); await page.fill('dialog textarea', "Sell gift cards"); await page.locator("dialog").getByLabel("Work on it in parts (a long goal)").check(); await page.click('button:text-is("Start the goal")'); await page.click('dialog a:text-is("Follow it")');
-        await page.waitForSelector('[data-row^="goal:"]:has-text("Sell gift cards")'); if (shots) await page.screenshot({ path: join(shots, "desktop-light-starting.png") });
+        await page.click('button[aria-label="New work"]'); await page.fill('dialog textarea', "Sell gift cards"); await page.locator("dialog").getByLabel("Work on it in parts (a long goal)").check(); await page.click('button:text-is("Start the goal")'); await page.click('dialog a:text-is("Follow it")');
+        await page.waitForSelector('main a[href^="#goal/"]:has-text("Sell gift cards")'); if (shots) await page.screenshot({ path: join(shots, "desktop-light-starting.png") });
       } finally { opening = 0; await close(); }
     });
   }

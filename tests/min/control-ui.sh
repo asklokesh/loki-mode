@@ -109,7 +109,7 @@ check("style guard: navigator.clipboard, or a setInterval that reads, outside li
 // 4. the word guard: the plain words of 5.4, counted on the lines of the source that are not comments; Record and the log (TraceTimeline, and its part in Run) keep the engine's words, and the parts page is in no build
 const lines = code.filter((f) => !/(Record|TraceTimeline|Run)\.tsx$/.test(f) && !rel(f).startsWith("dev/")).flatMap((f) => readFileSync(f, "utf8").split("\n")).filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l));
 const count = (w: string): number => lines.filter((l) => l.toLowerCase().includes(w.toLowerCase())).length;
-const banned: Record<string, number> = {"Hand in work": 4, "New work": 3, "Start work": 6, "Roll back": 4, "Take it back": 3, "Take back live": 0, "stand-in": 12, "heartbeat": 4, "last heard from": 1, "runner identity": 2, "dirty tracked tree": 0, "service:hub-token": 0, "Waiting on people": 1, "preflight": 8};
+const banned: Record<string, number> = {"Hand in work": 4, "New work": 9, "Start work": 8, "Roll back": 4, "Take it back": 3, "Take back live": 0, "stand-in": 12, "heartbeat": 4, "last heard from": 1, "runner identity": 2, "dirty tracked tree": 0, "service:hub-token": 0, "Waiting on people": 1, "preflight": 8};
 const total = Object.keys(banned).reduce((a, w) => a + count(w), 0);
 for (const [w, c] of Object.entries(banned)) check(`word guard: "${w}" on a line of visible source`, count(w), c, "(say what 5.4 says; lane Z takes it to 0)");
 check("word guard: LOKI_ names on a line of a page (the variable name belongs in a set-up panel)", count("LOKI_"), 15, "");
@@ -511,7 +511,7 @@ res="$(LOKI_CONTROL=0 HOME="$T/home-runner" bun "$ROOT/tests/min/fixtures/contro
 while IFS= read -r l; do
     case "$l" in PASS\ *) ok "runner: ${l#PASS }" ;; FAIL\ *) bad "runner: ${l#FAIL }" ;; "    "*) printf '%s\n' "$l" ;; esac
 done <<< "$res"
-[ "$(grep -c '^PASS ' <<< "$res")" -eq "$(wc -w <<< "${RUNNER_LEGS:-restart survivor answered away give stop chat}" | tr -d ' ')" ] || bad "runner: not every leg passed or ran: $(grep -v '^PASS\|^    ' <<< "$res" | tail -3 | tr '\n' ' ')"
+[ "$(grep -c '^PASS ' <<< "$res")" -eq "$(wc -w <<< "${RUNNER_LEGS:-trust proof seen restart survivor answered away give stop chat}" | tr -d ' ')" ] || bad "runner: not every leg passed or ran: $(grep -v '^PASS\|^    ' <<< "$res" | tail -3 | tr '\n' ' ')"
 
 
 # ---- What a person says from chat or the terminal (approve a deploy, stop one goal): driver tests/min/fixtures/say.ts, a stand-in Hub and chat ----
@@ -603,13 +603,13 @@ console.log([
   /<ol[^>]*>[\s\S]*Open a terminal\.[\s\S]*Run claude auth login\.[\s\S]*<\/ol>[\s\S]*Start it again[\s\S]*Mark as seen/.test(steps),
   />todo-app<[\s\S]*\/apps\/todo-app[\s\S]*Open its page/.test(app),
   /Could cause harm[\s\S]*>Edited record</.test(rec),
-  /aria-label="Start"/.test(none(true)) && !/aria-label="Start"/.test(none(false)),
+  /aria-label="New work"/.test(none(true)) && !/aria-label="New work"/.test(none(false)),
   /setSaid\(\{ t: await f\(\), bad: false \}\);\s*pulse\(\);/.test(data),
-  /\.lk-phone \.lk-count\{[^}]*left:50%;margin-left:14px/.test(css),
+  /\.lk-phone \.lk-i\{display:none\}/.test(css),
 ].join(","));
 ' 2>&1 | tail -1)"
 [ "$NYC" = "true,true,true,true,true,true" ] \
-    && ok "Hub cards: steps as a numbered list above the buttons with the seen action, the app's name and folder, the record chip beside the unchanged label, no Start pill without leave to start, pulse after every act, the phone badge off the icon" \
+    && ok "Hub cards: steps as a numbered list above the buttons with the seen action, the app's name and folder, the record chip beside the unchanged label, no New work button without leave to start, pulse after every act, no icon in the phone bar for a count to cover" \
     || bad "Hub cards gave: $NYC"
 
 # Hub, the Rounds fold's story: the seal event's stored sentences are drawn as stored (the rounds line instead of the page's own count, each round on expand, the

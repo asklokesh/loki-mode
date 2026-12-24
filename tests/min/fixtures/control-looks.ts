@@ -77,7 +77,7 @@ await leg("a stop ends the reader and the row says so", async () => {
 });
 await leg("another organisation reads nothing", async () => { eq((await api("GET", "/v1/looks?kind=proposal&id=p1", B)).json.looks, {}, "looks"); });
 await leg("a restart fails a running row", async () => {
-  sql.query("insert into looks (id, org_id, kind, ref, repo, commit_sha, state, \"by\", at) values ('look-old', 'acme', 'proposal', 'p2', 'acme/web', 'c', 'running', 'ada', 'x')").run();
+  sql.query("insert into looks (id, org_id, kind, ref, repo, commit_sha, state, \"by\", at) values ('look-old', 'acme', 'proposal', 'p2', 'acme/web', 'c', 'running', 'ada', '2026-12-01T00:00:00.000Z')").run();
   make().close();
   eq(sql.query("select state, why from looks where id = 'look-old'").get(), { state: "failed", why: "The Hub restarted while it looked." }, "row");
 });
@@ -89,7 +89,7 @@ await leg("a queuing Hub with no checkout hands the look to a runner and keeps i
   const q = createApp({ dbPath: join(T, "control.db"), repoDir: repo, answerDir: join(T, "a"), loopbackOnly: false, token: "looks-owner", tenancy: true, owner: "owner", queue: true });
   const s2 = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: q.app.fetch });
   const call = async (method: string, path: string, tok: string, body?: unknown) => (await (await fetch(`http://127.0.0.1:${s2.port}${path}`, { method, headers: { authorization: `Bearer ${tok}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) })).json()) as any;
-  eq((await call("POST", "/v1/looks", A, { kind: "proposal", id: "p2" })).look.why, "Waiting for a runner that has this repository.", "waits");
+  eq((await call("POST", "/v1/looks", A, { kind: "proposal", id: "p2" })).look.why, "Waiting for a runner.", "waits");
   eq((await call("POST", "/v1/queue/lease", "looks-owner", { owner: "old", repo: "acme/web" })).item, null, "an older runner");
   const got = await call("POST", "/v1/queue/lease", "looks-owner", { owner: "new", kinds: ["look"], repo: "acme/web" });
   await call("POST", `/v1/queue/items/${got.item.id}/complete`, "looks-owner", { lease_token: got.lease_token, lease_epoch: got.lease_epoch, result: { answer: "Real, a.txt line 1.", why: null, usd: 0.05, commit: "abc" } });

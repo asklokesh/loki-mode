@@ -424,6 +424,7 @@ for (const [who, token] of askers) {
   await attempt("one-b", 4, "one-a", null, "merged", "src/server/db.ts");
   await attempt("two-a", 6, "two-a", 902, "merged", "README.md");
   await attempt("two-b", 4, "two-a", 903, "closed", "README.md");
+  h.db.$client.query("update runs set tampered = 0, attested = 1, sig_checked = 1 where source_id = 'src-one'").run(); // signed runs: an unsigned one that says Verified waits for a person
   const work = (await call(h, "GET", "/v1/work", "owner-token")).body.work as any[], pieces = mf.factsOf(h.db, undefined, NOW).pieces as any[];
   const of = (list: any[], run: string): any => list.find((x) => (x.runs ?? x.tries).some((t: any) => t.run_id === run));
   const want = comp.kindOfRun([{ changed_files: ["README.md"] }]);

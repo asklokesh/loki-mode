@@ -90,7 +90,7 @@ await leg("K2 the default list holds what needs a person, red first and then blo
   const dev = [pr("acme/web", 21, "Merge into dev", check("OTHER_BRANCH", 3)), WEB[1]!], side = (query: object): string => draw({ known: ["acme/web"], reads: { "acme/web": read(answer("acme/web", dev)) }, query });
   eq(rowsOf(side({ show: "verified" })).map((r) => r.key), ["acme/web#12"], "proven against another branch is not under Verified"); eq(rowsOf(side({ show: "branch" })).map((r) => `${r.key} ${r.chip}`), ["acme/web#21 Verified, other branch"], "it has its own chip and filter");
   const t = words(side({ show: "branch", pr: "acme/web#21" })); ok(t.includes("The proof is against the branch dev , not the default branch. Check who put the tests there") && !t.includes("needs nothing more"), `what to do: ${t.slice(0, 900)}`);
-  ok(!/lk-ok/.test(rowsOf(side({ show: "branch" }))[0]!.mark) && /lk-warn/.test(rowsOf(side({ show: "branch" }))[0]!.mark), `its mark is not green: ${rowsOf(side({ show: "branch" }))[0]!.mark}`);
+  ok(/data-result="OTHER_BRANCH"><span class="lk-lw" data-testid="state-word"/.test(side({ show: "branch" })), "its word is drawn as the label Verified"); // since the calm Hub a word carries no colour (13.74.0)
 });
 
 await leg("K3 every state has its own sentence and a next step", () => {

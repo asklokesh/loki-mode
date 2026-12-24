@@ -74,21 +74,21 @@ try {
 
 // A standing take that goes on by itself: its card says so and its button is plain. With the take for words only it reads as before, and a question never says it.
 const SELF_LEG = "A card Loki takes by itself says so and its button is not the primary one";
-try {
+for (const tenancy of [true, false]) try {
   const [root, dir] = [process.argv[2]!, process.argv[3]!], server = join(root, "packages/control-plane/src/server");
   const { createApp } = await import(join(server, "app.ts"));
   const { rebuildRun } = await import(join(server, "runs.ts"));
-  const { app, db, close } = createApp({ dbPath: join(dir, "self.db"), token: "owner-token-for-the-self-leg", owner: "owner", repoDir: dir });
+  const { app, db, close } = createApp({ dbPath: join(dir, `self-${tenancy}.db`), tenancy, token: "owner-token-for-the-self-leg", owner: "owner", repoDir: dir });
   const read = async (path: string) => (await app.request(path, { headers: { authorization: "Bearer owner-token-for-the-self-leg", host: "localhost" } })).json();
   const run = (id: string, verdict: string): void => {
     [["run.started", { issue_ref: "o/r#3" }], ["receipt.sealed", { verdict, not_proven: ["the full test run passes"] }], ["run.completed", { verdict, not_proven: ["the full test run passes"] }]].forEach(([type, data], i) =>
       db.$client.query("insert into events (source_id, run_id, seq, ts, type, stage, data, line_sha256, received_at) values ('s', ?, ?, ?, ?, null, ?, ?, ?)")
         .run(id, i + 1, `2026-12-21T10:00:0${i}.000Z`, type, JSON.stringify(data), `${id}${i}`, "2026-12-21T10:00:00.000Z"));
     rebuildRun(db, "s", id);
-    db.$client.query("update runs set pr_url = 'https://github.com/o/r/pull/7', issue_ref = 'o/r#3', origin_repo = 'o/r' where source_id = 's' and run_id = ?").run(id);
+    db.$client.query("update runs set tampered = 0, pr_url = 'https://github.com/o/r/pull/7', issue_ref = 'o/r#3', origin_repo = 'o/r' where source_id = 's' and run_id = ?").run(id);
   };
-  run("self", "NOT_VERIFIED");
-  const org = (db.$client.query("select id from orgs where owner = 1").get() as { id: string }).id;
+  run("self", "NOT_PROVEN");
+  const { tenantOf } = await import(join(root, "packages/control-plane/src/db/tenancy.ts")), org: string = tenantOf(db, "o/r") ?? "";
   db.$client.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at, answer_comments) values (?, 'o/r', 3, '[\"ready\"]', 1, 'owner', '2026-12-21T10:00:00.000Z', 3)").run(org);
   db.$client.query("insert or replace into org_switches (org_id, name, state, by, at) values (?, 'backlog', 'on', 'owner', '2026-12-21T10:00:00.000Z')").run(org);
   const card = async () => (await read("/v1/needs")).queue.find((n: { run: { run_id: string } | null }) => n.run?.run_id === "self");
@@ -105,9 +105,9 @@ try {
   run("asks", "SPEC_CONFLICT");
   if ((await read("/v1/needs")).queue.some((n: { kind: string; by_itself?: string }) => n.kind === "question" && n.by_itself)) throw new Error("a question says Loki goes on");
   close();
-  console.log(`PASS ${SELF_LEG}`);
+  console.log(`PASS ${SELF_LEG}, organisations ${tenancy ? "on" : "off"}`);
 } catch (e) {
-  console.log(`FAIL ${SELF_LEG}: ${e instanceof Error ? e.message : String(e)}`);
+  console.log(`FAIL ${SELF_LEG}, organisations ${tenancy ? "on" : "off"}: ${e instanceof Error ? e.message : String(e)}`);
 }
 
 // A note that waits: one card in the group "yes"; a yes to other words is refused and the card stays; a no removes note and card and writes the audit row.
@@ -135,7 +135,7 @@ try {
   if (card?.group !== "yes" || card.title !== "A note from pull request 41 waits for your yes") throw new Error(`card: ${JSON.stringify(card)}`);
   if ((await press("approve", textSha("other words"))).status !== 409 || (await cards()).length !== 1) throw new Error("a yes with changed words was taken");
   if ((await press("drop", textSha(text))).status !== 200 || (await cards()).length !== 0) throw new Error("the no did not remove the note");
-  if (!db.$client.query("select 1 from audit where kind = 'learning.review.drop' and result = 'ok'").get()) throw new Error("no audit row");
+  if (!db.$client.query("select 1 from actions where kind = 'learning.review.drop' and result = 'ok'").get()) throw new Error("no audit row");
   if (needsOfNotes("o/r", []).length) throw new Error("a card with no note");
   const taken = (can_repair: boolean) => needsOfDelivery("o/r", { changes: [], batches: [], failing: [], can: [], taken_back: [{ change: "7", say: "", at: null, pr_url: null, revert_url: null, answered: false, can_repair }] }, null)[0]!.actions.some((a: { id: string }) => a.id === "repair");
   if (!taken(true) || taken(false)) throw new Error("Start a repair does not follow can_repair");

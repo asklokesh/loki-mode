@@ -291,7 +291,7 @@ if (b) try {
   const ENTRY = join(ui, "control-setup-entry.tsx"); // in memory only, placed beside App.tsx so its imports resolve as App's do
   const entry = `import { createRoot } from "react-dom/client"; import { createElement as h } from "react"; import { Sprite } from "${ui}/components/Icon"; import { Repo } from "${ui}/components/Repo"; import { Home } from "${ui}/components/Home"; import { ConnectDetails } from "${ui}/components/Connect"; import { ToastHost } from "${ui}/components/Controls"; import { App } from "${ui}/App"; import "${ui}/styles/tokens.css"; import "${ui}/styles/parts.css";
     const name = new URLSearchParams(location.search).get("p"), at = new URLSearchParams(location.search).get("repo"), no = () => {};
-    const page = name === "repo" ? h(Repo, { name: at, tab: "about", part: "checks", onShowWork: no, onHandIn: no }) : name === "start" ? h(Home, { tick: "0", repos: at ? [at] : [], canStart: true, me: null, onStarted: no, onMore: no }) : h("div", { className: "lk-scroll" }, h("div", { className: "lk-pad" }, h(ConnectDetails)));
+    const page = name === "repo" ? h(Repo, { name: at, tab: "about", part: "checks", onShowWork: no, onHandIn: no }) : name === "start" ? h(Home, { tick: "0", repos: at ? [at] : [], folders: {}, canStart: true, me: null, onStarted: no, onMore: no }) : h("div", { className: "lk-scroll" }, h("div", { className: "lk-pad" }, h(ConnectDetails)));
     createRoot(document.getElementById("root")).render(name === "app" ? h(App) : h("div", { className: "lk-base" }, h(Sprite), h("div", { className: "lk-body" }, h("main", { className: "lk-page", id: "view" }, h("div", { className: "lk-view" }, page), h("div", { className: "lk-aside" }))), h(ToastHost)));`;
   const made = await Bun.build({ entrypoints: [ENTRY], files: { [ENTRY]: entry }, target: "browser", external: ["/fonts/*"], define: { "process.env.NODE_ENV": '"production"' } } as never).catch((e: unknown) => ({ success: false, logs: (e as AggregateError).errors ?? [e], outputs: [] as any[] }));
   ok(made.success, `bundle failed: ${made.logs.map(String).join("; ").slice(0, 400)}`);
@@ -309,7 +309,7 @@ if (b) try {
       if (u.pathname === "/app.js") return r.fulfill({ contentType: "text/javascript", body: js });
       asked.push(u.pathname + u.search);
       if (u.pathname === "/v1/verify-pr/setup") return json(...(o.answer ?? (() => [200, setup()] as [number, unknown]))());
-      if (u.pathname === "/v1/work") return json(200, { work: [], counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } });
+      if (u.pathname === "/v1/work") return json(200, { work: [], states: { all: 0 }, counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } });
       if (u.pathname === "/v1/runners") return json(200, { runners: [] });
       if (u.pathname === "/v1/doctor") return json(200, { checks: [{ name: "git", status: "pass", detail: "2.50" }] });
       if (u.pathname === "/v1/repos/issues") return json(200, { repo: "acme/api", key: "github.com/acme/api", issues: [], prs_checked: true, truncated: false, can_start: true, cannot_start_why: null, checkouts: [] });
@@ -392,7 +392,7 @@ if (b) try {
       const more = page.getByRole("button", { name: /^(Turn on|Update the file|Replace the file|What leaves this Hub, and how to run it)$/ }); if (await more.count()) await more.first().click(); // the panel with the file
       await page.evaluate(() => { for (const d of document.querySelectorAll("details")) d.open = true; });
       if (SHOTS) { await page.addStyleTag({ content: "html,body,#root,.main{height:auto!important;overflow:visible!important}#view,.page{overflow:visible!important}" }); await page.screenshot({ path: join(SHOTS, `${name}-${w}-${dark ? "dark" : "light"}.png`), fullPage: true }); }
-      const wide = await page.evaluate(() => [document.documentElement, document.querySelector("#view")!, document.querySelector(".lk-view")!].some((e) => e.scrollWidth > e.clientWidth + 1));
+      const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll("#root,.lk-page,.lk-view,.lk-scroll")].some((e) => e.scrollWidth > e.clientWidth + 1));
       if (wide) wrong.push(`${name} ${dark ? "dark" : "light"} scrolls sideways`);
       const spills = await page.evaluate(() => [...document.querySelectorAll(".lk-btn")].filter((e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent!.slice(0, 40)));
       for (const s of spills) wrong.push(`${name}: the button "${s}" does not hold its text`);

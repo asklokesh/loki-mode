@@ -268,7 +268,7 @@ const legs: Record<string, () => Promise<void>> = {
     mkdirSync(join(runDir, "app-proof"), { recursive: true }); mkdirSync(join(runDir, "before_after"), { recursive: true });
     writeFileSync(join(runDir, line), png);
     writeFileSync(join(runDir, "before_after/seen.json"), JSON.stringify({ schema: "loki.seen/1", run_id: run, pictures: [], answers: [], why: null }));
-    writeFileSync(join(runDir, "app-proof.json"), JSON.stringify({ schema: "loki.app-proof/1", run_id: run, receipt_sha256: null, made_at: "2026-12-24T00:00:00.000Z", lines: [{ n: 1, line: "a line", state: "shown", steps: [], local: { picture: line } }] }));
+    writeFileSync(join(runDir, "app-proof.json"), JSON.stringify({ schema: "loki.app_proof/1", run_id: run, receipt_sha256: null, made_at: "2026-12-24T00:00:00.000Z", lines: [{ n: 1, line: "a line", state: "shown", steps: [], local: { picture: line } }] }));
     eq((await w.h.api("POST", "/v1/ingest", held.body)).status, 200, "the run");
     const sent: string[] = [], base = `${w.h.url}/v1/runs/${source}/${run}/seen`;
     writeFileSync(join(runDir, "events.jsonl"), "x\n");
@@ -281,7 +281,7 @@ const legs: Record<string, () => Promise<void>> = {
 
     // a Hub that does not know kind proof still gets a lease with look
     const asked: string[][] = [];
-    const old = Bun.serve({ port: 0, fetch: async (r) => { const b = await r.json().catch(() => ({})) as { kinds?: string[] }; if (!r.url.endsWith("/v1/queue/lease")) return Response.json({ items: [] }); asked.push(b.kinds ?? []); return b.kinds?.includes("proof") ? Response.json({ error: "kinds" }, { status: 400 }) : Response.json({ item: null, reason: "empty" }); } });
+    const old = Bun.serve({ port: 0, fetch: async (r) => { const b = await r.json().catch(() => ({})) as { kinds?: string[] }; if (!r.url.endsWith("/v1/queue/lease")) return Response.json({ items: [{ kind: "look", state: "queued", held_reason: null, lease_expires_at: null }] }); /* a runner asks for a lease only when something waits */ asked.push(b.kinds ?? []); return b.kinds?.includes("proof") ? Response.json({ error: "kinds" }, { status: 400 }) : Response.json({ item: null, reason: "empty" }); } });
     loki(["runner", "start", "--no-pr"], join(w.dir, "work"), { ...w.env, LOKI_CONTROL_URL: `http://127.0.0.1:${old.port}` }, w.log);
     await until("a lease the old Hub takes", () => asked.some((k) => !k.includes("proof") && k.includes("look")));
     old.stop(true);
