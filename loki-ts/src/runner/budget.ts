@@ -24,7 +24,7 @@ export function loadDefaultMaxCostUsd(): number {
 // The one price table: loki-ts/data/model-pricing.json, imported so the bundle carries it. A runtime read
 // resolved ../../data from dist/loki.js, a path that does not exist, so every shipped build priced from a
 // hand-copied fallback table that had drifted from the JSON (no gpt-5.6 or claude-fable-5 rows).
-// The Python tools (autonomy/lib/efficiency_cost.py, tools/estimate-run.py) read the same file at run time.
+// autonomy/lib/efficiency_cost.py reads the same file at run time.
 type PricingEntry = {
   input: number;
   output: number;

@@ -42,7 +42,7 @@ Lines are `wc -l` at the base commit. The net line is filled from `python3 scrip
 | `dashboard/api_releases.py` | 242 | deleted | Only `loki proof releases` imported it; that command now exits 2 and names `git tag --sort=-v:refname`. |
 | `dashboard/rigour_integration.py` | 341 | deleted | Only `loki audit scan` imported it; that command now exits 2 and names `loki verify`. |
 | `migration_engine.py` (in dashboard) | 1,265 | deleted | `loki migrate` was removed; `git grep -n migration_engine -- autonomy bin loki-ts/src` finds no caller. |
-| `tools/index-codebase.py` | 786 | kept | `loki-ts/src/mcp/tools_code.ts` runs it for the code-search tools (lines 58 and 116). |
+| `index-codebase.py` (in tools) | 786 | deleted | Only the two code-search MCP tools ran it; both were removed. |
 | `autonomy/trigger-server.py` | 3,660 | kept | `autonomy/loki` `loki trigger` starts it (line 9281); TypeScript comments name it as the shared steering rule. |
 | `trigger-schedule.py` (in autonomy) | 374 | deleted | Replaced by recurring jobs (`loki-ts/src/lines/`); `loki trigger list`, `add`, `remove` and `daemon` now name `loki control jobs` and exit 2. |
 
@@ -122,7 +122,7 @@ Files nobody calls:
 | `magic/core/freshness.py` | 86 | kept | `magic/core/generator.py` uses it for `loki magic update`. |
 | `autonomy/lib/workspace_metrics.py` | 85 | kept | `docs/WORKSPACES.md` tells a person to run it. |
 | `autonomy/mobile-verify.sh` | 66 | kept | `docs/mobile-verify.md` tells a person to run it. |
-| `tools/token-guard.py` | 236 | kept | `docs/TOOLS.md` documents it as a command. |
+| `token-guard.py` (in tools) | 236 | deleted | Nothing ran it but a person by hand; its section of `docs/TOOLS.md` went with it. |
 | `cost-attribute.py` (in tools) | 394 | deleted | `git grep -n cost-attribute` finds no line that runs it. |
 | `run-replay.py` (in tools) | 412 | deleted | `git grep -n run-replay` finds no line that runs it. |
 | `loki_get_doc_coverage` (MCP tool, in tools_project.ts) | 16 | deleted | Its manifest has no writer since `loki docs` was removed. |

@@ -37,6 +37,8 @@ This is a preview, not production. Loki builds the app and puts it at a live lin
 ```bash
 npm install -g loki-mode
 ```
+
+Works with Claude Code, the Claude Agent SDK and opencode.
 <!-- /generated:install -->
 
 Loki uses the [Claude Code](https://docs.claude.com/en/docs/claude-code) login you already have. If something is missing, `loki doctor --fix` tells you what. **Only looking?** `npx loki-mode tour` shows a finished result in your terminal. No account, no key, no cost.
@@ -197,7 +199,7 @@ What was shown to work with each one is on the [coding agents page](docs/coding-
 
 <br>
 
-- **MCP server** with 42 tools: `loki mcp install --client claude`, or `cursor`, `vscode`, `windsurf`. One click: [Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=loki-mode&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImxva2ktbW9kZSIsIm1jcCJdfQ==), [VS Code](vscode:mcp/install?%7B%22name%22%3A%22loki-mode%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22loki-mode%22%2C%22mcp%22%5D%7D).
+- **MCP server** with 40 tools: `loki mcp install --client claude`, or `cursor`, `vscode`, `windsurf`. One click: [Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=loki-mode&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImxva2ktbW9kZSIsIm1jcCJdfQ==), [VS Code](vscode:mcp/install?%7B%22name%22%3A%22loki-mode%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22loki-mode%22%2C%22mcp%22%5D%7D).
 - **Claude Code plugin**: `claude plugin marketplace add asklokesh/loki-mode`, then `claude plugin install loki-mode@loki-mode`.
 - **[loki-seal](packages/loki-seal/README.md)**, from the same marketplace: refuses "done" while tests are red, in Claude Code.
 

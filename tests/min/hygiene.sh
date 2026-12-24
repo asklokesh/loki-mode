@@ -500,6 +500,9 @@ grep -q 'docs/INCIDENT-RUNBOOK.md' "$ROOT/.github/ISSUE_TEMPLATE/false_verified.
 grep -q 'docs/INCIDENT-RUNBOOK.md' "$ROOT/README.md" && grep -q 'template=false_verified.md' "$ROOT/README.md" || rb_bad="$rb_bad [README does not link the runbook and the report template]"
 [ -s "$ROOT/docs/dev/incident-dry-run.md" ] || rb_bad="$rb_bad [dry run not recorded]"
 [ -z "$rb_bad" ] && ok "false VERIFIED runbook: the published cause, the report template, the README link and the dry run record are all there" || bad "false VERIFIED runbook:$rb_bad"
+# Plants: change 48 to 72 in one file; restore the blank report link on the launch page.
+rb_t='A maintainer answers a report of a false VERIFIED within 48 hours of the report, in the report thread.'
+grep -qF "$rb_t" "$ROOT/docs/INCIDENT-RUNBOOK.md" && grep -qF "$rb_t" "$ROOT/.github/ISSUE_TEMPLATE/false_verified.md" && grep -qF "$rb_t" "$ROOT/docs/launch.html" && grep -q 'issues/new?template=false_verified.md' "$ROOT/docs/launch.html" && ! grep -q 'issues/new"' "$ROOT/docs/launch.html" && grep -q 'Claude Code only' "$ROOT/docs/launch.html" && grep -q '<!-- generated:install -->' "$ROOT/README.md" && ok "public pages: one answer time in the runbook, the template and the launch page; the launch page reports through the form; the plugin names its limit; README has the install block" || bad "public pages: answer time, report form, plugin limit or install markers"
 
 
 # The launch page (docs/launch.html, #921): it says what the plan fixes, claims nothing on the not-claimed list, and stays a marked draft while a number or a

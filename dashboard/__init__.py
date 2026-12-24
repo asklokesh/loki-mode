@@ -6,8 +6,6 @@ There is no server here: the dashboard and its API are the Control Plane
 
 Modules:
     registry: the ~/.loki/dashboard/projects.json project registry
-    api_releases: release reader (loki proof releases)
-    rigour_integration: loki audit scan
     audit: verify_log_integrity for audit logs written by older installs
 """
 

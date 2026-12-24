@@ -51,7 +51,7 @@ secrets:
   controlTokenKey: "LOKI_CONTROL_TOKEN"
 
 controlplane:
-  # SQLite is single-writer. Do not raise this; the render fails if you do.
+  # SQLite is single-writer. Without controlplane.database.existingSecret do not raise this; the render fails if you do.
   replicas: 1
 
   # The Control Plane never calls the Kubernetes API: no service account token

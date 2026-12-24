@@ -1,10 +1,13 @@
 // Deploy credentials live in the deploy step and nowhere else. A run's build and check sessions (model sessions, `loki verify`, test commands)
 // start from the process environment, so the names a provider CLI reads for its login are taken out of it before the build starts and put
 // back only into the environment of the provider command the deploy step spawns. They are never written to disk or to a record.
-import { CREDENTIAL_NAMES, CREDENTIAL_PATTERNS } from "./adapters/index.ts";
+import { HOST_CLI_CREDENTIAL_NAMES, HOST_CLI_CREDENTIAL_PATTERNS } from "./adapters/host_cli.ts";
+import { NEON_CREDENTIAL_NAMES } from "./adapters/neon.ts";
+import { POSTGRES_ADMIN_KEY } from "./adapters/postgres.ts";
 
-/** True for an environment name that carries a deploy login. */
-export const isDeployCredential = (name: string): boolean => CREDENTIAL_NAMES.has(name) || CREDENTIAL_PATTERNS.some((p) => p.test(name));
+/** True for an environment name that carries a deploy login. The lists are read at the call, not at load: host_cli.ts is in an import circle. */
+export const isDeployCredential = (name: string): boolean =>
+  HOST_CLI_CREDENTIAL_NAMES.includes(name) || NEON_CREDENTIAL_NAMES.includes(name) || name === POSTGRES_ADMIN_KEY || HOST_CLI_CREDENTIAL_PATTERNS.some((p) => p.test(name));
 
 const held = new Map<string, string>();
 

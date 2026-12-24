@@ -45,7 +45,7 @@ The groups follow the order an auditor of a service organisation asks in. "Evide
 
 ## How evidence is collected
 
-`.github/workflows/controls-evidence.yml` runs once a week. It uses [OpenSSF Scorecard](https://github.com/ossf/scorecard), an open tool that reads the repository's own settings and history: branch rules, pinned dependencies, token permissions, review, signed releases and known vulnerabilities. The result is kept as a file of that workflow run for 90 days. For each check under 7 of 10 the workflow opens one issue headed "Control gap", and does not open a second while the first is open.
+`.github/workflows/controls-evidence.yml` runs once a week. It uses [OpenSSF Scorecard](https://github.com/ossf/scorecard), an open tool that reads the repository's own settings and history: branch rules, pinned dependencies, token permissions, review, signed releases and known vulnerabilities. The result is kept as a file of that workflow run for 90 days. For each check under 7 of 10 the workflow opens one issue headed "Control gap", and does not open a second while the first is open. It also runs the forged statement set on a pull request that changes the verify workflow, the signer or the verifier.
 
 It has not run yet: it runs once it is on the default branch.
 

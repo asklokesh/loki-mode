@@ -169,7 +169,7 @@ loki demo --dry-run   # estimate only, never spends
 
 ### `loki mcp`
 
-Launch the Loki Mode MCP server (42 tools) over stdio from any project
+Launch the Loki Mode MCP server (40 tools) over stdio from any project
 directory. The server is TypeScript and part of the `loki` bundle: there is no
 Python SDK, virtualenv or bootstrap. The server resolves the project's `.loki`
 from your current directory. The tool list is `docs/dev/mcp-capabilities.md`.
@@ -1311,10 +1311,9 @@ already exists, so a deprecated alias run in a fresh directory leaves no trace.
 
 ### `loki audit`
 
-Quality checks on the project. Subcommands: `scan`, `lint`, `test`.
+Quality checks on the project. Subcommands: `lint`, `test`. `loki audit scan` was removed: use `loki verify`, which checks the change in this folder.
 
 ```bash
-loki audit scan [--preset default|healthcare|fintech|government] [--export]   # quality scan
 loki audit lint                                                                # static analysis
 loki audit test                                                                # test coverage check
 ```

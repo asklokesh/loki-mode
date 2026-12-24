@@ -28,7 +28,7 @@
 # deploy/hub/compose.yaml --profile runner instead. See docs/runner.md.
 # ---------------------------------------------------------------------------
 
-# Fixed project name: keeps the named volume the same as when this file lived at
+# Fixed project name: keeps container names the same as when this file lived at
 # the root of a loki-mode clone.
 name: loki-mode
 
@@ -67,8 +67,6 @@ services:
       - LOKI_DASHBOARD=true
       - LOKI_CONTROL_PUBLIC_URL=http://localhost:${LOKI_DASHBOARD_PORT:-47822}
       - LOKI_CONTROL_TOKEN
-      - LOKI_CHROMA_HOST=chroma
-      - LOKI_CHROMA_PORT=8000
       # Auth Option 1 (default): API key, read from .env via env_file above.
       # Listing it here also forwards a value already exported in your shell.
       - ANTHROPIC_API_KEY
@@ -88,20 +86,3 @@ services:
     working_dir: /workspace
     stdin_open: true
     tty: true
-
-  chroma:
-    image: chromadb/chroma:latest
-    profiles: ["search"]
-    volumes:
-      - chroma-data:/chroma/chroma
-    ports:
-      - "8100:8000"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v2/heartbeat"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-    restart: unless-stopped
-
-volumes:
-  chroma-data:
