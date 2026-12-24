@@ -5,13 +5,14 @@ import { hubOf } from "./holes.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 
 export const SIGNALS_USAGE = `Usage: loki control signals <command>
-  send FILE.json|FILE.csv           Send signals to the Hub (a token of the intake role)
+  send FILE.json|FILE.csv           Send signals to the Hub (a token of the intake role). Needed in each row: id, source, text. Optional: customer, count, at, kind (error, alert, slow or complaint), key, release, state (firing or resolved), measure_name, measure_value, measure_unit
   list [--json]                     The proposals, most signals first
   accept ID --repo OWNER/NAME --yes Start the work (a person only). Without --yes the text and the expected cost are shown and nothing starts
   reject ID                         Nothing is started
   withdraw ID                       Take back an accept that has not started, or reopen a rejected proposal
   sources [--json]                  The senders, the address to paste into each, and whether a real delivery came
-  source-add KIND NAME --secret ENV_NAME [--repo OWNER/NAME --label LABEL]
+  source-add KIND NAME --secret ENV_NAME [--repo OWNER/NAME --label LABEL] [--rule "WORDS"]
+                                    KIND otlp reads OpenTelemetry logs as JSON; KIND rule reads plain log lines and needs --rule, the words a line must hold. Both take the secret as a bearer token.
                                     Add or change a sender (or paste its secret in the Hub: Settings, Connections, Signals); --repo and --label are for github
   source-test ID                    The Hub posts its own sample (a stand-in pass, no real delivery)
   source-remove ID                  Its address refuses every post
@@ -51,14 +52,17 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     if ((act === "source-test" || act === "source-remove") && !arg) return fail(SIGNALS_USAGE, 2);
     const id = encodeURIComponent(arg ?? "");
     const r = act === "sources" ? await hub.call("GET", "/v1/signals/sources")
-      : act === "source-add" ? await hub.call("PUT", "/v1/signals/sources", { kind: arg, name: rest[2], secret_ref: flag("--secret"), repo: flag("--repo"), label: flag("--label") })
+      : act === "source-add" ? await hub.call("PUT", "/v1/signals/sources", { kind: arg, name: rest[2], secret_ref: flag("--secret"), repo: flag("--repo"), label: flag("--label"), rule: flag("--rule") })
         : act === "source-test" ? await hub.call("POST", `/v1/signals/sources/${id}/test`, {})
           : await hub.call("DELETE", `/v1/signals/sources/${id}`);
     if (r.status !== 200) return fail(said(r.body, r.status));
     if (act === "sources" && rest.includes("--json")) { out(JSON.stringify(r.body)); return 0; }
+    const rows = (r.body["sources"] ?? []) as { id: string; kind: string; name: string; address: string; mark: string; removed: boolean; rule?: string | null }[];
+    const rule = flag("--rule");
+    if (act === "source-add" && rule !== undefined && !rows.some((s) => !s.removed && s.name === rest[2] && s.rule?.trim() === rule.trim())) return fail("This Hub did not keep the rule, so this source reads no line. Nothing else was changed.");
     out(said(r.body, r.status));
     if (act === "sources" || act === "source-add") {
-      for (const s of (r.body["sources"] ?? []) as { id: string; kind: string; name: string; address: string; mark: string; removed: boolean }[]) if (!s.removed) out(`${s.id}  ${s.kind}  ${s.name}  ${s.mark}\n    ${s.address}`);
+      for (const s of rows) if (!s.removed) out(`${s.id}  ${s.kind}  ${s.name}  ${s.mark}\n    ${s.address}${s.rule ? `\n    words a line must hold: ${s.rule}` : ""}`);
     }
     return 0;
   }
