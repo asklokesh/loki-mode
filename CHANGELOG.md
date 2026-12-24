@@ -5,6 +5,24 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.72.0 - Packages install side by side, and the status line says what a run waits for
+
+### New
+- **Packages install side by side:** when a repository has two or more packages in separate folders, their installs can run at the same time.
+- **The line says what Loki waits for:** the status line and the terminal panel name these waits: what is being installed, the check for whether the work is already there, the read of the task, and the separate session that writes Loki's proof. Piped output prints a line when such a wait starts.
+- **The proof session starts from the changed files:** the first brief of the separate session that writes Loki's proof now lists the files the change touches, read from git. It still never sees what the build session said, and Loki still runs the proof itself.
+
+### Changed: please read
+- Installs that may write the same place still run one after the other: a package inside another, workspace members, a manifest that points outside its own folder, and any install Loki is not sure about.
+- When more than one install is open, the line gives the number of packages, not their names.
+- If you turned on the default time limits, each install now gets the full limit by itself, so installs that run in turn can take longer in all.
+- The event `deps.install` now also has a row when an install starts. It carries `when: "started"` and no result.
+
+### Removed or replaced
+- The setting `LOKI_E10_PROOF_WRITE_LINE` is gone. The line it could turn off is always in the proof session's brief, also if you had set it to 0.
+- Installing separate packages one after the other.
+- The single stage word during an install, the already-there check, the read of the task and the proof session.
+
 ## v13.71.1 - A Hub on PostgreSQL works again, and small roads are repaired
 
 ### Hub on PostgreSQL
