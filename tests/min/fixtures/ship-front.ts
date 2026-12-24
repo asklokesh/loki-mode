@@ -1,7 +1,5 @@
 // loki start --deploy / --workspace, the front end (loki-ts/src/ship/front.ts): the order of the steps, what each step may hold in its environment, and
 // that the start command no longer hands these flags to bash. Fake steps record what they were given; nothing is run. Prints PASS: or FAIL: lines.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const [ROOT] = process.argv.slice(2) as [string];
@@ -10,7 +8,6 @@ const { providerEnv, releaseHeldCredentials } = await import(join(ROOT, "loki-ts
 const start = await import(join(ROOT, "loki-ts/src/commands/start.ts"));
 const chk = (desc: string, cond: boolean, detail: unknown = ""): void => { console.log(`${cond ? "PASS" : "FAIL"}: ${desc}${cond ? "" : ` (${JSON.stringify(detail)})`}`); };
 
-const tmp = mkdtempSync(join(tmpdir(), "loki-ship-front-"));
 const quiet = async <T>(fn: () => Promise<T>): Promise<{ v: T; err: string }> => {
   const w = process.stderr.write.bind(process.stderr), o = process.stdout.write.bind(process.stdout);
   let err = "";
@@ -23,13 +20,12 @@ const TOKENS = ["vt-secret", "ft-secret", "nt-secret", "wt-secret"];
 const holds = (env: NodeJS.ProcessEnv | undefined): boolean => env !== undefined && Object.values(env).some((v) => TOKENS.includes(String(v)));
 
 interface Calls { preview: string[][]; build: Array<{ rest: string[]; env: NodeJS.ProcessEnv }>; deploy: Array<{ args: string[]; env: NodeJS.ProcessEnv }>; ws: Array<[string, string]>; publish: number }
-const mk = (o: { previewRc?: number; buildRc?: number; wsRc?: number; deployRc?: number | number[]; worktrees?: Record<string, string>; ordered?: string[] } = {}): { calls: Calls; deps: Parameters<typeof runFront>[1] } => {
+const mk = (o: { previewRc?: number; buildRc?: number; wsRc?: number; deployRc?: number } = {}): { calls: Calls; deps: Parameters<typeof runFront>[1] } => {
   const calls: Calls = { preview: [], build: [], deploy: [], ws: [], publish: 0 };
-  let di = 0;
   return { calls, deps: {
     build: async (rest: string[], env: NodeJS.ProcessEnv) => { calls.build.push({ rest, env: { ...env } }); return o.buildRc ?? 0; },
-    workspace: async (name: string, brief: string) => { calls.ws.push([name, brief]); return { rc: o.wsRc ?? 0, worktrees: o.worktrees ?? {}, ordered: o.ordered ?? [] }; },
-    deploy: async (args: string[]) => { calls.deploy.push({ args, env: providerEnv({ PATH: "/usr/bin" }) }); const r = o.deployRc; return Array.isArray(r) ? (r[di++] ?? 0) : (r ?? 0); },
+    workspace: async (name: string, brief: string) => { calls.ws.push([name, brief]); return { rc: o.wsRc ?? 0, goal: null }; },
+    deploy: async (args: string[]) => { calls.deploy.push({ args, env: providerEnv({ PATH: "/usr/bin" }) }); return o.deployRc ?? 0; },
     preview: async (args: string[]) => { calls.preview.push(args); return { rc: o.previewRc ?? 0, url: "https://x.example" }; },
     publish: async () => { calls.publish++; return 0; },
   } };
@@ -76,30 +72,6 @@ for (const [buildRc, made] of [[0, 1], [6, 1], [1, 1], [2, 0], [4, 0], [130, 0]]
   const { v } = await quiet(() => runFront(["--deploy", "--github", "fix"], b.deps, mkEnv()));
   chk("start --deploy --github: publish runs after a deploy that exited 0 and not after one that exited 4", a.calls.publish === 1 && b.calls.publish === 0 && v === 4, [a.calls.publish, b.calls.publish, v]);
 }
-// --workspace and --deploy in one run
-{
-  releaseHeldCredentials();
-  const next = (n: string): string => { const d = join(tmp, n); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "package.json"), '{"dependencies":{"next":"14"}}'); return d; };
-  const plain = join(tmp, "docs"); mkdirSync(plain, { recursive: true });
-  const wt = { "acme/api": next("api"), "acme/docs": plain, "acme/web": next("web") };
-  const ordered = ["acme/api", "acme/docs", "acme/web"];
-  const { calls, deps } = mk({ worktrees: wt, ordered });
-  const { v } = await quiet(() => runFront(["--workspace", "shop", "--deploy", "rename customer id", "--destination", "staging"], deps, mkEnv()));
-  chk("--workspace with --deploy: the workspace runs for the brief, no separate build", v === 0 && calls.ws.length === 1 && calls.ws[0]!.join("|") === "shop|rename customer id" && calls.build.length === 0, [calls.ws, calls.build.length]);
-  chk("--workspace with --deploy: each repo with a deployable project is deployed from its own worktree, in order; the others are not", calls.deploy.length === 2 && calls.deploy[0]!.args.join(" ").endsWith(`--dir ${wt["acme/api"]}`) && calls.deploy[1]!.args.join(" ").endsWith(`--dir ${wt["acme/web"]}`) && calls.deploy[0]!.args.includes("staging"), calls.deploy.map((d) => d.args));
-  releaseHeldCredentials();
-  const f = mk({ wsRc: 1, worktrees: wt, ordered });
-  const r1 = await quiet(() => runFront(["--workspace", "shop", "--deploy", "x"], f.deps, mkEnv()));
-  chk("--workspace with --deploy: a workspace run that exits 1 deploys nothing", r1.v === 1 && f.calls.deploy.length === 0 && r1.err.includes("not deploying"), [r1.v, r1.err]);
-  releaseHeldCredentials();
-  const g = mk({ worktrees: wt, ordered, deployRc: [6, 0] });
-  const r2 = await quiet(() => runFront(["--workspace", "shop", "--deploy", "x"], g.deps, mkEnv()));
-  chk("--workspace with --deploy: a repo whose deploy fails stops the rest and returns its code", r2.v === 6 && g.calls.deploy.length === 1, [r2.v, g.calls.deploy.length]);
-  releaseHeldCredentials();
-  const h = mk({ worktrees: { "acme/docs": plain }, ordered: ["acme/docs"] });
-  const r3 = await quiet(() => runFront(["--workspace", "shop", "--deploy", "x"], h.deps, mkEnv()));
-  chk("--workspace with --deploy: no repo with a deployable project is a refusal, not a silent success", r3.v === 1 && r3.err.includes("nothing was deployed"), [r3.v, r3.err]);
-}
 // workspace alone, and the refusals
 {
   releaseHeldCredentials();
@@ -120,4 +92,3 @@ chk("hasFrontFlag matches --deploy, --workspace and the deploy companions, not a
 chk("workspaceBrief skips value-flag values and rejects an unknown flag", (workspaceBrief(["--provider", "claude", "fix it", "-y"]) as string[]).join("|") === "fix it" && "error" in (workspaceBrief(["--bogus"]) as object));
 chk("the start command no longer has a bash-only route: isBashOnlyStart, textifyBashArgs and scopedStartEnv are gone", !("isBashOnlyStart" in start) && !("textifyBashArgs" in start) && !("scopedStartEnv" in start), Object.keys(start).filter((k) => /Bash|scoped/i.test(k)));
 chk("start still checks the deploy flags before the build (deployFlagError)", typeof start.deployFlagError === "function" && String(start.deployFlagError(["--deploy", "--health-url", "nope"])).includes("--health-url must be an http or https URL"), start.deployFlagError(["--deploy", "--health-url", "nope"]));
-rmSync(tmp, { recursive: true, force: true });

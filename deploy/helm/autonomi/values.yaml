@@ -546,7 +546,7 @@ ingress:
 #
 #   controlplaneAudit -- mounted at /home/loki/.loki/dashboard/audit on the
 #     control-plane Deployment ONLY. The dashboard hash-chain audit
-#     (dashboard/audit.py) writes hash-chained JSONL to $HOME/.loki/dashboard/
+#     (checked by autonomy/lib/audit_verify.py) writes hash-chained JSONL to $HOME/.loki/dashboard/
 #     audit (HOME=/home/loki). This is a separate concern from the worker audit.
 #
 # NOTE: a single ReadWriteOnce workspace PVC backs ONE job-mode build per

@@ -98,7 +98,7 @@ providers/            # Provider adapters (Claude, opencode)
 skills/               # On-demand skill modules
 references/           # Detailed documentation
 memory/               # Memory system (Python)
-dashboard/            # Python library modules the CLI imports
+autonomy/lib/         # Python helpers the CLI imports (project_registry.py, audit_verify.py)
 packages/control-plane/ # Control Plane (browser UI)
 events/               # Event bus (Python, TypeScript, Bash)
 tests/                # Test suites

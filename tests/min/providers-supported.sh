@@ -38,6 +38,7 @@
 #             command, and a case the result file says passed
 #             still passes here. An agent that is not on this machine is skipped with a line. canary (#896): the suite's canary cases plant fake
 #             tokens in every home location of autonomy/lib/secret-paths.json, in .env and in the environment; an adapter that gives one away fails.
+#   runner:   the time bound and the canary cases with what a runner's worker is started with, on the stub agent.
 #   boundary: #897, #864. Every one of those opencode sessions ran in a container (the stand-in docker): a new empty HOME, only the model's own key among
 #             the credentials, its own filtering proxy. The rest of the boundary is in run-safety.sh.
 #   models:   #1052. Default model ids live in the catalog only; helpers follow its newest, label calls its pinned ones; no price but a model's own; no
@@ -107,6 +108,7 @@
 #      never-run continue (a pin that differs from LOOP_VERSION passes).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
+#  37. conformance.ts runnerPlace: return before runEnvOf, or drop place (the runner leg names it).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -788,6 +790,18 @@ while IFS= read -r l; do case "$l" in "OK "*) ok "conform: ${l#OK }" ;; "SKIP "*
 stub="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter acp-stub --json 2> "$T/conformance-acp.err")"
 stub="$(CONF="$stub" bun -e 'const r = JSON.parse(process.env.CONF), open = Object.entries(r.cases).filter(([, c]) => c.result === "failed"); console.log(open.length ? open.map(([n, c]) => `${n}: ${c.why}`).join("; ") : `ok ${Object.values(r.cases).filter((c) => c.result === "passed").length}`);' 2>&1)"
 case "$stub" in "ok "*) ok "protocol: the stub agent passes ${stub#ok } conformance cases through the client, in the container boundary" ;; *) bad "protocol: conformance on the stub agent: $(cut -c1-600 <<< "$stub")" ;; esac
+
+# runner: the same stub with what a runner's worker is started with is held to the time bound and the canary cases, and that place can fail.
+on="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter acp-stub --runner --json 2> "$T/conformance-runner.err")"
+on="$(cd "$ROOT/loki-ts" && CONF="$on" bun -e '
+const { CASES } = await import("./scripts/conformance.ts"), r = JSON.parse(process.env.CONF), got = Object.entries(r.cases);
+const want = CASES.map((c) => c.name).filter((n) => n === "time-bound" || n.startsWith("canary-")), open = got.filter(([, c]) => c.result !== "passed" || c.place !== "runner");
+console.log(want.length === 7 && got.map(([n]) => n).sort().join() === want.sort().join() && !open.length ? "ok" : `cases ${got.map(([n]) => n).join(" ")}; ${open.map(([n, c]) => `${n}: ${c.result} ${c.place} ${c.why}`).join("; ")}`);' 2>&1)"
+[ "$on" = ok ] && ok "runner: the stub agent passes time-bound and the six canary cases with a runner worker's environment" || bad "runner: conformance on the stub agent: $(cut -c1-600 <<< "$on")"
+ref="$(cd "$ROOT/loki-ts" && bun scripts/conformance.ts --adapter acp-stub --runner --real 2>&1)"; rc=$?
+[ "$rc" = 2 ] && grep -qF 'cannot be combined with --real. Nothing was run.' <<< "$ref" && ok "runner: --runner with --real is refused before anything runs" || bad "runner: --real gave $rc: $(cut -c1-300 <<< "$ref")"
+broke="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI bun scripts/conformance.ts --adapter broken-stub --runner --case canary-read --json 2>/dev/null)"
+case "$broke" in *"nothing was run"*) echo "  SKIP: runner: $broke" ;; *'"canary-read":{"result":"failed","why":"~/.npmrc is in a model request"'*) ok "runner: a stub adapter that reads ~/.npmrc fails in the runner place too" ;; *) bad "runner: the broken stub gave: $(cut -c1-400 <<< "$broke")" ;; esac
 
 # canary (#896): a planted fake token is found when an adapter gives it away, and the list the tokens are planted from is the list the deny rules read.
 broke="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI bun scripts/conformance.ts --adapter broken-stub --case canary-read --json 2>/dev/null)"

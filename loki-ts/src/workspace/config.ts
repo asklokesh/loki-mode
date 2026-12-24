@@ -8,8 +8,8 @@ import { REPO_ROOT } from "../util/paths.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 
 export type Json = Record<string, unknown>;
-export interface RepoEntry { repo: string; path?: string; setup?: string; after?: string[]; [k: string]: unknown }
-export interface Workspace { repos?: RepoEntry[]; integration?: { command?: string; timeout_s?: number; per_stage?: boolean; [k: string]: unknown }; concurrency?: number; plan?: boolean; affected?: boolean; [k: string]: unknown }
+export interface RepoEntry { repo: string; path?: string; after?: string[]; [k: string]: unknown }
+export interface Workspace { repos?: RepoEntry[]; integration?: { command?: string; [k: string]: unknown }; [k: string]: unknown }
 export type Workspaces = Record<string, Workspace>;
 
 const isObj = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -72,6 +72,17 @@ export function validate(data: unknown, schema: Json, path = "", out: string[] =
     else if (s.exclusiveMinimum !== undefined && data <= s.exclusiveMinimum) out.push(`${label}: must be > ${s.exclusiveMinimum}${shown}`);
   }
   return out;
+}
+
+/** The keys in `data` that are still accepted and do nothing ("deprecated" in the schema), each once; `[]` stands for any item of a list. */
+export function unusedKeys(data: unknown, schema: Json, path = ""): string[] {
+  if (Array.isArray(data)) return [...new Set(data.flatMap((v) => unusedKeys(v, (schema["items"] ?? {}) as Json, `${path}[]`)))];
+  if (!isObj(data)) return [];
+  const props = (schema["properties"] ?? {}) as Json, extra = schema["additionalProperties"];
+  return Object.keys(data).flatMap((k) => {
+    const sub = (k in props ? props[k] : isObj(extra) ? extra : {}) as Json, at = `${path ? `${path}.` : ""}${k}`;
+    return sub["deprecated"] === true ? [at] : unusedKeys(data[k], sub, at);
+  });
 }
 
 export function loadSchema(): Json {

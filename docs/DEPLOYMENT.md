@@ -372,6 +372,13 @@ values file documents every setting, and `values-enterprise.yaml`,
 `values-airgap.yaml`, `values-ha.yaml` and `values-production.yaml` are the
 install profiles.
 
+**The Hub's store.** By default the Hub keeps its store in one SQLite file with one writer, so the chart refuses more than one Hub replica unless `controlplane.database.existingSecret` names a Postgres database (`LOKI_CONTROL_DB` takes a `postgres://` URL). The one-file store stays the default. It could go only when all of these hold; none is promised:
+- every Hub read and write passes on Postgres as it does on the file (not measured);
+- `loki control backup` and `loki control restore` work against Postgres;
+- a one-machine install gets a Postgres without a person setting one up;
+- an existing file store is carried over, with a way back;
+- the old audit log, which has one writer, is no longer mounted by any replica.
+
 ```bash
 helm template loki deploy/helm/autonomi --set worker.mode=deployment | less
 ```

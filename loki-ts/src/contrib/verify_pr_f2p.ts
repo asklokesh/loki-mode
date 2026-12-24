@@ -362,7 +362,7 @@ export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxRes
     if (r.status === "BLOCKED") return { ok: false, blocked: true, reason: `sandbox blocked on ${side}: ${r.detail ?? "unavailable"}` };
     if (r.status !== "COMPLETED" || r.exit_code === null) return { ok: false, blocked: false, reason: `the pull request's tests did not complete on ${side} (${r.status}${r.detail ? `: ${r.detail}` : ""}): ${cmd}` };
   }
-  if (head.exit_code !== 0) return { ok: false, blocked: false, reason: `the pull request's tests fail in Loki's container (exit ${head.exit_code}), which has no network and no services, so Loki cannot tell whether the change or the container is the cause: ${cmd}` };
+  if (head.exit_code !== 0) return { ok: false, blocked: false, reason: `the pull request's tests fail in Loki's container (exit ${head.exit_code}), which has no network beyond the services Loki started, so Loki cannot tell whether the change or the container is the cause: ${cmd}` };
   if (!reportShowsPass(head.report)) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${cmd}` };
   if (base.exit_code === 0) return { ok: false, blocked: false, reason: `the pull request's tests also pass on the base commit, so they do not show what the change does: ${cmd}` };
   const b = parseReport(base.report), h = parseReport(head.report);

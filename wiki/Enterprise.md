@@ -93,7 +93,7 @@ Each run writes an append-only event log (`.loki/runs/<run id>/events.jsonl`) an
 
 Gaps: no syslog, file or SIEM export of the Hub rows other than paging `GET /v1/audit`; no retention setting for them; no streaming. The receipt key normally lives on the machine that ran the run, so a receipt does not protect against someone who controls that machine (`docs/AUDIT-CHAIN-THREAT-MODEL.md`).
 
-Removed: the hash-chained dashboard audit log under `~/.loki/dashboard/audit/`, its log rotation and syslog forwarding (`LOKI_AUDIT_SYSLOG_HOST` and the other `LOKI_AUDIT_*` settings), and `GET /api/compliance`, which now answers 410. `python3 dashboard/audit.py verify <dir>` still checks a log an older install left behind; that chain is unkeyed, so it detects corruption and truncation but not a deliberate rewrite.
+Removed: the hash-chained dashboard audit log under `~/.loki/dashboard/audit/`, its log rotation and syslog forwarding (`LOKI_AUDIT_SYSLOG_HOST` and the other `LOKI_AUDIT_*` settings), and `GET /api/compliance`, which now answers 410. `python3 autonomy/lib/audit_verify.py verify <dir>` still checks a log an older install left behind; that chain is unkeyed, so it detects corruption and truncation but not a deliberate rewrite.
 
 **Activate:** Nothing to turn on.
 

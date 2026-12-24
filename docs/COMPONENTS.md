@@ -15,7 +15,6 @@ gates. It runs on Claude Code (CLI or Anthropic Agent SDK) and opencode (any mod
 | `autonomy/` | Bash + Python | CLI and orchestration engine (RARV loop) |
 | `loki-ts/` | TypeScript (Bun) | Modern runner: CLI, runner, council, providers, metrics |
 | `providers/` | Bash + Python | Multi-provider config and model registry |
-| `dashboard/` | Python (FastAPI) | Web dashboard API and control plane |
 | `packages/control-plane/` | TypeScript | Control Plane (browser UI and service) |
 | `loki-ts/src/mcp/` | TypeScript | MCP server (`loki mcp`: tools, resources, prompts) and the language-server proxy (`loki mcp lsp`) |
 | `events/` | Bash | Event files |
@@ -193,7 +192,7 @@ clients. The full tool list is `docs/dev/mcp-capabilities.md`.
 - `emit.sh` - Bash helper for emitting events.
 
 **Dependencies:**
-- Consumed by `autonomy/`, `api/`, and `dashboard/`.
+- Consumed by `autonomy/`.
 
 ---
 

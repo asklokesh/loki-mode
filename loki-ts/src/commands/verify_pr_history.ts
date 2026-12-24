@@ -6,7 +6,7 @@
 // else reviewed is judged: one the check would have failed is then a wrong hold, unless a later pull request reverted it. A merge without such a review
 // is counted and not judged. History cannot show the other error, a wrong change labelled VERIFIED: nobody planted one. So no number for that is ever printed.
 
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
@@ -215,3 +215,46 @@ export function runHistory(args: readonly string[], cwd: string, host: string, d
 
 /** True when a folder is a replay's own: the hidden background entry acts on nothing else. */
 export const isHistoryDir = (dir: string): boolean => existsSync(join(dir, "job.json")) && readJson<HistoryJob>(join(dir, "job.json"))?.schema === "loki.verify-pr-history/1";
+
+// Unsteady tests of one repository, kept across runs of verify-pr (#938). The history only says what was seen; nothing reads it to keep or label a test.
+export interface FlakeRow { test: string; base: string; head: string; kind: "run" | "order"; pr: number; at: string }
+export const flakeFile = (cwd: string, repo: string): string => join(cwd, ".loki", "verify-pr", "flaky", `${repo.replace("/", "__").toLowerCase()}.jsonl`);
+export function flakeAdd(cwd: string, repo: string, rows: readonly FlakeRow[]): void {
+  if (!rows.length) return;
+  const file = flakeFile(cwd, repo);
+  try {
+    mkdirSync(resolve(file, ".."), { recursive: true });
+    appendFileSync(file, rows.map((r) => `${JSON.stringify({ ...r, test: clean(r.test) })}\n`).join("")); // one call per run, whole lines
+  } catch { /* a history that cannot be written changes nothing */ }
+}
+/** For each asked test, on how many distinct base, head and kind it changed result, so a second run on the same code does not add one. */
+export function flakeSeen(cwd: string, repo: string, tests: readonly string[]): Map<string, number> {
+  const asked = new Map(tests.map((t) => [clean(t), t])), seen = new Map<string, Set<string>>();
+  let text = "";
+  try { text = readFileSync(flakeFile(cwd, repo), "utf8"); } catch { return new Map(); }
+  for (const line of text.split("\n")) {
+    let r: Partial<FlakeRow> | null = null;
+    try { r = JSON.parse(line) as Partial<FlakeRow>; } catch { continue; } // a cut or mixed line
+    const id = typeof r?.test === "string" ? asked.get(r.test) : undefined;
+    if (id === undefined || !r?.base || !r.head || !r.kind) continue;
+    seen.set(id, (seen.get(id) ?? new Set()).add(`${r.base}/${r.head}/${r.kind}`));
+  }
+  return new Map([...seen].map(([id, keys]) => [id, keys.size]));
+}
+export function flakeLine(seen: ReadonlyMap<string, number>): string | null {
+  if (!seen.size) return null;
+  const all = [...seen].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const shown = all.slice(0, 3).map(([id, n]) => `${clean(id)} (${n} time${n === 1 ? "" : "s"})`);
+  if (all.length > 3) shown.push(`and ${all.length - 3} more`);
+  return `${all.length} test(s) here changed result on the same code before: ${shown.join(", ")}`;
+}
+const shellQuote = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
+/** The same Jest call with its files in the order given, through a sequencer the command writes itself; "" when the call is not one Loki can reorder.
+ *  Every character of a file name is written as an escape, so no name in the source reads as a runner to reportedCheck. */
+export function jestOtherOrder(cmd: string, files: readonly string[]): string {
+  const m = /^(cd .+? && )?(PATH="[^"]*" )jest( --config \S+)? /.exec(cmd);
+  if (!m) return "";
+  const list = files.map((f) => `"${f.split("").map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("")}"`).join(",");
+  const source = `const order=[${list}];const at=(t)=>order.findIndex((f)=>t.path===f||t.path.endsWith("/"+f));module.exports=class{sort(t){return [...t].sort((a,b)=>at(a)-at(b))}shard(t){return t}allFailedTests(t){return t}cacheResults(){}};`;
+  return `${m[1] ?? ""}printf '%s' ${shellQuote(source)} > /tmp/loki-order.cjs && ${m[2]}jest${m[3] ?? ""} --runInBand --testSequencer=/tmp/loki-order.cjs ${files.map(shellQuote).join(" ")}`;
+}

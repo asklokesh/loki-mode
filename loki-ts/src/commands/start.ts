@@ -185,7 +185,7 @@ export const START_USAGE =
   "                                  [--destination preview|staging|production] [--canary] [--env-file FILE] [--domain HOST] [--github]]\n" +
   "  <spec> = a PRD path, an issue ref, or a one-line brief. Every spec runs on the Loki 10\n" +
   "  engine; --workspace and --deploy can be combined: the deploy runs as its own step after the build, with its credentials held back from it.\n" +
-  "  --workspace NAME  run the loki.yaml workspace NAME for the brief; --deploy deploys after the run through the gated loki deploy --execute\n" +
+  "  --workspace NAME  run the loki.yaml workspace NAME for the brief; --deploy then deploys the finished change, every repository in its order (--target NAME, or --destination preview)\n" +
   "  Proof            A change to code is not VERIFIED when its own tests also pass on the old code. Tool logs are trimmed before the next turn; LOKI_E10_TRIM=0 turns that off\n" +
   "  --plan-model M ... --models plan=M,dev=M,test=M,review=M,advisor=M,helper=M,escalate=M\n" +
   "                pick the model per role (M = haiku|sonnet|opus|fable or a model id; an opencode id on opencode). Roles: plan (the plan session),\n" +

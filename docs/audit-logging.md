@@ -255,13 +255,13 @@ See [environment-variables.md](environment-variables.md).
 
 ## Logs from older installs
 
-`dashboard/audit.py` now only verifies the hash-chained logs an older install
+`autonomy/lib/audit_verify.py` now only verifies the hash-chained logs an older install
 wrote under `~/.loki/dashboard/audit/`:
 
 ```bash
-python3 dashboard/audit.py verify ~/.loki/dashboard/audit
-python3 dashboard/audit.py tip ~/.loki/dashboard/audit
-python3 dashboard/audit.py prefix ~/.loki/dashboard/audit <n>
+python3 autonomy/lib/audit_verify.py verify ~/.loki/dashboard/audit
+python3 autonomy/lib/audit_verify.py tip ~/.loki/dashboard/audit
+python3 autonomy/lib/audit_verify.py prefix ~/.loki/dashboard/audit <n>
 ```
 
 `verify_log_integrity()` can be imported from the same file. That chain is

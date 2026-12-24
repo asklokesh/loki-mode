@@ -483,13 +483,17 @@ else
 fi
 
 # A python -c block in the bash CLI imports a module that is in the tree. `loki secrets validate` once imported dashboard.secrets (gone) with the
-# error sent to /dev/null, so the command printed "unavailable" on every machine. Planted defect: add `from dashboard.secrets import load_secrets`
-# to a python3 -c block in autonomy/loki.
+# error sent to /dev/null, so the command printed "unavailable" on every machine. Since the dashboard folder is gone the modules are in autonomy/lib, and each
+# block that imports the project registry puts that folder on its path first. Planted defect: rename project_registry in one block of autonomy/loki, or take
+# "autonomy", "lib" out of one block's sys.path line.
 imp_bad=""
-for m in $(grep -ohE '(from|import) dashboard\.[a-z_]+' "$ROOT"/autonomy/loki "$ROOT"/autonomy/*.sh "$ROOT"/autonomy/lib/*.sh "$ROOT"/bin/loki | awk '{print $2}' | sort -u | sed 's/^dashboard\.//'); do
-    [ -f "$ROOT/dashboard/$m.py" ] || imp_bad="$imp_bad dashboard.$m"
+for m in $(grep -ohE 'import [a-z_]+ as registry' "$ROOT"/autonomy/loki | awk '{print $2}' | sort -u); do
+    [ -f "$ROOT/autonomy/lib/$m.py" ] || imp_bad="$imp_bad $m"
 done
-[ -z "$imp_bad" ] && ok "every dashboard module the bash CLI imports exists" || bad "the bash CLI imports a module that is not in the tree:$imp_bad"
+imp_n="$(grep -cE '^ *import project_registry as registry$' "$ROOT/autonomy/loki")"
+imp_p="$(grep -cE "^sys\.path\.insert\(0, os\.path\.join\(os\.environ\.get\(.*, [\"']autonomy[\"'], [\"']lib[\"']\)\)\$" "$ROOT/autonomy/loki")"
+[ "$imp_n" -gt 0 ] && [ "$imp_n" = "$imp_p" ] || imp_bad="$imp_bad ($imp_n imports of the project registry, $imp_p paths to it)"
+[ -z "$imp_bad" ] && ok "every module of autonomy/lib the bash CLI imports as its registry exists and is on the path" || bad "the bash CLI imports a module that is not in the tree:$imp_bad"
 
 # #922 incident runbook for a reported false VERIFIED: the runbook names the step that publishes the cause and the calibration set, the report template exists and links to
 # it, the README links to both, and the dry run is recorded. Plant: delete the README line that links docs/INCIDENT-RUNBOOK.md, or drop "Publish the cause" from the runbook.

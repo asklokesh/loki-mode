@@ -1,18 +1,14 @@
-// Workspaces: which repos a goal touches, and which `after` edges the checkouts imply. Lexical and print-only: no model call, no files written.
-// Ported from the infer, affected and select_affected parts of autonomy/lib/workspace.py.
+// Workspaces: the order of the repos, where their checkouts are, and which `after` edges the checkouts imply. No model call, no files written.
+// Ported from the infer part of autonomy/lib/workspace.py.
 
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { spawn, spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { extname, join, relative, resolve, sep } from "node:path";
-import type { RepoEntry, Workspace } from "./config.ts";
-import { escapeRegex } from "../util/regex_escape.ts";
+import type { RepoEntry } from "./config.ts";
 
 export const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 export const REF_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/;
 export const slugOf = (repo: string): string => repo.replace(/\//g, "__");
-
-export interface Selection { mode: string; goal: string; terms: string[]; selected: string[]; not_selected: Record<string, string>; evidence: Record<string, string>; fallback: string | null; note?: string }
 
 const expand = (p: string): string => (p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : p);
 const isDir = (p: string): boolean => { try { return statSync(p).isDirectory(); } catch { return false; } };
@@ -38,18 +34,14 @@ export function orderRepos(ws: { repos?: RepoEntry[] }): RepoEntry[] {
   return ordered;
 }
 
-/** repo -> topological layer (0 = no `after`), for an orderRepos result. */
-export function layersOf(ordered: RepoEntry[]): Record<string, number> {
-  const layer: Record<string, number> = {};
-  for (const e of ordered) layer[e.repo] = 1 + Math.max(-1, ...(e.after ?? []).map((d) => layer[d]!));
-  return layer;
-}
+/** Where the checkout of a repo is, or goes when Loki clones it: the entry's path, else ~/.loki/repos/<slug>. */
+export const checkoutOf = (e: RepoEntry): string => (e.path ? resolve(expand(e.path)) : join(homedir(), ".loki", "repos", slugOf(e.repo)));
 
-/** repo -> absolute local checkout or null (the entry's path, else ~/.loki/repos/<slug>). */
+/** repo -> absolute local checkout or null. */
 export function localRoots(entries: RepoEntry[]): Record<string, string | null> {
   const roots: Record<string, string | null> = {};
   for (const e of entries) {
-    const root = e.path ? resolve(expand(e.path)) : join(homedir(), ".loki", "repos", slugOf(e.repo));
+    const root = checkoutOf(e);
     roots[e.repo] = isDir(root) ? root : null;
   }
   return roots;
@@ -181,133 +173,3 @@ export function inferEdges(entries: RepoEntry[], roots: Record<string, string | 
   }
   return { proposed, evidence };
 }
-
-const GOAL_STOP = new Set("rename change update add remove fix everywhere all every across repos repo the a an to in of for from with and or field fields use make new old into on by it its be should so that this as at is are we our code support implement".split(" "));
-const SCAN_EXCLUDES = ["node_modules", "dist", "build", "vendor", ".loki"];
-const SCAN_TIMEOUT_MS = 60_000, MAX_TERMS = 40;
-const cap = (w: string): string => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
-
-function splitWords(ident: string): string[] {
-  const out: string[] = [];
-  for (const part of ident.split(/[_\-\s]+/)) out.push(...(part.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+/g) ?? []).map((w) => w.toLowerCase()));
-  return out;
-}
-function variants(words: string[]): string[] {
-  const caps = words.map(cap), last = words[words.length - 1]!;
-  const out = [words.join("_"), words.join("-"), words[0]! + caps.slice(1).join(""), caps.join(""), words.join("_").toUpperCase(), words.join("")];
-  if (last.length <= 3) { const up = last.toUpperCase(); out.push(words[0]! + caps.slice(1, -1).join("") + up, caps.slice(0, -1).join("") + up); }
-  return out;
-}
-
-/** Searchable terms for a goal: explicit identifiers verbatim, plus spelling variants of 2 or 3 consecutive plain words. */
-export function goalTerms(text: string): string[] {
-  text = text || "";
-  const explicit: string[] = [];
-  for (const m of text.matchAll(/`([^`\n]+)`|"([^"\n]+)"|(?<!\w)'([^'\n]+)'(?!\w)/g)) {
-    const t = (m[1] ?? m[2] ?? m[3] ?? "").trim();
-    if (t.length >= 3) explicit.push(t);
-  }
-  const toks = text.match(/[A-Za-z][A-Za-z0-9_]*/g) ?? [];
-  toks.forEach((tok, i) => {
-    if (tok.length < 2 || GOAL_STOP.has(tok.toLowerCase())) return;
-    if (tok.includes("_") || /[a-z0-9][A-Z]/.test(tok) || (i > 0 && /[A-Z]/.test(tok[0]!))) explicit.push(tok);
-  });
-  const terms = [...explicit];
-  for (const ident of explicit) { const w = splitWords(ident); if (w.length >= 2) terms.push(...variants(w)); }
-  const words = (text.match(/[A-Za-z][A-Za-z0-9]*/g) ?? []).map((w) => w.toLowerCase());
-  let run: string[] = [];
-  for (const w of [...words, null]) {
-    if (w !== null && !GOAL_STOP.has(w)) { run.push(w); continue; }
-    for (const n of [2, 3]) for (let i = 0; i + n <= run.length; i++) terms.push(...variants(run.slice(i, i + n)));
-    run = [];
-  }
-  const seen = new Set<string>(), out: string[] = [];
-  for (const t of terms) if (t && !seen.has(t)) { seen.add(t); out.push(t); }
-  return out.slice(0, MAX_TERMS);
-}
-
-const termRegex = (term: string): RegExp => new RegExp(`${/[A-Z]/.test(term.charAt(0)) ? "(?<![A-Z0-9])" : "(?<![A-Za-z0-9])"}${escapeRegex(term)}(?![a-z0-9])`);
-
-/** The first tracked line in `root` with a boundary-matched term, or an error ("scan timed out", "git grep exit N"). */
-function termHit(root: string, terms: string[]): Promise<{ hit: string | null; error: string | null }> {
-  return new Promise((res) => {
-    const args = ["-C", root, "grep", "-I", "-n", "-F", ...terms.flatMap((t) => ["-e", t]), "--", ".", ...SCAN_EXCLUDES.map((d) => `:(exclude,glob)**/${d}/**`)];
-    const rx = terms.map((t) => [t, termRegex(t)] as const);
-    let child; try { child = spawn("git", args, { stdio: ["ignore", "pipe", "ignore"] }); } catch (e) { res({ hit: null, error: (e as Error).name }); return; }
-    let buf = "", settled = false, timedOut = false;
-    const finish = (v: { hit: string | null; error: string | null }): void => { if (settled) return; settled = true; clearTimeout(timer); res(v); };
-    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, SCAN_TIMEOUT_MS);
-    const scan = (line: string): boolean => {
-      const parts = line.split(":");
-      if (parts.length < 3) return false;
-      const text = parts.slice(2).join(":");
-      for (const [t, r] of rx) if (r.test(text)) { finish({ hit: `${parts[0]}:${parts[1]} (${t})`, error: null }); child.kill("SIGKILL"); return true; }
-      return false;
-    };
-    child.stdout!.on("data", (b: Buffer) => {
-      buf += b.toString("utf8");
-      let i: number;
-      while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (scan(line)) return; }
-    });
-    child.on("error", (e) => finish({ hit: null, error: e.name }));
-    child.on("close", (code) => {
-      if (settled) return;
-      if (buf && scan(buf)) return;
-      if (timedOut) finish({ hit: null, error: `scan timed out after ${SCAN_TIMEOUT_MS / 1000}s` });
-      else finish({ hit: null, error: code === 0 || code === 1 ? null : `git grep exit ${code}` });
-    });
-  });
-}
-
-/** The goal's text: an owner/repo#N goal reads the issue through gh (title and body); a failure says so and gives no terms. */
-function issueText(repo: string, num: number, say: (s: string) => void): string {
-  const r = spawnSync("gh", ["issue", "view", String(num), "--repo", repo, "--json", "number,title,labels,body"], { encoding: "utf8", env: process.env });
-  if (r.status !== 0) { say(`workspace: issue text unavailable (${((r.stderr ?? "").trim().split("\n")[0]) || "gh error"})`); return ""; }
-  try { const d = JSON.parse(r.stdout || "{}") as { title?: string; body?: string }; return `${d.title ?? ""}\n${d.body ?? ""}`; } catch { say("workspace: issue text unavailable (unreadable)"); return ""; }
-}
-
-/** Picks the repos a goal touches by lexical search of each local checkout. Never returns an empty selection. */
-export async function selectAffected(ws: Workspace, goal: string, say: (s: string) => void = (s) => process.stdout.write(`${s}\n`)): Promise<Selection> {
-  const entries = (ws.repos ?? []).filter((e) => typeof e.repo === "string");
-  const roots = localRoots(entries);
-  const sel: Selection = { mode: "affected", goal, terms: [], selected: [], not_selected: {}, evidence: {}, fallback: null };
-  const m = REF_RE.exec(goal ?? "");
-  const text = m ? issueText(m[1]!, Number(m[2]), say) : goal;
-  const terms = goalTerms(text);
-  sel.terms = terms;
-  for (const e of entries) {
-    const repo = e.repo;
-    if (m && repo === m[1]) { sel.selected.push(repo); sel.evidence[repo] = "issue owner"; }
-    else if (!roots[repo]) { sel.selected.push(repo); sel.evidence[repo] = "no local checkout; included unscanned"; }
-    else if (!terms.length) sel.not_selected[repo] = "no match";
-    else {
-      const r = await termHit(roots[repo]!, terms);
-      if (r.error) { sel.selected.push(repo); sel.evidence[repo] = `scan failed: ${r.error}; included`; }
-      else if (r.hit) { sel.selected.push(repo); sel.evidence[repo] = r.hit; }
-      else sel.not_selected[repo] = "no match";
-    }
-  }
-  if (!sel.selected.length) {
-    sel.fallback = "no repo matched the goal; running every repo";
-    sel.selected = entries.map((e) => e.repo);
-    sel.not_selected = {};
-  }
-  return sel;
-}
-
-/** Repo entries for the selection with inferred `after` merged in, and a note when the inferred edges were not usable. */
-export function compose(ws: Workspace, selection: Selection): { repos: RepoEntry[]; note: string | null } {
-  const entries = (ws.repos ?? []).filter((e) => typeof e.repo === "string");
-  const chosen = new Set(selection.selected);
-  const { proposed } = inferEdges(entries, localRoots(entries));
-  const picked: RepoEntry[] = [], declared: RepoEntry[] = [];
-  for (const e of entries) {
-    if (!chosen.has(e.repo)) continue;
-    const keep = (e.after ?? []).filter((d) => chosen.has(d));
-    const merged = [...new Set([...keep, ...(proposed[e.repo] ?? []).filter((d) => chosen.has(d))])];
-    picked.push({ ...e, after: merged });
-    declared.push({ ...e, after: keep });
-  }
-  try { orderRepos({ repos: picked }); return { repos: picked, note: null }; } catch (err) { return { repos: declared, note: `inferred edges not used: ${(err as Error).message}` }; }
-}
-

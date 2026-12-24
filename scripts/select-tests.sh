@@ -463,7 +463,7 @@ done
 # here means the selector genuinely does not know what kind of thing changed.
 is_recognized_shape() {
     case "$1" in
-        tests/* | loki-ts/* | dashboard/* | skills/* | autonomy/* \
+        tests/* | loki-ts/* | skills/* | autonomy/* \
             | providers/* | memory/* | mcp/* | events/* | docs/* | scripts/* \
             | references/* | templates/* | benchmarks/* | wiki/* | plugins/* \
             | vscode-extension/* | SKILL.md | CLAUDE.md | README.md | CHANGELOG.md)
@@ -543,42 +543,12 @@ py_module_needles() {
     # "from pkg import x" never spells the package's own __init__ -- and as a
     # grep needle it is pathologically unspecific (every class in the
     # language defines one), fanning out to match nearly the whole test tree
-    # and turning a sub-second selection into a multi-minute one. Verified
-    # directly: dashboard/__init__.py alone made the full run exceed a 150s
-    # timeout before this exclusion.
+    # and turning a sub-second selection into a multi-minute one.
     case "$stem" in
         __*__) return 0 ;;
     esac
     printf '%s\n' "$stem"
     [ "$dotted" != "$stem" ] && printf '%s\n' "$dotted"
-}
-
-# FC-31 route needle: an API route handler is exercised by suites that hit its
-# URL (curl, fetch), never by naming the handler file. Extract the route paths
-# a Python handler declares (@app.get("/x"), @router.post("/y") plus the
-# APIRouter prefix) and use each static path (cut at the first "{param}") as a
-# fixed-string needle. No per-route table: the handler file is the source of
-# truth. Output is captured into variables, never piped into an early-exit
-# consumer, so there is no SIGPIPE exposure under pipefail.
-route_needles() {
-    local f="$1" decos prefix p full out=""
-    [ -f "$f" ] || return 0
-    decos="$(grep -oE "@[A-Za-z_][A-Za-z0-9_]*\.(get|post|put|delete|patch|websocket|api_route)\( *f?[\"'][^\"']*[\"']" "$f" 2>/dev/null)" || decos=""
-    [ -n "$decos" ] || return 0
-    prefix="$(grep -oE "prefix *= *[\"'][^\"']*[\"']" "$f" 2>/dev/null)" || prefix=""
-    prefix="${prefix%%$'\n'*}"
-    prefix="$(printf '%s\n' "$prefix" | sed -e "s/^[^\"']*[\"']//" -e "s/[\"']\$//")"
-    while IFS= read -r p; do
-        p="$(printf '%s\n' "$p" | sed -e "s/^[^\"']*[\"']//" -e "s/[\"']\$//")"
-        full="${prefix}${p}"
-        full="${full%%\{*}"
-        full="${full%/}"
-        case "$full" in
-            /api/?*) out="${out}${full}"$'\n' ;;
-        esac
-    done <<<"$decos"
-    [ -n "$out" ] && printf '%s' "$out" | sort -u
-    return 0
 }
 
 grep_word_and_emit() {
@@ -809,18 +779,6 @@ for f in "${CHANGED[@]}"; do
             ;;
     esac
 
-    # R5: changed dashboard/ -> its python tests.
-    case "$f" in
-        dashboard/*)
-            if ! already_seen "r5area:dashboard"; then
-                mark_seen "r5area:dashboard"
-                # dashboard/*.py source files are not themselves pytest-
-                # discoverable; the actual suite lives under tests/dashboard.
-                emit R5 pytest "tests/dashboard"
-            fi
-            ;;
-    esac
-
     # R3: changed source file -> every test that references it. autonomy/loki
     # is referenced by nearly every suite by path, so a plain grep
     # would select almost the whole tree; use the function names touched in
@@ -854,13 +812,6 @@ for f in "${CHANGED[@]}"; do
             # A .py source's tests/scripts reference it by bare module name or
             # dotted import, never the path or the ".py" suffix -- see
             # py_module_needles.
-            case "$f" in
-                dashboard/*.py)
-                    while IFS= read -r needle; do
-                        grep_and_emit R3 shell_test "$needle" "$(all_test_files)"
-                    done < <(route_needles "$f")
-                    ;;
-            esac
             case "$f" in
                 *.py)
                     while IFS= read -r needle; do

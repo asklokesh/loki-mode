@@ -25,7 +25,7 @@ only where `loki control serve` runs, and only for actions sent through it.
 > `LOKI_AUDIT_MAX_FILES`, `LOKI_AUDIT_NO_INTEGRITY` and
 > `LOKI_AUDIT_RETENTION_DAYS`. Nothing has written the dashboard log since the
 > Python dashboard server was removed. `LOKI_AUDIT_LOG` is accepted and
-> ignored. `python3 dashboard/audit.py verify|tip <dir>` still checks a log an
+> ignored. `python3 autonomy/lib/audit_verify.py verify|tip <dir>` still checks a log an
 > older install left behind.
 
 ---

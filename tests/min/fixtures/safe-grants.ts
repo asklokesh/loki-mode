@@ -156,6 +156,9 @@ check("the pull request gate sets LOKI_GOAL_ID", (await Bun.file(join(ROOT, "lok
   check("a refused check leaves one grant.asked row, and a second refusal adds none", rows().length === 1 && (await asked()).length === 1);
   await call("POST", "/v1/grants/check", { ...ask, target: `ghp_${"a".repeat(36)}` });
   check("the asked row is masked", rows().length === 2 && rows().every((r) => !r.d.includes("a".repeat(36))));
+  const pack = (goal: string) => call("POST", "/v1/grants/check", { goal, action: "package.add", repo: "acme/app", target: "npm:jsonwebtoken", run: "r1" });
+  check("a package whose name reads like a credential is no credential: a goal nobody set limits for goes on", (await pack("gz")).j["code"] === "no_grants");
+  check("and a person can allow it by name", (await give({ goal: "gp", widen: "this_act", actions: ["package.add"], targets: ["npm:jsonwebtoken"] })).status === 200 && (await pack("gp")).j["allowed"] === true);
   check("an unknown widen is 400", (await give({ widen: "forever" })).status === 400);
   check("widen this_repository with two repos is 400", (await give({ widen: "this_repository", repos: ["acme/app", "acme/other"] })).status === 400);
   check("a package target without ecosystem: is 400", (await give({ widen: "this_act", actions: ["package.add"], targets: ["left-pad"] })).status === 400);
