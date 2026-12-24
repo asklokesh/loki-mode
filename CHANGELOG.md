@@ -5,6 +5,168 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.59.0 - The next release can start as soon as publishing has ended
+
+### Changed: please read
+- **The next release waits for publishing only.** The Release run has a new job, publishing-done, that ends once npm, the git tag and GitHub release, the Homebrew formula, the plugin, the SDKs and the images have finished. `scripts/release.sh --ship` waits for that job and no longer for the whole run. It is red when one of these failed, was cancelled or had nothing to publish. The next release may then start either way. SBOMs, the MCP registry entry and the remaining jobs finish later in the same run.
+- **The SDKs are published only when their own files changed.** loki-mode-sdk on npm and on PyPI is compared with the last version that registry has, so it does not get a new number with every release. The run says "not published: sdk/typescript unchanged since" (or sdk/python) with the version it compared against. If that version cannot be read, the SDK is published.
+- **Images reuse the day's layers.** Image builds keep a layer cache on Docker Hub under the day's date, so a later build on the same day can reuse it. Layers without a pinned version are rebuilt once a day.
+- **Older runs leave newer names alone.** The image tag latest and the Homebrew formula are not moved when a newer release tag exists, and the run says so. If the release tags cannot be read, latest stays where it is and the formula is still written.
+- **A new question for the release script.** `scripts/release.sh --is-newest VERSION` exits 0 when no newer release tag exists, 1 when one does, and 2 when the tags cannot be read or no version is given.
+
+### Removed or replaced
+- The wait for the whole Release run before the next release. It is replaced by the wait for publishing-done.
+- The image SBOM step inside the image job. The SBOM is now made and attached in the job that attaches the npm SBOM. Signature and provenance are unchanged.
+- The SDK publish on every release.
+
+### Not in this version
+- How much time the layer reuse saves has not been measured.
+
+## v13.58.0 - A receipt you can share
+
+### New
+- **A receipt card:** a run with a receipt now has a small card: what was asked in one line, the result, promises met, checks passed, time, cost, the date, a short receipt id and how to check it. A fact Loki does not have is left off, and a cost that was not measured says so.
+- **Share from the Hub:** a run's Record tab shows the card first, with the number of files changed as well. You can copy it or download it as a picture (1200 by 630, or a taller 1080 by 1350), download it as a PDF, copy it as text for a pull request, and use Share where your phone or browser offers it. Copy image needs https or the Hub's own computer. Three switches, Repository name, What was asked and Cost, change the card before you share it, and nothing leaves the page until you press a button.
+- **From the command line:** `loki receipt card <run-id>` prints what is on the card and writes card.svg, card-tall.svg, card.pdf and card.md. `--no-repo`, `--no-ask` and `--no-cost` leave a part out. Nothing is uploaded.
+- **With the proof files:** a run's proof folder now holds card.svg and card.pdf, and the note about those files on the pull request carries the card as text. Cost is not on these.
+
+### Changed: please read
+- The card takes its result from the label rules. A run that was not proven or failed, or a receipt that was not signed or was changed, gets a card that looks different, with no check mark, and says why in words. A card for a changed or unchecked receipt repeats none of its numbers.
+- The big word on the card is the result the run has now. When a later check or a stop took back a result that was sealed as better, or today's rules read an older receipt lower, the card shows the lower result and says why. It never shows a better one.
+- Checks that were failing before the change are counted by themselves, as "Already failing".
+- The line saying what was asked is your own words, with secrets and file paths hidden. Read it before you share, or switch it off.
+- The whole signed JSON is still there, on the Record tab under "For agents and auditors", with Verify the signature and Download the receipt.
+
+### Removed or replaced
+- `loki receipt badge`. Its picture was fetched from an outside image host; `loki receipt card` makes the picture on your own computer. `loki receipt md` and `loki receipt share` no longer print the badge; after a share, the card's text is printed instead.
+- The heading "Signed receipt" on the Record tab is now "For agents and auditors".
+
+### Not in this version
+- A PNG from the command line: the picture is made in the Hub's page, the command line writes SVG, PDF and text.
+- A picture inside a pull request comment or a Slack message that Loki writes by itself. Paste the copied picture yourself where you want it.
+
+## v13.57.0 - A product book a person can read
+
+### New
+- **A real book:** "Write the book" on a repository's Book tab now writes six short chapters in plain words: what the product is, who uses it, what each kind of user can do, how its main flows go, the words it uses and, last and short, how it is built. A model writes them from the code and documents of the repository.
+- **You see what it takes first:** before anything starts, the page says what the book is, how many chapters will be written, and gives an estimate of the time and the cost. Nothing is written until you press "Write the book".
+- **Progress you keep:** the page says which chapter is being written. You can close it; finished chapters are kept and can be read at once. A write that stopped shows one sentence and "Go on".
+- **A reading view:** "Read the book" opens the book with a contents list, chapters and type made for reading. It is laid out for phones and for print, saves as one file, and a link opens it at a chapter.
+- **Sources on demand:** each chapter has one "Sources" part that names what its paragraphs were written from. A paragraph that names no source is not shown.
+- **For builders:** commands and build facts sit in a small part at the end, not in the chapters.
+
+### Changed: please read
+- Making the book now uses a model and can cost money. It starts only on your press, after the estimate was shown. After a write the cost may read "not measured".
+- Writing the book needs a person who may start work on this Hub. An agent cannot do it. With no model to write with, the Hub says so and writes nothing.
+- `loki control book make` shows the time and the cost and starts nothing; `loki control book make --yes` writes. `--go-on --yes` continues a stopped write and keeps the chapters already written.
+- `loki control book show` prints chapters, and `loki control book save <file>` writes the book as one Markdown file.
+- The page has one "Edit" button. In edit mode you change a paragraph and propose the edit, as before. Proposed edits, Start and Drop work as before.
+- A book made before this version stays on the page until a new one is written. The new book replaces it chapter by chapter, and writing again cannot be undone. An edit still proposed on a replaced paragraph can no longer be started.
+- Messages about the book no longer name internal files or commands.
+
+### Removed or replaced
+- The old book that copied paragraphs of the wiki, the confirmed journeys and the knowledge facts, which needed no model.
+- The "Not read: ..." message with file paths and a command.
+- The Edit button and the sources line on every paragraph.
+
+### Not in this version
+- A book for a repository that is not on the machine that runs the Hub.
+- A book that writes itself again when the code changes.
+- Very large repositories may be more than the model accepts in one call; the write then stops and says the chapter could not be written.
+
+## v13.56.0 - You understand a change in one minute, and a second review reads only what moved
+
+### New
+- **The change explained:** the pull request has a new part, "How this change fits together". It holds up to eight sentences on how the parts fit and which decisions mattered. Each sentence names the file or the check it is about; what could not be pointed at is left out. Under them are the checks Loki ran with their results, and the order to read the files in.
+- **The same on the work page:** the Promises tab of a piece of work shows the explanation. Every sentence has "Remark on this part". What you write there goes on with the same pull request while Loki has something left to do on it. When it has not, the page says to write it on the pull request.
+- **A later review reads only what moved:** when Loki goes on with a pull request that a model already passed, the next review reads what changed since the reviewed commit, together with the findings that are still open. The pull request and the work page say which commit that was.
+- **Findings nobody touched:** an open finding whose lines nobody edited since the last review is listed as such, in the pull request and on the work page.
+- **Rounds in Montrics:** under "Where does the time go?" one sentence says how many delivered changes went back to the builder, how often in the middle and at most.
+
+### Changed: please read
+- Every run that opens a pull request makes one more model call, for the explanation. Its size follows the size of the diff. A run that reached a cap you set does not make it. It counts among the judge calls: `LOKI_JUDGE=0` and `LOKI_JUDGE_MAX` hold for it, and `LOKI_E10_EXPLAIN=0` turns it off alone.
+- The explanation is written by a model. It is not part of the proof, it is not in the signed record, and no label reads it.
+- The whole change is still reviewed again when what is asked for changed, when another reviewer read it before, when the signature on the earlier record does not hold, when the base moved, when the risk class went up, when a protected file changed, when the reviewed commit is no longer under the branch, and when the earlier review left findings. The pull request says which of these it was.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge more by itself.
+- The sentence about money in Montrics no longer speaks of later runs. They are part of the new sentence about rounds. `loki stats stages` no longer says how later runs began.
+
+### Removed or replaced
+- "Read in this order" as a part of its own, in the pull request and on the work page. It is now the last part of "How this change fits together".
+- The whole diff as the only thing a later run's first review reads.
+
+### Not in this version
+- A review of only what moved after an earlier review that left findings. The whole change is read then.
+- The rounds sentence in a terminal.
+- An explanation for work that opened no pull request.
+- A remark where going on would open a second pull request. The page says so in place of the field.
+
+## v13.55.0 - From one sentence to an app in a repository, running on your computer, that you change by saying so
+
+### New
+- **A repository for a new app:** when you start a new app from an idea, tick "Make a private repository for it". Loki makes the repository under the login of the Hub's computer, pushes the first commit, and builds the app as a pull request you can merge. It is off until you tick it.
+- **A repository for an app you built already:** the page of a finished app in a folder has "Make a private repository". The next change is then built as a pull request.
+- **The first place, from the Hub:** the Deploys page lists each app with no place and offers "Set up a place on this computer". It shows the start command, the port and the exact lines it will write, and writes them after your press. Then "Put it in staging" starts the app.
+- **Open an app that runs on this computer:** a place on the Hub's computer shows its address. On that computer the page opens it; elsewhere it says where it answers.
+- **A remark made late is kept:** when a run is past the point where it reads a direction, write it anyway. Loki keeps it and offers it when the run ends. "Make this change" starts it as the next piece of work. For an app with no repository, use New work.
+- **Start here follows the idea:** check this computer, say what to build, read the result, open it on this computer, change it. A repository is a choice, not a first step.
+
+### Changed: please read
+- A repository Loki makes is always private. Everything committed in the app's folder is pushed to it.
+- Work that ended before its repository was made stays as it is, with no pull request. The next change gets one.
+- While "Make a private repository for it" is ticked, the preview of cost and promises is not shown before the start.
+- While everything is stopped, putting a build in staging or live is refused, also from the Deploys page. "Take back" still works.
+- A place on this computer is one environment on one port. The app runs on that computer only, not on the internet.
+- Setting up a place writes .loki/policies.json in the repository on the Hub's computer. Only the person the Hub belongs to can do it, on that computer.
+- The start command of a place comes from the repository. Read it before you say yes: it runs on the Hub's computer when you put a build there.
+- A kept remark is not read by the run it was written under. It starts only on a person's press, and not while a stop is open.
+- A remark made before the build session is delivered as before.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge, deploy or spend more by itself.
+
+### Removed or replaced
+- "Stop it after this step and start again with the direction in the task." A late remark is kept.
+- The hand edit of .loki/policies.json for a first place on this computer.
+- "An app appears here after its first deploy." on the Deploys page.
+- The step "Add a repository" as the second step of Start here, and its sentence that promised "Merge it" for every run.
+- The end of a new app's page at "Its proof is in Record."
+
+### Not in this version
+- A look at a new app while it is still being built. The first look comes when its run has ended.
+- A place on an outside host or with an outside database from the Hub. Those are still set up by hand.
+- A repository on a code host other than the one the Hub's computer is signed in to with its tool.
+- A pull request for work that ended before its repository was made.
+- A kept remark that goes on with the same pull request. It starts as new work.
+- The questions Loki answers itself with a default are not asked in the Hub. They are listed with the result.
+
+## v13.54.0 - Work left alone for days finishes
+
+### New
+- **A lost connection with no code is waited out:** when the model provider answers only "Connection error", a run now waits and goes on in the same session, as it already did for a reset or a refused connection. A queue item comes back by itself and counts no failed try.
+- **A part moves to another runner:** when a runner cannot reach the model provider twice in a row, it hands the part of a long goal back, and another runner goes on with it.
+- **A runner that lost its sign-in waits for it:** it holds one item, says on which runner to sign in, takes no more work, and takes work again by itself once it is signed in. The Runners page shows "Waits for a sign-in".
+- **The Hub comes back after a restart:** where you installed the login helper (`loki control unattended install`), it now also starts the Hub when it is not running. Work the restart cut, the queue and recurring jobs then go on as your switches allow.
+- **Settings says what happens after a restart:** the Hub's card says whether it starts with the computer, after you sign in, or not at all.
+
+### Changed: please read
+- The login helper starts the Hub after a restart unless you stopped it with `loki dashboard stop` or in Settings. A Hub that a shutdown ended no longer counts as stopped by you.
+- A run that stopped while the Hub was off is no longer called cut by the restart, and Loki does not go on with it by itself. Its card says so and offers "Start it again".
+- **On Linux, run `loki control unattended install` once more** if you installed the login helper before. Until then the Hub does not come back after a restart, and Settings says so.
+- `loki dashboard stop`, or Stop in Settings, is the stop that stands. Ctrl-C or a plain kill no longer keeps the Hub down after the computer restarts.
+- A runner no longer ends itself when its sign-in expired during a part of a long goal. It waits and goes on. `loki queue run`, and a worker started with `--once`, still end and say why.
+- Labels are given by the same rules as before. Nothing in this version lets Loki start or merge more by itself.
+
+### Fixed
+- A runner with an expired sign-in held every item in the queue, one after another.
+- A part of a long goal stayed on a runner that could not reach the model provider.
+- Words that a test or git printed about a failed sign-in could stop a runner.
+
+### Removed or replaced
+- Four separate lists of words for "the provider is away" are one.
+- The stop record a shutdown left for the Hub.
+
+### Not in this version
+- The Hub does not install its own start at login from Settings; the command is named there.
+- A runner on your own machine outside a container does not start again by itself after a restart; the container does.
+
 ## v13.53.0 - A refused host and a run that stopped on a limit go on from the Hub
 
 ### New
