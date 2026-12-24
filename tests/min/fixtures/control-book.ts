@@ -9,9 +9,12 @@ delete process.env.LOKI_JUDGE;
 const { createApp } = await import(join(CP, "server/app.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
 const { __setBookAskForTests, bookIdle, writerOf } = await import(join(CP, "server/routes/book.ts"));
-const { CHAPTERS } = await import(join(ROOT, "loki-ts/src/knowledge/book.ts"));
+const { CHAPTERS, CHAPTER_KINDS } = await import(join(ROOT, "loki-ts/src/knowledge/book.ts"));
 const { bookMarkdown, bookText } = await import(join(ROOT, "loki-ts/src/commands/book.ts"));
 const WRITTEN = (CHAPTERS as { key: string; written: boolean }[]).filter((c) => c.written).map((c) => c.key);
+const ORDER = [...WRITTEN].sort((a, b) => (CHAPTER_KINDS as Record<string, string[]>)[a]!.length - (CHAPTER_KINDS as Record<string, string[]>)[b]!.length);
+const keyOf = (prompt: string): string | undefined => (CHAPTERS as { key: string; title: string }[]).find((c) => prompt.startsWith(`Chapter: ${c.title}\n`))?.key;
+let asked: (string | undefined)[] = [], systems: string[] = [];
 
 const out: string[] = [], says: string[] = [];
 const leg = (name: string, f: () => Promise<void>) => f().then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
@@ -35,7 +38,8 @@ const sql = app.db.$client;
 sql.query("insert or ignore into local_repos (source_id, realpath, name, discovered_at) values ('api', ?, 'api', ?)").run(repo, new Date().toISOString());
 
 let calls = 0, failAt = 0, hold: Promise<void> | null = null;
-__setBookAskForTests(async () => {
+__setBookAskForTests(async (system: string, prompt: string) => {
+  asked.push(keyOf(prompt)); systems.push(system);
   const n = ++calls;
   if (hold) await hold;
   if (n === failAt) return { text: null, usd: null, why: "stand-in failure" };
@@ -163,6 +167,53 @@ await leg("book-cli-clean", async () => {
   eq([md.includes("\u001b"), md.split("\n").some((l: string) => l.startsWith("# x"))], [false, false], "outside text");
   const before = md.split("<details><summary>Sources</summary>")[0];
   eq([before.includes("src/a.ts"), md.includes("src/a.ts")], [false, true], "a path only under Sources");
+});
+const whole = async () => { wipe(); asked = []; systems = []; await make({ yes: true }); await bookIdle(); };
+const oldOne = (...keys: string[]) => { for (const k of keys) sql.query("update book_sections set commit_sha = null where id like ?").run(`${k}-%`); calls = 0; asked = []; systems = []; };
+const shas = (but: string) => sql.query("select id, commit_sha, made_at from book_sections where id <> '_job' and id not like ? and id not like 'builders-%' order by id").all(`${but}-%`);
+const TITLE = (k: string) => (CHAPTERS as { key: string; title: string }[]).find((c) => c.key === k)!.title;
+await leg("a full write asks in the order of writing", async () => {
+  await whole();
+  const b = await read();
+  eq([asked, b.job.keys.length, b.job.of, b.older, b.language], [ORDER, b.job.of, WRITTEN.length, [], "english"], "write");
+});
+await leg("a commit makes chapters older, named by title", async () => {
+  writeFileSync(join(repo, "README.md"), "# Api\n\nThis product keeps orders and returns. A buyer places an order and a seller ships it.\n"); git("add", "README.md"); git("commit", "-qm", "b");
+  const b = await read();
+  eq([b.older.length > 0, b.say.endsWith(`older than the code: ${b.older.map((o: any) => o.title).join(", ")}.`)], [true, true], "answer");
+});
+await leg("only older writes those alone", async () => {
+  await whole(); oldOne("who");
+  const before = shas("who");
+  const plan = await make({ only: "older" });
+  eq([plan.json.plan.chapters, calls], [[TITLE("who")], 0], "plan");
+  await make({ only: "older", yes: true }); await bookIdle();
+  eq([calls, asked, shas("who")], [1, ["who"], before], "write");
+});
+await leg("none older starts nothing", async () => {
+  calls = 0;
+  const kept = () => [sql.query("select text from book_sections where id = '_job'").get(), sql.query("select count(*) n from actions where kind = 'book.make'").get()];
+  const before = kept();
+  const r = await make({ only: "older", yes: true });
+  eq([r.status, r.json.say, calls, kept()], [200, "No chapter is older than the code. Nothing was written.", 0, before], "answer");
+});
+await leg("older during a write is refused", async () => {
+  await during(async () => { const r = await make({ only: "older", yes: true }); eq([r.status, r.json.code], [409, "writing"], "second"); });
+});
+await leg("going on keeps the part and the language", async () => {
+  await whole();
+  const english = systems[0];
+  oldOne("who", "words"); failAt = 1;
+  await make({ only: "older", language: "documents", yes: true }); await bookIdle();
+  calls = 0; failAt = 0; systems = [];
+  await make({ yes: true, go_on: true }); await bookIdle();
+  const job = (await read()).job;
+  eq([calls, job.language, job.keys, systems[0] === english], [2, "documents", ["who", "words"], false], "go on");
+});
+await leg("only takes older", async () => { eq((await make({ only: "x" })).status, 400, "status"); });
+await leg("book-cli-older", async () => {
+  const t = bookText({ older: [{ title: "Who uses it", changed: ["\u001b[2Ja.ts", "b.ts", "c.ts", "d.ts"] }] });
+  eq([t.includes("\u001b"), t.includes("Older than the code: Who uses it ([2Ja.ts, b.ts, c.ts and 1 more)")], [false, true], "line");
 });
 await leg("no path in say", async () => { eq(says.filter((t) => /\/\w+\.|loki /.test(t)), [], "says"); });
 
