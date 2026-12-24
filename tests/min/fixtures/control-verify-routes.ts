@@ -270,4 +270,71 @@ await leg("S5 a default branch with a plus sign works; an empty answer has its o
   ok(e.status === 502 && /no default branch/.test(e.json.error) && !/gh printed/.test(e.json.error), e.text);
 });
 
+// ---- One word for a run (integrity.ts readResult, work_index.ts lowerNow) ----
+const { readResult } = await import(join(CP, "server/integrity.ts"));
+const wi = await import(join(CP, "server/work_index.ts"));
+const HASH = "a".repeat(64);
+/** A receipt sealed VERIFIED that reads lower today: a reviewer finding is still open. */
+const openFinding = { verdict: "VERIFIED", receipt_sha256: HASH, review: { findings: [{ id: "D-0123456789ab", kind: "DEFECT", status: "open", text: "src/a.ts:1 the total is wrong." }] } };
+const addRun = (t: ReturnType<typeof mk>, id: string, over: Record<string, unknown> = {}) => {
+  t.db.insert(schema.runs).values({ sourceId: "s", runId: id, verdict: "VERIFIED", endedAt: "2026-12-22T10:00:00Z", partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 1, tampered: 0, attested: 1, ...over }).run();
+  t.db.insert(schema.events).values({ sourceId: "s", runId: id, seq: 1, ts: "2026-12-22T10:00:00Z", type: "receipt.sealed", stage: "seal", data: { verdict: "VERIFIED", receipt_sha256: HASH }, lineSha256: "x", receivedAt: "2026-12-22T10:00:00Z" }).run();
+};
+const rowOf = (t: ReturnType<typeof mk>, id: string) => t.db.$client.query("select * from runs where run_id = ?").get(id) as Record<string, unknown>;
+const since = (t: ReturnType<typeof mk>) => (t.db.$client.query("select v from work_meta where k = ?").get(wi.LOWERED_SINCE) as { v: string } | null)?.v ?? null;
+
+// Planted defect: drop the `r.attested === 0` half of the unattested test in readResult.
+await leg("W1 the word is the one the old table gave", () => {
+  const word = (r: Record<string, unknown>) => readResult({ verdict: "VERIFIED", tampered: 0, attested: 1, sig_checked: 1, ...r }).word;
+  eq([word({ tampered: 1 }), word({ attested: 0 }), word({ verdict: "FAILED", attested: 0 }), word({ sig_checked: 0 }), word({}), word({ verdict: null }), word({ verdict: "NOT_PROVEN", reread: "x" })],
+    ["TAMPERED", "UNVERIFIED", "FAILED (unattested)", "VERIFIED (signature not checked)", "VERIFIED", null, "NOT_PROVEN"], "words");
+  eq(word({ verdict: "ALREADY_SATISFIED", sig_checked: null }), "ALREADY_SATISFIED", "sig_checked unknown reads as checked");
+});
+// Planted defect: give DEFECT_TODO to every match in loweredOf.
+await leg("W2 lowered gives its three texts for each stored shape", () => {
+  const of = (reread: string | null, tampered = 0) => readResult({ verdict: "NOT_PROVEN", tampered, reread }).lowered;
+  const again = "Run loki start on this task again", head = "This run was sealed VERIFIED", tail = " and reads NOT PROVEN under today's rule.";
+  eq(of("sealed VERIFIED by Loki 13.1.0; reads NOT PROVEN under today's rule"), { sentence: `${head} by Loki 13.1.0${tail}`, why: "a reviewer finding is still open", todo: "Fix it in the pull request before you merge, or run loki start on this task again" }, "open finding");
+  eq(of("sealed VERIFIED; reads NOT PROVEN under today's rule: no check failed before"), { sentence: head + tail, why: "no check failed before", todo: again }, "with a reason");
+  eq(of("sealed VERIFIED; its receipt is there and could not be read"), { sentence: head + tail, why: "its receipt is there and could not be read", todo: again }, "unreadable");
+  eq([of(""), of(null), of("sealed VERIFIED; its receipt says FAILED", 1)], [null, null, null], "nothing to say");
+});
+// Planted defect: drop the underReceipt write in lowerNow.
+await leg("W3 lowerNow lowers once, and W5 the day is written once", () => {
+  const t = mk(setupGh(null));
+  addRun(t, "r1"); addRun(t, "r2");
+  eq([wi.lowerNow(t.db, "s", "r1", openFinding), rowOf(t, "r1").verdict, wi.lowerNow(t.db, "s", "r1", openFinding)], [true, "NOT_PROVEN", false], "lowered once");
+  t.db.$client.query("update work_meta set v = 'before 2000-01-01' where k = ?").run(wi.LOWERED_SINCE);
+  ok(wi.lowerNow(t.db, "s", "r2", openFinding), "second run lowered");
+  eq(since(t), "before 2000-01-01", "not overwritten");
+  t.close();
+});
+// Planted defect: drop the sealed-hash test in lowerNow.
+await leg("W4 a wrong hash, an unattested row and a receipt that stands change nothing", () => {
+  const t = mk(setupGh(null));
+  addRun(t, "r1"); addRun(t, "r2", { attested: 0 });
+  const before = JSON.stringify([rowOf(t, "r1"), rowOf(t, "r2")]);
+  eq([wi.lowerNow(t.db, "s", "r1", { ...openFinding, receipt_sha256: "b".repeat(64) }), wi.lowerNow(t.db, "s", "r2", openFinding), wi.lowerNow(t.db, "s", "r1", { verdict: "VERIFIED", receipt_sha256: HASH })], [false, false, false], "refused");
+  eq([JSON.stringify([rowOf(t, "r1"), rowOf(t, "r2")]), since(t)], [before, null], "untouched");
+  t.close();
+});
+// Planted defect: leave lowerNow out of settle in routes/verify.ts.
+await leg("W6 the first check lowers and says so, the second gives the same words", async () => {
+  const t = mk(setupGh(null));
+  const repo = join(T, "co-word"), dir = join(repo, ".loki/runs/r1"); mkdirSync(dir, { recursive: true });
+  // unsigned and hashed as seal hashes it, so the check reads it as whole (UNSIGNED)
+  const { computeReceiptHash } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
+  const body: Record<string, unknown> = { ...openFinding, schema: "loki.v10.receipt/1", run_id: "r1", verification: { jwt: null } };
+  delete body.receipt_sha256;
+  const sha = computeReceiptHash(body);
+  writeFileSync(join(dir, "receipt.json"), JSON.stringify({ ...body, receipt_sha256: sha }));
+  t.db.insert(schema.localRepos).values({ sourceId: "s", realpath: repo, name: "word", discoveredAt: "2026-12-22T00:00:00Z" }).run();
+  addRun(t, "r1");
+  t.db.$client.query("update events set data = json_set(data, '$.receipt_sha256', ?) where run_id = 'r1'").run(sha);
+  const post = async () => (await (await t.app.fetch(new Request("http://127.0.0.1/v1/runs/s/r1/verify", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: "{}" }), { requestIP: () => ({ address: "127.0.0.1" }) })).json()) as any;
+  const a = await post(), b = await post();
+  eq([a.lowered_now, a.effective_verdict, b.lowered_now, b.lowered], [true, "NOT_PROVEN", undefined, a.lowered], JSON.stringify(a).slice(0, 300));
+  t.close();
+});
+
 for (const l of out) process.stdout.write(`${l}\n`);
