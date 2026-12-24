@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
 import type { NetworkSummary, WatchCounts } from "../../../../../loki-ts/src/util/safe_types.ts";
 import { traceIdOfLog, traceLink } from "../../../../../loki-ts/src/trace/ids.ts";
+import { usedWithdrawn, withdrawnNote } from "../../../../../loki-ts/src/util/provenance.ts";
 import { readShip, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { readOutside, type OutsideLine } from "../../../../../loki-ts/src/util/outside_log.ts";
 import { callsOf, HUB_ACTS, spansOf, spansOfHub, spansOfShip, type Span } from "../../../../../loki-ts/src/trace/spans.ts";
@@ -12,9 +13,11 @@ import { runTrust, runs } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { runInOrg } from "../auth.ts";
+import { runFolderOf } from "../repos.ts";
 import { resultLines } from "../result_lines.ts";
 import { loadEvents } from "../runs.ts";
 import type { RouteCtx } from "./index.ts";
+import { repoDirsOf } from "./workspace.ts";
 import { groupOf, pausedRuns, retriedRuns, type IsRun } from "./work.ts";
 
 export interface RunSafety {
@@ -22,14 +25,14 @@ export interface RunSafety {
   agents: { agent_id: string; role: string; acts_for: string; stage: string | null; started: string; ended: string | null }[];
   network: NetworkSummary & { sessions: number; log_sha256: string | null; source: "proxy" | "none" };
   watch: { at: string; kind: "counts" | "noted" | "paused" | "stopped"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
-  trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null };
+  trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null; /** the CLI's sentence when this run used what was later withdrawn; null: none, or the record is not on this machine. For a person; nothing that sets a label reads it */ withdrawn_note?: string | null };
   /** every command the sessions ran; shown is the whole list when the outside log is here, else the longest of each session. null: not recorded */
   commands: { total: number; shown: { at: string; session: string; agent: string | null; text: string; seconds: number | null }[] } | null;
   /** the run's repository as "owner/name" (origin_repo), for a host allowance; null when the run recorded none */ repo: string | null;
   /** paused by the watch and alive: after an allowance it is let go on */ paused: boolean;
   /** ended, and this Hub may start it again */ again: boolean;
 }
-export interface TrustRow { state: string; why: string | null; markedBy: string; markedAt: string }
+interface TrustRow { state: string; why: string | null; markedBy: string; markedAt: string }
 
 type Rec = Record<string, unknown>;
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
@@ -110,6 +113,15 @@ function vouchedLog(events: readonly EventEnvelope[], run: string): OutsideLine[
   }
   return null;
 }
+/** What `loki status <run>` says about withdrawn items, from this machine's record of the folder. null: no folder, nothing withdrawn, or not readable. */
+export function withdrawnNoteOf(dir: string | null | undefined, run: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!dir) return null;
+  try {
+    return withdrawnNote(usedWithdrawn(dir, run, env).length);
+  } catch {
+    return null;
+  }
+}
 
 /** GET /v1/runs/:source/:run/trace: one run's spans, made by spansOf over the stored events, so the Hub shows a trace with no collector. */
 export interface RunTrace {
@@ -168,8 +180,11 @@ export function mount(ctx: RouteCtx): void {
     const events = loadEvents(db, source, run);
     if (events.length === 0) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const row = db.select().from(runTrust).where(and(eq(runTrust.sourceId, source), eq(runTrust.runId, run))).get();
-    const safety = safetyOf(events, row ? { state: row.state, why: row.why, markedBy: row.markedBy, markedAt: row.markedAt } : null);
+    const fold = safetyOf(events, row ? { state: row.state, why: row.why, markedBy: row.markedBy, markedAt: row.markedAt } : null);
     const repo = db.select({ originRepo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.originRepo ?? null;
+    let dir: string | null | undefined = null;
+    try { dir = runFolderOf(db, source, run) ?? (repo ? repoDirsOf(db, repo)[0] : undefined); } catch { /* not on this machine: no note */ }
+    const safety = { ...fold, trust: { ...fold.trust, withdrawn_note: withdrawnNoteOf(dir, run) } };
     const paused = pausedRuns(db, actor).some((p) => p.source_id === source && p.run_id === run);
     const again = resultLines(db, source, run)?.can_rerun === true;
     return c.json({ ...safety, repo, paused, again, commands: commandsOf(events, vouchedLog(events, run)) } satisfies RunSafety);
