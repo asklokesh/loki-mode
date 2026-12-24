@@ -29,7 +29,7 @@
 // Plants: scratch copy of the tree, one fix taken out at a time; each named leg turns red.
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2]!;
@@ -448,6 +448,7 @@ say("L23 off turns it off, and the read says so", lookOffR.body.on === false && 
   const p1 = writeLineNew(repo, one), p2 = writeLineNew(repo, { ...one, what: "second" });
   const onceFile = join(repo, "loki/jobs/once.json");
   say("L24 of two makes with one name the first is kept and the second is told the name is taken", p1 !== null && p2 === null && JSON.parse(readFileSync(onceFile, "utf8")).what === "first" && !readdirSync(join(repo, "loki/jobs")).some((n) => n.endsWith(".tmp")), [p1, p2]);
+  say("L24 a new job file is read by whoever reads the other files of the repository", (statSync(onceFile).mode & 0o777) === (0o666 & ~process.umask()), (statSync(onceFile).mode & 0o777).toString(8));
   rmSync(onceFile);
 }
 

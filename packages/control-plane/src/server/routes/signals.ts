@@ -129,10 +129,12 @@ export function mount(ctx: RouteCtx): void {
       return [...new Map([...own, ...held(org)].map((r) => [r.toLowerCase(), r])).values()];
     };
     const placeOf = (s: Signal): string | null => {
-      const named = s.repo ? connected(org, s.repo) : null;
+      if (!s.repo && !s.service) return null;
+      names ??= all();
+      const wanted = s.repo?.toLowerCase(), named = names.find((r) => r.toLowerCase() === wanted) ?? null;
       if (named || !s.service) return named;
       const service = s.service.toLowerCase();
-      const hits = (names ??= all()).filter((r) => r.toLowerCase().split("/").pop() === service);
+      const hits = names.filter((r) => r.toLowerCase().split("/").pop() === service);
       return hits.length === 1 ? hits[0]! : null;
     };
     return placeOf;
@@ -365,7 +367,7 @@ export function mount(ctx: RouteCtx): void {
         }
         sqlite.query("insert into signals (id, org_id, source, customer, text, count, proposal_id, stand_in, at, kind, key, release, state, measure) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
           .run(id, org, source, s.customer ? short(s.customer, 120) : null, text, s.count, pid, standIn(source) ? 1 : 0, s.at, s.kind ?? null, key, s.release ? short(s.release, 80) : null, s.state ?? null, s.measure ? JSON.stringify({ ...s.measure, name: short(s.measure.name, 80), unit: s.measure.unit ? short(s.measure.unit, 40) : null }) : null);
-        if (!resolved && isIncident(s) && !repo) unplaced++;
+        if (!resolved && isIncident(s) && !repo && have?.kind !== "incident") unplaced++; // one that joined an incident by its key or words is not lost
         touched.add(pid);
         added++;
       }

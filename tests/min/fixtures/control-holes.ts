@@ -294,6 +294,11 @@ await leg("a signal lands on the repository it names or its service is named aft
   eq([none.repo, lost.unplaced], [null, 1], "another organisation's repository");
   ok(lost.say.includes("names no repository Loki knows") && none.place.startsWith("No repository is named"), "both say it");
   eq((await send("colors look odd", { kind: "complaint" })).unplaced, 0, "a complaint is not counted");
+  const sql = q.db.$client, query = sql.query;
+  let lists = 0;
+  sql.query = ((text: string) => { if (text.startsWith("select distinct repo from project_repos")) lists++; return query.call(sql, text); }) as typeof query;
+  try { await api(q, "POST", "/v1/signals", I, [1, 2, 3].map((i) => ({ id: `many-${i}`, source: "desk", text: "rows of a repository nobody connected", repo: `none/r${i}` }))); } finally { sql.query = query; }
+  eq(lists, 1, "the repositories are listed once for a delivery");
   await send("invoice totals wrong", { service: "web" });
   const split = await row("invoice totals wrong");
   eq([split.repo, !!split.place], [null, true], "two signals disagree");
@@ -358,6 +363,8 @@ await leg("signals of one cause are one incident with one start", async () => {
     const back = (await read())[0];
     eq([back.state, back.incident.again], ["proposed", true], "came back");
     ok(back.incident.choices.find((x: { id: string }) => x.id === "repair").instead, "no second repair is offered");
+    const joined = (await api(g, "POST", "/v1/signals", p, [{ id: "j1", source: "desk", text: "paging breaks", kind: "error" }])).json;
+    eq([joined.added, joined.proposals, joined.unplaced], [1, 0, 0], "a signal that joined the incident is not said to be lost");
   } finally { deliveryIo.run = run; g.stop(); }
 });
 // Plants: signals.ts take() dropping a repeated id without last_at (the second post then reads as well again); decide sending live: true for a change that is not live.
