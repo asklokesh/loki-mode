@@ -1,18 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.asklokesh/loki-mode",
-  "description": "Autonomous spec-to-product coding-agent CLI with an MCP server exposing 42 tools over stdio.",
+  "description": "Autonomous spec-to-product coding-agent CLI with an MCP server exposing 40 tools over stdio.",
   "repository": {
     "url": "https://github.com/asklokesh/loki-mode",
     "source": "github"
   },
-  "version": "13.81.0",
+  "version": "13.82.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "loki-mode",
-      "version": "13.81.0",
+      "version": "13.82.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -39,8 +39,6 @@
         "cp_stats",
         "loki_agent_metrics",
         "loki_checkpoint_restore",
-        "loki_code_search",
-        "loki_code_search_stats",
         "loki_complete_task",
         "loki_consolidate_memory",
         "loki_graph_query",

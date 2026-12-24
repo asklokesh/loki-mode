@@ -32,6 +32,7 @@
 #   7. values-enterprise.yaml: drop `- podSelector: {}` under ingressFrom: the static leg and the NetworkPolicy leg fail.
 #   8. _helpers.tpl: delete the `set as a plain value` range: the plain-token leg fails (the render succeeds).
 #   9. _helpers.tpl: delete the SQLite single-writer check in autonomi.controlplane.preflight: the replicas legs fail.
+#   _helpers.tpl: drop the Secret test in autonomi.controlplane.preflight, or render LOKI_CONTROL_DB as a value: the --render row fails.
 #  10. _helpers.tpl autonomi.image: drop the digest branch: the air-gapped image leg fails (image renders by tag).
 #  11. templates/tests/test-controlplane-health.yaml: hard-code curlimages/curl again: the air-gapped image leg fails.
 #  12. deployment-controlplane.yaml: use security.containerSecurityContext only: the read-only root leg fails.
@@ -618,6 +619,15 @@ ALLOW
     # #835: no volume setting lets a second Hub replica render (each would open its own SQLite store behind one Service).
     t="$(helm template rel "$H" --set persistence.controlDb.enabled=false --set persistence.auditLogs.enabled=false --set controlplane.replicas=2 2>&1)"; rc=$?
     if [ "$rc" -ne 0 ] && case "$t" in *"single writer"*) true ;; *) false ;; esac; then ok "persistence off and no audit volume with replicas=2 still refuses to render"; else bad "replicas=2 with persistence and the audit volume off rendered (rc=$rc)"; fi
+    t="$(bash "$ROOT/deploy/helm/exercise.sh" --render 2>&1)"; rc=$?
+    if [ "$rc" -eq 0 ] && [ "$(grep -c '^PASS  render: ' <<< "$t")" = 2 ]; then ok "chart: two Hubs need the database Secret, and the manifest holds its name and no address"; else bad "exercise --render rc $rc: $(head -c 200 <<< "$t")"; fi
+    # Plant: drop (?i) or \s* from the config.controlDb test of autonomi.controlplane.preflight (the Hub trims the address and reads it in any case).
+    r=""
+    for u in postgres://u:DBPLANTED@h/d ' postgres://u:DBPLANTED@h/d' PostgreSQL://u:DBPLANTED@h/d; do
+        t="$(helm template rel "$H" --set-string "config.controlDb=$u" 2>&1)"; rc=$?
+        if [ "$rc" -eq 0 ] || case "$t" in *DBPLANTED*) true ;; *"as a plain value"*) false ;; *) true ;; esac; then r="$r [$u: rc $rc]"; fi
+    done
+    if [ -z "$r" ]; then ok "chart: a database address as a plain value is refused in every spelling the Hub reads, and never printed"; else bad "chart: plain database address:$r"; fi
     if helm template rel "$H" "${A[@]}" > "$T/air.yaml" 2>"$T/air.err"; then
         imgs="$(grep -E '^[[:space:]]+image:' "$T/air.yaml" | sed 's/^[[:space:]]*image:[[:space:]]*//; s/"//g')"
         n="$(printf '%s\n' "$imgs" | grep -c .)"

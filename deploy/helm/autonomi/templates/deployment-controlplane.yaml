@@ -1,5 +1,10 @@
 {{- include "autonomi.controlplane.preflight" . }}
 {{- include "autonomi.profile.preflight" . }}
+{{- $db := include "autonomi.controlDbSecret" . }}
+{{- $many := gt (int .Values.controlplane.replicas) 1 }}
+{{- /* With a database no pod mounts the SQLite claim; above one replica none mounts the audit claim (a claim serves one node). */}}
+{{- $claim := and .Values.persistence.controlDb.enabled (not $db) }}
+{{- $audit := and .Values.persistence.auditLogs.enabled (not $many) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -9,7 +14,7 @@ metadata:
     app.kubernetes.io/component: controlplane
 spec:
   replicas: {{ .Values.controlplane.replicas }}
-  {{- if .Values.persistence.controlDb.enabled }}
+  {{- if or $claim (and $db $audit) }}
   strategy:
     type: Recreate
   {{- end }}
@@ -41,8 +46,8 @@ spec:
           image: {{ include "autonomi.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           # Runs the Control Plane (packages/control-plane) via `loki control
-          # serve`. Bind host comes from LOKI_CONTROL_HOST and the DB path from
-          # LOKI_CONTROL_DB (both in the ConfigMap). The explicit --port means
+          # serve`. Bind host comes from LOKI_CONTROL_HOST and the DB from
+          # LOKI_CONTROL_DB (both set in env below). The explicit --port means
           # the server never falls back to a different free port.
           command:
             - loki
@@ -86,7 +91,14 @@ spec:
             - name: LOKI_CONTROL_PORT
               value: {{ include "autonomi.controlPort" . | quote }}
             - name: LOKI_CONTROL_DB
+              {{- if $db }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $db | quote }}
+                  key: LOKI_CONTROL_DB
+              {{- else }}
               value: {{ .Values.config.controlDb | quote }}
+              {{- end }}
             {{- include "autonomi.controlTokenEnv" . | nindent 12 }}
             {{- if include "autonomi.boxes.on" . }}
             {{- include "autonomi.boxes.env" . | nindent 12 }}
@@ -115,7 +127,7 @@ spec:
             - name: writable-{{ $i }}
               mountPath: {{ $d }}
             {{- end }}
-            {{- if .Values.persistence.auditLogs.enabled }}
+            {{- if $audit }}
             # Mount at the exact directory dashboard/audit.py writes to
             # ($HOME/.loki/dashboard/audit; HOME=/home/loki), so the
             # hash-chain JSONL is durable across pod loss. The old
@@ -125,17 +137,20 @@ spec:
             - name: audit-logs
               mountPath: /home/loki/.loki/dashboard/audit
             {{- end }}
-            {{- if .Values.persistence.controlDb.enabled }}
+            {{- if or .Values.persistence.controlDb.enabled $db }}
             - name: control-db
               mountPath: {{ dir .Values.config.controlDb }}
             {{- end }}
       volumes:
-        {{- if .Values.persistence.controlDb.enabled }}
+        {{- if $claim }}
         - name: control-db
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.controlDb.existingClaim | default (printf "%s-control-db" (include "autonomi.fullname" .)) }}
+        {{- else if $db }}
+        - name: control-db
+          emptyDir: {}
         {{- end }}
-        {{- if .Values.persistence.auditLogs.enabled }}
+        {{- if $audit }}
         - name: audit-logs
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.auditLogs.existingClaim | default (printf "%s-audit-logs" (include "autonomi.fullname" .)) }}

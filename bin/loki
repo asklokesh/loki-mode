@@ -626,6 +626,20 @@ if _loki_rm_suffix="$(_loki_removed_suffix "${1:-}")"; then
 fi
 unset _loki_rm_suffix
 
+# Removed subcommands of live commands, kept out of the table above: the guard compares that table to the registry.
+_loki_removed_sub() {
+    case "$1 $2" in
+        "audit scan"|"audit --preset"*|"audit --export") printf '%s' 'loki audit scan was removed in this version. Use: loki verify, which checks the change in this folder.' ;;
+        "proof releases"|"receipt releases") printf '%s' 'loki proof releases was removed in this version. Use: git tag --sort=-v:refname.' ;;
+        *) return 1 ;;
+    esac
+}
+if _loki_rm_line="$(_loki_removed_sub "${1:-}" "${2:-}")"; then
+    echo "$_loki_rm_line" >&2
+    exit 2
+fi
+unset _loki_rm_line
+
 _loki_start_needs_bash() {
     # $@ = the start args (already know $1 = start). Return 0 (divert to bash) if
     # any bash-only orchestration flag or an issue-ref spec is present.

@@ -18,8 +18,11 @@ import { POSTGRES_ADMIN_KEY, postgresDatabase } from "./postgres.ts";
 
 export const DEPLOY_ADAPTERS: Record<string, DeployProvider> = { local: localDeploy, gitops: gitopsDeploy, kubernetes: kubernetesDeploy, command: commandDeploy, pipeline: pipelineDeploy, cli: hostTool, rehearsal: rehearsalDeploy };
 export const DATABASE_ADAPTERS: Record<string, DatabaseProvider> = { postgres: postgresDatabase(), neon: neonDatabase(), rehearsal: rehearsalDatabase };
-export const CREDENTIAL_NAMES: ReadonlySet<string> = new Set([...HOST_CLI_CREDENTIAL_NAMES, ...NEON_CREDENTIAL_NAMES, POSTGRES_ADMIN_KEY]);
-export const CREDENTIAL_PATTERNS: readonly RegExp[] = HOST_CLI_CREDENTIAL_PATTERNS;
+
+/** True for a name an adapter reads as its login. A function, so the lists are read at the call: host_cli.ts is in an import circle. */
+export function isAdapterCredential(name: string): boolean {
+  return HOST_CLI_CREDENTIAL_NAMES.includes(name) || NEON_CREDENTIAL_NAMES.includes(name) || name === POSTGRES_ADMIN_KEY || HOST_CLI_CREDENTIAL_PATTERNS.some((p) => p.test(name));
+}
 
 /** One sentence for a name Loki has no adapter for, listing the names it has. */
 export const unknownSentence = (kind: "deploy" | "database", name: string): string => `Loki has no ${kind} provider ${name} (it has ${Object.keys(kind === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS).join(", ")})`;

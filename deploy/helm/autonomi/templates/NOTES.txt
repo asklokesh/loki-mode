@@ -11,7 +11,7 @@ Open the UI (then append #token=<token> to the URL):
 You use secrets.existingSecret ({{ .Values.secrets.existingSecret }}) for the token: it must hold the key
 "{{ .Values.secrets.controlTokenKey | default "LOKI_CONTROL_TOKEN" }}" (secrets.controlTokenKey) or the controlplane pod will not start.
 {{- end }}
-{{- if not .Values.persistence.controlDb.enabled }}
+{{- if not (or .Values.persistence.controlDb.enabled (include "autonomi.controlDbSecret" .)) }}
 
 persistence.controlDb.enabled is false: the Control Plane database is lost when the pod restarts.
 {{- end }}

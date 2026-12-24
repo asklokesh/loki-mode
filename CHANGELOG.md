@@ -5,6 +5,33 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.82.0 - Loki ships less and says only what is true
+
+### New
+- **More than one Hub server on Kubernetes and ECS:** the autonomi chart and the ECS task take a Postgres database from a Secret you made (for the chart, `controlplane.database.existingSecret` with the key `LOKI_CONTROL_DB`). The chart allows more than one replica only with it, and a SQLite file keeps exactly one writer. Several Hubs on one database have not yet been run on a real cluster or ECS service.
+- **opencode is compared by checksum on Linux:** the pinned opencode version now has checksums for Linux x64 and arm64 beside macOS. A binary that does not match stops the run before any model spend.
+- **The unattended helper names a path that survives an update:** when the `loki` on your PATH leads to this install, the login unit names it, so an update does not leave the unit pointing at a folder that is gone. The unattended status says when the installed unit names a missing program or comes from another version, and how to fix it.
+
+### Changed: please read
+- **Kubernetes:** a Postgres address in `config.controlDb`, or `LOKI_CONTROL_DB` in `controlplane.extraEnv`, is now refused, so it is never written into a manifest. Put it in a Secret and set `controlplane.database.existingSecret`.
+- **Kubernetes, enterprise values:** the network rule lets the Hub reach only DNS and its own namespace. With a database outside the cluster, add the rule described in that values file.
+- **Kubernetes and ECS storage:** with the database Secret, the Hub's `/data` folder is temporary storage and is lost when the pod or task is replaced.
+- **ECS:** the sample task no longer mounts an EFS volume or uses SQLite, and needs the `loki/control-db` secret. The new database starts empty, so copy existing runs first with `loki control copy`. The ECS README also gives the one-task SQLite form.
+- **opencode on musl systems, or x64 processors without AVX2:** opencode ships a different binary there, which has no checksum and is refused. `--allow-unpinned-agent` lets it run.
+- A wrong VERIFIED label has its own report form, now linked from the launch page.
+- The launch page says that the loki-seal plugin is for Claude Code only.
+- The README's install step names the coding agents Loki works with.
+- Labels are given by the same rules as before.
+
+### Removed or replaced
+- `loki audit scan`, `loki audit --preset` and `loki audit --export` now exit 2. Use `loki verify`.
+- `loki proof releases` and `loki receipt releases` now exit 2. Use `git tag --sort=-v:refname`.
+- The classic Python under `dashboard/` that only those commands called.
+- The MCP tools `loki_code_search` and `loki_code_search_stats`, which needed a container started by hand, and the `search` profile in the Docker Compose file. Ask `loki_graph_query` or the project model instead. An existing `chroma-data` volume is not deleted.
+- The ChromaDB line in `loki doctor`: nothing uses that server any more.
+- Six scripts under `tools/`: `index-codebase.py`, `token-guard.py`, `estimate-run.py`, `model-advisor.py`, `calibration-audit.py` and `preflight.sh`.
+- Shipped lines: 145148 (python 20507, bash 39093, typescript 37112, javascript 4090, other 44346); net change since v13.79.0: -3765.
+
 ## v13.81.0 - One pull request per issue, with its proof, repaired in place
 
 ### New

@@ -928,10 +928,6 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Cache name of the day
-        id: day
-        run: echo "day=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
-
       - name: Build and push by digest (${{ matrix.platform }}, native)
         id: build
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
@@ -940,9 +936,9 @@ jobs:
           file: docker/Dockerfile
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=asklokesh/loki-mode,push-by-digest=true,name-canonical=true,push=true
-          # Today's name only, so layers without a pinned version are rebuilt once a day. Written with the Docker Hub secret only.
-          cache-from: type=registry,ref=asklokesh/loki-mode:buildcache-${{ matrix.arch }}-${{ steps.day.outputs.day }}
-          cache-to: type=registry,ref=asklokesh/loki-mode:buildcache-${{ matrix.arch }}-${{ steps.day.outputs.day }},mode=max,ignore-error=true
+          # One name per platform, written with the Docker Hub secret only.
+          cache-from: type=registry,ref=asklokesh/loki-mode:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=asklokesh/loki-mode:buildcache-${{ matrix.arch }},mode=max,ignore-error=true
 
       - name: Export digest
         env:

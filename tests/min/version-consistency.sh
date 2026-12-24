@@ -120,7 +120,7 @@ def done_exit(**other):
     script = textwrap.dedent(done.split("        run: |\n", 1)[-1])
     return subprocess.run(["bash", "-e", "-c", script], env={**os.environ, "RESULTS": json.dumps(res), "GITHUB_STEP_SUMMARY": os.devnull}, capture_output=True).returncode
 want("publishing-done result", [done_exit(), done_exit(update_homebrew="skipped", publish_plugin="skipped"), done_exit(docker="skipped"), done_exit(publish_npm="skipped"), done_exit(release="failure"), done_exit(docker="cancelled")] == [0, 0, 1, 1, 1, 1])
-want("day cache", re.findall(r"^ +cache-to: .*$", y, re.M) != [] and all("ignore-error=true" in c for c in re.findall(r"^ +cache-to: .*$", y, re.M)) and all("buildcache-${{ matrix.arch }}-" in c for c in re.findall(r"^ +cache-from: .*$", y, re.M)))
+want("cache tag", re.findall(r"^ +cache-to: .*$", y, re.M) != [] and all("ignore-error=true" in c for c in re.findall(r"^ +cache-to: .*$", y, re.M)) and all(c.rstrip().endswith("buildcache-${{ matrix.arch }}") for c in re.findall(r"^ +cache-from: .*$", y, re.M)))
 want("an action not pinned to a commit", all(re.search(r"@[0-9a-f]{40}\b", u) for u in re.findall(r"^ +(?:- )?uses: .*$", y, re.M)))
 print("; ".join(bad) or "ok")
 PY

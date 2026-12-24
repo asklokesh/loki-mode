@@ -47,9 +47,12 @@ if [ "$b32" = 3 ]; then
             *) IFS= read -r l < "$f" 2>/dev/null || l=""; case "$l" in '#!'*bash*|'#!'*/sh|'#!'*' sh') ;; *) continue ;; esac ;;
         esac
         ship_n=$((ship_n + 1))
+        printf '%s\n' "$f" >> "$T/ship.seen"
         /bin/bash -n "$f" 2>"$T/err32" || ship_bad="$ship_bad $f:$(sed -n 's/.*line \([0-9]*\).*/\1/p' "$T/err32" | sed -n 1p)"
     done < <(git ls-files -- $(cat "$T/pkg.paths") 'tests/detect-*.sh')
-    [ "$ship_n" -gt 50 ] && [ -z "$ship_bad" ] && ok "/bin/bash 3.2 -n parses all $ship_n shipped shell files" || bad "/bin/bash 3.2 cannot parse ($ship_n checked):$ship_bad"
+    # Coverage, not a count floor (deleting a script must not turn this red): every tracked script of the engine and the providers was checked.
+    ship_miss="$(comm -23 <(git ls-files 'autonomy/*.sh' 'providers/*.sh' | sort) <(sort -u "$T/ship.seen"))"
+    [ "$ship_n" -gt 0 ] && [ -z "$ship_miss" ] && [ -z "$ship_bad" ] && ok "/bin/bash 3.2 -n parses all $ship_n shipped shell files" || bad "/bin/bash 3.2 cannot parse ($ship_n checked):$ship_bad ${ship_miss:+not checked: $ship_miss}"
 else
     printf '  SKIP: /bin/bash is %s, not 3.x: the shipped-shell bash 3.2 parse leg runs on macOS only\n' "${b32:-missing}"
 fi
@@ -72,7 +75,9 @@ PY
 )"
 py_n="$(printf '%s\n' "$py_out" | sed -n 's/^N=//p')"
 py_bad="$(printf '%s\n' "$py_out" | sed -n 's/^BAD=//p')"
-[ "${py_n:-0}" -gt 60 ] && ok "python parse covers $py_n files" || bad "only ${py_n:-0} python files found"
+# Every tracked Python file of these folders is in the parsed list; a list that lost a folder is red and a deleted file is not.
+py_miss="$(comm -23 <(git ls-files dashboard mcp autonomy tools api events magic swarm agents | grep -E '^((dashboard|mcp|autonomy|tools|api|events|magic|swarm|agents)/[^/]+|autonomy/lib/[^/]+|magic/[^/]+/[^/]+)\.py$' | sort) <(sort "$py_list"))"
+[ "${py_n:-0}" -gt 0 ] && [ -z "$py_miss" ] && ok "python parse covers $py_n files" || bad "${py_n:-0} python files parsed, tracked ones not parsed: $py_miss"
 [ -z "$py_bad" ] && ok "python parse clean" || bad "python syntax errors: $py_bad"
 
 # SIGPIPE class (CI on Linux, 2026-11-16: decompose-and-intake.sh:699 and host-guard.sh:377): in a script running under pipefail (its own `set -o pipefail`,

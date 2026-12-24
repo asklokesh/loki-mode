@@ -3,12 +3,14 @@
 
 One result file per adapter and agent version, providers/conformance/<adapter>-<agent version>.json, written by loki-ts/scripts/conformance.ts:
   {"adapter": "<name>", "model": "<model>", "listed": "full" | "limited" | "none", "missing": ["<capability>", ...]}
-The version read is the one Loki pins (agent_pins in providers/model_catalog.json), so an old result never speaks for a new agent. Only "full" and "limited" adapters are named anywhere. No file, or a file that says "none", names nothing, so a text can never promise an
-agent that has no passing result. release.yml (Homebrew formula) and scripts/generate-stale-zero.sh (the block of docs/coding-agents.md) both call this.
+The version read is the one Loki pins (agent_pins in providers/model_catalog.json), so an old result never speaks for a new agent. An adapter is named only when its file says "full" or "limited" and shows at least one case with "result": "passed", so a text can never
+promise an agent that passed nothing. release.yml (Homebrew formula), scripts/generate-stale-zero.sh (docs/coding-agents.md, README.md) and scripts/release-notes.sh call this.
 
   adapter_list.py list                          one "<name>\\t<listed>\\t<missing, comma separated>" line per named adapter
   adapter_list.py readme                        the block of docs/coding-agents.md
   adapter_list.py formula VERSION SHA256        the Homebrew formula (scripts/homebrew-formula.rb.tpl rendered)
+  adapter_list.py unlisted                      one "<name>\\t<result file, or no result file>" line per pinned adapter that is not named
+  adapter_list.py install                       the install block of README.md
 Options: --root DIR reads DIR/providers and DIR/scripts/homebrew-formula.rb.tpl (default: the repository of this script).
 """
 import json
@@ -35,10 +37,30 @@ def results(root):
             r = json.load(open(os.path.join(root, "providers", "conformance", "%s-%s.json" % (name, version)), encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(r, dict) and r.get("adapter") == name and r.get("listed") in LISTED:
+        cases = r.get("cases") if isinstance(r, dict) else None
+        passed = isinstance(cases, dict) and any(isinstance(c, dict) and c.get("result") == "passed" for c in cases.values())
+        if passed and r.get("adapter") == name and r.get("listed") in LISTED:
             miss = r.get("missing") if isinstance(r.get("missing"), list) else []
             rows.append({"adapter": SHOWN.get(name, name), "listed": r["listed"], "missing": [str(m) for m in miss], "standin": r.get("model") == "stand-in"})
     return rows
+
+
+def unlisted(root, rows):
+    named = {r["adapter"] for r in rows}
+    out = []
+    for name, version in pins(root).items():
+        if SHOWN.get(name, name) not in named:
+            f = "%s-%s.json" % (name, version)
+            have = os.path.isfile(os.path.join(root, "providers", "conformance", f))
+            out.append("%s\t%s" % (SHOWN.get(name, name), f if have else "no result file"))
+    return out
+
+
+def install(rows):
+    block = "```bash\nnpm install -g loki-mode\n```"
+    if not rows:
+        return block
+    return block + "\n\nWorks with %s." % join_names([r["adapter"] for r in rows])
 
 
 def join_names(names):
@@ -95,6 +117,14 @@ def main(argv):
             print("%s\t%s\t%s" % (r["adapter"], r["listed"], ",".join(r["missing"])))
     elif cmd == "readme":
         print(readme(rows))
+    elif cmd == "install":
+        print(install(rows))
+    elif cmd == "unlisted":
+        if not pins(root):
+            sys.stderr.write("adapter_list: no agent pin could be read from providers/model_catalog.json\n")
+            return 1
+        for line in unlisted(root, rows):
+            print(line)
     elif cmd == "formula" and len(args) == 3:
         sys.stdout.write(formula(root, args[1], args[2], rows))
     else:

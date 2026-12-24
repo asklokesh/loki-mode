@@ -78,6 +78,12 @@ controlplane:
   # recommendation would be worse than admitting the gap.
   replicas: 1
 
+  # The store of a team: a Postgres database that several Hubs write to at once. Create the Secret yourself:
+  #   kubectl create secret generic loki-hub-db --from-literal=LOKI_CONTROL_DB='postgres://user:password@host/database'
+  # Empty: a SQLite file on the volume below, and one replica.
+  database:
+    existingSecret: ""
+
   # Mount a Kubernetes API token in the Control Plane pod. The Control Plane
   # never calls the Kubernetes API; values-enterprise.yaml sets false (and turns
   # security.rbac off). Only a boolean false changes it.
@@ -552,7 +558,9 @@ persistence:
   # chart 0.2.0. Set false only for a throwaway install: the database then lives
   # in the pod filesystem and is LOST on every restart, reschedule and upgrade.
   # The claim is ReadWriteOnce, so the Deployment uses the Recreate strategy;
-  # SQLite must not be shared by two pods.
+  # SQLite must not be shared by two pods. With
+  # controlplane.database.existingSecret set no pod mounts this claim; set
+  # enabled=false once the file is no longer needed.
   controlDb:
     enabled: true
     # Keep the claim when the release is uninstalled, so the record outlives a
@@ -574,7 +582,7 @@ persistence:
 
   # Control-plane audit volume. Mounted on the control-plane only, at
   # /home/loki/.loki/dashboard/audit. The worker does NOT use this. Full SIEM
-  # ingestion is not built.
+  # ingestion is not built. Not mounted when controlplane.replicas is above 1.
   auditLogs:
     enabled: true
     storageClass: ""

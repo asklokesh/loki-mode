@@ -1,10 +1,10 @@
 // Deploy credentials live in the deploy step and nowhere else. A run's build and check sessions (model sessions, `loki verify`, test commands)
 // start from the process environment, so the names a provider CLI reads for its login are taken out of it before the build starts and put
 // back only into the environment of the provider command the deploy step spawns. They are never written to disk or to a record.
-import { CREDENTIAL_NAMES, CREDENTIAL_PATTERNS } from "./adapters/index.ts";
+import { isAdapterCredential } from "./adapters/index.ts";
 
 /** True for an environment name that carries a deploy login. */
-export const isDeployCredential = (name: string): boolean => CREDENTIAL_NAMES.has(name) || CREDENTIAL_PATTERNS.some((p) => p.test(name));
+export const isDeployCredential = (name: string): boolean => isAdapterCredential(name);
 
 const held = new Map<string, string>();
 

@@ -45,6 +45,7 @@
     <p>Point it at an issue in your repository. On Claude, or on another model through opencode.</p>
   </div>
   <p>Already have an agent? Loki proves its work too: <code>loki verify-pr owner/repo#123</code>.</p>
+  <p>The loki-seal plugin, which refuses "done" while tests are red, is for Claude Code only.</p>
   <pre>npm install -g loki-mode
 loki doctor --fix
 loki start owner/repo#123</pre>
@@ -116,7 +117,7 @@ loki start owner/repo#123</pre>
 
 <footer>
   <h2>If a label is wrong</h2>
-  <p>A wrong change that Loki labelled VERIFIED is the worst thing it can do. <a href="https://github.com/asklokesh/loki-mode/issues/new">Tell us</a>, with the pull request or the receipt.</p>
+  <p>A wrong change that Loki labelled VERIFIED is the worst thing it can do. <a href="https://github.com/asklokesh/loki-mode/issues/new?template=false_verified.md">Report it with this form</a>, with the pull request or the receipt. A maintainer answers in the report thread. <a href="https://github.com/asklokesh/loki-mode/blob/main/docs/INCIDENT-RUNBOOK.md">What we do with a report</a>.</p>
 </footer>
 
 </main>

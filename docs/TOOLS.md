@@ -1,14 +1,11 @@
 # Bundled tools
 
-`tools/` holds 14 standalone scripts that ship with loki-mode. They read
+`tools/` holds 8 standalone scripts that ship with loki-mode. They read
 artifacts a run leaves behind and answer one question each. None of them starts
 a build or spends money on inference.
 
-Two qualifications to that, because "read-only" is not true of all of them:
-`probe-model-catalog.py` makes network requests to provider documentation pages,
-and `index-codebase.py` writes the codebase index. Where a
-tool asserts read-only in its own help, this page repeats the assertion;
-`preflight.sh` does.
+One qualification to that, because "read-only" is not true of all of them:
+`probe-model-catalog.py` makes network requests to provider documentation pages.
 
 Every command and every output on this page was executed against loki-mode
 9.8.1 before being written down. Where a tool reports UNKNOWN or refuses to
@@ -21,14 +18,10 @@ interpreter rather than as `./tools/x.py`:
 
 ```
 python3 tools/<name>.py [args]
-bash    tools/<name>.sh [args]
+node    tools/<name>.mjs [args]
 ```
 
 Installed from npm, they live under the package root. `ls tools/` lists what shipped.
-
-Tools that take a workspace as a positional argument and read nothing relative
-to cwd (`estimate-run.py`,
-`model-advisor.py`, `preflight.sh`) can be run from anywhere.
 
 Searching the codebase is `loki ask` and `loki memory search`.
 
@@ -38,39 +31,7 @@ The receipt and merge-gate tools (`receipt-*`, `ci-gate.py`, `gate-*`,
 loop's `.loki/proofs/<id>/proof.json` and were removed with it. A Loki 10
 run's receipt is checked with `loki verify <run id>`; see `loki receipt --help`.
 
-## The exit-code convention
-
-The tools that compose in CI share one convention.
-
-The convention covers the CI-composable tools and excludes the maintenance
-tools. The shell tool `preflight.sh` is never globbed by it; it follows the convention by
-observation here, not by enforcement.
-
-| Code | Meaning |
-|---|---|
-| 0 | Checked, and it passed |
-| 1 | Checked, and it FAILED |
-| 2 | Could NOT be checked; no policy configured, or no measurement exists |
-| 3 | Nothing to check (empty) |
-| 64 | Usage error |
-| 66 | Input missing (the path does not exist) |
-
-Two properties are worth knowing before you build a gate on these.
-
-**2 is not a pass.** A gate that cannot evaluate its axis exits 2, never 0. If
-tokens were never measured, `token-guard.py` refuses to say the run was within
-budget, because it does not know. Treat any code `>= 2` as "do not merge on
-this axis".
-
-**Gates and advisors differ deliberately.** A tool named `*-guard` is
-a gate: its exit code is a verdict a machine branches on, and it may never exit
-0 while its own output says it could not evaluate. An advisor such as
-`model-advisor.py` answering "NO BASIS" has answered the question honestly and
-exits 0. Forcing advisors non-zero would train operators to ignore them.
-
-The maintenance tools are excluded from the convention, and are described
-under [Internal and maintenance](#internal-and-maintenance) below. They are
-benchmark harnesses and repo-maintenance scripts that predate it.
+## Exit codes
 
 For the exit codes of the `loki` CLI itself (`loki start`, `loki verify`,
 `loki ci`, `loki doctor`), see [exit-codes.md](./exit-codes.md). That is a
@@ -78,107 +39,10 @@ separate contract; this page does not restate it.
 
 ---
 
-## Govern cost
-
-Every tool here reports UNKNOWN when cost was not measured. None of them
-substitutes zero for an absent measurement.
-
-### `preflight.sh`
-
-**Answers:** will this run succeed, and what will it cost? Answered BEFORE the
-run. Read-only.
-
-```
-$ bash tools/preflight.sh /tmp/ws
-Loki preflight -- /tmp/ws
-Read-only: starts nothing, spends nothing, contacts no provider.
-
-Provider
-  OK    auto-detection would select: claude
-
-Environment
-  OK    doctor: 12 checks passed, 1 warning(s)
-
-Saved state
-  no resumable run found
-
-Projected cost
-  UNKNOWN  no measured, priced iteration in this workspace
-           no iteration records found in this workspace: there is NO history to project from, so no cost is estimated (not $0.00)
-
-========================================
-VERDICT: READY
-```
-`--iterations N` projects over N iterations; without it the total reads UNKNOWN
-rather than being guessed.
-
-### `token-guard.py`
-
-**Answers:** did token usage regress? A provider-independent work ceiling, for
-when you want a limit that does not move with pricing.
-
-```
-$ python3 tools/token-guard.py /tmp/ws --max-output-tokens 100000
-CANNOT EVALUATE: tokens are UNMEASURED for /tmp/ws -- no efficiency record carried an observed token count. Unmeasured is not within budget: this gate cannot say whether the run complied, so it reports no verdict rather than a green one.
-```
-Exit 2. `--max-output-tokens` bounds output alone (the work signal);
-`--max-total-tokens` bounds input + output + cache reads, which cache reads
-dominate.
-
-### `estimate-run.py`
-
-**Answers:** what is this run likely to cost, and on what basis? Projects from
-measured history only.
-
-```
-$ python3 tools/estimate-run.py /tmp/ws --iterations 5
-Run cost ESTIMATE -- /tmp/ws
-
-  NO BASIS: no measured, priced iteration to project from.
-  Cost per iteration:  UNKNOWN
-  Projected cost:      UNKNOWN
-  Records found: 0  measured: 0  priced: 0
-  Basis model(s):      not recorded
-  Model now:           not pinned
-
-  - no iteration records found in this workspace: there is NO history to project from, so no cost is estimated (not $0.00)
-```
-Exit 0: "no basis" is an honest answer to the question asked, and no gate
-consumes this exit code.
-
-### `model-advisor.py`
-
-**Answers:** would a cheaper model have done this job, and what would it have
-saved? An advisor, deliberately not a gate.
-
-```
-$ python3 tools/model-advisor.py /tmp/ws
-Model cost advisor -- /tmp/ws
-
-  NO BASIS: no measured, priced iteration in this workspace.
-  Model used:          UNKNOWN
-  Measured cost:       UNKNOWN
-  Recommendation:      NONE -- there is no measured basis
-  Projected saving:    UNKNOWN
-  Records found: 0  measured: 0  priced: 0
-
-  Cited external benchmark -- NOT a measurement of your workload:
-    MiniMax M2.5 (open weights)    score 75.8   cost $36.64
-    Claude Opus 4.6                score 75.6   cost $275.76
-    the harness itself was worth about 3.4 points on an identical model
-    equal-or-better score at roughly 7.5x lower cost ON THAT BENCHMARK. It is not
-    a measurement of your workload and does not predict that a cheaper model would
-    complete YOUR task
-```
-Exit 0 with no basis, by design. This is a deliberate judgement: forcing an advisor non-zero
-trains operators to ignore a failing advisor.
-
----
-
 ## Internal and maintenance
 
-The tools below are excluded from the exit-code convention. They are
-benchmark harnesses and repo maintenance scripts, not CI-composable gates.
+These are benchmark harnesses and repo maintenance scripts, not CI-composable
+gates.
 
 Several of these carry version-stamped internal release notes as their
 docstrings rather than user-facing descriptions, so what follows is a description
@@ -203,23 +67,3 @@ and add to models[]. Then re-run this script to confirm it disappears from new_c
 `--strict` exits nonzero when new models are found. Note it may still probe
 sections for removed providers; Loki no longer runs them, so
 those candidates are not adoptable.
-
-### `index-codebase.py`
-
-Builds the semantic index of the codebase.
-
-**This does not currently run on this machine.** It imports `chromadb`, which
-fails on Python 3.14:
-
-```
-$ python3 tools/index-codebase.py --help
-Traceback (most recent call last):
-  File ".../tools/index-codebase.py", line 41, in <module>
-    import chromadb
-  ...
-UserWarning: Core Pydantic V1 functionality isn't compatible with Python 3.14 or greater.
-```
-Exit 1 even for `--help`. Use `loki ask` until the
-dependency supports your interpreter. No usage example is given here because
-none could be executed.
-

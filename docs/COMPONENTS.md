@@ -136,7 +136,6 @@ runs, plus auth, tenancy, telemetry, and migration tooling.
   multi-tenancy, secret storage.
 - `database.py`, `models.py`, `registry.py` - Persistence and models.
 - `activity_logger.py`, `audit.py`, `telemetry.py` - Logging and telemetry.
-- `rigour_integration.py` - The audit scan.
 - `static/` - Built frontend (`index.html`, served by the API).
 - `frontend/` - Frontend source assets.
 - `run.py`, `Dockerfile`, `docker-compose.yml`, `requirements.txt` - Runtime.
@@ -167,7 +166,7 @@ clients. The full tool list is `docs/dev/mcp-capabilities.md`.
 **Purpose:** Make Loki's memory, tools, and search available over MCP.
 
 **Key files:**
-- `server.ts` - the server (42 tools, 2 resources, 2 prompts), stdio and loopback HTTP.
+- `server.ts` - the server (40 tools, 2 resources, 2 prompts), stdio and loopback HTTP.
 - `contract.ts` - the result contract and path containment every tool runs under.
 - `registry.ts` - the one tool list; `server.json` carries the same names.
 - `tools_project.ts`, `tools_run.ts`, `tools_code.ts`, `tools_magic.ts` - project state, runs
@@ -182,7 +181,6 @@ clients. The full tool list is `docs/dev/mcp-capabilities.md`.
 
 **Dependencies:**
 - `bun` (the server is part of the `loki` bundle; nothing else to install).
-- ChromaDB and the `chromadb` Python client for code search.
 - On-PATH language servers for the LSP proxy.
 
 ---

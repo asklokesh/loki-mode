@@ -10,7 +10,7 @@ import { signDeployRecord, signProvenance } from "../util/receipt_signer.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import type { LinesResult } from "./after_deploy.ts";
-import { domainVerb } from "./adapters/index.ts";
+import { domainVerb } from "./adapters/host_cli.ts";
 import { deploysDir, runSelf } from "./gate.ts";
 
 export const RED = "\x1b[0;31m", GREEN = "\x1b[0;32m", YELLOW = "\x1b[1;33m", BOLD = "\x1b[1m", NC = "\x1b[0m";
