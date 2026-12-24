@@ -1,25 +1,27 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/loki-dark.svg">
-    <img src="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/loki.svg" width="88" alt="Loki">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/autonomi-dark.svg">
+    <img src="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/autonomi.svg" width="72" alt="Autonomi">
   </picture>
 </p>
 
 <h1 align="center">Loki Mode</h1>
 
+<p align="center">by <a href="https://www.autonomi.dev/">Autonomi</a></p>
+
 <p align="center"><b>Give it an issue. Get back a pull request, with proof that it works.</b></p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/loki-mode"><img src="https://img.shields.io/npm/v/loki-mode?style=flat-square&color=3D3A9C&labelColor=14161A&label=npm" alt="npm version"></a>
-  <a href="https://github.com/asklokesh/loki-mode/stargazers"><img src="https://img.shields.io/github/stars/asklokesh/loki-mode?style=flat-square&color=3D3A9C&labelColor=14161A" alt="GitHub stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/free_for-personal_and_internal_use-3D3A9C?style=flat-square&labelColor=14161A" alt="Free for personal and internal use"></a>
+  <a href="https://www.npmjs.com/package/loki-mode"><img src="https://img.shields.io/npm/v/loki-mode?style=flat-square&color=6D3AE8&labelColor=0E0E0E&label=npm" alt="npm version"></a>
+  <a href="https://github.com/asklokesh/loki-mode/stargazers"><img src="https://img.shields.io/github/stars/asklokesh/loki-mode?style=flat-square&color=6D3AE8&labelColor=0E0E0E" alt="GitHub stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/free_for-personal_and_internal_use-6D3AE8?style=flat-square&labelColor=0E0E0E" alt="Free for personal and internal use"></a>
 </p>
 
 <p align="center">
   <a href="docs/QUICKSTART.md">Quickstart</a> &nbsp;/&nbsp;
   <a href="docs/v10/GUIDE.md">Guide</a> &nbsp;/&nbsp;
   <a href="docs/CLI-REFERENCE.md">Commands</a> &nbsp;/&nbsp;
-  <a href="https://www.autonomi.dev/">Website</a>
+  <a href="https://www.autonomi.dev/">autonomi.dev</a>
 </p>
 
 ## Try it
@@ -178,7 +180,7 @@ What was shown to work with each one is on the [coding agents page](docs/coding-
 
 <br>
 
-- **MCP server** with 43 tools: `loki mcp install --client claude`, or `cursor`, `vscode`, `windsurf`.
+- **MCP server** with 43 tools: `loki mcp install --client claude`, or `cursor`, `vscode`, `windsurf`. One click: [Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=loki-mode&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImxva2ktbW9kZSIsIm1jcCJdfQ==), [VS Code](vscode:mcp/install?%7B%22name%22%3A%22loki-mode%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22loki-mode%22%2C%22mcp%22%5D%7D).
 - **Claude Code plugin**: `claude plugin marketplace add asklokesh/loki-mode`, then `claude plugin install loki-mode@loki-mode`.
 - **[loki-seal](packages/loki-seal/README.md)**, from the same marketplace: refuses "done" while tests are red, in Claude Code.
 
