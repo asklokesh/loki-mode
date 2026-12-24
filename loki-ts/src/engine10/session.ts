@@ -1,5 +1,5 @@
 // E-07: SessionRunner. Runs one provider session in its own OS process group so the whole tree can be killed together at limitS (ENGINE.md 10). E-32: the child re-enters via cli.ts's `engine10 session` route.
-import { REPO_ROOT } from "../util/paths.ts";
+import { IMAGE_ROOT, REPO_ROOT } from "../util/paths.ts";
 import { maskCaptured, maskForModel, maskTokens } from "../util/redact.ts";
 import { coldFields, readRunning, RUNNING_STALE_S, runningFilePath, runningNow, type RunningCommand } from "../runner/sdk_stream_parser.ts";
 import { createWatchdog, sessionKillsS, stallThresholdS } from "../runner/watchdog.ts";
@@ -22,7 +22,7 @@ import { actorOf, accountName } from "../util/run_identity.ts";
 import { outsideRoot, type EgressLine, type SessionEnd, type SessionSeat } from "../util/safe_types.ts";
 import { readSessionId, writeSessionId } from "../runner/session_resume.ts";
 import { agentModelVar, type AdapterEvent, type AdapterSandbox } from "../runner/types.ts";
-import { egressDown, egressLog, egressPlan, egressUp, IMAGE_ROOT, modelAddress, registryEnv } from "../runner/container_network.ts";
+import { egressDown, egressLog, egressPlan, egressUp, modelAddress, registryEnv } from "../runner/container_network.ts";
 import { boxDriverName, boxEndMinutes } from "../runner/box/open.ts"; import { boxPulseFile, boxRowsFile, type BoxSessionPlan } from "../runner/box/session_box.ts";
 import { borrowedTrees, dockerClientEnv, extraLabelArgs, runLabel } from "../runner/container_check.ts";
 import { endpointRefusal } from "../util/company_endpoints.ts";

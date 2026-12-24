@@ -5,6 +5,67 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.54.0 - Work left alone for days finishes
+
+### New
+- **A lost connection with no code is waited out:** when the model provider answers only "Connection error", a run now waits and goes on in the same session, as it already did for a reset or a refused connection. A queue item comes back by itself and counts no failed try.
+- **A part moves to another runner:** when a runner cannot reach the model provider twice in a row, it hands the part of a long goal back, and another runner goes on with it.
+- **A runner that lost its sign-in waits for it:** it holds one item, says on which runner to sign in, takes no more work, and takes work again by itself once it is signed in. The Runners page shows "Waits for a sign-in".
+- **The Hub comes back after a restart:** where you installed the login helper (`loki control unattended install`), it now also starts the Hub when it is not running. Work the restart cut, the queue and recurring jobs then go on as your switches allow.
+- **Settings says what happens after a restart:** the Hub's card says whether it starts with the computer, after you sign in, or not at all.
+
+### Changed: please read
+- The login helper starts the Hub after a restart unless you stopped it with `loki dashboard stop` or in Settings. A Hub that a shutdown ended no longer counts as stopped by you.
+- A run that stopped while the Hub was off is no longer called cut by the restart, and Loki does not go on with it by itself. Its card says so and offers "Start it again".
+- **On Linux, run `loki control unattended install` once more** if you installed the login helper before. Until then the Hub does not come back after a restart, and Settings says so.
+- `loki dashboard stop`, or Stop in Settings, is the stop that stands. Ctrl-C or a plain kill no longer keeps the Hub down after the computer restarts.
+- A runner no longer ends itself when its sign-in expired during a part of a long goal. It waits and goes on. `loki queue run`, and a worker started with `--once`, still end and say why.
+- Labels are given by the same rules as before. Nothing in this version lets Loki start or merge more by itself.
+
+### Fixed
+- A runner with an expired sign-in held every item in the queue, one after another.
+- A part of a long goal stayed on a runner that could not reach the model provider.
+- Words that a test or git printed about a failed sign-in could stop a runner.
+
+### Removed or replaced
+- Four separate lists of words for "the provider is away" are one.
+- The stop record a shutdown left for the Hub.
+
+### Not in this version
+- The Hub does not install its own start at login from Settings; the command is named there.
+- A runner on your own machine outside a container does not start again by itself after a restart; the container does.
+
+## v13.53.0 - A refused host and a run that stopped on a limit go on from the Hub
+
+### New
+- **Allow a refused host where you read it:** on a run's page, and on the card of a paused run, each host the run was refused has "Allow". You choose an end and say why. Every run of that repository can then reach that one host, from its next stage on. The same press lets a paused run go on, or starts an ended one again; the button says which.
+- **Who allowed what:** the run's page lists the hosts allowed for the repository, with who allowed each, why and until when, and "Take back". A stage that is running keeps a host until it ends; the next one, or the next round of fixes, does not.
+- **The run's record says it:** beside the hosts of `LOKI_SANDBOX_ALLOW_HOSTS`, the network sentence names each host allowed in the Hub, by whom and until when.
+- **A new cost limit from the card:** a run that stopped on its cost limit has "Start it again with a new limit" in Needs you. You type the amount.
+- **A stronger model from the card:** a run that stopped because no stronger model was allowed has "Start it again with a stronger model". You type the model's name.
+- **A failed model session:** such a run has "Start it again" on its card.
+
+### Changed: please read
+- An allowed host can be sent to and fetched from by every run of that repository until the end you chose, at most 90 days. Only a person who may start work can allow one or take it back; a run, an agent or a service cannot.
+- One host at a time, for one repository. Addresses, wildcards and local names are refused, and so are names that look like production, data, sign-in, payments or access rights. For those, the person who runs the machine still sets `LOKI_SANDBOX_ALLOW_HOSTS`.
+- When the Hub does not answer, a run reaches none of the hosts allowed there.
+- A run that has a Hub asks it before each stage which hosts are allowed. With no Hub nothing changes. An allowance matters only to sessions in containers; other sessions have no such wall.
+- `loki control grants list` also shows the allowed hosts.
+- Starting a run again with a higher limit or a stronger model costs what that run costs. Nothing starts without your press.
+- While everything is stopped, "Start it again" on the computer that runs the Hub starts nothing either, until a person lifts the stop.
+- Who gave an allowance that still stands, and why, is kept until it ends, also when your organisation removes older audit rows.
+- A person held to some repositories sees and takes back only what was allowed for those.
+
+### Replaced
+- The list "Hosts refused" with nothing to press.
+- A command with a blank as the only way on for the three stops above.
+- `LOKI_SANDBOX_ALLOW_HOSTS` as the only way to let a session reach one more host.
+
+### Not in this version
+- Allowing a host from the command line or from chat, or for more than one repository at once.
+- A new time limit from the card.
+- Allowed hosts in sessions that are not part of a run, such as `loki plan`.
+
 ## v13.52.0 - You see the change work before you merge it
 
 ### New
