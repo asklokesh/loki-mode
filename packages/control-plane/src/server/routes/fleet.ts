@@ -1,4 +1,4 @@
-// CPE24-P1: fleet spend, ported from dashboard/registry.py (get_fleet_runs / get_fleet_summary). Same sources: the machine registry
+// CPE24-P1: fleet spend, ported from autonomy/lib/project_registry.py (get_fleet_runs / get_fleet_summary). Same sources: the machine registry
 // ~/.loki/dashboard/projects.json plus the Loki 10 runs of each project's repository, wherever they worked (their events.jsonl). The legacy loop's
 // dashboard-state.json and session.json are no longer read; `iteration` was dropped with them (a Loki 10 run has stages, not iterations).
 // A run with no measured cost has cost_usd null; the summed total is null when none measured and flagged partial when some did not.

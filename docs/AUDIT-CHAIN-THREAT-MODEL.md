@@ -29,7 +29,7 @@ The history was replaced wholesale and `verifyChain()` reported `valid: true`.
 
 ### The same holds for the dashboard chain
 
-`dashboard/audit.py` is a separate implementation with the same property:
+`autonomy/lib/audit_verify.py` is a separate implementation with the same property:
 genesis is the constant `"0" * 64` (`_GENESIS`), and `_compute_chain_hash` is an
 unkeyed `sha256(prev_hash + entry_json)`. Its writer has since been deleted (see
 "What exists today"); the verifier still recomputes each entry with the recipe
@@ -93,9 +93,9 @@ that matters for a receipt a third party is meant to trust.
   started only by the legacy loop removed in 11.232.0) was deleted.
 - The dashboard audit log writer (`log_event`, rotation, retention and syslog
   forwarding) was deleted with the Python dashboard server it belonged to, so
-  nothing has written `~/.loki/dashboard/audit/` since. `dashboard/audit.py` is
+  nothing has written `~/.loki/dashboard/audit/` since. `autonomy/lib/audit_verify.py` is
   now only a verifier for logs older installs left there:
-  `verify_log_integrity()` and `python3 dashboard/audit.py verify|tip <dir>` and
+  `verify_log_integrity()` and `python3 autonomy/lib/audit_verify.py verify|tip <dir>` and
   `prefix <dir> <n>`. The settings that configured the writer
   (`LOKI_AUDIT_DISABLED`, `LOKI_ENTERPRISE_AUDIT`, `LOKI_AUDIT_SYSLOG_*`,
   `LOKI_AUDIT_MAX_SIZE_MB`, `LOKI_AUDIT_MAX_FILES`, `LOKI_AUDIT_NO_INTEGRITY`,

@@ -481,7 +481,7 @@ jobs:
           # loki-mode-claude-code (extract to ~/.claude/skills/).
           cp SKILL.md README.md VERSION CHANGELOG.md release/loki-mode/
           cp LICENSE release/loki-mode/ 2>/dev/null || true
-          for d in references autonomy dashboard skills providers \
+          for d in references autonomy skills providers \
                    events templates integrations; do
             cp -r "$d" release/loki-mode/
           done

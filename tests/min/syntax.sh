@@ -5,7 +5,7 @@
 #
 # Planted defect used to prove this test can fail: append the line `if then fi`
 # to providers/claude.sh (bash -n must name it), and separately append `def (:`
-# to dashboard/__init__.py (the Python parse must name it). Both reverted with
+# to autonomy/lib/project_registry.py (the Python parse must name it). Both reverted with
 # git checkout after the proof. The import check: append `import workspace` to autonomy/lib/backlog.py
 # (13.43.0 deleted that module and left the import, so loki backlog did not start); it must name it. The SIGPIPE check: append `printf '%s\n' "$X" | grep -q x` to
 # tests/min/typecheck.sh; it must name that file and line.
@@ -59,7 +59,7 @@ else
 fi
 
 py_list="$T/py.list"
-ls dashboard/*.py mcp/*.py autonomy/*.py autonomy/lib/*.py tools/*.py \
+ls mcp/*.py autonomy/*.py autonomy/lib/*.py tools/*.py \
     api/*.py events/*.py magic/*.py magic/*/*.py swarm/*.py agents/*.py 2>/dev/null | sort -u > "$py_list"
 py_out="$(python3 -I - "$py_list" <<'PY' 2>&1
 import ast, sys
@@ -88,7 +88,7 @@ PY
 py_n="$(printf '%s\n' "$py_out" | sed -n 's/^N=//p')"
 py_bad="$(printf '%s\n' "$py_out" | sed -n 's/^BAD=//p')"
 # Every tracked Python file of these folders is in the parsed list; a list that lost a folder is red and a deleted file is not.
-py_miss="$(comm -23 <(git ls-files dashboard mcp autonomy tools api events magic swarm agents | grep -E '^((dashboard|mcp|autonomy|tools|api|events|magic|swarm|agents)/[^/]+|autonomy/lib/[^/]+|magic/[^/]+/[^/]+)\.py$' | sort) <(sort "$py_list"))"
+py_miss="$(comm -23 <(git ls-files mcp autonomy tools api events magic swarm agents | grep -E '^((mcp|autonomy|tools|api|events|magic|swarm|agents)/[^/]+|autonomy/lib/[^/]+|magic/[^/]+/[^/]+)\.py$' | sort) <(sort "$py_list"))"
 [ "${py_n:-0}" -gt 0 ] && [ -z "$py_miss" ] && ok "python parse covers $py_n files" || bad "${py_n:-0} python files parsed, tracked ones not parsed: $py_miss"
 [ -z "$py_bad" ] && ok "python parse clean" || bad "python syntax errors: $py_bad"
 py_gone="$(printf '%s\n' "$py_out" | sed -n 's/^GONE=//p')"

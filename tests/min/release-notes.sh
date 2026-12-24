@@ -444,6 +444,8 @@ CMDPY
 check "fates: the capability list has a row for every hidden or folded registry command ($cmds_out)" test "$(printf '%s' "$cmds_out" | awk '{print $2}')" = 0
 check "fates: the capability list covers the bundled agent binary" grep -qE '^## 12.1 Base: the 391 MB bundled agent binary' "$ROOT/docs/dev/diet-capability-lists.md"
 check "fates: the capability list covers the retired label words and the hidden and folded commands" test "$(grep -cE '^## (12.1 Base: the retired label words|12.2 Launch: hidden and folded commands)' "$ROOT/docs/dev/diet-capability-lists.md")" = 2
+check "fates: the label words and command sections say what was done, not owed" test "$(sed -n '/^## 12.1 Base: the retired label words/,/^## 13.1/p' "$ROOT/docs/dev/diet-capability-lists.md" | grep -ci 'owed')" = 0
+check "docs: the moved Python files are named by their new path" test "$(cat "$ROOT/docs/audit-logging.md" "$ROOT/docs/AUDIT-CHAIN-THREAT-MODEL.md" "$ROOT/docs/ARCHITECTURE.md" "$ROOT/.github/CONTRIBUTING.md" "$ROOT/wiki/Audit-Logging.md" "$ROOT/wiki/Security.md" "$ROOT/wiki/Enterprise.md" "$ROOT/docs/dev/diet-capability-lists.md" | grep -cE 'dashboard/(audit|registry|__init__)\.py')" = 0
 
 # #919: the Homebrew formula text and the README install block name only the agents with a "full" or "limited" conformance result file
 # (scripts/adapter_list.py). Fixtures in the temp dir; the real tree is read for the template, the README block and release.yml.

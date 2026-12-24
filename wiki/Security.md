@@ -195,7 +195,7 @@ run's event log and receipt. Full details: [[Audit Logging]].
 Removed: the hash-chained dashboard audit log under `~/.loki/dashboard/audit/`,
 its syslog forwarding, `loki enterprise audit`, and `LOKI_ENTERPRISE_AUDIT` /
 `LOKI_AUDIT_SYSLOG_*`. Nothing has written that log since the Python dashboard
-server was removed; `python3 dashboard/audit.py verify <dir>` still checks one
+server was removed; `python3 autonomy/lib/audit_verify.py verify <dir>` still checks one
 an older install left.
 
 ---

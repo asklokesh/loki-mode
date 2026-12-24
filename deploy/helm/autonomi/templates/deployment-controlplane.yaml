@@ -128,7 +128,7 @@ spec:
               mountPath: {{ $d }}
             {{- end }}
             {{- if $audit }}
-            # Mount at the exact directory dashboard/audit.py writes to
+            # Mount at the exact directory the hash-chained audit log is kept in
             # ($HOME/.loki/dashboard/audit; HOME=/home/loki), so the
             # hash-chain JSONL is durable across pod loss. The old
             # /data/audit mount was inert: the code never wrote there. We mount

@@ -5,7 +5,7 @@
 #   -f deploy/helm/autonomi/values-ha.yaml
 
 # The control plane writes a hash-chain audit log
-# (dashboard/audit.py). That chain head lives in a per-PROCESS module global, so
+# (checked by autonomy/lib/audit_verify.py). That chain head lives in a per-PROCESS module global, so
 # the audit writer is SINGLE-WRITER by construction: running >1 replica against a
 # shared audit volume interleaves entries from independent chains and the on-disk
 # log no longer verifies. HA therefore keeps a single audit-writing control

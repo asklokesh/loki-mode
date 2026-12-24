@@ -128,4 +128,6 @@ What a process was started with stays readable to every process of the same user
 - On Linux the runner, each run and its worker also close their own `/proc` entry to other processes of the same user.
 - In the container the first process, which Docker starts with every setting, belongs to root, and the sessions belong to `loki`.
 
+A runner is held to the time bound and the canary cases with `bun loki-ts/scripts/conformance.ts --adapter all --runner`.
+
 A build session still has the model sign-in it needs to work. If the container is started without `--user 0`, as 13.0 documented it, the runner works as before and says that the token can be read and how to mend it. On macOS nothing closes a process's memory or `ps -E` to the same user, so what protects the token there is that it is never in an environment.

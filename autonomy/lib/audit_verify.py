@@ -6,9 +6,9 @@ Python dashboard server, which was removed; nothing writes these logs now.
 What remains reads and checks the files an older install left under
 ~/.loki/dashboard/audit/:
 
-    python3 dashboard/audit.py verify <audit_dir>
-    python3 dashboard/audit.py tip <audit_dir>
-    python3 dashboard/audit.py prefix <audit_dir> <n_entries>
+    python3 autonomy/lib/audit_verify.py verify <audit_dir>
+    python3 autonomy/lib/audit_verify.py tip <audit_dir>
+    python3 autonomy/lib/audit_verify.py prefix <audit_dir> <n_entries>
 
 The per-run record of a Loki 10 run is .loki/runs/<run id>/events.jsonl and its
 sealed receipt (docs/audit-logging.md).
@@ -412,8 +412,8 @@ def _unified_cli() -> int:
     can fetch the Python chain tip / verdict for a given directory as
     JSON. Invoked as:
 
-        python3 dashboard/audit.py tip <audit_dir>
-        python3 dashboard/audit.py verify <audit_dir>
+        python3 autonomy/lib/audit_verify.py tip <audit_dir>
+        python3 autonomy/lib/audit_verify.py verify <audit_dir>
 
     Prints a single JSON object to stdout. Returns process exit code 0
     on a valid chain, 1 on an invalid chain, 2 on usage error. `verify`
@@ -424,7 +424,7 @@ def _unified_cli() -> int:
     argv = sys.argv[1:]
     if len(argv) < 2 or argv[0] not in ("tip", "verify", "prefix"):
         print(json.dumps(
-            {"error": "usage: audit.py {tip|verify} <audit_dir> "
+            {"error": "usage: audit_verify.py {tip|verify} <audit_dir> "
                       "| prefix <audit_dir> <n_entries>"}))
         return 2
     cmd, audit_dir = argv[0], argv[1]

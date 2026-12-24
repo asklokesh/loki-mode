@@ -32,13 +32,13 @@ Lines are `wc -l` at the base commit. The net line is filled from `python3 scrip
 | `memory_bridge.py` (in magic/core) | 220 | deleted | It only wrapped the Python memory engine; `git grep -n memory_bridge` finds no caller. |
 | `hybrid_search.py` (in tools) | 455 | deleted | Run by hand only (`docs/TOOLS.md`); `git grep -n hybrid_search -- autonomy bin loki-ts/src` finds no caller. |
 | `bench_memory_retrieval.py` (in tools) | 157 | deleted | It measured the deleted engine; no caller. |
-| `failure_extractor.py` (in dashboard) | 230 | deleted | It served `loki optimize`, refused since 11.130.0 (`dashboard/__init__.py:11`). |
+| `failure_extractor.py` (in dashboard) | 230 | deleted | It served `loki optimize`, refused since 11.130.0 (`optimize` in `_loki_removed_suffix`, `bin/loki`). |
 | `prompt_optimizer.py` (in dashboard) | 303 | deleted | Same; `tests/min/cli-entrypoints.sh:377` no longer imports it. |
 | `audit-docs.py` (in tools) | 488 | deleted | `git grep -n audit-docs` finds no caller and no document. |
 | `tier.ts` (in loki-ts/src/util) | 61 | deleted | `git grep -n "util/tier"` finds no importer. |
 | `OPEN-CORE-BOUNDARY.md` (in docs) | 59 | deleted | It described the allow-all seam in `tier.ts` and `loki_tier_gate`, both deleted. |
-| `dashboard/registry.py` | 880 | kept | `loki stop`, `loki projects` and `loki docker` write `~/.loki/dashboard/projects.json` through it, the Hub reads that file, and no TypeScript writer exists. |
-| `dashboard/audit.py` | 456 | kept | Nothing imports it; `docs/audit-logging.md` tells people to run it on old audit logs, and it is not a `loki` command that could name a replacement. |
+| `registry.py` (in dashboard) | 880 | kept | `loki stop`, `loki projects` and `loki docker` write `~/.loki/dashboard/projects.json` through it, the Hub reads that file, and no TypeScript writer exists. |
+| `audit.py` (in dashboard) | 456 | kept | Nothing imports it; `docs/audit-logging.md` tells people to run it on old audit logs, and it is not a `loki` command that could name a replacement. |
 | `api_releases.py` (in dashboard) | 242 | deleted | Only `loki proof releases` imported it; that command now exits 2 and names `git tag --sort=-v:refname`. |
 | `rigour_integration.py` (in dashboard) | 341 | deleted | Only `loki audit scan` imported it; that command now exits 2 and names `loki verify`. |
 | `migration_engine.py` (in dashboard) | 1,265 | deleted | `loki migrate` was removed; `git grep -n migration_engine -- autonomy bin loki-ts/src` finds no caller. |
@@ -126,3 +126,14 @@ Files nobody calls:
 | `cost-attribute.py` (in tools) | 394 | deleted | `git grep -n cost-attribute` finds no line that runs it. |
 | `run-replay.py` (in tools) | 412 | deleted | `git grep -n run-replay` finds no line that runs it. |
 | `loki_get_doc_coverage` (MCP tool, in tools_project.ts) | 16 | deleted | Its manifest has no writer since `loki docs` was removed. |
+
+## cedar
+
+Rows of this release. Where a row here and an older row name the same file, this one is the newer.
+
+| File | Lines | Action | Reason |
+|---|---|---|---|
+| `outcome-router.py` (in tools) | 80 | deleted | `git grep -n outcome-router` finds only the file, CHANGELOG.md and a report name in `tools/outcome-canary.py`, no import. |
+| `registry.py` (in dashboard) | 880 | moved | Now `autonomy/lib/project_registry.py`, same content; `loki stop`, `loki projects` and `loki docker` import it from there. |
+| `audit.py` (in dashboard) | 456 | moved | Now `autonomy/lib/audit_verify.py`; it still only checks audit logs older installs wrote. Its `__init__.py` (14) and the folder are deleted. |
+| `autonomy/trigger-server.py` | 3,660 | kept | The Hub has `/v1/jobs/:id/fire` for a webhook job and no route named linear, jira, teams or pagerduty; the chart's receiver starts this server for the GitHub issue webhook, PagerDuty, Linear, Jira, Teams, and the old `/sentry` and `/slack` doors `docs/sentry-intake.md` names. |

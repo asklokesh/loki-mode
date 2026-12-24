@@ -128,7 +128,7 @@ function getReport(type, opts) {
  * CLI shim so a non-Node surface (e.g. the Python dashboard) can fetch a
  * compliance report for a given project directory as JSON on stdout.
  *
- * This mirrors the inverse of dashboard/audit.py's `_unified_cli()`
+ * This mirrors the inverse of autonomy/lib/audit_verify.py's `_unified_cli()`
  * (which lets the Node-side unified verifier read the Python chain).
  *
  * Invoked as:
