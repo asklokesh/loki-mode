@@ -174,7 +174,7 @@ await leg("G8 no percent, no sample text, no score and no estimate; a question i
 // ---- what the real routes send: a goal's record on disk, read by the real `loki status`, sent by the real route, drawn by the page ----
 const ROUTES = join(CP, "src/server/routes/programs.ts");
 await leg("G18 a part says where it runs, a part that waits is listed, and each repository says whose turn it is to merge", () => {
-  const say = "No runner that holds acme/api has reported to this Hub. Start one there with loki queue work.";
+  const say = "No live runner has worked on acme/api yet. If none holds it, start one there with loki queue work.";
   const out = goal("g1", { parts: [done("p1", "Store each team's own settings"), part("p3", "Show who joined and when", "running", { where: { say, waits: true, no_runner: true } })] });
   const page = one(out); has(words(block(page, "Parts")), say); has(words(block(page, "Waiting on you")), `Part Show who joined and when: ${say}`); // the phone summary draws only in a browser
   const url = (n: number): string => `https://github.com/acme/r/pull/${n}`, repos = [{ name: ".", parts_done: 1, parts: 1, pull_request: url(1), draft: false }, { name: "acme/api", parts_done: 1, parts: 1, pull_request: url(2), draft: false }];
@@ -182,6 +182,10 @@ await leg("G18 a part says where it runs, a part that waits is listed, and each 
   const turns = (first: string): string => words(block(one(two, { prs: { checking: false, states: { [url(1)]: { state: first }, [url(2)]: { state: "open" } } } }), "Repositories of this goal"));
   has(turns("open"), "Merge this one now."); has(turns("open"), "Merge after web (this folder)."); has(turns("merged"), "Merged."); has(turns("merged"), "Merge this one now."); hasNot(turns("merged"), "Merge after");
   hasNot(words(one(two)), "Merge this one now.");
+  // red when: a finished goal waits for a repository that opened no pull request
+  const bare = goal("g3", { state: "finished", repos: [{ ...repos[0]!, pull_request: null }, repos[1]!], merge_order: [".", "acme/api"] });
+  const last = words(block(one(bare, { prs: { checking: false, states: { [url(2)]: { state: "open" } } } }), "Repositories of this goal"));
+  has(last, "Merge this one now."); hasNot(last, "Merge after");
 });
 await leg("G19 where a part runs is read from the queue's own row and the runners the Hub knows, held to the caller's organisation", async () => {
   // Red when partWheres skips the runner list (a), reads a held item as waiting for a runner (c), or drops its organisation filter (d).
@@ -189,13 +193,17 @@ await leg("G19 where a part runs is read from the queue's own row and the runner
   const { db, sqlite } = (await import(join(CP, "src/db/migrate.ts"))).openDb(":memory:"), at = new Date().toISOString();
   const put = (id: string, repo: string, held: string | null): void => void sqlite.query("insert into queue_items (id, kind, repo, ref, request, state, created_at, updated_at, org_id, held_reason) values (?, 'start', ?, ?, '{}', 'queued', ?, ?, 'acme', ?)").run(id, repo, `${repo}#1`, at, at, held);
   put("q1", "acme/api", null); put("q2", "acme/web", null); put("q3", "acme/api", "Over the budget.");
+  // red when: partWheres counts a computer that only ran acme/web by hand (kind cli) as a runner that takes queued work
+  sqlite.query("insert into runners (org_id, id, name, kind, first_seen, last_heard_at) values ('acme', 'c1', 'laptop', 'cli', ?, ?)").run(at, at);
+  db.insert((await import(join(CP, "src/db/schema.ts"))).runs).values({ sourceId: "0000000000000002", runId: "r02", orgId: "acme", originRepo: "acme/web", startedAt: at, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 1, tampered: 0 }).run();
+  sqlite.query("insert into runner_runs (org_id, source_id, run_id, runner_id, linked_at) values ('acme', '0000000000000002', 'r02', 'c1', ?)").run(at);
   sqlite.query("insert into runners (org_id, id, name, kind, first_seen, last_heard_at) values ('acme', 'r1.queue', 'build-2', 'queue', ?, ?)").run(at, at);
   db.insert((await import(join(CP, "src/db/schema.ts"))).runs).values({ sourceId: "0000000000000001", runId: "r01", orgId: "acme", originRepo: "acme/api", startedAt: at, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 1, tampered: 0 }).run();
   sqlite.query("insert into runner_runs (org_id, source_id, run_id, runner_id, linked_at) values ('acme', '0000000000000001', 'r01', 'r1.queue', ?)").run(at);
   const g = { remote_hub: "http://127.0.0.1:1" }, look = (item: string): { say: string; waits: boolean; no_runner?: true } => partWheres(db, sqlite, g, [{ state: "running", remote: { item, attempt: 1 } }])[0];
   const same = (got: unknown, want: unknown, what: string): void => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}`); };
   same(look("q1"), { say: "Waits in the queue for a runner that holds acme/api.", waits: false }, "a live runner holds it");
-  same(look("q2"), { say: "No runner that holds acme/web has reported to this Hub. Start one there with loki queue work.", waits: true, no_runner: true }, "no runner holds it");
+  same(look("q2"), { say: "No live runner has worked on acme/web yet. If none holds it, start one there with loki queue work.", waits: true, no_runner: true }, "no runner holds it");
   same(look("q3"), { say: "Waits for you on the Hub: Over the budget.", waits: true }, "held for a person");
   same(actorStore.run({ kind: "token", orgId: "other" } as never, () => look("q3")), { say: "Its item is in the queue of another Hub (127.0.0.1:1).", waits: false }, "another organisation reads nothing of the row");
 });

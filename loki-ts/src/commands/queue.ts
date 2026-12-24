@@ -979,6 +979,8 @@ export async function preparePart(item: { id: string; ref: string; request: Reco
   const ir = await import("./issues_run.ts"), gi = await import("../util/group_integrate.ts"), { partRunEnv } = await import("../plan/driver.ts"), rq = item.request ?? {}, m = PART_REF_RE.exec(item.ref);
   const issue = rq.issue as { title?: unknown; body?: unknown } | undefined, runId = rq.run_id, origin = rq.origin;
   if (!m || !partOriginOk(origin) || typeof runId !== "string" || !/^e10-[A-Za-z0-9-]{1,80}$/.test(runId) || typeof rq.slice !== "string" || typeof issue?.title !== "string" || typeof issue.body !== "string" || typeof rq.provider !== "string") return { fail: "not a part item this worker can run (its ref or request is malformed); not run" };
+  const bc = await import("../e10ext/budget_cap.ts"), limit = bc.parseCapUsd(rq.budget), ownLimit = bc.parseCapUsd(env.LOKI_BUDGET_LIMIT);
+  if (rq.budget !== undefined && limit === null) return { fail: "the part's cost limit cannot be read; not run" };
   const names = gi.attemptNames(m[1]!, m[2]!, Number(m[3])), clone = join(lokiDir, "parts", createHash("sha256").update(origin).digest("hex").slice(0, 16));
   const cred = envCredential(env), github = origin.startsWith(hostUrl("", env)), helper = github ? ["-c", "credential.helper=", "-c", `${cred.key}=${cred.value}`] : [];
   const git = (args: string[], cwd?: string) => Bun.spawnSync(["git", ...(cwd ? ["-C", cwd] : []), ...helper, ...args], { stdout: "pipe", stderr: "pipe", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 15 * 60_000 });
@@ -998,7 +1000,8 @@ export async function preparePart(item: { id: string; ref: string; request: Reco
   let wt: string; try { wt = ir.makeWorktrees(clone, { managed: mb }).create(runId, fetched); } catch (e) { return { fail: `could not make the part's worktree: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}` }; }
   const file = join(mb.record, "parts", `${runId}.json`);
   try { mkdirSync(join(mb.record, "parts"), { recursive: true }); writeFileSync(file, JSON.stringify({ title: issue.title, body: issue.body }, null, 2) + "\n"); } catch (e) { return { fail: `could not write the part's issue file: ${e instanceof Error ? e.message : String(e)}` }; }
-  const partEnv = { ...partRunEnv({ ...idn.env }, { progId: `prog-${m[1]}`, key: m[1]!, provider: rq.provider }), [ir.PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file };
+  // what is left of the goal's cost limit, or this worker's own limit when that is lower
+  const partEnv = { ...partRunEnv(bc.groupEnv({ ...idn.env }, limit === null ? 0 : Math.min(limit, ownLimit ?? limit)), { progId: `prog-${m[1]}`, key: m[1]!, provider: rq.provider }), [ir.PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file };
   return { wt, runId, fetched, slice: rq.slice, logName: `program-${m[1]}-${m[2]}-${m[3]}`, env: partEnv, origin, names, ident: ["-c", `user.name=${idn.name}`, "-c", `user.email=${idn.email}`], record: mb.record, git: mb.git };
 }
 /** Fleet lane 5: whether a part's run is waiting out a provider usage limit right now (its newest event is session.waiting with reason usage_limit), and

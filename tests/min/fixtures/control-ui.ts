@@ -357,6 +357,12 @@ await leg("pr-state: another host is read through the adapter of the checkout's 
     const held = slow.read();
     eq([held.states[hub]?.state, held.checking], ["open", true], "GitHub is read while the other host is still being waited for");
     answer(new Response("", { status: 500 }));
+    // red when: read() leaves out what also() was given, or also() takes an address that is not a GitHub pull request
+    const mine = "https://github.com/o/goal/pull/1";
+    slow.also!([mine, "https://github.com/o/goal/issues/2"]);
+    slow.read();
+    await new Promise((r) => setTimeout(r, 50));
+    eq([slow.read().states[mine]?.state, "https://github.com/o/goal/issues/2" in slow.read().states], ["open", false], "a goal's own pull request is read too");
   } finally {
     globalThis.fetch = realFetch;
     if (key === undefined) delete process.env["LOKI_GITLAB_TOKEN"]; else process.env["LOKI_GITLAB_TOKEN"] = key;

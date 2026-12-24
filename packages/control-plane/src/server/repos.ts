@@ -352,12 +352,12 @@ export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEn
 
 /** What the code host said about the pull requests this Hub holds. read() answers from the cache at once and starts one background pass for those never read or too old
  *  (one pass at a time for GitHub and one for the other hosts, PR_TTL_MS apart, a failed one again after a minute); checking says a pass is on its way. GET /v1/work and GET /v1/pr-state share one reader. */
-export interface PrReader { read: () => { states: Record<string, { state: PrKind; merged_at: string | null; checked_at: string; draft: boolean | null }>; checking: boolean } }
+export interface PrReader { /** Pull requests no run names, a goal's own, read with the rest from now on. */ also?: (urls: string[]) => void; read: () => { states: Record<string, { state: PrKind; merged_at: string | null; checked_at: string; draft: boolean | null }>; checking: boolean } }
 export function prReader(db: Db, gh: GhRunner = defaultGh, now: () => number = Date.now): PrReader {
   const failed = new Map<string, number>();
   let inflight: Promise<void> | null = null, away: Promise<void> | null = null, observing: Promise<void> | null = null, lastObserve = 0;
-  const cursor = { after: "" };
-  return { read: () => {
+  const cursor = { after: "" }, more = new Set<string>();
+  return { also: (urls) => { for (const u of urls) if (PR_URL.test(u) && more.size < PR_MAX_URLS) more.add(u); }, read: () => {
     // The pull requests the work list shows: ones never asked about first, then open ones, then the rest, newest first, so a store with more
     // than PR_MAX_URLS pull requests is read in the end and a merged one is not asked about again. One on another host that was never read comes after
     // the open ones: with no key for that host it stays unread, and it must not push the others out of the list.
@@ -366,7 +366,7 @@ export function prReader(db: Db, gh: GhRunner = defaultGh, now: () => number = D
     const listed = db.select({ u: runs.prUrl, folder: sql<string | null>`max(${localRepos.realpath})` }).from(runs).leftJoin(prState, eq(prState.prUrl, runs.prUrl)).leftJoin(localRepos, eq(localRepos.sourceId, runs.sourceId))
       .where(sql`${runs.prUrl} like 'https://github.com/%/pull/%' or (${runs.prUrl} like 'https://%' and ${runs.prUrl} not like 'https://github.com/%' and ${localRepos.realpath} is not null)`)
       .groupBy(runs.prUrl).orderBy(rank, desc(age)).limit(PR_MAX_URLS).all().filter((r) => !r.u!.startsWith("https://github.com/") || PR_URL.test(r.u!));
-    const urls = listed.map((r) => r.u!), folders = new Map(listed.filter((r) => !PR_URL.test(r.u!)).map((r) => [r.u!, r.folder!]));
+    const urls = [...new Set([...listed.map((r) => r.u!), ...more])], folders = new Map(listed.filter((r) => !PR_URL.test(r.u!)).map((r) => [r.u!, r.folder!]));
     const cached = new Map(db.select().from(prState).all().map((r) => [r.prUrl, r]));
     const t = now();
     const want = urls.filter((u) => { const r = cached.get(u); return (!r || prStale(r.state, r.checkedAt, t)) && !(failed.has(u) && t - failed.get(u)! < PR_RETRY_MS); });

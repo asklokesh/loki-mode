@@ -277,7 +277,7 @@ export function partWheres(db: Db, sqlite: RouteCtx["sqlite"], g: Rec, parts: Re
     }
     if (r.state !== "queued") return state === "running" ? say("Came back from its runner. This computer checks and merges it.") : null; // a held part was already checked here
     if (r.heldReason) return say(`Waits for you on the Hub: ${redactSecrets(r.heldReason)}`, true);
-    if (sqlite && r.repo && !listRunners(sqlite, db, { orgId, filter: { repo: r.repo, state: "live" } }).runners.length) return { say: `No runner that holds ${repo} has reported to this Hub. Start one there with loki queue work.`, waits: true, no_runner: true };
+    if (sqlite && r.repo && !listRunners(sqlite, db, { orgId, filter: { repo: r.repo, state: "live", kind: "queue" } }).runners.length) return { say: `No live runner has worked on ${repo} yet. If none holds it, start one there with loki queue work.`, waits: true, no_runner: true };
     return say(`Waits in the queue for a runner that holds ${repo}.`);
   });
 }
@@ -375,6 +375,7 @@ export function registerPrograms(ctx: RouteCtx): void {
     if (a.program?.program_id !== id) return c.json({ error: `Loki shows one goal for each folder, and in ${f.name} that is not this one any more. Its record is kept there in .loki/milestones/${id}.json.`, code: "goal_not_current" }, 404);
     const g = goalOf(f, a.program), parts = Array.isArray(g.parts) ? g.parts as Rec[] : [], by = partRuns(db, parts.flatMap((p) => (typeof p.run_id === "string" ? [p.run_id] : [])), String(g.change_id));
     const where = partWheres(db, ctx.sqlite, g, parts);
+    ctx.prs?.also?.((Array.isArray(g.repos) ? g.repos as Rec[] : []).flatMap((r) => (typeof r.pull_request === "string" ? [r.pull_request] : []))); // no run names these, and the page says whose turn it is from their state
     return c.json({ ...g, read_at: a.read_at, parts: parts.map((p, i) => ({ ...p, where: where[i] ?? null, run: (typeof p.run_id === "string" ? by.get(p.run_id) : undefined) ?? null })) });
   });
 

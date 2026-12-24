@@ -3595,7 +3595,7 @@ const W = (slices, more = {}) => ({ kind: "wave", orders: slices, ...more }), DO
 const localRunner = async () => { throw new Error("a remote program ran a part on the driver's machine"); };
 const vr = async () => ({ verdict: "VERIFIED", reasons: [] });
 const reprove = async (tree, runDir) => { let rows = []; try { rows = JSON.parse(fs.readFileSync(runDir + "/receipt.json", "utf8")).issue_acceptance || []; } catch { return null; } const lines = {}; rows.forEach((r, i) => { lines[String(i + 1)] = { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
-const go = (R, goal, plan, h, more = {}) => { const out = []; return dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, remote: more.remote ?? true,
+const go = (R, goal, plan, h, more = {}) => { const out = []; return dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, remote: more.remote ?? true, ...(more.cap ? { capUsd: more.cap } : {}),
   env: { ...process.env, HOME: D + "/home", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_POLL_SEC: "0.05", LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...(more.env ?? {}) },
   inject: { plan, read: async (o) => ({ lines: plan.goal ?? [o.goal], reading: { source: "goal", job: null, assumptions: [] }, questions: [] }), askPerson: null, runner: localRunner, out: (s) => out.push(s), verifyReceipt: more.vr ?? vr, reprove, runCheck: async () => ({ exitCode: 0 }), ...(h ? { hubFetch: h.fetchImpl } : {}) } }).then((rc) => ({ rc, out: out.join("") })); };
 const rec = (R, goal) => rg.readProgram(R, goal).rec, part = (r, id) => rg.findPart(r, id);
@@ -3765,6 +3765,21 @@ fs.mkdirSync(D + "/wk", { recursive: true });
   const r = await go(R, goal, mkPlan([(o) => { open = o.program.open.join("+"); return { kind: "not_now", cause: "usage_limit", line: "x", resets: null }; }]), h), q = rec(R, goal), a = part(q, "a");
   f.push("RP12 " + [a.state, a.attempt, q.acceptance.filter((l) => !l.part).map((l) => l.id + ":" + l.state).join(), open, /built for other words of L2/.test(r.out), a.pack.sha256 === pack].join(" ")); h.a.close(); }
 
+// RP13 the goal's cost limit holds for parts on runners: the item carries what is left, the worker runs under it, what the run cost is counted once, and with
+// nothing left the next part is not sent. Red when chargeRemote, the budget of the item, the check before a send, or the limit in preparePart is removed
+{ const R = repo("rp13"), goal = "a limit that holds", h = hub(), run = partRunner();
+  const pd = go(R, goal, mkPlan([W([S("a", { lines: ["L1"] }), S("b", { lines: ["L2"] })], { goal_lines: ["a works", "b works"] })]), h, { cap: 0.2 });
+  await until(async () => (await items(h)).some((i) => i.state === "queued")); await work(h, run); await pd; const q = rec(R, goal), all = await items(h);
+  f.push("RP13 " + [all.length, all[0].request.budget, run.calls[0].env.LOKI_BUDGET_LIMIT, part(q, "a").state, part(q, "b").state, q.wanted].join(" ")); h.a.close(); }
+
+// RP14 one goal stays with one Hub: a start from a Hub's page uses that Hub, whatever other Hub this computer names, and a part already sent is never sent to a
+// second Hub. Red when remoteSetup drops LOKI_CONTROL_HUB_URL or the check of where the part was sent
+{ const R = repo("rp14"), goal = "one hub only", h = hub(), env = { LOKI_CONTROL_URL: "http://10.9.9.9:1", LOKI_CONTROL_HUB_URL: "http://127.0.0.1:9" };
+  const p1 = go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] })]), h, { env }); await until(async () => (await items(h)).length === 1 && part(rec(R, goal), "a").remote.item); setWanted(R, goal, "held", "a person looks first"); await p1;
+  const at = rec(R, goal).remote.hub, file = rg.programRecordPath(R, goal), j = JSON.parse(fs.readFileSync(file, "utf8")); j.remote.hub = "https://hub.example.invalid"; fs.writeFileSync(file, JSON.stringify(j));
+  const r = await go(R, goal, mkPlan([]), h, { env });
+  f.push("RP14 " + [at, r.rc, /part a went to the Hub at https:\/\/hub\.example\.invalid/.test(r.out), (await items(h)).length].join(" ")); h.a.close(); }
+
 for (const l of f) console.log(l);
 process.exit(0);
 RPJS
@@ -3793,6 +3808,10 @@ grep -qxF 'RP9 400 200 worker-a:trusted,worker-b:claimed 0 0 done true true 130 
     && ok "remote RP9: a reported runner key is only a claim (a kid that is not its key's is refused); the owner trusts worker A, whose part lands with its key kept on the part; worker B's part is held with the plain reason naming its runner and the program waits; after the owner trusts B the next start lands B's attempt without running it again and the program closes VERIFIED; a revocation or a new key never rewrites what landed" || bad "RP9: $(grep '^RP9 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP10 0 true 1 true 0 true true 0 true 2 true true true true' <<< "$RP" \
     && ok "remote RP10: loki control runners keys lists runner, key id and state; trust and revoke need the reported kid (a wrong kid exits 1, bad usage 2); the held-program line names that command; --hub crosses the router, the registry (experimental) and the supervisor" || bad "RP10: $(grep '^RP10 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP13 1 0.20 0.2 done planned held' <<< "$RP" \
+    && ok "remote RP13: a goal's cost limit holds for parts on runners: the item carries what is left, the worker runs under it, and with nothing left no further part is sent" || bad "RP13: $(grep '^RP13 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+grep -qxF 'RP14 http://127.0.0.1:9 2 true 1' <<< "$RP" \
+    && ok "remote RP14: a start from a Hub's page uses that Hub, and a part already sent is refused on a second Hub instead of being sent twice" || bad "RP14: $(grep '^RP14 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP11 0 true true 1 1 true' <<< "$RP" \
     && ok "remote RP11: a program tip with a secret-like line is not sent and the line names the push by hand; after that push the next start enqueues the same attempt" || bad "RP11: $(grep '^RP11 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 
@@ -4148,6 +4167,10 @@ D="$ROOT/loki-ts/src/plan/driver.ts"
 if grep -qE 'remote parts run only in (the home repository|this checkout)' "$D"; then bad "parts-there: a part of another repository is refused again"; else ok "parts-there: a part of another repository is not refused"; fi
 # red when: runRound joins another repository only without a Hub (&& !hub returns)
 if grep -qF 'if (x.repo && x.repo !== ".") { const cx = await ctxOf(x.repo);' "$D"; then ok "parts-there: the part's repository is joined with a Hub too"; else bad "parts-there: the part's repository is not joined with a Hub"; fi
+# red when: the origin of another repository is read again before each part (places is not asked first)
+if grep -qF 'places.get(c.name) ?? await remotePlace(c.dir)' "$D"; then ok "parts-there: the origin of the part's repository is read once"; else bad "parts-there: the origin of the part's repository is read again for each part"; fi
+# red when: writing the links marks a pull request ready, or rewrites one this call did not push
+if grep -qF 'pinnedOrigin: pub.origin, keepDraft: true });' "$D" && [ "$(grep -cF 'if (pub.ok) linked.push(' "$D")" = 2 ]; then ok "parts-there: writing the links changes no draft state and only pull requests just pushed"; else bad "parts-there: writing the links can change more than the text"; fi
 # red when: settle measures a remote part in the home checkout (o.repoDir returns)
 if grep -qF 'g(wt ?? c.dir, ["diff"' "$D"; then ok "parts-there: a remote part is measured in its own checkout"; else bad "parts-there: a remote part is measured elsewhere"; fi
 # red when: the item is sent with the home repository's name (rm.repo returns)

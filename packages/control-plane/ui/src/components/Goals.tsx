@@ -312,7 +312,7 @@ function Repositories({ g, prs }: { g: Goal; prs: PrStates | null }) {
     const at = order.indexOf(r.name), now = stateOfPr(r);
     if (at < 0 || !r.pull_request || !prs) return null;
     if (now === "merged") return "Merged.";
-    const before = order.slice(0, at).reverse().find((n) => { const x = g.repos!.find((q) => q.name === n); return x !== undefined && stateOfPr(x) !== "merged"; });
+    const before = order.slice(0, at).reverse().find((n) => { const x = g.repos!.find((q) => q.name === n); return x !== undefined && (x.pull_request ? stateOfPr(x) !== "merged" : g.state !== "finished"); }); // a finished goal has nothing to merge where it opened no pull request
     if (now === "closed") return null;
     if (before !== undefined) return `Merge after ${repoWords(g, before)}.`;
     if (now !== "open") return null;
