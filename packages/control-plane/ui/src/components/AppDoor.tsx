@@ -68,7 +68,7 @@ export const Told = ({ said }: { said: { t: string; bad: boolean } | null }) => 
 
 /** One put button: press reads the plan, the yes sends its digest. Production also asks for the word. A yes that could not work is not offered: the plan says what is
  *  missing, with the button for that step when a person can take it here. */
-function Put({ repo, target, a, onDone, environment = ENV_OF[a.id] ?? "staging" }: { repo: string; target: string; a: NeedAction; onDone: () => void; environment?: string }) {
+function Put({ repo, target, a, onDone, environment = (typeof a.body?.["environment"] === "string" ? a.body["environment"] : ENV_OF[a.id]) ?? "staging" }: { repo: string; target: string; a: NeedAction; onDone: () => void; environment?: string }) {
   const [plan, setPlan] = useState<ShipPlanAnswer | null>(null), [typed, setTyped] = useState(""), [again, setAgain] = useState(false);
   const read = useAct(), send = useAct(onDone), phone = usePhone();
   const look = (): void => void read.act(async () => { setPlan(await planDeploy(repo, target, environment)); setTyped(""); return ""; });

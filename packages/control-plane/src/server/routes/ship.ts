@@ -107,11 +107,9 @@ export function environmentsIn(dir: string): (target: string) => readonly Enviro
   try { targets = productionPolicy(dir).targets; } catch { /* no policy that can be read */ }
   return (target) => targets.find((x) => x.name === target)?.environments ?? null;
 }
-/** Whether a target of one repository runs on this computer. A policy that cannot be read names none. */
-function localIn(dir: string): (target: string) => boolean {
-  let targets: ReturnType<typeof productionPolicy>["targets"] = [];
-  try { targets = productionPolicy(dir).targets; } catch { /* no policy that can be read */ }
-  return (target) => targets.some((x) => x.name === target && x.provider === "local");
+/** The targets of one repository that run on this computer. A policy that cannot be read names none. */
+function localIn(dir: string): string[] {
+  try { return productionPolicy(dir).targets.filter((x) => x.provider === "local").map((x) => x.name); } catch { return []; }
 }
 /** The kind of app a folder holds when its policy file names no target; null when it holds none, has one, or cannot be read. */
 function noPlaceKind(dir: string): string | null {
@@ -193,12 +191,12 @@ const viewOf = (rows: PlanRow[]): PlanView[] => {
 const THIS_MACHINE = "The person who runs this Hub does this from their own machine.";
 const PLACE: Record<string, string> = { preview: "preview", staging: "staging", production: "live" };
 /** The address to open and the moves the record says can be asked, for each target of the standings. backTo: the build a rollback there goes back to, null for none. */
-export function doorsOf(repo: string, standing: ReturnType<typeof standings>, may: boolean, backTo: (target: string, environment: Environment) => string | null, o: { environmentsOf?: (target: string) => readonly Environment[] | null; head?: string | null; /** delivery is on: the one batch card asks, so no button puts a build forward here */ delivers?: boolean; /** a target that runs on the Hub's computer */ local?: (target: string) => boolean } = {}): AppDoor[] {
+export function doorsOf(repo: string, standing: ReturnType<typeof standings>, may: boolean, backTo: (target: string, environment: Environment) => string | null, o: { environmentsOf?: (target: string) => readonly Environment[] | null; head?: string | null; /** delivery is on: the one batch card asks, so no button puts a build forward here */ delivers?: boolean; /** the targets that run on the Hub's computer: one has its door before its first build, or nothing could be put there */ local?: readonly string[] } = {}): AppDoor[] {
   const environmentsOf = o.environmentsOf ?? (() => null), head = o.head ?? null;
   /** "Put it live" is never offered where that very build is live already */
   const liveAtHead = (s: Standing | undefined): boolean => !!head && s?.state === "live" && !!s.commit && (s.commit === head || head.startsWith(s.commit));
   const instead = may ? null : THIS_MACHINE;
-  return [...new Set(standing.map((x) => x.target))].map((target): AppDoor => {
+  return [...new Set([...standing.map((x) => x.target), ...(o.local ?? [])])].map((target): AppDoor => {
     const at = (e: string) => standing.find((x) => x.target === target && x.environment === e);
     // an address on the Hub's computer is a link only for a viewer who may act here: to anyone else it would be their own computer
     const opens = (url: string): boolean => /^https:\/\//i.test(url) || (may && /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}(\/|$)/i.test(url));
@@ -208,7 +206,7 @@ export function doorsOf(repo: string, standing: ReturnType<typeof standings>, ma
     // a place the target does not have is not offered: its plan would be empty and say nothing
     const has = (e: Environment): boolean => environmentsOf(target)?.includes(e) ?? true;
     // a place on this computer whose one environment is preview: the same move, asked for preview
-    if (!o.delivers && o.local?.(target) && !has("staging") && has("preview") && at("preview")?.state !== "held" && !liveAtHead(at("preview"))) actions.push(post("put_staging", "Start it on this computer", "/v1/ship/to", "preview", [], null));
+    if (!o.delivers && o.local?.includes(target) && !has("staging") && has("preview") && at("preview")?.state !== "held" && !liveAtHead(at("preview"))) actions.push(post("put_staging", "Start it on this computer", "/v1/ship/to", "preview", [], null));
     if (!o.delivers && has("staging") && at("staging")?.state !== "held" && !liveAtHead(at("staging"))) actions.push(post("put_staging", "Put it in staging", "/v1/ship/to", "staging", [], null));
     if (!o.delivers && has("production") && at("staging")?.state === "live" && at("production")?.state !== "held" && !liveAtHead(at("production"))) actions.push(post("put_live", "Put it live", "/v1/ship/to", "production", [{ name: "confirm", label: "Type production to confirm", required: true }], null));
     // one button for each place that has an earlier build to go back to, each saying which place it is about
@@ -696,11 +694,12 @@ export function mount(ctx: RouteCtx): void {
       const programs = changes.map((l) => ({ ...l, goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key)), who: whoOf(l), took_s: tookOf(lines, l), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
       const here = standings(lines);
       const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir), delivers: deliverState(dir).on, local: localIn(dir) });
-      return { repo: key, environments: here, matrix: matrixOf(lines, here, door, envsOf), door, history: all.filter((l) => l.kind !== "program").map((l) => ({ ...l, who: whoOf(l), took_s: tookOf(lines, l) })), programs };
+      // a repository with no code host is known by a hash, so a person is told the name of its folder
+      return { repo: key, ...(key.startsWith("local/") ? { name: basename(dir) } : {}), environments: here, matrix: matrixOf(lines, here, door, envsOf), door, history: all.filter((l) => l.kind !== "program").map((l) => ({ ...l, who: whoOf(l), took_s: tookOf(lines, l) })), programs };
     });
     // can_decide: this viewer may accept, roll back and move a change here, by the one rule every button of the Hub goes by (work.ts ownerHere)
-    const no_place = theirs.flatMap(({ key, dir }) => { const kind = noPlaceKind(dir); return kind ? [{ repo: key, kind }] : []; });
-    return c.json({ repos: repos.filter((r) => r.history.length + r.programs.length > 0), no_place, can_decide: ownerHere(ctx, c), reading: { at_machine: at, say: at ? null : "Read from another machine: this is what the Hub's own machine recorded, and acts that need that machine are not offered here." } });
+    const no_place = theirs.flatMap(({ key, dir }) => { const kind = noPlaceKind(dir); return kind ? [{ repo: key, ...(key.startsWith("local/") ? { name: basename(dir) } : {}), kind }] : []; });
+    return c.json({ repos: repos.filter((r) => r.history.length + r.programs.length + r.door.length > 0), no_place, can_decide: ownerHere(ctx, c), reading: { at_machine: at, say: at ? null : "Read from another machine: this is what the Hub's own machine recorded, and acts that need that machine are not offered here." } });
   });
   ctx.act.get("/v1/ship/plan", async (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);

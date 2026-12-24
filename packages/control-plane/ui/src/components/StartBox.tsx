@@ -117,7 +117,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const triesCost = several ? `Up to ${tries} tries, so up to ${tries} times the cost of one, plus a short review when two tie. ${dollarText(budget) ? "The cost you set holds for all tries together." : "No cost limit is set."}` : null;
   const options = () => ({ ...choiceOptions(choice), ...(dollarText(budget) ? { budget: dollarText(budget) } : {}), ...(goal ? { program: true, ...(onRunners ? { hub: true } : {}) } : split ? { split: true } : {}), ...(several ? { tries: Number(tries) } : {}) });
   const body = () => ({ target: read.target, ...(repoValue ? { repo: repoValue } : {}), ...(newApp ? { new_app: appName, ...(makeRepo ? { make_repo: true } : {}) } : {}), ...options() });
-  const noted = (r: StartAck, kind: Started["kind"]): void => { setWaits(r.waits ?? (r as StartAck & { repo_say?: string | null }).repo_say ?? null); noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo })); };
+  const noted = (r: StartAck, kind: Started["kind"]): void => { setWaits(r.waits ?? r.repo_say ?? null); noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo })); };
   const kindOf = (): Started["kind"] => (goal ? "goal" : asIssue ? "issue" : newApp ? "app" : "idea");
   const fail = (e: unknown): void => setErr(plainRefusal((e as Error).message));
 

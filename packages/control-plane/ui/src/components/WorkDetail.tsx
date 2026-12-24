@@ -16,7 +16,7 @@ import { useStarted } from "../lib/started";
 import { Steer } from "./Steer";
 import { Safety } from "./Safety";
 import { PartOfGoal, useFrame } from "./Shell";
-import { DeliveryCard, GitHubCard, PreviewCard, type PublishAction } from "./GitHubCard";
+import { AppHome, DeliveryCard, GitHubCard, PreviewCard, type PublishAction } from "./GitHubCard";
 import { PausedPlaces } from "./PausedPlaces";
 import { RunCost } from "./RunCost";
 import { RepoDoor } from "./AppDoor";
@@ -484,7 +484,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       {!running ? <PreviewCard previews={previews} /> : null}
       {!running && r.ended_at && r.origin_repo && !edited && !distrusted && !deliveryPending ? <RepoDoor repo={r.origin_repo} quiet notThis openOnly={!!takenBack} noBack={r.pr_state?.state !== "merged"} /> : null}
       {!running && !edited && !distrusted && !app ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
-      {!running && app ? <p className="lk-f2">This is {app.name}, an app that lives {app.folder ? "in a folder on the machine that runs this Hub" : "on the machine that runs this Hub"}. Its proof is in Record.</p> : null}
+      {!running && app ? <AppHome app={app} source={r.source_id} run={r.run_id} recordHref={to("proof")} /> : null}
     </>
   );
   // Paths come from the change, so they are shown as text only.
@@ -574,6 +574,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     <>
       <Section title="Steps"><StageLine steps={steps} />{skippedSay(folded) ? <p className="lk-f2 lk-sm">{skippedSay(folded)}</p> : null}</Section>
       {stoppable ? <Section title="Tell it something"><Steer source={r.source_id} run={r.run_id} events={events} /></Section> : null}
+      {!running ? <Steer source={r.source_id} run={r.run_id} events={events} /> : null}
       <Section title="Log">{events ? <LogView groups={logGroups} running={running} name="Log of this run" /> : <Loading what="Reading the log" rows={3} />}{eventsCut ? <p className="lk-f2 lk-sm">This run has more events than the page reads, so the oldest lines are not shown.</p> : null}</Section>
       {stages.length > 0 || running ? <Section title="Where the time went"><TraceTimeline source={r.source_id} run={r.run_id} tick={r.last_seq} /></Section> : null}
       {work ? <ChatThread workId={work.id} /> : null}

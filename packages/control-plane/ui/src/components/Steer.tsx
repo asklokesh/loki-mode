@@ -5,13 +5,11 @@
 import { Button, TextArea } from "./Controls";
 import { Note } from "./Status";
 import { useEffect, useState } from "react";
-import { getSteer, notServed, postSteer, sendJson, steerLength, stopAfterStep, STEER_MAX, type SteerFeedItem, type SteerState } from "../api";
+import { getSteer, notServed, postSteer, sendJson, steerLength, stopAfterStep, STEER_MAX, type SteerState } from "../api";
 import { clock, type RunEvent } from "../lib/detail";
 
 const LATE = "The run is past the point where it reads a direction. Write it anyway: Loki keeps it and offers it as the next change when this run ends.";
 const KEPT = "Kept. It is offered here when this run ends.";
-type Kept = SteerFeedItem & { can_start?: boolean; work?: string | null };
-type State = SteerState & { can_keep?: boolean };
 const REMARK = new Set(["kept", "started", "dropped"]);
 const pressRemark = (source: string, run: string, id: string, what: "start" | "drop"): Promise<{ say?: string }> => sendJson("POST", `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/steer/${encodeURIComponent(id)}/${what}`, {});
 
@@ -24,7 +22,7 @@ export const whyNotSentence = (why: string | null): string =>
     : "The run cannot take a direction now.";
 
 export interface SteerViewProps {
-  st: State; text: string; busy: boolean; msg: { t: string; bad: boolean } | null;
+  st: SteerState; text: string; busy: boolean; msg: { t: string; bad: boolean } | null;
   onText: (t: string) => void; onSend: () => void; onStopAfterStep: () => void;
   onStart?: (id: string) => void; onDrop?: (id: string) => void;
 }
@@ -33,7 +31,7 @@ export interface SteerViewProps {
 export function SteerView({ st, text, busy, msg, onText, onSend, onStopAfterStep, onStart, onDrop }: SteerViewProps) {
   // an ended run draws only what was kept for it, and nothing when there is none
   if (st.why_not === "run_not_running") {
-    const kept = st.feed.filter((f): f is Kept => REMARK.has(f.status));
+    const kept = st.feed.filter((f) => REMARK.has(f.status));
     if (!kept.length) return null;
     return (
       <div className="lk-sect">
@@ -88,7 +86,7 @@ export function SteerView({ st, text, busy, msg, onText, onSend, onStopAfterStep
 }
 
 export function Steer({ source, run, events }: { source: string; run: string; events: RunEvent[] | null }) {
-  const [st, setSt] = useState<State | null>(null);
+  const [st, setSt] = useState<SteerState | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);

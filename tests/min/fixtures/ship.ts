@@ -1954,6 +1954,8 @@ await leg("P2 the Hub sets up a place only for the owner and a yes to the lines 
   const targets = await import(src("ship/targets.ts"));
   eq((await post({ repo: key, start: "node server.js", port: 4300, shown: targets.firstPlace(dir, { start: "node server.js", port: 4300 }).sha256 }))[0], 200, "set up");
   eq(await listed(), false, "not listed with a place");
+  const row = ((await (await hub.app.request("/v1/ship/history")).json()) as any).repos.find((x: any) => x.repo === key);
+  eq(row?.door.map((d: any) => [d.target, d.actions.map((a: any) => `${a.id}@${a.body.environment}`)]), [["this-computer", ["put_staging@preview"]]], "a place with no build yet has the press that starts the app");
   const stand = [{ target: "this-computer", environment: "preview", commit: "a".repeat(40), state: "live", url: "http://127.0.0.1:4300" }] as any;
   const door = (may: boolean) => doorsOf("r", stand, may, () => null)[0]!.open?.url ?? null;
   eq([door(true), door(false)], ["http://127.0.0.1:4300", null], "this computer");

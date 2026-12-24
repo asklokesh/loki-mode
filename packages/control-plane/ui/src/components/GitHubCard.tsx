@@ -147,7 +147,7 @@ export function AppHome({ app, source, run, recordHref }: { app: { name: string 
       {state && !state.has && state.why_not ? <p className="lk-note">{state.why_not}</p> : null}
       {state?.has ? <p className="lk-note">{url ? <a className="lk-link lk-long" href={url} target="_blank" rel="noopener noreferrer">{url}</a> : state.url}. The next change is built as a pull request you can merge.</p> : null}
       {said?.t ? <p className={said.bad ? "lk-note lk-bad" : "lk-note"} role="status">{said.t}</p> : null}
-      <p className="lk-note"><a className="lk-link" href={withQuery("#deploys", { q: app.name })}>Open it on this computer</a></p>
+      <p className="lk-note"><a className="lk-link" href={withQuery("#deploys", { repo: app.name })}>Open it on this computer</a></p>
       <p className="lk-note">To change it, press New work and choose {app.name} under Where.</p>
     </div>
   );

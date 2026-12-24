@@ -3,7 +3,7 @@
 // GET /v1/ship/history, which reads the signed ship record (loki-ts/src/ship/ledger.ts). A held build is accepted or taken back from its place, by the person the Hub
 // belongs to, through the same command the terminal runs (lib/ship.ts); anyone else reads who decides and the command. How delivered work stood is on Montrics.
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { getShipHistory, HttpError, sendJson, type DeployChecks, type ShipEnvironment, type ShipLine, type ShipRepo, type Standing } from "../api";
+import { getShipHistory, HttpError, sendJson, type DeployChecks, type NoPlace, type ShipEnvironment, type ShipLine, type ShipRepo, type Standing } from "../api";
 import { useAct } from "../lib/data";
 import { ago, day, safeHttpsHref } from "../lib/model";
 import { hubGet } from "../lib/pages";
@@ -167,16 +167,21 @@ function appsOf(repos: readonly ShipRepo[]): App[] {
   });
 }
 const repoName = (r: string): string => r.replace(/^github\.com\//, "");
+/** The name a person knows a repository by: the server names the folder of one that has no code host. */
+const nameOf = (r: { repo: string; name?: string }): string => r.name ?? repoName(r.repo);
+/** A link names a repository in full, without its host, or by its folder (the page of a new app does). */
+const isNamed = (r: { repo: string; name?: string }, by: string): boolean => r.name === by || repoName(r.repo) === repoName(by) || r.repo.endsWith(`/${by}`);
 const rank: Record<Mark, number> = { Failed: 0, Held: 1, Moving: 2, "Taken back": 3, Live: 4, Never: 5 };
 
 /** The acts a cell's menu offers: only what can be done next here. Each opens the app's panel at the place, where the plan and the yes are. */
 function cellMenu(a: App, env: ShipEnvironment, c: Cell, canDecide: boolean, open: (at: ShipEnvironment) => void): MenuItem[] {
-  const acts = new Set((a.repo.door ?? []).find((d) => d.target === a.name)?.actions.filter((x) => !x.instead).map((x) => x.id));
+  const acts = new Set((a.repo.door ?? []).find((d) => d.target === a.name)?.actions.filter((x) => !x.instead).map((x) => (x.id === "put_staging" ? `${x.id}@${String(x.body?.["environment"])}` : x.id)));
   const url = appHref(c.url), items: MenuItem[] = [];
   if (url) items.push({ label: "Open the app", icon: "ext", href: url });
   if (c.mark === "Held" && canDecide) items.push({ label: "Accept this build", icon: "check", onSelect: () => open(env) });
   if (c.mark !== "Live" && c.mark !== "Held" && c.mark !== "Moving") {
-    if (env === "staging" && acts.has("put_staging")) items.push({ label: "Put live in staging", icon: "ship", onSelect: () => open(env) });
+    if (env === "preview" && acts.has("put_staging@preview")) items.push({ label: "Start it on this computer", icon: "ship", onSelect: () => open(env) });
+    if (env === "staging" && acts.has("put_staging@staging")) items.push({ label: "Put live in staging", icon: "ship", onSelect: () => open(env) });
     if (env === "production" && acts.has("put_live")) items.push({ label: "Put live in production", icon: "ship", onSelect: () => open(env) });
   }
   items.push({ label: "See its record", icon: "list", onSelect: () => open(env) });
@@ -228,7 +233,7 @@ function AppPanel({ a, at, canDecide, onDecided, onClose }: { a: App; at: ShipEn
   return (
     <SidePanel held title={a.name} onClose={onClose} label={`${a.name}: what is live`}>
       <div className="lk-pad">
-        <p className="lk-f3 lk-sm">{repoName(a.repo.repo)}</p>
+        <p className="lk-f3 lk-sm">{nameOf(a.repo)}</p>
         {order.map((e, i) => <Place key={e} a={a} env={e} canDecide={canDecide} onDecided={onDecided} first={i === 0} />)}
         {door ? <section className="lk-sect" aria-label="Moves"><h2>Put it somewhere, or take back</h2>{canDecide ? <DoorActions repo={a.repo.repo} door={door} onDone={onDecided} /> : <p className="lk-f2">The person who runs this Hub makes these moves.</p>}</section> : null}
         {door ? <section className="lk-sect" aria-label="Look after this app"><h2>Look after this app</h2><LookAfter target={a.name} repo={a.repo.repo} /></section> : null}
@@ -250,7 +255,6 @@ function pastOf(repos: readonly ShipRepo[]): Past[] {
 /* ---------- the page ---------- */
 type SortKey = "when" | "app" | "result";
 /* ---------- a first place on this computer ---------- */
-export interface NoPlace { repo: string; kind: string }
 interface Proposal { target: string; environment: string; start: string; start_from: string; port: number; lines: string; sha256: string }
 interface PlaceAnswer { has?: boolean; can?: boolean; why_not?: string | null; proposal?: Proposal | null }
 
@@ -279,12 +283,12 @@ export function PlacePanel({ repo, start, port, lines, found, fixed, busy, ready
 }
 
 /** One first place: the press reads the proposal, the yes sends the hash of the lines shown, and lines that changed meanwhile are read again. */
-export function SetUpPlace({ repo, onDone }: { repo: string; onDone: (say: string) => void }) {
+export function SetUpPlace({ repo, name = repoName(repo), onDone }: { repo: string; name?: string; onDone: (say: string) => void }) {
   const [p, setP] = useState<Proposal | null>(null), [start, setStart] = useState(""), [port, setPort] = useState(""), [made, setMade] = useState<{ lines: string; sha256: string } | null>(null);
   const read = useAct(), send = useAct(), phone = usePhone(), fixed = !globalThis.crypto?.subtle;
   const fill = async (): Promise<void> => {
     const a = await hubGet<PlaceAnswer>(`/v1/ship/place?repo=${encodeURIComponent(repo)}`);
-    if (a.has) return onDone(`${repoName(repo)} has a place already.`);
+    if (a.has) return onDone(`${name} has a place already.`);
     if (!a.can || !a.proposal) throw new Error(a.why_not ?? "A place cannot be set up for this app from here.");
     setP(a.proposal); setStart(a.proposal.start); setPort(String(a.proposal.port)); setMade(a.proposal);
   };
@@ -315,7 +319,7 @@ export function SetUpPlace({ repo, onDone }: { repo: string; onDone: (say: strin
   return (
     <div data-testid="set-up-place">
       <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} busy={read.busy} aria-expanded={!!p} onClick={() => (p ? setP(null) : void read.act(async () => { await fill(); return ""; }))}>Set up a place on this computer</Button></div>
-      {p ? <PlacePanel repo={repo} start={start} port={port} lines={made?.lines ?? (good ? p.lines : "")} found={p.start !== ""} fixed={fixed} busy={send.busy} ready={good && !!made} onStart={setStart} onPort={setPort} onYes={yes} onClose={() => setP(null)} /> : null}
+      {p ? <PlacePanel repo={name} start={start} port={port} lines={made?.lines ?? (good ? p.lines : "")} found={p.start !== ""} fixed={fixed} busy={send.busy} ready={good && !!made} onStart={setStart} onPort={setPort} onYes={yes} onClose={() => setP(null)} /> : null}
       <Told said={read.said?.bad ? read.said : null} />
       <Told said={send.said?.bad ? send.said : null} />
     </div>
@@ -352,8 +356,8 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
       {placed ? <Note tone="ok">{placed}</Note> : null}
       {noPlace.map((n) => (
         <div key={n.repo} className="lk-field">
-          <p>{repoName(n.repo)} has an app and no place to run it.</p>
-          {canDecide ? <SetUpPlace repo={n.repo} onDone={(say) => { setPlaced(say); onDecided(); }} /> : null}
+          <p>{nameOf(n)} has an app and no place to run it.</p>
+          {canDecide ? <SetUpPlace repo={n.repo} name={nameOf(n)} onDone={(say) => { setPlaced(say); onDecided(); }} /> : null}
         </div>
       ))}
     </section>
@@ -369,7 +373,7 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
   ];
 
   const matrixCols: Column<App>[] = [
-    { key: "app", label: "App", cell: (a) => <span className="lk-line"><b className="lk-name lk-fg">{a.name}</b><span className="lk-f3 lk-cut">{repoName(a.repo.repo)}</span></span> },
+    { key: "app", label: "App", cell: (a) => <span className="lk-line"><b className="lk-name lk-fg">{a.name}</b><span className="lk-f3 lk-cut">{nameOf(a.repo)}</span></span> },
     ...ENVS.map<Column<App>>((e) => ({ key: e, label: cap(e), w: 280, cell: (a) => <CellView a={a} env={e} canDecide={canDecide} open={openCell} /> })),
   ];
   const phoneFacts = (a: App): string => ENVS.map((e) => `${cap(e)} ${a.cells[e].mark.toLowerCase()}`).join(", ");
@@ -434,7 +438,7 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
     </>
   );
 }
-const only = (repos: readonly ShipRepo[]): string => (repos.length === 1 ? `, ${repoName(repos[0]!.repo)}` : "");
+const only = (repos: readonly ShipRepo[]): string => (repos.length === 1 ? `, ${nameOf(repos[0]!)}` : "");
 
 export function Deploys() {
   const route = useRoute();
@@ -446,13 +450,13 @@ export function Deploys() {
   useEffect(() => {
     let live = true;
     setErr(null);
-    getShipHistory().then((x) => { if (live) { setRepos(x.repos); setCanDecide(x.can_decide === true); setNoPlace((x as { no_place?: NoPlace[] }).no_place ?? []); } }).catch((e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
+    getShipHistory().then((x) => { if (live) { setRepos(x.repos); setCanDecide(x.can_decide === true); setNoPlace(x.no_place ?? []); } }).catch((e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
     return () => { live = false; };
   }, [again]);
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   // the held count is part of Needs you: the rest of the page reads it again
   const decided = useCallback((): void => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }, []);
   const onOpen = useCallback((id: string | null, at?: ShipEnvironment | null): void => setQuery({ open: id, at: id ? at ?? null : null }), []);
-  return <DeploysView repos={repos && filter ? repos.filter((r) => repoName(r.repo) === repoName(filter)) /* a link names it with the host or without */ : repos} err={err} onRetry={retry} noPlace={filter ? noPlace.filter((n) => repoName(n.repo) === repoName(filter)) : noPlace} canDecide={canDecide} onDecided={decided} after={<Moved repo={filter ? repoName(filter) : undefined} />}
+  return <DeploysView repos={repos && filter ? repos.filter((r) => isNamed(r, filter)) : repos} err={err} onRetry={retry} noPlace={filter ? noPlace.filter((n) => isNamed(n, filter)) : noPlace} canDecide={canDecide} onDecided={decided} after={<Moved repo={filter ? repoName(filter) : undefined} />}
     tab={route.tab === "history" ? "history" : "now"} open={route.query?.["open"] ?? null} at={route.query?.["at"] ?? null} onOpen={onOpen} />;
 }
