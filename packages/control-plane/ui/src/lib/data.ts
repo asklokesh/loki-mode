@@ -33,7 +33,7 @@ export function useData(): Data {
         // no answer, 502 and 503 are the Hub starting again: never a sign-out. 401 is signed out, or ended when a token was held (and stays ended on the next try). 403 is no rights.
         setRestarting(status === 0 || status === 502 || status === 503); setSignedOut(status === 401); setEnded((was) => status === 401 && (held || was)); setForbidden(status === 403);
         setError((e as Error).message);
-        if (status === 401) clearKept(); // signed out or ended: the lists this browser kept go with the sign-in
+        if (status === 401 || status === 403) clearKept(); // signed out, ended or no rights any more: the lists this browser kept go
       }
       finally { busy.current = false; setLoading(false); if (again.current) { again.current = false; reload(); } }
     })();
@@ -61,7 +61,7 @@ export function useStops(tick: unknown): { stops: StopView[]; inForce: boolean; 
   }, []);
   useEffect(() => {
     let alive = true;
-    getStops().then((r) => { if (alive) setStops(r.stops); }, () => { if (alive) setStops([]); }); // an older Hub has no /v1/stop: nothing to show
+    getStops().then((r) => { if (alive) setStops(r.stops); }, (e: unknown) => { if (alive && notServed(e)) setStops([]); }); // an older Hub has no /v1/stop: nothing to show. A read that failed says nothing, so a stop in force stays on screen
     // With tenancy on, only the owner may stop or forget; tenancy off (no whoami route) means this page is the owner's.
     void probeWhoami().then(({ status, body }) => { if (alive) setMayStop(!(status === 200 && (body as { kind?: string } | null)?.kind !== "owner")); });
     return () => { alive = false; };
@@ -330,16 +330,17 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
 /** The Needs you page's reading of GET /v1/needs: loaded again when tick changes or retry is called, a page more on request. An answer is kept unless a newer one is already
  *  drawn or the filter changed: the ticks come faster than a slow answer, and dropping every overtaken one left the page on its loading bars. */
 export function useNeeds(tick: unknown, f: { repo?: string | null; person?: string | null } = {}): { a: NeedsAnswer | null; error: string | null; loading: boolean; retry: () => void; more: () => void } {
-  const [a, setA] = useState<NeedsAnswer | null>(null);
+  const [got, setGot] = useState<{ of: string; a: NeedsAnswer } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [again, setAgain] = useState(0);
   const turn = useRef(0), drawn = useRef(0), of = `${f.repo ?? ""} ${f.person ?? ""}`, asked = useRef(of);
   asked.current = of;
+  const a = got?.of === of ? got.a : null; // the answer to another filter is never shown, or kept, as the answer to this one
   useEffect(() => {
     const my = ++turn.current;
     setLoading(true);
-    getNeeds(null, f).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setA(x); setError(null); } }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); });
+    getNeeds(null, f).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setGot({ of, a: x }); setError(null); } }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); });
   }, [tick, again, f.repo, f.person]); // eslint-disable-line react-hooks/exhaustive-deps -- f is read by its two values
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   const more = (): void => {
@@ -347,7 +348,7 @@ export function useNeeds(tick: unknown, f: { repo?: string | null; person?: stri
     setLoading(true);
     getNeeds(a?.next_cursor ?? null, f).then((x) => {
       const add = (had: Need[], now: Need[]): Need[] => [...had, ...now.filter((i) => !had.some((o) => o.id === i.id))];
-      if (my === turn.current) setA((had) => (had ? { ...x, items: add(had.items, x.items), ...(x.queue ? { queue: add(had.queue ?? [], x.queue) } : {}) } : x));
+      if (my === turn.current) setGot((was) => { const had = was?.of === of ? was.a : null; return { of, a: had ? { ...x, items: add(had.items, x.items), ...(x.queue ? { queue: add(had.queue ?? [], x.queue) } : {}) } : x }; });
     }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false));
   };
   return { a, error, loading, retry, more };

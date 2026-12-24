@@ -68,12 +68,10 @@ export function ContractCard({ c, busy, onStart, onChange, startOff = null, queu
   );
 }
 
-export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow, ids = "sb", fill, frame, chips = false, hint }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void; /** starts the ids in the box: the dialog opens over a page that may hold the same box */ ids?: string; /** words handed over from Talk; nothing starts */ fill?: { text: string } | null; /** the dialog around the box; on a phone the start buttons go to its footer */ frame?: (body: ReactNode, foot?: ReactNode) => ReactNode; /** the short box of Home: a row of chips; the other choices stay in New work */ chips?: boolean; hint?: string }) {
+export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow, ids = "sb", fill, frame, chips = false, hint }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void; /** starts the ids in the box: the dialog opens over a page that may hold the same box */ ids?: string; /** words handed over from Talk or an example, with the repository they are about ("" is a new app); nothing starts */ fill?: { text: string; repo?: string } | null; /** the dialog around the box; on a phone the start buttons go to its footer */ frame?: (body: ReactNode, foot?: ReactNode) => ReactNode; /** the short box of Home: a row of chips; the other choices stay in New work */ chips?: boolean; hint?: string }) {
   const touch = useTouch(), phone = usePhone(), inFoot = !!frame && phone;
   const framed = (body: ReactNode) => (frame ? <>{frame(body)}</> : <>{body}</>);
   const [text, setText] = useState("");
-  useEffect(() => { if (fill) setText(fill.text); }, [fill]);
-  useEffect(() => { if (ids !== "nw") return; const d = takeDraft(); if (d) setText(d); }, [ids]);
   const [where, setWhere] = useState(false);
   const sending = useRef(false); // two presses in one tick start one run
   const [choices, setChoices] = useState<RepoChoice[] | null>(null);
@@ -100,7 +98,24 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const loadChoices = (): Promise<void> => getRepos().then((r) => { const c = startChoices(r, origins); setChoices(c); setPick((p) => p || (choiceFor(c, defaultRepo)?.value ?? "")); })
     .catch((e: unknown) => { setChoices([]); setErr(plainRefusal((e as Error).message)); });
   useEffect(() => { getWorkCaps().then(setCaps).catch(() => setCaps(null)); }, []);
-  useEffect(() => { setPick(""); void loadChoices(); }, [defaultRepo, origins.join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setPick(""); }, [defaultRepo]);
+  useEffect(() => { void loadChoices(); }, [defaultRepo, origins.join("|")]); // eslint-disable-line react-hooks/exhaustive-deps -- a new repository in the list never undoes the choice a person made
+  useEffect(() => {
+    if (!fill) return;
+    setText(fill.text);
+    // before the list is read the folder name stands in; a name the list does not hold is no choice
+    if (fill.repo === undefined) return;
+    const at = choices ? choiceFor(choices, fill.repo)?.value ?? "" : fill.repo.split("/").pop()!;
+    setPick(at);
+    setErr(fill.repo && !at ? `${fill.repo} is not on this machine yet. Choose another place, or these words start a new app.` : null);
+  }, [fill]); // eslint-disable-line react-hooks/exhaustive-deps
+  // after the effect that empties the choice, so what was chosen on Home stays chosen here
+  useEffect(() => {
+    const d = ids === "nw" ? takeDraft() : null;
+    if (!d) return;
+    setText(d.text);
+    setPick(d.pick);
+  }, [ids]);
 
   const list = choices ?? [];
   const chosen = list.find((c) => c.value === pick) ?? null;
@@ -198,7 +213,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         <>
           <div className="lk-chips">
             <Chip label={(asIssue && read.own ? read.choice?.label : chosen?.label) ?? "A new app"} onClick={() => setWhere(!where)} />
-            <Button kind="plain" onClick={() => { keepDraft(text); setText(""); onMore?.(); }}>More options</Button>
+            <Button kind="plain" onClick={() => { keepDraft({ text, pick }); setText(""); onMore?.(); }}>More options</Button>
             <Button kind="main" type="submit" busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : "Start"}</Button>
           </div>
           {where ? <div className="lk-sect">{whereField}</div> : null}

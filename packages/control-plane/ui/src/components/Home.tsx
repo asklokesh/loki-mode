@@ -16,7 +16,12 @@ import { AsOf, Bar, Proof, proofWord, Quiet, StillReading, Time } from "./Status
 import { ListRow, ListRows } from "./Table";
 import { ownerName } from "./VerifySetup";
 
-const TRY = ["Build a small to-do app", "Fix an open issue in one of my repositories", "Explain this repository to me"];
+/** The examples. One about a repository is offered only when there is one, and chooses it: with none chosen, words start a new app. */
+const TRY: readonly { text: string; inRepo: boolean }[] = [
+  { text: "Build a small to-do app", inRepo: false },
+  { text: "Fix an open issue in one of my repositories", inRepo: true },
+  { text: "Explain this repository to me", inRepo: true },
+];
 
 export interface HomeList { rows: WorkItem[] | null; asOf: number | null; error: string | null; onRetry: () => void }
 
@@ -50,7 +55,7 @@ export interface HomeViewProps {
 }
 
 export function HomeView({ needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first = null }: HomeViewProps) {
-  const [fill, setFill] = useState<{ text: string } | null>(null), [fix, setFix] = useState(false);
+  const [fill, setFill] = useState<{ text: string; repo?: string } | null>(null), [fix, setFix] = useState(false);
   const a = needs.a;
   const fresh = canStart && total === 0 && !!a && !needs.stale && !(a.queue ?? a.items).length && !a.odd?.length && !a.changes?.length;
   const again = onCheck ? <Button small kind="plain" onClick={onCheck}>Try again</Button> : null;
@@ -72,8 +77,8 @@ export function HomeView({ needs, running, done, total, canStart, repos, repo = 
         {fresh ? (
           <div className="lk-try">
             <p>Try one:</p>
-            {TRY.map((t) => <button key={t} type="button" onClick={() => setFill({ text: t })}>{t}</button>)}
-            {first?.kind === "issue" ? <button type="button" onClick={() => setFill({ text: first.start.issue ?? first.start.words ?? first.title })}>{first.title}</button> : null}
+            {TRY.filter((t) => !t.inRepo || repos.length > 0).map((t) => <button key={t.text} type="button" onClick={() => setFill({ text: t.text, repo: t.inRepo ? repos[0]! : "" })}>{t.text}</button>)}
+            {first?.kind === "issue" ? <button type="button" onClick={() => setFill({ text: first.start.issue ?? first.start.words ?? first.title, repo: first.start.repo })}>{first.title}</button> : null}
             {first?.kind === "hole" ? <p><a href={href.repo(first.start.repo, "holes")}>{first.title}</a></p> : null}
           </div>
         ) : null}

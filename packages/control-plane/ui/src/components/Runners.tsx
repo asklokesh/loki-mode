@@ -109,8 +109,8 @@ export function StopEverything({ onClose, onDone }: { onClose: () => void; onDon
       try { await postStop("all", reason.trim()); } catch (e) { why = (e as Error).message; throw e; }
       return "Everything is stopped. Nothing starts again until a person lifts it.";
     });
+    hubChanged(); // after a failure too: a late answer may hide a stop that is in force, and then this dialog shows it
     if (!ok) { setRefused(why); return; }
-    hubChanged();
     onDone?.();
     onClose();
   };

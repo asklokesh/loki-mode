@@ -2910,7 +2910,10 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
   const html = readFileSync(join(ui, "../index.html"), "utf8"), root = html.slice(html.indexOf('<div id="root">'), html.indexOf("<script"));
   for (const c of ["lk-side", "lk-new", "lk-ask", "lk-startbox"]) ok0(root.includes(c), `the static frame lacks ${c}`);
   ok0(html.split("<script").length === 2 && html.includes('<script type="module"'), "one script, the module");
-  ok0(/status === 401\) clearKept\(\)/.test(readFileSync(join(ui, "lib/data.ts"), "utf8")), "a 401 leaves the kept lists");
+  const lib = readFileSync(join(ui, "lib/data.ts"), "utf8");
+  ok0(/status === 401 \|\| status === 403\) clearKept\(\)/.test(lib), "a 401 or a 403 leaves the kept lists");
+  // Plant: useNeeds returns the last answer whatever filter it was for; then a list for one person is kept as the whole.
+  ok0(lib.includes("const a = got?.of === of ? got.a : null;") && !/\bsetA\(/.test(lib.slice(lib.indexOf("export function useNeeds"), lib.indexOf("export interface WorkIndexState"))), "the answer to one filter is shown and kept as the answer to another");
 });
 
 // The calm Hub: Home, the frame, a piece of work, the Work list, a repository's About and Settings, each drawn from fixed data. Written with them, not run on the day.
@@ -2935,11 +2938,22 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
   });
   await leg("home: an empty Hub has three lines to try and no empty list; a Hub with work says when nothing needs a person", async () => {
     const { HomeView } = await import(join(ui, "components/Home.tsx"));
-    const view = (total: number): string => draw(HomeView, { needs: { a: none, error: null, loading: false, onRetry: noop, onDone: noop }, running: list(), done: list(), total, canStart: true, repos: [], onStarted: noop, onMore: noop });
-    const fresh = view(0), at = fresh.indexOf('class="lk-try"'), tries = fresh.slice(at, fresh.indexOf("</div>", at));
-    ok0(fresh.includes("Try one:") && (tries.match(/<button/g) ?? []).length === 3 && !fresh.includes("<h2>Needs you"), "an empty Hub");
+    const view = (total: number, repos: string[] = ["acme/api"]): string => draw(HomeView, { needs: { a: none, error: null, loading: false, onRetry: noop, onDone: noop }, running: list(), done: list(), total, canStart: true, repos, onStarted: noop, onMore: noop });
+    const tries = (h: string): number => { const at = h.indexOf('class="lk-try"'); return (h.slice(at, h.indexOf("</div>", at)).match(/<button/g) ?? []).length; };
+    const fresh = view(0);
+    ok0(fresh.includes("Try one:") && tries(fresh) === 3 && !fresh.includes("<h2>Needs you"), "an empty Hub");
+    // words with no repository chosen start a new app, so an example about a repository needs one
+    ok0(tries(view(0, [])) === 1 && !view(0, []).includes("Explain this repository"), "an example about a repository on a Hub that has none");
     const used = view(3);
     ok0(used.includes("Nothing needs you.") && !used.includes("Try one:"), "a Hub with work");
+  });
+  // Plant: keepDraft(text) alone, or setPick("") put back in the effect that reads the list again.
+  await leg("home: the repository chosen goes with the words into New work, and a longer list of repositories never undoes the choice", async () => {
+    const st = await import(join(ui, "lib/started.ts")), box = src("components/StartBox.tsx");
+    st.keepDraft({ text: "Fix the totals", pick: "api" });
+    eq([st.takeDraft(), st.takeDraft()], [{ text: "Fix the totals", pick: "api" }, null], "the draft, read once");
+    ok0(box.includes("keepDraft({ text, pick })") && box.includes("setPick(d.pick)"), "the choice is left behind");
+    ok0(box.includes('useEffect(() => { setPick(""); }, [defaultRepo]);') && !/setPick\(""\); void loadChoices/.test(box), "a new repository in the list empties the choice");
   });
   // Plant: take "live" out of HUB_SET in lib/router.ts.
   await leg("frame: every address of the table opens its place, and every address href gives is one the router knows", async () => {
@@ -3004,6 +3018,10 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
     ok0(!("SETTINGS_GROUPS" in se) && typeof se.SetUpFor === "function", "exports of Settings");
     const page = src("components/Settings.tsx"); ok0(page.includes('id="set-runners"') && page.includes('id="set-access"') && !page.includes("GetStarted"), "the two parts");
     ok0(typeof rv.StopEverything === "function" && typeof data.useStops === "function" && !src("components/Runners.tsx").includes("function StopDialog"), "one dialog");
+    // Plant: setStops([]) on every failed read, or hubChanged after the refusal's return.
+    const lib = src("lib/data.ts"), dialog = src("components/Runners.tsx");
+    ok0(lib.includes("if (alive && notServed(e)) setStops([]);") && !/getStops\(\)[^\n]*\(\) => \{ if \(alive\) setStops\(\[\]\)/.test(lib), "a read that failed says nothing is stopped");
+    ok0(dialog.indexOf("hubChanged(); // after a failure too") > 0 && dialog.indexOf("hubChanged(); // after a failure too") < dialog.indexOf("if (!ok) { setRefused(why); return; }"), "a stop whose answer was lost is not looked for");
     const d = { rows: [], thresholds: null, err: null, missing: false, fleet: null };
     ok0(!draw(rv.RunnersView, { d, origin: null, owner: false }).includes("More runner actions"), "a person who may not stop is offered it");
     ok0(src("components/Deploys.tsx").includes('title: "Live"'), "the title of Live");

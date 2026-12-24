@@ -56,7 +56,8 @@ export function useStarted(): Started | null {
   return useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, now, now);
 }
 
-let draft = "";
-/** Words typed on Home that follow the person into New work: kept in memory, read once. */
-export function keepDraft(text: string): void { draft = text; }
-export function takeDraft(): string { const t = draft; draft = ""; return t; }
+export interface Draft { text: string; /** the repository chosen beside the words; "" is a new app */ pick: string }
+let draft: Draft | null = null;
+/** Words typed on Home, and the repository chosen for them, that follow the person into New work: kept in memory, read once. */
+export function keepDraft(d: Draft): void { draft = d; }
+export function takeDraft(): Draft | null { const d = draft; draft = null; return d; }
