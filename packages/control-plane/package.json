@@ -6,7 +6,7 @@
     "test": "bun test ./test/",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build:ui": "cd ui && bun install --frozen-lockfile && bun run build",
-    "build:server": "bun build src/server/serve.ts --target=bun --external '@sigstore/*' --outfile dist/server.js && bun build src/ask/tools_server.ts --target=bun --external '@sigstore/*' --outfile dist/ask-tools-server.js && bun build src/db/pg_worker.ts --target=bun --external pg-native --external '@sigstore/*' --outfile dist/pg-worker.js",
+    "build:server": "bun build src/server/serve.ts --target=bun --external '@sigstore/*' --outfile dist/server.js && bun build src/ask/tools_server.ts --target=bun --minify-whitespace --external '@sigstore/*' --outfile dist/ask-tools-server.js && bun build src/db/pg_worker.ts --target=bun --external pg-native --external '@sigstore/*' --outfile dist/pg-worker.js",
     "build:all": "bun run build:ui && bun run build:server",
     "db:generate": "drizzle-kit generate --dialect sqlite --schema ./src/db/schema.ts --out ./drizzle"
   },
