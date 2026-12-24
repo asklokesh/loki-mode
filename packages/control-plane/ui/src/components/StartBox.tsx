@@ -82,6 +82,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [waits, setWaits] = useState<string | null>(null); // the Hub said which runner this start waits for
   const [tries, setTries] = useState("1"); // more than one: the same choice again when the first try does not pass every check, and checks choose
   const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts
+  const [onRunners, setOnRunners] = useState(false); // --hub: each part of a long goal runs on a runner
   const [sign, setSign] = useState(""); // for a wide change: the text a repository that needs it contains; empty, Loki works it out
   const [exKind, setExKind] = useState<"commit" | "issue" | "file">("commit"), [exRef, setExRef] = useState(""); // an example of the change done by hand (optional)
   const [wide, setWide] = useState(false); // the third choice: one change, in every repository it applies to (POST /v1/wide)
@@ -113,7 +114,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
 
   const several = tries !== "1" && !goal && !split && !wide;
   const triesCost = several ? `Up to ${tries} tries, so up to ${tries} times the cost of one, plus a short review when two tie. ${dollarText(budget) ? "The cost you set holds for all tries together." : "No cost limit is set."}` : null;
-  const options = () => ({ ...choiceOptions(choice), ...(dollarText(budget) ? { budget: dollarText(budget) } : {}), ...(goal ? { program: true } : split ? { split: true } : {}), ...(several ? { tries: Number(tries) } : {}) });
+  const options = () => ({ ...choiceOptions(choice), ...(dollarText(budget) ? { budget: dollarText(budget) } : {}), ...(goal ? { program: true, ...(onRunners ? { hub: true } : {}) } : split ? { split: true } : {}), ...(several ? { tries: Number(tries) } : {}) });
   const body = () => ({ target: read.target, ...(repoValue ? { repo: repoValue } : {}), ...(newApp ? { new_app: appName } : {}), ...options() });
   const noted = (r: StartAck, kind: Started["kind"]): void => { setWaits(r.waits ?? null); noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo })); };
   const kindOf = (): Started["kind"] => (goal ? "goal" : asIssue ? "issue" : newApp ? "app" : "idea");
@@ -181,9 +182,11 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       <div className="lk-sect">
         {wide ? null : <Field label="Where">{(p) => <Select id={p.id} label="Where" value={pick} disabled={asIssue && read.own} onChange={setPick} options={[{ value: "", label: "A new app" }, ...list.map((c) => ({ value: c.value, label: c.label === c.value ? c.label : `${c.label} (${c.value})` }))]} />}</Field>}
         {newApp && words && !wide ? <TextField label="Folder name" kind="code" value={app ?? appNameFrom(text)} onChange={(e) => setApp(e.target.value.toLowerCase())} aria-label="Folder name of the new app" /> : null}
-        <Checkbox label="Work on it in parts (a long goal)" checked={goal} onChange={(v) => { setGoal(v); if (v) setWide(false); }} />
+        <Checkbox label="Work on it in parts (a long goal)" checked={goal} onChange={(v) => { setGoal(v); if (v) setWide(false); else setOnRunners(false); }} />
         <p className="lk-help" id={`${ids}-goal`}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</p>
-        <Checkbox label="In every repository it applies to" checked={wide} onChange={(v) => { setWide(v); if (v) setGoal(false); }} />
+        {goal ? <Checkbox label="Run the parts on runners" checked={onRunners} onChange={setOnRunners} /> : null}
+        {goal ? <p className="lk-help">Each part goes to this Hub's queue and runs on a runner that holds its repository. This computer still merges, checks and labels every part. With no runner for a repository, the part waits and the goal's page says so.</p> : null}
+        <Checkbox label="In every repository it applies to" checked={wide} onChange={(v) => { setWide(v); if (v) { setGoal(false); setOnRunners(false); } }} />
         <p className="lk-help" id={`${ids}-wide`}>Loki reads the repositories connected to this machine, shows which ones need this change and the lines that say so, and waits for you before anything is built.</p>
         {wide ? <TextField label="Text to look for (optional)" kind="code" help="Empty: Loki works it out from what you wrote." value={sign} onChange={(e) => setSign(e.target.value)} placeholder="For example: oldlog.write(" autoComplete="off" /> : null}
         {wide ? (
