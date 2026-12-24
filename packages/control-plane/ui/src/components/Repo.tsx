@@ -36,6 +36,19 @@ export interface RepoData { work: WorkItem[] | null; workErr: string | null; kno
  *  so a start still in flight on the old one can never fill the new page with the old repository's issues or answer. */
 export const issuesCard = (name: string): ReactNode => (name ? <IssuesCard key={name} repo={name} /> : null);
 
+/** The files about the product, the design and what is protected. Nothing while the answer has no list (an older Hub). */
+function caresPart(cares: { path: string; found: boolean; bytes: number }[] | undefined): ReactNode {
+  if (!cares) return null;
+  const found = cares.filter((c) => c.found);
+  return (
+    <>
+      <h3>What this repository says it cares about</h3>
+      {found.map((c) => <p key={c.path} className="lk-line"><Icon id="file" tone="f2" /><span><span className="lk-mono lk-long">{c.path}</span> ({KB(c.bytes)})</span></p>)}
+      <p className="lk-text lk-f2">{found.length ? "Loki's reviewer and builder read these from the base branch. They can add weight to a finding. They cannot remove a check." : "No file about what this repository cares about was found. When docs/PRODUCT.md, docs/DESIGN.md or docs/SECURITY.md exist on the base branch, Loki's reviewer and builder read them."}</p>
+    </>
+  );
+}
+
 /** The instructions file and the notes Loki keeps for a repository, as the server read them. */
 function knowledgeCard(d: RepoData): ReactNode {
   return (
@@ -52,6 +65,7 @@ function knowledgeCard(d: RepoData): ReactNode {
             <div key={`n${n.path}`}><p className="lk-line"><Icon id="book" tone="f2" /><span>A note Loki keeps: <span className="lk-mono lk-long">{n.path}</span> ({KB(n.bytes)})</span></p>
               <details><summary className="lk-tap">Preview</summary><pre className="lk-code lk-long">{n.preview}</pre></details></div>
           ))}
+          {caresPart((d.know as RepoKnowledge & { cares?: { path: string; found: boolean; bytes: number }[] }).cares)}
         </>
       )}
     </section>
