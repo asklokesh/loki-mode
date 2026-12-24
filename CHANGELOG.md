@@ -5,6 +5,32 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.85.1 - A Hub on PostgreSQL works again, the backlog starts again, and seven small Hub fixes
+
+### Fixed
+- **A Hub on PostgreSQL works again.** Since 13.83.0 marking a run ready, merging, publishing and every other step that first asks whether a stop is in force ended with "The Hub hit a problem it did not expect". Hubs on the built-in store were not touched by this.
+- **`loki backlog` and work split into parts start again.** Since 13.43.0 they ended with a Python error about a module that is gone, before any work began.
+- **A question stays a question.** On changes of medium risk, a fix round could end because the request and a test disagree. Loki had put the full test suite off and then never ran it, so the run ended as FAILED, or its receipt promised a suite run that never came. The suite now runs at that point, and you get the question and the command that answers it. Since 13.30.0.
+- **"Going on after a restart" goes on with all of the work.** It passed over work whose page nobody had opened since the run began. Since 13.46.0.
+- **Settings can be saved on a Hub that others reach.** Events sent out, stations, playbooks, team budgets, version rules, edge replays and saved environments answered "not found" when the Hub listened beyond its own computer. The same people as before may change them. Since 13.24.0 to 13.28.0.
+- **Learning finds a repository whose folder has another name.** Learning in the Hub, and what Loki may do alone, said there was no checkout when the folder was not called like the repository.
+- **The list at the end of a run matches its count.** Items that were counted as one line were listed one by one, and two findings of a review could be written as one. Since 13.48.0.
+- **Going on with only the open checks costs no model call for the text about the change.** The sentences of the earlier run stay, and the end of the run and the receipt name the same cost. Since 13.56.0.
+- **"See it" explains what a picture is only when there is one.** It also said so beside lines that have no picture.
+- **"Needs you" is one number.** The Work tab and Home show the same count, and the Work tab says so when Home lists more than work.
+- **Times are true.** A recurring job says when it starts next, such as "in 3h", and the time on running work moves while you watch it.
+- **Cards and titles say which work they mean.** A paused run is named by its task and repository, and a run whose task has not been read says so instead of showing an id.
+- **One name for one step.** The page of a piece of work calls it "Check" everywhere, and the Work list marks recurring runs as the Table view does.
+- **`loki practice --help`** prints its help and exits 0.
+- **A step in a container that ends while Loki looks at it** is no longer read as lost.
+
+### Changed: please read
+- A run of medium risk that ends in such a question takes as much longer as your full test suite needs.
+- The page that explains the measures words "kept" as it is counted: a change nobody else reviewed counts only when it was VERIFIED and every host check was green.
+
+### Removed or replaced
+- Two places started the GitHub command line by themselves; they use the shared call now.
+
 ## v13.85.0 - Services for a pull request's tests, npm packages by name, and one road for a workspace
 
 ### New
