@@ -191,7 +191,6 @@ function Withdrawn({ a }: { a: { withdrawn: string[]; used_by: string[] } }) {
   );
 }
 
-
 /** How many commands ran, and each one on expand. The text is an agent's: shown as text. */
 function CommandList({ run, x }: { run: string; x: NonNullable<RunSafety["commands"]> | null }) {
   if (!x) return <p className="lk-f3 lk-sm">The commands of this run were not recorded.</p>;
@@ -216,9 +215,11 @@ export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps
   const grants = useHostGrants(x?.repo, x);
   if (!x) return error ? <ErrorNote title="Could not read what this run reached" what={error} /> : <Loading what="Reading what this run reached" />;
   const none = x.network.source === "none";
+  const note = (x.trust as RunSafety["trust"] & { withdrawn_note?: string | null }).withdrawn_note ?? null;
   return (
     <div className="lk-sect">
       <p className="lk-text" role="status">{safetySentence(x)}{x.trust.state === "not_trusted" ? " Marked as not trusted." : ""}</p>
+      {note ? <p className="lk-quiet">{note}</p> : null}
       <details>
         <summary className="lk-tap">What it reached, who acted and what was watched</summary>
         <div className="lk-sect"><h2 className="lk-h2">Agents</h2>

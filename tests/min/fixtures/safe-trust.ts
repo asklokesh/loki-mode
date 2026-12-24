@@ -54,6 +54,23 @@ try {
   const ledger = readdirSync(join(root, "home", ".loki", "outside"), { recursive: true }).map(String).find((p) => p.endsWith("provenance.jsonl")) ?? "";
   check("a made line keeps its agent", readFileSync(join(root, "home", ".loki", "outside", ledger), "utf8").includes('"agent":"runA/s1"'));
   check("standing says run A is not trusted", standingOf(repo).run("runA") === "not_trusted" && standingOf(repo).item(item) === "withdrawn");
+  // 13.84.0: the Hub says on the run's safety part what the CLI says about withdrawn items
+  const { withdrawnNoteOf, safetyOf } = await import("../../../packages/control-plane/src/server/routes/safety.ts");
+  check("the Hub says the CLI's sentence for run B", withdrawnNoteOf(repo, "runB") === withdrawnNote(usedWithdrawn(repo, "runB").length) && withdrawnNoteOf(repo, "runB") === "Note: this run used 1 items that were later withdrawn.");
+  check("no note for a run that used nothing withdrawn, for no folder, for a folder that is not there", withdrawnNoteOf(repo, "runA") === null && withdrawnNoteOf(null, "runB") === null && withdrawnNoteOf(join(root, "gone"), "runB") === null);
+  const fold = safetyOf([], null);
+  check("the fold does not carry the note and the trust state does not move", !("withdrawn_note" in fold.trust) && fold.trust.state === "trusted");
+  const ui = join(import.meta.dirname, "../../../packages/control-plane/ui");
+  const { createElement } = await import(join(ui, "node_modules/react/index.js"));
+  const { renderToStaticMarkup } = await import(join(ui, "node_modules/react-dom/server.js"));
+  const { SafetyView } = await import(join(ui, "src/components/Safety.tsx"));
+  const view = (more: { withdrawn_note?: string | null }): string => renderToStaticMarkup(createElement(SafetyView, { error: null, source: "s", run: "runB", onChanged: () => {}, x: { trace: { id: null, link: null }, agents: [], watch: [], trust: { state: "trusted", why: null, by: null, at: null, ...more }, network: { reached: [], refused: [], commands: 0, denied: 0, sessions: 0, log_sha256: null, source: "none" }, commands: null, repo: null, paused: false, again: false } }));
+  const said = view({ withdrawn_note: withdrawnNoteOf(repo, "runB") });
+  const at = said.indexOf('<p class="lk-quiet">Note: this run used 1 items that were later withdrawn.</p>');
+  check("the line stands before the fold, in the quiet class; absent at null", at >= 0 && at < said.indexOf("<details") && !view({ withdrawn_note: null }).includes("lk-quiet") && !view({}).includes("lk-quiet"));
+  const src = join(import.meta.dirname, "../../../loki-ts/src");
+  const labels = ["engine10/stages/verify.ts", "engine10/stages/seal.ts", "engine10/label_v2.ts", "util/label_gate.ts", "engine10/proof_rerun.ts", "engine10/closure.ts", "engine10/hold_labels.ts"];
+  check("nothing that gives a label reads it", labels.every((f) => !/withdrawn_note|withdrawnNote|usedWithdrawn/.test(readFileSync(join(src, f), "utf8"))));
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
