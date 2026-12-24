@@ -250,7 +250,7 @@ loki completions bash > ~/.loki-completion.bash   # or print the script
 
 Run state lives in `.loki/` inside each project and in `~/.loki/`. Uninstalling the CLI does not delete those directories. Receipts stay yours. Remove `.loki/` and `~/.loki/` yourself only when you want the history gone.
 
-`--cost-first` starts the build on Haiku and moves up when work stalls, as `LOKI_ROUTER=auto` does. `--max-cost` and `budgets.per_run` stay the hard cap.
+`--session-model haiku` starts the build on Haiku. `--max-cost` and `budgets.per_run` stay the hard cap.
 
 There is no importer that copies a Claude Code or OpenCode transcript into a Loki run. Inside one Loki run, the plan session resumes into implement unless `LOKI_E10_FIX_RESUME=0`. A rate limit stays a retry; a hard billing failure does not (`loki-ts/src/runner/retry_class.ts`). A stopped run continues with `loki start`. The handoff from another tool is the repo plus the task: `loki start --provider opencode` or the default Claude path, then `loki chat --attach` to watch. The MCP server and the Claude plugin return the same receipt-capable results as the CLI.
 

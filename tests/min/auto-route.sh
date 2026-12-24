@@ -394,151 +394,32 @@ RT="$(env -u LOKI_ENGINE bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/rou
 [ "$RT" = "engine10|LOKI_ROLE_PLAN=opus LOKI_MODELS=dev=haiku|add multiply --no-pr| legacy=loki: the legacy engine was removed; dro" ] \
     && ok "route.sh: role flags stay on engine10 as LOKI_ROLE_<R>/LOKI_MODELS (their values are never a task word); --engine legacy is refused (the engine was removed)" || bad "route.sh role flags gave: $RT"
 
-# --- BARE-SESSION T1 and A1: the build-session setting (LOKI_SESSION, loki start --session) ---------------------------------------------------------------
-# Unit: sessionModeChoice (util/claude_model.ts) over the env, the scope the supervisor computes (sessionScopeBlock) and its conflict list (sessionModeConflicts),
-# including the measured auto rows of the critic (F7) and a positive control (a default env has no conflict, so explicit bare is not refused). Plants: claude_model.ts
-# sessionModeChoice: drop the conflict check for explicit bare (the refuse rows go red); supervisor.ts sessionModeConflicts: drop the LOKI_CONFIRM row (red).
-SM="$(cd "$ROOT/loki-ts" && env -u LOKI_MODEL_CATALOG -u LOKI_PERMISSION_POLICY -u LOKI_E10_INVOKER -u LOKI_LEGACY_BASH -u LOKI_ROUTER HOME="$T/sm-home" bun --no-env-file --config=/dev/null -e '
-const cm = await import("./src/util/claude_model.ts"), sv = await import("./src/engine10/supervisor.ts");
-const row = (env, o = {}) => { const provider = o.provider ?? "claude", block = sv.sessionScopeBlock(env, provider), c = cm.sessionModeChoice(env, { provider, implModel: o.model ?? "claude-opus-5-5", inScope: block === null && o.inScope !== false, ...(block ? { scopeWhy: block } : o.inScope === false ? { scopeWhy: "not an issue-road run" } : {}), conflicts: sv.sessionModeConflicts(env, o.model) }); return [c.mode, c.set ? "set" : "unset", c.refuse ? "refuse" : "-", c.warning ? "warn" : "-"].join("/"); };
-const out = [];
-out.push("unset=" + row({}), "full=" + row({ LOKI_SESSION: "full" }), "bare=" + row({ LOKI_SESSION: "bare" }), "Bare=" + row({ LOKI_SESSION: " Bare " }), "bear=" + row({ LOKI_SESSION: "bear" }));
-out.push("auto-top=" + row({ LOKI_SESSION: "auto" }, { model: "claude-opus-5-5" }), "auto-dev=" + row({ LOKI_SESSION: "auto" }, { model: "claude-sonnet-5-5" }), "auto-new=" + row({ LOKI_SESSION: "auto" }, { model: "claude-new-9" }));
-out.push("opencode=" + row({ LOKI_SESSION: "bare" }, { provider: "opencode" }), "cli=" + row({ LOKI_SESSION: "bare", LOKI_E10_INVOKER: "cli" }), "legacybash=" + row({ LOKI_SESSION: "bare", LOKI_LEGACY_BASH: "1" }), "road=" + row({ LOKI_SESSION: "bare" }, { inScope: false }));
-const sw = [["LOKI_E10_PLAN", "always"], ["LOKI_ROUTER", "1"], ["LOKI_E10_FIX_RESUME", "1"], ["LOKI_E10_ATTEMPTS", "2"], ["LOKI_E10_REPRO", "1"], ["LOKI_E10_VERIFIED_FINISH", "1"], ["LOKI_E10_WALL", "1"], ["LOKI_PERMISSION_POLICY", "compiled"], ["LOKI_CONFIRM", "1"], ["LOKI_E10_CASCADE_V0", "1"]];
-out.push("conflicts=" + sw.map(([k, v]) => `${k}:${row({ LOKI_SESSION: "bare", [k]: v })}:${row({ LOKI_SESSION: "auto", [k]: v })}`).join(","));
-out.push("early-haiku=" + row({ LOKI_SESSION: "bare", LOKI_E10_ATTEMPTS_EARLY: "1" }, { model: "claude-haiku-5-5" }) + ":" + row({ LOKI_SESSION: "bare", LOKI_E10_ATTEMPTS_EARLY: "1" }, { model: "claude-opus-5-5" }));
-out.push("control=" + sv.sessionModeConflicts({}).length + ":" + sv.sessionModeConflicts({}, "claude-haiku-5-5").length);
-out.push("maxtier=" + row({ LOKI_SESSION: "auto", LOKI_MAX_TIER: "haiku" }) + ":" + row({ LOKI_SESSION: "bare", LOKI_MAX_TIER: "haiku" }), "tierrouting=" + row({ LOKI_SESSION: "auto", LOKI_TIER_ROUTING: "1" }));
-const ids = ["claude-opus-5-5", "opus", "claude-fable-5-2", "fable", "sonnet", "haiku", "claude-mythos-5-2", "claude-opus-5-5[1m]", "opus[1m]", "claude-opus-5-5-20260926", "us.anthropic.claude-opus-5-5-v1:0", "Opus", "openrouter/deepseek/deepseek-v3.2", "MiniMax-M3", "claude (provider default)"];
-out.push("auto-ids=" + ids.map((m) => `${m}:${row({ LOKI_SESSION: "auto" }, { model: m }).split("/")[0]}`).join(","));
-out.push("strict=" + ["claude-opus-5-5", "claude-fable-5-2"].map((m) => cm.topClassModel("claude", m, true)).join(","));
-const unk = cm.sessionModeChoice({ LOKI_SESSION: "auto" }, { provider: "claude", implModel: "opus[1m]", inScope: true, conflicts: [] });
-const bad = cm.sessionModeChoice({ LOKI_SESSION: "bare" }, { provider: "claude", inScope: true, conflicts: sv.sessionModeConflicts({ LOKI_E10_PLAN: "always" }) });
-out.push("why-unknown=" + unk.why, "warn-text=" + cm.sessionModeChoice({ LOKI_SESSION: "bear" }, { provider: "claude", inScope: true, conflicts: [] }).warning, "refuse-text=" + bad.refuse);
-console.log(out.join("\n"));
+# --- removed settings: one sentence each, the same from commands/start.ts and autonomy/route.sh; a flag exits 2 and records no session ------------------
+RG="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+import { REMOVED_SETTINGS, removedSettingLines } from "./src/commands/start.ts";
+const bad = [];
+for (const { name, now } of REMOVED_SETTINGS) {
+  if (name.startsWith("--")) {
+    const typed = name === "--session" ? "--session bare" : name, got = removedSettingLines(typed.split(" "), {});
+    if (got.join() !== `loki: ${typed} was removed. ${now}`) bad.push(name);
+    else console.log(`${typed}\t${got[0]}`);
+  } else {
+    const env = { [`LOKI_${name}`]: "1" }, got = removedSettingLines([], env);
+    if (got.join() !== `loki: LOKI_${name} was removed and is ignored. ${now}` || `LOKI_${name}` in env || removedSettingLines([], env).length) bad.push(name);
+  }
+}
+if (removedSettingLines(["--session", "full", "--session=full", "--", "--haiku"], {}).length) bad.push("full-or-after-dashdash");
+console.log(`bad\t${bad.join(",")}`);
 ' 2>&1)"
-SM_WANT="unset=full/unset/-/-
-full=full/set/-/-
-bare=bare/set/-/-
-Bare=bare/set/-/-
-bear=full/set/-/warn
-auto-top=bare/set/-/-
-auto-dev=full/set/-/-
-auto-new=full/set/-/-
-opencode=full/set/-/-
-cli=full/set/-/-
-legacybash=full/set/-/-
-road=full/set/-/-
-conflicts=LOKI_E10_PLAN:full/set/refuse/-:full/set/-/-,LOKI_ROUTER:full/set/refuse/-:full/set/-/-,LOKI_E10_FIX_RESUME:full/set/refuse/-:full/set/-/-,LOKI_E10_ATTEMPTS:full/set/refuse/-:full/set/-/-,LOKI_E10_REPRO:full/set/refuse/-:full/set/-/-,LOKI_E10_VERIFIED_FINISH:full/set/refuse/-:full/set/-/-,LOKI_E10_WALL:full/set/refuse/-:full/set/-/-,LOKI_PERMISSION_POLICY:full/set/refuse/-:full/set/-/-,LOKI_CONFIRM:full/set/refuse/-:full/set/-/-,LOKI_E10_CASCADE_V0:full/set/refuse/-:full/set/-/-
-early-haiku=full/set/refuse/-:bare/set/-/-
-control=0:0
-maxtier=full/set/-/-:bare/set/-/-
-tierrouting=full/set/-/-
-auto-ids=claude-opus-5-5:bare,opus:bare,claude-fable-5-2:bare,fable:bare,sonnet:full,haiku:full,claude-mythos-5-2:full,claude-opus-5-5[1m]:full,opus[1m]:full,claude-opus-5-5-20260926:full,us.anthropic.claude-opus-5-5-v1:0:full,Opus:full,openrouter/deepseek/deepseek-v3.2:full,MiniMax-M3:full,claude (provider default):full
-strict=true,false
-why-unknown=LOKI_SESSION=auto: the implement model opus[1m] is not in the model catalog
-warn-text=loki: unknown LOKI_SESSION 'bear' (full|bare|auto); using full
-refuse-text=loki: LOKI_SESSION=bare conflicts with LOKI_E10_PLAN=always: a plan session would run and its plan would lead the implement session; unset one"
-[ "$SM" = "$SM_WANT" ] && ok "BARE-SESSION T1: LOKI_SESSION resolves unset, full, bare and auto (catalog top class only, a model the catalog does not know named as such), ignores case and spaces, warns on an unknown value, keeps every out-of-scope run (opencode, the CLI invoker, LOKI_LEGACY_BASH, not the issue road) full, refuses explicit bare beside each conflicting switch and gives auto full there, and a default env has no conflict" \
-    || { bad "BARE-SESSION T1 table differs"; diff <(printf '%s\n' "$SM_WANT") <(printf '%s\n' "$SM") | sed 's/^/    | /'; }
-# Run scope (sessionRunScope): an issue run is in scope; --seal-existing (no build session runs) and a text goal off the work road are not; a text task on the
-# work road is. Plant: supervisor.ts sessionRunScope: drop the sealPatch branch (the second row reads "in").
-SR="$(cd "$ROOT/loki-ts" && env -u LOKI_E10_INVOKER -u LOKI_LEGACY_BASH -u LOKI_E10_WORK_ROAD -u LOKI_E10_PROVE_BY_RUNNING bun --no-env-file --config=/dev/null -e '
-const sv = await import("./src/engine10/supervisor.ts"), r = (env, isIssue, sealPatch) => { const x = sv.sessionRunScope(env, "claude", { isIssue, sealPatch }); return x === null ? "in" : x.split(":")[0]; };
-console.log([r({}, true, false), r({}, true, true), r({}, false, false), r({ LOKI_E10_WORK_ROAD: "1" }, false, false), r({ LOKI_E10_PROVE_BY_RUNNING: "0" }, true, false)].join("|"));
-' 2>&1)"
-[ "$SR" = "in|--seal-existing|not an issue-road run (a text goal off the work road, or LOKI_E10_PROVE_BY_RUNNING=0)|in|not an issue-road run (a text goal off the work road, or LOKI_E10_PROVE_BY_RUNNING=0)" ] \
-    && ok "BARE-SESSION scope: an issue run and a text task on the work road are in scope; --seal-existing, a text goal off the work road and LOKI_E10_PROVE_BY_RUNNING=0 run full with the reason" || bad "BARE-SESSION scope gave: $SR"
-# A1: auto reads the class from providers/model_catalog.json only. Every provider the catalog lists other than claude is out of scope (full, with the claude-only
-# reason, never a class claim); a made-up top id (acme-top-1) is bare and its development id full; a top id with no family word (zx-9) is bare and a development id
-# named opus-lookalike is full, so a rule that matches names fails; the resolver text between its markers names no model family. Plant: topClassModel returns
-# /opus|fable/.test(model) (the zx-9 and opus-lookalike rows go red).
-mkdir -p "$T/a1"
-python3 -I - "$ROOT/providers/model_catalog.json" "$T/a1" <<'PY'
-import copy, json, sys
-c = json.load(open(sys.argv[1]))
-for name, top, dev in (("acme", "acme-top-1", "acme-mid-1"), ("zx", "zx-9", "opus-lookalike")):
-    d = copy.deepcopy(c); cl = d["providers"]["claude"]
-    cl["models"] = [{"id": top, "tier": "planning"}, {"id": dev, "tier": "development"}] + cl["models"]
-    cl["latest_planning"], cl["latest_development"] = top, dev
-    json.dump(d, open("%s/%s.json" % (sys.argv[2], name), "w"))
-PY
-A1="$(cd "$ROOT/loki-ts" && env -u LOKI_MODEL_CATALOG HOME="$T/sm-home" A1D="$T/a1" CAT="$ROOT/providers/model_catalog.json" bun --no-env-file --config=/dev/null -e '
-const cm = await import("./src/util/claude_model.ts"), fs = await import("node:fs");
-const auto = (provider, model) => cm.sessionModeChoice({ LOKI_SESSION: "auto" }, { provider, implModel: model, inScope: provider === "claude", ...(provider === "claude" ? {} : { scopeWhy: `the bare session covers the claude provider only (this run: ${provider})` }), conflicts: [] });
-const cat = JSON.parse(fs.readFileSync(process.env.CAT, "utf8")), others = [];
-for (const [p, v] of Object.entries(cat.providers)) if (p !== "claude") for (const m of v.models ?? []) { const c = auto(p, m.id); others.push(c.mode === "full" && c.why.includes("claude provider only")); }
-const aliases = Object.entries(cat.providers.claude.cli_aliases ?? {}).map(([a, id]) => auto("claude", a).mode === auto("claude", id).mode);
-const withCat = (f, m) => { process.env.LOKI_MODEL_CATALOG = `${process.env.A1D}/${f}.json`; const r = auto("claude", m).mode; delete process.env.LOKI_MODEL_CATALOG; return r; };
-const src = fs.readFileSync("./src/util/claude_model.ts", "utf8"), regions = [...src.matchAll(/\/\/ BARE-SESSION resolver begin([\s\S]*?)\/\/ BARE-SESSION resolver end/g)].map((x) => x[1]);
-console.log([others.length > 0 && others.every(Boolean), aliases.length > 0 && aliases.every(Boolean), withCat("acme", "acme-top-1"), withCat("acme", "acme-mid-1"), withCat("zx", "zx-9"), withCat("zx", "opus-lookalike"), regions.length, regions.some((r) => /opus|fable|mythos|sonnet|haiku/i.test(r))].join(" "));
-' 2>&1)"
-[ "$A1" = "true true bare full bare full 2 false" ] \
-    && ok "BARE-SESSION A1: auto is decided by the catalog only: every non-claude catalog model is out of scope (full, no class claim), alias and id agree, a made-up top id is bare and its development id full, a top id with no family word is bare and opus-lookalike is full, and the resolver names no model family" \
-    || bad "BARE-SESSION A1 gave: $A1"
-# --session through route.sh (sourced as bin/loki sources it): the value becomes R_SESSION_MODE (bin/loki exports it as LOKI_SESSION) and is never a task word; the
-# legacy engine refuses the flag. Plant: route.sh: drop --session from _ROUTE_VALUE_FLAGS (the value becomes a task word, red).
-RS="$(env -u LOKI_ENGINE bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/route.sh"; loki_route_dispatch start "add multiply" --session bare --no-pr 2>/dev/null; printf "%s|%s|%s|%s" "$R_ENGINE" "$R_SESSION_MODE" "${R_E10_ARGS[*]}" "$R_ERR"; loki_route_dispatch start "add multiply" --session=auto --no-pr 2>/dev/null; printf " eq=%s" "$R_SESSION_MODE"; loki_route_dispatch start "add multiply" --session bare --engine legacy 2>/dev/null; printf " legacy=%s" "${R_ERR:0:47}"' _ "$ROOT" 2>&1)"
-[ "$RS" = "engine10|bare|add multiply --no-pr| eq=auto legacy=loki: the legacy engine was removed; drop --eng" ] \
-    && ok "route.sh: --session full|bare|auto stays on engine10 as R_SESSION_MODE (also as --session=), never a task word; --engine legacy is refused (the engine was removed)" || bad "route.sh --session gave: $RS"
-grep -qF 'if [ -n "${R_SESSION_MODE:-}" ]; then export LOKI_SESSION="$R_SESSION_MODE"; fi' "$ROOT/bin/loki" && ok "bin/loki exports --session as LOKI_SESSION" || bad "bin/loki does not export R_SESSION_MODE as LOKI_SESSION"
-# Wiring through bin/loki: explicit --session bare beside LOKI_E10_PLAN=always exits 2 naming both, before the issue is fetched (the stub gh is never called) and
-# before any session (F10). Plant: supervisor.ts: move the early refusal after the issue fetch (gh is called, red).
-SW="$T/sw-repo"; cp -R "$FIX/repo" "$SW"; git -C "$SW" init -q -b main; git -C "$SW" -c user.name=e2e -c user.email=e2e@example.invalid add -A; git -C "$SW" -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m base
-mkdir -p "$T/sw-bin"; printf '#!/usr/bin/env bash\necho "gh $*" >> "%s"\nexit 1\n' "$T/sw-gh.log" > "$T/sw-bin/gh"; chmod +x "$T/sw-bin/gh"; : > "$T/sw-gh.log"
-SWO="$(cd "$SW" && env -u LOKI_ROUTER -u LOKI_E10_INVOKER LOKI_E10_PLAN=always PATH="$T/sw-bin:$FIX/bin:$PATH" LOKI_CLAUDE_CLI="$FIX/bin/claude" E2E_STUB_LOG="$T/sw-stub.log" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/calc#7 --session bare --no-pr 2>&1)"; SWRC=$?
-case "$SWRC|$SWO" in "2|"*"loki: LOKI_SESSION=bare conflicts with LOKI_E10_PLAN=always:"*) SWOK=1 ;; *) SWOK=0 ;; esac
-[ "$SWOK" = 1 ] && [ ! -s "$T/sw-gh.log" ] && [ ! -s "$T/sw-stub.log" ] \
-    && ok "bin/loki --session bare with LOKI_E10_PLAN=always exits 2 naming both, before any gh call and before any session" \
-    || { bad "bin/loki --session bare refusal gave rc $SWRC, gh calls $(grep -c . "$T/sw-gh.log" 2>/dev/null), stub calls $(grep -c . "$T/sw-stub.log" 2>/dev/null)"; printf '%s\n' "$SWO" | tail -6 | sed 's/^/    | /'; }
-
-# --- BARE-SESSION T2 and C4: a bare call's prefix, and the one predicate that makes a call bare ---------------------------------------------------------
-# The bare prefix is exactly one tool (Bash) and BARE_SYSTEM_PROMPT, and outranks a full session; buildSdkLoopOptions applies it to an implement session only
-# (F5: a stage prove call with the marker gets the full prefix); the prompt is a constant under 220 words that names Bash and the finish line; bareSession is
-# true only for claude, stage implement, the run scratch and the run-level mode bare. Plants: providers.ts engine10StaticPrefix: put the bare branch after the
-# full-session return (the "beats full" row goes red); session.ts bareSession: drop the stage check (the prove row goes red).
-T2="$(cd "$ROOT/loki-ts" && env -u LOKI_E10_STAGE -u LOKI_E10_FULL_SESSION -u LOKI_E10_PREFIX -u LOKI_E10_STABLE_PREFIX -u LOKI_ROUTER -u LOKI_E10_BARE_SESSION -u LOKI_E10_SESSION_MODE -u CLAUDE_CONFIG_DIR HOME="$T/t2-home" bun --no-env-file --config=/dev/null -e '
-import { engine10StaticPrefix, buildSdkLoopOptions } from "./src/runner/providers.ts";
-import { BARE_SYSTEM_PROMPT } from "./src/features/lean_prefix.ts";
-import { bareSession } from "./src/engine10/session.ts";
-const j = JSON.stringify, want = j({ tools: ["Bash"], systemPrompt: BARE_SYSTEM_PROMPT, excludeDynamic: false });
-const out = [];
-out.push(j(engine10StaticPrefix({ LOKI_E10_BARE_SESSION: "1" })) === want, j(engine10StaticPrefix({ LOKI_E10_BARE_SESSION: "1", LOKI_E10_FULL_SESSION: "1", LOKI_E10_PREFIX: "off" })) === want);
-const opts = (env) => { for (const k of ["LOKI_E10_STAGE", "LOKI_E10_FULL_SESSION", "LOKI_E10_PREFIX", "LOKI_E10_BARE_SESSION"]) delete process.env[k]; Object.assign(process.env, env); return buildSdkLoopOptions({ tier: "development", model: "claude-opus-5-5", cwd: "/nonexistent" }); };
-const b = opts({ LOKI_E10_STAGE: "implement", LOKI_E10_FULL_SESSION: "1", LOKI_E10_PREFIX: "off", LOKI_E10_BARE_SESSION: "1" });
-out.push(j(b.tools) === j(["Bash"]) && b.systemPrompt === BARE_SYSTEM_PROMPT && b.strictMcpConfig === true && !("mcpServers" in b) && !("excludeDynamic" in b) && b.noAppend === true);
-const pv = opts({ LOKI_E10_STAGE: "prove", LOKI_E10_FULL_SESSION: "1", LOKI_E10_PREFIX: "off", LOKI_E10_BARE_SESSION: "1" });
-out.push(!("tools" in pv) && !("systemPrompt" in pv) && pv.excludeDynamic === true);
-const words = BARE_SYSTEM_PROMPT.split(/\s+/).filter(Boolean).length;
-out.push(`${words}/${BARE_SYSTEM_PROMPT.length}`, words <= 220 && !BARE_SYSTEM_PROMPT.includes("${") && /\bBash\b/.test(BARE_SYSTEM_PROMPT) && BARE_SYSTEM_PROMPT.includes("finish line") && !/freehand|thin/i.test(BARE_SYSTEM_PROMPT));
-const scr = { LOKI_SCRATCH: "/x" }, bare = { LOKI_E10_SESSION_MODE: "bare" };
-out.push([bareSession({ stage: "implement", sessionEnv: scr }, { provider: "claude" }, bare), bareSession({ stage: "prove", sessionEnv: scr }, { provider: "claude" }, bare), bareSession({ stage: "implement" }, { provider: "claude" }, bare), bareSession({ stage: "implement", sessionEnv: scr }, { provider: "claude" }, {}), bareSession({ stage: "implement", sessionEnv: scr }, { provider: "opencode" }, bare), bareSession({ stage: "fix", sessionEnv: scr }, { provider: "claude" }, bare)].join(","));
-console.log(out.join(" "));
-' 2>&1)"
-[ "$T2" = "true true true true 183/989 true true,false,false,false,false,false" ] \
-    && ok "BARE-SESSION T2: the bare prefix is Bash and BARE_SYSTEM_PROMPT and outranks a full session; an implement call with the marker gets tools [Bash], the prompt, strict MCP and no MCP servers, a prove call with the marker keeps the full prefix; the prompt is 183 words, a constant naming Bash and the finish line; bareSession is true only for claude implement with the scratch and the run-level mode bare" \
-    || bad "BARE-SESSION T2 gave: $T2"
-# Through the real Agent SDK (the stub platform binary logs its argv and initialize request): an implement session with the marker starts with --tools=Bash and the
-# bare system prompt; the same call without the marker (a full session) passes no --tools and no system prompt string. C5: the request also lists a deferred-tool
-# placeholder, so the tool list is asserted on argv only. Plant: providers.ts buildSdkLoopOptions: drop out.tools (red).
-SDKREPO="$T/t2-sdk"; cp -R "$FIX/repo" "$SDKREPO"; git -C "$SDKREPO" init -q -b main
-T2S="$(cd "$ROOT/loki-ts" && env -u LOKI_ROUTER -u LOKI_E10_INVOKER -u CLAUDE_CONFIG_DIR -u LOKI_E10_TRIM HOME="$T/t2-home" LOKI_SDK_NODE_MODULES="$FIX/sdk" E2E_STUB_MODE=done ANTHROPIC_API_KEY=sk-ant-test-not-a-key SDKREPO="$SDKREPO" ARGVLOG="$T/t2-sdk.log" bun --no-env-file --config=/dev/null -e '
-import { sdkTurn } from "./src/runner/providers.ts";
-import { BARE_SYSTEM_PROMPT } from "./src/features/lean_prefix.ts";
-const fs = await import("node:fs"), real = process.stdout.write.bind(process.stdout); process.stdout.write = () => true;
-const run = async (it, marker, extra = {}) => { Object.assign(process.env, { LOKI_E10_STAGE: "implement", LOKI_ITERATION: it, LOKI_E10_FULL_SESSION: "1", LOKI_E10_PREFIX: "off", LOKI_SDK_LOOP: "1", E2E_SDK_STUB_ARGV_LOG: process.env.ARGVLOG, LOKI_E10_TRIM: "1" }); delete process.env.LOKI_SESSION_METER; Object.assign(process.env, extra); if (marker) process.env.LOKI_E10_BARE_SESSION = "1"; else delete process.env.LOKI_E10_BARE_SESSION;
-  return (await sdkTurn({ provider: "claude", prompt: "add multiply to calc.ts", tier: "development", cwd: process.env.SDKREPO, sandbox: "process", mainLoop: true })).exitCode; };
-const rc = [await run("t2-bare", true), await run("t2-full", false), await run("t2-full-notrim", false, { LOKI_E10_TRIM: "0" }), await run("t2-bare-nometer", true, { LOKI_SESSION_METER: "0" })];
-const lines = fs.readFileSync(process.env.ARGVLOG, "utf8").trim().split("\n").map((l) => JSON.parse(l)), by = (it, k) => lines.filter((l) => l.iteration === it && l[k] !== undefined).map((l) => l[k]);
-const tools = (a) => { const i = a.findIndex((x) => x === "--tools" || x.startsWith("--tools=")); return i < 0 ? "none" : a[i] === "--tools" ? a[i + 1] : a[i].slice(8); }; // the SDK writes --tools=<list>
-const bArgv = by("t2-bare", "argv")[0] ?? [], fArgv = by("t2-full", "argv")[0] ?? [], bInit = by("t2-bare", "init")[0] ?? {}, fInit = by("t2-full", "init")[0] ?? {};
-const post = (it) => { const h = (by(it, "init")[0] ?? {}).hooks ?? {}; return h.PostToolUse ? JSON.stringify(h.PostToolUse.map((e) => [e.matcher ?? "-", (e.hookCallbackIds ?? []).length])) : "none"; }; // F4 item 3: the hook registration the initialize request carries
-real([rc.join(","), tools(bArgv), JSON.stringify(bInit.systemPrompt) === JSON.stringify([BARE_SYSTEM_PROMPT]), tools(fArgv), typeof fInit.systemPrompt === "string" || (Array.isArray(fInit.systemPrompt) && fInit.systemPrompt.includes(BARE_SYSTEM_PROMPT)), post("t2-bare"), post("t2-full"), post("t2-full-notrim"), post("t2-bare-nometer")].join(" ") + "\n");
-' 2>&1 | tail -1)"
-[ "$T2S" = '0,0,0,0 Bash true none false [["Bash",1]] [["-",1]] none none' ] \
-    && ok "BARE-SESSION T2 (real SDK, stub binary): a marked implement session starts with --tools Bash and the bare system prompt and registers only the meter on Bash after a tool (none with LOKI_SESSION_METER=0, never the trim hook); an unmarked full session passes no --tools and no prompt string and keeps today's single trim entry (none with trim off)" \
-    || bad "BARE-SESSION T2 (real SDK) gave: $T2S"
+rg_bad=""
+while IFS=$'\t' read -r typed line; do
+    if [ "$typed" = "bad" ]; then [ -z "$line" ] || rg_bad="$rg_bad ts:$line"; continue; fi
+    out="$(HOME="$T/rg-home" E2E_STUB_LOG="$T/rg-stub.log" LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" bash "$ROOT/bin/loki" start "add multiply" $typed --no-pr 2>&1)"; rc=$?
+    [ "$rc" = 2 ] && grep -qxF "$line" <<< "$out" || rg_bad="$rg_bad $typed:rc=$rc"
+done <<< "$RG"
+grep -q '^bad' <<< "$RG" && [ -z "$rg_bad" ] && [ ! -s "$T/rg-stub.log" ] \
+    && ok "removed settings: every flag and variable has its one sentence, a flag exits 2 before any session, --session full says nothing" \
+    || bad "removed settings:$rg_bad $RG"
 
 # --- e2e on the stub provider ---------------------------------------------------------------------------------------
 # run_engine <task> <env...> -> REPO, OUT, RUNDIR, ROUTES ("<stage> <iteration> model=<m> advisor=<a> wall=<0|1>" per session)

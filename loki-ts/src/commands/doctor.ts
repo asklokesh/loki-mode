@@ -27,8 +27,6 @@ import { readEvents } from "../engine10/events.ts";
 import { eventsRelPath } from "../util/engine_origin.ts";
 import { runOwnerAlive } from "../util/run_pid.ts";
 import { getVersion } from "../version.ts";
-import { advisorPair, probeAdvisor } from "../runner/router/advisor_probe.ts";
-import { routerEnabled } from "../runner/router/flag.ts";
 import { classifyFailure } from "../runner/retry_class.ts";
 import { withholdGithubTokens } from "../runner/github_token.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
@@ -635,17 +633,6 @@ export function bundledClaudeCodeVersion(): string | null {
     }
   }
   return null;
-}
-
-// Informational only: an unavailable advisor never flips the doctor exit code.
-export function advisorStatusLine(
-  env: Record<string, string | undefined>,
-  provider: string,
-  claudeCodeVersion: string,
-  runDir: string,
-): string {
-  const probe = probeAdvisor(env, provider, claudeCodeVersion, runDir, advisorPair(env));
-  return probe.available ? "advisor: available" : `advisor: unavailable (${probe.reason})`;
 }
 
 // ---------- Skills check ------------------------------------------------------
@@ -1871,20 +1858,6 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     bump(tally, "warn");
   }
   process.stdout.write(`\n`);
-
-  // Router: advisor availability and the bundled Claude Code version. Not
-  // tallied; the advisor is optional and falls back to plan-on-Opus. Printed
-  // only when the router flag is on: the router ships OFF and the default
-  // output stays unchanged.
-  if (routerEnabled(process.env)) {
-    const provider = process.env["LOKI_PROVIDER"] || readEffectiveProvider() || "none";
-    const ccVersion = bundledClaudeCodeVersion();
-    const runDir = process.env["LOKI_DIR"] ?? ".loki";
-    process.stdout.write(`${CYAN}Router:${NC}\n`);
-    process.stdout.write(`  ${advisorStatusLine(process.env, provider, ccVersion ?? "", runDir)}\n`);
-    process.stdout.write(`  Bundled Claude Code: ${ccVersion ?? "unknown"}\n`);
-    process.stdout.write(`\n`);
-  }
 
   // Skills
   process.stdout.write(`${CYAN}Skills:${NC}\n`);

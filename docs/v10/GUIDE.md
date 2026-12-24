@@ -113,13 +113,8 @@ engine's own sizing picks the lean path for a small task: Plan and Wall are
 skipped and implement runs on your run's own model, like a raw session.
 Work that stalls moves up to a stronger model you allow, never down (see
 "Which model does what").
-`LOKI_ROUTER=auto` (also set by `--haiku` and `--cost lean`) starts the build on
-Haiku. Opus writes the plan of a hard task (judged from the task, never the repo
-size: sized large, or a task naming more than 4 distinct non-test files), and the
-Opus advisor tool is attached to a fix round on Haiku or Sonnet (never to an Opus
-session). A first session that is stopped, reports a conflict, or claims the work is
-already done with no diff is done once more on the next model. `LOKI_ROUTER_EXECUTOR`
-picks another first model; `LOKI_ALLOW_HAIKU=false` makes it Sonnet.
+The first build model is the first one under `model_policy` in loki.yaml, or
+`--session-model`. Work that stalls moves to the next model you allow.
 Every Haiku session (router on or off) carries a 100K `autoCompactWindow`, which keeps requests under Haiku's 100K price cliff. This overrides a user's or project's own `autoCompactWindow` on Haiku sessions; a `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set in the environment wins over it. Sonnet and Opus sessions are not touched.
 `loki quick --help` prints the help; `loki quick -v "<task>"` runs on Loki 10 with
 `--verbose`.
@@ -807,20 +802,13 @@ to three times with the lines in another order each time, and the majority decid
 
 ### Advisor
 
-The advisor tool needs `LOKI_ROUTER` or `LOKI_ADVISOR=1`, and Claude Code 2.1.293 or
+The advisor tool needs `LOKI_ADVISOR=1`, and Claude Code 2.1.293 or
 later. It is unavailable when the provider is not claude, when
 `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or `CLAUDE_CODE_USE_FOUNDRY` is
 set, when `ANTHROPIC_BASE_URL` points at a non-Anthropic host, when
 `LOKI_ROUTER_ADVISOR=off`, or after a session reports an advisor tool error
 (remembered for the rest of the run). A run never fails for it, and it never changes
 the model that builds.
-
-### What this repository's own runs say
-
-A cheap-first start reads the finished runs of this repository
-(`loki-ts/src/runner/router/history.ts`): when Haiku lost 2 of its last 3 here by a
-fault of the change, the build starts on Sonnet. Only failures the change caused
-count. A missing or corrupt history file reads as no evidence.
 
 ### Pricing
 

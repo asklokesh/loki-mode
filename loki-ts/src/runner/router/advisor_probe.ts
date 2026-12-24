@@ -11,14 +11,20 @@ import { envOverride } from "./policy.ts";
 export const ADVISOR_MIN_CLAUDE_CODE = "2.1.293";
 export const ADVISOR_ERROR_MARKER = "advisor-error.txt";
 
-/** The one advisor every router caller attaches. */
+/** #246: LOKI_ADVISOR=1 attaches the Opus advisor to a session and changes nothing else. Unset or 0 is off. */
+export function advisorOnlyEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  const v = (env.LOKI_ADVISOR ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "on";
+}
+
+/** The one advisor every caller attaches. */
 export const ROUTER_ADVISOR_MODEL = "opus";
 /** ROLE-MODELS: the advisor role (--advisor-model, LOKI_ROLE_ADVISOR, LOKI_MODELS advisor=) when set, else ROUTER_ADVISOR_MODEL. */
 export const routerAdvisorModel = (env: Record<string, string | undefined> = process.env): string => roleValue("advisor", env as NodeJS.ProcessEnv, "claude") ?? ROUTER_ADVISOR_MODEL;
 
 /**
  * The one executor/advisor pair every probeAdvisor caller passes, so the invalid_pair rule holds on every path. The executor is the
- * caller's model, else the explicit model override, else Opus (the router-on plan session).
+ * caller's model, else the explicit model override, else Opus.
  */
 export function advisorPair(env: Record<string, string | undefined>, executorModel?: string): { executor: string; advisor: string } {
   return { executor: executorModel || envOverride(env) || "opus", advisor: routerAdvisorModel(env) };
