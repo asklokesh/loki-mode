@@ -13,7 +13,7 @@ import { endUpdates } from "./changes.ts";
 import { endLooks } from "./looks.ts";
 import { stopScans } from "./org_ready.ts";
 import { sameOrigin } from "./session_control.ts";
-import { liftStop, listStops, stopNow, type StopDriver, type StopKind } from "../stopper.ts";
+import { liftStop, listStops, openStopOf, stopNow, type StopDriver, type StopKind } from "../stopper.ts";
 
 const MAX_BODY = 4_000;
 const ID_RE = /^stp_[0-9a-f]{16}$/;
@@ -95,7 +95,10 @@ export function mount(ctx: RouteCtx): void {
         if (where?.o) org = where.o;
       }
     }
-    const view = await stopNow(sqlite, { kind: scope as StopKind, target, org, within: own, reason, by: actorLabel(), driver: await driverNow() });
+    const driver = await driverNow(); // read first: nothing may run between the look for an open stop and the row stopNow writes
+    const open = openStopOf(sqlite, scope as StopKind, target, org);
+    if (open) return c.json({ stop: open, delivery: { off: [], not_reached: [] }, already: true }, 200);
+    const view = await stopNow(sqlite, { kind: scope as StopKind, target, org, within: own, reason, by: actorLabel(), driver });
     const delivery = await deliveryOff(ctx, { kind: scope as StopKind, target });
     view.reached.not_reached.push(...delivery.not_reached);
     if (scope === "all" || scope === "org") view.reached.not_reached.push(...stopScans(sqlite, scope === "org" ? target : null), ...endUpdates(sqlite, ctx.requests?.dir ?? null, scope === "org" ? target : null), ...endLooks(sqlite, scope === "org" ? target : null));

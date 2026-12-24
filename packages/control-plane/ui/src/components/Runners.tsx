@@ -97,17 +97,24 @@ function StopNotes({ stops, busy, onLift }: { stops: StopView[]; busy: boolean; 
 
 const hubChanged = (): void => { window.dispatchEvent(new Event("loki-hub-changed")); };
 
-/** Stop everything: a reason and a typed word, then the stop is in force until a person lifts it. With one in force it shows the stops and Lift, and no form. */
-export function StopEverything({ onClose, onDone }: { onClose: () => void; onDone?: () => void }) {
+export interface StopScope { kind: "run" | "goal" | "org"; target: string; name: string }
+/** Stop everything, or one run, goal or organisation (scope): a reason and a typed word, then the stop is in force until a person lifts it.
+ *  With one in force it shows the stops and Lift, and no form. */
+export function StopEverything({ onClose, onDone, scope }: { onClose: () => void; onDone?: () => void; scope?: StopScope }) {
   const [reason, setReason] = useState(""), [typed, setTyped] = useState(""), [refused, setRefused] = useState<string | null>(null);
-  const { stops, inForce } = useStops(0);
+  const all = useStops(0);
+  const stops = scope ? all.stops.filter((s) => !s.lifted_at && s.kind === scope.kind && s.target === scope.target) : all.stops;
+  const inForce = scope ? stops.length > 0 : all.inForce;
   const { busy, run } = useDo();
-  const locked = reason.trim() === "" || typed !== "stop everything";
+  const noun = scope?.kind === "org" ? "organisation" : (scope?.kind ?? "");
+  const named = scope ? `${noun.charAt(0).toUpperCase()}${noun.slice(1)} ${scope.name}` : "Everything";
+  const word = scope ? "stop" : "stop everything";
+  const locked = reason.trim() === "" || typed !== word;
   const stop = async (): Promise<void> => {
     let why = "";
     const ok = await run(async () => {
-      try { await postStop("all", reason.trim()); } catch (e) { why = (e as Error).message; throw e; }
-      return "Everything is stopped. Nothing starts again until a person lifts it.";
+      try { await postStop(scope?.kind ?? "all", reason.trim(), scope?.target); } catch (e) { why = (e as Error).message; throw e; }
+      return scope ? `${named} is stopped. Nothing of it starts again until a person lifts it.` : "Everything is stopped. Nothing starts again until a person lifts it.";
     });
     hubChanged(); // after a failure too: a late answer may hide a stop that is in force, and then this dialog shows it
     if (!ok) { setRefused(why); return; }
@@ -121,25 +128,25 @@ export function StopEverything({ onClose, onDone }: { onClose: () => void; onDon
     return "The stop is lifted.";
   });
   if (inForce) return (
-    <Dialog title="Everything is stopped" slim onClose={onClose} foot={<Button onClick={onClose}>Close</Button>}>
+    <Dialog title={`${named} is stopped`} slim onClose={onClose} foot={<Button onClick={onClose}>Close</Button>}>
       <StopNotes stops={stops} busy={busy} onLift={lift} />
     </Dialog>
   );
   return (
-    <Dialog title="Stop everything?" slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" busy={busy} disabled={locked} reason="Write why, and type stop everything" onClick={() => void stop()}>Stop everything now</Button></>}>
-      <p>Stopping ends every box and every Hub login of the runners it covers, and nothing starts again until a person lifts it.</p>
-      <TextField autoFocus label="Why are you stopping everything?" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
-      <TextField kind="code" label="Type stop everything to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
+    <Dialog title={scope ? `Stop ${noun} ${scope.name}?` : "Stop everything?"} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" busy={busy} disabled={locked} reason={`Write why, and type ${word}`} onClick={() => void stop()}>{scope ? `Stop ${noun} now` : "Stop everything now"}</Button></>}>
+      <p>{scope ? "Running work ends now. Commits, pull requests and records are kept. Nothing new starts until a person lifts the stop." : "Stopping ends every box and every Hub login of the runners it covers, and nothing starts again until a person lifts it."}</p>
+      <TextField autoFocus label={scope ? "Why are you stopping it?" : "Why are you stopping everything?"} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+      <TextField kind="code" label={`Type ${word} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
       {refused !== null ? <Note tone="bad">Nothing was stopped. {refused}</Note> : null}
     </Dialog>
   );
 }
 
-export interface RunnersViewProps { d: RunnersData; origin: string | null; owner?: boolean; busy?: boolean; onForget?: (id: string) => void; query?: Readonly<Record<string, string>>; onQuery?: (q: Record<string, string | null>) => void; stops?: StopView[]; stopBusy?: boolean; onLift?: (id: string) => void; onStopped?: () => void; /** drawn as a part of another page, under that page's own title */ under?: boolean }
+export interface RunnersViewProps { d: RunnersData; origin: string | null; owner?: boolean; busy?: boolean; onForget?: (id: string) => void; query?: Readonly<Record<string, string>>; onQuery?: (q: Record<string, string | null>) => void; stops?: StopView[]; stopBusy?: boolean; onLift?: (id: string) => void; onStopped?: () => void; /** drawn as a part of another page, under that page's own title */ under?: boolean; /** the signed-in person's organisation, when there is one */ org?: { id: string; name: string } }
 /** The page, pure in its props. origin is this page's own address, the value LOKI_CONTROL_URL takes; null when it cannot be read. */
-export function RunnersView({ d, origin, owner = true, busy = false, onForget = () => {}, query = {}, onQuery = () => {}, stops = [], stopBusy = false, onLift = () => {}, onStopped, under = false }: RunnersViewProps) {
+export function RunnersView({ d, origin, owner = true, busy = false, onForget = () => {}, query = {}, onQuery = () => {}, stops = [], stopBusy = false, onLift = () => {}, onStopped, under = false, org }: RunnersViewProps) {
   const specs = runnerSpecs(d.rows ?? []), group = (["pool", "repo", "where"].includes(query.group ?? "") ? query.group : "none") as RunnerGroup, open = query.open ?? null;
-  const [stopping, setStopping] = useState(false);
+  const [stopping, setStopping] = useState<"all" | "org" | null>(null);
   const rows = d.rows ?? [], th = d.thresholds, one = rows.find((r) => r.id === open) ?? null;
   const filtered = Object.keys(query).some((k) => ["state", "repo", "where", "pool", "version", "q"].includes(k) && query[k]);
   const cols: Column<Runner>[] = [
@@ -163,7 +170,10 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
   const set = (key: string) => (v: string[]): void => onQuery({ ...query, [key]: v[0] ?? null, open: null });
   const facts = d.rows ? <span className={under ? "lk-f2 lk-sm" : undefined}>{factsOf(rows, d.hiddenGone ?? 0)}</span> : null;
   const acts = <><Button kind={under ? "quiet" : "main"} icon="plus" onClick={() => onQuery({ ...query, open: "add" })}>Add a runner</Button>
-    {owner ? <MenuButton ariaLabel="More runner actions" items={[{ label: "Stop everything", icon: "stop", harm: true, onSelect: () => setStopping(true) }]} /> : null}</>;
+    {owner || org ? <MenuButton ariaLabel="More runner actions" items={[
+      ...(owner ? [{ label: "Stop everything", icon: "stop" as const, harm: true, onSelect: () => setStopping("all") }] : []),
+      ...(org ? [{ label: "Stop this organisation", icon: "stop" as const, harm: true, onSelect: () => setStopping("org") }] : []),
+    ]} /> : null}</>;
   return (
     <>
       {under ? <div className="lk-list-head"><h2>Runners</h2>{facts}<span className="lk-grow" />{acts}</div> : <PageHead title="Runners" facts={facts} actions={acts} />}
@@ -184,12 +194,12 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
       ) : null}
       {open === "add" ? <AddPanel origin={origin} onClose={() => onQuery({ ...query, open: null })} /> : null}
       {one ? <RunnerPanel r={one} owner={owner} busy={busy} th={th} onForget={() => onForget(one.id)} onClose={() => onQuery({ ...query, open: null })} /> : null}
-      {stopping ? <StopEverything onClose={() => setStopping(false)} onDone={onStopped} /> : null}
+      {stopping ? <StopEverything scope={stopping === "org" && org ? { kind: "org", target: org.id, name: org.name } : undefined} onClose={() => setStopping(null)} onDone={onStopped} /> : null}
     </>
   );
 }
 
-export function Runners({ tick = 0, under = false }: { tick?: number; under?: boolean }) {
+export function Runners({ tick = 0, under = false, org }: { tick?: number; under?: boolean; org?: { id: string; name: string } }) {
   const route = useRoute(), query = route.query ?? {}, qkey = JSON.stringify(query);
   const [d, setD] = useState<RunnersData>({ rows: null, thresholds: null, err: null, missing: false, fleet: null });
   const [again, setAgain] = useState(0);
@@ -208,7 +218,7 @@ export function Runners({ tick = 0, under = false }: { tick?: number; under?: bo
   let origin: string | null = null;
   try { origin = globalThis.location?.origin && globalThis.location.origin !== "null" ? globalThis.location.origin : null; } catch { origin = null; }
   const then = (f: () => Promise<unknown>, said: string): void => void run(async () => { await f(); setAgain((n) => n + 1); return said; });
-  return <RunnersView under={under} d={d} origin={origin} owner={owner} busy={busy} query={query} onQuery={setQuery} stops={stops} stopBusy={busy}
+  return <RunnersView under={under} org={org} d={d} origin={origin} owner={owner} busy={busy} query={query} onQuery={setQuery} stops={stops} stopBusy={busy}
     onForget={(id) => then(() => forgetRunner(id), "Forgotten. If it reports again it comes back.")}
     onLift={(id) => then(async () => { await liftStopById(id); hubChanged(); }, "The stop is lifted.")}
     onStopped={() => setAgain((n) => n + 1)} />;
