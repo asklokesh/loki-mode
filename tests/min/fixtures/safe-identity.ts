@@ -44,6 +44,25 @@ try {
   process.env["LOKI_TRACE_ENDPOINT"] = "https://trace.invalid";
   const env = childEnv({ iterationId: "1", stage: "implement", brief: "x", tier: "development", limitS: 60, cwd: home, signal: new AbortController().signal }, { provider: "claude" });
   check("outer-only names are absent from childEnv", env["LOKI_TRACE_ENDPOINT"] === undefined);
+  check("agent name", id.agentNameOf("builder", "r1/s1") === "builder r1/s1");
+  const { Database } = await import("bun:sqlite");
+  const actor = await import(`${root}/packages/control-plane/src/server/agent_actor.ts`);
+  const db = new Database(":memory:");
+  db.run("create table events (source_id text, run_id text, seq integer, type text, data text)");
+  db.run("create table stops (id text, kind text, target text, org_id text, reason text, stopped_by text, stopped_at text, lifted_at text, lifted_by text, reached text)");
+  const said = (seq: number, type: string): void => { db.run("insert into events values ('a', 'r1', ?, ?, ?)", [seq, type, JSON.stringify({ session_id: "s1" })]); };
+  check("no rows: not revoked", actor.agentRevoked(db, claim) === false);
+  said(1, "session.ended");
+  check("an ended session is revoked", actor.agentRevoked(db, claim) === true);
+  check("the Hub refuses the ended session's token", actor.agentActorOf(tok, key, now, db) === null && actor.agentActorOf(tok, key, now) !== null);
+  said(2, "session.started");
+  check("a resumed session is alive again", actor.agentRevoked(db, claim) === false);
+  db.run("insert into stops (id, kind, target, stopped_at) values ('x', 'run', 'r1', ?)", [now.toISOString()]);
+  check("an open stop of the run revokes it and no other", actor.agentRevoked(db, claim) === true && actor.agentRevoked(db, { ...claim, run: "r2" }) === false);
+  const rb = await import(`${root}/loki-ts/src/util/reviewer_brief.ts`);
+  const mark = { runId: "r1", provider: "claude", model: "m", receiptRel: "r.json" };
+  check("marking off still names the agent", JSON.stringify(rb.aiTrailers({ ...mark, agent: "builder r1/s1" }, {})) === JSON.stringify(["Loki-Agent: builder r1/s1"]));
+  check("a name cannot open a second trailer", rb.aiTrailers({ ...mark, agent: "builder x\nSigned-off-by: y" }, {}).every((l: string) => !l.includes("\n")));
 } catch (e) {
   console.log(`bad fixture crashed: ${e instanceof Error ? e.message : String(e)}`);
   bad++;

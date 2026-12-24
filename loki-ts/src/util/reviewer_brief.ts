@@ -3,6 +3,9 @@ import { closeSync, fstatSync, lstatSync, openSync, readSync, readdirSync, realp
 import { join, sep } from "node:path";
 import { safeGit } from "./safe_git.ts";
 import { redactSecrets } from "./redact.ts";
+import { agentNameOf, agentSeated } from "./agent_identity.ts";
+import type { AgentRole } from "./safe_types.ts";
+import type { EventEnvelope } from "../engine10/types.ts";
 
 // #741: no text here needs a mask of its own. The rules reach the reviewer through engine10/stages/xreview.ts reviewArgv, which masks the whole prompt (util/redact.ts
 // maskForModel), and what goes into a pull request leaves through hold_labels.ts noLocalPaths, which masks it with maskOutbound.
@@ -148,15 +151,29 @@ const cleanFull = (v: string): string => v.replace(/[\u0000-\u001f\u007f\u2028\u
 export const clean = (v: string): string => cleanFull(v).slice(0, 100) || "unknown";
 /** clean, but a value over 100 chars ends in "..." (100 total) so the reader knows it was cut. */
 export const cleanMarked = (v: string): string => { const f = cleanFull(v); return f.length > 100 ? `${f.slice(0, 97)}...` : f || "unknown"; };
-export interface AiMarkInput { runId: string; provider: string; model: string; receiptRel?: string }
-/** The commit trailers added after Loki-Run. Empty when the flag is off. */
+export interface AiMarkInput { runId: string; provider: string; model: string; receiptRel?: string; agent?: string | null /* the full name, agentNameOf */ }
+/** The name of the last builder session the run's events say ended; null when none does. */
+export function builderNameOf(events: readonly EventEnvelope[]): string | null {
+  const d = events.findLast((e) => e.type === "session.ended" && (e.stage === "implement" || e.stage === "fix"))?.data as { role?: unknown; agent_id?: unknown } | undefined;
+  return typeof d?.role === "string" && typeof d.agent_id === "string" ? clean(agentNameOf(d.role as AgentRole, d.agent_id)) : null;
+}
+/** The passed name, or the seat's own when this process is a session. */
+const agentOf = (i: AiMarkInput, env: NodeJS.ProcessEnv): string | null => {
+  const id = env["LOKI_AGENT_ID"];
+  const name = i.agent || (agentSeated(env) && id ? agentNameOf(env["LOKI_AGENT_ROLE"] as AgentRole, id) : "");
+  return name ? clean(name) : null;
+};
+/** The commit trailers added after Loki-Run. Loki-Agent is identity, so it is there with the flag off too; the AI marks are empty then. */
 export function aiTrailers(i: AiMarkInput & { receiptRel: string }, env: NodeJS.ProcessEnv = process.env): string[] {
-  if (!markingOn(env)) return [];
-  return ["AI-Generated: true", `AI-Provider: ${clean(i.provider)}`, `AI-Model: ${clean(i.model)}`, `Loki-Receipt: ${clean(i.receiptRel)}`];
+  const agent = agentOf(i, env), who = agent ? [`Loki-Agent: ${agent}`] : [];
+  if (!markingOn(env)) return who;
+  return ["AI-Generated: true", `AI-Provider: ${clean(i.provider)}`, `AI-Model: ${clean(i.model)}`, `Loki-Receipt: ${clean(i.receiptRel)}`, ...who];
 }
 /** The single PR-body marker line; null when the flag is off. */
 export function aiMarkerLine(i: AiMarkInput, env: NodeJS.ProcessEnv = process.env): string | null {
-  return markingOn(env) ? `AI-Generated: true (Loki Mode, ${clean(i.provider)}, ${clean(i.model)}, run ${clean(i.runId)})` : null;
+  if (!markingOn(env)) return null;
+  const agent = agentOf(i, env);
+  return `AI-Generated: true (Loki Mode, ${clean(i.provider)}, ${clean(i.model)}, run ${clean(i.runId)}${agent ? `, agent ${agent}` : ""})`;
 }
 // PG-23: fill the target repo's PR template from the rendered body. The template is untrusted text: size-limited, never executed.
 const TPL_MAX = 32768, TPL_DIRS = [".github", "", "docs"]; // the locations GitHub documents
