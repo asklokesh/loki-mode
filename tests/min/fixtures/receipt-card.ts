@@ -114,6 +114,33 @@ try {
   writeFileSync(join(runDir, "receipt.json"), JSON.stringify(copied));
   const other = readFileSync(join(surface.buildProofFolder(runDir, copied, held).dir, "card.svg"), "utf8");
   row("card: a receipt copied from another run reads TAMPERED", [true, false], [other.includes(">TAMPERED</text>"), other.includes(">VERIFIED</text>")]);
+
+  // the proof on the pull request, with a gh that only records
+  const head = "b".repeat(40), moved = "c".repeat(40), folder = surface.buildProofFolder(runDir, receipt, held);
+  const publish = async (at: string, listed: string, postStatus = 0): Promise<{ published: boolean; warning: string | null; writes: string[]; calls: string[]; body: string }> => {
+    const calls: string[] = [], writes: string[] = [];
+    let body = "";
+    const gh = (args: readonly string[]): { status: number; stdout: string } => {
+      const method = args[2]!, path = args[5]!;
+      calls.push(args.join(" "));
+      if (method === "GET") return { status: 0, stdout: path === "user" ? "me\n" : path.includes("/comments") ? listed : `${at}\n` };
+      writes.push(`${method} ${path}`);
+      if (args[6] === "--input") body = JSON.parse(readFileSync(args[7]!, "utf8")).body;
+      return { status: postStatus, stdout: "" };
+    };
+    const p = await surface.publishProof({ repoDir: T, prUrl: "https://github.com/acme/widgets/pull/7", headSha: head, folder, runId: "e10-card", env: {}, gh });
+    return { ...p, writes, calls, body };
+  };
+  row("proof: the switch is off unless it is 1", [false, false, true], [{}, { LOKI_PROOF_ON_PR: "true" }, { LOKI_PROOF_ON_PR: "1" }].map((e) => surface.proofOnPrOn(e)));
+  const one = await publish(head, "");
+  row("proof: the first publish posts one comment with the mark, the head and no picture", [true, ["POST repos/acme/widgets/issues/7/comments"], true, true, true, false],
+    [one.published, one.writes, one.body.startsWith(surface.PROOF_MARK), one.body.includes("## Loki proof"), one.body.includes(`Commit: ${head}`), one.body.includes("![")]);
+  const two = await publish(head, "7 me\n9 other");
+  row("proof: the next publish writes over its own comment and leaves a stranger's", [["PATCH repos/acme/widgets/issues/comments/7"], false], [two.writes, two.calls.some((c) => c.includes("comments/9"))]);
+  const stale = await publish(moved, "7 me");
+  row("proof: a moved head publishes nothing and says both commits", [false, [], true], [stale.published, stale.writes, [moved, head].every((s) => stale.warning?.includes(s.slice(0, 12)))]);
+  const broke = await publish(head, "", 1);
+  row("proof: a failed write is a warning, not a throw", [false, true], [broke.published, broke.warning?.startsWith("Loki proof not published") === true]);
 } finally {
   rmSync(T, { recursive: true, force: true });
 }

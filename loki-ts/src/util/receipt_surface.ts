@@ -346,16 +346,110 @@ export function buildProofFolder(runDir: string, receipt: Record<string, unknown
   }
 }
 
+/** The workflow artifact a reader can open, when LOKI_PROOF_ARTIFACT and the workflow's own variables name one. */
+function proofLink(env: NodeJS.ProcessEnv): { art: string; url: string } | null {
+  const art = (env["LOKI_PROOF_ARTIFACT"] ?? "").trim(), repo = env["GITHUB_REPOSITORY"] ?? "", id = env["GITHUB_RUN_ID"] ?? "", server = env["GITHUB_SERVER_URL"] ?? "";
+  return /^[A-Za-z0-9._-]{1,80}$/.test(art) && /^[\w.-]+\/[\w.-]+$/.test(repo) && /^\d+$/.test(id) && /^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(server) ? { art, url: `${server}/${repo}/actions/runs/${id}` } : null;
+}
+
 /** The comment's lines about the folder. In a workflow of the person's own that runs `loki start` and uploads the folder, LOKI_PROOF_ARTIFACT names that artifact
  *  (docs/PROOF-PASSPORT.md) and the comment links the run's files; anywhere else it says plainly that nothing is attached and where the files are read. loki-issue-to-pr.yml
  *  runs with --no-pr, so it posts no such comment: its pull request body has the link. */
 export function proofFilesNote(f: ProofFolder, runId: string, env: NodeJS.ProcessEnv = process.env): string[] | null {
   if (f.files.length === 0) return f.left.length ? [`No proof files were made: ${f.left[0]}.`] : null;
   const what = `the proof page, ${f.files.includes("card.svg") ? "the receipt card (card.svg and card.pdf), " : ""}${f.files.includes("receipt.dsse.json") ? "the signed statement" : "no signed statement"} and ${f.pictures} picture${f.pictures === 1 ? "" : "s or recordings"}`;
-  const art = (env["LOKI_PROOF_ARTIFACT"] ?? "").trim(), repo = env["GITHUB_REPOSITORY"] ?? "", id = env["GITHUB_RUN_ID"] ?? "", server = env["GITHUB_SERVER_URL"] ?? "";
-  const lines = /^[A-Za-z0-9._-]{1,80}$/.test(art) && /^[\w.-]+\/[\w.-]+$/.test(repo) && /^\d+$/.test(id) && /^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(server)
-    ? [`Files: ${what} are in the artifact "${art}" of [this workflow run](${server}/${repo}/actions/runs/${id}).`]
+  const link = proofLink(env);
+  const lines = link
+    ? [`Files: ${what} are in the artifact "${link.art}" of [this workflow run](${link.url}).`]
     : [`Files: ${what} were written by this run, but this pull request takes no file from the token the run used, so none is attached. \`loki receipt files ${runId}\` lists them on the machine that ran it.`];
   const card = (f.card ?? "").split("\n").slice(1).filter((l) => l.trim()).map(pageText); // the first line is the card's own marker
   return [...lines, ...card, ...f.left.slice(0, 5).map((l) => `Left out: ${pageText(l)}.`)];
+}
+
+export const PROOF_ITEM = "Loki proof";
+export const PROOF_MARK = "<!-- loki-proof";
+/** The switch named "Publish the proof on the pull request": LOKI_PROOF_ON_PR=1, off unless set. */
+export const proofOnPrOn = (env: NodeJS.ProcessEnv = process.env): boolean => (env["LOKI_PROOF_ON_PR"] ?? "").trim() === "1";
+const COMMENT_MAX = 65_000; // what the host takes in one comment
+
+/** Outside text in the proof comment: masked, no folder of this machine, no picture, no hidden mark another reader of comments would take as its own, no link into a folder the reader does not have. */
+const proofText = (t: string, repoDir: string): string =>
+  noLocalPaths(maskOutbound(t), repoDir).replace(/<!--/g, "<!\u200b--").replace(/!?\[([^\]\n]*)\]\((?!https:)[^)\n]*\)/g, "$1").replace(/!\[/g, "!\u200b[").replace(/<img/gi, "<\u200bimg");
+
+function proofBody(o: { repoDir: string; headSha: string; folder: ProofFolder; runId: string }, env: NodeJS.ProcessEnv, withRecord: boolean): string {
+  const { folder, repoDir } = o, run = /^[A-Za-z0-9._-]{1,128}$/.test(o.runId) ? o.runId : "";
+  const read = (name: string): string | null => (folder.files.includes(name) && plainFile(folder.dir, name) ? readFileSync(join(folder.dir, name), "utf8") : null);
+  const page = folder.files.find((f) => f.endsWith(".md"));
+  const said = folder.card ? folder.card.split("\n").slice(1).filter((l) => l.trim()).map(pageText) : [page ? (read(page) ?? "") : ""];
+  const link = proofLink(env);
+  const files = folder.pictures === 0 ? "Pictures and recordings: none were made."
+    : link ? `Pictures and recordings: ${folder.pictures}, in the artifact "${link.art}" of [this workflow run](${link.url}).`
+      : `Pictures and recordings: ${folder.pictures} were made and are not attached: a comment takes no file from the token the run used. \`loki receipt files ${run}\` lists them on the machine that ran it.`;
+  const text = proofText([...said, "", files, ...folder.left.slice(0, 5).map((l) => `Left out: ${pageText(l)}.`)].join("\n"), repoDir);
+  const head = [`${PROOF_MARK}${run ? ` run=${run}` : ""} head=${o.headSha} -->`, `## ${PROOF_ITEM}`, "", `Commit: ${o.headSha}`, ""];
+  const envelope = read("receipt.dsse.json"), jwk = read("pubkey.jwk");
+  const record = !withRecord || envelope === null || jwk === null ? [] : ["", "Save the two blocks below as receipt.dsse.json and pubkey.jwk, then run `loki verify --pubkey pubkey.jwk receipt.dsse.json`.", "",
+    ...passportBlock("", "receipt.dsse.json", envelope).slice(1), ...passportBlock("", "pubkey.jwk", jwk).slice(1)]; // no passport mark: only a receipt comment is read back as a receipt
+  const whole = [...head, text, ...record, ""].join("\n");
+  return record.length && whole.length > COMMENT_MAX ? [...head, text, "", "The signed record is too long for a comment. It is in the receipt comment and in the run's folder.", ""].join("\n") : whole;
+}
+
+/** One comment on the pull request, titled PROOF_ITEM, that follows the head commit: the person's own gh writes over the comment that carries PROOF_MARK
+ *  and is by gh's own login. Nothing is written when the pull request's head is no longer headSha. A failure is a warning, never a throw. */
+export async function publishProof(o: { repoDir: string; prUrl: string; headSha: string; folder: ProofFolder; runId: string; env?: NodeJS.ProcessEnv; gh?: (args: readonly string[]) => { status: number | null; stdout: string } }): Promise<{ published: boolean; warning: string | null }> {
+  const no = (warning: string): { published: boolean; warning: string } => ({ published: false, warning });
+  try {
+    const env = o.env ?? process.env;
+    let stderr = "";
+    const gh = o.gh ?? ((args: readonly string[]) => {
+      const r = spawnSync("gh", args as string[], { cwd: o.repoDir, env, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" });
+      stderr = r.stderr ?? "";
+      return { status: r.status, stdout: r.stdout ?? "" };
+    });
+    const m = pageRe("pull", true, env).exec(o.prUrl);
+    if (!m) return no("Loki proof not published: this pull request is not on a host gh can write to.");
+    const [, repo, num] = m, host = new URL(o.prUrl).host;
+    const get = (path: string, ...rest: string[]): string | null => {
+      const r = gh(["api", "--method", "GET", "--hostname", host, path, ...rest]);
+      return r.status === 0 ? r.stdout.trim() : null;
+    };
+    const unread = "Loki proof not published: the pull request could not be read with gh.";
+    const now = get(`repos/${repo}/pulls/${num}`, "--jq", ".head.sha");
+    if (!now) return no(unread);
+    if (now !== o.headSha) return no(`Loki proof not published: the pull request's head is now ${now.slice(0, 12)}, and this proof is of ${o.headSha.slice(0, 12)}.`);
+    const me = get("user", "--jq", ".login");
+    if (!me) return no(unread);
+    const listed = get(`repos/${repo}/issues/${num}/comments?per_page=100`, "--paginate", "--jq", `.[] | select((.body // "") | startswith("${PROOF_MARK}")) | "\\(.id) \\(.user.login)"`);
+    if (listed === null) return no(unread);
+    const own = listed.split("\n").map((l) => l.split(" ")).filter(([id, login]) => /^\d+$/.test(id ?? "") && login === me).map(([id]) => id!);
+    // the signed record holds the run's cost, so a repository that keeps the receipt comment off keeps the record off this one too
+    const body = proofBody(o, env, (await import("./receipt_record.ts")).receiptCommentOn(o.repoDir, o.headSha));
+    const file = join(dirname(o.folder.dir), "proof-comment.json");
+    writeFileSync(file, JSON.stringify({ body }), "utf8");
+    let miss: string | null = null;
+    const write = (method: string, path: string, ...rest: string[]): void => {
+      const r = gh(["api", "--method", method, "--hostname", host, path, ...rest]);
+      if (r.status === 0) return;
+      const why = stderr.split("\n").map((l) => l.trim()).find(Boolean);
+      miss = `Loki proof not published (exit ${r.status ?? "unknown"}${why ? `: ${maskOutbound(why.slice(0, 160))}` : ""}).`;
+      throw new Error(miss);
+    };
+    const send = (): void => {
+      const [first, ...others] = own;
+      if (!first) return write("POST", `repos/${repo}/issues/${num}/comments`, "--input", file);
+      write("PATCH", `repos/${repo}/issues/comments/${first}`, "--input", file);
+      for (const id of others) write("DELETE", `repos/${repo}/issues/comments/${id}`);
+    };
+    const { actCtxOf, commentUpdateAct } = await import("../engine10/acts.ts");
+    const ctx = actCtxOf(o.repoDir, env);
+    if (!ctx) send();
+    else {
+      const r = await commentUpdateAct(ctx, { step: "proof", target: o.prUrl, body, send });
+      if (r.outcome !== "done") return no(miss ?? `Loki proof not published (${r.why}).`);
+    }
+    return { published: true, warning: null };
+  } catch (e) {
+    const why = e instanceof Error ? e.message : "unknown error";
+    return no(why.startsWith("Loki proof not published") ? why : `Loki proof not published (${maskOutbound(why.slice(0, 160))}).`);
+  }
 }
