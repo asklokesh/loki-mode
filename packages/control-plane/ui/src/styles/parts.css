@@ -405,7 +405,7 @@ a.lk-row1:hover,button.lk-row1:hover{background:var(--bg-hover);text-decoration:
 .lk-row1-t{grid-column:2;overflow:hidden;text-overflow:ellipsis}
 .lk-row1-m{grid-column:2;grid-row:2;overflow:hidden;text-overflow:ellipsis}
 .lk-row1-r{grid-column:3;grid-row:1/span 2;display:flex;gap:var(--s-3)}
-.lk-row1-r .lk-lw{width:148px} .lk-row1-r:has(.lk-btn) .lk-lw{width:auto} .lk-row1-r time{min-width:56px;text-align:right;font:var(--t-xs) var(--mono)}
+.lk-row1-r:has(.lk-btn) .lk-lw{width:auto}
 .lk-beside-list .lk-rows,.lk-scroll>.lk-rows,.lk-beside-list .lk-asof{padding:0 var(--s-5)}
 @container (min-width:860px){.lk-row1{display:flex;padding:0} .lk-row1-t{flex:0 1 auto} .lk-row1-m{flex:1 1 0;min-width:20%} .lk-row1-r{margin-left:auto}}
 @container (max-width:560px){.lk-row1-t{grid-column:2/-1} .lk-row1:not(:has(>.lk-row1-m)) .lk-row1-t{grid-column:2} .lk-row1-r .lk-lw{width:auto} .lk-row1>.lk-row1-m~.lk-row1-r{grid-row:2} .lk-row1-r time{min-width:0} .lk-row1-t{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}}
