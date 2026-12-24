@@ -3,7 +3,7 @@
 // the same pinned origin, token scoping, timeouts and URL checks. The pr stage keeps calling those helpers directly inside util/outbox.ts runOnce,
 // byte for byte as before; this adapter is the interface later lanes (campaigns, delivery) call. An origin on another code host goes through that host's adapter in the stage.
 import { spawn } from "node:child_process";
-import type { AdapterResult, ClosedRow, HostAsk, HostCall, HostCan, Listed, SourceControlAdapter, PipelineAdapter } from "./adapter.ts";
+import type { AdapterResult, ClosedRow, HostAsk, HostCall, HostCan, HostRemark, Listed, SourceControlAdapter, PipelineAdapter } from "./adapter.ts";
 import { HOST_CALLS, originRefusal, signedBy } from "./adapter.ts";
 import { DEFAULT_PUSH_SH, runPrReady, runPushPr, runReceiptStatus } from "../engine10/stages/pr.ts";
 import { ghHost, loginCommand, slugOnHost } from "../util/code_host.ts";
@@ -27,6 +27,8 @@ const COMMIT = /^[0-9a-f]{40}$/;
 const BRANCH = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const CONTEXT = /^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$/;
 const PR_ADDRESS = /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
+/** A pull request's address in its parts: server, owner, name, number. */
+const PR_PARTS = /^https:\/\/([A-Za-z0-9][A-Za-z0-9.-]{0,252}(?::\d{1,5})?)\/([^/\s]+)\/([^/\s]+)\/pull\/(\d{1,9})$/;
 /** The call may or may not have reached GitHub. */
 const CUT = /\bEOF\b|connection reset|broken pipe|timeout|timed out|HTTP 5\d\d/i;
 const MARKER = /^[A-Za-z0-9_.:-]{1,100}$/;
@@ -34,9 +36,11 @@ const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
 const NO_GH = "gh is not signed in on this machine, so GitHub cannot be reached. Sign it in with: gh auth login";
 const OWNER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const SIGNED_OUT = /gh auth login|not logged in|authentication|HTTP 401|bad credentials|requires? authentication/i;
-interface ThreadComment { body?: unknown; viewerDidAuthor?: unknown }
-interface Thread { id?: unknown; isResolved?: unknown; comments?: { nodes?: ThreadComment[]; pageInfo?: { hasNextPage?: unknown } } }
-const THREADS = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(first:100){pageInfo{hasNextPage} nodes{body viewerDidAuthor}}}}}}}";
+interface ThreadComment { body?: unknown; viewerDidAuthor?: unknown; databaseId?: unknown; createdAt?: unknown; url?: unknown; author?: { login?: unknown } | null }
+interface Thread { id?: unknown; isResolved?: unknown; path?: unknown; line?: unknown; startLine?: unknown; diffSide?: unknown; comments?: { nodes?: ThreadComment[]; pageInfo?: { hasNextPage?: unknown } } }
+/** What GitHub answers for a written review. */
+type Written = { html_url?: unknown; user?: { login?: unknown } | null } | null;
+const THREADS = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved path line startLine diffSide comments(first:100){pageInfo{hasNextPage} nodes{body viewerDidAuthor databaseId createdAt url author{login}}}}}}}}";
 const REPLY = "mutation($thread:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}){clientMutationId}}";
 const RESOLVE = "mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){clientMutationId}}";
 const text = (v: unknown, n: number): string => (typeof v === "string" ? v.slice(0, n) : "");
@@ -52,10 +56,12 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     if (refused) return { err: refused };
     return slug && SLUG.test(slug) ? { slug, env } : { err: "the pinned origin is not a GitHub repository on the server gh is set to" };
   };
-  const run = async (argv: string[], env: NodeJS.ProcessEnv, what: string, timeoutMs?: number): Promise<{ ok: true; json: unknown } | { ok: false; reason: string; retryable: boolean; unsure?: true }> => {
+  /** signIn: say a missing sign-in as such. all: read the whole answer, however long. */
+  const run = async (argv: string[], env: NodeJS.ProcessEnv, what: string, timeoutMs?: number, o: { signIn?: boolean; all?: boolean } = {}): Promise<{ ok: true; json: unknown } | { ok: false; reason: string; retryable: boolean; unsure?: true }> => {
     const r = await gh(argv, env, timeoutMs);
+    if (o.signIn && r.code !== 0 && (r.code === 127 || SIGNED_OUT.test(r.stderr))) return fail(NO_GH);
     if (r.code !== 0) { const limited = /rate limit|HTTP 429|secondary rate/i.test(r.stderr); return fail(`${what} failed (${limited ? "GitHub rate limit" : `gh exit ${r.code}`})`, limited || r.code !== 1); }
-    try { return { ok: true, json: JSON.parse(r.stdout.slice(0, 2_000_000)) }; } catch { return { ok: false, reason: `${what} returned unreadable output`, retryable: true, unsure: true }; }
+    try { return { ok: true, json: JSON.parse(o.all ? r.stdout : r.stdout.slice(0, 2_000_000)) }; } catch { return { ok: false, reason: `${what} returned unreadable output`, retryable: true, unsure: true }; }
   };
   /** A gh call that changes something: exit 0 is done, a cut connection is unsure. */
   const act = async (argv: string[], env: NodeJS.ProcessEnv, what: string, timeoutMs?: number): Promise<{ ok: true; value: undefined } | { ok: false; reason: string; retryable: boolean; unsure?: true }> => {
@@ -65,19 +71,46 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     const limited = /rate limit|HTTP 429|secondary rate/i.test(r.stderr);
     return fail(`${what} failed (${limited ? "GitHub rate limit" : `gh exit ${r.code}`})`, limited || r.code !== 1);
   };
+  /** Every review thread of a pull request, page by page, with its head. host: the server of the address asked about; none leaves gh's own.
+   *  whole is false when a thread holds more comments than one page, or the paging could not go on. */
+  const readThreads = async (owner: string, name: string, number: number, env: NodeJS.ProcessEnv, host?: string): Promise<{ ok: true; threads: Thread[]; head: string; whole: boolean } | { ok: false; reason: string; retryable: boolean; unsure?: true }> => {
+    const threads: Thread[] = [];
+    let head = "", whole = true;
+    for (let after: string | null = null; ;) {
+      const r = await run(["api", ...(host ? ["--hostname", host] : []), "graphql", "-f", `query=${THREADS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`, ...(after ? ["-f", `after=${after}`] : [])], env, "reading the threads", undefined, { signIn: host !== undefined, all: true });
+      if (!r.ok) return r;
+      const pull = (r.json as { data?: { repository?: { pullRequest?: { headRefOid?: unknown; reviewThreads?: { nodes?: unknown; pageInfo?: { hasNextPage?: unknown; endCursor?: unknown } } } } } }).data?.repository?.pullRequest;
+      const page = pull?.reviewThreads;
+      if (!page || !Array.isArray(page.nodes)) return { ok: false, reason: "The threads of this pull request could not be read.", retryable: true, unsure: true };
+      head ||= text(pull?.headRefOid, 64);
+      const got = page.nodes as Thread[];
+      threads.push(...got);
+      if (got.some((t) => t?.comments?.pageInfo?.hasNextPage === true)) whole = false;
+      if (page.pageInfo?.hasNextPage !== true) break;
+      const next = typeof page.pageInfo.endCursor === "string" ? page.pageInfo.endCursor : null;
+      if (!next || next === after) { whole = false; break; }
+      after = next;
+    }
+    return { ok: true, threads, head, whole };
+  };
+  /** A pull request's address, only on the server gh is set to, so no token goes anywhere else. */
+  const address = (url: string, env: NodeJS.ProcessEnv): { host: string; owner: string; name: string; number: number } | { err: string } => {
+    const m = PR_PARTS.exec(url);
+    if (!m || !OWNER.test(m[2]!) || !SLUG.test(`${m[2]}/${m[3]}`)) return { err: "This is not the web address of a pull request." };
+    if (m[1]!.toLowerCase() !== ghHost(env)) return { err: "This pull request is not on the server gh is set to." };
+    return { host: m[1]!.toLowerCase(), owner: m[2]!, name: m[3]!, number: Number(m[4]) };
+  };
+  /** One comment of a thread as data. */
+  const remark = (c: ThreadComment): HostRemark["replies"][number] => {
+    const body = text(c.body, 65_536), at = text(c.createdAt, 40);
+    return { by: text(c.author?.login, 100) || "ghost", body, at: ISO.test(at) ? at : "", loki: body.startsWith("<!-- loki") };
+  };
   /** The review threads of a pull request, then one reply and a resolve for each closed finding's own thread, and the resolve alone where the reply is already there. Whatever cannot be read or sent is left as it is, with why. */
   const settle = async (slug: string, number: number, closed: readonly ClosedRow[], open: ReadonlySet<string>, env: NodeJS.ProcessEnv, settled: string[], skipped: { id: string; why: string }[]): Promise<void> => {
     const [owner, name] = slug.split("/") as [string, string];
-    const threads: Thread[] = [];
-    for (let after: string | null = null; ;) {
-      const r = await run(["api", "graphql", "-f", `query=${THREADS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`, ...(after ? ["-f", `after=${after}`] : [])], env, "reading the threads");
-      const page = r.ok ? (r.json as { data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: unknown; pageInfo?: { hasNextPage?: unknown; endCursor?: unknown } } } } } }).data?.repository?.pullRequest?.reviewThreads : null;
-      if (!page || !Array.isArray(page.nodes)) { for (const c of closed) skipped.push({ id: c.id, why: "the threads of this pull request could not be read" }); return; }
-      threads.push(...(page.nodes as Thread[]));
-      const next = page.pageInfo?.hasNextPage === true && typeof page.pageInfo.endCursor === "string" ? page.pageInfo.endCursor : null;
-      if (!next || next === after) break;
-      after = next;
-    }
+    const read = await readThreads(owner, name, number, env);
+    if (!read.ok) { for (const c of closed) skipped.push({ id: c.id, why: "the threads of this pull request could not be read" }); return; }
+    const threads = read.threads;
     const ours = (c: ThreadComment | undefined, mark: string): boolean => c?.viewerDidAuthor === true && typeof c.body === "string" && c.body.startsWith(mark);
     for (const th of threads) {
       const said = th?.comments?.nodes ?? [];
@@ -280,6 +313,59 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     async readyChange(a) {
       if (!PR_ADDRESS.test(a.url)) return fail("this is not the web address of a pull request");
       return act(["pr", "ready", a.url], a.env ?? process.env, "gh pr ready", 30_000);
+    },
+    async whoAmI(a) {
+      const env = a.env ?? process.env, at = address(a.url, env);
+      if ("err" in at) return fail(at.err);
+      const r = await run(["api", "--hostname", at.host, "user"], env, "reading the sign-in", undefined, { signIn: true });
+      if (!r.ok) return r;
+      const login = (r.json as { login?: unknown } | null)?.login;
+      if (typeof login !== "string" || !OWNER.test(login)) return { ok: false, reason: "reading the sign-in gave no name Loki can read", retryable: false, unsure: true };
+      return { ok: true, value: { login, host: at.host } };
+    },
+    async lineRemarks(a) {
+      const env = a.env ?? process.env, at = address(a.url, env);
+      if ("err" in at) return fail(at.err);
+      const read = await readThreads(at.owner, at.name, at.number, env, at.host);
+      if (!read.ok) return read;
+      if (!COMMIT.test(read.head)) return { ok: false, reason: "The threads of this pull request could not be read.", retryable: true, unsure: true };
+      let whole = read.whole;
+      const rows: HostRemark[] = [], line = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : null);
+      for (const th of read.threads) {
+        const [first, ...rest] = th?.comments?.nodes ?? [];
+        if (!first) continue;
+        const id = first.databaseId;
+        if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) { whole = false; continue; } // no id a reply could name
+        const to = line(th.line), url = text(first.url, 2_000);
+        rows.push({ id: String(id), thread: text(th.id, 200) || null, path: text(th.path, 4_096), side: th.diffSide === "LEFT" ? "-" : "+",
+          line_from: to === null ? null : line(th.startLine) ?? to, line_to: to, ...remark(first), resolved: typeof th.isResolved === "boolean" ? th.isResolved : null,
+          url: url.startsWith("https://") ? url : null, replies: rest.map(remark) });
+      }
+      return { ok: true, value: { head: read.head, whole, rows } };
+    },
+    async writeReview(a) {
+      const env = a.env ?? process.env, at = address(a.url, env);
+      if ("err" in at) return fail(at.err);
+      const moved = "The pull request changed since you read it. Read what changed, then answer again.";
+      if (!COMMIT.test(a.head)) return fail(moved);
+      if (a.verdict === "changes" && !a.body.trim()) return fail("A request for changes needs your words. Write what should change.");
+      const now = await run(["pr", "view", a.url, "--json", "headRefOid,state"], env, "reading the pull request", undefined, { signIn: true });
+      if (!now.ok) return { ...now, retryable: false };
+      const seen = now.json as { headRefOid?: unknown; state?: unknown } | null;
+      if (String(seen?.state ?? "").toUpperCase() !== "OPEN") return fail("This pull request is no longer open, so no review was written.");
+      if (seen?.headRefOid !== a.head) return fail(moved);
+      // The one write: straight through gh, never through a retry.
+      const r = await gh(["api", "--hostname", at.host, "-X", "POST", `repos/${at.owner}/${at.name}/pulls/${at.number}/reviews`, "-f", `commit_id=${a.head}`, "-f", `event=${a.verdict === "approve" ? "APPROVE" : "REQUEST_CHANGES"}`, "-f", `body=${a.body}`], env);
+      if (r.code !== 0) {
+        if (r.code === KILLED || CUT.test(r.stderr)) return { ok: false, reason: "The review was sent and the answer was cut off, so it is not known whether GitHub took it. Look at the pull request before you answer again.", retryable: false, unsure: true };
+        if (/HTTP 422/.test(r.stderr)) return fail("GitHub refused this review. It does not let the writer of a pull request approve it.");
+        if (r.code === 127 || SIGNED_OUT.test(r.stderr)) return fail(NO_GH);
+        return fail(`writing the review failed (${/rate limit|HTTP 429|secondary rate/i.test(r.stderr) ? "GitHub rate limit" : `gh exit ${r.code}`})`);
+      }
+      let j: Written = null;
+      try { j = JSON.parse(r.stdout) as Written; } catch { j = null; } // exit 0: written, even when the answer cannot be read
+      const url = text(j?.html_url, 2_000);
+      return { ok: true, value: { url: url.startsWith("https://") ? url : null, by: text(j?.user?.login, 100) } };
     },
     async event(a) {
       if (!signedBy(a.headers, a.body, a.secret)) return { ok: true, value: null };
