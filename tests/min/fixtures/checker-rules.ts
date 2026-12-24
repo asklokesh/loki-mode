@@ -215,9 +215,11 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   // Plant: the pair set on the command itself, after the step's own variables; PO2 reads failed.
   const ownColour = await proofRun([`loki_cmd 1 "colour is what the step asks for" env FORCE_COLOR=1 bash -c 'test "$FORCE_COLOR" = 1'`]);
   expect("PO2 a variable the step's own command sets still wins", ownColour?.proved === 1 && ownColour.failed === 0, ownColour?.tail);
-  // Plant: ranTestFile without its skipped() test; PO4 reads says_passed.
+  // Plant: ranTestFile without its skipped() and PARTLY_RUN tests (either alone still holds this case); PO4 reads says_passed.
+  // A vitest summary is two lines: a "Tests" line with no "Test Files" line beside it is never counted (check_result.ts ran, the forge guard).
+  const printed = (summary: string): string => `console.log(${JSON.stringify(` Test Files  1 passed (1)\n      ${summary}`)});\n`;
   const late = async (summary: string) => {
-    writeFileSync(join(r.dir, "test/calc.test.js"), `console.log(${JSON.stringify(summary)});\n`);
+    writeFileSync(join(r.dir, "test/calc.test.js"), printed(summary));
     const got = await proofRun([`loki_cmd 1 "a later pattern misses" bash -c 'node test/calc.test.js; exit 1'`, `loki_cmd 2 "the file" node test/calc.test.js`]);
     return got?.checks?.[0];
   };
@@ -226,7 +228,7 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   const partly = [await late("Tests  2 passed | 1 skipped (3)"), await late("Tests  1 failed | 2 passed (3)")];
   expect("PO4 a runner that skipped or failed a test gives no says_passed", partly.every((c) => !!c && c.says_passed === undefined), partly);
   // Plant: saysPassed without its `!f.other` test; PO6 reads 3.
-  writeFileSync(join(r.dir, "test/calc.test.js"), 'console.log("Tests  3 passed (3)");\n');
+  writeFileSync(join(r.dir, "test/calc.test.js"), printed("Tests  3 passed (3)"));
   const product = await proofRun([`loki_cmd 1 "the product after the test" bash -c 'node test/calc.test.js && node -e "process.exit(1)"'`, `loki_cmd 2 "the output is read" bash -c 'node test/calc.test.js 2>&1; echo "$?" | grep -q 4'`]);
   expect("PO6 a step that failed on the product after its test stays the builder's; one that only read the output does not", product?.checks?.[0]?.ok === false && product.checks[0].says_passed === undefined && product.checks[1]?.says_passed === 3, product?.checks);
   if (force === undefined) delete process.env["FORCE_COLOR"];
@@ -240,5 +242,54 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
     return pr.servedLikeCheck(r.dir, runDir)("test/calc.test.js");
   };
   expect("PO5 a file that failed with services is run on the base with the same services; one without variables is not", typeof served(["DATABASE_URL"]) === "function" && served([]) === null, "wrong road");
+}
+// GA: a line that names a number is met only when Loki's own run measured it beyond its spread (proof_rerun.ts gaugeProof, ruleStatus).
+{
+  const pr = await src("engine10/proof_rerun.ts");
+  const line = "answers in under 500 ms", r = repo({ "a.txt": "1\n" }, { "a.txt": "2\n" });
+  const head = (values: number[] | null, failed = 0) => ({ exit: 0, seconds: 1, proved: 1, failed, tail: "", script_chars: 1, stopped: 0, left: 0, lines: { "1": { proved: 1, failed, first_proved: "answers", first_failed: "answers" } }, ...(values ? { measures: [{ n: 1, name: "answer time", unit: "ms", command: "curl", values }] } : {}) });
+  const judged = async (h: ReturnType<typeof head>) => { await pr.gaugeProof(r.dir, join(TMP!, `rules-run-${n++}`), undefined, h, [line]); return pr.ruleStatus([line], h)[0]; };
+  // Plant: the second pass of ruleStatus removed; GA1 reads met.
+  const bare = pr.ruleStatus([line], head(null))[0];
+  expect("GA1 a passing check without a measurement does not meet a line that names a number", bare.status === "unmet" && /not measured/.test(bare.reason ?? ""), bare);
+  // Plant: the spread ignored; GA2 reads met.
+  const close = await judged(head([465, 480, 500]));
+  expect("GA2 a middle inside the spread is not shown", close.status === "unmet" && /not shown/.test(close.reason ?? ""), close);
+  // Plant: the gauge decides alone; GA3 reads met with the failed check.
+  const clear = await judged(head([395, 410, 430])), red = await judged(head([395, 410, 430], 1));
+  expect("GA3 a number beyond its spread is met; a failed check stays unmet and comes first", clear.status === "met" && red.status === "unmet" && red.reason!.startsWith("a check failed"), [clear, red]);
+  const two = await judged(head([400, 410]));
+  expect("GA4 two values are not a measurement", two.status === "unmet" && /not measured/.test(two.reason ?? ""), two);
+  const proofRun = async (step: string) => {
+    const runDir = join(TMP!, `rules-run-${n++}`);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, pr.PROOF_SCRIPT), [`. "$LOKI_SCRATCH/${pr.PROOF_HELPER}"`, step, ""].join("\n"));
+    return await pr.rerunProof(r.dir, runDir, undefined, { ...process.env });
+  };
+  // Plant: the refusal without MEASURE; GA5 runs the script.
+  const forged = await proofRun('echo "LOKI-PROOF $LOKI_PROOF_TOKEN MEASURE 1 | x | ms | 1"');
+  expect("GA5 a MEASURE line the script prints itself is refused", /a value counts only when loki_measure prints it/.test(forged?.refused ?? ""), forged);
+  // Plant: MEASURE counted by tallyProof; GA6 reads proved.
+  const real = await proofRun('loki_measure 1 "n" rows -- echo 7');
+  expect("GA6 loki_measure gives one value per run and counts as no check", real?.measures?.[0]?.values.join() === "7,7,7,7,7" && real.proved === 0 && real.failed === 0, real);
+  // Plant: the old pattern -?[0-9]+; "p95" reads as 95, "page-410" as -410, "1,234" as 234 and "1.2e+03" as 3, each under any ceiling.
+  const read: Record<string, string> = {};
+  for (const [said, want] of [["410 ms (p95)", "410"], ["1,234 ms", "1234"], ["1.2e+03", "1200"], ["took 0.5s", "0.5"], ["page-410", ""], ["1,5", ""]] as const) {
+    const values = (await proofRun(`loki_measure 1 "n" ms -- echo "${said}"`))?.measures?.[0]?.values ?? [];
+    if (values.join() !== (want === "" ? "" : Array(5).fill(want).join())) read[said] = values.join();
+  }
+  expect("GA8 a number is read whole and never out of a name", Object.keys(read).length === 0, read);
+  const noise = await proofRun(`loki_measure 1 "n" ms -- bash -c 'echo 900; echo "3 warnings" >&2'`), none = await proofRun('loki_measure 1 "n" ms -- false');
+  expect("GA9 only standard output is read, and a step whose command always fails is kept with no value", noise?.measures?.[0]?.values[0] === 900 && none?.measures?.[0]?.values.length === 0, [noise?.measures, none?.measures]);
+  // Plant: gaugeProof without `fixed`; a number the session wrote down itself reads met.
+  const typed = head([100, 100, 100]);
+  typed.measures![0]!.command = "echo 100";
+  const said = await judged(typed);
+  expect("GA10 a command that only prints fixed words measures nothing", said.status === "unmet" && /fixed words/.test(said.reason ?? ""), said);
+  // Plant: seal.ts taking the reader's row as it is when no proof script was kept.
+  const reader = pr.needNumbers([{ line, status: "met", evidence: "read" }, { line: "has a title", status: "met" }, { line, status: "not_checked" }], null).map((x: { status: string }) => x.status);
+  expect("GA11 a line that names a number is not met on a reading alone", reader.join() === "unmet,met,not_checked", reader);
+  const issue = pr.ruleStatus(["closes #500"], head(null))[0];
+  expect("GA7 a number that asks nothing leaves the line as it was", issue.status === "met", issue);
 }
 console.log("RULES-DONE");

@@ -29,10 +29,12 @@ export interface SteerViewProps {
 
 /** The card, pure in its props. The Send button is there only while the server says the run can take a direction. */
 export function SteerView({ st, text, busy, msg, onText, onSend, onStopAfterStep, onStart, onDrop }: SteerViewProps) {
-  // an ended run draws only what was kept for it, and nothing when there is none
+  // an ended run draws what was kept for it and what was sent in time and never read, and nothing when there is neither
   if (st.why_not === "run_not_running") {
     const kept = st.feed.filter((f) => REMARK.has(f.status));
-    if (!kept.length) return null;
+    const missed = st.feed.filter((f) => f.kind === "direction" && f.status === "not_applied");
+    const unread = missed.length ? <ul className="lk-text">{missed.map((f) => <li key={f.id}>{f.preview ? `"${f.preview}" ` : ""}({f.line})</li>)}</ul> : null;
+    if (!kept.length) return unread && <div className="lk-sect"><h2 className="lk-h2">Not in this run</h2>{unread}</div>;
     return (
       <div className="lk-sect">
         <h2 className="lk-h2">Kept for the next change</h2>
@@ -51,6 +53,7 @@ export function SteerView({ st, text, busy, msg, onText, onSend, onStopAfterStep
             </li>
           ))}
         </ul>
+        {unread}
         {msg ? <Note tone={msg.bad ? "bad" : "ok"}>{msg.t}</Note> : null}
       </div>
     );

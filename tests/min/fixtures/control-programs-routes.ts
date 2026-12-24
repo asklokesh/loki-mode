@@ -98,7 +98,7 @@ const tables = (t: App): Record<string, number> => Object.fromEntries((sq(t).que
 await leg("P1 the list: one goal per folder, as `loki status` gives it, with the folder's name, the change id every part run is tagged with, and why it stopped", async () => {
   const d = folder("shop"), p = goalIn(d); says(d, p); register([d]);
   const t = mk(), r = await call(t, "GET", "/v1/programs");
-  eq(r.status, 200, r.text.slice(0, 200)); eq(Object.keys(r.json).sort(), ["programs", "read_at", "skipped"], "top keys"); ok(!Number.isNaN(Date.parse(r.json.read_at)), "read_at is a time");
+  eq(r.status, 200, r.text.slice(0, 200)); eq(Object.keys(r.json).sort(), ["fresh", "programs", "read_at", "skipped"], "top keys"); ok(!Number.isNaN(Date.parse(r.json.read_at)), "read_at is a time");
   const g = r.json.programs[0]; eq([r.json.programs.length, r.json.skipped], [1, []], "one goal, nothing skipped");
   eq([g.program_id, g.goal, g.repo, g.change_id, g.state, g.parts.length, g.wanted, g.stop_reason], [p.id, GOAL, "shop", `program-${rg.programKey(GOAL).slice(0, 16)}`, "running", 4, "running", null], "the goal");
   eq(readFileSync(join(d, "usage-off"), "utf8").trim(), "true", "a page that reads is not a person running a command: no usage event");
@@ -133,7 +133,7 @@ await leg("P3 one goal: a part's run is the Hub's own row, found by the run's id
   await ingest("srcA", "e10-zz", "Saved choice", "other", null); // the second part's title on a run that is not its own
   const r = await call(t, "GET", `/v1/programs/${p.id}`); eq(r.status, 200, r.text.slice(0, 200));
   const by = Object.fromEntries(r.json.parts.map((x: any) => [x.id, x.run]));
-  eq(Object.keys(by.p1).sort(), ["cost_usd", "label", "link", "pr_url", "run_id", "source_id", "status"], "the row's keys");
+  eq(Object.keys(by.p1).sort(), ["cost_usd", "label", "link", "lowered", "pr_url", "run_id", "source_id", "status"], "the row's keys");
   eq([by.p1.source_id, by.p1.run_id, by.p1.status, by.p1.cost_usd, by.p1.link], ["srcA", "e10-a1", "completed", null, "#run/srcA/e10-a1"], "p1's run: this goal's own row, its cost null because nothing priced it"); ok(typeof by.p1.label === "string", "a finished run has a label");
   eq([by.p2, by.p3, by.p4], [null, null, null], "no row: null, also when another run has the same title");
   eq((await call(t, "GET", "/v1/programs/0123456789abcdef")).status, 404, "an unknown goal"); eq((await call(t, "GET", "/v1/programs/..%2f..%2fetc")).status, 404, "not an id");

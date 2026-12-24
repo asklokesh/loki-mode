@@ -8,6 +8,7 @@ import { readEvents } from "../engine10/events.ts";
 import { judge } from "../features/opus_consult.ts";
 import { withoutDeployCredentials } from "../ship/credentials.ts";
 import { plainTestEnv } from "../util/check_result.ts";
+import { lineHolds } from "../util/gauge.ts";
 import { label, notCounted, type ProofBlock, proofBlock, readProof } from "../util/label_gate.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { cmdSilenceS } from "../engine10/types.ts";
@@ -127,9 +128,9 @@ export async function closeOnFinal(repoDir: string, treeDir: string, p: R.Progra
     const own = bx ? multi!.nameOf(bx) : ".", spanning = !!multi && (l.needs ?? []).some((x) => x !== own), states = spanning && (l.needs ?? []).some((x) => multi!.trees[co.contractStep(x)]) ? [false, true] : [false], wss = spanning ? states.map((last) => workspace(l, own, last)) : [null], ws = wss.find((w) => w && "why" in w) ?? wss.at(-1) ?? null;
     if (ws && "why" in ws) { rows.push({ line: l.id, part: by.part, receipt: by.receipt, green: false, needs: l.needs, why: ws.why }); Object.assign(l, { state: "open", proven_by: null, proven_on: null, proven_across: null }); continue; }
     const dirs = ws ? wss.map((w) => (w as { dir: string }).dir) : [bx ? multi!.treeOf(bx) : treeDir], td = dirs.at(-1)!, across = ws ? Object.assign({}, ...wss.map((w) => (w as { trees: Record<string, string> }).trees)) as Record<string, string> : null, keyOf = (dir: string): string => `${dir}\u0000${runDir}`;
-    let item = 0, held: ProofBlock | null = null, off: string | null = null; try { const j = JSON.parse(readFileSync(rp, "utf8")) as { issue_acceptance?: unknown }; held = readProof(j); off = notCounted(j); item = (Array.isArray(j.issue_acceptance) ? j.issue_acceptance as { line?: unknown }[] : []).findIndex((r) => typeof r.line === "string" && r.line.startsWith(`[${l.id}] `)) + 1; } catch { /* no receipt: reopens */ }
+    let item = 0, words = "", held: ProofBlock | null = null, off: string | null = null; try { const j = JSON.parse(readFileSync(rp, "utf8")) as { issue_acceptance?: unknown }; held = readProof(j); off = notCounted(j); const its = Array.isArray(j.issue_acceptance) ? j.issue_acceptance as { line?: unknown }[] : []; item = its.findIndex((r) => typeof r.line === "string" && r.line.startsWith(`[${l.id}] `)) + 1; words = String(its[item - 1]?.line ?? ""); } catch { /* no receipt: reopens */ }
     for (const dir of dirs) if (!cache.has(keyOf(dir)) && item) { let r: import("../engine10/proof_rerun.ts").ProofRerun | null = null; try { r = await reprove(dir, runDir); } catch { r = null; } cache.set(keyOf(dir), r); }
-    const greenIn = (dir: string): boolean => { const r = cache.get(keyOf(dir)) ?? null, x = r && !r.refused ? r.lines[String(item)] : undefined; return !!x && x.proved > 0 && x.failed === 0; };
+    const greenIn = (dir: string): boolean => lineHolds(cache.get(keyOf(dir)) ?? null, item, words);
     const green = item > 0 && off === null && dirs.every(greenIn), rr = item ? cache.get(keyOf(dirs.find((dir) => !greenIn(dir)) ?? td)) ?? null : null, e = rr && !rr.refused ? rr.lines[String(item)] : undefined;
     rows.push({ line: l.id, part: by.part, receipt: by.receipt, item, proved: e?.proved ?? 0, failed: e?.failed ?? 0, green, ...(multi ? { repo: own } : {}), ...(across ? { needs: l.needs, across } : {}), ...(green ? {} : { why: !item ? "its receipt lists no row for it" : off !== null ? `its part is not counted: ${off}` : !rr ? "the part kept no proof script to re-run" : rr.refused ? `the kept script was not run: ${rr.refused}` : ws ? "its check did not pass with the repositories it needs side by side" : "its check did not pass on the final tree" }) });
     if (green) parts.set(by.receipt, held);

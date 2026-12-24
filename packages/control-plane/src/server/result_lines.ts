@@ -1,4 +1,4 @@
-// The engine's four lines for a finished run, for the Hub, and the one story of a piece of work made from them (storyOf): what happened, what is left, at most one next step, and
+// The engine's four lines and the measured numbers of a finished run, for the Hub, and the one story of a piece of work made from them (storyOf): what happened, what is left, at most one next step, and
 // how it was delivered. New file: no file owns turning a stored run (its events and receipt) into the lines the engine words.
 // Nothing here words a result: runResultOf builds it from what the run stored, fourLines and LABELS say it, and the Hub shows those words as they are.
 import { and, eq } from "drizzle-orm";
@@ -21,10 +21,47 @@ export interface ResultLines {
   left_count: number;
   can_rerun: boolean;
   ended: "finished" | "stopped" | "not_started" | "unfinished";
+  /** one row per number the work was asked to reach, from the run's receipt */ numbers: NumberRow[];
+  numbers_worse: string[];
   /** the next step is nothing: no main button, and nothing is listed as work */ nothing: boolean;
   /** whether the run made a change; null when it recorded neither */ changed: boolean | null;
   /** why no pull request can be opened for this run, whatever this Hub may do; null when one can */ no_open: NoOpen | null;
   /** how the work reaches the repository; only where a piece of work or a run is shown (storyOf) */ delivery?: DeliverySay;
+}
+export type NumberVerdict = "met" | "within_spread" | "not_met" | "not_measured";
+export interface NumberRow { asked: string; before: string; after: string; verdict: NumberVerdict; said: string }
+
+const NOT_MEASURED = "not measured";
+const NO_AFTER_SAY = "not measured: the record holds no value after the change";
+const NO_SAID_SAY = "not measured: the record holds no sentence for this number";
+const VERDICTS: readonly NumberVerdict[] = ["met", "within_spread", "not_met", "not_measured"];
+
+// the receipt's words come from a session's script: one plain line, never more
+const text = (x: unknown): string => typeof x === "string" ? x.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim() : "";
+const midOf = (x: unknown): number | null => {
+  const mid = x && typeof x === "object" ? (x as { mid?: unknown }).mid : null;
+  return typeof mid === "number" && Number.isFinite(mid) ? mid : null;
+};
+const side = (mid: number | null, unit: string): string => mid === null ? NOT_MEASURED : `${Math.round(mid * 100) / 100}${unit ? ` ${unit}` : ""}`;
+
+/** The numbers of a receipt as the Hub shows them. Nothing is computed: a row can only be read down to not measured, never up to met. Never throws. */
+export function numbersOf(receipt: Record<string, unknown> | null): { numbers: NumberRow[]; numbers_worse: string[] } {
+  const gauges = Array.isArray(receipt?.gauges) ? receipt.gauges as unknown[] : [];
+  const worse = Array.isArray(receipt?.gauges_worse) ? receipt.gauges_worse as unknown[] : [];
+  const numbers: NumberRow[] = [];
+  for (const entry of gauges) {
+    if (!entry || typeof entry !== "object") continue;
+    const g = entry as Record<string, unknown>;
+    const unit = text(g.unit), after = midOf(g.after);
+    let verdict = VERDICTS.find((v) => v === g.verdict) ?? "not_measured";
+    let said = text(g.said) || NO_SAID_SAY;
+    if (verdict !== "not_measured" && after === null) {
+      verdict = "not_measured";
+      said = NO_AFTER_SAY;
+    }
+    numbers.push({ asked: text(g.asked), before: side(midOf(g.before), unit), after: side(after, unit), verdict, said });
+  }
+  return { numbers, numbers_worse: worse.map(text).filter(Boolean) };
 }
 export interface NoOpen { code: "already_merged" | "nothing_to_publish" | "refused_by_policy" | "push_refused" | "moved_on" | "not_asked"; say: string }
 /** state none: a change and no pull request. unchanged: nothing changed, so there is none. unknown: the run recorded neither. */
@@ -54,6 +91,7 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
     const dir = runDirFor(db, source, run);
     noFiles = !dir;
     const receipt = dir ? readRunJson(dir.runDir, "receipt.json") : null;
+    const nums = numbersOf(receipt);
     const mergeState = dir ? readRunJson(dir.runDir, "merge-state.json") : null;
     // the engine knows a changed log by its own event; the Hub found the change by reading the log, so it says so the same way
     const events = [...loadEvents(db, source, run), ...(tampered ? [{ type: "tamper.detected", data: {} }] : [])];
@@ -68,11 +106,12 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
       label: labelOf(r.label).words, sig: checked ? "checked" : "not_checked", done: four.get("Done") ?? "", left: plainLeft ?? engineLeft, left_raw: plainLeft ? engineLeft : null, who: r.who, next: r.next.say, command,
       left_items: leftLines(r.left).slice(0, 5).map(({ n: _n, ...line }) => line), left_count: r.left.length,
       can_rerun: !tampered && ((r.who === "loki" && r.next.say !== NO_RERUN_NEXT) || goesOn), ended: r.ended,
+      ...nums,
       nothing: false, ...changeOf(db, source, run, events as never, receipt, row.prUrl, row.verdict),
     };
   } catch { return null; }
-  if (tampered) lines = { ...lines, label: "TAMPERED", who: "you" };
-  else if (verdict === "UNVERIFIED") lines = { ...lines, label: "UNVERIFIED", done: "the run says it is done, but its record is not signed", left: "a signed record of the run", left_raw: null, who: "you", next: "Do not merge it on this record alone: check the change yourself, or start the work again", command: null, can_rerun: false };
+  if (tampered) lines = { ...lines, label: "TAMPERED", who: "you", numbers: [], numbers_worse: [] };
+  else if (verdict === "UNVERIFIED") lines = { ...lines, label: "UNVERIFIED", done: "the run says it is done, but its record is not signed", left: "a signed record of the run", left_raw: null, who: "you", next: "Do not merge it on this record alone: check the change yourself, or start the work again", command: null, can_rerun: false, numbers: [], numbers_worse: [] };
   else if (/^(VERIFIED|ALREADY_SATISFIED) \(/.test(verdict)) lines = { ...lines, done: `${lines.done}; this Hub holds no key to check the signature` };
   if (cache.size >= CACHE_MAX) { const oldest = cache.keys().next().value as string; cache.delete(oldest); madeWithout.delete(oldest); }
   cache.set(key, lines);

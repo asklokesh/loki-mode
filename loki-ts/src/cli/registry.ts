@@ -249,8 +249,8 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("deploy", "Print the provider rollback command for the last deploy (read-only)"),
     ],
   }),
-  cmd("backup", "REMOVED", "bash", "Back up dashboard state (audit log, checkpoint) with a sha256 manifest", "Removed", { migrate: "loki control backup <file>" }),
-  cmd("restore", "REMOVED", "bash", "Restore dashboard state from a verified backup archive", "Removed", { migrate: "loki control restore <file>" }),
+  cmd("backup", "REMOVED", "bash", "Back up dashboard state (audit log, checkpoint) with a sha256 manifest", "Removed", { migrate: "Use: loki control backup <file>" }),
+  cmd("restore", "REMOVED", "bash", "Restore dashboard state from a verified backup archive", "Removed", { migrate: "Use: loki control restore <file>" }),
   cmd("receipt", "KEEP", "both", "Inspect and share proof-of-run receipts", "The Evidence Receipt", {
     evidence: codeOnly("receipts are signed on real runs, but only receipt key has a suite leg; show, share, card and bundle have none"),
     aliases: ["proof"],
@@ -548,6 +548,7 @@ const ENTRY_STUB = codeOnly("Unproven with a real workspace. Shown by control-ui
 const hub = (part: string, state: FeatureState, behind: string, evidence: Evidence): FeatureSpec => ({ part, surface: "hub", state, behind, evidence });
 const feat = (part: string, behind: string, evidence: Evidence, state: FeatureState = "live"): FeatureSpec => ({ part, surface: "feature", state, behind, evidence });
 export const FEATURES: readonly FeatureSpec[] = [
+  feat("A line that names a number is met only when Loki measured it, several times, on the code before and after the change", "the Number lines of the plan card, the receipt, the pull request and the end of a run; LOKI_E10_GAUGE_RUNS", codeOnly("unproven: stub legs only, not run yet; no real run has measured a number")),
   feat("A run whose folder is gone, or that a runner made, is still read, checked, published and marked ready from the Hub", "the run's page, Changes and Delivery in the Hub; a runner sends the receipt, log and app proof after its pictures", codeOnly("unproven: stub legs only, not run yet; no real pull request was opened or marked ready through Loki's own copy, and no real runner's receipt was checked on a Hub")),
   feat("A receipt sealed with the key of a runner the owner trusted is checked by the Hub, and the page says whose key sealed it", "the receipt card on a run's page in the Hub", codeOnly("unproven: stub legs only, not run yet; no real runner's receipt has been checked this way")),
   feat("A person allows one host for one repository, with a reason and an end, and takes it back", "Allow beside a refused host on the run's page and on a paused run's card in the Hub; sessions in a container", codeOnly("unproven: stub legs only, not run yet; no real session has reached a host allowed this way")),

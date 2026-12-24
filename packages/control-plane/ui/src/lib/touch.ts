@@ -38,6 +38,9 @@ export async function copyText(text: string): Promise<boolean> {
   toast(ok ? { text: "Copied." } : { text: "Could not copy. Hold the text to copy it.", error: true });
   return ok;
 }
+/** A browser offers the picture clipboard only on this computer's own address or over https. */
+export const canCopyImage = (): boolean => typeof ClipboardItem === "function" && typeof navigator.clipboard?.write === "function";
+export const copyImage = (png: Blob): Promise<void> => navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
 
 /* ---------- reading while the page is looked at ---------- */
 let readAt: number | null = null;

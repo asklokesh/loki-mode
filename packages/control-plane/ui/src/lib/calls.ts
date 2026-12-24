@@ -1,7 +1,7 @@
 // Typed calls for the four parts of the look-after train: Look after this app (GET and POST /v1/ship/look-after), Update on main (POST /v1/changes/:id/update and the
 // update part of GET /v1/changes/:id), what a run costs (GET /v1/cost/run) and who steps in (GET, POST and DELETE /v1/providers/stand-ins). New file: api.ts is changed by other
 // branches at the same time, and these are one feature. Each returns the answer or throws HttpError, whose message is the server's own sentence.
-import { sendJson } from "../api";
+import { sendJson, type PartMark } from "../api";
 import { hubGet } from "./pages";
 
 const qs = (o: Record<string, string | null | undefined>): string => {
@@ -11,7 +11,7 @@ const qs = (o: Record<string, string | null | undefined>): string => {
 
 export type ProblemState = "watching" | "fix_proposed" | "live" | "stopped" | "still_happening" | "cannot_tell";
 export interface ProblemView { id: string; title: string; times: number; first_at: string; last_at: string; state: ProblemState; say: string; work: { source_id: string | null; run_id: string | null; pr_url: string | null; label: string | null } | null; live_at: string | null; before: number | null; after: number | null; checked_at: string | null }
-export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; job: string | null; address: string | null; sender: string; sender_at?: string | null; say: string; mark: "stand-in" | "real" | "not run"; can: { switch: boolean }; shown?: JobShown | null; problems: ProblemView[] }
+export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; job: string | null; address: string | null; sender: string; sender_at?: string | null; say: string; mark: PartMark; can: { switch: boolean }; shown?: JobShown | null; problems: ProblemView[] }
 /** A job file nobody said yes to yet, as the person has to read it; the yes names its sha256. */
 export interface JobShown { file: string; sha256: string; what: string; where: string; senders: string[]; leave: { actions: string[]; until?: string; limit?: number; limit_usd?: number }; owner: string; stand_in: string }
 export const getLookAfter = (target: string, repo: string | null): Promise<LookAfterAnswer> => hubGet(`/v1/ship/look-after${qs({ target, repo })}`);

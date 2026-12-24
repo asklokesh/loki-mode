@@ -15,7 +15,7 @@ body{background:var(--bg)}
 .pp .box .lk-app{height:100%}
 .pp .cap{font-size:var(--t-xs);line-height:var(--l-xs);color:var(--fg-3);margin:0 0 var(--s-1)}
 .pp .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:var(--s-5)}
-.frameview{height:100vh}
+.frameview{height:100dvh}
 .frameview .lk-app{height:100%}
 .pp .box.t{display:flex}
 .pp .box.t>.lk-page{flex:1}

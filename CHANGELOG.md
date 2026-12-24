@@ -5,6 +5,71 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.71.1 - A Hub on PostgreSQL works again, and small roads are repaired
+
+### Hub on PostgreSQL
+- A Hub on PostgreSQL starts again when its queue is off. Versions 13.39.1 to 13.71.0 stopped at the start with a database error.
+- Runners report again to a Hub on PostgreSQL, and the Runners page opens. From 13.54.0 on it answered that the store was not available.
+
+### Work that goes on by itself
+- Work you let Loki take on by itself goes on with its own pull request again: it reads words left on it, repairs red checks and takes its turn. From 13.36.0 on the Hub refused its own request.
+- A direction you sent in time but that the run never read is shown on the ended run again, under "Not in this run".
+- In a chat thread, a second person who answers a question differently now hears that the answers differ and where to choose one. Before, they were told that only the owner may ask questions.
+
+### Command line
+- `loki backup` and `loki restore` name the commands that do the job today: `loki control backup <file>` and `loki control restore <file>`.
+
+### Smaller things
+- Long ids are no longer cut off on a phone.
+- The GitHub card names the button that is really there.
+
+### Removed
+- Four copies of the Hub's address in the pages, and the second copy of the request that starts work again.
+
+## v13.71.0 - A goal that names a number is measured
+
+### New
+- **A number in a request is measured:** when a request says a page answers in under 500 ms, a build takes under 5 minutes, a bundle is under 200 kB, a query reads under 100 rows or coverage is at least 80 percent, the run finds or writes a command that measures it, and Loki runs that command on the change and on the code before the change, in the same place.
+- **It says how much the number moves by itself:** the command is run several times on each side, 5 by default. `LOKI_E10_GAUGE_RUNS` sets another count, 3 at least. A line is met only when the middle value meets the number beyond that spread. A line with two numbers needs both, and when several steps measure one number the worst one decides.
+- **You see which numbers were understood:** the card that says what Loki thinks you want has one line for each number in an acceptance line, for example "Number: the page answers, asked under 500 ms. Loki measures it on the code before and after the change."
+- **One line for each number in the result:** for example "asked under 500 ms | before 640 ms | after 410 ms, moves by 35 ms by itself | met". It is in the lines at the end of a run, in the receipt, in the pull request and in the Hub.
+- **The repository remembers its measured numbers:** a measured number is kept on the repository card with its command and commit. Later runs are asked to measure it again, and say so when it got worse or could not be measured.
+
+### Changed: please read
+- A line that names a number is no longer met by a passing check alone. It also needs a measurement. Without one it reads "not measured", and a value inside the spread reads "not shown". Such a run can now end with a lower label than before.
+- A number in a sentence that only says when a rule applies, such as "when there are more than 10 items", or that names a limit something is turned away at, such as "rejects files over 10 MB", is not read as a goal. A check decides that line, as before.
+- A run that measures a number takes longer: the command runs several times, and the proof script also runs once on the code before the change.
+- A proof script that prints a measured value itself, or redefines the measuring step, is refused. A command that only prints fixed words measures nothing.
+- A program built from several changes checks the numbers again on the joined code.
+- A number that got worse and that the request did not ask about is said in the result. It does not change the label.
+- The receipt has two new optional fields, `gauges` and `gauges_worse`, described in docs/STATEMENT-SPEC.md.
+
+### Replaced
+- A goal that names a number is now a measured line, so that known limit is gone.
+- A passing check is no longer enough on its own for a line that names a number.
+
+### Not in this version
+- A number is measured from the run's own copy of the code, not from live traffic.
+- A number with no comparison word (under, at least and the like) is not read as an ask.
+- A remembered command is cut at 200 characters and loses its shell quoting, so a long or quoted one may not run again as written.
+- On the shorter route for small changes, the session is not told that a number was missed. The result still says so.
+- The Hub shows the numbers of one result, not a line over time.
+- There is no command or Hub button to forget one remembered number.
+
+## v13.70.0 - Loki tells sessions what it runs next, so they do not repeat it
+
+### Changed: please read
+- **The builder knows what Loki runs after it.** A build session is now told which checks Loki runs itself once the session stops: the tests for the changed files, each new test on the base commit, the repository's suite with failing tests compared against the base commit, lint and type check, and a secret scan before anything is pushed. It is asked not to run a whole suite twice on an unchanged tree and not to run the base commit to compare. It still runs the tests of the code it changed.
+- **Sessions on issue runs do not review themselves.** On an issue run, the build session is told that a reviewer reads the whole change, and is asked not to start reviewers, sub-agents or workflows of its own.
+- **A hand-back fixes and stops.** When Loki hands a change back with findings or unmet lines, the session is told what Loki runs again afterwards. A session that thinks a failure is older than its change names the test, and Loki compares it with the base commit.
+- **A fix round starts on the failure.** For a check Loki runs itself, such as the secret scan or the checklist, the fix brief says it is not a command in the repository and gives what Loki recorded. It points to stored check output when that is safe to show, and says that Loki runs the checks again afterwards.
+- Labels are given by the same rules as before, and no time limit, token cap or cost stop was added.
+
+### Removed
+- The sentence in the build rules saying the full suite runs after the session only at medium or high risk, replaced by the list of what Loki runs.
+- The sentence in the fix brief saying each sample starts with the command that reruns it, which was not true for a failed scan.
+- The second sentence of the note for lines that failed twice, now covered by the hand-back text.
+
 ## v13.69.1 - Finished work says it is finished
 
 ### Fixed
@@ -517,7 +582,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A change that was rolled back with no revert commit proposes no case.
 - The form says which tests were unsteady in the newest measurement, not how often over time.
 - A host that Loki refused in a run can still be allowed only with `LOKI_SANDBOX_ALLOW_HOSTS`.
-- A goal that names a number is not yet a measured line.
 
 ## v13.50.0 - A long wait no longer makes a session pay for its whole context again and again
 
