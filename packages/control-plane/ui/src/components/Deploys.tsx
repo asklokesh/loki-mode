@@ -342,7 +342,7 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
   const past = useMemo(() => (repos ? pastOf(repos) : []), [repos]);
   const nothing = !!repos && repos.length === 0;
   const deployButton = <Button kind="main" icon="ship" href={href.state("delivered")}>Deploy a piece of work</Button>;
-  const tabs = <Tabs label="Deploys" current={tab} tabs={[{ id: "now", label: "Now", href: "#deploys" }, { id: "history", label: "History", href: "#deploys/history", count: past.length }]} />;
+  const tabs = <Tabs label="Live" current={tab} tabs={[{ id: "now", label: "Now", href: href.hub("deploys") }, { id: "history", label: "History", href: "#deploys/history", count: past.length }]} />;
   const openCell = (id: string, where: ShipEnvironment): void => onOpen(id, where);
   const openApp = apps.find((a) => a.id === open) ?? null, openChange = changes.find((x) => `change:${x.c.program}` === open) ?? null;
   const close = (): void => onOpen(null);
@@ -446,7 +446,7 @@ export function Deploys() {
   const [err, setErr] = useState<DeploysViewProps["err"]>(null), [noPlace, setNoPlace] = useState<readonly NoPlace[]>([]);
   const [again, setAgain] = useState(0);
   const filter = route.query?.["repo"];
-  useFrame({ title: "Deploys", repo: filter ?? null });
+  useFrame({ title: "Live", repo: filter ?? null });
   useEffect(() => {
     let live = true;
     setErr(null);

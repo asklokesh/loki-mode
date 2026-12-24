@@ -1,8 +1,8 @@
 // Settings, Runners: the runner registry from GET /v1/runners (server routes/runners.ts): every machine that reports here, its kind, version, what it is running, when it
 // was last heard and whether it is live, quiet or gone. One toolbar (state, group by, search), one table; a row opens a panel with what the table has no room for and,
 // for a gone runner, Forget (DELETE /v1/runners/:id, the owner's only). "Add a runner" opens the panel with the two settings to copy. "Stop everything" is in the More
-// menu as a Harm act: a reason and a typed word (POST /v1/stop, and Lift on POST /v1/stop/:id/lift, routes/stop.ts). Runs that carry no runner identity show as one row per
-// source. RELEASE C: where it runs, its pool and repositories, filters and group-by from the hash query (#settings/runners?state=live&group=pool), gone runners hidden
+// menu as a Harm act and opens StopEverything, the one dialog the frame opens too: a reason and a typed word (POST /v1/stop, and Lift on POST /v1/stop/:id/lift, routes/stop.ts). Runs that carry no runner identity show as one row per
+// source. RELEASE C: where it runs, its pool and repositories, filters and group-by from the hash query (#settings/runners?state=live&group=pool; the part is drawn inside Connections), gone runners hidden
 // unless asked for (with their count), and the serving machine's projects counted from folders that still exist (GET /v1/fleet/summary).
 import { useEffect, useState } from "react";
 import { forgetRunner, getRunners, getStops, getWork, liftStopById, notServed, postStop, probeWhoami, type Runner, type RunnersResponse, type StopView } from "../api";
@@ -84,19 +84,6 @@ function RunnerPanel({ r, owner, busy, onForget, onClose, th }: { r: Runner; own
   );
 }
 
-/** Stop everything: a reason and a typed word, then the stop is in force until a person lifts it. */
-function StopDialog({ onClose, onGo, busy }: { onClose: () => void; /** null: stopped; else why it was refused, and the dialog keeps what was typed */ onGo: (reason: string) => Promise<string | null>; busy: boolean }) {
-  const [reason, setReason] = useState(""), [typed, setTyped] = useState(""), [refused, setRefused] = useState<string | null>(null);
-  const locked = reason.trim() === "" || typed !== "stop everything";
-  return (
-    <Dialog title="Stop everything?" slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" busy={busy} disabled={locked} reason="Write why, and type stop everything" onClick={() => void onGo(reason.trim()).then((why) => { if (why === null) onClose(); else setRefused(why); })}>Stop everything now</Button></>}>
-      <p>Stopping ends every box and every Hub login of the runners it covers, and nothing starts again until a person lifts it.</p>
-      <TextField autoFocus label="Why are you stopping everything?" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
-      <TextField kind="code" label="Type stop everything to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
-      {refused !== null ? <Note tone="bad">Nothing was stopped. {refused}</Note> : null}
-    </Dialog>
-  );
-}
 const where = (s: StopView): string => (s.kind === "all" ? "everything" : `${s.kind} ${s.target}`);
 /** The stops in force, one note each: who stopped what and when, what it reached, and Lift. */
 function StopNotes({ stops, busy, onLift }: { stops: StopView[]; busy: boolean; onLift: (id: string) => void }) {
@@ -107,9 +94,69 @@ function StopNotes({ stops, busy, onLift }: { stops: StopView[]; busy: boolean; 
     </Note>))}</>;
 }
 
-export interface RunnersViewProps { d: RunnersData; origin: string | null; owner?: boolean; busy?: boolean; onForget?: (id: string) => void; query?: Readonly<Record<string, string>>; onQuery?: (q: Record<string, string | null>) => void; stops?: StopView[]; stopBusy?: boolean; onLift?: (id: string) => void; onStop?: (reason: string) => Promise<string | null> }
+const hubChanged = (): void => { window.dispatchEvent(new Event("loki-hub-changed")); };
+
+/** The stops of this Hub and whether this person may stop: read on each tick and after any stop or lift. */
+export function useStops(tick: unknown): { stops: StopView[]; inForce: boolean; mayStop: boolean } {
+  const [stops, setStops] = useState<StopView[]>([]);
+  const [mayStop, setMayStop] = useState(true);
+  const [changed, setChanged] = useState(0);
+  useEffect(() => {
+    const on = (): void => setChanged((n) => n + 1);
+    window.addEventListener("loki-hub-changed", on);
+    return () => window.removeEventListener("loki-hub-changed", on);
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    getStops().then((r) => { if (alive) setStops(r.stops); }, () => { if (alive) setStops([]); }); // an older Hub has no /v1/stop: nothing to show
+    // With tenancy on, only the owner may stop or forget; tenancy off (no whoami route) means this page is the owner's.
+    void probeWhoami().then(({ status, body }) => { if (alive) setMayStop(!(status === 200 && (body as { kind?: string } | null)?.kind !== "owner")); });
+    return () => { alive = false; };
+  }, [tick, changed]);
+  return { stops, inForce: stops.some((s) => s.kind === "all" && !s.lifted_at), mayStop };
+}
+
+/** Stop everything: a reason and a typed word, then the stop is in force until a person lifts it. With one in force it shows the stops and Lift, and no form. */
+export function StopEverything({ onClose, onDone }: { onClose: () => void; onDone?: () => void }) {
+  const [reason, setReason] = useState(""), [typed, setTyped] = useState(""), [refused, setRefused] = useState<string | null>(null);
+  const { stops, inForce } = useStops(0);
+  const { busy, run } = useDo();
+  const locked = reason.trim() === "" || typed !== "stop everything";
+  const stop = async (): Promise<void> => {
+    let why = "";
+    const ok = await run(async () => {
+      try { await postStop("all", reason.trim()); } catch (e) { why = (e as Error).message; throw e; }
+      return "Everything is stopped. Nothing starts again until a person lifts it.";
+    });
+    if (!ok) { setRefused(why); return; }
+    hubChanged();
+    onDone?.();
+    onClose();
+  };
+  const lift = (id: string): void => void run(async () => {
+    await liftStopById(id);
+    hubChanged();
+    onDone?.();
+    return "The stop is lifted.";
+  });
+  if (inForce) return (
+    <Dialog title="Everything is stopped" slim onClose={onClose} foot={<Button onClick={onClose}>Close</Button>}>
+      <StopNotes stops={stops} busy={busy} onLift={lift} />
+    </Dialog>
+  );
+  return (
+    <Dialog title="Stop everything?" slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" busy={busy} disabled={locked} reason="Write why, and type stop everything" onClick={() => void stop()}>Stop everything now</Button></>}>
+      <p>Stopping ends every box and every Hub login of the runners it covers, and nothing starts again until a person lifts it.</p>
+      <TextField autoFocus label="Why are you stopping everything?" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+      <TextField kind="code" label="Type stop everything to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
+      {refused !== null ? <Note tone="bad">Nothing was stopped. {refused}</Note> : null}
+    </Dialog>
+  );
+}
+
+export interface RunnersViewProps { d: RunnersData; origin: string | null; owner?: boolean; busy?: boolean; onForget?: (id: string) => void; query?: Readonly<Record<string, string>>; onQuery?: (q: Record<string, string | null>) => void; stops?: StopView[]; stopBusy?: boolean; onLift?: (id: string) => void; onStopped?: () => void }
 /** The page, pure in its props. origin is this page's own address, the value LOKI_CONTROL_URL takes; null when it cannot be read. */
-export function RunnersView({ d, origin, owner = true, busy = false, onForget = () => {}, query = {}, onQuery = () => {}, stops = [], stopBusy = false, onLift = () => {}, onStop = async () => null }: RunnersViewProps) {
+export function RunnersView({ d, origin, owner = true, busy = false, onForget = () => {}, query = {}, onQuery = () => {}, stops = [], stopBusy = false, onLift = () => {}, onStopped }: RunnersViewProps) {
   const specs = runnerSpecs(d.rows ?? []), group = (["pool", "repo", "where"].includes(query.group ?? "") ? query.group : "none") as RunnerGroup, open = query.open ?? null;
   const [stopping, setStopping] = useState(false);
   const rows = d.rows ?? [], th = d.thresholds, one = rows.find((r) => r.id === open) ?? null;
@@ -155,7 +202,7 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
       ) : null}
       {open === "add" ? <AddPanel origin={origin} onClose={() => onQuery({ ...query, open: null })} /> : null}
       {one ? <RunnerPanel r={one} owner={owner} busy={busy} th={th} onForget={() => onForget(one.id)} onClose={() => onQuery({ ...query, open: null })} /> : null}
-      {stopping ? <StopDialog busy={stopBusy} onClose={() => setStopping(false)} onGo={onStop} /> : null}
+      {stopping ? <StopEverything onClose={() => setStopping(false)} onDone={onStopped} /> : null}
     </>
   );
 }
@@ -163,9 +210,8 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
 export function Runners({ tick = 0 }: { tick?: number }) {
   const route = useRoute(), query = route.query ?? {}, qkey = JSON.stringify(query);
   const [d, setD] = useState<RunnersData>({ rows: null, thresholds: null, err: null, missing: false, fleet: null });
-  const [owner, setOwner] = useState(true);
-  const [stops, setStops] = useState<StopView[]>([]);
   const [again, setAgain] = useState(0);
+  const { stops, mayStop: owner } = useStops(`${tick}:${again}`);
   const { busy, run } = useDo();
   useEffect(() => {
     let alive = true;
@@ -175,9 +221,6 @@ export function Runners({ tick = 0 }: { tick?: number }) {
       .catch((e: unknown) => put({ rows: null, err: (e as Error).message, missing: notServed(e) }));
     getFleetSummary().then((f) => put({ fleet: typeof f.total_runs === "number" && (f.total_runs > 0 || (f.skipped_folders ?? 0) > 0) ? f : null })).catch(() => put({ fleet: null }));
     getWork({ limit: 1 }).then((w) => put({ runningNow: w.counts.running })).catch(() => put({ runningNow: null })); // the Running list's own count
-    getStops().then((r) => { if (alive) setStops(r.stops); }, () => { if (alive) setStops([]); }); // an older Hub has no /v1/stop: nothing to show
-    // With tenancy on, only the owner may forget; tenancy off (no whoami route) means this page is the owner's.
-    void probeWhoami().then(({ status, body }) => { if (alive) setOwner(!(status === 200 && (body as { kind?: string } | null)?.kind !== "owner")); });
     return () => { alive = false; };
   }, [tick, again, qkey]); // eslint-disable-line react-hooks/exhaustive-deps
   let origin: string | null = null;
@@ -185,10 +228,6 @@ export function Runners({ tick = 0 }: { tick?: number }) {
   const then = (f: () => Promise<unknown>, said: string): void => void run(async () => { await f(); setAgain((n) => n + 1); return said; });
   return <RunnersView d={d} origin={origin} owner={owner} busy={busy} query={query} onQuery={setQuery} stops={stops} stopBusy={busy}
     onForget={(id) => then(() => forgetRunner(id), "Forgotten. If it reports again it comes back.")}
-    onLift={(id) => then(() => liftStopById(id), "The stop is lifted.")}
-    onStop={async (reason) => {
-      let why = "";
-      const ok = await run(async () => { try { await postStop("all", reason); } catch (e) { why = (e as Error).message; throw e; } setAgain((n) => n + 1); return "Everything is stopped. Nothing starts again until a person lifts it."; });
-      return ok ? null : why;
-    }} />;
+    onLift={(id) => then(async () => { await liftStopById(id); hubChanged(); }, "The stop is lifted.")}
+    onStopped={() => setAgain((n) => n + 1)} />;
 }
