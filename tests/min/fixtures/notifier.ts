@@ -79,6 +79,9 @@ const std = n.webhookHeaders(`whsec_${Buffer.from("0123456789abcdef").toString("
 say("a key that starts with whsec_ signs the standard header with the bytes it stands for", std["webhook-signature"] === `v1,${createHmac("sha256", "0123456789abcdef").update("m1.100.{}").digest("base64")}`);
 const none = await n.testNotice({ HOME: home, LOKI_CONTROL: "0" } as NodeJS.ProcessEnv);
 say("no channel set: nothing is sent", none.length === 0);
+const { listParts } = await import(`${ROOT}/loki-ts/src/util/parts.ts`);
+const screen = listParts({ HOME: home, LOKI_PARTS_ROOT: ROOT } as NodeJS.ProcessEnv).find((x: { id: string }) => x.id === "notices/desktop");
+say("the notice on your own screen is a part a person can remove", screen?.removable === true && screen?.default === false);
 const sn = s.noticeFor("blocked", { result: { run_id: "r9", label: "BLOCKED", left: [], who: "you", next: { say: "answer it", command: null }, ended: "finished", cost_usd: null, pr_url: null }, needs: "http://127.0.0.1:47821/needs" } as never);
 say("a link keeps the page of the Hub it opens and drops any other fragment", n.cleanLink("http://127.0.0.1:47821/?token=abc#needs/answer") === "http://127.0.0.1:47821/#needs/answer" && n.cleanLink("http://127.0.0.1:47821/#open=abc123") === "http://127.0.0.1:47821/");
 say("slack_events builds a notice with the label as its title and the Hub page as its link", /NEEDS ANSWER/.test(sn.title) && sn.link === "http://127.0.0.1:47821/needs" && sn.lines.length === 4);

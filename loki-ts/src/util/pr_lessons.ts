@@ -67,7 +67,7 @@ export interface LessonProposal { file: string; line?: string; item?: ChecklistI
 export interface LessonApproval { state: "proposed" | "approved"; text_sha256: string; proposal?: LessonProposal; by?: "engineer"; at?: string }
 export interface Citation { run_id: string; receipt_sha256: string | null; verdict: string }
 export interface CiteDeps { verify?: (receiptPath: string) => Promise<{ verdict: string; receiptSha256?: string }> }
-interface LessonFile { version: 2; lessons: Lesson[] }
+interface LessonFile { version: 2; lessons: Lesson[]; dropped?: string[] }
 
 export class GhError extends Error {}
 
@@ -94,18 +94,26 @@ const OLD_STORE = ".loki/memory/semantic/pr-lessons.json"; // an older Loki's fi
 function oldIsCommitted(repoDir: string): boolean {
   try { return safeGit(repoDir, ["ls-files", "-z", "--", ".loki"]).split("\0").some((f) => f !== "" && `${OLD_STORE}/`.startsWith(`${f}/`)); } catch { return false; } // no git here: nothing is committed
 }
-export function loadLessons(repoDir: string): Lesson[] {
+function readStore(repoDir: string): Partial<LessonFile> {
   const kept = lessonsPath(repoDir), p = existsSync(kept) ? kept : join(repoDir, OLD_STORE);
-  if (!existsSync(p) || (p !== kept && oldIsCommitted(repoDir))) return [];
+  if (!existsSync(p) || (p !== kept && oldIsCommitted(repoDir))) return {};
   try {
-    const j = JSON.parse(readFileSync(p, "utf-8")) as Partial<LessonFile>;
-    return Array.isArray(j.lessons) ? j.lessons : [];
-  } catch { return []; }
+    return (JSON.parse(readFileSync(p, "utf-8")) ?? {}) as Partial<LessonFile>;
+  } catch { return {}; }
 }
-function save(repoDir: string, lessons: Lesson[]): void {
+export function loadLessons(repoDir: string): Lesson[] {
+  const { lessons } = readStore(repoDir);
+  return Array.isArray(lessons) ? lessons : [];
+}
+/** The ids of the notes a person dropped. Only short ids pass, so a hand-edited file cannot carry text here. */
+export function loadDropped(repoDir: string): string[] {
+  const { dropped } = readStore(repoDir);
+  return Array.isArray(dropped) ? dropped.filter((x): x is string => typeof x === "string" && /^[\w-]{1,80}$/.test(x)) : [];
+}
+function save(repoDir: string, lessons: Lesson[], dropped: readonly string[] = loadDropped(repoDir)): void {
   const p = lessonsPath(repoDir);
   mkdirSync(dirname(p), { recursive: true });
-  atomicWriteJson(p, { version: 2, lessons } satisfies LessonFile);
+  atomicWriteJson(p, { version: 2, lessons, ...(dropped.length ? { dropped: [...new Set(dropped)].sort() } : {}) } satisfies LessonFile);
 }
 
 /** User-level store of lessons the user promoted out of one repo. Everything else stays in its own repo's .loki. */
@@ -154,7 +162,7 @@ async function ghText(gh: GhClient, args: string[]): Promise<string> {
 
 const idFor = (url: string): string => `prl-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`;
 
-export interface LearnResult { added: number; duplicates: number; skipped: number; reason?: string; proposed?: number; /** the pull request was closed without merging */ closed?: boolean }
+export interface LearnResult { added: number; duplicates: number; skipped: number; reason?: string; proposed?: number; /** the pull request was closed without merging */ closed?: boolean; /** comments skipped because a person dropped their note before */ dropped_before?: number }
 
 // R3 APPROVED LEARNING (LOKI_PR_LESSONS_APPROVAL, default on; 0 opts out). A lesson learnFromPr stores is PROPOSED: runs never read it until an
 // engineer approves it (`loki lessons approve <id>`, local state in this store) or the base commit's guidance carries it (a guide line with its
@@ -230,6 +238,7 @@ export function approvalLabel(l: Lesson, onBase: () => Set<string>): string | nu
 /** `loki lessons approve <id>`: an engineer approves one lesson, bound to its current text, here and in the promoted copy. Null when the id is unknown. */
 export function approveLesson(repoDir: string, id: string, now: () => Date = () => new Date()): Lesson | null {
   const stamp = (l: Lesson): Lesson => ({ ...l, approval: { ...(l.approval ?? {}), state: "approved", text_sha256: textSha(l.text), by: "engineer", at: now().toISOString() } });
+  if (loadDropped(repoDir).includes(id)) return null;
   const mine = locked(repoDir, () => {
     const lessons = loadLessons(repoDir), i = lessons.findIndex((x) => x.id === id);
     if (i < 0) return null;
@@ -248,7 +257,7 @@ export function proposeFromTakenBack(repoDir: string, a: { run_id: string; pr: s
   const id = `tb-${createHash("sha256").update(a.pr).digest("hex").slice(0, 12)}`;
   return locked(repoDir, () => {
   const lessons = loadLessons(repoDir);
-  if (lessons.some((l) => l.id === id)) return { added: false };
+  if (lessons.some((l) => l.id === id) || loadDropped(repoDir).includes(id)) return { added: false };
   const to = a.files.length ? ` to ${a.files.slice(0, 3).join(", ")}` : "";
   const text = guideText(`A change${to} was merged and then ${a.how}: ${a.title.slice(0, 200)}. Look again at this kind of change before calling it done.`);
   lessons.push({
@@ -399,6 +408,7 @@ export async function learnFromPr(repoDir: string, ref: string, gh: GhClient = d
   return locked(repoDir, () => {
   const lessons = loadLessons(repoDir);
   const have = new Set(lessons.map((l) => l.id)), before = lessons.length;
+  const gone = new Set(loadDropped(repoDir));
   const res: LearnResult = { added: 0, duplicates: 0, skipped: 0, proposed: 0, ...(rejected ? { closed: true } : {}) };
   // R3: stored as proposed (observe) while the switch is on; a review comment worth keeping also carries its proposed guidance edit.
   const approval = (id: string, text: string, kind: string, author: string, url: string, path?: string): { approval?: LessonApproval } => {
@@ -409,6 +419,11 @@ export async function learnFromPr(repoDir: string, ref: string, gh: GhClient = d
   for (const it of items) {
     if (it.url === "" || it.body.trim() === "") { res.skipped++; continue; }
     const id = idFor(it.url);
+    if (gone.has(id)) {
+      res.skipped++;
+      res.dropped_before = (res.dropped_before ?? 0) + 1;
+      continue;
+    }
     if (have.has(id)) { res.duplicates++; continue; }
     have.add(id);
     lessons.push({ id, text: it.body.trim(), source: { pr: ref, pr_url: prUrl, comment_url: it.url, kind: it.kind, author: it.author, ...(it.path ? { path: it.path } : {}) }, learned_at: now().toISOString(), uses: [], ...(citation ? { justified_by: { ...citation } } : {}), ...(rejected ? { kind: "rejected" as const, ...(meta.closed_at ? { closed_at: meta.closed_at } : {}) } : {}),
@@ -417,6 +432,11 @@ export async function learnFromPr(repoDir: string, ref: string, gh: GhClient = d
   }
   for (const e of edits) {
     const id = idFor(e.url);
+    if (gone.has(id)) {
+      res.skipped++;
+      res.dropped_before = (res.dropped_before ?? 0) + 1;
+      continue;
+    }
     if (e.url === "" || have.has(id)) { if (e.url !== "") res.duplicates++; else res.skipped++; continue; }
     have.add(id);
     lessons.push({ id, text: e.body, source: { pr: ref, pr_url: prUrl, comment_url: e.url, kind: "human_edit", author: e.author, path: e.path, hunk: e.hunk }, learned_at: now().toISOString(), uses: [], ...(citation ? { justified_by: { ...citation } } : {}), ...(rejected ? { kind: "rejected" as const, ...(meta.closed_at ? { closed_at: meta.closed_at } : {}) } : {}),
@@ -799,7 +819,7 @@ export function recordRunVerdict(repoDir: string, runId: string, verdict: string
   });
 }
 
-/** Delete exactly one lesson by id and return it; null (file untouched) when the id is unknown. */
+/** Drop exactly one lesson by id, keep its id among `dropped` so a later read of its pull request does not bring it back; null (file untouched) when the id is unknown. */
 export function removeLesson(repoDir: string, id: string): Lesson | null {
   const promoted = loadPromoted();
   if (promoted.some((l) => l.id === id)) savePromoted(promoted.filter((l) => l.id !== id));
@@ -807,7 +827,7 @@ export function removeLesson(repoDir: string, id: string): Lesson | null {
     const lessons = loadLessons(repoDir), idx = lessons.findIndex((l) => l.id === id);
     if (idx < 0) return null;
     const [gone] = lessons.splice(idx, 1);
-    save(repoDir, lessons);
+    save(repoDir, lessons, [...loadDropped(repoDir), id]);
     return gone ?? null;
   });
 }

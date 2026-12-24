@@ -1273,9 +1273,9 @@ console.log([r({ reviewed: false, changedSinceReview: false }), r({}), r({ follo
 RC2="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/xreview.ts");
 const b = x.followBlock(["a".repeat(500), "b"]), t = b.join("\n");
-console.log([b.filter((l) => /^\d+\. /.test(l)).length, b.find((l) => l.startsWith("1. "))?.length === 303, b.includes("2. b"), t.includes("only what changed since that review"), t.includes("do not restate an UNMET line unless this diff makes it unmet.")].join(" | "));
+console.log([b.filter((l) => /^\d+\. /.test(l)).length, b.find((l) => l.startsWith("1. "))?.length === 303, b.includes("2. b"), t.includes("only what changed since that review"), t.includes("do not restate an UNMET line unless this diff makes it unmet."), b[0].includes("the author then changed the code."), x.followBlock(["a"], new Map(), true)[0].includes("the author changed no code after it."), !x.followBlock(["a"], new Map([[1, "why"]]), true).join("\n").includes("after that review")].join(" | "));
 ' 2>&1)"
-[ "$RC2" = '2 | true | true | true | true' ] \
+[ "$RC2" = '2 | true | true | true | true | true | true | true' ] \
     && ok "REVIEW-CLOSES unit 2: followBlock numbers two earlier findings, clips the first to 300 characters, and says the diff is only what changed since that review" || bad "REVIEW-CLOSES unit 2 gave: $RC2"
 RC3="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/implement.ts");
@@ -3114,7 +3114,7 @@ const sl = await import(root + "/loki-ts/src/util/slack_events.ts"), lv = await 
 const res = (name: string, pass: boolean, detail = ""): void => console.log(`${pass ? "OK" : "NO"} ${name}${pass ? "" : ` :: ${detail}`}`);
 const fx = JSON.parse(fs.readFileSync(root + "/tests/min/fixtures/display-label-run.json", "utf8")), C = <X>(x: X): X => structuredClone(x);
 // layout
-const base = { pr: { url: "https://github.com/o/r/pull/106", draft: false }, verdict: "VERIFIED", outcome: "VERIFIED", receipt: { sha: "ab".repeat(32), signed: true }, notProven: ["one reviewer"], flaky: [], cost: { usd: 2.05, provider: "claude", tokens: 4258143, stageShares: "implement 80%, verify 20%" }, wallS: 815, stages: [{ label: "implement", seconds: 707 }] };
+const base = { pr: { url: "https://github.com/o/r/pull/106", draft: false }, verdict: "VERIFIED", outcome: "VERIFIED", receipt: { sha: "ab".repeat(32), signed: true }, notProven: ["one reviewer"], flaky: [], cost: { usd: 2.05, provider: "claude", tokens: 4258143 }, wallS: 815, stages: [{ label: "implement", seconds: 707 }] };
 const U = "http://127.0.0.1:47821/#/runs/abc/e10-x";
 const okRun = h.runResultOf({ runId: "e10-x", events: [], receipt: { verdict: "VERIFIED", proof: PROOF, run_id: "e10-x" } }), endPlain = o.endOfRun(okRun, { cost: "$1.00" }), endDash = o.endOfRun(okRun, { cost: "$1.00", dashboard: U });
 res("layout: the dashboard is one row of its own under the Cost row; with none running the end is untouched", endDash.filter((l: string) => l === `Dashboard:  ${U}`).length === 1 && endDash.indexOf(`Dashboard:  ${U}`) === endDash.findIndex((l: string) => l.startsWith("Cost:")) + 1 && JSON.stringify(endDash.filter((l: string) => !l.startsWith("Dashboard:"))) === JSON.stringify(endPlain) && JSON.stringify(o.endOfRun(okRun, { cost: "$1.00", dashboard: null })) === JSON.stringify(endPlain), endDash.join(" | "));
@@ -5246,7 +5246,7 @@ case "$CVF" in "reads=first:flag:a0:q0/follow:flag:a1:q1 qlines=2 open=QUESTION:
     *) bad "REVIEW-CONVERGE C1: $CVF | $(tr '\n' ',' < "$TWDIR/tw.log" 2>/dev/null)" ;; esac
 # C2 the reason reaches the next review: the follow-up prompt carries the builder's DECLINED reason and says the author changed no code. Planted defect P2:
 #    followFound without `answers` (C1 reads the follow read not_run on the unchanged tree, as in the founder run; the closing read then asks instead).
-[ "$CVFP" = 1 ] && grep -qF 'The author changed no code after that review.' "$TWDIR/prompts/review-follow.1" && grep -qF 'multiply follows add(), the pattern the issue points to' "$TWDIR/prompts/review-follow.1" \
+[ "$CVFP" = 1 ] && grep -qF 'the author changed no code after it.' "$TWDIR/prompts/review-follow.1" && grep -qF 'multiply follows add(), the pattern the issue points to' "$TWDIR/prompts/review-follow.1" \
     && grep -qF 'STILL OPEN:' "$TWDIR/prompts/review-follow.1" \
     && ok "REVIEW-CONVERGE C2: the builder's written reason reaches the follow-up review, which runs although the turn changed nothing" || bad "REVIEW-CONVERGE C2: follow prompts $CVFP"
 # C3 the closing read runs after a no-change turn on the one-turn route (LOKI_E10_REVIEW_EXTRA_ROUNDS=0: no follow inside thinProof). Planted defect P3: the
