@@ -250,7 +250,8 @@ mkdirSync(join(waitRepo, ".loki", "sessions"), { recursive: true });
 writeFileSync(join(waitRepo, ".loki", "sessions", "e10-session-w1.json"), JSON.stringify({ session_id: "s-w1" }));
 const waitRec = join(waitRepo, ".loki", "metrics", "result-cost-w1.json");
 writeFileSync(waitRec, "{}");
-(await import("node:fs")).utimesSync(waitRec, new Date(Date.now() - 466000), new Date(Date.now() - 466000));
+const setTimes = (await import("node:fs")).utimesSync;
+setTimes(waitRec, new Date(Date.now() - 466000), new Date(Date.now() - 466000));
 const { resumeAfterEmptyDone } = await import(join(SRC, "util/conflict_resume.ts"));
 const carried = async (iterationId: string) => {
   let gap = "none";
@@ -260,6 +261,15 @@ const carried = async (iterationId: string) => {
   return gap === "none" ? gap : Math.floor(Number(gap) / 60000);
 };
 out.gap_carried = `${await carried("w1")} ${await carried("w2")}`;
+// Red when waitSince reads the first iteration's record only, or counts another conversation's record (w1-wa) as an answer of this one.
+const answeredAgo = (id: string, sid: string, s: number) => {
+  const f = join(waitRepo, ".loki", "metrics", `result-cost-${id}.json`), at = new Date(Date.now() - s * 1000);
+  writeFileSync(f, JSON.stringify({ session_id: sid }));
+  setTimes(f, at, at);
+};
+answeredAgo("w1-rn", "s-w1", 150);
+answeredAgo("w1-wa", "s-other", 5);
+out.gap_last = String(await carried("w1"));
 // Red when stageMedianGapMs is exported again.
 out.gap_reader = String("stageMedianGapMs" in (await import(join(SRC, "providers/provider_cost.ts"))));
 
@@ -693,6 +703,7 @@ eqv cold_hour "cache ttl: implement (3 answers paid for the whole context again 
 eqv cold_gap "null" "COLD-TURNS: a gap between two sessions with no answer paid again says nothing"
 eqv gap_wait "1h 1 1" "CACHE-WAIT: a resume after 466 s runs with the one hour cache; 200 s and 4574 s keep five minutes"
 eqv gap_carried "7 none" "CACHE-WAIT: a resume carries the minutes since the last answer; a start that is no resume carries none"
+eqv gap_last "2" "CACHE-WAIT: the wait counts from the last answer of the conversation, also when an earlier resume gave it"
 eqv gap_inherited "1" "CACHE-WAIT: an inherited gap never picks the cache"
 eqv gap_setting "1" "CACHE-WAIT: a set LOKI_E10_CACHE_TTL=5m wins over the wait"
 eqv gap_reader "false" "CACHE-WAIT: the stored middle gap reader is gone"

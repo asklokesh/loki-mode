@@ -174,18 +174,26 @@ export const pinConflictBrief = (cite: string): string =>
 // FC-19b: under this much of the implement window the resume would only die at the limit; the first conflict stands and the run ends BLOCKED with its question.
 export const RESUME_MIN_LEFT_S = 60;
 
-/** Ms since the record of an iteration was last written (its session's end), or null when it cannot be read. */
-function waitSince(ctx: RunContext, iterationId: string): number | null {
+/** Ms since the conversation `sid` last answered, or null when no record can be read: the newest of the iteration's own record (written when its session ends)
+ *  and those of the calls that went back to it since. A prover's second resume still names its first iteration, so that record alone would count the first resume as waiting. */
+function waitSince(ctx: RunContext, iterationId: string, sid: string): number | null {
+  const own = resultCostPath(join(ctx.repoDir, ".loki"), iterationId), dir = dirname(own), stem = basename(own, ".json");
+  const answered: number[] = [];
   try {
-    return Math.max(0, Date.now() - statSync(resultCostPath(join(ctx.repoDir, ".loki"), iterationId)).mtimeMs);
-  } catch {
-    return null;
-  }
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith(stem) || !name.endsWith(".json")) continue;
+      const file = join(dir, name);
+      try {
+        if (file === own || (JSON.parse(readFileSync(file, "utf8")) as { session_id?: unknown }).session_id === sid) answered.push(statSync(file).mtimeMs);
+      } catch { /* unreadable record: no fact */ }
+    }
+  } catch { /* no records */ }
+  return answered.length > 0 ? Math.max(0, Date.now() - Math.max(...answered)) : null;
 }
 
 /** The options of a call that goes back to the conversation `sid`: the session's own wait travels with it and picks the cache lifetime (engine10CacheTtlEnv). */
 function goingBack(ctx: RunContext, first: SessionRunOptions, sid: string): Partial<SessionRunOptions> {
-  const wait = waitSince(ctx, first.iterationId);
+  const wait = waitSince(ctx, first.iterationId, sid);
   return { resumeSessionId: sid, ...(wait === null ? {} : { sessionEnv: { ...first.sessionEnv, LOKI_E10_CACHE_GAP_MS: String(Math.round(wait)) } }) };
 }
 
