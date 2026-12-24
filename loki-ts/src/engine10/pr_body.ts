@@ -74,10 +74,15 @@ export function closedFindingRows(receipt: Record<string, unknown> | null): Clos
   const sha = typeof receipt?.["head_sha"] === "string" && /^[0-9a-f]{7,}$/.test(receipt["head_sha"]) ? ` in ${receipt["head_sha"].slice(0, 7)}` : "";
   return !receipt ? [] : closedFindings(receipt).map((d) => ({ id: d.id, text: d.closed?.how === "disproved" ? `Closed${sha}: a later check of this change does not show it.` : `Closed${sha}: a later check of this change no longer finds it.` }));
 }
-/** "Since the last review", from the newest review.since event; null when the run recorded no earlier review or nothing in it. */
+/** "Since the last review": how much of the change was read (the newest review.moved event), what nobody touched, and what the newest review.since event
+ *  says; null when the run recorded no earlier review or nothing in it. */
 export function sinceSection(events: readonly { type: string; data: Record<string, unknown> }[]): PrBodySection | null {
-  const d = events.findLast((e) => e.type === "review.since")?.data;
-  const lines = ([["closed", "Closed"], ["open", "Still open"], ["new", "New"]] as const).flatMap(([key, word]) => (Array.isArray(d?.[key]) ? (d[key] as unknown[]) : []).filter((x): x is string => typeof x === "string" && !!x.trim()).map((x) => `- ${word}: ${quoteSafe(clipWords(maskOutbound(x), 200))}`));
+  const d = events.findLast((e) => e.type === "review.since")?.data, moved = events.findLast((e) => e.type === "review.moved")?.data;
+  const texts = (v: unknown): string[] => (Array.isArray(v) ? (v as unknown[]) : []).filter((x): x is string => typeof x === "string" && !!x.trim()).map((x) => quoteSafe(clipWords(maskOutbound(x), 200)));
+  const say = typeof moved?.["say"] === "string" && moved["say"] ? [quoteSafe(maskOutbound(moved["say"]))] : [];
+  const untouched = texts(moved?.["untouched"]).map((x) => `- Still open, nobody touched its lines since the last review: ${x}`);
+  const rows = ([["closed", "Closed"], ["open", "Still open"], ["new", "New"]] as const).flatMap(([key, word]) => texts(d?.[key]).map((x) => `- ${word}: ${x}`));
+  const lines = [...say, ...untouched, ...rows];
   return lines.length ? { name: "Since the last review", text: lines.join("\n") } : null;
 }
 /** "signed" means one thing on every surface: the run's record carries a signature that `loki verify` checks. */
