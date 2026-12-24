@@ -108,7 +108,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       first.startFirstRunClock();
       const rc = await runDoctor(rest);
       if (rest.some((a) => ["--json", "--parts", "--model"].includes(a)) || !first.firstRunOpen()) return rc;
-      const failed = "Fix the first FAIL line above, then check again: loki doctor";
+      const failed = "Fix the first line of that list, then check again: loki doctor";
       let next = rc === 0 ? "Open the Hub: loki dashboard" : failed;
       try { // local reads only: no model call, no network, no port
         const d = await import("./commands/doctor.ts");
