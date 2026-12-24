@@ -173,6 +173,7 @@ await leg("phone files: with no sign-in the manifest and the icons are 200 with 
     eq(await at("/manifest.webmanifest"), [200, "application/manifest+json", "no-cache", null], "manifest");
     eq(await at("/icons/icon-192.png"), [200, "image/png", "public, max-age=86400", null], "png");
     eq(await at("/icons/icon.svg"), [200, "image/svg+xml", "public, max-age=86400", null], "svg");
+    for (const f of ["inter-latin-wght-normal", "jetbrains-mono-latin-wght-normal"]) eq(await at(`/fonts/${f}.woff2`), [200, "font/woff2", "public, max-age=86400", null], f);
     eq(await at("/assets/index-abc123.js"), [200, "text/javascript", "public, max-age=31536000, immutable", null], "asset");
     eq(await at("/assets/index-abc123.js", { "accept-encoding": "gzip, br" }), [200, "text/javascript", "public, max-age=31536000, immutable", "gzip"], "gzipped asset");
     eq((await at("/index.html")).slice(0, 3), [200, "text/html", "no-cache"], "index.html");
@@ -3026,6 +3027,21 @@ await leg("book reads, never writes by itself", async () => {
   eq(chaptersOf({ repo: "o/r", chapters: [], sections: [old], edits: [], say: "", can: { make: false, edit: false, start: false } }).length, 1, "a book made before chapters");
   const h = bookHtml({ repo: "o/r", sections: [{ id: "what-1", title: "What it is", text: "<script>x</script>", sources: [], made_at: "" }], edits: [], say: "", can: { make: false, edit: false, start: false } });
   ok0(h.includes("&lt;script&gt;") && !h.includes("<script"), "the saved file holds a script");
+});
+
+// Plant: Mark.tsx sets open to 0, or a Tested piece keeps the width of a proven one.
+await leg("seal: only a proven piece is the heavy closed ring; tested is light, and nothing open, failed, running or without numbers looks closed", async () => {
+  const { Mark } = await import(join(ui, "components/Mark.tsx"));
+  const { LabelWord } = await import(join(ui, "components/LabelWord.tsx"));
+  const draw = (p: Record<string, unknown>): string => renderToStaticMarkup(createElement(Mark, p));
+  const heavy = (p: Record<string, unknown>): boolean => /<circle[^>]*stroke-width="3.8"/.test(draw(p));
+  const all = { state: "merged", proven: 40, total: 40 };
+  eq([heavy(all), heavy({ ...all, label: "verified" }), heavy({ ...all, label: "tested" })], [true, true, false], "all lines met");
+  for (const p of [{ proven: 39 }, { label: "not_proven" }, { label: "failed" }, { label: "not_checked" }, { state: "running" }, { state: "failed" }, { failed: 1 }]) eq(heavy({ ...all, ...p }), false, JSON.stringify(p));
+  for (const p of [{ state: "merged" }, { state: "merged", proven: 3 }, { state: "merged", total: 3 }, { state: "merged", proven: 0, total: 0 }]) ok0(draw(p).includes('stroke-dasharray="1 2.9"') && draw(p).includes("no record"), JSON.stringify(p));
+  const word = (label: string | null): string => renderToStaticMarkup(createElement(LabelWord, { label, proven: 9, total: 10 }));
+  ok0(["not_proven", "NOT PROVEN", "Not proven"].every((l) => word(l).includes("<b>Not proven</b>") && word(l).includes("9 of 10")), "the three spellings of one label");
+  ok0([null, "VERIFIED_", "nonsense"].every((l) => word(l).includes("<b>No record</b>") && !word(l).includes("9/10")), "a word that is no label");
 });
 
 console.log(out.join("\n"));
