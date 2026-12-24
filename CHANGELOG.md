@@ -5,6 +5,96 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.61.0 - A run on a runner or in a removed folder shows more in the Hub
+
+### New
+- **A run on a runner sends its receipt:** after the pictures, the runner sends the signed receipt, the event log and the app proof. The Hub checks each file against its hash, and the receipt against the run's sealed event, before it keeps it.
+- **Publish and Mark ready after a folder is removed:** for a run Loki made in a folder of its own, the Hub works from its record of the repository, as long as the run's branch is still there.
+- **Start again and Go on reach further:** a task written in words can be started again through the work queue, and an answer a runner already holds goes on there.
+- **Delivery shows for more repositories:** where no folder is registered, the Delivery tab reads the checkout Loki was last used in, or Loki's own copy.
+
+### Changed: please read
+- With only Loki's own copy of a repository, delivery is shown but not acted on, because that copy does not hold the rules a person set. Turning delivery off and taking back a merge still work.
+- A short repository name that two repositories share is refused and both are named. A named host must match exactly.
+- While Stop everything is on, Publish and Mark ready are refused.
+- A change that was not measured now says so instead of showing 0, and the file diff answer gives null for added and removed lines.
+- The change in numbers, the file diff, the result lines, the proof page and the open changes list now look further: Loki's own folders, the record's copy of a run, and what a runner sent. Line counts need the run's commits on the Hub's computer.
+- A file a runner sends never raises a label. The Hub now rechecks receipts for runs outside registered folders too, so a label can be lowered.
+- A task in words whose repository this Hub no longer knows says so in place of the Start it again button. Before, the button was there and pressing it was refused.
+- Where the receipt file of a run is gone, the receipt card shows one sentence and no switches or download buttons.
+- Starting a task again with a new limit or model while it is already queued is refused, so the change is not dropped without a word.
+
+### Removed or replaced
+- The messages that sent you to another machine, or to a command in a folder there, when a run's action, its delivery, its undo or the update of its pull request was out of reach. One plain sentence replaces them.
+
+### Not in this version
+- A change across many repositories still reads a run only from its folder.
+
+## v13.60.0 - Loki builds as well with any model
+
+### New
+- **Checks before done, for more than Claude:** on Loki's own loop, on opencode and on a protocol agent that can go on with a session, a failed repo check now comes back in the same session before the work counts as done, and is fixed there. The checks, the number of fix rounds and the time they get are the ones a Claude session already had.
+- **An edit that forgives small drift:** when the text to replace is not in the file exactly, Loki's own loop compares again with spaces, quotes and Unicode forms made alike. It needs exactly one match and never guesses. Only the matched text changes, and the answer says the match was not exact. This does not apply to "replace all" or to a file that is not clean UTF-8.
+- **One note on a repeated failing call:** when the same call fails the same way three times in a row, the model is told once to try another way. Nothing is stopped and no limit is added.
+- **Size of tool descriptions:** when your `.mcp.json` tool servers give a session on Loki's own loop tools, the session says about how large their descriptions are and what share of the model's window that is. When the window is not known, it says so.
+
+### Changed: please read
+- A fix round is a further model call, so a session with a failing check can use more than before. Set `LOKI_E10_STOP_CHECKS=0` to turn the checks before done off. It now holds for every provider.
+- Your limits still hold. On Loki's own loop, `LOKI_E10_MAX_TURNS` is one count over the turn and its fix rounds. No new fix round starts once the reported usage has reached what is left of your dollar limit.
+- When a session cannot be taken up again for a fix round, the finished turn stands and is verified as usual. A fix round that starts and then fails ends the session as failed.
+- Loki's own loop is now version 1.1.0.
+- Labels are given by the same rules as before.
+
+### Fixed
+- A tool call that was cut at the model's length limit was answered with "the input is not valid JSON". The answer now says the reply was cut and to send it in smaller parts.
+
+### Removed or replaced
+- The rule that only a Claude session got its failed checks back in the same session.
+
+### Not in this version
+- Loading tool descriptions only when needed.
+- Checks before done for the Claude command line invoker and for a protocol agent that cannot go on with a session.
+
+## v13.59.0 - The next release can start as soon as publishing has ended
+
+### Changed: please read
+- **The next release waits for publishing only.** The Release run has a new job, publishing-done, that ends once npm, the git tag and GitHub release, the Homebrew formula, the plugin, the SDKs and the images have finished. `scripts/release.sh --ship` waits for that job and no longer for the whole run. It is red when one of these failed, was cancelled or had nothing to publish. The next release may then start either way. SBOMs, the MCP registry entry and the remaining jobs finish later in the same run.
+- **The SDKs are published only when their own files changed.** loki-mode-sdk on npm and on PyPI is compared with the last version that registry has, so it does not get a new number with every release. The run says "not published: sdk/typescript unchanged since" (or sdk/python) with the version it compared against. If that version cannot be read, the SDK is published.
+- **Images reuse the day's layers.** Image builds keep a layer cache on Docker Hub under the day's date, so a later build on the same day can reuse it. Layers without a pinned version are rebuilt once a day.
+- **Older runs leave newer names alone.** The image tag latest and the Homebrew formula are not moved when a newer release tag exists, and the run says so. If the release tags cannot be read, latest stays where it is and the formula is still written.
+- **A new question for the release script.** `scripts/release.sh --is-newest VERSION` exits 0 when no newer release tag exists, 1 when one does, and 2 when the tags cannot be read or no version is given.
+
+### Removed or replaced
+- The wait for the whole Release run before the next release. It is replaced by the wait for publishing-done.
+- The image SBOM step inside the image job. The SBOM is now made and attached in the job that attaches the npm SBOM. Signature and provenance are unchanged.
+- The SDK publish on every release.
+
+### Not in this version
+- How much time the layer reuse saves has not been measured.
+
+## v13.58.0 - A receipt you can share
+
+### New
+- **A receipt card:** a run with a receipt now has a small card: what was asked in one line, the result, promises met, checks passed, time, cost, the date, a short receipt id and how to check it. A fact Loki does not have is left off, and a cost that was not measured says so.
+- **Share from the Hub:** a run's Record tab shows the card first, with the number of files changed as well. You can copy it or download it as a picture (1200 by 630, or a taller 1080 by 1350), download it as a PDF, copy it as text for a pull request, and use Share where your phone or browser offers it. Copy image needs https or the Hub's own computer. Three switches, Repository name, What was asked and Cost, change the card before you share it, and nothing leaves the page until you press a button.
+- **From the command line:** `loki receipt card <run-id>` prints what is on the card and writes card.svg, card-tall.svg, card.pdf and card.md. `--no-repo`, `--no-ask` and `--no-cost` leave a part out. Nothing is uploaded.
+- **With the proof files:** a run's proof folder now holds card.svg and card.pdf, and the note about those files on the pull request carries the card as text. Cost is not on these.
+
+### Changed: please read
+- The card takes its result from the label rules. A run that was not proven or failed, or a receipt that was not signed or was changed, gets a card that looks different, with no check mark, and says why in words. A card for a changed or unchecked receipt repeats none of its numbers.
+- The big word on the card is the result the run has now. When a later check or a stop took back a result that was sealed as better, or today's rules read an older receipt lower, the card shows the lower result and says why. It never shows a better one.
+- Checks that were failing before the change are counted by themselves, as "Already failing".
+- The line saying what was asked is your own words, with secrets and file paths hidden. Read it before you share, or switch it off.
+- The whole signed JSON is still there, on the Record tab under "For agents and auditors", with Verify the signature and Download the receipt.
+
+### Removed or replaced
+- `loki receipt badge`. Its picture was fetched from an outside image host; `loki receipt card` makes the picture on your own computer. `loki receipt md` and `loki receipt share` no longer print the badge; after a share, the card's text is printed instead.
+- The heading "Signed receipt" on the Record tab is now "For agents and auditors".
+
+### Not in this version
+- A PNG from the command line: the picture is made in the Hub's page, the command line writes SVG, PDF and text.
+- A picture inside a pull request comment or a Slack message that Loki writes by itself. Paste the copied picture yourself where you want it.
+
 ## v13.57.0 - A product book a person can read
 
 ### New
