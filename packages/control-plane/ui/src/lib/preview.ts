@@ -21,7 +21,9 @@ export interface PreviewAnswer {
 export interface SeenPicture { route: string; before?: string | null; after?: string | null }
 export interface Reply { status?: number | null; body?: unknown }
 export interface SeenAnswer { request: string; before?: Reply | null; after?: Reply | null; changed?: boolean }
-export interface Seen { say?: string; pictures?: SeenPicture[]; answers?: SeenAnswer[]; left?: string[] }
+export interface SeenLine { n: number; line: string; state: "shown" | "not_shown" | "not_runnable"; steps?: string[]; before?: string | null; after?: string | null; base?: string | null }
+export interface Seen { say?: string; pictures?: SeenPicture[]; answers?: SeenAnswer[]; left?: string[]; lines?: SeenLine[]; cost?: string; browser?: string }
+export const stateWord = (s: SeenLine["state"]): string => (s === "shown" ? "shown" : s === "not_shown" ? "not shown" : "could not be run");
 
 export const PICTURE_SAY = "A picture shows what a page looked like. It is not what the label was given for.";
 
@@ -34,7 +36,7 @@ export function seeWords(a: PreviewAnswer, seen: Seen | null): { only: string | 
   if (starting) lines.push("Starting the change on the Hub's computer.");
   if (!running && !starting && a.failed) lines.push(a.failed.why);
   if (!running && !starting && !open && a.open_say) lines.push(a.open_say);
-  const shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) > 0;
+  const shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) > 0 || !!seen?.lines?.some((l) => l.before || l.after);
   return { only: null, lines, open, stop: !!running && !!a.can.stop, note: shown ? PICTURE_SAY : null, starting: starting && a.can.stop ? a.previews?.find((p) => p.state === "starting")?.id ?? null : null };
 }
 
