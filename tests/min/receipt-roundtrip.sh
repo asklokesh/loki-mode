@@ -775,19 +775,28 @@ const want6 = "\n## Evidence\n- evidence/ab/index.png (sha256:h1)\n  - video: ev
 const got6 = evidenceSection(sp); console.log("R2-6", got6 === want6 ? "nested" : "got " + JSON.stringify(got6));
 const bb = { before: [{ path: "before_after/before/evidence/x/index.png", sha256: "p1" }], after: [{ path: "before_after/after/evidence/y/index.png", sha256: "p2" }], reason: null, routes: ["/"] };
 const head = "\n## Before / After\n| Route | Before | After |\n| --- | --- | --- |\n";
-const want7a = head + "| index | before_after/before/evidence/x/index.png (sha256:p1)<br>video: before_after/before/evidence/x/index.webm (sha256:v1) | before_after/after/evidence/y/index.png (sha256:p2)<br>video: before_after/after/evidence/y/index.webm (sha256:v2) |\n";
-const want7b = head + "| index | before_after/before/evidence/x/index.png (sha256:p1) | before_after/after/evidence/y/index.png (sha256:p2) |\n";
+const tail = "\nSteps Loki took:\n1. Started the change and the version before it.\n2. Opened `/` in both.\n3. Took a picture of each.\n\nA picture shows the change. It is not what the label rests on.\n";
+const want7a = head + "| index | before_after/before/evidence/x/index.png (sha256:p1)<br>video: before_after/before/evidence/x/index.webm (sha256:v1) | before_after/after/evidence/y/index.png (sha256:p2)<br>video: before_after/after/evidence/y/index.webm (sha256:v2) |\n" + tail;
+const want7b = head + "| index | before_after/before/evidence/x/index.png (sha256:p1) | before_after/after/evidence/y/index.png (sha256:p2) |\n" + tail;
 const got7a = beforeAfterSection({ ...bb, beforeVideos: [{ path: "before_after/before/evidence/x/index.webm", sha256: "v1" }], afterVideos: [{ path: "before_after/after/evidence/y/index.webm", sha256: "v2" }] });
 const got7b = beforeAfterSection(bb);
 const e8 = (v: boolean, sv: string[], of: string[]) => { const r = e2eRels(v, sv, of); return r.rels.join(",") + ">" + String(r.skipped); }, outs = ["e/e2e/out/t/video.webm", "e/e2e/out/t/trace.zip"];
 console.log("R2-8", [e8(true, ["e/a.webm"], outs), e8(true, [], outs), e8(false, [], outs), e8(true, [], ["x.zip"]), e8(true, [], [])].join(" | "));
 console.log("R2-7", got7a === want7a ? "with-video" : "got " + JSON.stringify(got7a), got7b === want7b ? "unchanged" : "got " + JSON.stringify(got7b));
-const whys = ["LOKI_VISUAL_EVIDENCE is 0", "no changed UI route identified", "base tree: no dev, preview or start script", "changed tree: playwright not resolvable in the repo", "base tree: dev server did not answer within 30s", "base worktree failed: x", "capture failed: y"].map(plainWhy);
+const whys = ["LOKI_VISUAL_EVIDENCE is 0", "no changed UI route identified", "base tree: no dev, preview or start script", "changed tree: no browser on this computer", "base tree: dev server did not answer within 30s", "base worktree failed: x", "capture failed: y"].map(plainWhy);
 console.log("SEEN-1", new Set(whys).size, whys.some((w) => w.includes("CAPTURED")) ? "captured" : "plain", whys[6]);
 const none = seenRecord({ run_id: "r", base_sha: "b", head_sha: "h", made_at: "t" }, { before: [], after: [], reason: "no changed UI route identified", routes: [] });
 console.log("SEEN-2", none.pictures.length, none.answers.length, none.why === whys[1] ? "why" : "nowhy");
 const pair = pairAnswers([], [{ method: "GET", path: "/a", status: 200, body: "ok" }]);
 console.log("SEEN-3", JSON.stringify(pair));
+console.log("SEEN-4", plainWhy("x: no browser on this computer").includes("LOKI_BROWSER_DOWNLOAD=1") ? "names the switch" : "no", /browser test tool|Add it to the repository/.test(whys.join()) ? "old" : "gone", beforeAfterSection({ ...bb, reason: "x" }).includes("Steps Loki took") ? "steps on a miss" : "no steps on a miss");
+const b = await import("./src/util/own_browser.ts"), pick = (named: string | undefined, places: string[], kept: { path: string; home: string } | null, there: boolean) => { const a = b.pickBrowser(named, places, kept, () => there); return [a.browser?.from ?? "none", a.say].join(" "); };
+console.log("SIGHT-1", [pick("/n", [], null, true), pick(undefined, [], null, false), pick(undefined, [], { path: "/k/x", home: "/k" }, true), pick(undefined, ["/i"], { path: "/k/x", home: "/k" }, true)].join(" | "));
+console.log("SIGHT-2", [{}, { LOKI_BROWSER_DOWNLOAD: "true" }, { LOKI_BROWSER_DOWNLOAD: "1" }, { LOKI_BROWSER_DOWNLOAD: "1", LOKI_AIRGAP: "true" }].map((e) => b.mayDownload(e)).join(","));
+const vis = await Bun.file("./src/features/visual_evidence.ts").text(), shotCall = q + "screenshot" + q + ",", foreign = b.DRIVER_SOURCE.split("\n").filter((l: string) => l.startsWith("import ") && !l.includes("from " + q + "node:"));
+console.log("SIGHT-3", [vis.includes("playwright not resolvable"), vis.includes(shotCall), vis.includes("ensureBrowser"), foreign.length].join(","));
+const env4 = { HOME: join(D, "home") }, f4 = b.driverFile(env4), drv = await import(f4), app4 = "http://127.0.0.1:1";
+console.log("SIGHT-4", [drv.sameOrigin(app4 + "/a", app4), drv.sameOrigin("http://127.0.0.1:2/a", app4), drv.sameOrigin("http://localhost:1/a", app4), drv.routeOf("GET", "/orders/123?x=1") === "GET /orders/:id", b.driverFile(env4) === f4].join(","));
 ' 2>&1)"
 has "R2-1 LOKI_VISUAL_VIDEO: on when unset, empty or 1; 0 turns it off" "$R2OUT" "R2-1 true,false,true,true"
 has "R2-2 the e2e spec is one test per page from a JSON-encoded [route, video path] list, saves each page video, and parses" "$R2OUT" "R2-2 pairs,encoded,per-route,saves,parses"
@@ -799,6 +808,12 @@ has "R2-8 receipt files: saved page videos win, the runner's own out/ video is t
 has "SEEN-1 each cause of no picture reads as its own plain sentence" "$R2OUT" "SEEN-1 7 plain No picture: capture failed: y"
 has "SEEN-2 a record with no picture and no answer has two empty lists and says why" "$R2OUT" "SEEN-2 0 0 why"
 has "SEEN-3 an answer with one side missing keeps before null" "$R2OUT" 'SEEN-3 [{"method":"GET","path":"/a","before":null,"after":{"status":200,"body":"ok"}}]'
+has "SEEN-4 no browser names the two ways out, the old advice is gone, steps stand only under real pictures" "$R2OUT" "SEEN-4 names the switch gone no steps on a miss"
+# Planted defects: a kept browser ranked before a named or installed one (SIGHT-1); any value allows the download (SIGHT-2); a download inside a run (SIGHT-3); hosts compared without the port (SIGHT-4).
+has "SIGHT-1 the named browser comes first, then an installed one, then Loki's own; none says the two ways out" "$R2OUT" "SIGHT-1 named Loki uses the browser at /n. | none No browser on this computer. Name one with LOKI_BROWSER, or let Loki download its own with LOKI_BROWSER_DOWNLOAD=1. | kept Loki uses its own browser in /k. | installed Loki uses the browser at /i."
+has "SIGHT-2 a download needs the exact 1 of a person and no airgap" "$R2OUT" "SIGHT-2 false,false,true,false"
+has "SIGHT-3 a run's picture calls no tool of the repository and no download, and the driver imports node builtins only" "$R2OUT" "SIGHT-3 false,false,false,0"
+has "SIGHT-4 the driver counts another port and another host as foreign, writes a changing part as :id, and is written once" "$R2OUT" "SIGHT-4 true,false,false,true,true"
 has "R2-7 Before / After cells carry each side video; with no video the table bytes are unchanged" "$R2OUT" "R2-7 with-video unchanged"
 
 # ---- C1: attestation bundle (LOKI_ATTEST=1 at seal, loki proof bundle --attest after the fact) ----

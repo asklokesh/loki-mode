@@ -11,7 +11,7 @@ import { dirname, join, sep } from "node:path";
 import { and, asc, eq, gt } from "drizzle-orm";
 import type { Context } from "hono";
 import { events, runs } from "../../db/schema.ts";
-import { readRecord, recordProblem } from "../../../../../loki-ts/src/features/app_proof.ts";
+import { baseWords, costWords, readRecord, recordProblem } from "../../../../../loki-ts/src/features/app_proof.ts";
 import { listPreviews } from "../../../../../loki-ts/src/ship/adapters/hosted_preview.ts";
 import { redactSecrets, stripInvisible } from "../../../../../loki-ts/src/util/redact.ts";
 import { currentActor, runInOrg } from "../auth.ts";
@@ -120,11 +120,8 @@ export interface Seen {
   browser?: string;
 }
 
-const BASE_SAID: Record<SeenLine["state"], string> = {
-  not_shown: "Before the change this failed, as it should.",
-  shown: "Before the change this passed too: the line did not need the change.",
-  not_runnable: "Before the change this could not be run.",
-};
+/** The browser sentence without what follows its first words: the rest can hold a path of this computer. */
+const browserSay = (s: string): string => clean(s).replace(/^(Loki uses the browser|Loki uses its own browser|Loki downloaded its own browser|Loki could not download its own browser)\b[\s\S]*$/, "$1.");
 const lineState = (v: unknown): SeenLine["state"] | null => (v === "shown" || v === "not_shown" || v === "not_runnable" ? v : null);
 
 /** The checked lines of the run's app proof, its cost and its browser. A record that cannot be relied on (recordProblem) gives none of them. */
@@ -165,18 +162,17 @@ function linesOf(runDir: string, run: string, shots: Map<string, Shot>, left: st
       steps: list(l["steps"]).filter((s) => typeof s === "string").map(clean),
       before: pic(base?.["picture"], n),
       after: pic(obj(l["local"])?.["picture"], n),
-      base: baseState ? BASE_SAID[baseState] : null,
+      base: baseState ? baseWords({ state: baseState, reason: "", ...(base?.["unanswered"] === true ? { unanswered: true } : {}), ...(base?.["dropped"] === true ? { dropped: true } : {}) }, false) : null,
     });
   }
   const record = proof as unknown as Loose;
   const cost = obj(record["cost"]);
   const calls = cost?.["calls"];
   const usd = cost?.["usd"];
-  const spent = typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(2)}` : "not measured,";
   return {
     ...(lines.length ? { lines } : {}),
-    ...(typeof calls === "number" ? { cost: `This look cost${spent.startsWith("$") ? " " : ": "}${spent} in ${calls} model calls.` } : {}),
-    ...(typeof record["browser"] === "string" ? { browser: clean(record["browser"]) } : {}),
+    ...(typeof calls === "number" ? { cost: costWords({ usd: typeof usd === "number" && Number.isFinite(usd) ? usd : null, calls }) } : {}),
+    ...(typeof record["browser"] === "string" ? { browser: browserSay(record["browser"]) } : {}),
   };
 }
 

@@ -411,11 +411,14 @@ function safetyOf(r: SafetyResult | null): string[] {
   if (!r) return ["Safety list: not run."];
   return r.findings.length === 0 ? [`Safety list: ${safetyWords(r)}.`] : safetyText(r);
 }
-/** What the run on the version before the change says of a line; a run nobody answered says nothing about it. */
-function baseWords(b: Outcome): string {
+/** What the run on the version before the change says of a line; a run nobody answered says nothing about it. The Hub asks without the reason, which can hold a path of this computer. */
+export function baseWords(b: Pick<Outcome, "state" | "reason" | "unanswered" | "dropped">, withReason = true): string {
   if (b.state === "shown") return "Before the change this passed too: the line did not need the change.";
   if (b.state === "not_shown" && !b.unanswered && !b.dropped) return "Before the change this failed, as it should.";
-  return `Before the change this could not be run: ${b.reason.replace(/\.+$/, "")}.`;
+  return withReason ? `Before the change this could not be run: ${b.reason.replace(/\.+$/, "")}.` : "Before the change this could not be run.";
+}
+export function costWords(c: NonNullable<AppProof["cost"]>): string {
+  return c.usd === null ? `This look cost: not measured, in ${c.calls} model calls.` : `This look cost $${c.usd.toFixed(2)} in ${c.calls} model calls.`;
 }
 /** The record in plain words: the label, the start, each line with its runs, and the safety list. */
 export function proofText(p: AppProof): string[] {
@@ -433,6 +436,6 @@ export function proofText(p: AppProof): string[] {
     ]),
     ...safetyOf(p.safety),
     ...(p.browser ? [p.browser] : []),
-    ...(p.cost ? [p.cost.usd === null ? `This look cost: not measured, in ${p.cost.calls} model calls.` : `This look cost $${p.cost.usd.toFixed(2)} in ${p.cost.calls} model calls.`] : []),
+    ...(p.cost ? [costWords(p.cost)] : []),
   ];
 }

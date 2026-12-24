@@ -854,6 +854,29 @@ await leg("WHOLE acts: Loki's own copy is read and never acted in, a repository 
   }
 });
 
+await leg("SIGHT See it: a signed app proof gives its lines, no path of this computer and no file outside its own pictures; one of another run gives none", async () => {
+  const t = mkHub(), L = join(T, "local-sight"), runDir = join(L, ".loki", "runs", "sight-run"); mkdirSync(join(runDir, "app-proof"), { recursive: true });
+  process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }));
+  try {
+    const { signDeployRecord } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+    await put(t, "srcSight", "sight-run", { repo: "acme/shop", title: "A shop" });
+    t.db.insert(schema.localRepos).values({ sourceId: "srcSight", realpath: L, name: "local-sight", discoveredAt: ts() }).run();
+    writeFileSync(join(runDir, "app-proof", "line-1.local.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const line = (n: number, picture: string, base: object) => ({ n, line: `line ${n}`, state: "shown", steps: ["Opened /"], local: { state: "shown", picture }, base });
+    const write = (run_id: string): void => writeFileSync(join(runDir, "app-proof.json"), JSON.stringify(signDeployRecord({
+      run_id, receipt_sha256: null, cost: { usd: null, calls: 3 }, browser: `Loki uses the browser at ${L}/browser.`,
+      lines: [line(1, "app-proof/line-1.local.png", { state: "not_shown", reason: `at ${L}` }), line(2, "app-proof/../receipt.json", { state: "not_shown", reason: "", unanswered: true })],
+    })));
+    write("sight-run");
+    const r = await call(t, "/v1/runs/srcSight/sight-run/seen");
+    eq(r.json.lines.map((l: any) => [l.n, l.after, l.base]), [[1, "app-proof/line-1.local.png", "Before the change this failed, as it should."], [2, null, "Before the change this could not be run."]], "the lines");
+    eq([r.json.cost, r.json.browser, r.text.includes(L)], ["This look cost: not measured, in 3 model calls.", "Loki uses the browser.", false], "cost, browser, no path");
+    write("another-run");
+    const other = await call(t, "/v1/runs/srcSight/sight-run/seen");
+    eq([other.json.lines, String(other.json.left[0]).startsWith("The steps of this run are not shown:")], [undefined, true], "a proof of another run");
+  } finally { delete process.env.LOKI_RECEIPT_SIGNING_KEY; t.close(); }
+});
+
 await leg("PV previews (#915): the Hub lists the live previews of a run's build; one of an unproven build says so before its link, and a state file nobody here signed gives no label", async () => {
   const t = mkHub(), L = join(T, "local-pv"), folder = join(L, ".loki", "previews"); mkdirSync(folder, { recursive: true });
   process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }));
@@ -2069,6 +2092,8 @@ await leg("the part See it offers a press only when the Hub does, and says what 
   eq([up.stop, up.open], [true, false], "running: Stop it and no Open it running");
   eq(seeWords(a, { pictures: [], answers: [] }).note, null, "no picture or answer, no sentence about pictures");
   eq(seeWords(a, { pictures: [{ route: "/" }] }).note, PICTURE_SAY, "a picture brings the sentence");
+  eq(seeWords(a, { lines: [{ n: 1, line: "x", state: "shown", after: "app-proof/line-1.local.png" }] }).note, PICTURE_SAY, "a line's picture brings the sentence");
+  eq(seeWords(a, { lines: [{ n: 1, line: "x", state: "not_runnable" }] }).note, null, "a line without a picture brings none");
 });
 
 // CRASH-FUZZ, the Hub half: cut cells one at a time and together, bad bodies on every write route, a rejecting timer and a throwing one.

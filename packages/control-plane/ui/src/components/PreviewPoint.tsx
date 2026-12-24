@@ -2,7 +2,7 @@
 // Built from the shared parts only (Status, Controls). Buttons follow the server's `can`. Routes, requests, bodies and remarks are text from outside and are drawn as text.
 import { byName } from "../lib/wide";
 import { useCallback, useEffect, useState } from "react";
-import { dropChange, getPreview, getSeen, makeChange, openRunning, pictureOf, remark, seeWords, stopRunning, type PreviewAnswer, type Reply, type Seen } from "../lib/preview";
+import { dropChange, getPreview, getSeen, makeChange, openRunning, pictureOf, remark, seeWords, stateWord, stopRunning, type PreviewAnswer, type Reply, type Seen } from "../lib/preview";
 import { Button, CopyButton, Fold, TextArea, vars } from "./Controls";
 import { Loading, Note, Time, Unread } from "./Status";
 
@@ -101,6 +101,22 @@ function Changes({ workId, source, run, seen, canRemark, done }: { workId: strin
       {answers.filter((a) => a.changed).map(one)}
       {same.length > 0 ? <Fold label="Answers that did not change" count={same.length} open={more} onToggle={() => setMore(!more)} /> : null}
       {more ? same.map(one) : null}
+      {(seen.lines ?? []).map((l) => (
+        <div key={l.n} className="lk-block">
+          <p className="lk-name lk-long">{l.line}</p>
+          <p className="lk-sm">{stateWord(l.state)}</p>
+          {(l.steps ?? []).length > 0 ? <ol className="lk-sm lk-long">{(l.steps ?? []).map((s, i) => <li key={i}>{s}</li>)}</ol> : null}
+          {l.before || l.after ? (
+            <div className="lk-facts" style={PAIR}>
+              <Shot source={source} run={run} route={`line ${l.n}`} side="Before" name={l.before} />
+              <Shot source={source} run={run} route={`line ${l.n}`} side="After" name={l.after} />
+            </div>
+          ) : null}
+          {l.base ? <p className="lk-f3 lk-sm">{l.base}</p> : null}
+        </div>
+      ))}
+      {seen.cost ? <p className="lk-f3 lk-sm">{seen.cost}</p> : null}
+      {seen.browser ? <p className="lk-f3 lk-sm lk-long">{seen.browser}</p> : null}
       {(seen.left ?? []).map((line) => <p key={line} className="lk-f3 lk-sm lk-long">{line}</p>)}
     </>
   );

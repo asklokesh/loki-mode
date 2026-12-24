@@ -8,10 +8,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFil
 import { basename, join } from "node:path";
 import { isMultiRoot, loadProjectApi } from "../project_model/resolve.ts";
 import { safeGit } from "../util/safe_git.ts";
+import { NO_BROWSER } from "../util/own_browser.ts";
 import { maskOutbound } from "../util/redact.ts";
 import { captureVisualEvidence, hasPickableScript, isPageFile, routeFor, screenName, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen } from "../features/visual_evidence.ts";
 
-const NO_BROWSER = "no browser on this computer"; // the capture's skip reason
 export const beforeAfterEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_BEFORE_AFTER"] !== "0";
 export interface BeforeAfterResult { before: EvidenceScreen[]; after: EvidenceScreen[]; reason: string | null; routes: string[]; beforeVideos?: EvidenceScreen[]; afterVideos?: EvidenceScreen[]; answers?: SeenAnswer[] }
 export interface SeenBody { status: number; body: string }
