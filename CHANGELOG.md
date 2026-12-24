@@ -5,6 +5,33 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.83.0 - Agents are named, leave a fuller record, can ask first and can be stopped
+
+### New
+- **The command record:** the commands a session's output reported are kept on the run's record, masked before they are stored. The Safety part of a run shows how many there were and lists them; where the full list is not on the Hub it shows the longest of each session and how to print the rest with `loki runs --network <run> --commands`. A command reported without a time, or repeated word for word, may be missing from the count.
+- **One trace for a goal:** a goal has its own span, every run of the goal hangs under it, and tool calls are spans of their session.
+- **A preview deploy can wait for you:** once a goal has been given leave, a preview deploy outside that leave is held with a question. It is also held if the Hub refuses or does not answer. With no Hub, or no leave ever given for the goal, it deploys as before. Merging still follows your merge policy.
+- **Answer a question on the goal's page:** choose "Only this once", "For this repository" or "For this goal". `loki control grants give` takes the same choice with `--widen`. Leave is not used while the goal's work is stopped.
+- **Walls above the container:** when a run uses the container box driver with a stronger runtime class, a required level above the container is checked against that class. The statement names the wall and says DNS was not checked. The statement schema is now version 3.
+- **Named agents:** commits carry a Loki-Agent line, notes and facts record the agent that made them, and the AI marker on a pull request names the agent when AI marking is on. An agent's token stops working when its session ends or a stop reaches its run, goal or organisation.
+- **A note when something was withdrawn:** a run that used a note, fact or lesson that was later withdrawn says so under its label and in `loki status`. The label itself does not change.
+- **Edits outside the plan:** where a part of a goal has a list of files in its plan, edits outside the list are counted.
+- **A rule that stops the run:** with LOKI_WATCH_STOP_AT you set the counts at which a run is stopped on the Hub. With no Hub, or when the Hub refuses, the run pauses. Without the setting no rule stops a run. Safety shows that a run was stopped and why.
+- **Stop one goal or one organisation from the Hub:** you give a reason and type a word to confirm, and the stop stays until a person lifts it. Parts of a goal that were started without a runner go on; use Stop on the goal's page for those. A goal stop does not hold back a merge already armed or a staging deploy; stopping the organisation or everything does.
+- **Where a run was built:** the run page shows the endpoint and the label rules version beside the adapter and the model.
+
+### Fixed
+- Pressing Stop again finishes a stop that was cut off halfway.
+- With LOKI_TENANCY=0 a standing take goes on.
+- A task that comes from chat no longer carries channel, here or group marks.
+
+### Replaced or removed
+- The longest five commands as the only list of what a session ran.
+- The fixed container or none level when a required isolation level is checked.
+- The count of edits read from refusal wording, where the plan has a file list.
+- The stop dialog that could only stop everything.
+- The missing agent name on notes and facts a session made.
+
 ## v13.82.0 - Loki ships less and says only what is true
 
 ### New
