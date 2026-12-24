@@ -357,7 +357,7 @@ const savedRepos = (): string[] => { try { const v = JSON.parse(localStorage.get
 
 /** Closed, it asks this machine alone: GitHub is read only by the open part. */
 export function ChecksLine(p: AboutLineProps) {
-  const all = useSyncExternalStore(onReads, () => reads);
+  const all = useSyncExternalStore(onReads, () => reads, () => reads);
   const [j, setJ] = useState<JourneysState | null>(null), [broken, setBroken] = useState(false), [again, setAgain] = useState(0);
   useEffect(() => {
     if (p.folder) return;
@@ -380,7 +380,7 @@ export function ChecksLine(p: AboutLineProps) {
 /** repo: one repository (its About line draws this); without it, every repository this Hub knows. */
 export function Checks({ tick, repo }: { tick: number; repo?: string }) {
   const at = repo ? `${href.repo(repo)}/checks` : href.hub("checks"), route = useRoute();
-  const query = repo ? { ...(route.query ?? {}), repo } : route.query ?? {}, all = useSyncExternalStore(onReads, () => reads);
+  const query = repo ? { ...(route.query ?? {}), repo } : route.query ?? {}, all = useSyncExternalStore(onReads, () => reads, () => reads);
   const [worked, setWorked] = useState<string[] | null>(null), [knownError, setKnownError] = useState<string | null>(null);
   const [added, setAdded] = useState<string[]>(savedRepos), [now, setNow] = useState(Date.now), [again, setAgain] = useState(0);
   // The repositories added here, the last one first, then the ones Loki has worked in, the most runs first: only the first ten are read.

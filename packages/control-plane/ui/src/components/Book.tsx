@@ -36,7 +36,7 @@ function askBook(repo: string): void {
   asked.set(repo, getBook(repo).then((b) => take(repo, b), () => { failed.add(repo); tell(); }).finally(() => asked.delete(repo)));
 }
 function useBook(repo: string): { book: Answer | null; broken: boolean; retry: () => void } {
-  useSyncExternalStore(onBooks, () => version);
+  useSyncExternalStore(onBooks, () => version, () => version);
   useEffect(() => { askBook(repo); }, [repo]);
   return { book: held.get(repo) ?? null, broken: failed.has(repo), retry: () => askBook(repo) };
 }

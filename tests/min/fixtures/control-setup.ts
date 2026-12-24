@@ -293,7 +293,7 @@ if (b) try {
     const name = new URLSearchParams(location.search).get("p"), at = new URLSearchParams(location.search).get("repo"), no = () => {};
     const page = name === "repo" ? h(Repo, { name: at, tab: "about", part: "checks", onShowWork: no, onHandIn: no }) : name === "start" ? h(Home, { tick: "0", repos: at ? [at] : [], canStart: true, me: null, onStarted: no, onMore: no }) : h("div", { className: "lk-scroll" }, h("div", { className: "lk-pad" }, h(ConnectDetails)));
     createRoot(document.getElementById("root")).render(name === "app" ? h(App) : h("div", { className: "lk-base" }, h(Sprite), h("div", { className: "lk-body" }, h("main", { className: "lk-page", id: "view" }, h("div", { className: "lk-view" }, page), h("div", { className: "lk-aside" }))), h(ToastHost)));`;
-  const made = await Bun.build({ entrypoints: [ENTRY], files: { [ENTRY]: entry }, target: "browser", define: { "process.env.NODE_ENV": '"production"' } } as never).catch((e: unknown) => ({ success: false, logs: (e as AggregateError).errors ?? [e], outputs: [] as any[] }));
+  const made = await Bun.build({ entrypoints: [ENTRY], files: { [ENTRY]: entry }, target: "browser", external: ["/fonts/*"], define: { "process.env.NODE_ENV": '"production"' } } as never).catch((e: unknown) => ({ success: false, logs: (e as AggregateError).errors ?? [e], outputs: [] as any[] }));
   ok(made.success, `bundle failed: ${made.logs.map(String).join("; ").slice(0, 400)}`);
   const js = await made.outputs.find((o: any) => o.path.endsWith(".js"))!.text(), css = ["tokens", "parts"].map((f) => readFileSync(join(ui, `styles/${f}.css`), "utf8")).join("\n"), axe = readFileSync(join(CP, "node_modules/axe-core/axe.min.js"), "utf8");
   const ORIGIN = "http://localhost:9";
