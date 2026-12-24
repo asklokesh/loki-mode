@@ -4,7 +4,7 @@
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
-import { actOnGoal, getPrState, getRunDetail, giveGrant, HttpError, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type PrStates, type QuestionCard as Card } from "../api";
+import { actOnGoal, getPrState, getRunDetail, giveGrant, HttpError, listGrantAsks, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type GrantAsk, type PrStates, type QuestionCard as Card } from "../api";
 import { useAct, useStartWatch } from "../lib/data";
 import { useLive } from "../lib/touch";
 import { duration, goalWait, safeHttpsHref, type GoalRow } from "../lib/model";
@@ -12,7 +12,7 @@ import { hubGet, labelText, usd } from "../lib/pages";
 import { href, useRoute } from "../lib/router";
 import { GitHubCard } from "./GitHubCard";
 import { RepoDoor } from "./AppDoor";
-import { Button, Checkbox, ConfirmDialog, Fold, PageHead, TextArea, TextField } from "./Controls";
+import { Button, Checkbox, ConfirmDialog, Fold, PageHead, Radio, TextArea, TextField } from "./Controls";
 import { LabelWord, StateWord, type Weight } from "./LabelWord";
 import { Mark } from "./Mark";
 import { PlanStep } from "./PlanStep";
@@ -565,14 +565,17 @@ export function grantLine(gr: Grant, now = Date.now()): { say: string; live: boo
   return { say: `Allowed to ${what} in ${gr.repos.join(", ") || "no repository"}: ${left} of ${gr.limit} left${money}. Ends ${gr.until.slice(0, 10)}.`, live: true };
 }
 const ACTIONS = ["pr.open", "deploy.preview", "package.add"];
-function GiveForm({ goal, repo, onGiven }: { goal: string; repo: string; onGiven: () => void }) {
-  const [open, setOpen] = useState(false), [actions, setActions] = useState<string[]>(["pr.open"]), [repos, setRepos] = useState(repo), [until, setUntil] = useState(""), [limit, setLimit] = useState("5"), [usd, setUsd] = useState("");
+const FAR = [["this_act", "Only this once"], ["this_repository", "For this repository"], ["this_goal", "For this goal"]] as const;
+/** start: the question being answered; the form opens filled in with it. */
+function GiveForm({ goal, repo, start, onGiven, onClose }: { goal: string; repo: string; start?: GrantAsk; onGiven: () => void; onClose?: () => void }) {
+  const [open, setOpen] = useState(!!start), [actions, setActions] = useState<string[]>([start?.action ?? "pr.open"]), [repos, setRepos] = useState(start?.repo ?? repo), [far, setFar] = useState<(typeof FAR)[number][0]>(start ? "this_act" : "this_goal"), [target, setTarget] = useState(start?.target ?? ""), [until, setUntil] = useState(""), [limit, setLimit] = useState("5"), [usd, setUsd] = useState("");
   const { busy, said, act } = useAct(onGiven);
   if (!open) return <div><Button onClick={() => setOpen(true)}>Give leave</Button></div>;
+  const once = far === "this_act", close = (): void => { setOpen(false); onClose?.(); };
   const give = (): void => void act(async () => {
     const day = until.length === 10 ? `${until}T23:59:59Z` : until;
-    await giveGrant({ goal, actions, repos: repos.split(",").map((x) => x.trim()).filter(Boolean), targets: [], until: day, limit: Number(limit), limit_usd: usd.trim() === "" ? null : Number(usd) });
-    setOpen(false);
+    await giveGrant({ goal, actions, repos: repos.split(",").map((x) => x.trim()).filter(Boolean), targets: once && target.trim() !== "" ? [target.trim()] : [], widen: far, until: day, limit: once ? 1 : Number(limit), limit_usd: usd.trim() === "" ? null : Number(usd) });
+    close();
     return "Given.";
   });
   return (
@@ -580,37 +583,45 @@ function GiveForm({ goal, repo, onGiven }: { goal: string; repo: string; onGiven
       <fieldset className="lk-sect"><legend className="lk-label">What it may do</legend>
         {ACTIONS.map((a) => <Checkbox key={a} label={actionWord(a)} checked={actions.includes(a)} onChange={(on) => setActions(on ? [...actions, a] : actions.filter((x) => x !== a))} />)}
       </fieldset>
+      <fieldset className="lk-sect"><legend className="lk-label">How far</legend>
+        {FAR.map(([v, name]) => <Radio key={v} name="grant-far" label={name} checked={far === v} onChange={() => setFar(v)} />)}
+      </fieldset>
+      {once ? <TextField label="Target (the one place or package this is for)" value={target} onChange={(e) => setTarget(e.target.value)} /> : null}
       <TextField label="Repositories (comma separated)" value={repos} onChange={(e) => setRepos(e.target.value)} />
       <TextField label="Until (date)" type="date" width="s" value={until} onChange={(e) => setUntil(e.target.value)} />
-      <TextField label="How many times" type="number" min={1} width="s" value={limit} onChange={(e) => setLimit(e.target.value)} />
+      {once ? null : <TextField label="How many times" type="number" min={1} width="s" value={limit} onChange={(e) => setLimit(e.target.value)} />}
       <TextField label="Most to spend in dollars (optional)" type="number" min={0} width="s" value={usd} onChange={(e) => setUsd(e.target.value)} />
-      <div className="lk-line"><Button kind="quiet" busy={busy} disabled={actions.length === 0 || until === "" || !(Number(limit) >= 1)} onClick={give}>Give</Button><Button kind="plain" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button></div>
+      <div className="lk-line"><Button kind="quiet" busy={busy} disabled={actions.length === 0 || until === "" || !(once || Number(limit) >= 1)} onClick={give}>Give</Button><Button kind="plain" disabled={busy} onClick={close}>Cancel</Button></div>
       {said ? <Told t={said.t} bad={said.bad} /> : null}
     </div>
   );
 }
 /** Pure in its props: grants null is loading. */
-export function GrantsView({ grants, error, goal, repo, onChanged }: { grants: Grant[] | null; error: string | null; goal: string; repo: string; onChanged: () => void }) {
-  const { busy, said, act } = useAct(onChanged);
+export function GrantsView({ grants, asked = [], error, goal, repo, onChanged }: { grants: Grant[] | null; asked?: GrantAsk[]; error: string | null; goal: string; repo: string; onChanged: () => void }) {
+  const { busy, said, act } = useAct(onChanged), [answer, setAnswer] = useState<GrantAsk | null>(null);
   const back = (id: string): void => void act(async () => { await takeBackGrant(id); return "Taken back."; });
   return (
     <Sect title="What it may do without asking" id="goal-grants">
+      {asked.length === 0 ? null : (
+        <ul className="lk-left" aria-label="Loki asks">{asked.map((q) => <li key={`${q.action} ${q.repo} ${q.target}`}><span>{q.ask}</span><Button small className="lk-tap" onClick={() => setAnswer(q)}>Answer</Button></li>)}</ul>
+      )}
       {!grants ? (error ? <ErrorNote title="Its leave could not be read" what={error} /> : <Loading what="Reading its leave" rows={2} />) : grants.length === 0 ? <p className="lk-f2">No limits were set here, so it opens pull requests as your policy says. Once you give leave, it opens them alone only inside what you gave; any other is a draft.</p> : (
         <ul className="lk-left" aria-label="Leave given">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}><span>{l.say}</span>{l.live ? <Button small className="lk-tap" disabled={busy} onClick={() => back(gr.id)}>Take back</Button> : <span />}</li>; })}</ul>
       )}
       {said ? <Told t={said.t} bad={said.bad} /> : null}
-      <GiveForm goal={goal} repo={repo} onGiven={onChanged} />
+      <GiveForm key={answer ? `${answer.action} ${answer.repo} ${answer.target}` : "new"} goal={goal} repo={repo} {...(answer ? { start: answer } : {})} onGiven={onChanged} onClose={() => setAnswer(null)} />
     </Sect>
   );
 }
 function Grants({ g }: { g: Goal }) {
-  const [grants, setGrants] = useState<Grant[] | null>(null), [error, setError] = useState<string | null>(null), [again, setAgain] = useState(0);
+  const [grants, setGrants] = useState<Grant[] | null>(null), [asked, setAsked] = useState<GrantAsk[]>([]), [error, setError] = useState<string | null>(null), [again, setAgain] = useState(0);
   useEffect(() => {
     let live = true;
+    listGrantAsks(g.program_id).then((x) => { if (live) setAsked(x); }).catch(() => undefined); // the list's own read below says when the Hub cannot be read
     listGrants(g.program_id).then((x) => { if (live) { setGrants(x); setError(null); } }).catch((e: Error) => { if (live) setError(e.message); });
     return () => { live = false; };
   }, [g.program_id, again]);
-  return <GrantsView grants={grants} error={error} goal={g.program_id} repo={g.repo} onChanged={() => setAgain((n) => n + 1)} />;
+  return <GrantsView grants={grants} asked={asked} error={error} goal={g.program_id} repo={g.repo} onChanged={() => setAgain((n) => n + 1)} />;
 }
 
 // ---- the page ----

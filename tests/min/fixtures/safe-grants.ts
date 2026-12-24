@@ -142,4 +142,32 @@ check("the pull request gate sets LOKI_GOAL_ID", (await Bun.file(join(ROOT, "lok
   check("a person held to other repositories sees and takes back none of these", (await listed("user")).length > 0 && (await listed("held")).length === 0 && (await call("POST", `/v1/grants/${(await listed("user"))[0].id}/take-back`, undefined, "held")).status === 404);
 }
 
+// elm: the ask, asked once, and the answer that widens it
+{
+  const ask = { goal: "ga", action: "deploy.preview", repo: "acme/app", environment: "preview", run: "r1" };
+  const give = (patch: object, who = "owner") => call("POST", "/v1/grants", { goal: "ga", actions: ["deploy.preview"], repos: ["acme/app"], targets: [], until: soon, limit: 5, ...patch }, who);
+  const rows = () => sqlite.query("select detail d from actions where kind = 'grant.asked' and target = 'ga'").all() as { d: string }[];
+  const asked = async () => (await call("GET", "/v1/grants?goal=ga")).j["asked"] as any[];
+  await call("POST", "/v1/grants/check", { ...ask, target: "web" });
+  await call("POST", "/v1/grants/check", { ...ask, target: "web" });
+  check("a refused check leaves one grant.asked row, and a second refusal adds none", rows().length === 1 && (await asked()).length === 1);
+  await call("POST", "/v1/grants/check", { ...ask, target: `ghp_${"a".repeat(36)}` });
+  check("the asked row is masked", rows().length === 2 && rows().every((r) => !r.d.includes("a".repeat(36))));
+  check("an unknown widen is 400", (await give({ widen: "forever" })).status === 400);
+  check("widen this_repository with two repos is 400", (await give({ widen: "this_repository", repos: ["acme/app", "acme/other"] })).status === 400);
+  check("a package target without ecosystem: is 400", (await give({ widen: "this_act", actions: ["package.add"], targets: ["left-pad"] })).status === 400);
+  check("a run token cannot give with widen", (await give({ widen: "this_goal" }, "run:abc")).j["code"] === "person_only");
+  const one = await give({ widen: "this_act", targets: ["web"] });
+  check("widen this_act stores limit 1 and the one target", one.j["grant"]?.limit === 1 && one.j["grant"]?.targets?.join() === "web");
+  check("asked is gone once a grant covers it", !(await asked()).some((q) => q.target === "web"));
+  await give({ widen: "this_goal" });
+  await call("POST", "/v1/grants/check", { ...ask, target: "web" });
+  await call("POST", "/v1/grants/check", { ...ask, target: "docs" });
+  check("two targets of one run count two uses", (sqlite.query("select sum(used_count) n from grants where goal = 'ga'").get() as any).n === 2);
+  const old = (await give({ goal: "gp", actions: ["pr.open"], limit: 1 })).j["grant"].id as string;
+  sqlite.query("insert into actions (kind, target, detail) values ('grant.used', ?, 'pr.open; acme/app; run r7; agent -')").run(old);
+  sqlite.query("update grants set used_count = 1 where id = ?").run(old);
+  check("pr.open detail is unchanged", (await call("POST", "/v1/grants/check", { goal: "gp", action: "pr.open", repo: "acme/app", run: "r7" })).j["allowed"] === true);
+}
+
 process.exit(bad ? 1 : 0);

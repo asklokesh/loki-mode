@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { containerDriver, type BoxLimits } from "./container.ts";
-import { boxNamespace, kubeFetch } from "./cluster_view.ts";
+import { boxNamespace, kubeFetch, levelOf } from "./cluster_view.ts";
 import { kubernetesDriver } from "./kubernetes.ts";
 import { installId } from "./labels.ts";
 import type { BoxDriver, Isolation } from "./types.ts";
@@ -18,6 +18,11 @@ const RANK: Record<Isolation, number> = { none: 0, container: 1, "user-space-ker
 export function requiredIsolation(env: NodeJS.ProcessEnv = process.env): Isolation | null {
   const v = (env["LOKI_BOX_REQUIRE_ISOLATION"] ?? "").trim();
   return v in RANK && v !== "none" ? (v as Isolation) : null;
+}
+/** The wall a container run has: what LOKI_BOX_RUNTIME_CLASS names, else the container itself. */
+export function wallLevel(env: NodeJS.ProcessEnv = process.env): Isolation {
+  const name = (env["LOKI_BOX_RUNTIME_CLASS"] ?? "").trim();
+  return name ? levelOf(name) : "container";
 }
 /** One line when the isolation a driver reports is below what the run needs, else null. */
 export function isolationRefusal(have: Isolation, need: Isolation | null): string | null {

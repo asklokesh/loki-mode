@@ -414,7 +414,7 @@ export function isolationMode(flag: string | null, env: NodeJS.ProcessEnv = proc
 /** The tier of a run on `provider`; the default session image is built when it is all that is missing (or is another Loki's). */
 async function readyTier(provider: string): Promise<import("../runner/providers.ts").TierLine> {
   const t = await builtTier(provider), box = await import("../runner/box/open.ts");
-  const no = t.refuse ? null : box.isolationRefusal(t.tier.startsWith("container") ? "container" : "none", box.requiredIsolation(process.env));
+  const no = t.refuse ? null : box.isolationRefusal(t.tier.startsWith("container") ? box.wallLevel(process.env) : "none", box.requiredIsolation(process.env));
   return no ? { ...t, refuse: no } : t;
 }
 async function builtTier(provider: string): Promise<import("../runner/providers.ts").TierLine> {
