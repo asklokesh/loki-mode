@@ -207,10 +207,11 @@ const ev = (type, data) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: "r"
 const proof = lg.proofBlock([{ id: "t", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }]); // the record a VERIFIED receipt rests on
 const mk = (np, verdict, held = { proof }) => hl.runResultOf({ runId: "e10-x", events: [ev("run.started", {}), ev("run.completed", { verdict, not_proven: np })], receipt: { verdict, run_id: "e10-x", not_proven: np, ...held } });
 const rows = (r) => o.endOfRun(r), under = (r) => rows(r).filter((l) => /^ {12}\S/.test(l));
-const many = mk(Array.from({ length: 7 }, (_, i) => `weakened test: t${i}.test.ts`), "FAILED"), few = mk(["weakened test: a.test.ts"], "FAILED"), ok = mk(["full suite", "one reviewer"], "VERIFIED"), none = mk(["full suite", "one reviewer"], "VERIFIED", {});
+const many = mk(Array.from({ length: 7 }, (_, i) => `weakened test: t${i}.test.ts`), "FAILED"), found = mk(Array.from({ length: 7 }, (_, i) => `reviewer finding still open after the fix: DEFECT: case ${i} is not handled`), "FAILED"), few = mk(["weakened test: a.test.ts"], "FAILED"), ok = mk(["full suite", "one reviewer"], "VERIFIED"), none = mk(["full suite", "one reviewer"], "VERIFIED", {});
 const np = ["weakened test: a.test.ts"], kept = JSON.stringify(np);
 console.log([
   "many=" + rows(many).find((l) => l.startsWith("Left:")).trim() + ":" + under(many).length + ":" + under(many).at(-1).trim() + ":" + rows(many).filter((l) => l.includes("an existing test was changed")).length,
+  "found=" + rows(found).find((l) => l.startsWith("Left:")).trim() + ":" + under(found).length + ":" + under(found).at(-1).trim(), // a finding is no file: each is its own line
   "few=" + rows(few).find((l) => l.startsWith("Left:")).trim() + ":" + under(few).length,
   "verified=" + rows(ok).find((l) => l.startsWith("Left:")).trim() + ":" + rows(ok).some((l) => /NOT PROVEN|hold nothing|disclos/i.test(l)),
   "norecord=" + none.label + ":" + rows(none).find((l) => l.startsWith("Left:")).trim(), // sealed VERIFIED with no proof record: the reason is the thing left, never "nothing"
@@ -219,14 +220,15 @@ console.log([
   "kept=" + (JSON.stringify(np) === kept),
 ].join("\n"));
 ' 2>&1)"
-NP1_WANT='many=Left:       8 things:6:and 3 more:4
+NP1_WANT='many=Left:       2 things:2:an existing test was changed: t0.test.ts, t1.test.ts, t2.test.ts, t3.test.ts, t4.test.ts and 2 more. Is this edit of the test right?:1
+found=Left:       8 things:6:and 3 more
 few=Left:       2 things:2
 verified=Left:       nothing:false
 norecord=NOT_PROVEN:Left:       its receipt holds no record of a check that fails without the change
 once=1
 names=no passing check references a changed symbol and no Wall file ran (disclosed, does not cap): a, b, c, d, e and 1 more|no agent-independent passing test calls these added public functions: a, b|other: a, b, c, d, e, f
 kept=true'
-[ "$NP1" = "$NP1_WANT" ] && ok "not proven once: the Left row counts the things, lists at most 5 one per line (and says how many more on a sixth line); each item is said once; a run with nothing left says nothing about disclosures; code-name lists keep 5" || bad "not proven once unit gave: $NP1"
+[ "$NP1" = "$NP1_WANT" ] && ok "not proven once: the Left row counts the lines under it: files with the same question are one line, at most 5 lines are listed (and a sixth says how many more); each item is said once; a run with nothing left says nothing about disclosures; code-name lists keep 5" || bad "not proven once unit gave: $NP1"
 # ---- end NOT PROVEN ONCE ----
 
 # Unit: ENCLOSING-DECL. An edit inside an indented method whose @@ context is a template-literal line (git's default funcname for .js) names the
@@ -1929,6 +1931,7 @@ has "F1: an unquoted dotted value with a digit is still a secret" "$F1" "package
 #   DWe. util/base_guard.ts finishRunBranch: drop the answerable test; blocked loses its local run branch after the push.
 #   DWf. engine10/supervisor.ts: start the deep verify for a SPEC_CONFLICT draft again (drop deepAfterPr); blocked reads deep.started 1.
 #   DWg. engine10/stages/seal.ts measuredConflictOf namedFile: return false (condition c); the measured leg reads FAILED (rebuild dist).
+#   DWh. engine10/machine.ts: drop the verify that runs a put off full suite after a fix round's conflict; the measured leg reads FAILED (rebuild dist).
 run_dw() { # [DW_ARGS="<loki flags>"] run_dw <label> [env...] -> D, REPO, OUT, RC, RUNDIR: run_pr without the deep-verify waits (none of these runs starts one)
     local label="$1"; shift
     D="$T/dw-$label"; REPO="$D/repo"; mkdir -p "$D"
@@ -3119,6 +3122,7 @@ has "F2 (F1 fact): the receipt pr_base.branch_merges says false and there is no 
 has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomplete and keeps NOT_PROVEN; the same file held twice is one item" "$F2" "mnote=NOT_PROVEN|1 left to finish, 1 to check|2 class=work dedupe=1:2"
 # No gate reads the display label: every tracked file that names it is a display-layer file (a new reader in a merge, trust, policy or auto-merge path fails here).
 # Loki Hub: routes/work.ts shows it as a piece of work's label (its bucket reads the effective verdict); WorkList, detail.ts and pages.ts colour chips.
+# routes/verify.ts (13.58.0): the word on the receipt card, taken from the run's row only when its own folder does not say it.
 # #765: run_summary.ts (HANDOFF.md, handoff.json display_label) and slack_events.ts (the finished message) are display surfaces too.
 # Hub decisions: routes/decisions.ts reads the label only to decide whether a person may record fair / not fair and mark the PR ready; it never
 # sets a verdict, the receipt or the exit code, and loki/receipt stays pending (its legs in control-decisions.ts prove success is never posted).
@@ -3131,7 +3135,7 @@ has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomple
 # server/result_lines.ts (the engine's four lines of a stored run, and whose turn it is).
 # server/work_index.ts (c0f6dd313: the Hub's list word and proof column for a piece of work; it sets no verdict, receipt, exit code or loki/receipt status).
 F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_READY|receiptStatusOf|[!=]==? "TESTED"' -- . ':!tests' ':!docs' ':!CHANGELOG.md' 2>/dev/null | sort | tr '\n' ' ')"
-[ "$F2_READERS" = "loki-ts/src/commands/acp.ts loki-ts/src/commands/issues_run.ts loki-ts/src/commands/verify_pr.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/label_v2.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/features/runner_entry.ts loki-ts/src/util/pr_lessons.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/result_lines.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/needs.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/proof_page.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/src/server/work_index.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/Checks.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts " ] \
+[ "$F2_READERS" = "loki-ts/src/commands/acp.ts loki-ts/src/commands/issues_run.ts loki-ts/src/commands/verify_pr.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/label_v2.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/features/runner_entry.ts loki-ts/src/util/pr_lessons.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/result_lines.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/needs.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/proof_page.ts packages/control-plane/src/server/routes/verify.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/src/server/work_index.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/Checks.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts " ] \
     && ! grep -n 'exitCodeOf(' "$ROOT/loki-ts/src/engine10/supervisor.ts" | grep -q display \
     && ok "F2: no gate reads the display label (only the display files name it; the exit code never does)" || bad "F2: files naming the display label: $F2_READERS"
 
@@ -5259,13 +5263,14 @@ cv_cfg() { # cv_cfg <fix reply or -> <follow reply or ->: the first read hands b
 }
 CV_DECLINE='DECLINED 1: calc.ts has no input guard anywhere; multiply follows add(), the pattern the issue points to'
 CV_FOLLOW="$(printf 'VERDICT: FLAG\nQUESTION 1: The issue asks for a negative-input guard, calc.ts has none and add() has none, the builder followed add(); accept multiply as it is, or ask for a guard to be added.\nSTILL OPEN: 1')"
-# C1 the founder's case: the builder declines with a reason and changes nothing; the reviewer keeps it open. Planted defect P1: noteFollow's
+# C1 the founder's case: the builder declines with a reason and changes nothing; the reviewer keeps it open. The proof of the unchanged code is kept, so the
+#    proof writer is not called back (13.32.0). Planted defect P1: noteFollow's
 #    splitDisagreements call given an empty answers map (C1, C2 and C3 red: questions=0, the finding is handed back again and the seal UNMET caps).
 cv_cfg "$CV_DECLINE" "$CV_FOLLOW"
 tw_engine converge LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1; CVF="$(cv_facts)"; CVD="$(cv_display)"; CVFP="$(ls "$TWDIR/prompts" 2>/dev/null | grep -c '^review-follow\.')"
 CVSP="$TWDIR/prompts/review-seal.1"
 case "$CVF" in "reads=first:flag:a0:q0/follow:flag:a1:q1 qlines=2 open=QUESTION:_ questions=1 qhold=yes sealq=yes sealunmet=no")
-    [ "$TWSESS" = "author prover author-fix prover-resume " ] && [ "$CVD" = "1 decision true false" ] && [ -f "$CVSP" ] && grep -qF 'Loki has put it to the person as a question' "$CVSP" && grep -qF 'multiply follows add()' "$CVSP" \
+    [ "$TWSESS" = "author prover author-fix " ] && grep -q '"type":"proof.kept".*"same tree"' "$TWRUN/events.jsonl" && [ "$CVD" = "1 decision true false" ] && [ -f "$CVSP" ] && grep -qF 'Loki has put it to the person as a question' "$CVSP" && grep -qF 'multiply follows add()' "$CVSP" \
     && ok "REVIEW-CONVERGE C1: a finding the builder declines with a reason and the reviewer keeps open becomes one question (a decision, not run-again); the seal review hears it and its repeat UNMET reads as the QUESTION ($CVF)" \
     || bad "REVIEW-CONVERGE C1: sessions '$TWSESS' display '$CVD' seal prompt $( [ -f "$CVSP" ] && echo present || echo missing )" ;;
     *) bad "REVIEW-CONVERGE C1: $CVF | $(tr '\n' ',' < "$TWDIR/tw.log" 2>/dev/null)" ;; esac
@@ -5920,7 +5925,7 @@ ASMOUT="$(cd "$ASMD/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_
     E2E_STUB_MODE=done E2E_STUB_LOG="$ASMD/stub.log" LOKI_E10_THIN_WRAP=0 LOKI_RECEIPT_SIGNING_KEY_FILE="$ASMD/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" --no-pr </dev/null 2>&1)"
 ASMHO="$(cat "$ASMD/repo/.loki/review/HANDOFF.md" 2>/dev/null)"
 ASMFULL='^- Should multiply give back a number or a string\? Loki took option 1, a number\. Why: calc\.test\.ts at the base commit says "multiply: \(a: number, b: number\) => number"\..* \(an existing test expects it\)\. That settles it, so it does not keep the run from VERIFIED\.$'
-if grep -Eq '^Outcome: +VERIFIED' <<< "$ASMOUT" && grep -Eqx 'Details: +\.loki/review/HANDOFF\.md' <<< "$ASMOUT" \
+if grep -Eq '^Outcome: +VERIFIED' <<< "$ASMOUT" && grep -Eqx 'Details: +\.loki/review/HANDOFF\.md; Longest part: [A-Z].* min of .*' <<< "$ASMOUT" \
     && grep -qx '## What I assumed' <<< "$ASMHO" && grep -Eq "$ASMFULL" <<< "$ASMHO" \
     && grep -qF 'If one is wrong, start again with the right choice written in the task (loki start "<the same task>"); Loki then builds that instead.' <<< "$ASMHO"; then
     ok "RELEASE A What I assumed, local --no-pr run: the end of the run names HANDOFF.md, which says the test-backed default, why and how to change it"
