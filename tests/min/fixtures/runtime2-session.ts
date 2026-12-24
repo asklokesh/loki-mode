@@ -133,11 +133,12 @@ try {
   {
     const dir = repo(join(work, "repo-a")), headBefore = git(dir, "rev-parse", "HEAD"), log: string[] = [], rows: any[] = [];
     const s = standIn("container", log, { chunk: 12 }), clk = clockFor();
-    let out = "";
+    let out = "", gone: Promise<void> | null = null;
     const r = await runInBox(s.d, plan(dir, { command: ["sh", "-c", SESSION] }), {
       out: (c: string) => { out += c; }, err: () => undefined, signal: new AbortController().signal, store: null, now: clk.now, sleep: clk.sleep,
-      note: (row: any) => { rows.push(row); log.push(`note:${row.type}`); },
+      note: (row: any) => { rows.push(row); log.push(`note:${row.type}`); }, ending: (g: Promise<void>) => { gone = g; },
     });
+    await gone;
     check("session: exits with the job's code in state exited", r.state === "exited" && r.exit === 0, JSON.stringify(r));
     check("session: the edit and a new file come back into the work folder", readFileSync(join(dir, "tracked.txt"), "utf8") === "changed\n" && readFileSync(join(dir, "newfile.txt"), "utf8") === "made\n");
     check("session: HEAD did not move", git(dir, "rev-parse", "HEAD") === headBefore && git(dir, "rev-parse", "--abbrev-ref", "HEAD") === "main");
@@ -177,11 +178,13 @@ try {
   // (d) abort
   {
     const dir = repo(join(work, "repo-d")), log: string[] = [], ac = new AbortController(), s = standIn("container", log), clk = clockFor();
-    let n = 0;
+    let n = 0, gone: Promise<void> | null = null;
     const r = await runInBox(s.d, plan(dir, { command: ["sh", "-c", "echo partial > partial.txt; sleep 30"] }), {
       out: () => undefined, err: () => undefined, signal: ac.signal, store: null, now: clk.now,
       sleep: async (ms: number) => { await clk.sleep(ms); if (++n === 6) ac.abort(); },
+      ending: (g: Promise<void>) => { gone = g; },
     });
+    await gone; // the session does not wait for the deletion: it hands it to a caller that is about to exit
     check("abort: the result is stopped", r.state === "stopped", JSON.stringify(r));
     check("abort: the job was stopped", s.procs.every((p) => p.exitCode !== null || p.signalCode !== null));
     check("abort: a last bundle was fetched and its work is in the folder", s.calls.fetched.some((p) => p.endsWith("/last")) && existsSync(join(dir, "partial.txt")), s.calls.fetched.join(","));

@@ -115,7 +115,7 @@ try {
   }
   // 8 providerWaitOf: one lost connection is waited out in place, a second one with no reach between is handed back; a usage limit as before
   {
-    const wait = (reason: string, at: number, heartbeat: boolean) => ({ type: "session.waiting", ts: new Date(at).toISOString(), data: { reason, heartbeat, wait_s: 30, tries_again_at: new Date(at + 30_000).toISOString(), resets_at: null } });
+    const wait = (reason: string, at: number, heartbeat: boolean) => ({ v: 1, seq: at, run: "e10-w", stage: "implement", type: "session.waiting", ts: new Date(at).toISOString(), data: { reason, heartbeat, wait_s: 30, tries_again_at: new Date(at + 30_000).toISOString(), resets_at: null } });
     const read = async (name: string, evs: unknown[]) => {
       const run = join(TMP, name, ".loki", "runs", "e10-w");
       mkdirSync(run, { recursive: true });
@@ -126,7 +126,7 @@ try {
     say(!one.waiting, "one lost connection is not handed back", JSON.stringify(one));
     const two = await read("w2", [wait("provider_away", 0, false), wait("provider_away", 10_000, true), wait("provider_away", 31_000, false)]);
     say(two.waiting && two.kind === "provider_away", "a second lost connection is handed back", JSON.stringify(two));
-    const gone = await read("w3", [wait("provider_away", 0, false), { type: "session.started", ts: new Date(31_000).toISOString(), data: {} }]);
+    const gone = await read("w3", [wait("provider_away", 0, false), { v: 1, seq: 31_000, run: "e10-w", stage: "implement", type: "session.started", ts: new Date(31_000).toISOString(), data: {} }]);
     say(!gone.waiting, "a wait followed by a new session is not waiting", JSON.stringify(gone));
     const limit = await read("w4", [wait("usage_limit", 0, false)]);
     say(limit.waiting && limit.kind === "usage_limit", "a usage limit wait is waiting", JSON.stringify(limit));

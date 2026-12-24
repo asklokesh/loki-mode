@@ -45,6 +45,7 @@ grab(gsf);
 const files = execFileSync("git", ["-C", root, "ls-files", "loki-ts/src", "packages/control-plane/src"], { encoding: "utf8" }).split("\n").filter((f) => /\.ts$/.test(f));
 const calls = new Map<string, Set<string>>(); // "file fn" -> names it calls (the last word of each callee)
 const named = new Map<string, string[]>(); // fn name -> "file fn" keys
+const own = new Set<string>(); // functions no other file can call: declared at the top of a file and not exported
 const sites: { at: string; line: number; emit: boolean }[] = [];
 for (const f of files) {
   const text = readFileSync(`${root}/${f}`, "utf8");
@@ -59,6 +60,9 @@ for (const f of files) {
     }
     return name;
   };
+  const out = new Set<string>(); // the names in this file's export lists
+  for (const s of sf.statements as any[]) if (ts.isExportDeclaration(s) && s.exportClause && ts.isNamedExports(s.exportClause)) for (const e of s.exportClause.elements) out.add((e.propertyName ?? e.name).text);
+  for (const s of sf.statements as any[]) if (ts.isFunctionDeclaration(s) && s.name && !out.has(s.name.text) && !s.modifiers?.some((m: any) => m.kind === ts.SyntaxKind.ExportKeyword)) own.add(`${f} ${s.name.text}`);
   const visit = (n: any): void => {
     if (ts.isFunctionDeclaration(n) && n.name) named.set(n.name.text, [...(named.get(n.name.text) ?? []), `${f} ${n.name.text}`]);
     if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer))) named.set(n.name.text, [...(named.get(n.name.text) ?? []), `${f} ${n.name.text}`]);
@@ -84,7 +88,7 @@ while (queue.length) {
   const k = queue.pop()!;
   if (covered.has(k)) continue;
   covered.add(k);
-  for (const callee of calls.get(k) ?? []) for (const target of named.get(callee) ?? []) if (!covered.has(target)) queue.push(target);
+  for (const callee of calls.get(k) ?? []) for (const target of named.get(callee) ?? []) if (!covered.has(target) && (!own.has(target) || target.slice(0, target.lastIndexOf(" ")) === k.slice(0, k.lastIndexOf(" ")))) queue.push(target); // two files may use one name
 }
 
 const leg = (name: string, ok: boolean, detail: string): void => console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${detail}`}`);

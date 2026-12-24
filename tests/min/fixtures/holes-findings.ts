@@ -40,7 +40,7 @@ const ids = (n: number) => [`GHSA-aaaa-bbbb-${String(1000 + n)}`, `PYSEC-2024-${
   const b = { ...F.DEFAULT_RULE, fix_by_days: { critical: 2, high: 7 }, private_prefixes: ["a", "b", "a"] };
   ok("ruleSha: key and prefix order do not change it", F.ruleSha(a) === F.ruleSha(b) && /^[0-9a-f]{64}$/.test(F.ruleSha(a)));
   ok("ruleSha: a change of days does", F.ruleSha(a) !== F.ruleSha({ ...a, fix_by_days: { high: 8, critical: 2 } }));
-  ok("DEFAULT_RULE is the plan's", same(F.DEFAULT_RULE, { fix_by_days: {}, open_at_once: null, use_list_date: false, rescan_hours: 24, hold_new_at: null, private_prefixes: [], send_unknown: false }));
+  ok("DEFAULT_RULE is the plan's", same(F.DEFAULT_RULE, { fix_by_days: {}, open_at_once: null, use_list_date: false, rescan_hours: 24, hold_new_at: null, private_prefixes: [], send_unknown: false, fix_safe_a_day: null, scan_new: false }));
 }
 
 // ---- reconcile
