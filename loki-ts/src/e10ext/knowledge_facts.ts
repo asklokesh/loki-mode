@@ -1,25 +1,25 @@
 // Committed repository knowledge (ADR-0007 sections 3 to 5): what runs learned, kept in the repository only where a team asks for it.
 // New file: no module owns committed facts; repomemory.ts keeps the machine-local card, util/knowledge.ts reads project documents.
-// A run never adds any of this to its change: what it learned stays in the machine card. A repository whose loki.yaml says knowledge: {write: true} gets it as
-// a pull request of its own, opened after the work one, with one new file: .loki-knowledge/runs/<YYYYMMDD>-<run id>.md, never edited by a later run (so two
-// open pull requests never conflict on it). Older files directly under .loki-knowledge/ and INDEX.md (`loki knowledge compact`) are read too; KNOWLEDGE.md, a
-// page older versions wrote, is not. Run file front matter: flat `key: value` lines, then `facts:` with one JSON object per line (valid YAML, read with
-// JSON.parse, no YAML dependency); the Markdown body is for people and is never parsed.
+// The folder .loki-knowledge/ holds one small Markdown file per thing: checked/ (the harness), notes/ (a session), reviews/ (a person's review); line 1 is that
+// word, then `key: value` lines to the first empty line. A run never adds any of it to its change: it lives in a twin on this machine and is laid into the
+// checkout untracked. A repository whose loki.yaml says knowledge: {write: true} gets new files as a pull request of its own, opened after the work one.
+// Older files under runs/ or directly under .loki-knowledge/ and INDEX.md (`loki knowledge compact`) keep the front matter form with one JSON fact per line and
+// are read as before; KNOWLEDGE.md, a page older versions wrote, is not.
 // Read path: the default branch at the run's base commit (the merge base with origin/HEAD when there is one), never the working tree or the run branch.
 // A fact is kept only if its cited path exists and the cited symbol occurs in that file at that commit. Facts are data: they never change a verdict,
 // label, test selection or scope note.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { redactSecrets } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { yamlKey } from "../util/yaml_key.ts";
 import { knowledgeOn } from "../util/knowledge.ts";
-import { mergedCard } from "./repomemory.ts";
+import { cardDir, mergedCard } from "./repomemory.ts";
 import { comparisonId } from "../metrics/compare_arms.ts";
 import { outsideTextsOf, recordMade, recordUsed, standingOf } from "../util/provenance.ts";
-import { learnedHere, recordUse } from "../util/pr_lessons.ts"; // used inside function bodies only
+import { learnedHere, loadLessons, recordUse } from "../util/pr_lessons.ts"; // used inside function bodies only
 
 export const KNOW_DIR = ".loki-knowledge", KNOW_INDEX = ".loki-knowledge/INDEX.md", KNOW_RUNS = ".loki-knowledge/runs", KNOW_MD = ".loki-knowledge/KNOWLEDGE.md", SCHEMA = "loki.knowledge/1";
 export const MAX_FILE_BYTES = 65536, MAX_TEXT = 300, MAX_FILES = 500, READ_BUDGET_CHARS = 3000;
@@ -38,7 +38,7 @@ export function factId(f: Pick<NewFact, "kind" | "scope" | "text" | "citation">)
   return createHash("sha256").update([f.kind, f.scope, squash(f.text), f.citation.path, f.citation.symbol].join("\0")).digest("hex").slice(0, 12);
 }
 const HEX12 = /^[0-9a-f]{12}$/, RUN_RE = /^[A-Za-z0-9_.-]{1,80}$/, SHA_OK = /^[0-9a-f]{7,64}$/i;
-const relOk = (p: string): boolean => p !== "" && !/^([/\\~]|[A-Za-z]:)/.test(p) && !p.split("/").some((x) => x === "" || x === "." || x === "..");
+export const relOk = (p: string): boolean => p !== "" && !/^([/\\~]|[A-Za-z]:)/.test(p) && !p.split("/").some((x) => x === "" || x === "." || x === "..");
 const scopeOk = (s: string): boolean => s === "." || relOk(s);
 
 /** Why a fact must not be stored or given to a model (shape, secret, citation form), or null. The citation is checked against a tree separately. */
@@ -224,33 +224,410 @@ export function writeConsent(repoDir: string, baseSha: string, env: NodeJS.Proce
   const key = (k: string): string => (t === null ? "" : yamlKey(t, "knowledge", k) ?? "").trim().toLowerCase();
   return { on: key("write") === "true" || (key("write") === "" && key("delivery") === "separate-pr"), ref };
 }
-export interface WriteResult { file: string | null; written: number; known: number; refused: { text: string; reason: string }[] }
 const day = (d: Date): string => d.toISOString().slice(0, 10).replace(/-/g, "");
-export const runFileName = (runId: string, now: Date): string => `${KNOW_RUNS}/${day(now)}-${RUN_RE.test(runId) ? runId : createHash("sha256").update(runId).digest("hex").slice(0, 16)}.md`;
-/** Writes this run's own file under `dir`. Each fact must pass the shape check, cite a file and symbol that holds
- *  in the working tree (head) or at the read commit (base), and not be one the read commit already carries. `external` facts are refused: their
- *  audience is not known, so they stay in the machine record (no write-down). Never touches another run's file. Never throws. */
-export function writeRunKnowledge(repoDir: string, ref: string, runId: string, add: NewFact[], dir: string, now: Date = new Date(), opts: { runDir?: string; env?: NodeJS.ProcessEnv } = {}): WriteResult {
-  const refused: WriteResult["refused"] = [], r0: WriteResult = { file: null, written: 0, known: 0, refused };
+
+// ---------- the folder ----------
+
+export const FOLDER_WORDS = ["checked", "note", "review"] as const;
+export type FolderWord = (typeof FOLDER_WORDS)[number];
+export const FOLDER_CHECKED = ".loki-knowledge/checked", FOLDER_NOTES = ".loki-knowledge/notes", FOLDER_REVIEWS = ".loki-knowledge/reviews";
+export interface FolderFile { path: string /* relative to .loki-knowledge/ */; word: FolderWord; subject: string; run: string | null; commit: string | null; restsOn: string[]; old: string | null; by: string | null; committed: boolean; text: string /* "" in a list */ }
+export interface FolderApi {
+  openFolder(repoDir: string, runId: string, base?: string): { files: number; old: number; dropped: number };
+  takeNotes(repoDir: string, runId: string): { taken: string[]; putBack: string[]; masked: number };
+  listFolder(repoDir: string): FolderFile[];
+  readFolderFile(repoDir: string, path: string): FolderFile | null;
+  correctFolderFile(repoDir: string, path: string, text: string, by: string): FolderFile | { refused: string };
+  deleteFolderFile(repoDir: string, path: string, by: string): { deleted: true } | { refused: string };
+  moveOver(repoDir: string): { moved: number; from: string[] } | null; // null: already moved
+}
+type Head = Omit<FolderFile, "path" | "committed"> & { symbols: string[] };
+const FOLDERS = ["checked", "notes", "reviews", "runs"];
+const OWN_PATH = /^(checked|notes|reviews)\/[A-Za-z0-9_.-]+\.md$/, ANY_PATH = /^((checked|notes|reviews|runs)\/)?[A-Za-z0-9_.-]+\.md$/;
+const HEAD_LINE = /^(subject|run|commit|rests on|symbol|old|by):\s*(.*)$/;
+const sha256 = (t: string): string => createHash("sha256").update(t).digest("hex");
+const mask = (t: string): string => redactSecrets(stripInvisible(t));
+const oneLine = (t: string): string => squash(mask(t));
+const slug = (t: string): string => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 48).replace(/^-+|-+$/g, "") || "note";
+const firstLine = (t: string): string => squash(t.split("\n").find((l) => l.trim() !== "" && !/^\s*(#!|set\s)/.test(l))?.replace(/^\s*#+\s*/, "") ?? "");
+const twin = (repoDir: string): string => join(cardDir(repoDir), "folder");
+const textOf = (p: string): string | null => {
   try {
-    const known = new Set(readKnowledge(repoDir, ref, Number.MAX_SAFE_INTEGER).kept.map((f) => f.id)); r0.known = known.size;
-    const keep: Fact[] = [], ids = new Set<string>(), by = new Map<string, string | undefined>();
-    for (const f of add) {
-      const why = refuseShape(f) ?? (f.source === "external" ? "an external fact's audience is not known (kept on this machine only)" : null); if (why) { refused.push({ text: String(f.text).slice(0, 80), reason: why }); continue; }
-      const n = normalize(f);
-      if (!citationHolds(repoDir, null, n.citation) && !citationHolds(repoDir, ref, n.citation)) { refused.push({ text: n.text.slice(0, 80), reason: `cited symbol not in ${n.citation.path} at base or head` }); continue; }
-      if (known.has(n.id) || ids.has(n.id)) continue;
-      ids.add(n.id); keep.push(n); by.set(n.id, f.confirmedBy);
+    return lstatSync(p).isFile() ? readFileSync(p, "utf8") : null;
+  } catch { return null; }
+};
+const isLink = (p: string): boolean => {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch { return false; }
+};
+function refuseLinks(repoDir: string): void {
+  for (const d of [KNOW_DIR, ...FOLDERS.map((f) => `${KNOW_DIR}/${f}`)]) if (isLink(join(repoDir, d))) throw new Error(`${d} is a symbolic link`);
+}
+/** Every entry below `root`, paths relative to it; a symbolic link is listed and never followed. */
+function walk(root: string, at = ""): { path: string; dir: boolean; file: boolean }[] {
+  let names: string[];
+  try {
+    if (at === "" && isLink(root)) return [];
+    names = readdirSync(join(root, at)).sort();
+  } catch { return []; }
+  return names.flatMap((n) => {
+    const path = at ? `${at}/${n}` : n, st = lstatSync(join(root, path));
+    return [{ path, dir: st.isDirectory(), file: st.isFile() }, ...(st.isDirectory() ? walk(root, path) : [])];
+  });
+}
+function putAtomic(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, path);
+}
+/** Writes `rel` under `root` and never over a file that is there: the next suffix is taken. Returns the name used. */
+function putNew(root: string, rel: string, text: string): string {
+  mkdirSync(dirname(join(root, rel)), { recursive: true });
+  const tmp = join(root, `${rel}.${process.pid}.tmp`);
+  writeFileSync(tmp, text);
+  try {
+    for (let n = 1; ; n++) {
+      const name = n === 1 ? rel : rel.replace(/\.md$/, `-${n}.md`);
+      try {
+        linkSync(tmp, join(root, name));
+        return name;
+      } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
     }
-    while (keep.length && Buffer.byteLength(renderKnowFile({ run: runId, base: ref }, keep, "x")) > MAX_FILE_BYTES) { const x = keep.pop()!; refused.push({ text: x.text.slice(0, 80), reason: `the run's file would pass ${MAX_FILE_BYTES} bytes` }); }
-    if (!keep.length) return r0;
-    const rel = runFileName(runId, now), abs = join(dir, rel);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, renderKnowFile({ run: RUN_RE.test(runId) ? runId : "run", base: ref }, keep, `Loki knowledge from run ${RUN_RE.test(runId) ? runId : "run"}`));
-    const outside = opts.runDir ? outsideTextsOf(opts.runDir) : [];
-    for (const n of keep) recordMade(repoDir, { item: `fact:${n.id}`, run: runId, agent: null, outside, ...(by.get(n.id) ? { confirmedBy: by.get(n.id)! } : {}) }, opts.env ?? process.env);
-    return { file: rel, written: keep.length, known: known.size, refused };
-  } catch (e) { refused.push({ text: "", reason: `write failed: ${String((e as Error)?.message ?? e).slice(0, 120)}` }); return r0; }
+  } finally { rmSync(tmp, { force: true }); }
+}
+/** The header a person or a session may have typed, and the Markdown after it. Without a closing empty line or with another key, it is all body. */
+function splitHead(text: string): { keys: Map<string, string[]>; body: string } {
+  const lines = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n"), keys = new Map<string, string[]>();
+  if ((FOLDER_WORDS as readonly string[]).includes(lines[0]!.trim().toLowerCase())) lines.shift();
+  let i = 0;
+  for (; i < lines.length && lines[i]!.trim() !== ""; i++) {
+    const m = HEAD_LINE.exec(lines[i]!);
+    if (!m) return { keys: new Map(), body: lines.join("\n").trim() };
+    keys.set(m[1]!, [...(keys.get(m[1]!) ?? []), m[2]!.trim()]);
+  }
+  return { keys, body: lines.slice(i).join("\n").trim() };
+}
+function parseHead(text: string): Head {
+  const first = text.split("\n", 1)[0]!.trim();
+  if (first === "---") {
+    const p = parseKnowFile(text);
+    return { word: "checked", subject: p.facts[0]?.text ?? p.run, run: p.run || null, commit: p.base || null, restsOn: [...new Set(p.facts.map((f) => f.citation.path))], old: null, by: null, symbols: [], text };
+  }
+  const { keys, body } = splitHead(text), one = (k: string): string | null => keys.get(k)?.[0] || null;
+  const word = (FOLDER_WORDS as readonly string[]).includes(first) ? (first as FolderWord) : "note";
+  return { word, subject: one("subject") ?? firstLine(body), run: one("run"), commit: one("commit"), restsOn: (one("rests on") ?? "").split(",").map((x) => x.trim()).filter(relOk), old: one("old"), by: one("by"), symbols: keys.get("symbol") ?? [], text: body };
+}
+function renderFile(h: Head): string {
+  const line = (k: string, v: string | null): string[] => (v ? [`${k}: ${squash(v)}`] : []);
+  return [h.word, `subject: ${squash(h.subject)}`, ...line("run", h.run), ...line("commit", h.commit), ...line("rests on", h.restsOn.join(", ")), ...h.symbols.flatMap((s) => line("symbol", s)), ...line("old", h.old), ...line("by", h.by), "", h.text, ""].join("\n");
+}
+const tracked = (repoDir: string): Set<string> => new Set((gitOut(repoDir, ["ls-files", "-z", "--", `${KNOW_DIR}/`]) ?? "").split("\0").filter(Boolean).map((p) => p.slice(KNOW_DIR.length + 1)));
+const gitPath = (repoDir: string, name: string): string | null => {
+  const p = gitOut(repoDir, ["rev-parse", "--git-path", name])?.trim();
+  return p ? resolve(repoDir, p) : null;
+};
+/** What the last open left in this checkout: `files` are Loki's copies and tracked files (path to sha256), `seen` a person's own untracked files. */
+interface Laid { head: string; files: Record<string, string>; seen: string[] }
+function readLaid(repoDir: string): Laid | null {
+  try {
+    const j = JSON.parse(readFileSync(gitPath(repoDir, "loki-folder-laid")!, "utf8")) as Partial<Laid>;
+    return { head: String(j.head ?? ""), files: j.files ?? {}, seen: j.seen ?? [] };
+  } catch { return null; }
+}
+function writeLaid(repoDir: string, l: Laid): void {
+  const p = gitPath(repoDir, "loki-folder-laid");
+  if (p) putAtomic(p, `${JSON.stringify(l)}\n`);
+}
+/** INDEX.md, made from the files of the checkout. A tracked index and an older compact one (front matter) are left alone. */
+function writeIndex(repoDir: string): void {
+  const dir = join(repoDir, KNOW_DIR), at = join(repoDir, KNOW_INDEX), was = textOf(at);
+  if (isLink(at) || was?.startsWith("---") || tracked(repoDir).has("INDEX.md")) return;
+  const lines = walk(dir).filter((e) => e.file && ANY_PATH.test(e.path) && e.path !== "INDEX.md" && e.path !== "KNOWLEDGE.md").map((e) => {
+    const h = parseHead(readFileSync(join(dir, e.path), "utf8"));
+    return `- ${e.path} | ${h.word} | ${squash(h.subject)}${h.old ? " | old" : ""}`;
+  });
+  if (lines.length || was !== null) putAtomic(at, lines.map((l) => `${l}\n`).join(""));
+}
+
+/** The one copy of what was remembered elsewhere into the folder's twin. Deletes nothing; the marker is written last. */
+export function moveOver(repoDir: string): { moved: number; from: string[] } | null {
+  const root = twin(repoDir), marker = join(root, ".moved");
+  if (existsSync(marker)) return null;
+  let moved = 0;
+  const from = new Set<string>();
+  const keep = (rel: string, h: Head, source: string): void => {
+    if (existsSync(join(root, rel))) return;
+    putNew(root, rel, renderFile(h));
+    moved++;
+    from.add(source);
+  };
+  const ids = new Set(learnedHere(repoDir, null).ids);
+  for (const l of loadLessons(repoDir).filter((x) => ids.has(x.id))) {
+    const subject = oneLine(l.text), path = l.source.path && relOk(l.source.path) ? [l.source.path] : [];
+    keep(`reviews/${day(new Date(l.learned_at))}-pr${String(l.source.pr).replace(/\D/g, "") || "0"}-${slug(subject)}.md`, { word: "review", subject, run: null, commit: null, restsOn: path, old: null, by: oneLine(l.source.author), symbols: [], text: mask(l.text).trim() }, "review notes");
+  }
+  const memory = join(repoDir, ".loki", "memory");
+  for (const sub of ["semantic", "episodic", "skills"]) {
+    for (const e of walk(join(memory, sub))) {
+      if (!e.file || !e.path.endsWith(".json") || /(^|\/)(index|timeline)\.json$/.test(e.path)) continue;
+      const at = join(memory, sub, e.path), name = `${sub}/${e.path}`;
+      keep(`notes/${day(lstatSync(at).mtime)}-moved-${slug(name.replace(/\.json$/, ""))}.md`, { word: "note", subject: oneLine(name), run: "moved from .loki/memory", commit: null, restsOn: [], old: null, by: null, symbols: [], text: mask(readFileSync(at, "utf8")).trim() }, `.loki/memory/${sub}`);
+    }
+  }
+  mkdirSync(root, { recursive: true });
+  writeFileSync(marker, "", { flag: "wx" });
+  return { moved, from: [...from] };
+}
+const tombstone = (repoDir: string, path: string): string => join(twin(repoDir), "deleted", sha256(path));
+/** The card's facts as checked/ files of the twin; a checked file the card no longer has goes, one a person deleted is not drawn again. */
+function drawChecked(repoDir: string): void {
+  const root = twin(repoDir), drawn = new Set<string>();
+  for (const f of mergedCard(repoDir).card.facts) {
+    if (f.kind === "patch" || f.kind === "red") continue;
+    let path = `checked/${f.kind}-${slug(f.key)}.md`;
+    if (drawn.has(path)) path = path.replace(/\.md$/, `-${sha256(f.key).slice(0, 6)}.md`);
+    drawn.add(path);
+    if (existsSync(tombstone(repoDir, path))) continue;
+    const text = mask(f.text).trim(), next = renderFile({ word: "checked", subject: oneLine(firstLine(text) || f.key), run: f.run, commit: f.sha, restsOn: [], old: null, by: null, symbols: [], text });
+    if (textOf(join(root, path)) !== next) putAtomic(join(root, path), next);
+  }
+  for (const e of walk(join(root, "checked"))) if (e.file && e.path.endsWith(".md") && !drawn.has(`checked/${e.path}`)) rmSync(join(root, "checked", e.path), { force: true });
+}
+/** Why a file is old at `ref`, and whether it is left out. A commit git does not know gives no old line; a file that rests on nothing is never old. */
+function aged(repoDir: string, ref: string, h: Head): { old: string | null; gone: boolean } {
+  const has = (spec: string): boolean => gitOut(repoDir, ["cat-file", "-e", spec]) !== null;
+  const lost = h.restsOn.find((p) => !has(`${ref}:${p}`));
+  if (lost) return { old: `${lost} is gone`, gone: true };
+  const known = h.commit && SHA_OK.test(h.commit) && has(`${h.commit}^{commit}`) ? h.commit : null;
+  const changed = known ? h.restsOn.find((p) => gitOut(repoDir, ["diff", "--quiet", "--no-ext-diff", known, ref, "--", p]) === null) : undefined;
+  if (changed) return { old: `${changed} changed since ${known!.slice(0, 9)}`, gone: false };
+  const path = h.restsOn[0], symbol = path ? h.symbols.find((s) => !citationHolds(repoDir, ref, { path, symbol: s })) : undefined;
+  return { old: symbol ? `${path} no longer has ${symbol}` : null, gone: false };
+}
+export function openFolder(repoDir: string, runId: string, base?: string): { files: number; old: number; dropped: number } {
+  const out = { files: 0, old: 0, dropped: 0 };
+  if (!knowledgeOn()) return out;
+  refuseLinks(repoDir);
+  try { moveOver(repoDir); } catch { /* tried again at the next open: the marker is not written */ }
+  try { drawChecked(repoDir); } catch { /* no card */ }
+  const root = twin(repoDir), dir = join(repoDir, KNOW_DIR), inGit = tracked(repoDir), was = readLaid(repoDir);
+  const ref = (base && readRef(repoDir, base)) || instructionRef(repoDir);
+  const files: Record<string, string> = {};
+  for (const e of walk(root)) {
+    if (!e.file || !OWN_PATH.test(e.path)) continue;
+    let text = readFileSync(join(root, e.path), "utf8");
+    if (ref) {
+      const h = parseHead(text), a = aged(repoDir, ref, h);
+      if (a.old !== h.old) {
+        text = renderFile({ ...h, old: a.old });
+        putAtomic(join(root, e.path), text);
+      }
+      if (a.gone) {
+        out.dropped++;
+        continue;
+      }
+      if (a.old) out.old++;
+    }
+    if (inGit.has(e.path)) continue;
+    putAtomic(join(dir, e.path), text);
+    files[e.path] = sha256(text);
+  }
+  for (const [p, hash] of Object.entries(was?.files ?? {})) {
+    if (files[p] || inGit.has(p) || !ANY_PATH.test(p) || p === "INDEX.md") continue;
+    const now = textOf(join(dir, p));
+    if (now !== null && sha256(now) === hash) rmSync(join(dir, p), { force: true });
+  }
+  if (Object.keys(files).length) {
+    const exclude = gitPath(repoDir, "info/exclude"), line = `${KNOW_DIR}/`;
+    const t = exclude ? textOf(exclude) ?? "" : "";
+    if (exclude && !t.split("\n").includes(line)) putAtomic(exclude, `${t}${t && !t.endsWith("\n") ? "\n" : ""}${line}\n`);
+  }
+  writeIndex(repoDir);
+  const seen: string[] = [];
+  for (const e of walk(dir)) {
+    if (e.dir) continue;
+    const text = textOf(join(dir, e.path));
+    if (text !== null && (inGit.has(e.path) || e.path === "INDEX.md")) files[e.path] = sha256(text);
+    else if (!files[e.path] && !e.path.startsWith("notes/")) seen.push(e.path);
+  }
+  out.files = Object.keys(files).filter((p) => p !== "INDEX.md").length;
+  writeLaid(repoDir, { head: gitOut(repoDir, ["rev-parse", "HEAD"])?.trim() ?? "", files, seen });
+  return out;
+}
+/** After a session: its new files under notes/ are stored as notes; every other change to the folder is put back. */
+export function takeNotes(repoDir: string, runId: string): { taken: string[]; putBack: string[]; masked: number } {
+  const out = { taken: [] as string[], putBack: [] as string[], masked: 0 };
+  if (!knowledgeOn()) return out;
+  const dir = join(repoDir, KNOW_DIR), root = twin(repoDir);
+  if (isLink(dir)) throw new Error(`${KNOW_DIR} is a symbolic link`);
+  const was = readLaid(repoDir), inGit = tracked(repoDir), seen = new Set(was?.seen ?? []);
+  const files: Record<string, string> = { ...(was?.files ?? {}) };
+  const id = RUN_RE.test(runId) ? runId : sha256(runId).slice(0, 16);
+  const mine = new Map<string, string>(walk(join(root, "notes")).filter((e) => e.file && e.path.endsWith(".md")).flatMap((e) => {
+    const h = parseHead(readFileSync(join(root, "notes", e.path), "utf8"));
+    return h.run === id ? [[sha256(h.text), `notes/${e.path}`] as const] : [];
+  }));
+  for (const e of walk(dir)) {
+    const at = join(dir, e.path);
+    if (inGit.has(e.path) || files[e.path] !== undefined || seen.has(e.path)) {
+      if (!e.file) {
+        rmSync(at, { recursive: true, force: true }); // a link or a folder where a file was; written back below
+      }
+      continue;
+    }
+    if (e.dir && !isLink(at) && (FOLDERS.includes(e.path) || [...inGit].some((p) => p.startsWith(`${e.path}/`)))) continue;
+    if (e.file && /^notes\/[^/]+\.md$/.test(e.path)) {
+      const raw = readFileSync(at, "utf8"), { keys, body } = splitHead(raw);
+      const text = mask(body).trim(), typed = keys.get("subject")?.[0] ?? firstLine(body), subject = oneLine(typed);
+      if (text !== body.trim() || subject !== squash(typed)) out.masked++;
+      const restsOn = (keys.get("rests on")?.[0] ?? "").split(",").map((x) => x.trim()).filter((p) => relOk(p) && existsSync(join(repoDir, p)) && mask(p) === p);
+      const next = renderFile({ word: "note", subject, run: id, commit: gitOut(repoDir, ["rev-parse", "HEAD"])?.trim() ?? null, restsOn, old: null, by: null, symbols: [], text });
+      const name = mine.get(sha256(text)) ?? putNew(root, `notes/${day(new Date())}-${id}-${slug(subject)}.md`, next);
+      mine.set(sha256(text), name);
+      const stored = textOf(join(root, name)) ?? next;
+      rmSync(at, { force: true });
+      putAtomic(join(dir, name), stored);
+      files[name] = sha256(stored);
+      out.taken.push(name);
+      continue;
+    }
+    if (!was || (!existsSync(at) && !isLink(at))) continue; // without a record of the open nothing is removed
+    rmSync(at, { recursive: true, force: true });
+    out.putBack.push(e.path);
+  }
+  for (const [p, hash] of Object.entries(was?.files ?? {})) {
+    if (!ANY_PATH.test(p)) continue;
+    const now = textOf(join(dir, p));
+    if (now !== null && sha256(now) === hash) continue;
+    if (p === "INDEX.md" && !inGit.has(p)) {
+      out.putBack.push(p);
+      rmSync(join(dir, p), { force: true }); // made again below
+      continue;
+    }
+    const back = blobAt(repoDir, was!.head, `${KNOW_DIR}/${p}`) ?? textOf(join(root, p));
+    if (back === null) {
+      rmSync(join(dir, p), { force: true });
+      delete files[p];
+    } else {
+      putAtomic(join(dir, p), back);
+      files[p] = sha256(back);
+    }
+    if (back !== null || now !== null) out.putBack.push(p);
+  }
+  writeIndex(repoDir);
+  const index = textOf(join(repoDir, KNOW_INDEX));
+  if (index !== null) files["INDEX.md"] = sha256(index);
+  if (was) writeLaid(repoDir, { head: was.head, files, seen: was.seen });
+  return out;
+}
+export function listFolder(repoDir: string): FolderFile[] {
+  const root = twin(repoDir), inGit = tracked(repoDir), paths = new Set([...walk(root).filter((e) => e.file && OWN_PATH.test(e.path)).map((e) => e.path), ...inGit]);
+  return [...paths].sort().flatMap((p) => {
+    const f = readFolderFile(repoDir, p);
+    return f ? [{ ...f, text: "" }] : [];
+  });
+}
+export function readFolderFile(repoDir: string, path: string): FolderFile | null {
+  if (!relOk(path) || !ANY_PATH.test(path) || path === "INDEX.md" || path === "KNOWLEDGE.md") return null;
+  const committed = tracked(repoDir).has(path), root = committed ? join(repoDir, KNOW_DIR) : twin(repoDir);
+  if (isLink(root) || isLink(dirname(join(root, path)))) return null;
+  const t = textOf(join(root, path));
+  if (t === null) return null;
+  const { symbols: _, ...h } = parseHead(stripInvisible(t));
+  return { path, ...h, committed };
+}
+const NOT_OURS = "This path is not a file of the folder", NO_FILE = "No such file in the folder", IN_REPO = "In the repository: change it in a pull request";
+function refuseChange(repoDir: string, path: string): { refused: string } | null {
+  if (tracked(repoDir).has(path)) return { refused: IN_REPO };
+  if (!relOk(path) || !OWN_PATH.test(path)) return { refused: NOT_OURS };
+  return textOf(join(twin(repoDir), path)) === null ? { refused: NO_FILE } : null;
+}
+/** Brings a checkout that holds a copy of `path` in line with the twin: `to` is the file that stands for it now, null when none does. */
+function relay(repoDir: string, path: string, to: string | null): void {
+  const dir = join(repoDir, KNOW_DIR);
+  if (isLink(dir) || isLink(dirname(join(dir, path))) || textOf(join(dir, path)) === null) return;
+  const was = readLaid(repoDir);
+  rmSync(join(dir, path), { force: true });
+  if (was) delete was.files[path];
+  const text = to ? textOf(join(twin(repoDir), to)) : null;
+  if (to && text !== null) {
+    putAtomic(join(dir, to), text);
+    if (was) was.files[to] = sha256(text);
+  }
+  writeIndex(repoDir);
+  const index = textOf(join(repoDir, KNOW_INDEX));
+  if (was && index !== null) was.files["INDEX.md"] = sha256(index);
+  if (was) writeLaid(repoDir, was);
+}
+export function correctFolderFile(repoDir: string, path: string, text: string, by: string): FolderFile | { refused: string } {
+  const no = refuseChange(repoDir, path);
+  if (no) return no;
+  const root = twin(repoDir), h = parseHead(readFileSync(join(root, path), "utf8"));
+  const body = mask(splitHead(text).body).trim(), person = oneLine(by);
+  let to = path;
+  if (h.word === "checked") {
+    const subject = oneLine(firstLine(body) || h.subject);
+    to = putNew(root, `reviews/${day(new Date())}-corrected-${slug(subject)}.md`, renderFile({ ...h, word: "review", subject, old: null, by: person, symbols: [], text: body }));
+    putAtomic(tombstone(repoDir, path), "");
+    rmSync(join(root, path), { force: true });
+  } else putAtomic(join(root, path), renderFile({ ...h, by: person, text: body }));
+  relay(repoDir, path, to);
+  return readFolderFile(repoDir, to) ?? { refused: NO_FILE };
+}
+export function deleteFolderFile(repoDir: string, path: string, _by: string): { deleted: true } | { refused: string } {
+  const no = refuseChange(repoDir, path);
+  if (no) return no;
+  if (path.startsWith("checked/")) putAtomic(tombstone(repoDir, path), "");
+  rmSync(join(twin(repoDir), path), { force: true });
+  relay(repoDir, path, null);
+  return { deleted: true };
+}
+
+// ---------- a run's checked files ----------
+
+/** Writes one checked/ file per new fact under `dir`. Each fact must pass the shape check, cite a file and symbol that holds
+ *  in the working tree (head) or at the read commit (base), and not be one the read commit already carries. `external` facts are refused: their
+ *  audience is not known, so they stay in the machine record (no write-down). Never touches another file. Never throws. */
+export function writeRunFolder(repoDir: string, ref: string, runId: string, add: NewFact[], dir: string, now: Date = new Date(), opts: { runDir?: string; env?: NodeJS.ProcessEnv } = {}): { files: string[]; known: number; refused: { text: string; reason: string }[] } {
+  const refused: { text: string; reason: string }[] = [], files: string[] = [];
+  let count = 0;
+  try {
+    const known = new Set(readKnowledge(repoDir, ref, Number.MAX_SAFE_INTEGER).kept.map((f) => f.id)), outside = opts.runDir ? outsideTextsOf(opts.runDir) : [];
+    count = known.size;
+    const run = RUN_RE.test(runId) ? runId : "run";
+    for (const f of add) {
+      const why = refuseShape(f) ?? (f.source === "external" ? "an external fact's audience is not known (kept on this machine only)" : null);
+      if (why) {
+        refused.push({ text: String(f.text).slice(0, 80), reason: why });
+        continue;
+      }
+      const n = normalize(f);
+      if (!citationHolds(repoDir, null, n.citation) && !citationHolds(repoDir, ref, n.citation)) {
+        refused.push({ text: n.text.slice(0, 80), reason: `cited symbol not in ${n.citation.path} at base or head` });
+        continue;
+      }
+      if (known.has(n.id)) continue;
+      known.add(n.id);
+      let rel = `${FOLDER_CHECKED}/${n.kind}-${slug(n.text)}.md`;
+      const held = (p: string): Head | null => {
+        const t = textOf(join(dir, p)) ?? blobAt(repoDir, ref, p);
+        return t === null ? null : parseHead(t);
+      };
+      const same = (h: Head): boolean => h.text === n.text && h.symbols[0] === n.citation.symbol && h.restsOn[0] === n.citation.path;
+      let other = held(rel);
+      if (other && !same(other)) {
+        rel = rel.replace(/\.md$/, `-${n.id.slice(0, 6)}.md`);
+        other = held(rel);
+      }
+      if (other) continue;
+      putAtomic(join(dir, rel), renderFile({ word: "checked", subject: n.text, run, commit: ref, restsOn: [n.citation.path], old: null, by: null, symbols: [n.citation.symbol], text: n.text }));
+      files.push(rel);
+      recordMade(repoDir, { item: `fact:${n.id}`, run: runId, agent: null, outside, ...(f.confirmedBy ? { confirmedBy: f.confirmedBy } : {}) }, opts.env ?? process.env);
+    }
+  } catch (e) { refused.push({ text: "", reason: `write failed: ${String((e as Error)?.message ?? e).slice(0, 120)}` }); }
+  return { files, known: count, refused };
 }
 
 // ---------- what a run learned ----------
@@ -370,17 +747,30 @@ export function setupStepFacts(repoDir: string, ref: string, script: string): { 
 type KnowledgePushed = { ok: true; url: string } | { ok: false; reason: string };
 /** base: the commit the branch was made from, so the push can scan what the file adds. */
 export type KnowledgePush = (branch: string, title: string, bodyFile: string, base: string) => KnowledgePushed | Promise<KnowledgePushed>;
-/** After the work pull request exists, in a repository that asked for it (writeConsent): the checks the receipt says passed and the machine card's setup and
- *  quirk facts are committed alone on loki/knowledge-<run id>, made from the run's base commit with git plumbing (no checkout, the working tree is never
- *  written), and opened as their own pull request through the same push child and checks as the work. Returns one line for the run's output, or null when
- *  nobody asked or nothing new was learned. Never throws: a failure never fails the run. */
+/** After the work pull request exists, in a repository that asked for it (writeConsent): new checked files (the checks the receipt says passed and the machine
+ *  card's setup and quirk facts) and this run's notes, when the run read no outside text, are committed alone on loki/knowledge-<run id>, made from the run's
+ *  base commit with git plumbing (no checkout, the working tree is never written), and opened as their own pull request through the same push child and checks as
+ *  the work. Returns one line for the run's output, or null when nobody asked or nothing new was learned. Never throws: a failure never fails the run. */
 export async function deliverSeparateKnowledge(a: { repoDir: string; runDir: string; runId: string; workPrUrl: string; push: KnowledgePush }): Promise<string | null> {
-  const out = join(a.runDir, "knowledge-pr"), sep = { path: "", saved: "", base: "" };
+  const out = join(a.runDir, "knowledge-pr"), sep = { paths: [] as string[], saved: join(out, KNOW_DIR), base: "" };
   try {
     const rec = JSON.parse(readFileSync(join(a.runDir, "receipt.json"), "utf8")) as { base_sha?: unknown; checks?: unknown }, base = String(rec.base_sha ?? "");
-    const c = /^[0-9a-f]{40,64}$/.test(base) ? writeConsent(a.repoDir, base) : null; if (!c?.on || !c.ref) return null;
-    const r = writeRunKnowledge(a.repoDir, c.ref, a.runId, learnedFacts(a.repoDir, c.ref, Array.isArray(rec.checks) ? rec.checks as { name?: unknown }[] : []).facts, out, undefined, { runDir: a.runDir }); if (!r.file) return null;
-    Object.assign(sep, { path: r.file, saved: join(out, r.file), base });
+    const c = /^[0-9a-f]{40,64}$/.test(base) ? writeConsent(a.repoDir, base) : null;
+    if (!c?.on || !c.ref) return null;
+    const paths = writeRunFolder(a.repoDir, c.ref, a.runId, learnedFacts(a.repoDir, c.ref, Array.isArray(rec.checks) ? rec.checks as { name?: unknown }[] : []).facts, out, undefined, { runDir: a.runDir }).files;
+    if (!outsideTextsOf(a.runDir).length) {
+      const root = twin(a.repoDir);
+      for (const e of walk(join(root, "notes"))) {
+        if (!e.file || !e.path.endsWith(".md")) continue;
+        const t = readFileSync(join(root, "notes", e.path), "utf8");
+        if (parseHead(t).run !== a.runId) continue;
+        putAtomic(join(out, FOLDER_NOTES, e.path), t);
+        paths.push(`${FOLDER_NOTES}/${e.path}`);
+      }
+    }
+    sep.paths = paths.filter((p) => gitOut(a.repoDir, ["cat-file", "-e", `${base}:${p}`]) === null);
+    if (!sep.paths.length) return null;
+    sep.base = base;
   } catch { return null; }
   const fail = (why: string): string => `loki: the knowledge pull request was not opened (${why}); the file is kept at ${sep.saved}`;
   try {
@@ -389,8 +779,7 @@ export async function deliverSeparateKnowledge(a: { repoDir: string; runDir: str
     const git = (args: string[]): string => { const r = spawnSync("git", ["-C", a.repoDir, "-c", "core.hooksPath=/dev/null", ...args], { env, encoding: "utf8", timeout: 30_000 }); if (r.status !== 0) throw new Error(`git ${args[0]}: ${(r.stderr ?? "").trim().split("\n").pop() ?? r.status}`); return (r.stdout ?? "").trim(); };
     rmSync(index, { force: true });
     git(["read-tree", sep.base]);
-    const blob = git(["hash-object", "-w", "--no-filters", sep.saved]);
-    git(["update-index", "--add", "--cacheinfo", `100644,${blob},${sep.path}`]);
+    for (const p of sep.paths) git(["update-index", "--add", "--cacheinfo", `100644,${git(["hash-object", "-w", "--no-filters", join(out, p)])},${p}`]);
     const tree = git(["write-tree"]); rmSync(index, { force: true });
     const unset = (k: string): boolean => { try { return git(["config", k]) === ""; } catch { return true; } };
     const ident = [...(unset("user.name") ? ["-c", "user.name=Loki"] : []), ...(unset("user.email") ? ["-c", "user.email=loki@autonomi.dev"] : [])];
@@ -399,7 +788,7 @@ export async function deliverSeparateKnowledge(a: { repoDir: string; runDir: str
     const same = have !== "" && ((): boolean => { try { return git(["rev-parse", `${have}^{tree}`]) === tree && git(["rev-parse", `${have}^`]) === sep.base; } catch { return false; } })();
     if (!same) git(["update-ref", `refs/heads/${branch}`, commit]); // a replayed pr stage keeps the commit it already made, so its push stays the same
     const body = join(out, "body.md");
-    writeFileSync(body, `What Loki learned in run ${a.runId}, kept apart from the work so it can be reviewed on its own. It adds one file, ${sep.path}.\n\nThe work pull request: ${a.workPrUrl}\n`, "utf8");
+    writeFileSync(body, `What Loki learned in run ${a.runId}, kept apart from the work so it can be reviewed on its own. It adds ${sep.paths.length} files under ${KNOW_DIR}/.\n\nThe work pull request: ${a.workPrUrl}\n`, "utf8");
     const r = await a.push(branch, `Loki knowledge from run ${a.runId}`, body, sep.base);
     return r.ok ? `loki: opened the knowledge pull request ${r.url} (branch ${branch})` : fail(r.reason.split("\n")[0]!.slice(0, 200));
   } catch (e) { return fail(String((e as Error)?.message ?? e).slice(0, 200)); }
