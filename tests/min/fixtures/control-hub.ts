@@ -3137,6 +3137,14 @@ await leg("PRACTICE: reading starts nothing; a start needs the price now, runs o
   const two = await Promise.all([press(null), press(null)]);
   eq([two.map((r) => r.status).sort(), spawned.length - before], [[202, 409], 1], "two presses, one start");
   eq(spawned.at(-1)!.argv, [BIN, "practice", "3", "acme/api", "--yes"], "the command");
+  // a stop of everything ends the job of a checkout, and a stop of another organisation does not
+  const { endPractices } = await import(join(CP, "server/routes/practice.ts"));
+  const at = join(dir, ".loki", "practice", "acme__api"), file = join(at, "job.json");
+  mkdirSync(at, { recursive: true });
+  writeFileSync(file, JSON.stringify({ schema: "loki.practice/1", repo: "acme/api", pid: 0, started_at: new Date().toISOString(), ended_at: null, stopped_at: null, asked: 3, changes: [1, 2, 3], not_reviewed: null, price: { usd: null, minutes: null, runs: 0, basis: "" }, started_by: "x" }));
+  const stoppedAt = (): unknown => JSON.parse(readFileSync(file, "utf8")).stopped_at;
+  eq([endPractices(t.db, "beta"), stoppedAt()], [[], null], "a stop of another organisation");
+  eq([endPractices(t.db, null), typeof stoppedAt()], [[], "string"], "a stop of everything");
   t.close();
 });
 await leg("PRACTICE: a service or an agent cannot start it", async () => {
@@ -3151,6 +3159,16 @@ await leg("PRACTICE: a service or an agent cannot start it", async () => {
   registerPractice({ app, act: app, db: t.db, tenancy: true, peerIsLoopback: () => true, local: () => true, startBin: BIN, spawnImpl: spawnStub } as never);
   const r = await app.request("http://127.0.0.1/v1/repo/practice", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ repo: "acme/api", n: 1, price_seen: null }) });
   eq([r.status, spawned.length - began], [403, 0], "a service token");
+  const mate = new Hono();
+  mate.use("*", (_c: unknown, next: () => Promise<void>) => actorStore.run({ ...who, kind: "user", userId: "u", orgId: "beta" } as never, next));
+  registerPractice({ app: mate, act: mate, db: t.db, tenancy: true, peerIsLoopback: () => true, local: () => true, startBin: BIN, spawnImpl: spawnStub } as never);
+  const dir = join(T, `practice-org-${n}`, "api");
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q");
+  git(dir, "remote", "add", "origin", "https://github.com/acme/api.git");
+  t.db.$client.query("insert into local_repos (source_id, realpath, name, discovered_at) values ('practice-org', ?, 'api', ?)").run(dir, new Date().toISOString());
+  const x = await mate.request("http://127.0.0.1/v1/repo/practice?repo=acme%2Fapi", { headers: { host: "127.0.0.1" } });
+  eq([x.status, ((await x.json()) as { code: string }).code], [404, "repo_unknown"], "a repository of another organisation");
   t.close();
 });
 

@@ -1,11 +1,12 @@
 // Practice on past work, in the Hub: GET /v1/repo/practice (what the last job said and the price now), POST /v1/repo/practice (a person's
 // second press starts `loki practice N`) and POST /v1/repo/practice/stop. A file of its own: no route file owns a job of a repository that
 // spends. The job and its files are ENG/commands/practice.ts's; this file reads them and runs that command, nothing else.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Context } from "hono";
-import { practiceDir, practiceLines, practicePrice, practiceSummary, type PracticePrice, type PracticeSummary } from "../../../../../loki-ts/src/commands/practice.ts";
-import { ownerOrg } from "../../db/tenancy.ts";
+import { practiceDir, practiceLines, practicePrice, practiceSummary, stopPractice, type PracticePrice, type PracticeSummary } from "../../../../../loki-ts/src/commands/practice.ts";
+import type { Db } from "../../db/migrate.ts";
+import { tenantOf } from "../../db/tenancy.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
@@ -25,11 +26,29 @@ const NO_PRICE: PracticePrice = { usd: null, minutes: null, runs: 0, basis: "" }
 
 type Rec = Record<string, unknown>;
 const isMachine = (): boolean => { const a = currentActor(); return !!a && (isAgentActor(a) || a.kind === "service"); };
-/** A signed-in person held to some repositories sees no other one. */
-const held = (repo: string): boolean => { const a = currentActor(); return !!a && a.kind !== "owner" && !!a.repos && !a.repos.includes(repo.toLowerCase()); };
+/** A signed-in person sees the repositories of their own organisation, and one held to some of them sees no other. */
+const held = (db: Db, repo: string): boolean => { const a = currentActor(); return !!a && a.kind !== "owner" && (tenantOf(db, repo) !== a.orgId || (!!a.repos && !a.repos.includes(repo.toLowerCase()))); };
 const wholeFrom1 = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 const samePrice = (now: PracticePrice["usd"], seen: unknown): boolean =>
   now === null ? seen === null : Array.isArray(seen) && seen.length === 2 && seen[0] === now[0] && seen[1] === now[1];
+
+/** Stop everything ends a running practice too, started here or in a terminal; org null is every organisation. Returns what could not be reached. */
+export function endPractices(db: Db, org: string | null): string[] {
+  const missed: string[] = [];
+  const known = (db.$client.query("select distinct realpath d from local_repos").all() as { d: string }[]).map((r) => r.d);
+  const begun = (db.$client.query("select distinct target t from actions where kind = 'repo.practice_start' and result = 'ok'").all() as { t: string }[]).flatMap((r) => repoDirsOf(db, r.t));
+  for (const dir of new Set([...known, ...begun])) {
+    let jobs: string[] = [];
+    try { jobs = readdirSync(join(dir, ".loki", "practice")); } catch { continue; /* nobody practised there */ }
+    for (const name of jobs) {
+      try {
+        const at = join(dir, ".loki", "practice", name), s = practiceSummary(at);
+        if (s?.running && (org === null || tenantOf(db, s.repo) === org)) stopPractice(at);
+      } catch (e) { missed.push(`practice in ${name}: ${(e as Error).message.slice(0, 200)}`); }
+    }
+  }
+  return missed;
+}
 
 export function registerPractice(ctx: RouteCtx): void {
   const { act, app, db } = ctx;
@@ -37,14 +56,10 @@ export function registerPractice(ctx: RouteCtx): void {
   const inflight = ctx.inflight ?? new Set<string>();
   const bin = (): string => ctx.startBin ?? "loki";
   // "owner/repo" only: the name is one argument of the command, and it must not read as a flag
-  const dirsOf = (repo: string): string[] => (/^[^-/\s][^/\s]*\/[^-/\s][^/\s]*$/.test(repo) && !held(repo) ? repoDirsOf(db, repo) : []);
-  const stopOpen = (): boolean => {
-    const a = currentActor();
-    const org = a && a.kind !== "owner" ? a.orgId : ownerOrg(db);
-    return stoppedFor(db.$client, { org }) !== null || queueSettings(db.$client).halted;
-  };
+  const dirsOf = (repo: string): string[] => (/^[^-/\s][^/\s]*\/[^-/\s][^/\s]*$/.test(repo) && !held(db, repo) ? repoDirsOf(db, repo) : []);
+  const stopOpen = (repo: string): boolean => stoppedFor(db.$client, { org: tenantOf(db, repo) }) !== null || queueSettings(db.$client).halted;
   const running = (repo: string, s: PracticeSummary | null): boolean => !!s?.running || inflight.has(`practice:${repo}`);
-  const whyNot = (repo: string, s: PracticeSummary | null): string | null => (running(repo, s) ? RUNNING : !mayStartWork() ? NOT_YOURS : stopOpen() ? STOPPED : null);
+  const whyNot = (repo: string, s: PracticeSummary | null): string | null => (running(repo, s) ? RUNNING : !mayStartWork() ? NOT_YOURS : stopOpen(repo) ? STOPPED : null);
 
   /** The guard of a press: JSON from this origin, and on a bind without sign-in from this machine only. */
   const opened = async (c: Context): Promise<{ b: Rec } | Response> => {
@@ -85,7 +100,7 @@ export function registerPractice(ctx: RouteCtx): void {
     if (!dir) return no(404, UNKNOWN, "repo_unknown");
     if (dirs.length > 1) return no(409, `${dirs.length} checkouts on this machine are named ${repo}. Start it in the terminal of the one you mean: loki practice ${n}`, "many_checkouts");
     if (!mayStartWork()) return no(403, NOT_YOURS, "role_cannot");
-    if (stopOpen()) return no(409, STOPPED, "stopped");
+    if (stopOpen(repo)) return no(409, STOPPED, "stopped");
     if (running(repo, practiceSummary(practiceDir(dir, repo)))) return no(409, RUNNING, "practice_running");
     const usd = practicePrice(dir, n).usd;
     if (!samePrice(usd, seen)) {
@@ -100,7 +115,13 @@ export function registerPractice(ctx: RouteCtx): void {
       inflight.delete(key);
       return c.json({ error: "the start could not be recorded, so nothing was started", code: "audit_failed" }, 500);
     }
-    const res = await (ctx.spawnImpl ?? spawnStart)([bin(), "practice", String(n), repo, "--yes"], dir, () => inflight.delete(key), hubEnv(c.req.url));
+    const ended = (code?: number | null): void => {
+      inflight.delete(key);
+      if (code) log("failed", `loki practice ended with code ${code}`);
+      // a stop pressed after the check above and before the job was claimed found no job to end
+      try { if (stopOpen(repo)) stopPractice(practiceDir(dir, repo)); } catch { /* the Hub is closing */ }
+    };
+    const res = await (ctx.spawnImpl ?? spawnStart)([bin(), "practice", String(n), repo, "--yes"], dir, ended, hubEnv(c.req.url));
     if ("error" in res) {
       inflight.delete(key);
       log("failed", res.error);

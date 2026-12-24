@@ -10,6 +10,7 @@ import { ATTEMPT_EXCLUDES, assertScrubbedEnv } from "../features/attempts.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { finishedRun, finishedRuns } from "../runner/router/cost_preview.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
+import { agentSeated } from "../util/agent_identity.ts";
 import { GITHUB_TOKEN_VARS } from "../util/credential_env.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -34,6 +35,9 @@ export interface PracticeDeps {
   issueText(repo: string, n: number): string | null;
   /** The tree the merged change started from, exported under `workDir`. */
   baseTree(ref: PrRef, workDir: string): string;
+  /** Asked before each build is paid for, about the person's own checkout: the spend limits and the model endpoints an admin set. A sentence when the build may not
+   *  start, else null, with what is left to spend, the endpoints and the saved provider put where the build reads them. `spent`: what this practice cost so far. */
+  allowed?(checkout: string, change: number, spent: number, buildEnv: NodeJS.ProcessEnv): Promise<string | null>;
   build(tree: string, task: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<{ usd: number | null; seconds: number; runDir: string | null }>;
   judge(ref: PrRef, lokiTree: string): VerifyPrResult;
   start(dir: string): number;
@@ -53,7 +57,17 @@ const jobOf = (dir: string): PracticeJob | null => {
   const j = readJson<PracticeJob>(join(dir, "job.json"));
   return j && j.schema === PRACTICE_SCHEMA ? j : null;
 };
-const isRunning = (j: PracticeJob): boolean => j.ended_at === null && (j.pid > 0 ? alive(j.pid) : Date.now() - Date.parse(j.started_at) < 30_000);
+const commandOf = (pid: number): string => {
+  const r = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+  return r.status === 0 ? String(r.stdout ?? "") : "";
+};
+/** The recorded process is this job's own. A process id another program has now is not it; where ps does not answer, a living process counts. */
+const isOurs = (dir: string, pid: number): boolean => {
+  if (!alive(pid)) return false;
+  const command = commandOf(pid);
+  return command === "" || command.includes(`practice job ${dir}`);
+};
+const isRunning = (dir: string, j: PracticeJob): boolean => j.ended_at === null && (j.pid > 0 ? isOurs(resolve(dir), j.pid) : Date.now() - Date.parse(j.started_at) < 30_000);
 const rowsOf = (dir: string, changes: readonly number[]): PracticeRow[] => changes.flatMap((n) => readJson<PracticeRow>(join(dir, `${n}.json`)) ?? []);
 const span = (v: number[], n: number): [number, number] => [Math.min(...v) * n, Math.max(...v) * n];
 
@@ -82,7 +96,7 @@ export function practiceSummary(dir: string): PracticeSummary | null {
     not_reviewed: job.not_reviewed,
     usd: ran.length && ran.every((r) => r.usd !== null) ? ran.reduce((s, r) => s + r.usd!, 0) : null,
     minutes: ran.length ? Math.max(1, Math.round(ran.reduce((s, r) => s + r.seconds, 0) / 60)) : null,
-    running: isRunning(job), stopped: job.stopped_at !== null, price: job.price, rows,
+    running: isRunning(dir, job), stopped: job.stopped_at !== null, price: job.price, rows,
   };
 }
 
@@ -92,7 +106,7 @@ export function practiceLines(s: PracticeSummary): string[] {
     ...(s.no_judge ? [`${s.no_judge} had no test to judge by.`] : []),
     ...(s.not_reviewed === null ? ["Which merges were reviewed is not known here."] : s.not_reviewed ? [`${s.not_reviewed} merged without a review, not practised on.`] : []),
     s.usd === null ? "Cost: not measured." : `Cost: $${s.usd.toFixed(2)}. Time: ${s.minutes} min.`,
-    ...(s.stopped ? [`Stopped at ${s.done} of ${s.asked}.`] : s.running ? [`Practising: ${s.done} of ${s.asked} done.`] : []),
+    ...(s.stopped ? [`Stopped at ${s.done} of ${s.asked}.${s.done < s.asked ? " What the unfinished change cost is not counted." : ""}`] : s.running ? [`Practising: ${s.done} of ${s.asked} done.`] : []),
   ];
 }
 
@@ -103,11 +117,13 @@ Builds N past merged changes of the repository from the commit before each, with
 change added. It spends money: the price is shown first and nothing starts without your yes. Needs Docker and gh.
 `;
 
-/** Ends the recorded job and nothing else: a process id that now belongs to another program is left alone. */
-function stopJob(dir: string, job: PracticeJob): string {
+/** Ends the practice that runs in `dir` and nothing else: a process id that now belongs to another program is left alone. The time of the stop, or null when none runs. */
+export function stopPractice(dir: string): string | null {
+  const job = jobOf(dir); // read here, not handed in: the job writes its process id a moment after the start
+  if (!job || !isRunning(dir, job)) return null;
   const at = new Date().toISOString();
   writeJson(join(dir, "job.json"), { ...job, stopped_at: at });
-  if (job.pid > 0 && String(spawnSync("ps", ["-o", "command=", "-p", String(job.pid)], { encoding: "utf8" }).stdout ?? "").includes(`practice job ${dir}`)) {
+  if (job.pid > 0 && commandOf(job.pid).includes(`practice job ${resolve(dir)}`)) {
     try { process.kill(job.pid, "SIGTERM"); } catch { /* it ended by itself */ }
   }
   return at;
@@ -129,10 +145,14 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
     const s = practiceSummary(dir);
     if (!s || (verb === "stop" && (job!.ended_at !== null || !s.running))) return (out("No practice is running here.\n"), 0);
     if (verb === "status") return (out(`${practiceLines(s).map(clean).join("\n")}\n`), 0);
-    stopJob(dir, job!);
+    if (stopPractice(dir) === null) return (out("No practice is running here.\n"), 0);
     return (out(`Stopped at ${s.done} of ${s.asked}.\n`), 0);
   }
-  if (job && isRunning(job)) return (out(`A practice on ${clean(repo)} is already running here (process ${job.pid}), so no second one was started.\n`), 1);
+  if (agentSeated(deps.env)) return (err("loki practice: only a person starts a practice; it spends money. This is an agent's session.\n"), 1);
+  const refused = (): number => (out(`A practice on ${clean(repo)} is already running here, so no second one was started.\n`), 1);
+  /** Another start took this job while the question stood open or the merged changes were listed: its claim is never moved aside. */
+  const taken = (): boolean => jobOf(dir)?.started_at !== job?.started_at;
+  if (job && isRunning(dir, job)) return (out(`A practice on ${clean(repo)} is already running here (process ${job.pid}), so no second one was started.\n`), 1);
   const unstarted = (): number => (err(`Nothing was started. Run loki practice ${asked ?? "N"} --yes to start without a question.\n`), 2);
   if (!yes && !deps.tty) return asked === null ? (err(USAGE), 2) : unstarted();
   const begin = (next: PracticeJob): number => {
@@ -149,7 +169,8 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
     const price = practicePrice(cwd, left.length, deps.env);
     out(`${priceSentence(price, left.length, clean(repo))}\n`);
     if (!yes && !deps.confirm("Go on with it?")) return (out("Nothing was started.\n"), 0);
-    try { renameSync(join(dir, "job.json"), join(dir, "job.prev.json")); } catch { return (out(`A practice on ${clean(repo)} is already running here, so no second one was started.\n`), 1); }
+    if (taken()) return refused();
+    try { renameSync(join(dir, "job.json"), join(dir, "job.prev.json")); } catch { return refused(); }
     removeRecordedTmp(dir);
     const next = { ...job, pid: 0, started_at: new Date().toISOString(), price };
     writeFileSync(join(dir, "job.json"), `${JSON.stringify(next, null, 2)}\n`, { flag: "wx" });
@@ -167,14 +188,15 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
   const picked = [...list].filter((c) => reviewed(c) !== false).sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : -1)).slice(0, asked);
   if (!picked.length) return (err(`loki practice: ${clean(repo)} has no merged change\n`), 1);
   mkdirSync(dir, { recursive: true });
-  const next: PracticeJob = { schema: PRACTICE_SCHEMA, repo, pid: 0, started_at: new Date().toISOString(), ended_at: null, stopped_at: null, asked, changes: picked.map((c) => c.number), not_reviewed: null, price, started_by: deps.env["USER"] ?? "unknown" };
-  const refused = (): number => (out(`A practice on ${clean(repo)} is already running here, so no second one was started.\n`), 1);
+  const next: PracticeJob = { schema: PRACTICE_SCHEMA, repo, pid: 0, started_at: new Date().toISOString(), ended_at: null, stopped_at: null, asked, changes: picked.map((c) => c.number), not_reviewed: null, price, started_by: deps.env["LOKI_STARTED_BY"] ?? deps.env["USER"] ?? "unknown" };
+  if (taken()) return refused();
   if (job) { // the rows of an ended or stopped practice are kept aside, so they never count as done
     try { renameSync(join(dir, "job.json"), join(dir, "job.prev.json")); } catch { return refused(); }
     const past = join(dir, "past", job.started_at.replace(/[^0-9A-Za-z]/g, "-"));
     mkdirSync(past, { recursive: true });
     for (const n of job.changes) if (existsSync(join(dir, `${n}.json`))) renameSync(join(dir, `${n}.json`), join(past, `${n}.json`));
     renameSync(join(dir, "job.prev.json"), join(past, "job.json"));
+    removeRecordedTmp(dir);
   }
   let fd: number;
   try { fd = openSync(join(dir, "job.json"), "wx"); } catch { return refused(); }
@@ -193,12 +215,14 @@ function removeRecordedTmp(dir: string): void {
   rmSync(join(dir, "tmp"), { force: true });
 }
 
-/** The environment of the build: no token, no login, no path back to the person's folders. Its HOME also moves the repository record. */
+/** What would tell the Hub, a chat or a tracker about a practice build as if it were a delivered change, or write to the person's own data folder. */
+const REPORTS = /^(?:LOKI_CONTROL|LOKI_WRITEBACK|LOKI_SLACK|LOKI_TEAMS|LOKI_WEBHOOK|LOKI_NOTIFY)(?:_|$)|^LOKI_(?:STARTED_BY|DATA_DIR)$/;
+/** The environment of the build: no token, no login, no path back to the person's folders. Its HOME also moves the repository record. The person's own time cap stays. */
 function buildEnv(env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env };
-  for (const k of Object.keys(out)) if (k.startsWith("GIT_") || k.startsWith("LOKI_E10_")) delete out[k];
+  for (const k of Object.keys(out)) if (k.startsWith("GIT_") || (k.startsWith("LOKI_E10_") && k !== "LOKI_E10_CAP_S") || REPORTS.test(k)) delete out[k];
   for (const k of [...GITHUB_TOKEN_VARS, "SSH_AUTH_SOCK", "LOKI_DIR", "LOKI_ISOLATED_WORKTREE", "PWD", "OLDPWD", "INIT_CWD"]) delete out[k];
-  Object.assign(out, { HOME: home, GH_CONFIG_DIR: join(home, "gh"), XDG_CONFIG_HOME: join(home, "config"), GIT_CONFIG_NOSYSTEM: "1" });
+  Object.assign(out, { HOME: home, GH_CONFIG_DIR: join(home, "gh"), XDG_CONFIG_HOME: join(home, "config"), GIT_CONFIG_NOSYSTEM: "1", LOKI_CONTROL: "0" });
   assertScrubbedEnv(out);
   return out;
 }
@@ -283,6 +307,11 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
     const env = buildEnv(deps.env, home);
     sealedTree(deps.baseTree(ref, checkout), tree, env);
     rmSync(checkout, { recursive: true, force: true }); // it holds the merged change
+    const checkoutOf = resolve(dir, "../../..");
+    const spentSoFar = practiceSummary(dir)?.rows.reduce((s, r) => s + (r.usd ?? 0), 0) ?? 0;
+    const no = (await deps.allowed?.(checkoutOf, change.number, spentSoFar, env)) ?? null;
+    if (no !== null) return { ...row, result: "blocked", reason: no };
+    if (signal.aborted) return null;
     const t0 = Date.now();
     const built = await deps.build(tree, task, env, signal);
     if (signal.aborted) return null;
@@ -290,7 +319,7 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
     usd = built.usd;
     const spent = { ...row, usd, seconds: ran };
     if (built.runDir === null || (usd === null && changedNothing(tree))) return { ...spent, result: "blocked", reason: "The build could not start here." };
-    if (sawTheAnswer(tree, change, resolve(dir, "../../.."))) return { ...spent, result: "blocked", reason: "The build looked at the merged change or the original checkout, so its score does not count." };
+    if (sawTheAnswer(tree, change, checkoutOf)) return { ...spent, result: "blocked", reason: "The build looked at the merged change or the original checkout, so its score does not count." };
     return { ...spent, ...scoreOf(deps.judge(ref, tree)) };
   } catch (e) {
     return { ...row, usd, seconds: ran, result: "blocked", reason: `Its tests could not run here: ${(e as Error).message.split("\n")[0]!.slice(0, 200)}.` };
@@ -302,6 +331,7 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
 
 /** The background half: every change of the job in `dir` that has no row yet. */
 export async function runPracticeJob(dir: string, deps: PracticeDeps, out: (s: string) => void): Promise<number> {
+  if (agentSeated(deps.env)) return 1;
   const job = jobOf(dir);
   const picked = readJson<PracticeChange[]>(join(dir, "picked.json"));
   if (!job || !picked || job.ended_at !== null) return 2;
@@ -309,6 +339,8 @@ export async function runPracticeJob(dir: string, deps: PracticeDeps, out: (s: s
   const stop = new AbortController();
   const onSignal = (): void => stop.abort();
   process.on("SIGTERM", onSignal);
+  // a stop that could not reach this process is still in the job's file
+  const watch = setInterval(() => { if (jobOf(dir)?.stopped_at) stop.abort(); }, 1000);
   try {
     for (const n of job.changes) {
       if (stop.signal.aborted || jobOf(dir)?.stopped_at) break;
@@ -320,6 +352,7 @@ export async function runPracticeJob(dir: string, deps: PracticeDeps, out: (s: s
       out(`#${n}: ${row.result}\n`);
     }
   } finally {
+    clearInterval(watch);
     process.off("SIGTERM", onSignal);
   }
   writeJson(join(dir, "job.json"), { ...(jobOf(dir) ?? job), ended_at: new Date().toISOString() });
@@ -357,6 +390,26 @@ export function productionPracticeDeps(env: NodeJS.ProcessEnv, host: string): Pr
       return `${j.title ?? ""}\n\n${j.body ?? ""}`.trim() || null;
     },
     baseTree: (ref, work) => defaultCheckout(at(ref), metaOf(at(ref)), work, env).baseDir,
+    allowed: async (checkout, change, spent, buildEnv) => {
+      const { budgetStart, resolveCap } = await import("../e10ext/budget_cap.ts");
+      const { keepPolicy, policyOf } = await import("../util/company_endpoints.ts");
+      const { resolveRunProvider } = await import("../runner/state.ts");
+      const rp = resolveRunProvider(undefined, env, checkout);
+      if (rp.refusal) return rp.refusal.trim().split("\n")[0]!;
+      if (rp.source === "saved") buildEnv["LOKI_PROVIDER"] = rp.provider;
+      const cap = resolveCap(null, checkout, env);
+      if ("error" in cap) return `${cap.error}.`;
+      const asked = { ...env };
+      const room: Parameters<typeof budgetStart>[2] = { usd: 0, source: cap.source }; // only what an admin or a budget leaves
+      if ((await budgetStart(checkout, `practice-${change}`, room, asked, { provider: rp.provider })) !== null) return "A spend limit or the list of model endpoints set for this repository does not allow this build, so it was not started.";
+      const left = room.usd > 0 ? room.usd - spent : null; // the Hub does not count a practice, so its own cost so far is taken off here
+      if (left !== null && left <= 0) return "The spend limit set for this repository is reached, so this build was not started.";
+      const usd = Math.min(cap.usd > 0 ? cap.usd : Infinity, left ?? Infinity);
+      if (Number.isFinite(usd)) buildEnv["LOKI_BUDGET_LIMIT"] = String(usd);
+      const policy = policyOf(asked);
+      if (policy) keepPolicy("", policy, buildEnv); // the build's tree names no repository and asks no Hub: it is held to the list it finds in its own HOME
+      return null;
+    },
     build: async (tree, task, childEnv, signal) => {
       const t0 = Date.now();
       // --isolation checkout: it builds in this tree, not in a worktree of its own; the container boundary stays as the person has it.

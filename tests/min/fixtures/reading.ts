@@ -33,7 +33,8 @@ say("R7a no reading: no choice", spec.detectOpenChoices(issue).length === 0);
 say("R7b a reading gives the choice", spec.detectOpenChoices(issue, reading)[0]?.options.length === 2, reading);
 const comments = [{ author: "m", association: "OWNER", body: "you should recompute it each time." }];
 const late = card.readingOf({ choices: [{ ...choice, quote: "Maintainer: you should" }] }, full);
-say("R7c a quote found only in the comments is dropped", late !== undefined && spec.resolveChoices(full, { reading: late, comments }).length === 0, late);
+say("R7c a quote found only in the comments is dropped", late === undefined && spec.resolveChoices(full, { reading: late, comments }).length === 0, late);
+say("R7d a comment never says that every place is meant", card.readingOf({ every_place: { value: true, quote: "you should recompute it each time" } }, full) === undefined);
 const plain = spec.resolveChoices(issue, { reading })[0], ruled = spec.resolveChoices(full, { reading, comments })[0];
 say("R8 a preference settles it and a maintainer comment outranks it", plain?.basis === "task_preferred" && ruled?.basis === "maintainer" && ruled.picked === 1, [plain, ruled]);
 

@@ -93,9 +93,44 @@ function world(changes: Change[], o: { leak?: string; tty?: boolean } = {}) {
   const w = world([change(1)]);
   w.run("1", "--yes");
   const job = JSON.parse(readFileSync(join(w.dir, "job.json"), "utf8"));
-  writeFileSync(join(w.dir, "job.json"), JSON.stringify({ ...job, pid: process.pid }));
   w.run("stop");
-  expect("P6 stop writes stopped_at and leaves another program alone", JSON.parse(readFileSync(join(w.dir, "job.json"), "utf8")).stopped_at !== null);
+  expect("P6 stop writes stopped_at before the job has its process id", JSON.parse(readFileSync(join(w.dir, "job.json"), "utf8")).stopped_at !== null);
+  await w.job();
+  expect("P13 a job stopped before its first build builds nothing", w.seen.built.length === 0);
+  writeFileSync(join(w.dir, "job.json"), JSON.stringify({ ...job, pid: process.pid }));
+  expect("P14 a process id another program has now is no running practice, and stop leaves it alone", !p.practiceSummary(w.dir).running && p.stopPractice(w.dir) === null);
+}
+{
+  const w = world([change(1)]);
+  w.deps.env["LOKI_AGENT_ROLE"] = "builder";
+  expect("P15 an agent's session starts no practice", w.run("1", "--yes") === 1 && w.seen.started === 0 && !existsSync(join(w.dir, "job.json")), w.seen.out);
+}
+{
+  const w = world([change(1)], { tty: true });
+  w.run("1", "--yes");
+  await w.job();
+  const other = { ...JSON.parse(readFileSync(join(w.dir, "job.json"), "utf8")), started_at: "2030-01-01T00:00:00.000Z", ended_at: null, pid: 0 };
+  w.deps.confirm = () => {
+    writeFileSync(join(w.dir, "job.json"), JSON.stringify(other));
+    return true;
+  };
+  const code = w.run("1");
+  expect("P16 a start another person made while the question stood open is not replaced", code === 1 && w.seen.started === 1 && JSON.parse(readFileSync(join(w.dir, "job.json"), "utf8")).started_at === other.started_at, w.seen.out);
+}
+{
+  const w = world([change(1)]);
+  Object.assign(w.deps.env, { LOKI_CONTROL_URL: "https://hub.example", LOKI_CONTROL_TOKEN: "t", LOKI_CONTROL_HUB_URL: "http://127.0.0.1:1", LOKI_SLACK_WEBHOOK_URL: "https://chat.example", LOKI_E10_CAP_S: "900" });
+  w.run("1", "--yes");
+  await w.job();
+  const e = w.seen.env;
+  expect("P17 a practice build reports to no Hub and no chat, and keeps the person's time cap", e["LOKI_CONTROL"] === "0" && !e["LOKI_CONTROL_URL"] && !e["LOKI_CONTROL_TOKEN"] && !e["LOKI_CONTROL_HUB_URL"] && !e["LOKI_SLACK_WEBHOOK_URL"] && e["LOKI_E10_CAP_S"] === "900", Object.keys(e).join());
+}
+{
+  const w = world([change(1)]);
+  w.deps.allowed = async () => "The spend limit set for this repository is reached, so this build was not started.";
+  w.run("1", "--yes");
+  await w.job();
+  expect("P18 a build an admin's limit refuses is not started", w.seen.built.length === 0 && w.row(1).result === "blocked" && w.row(1).reason.includes("spend limit"), w.row(1).reason);
 }
 {
   const w = world([change(1)], { leak: MERGE });
@@ -116,6 +151,6 @@ function world(changes: Change[], o: { leak?: string; tty?: boolean } = {}) {
   is("P11 ended", {}, `${head}Which merges were reviewed is not known here.|Cost: $1.50. Time: 4 min.`);
   is("P11 not measured, reviewed known", { usd: null, not_reviewed: 2 }, `${head}2 merged without a review, not practised on.|Cost: not measured.`);
   is("P11 running", { running: true, done: 1, not_reviewed: 0 }, `${head}Cost: $1.50. Time: 4 min.|Practising: 1 of 3 done.`);
-  is("P11 stopped", { stopped: true, done: 1, not_reviewed: 0 }, `${head}Cost: $1.50. Time: 4 min.|Stopped at 1 of 3.`);
+  is("P11 stopped", { stopped: true, done: 1, not_reviewed: 0 }, `${head}Cost: $1.50. Time: 4 min.|Stopped at 1 of 3. What the unfinished change cost is not counted.`);
 }
 console.log("PRACTICE-DONE");

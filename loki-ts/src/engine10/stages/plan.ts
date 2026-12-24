@@ -20,7 +20,7 @@ import { fastTierModel } from "../../runner/model_downgrades.ts";
 import { routerEnabled } from "../../runner/router/flag.ts";
 import { envOverride } from "../../runner/router/policy.ts";
 import { applyIntent, assumptionLines, understoodAssumptions, attended, confirmedBasis, confirmRequested, type DecisionBasis, decisionLine, defaultIndex, type EvidenceSources, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseList, promiseLineOf, JOB_ASK, NAMES_ASK, READING_ASK, UNDERSTAND_KEY, UNDERSTAND_QUESTION, understandCard, type Understanding, understandOf, workerAsk, workerConfirm, printedCard } from "../../util/intent_card.ts";
-import { createHash } from "node:crypto"; import { ISSUE_CONTEXT_HEAD } from "../fetch_issue.ts"; import { filesAtRef, instructionRef } from "../../e10ext/knowledge_facts.ts"; import { listRepoFiles } from "../repomap.ts"; import { contentSearch, rankRelevant } from "../../util/relevance.ts"; import { isTestSidePath } from "../../util/test_file_text.ts";
+import { createHash } from "node:crypto"; import { splitComments } from "../fetch_issue.ts"; import { filesAtRef, instructionRef } from "../../e10ext/knowledge_facts.ts"; import { listRepoFiles } from "../repomap.ts"; import { contentSearch, rankRelevant } from "../../util/relevance.ts"; import { isTestSidePath } from "../../util/test_file_text.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { behaviorChangeInstruction, readBehaviorChange } from "../../util/mutation_proof.ts";
 
@@ -95,12 +95,6 @@ export interface UnderstandRecord {
 }
 export const UNDERSTAND_TASK_MAX = 200_000; const RULES_CHARS = 3000, FILES_SHOWN = 40;
 const taskSha = (task: string): string => createHash("sha256").update(task).digest("hex");
-/** The task text and the trusted comment section fetch_issue appended (ISSUE_CONTEXT_HEAD), apart; an answer `loki answer` joined after it stays task text. Pure. */
-export function splitComments(task: string): { text: string; comments: string } {
-  const at = task.indexOf(ISSUE_CONTEXT_HEAD); if (at < 0) return { text: task, comments: "" };
-  const rest = task.slice(at), m = /\n\n(?:Clarification answering "|Decide for the person:)/.exec(rest), end = m ? at + m.index : task.length;
-  return { text: `${task.slice(0, at).trimEnd()}${task.slice(end)}`, comments: task.slice(at, end).trim() };
-}
 /** A stored answer keeps its reading of the task (joinUnderstood looks for the quotes again) and what its reading of the code settled: the places, those that are shared, and the checks set aside, so a resumed stage is as strict as the first. */
 const storedAnswer = (v: Answer | null): Answer | null => { const read = answerOf(v), a = read && v?.reading ? { ...read, reading: v.reading } : read, s = v?.already; return a?.already && s && a.already.missing !== "unknown" ? { ...a, already: { ...a.already, ...(s.shared ? { shared: s.shared } : {}), ...(s.unrun ? { unrun: s.unrun } : {}), ...(s.cited ? { cited: s.cited } : {}) } } : a; };
 export function readUnderstand(runDir: string): UnderstandRecord | null {

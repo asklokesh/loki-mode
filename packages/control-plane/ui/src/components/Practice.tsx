@@ -3,13 +3,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { get, HttpError, sendJson } from "../api";
 import { Button, TextField } from "./Controls";
+import { Loading } from "./Status";
 import { DataTable, type Column } from "./Table";
 import { Section } from "./WorkDetail";
 
-/** The fields read here of GET /v1/repo/practice (server/routes/practice.ts). */
+/** The fields read here of GET /v1/repo/practice (server/routes/practice.ts). A Hub of another version may leave one out. */
 interface Row { number: number; title: string; result: "built" | "not_built" | "no_judge" | "blocked"; reason: string; usd: number | null; seconds: number }
 interface Price { usd: [number, number] | null; minutes: [number, number] | null; basis: string }
-export interface PracticeAnswer { summary: { asked: number; running: boolean; rows: Row[] } | null; price: Price; can_start: boolean; why_not: string | null; lines: string[] }
+export interface PracticeAnswer { summary: { asked: number; running: boolean; rows?: Row[] } | null; price?: Price; can_start: boolean; why_not: string | null; lines?: string[] }
 
 const RESULT: Record<Row["result"], string> = { built: "Built", not_built: "Not built", no_judge: "No test to judge by", blocked: "Could not run" };
 const money = (usd: [number, number]): string => `about $${usd[0].toFixed(2)} to $${usd[1].toFixed(2)}`;
@@ -18,15 +19,15 @@ const said = (e: unknown): string => (e instanceof HttpError && e.status === 403
 
 const COLUMNS: Column<Row>[] = [
   { key: "change", label: "Change", cell: (r) => `#${r.number} ${r.title}` },
-  { key: "result", label: "Result", cell: (r) => <span>{RESULT[r.result]}<br /><span className="lk-f2">{r.reason}</span></span> },
-  { key: "cost", label: "Cost", w: 110, num: true, cell: (r) => (r.usd === null ? "not measured" : `$${r.usd.toFixed(2)}`) },
+  { key: "result", label: "Result", cell: (r) => <span>{RESULT[r.result] ?? r.result}<br /><span className="lk-f2">{r.reason}</span></span> },
+  { key: "cost", label: "Cost", w: 110, num: true, cell: (r) => (typeof r.usd === "number" ? `$${r.usd.toFixed(2)}` : "not measured") },
   { key: "time", label: "Time", w: 90, num: true, cell: (r) => took(r.seconds) },
 ];
 
 function priceSentence(p: Price, n: number): string {
   if (!p.usd) return `The price of ${n} is not measured on this repository yet.`;
   const time = p.minutes ? ` and ${Math.round(p.minutes[0])} to ${Math.round(p.minutes[1])} minutes` : "";
-  return `About $${p.usd[0].toFixed(2)} to $${p.usd[1].toFixed(2)}${time} for ${n} past changes. ${p.basis}`;
+  return `About $${p.usd[0].toFixed(2)} to $${p.usd[1].toFixed(2)}${time} for ${n} past changes. ${p.basis ?? ""}`;
 }
 
 export function Practice({ repo }: { repo: string }) {
@@ -52,7 +53,7 @@ export function Practice({ repo }: { repo: string }) {
     setQuote(null);
     if (!open || n === null) return;
     let on = true;
-    get<PracticeAnswer>(`${path}&n=${n}`).then((a) => { if (on) setQuote({ n, price: a.price }); }, (e) => { if (on) setError(said(e)); });
+    get<PracticeAnswer>(`${path}&n=${n}`).then((a) => { if (on && a.price) setQuote({ n, price: a.price }); }, (e) => { if (on) setError(said(e)); });
     return () => { on = false; };
   }, [open, n, path, asks]);
 
@@ -75,9 +76,11 @@ export function Practice({ repo }: { repo: string }) {
   const price = quote && quote.n === n ? quote.price : null;
   return (
     <Section title="Practice on past work">
+      {!answer && !error ? <Loading what="Reading what Loki practised here" rows={1} /> : null}
+      {!answer && error ? <p className="lk-line"><Button onClick={() => { setError(""); void read(); }}>Try again</Button></p> : null}
       {answer && !summary ? <p className="lk-text">Loki has not practised on this repository. It builds past reviewed changes from the issue text alone and counts how many pass the tests those changes added.</p> : null}
-      {answer?.lines.map((l) => <p className="lk-text" key={l}>{l}</p>)}
-      {summary && summary.rows.length ? <DataTable label="Past changes" columns={COLUMNS} rows={summary.rows} rowId={(r) => String(r.number)} wrap /> : null}
+      {answer?.lines?.map((l) => <p className="lk-text" key={l}>{l}</p>)}
+      {summary?.rows?.length ? <DataTable label="Past changes" columns={COLUMNS} rows={summary.rows} rowId={(r) => String(r.number)} wrap /> : null}
       {summary?.running ? (
         <p className="lk-line">
           <Button busy={busy} onClick={() => void press("/v1/repo/practice/stop", { repo }, () => {})}>Stop</Button>

@@ -1,6 +1,7 @@
 // T3 Intent card v1: the plan model states what it thinks the user wants plus the acceptance tests it will hold itself to.
 // The card is parsed from the plan output, never invented: no parseable card means "Intent: NOT STATED by plan".
 import { cleanQuoted, redactSecrets } from "./redact.ts";
+import { splitComments } from "../engine10/fetch_issue.ts";
 import { defaultBudgetsOn } from "../engine10/types.ts";
 import { stderrIsTty } from "./term_width.ts";
 import { numberAsks, numberCardLine } from "./gauge.ts";
@@ -237,7 +238,7 @@ export function namesOf(v: unknown): NamesRead | undefined {
 }
 /** The names answer the run holds: joined onto the intake record by joinUnderstood, never read from a file the building session could write; undefined when there is none. */
 export const runNames = (intake: Record<string, unknown> | undefined): NamesRead | undefined => namesOf(intake?.["line_names"]);
-/** quote: the person's own words for this point, copied from the task. The harness looks for it in the task text (case and spaces folded); a point whose quote is not there is dropped. */
+/** quote: the person's own words for this point, copied from the task. The harness looks for it in the task text (case and spaces folded); a point whose quote is not there, or only in a comment on the issue, is dropped. */
 export interface ReadPoint<T> { value: T; quote: string }
 export interface ReadChoice { sentence: string; options: string[]; preferred: number | null; fallback: boolean; any?: true; quote: string }
 export interface TaskReading { changelog?: ReadPoint<"wanted" | "not_wanted">; every_place?: ReadPoint<boolean>; formatting?: ReadPoint<boolean>; lint?: ReadPoint<boolean>; choices?: ReadChoice[] }
@@ -256,7 +257,8 @@ export function readingOf(v: unknown, task: string): TaskReading | undefined {
   const o = v as Record<string, unknown> | null | undefined;
   if (!o || typeof o !== "object" || Array.isArray(o)) return undefined;
   const obj = (x: unknown): Record<string, unknown> => (x && typeof x === "object" ? (x as Record<string, unknown>) : {}), text = (x: unknown): string => (typeof x === "string" ? oneLine(x, Infinity) : "");
-  const quoted = (p: Record<string, unknown>): string | null => { const q = S(p["quote"]); return quoteIn(task, q) ? q : null; };
+  const own = splitComments(task).text; // a comment never says how the request is meant: every_place lifts a hold (proof_facts.ts strayFunctions)
+  const quoted = (p: Record<string, unknown>): string | null => { const q = S(p["quote"]); return quoteIn(own, q) ? q : null; };
   const out: TaskReading = {}, log = obj(o["changelog"]), logQuote = quoted(log), want = log["value"];
   if (logQuote && (want === "wanted" || want === "not_wanted")) out.changelog = { value: want, quote: logQuote };
   for (const k of ["every_place", "formatting", "lint"] as const) { const p = obj(o[k]), quote = quoted(p), value = p["value"]; if (quote && typeof value === "boolean") out[k] = { value, quote }; }
