@@ -1096,7 +1096,7 @@ _sandbox_egress_hosts() {
 # tests can exercise it with an injected resolver; no network needed.
 _sandbox_egress_proxy_source() {
     cat <<'PYEOF'
-import datetime, ipaddress, json, os, socket, ssl, sys, threading
+import datetime, ipaddress, itertools, json, os, re, socket, ssl, sys, threading, time, urllib.parse
 
 ALLOW = {h.strip().lower() for h in os.environ.get("ALLOW_HOSTS", "").split(",") if h.strip()}
 BLOCKED = [ipaddress.ip_network(c) for c in os.environ.get("BLOCKED_CIDRS", "").split()]
@@ -1110,6 +1110,16 @@ GATEWAY = "/_loki/"
 # would be; the login is put in here, in the request's headers only, so it never enters the session and works for no other host.
 MODEL = json.loads(os.environ.get("LOKI_EGRESS_MODEL") or "{}")
 MODEL_PATH = "/_model"
+# The package gate of a session with a goal: {"npm": [upstream names], "registries": [hosts left out of the list]}. A name in /asks/known (the repository's
+# lock at HEAD) passes. Any other is asked: this proxy writes q-<n>.json into /asks and the process outside the session that started it answers.
+PACKAGES = json.loads(os.environ.get("LOKI_EGRESS_PACKAGES") or "null")
+ASKS = "/asks"
+PACKAGE_NAME = re.compile(r"[@A-Za-z0-9._/-]{1,200}\Z")
+KNOWN = set()
+OPEN = False  # set once, when there is no grant to ask; nothing closes it again
+ASKED = itertools.count()
+NAME_LOCKS = {}
+NAME_LOCKS_GUARD = threading.Lock()
 
 
 class Count:
@@ -1124,9 +1134,9 @@ class Count:
 
 
 def log_req(host, port, method, ok, nbytes, why=None):
-    """One line per request when it closes: host, port, method, outcome and bytes. Never a path, a header or a body."""
+    """One line per request when it closes: host, port, method, outcome and bytes. Never a path, a header or a body; `why` may name a package."""
     row = {"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "host": host, "port": port, "method": method, "ok": ok, "bytes": nbytes}
-    if not ok:
+    if not ok or why:
         row["why"] = why or "refused"
     print("req " + json.dumps(row), flush=True)
 
@@ -1176,12 +1186,91 @@ def gateway_request(method, path):
     full = "/" + "/".join(x for x in (base.strip("/"), rest) if x)
     if "\r" in full or "\n" in full:
         return None
-    head = "%s %s HTTP/1.1\r\nHost: %s\r\nAuthorization: %s\r\nAccept: */*\r\nUser-Agent: loki-egress\r\nConnection: close\r\n\r\n" % (method, full, netloc, up["auth"])
+    auth = "Authorization: %s\r\n" % up["auth"] if up["auth"] else ""
+    head = "%s %s HTTP/1.1\r\nHost: %s\r\n%sAccept: */*\r\nUser-Agent: loki-egress\r\nConnection: close\r\n\r\n" % (method, full, netloc, auth)
     return host, int(port or (443 if scheme == "https" else 80)), scheme == "https", head.encode("latin1")
+
+
+def name_of(rest):
+    """The package a registry path names; "" for the registry's own -/ calls; None for a path that names no package or climbs."""
+    decoded = urllib.parse.unquote(rest.split("?")[0].split("#")[0])
+    parts = decoded.split("/")
+    if "\\" in decoded or "." in parts or ".." in parts:
+        return None
+    if parts[0] == "-":
+        return ""
+    name = "/".join(parts[:2]) if parts[0].startswith("@") else parts[0]
+    return name if PACKAGE_NAME.match(name) else None
+
+
+def read_text(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def decide(method, name):
+    """None when the package may pass, else the sentence the session is told. Refusals are not kept; a pass lasts the session."""
+    global OPEN
+    with NAME_LOCKS_GUARD:
+        lock = NAME_LOCKS.setdefault(name, threading.Lock())
+    with lock:
+        if OPEN or name in KNOWN:
+            return None
+        nobody = "Loki could not ask about the package npm:%s: nothing outside the session answered. It was not installed." % name
+        n = next(ASKED)
+        q = os.path.join(ASKS, "q-%d.json" % n)
+        try:
+            with open(q + ".tmp", "w") as f:
+                json.dump({"manager": "npm", "name": name}, f)
+            os.replace(q + ".tmp", q)
+        except OSError:
+            return nobody
+        beat, since = None, time.monotonic()
+        while True:
+            try:
+                answer = json.loads(read_text(os.path.join(ASKS, "a-%d.json" % n)) or "")
+                break
+            except ValueError:
+                pass
+            now = read_text(os.path.join(ASKS, "alive"))
+            if now and now != beat:
+                beat, since = now, time.monotonic()
+            elif time.monotonic() - since > 30:  # `alive` has not moved for 30 s: whoever answers is gone
+                log_req("registry", 0, method, False, 0, "package npm:%s refused" % name)
+                return nobody
+            time.sleep(0.2)
+        if answer.get("open"):
+            OPEN = True
+            ALLOW.update(PACKAGES.get("registries", []))
+            log_req("registry", 0, method, True, 0, "package npm:%s no grant to ask, registries open" % name)
+            return None
+        if answer.get("pass"):
+            KNOWN.add(name)
+            log_req("registry", 0, method, True, 0, "package npm:%s allowed by %s" % (name, answer.get("grant")))
+            return None
+        log_req("registry", 0, method, False, 0, "package npm:%s refused" % name)
+        return str(answer.get("say") or nobody)
+
+
+def refuse_package(c, say):
+    body = json.dumps({"error": say}).encode()
+    c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
 
 
 def gateway(c, method, path):
     req = gateway_request(method, path)
+    upstream, _, rest = path[len(GATEWAY):].partition("/")
+    if req is not None and PACKAGES and not OPEN and upstream in PACKAGES.get("npm", []):
+        name = name_of(rest)
+        say = "This registry request names no package, so it was refused." if name is None else decide(method, name) if name else None
+        if say is not None:
+            if name is None:
+                log_req("registry", 0, method, False, 0, "registry request names no package")
+            refuse_package(c, say)
+            return
     if req is None:
         print("refused registry request %s" % method, flush=True)
         log_req("registry", 0, method, False, 0, "registry request refused")
@@ -1331,6 +1420,8 @@ def handle(c):
 
 
 def main():
+    if PACKAGES:
+        KNOWN.update((read_text(os.path.join(ASKS, "known")) or "").split())
     s = socket.socket()
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(("0.0.0.0", int(os.environ.get("PROXY_PORT", "3128"))))
@@ -1375,13 +1466,15 @@ _sandbox_egress_container_args() {
 # Echo the docker run argv for the proxy sidecar (test-visible, no side effects).
 _sandbox_egress_proxy_args() {
     local script="$1" hosts="$2"
+    local -a gate=() # the package gate's folder, and the person's own user so the proxy can write into it
+    [[ -n "${LOKI_EGRESS_ASKS:-}" ]] && gate=(--env LOKI_EGRESS_PACKAGES --volume "$LOKI_EGRESS_ASKS:/asks" --user "$(id -u):$(id -g)")
     printf '%s\n' run --detach --name "${CONTAINER_NAME}-egress" ${EGRESS_EXTRA_LABELS[@]+"${EGRESS_EXTRA_LABELS[@]}"} \
         --network=bridge --cap-drop=ALL --security-opt=no-new-privileges:true \
         --read-only --pids-limit=128 --memory=256m \
         --env "ALLOW_HOSTS=$hosts" --env "BLOCKED_CIDRS=$EGRESS_BLOCKED_CIDRS" \
         --env "PROXY_PORT=$EGRESS_PROXY_PORT" --env LOKI_EGRESS_ENDPOINT --env LOKI_EGRESS_UPSTREAMS --env LOKI_EGRESS_MODEL \
         --add-host host.docker.internal:host-gateway \
-        --volume "$script:/egress-proxy.py:ro" \
+        --volume "$script:/egress-proxy.py:ro" ${gate[@]+"${gate[@]}"} \
         --entrypoint python3 "$SANDBOX_IMAGE" /egress-proxy.py
 }
 
@@ -1462,6 +1555,9 @@ _session_egress() {
         return 0
     fi
     export LOKI_EGRESS_ENDPOINT="${LOKI_EGRESS_ENDPOINT:-}" LOKI_EGRESS_UPSTREAMS="${LOKI_EGRESS_UPSTREAMS:-}" LOKI_EGRESS_MODEL="${LOKI_EGRESS_MODEL:-}"
+    export LOKI_EGRESS_PACKAGES="${LOKI_EGRESS_PACKAGES:-}"
+    local asks="${LOKI_EGRESS_ASKS:-}" # the hosts are already without the registries: a folder that cannot be used refuses the session, never opens it
+    [[ -z "$asks" || ( "$asks" == /* && -d "$asks" && ! -L "$asks" && -O "$asks" ) ]] || { log_error "session egress: not a folder for package questions"; return 2; }
     hosts=$(_sandbox_egress_hosts) || return 1
     net=$(_sandbox_egress_up "$hosts") || { _sandbox_egress_down; return 1; }
     _sandbox_egress_container_args "$net"
