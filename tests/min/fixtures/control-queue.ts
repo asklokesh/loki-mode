@@ -262,6 +262,15 @@ await leg("G4 C4 Loki's own wait starts the not-now stretch again: a reset 26 ho
   const r = notNow(26 * 3600 + 120);
   eq([r.body.held, endOf(db).held_cause, endOf(db).not_now_since], [undefined, null, at(26 * 3600 + 120).toISOString()], "not held, a new stretch");
 });
+// plant: start the stretch again after any passed not_before
+await leg("G4b C4 the short pause between two tries does not start the stretch again: a provider that stays away for 24 hours holds the item", () => {
+  const db = store(); add(db, "acme/api#1");
+  for (let s = 10; s <= 25 * 3600 && endOf(db).held_cause === null; s += 1860) {
+    const l = Q.lease(db, { owner: "w" }, { now: at(s - 1), limits: LIM });
+    Q.release(db, l.body.item.id, { lease_token: l.body.lease_token, ending: "not_now", not_before: at(s + 1800).toISOString() }, { now: at(s), limits: LIM });
+  }
+  eq(endOf(db).held_cause, "not_now_24h", "held");
+});
 await leg("G5 C3 the comparison with the last checkpoint is gone", () => {
   ok(!readFileSync(join(CP, "server/routes/queue.ts"), "utf8").includes("b.checkpoint !== r.last_checkpoint"), "one rule for progress");
 });

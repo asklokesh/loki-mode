@@ -6470,6 +6470,13 @@ for (const mode of ["grow", "flat"]) {
   const end = await m.runMachine({ ...ctx, repoDir: LR, runDir: LD, runId: `e10-loop-${mode}`, branch: "loki/loop", baseSha: git(LR, "rev-parse", "HEAD"), outputs: () => ({}), deep: false, capS: Infinity, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now() } } as never, { load: async (x: string) => (loop[x] ?? null) as never, flow: ["implement", "verify", "commit", "seal"] as never, startedAtMs: Date.now() });
   console.log("LOOP", mode, end.stopped, fixes > 0 && fixes <= noProgressRounds() + 2);
 }
+// a person cancels while the run waits for provider credit
+const { writeRunControl } = await import(`${S}/util/run_control.ts`), QD = join(D, "quotacancel"), told: string[] = []; mkdirSync(QD, { recursive: true });
+let paid = 0;
+const spent = { run: async () => { paid++; writeRunControl(QD, "cancel"); return { exit: 1, markers: {}, durationS: 0, stderrTail: "Your credit balance is too low" }; } };
+const waits = { ...st("implement", async () => null), run: async (c: { sessions: { run: (x: unknown) => Promise<unknown> } }) => { await c.sessions.run({ stage: "implement", iterationId: "i1", brief: "b", limitS: 60, repoDir: R }); return { status: "failed", data: {}, reason: "session" }; } };
+const gone = await m.runMachine({ ...ctx, repoDir: R, runDir: QD, deep: false, capS: Infinity, emit: (t: string) => { told.push(t); }, outputs: () => ({}), sessions: spent, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now(), sleep: async () => {} } } as never, { load: async (x: string) => (x === "implement" ? waits : null) as never, flow: ["implement"] as never, startedAtMs: Date.now() });
+console.log("QUOTACANCEL", gone.stopped, paid, told.filter((t) => t === "cancel_effective").length);
 process.exit(0);
 TS
 HU="$(cd "$ROOT/loki-ts" && HU_SRC="$ROOT/loki-ts/src" HU_DIR="$T/hookunit" bun "$T/hookunit.ts" 2>&1)"
@@ -6478,6 +6485,8 @@ has "commit hook H8: a part whose worktree is removed leaves its refused work un
 # plant: drop "&& !same" in machine.ts fixRoundMoved (grow runs until the stand-in gives up)
 has "C9 a fix loop that repeats one failure ends as stalled, also when every round adds a passing check" "$HU" "LOOP grow stalled true"
 has "C9 the same with no added check" "$HU" "LOOP flat stalled true"
+# plant: drop the CANCELLED_STOP lines in machine.ts (the end reads fatal:quota_exhausted, which a runner takes for spent credit)
+has "C8 a cancel while waiting for provider credit ends the run as cancelled, after one session" "$HU" "QUOTACANCEL cancelled by request 1 1"
 has "blind tests: a run stopped inside a fix round has them back in the tree before its next check" "$HU" "BACK blind"
 # CUT 3 since 13.21.0: the cut verify after the rewrite, then the one full pass on the final commit, which is cut too
 has "commit hook H9: when the verify after the hook's rewrite does not end, the label says so" "$HU" 'CUT 3 ["the files changed around the commit (the repository'"'"'s commit hook) and Loki did not finish checking them again"]'

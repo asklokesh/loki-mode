@@ -103,6 +103,7 @@ export function carriedToFullPass(last: Obj | undefined, now: Obj): Obj {
  *  file every time), so it counts as progress only when the failure changed (`same` false). */
 export const checksRan = (d: Obj | undefined): number => (Array.isArray(d?.checks) ? (d!.checks as Obj[]) : []).filter((c) => c?.result !== "not_run").length;
 export const fixRoundMoved = (newNow: number, ranNow: number, fewestNew: number, mostRan: number, same = false): boolean => newNow < fewestNew || (ranNow > mostRan && !same);
+const CANCELLED_STOP = "cancelled by request";
 export const suiteOnlyStop = (round: number, onlySuiteRed: boolean, suiteNow: number, suitePrev: number): boolean => round > 1 && onlySuiteRed && suiteNow >= suitePrev;
 export const onlyFullSuiteRed = (d: Obj | undefined): boolean => Array.isArray(d?.failures_grouped) && d.failures_grouped.length > 0 && (d.failures_grouped as { signature?: unknown; sample?: unknown }[]).every((g) => String(g.signature ?? "").startsWith("full suite") || environmentShaped([{ signature: String(g.signature ?? ""), sample: String(g.sample ?? "") }]));
 /** LOKI_E10_SUITE_FIX_SKIP (default on; =0/off/false opts out): no fix round at all when every blocking group is a full-suite or startup failure (onlyFullSuiteRed),
@@ -242,6 +243,10 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const waitKind = (x: Awaited<SessionRun>): string | null => { const k = sessionKind(x); return k !== "usage_limit" && k !== "auth" && k !== "quota_exhausted" && awayOf(x) ? "provider_away" : k; }; // NET-WAIT: only the wait reads this; every other reader keeps sessionKind
     const r = await rerunOnQuota(() => call(imp), waitKind, ctx.clock, imp.signal, Number.isFinite(capAtMs) ? capAtMs : ctx.clock.now() + hangSilenceS() * 1000, () => ctx.overCap?.() === true || readRunControl(ctx.runDir) === "cancel", userCapped() ? undefined : usageWait(imp, call)); // FC-21 (c): the time note goes after the byte-stable prefix and body; FC-21b A2: a resumed session gets only the budget left, and the note sits BEFORE the closing FINISH_LINE
     const k = r.exit === 0 ? null : sessionKind(r as { exit: number; stderrTail?: string }); // P12-09: quota waits and reruns inside rerunOnQuota; it is fatal only if no cap ended the wait
+    if (k === "quota_exhausted" && fatal === null && readRunControl(ctx.runDir) === "cancel") { // a person ended the wait: the run ends as their cancel, never as spent credit
+      fatal = CANCELLED_STOP;
+      void runControlBoundary(ctx.runDir, (t, d) => ctx.emit(t as EventType, null, d ?? {}));
+    }
     if (k === "auth" || (k === "quota_exhausted" && !capReached())) fatal ??= `fatal:${k}`; if (ctx.overCap?.() || (k === "quota_exhausted" && capReached())) capCtl.abort(); // D60-5: dollar cap reached, stop the running stage too
     const lim = k === "usage_limit" ? usageLimitOf(r as { exit: number | null; killed?: boolean; stderrTail?: string }) : null;
     if (lim && !limited) { limited = { stage: o.stage, ...lim }; limitCtl.abort(); } // USAGE-LIMIT: not a failure of the stage; the run stops here
@@ -722,7 +727,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (wallJob && (jumped || capReached())) abortWall();
       const isTail = todo.every((n) => TAIL.includes(n));
       if (jumped && !isTail) continue;
-      if (!isTail && !jumped && await runControlBoundary(ctx.runDir, (t, d) => ctx.emit(t as EventType, null, d ?? {}))) { jumped = true; stopped = "cancelled by request"; continue; } // P12-10: pause/cancel read at stage boundaries only
+      if (!isTail && !jumped && await runControlBoundary(ctx.runDir, (t, d) => ctx.emit(t as EventType, null, d ?? {}))) { jumped = true; stopped = CANCELLED_STOP; continue; } // P12-10: pause/cancel read at stage boundaries only
       await hostsNow(); // before each stage, tail stages too: what a person allows or takes back holds from here
       if (!isTail && capReached()) markCap(todo[0] as StageName);
       if (capHit && !isTail) { jumped = true; continue; }
