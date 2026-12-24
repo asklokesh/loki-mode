@@ -18,7 +18,7 @@ import { acceptanceLines, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptan
 import { cardPathEnv, neededOrUnread } from "../util/stack_tools.ts";
 import { maskCaptured, maskForModel, maskOutbound, redactSecrets } from "../util/redact.ts";
 import { issueRunBrief } from "./types.ts";
-import { GAUGE_MIN_RUNS, type Gauge, gaugeLine, gaugeRuns, gaugeVerdict, inUnit, type NumberAsk, numberAsks, sideOf } from "../util/gauge.ts";
+import { GAUGE_MIN_RUNS, type Gauge, gaugeLine, gaugeRuns, gaugeVerdict, type GaugeSide, inUnit, type NumberAsk, numberAsks, sideOf } from "../util/gauge.ts";
 import { declaredPackages, isDependencyManifest, LOCKFILE_RE, repositoryPackages } from "../util/lock_ecosystems.ts";
 import { changedSymbols, checkKey as checkRecordKey, type CheckRecord, classifyCheck, CODE_FILE_EXT, DOC_FILE, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
 import { errorsById, failedCount } from "./failures.ts";
@@ -312,7 +312,7 @@ loki_measure() {
   local -x ${Object.entries(PLAIN_OUT).map(([k, v]) => `${k}=${v}`).join(" ")}
   local TIMEFORMAT=%3R
   what="\${what//|//}"; what="$(printf '%s' "$what" | tr '\\n' ' ')"; unit="\${unit//|//}"
-  cmdline="$(printf '%s ' "$@" | tr '\\n' ' ' | cut -c1-200)"; cmdline="\${cmdline//|/%7C}"
+  cmdline="\${timed:+time -- }$(printf '%s ' "$@" | tr '\\n' ' ' | cut -c1-200)"; cmdline="\${cmdline//|/%7C}"
   if [ -n "\${LOKI_PROOF_LOG:-}" ]; then printf 'LOKI-PROOF %s MEASURE-CMD %s | %s | %s\\n' "$tk" "$n" "$what" "$cmdline" >> "$LOKI_PROOF_LOG" 2>/dev/null; fi
   while [ "$i" -lt "$runs" ]; do
     i=$((i + 1)); val=""
@@ -1056,13 +1056,13 @@ function keepBase(runDir: string, key: string, baseSha: string, got: Awaited<Ret
   return { seconds: r.seconds, checks, measures };
 }
 /** One Gauge per number an acceptance line asks for: the values of Loki's own run on the change (`head`) and, when the head measured one, of the same script on the
- *  base commit, whatever LOKI_E10_PROOF_BASE says. No line with a number: [] and nothing runs. Sets head.gauges and keeps them with the head's record. Never throws. */
+ *  base commit, whatever LOKI_E10_PROOF_BASE says. A step numbered 0 (a number the repo card remembers) gives a Gauge with n 0: no line, no label, only the comparison.
+ *  No line with a number and no such step: [] and nothing runs. Sets head.gauges and keeps them with the head's record. Never throws. */
 export async function gaugeProof(repoDir: string, runDir: string, baseSha: string | undefined, head: ProofRerun | null, asks: readonly string[], signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env): Promise<Gauge[]> {
-  const wanted = numberAsks(asks);
-  if (!wanted.length) return [];
-  const after = head && !head.refused ? head.measures ?? [] : [];
+  const wanted = numberAsks(asks), after = head && !head.refused ? head.measures ?? [] : [];
+  if (!wanted.length && !after.some((m) => m.n === 0)) return [];
   let before: Measure[] = [];
-  if (head && baseSha && wanted.some((a) => after.some((m) => m.n === a.n))) {
+  if (head && baseSha && after.some((m) => m.n === 0 || wanted.some((a) => a.n === m.n))) {
     try {
       const text = readFileSync(withheldFile(runDir, PROOF_SCRIPT), "utf8"), key = baseKey(baseSha, text, runDir);
       type Kept = { v?: number; key?: string; runs?: number; measures?: Measure[] };
@@ -1077,9 +1077,16 @@ export async function gaugeProof(repoDir: string, runDir: string, baseSha: strin
     const b = before.find((x) => x.n === asked.n && x.name === m.name && x.unit === m.unit), side = sideOf(m.values), v = gaugeVerdict(asked, side, m.unit);
     return { n: asked.n, name: m.name, unit: m.unit, command: m.command, asked, before: b ? sideOf(b.values) : null, after: side, verdict: v.verdict, missing: side ? v.missing : `only ${m.values.length} of ${gaugeRuns(env)} runs gave a value, ${GAUGE_MIN_RUNS} are needed` };
   });
+  const same = (x: Measure, y: Measure): boolean => x.n === y.n && x.name === y.name && x.unit === y.unit;
+  for (const m of [...after, ...before.filter((b) => !after.some((a) => same(a, b)))]) {
+    if (m.n !== 0 || gauges.some((g) => g.name === m.name)) continue; // a number a line asks for is already there
+    const values = (from: Measure[]): GaugeSide | null => sideOf(from.find((x) => same(x, m))?.values ?? []);
+    const asked: NumberAsk = { n: 0, sense: "at_most", strict: false, value: 0, unit: m.unit, words: "", what: m.name };
+    gauges.push({ n: 0, name: m.name, unit: m.unit, command: m.command, asked, before: values(before), after: values(after), verdict: "not_measured", missing: "no line asks for it" });
+  }
   if (head) {
     head.gauges = gauges;
-    try { const file = withheldFile(runDir, RERUN_CACHE), c = JSON.parse(readFileSync(file, "utf8")) as { result?: ProofRerun }; if (c.result) { c.result.gauges = gauges; writeFileSync(file, JSON.stringify(c), { mode: 0o600 }); } } catch { /* no kept record */ }
+    try { const file = withheldFile(runDir, RERUN_CACHE), c = JSON.parse(readFileSync(file, "utf8")) as { result?: ProofRerun }, id = (x: ProofRerun): string => JSON.stringify([x.seconds, x.measures ?? []]); if (c.result && id(c.result) === id(head) /* a run that was cut is not the kept one */) { c.result.gauges = gauges; writeFileSync(file, JSON.stringify(c), { mode: 0o600 }); } } catch { /* no kept record */ }
   }
   return gauges;
 }

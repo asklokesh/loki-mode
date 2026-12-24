@@ -855,6 +855,9 @@ export interface ResultLines {
   label: string; sig?: "checked" | "not_checked"; done: string; left: string; who: Who; next: string; command: string | null;
   left_items: { id: string; what: string; question: string | null; raw: string }[]; left_raw: string | null; left_count: number; can_rerun: boolean;
   ended: "finished" | "stopped" | "not_started" | "unfinished";
+  /** one row per number the work was asked to reach, from the run's record; empty when it named none */
+  numbers?: { asked: string; before: string; after: string; verdict: "met" | "within_spread" | "not_met" | "not_measured"; said: string }[];
+  numbers_worse?: string[];
 }
 export interface AppRef { name: string; folder: string }
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string; record?: "edited" | "unsigned"; places?: string[] }

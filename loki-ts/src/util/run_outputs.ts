@@ -104,12 +104,13 @@ export function sealAccuracyBlock(changed: readonly string[], checks: readonly {
   return line === null ? {} : { seal_accuracy: line };
 }
 
-/** GAUGE: the receipt fields for the measured numbers. {} when there are none. Names, commands and reasons come from the session's script, so every string is masked. */
+/** GAUGE: the receipt fields for the measured numbers. {} when there are none. A remembered number no line asks for (n 0) has no entry, only its sentence when it got worse. Names, commands and reasons come from the session's script, so every string is masked. */
 export function gaugesBlock(gauges: readonly Gauge[], asks: readonly string[], worse: readonly string[], mask: (s: string) => string): Pick<Receipt, "gauges" | "gauges_worse"> {
   const side = (s: GaugeSide | null) => (s && Number.isFinite(s.mid) && Number.isFinite(s.spread) ? { mid: s.mid, spread: s.spread, runs: s.values.length } : null);
   const clean = (s: string): string => mask(s).replace(/[\x00-\x1f\x7f]+/g, " ");
   const entry = (g: Gauge) => ({ n: g.n, line: clean(asks[g.n - 1] ?? ""), name: clean(g.name), command: clean(g.command), unit: clean(g.unit), asked: clean(g.asked.words), before: side(g.before), after: side(g.after), verdict: g.verdict, said: clean(gaugeLine(g)) });
-  return { ...(gauges.length ? { gauges: gauges.map(entry) } : {}), ...(worse.length ? { gauges_worse: worse.map(clean) } : {}) };
+  const asked = gauges.filter((g) => g.n >= 1);
+  return { ...(asked.length ? { gauges: asked.map(entry) } : {}), ...(worse.length ? { gauges_worse: worse.map(clean) } : {}) };
 }
 /** The one reader of those fields for every display: stored sentences only, nothing recomputed. */
 export function receiptNumbers(r: unknown): { said: string[]; worse: string[] } {

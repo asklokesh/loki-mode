@@ -3,7 +3,7 @@
 import { join } from "node:path";
 import type { Gauge, NumberAsk } from "../../../loki-ts/src/util/gauge.ts";
 
-const [, , ROOT] = process.argv;
+const [, , ROOT, TMP] = process.argv;
 const src = (p: string) => import(join(ROOT!, "loki-ts/src", p));
 const g: typeof import("../../../loki-ts/src/util/gauge.ts") = await src("util/gauge.ts");
 const card = await src("util/intent_card.ts");
@@ -51,4 +51,24 @@ expect("gauge: runs are 3 or more, else 5", JSON.stringify(runs) === "[5,7,5,5,5
 expect("gauge: worse means beyond the larger spread", g.worseThan("at_most", side(400, 20), side(450, 30)) && !g.worseThan("at_most", side(400, 20), side(425, 30)) && g.worseThan("at_least", side(450, 20), side(400, 30)) && !g.worseThan("at_least", side(425, 20), side(400, 30)), "worseThan");
 const hostile: string[] = card.understandCard(understood([["stated", "page \x1b[31m loads under 2 s"]]));
 expect("gauge: a card line carries no control character", hostile.some((l) => l.startsWith("Number:")) && !hostile.some((l) => l.startsWith("Number:") && l.includes("\x1b")), hostile);
+
+// The receipt (run_outputs.ts gaugesBlock, receiptNumbers; seal.ts renderReceiptMd).
+const ro = await src("util/run_outputs.ts"), seal = await src("engine10/stages/seal.ts"), same = (s: string): string => s;
+const LINE = "answers in under 500 ms", measured = (over: Partial<Gauge> = {}): Gauge => ({ n: 1, name: "answer time", unit: "ms", command: "bench.sh", asked: one(LINE), before: side(640, 20), after: side(410, 35), verdict: "met", missing: "", ...over });
+const md = (over: Record<string, unknown>): string => seal.renderReceiptMd({ run_id: "r", base_sha: "b", head_sha: "h", receipt_sha256: "s", verdict: "VERIFIED", provider: "p", model: "m", cost: { usd: 0, measured_sessions: 0, total_sessions: 0, partial_usd: 0 }, time: { wall_s: 1 }, checks: [], evidence: [], not_proven: [], verification: {}, ...over });
+const withNumber = md(ro.gaugesBlock([measured()], [LINE], [], same));
+// Plant: renderReceiptMd without its Numbers section.
+expect("gauge: the receipt page has one line per number", withNumber.includes("### Numbers\n- asked under 500 ms | before 640 ms | after 410 ms, moves by 35 ms by itself | met"), withNumber.slice(-400));
+expect("gauge: a receipt without a number has no section and no field", !md({}).includes("### Numbers") && JSON.stringify(ro.gaugesBlock([], [LINE], [], same)) === "{}", md({}).slice(-300));
+const gone = ro.gaugesBlock([measured({ after: null, verdict: "not_measured", missing: "x" })], [LINE], [], same).gauges[0];
+expect("gauge: a missing side is null, never 0", gone.after === null && gone.said.includes("after not measured"), gone);
+// Plant: gaugesBlock without the filter on n; a remembered number then reads as a line of the task.
+const zero = ro.gaugesBlock([measured({ n: 0 })], [LINE], ["answer time got worse"], same);
+expect("gauge: a remembered number has no line of its own, only its sentence", zero.gauges === undefined && zero.gauges_worse.length === 1, zero);
+const dirty = ro.gaugesBlock([measured({ name: "a\nSECRET" })], [LINE], [], (s: string) => s.replace("SECRET", "***")).gauges[0];
+expect("gauge: a name goes out masked and on one line", dirty.name === "a ***", dirty);
+// Plant: gaugeProof without its loop over the steps numbered 0.
+const pr = await src("engine10/proof_rerun.ts"), head = { exit: 0, seconds: 1, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: {}, measures: [{ n: 0, name: "start time", unit: "ms", command: "time -- app --version", values: [40, 41, 42] }] };
+const kept: Gauge[] = await pr.gaugeProof(join(TMP!, "gauge-none"), join(TMP!, "gauge-none"), undefined, head, ["the page has a title"]);
+expect("gauge: a step numbered 0 is measured though no line asks for it", kept.length === 1 && kept[0]!.n === 0 && kept[0]!.after?.mid === 41 && kept[0]!.verdict === "not_measured", kept);
 console.log("GAUGE-DONE");

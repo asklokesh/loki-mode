@@ -469,7 +469,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A change that was rolled back with no revert commit proposes no case.
 - The form says which tests were unsteady in the newest measurement, not how often over time.
 - A host that Loki refused in a run can still be allowed only with `LOKI_SANDBOX_ALLOW_HOSTS`.
-- A goal that names a number is not yet a measured line.
 
 ## v13.50.0 - A long wait no longer makes a session pay for its whole context again and again
 

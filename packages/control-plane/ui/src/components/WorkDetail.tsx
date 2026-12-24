@@ -469,7 +469,11 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
         <p>{waits ? work?.queue?.why : halted ? (doing === "HELD" ? "It is held for you. No process works on it now." : "It waits in the queue. No process works on it now.") : paused ? "Loki paused this run." : `${now.sentence}${typeof r.elapsed_s === "number" ? ` ${duration(r.elapsed_s)} so far.` : ""}`}</p>
         {halted || paused ? null : <StageLine steps={steps} onSelect={() => undefined} attempt={work && work.attempts > 1 ? { n: work.runs.findIndex((a) => a.run_id === r.run_id) < 0 ? work.attempts : work.attempts - work.runs.findIndex((a) => a.run_id === r.run_id), of: work.attempts, items: work.runs.filter((a) => a.run_id !== r.run_id).slice(0, 8).map((a) => ({ label: `${ago(a.started_at)}, ${workLabelWord(a.label)}`, href: href.run(a.source_id, a.run_id) })) } : undefined} />}
       </>
-    : lines ? <p>{resultSay(lines)}</p>
+    : lines ? <>
+        <p>{resultSay(lines)}</p>
+        {(lines.numbers ?? []).map((n, i) => <p key={`number-${i}`}>{n.said}</p>)}
+        {(lines.numbers_worse ?? []).map((s, i) => <p key={`worse-${i}`}>{s}</p>)}
+      </>
     : resultKnown ? <p>This Hub did not send the result for this run. What it recorded is under Record.</p> : <Loading what="Reading the result" rows={2} />;
   const sentenceCount = acc.length ? `${acc.length} promise${acc.length === 1 ? "" : "s"}: ${proven} proven${acc.length - proven ? `, ${acc.length - proven} open` : ""}.` : null;
   const todo = (

@@ -2023,6 +2023,18 @@ await leg("three files with the same question are one line of the Hub's list wit
   t.close();
 });
 
+// Plant: numbersOf showing a missing side as 0, or taking a verdict the engine does not have.
+await leg("the measured numbers of a result come from its receipt, and one that was not measured says so", async () => {
+  const { numbersOf } = await import(join(CP, "server/result_lines.ts")), empty = { numbers: [], numbers_worse: [] };
+  eq([numbersOf(null), numbersOf({}), numbersOf({ gauges: "x" })], [empty, empty, empty], "no numbers");
+  const met = { unit: "ms", asked: "under 500 ms", before: null, after: { mid: 410, spread: 35, runs: 5 }, verdict: "met", said: "asked under 500 ms | met" }, row = (over: Record<string, unknown>) => numbersOf({ gauges: [{ ...met, ...over }] }).numbers[0]!;
+  eq([row({}).before, row({}).after, row({}).verdict], ["not measured", "410 ms", "met"], "a missing side is said");
+  eq([row({ after: null }).verdict, row({ after: null }).said], ["not_measured", "not measured: the record holds no value after the change"], "no value after the change is never met");
+  eq([row({ verdict: "great" }).verdict, row({ after: { mid: "410" } }).after], ["not_measured", "not measured"], "a record that is not one");
+  ok(!/[\u0000-\u001f]/.test(row({ said: "a\nb\u001b[31m" }).said), "one line with no control character");
+  eq(numbersOf({ gauges_worse: ["p95 got worse with this change", 7, ""] }).numbers_worse, ["p95 got worse with this change"], "sentences only");
+});
+
 await leg("patch 13.23.1: one reading of the proof word, a step that took something back is no green tick, and allowing a kind says what it allows and how to take it back", async () => {
   const ui = join(ROOT, "packages/control-plane/ui/src/components");
   const { proofWord } = await import(join(ui, "Status.tsx")), { stepMark } = await import(join(ui, "WorkDetail.tsx")), { allowSay } = await import(join(ui, "Learning.tsx"));
