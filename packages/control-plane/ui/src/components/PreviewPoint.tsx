@@ -1,48 +1,177 @@
-// The preview of a piece of work and the changes pointed at in it. New file: no screen part showed input from a preview.
-// Built from the shared parts only (Status, Controls). Buttons follow the server's `can`.
+// "See it" on a piece of work: what changed (pictures and answers), the change opened running, and what should change. New file: no screen part showed input from a preview.
+// Built from the shared parts only (Status, Controls). Buttons follow the server's `can`. Routes, requests, bodies and remarks are text from outside and are drawn as text.
 import { byName } from "../lib/wide";
 import { useCallback, useEffect, useState } from "react";
-import { dropChange, getPreview, makeChange, type PreviewAnswer } from "../lib/preview";
-import { Button, CopyButton } from "./Controls";
-import { Empty, Loading, Note, Time, Unread } from "./Status";
+import { dropChange, getPreview, getSeen, makeChange, openRunning, pictureOf, remark, seeWords, stopRunning, type PreviewAnswer, type Reply, type Seen } from "../lib/preview";
+import { Button, CopyButton, Fold, TextArea, vars } from "./Controls";
+import { Loading, Note, Time, Unread } from "./Status";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const STATE: Record<string, string> = { said: "Waiting for a yes", started: "Started", dropped: "Dropped" };
+// Side by side where both fit, under each other where they do not (a phone). No picture is wider than its column.
+const PAIR = vars({ alignItems: "flex-start" });
+const SIDE = vars({ flex: "1 1 min(280px, 100%)", minWidth: 0 });
+
+function Shot({ source, run, route, side, name }: { source: string; run: string; route: string; side: "Before" | "After"; name: string | null | undefined }) {
+  const [url, setUrl] = useState<string | null>(null), [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    let gone = false, made: string | null = null;
+    setUrl(null);
+    setErr(null);
+    if (name) {
+      pictureOf(source, run, name).then((u) => {
+        if (gone) {
+          URL.revokeObjectURL(u);
+          return;
+        }
+        made = u;
+        setUrl(u);
+      }, (e) => { if (!gone) setErr(why(e)); });
+    }
+    return () => {
+      gone = true;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [source, run, name]);
+  return (
+    <div style={SIDE}>
+      <p className="lk-f2 lk-sm">{side}</p>
+      {!name ? <p className="lk-f3 lk-sm">No picture.</p>
+        : err ? <p className="lk-f3 lk-sm lk-long">This picture could not be read. {err}</p>
+        : url ? <img src={url} alt={`${side}: ${route}`} style={{ width: "100%", height: "auto" }} />
+        : <Loading what="Reading the picture" rows={1} />}
+    </div>
+  );
+}
+
+const replyText = (r: Reply): string => `${r.status ?? "no status"}\n${typeof r.body === "string" ? r.body : JSON.stringify(r.body ?? null, null, 2)}`;
+function Answer({ side, reply }: { side: "Before" | "After"; reply: Reply | null | undefined }) {
+  return (
+    <div style={SIDE}>
+      <p className="lk-f2 lk-sm">{side}</p>
+      {reply ? <pre className="lk-code lk-pad lk-mono" tabIndex={0}>{replyText(reply)}</pre> : <p className="lk-f3 lk-sm">No answer.</p>}
+    </div>
+  );
+}
+
+function Remark({ workId, route, done }: { workId: string; route: string; done: (say: string) => void }) {
+  const [text, setText] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
+  const keep = () => {
+    setBusy(true);
+    setErr(null);
+    void remark(workId, route, text.trim()).then(() => {
+      setText("");
+      done("Kept. It becomes work only after a yes.");
+    }, (e) => setErr(why(e))).finally(() => setBusy(false));
+  };
+  return (
+    <div className="lk-block">
+      <TextArea label="What should change here?" value={text} error={err ?? undefined} onChange={(e) => setText(e.target.value)} />
+      <Button small busy={busy} disabled={!text.trim()} onClick={keep}>Keep this remark</Button>
+    </div>
+  );
+}
+
+function Changes({ workId, source, run, seen, canRemark, done }: { workId: string; source: string; run: string; seen: Seen; canRemark: boolean; done: (say: string) => void }) {
+  const [more, setMore] = useState(false);
+  const answers = seen.answers ?? [];
+  const same = answers.filter((a) => !a.changed);
+  const one = (a: (typeof answers)[number], i: number) => (
+    <div key={`${a.request}-${i}`} className="lk-block">
+      <p className="lk-name lk-long">{a.request}</p>
+      <div className="lk-facts" style={PAIR}>
+        <Answer side="Before" reply={a.before} />
+        <Answer side="After" reply={a.after} />
+      </div>
+      {canRemark ? <Remark workId={workId} route={a.request} done={done} /> : null}
+    </div>
+  );
+  return (
+    <>
+      {(seen.pictures ?? []).map((p) => (
+        <div key={p.route} className="lk-block">
+          <p className="lk-name lk-long">{p.route}</p>
+          <div className="lk-facts" style={PAIR}>
+            <Shot source={source} run={run} route={p.route} side="Before" name={p.before} />
+            <Shot source={source} run={run} route={p.route} side="After" name={p.after} />
+          </div>
+          {canRemark ? <Remark workId={workId} route={p.route} done={done} /> : null}
+        </div>
+      ))}
+      {answers.filter((a) => a.changed).map(one)}
+      {same.length > 0 ? <Fold label="Answers that did not change" count={same.length} open={more} onToggle={() => setMore(!more)} /> : null}
+      {more ? same.map(one) : null}
+      {(seen.left ?? []).map((line) => <p key={line} className="lk-f3 lk-sm lk-long">{line}</p>)}
+    </>
+  );
+}
 
 export function PreviewPoint({ workId }: { workId: string }) {
   const [data, setData] = useState<PreviewAnswer | null>(null), [err, setErr] = useState<string | null>(null), [said, setSaid] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const [seen, setSeen] = useState<Seen | null>(null), [seenErr, setSeenErr] = useState<string | null>(null);
   const load = useCallback(() => {
     setErr(null);
     getPreview(workId).then(setData, (e) => setErr(why(e)));
   }, [workId]);
   useEffect(load, [load]);
-  const decide = (p: Promise<{ say: string }>) => {
+  const source = data?.of?.source, run = data?.of?.run;
+  const loadSeen = useCallback(() => {
+    setSeen(null);
+    setSeenErr(null);
+    if (source && run) getSeen(source, run).then(setSeen, (e) => setSeenErr(why(e)));
+  }, [source, run]);
+  useEffect(loadSeen, [loadSeen]);
+  // While the app starts, the answer is asked again until the Hub says it runs or why it did not.
+  useEffect(() => {
+    if (!data?.starting || data.running) return;
+    const t = setTimeout(load, 3000);
+    return () => clearTimeout(t);
+  }, [data, load]);
+  const act = (p: Promise<{ say?: string }>) => {
     setBusy(true);
-    void p.then((a) => setSaid(a.say), (e) => setSaid(why(e))).finally(() => {
+    setSaid(null);
+    void p.then((a) => setSaid(a.say ?? null), (e) => setSaid(why(e))).finally(() => {
       setBusy(false);
       load();
     });
   };
+  const kept = (say: string) => {
+    setSaid(say);
+    load();
+  };
   if (err) return <Unread what="The preview could not be read." details={err} retry={load} />;
   if (!data) return <Loading what="Reading the preview" />;
+  const words = seeWords(data, seen);
+  if (words.only) return <section className="lk-sect"><h2>See it</h2><p>{words.only}</p></section>;
+  const running = data.running;
   return (
     <section className="lk-sect">
-      <h2>Preview</h2>
-      <p>{data.say}</p>
+      <h2>See it</h2>
+      {!data.of ? <p>{data.say}</p>
+        : seenErr ? <Unread what="What there is to see could not be read." details={seenErr} retry={loadSeen} />
+        : seen ? <p>{seen.say}</p>
+        : <Loading what="Reading what there is to see" />}
+      {source && run && seen ? <Changes workId={workId} source={source} run={run} seen={seen} canRemark={!!data.can.remark} done={kept} /> : null}
+      {words.note ? <p className="lk-f3 lk-sm">{words.note}</p> : null}
       {said ? <Note tone="ok">{said}</Note> : null}
-      {data.previews.length === 0 && data.points.length === 0
-        ? <Empty small title="No preview of this work">To start one on the Hub's machine, run: loki control preview up &lt;dir&gt; --work {workId}</Empty>
-        : null}
-      {data.previews.filter((p) => p.state === "up").map((p) => (
-        <p key={p.id} className="lk-long"><a href={p.address} target="_blank" rel="noreferrer">{p.address}</a>, started by {byName(p.by)}, <Time at={p.at} /> <CopyButton text={p.address} label="Copy the address" small iconOnly /></p>
-      ))}
+      {running ? (
+        <div className="lk-block">
+          <p className="lk-long">{/^https?:\/\//i.test(running.address) ? <a href={running.address} target="_blank" rel="noreferrer">{running.address}</a> : running.address}, started by {byName(running.by)}, <Time at={running.at} /></p>
+          <CopyButton text={running.address} label="Copy the address" small />
+          <p>It runs on the Hub's computer. Open the address on that computer.</p>
+          <p className="lk-long">It has its own new database and no key of yours. Loki does not cut its network.{running.data ? ` ${running.data}` : ""}</p>
+          {words.stop ? <Button small busy={busy} onClick={() => act(stopRunning(running.id))}>Stop it</Button> : null}
+        </div>
+      ) : null}
+      {words.lines.map((line) => <p key={line} className="lk-long">{line}</p>)}
+      {words.open ? <div className="lk-block"><Button small kind="main" busy={busy} onClick={() => act(openRunning(workId))}>Open it running</Button></div> : null}
       {data.points.map((p) => (
-        <div key={p.id}>
+        <div key={p.id} className="lk-block">
           <p>{STATE[p.state] ?? p.state}. Said by {byName(p.by)}, <Time at={p.at} />{p.repo ? `, for ${p.repo}` : ""}</p>
-          <pre>{p.shown}</pre>
+          <pre className="lk-code lk-pad lk-mono">{p.shown}</pre>
           {p.expected ? <p className="lk-f3 lk-sm">{p.expected.text}</p> : null}
           {p.state === "said" && data.can.decide
-            ? <span><Button small kind="main" busy={busy} onClick={() => decide(makeChange(p.id, p.seen))}>Make this change</Button> <Button small disabled={busy} onClick={() => decide(dropChange(p.id))}>Drop</Button></span>
+            ? <div className="lk-facts"><Button small kind="main" busy={busy} onClick={() => act(makeChange(p.id, p.seen))}>Make this change</Button><Button small disabled={busy} onClick={() => act(dropChange(p.id))}>Drop</Button></div>
             : null}
         </div>
       ))}
