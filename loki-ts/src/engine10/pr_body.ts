@@ -105,7 +105,7 @@ export function readingOrder(files: ReadFiles, facts: ReadFacts, concerns: reado
   if (rows.length > 12) lines.push(`and ${rows.length - 12} more`);
   return { name: "Read in this order", text: lines.join("\n") };
 }
-/** Said first in the pull request when the repository asks for a sign-off and the person's git setting does not add one. Loki never signs for a person. */
+/** Said first in the pull request when the repository asks for a sign-off. Loki never signs for a person, whatever their git settings say. */
 export const signOffSay = (base: string): string => `This repository asks for a sign-off line on every commit. Loki does not sign for you. Add it with: git rebase --signoff origin/${base} && git push --force-with-lease. The signed record names the commit before the sign-off.`;
 /** What holds nothing, for a person: a reviewer's note in its own words, the files outside the request as one line, a known kind in its plain sentence. A
  *  line of the record that has no plain meaning is counted, never printed. */

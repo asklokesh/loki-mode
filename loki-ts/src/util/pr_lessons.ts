@@ -288,7 +288,8 @@ export async function readGuideMerges(repoDir: string, gh: GhClient = defaultGh)
       const num = /\(#(\d+)\)\s*$|^Merge pull request #(\d+)/.exec(subject ?? "");
       const pr = Number(num?.[1] ?? num?.[2] ?? 0);
       if (!commit || !pr) continue;
-      const meta = JSON.parse(await ghText(gh, ["api", `repos/${repo}/pulls/${pr}`])) as { user?: { login?: string } };
+      const meta = JSON.parse(await ghText(gh, ["api", `repos/${repo}/pulls/${pr}`])) as { user?: { login?: string }; merge_commit_sha?: string | null };
+      if (meta.merge_commit_sha !== commit) continue; // a commit message can name any pull request: only the one the host merged as this commit speaks for it
       const reviews = parsePages(await ghText(gh, ["api", "--paginate", `repos/${repo}/pulls/${pr}/reviews`]));
       found[id] = { commit, pr, others: byOthers(reviews, String(meta.user?.login ?? "")).length };
     } catch { /* not read: nothing is stored */ }

@@ -849,6 +849,9 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     g(d, "update-ref", "refs/remotes/origin/main", fix);
     const hit = await gradeRead({ pr: { merge: a } }, d), clean = await gradeRead({ pr: { merge: b } }, d), none = await gradeRead({ pr: { merge: a } });
     eq([hit?.later_fix, clean?.later_fix, none?.later_fix], [{ sha: fix }, false, null], "later fix");
+    // plant: laterFixOf says no from a checkout that is behind the host
+    const behind = await gradeRead({ pr: { merge: b, merged_at: new Date().toISOString() }, commits: [{ s: "e".repeat(40), m: "later" }] }, d);
+    eq(behind?.later_fix, null, "a checkout behind the host is not a no");
   });
   // ---- the pull request after it opens: refreshPr and followPr (util/pr_lessons.ts) read what became of it into the work record; baseMoved (util/base_guard.ts) ----
   const wk = await import(join(ROOT, "loki-ts/src/util/work_record.ts")), pl = await import(join(ROOT, "loki-ts/src/util/pr_lessons.ts")), bg = await import(join(ROOT, "loki-ts/src/util/base_guard.ts"));

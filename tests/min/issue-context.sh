@@ -391,8 +391,8 @@ const ownRun = (views) => collectPreflight({ repoDir: ".", slug: "acme/calc", nu
     : args[0] === "pr" && args[1] === "view" && views[args[2]] ? pr(Number(args[2]), { headRefName: "loki/e10-" + args[2], ...CL, ...views[args[2]] }) : j([]) });
 const own = ownRun({ 15: { body: MARK, reviews: [by("ana"), by("x[bot]"), by("cy", "<!-- loki-act 1 -->")] }, 9: { body: MARK, reviews: [] }, 12: { body: MARK, reviews: [by("bo")] }, 20: { body: "Fixes #7", reviews: [by("bo")] }, 21: { body: MARK, reviews: [], isCrossRepository: true }, 22: { body: MARK, reviews: null } });
 console.log("own_open", JSON.stringify((own.own_open ?? []).map((x) => [x.number, x.reviewed])) === "[[9,false],[12,true],[15,false]]" && JSON.stringify(own.others_reviewed) === "[20]" && own.unknown.some((u) => u.includes("#22: reviews not read")));
-// which of them the newer one replaces. Plants: olderOwn without the commit test, without the review test, without the reopened test; close when unreadable; replace after a failed run.
-const { olderOwn, closeOlder } = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts"), { spawnSync } = await import("node:child_process"), fs = await import("node:fs");
+// which of them the newer one replaces. Plants: olderOwn without the commit test, without the review test, without the reopened test; close when unreadable; replace after a failed run; closeOlder without its own read.
+const { olderOwn, closeOlder, othersReviewed } = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts"), { spawnSync } = await import("node:child_process"), fs = await import("node:fs");
 const rd = process.env.OWN + "/run"; fs.mkdirSync(rd, { recursive: true }); spawnSync("git", ["init", "-q", process.env.OWN]); spawnSync("git", ["-C", process.env.OWN, "remote", "add", "origin", "https://github.com/acme/calc.git"]);
 fs.writeFileSync(rd + "/issue.json", JSON.stringify({ provider: "github", repo: "acme/calc", number: 7 }));
 fs.writeFileSync(rd + "/issue-preflight.json", JSON.stringify({ v: 1, prior_art: [], unknown: [], own_open: [1, 2, 3, 4, 5, 15].map((n) => ({ number: n, url: "https://github.com/acme/calc/pull/" + n, branch: "loki/e10-" + n, reviewed: n === 2 })) }));
@@ -403,6 +403,19 @@ const ask = { repoDir: process.env.OWN, runDir: rd, branch: "loki/e10-15", on: n
 console.log("older_own", JSON.stringify(await olderOwn(ask)) === JSON.stringify({ close: [1], leave: [2, 3, 4, 5] }) && (await olderOwn({ ...ask, replaces: false })).close.length === 0);
 const shut = [], said = await closeOlder({ ctx: { run: "e10-n", runDir: rd }, repoDir: process.env.OWN, numbers: [1, 30], newer: "https://github.com/acme/calc/pull/16", env: process.env, gh: ghOwn, sh: (args) => { shut.push([args[2], fs.readFileSync(args[3], "utf8")]); return { status: 0, stdout: "closed\n", stderr: "" }; } });
 console.log("older_closed", shut.length === 1 && shut[0][0] === "1" && shut[0][1].startsWith("<!-- loki-superseded --> Closed by Loki: #16 is a newer answer") && said.join() === "Closed #1; https://github.com/acme/calc/pull/16 replaces it");
+// a review that came while the newer one was pushed, and a pull request that closed by itself. pr.ts: only a proven, ready one replaces.
+const lateGh = (args) => args[2] === "1" ? j({ ...fine, reviews: [by("bo")] }) : args[2] === "2" ? j({ ...fine, state: "MERGED" }) : { rc: 1, stdout: "", stderr: "HTTP 502" }, lateShut = [];
+const late = await closeOlder({ ctx: { run: "e10-l", runDir: rd }, repoDir: process.env.OWN, numbers: [1, 2, 3], newer: "https://github.com/acme/calc/pull/16", env: process.env, gh: lateGh, sh: (args) => { lateShut.push(args); return { status: 0, stdout: "closed\n", stderr: "" }; } });
+console.log("older_late", lateShut.length === 0 && late.length === 2 && late[0].startsWith("#1 is still open (a person") && late[1].startsWith("#3 is still open (it could not be read)"));
+const halted = process.env.OWN + "/halted"; fs.mkdirSync(halted + "/.loki/control", { recursive: true }); fs.writeFileSync(halted + "/.loki/control/STOP", "{}");
+const kept = await closeOlder({ ctx: { run: "e10-s", runDir: rd }, repoDir: process.env.OWN, numbers: [1], newer: "https://github.com/acme/calc/pull/16", env: { ...process.env, HOME: halted }, gh: ghOwn, sh: (args) => { lateShut.push(args); return { status: 0, stdout: "closed\n", stderr: "" }; } });
+console.log("older_stopped", lateShut.length === 0 && kept.join().includes("Stop everything is in force"));
+console.log("older_proven", fs.readFileSync(process.env.ROOT + "/loki-ts/src/engine10/stages/pr.ts", "utf8").includes("replaces: result.label === \"VERIFIED\" && !draft"));
+// many issues at once: a bot is told by its account type, because its login has no suffix everywhere. Plant: read the reviews without the type.
+const listed = [31, 32, 33].map((n) => ({ number: n, headRefName: "fix-" + n, body: "Fixes #" + (n - 30), author: { login: "ana" } }));
+const revs = { 31: [{ user: { login: "review-helper", type: "Bot" }, body: "" }], 32: [{ user: { login: "bo", type: "User" }, body: "" }] };
+const took = await othersReviewed("acme/calc", [{ number: 1 }, { number: 2 }, { number: 3 }], listed, (args) => { const n = /pulls\/(\d+)\/reviews/.exec(args[1])?.[1]; return revs[n] ? j(revs[n]) : { rc: 1, stdout: "", stderr: "HTTP 502" }; });
+console.log("others_bot", JSON.stringify([...took]) === "[[2,32]]");
 console.log("pr_body_inert", !men.md.includes("@octocat") && !men.md.includes("#12345678") && !men.md.includes("| #30 |") && JSON.stringify(men.r).includes("octocat"));
 ' 2>&1)"
 printf '%s\n' "$PFU" | sed 's/^/    preflight: /'
@@ -414,6 +427,10 @@ pfu() { grep -qx "$1 true" <<< "$PFU" && ok "preflight: $2" || bad "preflight: $
 pfu own_open "Loki's own open pull requests of the issue are told apart, and only a review by somebody else counts"
 pfu older_own "an older one of Loki's is replaced only when nobody else reviewed or committed to it; one that cannot be read or was opened again stays open"
 pfu older_closed "it is closed with one sentence that names the newer one, and never one that is newer"
+pfu older_late "it is read again right before: one a person reviewed meanwhile, or that cannot be read, stays open and is named"
+pfu older_stopped "nothing is closed while Stop everything is in force"
+pfu older_proven "only a VERIFIED pull request that is no draft replaces an older one"
+pfu others_bot "an issue is skipped for a pull request a person reviewed, not for one only a bot reviewed or that cannot be read"
 pfu found_by_error_string "a pull request is found by the issue's error string while the Development sidebar is empty"
 grep -qx 'pr_fields CHANGES_REQUESTED,failing,CONFLICTING' <<< "$PFU" && ok "preflight: review, CI and mergeable come from gh pr view fields" || bad "preflight: pull request fields wrong: $(grep '^pr_fields' <<< "$PFU")"
 pfu thread_named "numbers named only in thread comments are read by number: a pull request that says it does not close the issue, and an issue"

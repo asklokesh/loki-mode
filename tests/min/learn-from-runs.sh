@@ -565,7 +565,8 @@ const comments = (n) => [
   { html_url: `https://github.com/o/r/pull/${n}#discussion_r8`, body: "Do not keep `validateInput` commented out, restore the call here please", user: { login: "alice" }, path: "calc.ts" },
 ].map((c) => ({ ...c, created_at: "2026-10-01T00:00:00Z" }));
 const gh = async (args) => { const u = args[args.length - 1], n = Number(/pulls\/(\d+)/.exec(u)?.[1] ?? 0), j = (v) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
-  return u.endsWith("/comments") ? j(comments(n)) : u.endsWith("/reviews") ? j(n === 9 || n === 10 ? [{ user: { login: "bob" }, state: "APPROVED" }] : []) : u.endsWith("/commits") ? j([{ sha: "c1", parents: [], commit: { committer: { date: "2026-10-02T00:00:00Z" } } }]) : j({ merged_at: "2026-11-01T00:00:00Z", html_url: `https://github.com/o/r/pull/${n}`, body: "", user: { login: "carol" } }); };
+  return u.endsWith("/comments") ? j(comments(n)) : u.endsWith("/reviews") ? j(n === 9 || n === 10 ? [{ user: { login: "bob" }, state: "APPROVED" }] : []) : u.endsWith("/commits") ? j([{ sha: "c1", parents: [], commit: { committer: { date: "2026-10-02T00:00:00Z" } } }]) : j({ merged_at: "2026-11-01T00:00:00Z", html_url: `https://github.com/o/r/pull/${n}`, body: "", user: { login: "carol" }, merge_commit_sha: mergedAs ?? git("rev-parse", "HEAD") }); };
+let mergedAs = null;
 git("remote", "add", "origin", "https://github.com/o/r.git");
 delete process.env.LOKI_PR_LESSONS_APPROVAL; process.env.LOKI_PR_LESSONS = "1";
 process.env.LOKI_KNOWLEDGE = "0"; // these legs read what approval lets retrieve give; with knowledge on, an agreed note is said by runKnowledge instead (ONCE legs)
@@ -588,7 +589,9 @@ out.edited = { held: !got(base0).includes(l1.id) }; L.approveLesson(R, l1.id); o
 const a5 = L.applyProposal(R, l5.id), agents = fs.readFileSync(join(R, "AGENTS.md"), "utf8");
 out.base = { wrote: a5.wrote, file: a5.file, section: agents.includes("## Review lessons\n"), uncommitted: got(null).includes(l5.id) };
 git("add", "AGENTS.md"); git("commit", "-q", "-m", "guidance (#9)"); const base1 = git("rev-parse", "HEAD");
-out.unread_line = !L.approvedOnBase(R, base1).has(l5.id); await L.readGuideMerges(R, gh);
+out.unread_line = !L.approvedOnBase(R, base1).has(l5.id);
+mergedAs = "0".repeat(40); await L.readGuideMerges(R, gh); out.named_line = !L.approvedOnBase(R, base1).has(l5.id); mergedAs = null; // plant: readGuideMerges without the merge_commit_sha test
+await L.readGuideMerges(R, gh);
 out.base.merged = got(base1).includes(l5.id); out.base.older = got(base0).includes(l5.id); out.base.twice = L.applyProposal(R, l5.id).wrote;
 const CT = "stop adding console logging to the library code, use the logger";
 const a4 = L.applyProposal(R, l4.id), cl = JSON.parse(fs.readFileSync(join(R, ".loki-checklist.json"), "utf8"));
@@ -616,6 +619,7 @@ print(json.dumps(d,sort_keys=True))' "$1" 2>/dev/null; }
     || bad "approval-learn: $(aj learn) | $(printf '%s' "$AR" | tail -n 3 | cut -c1-400)"
 [ "$(aj negated)" = '{"item": false, "line": true}' ] && ok "approval-negated: \"do not remove \`x\`\", \"do not leave \`x\` out\" and \"do not keep \`x\` commented out\" each propose a guide line, never a checklist item forbidding x" || bad "approval-negated: $(aj negated)"
 [ "$(aj unread_line)" = "true" ] && ok "approval-unread: a guide line waits for a yes until the merge that brought it is read as reviewed" || bad "approval-unread: $(aj unread_line)"
+[ "$(aj named_line)" = "true" ] && ok "approval-named: a commit message that names a reviewed pull request the host merged as another commit approves nothing" || bad "approval-named: $(aj named_line)"
 [ "$(aj marker)" = "true" ] && ok "approval-marker: a comment quoting another lesson's marker yields a guide line with only its own" || bad "approval-marker: $(aj marker)"
 [ "$(aj held)" = '{"legacy": true, "proposed": false}' ] && ok "approval-held: a lesson stored before is read as before; a proposed one is not" || bad "approval-held: $(aj held)"
 [ "$(aj approve)" = '{"by": "engineer", "read": true, "unknown": true}' ] && ok "approval-engineer: loki lessons approve makes it read; an unknown id is refused" || bad "approval-engineer: $(aj approve)"

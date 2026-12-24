@@ -604,7 +604,7 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
     n.actions = [go, ...n.actions.filter((a) => a.id === "seen" || a.id === "unmerge_one")];
     return { ...n, short: known ? "take the secret out before you push" : "not known whether it was pushed" };
   }
-  return held ? { ...n, short: checkSay(held) } : n;
+  return held && n.kind !== "question" ? { ...n, short: checkSay(held) } : n;
 }
 
 /** "Merge it when the rules pass": only for a ready change with a pull request, only for a person, and for one commit, the one Loki finished for this run. No such commit: no button.
@@ -708,8 +708,8 @@ export async function checksOf(gh: GhRunner, repo: string, num: number): Promise
   let rows: { name?: unknown; bucket?: unknown }[];
   try { rows = JSON.parse(c.stdout) as typeof rows; if (!Array.isArray(rows)) return null; } catch { return /no checks reported/i.test(c.stderr) ? { red: [], running: [] } : null; }
   const theirs = rows.filter((x) => !String(x.name ?? "").startsWith("loki/"));
-  const named = (bucket: string): string[] => [...new Set(theirs.filter((x) => x.bucket === bucket).map((x) => String(x.name ?? "")))].sort();
-  return { red: named("fail"), running: named("pending") };
+  const named = (...buckets: string[]): string[] => [...new Set(theirs.filter((x) => buckets.includes(String(x.bucket))).map((x) => String(x.name ?? "")))].sort();
+  return { red: named("fail", "cancel"), running: named("pending") };
 }
 
 /** One read of a pull request serves every page for this long. It is made beside the request, so the page never waits for the code host: the line shows on a later read. */

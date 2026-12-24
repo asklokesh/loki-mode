@@ -702,6 +702,7 @@ export function closeReplaced(o: { repoDir: string; runDir: string; now: string 
   return closed ? `Closed ${old}; ${o.now} replaces it` : `${old} is still open (${r.status === 0 ? "someone else opened it" : shWhy(r)}). Next: close it there`;
 }
 
+interface ListedPr { number?: number; headRefName?: string; body?: string; title?: string; author?: { login?: string } }
 interface SeenPr { state?: string; author?: { login?: string }; isCrossRepository?: boolean; reviews?: { author?: { login?: string }; body?: string }[]; comments?: { body?: string }[]; commits?: { messageHeadline?: string; messageBody?: string }[] }
 /** Loki's other open pull requests of the issue a run worked on (issue_preflight.ts own_open), by number: the ones the run's own replaces, and the ones that stay
  *  open. One is replaced only when it is older, nobody else reviewed it and every commit on it is a Loki run's; what cannot be read stays open, and so
@@ -714,12 +715,15 @@ export async function olderOwn(o: { repoDir: string; runDir: string; branch: str
   const { byOthers } = await import("../util/pr_lessons.ts");
   for (const p of readPreflight(o.runDir)?.own_open ?? []) {
     if (p.url === o.on || p.url === over || p.branch === o.branch) continue;
-    const v = gh(["pr", "view", String(p.number), "--repo", issue.repo, "--json", "state,author,isCrossRepository,reviews,comments,commits"]);
-    const pr = v.rc === 0 ? parseJson<SeenPr>(v.stdout) : null;
+    const pr = seeOwn(gh, issue.repo, p.number);
     if (pr?.state && pr.state !== "OPEN") continue;
     (o.replaces && !p.reviewed && p.number < on && pr && onlyLokis(pr, byOthers) ? out.close : out.leave).push(p.number);
   }
   return out;
+}
+function seeOwn(gh: (args: readonly string[]) => GhResult, slug: string, n: number): SeenPr | null {
+  const v = gh(["pr", "view", String(n), "--repo", slug, "--json", "state,author,isCrossRepository,reviews,comments,commits"]);
+  return v.rc === 0 ? parseJson<SeenPr>(v.stdout) : null;
 }
 type ByOthers = typeof import("../util/pr_lessons.ts").byOthers;
 function onlyLokis(pr: SeenPr, byOthers: ByOthers): boolean {
@@ -730,12 +734,24 @@ function onlyLokis(pr: SeenPr, byOthers: ByOthers): boolean {
   if (comments.some((c) => String(c.body ?? "").startsWith("<!-- loki-superseded"))) return false;
   return commits.every((c) => /^Loki-Run: /m.test(`${c.messageHeadline ?? ""}\n${c.messageBody ?? ""}`));
 }
-/** Closes them once the newer one is open, each through the action ledger with one sentence that names it. The lines to say. */
+/** Closes them once the newer one is open, each through the action ledger with one sentence that names it. Each is read again right before, because a person
+ *  can review it or commit to it while the newer one is pushed. The lines to say. */
 export async function closeOlder(o: { ctx: ActCtx; repoDir: string; numbers: readonly number[]; newer: string; sh: ClaimSh; env: NodeJS.ProcessEnv; gh?: (args: readonly string[]) => GhResult }): Promise<string[]> {
   const newer = Number(/\/pull\/(\d+)$/.exec(o.newer)?.[1]), slug = runIssue(o.ctx.runDir)?.repo, gh = o.gh ?? ghOf(o.repoDir, o.env), said: string[] = [];
   if (!newer || !slug) return said;
+  const { byOthers } = await import("../util/pr_lessons.ts"), { stopMarkerPath } = await import("./control.ts");
   for (const n of o.numbers.filter((x) => x < newer)) {
+    if (existsSync(stopMarkerPath(o.env))) {
+      said.push(`#${n} is still open (Stop everything is in force on this machine). Next: close it there`);
+      continue;
+    }
     let closed = false, why = "";
+    const pr = seeOwn(gh, slug, n);
+    if (pr?.state && pr.state !== "OPEN") continue;
+    if (!pr || !onlyLokis(pr, byOthers)) {
+      said.push(`#${n} is still open (${pr ? "a person reviewed it or worked on it" : "it could not be read"}). Next: look at it there`);
+      continue;
+    }
     const r = await commentAct(o.ctx, { act: "pr.comment", step: `supersede-${n}`, target: `${slug}#${n}`, body: SUPERSEDED_SAY(newer),
       send: (body) => {
         const file = join(o.ctx.runDir, `pr-superseded-${n}.md`);
@@ -754,8 +770,9 @@ export async function closeOlder(o: { ctx: ActCtx; repoDir: string; numbers: rea
   }
   return said;
 }
-/** Issues with an open pull request of somebody else's that says it closes them and that another person reviewed: issue number to pull request number. */
-async function othersReviewed(slug: string, issues: readonly GhIssue[], prs: readonly { number?: number; headRefName?: string; body?: string }[], gh: IssuesRunDeps["gh"]): Promise<Map<number, number>> {
+/** Issues with an open pull request of somebody else's that says it closes them and that another person reviewed: issue number to pull request number. The
+ *  reviews are read from the REST list, which says which account is a bot (gh pr view does not). */
+export async function othersReviewed(slug: string, issues: readonly Pick<GhIssue, "number">[], prs: readonly ListedPr[], gh: IssuesRunDeps["gh"]): Promise<Map<number, number>> {
   const out = new Map<number, number>(), closes = new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+(?:(?:${escapeRegex(slug)})?#|https?://${escapeRegex(ghHost() ?? GITHUB)}/${escapeRegex(slug)}/issues/)(\\d+)\\b`, "gi");
   const { byOthers } = await import("../util/pr_lessons.ts");
   const wanted = new Set(issues.map((i) => i.number));
@@ -763,9 +780,9 @@ async function othersReviewed(slug: string, issues: readonly GhIssue[], prs: rea
     if (!pr.number || (pr.headRefName ?? "").startsWith("loki/")) continue;
     const named = [...(pr.body ?? "").matchAll(closes)].map((m) => Number(m[1])).filter((n) => wanted.has(n) && !out.has(n));
     if (!named.length) continue;
-    const v = gh(["pr", "view", String(pr.number), "--repo", slug, "--json", "author,reviews"]), seen = v.rc === 0 ? parseJson<SeenPr>(v.stdout) : null;
-    if (!seen?.author?.login || !Array.isArray(seen.reviews)) continue; // not read: the issue is built, as before
-    if (byOthers(seen.reviews.map((r) => ({ user: { login: r.author?.login ?? "" }, body: r.body })), seen.author.login).length) for (const n of named) out.set(n, pr.number);
+    const v = gh(["api", `repos/${slug}/pulls/${pr.number}/reviews?per_page=100`]), reviews = v.rc === 0 ? parseJson<{ user?: { login?: string; type?: string }; body?: string }[]>(v.stdout) : null;
+    if (!pr.author?.login || !Array.isArray(reviews)) continue; // not read: the issue is built, as before
+    if (byOthers(reviews, pr.author.login).length) for (const n of named) out.set(n, pr.number);
   }
   return out;
 }
@@ -899,10 +916,10 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
     return 1;
   }
   const issues: GhIssue[] = (raw as RawIssue[]).map((i) => ({ number: i.number, title: i.title, body: i.body ?? "", labels: i.labels.map((l) => l.name) }));
-  let prList: { number?: number; headRefName?: string; body?: string; title?: string }[] | null = [];
+  let prList: ListedPr[] | null = [];
   if (!a.numbers) {
-    const prs = d.gh(["pr", "list", "--repo", slug, "--state", "open", "--json", "number,headRefName,body,title,url", "--limit", "500"]);
-    prList = prs.rc === 0 ? parseJson<{ number?: number; headRefName?: string; body?: string; title?: string }[]>(prs.stdout) : null;
+    const prs = d.gh(["pr", "list", "--repo", slug, "--state", "open", "--json", "number,headRefName,body,title,url,author", "--limit", "500"]);
+    prList = prs.rc === 0 ? parseJson<ListedPr[]>(prs.stdout) : null;
     if (!Array.isArray(prList)) {
       // Fail closed: without the PR list a rerun could open a duplicate PR.
       d.err(`${who}: gh pr list failed (rc ${prs.rc}); refusing to run without the dedupe check\n`);

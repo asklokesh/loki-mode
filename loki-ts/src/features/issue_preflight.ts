@@ -309,7 +309,7 @@ export function preflightStartLine(r: PreflightReport | null, goesOn: string | n
   const said: string[] = [];
   if (open.length) said.push(`loki: ${open.length === 1 ? `another open pull request says it closes` : "other open pull requests say they close"} ${r.issue}: ${open.join(", ")}. Not merged, so this run goes on and names ${open.length === 1 ? "it" : "them"} in its own`);
   const rest = own.filter((o) => o !== on).map((o) => `#${o.number}`).join(", ");
-  const closed = "closed once the newer one is open, unless that run failed or a person reviewed it or committed to it.";
+  const closed = "closed once the newer one is open, unless that run is not VERIFIED or a person reviewed it or committed to it.";
   if (on) said.push(`loki: ${r.issue} has an open pull request of Loki's: #${on.number}. This run goes on in it.${rest ? ` ${rest} ${own.length === 2 ? "is an older answer of Loki's; it is" : "are older answers of Loki's; each is"} ${closed}` : ""}`);
   else if (own.length) said.push(`loki: ${r.issue} has ${own.length === 1 ? "an open pull request" : "open pull requests"} of Loki's: ${rest}. This run builds a new one; ${own.length === 1 ? "the older one is" : "each older one is"} ${closed}`);
   return said.length ? said.join(". ") : null;

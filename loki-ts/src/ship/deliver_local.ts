@@ -338,6 +338,8 @@ export async function armByPerson(repoDir: string, change: string, head: string,
   if (seen.value.head !== head) return refused(UNCHECKED);
   const loki = await checkedByLoki(repoDir, change, head, env);
   if ("refuse" in loki) return refused(loki.refuse);
+  const checks = await headChecks(repoDir, change, env); // a branch with no rules merges at once, so a red check is asked for here too; a host that does not answer is left to its rules
+  if (checks.ok && checks.value.red.length) return refused(`A check is red: ${checks.value.red[0]!.split(/[\r\n]/)[0]}. Do not merge yet.`);
   const unchecked = loki.checked ? "" : " Loki did not build or check this pull request.";
   const record = shipRecordDir(repoDir, env);
   const had = personArms(record).has(change); // a second press the host refuses does not end the first

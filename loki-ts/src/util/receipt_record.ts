@@ -295,8 +295,9 @@ async function reviewsOf(gh: OutcomeGh, host: string, base: string, number: numb
 }
 
 /** Did a later commit on the base change lines this merge added, read from the checkout with no fetch. false: no. null: not read (a commit the
- *  checkout does not hold, or a tracking branch behind the merge). sha is the first later commit on that file, not proven to be the line's own. */
-async function laterFixOf(repoDir: string, mergeSha: string, baseRef: string): Promise<{ sha: string } | false | null> {
+ *  checkout does not hold, or a tracking branch behind the merge or behind the host). seen: the host's newest commit since the merge ("" for none, null
+ *  when not read) and when the change has settled; a no needs a checkout that reaches one of them. sha is the first later commit on that file, not proven to be the line's own. */
+async function laterFixOf(repoDir: string, mergeSha: string, baseRef: string, seen: { newest: string | null; settles: number }): Promise<{ sha: string } | false | null> {
   try {
     const { blameLines, changedOldLines } = await import("../commands/review_eval.ts"); // not at the top: it would close an import circle
     const git = (...args: string[]): string => String(safeGit(repoDir, args, { maxBuffer: 64 * 1024 * 1024 }));
@@ -311,6 +312,9 @@ async function laterFixOf(repoDir: string, mergeSha: string, baseRef: string): P
         return sha ? { sha } : null;
       }
     }
+    if (Date.parse(git("log", "-1", "--format=%cI", tip).trim()) >= seen.settles) return false;
+    if (seen.newest === null) return null;
+    if (seen.newest) git("merge-base", "--is-ancestor", seen.newest, tip);
     return false;
   } catch { return null; }
 }
@@ -337,9 +341,11 @@ export async function readPrOutcome(a: { prUrl: string; runId: string; verdict: 
     }
     let reverted: import("./repo_record.ts").RunOutcome["reverted"] = null;
     const baseRef = typeof pr.b === "string" && /^[A-Za-z0-9._/-]{1,200}$/.test(pr.b) ? pr.b : null;
+    let newest: string | null = null;
     if (merged && baseRef) {
       const since = encodeURIComponent(String(pr.m)), list = await getJson(a.gh, host, `${base}/commits?sha=${encodeURIComponent(baseRef)}&since=${since}&per_page=100`, "[.[] | {s: .sha, m: (.commit.message[0:600])}]");
       if (Array.isArray(list)) {
+        newest = list.length === 0 ? "" : SHA_RE.test(String(list[0]?.s)) ? String(list[0].s) : null;
         const mc = typeof pr.c === "string" && SHA_RE.test(pr.c) ? pr.c : null, title = new RegExp(`^Revert "[^\\n]*\\(#${number}\\)"`), body = new RegExp(`Reverts ${repo.replace(/[.]/g, "\\.")}#${number}\\b`, "i");
         const hit = list.find((x: { s?: unknown; m?: unknown }) => typeof x?.m === "string" && typeof x.s === "string" && ((mc !== null && new RegExp(`This reverts commit ${mc.slice(0, 7)}`).test(x.m)) || title.test(x.m) || body.test(x.m))) as { s: string } | undefined;
         reverted = hit ? { sha: hit.s } : list.length >= 100 ? null : false; // a full page may hide an older revert: not read, never "no"
@@ -357,7 +363,7 @@ export async function readPrOutcome(a: { prUrl: string; runId: string; verdict: 
     const author = typeof pr.u === "string" ? pr.u : "", counts = await reviewsOf(a.gh, host, base, number, author);
     const ended = merged ? pr.m : state === "closed" ? pr.cl : null, minutes = typeof ended === "string" && typeof pr.cr === "string" ? Math.floor((Date.parse(ended) - Date.parse(pr.cr)) / 60_000) : NaN;
     const review = counts ? { ...counts, open_minutes: minutes >= 0 ? minutes : null } : null;
-    const later_fix = merge_sha && a.repoDir && baseRef ? await laterFixOf(a.repoDir, merge_sha, baseRef) : null;
+    const later_fix = merge_sha && a.repoDir && baseRef ? await laterFixOf(a.repoDir, merge_sha, baseRef, { newest, settles: Date.parse(String(pr.m)) + REVERT_WINDOW_MS }) : null;
     let closed_by: import("./repo_record.ts").RunOutcome["closed_by"] = null;
     if (state === "closed") {
       const by = await getJson(a.gh, host, `${base}/issues/${number}`, "{u: (.closed_by.login // \"\"), t: (.closed_by.type // \"\")}") as { u?: unknown; t?: unknown } | undefined;

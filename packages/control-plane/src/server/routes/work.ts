@@ -397,7 +397,8 @@ export const checksHeld = (url: string | null | undefined, now = Date.now()): Pr
 /** The same, for a record of one organisation: a run that names a pull request of another organisation's repository learns nothing of its checks. */
 export const checksFor = (db: Db, org: string | null | undefined, url: string | null | undefined): PrChecks | null => {
   const repo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+$/.exec(url ?? "")?.[1];
-  return repo && tenantOf(db, repo) === (org || ownerOrg(db)) ? checksHeld(url) : null;
+  const held = checksHeld(url); // memory first: the lists ask this for every row
+  return held && repo && tenantOf(db, repo) === (org || ownerOrg(db)) ? held : null;
 };
 /** One sentence for a check that holds a merge; red wins over running. A check name is outside text: shown, cleaned and cut, never run. */
 export const checkSay = (c: PrChecks): string => {

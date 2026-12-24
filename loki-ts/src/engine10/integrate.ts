@@ -5,7 +5,9 @@ import { spawnSync } from "node:child_process";
 import { RealBaseTestRunner } from "./stages/wall.ts";
 import type { Dag } from "../features/decompose.ts";
 import { integrationOrder, rerunWalls, type WallResult, type WallSet } from "../util/group_integrate.ts";
+import { maskOutbound } from "../util/redact.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
+import { quoteSafe } from "./hold_labels.ts";
 
 export type UnitOutcome = "pass" | "fail" | "conflict" | "skipped";
 export interface IntegrateOpts {
@@ -42,8 +44,9 @@ export interface IntegrateResult {
 const IDENT = ["-c", "user.name=loki-integrate", "-c", "user.email=integrate@loki.invalid", "-c", "commit.gpgSign=false"];
 const SUITE_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "CI", "LOKI_NO_BROWSER"];
 
-/** A unit's concern as one plain line: its first requirement item (outside text, used as text only). */
-const concernOf = (dag: Dag, id: string): string => (dag.units.find((u) => u.id === id)?.items[0] ?? "").replace(/[\x00-\x1f\x7f]+/g, " ").trim();
+/** A unit's concern as one plain line: its first requirement item. Outside text that leaves in a commit message: no secret, and no word that mentions a person
+ *  or closes an issue when the branch is merged. */
+export const concernOf = (dag: Dag, id: string): string => quoteSafe(maskOutbound((dag.units.find((u) => u.id === id)?.items[0] ?? "").replace(/[\x00-\x1f\x7f]+/g, " "))).slice(0, 72).trim();
 
 const git = (dir: string, args: string[]) => safeGitSpawn(dir, [...IDENT, ...args], { encoding: "utf8" });
 

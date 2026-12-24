@@ -472,6 +472,8 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
     out.rp_names = Object.keys(cv.reviewProfile(rp.d, {})).sort().join(",");
     const files = ["a/1.ts", "a/2.ts", "b/1.ts", "b/2.ts"].map((path) => ({ path, added: 1, deleted: 0 })), facts = { not_proven: [], protected: [], tests: [], generated: [] };
     const two = [{ name: "first", files: ["a/1.ts", "a/2.ts"] }, { name: "second", files: ["b/1.ts", "b/2.ts"] }];
+    const ig = await import(join(SRC, "engine10/integrate.ts")), said = ig.concernOf({ units: [{ id: "u1", items: ["Fixes #12 for @octocat\nand more"] }] }, "u1");
+    out.rp_commit = [/fixes #12/i.test(said), said.includes("@octocat"), said.includes("\n"), rf(join(SRC, "engine10/stages/seal.ts"), "utf8").includes("Signed-off-by")].join(",");
     const today = pb.readingOrder(files, facts)!.text;
     out.rp_order = [pb.readingOrder(files, facts, two)!.text.startsWith("This change has 2 parts."), pb.readingOrder(files, facts, [two[0]!])!.text === today, pb.readingOrder(files, facts, [two[0]!, { name: "x", files: ["a/1.ts", "b/1.ts", "b/2.ts"] }])!.text === today].join(",");
   // TG LOKI_E10_REVIEW_TURN_GUARD: the turn's edits are taken back only when a test that passes without them fails with them; the implement diff stays.
@@ -863,6 +865,7 @@ eqv rc_item 'flagged | true | false | false | [["conventions",{"verdict":"fixed"
 eqv rp_form "history,area: what,rules,,general," "RP 40 reviewed merges titled area: what give that form; 5 give the written rules, or the general rules without a guide, and no form"
 eqv rp_line "1,true,true,0" "RP a broken rule gives one line of at most 25 words, an unbroken one none"
 eqv rp_names "branch,docs,from,read_at,release_note,reviewed_merges,sign_off,test_helpers,title_form,v" "RP the profile holds only the contract's keys, no title or name"
+eqv rp_commit "false,false,false,false" "RP a part's name in a merge commit closes no issue and mentions nobody; Loki adds no sign-off line in a person's name"
 eqv rp_order "true,true,true" "RP two parts group the read order; one part, or a code file in two, gives the order by file"
 eqv tg_revert "true|tests/t_a.txt|other.txt,tests/t_a.txt,tests/t_new.txt|2|ok|<gone>|o" "TG a review turn that breaks a test passing without it is taken back on its own paths only (edit restored, added file removed, deleted file back); the implement edit stays"
 eqv tg_both "false|bad after" "TG a test that also fails without the turn keeps the turn"
