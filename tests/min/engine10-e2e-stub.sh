@@ -6922,6 +6922,17 @@ await cmd.runAppProof(["run", "e10-ap-3", "--no-safety"], { ...quiet, cwd: work,
 say("R4", asked.join("|"));
 await cmd.runAppProof(["run", "e10-ap-3", "--url", app.url, "--no-safety"], { ...quiet, cwd: work, call: answer([rowsGood[0]]) });
 say("R3", [ap.readRecord(rd).label, String(ap.readRecord(rd).head_sha)].join("|"));
+// R5 a stop while the app starts: no model call, the app is stopped, the record that was there stays. R6 a stop during the checker's call: no line runs and the app is stopped
+const signal = async () => { process.kill(process.pid, "SIGINT"); await new Promise((r) => setTimeout(r, 100)); };
+const stopRun = async (at: "start" | "call") => {
+  let calls = 0, stops = 0;
+  const rc = await cmd.runAppProof(["run", "e10-ap-3", "--no-safety"], { ...quiet, cwd: work, call: async (...a: any[]) => { calls++; if (at === "call") await signal(); return (answer([rowsGood[0]]) as any)(...a); },
+    start: async (_r: string, sha: string) => { if (at === "start") await signal(); return { url: sha[0] === "e" ? app.url : null, command: "npm start", result: "x", database: "fresh", dir: base("co5-" + sha[0]), stop: () => { stops++; } }; } });
+  return [rc, calls, stops > 0];
+};
+const before5 = ap.readRecord(rd).made_at, r5 = await stopRun("start"), kept5 = ap.readRecord(rd).made_at === before5, r6 = await stopRun("call");
+say("R5", [...r5, kept5].join("|"));
+say("R6", [...r6, states(ap.readRecord(rd)), ap.readRecord(rd).lines[0].reason].join("|"));
 delete process.env.LOKI_DIR;
 
 // S safety: one planted case per list item, and a clean app
@@ -7089,6 +7100,8 @@ apeq S17 '1|0|2|1' "safety list S17 (#912): a yes is taken back without the app 
 apeq S18 '2|1|2' "safety list S18: one name read in two folders whose files differ is accepted in both"
 apeq S19 '0|true|true' "safety list S19: the printed command accepts the finding as it was just listed, not as an older record here has it"
 apeq S20 '1|true|false' "safety list S20: a yes to one route that did not answer is no yes to another"
+apeq R5 '130|0|true|true' "app proof R5: a stop while the app starts stops the app, asks no model and leaves the earlier record"
+apeq R6 '1|1|true|not_runnable|the check was stopped before this line was checked' "app proof R6: a stop during the checker's call runs no line and stops the app"
 apeq H1 'true,true,true,true,false,false,false' "app proof H1: the Hub's artifact route allows the record, a line's script and its recordings, and nothing outside app-proof/line-N"
 case "$(apg F1)" in skipped*) echo "SKIP: app proof F1 (port 3000 is in use on this machine)" ;; *) apeq F1 'npm start|true|true|false|false|true|stopped' "app proof F1 (#910): the app starts from a clean checkout of the commit with its documented command and answers; the working copy's .env and database are not in it; the stop ends the process it started" ;; esac
 mkdir -p "$T/ap/lk/runs"; cp -R "$T/ap/run1" "$T/ap/lk/runs/e10-ap-1"

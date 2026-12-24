@@ -5,6 +5,72 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.79.0 - What you see in the Hub you can do there
+
+### New
+- **Check it in the running app:** the See it part of a piece of work has a button that starts Loki's own look at the running product. Loki opens the app and tries each line of the acceptance list. It uses model calls, so it starts only when a person presses it. Beside the button is what earlier checks of the repository cost, or a line saying this is not measured yet. It needs a finished run with an acceptance list.
+- **Where the check runs:** on the Hub's computer when the run's folder is there, or else on a connected runner of this version, which keeps to your organisation's allowed model endpoints.
+- **Stop the check:** ends the check and stops the app it started. Stop everything, and a stop of an organisation, end these checks too.
+- **Stop on running work:** the owner of the Hub can stop a run from its row in the Work list, and a running piece of work has a Stop. It asks once and says what is kept.
+- **What a runner proved:** lines Loki checked on a runner now show in See it with their pictures, as they do for work built on the Hub's computer.
+- **Why a line was not shown:** See it gives the reason under the line.
+- **Steps in the pull request:** the Before / After part of a pull request lists the steps Loki took for that change.
+
+### Changed: please read
+- Stopping a single run does not end a check that is already running for it. Use "Stop the check" for that.
+- On a phone, the Table view of the Work list has no Stop. The List view has it.
+- A running piece of work opens on What was asked. What is left opens first once the run has ended.
+- A run with nothing checked or held no longer says how many things are left.
+- While a run works, its lines read "Not checked yet" and nothing is counted as missing.
+- The card "Shown by using the app" moved from History to See it.
+- The package is smaller: the Ask tools now run from the Hub's own server file. Asking in the Hub works as before. If a script of yours started `dist/ask-tools-server.js` by its path, start `dist/server.js --ask-tools` instead, and change a `LOKI_ASK_TOOLS_SERVER` setting that names the old file.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge or start spending by itself.
+
+### Fixed
+- Stopping `loki app-proof run`, with Ctrl-C for example, now also stops the app it started.
+- An error line and its button no longer both say "Try again".
+- Raw notes of the engine on the Work pages are folded under "What the engine wrote", inner codes are left out and long paths of your computer are shortened.
+
+### Removed or replaced
+- `packages/control-plane/dist/ask-tools-server.js`, nearly a second copy of the server in the download.
+- The sentence that sent you to a terminal to make an app proof.
+- The three fixed sentences under "Steps Loki took" in a pull request.
+
+### Not in this version
+- A check of the running app that starts by itself.
+- Videos from a runner in See it.
+
+## v13.78.0 - A merge is no longer proof, and pull requests follow what reviewers ask
+
+### New
+- **One graded outcome for a merged pull request:** reviewed by somebody other than the author, checked, merged without a review, repaired later on the same lines, or taken back. Montrics, `loki metrics`, the scorecard and the merge rule read the same grade.
+- **Merged, not reviewed:** a new measure beside the kept number, so a merge nobody read is counted as what it is.
+- **A red or running check is said first:** in the Hub, "A check is red: <name>. Do not merge yet." or "A check is still running: <name>. Wait for it.", and `loki merge policy check --pr N` answers no. On work that came from an issue, one press, "Fix the red check", starts another run on it.
+- **How this repository reviews:** Loki reads the repository's reviewed pull requests and its written rules. Where the history shows a title form, the pull request takes it. Where a sign-off line is asked for and missing, the pull request says so first and gives the command; Loki does not sign for you. The self review flags a missing docs entry or unused test helpers where the repository asks for them.
+- **Older pull requests of the same issue:** once a newer VERIFIED one is open (not a draft), an older one of Loki's that would close the issue is closed with a sentence that names the newer. One that somebody else reviewed or committed to, or that cannot be read, stays open and is named.
+- **Many issues at once:** an issue with a reviewed open pull request by somebody else is listed and skipped. An issue you name yourself is always built.
+
+### Changed: please read
+- **"Kept" has a harder meaning.** It was: merged as delivered and not taken back after 14 days. It now also needs a review by somebody other than the author, or, without one, the label VERIFIED and every host check green at the merge. No later repair of its lines may be found. Your kept number will fall if changes were merged without a review. Changes read before this version show "merged, reviews not read" until they are read again.
+- **A kind of change that merges without a reviewer today must earn it again.** The record that earned it counted merges nobody read. It reads "must earn it again" until 9 of its newest 10 settled changes were reviewed or checked and stood, and you allow it again (Hub, "What Loki may do alone here", or `loki merge policy`). Until then those changes wait for a person.
+- The history replay of `loki verify-pr --history` judges only merges that somebody other than the author reviewed, and prints how many it did not judge. Its wrong-hold rate can change.
+- Lessons come from reviews by somebody else, and a change a reviewer asked for and the author made is marked as met. A pull request closed by its own author or by a bot, or replaced by another, is no longer read as rejected. A guide line counts as approved only when the merge that brought it was reviewed.
+- The repository's own rule check in the self review is always on.
+- Where the repository has a learned title form, the label is no longer put in front of the pull request title; it is the first line of the body.
+
+### Removed or replaced
+- The old meaning of kept, and the measure name "Merged as delivered and still standing".
+- The rule of the history replay that every merged pull request was accepted by people.
+- Learning from merged pull requests whether or not anybody else reviewed them.
+- The setting `LOKI_E10_REPO_CONVENTIONS`.
+- "Review and merge" on a change whose host check is red or still running.
+
+### Not in this version
+- A repository with no host check at all can reach kept only through a review by somebody else.
+- A later repair is found only where the checkout holds the merge commit and is not behind the host.
+- Reviews are read on the code host Loki reads outcomes from today.
+- An older pull request of Loki's that was not VERIFIED stays open and is not named.
+
 ## v13.77.0 - Less machinery
 
 Loki does the same job with fewer parts. Several optional and rarely reached routes are gone, the engine ships in parts that load when needed, and an upgrade no longer pulls those parts from under a worker that is running.

@@ -775,7 +775,7 @@ const want6 = "\n## Evidence\n- evidence/ab/index.png (sha256:h1)\n  - video: ev
 const got6 = evidenceSection(sp); console.log("R2-6", got6 === want6 ? "nested" : "got " + JSON.stringify(got6));
 const bb = { before: [{ path: "before_after/before/evidence/x/index.png", sha256: "p1" }], after: [{ path: "before_after/after/evidence/y/index.png", sha256: "p2" }], reason: null, routes: ["/"] };
 const head = "\n## Before / After\n| Route | Before | After |\n| --- | --- | --- |\n";
-const tail = "\nSteps Loki took:\n1. Started the change and the version before it.\n2. Opened `/` in both.\n3. Took a picture of each.\n\nA picture shows the change. It is not what the label rests on.\n";
+const tail = "\nSteps Loki took:\n1. Opened `/` in the change and in the version before it. Took a picture of each.\n\nA picture shows the change. It is not what the label rests on.\n";
 const want7a = head + "| index | before_after/before/evidence/x/index.png (sha256:p1)<br>video: before_after/before/evidence/x/index.webm (sha256:v1) | before_after/after/evidence/y/index.png (sha256:p2)<br>video: before_after/after/evidence/y/index.webm (sha256:v2) |\n" + tail;
 const want7b = head + "| index | before_after/before/evidence/x/index.png (sha256:p1) | before_after/after/evidence/y/index.png (sha256:p2) |\n" + tail;
 const got7a = beforeAfterSection({ ...bb, beforeVideos: [{ path: "before_after/before/evidence/x/index.webm", sha256: "v1" }], afterVideos: [{ path: "before_after/after/evidence/y/index.webm", sha256: "v2" }] });

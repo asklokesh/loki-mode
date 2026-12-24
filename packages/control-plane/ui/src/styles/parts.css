@@ -51,7 +51,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-spin{animation:lk-spin 1.2s linear infinite} .lk-cut,.lk-tight th,.lk-tight .lk-line>.lk-mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .lk-h2,.lk-sect>h2,.lk-list-head,.lk-list-head h2,.lk-rcard-h,.lk-group,.lk-wordmark,.lk-rows h2,.lk-field>h3.lk-label{font-size:var(--t-xs);line-height:var(--l-xs);font-weight:var(--w-head);letter-spacing:var(--track-caps);text-transform:uppercase}
 .lk-grow{flex:1;min-width:0}
-.lk-line{min-width:0}
+.lk-line{min-width:0} .lk-rows>.lk-line .lk-row1{border:0}
 .lk-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .lk-app{grid-template-columns:var(--side) minmax(0,1fr);height:100%} .lk-app.is-folded{grid-template-columns:var(--side-min) minmax(0,1fr)}
 .lk-side{display:flex;flex-direction:column;border-right:1px solid var(--fg);min-height:0}

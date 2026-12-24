@@ -8,7 +8,7 @@ import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote
 import { href, withQuery } from "../lib/router";
 import { copyText } from "../lib/touch";
 import { applyUndo, planUndo } from "../lib/ship";
-import { BEAT, clock, downloadReceipt, extrasOf, feedLine, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, storyOf, STEP_WORDS, usd, verifyReceipt, verifySentence, watchRunEvents, pieceTab, type RunEvent } from "../lib/detail";
+import { BEAT, clock, downloadReceipt, extrasOf, feedLine, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, storyOf, STEP_WORDS, usd, verifyReceipt, verifySentence, watchRunEvents, engineNote, pieceTab, type RunEvent } from "../lib/detail";
 import { Decisions, HoldList, ItemSections, type FixAction } from "./CheckItems";
 import { useAct, useStartWatch, type StartWatch } from "../lib/data";
 import { pulse } from "../lib/pulse";
@@ -298,15 +298,21 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   events?: RunEvent[] | null; eventsCut?: boolean; previews?: readonly Preview[]; checks?: RunChecks | null; work?: WorkItem | null; checking?: boolean; decisions?: RunDecisions | null; result?: Result | null; resultKnown?: boolean; onChanged?: () => void;
   caps?: WorkCaps | null; base?: (s: RunSection) => string; workPage?: boolean; onStarted?: () => void; newer?: boolean; onSeen?: WorkView["onSeen"]; /** what Loki did with this pull request (DeliverySteps) */ shipped?: ReactNode; /** delivery took this change back */ takenBack?: TakenBack | null; /** not read yet, so no button that moves a build is drawn */ deliveryPending?: boolean; /** delivery waits for a person, in its own words */ delivering?: string | null;
 }) {
-  const { tab, fold } = pieceTab(section);
+  const running = isRunning(r);
+  // The first answer is held per run, so the tab does not jump under the reader when the run ends.
+  const first = useRef({ run: r.run_id, running });
+  if (first.current.run !== r.run_id) first.current = { run: r.run_id, running };
+  const opened = first.current.running;
+  const { tab, fold } = pieceTab(section, opened);
   const [det, setDet] = useState(fold === "details"), [undo, setUndo] = useState(false);
   useEffect(() => { if (fold === "details") setDet(true); }, [fold]);
   const [decAbsent, setDecAbsent] = useState(false);
   const sw = useStartWatch();
   const [pub, setPub] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null; url: string | null }>({ busy: false, msg: null, url: null });
-  const [ask, setAsk] = useState<"stop" | "delete" | null>(null), [asked, setAsked] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null }>({ busy: false, msg: null });
-  useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null, url: null }); setAsk(null); setAsked({ busy: false, msg: null }); setUndo(false); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
-  const running = isRunning(r);
+  const [stopOpen, setStopOpen] = useState(false);
+  const [linedRun, setLinedRun] = useState<string | null>(null), [checksEnded, setChecksEnded] = useState(0);
+  const [ask, setAsk] = useState<"delete" | null>(null), [asked, setAsked] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null }>({ busy: false, msg: null });
+  useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null, url: null }); setStopOpen(false); setAsk(null); setAsked({ busy: false, msg: null }); setUndo(false); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const stages = d?.stages ?? [];
   const now = runningStage(r.current_stage, stages);
   const folded = foldStages(stages, running, r.current_stage, r.pr_url);
@@ -416,9 +422,12 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const undoHere = !edited && !!(result?.lines ?? work?.lines) && !running;
   const openUndo = (): void => { setUndo(true); requestAnimationFrame(() => document.getElementById("undo")?.scrollIntoView({ block: "nearest" })); };
   const lead = serverMain || edited || distrusted || nothing ? "quiet" : "main";
-  const headButton = headMain ? <ActionBtn a={headMain} primary onChanged={onChanged} openHref={to("overview")} sw={sw} onRetry={retry} />
-    : stoppable && stopC.ok ? <Button kind="harm" icon="stop" onClick={() => setAsk("stop")}>Stop</Button>
-    : asks ? <Button kind={lead} href={to("overview")}>Answer</Button>
+  // A page that opened on What was asked reaches What is left by its own address, not the bare one.
+  const toLeft = to(opened ? "open" : "overview");
+  const stopPart = (button: boolean): ReactNode => <StopRun key={`${r.source_id}/${r.run_id}`} source={r.source_id} run={r.run_id} button={button} open={stopOpen} onOpen={setStopOpen} onChanged={onChanged} />;
+  const headButton = headMain ? <ActionBtn a={headMain} primary onChanged={onChanged} openHref={toLeft} sw={sw} onRetry={retry} />
+    : stoppable && stopC.ok ? stopPart(true)
+    : asks ? <Button kind={lead} href={toLeft}>Answer</Button>
     : merged && app ? <Button kind={lead} href={withQuery(href.hub("deploys"), { repo: app.name })}>Open the app</Button>
     : prSafe ? <Button kind={over ? "quiet" : lead} href={prSafe} target="_blank" rel="noopener noreferrer" icon="ext">{over ? "See the pull request" : "Review the pull request"}</Button>
     : null;
@@ -430,7 +439,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     ...(stoppable || !running ? [{ label: "Tell Loki something", icon: "right" as IconId, onSelect: () => { location.hash = to("activity"); } }] : []),
     ...(undoHere ? [{ label: "Undo this change", icon: "back" as IconId, onSelect: openUndo }] : []),
     ...((stoppable && stopC.ok) || (!edited && delC.ok) ? ["line" as const] : []),
-    ...(stoppable && stopC.ok ? [{ label: "Stop", icon: "stop" as IconId, harm: true, onSelect: () => setAsk("stop") }] : []),
+    ...(stoppable && stopC.ok ? [{ label: "Stop", icon: "stop" as IconId, harm: true, onSelect: () => setStopOpen(true) }] : []),
     ...(!edited && delC.ok ? [{ label: "Delete run", icon: "x" as IconId, harm: true, onSelect: () => setAsk("delete") }] : []),
   ];
   const doAsk = (): void => {
@@ -438,8 +447,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     setAsked({ busy: true, msg: null });
     void (async () => {
       try {
-        if (what === "stop") { await stopRun(r.source_id, r.run_id); setAsked({ busy: false, msg: { t: "Stop requested.", bad: false } }); onChanged(); }
-        else { await deleteRun(r.source_id, r.run_id); onGone(); }
+        if (what === "delete") { await deleteRun(r.source_id, r.run_id); onGone(); }
         setAsk(null);
       } catch (e) { setAsked({ busy: false, msg: { t: (e as Error).message, bad: true } }); setAsk(null); }
     })();
@@ -447,6 +455,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const head = (
     <>
       {headButton}
+      {headMain && stoppable && stopC.ok ? stopPart(false) : null}
       <MenuButton ariaLabel="More" icon="more" items={menu} align="end" />
     </>
   );
@@ -477,7 +486,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   ];
 
   const tabs: TabItem[] = [
-    { id: "left", label: "What is left", href: to("overview"), count: nothing ? undefined : holding || undefined },
+    { id: "left", label: "What is left", href: toLeft, count: nothing ? undefined : holding || undefined },
     { id: "asked", label: "What was asked", href: to("promised"), count: acc.length || promise?.lines.length || undefined },
     { id: "history", label: "History", href: to("activity") },
   ];
@@ -504,13 +513,14 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
         {halted || paused ? null : <StageLine steps={steps} onSelect={() => undefined} attempt={work && work.attempts > 1 ? { n: work.runs.findIndex((a) => a.run_id === r.run_id) < 0 ? work.attempts : work.attempts - work.runs.findIndex((a) => a.run_id === r.run_id), of: work.attempts, items: work.runs.filter((a) => a.run_id !== r.run_id).slice(0, 8).map((a) => ({ label: `${ago(a.started_at)}, ${workLabelWord(a.label)}`, href: href.run(a.source_id, a.run_id) })) } : undefined} />}
       </>
     : lines ? <>
-        {metSay || !(lines.done.trim() || lines.left.trim()) ? null : <p>{resultSay(holding > 0 && !nothing && /^\d+ things?$/.test(lines.left.trim()) ? { ...lines, left: `${holding} thing${holding === 1 ? "" : "s"} to check` } : lines)}</p>}
+        {metSay || !(lines.done.trim() || lines.left.trim()) ? null : <p>{resultSay(!/^\d+ things?$/.test(lines.left.trim()) ? lines : holding > 0 && !nothing ? { ...lines, left: `${holding} thing${holding === 1 ? "" : "s"} to check` } : !holding && !measuredAny(acc) ? { ...lines, left: "" } : lines)}</p>}
         {(lines.numbers ?? []).map((n, i) => <p key={`number-${i}`}>{n.said}</p>)}
         {(lines.numbers_worse ?? []).map((s, i) => <p key={`worse-${i}`}>{s}</p>)}
       </>
     : resultKnown ? <p>This Hub did not send the result for this run. What it recorded is under History.</p> : <Loading what="Reading the result" rows={2} />;
   // Paths come from the change, so they are shown as text only.
   const since = !running && !takenBack && (state === "waiting" || state === "ready") ? d?.review_since ?? null : null; // a reviewer's sentences: shown as text only
+  const note = !running && lines?.left && lines.left_raw ? engineNote(lines.left_raw, lines.left) : null;
   const left = (
     <>
       {resultBody}
@@ -539,7 +549,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
           {since.unsettled?.n ? <p className="lk-f2 lk-sm">{since.unsettled.n === 1 ? "1 thread could not be closed" : `${since.unsettled.n} threads could not be closed`}: {since.unsettled.why}. Loki tries again when it next works on this pull request.</p> : null}
         </Folded>
       ) : null}
-      {!running && lines?.left && lines.left_raw && bareText(lines.left_raw) !== bareText(lines.left) ? <Folded label="Details"><Raw>{lines.left_raw}</Raw></Folded> : null}
+      {note ? <Folded label="What the engine wrote"><Raw>{note}</Raw></Folded> : null}
     </>
   );
   const workId = work?.change_id ?? work?.id ?? r.change_id ?? d?.change_id ?? null;
@@ -562,7 +572,8 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       <section className="lk-rcard" data-testid="card-see">
         <h2 className="lk-rcard-h">See it</h2>
         <PreviewCard previews={previews.filter((p) => p.state !== "removed")} />
-        {work ? <PreviewPoint workId={work.id} /> : null}
+        {work ? <PreviewPoint key={checksEnded} workId={work.id} onLines={setLinedRun} /> : null}
+        <AppProof source={r.source_id} run={r.run_id} listed={!!work && linedRun === `${r.source_id}/${r.run_id}`} onEnded={() => setChecksEnded((n) => n + 1)} />
         {app ? <AppHome app={app} source={r.source_id} run={r.run_id} recordHref={to("proof")} /> : null}
         {r.ended_at && r.origin_repo && !edited && !distrusted && !deliveryPending ? <RepoDoor repo={r.origin_repo} quiet notThis openOnly={!!takenBack} noBack={prRead?.state !== "merged"} /> : null}
       </section>
@@ -571,9 +582,9 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
 
   // ---- the tabs ----
   const promiseRows: PRow[] = acc.length
-    ? acc.map((a, i) => ({ key: `a${i}`, text: a.line, state: !byLine ? "unread" : a.status === "met" ? "proven" : a.status === "unmet" ? (/FAIL/.test(label) ? "failed" : "not") : running || !label ? "unchecked" : "not", evidence: byLine && typeof a.checks === "number" ? (a.checks === 0 && a.status !== "met" ? "no test found" : `${a.checks} check${a.checks === 1 ? "" : "s"}`) : "", reason: a.reason, checks: byLine && typeof a.checks === "number" ? a.checks : null, how: null }))
+    ? acc.map((a, i) => ({ key: `a${i}`, text: a.line, state: !byLine ? "unread" : a.status === "met" ? "proven" : a.status === "unmet" ? (/FAIL/.test(label) ? "failed" : "not") : running || !label ? "unchecked" : "not", evidence: byLine && typeof a.checks === "number" ? (a.checks === 0 && a.status !== "met" ? (running ? "" : "no test found") : `${a.checks} check${a.checks === 1 ? "" : "s"}`) : "", reason: a.reason, checks: byLine && typeof a.checks === "number" ? a.checks : null, how: null }))
     : (promise?.lines ?? []).map((l, i) => ({ key: `p${i}`, text: l.line, state: "unchecked" as PState, evidence: PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified!, reason: null, checks: null, how: PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified! }));
-  const promiseNote = acc.length ? `${acc.length} line${acc.length === 1 ? "" : "s"}${d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. ${contLine ?? (!byLine ? `${NOT_BY_LINE}.` : lines ? "" : `${promisedText(proven, acc.length)}.`)}`
+  const promiseNote = acc.length ? `${acc.length} line${acc.length === 1 ? "" : "s"}${d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. ${contLine ?? (!byLine ? `${NOT_BY_LINE}.` : lines || running ? "" : `${promisedText(proven, acc.length)}.`)}`
     : promise ? `${promise.lines.length} line${promise.lines.length === 1 ? "" : "s"}, ${promise.source === "plan" ? "from the plan Loki wrote" : "written by a model reading the task and the repository"}. ${PROMISE_NOT_PROVED}` : null;
   // An edited record starts nothing, a new start would not go on with this pull request, or this viewer cannot start one.
   const noRemark = noRemarkWhy({ refused: edited && odd ? odd.say : decisions?.no_send_back ?? (fc.ok ? null : fc.why), prState: prRead?.state, rerun });
@@ -594,12 +605,12 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       {nothing && items.length > 0 ? (
         <Folded label="What was not proven when it ended" count={holding}><HoldList items={items} full={false} /></Folded>
       ) : !running && labelOf(r) === "TESTED" && !decAbsent ? (
-        <Section title={`${holding} thing${holding === 1 ? "" : "s"} to check`}>
+        <Section title={holding ? `${holding} thing${holding === 1 ? "" : "s"} to check` : "To look at"}>
           <p>Read each edit and say whether it is fair. When every item is fair you can mark the pull request ready; the signed receipt does not change.</p>
           <Decisions source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} fix={fix} primaryFix={next === "fix" && !headMain} start={sw.view} />
         </Section>
       ) : items.length > 0 ? (
-        <Section title={onlyAdds(items) ? "Every edit only adds. Nothing was taken out." : `${holding} thing${holding === 1 ? "" : "s"} to check`}>
+        <Section title={onlyAdds(items) ? "Every edit only adds. Nothing was taken out." : holding ? `${holding} thing${holding === 1 ? "" : "s"} to check` : "To look at"}>
           <ItemSections items={items} full fix={fix} primaryFix={next === "fix" && !headMain} start={sw.view} />
           {cut ? <p className="lk-f2 lk-sm">{cut} more {cut === 1 ? "item holds" : "items hold"} the label and {cut === 1 ? "is" : "are"} not listed here.</p> : null}
         </Section>
@@ -629,7 +640,6 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   );
   const recordTab = (
     <>
-      <AppProof source={r.source_id} run={r.run_id} />
       <ReceiptSection r={r} d={d} />
       {running || halted ? null : <SavePlaybook sourceId={r.source_id} runId={r.run_id} />}
       {workPage && work ? <Section title="Decisions, approvals and deploys"><Record ids={recordIds(work)} tick={r.last_seq} /></Section> : null}
@@ -671,8 +681,30 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
         {tab === "left" ? leftTab : tab === "asked" ? askedTab : <>{activityTab}{recordTab}</>}
         {sw.view && tab !== "left" ? <Note tone={sw.view.phase === "refused" || sw.view.phase === "exited" ? "bad" : "ok"}>{sw.view.text}</Note> : null}
       </DetailPage>
-      {ask ? <ConfirmDialog title={ask === "stop" ? "Stop this run?" : "Delete this run?"} say={ask === "stop" ? "Stopping ends the run. Usage so far is kept and any work stays on its branch." : "This takes the run and its record off this Hub for good. It cannot be undone."} verb={ask === "stop" ? "Stop this run now" : "Delete for good"} busy={asked.busy} onConfirm={doAsk} onClose={() => setAsk(null)} /> : null}
+      {ask ? <ConfirmDialog title="Delete this run?" say="This takes the run and its record off this Hub for good. It cannot be undone." verb="Delete for good" busy={asked.busy} onConfirm={doAsk} onClose={() => setAsk(null)} /> : null}
     </>
+  );
+}
+
+/** Stop one run, for the page and for a row of the Work list: one button, asked once, then a line. button false draws only the dialog and the line, for a head
+ *  that shows another main button; open and onOpen let a menu item open the same dialog. */
+export function StopRun({ source, run, small, button = true, open, onOpen, onChanged }: { source: string; run: string; small?: boolean; button?: boolean; open?: boolean; onOpen?: (o: boolean) => void; onChanged?: () => void }) {
+  const [own, setOwn] = useState(false), [busy, setBusy] = useState(false), [after, setAfter] = useState<{ t: string; bad: boolean } | null>(null);
+  const shown = open ?? own, show = onOpen ?? setOwn;
+  const go = (): void => {
+    setBusy(true);
+    void stopRun(source, run)
+      .then(() => setAfter({ t: "Stopping.", bad: false }), (e: Error) => setAfter({ t: e.message, bad: true }))
+      .then(() => { setBusy(false); show(false); onChanged?.(); });
+  };
+  const stopped = !!after && !after.bad;
+  // The dialog stands inside a table row or beside a row link, so a click in here goes no further.
+  return (
+    <span className="lk-line" onClick={(e) => e.stopPropagation()}>
+      {button && !stopped ? <Button kind={small ? "plain" : "harm"} icon="stop" small={small} busy={busy} onClick={(e) => { e?.preventDefault(); e?.stopPropagation(); show(true); }}>Stop</Button> : null}
+      {after ? <span className="lk-sm">{after.t}</span> : null}
+      {shown && !stopped ? <ConfirmDialog title="Stop this run?" say="Loki stops working on it. What it wrote so far is not deleted, and the log is kept. Nothing is merged." verb="Stop the run" busy={busy} onConfirm={go} onClose={() => show(false)} /> : null}
+    </span>
   );
 }
 

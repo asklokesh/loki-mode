@@ -34,7 +34,7 @@ const viewOf = (r: Row): StopView => {
 };
 const like = (s: string): string => s.replace(/[\\%_]/g, (m) => `\\${m}`);
 
-/** The open queue items inside one scope. A run's items are those its runs row says it started and a run: ref naming it; a goal's are its open part items.
+/** The open queue items inside one scope. A run's items are those its runs row says it started, a run: ref naming it and the check of its app; a goal's are its open part items.
  *  ended: the finished and cancelled ones too, to find the runs they started. */
 function itemsIn(sqlite: Database, o: { kind: StopKind; target: string; within: string | null; ended?: boolean }): string[] {
   const open = o.ended ? "1 = 1" : "state in ('queued', 'leased')", held = o.within !== null ? " and org_id = ?" : "", mine = o.within !== null ? [o.within] : [];
@@ -42,7 +42,7 @@ function itemsIn(sqlite: Database, o: { kind: StopKind; target: string; within: 
   if (o.kind === "all") rows = sqlite.query(`select id from queue_items where ${open}`).all() as { id: string }[];
   else if (o.kind === "org") rows = sqlite.query(`select id from queue_items where ${open} and org_id = ?`).all(o.target) as { id: string }[];
   else if (o.kind === "goal") rows = sqlite.query(`select id from queue_items where ${open} and ref like ? escape '\\'${held}`).all(`part:${like(o.target)}:%`, ...mine) as { id: string }[];
-  else rows = sqlite.query(`select id from queue_items where ${open} and (ref = ? or id in (select substr(started_by, 7) from runs where run_id = ? and started_by like 'queue:%'))${held}`).all(`run:${o.target}`, o.target, ...mine) as { id: string }[];
+  else rows = sqlite.query(`select id from queue_items where ${open} and (ref = ? or (kind = 'proof' and json_extract(request, '$.run') = ?) or id in (select substr(started_by, 7) from runs where run_id = ? and started_by like 'queue:%'))${held}`).all(`run:${o.target}`, o.target, o.target, ...mine) as { id: string }[];
   return rows.map((r) => r.id);
 }
 

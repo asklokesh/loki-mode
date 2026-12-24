@@ -210,14 +210,32 @@ export async function runAppProof(args: readonly string[], d: Inject = {}): Prom
   const taskFile = join(runDir, "task.md"), brief = opt["--brief"] ?? (existsSync(taskFile) ? readFileSync(taskFile, "utf8") : useLines.join("\n"));
   const head = typeof receipt?.["head_sha"] === "string" ? receipt["head_sha"] : "HEAD";
   let url = opt["--url"] ?? null, start = { command: "given by --url", result: url ? `used the address ${url}` : "", database: "not started by Loki: the address was given" }, app: FreshApp | null = null;
-  if (!url) {
-    app = await (d.start ?? startFresh)(cwd, head, runDir, lokiRoot);
-    url = app.url; start = { command: app.command, result: app.result, database: app.database };
-  }
-  const head0 = { runDir, start, linesFrom, runId: id, receiptSha256: typeof receipt?.["receipt_sha256"] === "string" ? receipt["receipt_sha256"] : null, headSha: !app || head === "HEAD" ? null : head }; // an address the person gave says nothing about which commit answers there
   let baseApp: FreshApp | null = null;
-  const baseLoki = join(runDir, APP_PROOF_DIR, "base-loki"), stopped = new AbortController(), onStop = (): void => stopped.abort();
+  const baseLoki = join(runDir, APP_PROOF_DIR, "base-loki"), stopped = new AbortController();
+  // A first signal ends the check, keeps what was proved and stops the apps started here; a second one ends Loki. cli.ts leaves both signals to this command.
+  const onStop = (): void => {
+    if (stopped.signal.aborted) process.exit(130);
+    stopped.abort();
+  };
+  const own = Symbol.for("loki.ownsStopSignals"), gl = globalThis as Record<symbol, unknown>, owned = gl[own];
+  gl[own] = true;
+  for (const s of ["SIGINT", "SIGTERM"] as const) process.on(s, onStop);
+  // A start holds this process, so a signal that came meanwhile is heard only once the event loop turned.
+  const isStopped = async (): Promise<boolean> => {
+    await new Promise((r) => setTimeout(r, 0));
+    return stopped.signal.aborted;
+  };
+  const NOT_CHECKED = "Stopped before any line was checked. No new record was made.\n";
   try {
+    if (!url) {
+      app = await (d.start ?? startFresh)(cwd, head, runDir, lokiRoot);
+      url = app.url; start = { command: app.command, result: app.result, database: app.database };
+    }
+    if (await isStopped()) {
+      err(NOT_CHECKED);
+      return 130;
+    }
+    const head0 = { runDir, start, linesFrom, runId: id, receiptSha256: typeof receipt?.["receipt_sha256"] === "string" ? receipt["receipt_sha256"] : null, headSha: !app || head === "HEAD" ? null : head }; // an address the person gave says nothing about which commit answers there
     if (!url) {
       err(`The app did not start from a clean checkout with its documented command (${start.command || "none found"}): ${start.result}\n`);
       for (const l of proofText(recordNotStarted({ ...head0, lines: useLines }))) out(`${l}\n`);
@@ -241,16 +259,16 @@ export async function runAppProof(args: readonly string[], d: Inject = {}): Prom
         out(`the base was not run: the version before the change did not start (${(e as Error).message})\n`);
       }
     }
-    const askBrowser: NonNullable<ProveOptions["askBrowser"]> = () => {
-      process.once("SIGINT", onStop); // the first Ctrl-C ends the looks and what was proved is still written; a second one ends Loki
-      return findBrowser(process.env);
-    };
+    if (await isStopped()) {
+      err(NOT_CHECKED);
+      return 130;
+    }
+    const askBrowser: NonNullable<ProveOptions["askBrowser"]> = () => findBrowser(process.env);
     const p: AppProof = await proveLines({ ...head0, brief, lines: useLines, url, liveUrl: opt["--live-url"] ?? null, baseUrl, askBrowser, signal: stopped.signal, call, ...(flags.has("--no-safety") ? {} : { safety: async (routes) => asAccepted(cwd, await safetyCheck({ ...code, url: at, routes })) }) }); // the person's own folder holds the environment files; the checkout holds what this start built
     for (const l of proofText(p)) out(`${l}\n`);
     out(`Record: ${join(runDir, "app-proof.json")}\n`);
     return p.label === "VERIFIED" ? 0 : 1;
   } finally {
-    process.removeListener("SIGINT", onStop);
     if (baseApp) {
       baseApp.stop();
       rmSync(baseApp.dir, { recursive: true, force: true });
@@ -258,5 +276,7 @@ export async function runAppProof(args: readonly string[], d: Inject = {}): Prom
     }
     app?.stop();
     if (app?.url) rmSync(app.dir, { recursive: true, force: true }); // one that did not start is kept, with its log, until the next start
+    for (const s of ["SIGINT", "SIGTERM"] as const) process.removeListener(s, onStop);
+    gl[own] = owned;
   }
 }
