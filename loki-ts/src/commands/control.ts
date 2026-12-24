@@ -2036,6 +2036,7 @@ export async function runnersCmd(rest: string[], env: NodeJS.ProcessEnv, fetchIm
     return 0;
   }
   if ((act === "trust" || act === "revoke") && id && kid && !extra.length) {
+    if (agentSeated(env)) { err("only a person can trust or revoke a runner's key; an agent's session cannot\n"); return 1; }
     const r = await call("POST", `/v1/runners/${encodeURIComponent(id)}/key`, { kid, state: act === "trust" ? "trusted" : "revoked" });
     if (r.status !== 200) { err(`loki control runners ${act}: ${said(r)}\n`); return 1; }
     out(`${id}: key ${kid} is ${act === "trust" ? "trusted" : "revoked"}${act === "trust" ? "; parts it signed count from the next landing (loki start continues a held program)" : "; parts it signs no longer count, parts already landed keep their record"}\n`);

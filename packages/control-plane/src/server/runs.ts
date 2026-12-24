@@ -9,9 +9,10 @@ import { blockedCard } from "./answer.ts";
 import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, textOnlyPlain, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor, diffStatSoon, mergeFor, readRunJson, runDirFor, runJsonState } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
-import { pubkeysFromEnv, readResult, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity } from "./integrity.ts";
+import { hubKeyKind, pubkeysFromEnv, readResult, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity, type KeyResolver } from "./integrity.ts";
 import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
-import { namedChangeIds, refoldSafely } from "./changes.ts";
+import { hubKeys, namedChangeIds, refoldSafely, runnerKeyRows } from "./changes.ts";
+import type { RunnerKey } from "./routes/runners.ts";
 import { tenantOf } from "../db/tenancy.ts";
 import { PUBLISH_ARGV } from "./spawn.ts";
 import { changeAt } from "../../../../loki-ts/src/integrations/host_names.ts";
@@ -53,11 +54,10 @@ export const underReceipt = <T extends Sealed>(row: T, reread: string | null): T
   !saysVerified(row) ? { ...row, reread: null } : { ...row, verdict: reread ? "NOT_PROVEN" : row.verdict, reread };
 
 /** The runs-projection row for one run's events, without the ingest-owned conflict flag. The one event-to-row mapping: rebuildRun stores it and `loki stats --outcomes` reads local runs through it.
- *  receiptOf: the run's receipt.json where the caller can reach it; asked only for a run sealed VERIFIED. */
-export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string, receiptOf: () => ReceiptRead = () => null) {
+ *  receiptOf: the run's receipt.json where the caller can reach it; asked only for a run sealed VERIFIED. keys: the Hub passes hubKeys(db). */
+export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string, receiptOf: () => ReceiptRead = () => null, keys: KeyResolver = pubkeysFromEnv()) {
   const sealed = sealedPrefix(evs); // the verdict comes from the authenticated prefix; lines after the sealing line are unauthenticated
   const f = fold(sealed);
-  const keys = pubkeysFromEnv();
   const integ = verifyRunIntegrity(evs, { pubkeyFor: keys }); // EL-FC08b: tampered is the supervisor flag OR any ingest-side integrity failure
   const tampered = f.run.tampered || integ.tampered;
   const pc = partialCost(evs, tampered);
@@ -139,7 +139,7 @@ export function statementOf(evs: readonly { type: string; data: Record<string, u
 function upsertRun(db: Db, sourceId: string, runId: string, evs: EventEnvelope[] = loadEvents(db, sourceId, runId)): string[] | null {
   if (evs.length === 0) return null;
   const had = db.select({ c: runs.changeId, reread: runs.reread }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get(), prior = had?.c;
-  let projected = projectRun(evs, sourceId, runId, () => receiptHere(db, sourceId, runId));
+  let projected = projectRun(evs, sourceId, runId, () => receiptHere(db, sourceId, runId), hubKeys(db));
   if (projected.reread === null && had?.reread) projected = underReceipt(projected, had.reread); // the folder is gone since: what was read stays known
   const row = { ...projected, orgId: tenantOf(db, projected.originRepo) };
   // conflict is owned by ingest, so it is left out of the update set and survives a rebuild
@@ -333,9 +333,9 @@ const RECOMPUTE_CHUNK = 200;
 /** Boot-time recompute. Rows are re-judged when their integrity was never evaluated (attested IS NULL) or was evaluated under a different key set (stored fingerprint differs).
  *  Chunked, one transaction per chunk. A row whose events are gone is marked unattested with a reason and the current fingerprint, so it is not retried on every boot. */
 export function recomputeLegacy(db: Db): number {
-  const fp = pubkeysFromEnv().fingerprint ?? "";
   let n = 0;
   for (;;) {
+    const fp = hubKeys(db).fingerprint ?? ""; // read for each chunk: a key trusted or revoked by another process meanwhile changes what a rebuilt row is stamped with
     const rows = db.select({ s: runs.sourceId, r: runs.runId }).from(runs).where(sql`${runs.attested} is null or ${runs.integrityKeyFp} is not ${fp}`).limit(RECOMPUTE_CHUNK).all();
     if (rows.length === 0) return n;
     db.transaction((tx) => {
@@ -471,6 +471,26 @@ function saidToPerson(db: Db, sourceId: string, runId: string): { checks_said?: 
   const a = currentActor(), owner = a?.kind === "owner", loc = owner || a?.kind === "user" ? runDirFor(db, sourceId, runId) : null, said = loc ? checksSaid(loc.runDir) : [];
   return said.length ? { checks_said: said.map((c) => ({ about: c.about, ran: redactSecrets(c.ran), printed: redactSecrets(c.printed), file: owner ? c.file : null })) } : {};
 }
+/** One sentence on whose key sealed a run. The runner's name is outside text: shown on one line, never run. A claimed key reads as unknown. */
+export function signerSay(kid: string | null, keys: readonly RunnerKey[]): string {
+  if (kid !== null && hubKeyKind(kid) === "own") return "Sealed with this Hub's own key.";
+  const held = keys.filter((k) => k.kid === kid);
+  const name = (k: RunnerKey): string => k.name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim() || k.id;
+  const revoked = held.find((k) => k.state === "revoked");
+  if (revoked) return `Sealed on the runner ${name(revoked)}, whose key was revoked.`;
+  const trusted = held.find((k) => k.state === "trusted");
+  if (trusted) return `Sealed on the runner ${name(trusted)}, whose key this Hub trusts.`;
+  return "Sealed with a key this Hub does not know, so the Hub could not check it.";
+}
+/** signer_say for a run's receipt: nothing for a run sealed with no key, nor for a key only LOKI_CP_RECEIPT_PUBKEYS holds (no sentence is true of it).
+ *  The kid is only what the log claims, so a key this Hub holds is named only when its signature was checked and held. */
+function signerOf(db: Db, evs: readonly EventEnvelope[], checked: boolean): { signer_say?: string } {
+  const kid = str(evs.find((e) => e.type === "log.sealed")?.data["kid"]) ?? str(evs.find((e) => e.type === "receipt.sealed")?.data["kid"]);
+  if (kid === null || (!checked && hubKeys(db)(kid))) return {};
+  const keys = runnerKeyRows(db);
+  if (hubKeyKind(kid) === "listed" && !keys.some((k) => k.kid === kid && k.state !== "claimed")) return {};
+  return { signer_say: signerSay(kid, keys) };
+}
 export function runDetail(db: Db, sourceId: string, runId: string) {
   const r = db.select().from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get();
   if (!r) return null;
@@ -514,7 +534,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     own_rules_block: stop.ownRules,
     stages,
     stages_completed: f.completed,
-    receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path) } : null,
+    receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path), ...signerOf(db, evs, r.sigChecked === 1) } : null,
     not_proven: notProven, not_proven_plain: textOnly ? textOnlyPlain(plainLines) : plainLines, // #746: one plain sentence per line, the raw line kept
     ...saidToPerson(db, sourceId, runId),
     ...(intakeAcc?.["source"] === "text" && typeof intakeAcc["task"] === "string" && intakeAcc["task"].trim() ? { asked: intakeAcc["task"].slice(0, 20_000) } : {}), // CLEAN-TITLE: a free-text run's whole request, shown under its title ("What was asked")

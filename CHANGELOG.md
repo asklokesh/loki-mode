@@ -5,6 +5,47 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.73.0 - Roads that stopped halfway are finished
+
+### New
+- **A second Hub says who writes the book:** when two Hubs share the same data and one is writing a repository's book, the other says so, with who started it and when. To write it on the second Hub instead, press "Take over the writing" or run `loki control book make --take-over`, read the plan, and confirm (on the command line, add `--yes`). Chapters already written are kept. There is one writer at a time.
+- **A receipt from a trusted runner is checked by the Hub:** a receipt sealed on a runner whose key you trusted on the Runners page is now checked with that key, and the receipt says in one sentence whose key sealed it. Trusting or revoking a key judges the stored runs again at once.
+- **A dropped note can be brought back:** dropped notes are listed under "Dropped" on the Learning page with a "Bring back" button, and by `loki memory dropped`. `loki memory bring-back <id>` does the same from the command line. A note that comes back waits for your yes again. Notes whose words were not kept cannot be brought back, and bringing one back needs note approval to be on.
+- **`loki outcomes` without bun on the PATH:** with `LOKI_OUTCOMES_SOURCE=control`, the ledger is now read on such an install.
+
+### Changed: please read
+- Montrics and the work list now count a piece of work by the same run its page shows. Work that was merged and then tried again counts as delivered, as its page already said. Some totals can move once.
+- A run whose folder can no longer be read now says what the Hub still knows about it (its label, when it ended, its last step) in place of "the run does not say why".
+- `loki start` now tells a missing gh and a signed out gh apart, and says what to run. Scripts that match the old "gh is not logged in" line need the new words.
+- A book whose writer is gone or is another Hub no longer offers "Go on", including after this Hub restarted in the middle of a write. It needs "Take over the writing". The book page does not refresh by itself while another Hub writes.
+- `loki memory forget` and `bring-back`, and trusting or revoking a runner's key, are for a person: an agent's session is refused.
+- You no longer need to copy a trusted runner's key into `LOKI_CP_RECEIPT_PUBKEYS`. That setting stays for keys from elsewhere. Keys that are only claimed, or revoked on any runner, are never taken from the Runners page.
+- If a runner reports a new key or you remove the runner, older runs sealed with its earlier key read as not checked the next time they are judged.
+- The drift check uses the same trusted keys as the rest of the Hub, so a run from a trusted runner is no longer read as tampered there.
+- With many stored runs, trusting or revoking a key can take a while.
+
+### Removed
+- The line "loki outcomes: LOKI_OUTCOMES_SOURCE=control needs bun; nothing was read".
+- The separate pick of the newest attempt in Montrics and in the work list.
+
+## v13.72.0 - Packages install side by side, and the status line says what a run waits for
+
+### New
+- **Packages install side by side:** when a repository has two or more packages in separate folders, their installs can run at the same time.
+- **The line says what Loki waits for:** the status line and the terminal panel name these waits: what is being installed, the check for whether the work is already there, the read of the task, and the separate session that writes Loki's proof. Piped output prints a line when such a wait starts.
+- **The proof session starts from the changed files:** the first brief of the separate session that writes Loki's proof now lists the files the change touches, read from git. It still never sees what the build session said, and Loki still runs the proof itself.
+
+### Changed: please read
+- Installs that may write the same place still run one after the other: a package inside another, workspace members, a manifest that points outside its own folder, and any install Loki is not sure about.
+- When more than one install is open, the line gives the number of packages, not their names.
+- If you turned on the default time limits, each install now gets the full limit by itself, so installs that run in turn can take longer in all.
+- The event `deps.install` now also has a row when an install starts. It carries `when: "started"` and no result.
+
+### Removed or replaced
+- The setting `LOKI_E10_PROOF_WRITE_LINE` is gone. The line it could turn off is always in the proof session's brief, also if you had set it to 0.
+- Installing separate packages one after the other.
+- The single stage word during an install, the already-there check, the read of the task and the proof session.
+
 ## v13.71.1 - A Hub on PostgreSQL works again, and small roads are repaired
 
 ### Hub on PostgreSQL

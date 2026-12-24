@@ -65,7 +65,7 @@ export interface TimelineStage { stage: string; started_at: string | null; ended
 export interface RunDetailResponse extends RunRow, Omit<RunStatement, "model"> {
   stages: TimelineStage[];
   stages_completed: string[];
-  receipt: { sha256: string | null; signed: boolean; verdict: string | null; path: string | null } | null;
+  receipt: { sha256: string | null; signed: boolean; verdict: string | null; path: string | null; /** whose key sealed it, in one sentence; absent when no sentence is true of it */ signer_say?: string } | null;
   not_proven: string[];
   blocked_question?: string | null; // set when the run is BLOCKED on a question
 }
@@ -341,6 +341,8 @@ export interface LearningDone { ok: true; say: string }
 export const approveReviewNote = (repo: string, id: string, shown: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/approve`, { repo, shown });
 /** A person's no: the note is removed and no run reads it. */
 export const dropReviewNote = (repo: string, id: string, shown: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/drop`, { repo, shown });
+/** Brings a dropped note back; it waits for a yes again. */
+export const bringBackReviewNote = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/drop`, { repo, undo: true });
 /** A person's yes to a taken back change as a test for the reviewer; shown is the hash of the case that was on the page. */
 export const confirmReviewCase = (repo: string, id: string, shown: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/case`, { repo, shown });
 export const tryLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/try`, { repo });

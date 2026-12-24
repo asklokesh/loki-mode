@@ -15,7 +15,8 @@ import { and, asc, desc, eq, inArray, isNotNull, sql, type SQL } from "drizzle-o
 import { canonicalIssueRef } from "../../../../loki-ts/src/engine10/events.ts";
 import { CHANGE_EVENT_REQUIRED, CHANGE_STREAM_PREFIX, type EventEnvelope, type Obj } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
-import { changes, events, runs } from "../db/schema.ts";
+import { changes, events, runners, runs } from "../db/schema.ts";
+import type { RunnerKey } from "./routes/runners.ts";
 import { endSealSeq, pubkeysFromEnv, readResult, SEAL_TYPES, type KeyResolver, type Lowered } from "./integrity.ts";
 import { tenantOf } from "../db/tenancy.ts";
 import { PERFORMED_SOURCE, signatureHolds, signedBodyHash } from "../../../../loki-ts/src/integrations/delivery.ts";
@@ -41,7 +42,7 @@ function endSeals(seals: EvRow[]): Map<string, number> {
 
 /** Each change event with the Change it belongs to and whether it counts. An event in a change stream must name its change; one in a run's log
  *  defaults to the run's change. */
-function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>, bound: (e: EvRow, d: Obj, changeId: string) => boolean = () => false, keys: KeyResolver = receiptKeys(), rekeyed: (id: string) => string = (id) => id): ChangeFact[] {
+function factsOf(evs: EvRow[], runOf: (s: string, r: string) => RunRow | undefined, seals: Map<string, number>, bound: (e: EvRow, d: Obj, changeId: string) => boolean = () => false, keys: KeyResolver, rekeyed: (id: string) => string = (id) => id): ChangeFact[] {
   const out: ChangeFact[] = [];
   for (const e of evs) {
     const data = objOf(e.data), stream = e.runId.startsWith(CHANGE_STREAM_PREFIX), run = stream ? undefined : runOf(e.sourceId, e.runId);
@@ -95,9 +96,29 @@ const laterDeploy = (a: ChangeFact, b: ChangeFact): boolean => {
   if (ra !== rb) return ra > rb;
   return signedBodyHash(a.data) > signedBodyHash(b.data);
 };
-let keyMemo: { at: number; fn: KeyResolver } | null = null;
-/** The receipt key set, read at most every 5 s (a boot sync folds every Change). */
-const receiptKeys = (): KeyResolver => { const now = Date.now(); if (!keyMemo || now - keyMemo.at > 5000) keyMemo = { at: now, fn: pubkeysFromEnv() }; return keyMemo.fn; };
+/** The runner keys the store holds, the rows routes/runners.ts runnerKeys reads, through a Db handle. [] on a store without the columns. */
+export function runnerKeyRows(db: Db): RunnerKey[] {
+  try {
+    const rows = db.select({ id: runners.id, name: runners.name, kid: runners.keyKid, jwk: runners.keyJwk, state: runners.keyState, stateAt: runners.keyStateAt })
+      .from(runners).where(and(eq(runners.orgId, ""), isNotNull(runners.keyKid))).orderBy(asc(runners.id)).all();
+    return rows.flatMap((r) => {
+      try {
+        const state: RunnerKey["state"] = r.state === "trusted" || r.state === "revoked" ? r.state : "claimed";
+        return [{ id: r.id, name: r.name, kid: r.kid!, jwk: JSON.parse(r.jwk!), state, state_at: r.stateAt }];
+      } catch {
+        return [];
+      }
+    });
+  } catch {
+    return [];
+  }
+}
+/** The receipt key set of this Hub: the environment's keys and the runner keys the owner trusted. A kid revoked on any runner is left out. Read each time, so a revoke counts at once. */
+export function hubKeys(db: Db): KeyResolver {
+  const rows = runnerKeyRows(db);
+  const revoked = new Set(rows.filter((k) => k.state === "revoked").map((k) => k.kid));
+  return pubkeysFromEnv(rows.filter((k) => k.state === "trusted" && !revoked.has(k.kid)));
+}
 
 /** What a fold needs from the runs of one Change: sums and the few rows it names, never the member list. */
 export interface MemberAgg {
@@ -172,7 +193,7 @@ export function changeFacts(db: Db, changeId: string): ChangeFact[] {
   const runMap = new Map(db.select().from(runs).where(sql`(${runs.sourceId}, ${runs.runId}) in ${holders}`).all().map((r) => [key(r.sourceId, r.runId), r]));
   const seals = db.select(evCols).from(events).where(and(inArray(events.type, SEAL_TYPES), sql`(${events.sourceId}, ${events.runId}) in ${holders}`)).all();
   const rekeyed = (id: string): string => db.select({ c: runs.changeId }).from(runs).where(and(eq(runs.runId, id), sql`${runs.changeId} != ${runs.runId}`)).limit(1).get()?.c ?? id;
-  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals), sealingRunBinds(db, evs), receiptKeys(), rekeyed).filter((f) => f.change_id === changeId);
+  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals), sealingRunBinds(db, evs), hubKeys(db), rekeyed).filter((f) => f.change_id === changeId);
 }
 
 /** M3: a stream deploy counts on a Change only through the run that sealed its commit. The runs projection holds no head sha, so the server cannot

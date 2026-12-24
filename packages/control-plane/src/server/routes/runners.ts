@@ -13,6 +13,7 @@ import type { Context } from "hono";
 import { audit } from "../audit.ts";
 import { currentActor } from "../actor.ts";
 import { isLoopbackHost } from "../auth.ts";
+import { recomputeLegacy } from "../runs.ts";
 import type { RouteCtx } from "./index.ts";
 import { doingReader } from "./work.ts";
 import { originOk } from "./start.ts";
@@ -341,7 +342,11 @@ export function registerRunners(ctx: RouteCtx): void {
     if (a && a.kind !== "owner") return c.json({ error: "only the owner can trust or revoke a runner's key", code: "owner_only" }, 403);
     let body: unknown; try { body = JSON.parse(await c.req.text()); } catch { return c.json({ error: "invalid JSON", code: "bad_request" }, 400); }
     if (body === null || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be a JSON object", code: "bad_request" }, 400);
-    return safe(c, () => setRunnerKey(sqlite, ctx.db, c.req.param("id"), body as Record<string, unknown>));
+    return safe(c, () => {
+      const out = setRunnerKey(sqlite, ctx.db, c.req.param("id"), body as Record<string, unknown>);
+      if (out.status === 200) recomputeLegacy(ctx.db); // the runs this key sealed are judged again now, not at the next start
+      return out;
+    });
   });
   app.delete("/v1/runners/:id", (c) => {
     const no = refusal(c, "forget");
