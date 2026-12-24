@@ -92,7 +92,6 @@ memory dedupe
 memory economics
 memory export
 memory ls
-memory timeline
 metrics cost
 metrics dogfood
 metrics export

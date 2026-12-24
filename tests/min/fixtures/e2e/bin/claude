@@ -79,10 +79,8 @@
 #   no such line, no script. Its resume ("Loki ran your script again by itself.") leaves the script as it is. E2E_STUB_PROVER=task writes it,
 #   off|0|none|no writes none; unset, it follows PROOF below (on, off in apply mode).
 # E2E_STUB_SPLIT (JSON text): the MASS-2 split planning session writes it to the file its brief names.
-# E2E_STUB_SPEC_REPLY (text): the exec-spec generator session (its brief names spec_reply.md, LOKI_E10_EXEC_SPEC) writes it there.
 # E2E_STUB_IMPL_CONFLICT=<text>: an implement session not on sonnet answers LOKI_SPEC_CONFLICT: <text>; on sonnet it implements.
 # E2E_STUB_DONE_CONFLICT=<text>: in done mode the implement session writes multiply() once (never a second copy) and answers LOKI_SPEC_CONFLICT: <text> (tests/min/decompose-and-intake.sh declined-part leg).
-# E2E_STUB_MEMORY_LOG gets "<stage> disable=<CLAUDE_CODE_DISABLE_AUTO_MEMORY> dir=<LOKI_E10_TASK_MEMORY_DIR> dirmode=<octal> filemode=<octal>" per call, then the MEMORY.md text.
 # E2E_STUB_ROUTE_LOG gets "<LOKI_E10_STAGE> <iteration> model=<--model> advisor=<advisorModel> wall=<0|1>" per call.
 # Every -p call appends its stage name to E2E_STUB_LOG (kept outside the repo); E2E_STUB_BUDGET_LOG gets its LOKI_BUDGET_LIMIT and LEDGER.
 # WORK-RECOVERY (tests/min/run-safety.sh): E2E_STUB_STASH=<engine stage> with E2E_STUB_STASH_MARK=<file>: that stage's first session, after its edit,
@@ -142,9 +140,7 @@ case "$prompt" in
   "Loki attempts review"*) stage=attemptsreview ;; # LOKI_E10_ATTEMPTS: the tool-less tie review (features/attempts.ts reviewTie); before every other match, the diffs it quotes can hold any text
   "Loki 10 prove stage"*) stage=prove ;; # Q1 PROVE: the prover session (engine10/stages/prove.ts proverBrief); before the issue text it quotes can match anything below
   "Loki 10 prove listing"*) stage=provelist ;; # Q1 PROVE: the listing call (engine10/stages/prove_list.ts listBrief)
-  *"Loki remedy check"*) stage=remedy ;; # F1 LOKI_E10_RANKED_REMEDY: the tool-less check of the diff against the first-ranked remedy (util/conflict_resume.ts)
   *"Loki Opus consult"*) stage=consult ;; # LOKI_E10_OPUS_CONSULT: the tool-less consult call (features/opus_consult.ts)
-  *"implement stage in patch mode"*) stage=patch ;; # LOKI_E10_PATCH: the tool-less patch call (features/patch_protocol.ts), before the implement match
   *"code reviewer"*) stage=review ;; # any model review session: the seal cross-review, or a post-PR reviewer
   *"Loki 10 plan stage"*) stage=plan ;;
   *"Loki 10 implement stage"*|"Any earlier request to stop and write a text-only summary is over"*|"Prove repair, round"*) stage=implement ;; # S1b: a resumed continue (SDK invoker) carries only the continue brief
@@ -161,7 +157,7 @@ esac
 case "$thin" in author | fix) stage=implement ;; prover | prover-again) stage=prover ;; esac
 is_wall=0; case "$prompt" in *"Loki 10 Wall author"*) is_wall=1 ;; esac
 # JUDGE (the suites run with the judges on, the user default): every judge question gets a priced success reply that holds no JSON object, so judge()
-# records outcome "schema" and each caller's rule decides, as it did under LOKI_JUDGE=off. It answers before every log (as the patch call does), so legs
+# records outcome "schema" and each caller's rule decides, as it did under LOKI_JUDGE=off. It answers before every log, so legs
 # that count or list sessions see the sessions they saw before. The what-next question (engine10/fix_in_run.ts) takes its answers from E2E_STUB_NEXT_FILE, one
 # line per call, until the file is empty; E2E_STUB_NEXT_PROMPTS keeps each question asked. A leg that scripts an answer wraps this stub (the FIX IN RUN wrapper in
 # tests/min/engine10-e2e-stub.sh). E2E_STUB_JUDGE_LOG gets the question's key per call. The reply carries usage: a $0 reply with no usage reads as
@@ -213,7 +209,7 @@ _stub_proof() {
   fi
   { printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n'; i=1; while [ "$i" -le "$n_lines" ]; do printf 'loki_cmd %s "%s" %s\n' "$i" "$desc" "$chk"; i=$((i + 1)); done; } > "$LOKI_SCRATCH/loki-proof.sh"
 }
-# Armed on the way out of every implement call, so the early exits (a continue, a remedy resume, the -rv turn, a prove repair) write it too; never beside
+# Armed on the way out of every implement call, so the early exits (a continue, the -rv turn, a prove repair) write it too; never beside
 # the WORK-RECOVERY trap (that session is stopped before it ends).
 if [ "$stage" = implement ] && [ "$thin" = 0 ] && _stub_proof_on && [ -z "$(trap -p EXIT)" ]; then trap _stub_proof EXIT; fi # never on the thin route: its author is asked for no script
 # A later turn of the same session (a proof or review hand-back on the work road) does not append a second copy of a function this change already added:
@@ -227,10 +223,6 @@ if [ -n "${E2E_STUB_ARGV_LOG:-}" ]; then
   echo "$stage$flags" >> "$E2E_STUB_ARGV_LOG"
   rmdir "$lock" 2>/dev/null || true
 fi
-if [ "$stage" = patch ] && [ -z "${E2E_STUB_PATCH:-}" ]; then # default-on patch call with no scripted patch: a priced, edit-free conflict reply, so the protocol restores nothing and today's agentic session runs (no log line: legs that count sessions see today's sessions)
-  echo '{"type":"result","subtype":"success","is_error":false,"result":"LOKI_SPEC_CONFLICT: the stub writes no patch unless E2E_STUB_PATCH is set","total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0}}'
-  exit 0
-fi
 if [ -n "${E2E_STUB_LOG:-}" ]; then echo "$stage" >> "$E2E_STUB_LOG"; fi
 if [ -n "${E2E_STUB_ROUTE_LOG:-}" ]; then # one line per session: engine stage, iteration, --model value, advisorModel from --settings (tests/min/auto-route.sh)
   r_model="$(printf '%s' "$flags" | grep -o -- '--model [^ ]*' | head -1 | cut -d' ' -f2)"
@@ -240,14 +232,6 @@ if [ -n "${E2E_STUB_ROUTE_LOG:-}" ]; then # one line per session: engine stage, 
 fi
 if [ -n "${E2E_STUB_BUDGET_LOG:-}" ]; then echo "$stage limit=${LOKI_BUDGET_LIMIT:-} ledger=${LOKI_BUDGET_LEDGER:-}" >> "$E2E_STUB_BUDGET_LOG"; fi
 if [ -n "${E2E_STUB_ENV_LOG:-}" ]; then printf '%s LOKI_SCRATCH=%s TMPDIR=%s\n' "$stage" "${LOKI_SCRATCH:-}" "${TMPDIR:-}" >> "$E2E_STUB_ENV_LOG"; fi # Q1 RUN-SCRATCH: what each stage's session got
-if [ -n "${E2E_STUB_MEMORY_LOG:-}" ]; then # TASK MEMORY (tests/min/decompose-and-intake.sh): per session the auto-memory switch, the memory directory it was given, the modes and MEMORY.md
-  python3 -I -c 'import os, sys
-st, log, d, dis = sys.argv[1:5]
-m = lambda p: oct(os.stat(p).st_mode & 0o777)[2:] if os.path.exists(p) else "none"
-with open(log, "a") as f:
-    f.write("%s disable=%s dir=%s dirmode=%s filemode=%s\n" % (st, dis or "unset", d or "none", m(d) if d else "none", m(os.path.join(d, "MEMORY.md")) if d else "none"))
-    if d and os.path.exists(os.path.join(d, "MEMORY.md")): f.write(open(os.path.join(d, "MEMORY.md")).read() + "=== end\n")' "$stage" "$E2E_STUB_MEMORY_LOG" "${LOKI_E10_TASK_MEMORY_DIR:-}" "${CLAUDE_CODE_DISABLE_AUTO_MEMORY:-}"
-fi
 if [ "$stage" = implement ] && [ "${E2E_STUB_SCRATCH:-}" = leave ] && [ -n "${LOKI_SCRATCH:-}" ] && [ ! -f "$LOKI_SCRATCH/pids" ]; then # RUN-SCRATCH: start a daemon-like process in the scratch directory and leave it running
   # a daemon (pg_ctl, redis --daemonize) in its own session with no inherited std fds, so it survives a process-group kill and never holds the session's stdout pipe
   perl -e 'setpgrp(0,0); open(STDIN,"</dev/null"); open(STDOUT,">/dev/null"); open(STDERR,">/dev/null"); chdir($ENV{LOKI_SCRATCH}); exec("/bin/sh","-c","sleep 300; :","x","--token=e2escratchsecret")' </dev/null >/dev/null 2>&1 &
@@ -332,14 +316,8 @@ if [ "${E2E_STUB_MODE:-}" = "apply" ]; then
     *) exit 0 ;;
   esac
 fi
-if [ -n "${E2E_STUB_SPEC_REPLY:-}" ]; then case "$prompt" in *"to the file spec_reply.md in the current directory"*) printf '%s\n' "$E2E_STUB_SPEC_REPLY" > spec_reply.md; echo "LOKI_DONE"; exit 0 ;; esac; fi
 if [ "$stage" = attemptsreview ]; then # E2E_STUB_PICK=<letter>: the review picks that candidate (default: no PICK line, so the tie keeps the lowest index)
   printf '{"type":"result","subtype":"success","is_error":false,"result":"stub review%s","total_cost_usd":0.001,"usage":{"input_tokens":100,"output_tokens":5}}\n' "${E2E_STUB_PICK:+\\nPICK: $E2E_STUB_PICK}"
-  exit 0
-fi
-if [ "$stage" = remedy ]; then # E2E_STUB_REMEDY=missing: the check says the remedy is not in the diff; else IMPLEMENTED
-  word=IMPLEMENTED; [ "${E2E_STUB_REMEDY:-}" = missing ] && word=MISSING
-  printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","total_cost_usd":0.0004,"usage":{"input_tokens":900,"output_tokens":2}}\n' "$word"
   exit 0
 fi
 if [ "$stage" = consult ]; then # E2E_STUB_CONSULT=fail: an error reply (no advice); else a priced diagnosis naming the intended behavior
@@ -410,29 +388,6 @@ ASK
     esac
   fi
   echo "LOKI_DONE"; exit 0
-fi
-if [ "$stage" = patch ]; then # E2E_STUB_PATCH: green appends a right multiply(); repair writes a wrong one first and fixes it in the repair call;
-  # wrongtwice stays wrong (the agentic session then runs); cfg also edits bunfig.toml (refused), the repair call leaves it out;
-  # a green tree with no test gets the test-only repair: the stub adds a multiply test (notest: answers with no edit, the green tree is kept)
-  MUL_OK='FILE: calc.ts\n<<<<<<< SEARCH\n=======\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n>>>>>>> REPLACE\n'
-  MUL_BAD='FILE: calc.ts\n<<<<<<< SEARCH\n=======\nexport function multiply(a: number, b: number): number {\n  return a + b;\n}\n>>>>>>> REPLACE\n'
-  CFG='FILE: bunfig.toml\n<<<<<<< SEARCH\n=======\n[test]\nroot = "."\n>>>>>>> REPLACE\n'
-  FIXB='FILE: calc.ts\n<<<<<<< SEARCH\nexport function multiply(a: number, b: number): number {\n  return a + b;\n=======\nexport function multiply(a: number, b: number): number {\n  return a * b;\n>>>>>>> REPLACE\n'
-  TESTB='FILE: calc.test.ts\n<<<<<<< SEARCH\n=======\n\ntest("multiply", () => {\n  expect((calc as unknown as { multiply: (a: number, b: number) => number }).multiply(2, 5)).toBe(10);\n});\n>>>>>>> REPLACE\n'
-  repair=0; case "$prompt" in *"add no regression test"*) repair=t ;; *"Your earlier reply:"*) repair=1 ;; esac
-  [ "$repair" = t ] && [ "${E2E_STUB_PATCH:-green}" != notest ] && { body="$TESTB"; repair=done; }
-  case "${E2E_STUB_PATCH:-green}:$repair" in
-    *:done) ;;
-    notest:t) body="" ;;
-    notest:*) body="$MUL_OK" ;;
-    green:*|cfg:1) body="$MUL_OK" ;;
-    repair:0|wrongtwice:*) body="$MUL_BAD" ;;
-    repair:1) body="$FIXB" ;;
-    cfg:0) body="$CFG$MUL_OK" ;;
-    *) body="LOKI_SPEC_CONFLICT: stub" ;;
-  esac
-  python3 -I -c 'import json,sys; print(json.dumps({"type":"result","subtype":"success","is_error":False,"result":"stub patch\n"+sys.argv[1].encode().decode("unicode_escape")+"LOKI_DONE","total_cost_usd":0.001,"usage":{"input_tokens":10,"output_tokens":20}}))' "$body"
-  exit 0
 fi
 if [ "${LOKI_E10_STAGE:-}" = "fix" ]; then # before the implement branch: a fix brief also carries the implement rules text
   case "${E2E_STUB_FIX:-}" in
@@ -560,9 +515,6 @@ fi
 if [ "$stage" = "plan" ] && [ "${E2E_STUB_MODE:-}" = "coverage" ]; then # a non-empty plan: the coverage leg with a plan stage must not resume
   out="$(printf '%s\n' "$prompt" | sed -n 's/.*to this exact file path: //p' | head -1)"
   [ -n "$out" ] && printf '1. edit calc.ts\n2. run calc.test.ts\n' > "$out"
-fi
-if [ "$stage" = "implement" ] && printf '%s' "$prompt" | grep -q "first-choice remedy is not in your change"; then
-  printf '// remedy resume\n' >> calc.ts; echo "LOKI_DONE"; exit 0 # F1: the targeted "-rr" resume; a marker edit, never a second copy of the first turn's change
 fi
 if [ "$stage" = "implement" ]; then case "$prompt" in *"Prove repair, round"*) # Q1 PROVE repair resume: never the first turn's edit again
   [ -n "${E2E_STUB_PROVE_LOG:-}" ] && echo repair >> "$E2E_STUB_PROVE_LOG"

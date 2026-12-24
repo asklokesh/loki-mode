@@ -5,7 +5,9 @@ import { spawnSync } from "node:child_process";
 import { RealBaseTestRunner } from "./stages/wall.ts";
 import type { Dag } from "../features/decompose.ts";
 import { integrationOrder, rerunWalls, type WallResult, type WallSet } from "../util/group_integrate.ts";
+import { maskOutbound } from "../util/redact.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
+import { quoteSafe } from "./hold_labels.ts";
 
 export type UnitOutcome = "pass" | "fail" | "conflict" | "skipped";
 export interface IntegrateOpts {
@@ -31,6 +33,8 @@ export interface IntegrateResult {
   /** tail of the suite stdout+stderr when the suite ran and failed; lets a fix unit skip re-running the suite. */
   suiteOutput?: string;
   conflictUnit?: string;
+  /** What each merged unit was for and the files it was to write, for the read order; present on a passing result only. */
+  concerns?: { name: string; files: string[] }[];
   /** Per-unit sealed Wall rerun on the merged tree; present only when opts.walls was given and the suite passed. */
   wallResults?: Record<string, WallResult>;
   ok: boolean;
@@ -39,6 +43,10 @@ export interface IntegrateResult {
 
 const IDENT = ["-c", "user.name=loki-integrate", "-c", "user.email=integrate@loki.invalid", "-c", "commit.gpgSign=false"];
 const SUITE_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "CI", "LOKI_NO_BROWSER"];
+
+/** A unit's concern as one plain line: its first requirement item. Outside text that leaves in a commit message: no secret, and no word that mentions a person
+ *  or closes an issue when the branch is merged. */
+export const concernOf = (dag: Dag, id: string): string => quoteSafe(maskOutbound((dag.units.find((u) => u.id === id)?.items[0] ?? "").replace(/[\x00-\x1f\x7f]+/g, " "))).slice(0, 72).trim();
 
 const git = (dir: string, args: string[]) => safeGitSpawn(dir, [...IDENT, ...args], { encoding: "utf8" });
 
@@ -67,7 +75,7 @@ export async function integrate(o: IntegrateOpts): Promise<IntegrateResult> {
   const merged: string[] = [];
   for (const id of order) {
     if (perUnit[id] === "fail") continue;
-    const m = git(o.repoDir, ["merge", "--no-ff", "--no-edit", "-m", `integrate ${id}`, o.branches[id]!]);
+    const m = git(o.repoDir, ["merge", "--no-ff", "--no-edit", "-m", `${id}: ${concernOf(o.dag, id)}`, o.branches[id]!]);
     if (m.status !== 0) {
       const inProgress = git(o.repoDir, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).status === 0;
       const unmerged = String(git(o.repoDir, ["diff", "--name-only", "--diff-filter=U"]).stdout).trim() !== "";
@@ -102,5 +110,6 @@ export async function integrate(o: IntegrateOpts): Promise<IntegrateResult> {
     if (broken.length > 0 || left.status !== 0 || String(left.stdout).trim() !== "") return res({ suiteExit, wallResults, reason: broken.length > 0 ? `sealed Wall failed on the merged tree: ${broken.map((id) => `${id} (${wallResults![id]?.reason ?? "unknown"})`).join("; ")}` : "sealed Wall rerun left the merged tree dirty" });
   }
   const allPass = Object.values(perUnit).every((v) => v === "pass");
-  return res({ suiteExit, ...(wallResults ? { wallResults } : {}), ok: allPass, ...(allPass ? {} : { reason: "a unit failed its own run" }) });
+  const concerns = merged.map((id) => ({ name: concernOf(o.dag, id) || id, files: o.dag.units.find((u) => u.id === id)?.writeSet ?? [] }));
+  return res({ suiteExit, ...(wallResults ? { wallResults } : {}), ...(allPass ? { concerns } : {}), ok: allPass, ...(allPass ? {} : { reason: "a unit failed its own run" }) });
 }

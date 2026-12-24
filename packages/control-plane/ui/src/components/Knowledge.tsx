@@ -9,6 +9,7 @@ import { filtersOf } from "./Repos";
 import { BuiltChapters } from "./Book";
 import { CouldNotRead } from "./Holes";
 import { Learning } from "./Learning";
+import { KnowledgeFolder } from "./KnowledgeFolder";
 import { firstSentence } from "./QuestionCard";
 import { Tile, Tiles } from "./Chart";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
@@ -100,7 +101,8 @@ const mineOf = (repo: string, sources: readonly KnownSource[]): KnownSource[] =>
   return sources.filter((x) => x.name.toLowerCase() === repo.toLowerCase() || x.name.toLowerCase().endsWith(`/${short}`) || x.name.toLowerCase().includes(`:${repo.toLowerCase()}`));
 };
 
-export function KnowledgeLine(p: AboutLineProps) {
+/** noCopy: this Hub has no copy of the repository, so the one line that says so stands for every part that reads its files. */
+export function KnowledgeLine({ noCopy = false, ...p }: AboutLineProps & { noCopy?: boolean }) {
   const [n, setN] = useState<number | null>(null), [broken, setBroken] = useState(false), [again, setAgain] = useState(0);
   useEffect(() => {
     let live = true;
@@ -108,11 +110,12 @@ export function KnowledgeLine(p: AboutLineProps) {
     getKnownSources().then((a) => { if (live) setN(mineOf(p.repo, a.sources).length); }, () => { if (live) setBroken(true); });
     return () => { live = false; };
   }, [p.repo, p.open, again]);
-  const quiet = n === 0 ? <>Connect its folder to read this. <a href={href.settings("connections")}>Open Connections</a></> : n === null && broken ? <CouldNotRead onRetry={() => setAgain((k) => k + 1)} /> : null;
+  const quiet = noCopy ? <>Connect its folder to read this. <a href={href.settings("connections")}>Open Connections</a></> : n === null && broken ? <CouldNotRead onRetry={() => setAgain((k) => k + 1)} /> : null;
   return (
     <FoldLine label="What Loki knows" state={n ? `${n} source${n === 1 ? "" : "s"} read` : null} quiet={quiet} open={p.open} onToggle={p.onToggle}>
       {p.open ? <>
-        {p.repo.includes("/") && !p.folder ? <Learning key={p.repo} repo={p.repo} /> : null}
+        {p.repo.includes("/") && !p.folder && !noCopy ? <Learning key={p.repo} repo={p.repo} /> : null}
+        {noCopy ? null : <KnowledgeFolder key={`folder ${p.repo}`} repo={p.repo} />}
         {n === 0 ? null : <Knowledge repo={p.repo} />}
         <BuiltChapters repo={p.repo} />
       </> : null}

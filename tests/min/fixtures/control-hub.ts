@@ -343,6 +343,41 @@ await leg("read road: a person's mark stays while the file's content stays, only
   t.close();
 });
 
+// Plants for the leg below, each in routes/knowledge.ts: the list without text ""; inFolder answers true; where() without the agent test; probeAllowed for a write.
+await leg("folder: the list carries no text, a path outside it is refused, a corrected checked file is a review by a person, a committed file and an agent are refused, and only JSON from this machine changes one", async () => {
+  const t = mk();
+  await put(t, "kf", "w-folder", { repo: "acme/api", title: "Folder", verdict: "FAILED" });
+  const { dir } = repoFor(t, "kf", "w-folder");
+  mkdirSync(join(dir, ".loki-knowledge/checked"), { recursive: true });
+  writeFileSync(join(dir, ".loki-knowledge/checked/in-git.md"), "checked\nsubject: in git\n\nkept in git\n");
+  git(dir, "add", ".loki-knowledge/checked/in-git.md"); git(dir, "commit", "-qm", "a committed file");
+  const card = await import(join(ROOT, "loki-ts/src/e10ext/repomemory.ts")), folder = join(card.cardDir(dir), "folder/checked");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "quirk-tz.md"), "checked\nsubject: tests need TZ\n\ntests need TZ=UTC\n");
+  const at = (path: string) => `/v1/knowledge/folder/file?repo=acme%2Fapi&path=${encodeURIComponent(path)}`;
+  const send = async (method: string, path: string, body: unknown, type = "application/json", who?: unknown) => {
+    const run = () => t.app.fetch(new Request(`http://127.0.0.1${at(path)}`, { method, headers: { host: "127.0.0.1", "content-type": type }, body: JSON.stringify(body) }), LOOP);
+    const { actorStore } = await import(join(CP, "server/actor.ts"));
+    const r = await (who ? actorStore.run(who, run) : run());
+    return { status: r.status as number, json: (await r.json()) as any };
+  };
+  const list = (await call(t, "/v1/knowledge/folder?repo=acme%2Fapi")).json;
+  ok(typeof list.notice === "string" && list.files.length === 2 && list.files.every((f: any) => f.text === ""), "two files, no text");
+  for (const p of ["../x", "/etc/x", "a//b"]) eq((await send("PUT", p, { text: "x" })).status, 400, `refused path ${p}`);
+  const bytes = readFileSync(join(dir, ".loki-knowledge/checked/in-git.md"), "utf8");
+  for (const m of ["PUT", "DELETE"]) { const r = await send(m, "checked/in-git.md", { text: "x" }); eq([r.status, typeof r.json.refused], [409, "string"], `${m} of a committed file`); }
+  eq(readFileSync(join(dir, ".loki-knowledge/checked/in-git.md"), "utf8"), bytes, "the committed file is untouched");
+  eq((await send("PUT", "checked/quirk-tz.md", { text: "mine" }, "text/plain")).status, 403, "not JSON");
+  eq((await send("PUT", "checked/quirk-tz.md", { text: "mine" }, "application/json", { kind: "service", label: "agent:r/s for x" })).json.code, "person_only", "an agent");
+  const done = await send("PUT", "checked/quirk-tz.md", { text: "tests need TZ=Etc/UTC" });
+  eq([done.status, done.json.word, typeof done.json.by], [200, "review", "string"], "corrected");
+  eq((await send("DELETE", done.json.path, {})).json, { deleted: true }, "deleted");
+  const page = readFileSync(join(CP, "../ui/src/components/KnowledgeFolder.tsx"), "utf8");
+  ok(!/dangerouslySetInnerHTML|href=/.test(page), "the text of a file is drawn as text");
+  ok(page.includes("f.restsOn ?? []") && page.includes("a.files ?? []") && page.includes("f.text ?? \"\""), "a field a Hub leaves out does not stop the page");
+  t.close();
+});
+
 // Plants for the leg below: person() in routes/review.ts answers for an agent actor; send claims without "sent_at is null"; the verdict route drops the head test, or showsHead(); a cut answer drops the claim; send drops note_carried, or endedPr(); lost() answers false; remarksNote drops fence().
 await leg("review remarks: an agent can write nothing, two sends are one start, words from outside are fenced data, a moved head writes no verdict, and Loki's own remark on the code host starts nothing", async () => {
   const head = "a".repeat(40), wrote: string[][] = [], url = PRU(7);

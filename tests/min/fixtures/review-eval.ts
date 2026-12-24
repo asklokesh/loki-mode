@@ -73,3 +73,10 @@ await cli(["confirm", mined.replace(/\.json$/, ""), "--bug", "read by a person"]
 await cli(["build"]);
 const text = readFileSync(join(dir, mined), "utf8");
 say("E7 build keeps a confirmed case, and the token is in no file", JSON.parse(text).confirmed === true && JSON.parse(text).bug === "read by a person" && JSON.parse(text).repository === "https://example.invalid/o/r.git" && !readdirSync(dir).some((f) => readFileSync(join(dir, f), "utf8").includes("not-a-real-token")), text);
+
+// E8: a healthy case needs a review by somebody else and 14 days
+const at = Date.parse(git("show", "-s", "--format=%cI", "HEAD")), day = 86_400_000;
+const mine = (days: number, reviewed: boolean) => ev.buildCases(REPO, { max: 50, healthy: 1, reviewed: () => reviewed, now: at + days * day });
+const old = mine(15, true), young = mine(13, true), unread = mine(15, false);
+const healthy = (r: { cases: { kind: string }[] }): number => r.cases.filter((x) => x.kind === "healthy").length;
+say("E8 only a reviewed change 14 days old is a healthy case", healthy(old) === 1 && healthy(young) === 0 && young.left_out.young > 0 && healthy(unread) === 0 && unread.left_out.unreviewed > 0, [old.left_out, young.left_out, unread.left_out]);

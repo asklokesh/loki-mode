@@ -47,7 +47,7 @@ import { policyFor } from "../../db/endpoints.ts";
 import { stoppedFor } from "../stopper.ts";
 import { closedNothing } from "./backlog.ts";
 import { wideNeeds } from "./wide.ts";
-import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
+import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, SIGN_IN_COMMAND, checkReads, checksFor, checkSay, type AppRef, type Odd, type PrChecks } from "./work.ts";
 import { and, eq, inArray } from "drizzle-orm";
 import { within } from "../../db/company.ts";
 import { prOutcomes, workAcks, workIndex } from "../../db/schema.ts";
@@ -578,11 +578,12 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
   const { db } = ctx, run = { source_id: x.latest.source_id, run_id: x.latest.run_id }, signIn = x.lines?.command === SIGN_IN_COMMAND;
   const base = { id: x.id, title: row.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.") : [], app: x.app, risk: null };
   const seen = { work: x.id, run_id: run.run_id };
+  const held = checksFor(db, row.orgId, x.pr?.url); // a red or running check is said first and holds "ready"
   const asked: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct: o.canRun, link: base.link });
   const open: NeedAction[] = [...asked, seenAction(seen.work, seen.run_id)];
   const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: piece.lines /* a start that cannot work stays as a button that is off, with its reason */, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canRun, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx), noStart: !!noNewStart(ctx.db, run.source_id, run.run_id, x.pr?.state ?? null), gone: cannotStartAgain(ctx, run) });
   // the button follows the proof: a change that is not proven is reviewed, and only one that is, is reviewed to be merged
-  const worded = (as: NeedAction[]): NeedAction[] => as.map((a) => (a.id === "open_pr" ? { ...a, label: row.state === "ready" ? "Review and merge" : "Review the change" } : a));
+  const worded = (as: NeedAction[]): NeedAction[] => as.map((a) => (a.id === "open_pr" ? { ...a, label: row.state === "ready" && !held ? "Review and merge" : "Review the change" } : a));
   let n: Need;
   if (x.waiting?.on === "answer") n = { ...base, kind: "question", question: blockedCard(loadEvents(db, run.source_id, run.run_id), "SPEC_CONFLICT"), actions: asked };
   else {
@@ -591,11 +592,11 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
     const state = v && v.receipt && v.label === DISPLAY_READY && ctx.sqlite ? itemState(ctx.sqlite, v) : null;
     const left = state?.items.filter((i) => i.decision !== "fair") ?? [];
     if (left.length > 0) n = { ...base, kind: "approval", why: `${left.length === 1 ? "One thing needs" : `${left.length} things need`} a yes from a person before it can be merged.`, items: left.map((i) => ({ id: i.id, plain: i.plain, file: i.file })), actions: open };
-    else if (state?.all_fair) n = { ...base, lines: null /* they were written before the items were approved */, kind: "approval", why: base.pr_url ? "Everything that held it is approved. Review the pull request, then merge it." : "Everything that held it is approved. Open its page to publish it.", actions: full };
+    else if (state?.all_fair) n = { ...base, lines: null /* they were written before the items were approved */, kind: "approval", why: held ? checkSay(held) : base.pr_url ? "Everything that held it is approved. Review the pull request, then merge it." : "Everything that held it is approved. Open its page to publish it.", actions: full };
     else n = { ...base, kind: x.waiting?.on === "review" ? "approval" : "hold", actions: full };
   }
   n.actions = worded(n.actions);
-  const one = o.canAct ? mergeOne(ctx, x, row) : null;
+  const one = o.canAct ? mergeOne(ctx, x, row, !!held) : null;
   if (one) { const after = n.actions.findIndex((a) => a.id === "open_pr"); n.actions.splice(after < 0 ? n.actions.length : after + 1, 0, one); }
   if (row.harm === "secret") {
     const known = /nothing has left this machine/i.test(x.lines?.next ?? "");
@@ -603,17 +604,17 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
     n.actions = [go, ...n.actions.filter((a) => a.id === "seen" || a.id === "unmerge_one")];
     return { ...n, short: known ? "take the secret out before you push" : "not known whether it was pushed" };
   }
-  return n;
+  return held && n.kind !== "question" ? { ...n, short: checkSay(held) } : n;
 }
 
 /** "Merge it when the rules pass": only for a ready change with a pull request, only for a person, and for one commit, the one Loki finished for this run. No such commit: no button.
  *  A merge that is armed already offers the way back instead, for as long as it is armed, whatever the change reads now. */
-function mergeOne(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][number], row: IndexRow): NeedAction | null {
+function mergeOne(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][number], row: IndexRow, held: boolean): NeedAction | null {
   const a = currentActor();
   if (!x.pr?.url || !x.origin_repo || !row.changeId || (a && (isAgentActor(a) || a.kind === "service"))) return null;
   const repo = x.origin_repo.split("/").slice(-2).join("/"), number = /\/(\d{1,9})$/.exec(x.pr.url)?.[1];
   if (number && armedByPerson.get(ctx.db)?.has(`${repo}#${number}`.toLowerCase())) return { id: "unmerge_one", label: "Take back the merge", primary: false, method: "POST", path: "/v1/ship/delivery/unmerge", body: { repo, change: row.changeId }, ask: [], confirm: null, instead: null };
-  if (row.state !== "ready" || row.harm || row.proofTotal < 1 || x.trust === "not_trusted") return null;
+  if (held || row.state !== "ready" || row.harm || row.proofTotal < 1 || x.trust === "not_trusted") return null;
   const sqlite = ctx.sqlite ?? ctx.db.$client, range = rangeOfRun(sqlite, x.latest.source_id, x.latest.run_id);
   const head = range?.head ?? "";
   if (range && tipOf(sqlite, orgNow(ctx), row.changeId, range).head !== head) return null; // the branch was updated after the run, so its proof is of another commit
@@ -700,10 +701,21 @@ export async function wroteOf(gh: GhRunner, repo: string, num: number): Promise<
   return { say: `${people === 1 ? "1 person" : `${people} people`} wrote on this pull request since Loki last answered.`, text: `${newest.author}: ${redactSecrets(newest.body).trim()}` };
 }
 
+/** The host's checks on one pull request; Loki's own are left out. Null when the answer cannot be read. */
+export async function checksOf(gh: GhRunner, repo: string, num: number): Promise<Omit<PrChecks, "at"> | null> {
+  // gh exits non-zero while checks are pending or failed and still prints the list
+  const c = await gh(["pr", "checks", String(num), "--repo", repo, "--json", "name,bucket,state"]);
+  let rows: { name?: unknown; bucket?: unknown }[];
+  try { rows = JSON.parse(c.stdout) as typeof rows; if (!Array.isArray(rows)) return null; } catch { return /no checks reported/i.test(c.stderr) ? { red: [], running: [] } : null; }
+  const theirs = rows.filter((x) => !String(x.name ?? "").startsWith("loki/"));
+  const named = (...buckets: string[]): string[] => [...new Set(theirs.filter((x) => buckets.includes(String(x.bucket))).map((x) => String(x.name ?? "")))].sort();
+  return { red: named("fail", "cancel"), running: named("pending") };
+}
+
 /** One read of a pull request serves every page for this long. It is made beside the request, so the page never waits for the code host: the line shows on a later read. */
 const WROTE_MS = 2 * 60_000;
 const wrotes = new WeakMap<RouteCtx["db"], Map<string, { at: number; said: Wrote | null }>>();
-/** The line and the button on the cards of changes that wait for a person. Only a run that came from an issue gets them: its retry starts that issue again,
+/** Reads the host's checks for the cards of changes that wait for a person, and puts the line and the button on them. Only a run that came from an issue gets them: its retry starts that issue again,
  *  and a start with open comments answers them (commands/issues_run.ts). The press is the card's own retry route; this page starts nothing by itself (routes/backlog.ts does, where a standing take was told to). */
 export function withWritten(ctx: RouteCtx, cards: Need[], canAct: boolean): Need[] {
   const a = currentActor();
@@ -713,24 +725,29 @@ export function withWritten(ctx: RouteCtx, cards: Need[], canAct: boolean): Need
   return cards.map((n) => {
     const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,9})$/.exec(n.pr_url ?? "");
     if (!m || !n.run || n.kind === "question" || n.group === "harm") return n;
-    const from = ctx.db.$client.query("select issue_ref r from runs where source_id = ? and run_id = ?").get(n.run.source_id, n.run.run_id) as { r: string | null } | null;
-    // only a GitHub issue of the pull request's own repository leads a start back to that pull request
-    if (from?.r?.trim().replace(/#[1-9]\d*$/, "").toLowerCase() !== m[1]!.toLowerCase()) return n;
     // the run named this pull request itself and it is read with this Hub's own sign-in: only a repository this person may see is read for them
     if (a && a.kind !== "owner" && (tenantOf(ctx.db, m[1]!) !== a.orgId || (a.repos !== null && !a.repos.includes(m[1]!.toLowerCase())))) return n;
+    const from = ctx.db.$client.query("select issue_ref r, org_id o from runs where source_id = ? and run_id = ?").get(n.run.source_id, n.run.run_id) as { r: string | null; o: string | null } | null;
+    // only a GitHub issue of the pull request's own repository leads a start back to that pull request
+    const fromIssue = from?.r?.trim().replace(/#[1-9]\d*$/, "").toLowerCase() === m[1]!.toLowerCase();
     const key = n.pr_url!, had = cache.get(key);
     if (!had || Date.now() - had.at >= WROTE_MS) {
       const slot = { at: Date.now(), said: had?.said ?? null };
       cache.set(key, slot);
-      void wroteOf(ctx.ghImpl ?? defaultGh, m[1]!, Number(m[2])).then(
-        (said) => { slot.said = said; },
-        (e) => { process.stderr.write(`loki-control: comments of ${key} not read: ${e instanceof Error ? e.message : String(e)}\n`); },
+      const gh = ctx.ghImpl ?? defaultGh;
+      const unread = (what: string) => (e: unknown): void => { process.stderr.write(`loki-control: ${what} of ${key} not read: ${e instanceof Error ? e.message : String(e)}\n`); };
+      if (fromIssue) void wroteOf(gh, m[1]!, Number(m[2])).then((said) => { slot.said = said; }, unread("comments"));
+      void checksOf(gh, m[1]!, Number(m[2])).then(
+        (c) => { if (c) checkReads.set(key, { ...c, at: Date.now() }); else { checkReads.delete(key); unread("checks")("no readable answer"); } },
+        (e) => { checkReads.delete(key); unread("checks")(e); },
       );
     }
+    if (!fromIssue) return n;
     const said = cache.get(key)?.said;
-    if (!said) return n;
-    const go: NeedAction = { id: "start_again", label: "Act on the comments", primary: false, method: "POST", path: `${runPath(n.run)}/retry`, body: {}, ask: [], confirm: null, instead: canAct ? null : THIS_MACHINE };
-    return { ...n, wrote: said, actions: [go, ...n.actions.filter((x) => x.id !== "start_again")] };
+    const red = !said && !!checksFor(ctx.db, from?.o, key)?.red.length;
+    if (!said && !red) return n;
+    const go: NeedAction = { id: "start_again", label: said ? "Act on the comments" : "Fix the red check", primary: false, method: "POST", path: `${runPath(n.run)}/retry`, body: {}, ask: [], confirm: null, instead: canAct ? null : THIS_MACHINE };
+    return { ...n, ...(said ? { wrote: said } : {}), actions: [go, ...n.actions.filter((x) => x.id !== "start_again")] };
   });
 }
 

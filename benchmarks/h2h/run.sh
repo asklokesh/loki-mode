@@ -21,8 +21,7 @@
 # --dangerously-skip-permissions`), raw-<model>-verify (the same, with one sentence appended asking
 # it to run the repo's tests and check its change), loki-haiku, loki-sonnet, loki-opus (bin/loki
 # <task> --no-pr with LOKI_SESSION_MODEL pinned to that model), loki-default (bin/loki with no
-# model setting: it starts on Sonnet and may move to a stronger model), loki-haiku-flag (bin/loki <task>
-# --no-pr --haiku: it starts on Haiku and may move up). The table counts what each solved alone and after such a move.
+# model setting: it starts on Sonnet and may move to a stronger model). The table counts what each solved alone and after such a move.
 #   bash benchmarks/h2h/run.sh --suite <the blind suite> --configs loki-default,loki-default-plain --reps 3
 #       what proving the promise lines of a short task by default costs and changes: loki-default-plain is loki-default with
 #       LOKI_E10_ONE_ROAD=0; the result pairs the two per task and repetition, in all and per task size. This is a paid run.

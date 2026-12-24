@@ -128,10 +128,7 @@
 #  O14 (measured on 6a44b64b8). issues_combine.ts: never retry the refused push under the run's own branch name; J, K fail.   O15. earlierCombinedPrs returns []; K fails (rerun on ab9315e7c+).
 #  The engine of 6a44b64b8 (it closed earlier combined PRs and retried on any push failure), swapped in for issues_combine.ts, fails K and P.
 #  Q (the gh api tip) fails when nonFastForward reads only git ls-remote.
-# TASK MEMORY (each planted, the legs run, reverted):
-#  M1. providers.ts taskMemorySettings: drop isHaikuModel(model); the task memory unit check fails (Sonnet and Opus carry autoMemoryDirectory).
-#  M2. proof_rerun.ts writeTaskMemory: drop the two chmod calls; the task memory unit check fails (write=...:700:600).
-#  M3. implement.ts: drop LOKI_E10_TASK_MEMORY_DIR from the first session's sessionEnv; the Haiku task memory e2e check fails (implement argv none).
+# COMPACT CARD:
 #  C1. compact_card.ts createCompactCardHook: answer every SessionStart source; the compact card unit check fails (startup gets the card).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -783,8 +780,8 @@ HAIKU_M="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const { issueWholeFirst } = await import(process.env.ROOT + "/loki-ts/src/features/decompose.ts");
 const { triageItem } = await import(process.env.ROOT + "/loki-ts/src/features/triage.ts");
 const cases = [["none", {}], ["sonnet pin", { LOKI_SESSION_MODEL: "sonnet" }], ["opus pin", { LOKI_SESSION_MODEL: "opus" }], ["haiku pin", { LOKI_SESSION_MODEL: "haiku" }], ["small pin", { LOKI_SESSION_MODEL: "small" }],
-  ["small pin, LOKI_ALLOW_HAIKU=false", { LOKI_SESSION_MODEL: "small", LOKI_ALLOW_HAIKU: "false" }], ["default haiku", { LOKI_DEFAULT_SESSION_MODEL: "haiku" }], ["--haiku (router auto)", { LOKI_ROUTER: "auto" }],
-  ["router auto, LOKI_ALLOW_HAIKU=false", { LOKI_ROUTER: "auto", LOKI_ALLOW_HAIKU: "false" }], ["router auto, sonnet pin", { LOKI_ROUTER: "auto", LOKI_SESSION_MODEL: "sonnet" }], ["override haiku", { LOKI_MODEL_OVERRIDE: "claude-haiku-5-5" }],
+  ["small pin, LOKI_ALLOW_HAIKU=false", { LOKI_SESSION_MODEL: "small", LOKI_ALLOW_HAIKU: "false" }], ["default haiku", { LOKI_DEFAULT_SESSION_MODEL: "haiku" }],
+  ["override haiku", { LOKI_MODEL_OVERRIDE: "claude-haiku-5-5" }],
   ["dev tier haiku", { LOKI_CLAUDE_MODEL_DEVELOPMENT: "haiku" }], ["LOKI_ALLOW_HAIKU=true alone", { LOKI_ALLOW_HAIKU: "true" }], ["opencode haiku", { LOKI_PROVIDER: "opencode", LOKI_OPENCODE_MODEL: "openrouter/anthropic/claude-haiku-4.5" }],
   ["opencode deepseek", { LOKI_PROVIDER: "opencode", LOKI_OPENCODE_MODEL: "openrouter/deepseek/deepseek-v3.2" }], ["haiku pin, =1", { LOKI_SESSION_MODEL: "haiku", LOKI_ISSUE_WHOLE_FIRST: "1" }], ["sonnet pin, =0", { LOKI_SESSION_MODEL: "sonnet", LOKI_ISSUE_WHOLE_FIRST: "0" }], ["haiku pin, =0", { LOKI_SESSION_MODEL: "haiku", LOKI_ISSUE_WHOLE_FIRST: "0" }]];
 const out = cases.map(([k, e]) => k + "=" + (issueWholeFirst(e) ? "whole" : "split"));
@@ -793,8 +790,8 @@ out.push("triage haiku=" + triageItem({ title: process.env.EPIC_TITLE, body: pro
 console.log(out.join("; "));
 ' 2>&1)"
 printf '    model scope: %s\n' "$HAIKU_M"
-[ "$HAIKU_M" = "none=whole; sonnet pin=whole; opus pin=whole; haiku pin=whole; small pin=whole; small pin, LOKI_ALLOW_HAIKU=false=whole; default haiku=whole; --haiku (router auto)=whole; router auto, LOKI_ALLOW_HAIKU=false=whole; router auto, sonnet pin=whole; override haiku=whole; dev tier haiku=whole; LOKI_ALLOW_HAIKU=true alone=whole; opencode haiku=whole; opencode deepseek=whole; haiku pin, =1=whole; sonnet pin, =0=split; haiku pin, =0=split; triage haiku=runs as one run" ] \
-    && ok "whole-first model scope: every model runs the issue whole, every way a run implements on Haiku included (pin, small, default, --haiku, override, dev tier, opencode); =0 is the split on any model; triage says one run on Haiku" \
+[ "$HAIKU_M" = "none=whole; sonnet pin=whole; opus pin=whole; haiku pin=whole; small pin=whole; small pin, LOKI_ALLOW_HAIKU=false=whole; default haiku=whole; override haiku=whole; dev tier haiku=whole; LOKI_ALLOW_HAIKU=true alone=whole; opencode haiku=whole; opencode deepseek=whole; haiku pin, =1=whole; sonnet pin, =0=split; haiku pin, =0=split; triage haiku=runs as one run" ] \
+    && ok "whole-first model scope: every model runs the issue whole, every way a run implements on Haiku included (pin, small, default, override, dev tier, opencode); =0 is the split on any model; triage says one run on Haiku" \
     || bad "whole-first model scope gave: $HAIKU_M"
 hk_leg() { # hk_leg <name> <VAR=value...> -- <start args...>: the structural epic #24 on the stub; sets HKSPLIT (yes/no) and HKEP (epic records)
     local name="$1" d="$T/$1"; shift; local envs=(); while [ "$1" != "--" ]; do envs+=("$1"); shift; done; shift
@@ -825,10 +822,6 @@ BS_THIN_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=ada
 BS_PROSE_PIN="stages=intake,{plan,wall},implement,verify,commit,seal; receipt=adapter,asked,base_sha,checker_roles,checks,context,cost,cost_preview,diff_sha256,drift,events_sha256,evidence,head_sha,held_by,isolation,issue_acceptance,issue_acceptance_check,issue_acceptance_judge,issue_acceptance_source,issue_preflight,label_definition_version,log_seal,loki_version,merge_check,model,model_policy,model_source,model_used,not_applicable,not_proven,proof,provider,ran_under,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,self_review,task,time,toolchain,tree,verdict,verification,verified_by,wall; implement=already_done_evidence,brief_files,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,final_reply,impacted_tests,iteration_ids,model,self_review,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=b3bab341e3271858"
 [ "$BS_THIN" = "$BS_THIN_PIN" ] && ok "BARE-SESSION D9 stage pin (thin route, issue with its own list): stage order, receipt and implement key sets equal d4de2714f's, and the implement brief its RELEASE A hash" || bad "BARE-SESSION D9 stage pin (thin route) differs from d4de2714f: $BS_THIN"
 [ "$BS_PROSE" = "$BS_PROSE_PIN" ] && ok "BARE-SESSION D9 stage pin (full route, prose issue): stage order, receipt and implement key sets and the implement brief equal d4de2714f's" || bad "BARE-SESSION D9 stage pin (full route) differs from d4de2714f: $BS_PROSE"
-# The same two runs with LOKI_SESSION=full and LOKI_SESSION=auto (the default development model) give the same signatures: the setting changes nothing unless the
-# run is bare. Plant: implement.ts: compute bare without bareRun's mode check (these legs move).
-BS_SET=""; for v in full auto; do BS_SET="$BS_SET $v:$([ "$(bare_sig "thin-$v" 24 LOKI_E10_THIN_WRAP=1 LOKI_SESSION="$v")" = "$BS_THIN_PIN" ] && echo same || echo differs)/$([ "$(bare_sig "prose-$v" 25 LOKI_SESSION="$v" E2E_STUB_PROOF=off)" = "$BS_PROSE_PIN" ] && echo same || echo differs)"; done
-[ "$BS_SET" = " full:same/same auto:same/same" ] && ok "BARE-SESSION D9 stage pin: LOKI_SESSION=full and auto give the d4de2714f signatures on both routes" || bad "BARE-SESSION D9 stage pin with LOKI_SESSION set gave:$BS_SET"
 
 hk_leg hk-haiku -- --session-model haiku; HK1="$HKSPLIT/$HKEP"
 hk_leg hk-sonnet -- --session-model sonnet; HK2="$HKSPLIT/$HKEP"
@@ -919,34 +912,32 @@ const onPath = st.detectServiceBinaries(["redis"], { PATH: process.env.T + "/fak
 console.log([errCard === null, onPath.length === 1 && onPath[0].on_path === true && st.envCardLine(onPath) === null, c.proveByRunningBlock("opencode", "issue") === "", c.proveByRunningBlock("claude", "text") === "", c.fixedRules({}, false) === c.FIXED_RULES].join(" "));
 ' 2>&1)"
 [ "$C1U" = "true true true true true" ] && ok "candidate 1 unit: a detection error gives no card and never throws; a service already on PATH adds no line; opencode and a text goal get no block; non-issue rules are today's constant" || bad "candidate 1 unit gave: $C1U"
-# --- BARE-SESSION T5 and F3: a bare run starts no plan session. planStage.run on a fake context: with the run-level mode bare, an issue in prose and one with
-# its own list are skipped with BARE_PLAN_REASON, and the list is still shown as the card; the same inputs in full mode keep today's reasons. F3: with no plan the
-# lines a prose issue is judged on fall to its title line (labelAsks source "title"), where a plan output gives "plan"; the docs say so. Plant: plan.ts: drop
-# `bare ||` from skip (the bare rows read today's reasons).
+# --- NO PLAN SESSION: planStage.run on a fake context. An issue in prose and one with its own list are skipped with their reasons, the list is still shown as the
+# card, and a large issue is planned. With no plan the lines a prose issue is judged on fall to its title line (labelAsks source "title"), where a plan output
+# gives "plan"; the docs say so. Plant: plan.ts: drop `ownList ||` from skip (the list row reads the size reason).
 PLB="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), { execSync } = await import("node:child_process");
 for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k]; process.env.LOKI_JUDGE = "off"; // this unit reads the rule-only plan record; a judge call off the CLI invoker would run the SDK binary
 const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), pr = await import(R + "/loki-ts/src/engine10/proof_rerun.ts");
 const errs = []; process.stderr.write = (s) => { errs.push(String(s)); return true; };
-const run = async (name, intake, mode) => {
+const run = async (name, intake) => {
   const d = `${T}/plb-${name}`; fs.mkdirSync(`${d}/.loki/runs/r`, { recursive: true }); execSync("git init -q", { cwd: d });
-  if (mode) process.env.LOKI_E10_SESSION_MODE = mode; else delete process.env.LOKI_E10_SESSION_MODE;
   const ctx = { provider: "claude", repoDir: d, runDir: `${d}/.loki/runs/r`, outputs: () => ({ intake }), emit: () => {}, tests: { impacted: () => [] }, sessions: { run: async () => { throw new Error("no session may start"); } } };
   const before = errs.length; let r; try { r = await pl.planStage.run(ctx, new AbortController().signal); } catch (e) { return String(e?.message ?? e).includes("no session may start") ? "planned" : `error:${String(e?.message ?? e).slice(0, 80)}`; }
-  return `${r.status}:${r.reason === pl.BARE_PLAN_REASON ? "BARE" : r.reason}:${(() => { const t = errs.slice(before).join(""); return t.includes("1 thing to prove, from the issue (list: loki status)") && !t.includes("Acceptance: multiply(2, 3) returns 6"); })()}`;
+  return `${r.status}:${r.reason}:${(() => { const t = errs.slice(before).join(""); return t.includes("1 thing to prove, from the issue (list: loki status)") && !t.includes("Acceptance: multiply(2, 3) returns 6"); })()}`;
 };
 const prose = { source: "issue", task: "Add multiply(a, b) to calc.ts\n\nIt should sit beside add()." }, listed = { ...prose, issue_acceptance: ["multiply(2, 3) returns 6"] };
 const large = { source: "issue", task: process.env.EPIC_TITLE + "\n\n" + process.env.EPIC_BODY }; // sizes large by structure, so a full run plans it
-const out = [await run("prose-bare", prose, "bare"), await run("list-bare", listed, "bare"), await run("prose-full", prose, undefined), await run("list-full", listed, undefined), await run("large-bare", large, "bare"), await run("large-full", large, undefined)];
+const out = [await run("prose", prose), await run("list", listed), await run("large", large)];
 out.push(pr.labelAsks("claude", prose, undefined, T).source, pr.labelAsks("claude", prose, { intent_card: ["Intent: add multiply", "Acceptance: multiply is exported"] }, T).source);
 console.log(out.join("|"));
 ' 2>&1)"
-[ "$PLB" = "skipped:BARE:false|skipped:BARE:true|skipped:normal task: implementer plans:false|skipped:the issue has its own acceptance list: the implementer plans:true|skipped:BARE:false|planned|title|plan" ] \
-    && ok "BARE-SESSION T5: a bare run skips the plan stage with the bare reason for a prose issue, one with its own list (shown as one line with its count; the lines are in loki status) and a large issue a full run plans; the same inputs in full mode keep today's reasons and plan the large one, and with no plan a prose issue is judged on its title line (F3) where a plan's acceptance lines would be used" \
-    || bad "BARE-SESSION T5 gave: $PLB"
+[ "$PLB" = "skipped:normal task: implementer plans:false|skipped:the issue has its own acceptance list: the implementer plans:true|planned|title|plan" ] \
+    && ok "no plan session: a prose issue and one with its own list (shown as one line with its count; the lines are in loki status) skip the plan with their reasons, a large issue is planned, and with no plan a prose issue is judged on its title line where a plan's acceptance lines would be used" \
+    || bad "no plan session gave: $PLB"
 # --- ONE SIZE: planStage.run on a fake context with a stubbed understand answer. The size the call reads is the run's size in both directions, and the variant event
 # says who decided: a short free-text task the rule sizes small that the call reads as large is planned as large; an epic the rule sizes large by structure that
-# the call reads as small runs small, with no plan session. With the judge off the rule decides. The router preset changes nothing here.
+# the call reads as small runs small, with no plan session. With the judge off the rule decides.
 # Plants: sizing.ts effectiveSize keeps the rule when the judged size is smaller (the down row reads planned:large); effectiveSize returns the rule always (both).
 JUP="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
 const R = process.env.ROOT, T = process.env.T, fs = await import("node:fs"), { execSync } = await import("node:child_process");
@@ -968,10 +959,9 @@ console.log([text.length < sz.smallMaxChars() ? "short" : "long",
   await run("none", text, null),
   await run("up", text, "large"),
   await run("small", text, "small"),
-  await (async () => { process.env.LOKI_ROUTER = "auto"; try { return await run("preset", text, "small"); } finally { delete process.env.LOKI_ROUTER; } })(),
   await run("down", epic, "small")].join("|"));
 ' 2>&1 | grep -v '^Loki reads this as ')" # the up row says the split sentence on stdout first
-[ "$JUP" = "short|skipped:small:true:rule:false|planned:large:false:model:true|skipped:small:true:model:true|skipped:small:true:model:true|skipped:small:true:model:true" ] \
+[ "$JUP" = "short|skipped:small:true:rule:false|planned:large:false:model:true|skipped:small:true:model:true|skipped:small:true:model:true" ] \
     && ok "one size: the understand call's size is the run's, larger or smaller than the rule's, and the record says the model decided; with the judge off the rule does" \
     || bad "one size gave: $JUP"
 # --- RELEASE B promise list, RELEASE A form: the understand call writes it. A run with no acceptance list of its own gets one before implement: planStage.run on
@@ -1249,46 +1239,6 @@ ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
 case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*"PASS ASK10"*"PASS ASK11"*"PASS ASK12"*"PASS ASK13"*"PASS ASK14"*"PASS ASK15"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
-# --- BARE-SESSION T7 (S8): a bare issue run end to end on the Agent SDK route (the stub platform binary, which logs each process's argv and initialize request,
-# hands every turn to the e2e stub). Issue #24 has its own acceptance list, so the run takes the thin route; LOKI_SESSION=bare. The stub answers the bare brief
-# with no edit and no finish line, so the session is resumed on the same session (the empty-done correction, then S1b), and the thin route's prover runs. Asserted: run.started carries session_mode
-# bare; the start line is printed once; the plan stage is skipped with the bare reason; the sessions started with --tools=Bash and the bare system prompt are
-# exactly the implement session and its resumes (each also carries --resume), and the prover and every other session have neither; the brief holds the boundary
-# and none of the dropped text; the run seals a label. The same run with LOKI_SESSION unset: no session_mode, no Build line, no --tools=Bash. Plant:
-# engine10/session.ts childEnv: never set the marker (no --tools=Bash, red).
-bare_e2e() { # bare_e2e <name> <VAR=value...>: issue #24 on the SDK route; sets BE_D, BE_RUN, OUT, RC
-    local name="$1"; shift; BE_D="$T/be-$name"; make_repo "$BE_D" 0
-    OUT="$(cd "$BE_D" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED -u LOKI_E10_INVOKER -u LOKI_SESSION \
-        ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_API_KEY=sk-ant-test-not-a-key LOKI_SDK_NODE_MODULES="$FIX/sdk" E2E_SDK_STUB_ARGV_LOG="$BE_D.argv" \
-        LOKI_E10_THIN_WRAP=1 LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$BE_D.stub.log" E2E_STUB_MODE=done \
-        LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" "$@" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start acme/search#24 --no-pr --max-cost 5 2>&1)"; RC=$?
-    BE_RUN="$(dirname "$(ls "$BE_D"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"
-}
-be_facts() { # be_facts: one line of facts about the last bare_e2e run
-    ROOT="$ROOT" BE_RUN="$BE_RUN" BE_ARGV="$BE_D.argv" BE_OUT="$OUT" bun --no-env-file --config=/dev/null -e '
-const R = process.env.ROOT, fs = await import("node:fs"), lp = await import(R + "/loki-ts/src/features/lean_prefix.ts"), cx = await import(R + "/loki-ts/src/e10ext/context.ts"), pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), sv = await import(R + "/loki-ts/src/engine10/supervisor.ts");
-const ev = fs.readFileSync(process.env.BE_RUN + "/events.jsonl", "utf8").split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
-const started = ev.find((e) => e.type === "run.started")?.data ?? {}, plan = ev.find((e) => e.stage === "plan" && e.type === "stage.skipped")?.data ?? {};
-const lines = fs.existsSync(process.env.BE_ARGV) ? fs.readFileSync(process.env.BE_ARGV, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
-const byPid = new Map(); for (const l of lines) { const o = byPid.get(l.pid) ?? { it: l.iteration }; if (l.argv) o.argv = l.argv; if (l.init) o.init = l.init; byPid.set(l.pid, o); }
-const procs = [...byPid.values()], isBare = (p) => (p.argv ?? []).includes("--tools=Bash") && JSON.stringify(p.init?.systemPrompt ?? null) === JSON.stringify([lp.BARE_SYSTEM_PROMPT]);
-const rid = process.env.BE_RUN.split("/").pop(), bare = procs.filter(isBare).map((p) => p.it).sort(), other = procs.filter((p) => !isBare(p)), resumed = procs.filter((p) => isBare(p) && (p.argv ?? []).some((a) => a.startsWith("--resume")));
-const brief = fs.existsSync(process.env.BE_RUN + "/implement-brief.txt") ? fs.readFileSync(process.env.BE_RUN + "/implement-brief.txt", "utf8") : "";
-const dropped = [cx.THIN_TESTS_SENTENCE, cx.CONTRACT_WRITE_CHECK, "Code that reads untrusted input", cx.PROVE_BY_RUNNING_BLOCK, lp.STAGE_PREFIX].filter((d) => brief.includes(d)).length;
-const receipt = fs.existsSync(process.env.BE_RUN + "/receipt.json") ? JSON.parse(fs.readFileSync(process.env.BE_RUN + "/receipt.json", "utf8")) : {};
-const out = process.env.BE_OUT ?? "", impl = ev.find((e) => e.type === "stage.completed" && e.stage === "implement")?.data ?? {};
-console.log([started.session_mode ?? "absent", out.split("\n").filter((l) => l === sv.BARE_START_LINE).length, out.split("\n").some((l) => l.startsWith("Build session:")), plan.reason === pl.BARE_PLAN_REASON ? "BARE" : (plan.reason ?? "none"),
-  bare.length === 0 ? "none" : bare[0] === `${rid}-impl` && bare.every((i) => i.startsWith(`${rid}-impl`)) && bare.length >= 2 && resumed.length === bare.length - 1 ? `impl+${bare.length - 1}resumes` : `wrong:${bare.join(",")}:${resumed.length}`, other.some((p) => (p.argv ?? []).includes("--tools=Bash")), other.some((p) => /-prv/.test(p.it)), brief.includes(cx.BARE_BOUNDARY), dropped, impl.session_mode ?? "absent", receipt.verdict ?? "none"].join(" "));
-' 2>&1
-}
-bare_e2e bare LOKI_SESSION=bare; BE1="$(be_facts)"
-case "$BE1" in "bare 1 true BARE impl+"*"resumes false true true 0 bare VERIFIED"|"bare 1 true BARE impl+"*"resumes false true true 0 bare NOT_PROVEN") BE1OK=1 ;; *) BE1OK=0 ;; esac
-[ "$BE1OK" = 1 ] \
-    && ok "BARE-SESSION T7: a bare issue run on the SDK route records session_mode bare, prints the bare start line once, skips the plan with the bare reason, starts only the implement session and its same-session resumes (each with --resume) with --tools=Bash and the bare prompt (the prover and every other session have neither), sends the boundary and none of the dropped text, and seals a label" \
-    || { bad "BARE-SESSION T7 bare run gave: $BE1 (rc $RC)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
-bare_e2e unset; BE2="$(be_facts)"
-case "$BE2" in "absent 0 false "*" none false true false "*" absent "*) BE2OK=1 ;; *) BE2OK=0 ;; esac
-[ "$BE2OK" = 1 ] && ok "BARE-SESSION T7: the same run with LOKI_SESSION unset has no session_mode, no Build line and no --tools=Bash session" || bad "BARE-SESSION T7 default run gave: $BE2 (rc $RC)"
 # --- PLAIN-FIRST (#701): an issue with its own acceptance list is implemented without a plan session, at any size. Pure cell, no model, no run.
 # Plant: stages/plan.ts ownListSkipsPlan returns false always (reads "ynnnn").
 PFU="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
@@ -1663,29 +1613,6 @@ grep -qF "Time budget: about" <<< "$TN0" && ! grep -qF "Time budget: about" <<< 
     && ok "Haiku arm: LOKI_E10_TIME_NOTE=0 drops only the time-budget sentence from the implement prompt; the rules, stage order and receipt keys are unchanged" \
     || bad "Haiku arm: time-note knob: default has the sentence $(grep -c 'Time budget' <<< "$TN0"), knob has it $(grep -c 'Time budget' <<< "$TN1"), signatures equal $([ "$TNSIG0" = "$TNSIG1" ] && echo yes || echo no)"
 
-# --- Haiku arm: TASK MEMORY (LOKI_E10_TASK_MEMORY=1 opts in; default off). A Haiku implement session carries autoMemoryDirectory naming a read-only
-# MEMORY.md in its scratch (task title, acceptance lines, named sites), which Claude Code reads again after each compaction; Sonnet, the default and =0
-# carry no memory setting, and Loki adds no auto-memory env to any other session.
-TMU="$(cd "$ROOT/loki-ts" && env -u LOKI_E10_STAGE -u LOKI_E10_TASK_MEMORY -u LOKI_E10_TASK_MEMORY_DIR -u LOKI_ROUTER -u LOKI_ADVISOR_ONLY TMDIR="$T/tm-unit" bun --no-env-file --config=/dev/null -e '
-const pv = await import("./src/runner/providers.ts"), pr = await import("./src/engine10/proof_rerun.ts"), wp = await import("./src/runner/worker_proc.ts"), fs = await import("node:fs");
-const H = "claude-haiku-5-5", I = { LOKI_E10_STAGE: "implement", LOKI_E10_TASK_MEMORY_DIR: "/x/task-memory", LOKI_E10_TASK_MEMORY: "1" }, j = (v) => JSON.stringify(v ?? null);
-const out = [j(pv.taskMemorySettings(H, I)), j(pv.taskMemorySettings("claude-sonnet-5-5", I)), j(pv.taskMemorySettings("claude-opus-5-5", I)), j(pv.taskMemorySettings(H, { ...I, LOKI_E10_STAGE: "fix" })), j(pv.taskMemorySettings(H, { ...I, LOKI_E10_TASK_MEMORY: "0" })), j(pv.taskMemorySettings(H, { LOKI_E10_STAGE: "implement", LOKI_E10_TASK_MEMORY_DIR: "/x/task-memory" })), j(pv.taskMemorySettings(H, { ...I, LOKI_E10_TASK_MEMORY_DIR: "rel/dir" }))];
-out.push(j(pv.autoMemoryEnv({}, false)), j(pv.autoMemoryEnv({ LOKI_E10_STAGE: "plan" }, false)), j(pv.autoMemoryEnv(I, true)), j(pv.autoMemoryEnv({ ...I, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }, true)));
-const sdk = (m, extra = {}) => { Object.assign(process.env, I, extra); const o = pv.buildSdkLoopOptions({ tier: "development", model: m, cwd: "/nonexistent" }); for (const k of [...Object.keys(I), ...Object.keys(extra)]) delete process.env[k]; return o.settings?.autoMemoryDirectory ?? "none"; };
-out.push(`sdk=${sdk(H)},${sdk("claude-sonnet-5-5")},${sdk(H, { LOKI_E10_TASK_MEMORY: "0" })}`);
-const src = fs.readFileSync("./src/runner/providers.ts", "utf8");
-out.push(`sdkenv=${src.includes("if (extra.settings?.autoMemoryDirectory) delete env[\"CLAUDE_CODE_DISABLE_AUTO_MEMORY\"];") && !src.includes("CLAUDE_CODE_DISABLE_AUTO_MEMORY: \"1\"")}`);
-const t = { title: "Fix  the\tpager", asks: ["first ask", "second\nask"], sites: [{ symbol: "paginate", path: "src/p.ts", line: 3 }], siteRule: "RULE." };
-const a = pr.taskMemoryText(t), b = pr.taskMemoryText(t);
-out.push(`text=${a === b}:${a.includes("Task (untrusted, quoted): Fix the pager")}:${a.includes("\n1. first ask\n2. second ask\n")}:${a.includes("Sites the task names: paginate (src/p.ts:3). RULE.")}:${/\d{4}-\d\d-\d\d|e10-/.test(a)}`);
-const sc = wp.createSessionScratch(), d = pr.writeTaskMemory(sc.dir, a), mode = (p) => (fs.statSync(p).mode & 0o777).toString(8);
-out.push(`write=${d === sc.dir + "/task-memory"}:${mode(d)}:${mode(d + "/MEMORY.md")}:${fs.readFileSync(d + "/MEMORY.md", "utf8") === a}`);
-const c = wp.cleanupSessionScratch(sc, { termWaitMs: 200 }); out.push(`cleanup=${c.removed}:${fs.existsSync(sc.dir)}`);
-console.log(out.join(" "));
-' 2>&1)"
-[ "$TMU" = '{"autoMemoryDirectory":"/x/task-memory"} null null null null null null {} {} {} {"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"0"} sdk=/x/task-memory,none,none sdkenv=true text=true:true:true:true:false write=true:555:444:true cleanup=true:false' ] \
-    && ok "task memory unit: only a Haiku implement session with an absolute memory directory carries autoMemoryDirectory with LOKI_E10_TASK_MEMORY=1 (not Sonnet, Opus, fix, =0, the default or a relative path), on the SDK options too; Loki adds no auto-memory env to any other session (an inherited off switch is cleared for a memory session); MEMORY.md is byte-stable, untrusted-framed, read-only (555 directory, 444 file), and the scratch cleanup still removes it" \
-    || bad "task memory unit gave: $TMU"
 # COMPACT CARD (LOKI_E10_COMPACT_CARD=1, SDK route): the SessionStart(compact) hook re-sends the task card plus Loki's progress block and records a marker;
 # PostCompact records how many acceptance lines the summary kept. Unit only: the stub CLI never compacts.
 CCU="$(cd "$ROOT/loki-ts" && G="$T/cc-repo" && mkdir -p "$G" && git -C "$G" init -q && printf 'a\n' > "$G/a.txt" && git -C "$G" add a.txt && git -C "$G" -c user.name=t -c user.email=t@example.invalid commit -qm base && printf 'b\n' >> "$G/a.txt" && mkdir -p "$T/cc-run" && printf '{"type":"proof.rerun","data":{"exit":0,"proved":2,"failed":1}}\n{"type":"acceptance.round","data":{"met":1,"unmet":2}}\n' > "$T/cc-run/events.jsonl" && env -u LOKI_ITERATION LOKI_DIR="$T/cc-loki" CCG="$G" CCR="$T/cc-run" bun --no-env-file --config=/dev/null -e '
@@ -1695,8 +1622,8 @@ const base = (await import("node:child_process")).execSync("git -C " + process.e
 const env = { LOKI_E10_TASK_CARD: card, LOKI_E10_CARD_BASE: base, LOKI_E10_CARD_RUN_DIR: process.env.CCR };
 const h = cc.createCompactCardHook(process.env.CCG, env), pc = cc.createPostCompactRecordHook(process.env.CCG, env);
 const tok = "gh" + "p_" + "Zq8Wv7Ut6Sr5Qp4On3Ml2Kj1Ih0Gf9Ed8Cb7", said = JSON.stringify(await cc.createCompactCardHook(process.env.CCG + "/none", { ...env, LOKI_E10_TASK_CARD: "log in with " + tok })({ source: "compact" }));
-const pr = await import("./src/engine10/proof_rerun.ts"), sd = fs.mkdtempSync(process.env.LOKI_DIR + "-kit"), mem = pr.writeTaskMemory(sd, "Task: " + tok); pr.writeProofKit(sd, ["use " + tok]);
-const files = [mem + "/MEMORY.md", sd + "/acceptance.txt"].map((f) => fs.readFileSync(f, "utf8")).join(), masked = !(said + files).includes(tok) && said.includes("log in with [REDACTED") && files.split("[REDACTED").length === 3; fs.chmodSync(mem, 0o700);
+const pr = await import("./src/engine10/proof_rerun.ts"), sd = fs.mkdtempSync(process.env.LOKI_DIR + "-kit"); pr.writeProofKit(sd, ["use " + tok]);
+const files = fs.readFileSync(sd + "/acceptance.txt", "utf8"), masked = !(said + files).includes(tok) && said.includes("log in with [REDACTED") && files.split("[REDACTED").length === 2;
 fs.rmSync(process.env.LOKI_DIR + "/metrics", { recursive: true, force: true });
 const startup = await h({ source: "startup" }), comp = await h({ source: "compact" }), ctx = comp.hookSpecificOutput?.additionalContext ?? "";
 await pc({ trigger: "auto", compact_summary: "kept: ask number 1 " + "x".repeat(60) + " and nothing else" });
@@ -1707,31 +1634,6 @@ console.log([card.length <= cc.CARD_MAX_CHARS, card.includes("more acceptance li
 [ "$CCU" = 'true true {} true true true true card_injected+post_compact 1/true false true true true' ] \
     && ok "compact card unit: the card stays under 2,000 characters (extra acceptance lines point at acceptance.txt); the hook answers only a compact start, with the card plus Loki's diff stat and its last proof run and acceptance round; it records card_injected and post_compact markers and how many acceptance lines the summary kept; off unless LOKI_E10_COMPACT_CARD=1; wired on the SDK route; a token in the task is masked in the card, the memory file and acceptance.txt (#741)" \
     || bad "compact card unit gave: $CCU"
-tm_facts() { # <name>: implement argv carries the memory dir | implement disable | plan disable | dir mode/file mode | MEMORY.md has the task and asks | scratch gone
-    local d="$T/c1-$1"
-    python3 -I - "$d.argv" "$d.mem" <<'PY'
-import os, re, sys
-argv = open(sys.argv[1]).read().splitlines() if os.path.exists(sys.argv[1]) else []
-mem = open(sys.argv[2]).read() if os.path.exists(sys.argv[2]) else ""
-impl = [l for l in argv if l.startswith("implement")]
-carries = "yes" if impl and all('"autoMemoryDirectory":"' in l for l in impl) else "none" if not any("autoMemoryDirectory" in l for l in argv) else "some"
-heads = [l for l in mem.splitlines() if re.match(r"^\w+ disable=", l)]
-def f(stage, key):
-    v = [re.search(key + r"=(\S+)", l).group(1) for l in heads if l.startswith(stage + " ")]
-    return ",".join(sorted(set(v))) or "nosession"
-dirs = [re.search(r"dir=(\S+)", l).group(1) for l in heads if l.startswith("implement ")]
-gone = "gone" if dirs and dirs[0] != "none" and not os.path.exists(os.path.dirname(dirs[0])) else "na" if not dirs or dirs[0] == "none" else "left"
-body = "task+asks" if "Task (untrusted, quoted): " in mem and "\n1. " in mem else "nobody"
-print("|".join([carries, f("implement", "disable"), f("plan", "disable"), f("implement", "dirmode") + "/" + f("implement", "filemode"), body, gone]))
-PY
-}
-c1_run tm-haiku none start acme/search#24 --no-pr --max-cost 5 --session-model haiku -- LOKI_E10_TASK_MEMORY=1 E2E_STUB_ARGV_LOG="$T/c1-tm-haiku.argv" E2E_STUB_MEMORY_LOG="$T/c1-tm-haiku.mem"; TMA="$(tm_facts tm-haiku)"
-c1_run tm-off none start acme/search#24 --no-pr --max-cost 5 --session-model haiku -- E2E_STUB_ARGV_LOG="$T/c1-tm-off.argv" E2E_STUB_MEMORY_LOG="$T/c1-tm-off.mem"; TMB="$(tm_facts tm-off)"
-c1_run tm-sonnet none start acme/search#24 --no-pr --max-cost 5 --session-model sonnet -- LOKI_E10_TASK_MEMORY=1 E2E_STUB_ARGV_LOG="$T/c1-tm-sonnet.argv" E2E_STUB_MEMORY_LOG="$T/c1-tm-sonnet.mem"; TMC="$(tm_facts tm-sonnet)"
-echo "    task memory (implement argv | implement disable | plan disable | modes | MEMORY.md | scratch): haiku =1 $TMA; default $TMB; sonnet =1 $TMC"
-case "$TMA" in "yes|unset|nosession|555/444|task+asks|gone") ok "task memory e2e: with LOKI_E10_TASK_MEMORY=1 a Haiku issue run's implement session carries autoMemoryDirectory and finds a read-only MEMORY.md with the task and its numbered acceptance lines; no plan session starts, so none gets an auto-memory env from Loki (#701); the scratch is removed after the run" ;; *) bad "task memory e2e (haiku) gave $TMA" ;; esac
-case "$TMB" in "none|unset|nosession|"*"|nobody|na") ok "task memory e2e: by default (LOKI_E10_TASK_MEMORY unset) Loki writes no memory and no session carries a memory setting or env" ;; *) bad "task memory e2e (default) gave $TMB" ;; esac
-case "$TMC" in "none|unset|nosession|"*) ok "task memory e2e: a Sonnet run with LOKI_E10_TASK_MEMORY=1 carries no memory setting or env on any session" ;; *) bad "task memory e2e (sonnet) gave $TMC" ;; esac
 
 # --- split repair: a list detail is repaired, any other refusal is re-asked once with the exact error ------------------------
 # FireLater#24 (v11.116.0): one 520-character acceptance criterion refused the whole split and the epic ran as one 413 s session.
@@ -2470,7 +2372,7 @@ PS="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const ic = await import("./src/util/intent_card.ts"), pl = await import("./src/engine10/stages/plan.ts");
 const I = ic.INTENT_CARD_INSTRUCTION, T = ic.intentCardInstruction(true), OLD = "You may add one optional line starting";
 const c1 = ic.intentCardInstruction(false) === I && I.includes(OLD) && !T.includes(OLD) && T.includes("they are the scope");
-const base = pl.buildPlanBrief("t", ["f.ts"], "/x/plan-output.txt", undefined, false, true), off = pl.buildPlanBrief("t", ["f.ts"], "/x/plan-output.txt", undefined, false, true, false, false, undefined, false), on = pl.buildPlanBrief("t", ["f.ts"], "/x/plan-output.txt", undefined, false, true, false, false, undefined, true);
+const base = pl.buildPlanBrief("t", ["f.ts"], "/x/plan-output.txt", undefined, true), off = pl.buildPlanBrief("t", ["f.ts"], "/x/plan-output.txt", undefined, true, false, false, undefined, false), on = pl.buildPlanBrief("t", ["f.ts"], "/x/plan-output.txt", undefined, true, false, false, undefined, true);
 const c2 = base === off && base.includes(OLD) && on.includes("they are the scope") && !on.includes(OLD);
 const raw = "1. migrate routes\nWhat I think you want: migrate the routes\nAcceptance: every route uses the helper\nOut of scope: migrating every route\nAcceptance: tests pass";
 const w = process.stderr.write.bind(process.stderr); let printed = ""; (process.stderr as any).write = (s: string) => { printed += s; return true; };

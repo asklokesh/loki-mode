@@ -266,6 +266,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // the knowledge layer (routes/knowledge.ts): what this machine's owner connected, so the owner's; REMOTE_SCOPES says who reads it on a Hub people sign in to
   ["GET", "/v1/knowledge", "machine"],
   ["GET", "/v1/knowledge/find", "machine"],
+  ["GET", "/v1/knowledge/folder", "machine"],
+  ["GET", "/v1/knowledge/folder/file", "machine"],
+  ["PUT", "/v1/knowledge/folder/file", "machine"],
+  ["DELETE", "/v1/knowledge/folder/file", "machine"],
   ["GET", "/v1/knowledge/facts", "machine"],
   ["GET", "/v1/knowledge/report", "machine"],
   ["GET", "/v1/knowledge/drift", "machine"],

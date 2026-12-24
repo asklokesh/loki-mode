@@ -802,7 +802,7 @@ not deploy, it counts only for the change that is that commit.
 ### Merging without a reviewer
 
 `loki merge policy allow docs tests --by Dana` names the kinds of change that may merge without a reviewer when they are VERIFIED and touch none of the exceptions.
-Loki refuses a kind whose record is under the bar: of the newest 10 settled changes of that kind by Loki here, 9 merged as delivered and stayed, and none taken back.
+Loki refuses a kind whose record is under the bar: of the newest 10 settled changes of that kind by Loki here, 9 reviewed or checked and stood, and none taken back.
 `loki merge policy` shows each record. The first revert, rollback or linked incident takes the kind back, and so does `loki merge policy take-back docs --by Dana`;
 `loki merge policy log` lists both. A change to data, to `.github/`, `.loki/`, an `.env` file or CODEOWNERS, and one that adds or moves a link, always needs a person.
 A kind that only the policy file names, as before 13.22.0, needs a reviewer until a person allows it with the command.

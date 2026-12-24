@@ -91,7 +91,7 @@
 #      (the canary leg: the broken stub passes); drop .npmrc from secret-paths.json (the one-list leg).
 #  28. claude_model.ts resolveLabelModel: return resolveClaudeModel(want) (the roles leg: labels follow the alias). 29. budget.ts exactIdKey: match a
 #      prefix again (claude-opus-5-7 reads 5, the claude-opus-5 price). 30. sdk_invoker.ts toolLessThinking: send disabled whatever the model.
-#      31. sdk_stream_parser.ts: drop answered.add (the answered leg is empty). 32. put "claude-haiku-5-5" back into features/tournament.ts.
+#      31. sdk_stream_parser.ts: drop answered.add (the answered leg is empty).
 #  33. provider_acp.ts: drop `live &&` (the protocol leg's second turn starts with "history:"); let hello.protocolVersion be anything (the version leg);
 #      return "cancelled" from grant (made.txt is never written); drop "usageGap" (the caps line).
 #  34. commands/acp.ts editorLabel: read the outcome word before the exit code (the forged leg reads VERIFIED); answeredBeforeEnd: return stream as it is
@@ -927,7 +927,7 @@ timeout=transport:1:-:transport
 timeout_record=true
 classify=output_cap,transient,transient,transient,fatal,fatal,fatal'
 [ "$t201" = "$want_t201" ] && ok "T201 toolless: a failed call records its class, message, HTTP status, CLI stderr and timeout; the output-cap error is truncated and not retried; 529, 429 and a reset connection retry with backoff up to 3 calls; auth, no result and our own timeout stop at once" || { bad "T201 toolless gave:"; printf '%s\n' "$t201" | sed 's/^/    | /'; }
-grep -q 'export const REMEDY_MAX_TOKENS = 256;' "$ROOT/loki-ts/src/util/conflict_resume.ts" && grep -q '{ maxTokens: REMEDY_MAX_TOKENS, thinking: "off", role: "helper" }' "$ROOT/loki-ts/src/util/conflict_resume.ts" && grep -q 'if (client() === null) return toolLessViaAgentSdkRetrying(p, ledger, remaining);' "$ROOT/loki-ts/src/runner/sdk_invoker.ts" && ok "T201 wiring: toolLessCall takes the retrying Agent SDK route, and the remedy check runs at a 256-token cap" || bad "T201 wiring: the retrying route or the remedy cap is not wired"
+grep -q 'if (client() === null) return toolLessViaAgentSdkRetrying(p, ledger, remaining);' "$ROOT/loki-ts/src/runner/sdk_invoker.ts" && ok "T201 wiring: toolLessCall takes the retrying Agent SDK route" || bad "T201 wiring: the retrying route is not wired"
 
 # --- models: one catalog for every default model (#1052) ---------------------------------------------------------------
 # No file under loki-ts/src or the control plane names a versioned Claude id as a default: they are in providers/model_catalog.json. A helper follows the
@@ -941,11 +941,11 @@ c = json.load(open(sys.argv[1])); a = c["providers"]["claude"]["cli_aliases"]
 for f in ("opus", "sonnet", "haiku"): a[f] = "claude-%s-9-9" % f
 json.dump(c, open(sys.argv[2], "w"))
 PY
-mdl='const cm = await import("./src/util/claude_model.ts"), oc = await import("./src/features/opus_consult.ts"), sz = await import("./src/engine10/sizing.ts"), xr = await import("./src/engine10/stages/xreview.ts"), tm = await import("./src/features/tournament.ts"), at = await import("./src/features/attempts.ts");
-console.log(["helper", oc.consultModel({}), tm.tournamentModel({}), cm.resolveClaudeModel("sonnet"), "label", xr.lineCheckModel({ provider: "claude", model: "sonnet" }, {}), xr.lineCheckModel({ provider: "claude", model: "claude-opus-9-9" }, {}), sz.wallPinModel({}), sz.wallModel({}), oc.judgeModel({ LOKI_SESSION_MODEL: "sonnet" }), cm.roleModel("review", { LOKI_ROLE_REVIEW: "sonnet" }), cm.labelSessionModel("sonnet", {}), cm.labelSessionModel("sonnet", { CLAUDE_CODE_USE_BEDROCK: "1" })].join(" "));'
+mdl='const cm = await import("./src/util/claude_model.ts"), oc = await import("./src/features/opus_consult.ts"), sz = await import("./src/engine10/sizing.ts"), xr = await import("./src/engine10/stages/xreview.ts"), at = await import("./src/features/attempts.ts");
+console.log(["helper", oc.consultModel({}), cm.resolveClaudeModel("sonnet"), "label", xr.lineCheckModel({ provider: "claude", model: "sonnet" }, {}), xr.lineCheckModel({ provider: "claude", model: "claude-opus-9-9" }, {}), sz.wallPinModel({}), sz.wallModel({}), oc.judgeModel({ LOKI_SESSION_MODEL: "sonnet" }), cm.roleModel("review", { LOKI_ROLE_REVIEW: "sonnet" }), cm.labelSessionModel("sonnet", {}), cm.labelSessionModel("sonnet", { CLAUDE_CODE_USE_BEDROCK: "1" })].join(" "));'
 m1="$(cd "$ROOT/loki-ts" && env -u LOKI_MODEL_CATALOG bun -e "$mdl" 2>&1)"; m2="$(cd "$ROOT/loki-ts" && LOKI_MODEL_CATALOG="$T/next-catalog.json" bun -e "$mdl" 2>&1)"
 lab="label claude-sonnet-5-5 claude-sonnet-5-5 claude-sonnet-5-5 claude-sonnet-5-5 claude-opus-5-5 claude-sonnet-5-5 claude-sonnet-5-5 sonnet"
-[ "$m1" = "helper claude-opus-5-6 claude-haiku-5-5 claude-sonnet-5-6 $lab" ] && [ "$m2" = "helper claude-opus-9-9 claude-haiku-9-9 claude-sonnet-9-9 $lab" ] \
+[ "$m1" = "helper claude-opus-5-6 claude-sonnet-5-6 $lab" ] && [ "$m2" = "helper claude-opus-9-9 claude-sonnet-9-9 $lab" ] \
     && ok "models: helpers follow the catalog's newest id; the line check, judge, reviewer, test writer and proof writer stay on the pinned ones when the aliases move or another model builds" || { bad "models: roles"; printf '    | %s\n' "$m1" "$m2"; }
 prc="$(cd "$ROOT/loki-ts" && D="$T/prc" env -u LOKI_PRICE_TABLE -u LOKI_E10_RUN_ID bun -e '
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

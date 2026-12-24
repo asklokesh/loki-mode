@@ -1,17 +1,143 @@
 // D76: scope control is ADVISORY. It flags edits outside every scope signal and never reverts or drops them. Signals (no model call): the files
 // plan-scope.json names (when present, that list is the scope), plan's relevant_files, any path or basename the plan, task or contract names,
 // directories matching a noun of the issue, and planned directories. No plan signal = undetermined.
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
 import { isTestFile } from "../engine10/testmap.ts";
 import type { Obj } from "../engine10/types.ts";
 import { unitFlags } from "../features/speed/unit_mode.ts";
 import { readPlanScope } from "../util/run_cap.ts";
 import type { Staged } from "./commit_filter.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
-import { defRe, extractSpecAtoms } from "../features/exec_spec.ts";
 import { releaseNoteConvention } from "../project_model/conventions.ts";
 import { pointerEdit } from "./knowledge_facts.ts";
+
+// Task atoms and site resolution: a pure reading of the task text (which symbols, claims and examples it names) and where those symbols are declared.
+type AtomKind = "example" | "claim" | "site" | "option" | "location" | "parity" | "pair";
+interface SpecAtom { id: string; kind: AtomKind; text: string; lang?: string; section?: string }
+export interface ResolvedSite { symbol: string; file: string; line: number; source: string; /** SRC-SITES fire marker: the build-output, declaration or test-area file the old first-match order would have picked */ instead_of?: string; /** whole declaration up to MAX_BODY_LINES, for deterministic scans only */ body?: string }
+const CODE_LANG = /^(go|golang|ts|typescript|js|javascript|tsx|jsx|py|python|rs|rust|java|console|bash|sh|shell)$/i;
+const LOCATION_SECTION = /\b(location|relevant code|current code|source|where)\b/i;
+const OPTION_SECTION = /\b(possible solutions?|suggested (?:fix|direction|solution)|proposed (?:fix|solution)s?|options?|alternatives?)\b/i;
+const CLAIM = /\binstead of\b|\bends up with\b|\bexits? with\b|\breturns?\b[^.]*`|\bshould\b|\bexpected\b|\bmust\b|==/i;
+const IDENT = /^[A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)*(?:\(\))?$/;
+const SRC_EXT = /\.(go|ts|tsx|js|mjs|py|rs|java)$/;
+const MAX_ATOMS = 16, MAX_SITE_LINES = 45, MAX_BODY_LINES = 400, MAX_SITES = 6, ANCHOR_PAD = 12;
+const ID_PREFIX: Record<AtomKind, string> = { example: "E", claim: "C", site: "S", option: "O", location: "L", parity: "P", pair: "X" };
+
+/** Split markdown into {section, body} while keeping fenced blocks intact. */
+function sections(task: string): { head: string; body: string }[] {
+  const out: { head: string; body: string }[] = []; let head = "", buf: string[] = [], fence = false;
+  for (const line of task.split("\n")) {
+    if (/^\s*```/.test(line)) fence = !fence;
+    if (!fence && /^#{1,6}\s+/.test(line)) { out.push({ head, body: buf.join("\n") }); head = line.replace(/^#+\s+/, "").trim(); buf = []; continue; }
+    buf.push(line);
+  }
+  out.push({ head, body: buf.join("\n") });
+  return out.filter((s) => s.body.trim() !== "");
+}
+
+/** Deterministic: a pure function of the task text, so the same issue gives the same atoms and ids. */
+export function extractSpecAtoms(task: string): SpecAtom[] {
+  const atoms: SpecAtom[] = [], seenSym = new Set<string>();
+  const add = (kind: AtomKind, text: string, extra: Partial<SpecAtom> = {}): void => {
+    if (atoms.length >= MAX_ATOMS) return;
+    atoms.push({ id: `${ID_PREFIX[kind]}${atoms.filter((a) => a.kind === kind).length + 1}`, kind, text: text.trim(), ...extra });
+  };
+  for (const { head, body } of sections(task)) {
+    // examples: fenced code in a code language, outside a "Location" section (that code is the bug, not a case)
+    for (const m of body.matchAll(/```([\w-]*)\n([\s\S]*?)```/g)) {
+      const lang = m[1] ?? "", code = m[2] ?? "";
+      if (!CODE_LANG.test(lang) || code.trim() === "") continue;
+      add(LOCATION_SECTION.test(head) ? "location" : "example", code, { lang, section: head });
+    }
+    const prose = body.replace(/```[\s\S]*?```/g, " ");
+    if (OPTION_SECTION.test(head)) for (const m of prose.matchAll(/^\s*(?:\d+[.)]|[-*])\s+(.+)$/gm)) add("option", m[1]!, { section: head });
+    for (const sent of prose.split(/(?<=[.!?])\s+|\n\s*\n/)) {
+      const s = sent.replace(/\s+/g, " ").trim();
+      if (s.length < 12 || s.length > 400) continue;
+      if (CLAIM.test(s) || /^expected/i.test(head)) add("claim", s, { section: head });
+      for (const b of s.matchAll(/`([^`\n]{1,80})`/g)) {
+        const sym = b[1]!.replace(/\(\)$/, "");
+        const call = /^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\(/.exec(b[1]!)?.[1]; // a call in a code span names its callee in any case: `slug("A B")`
+        const named = IDENT.test(b[1]!) && /[A-Z_]|\w\.\w/.test(sym) ? sym : IDENT.test(b[1]!) && task.includes(`${sym}(`) ? sym : call;
+        if (named && !SRC_EXT.test(named) && !/\.(md|json|ya?ml|toml|mod)$/.test(named) && !seenSym.has(named)) { seenSym.add(named); add("site", named, { section: head }); }
+      }
+    }
+  }
+  return atoms;
+}
+
+function sourceFiles(dir: string, root = dir, out: string[] = []): string[] {
+  let entries: string[] = []; try { entries = readdirSync(dir).sort(); } catch { return out; }
+  for (const e of entries) {
+    if (out.length > 4000) break;
+    if (e.startsWith(".") || e === "node_modules" || e === "vendor" || e === "dist") continue;
+    const p = join(dir, e); let st; try { st = statSync(p); } catch { continue; }
+    if (st.isDirectory()) sourceFiles(p, root, out); else if (SRC_EXT.test(e) && !/_test\.go$|\.test\.|\.spec\.|^test_.*\.py$|_test\.py$/.test(e)) out.push(relative(root, p));
+  }
+  return out;
+}
+
+/** A definition of the symbol's last segment, in any of the common declaration shapes. */
+export function defRe(name: string): RegExp {
+  const n = escapeRegex(name);
+  return new RegExp(`^\\s*(?:func\\s+(?:\\([^)]*\\)\\s*)?${n}\\s*[(\\[]|type\\s+${n}\\b|(?:var|const)\\s+${n}\\b|(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s*\\*?\\s*${n}\\b|(?:export\\s+)?(?:const|let|class|interface)\\s+${n}\\b|(?:async\\s+)?def\\s+${n}\\b|class\\s+${n}\\b|(?:pub\\s+)?fn\\s+${n}\\b)`);
+}
+
+/** The declaration at line i through its closing brace (or, for Python, its indented block), capped at MAX_BODY_LINES. */
+function declarationAt(lines: string[], i: number): string[] {
+  let end = i + 1;
+  if (/^\s*(?:async\s+)?(?:def|class)\s/.test(lines[i]!) && /:\s*(?:#.*)?$/.test(lines[i]!)) {
+    const ind = lines[i]!.match(/^\s*/)![0].length;
+    for (let k = i + 1; k < Math.min(lines.length, i + MAX_BODY_LINES); k++) { const l = lines[k]!; if (l.trim() !== "" && l.match(/^\s*/)![0].length <= ind) break; end = k + 1; }
+    return lines.slice(i, end);
+  }
+  let depth = 0, opened = false;
+  for (let k = i; k < Math.min(lines.length, i + MAX_BODY_LINES); k++) {
+    for (const ch of lines[k]!) { if (ch === "{") { depth++; opened = true; } else if (ch === "}") depth--; }
+    end = k + 1; if (opened && depth <= 0) break; if (!opened && k > i + 3) break;
+  }
+  return lines.slice(i, end);
+}
+
+/** A named symbol resolves to a source file before a test-area file (test/, tests/, benchmark/, examples/, docs/) and before build output or a type declaration
+ *  (build/, out/, lib/ beside a src/ twin, *.d.ts, *.min.js). The derived copy is a site only when no source declares the symbol. */
+function siteRank(f: string, srcStems: ReadonlySet<string> = new Set()): number {
+  if (/\.d\.[cm]?ts$|\.min\.js$|(^|\/)(build|out)\//.test(f) || (/^lib\//.test(f) && srcStems.has(f.slice(4).replace(/\.[^./]+$/, "")))) return 2; // lib/x.js is build output only beside a src/x.* twin
+  return /(^|\/)(tests?|__tests__|benchmarks?|bench|examples?|fixtures|docs?)\//.test(f) ? 1 : 0;
+}
+/** Resolve site atoms to their definitions in the repo; external symbols (fmt.Errorf) resolve to nothing and stay prose.
+ *  Then one hop: a same-file function a resolved site calls is shown too (the issue names Report; the bug may sit in its helper). */
+export function resolveSites(atoms: SpecAtom[], repoDir: string): ResolvedSite[] {
+  const all = sourceFiles(repoDir), src = new Set(all.filter((f) => f.startsWith("src/")).map((f) => f.slice(4).replace(/\.[^./]+$/, ""))), files = [...all].sort((a, b) => siteRank(a, src) - siteRank(b, src)), out: ResolvedSite[] = [], cache = new Map<string, string[]>();
+  const linesOf = (f: string): string[] => { let l = cache.get(f); if (!l) { try { l = readFileSync(join(repoDir, f), "utf8").split("\n"); } catch { l = []; } cache.set(f, l); } return l; };
+  // distinctive lines of the code the report quotes; a long site shows its head plus a window around the first anchor hit
+  const anchors = atoms.filter((a) => a.kind === "location").flatMap((a) => a.text.split("\n").map((l) => l.trim()).filter((l) => l.length >= 12 && !l.startsWith("//") && !l.startsWith("#")));
+  const tryResolve = (symbol: string, only?: string): void => {
+    const name = symbol.split(".").pop()!, re = defRe(name);
+    for (const f of only ? [only] : files) {
+      const lines = linesOf(f), i = lines.findIndex((l) => re.test(l));
+      if (i < 0) continue;
+      const body = declarationAt(lines, i);
+      let source = body.slice(0, MAX_SITE_LINES).join("\n");
+      if (body.length > MAX_SITE_LINES) {
+        const hit = body.findIndex((l, k) => k >= MAX_SITE_LINES && anchors.some((a) => l.trim() === a));
+        if (hit >= 0) source += `\n\t// ... (lines ${i + MAX_SITE_LINES + 1}-${i + Math.max(MAX_SITE_LINES, hit - ANCHOR_PAD)} omitted)\n` + body.slice(Math.max(MAX_SITE_LINES, hit - ANCHOR_PAD), hit + ANCHOR_PAD).join("\n");
+        source += "\n\t// ... (rest omitted)";
+      }
+      const was = !only ? all.find((g) => re.test(linesOf(g).find((l) => re.test(l)) ?? "")) : undefined; // SRC-SITES: what the old order would have chosen
+      out.push({ symbol, file: f, line: i + 1, source, body: body.join("\n"), ...(was && was !== f ? { instead_of: was } : {}) });
+      break;
+    }
+  };
+  for (const a of atoms) { if (a.kind !== "site") continue; if (out.length >= MAX_SITES) break; tryResolve(a.text); }
+  for (const s of [...out]) for (const c of (s.body ?? s.source).matchAll(/\b([a-zA-Z_]\w*)\(/g)) {
+    if (out.length >= MAX_SITES + 3) break;
+    if (!out.some((o) => o.symbol.split(".").pop() === c[1]) && c[1] !== s.symbol.split(".").pop()) tryResolve(c[1]!, s.file);
+  }
+  return out;
+}
 
 export const SCOPE_UNDETERMINED = "scope not determined; all edits committed";
 export const outsideNote = (f: string): string => `outside stated scope: ${f}`;
@@ -45,7 +171,7 @@ export function outsideScope(o: Partial<Record<string, Obj>>, staged: Staged[], 
 }
 
 /** R3 LOKI_E10_PLAN_SCOPE_ANCHOR (default on, =0 opts out): plan-scope.json's list is the scope only when it holds something the task names. When the task names a
- *  file (its path, or its basename in the same case) or a symbol (a site atom of features/exec_spec.ts) and no listed file is one of those files or defines one of those
+ *  file (its path, or its basename in the same case) or a symbol (a site atom of extractSpecAtoms) and no listed file is one of those files or defines one of those
  *  symbols, the list is discarded ([]) and the other scope signals decide. The failure: a task's prose word "version" matched a VERSION file case-insensitively, that one
  *  file became the scope, and the real fix file, named only by its class, was flagged outside stated scope. A task that names nothing keeps the list. */
 export const planScopeAnchorEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PLAN_SCOPE_ANCHOR"] ?? "").trim());

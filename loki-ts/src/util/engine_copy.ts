@@ -16,7 +16,7 @@ export const COPY_FAILED_ENV = "LOKI_ENGINE_COPY_FAILED";
 const BUNDLE = join("loki-ts", "dist", "loki.js");
 const USERS = ".users";
 
-/** The commands that do a run. Long-lived drivers (issues watch, queue, runner) are left out: every run they start makes its own choice. */
+/** The commands that do a run. */
 export async function startsRun(argv: readonly string[]): Promise<boolean> {
   const [cmd, ...rest] = argv;
   if (rest.includes("--help") || rest.includes("-h")) return false;
@@ -28,6 +28,16 @@ export async function startsRun(argv: readonly string[]): Promise<boolean> {
 }
 
 const sha = (file: string): string => createHash("sha256").update(readFileSync(file)).digest("hex").slice(0, 16);
+/** The entry is the one asked for and every part it was built with is there: the entry carries one hash over them (scripts/build.ts). */
+function wholeBundle(root: string, hash: string): boolean {
+  const entry = join(root, BUNDLE), dist = dirname(entry);
+  if (sha(entry) !== hash) return false;
+  const want = /^\/\/ parts ([0-9a-f]{64})$/m.exec(readFileSync(entry, "utf8"))?.[1];
+  if (!want) return true; // a bundle of one file
+  const parts = createHash("sha256");
+  for (const n of readdirSync(dist).filter((x) => x.endsWith(".js") && x !== basename(entry)).sort()) parts.update(n).update("\0").update(readFileSync(join(dist, n)));
+  return parts.digest("hex") === want;
+}
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
 const inUse = (copy: string): boolean => { try { return readdirSync(join(copy, USERS)).some((p) => alive(Number(p))); } catch { return false; } };
 const use = (copy: string): void => { mkdirSync(join(copy, USERS), { recursive: true }); writeFileSync(join(copy, USERS, String(process.pid)), ""); };
@@ -73,7 +83,7 @@ export function keptCopy(root: string, store: string, bun: string = process.exec
   const real = realpathSync(bun), top = realpathSync(root), ownBun = within(real, top) || (basename(dirname(top)) === "node_modules" && within(real, dirname(top)));
   const keptBun = join(dir, ".bun", "bun");
   mkdirSync(store, { recursive: true, mode: 0o700 });
-  const whole = (): boolean => { try { return sha(join(dir, BUNDLE)) === hash && (!ownBun || existsSync(keptBun)); } catch { return false; } };
+  const whole = (): boolean => { try { return wholeBundle(dir, hash) && (!ownBun || existsSync(keptBun)); } catch { return false; } };
   if (!whole()) {
     const tmp = `${dir}.tmp-${process.pid}`;
     try {
@@ -81,7 +91,7 @@ export function keptCopy(root: string, store: string, bun: string = process.exec
       keepTree(root, tmp);
       if (ownBun) { mkdirSync(join(tmp, ".bun")); keepFile(real, join(tmp, ".bun", "bun")); }
       writeFileSync(join(tmp, KEPT_COPY_MARK), "");
-      if (sha(join(root, BUNDLE)) !== hash || sha(join(tmp, BUNDLE)) !== hash) throw new Error("the installed package changed while it was copied");
+      if (sha(join(root, BUNDLE)) !== hash || !wholeBundle(tmp, hash)) throw new Error("the installed package changed while it was copied");
       if (existsSync(dir) && !inUse(dir)) rmSync(dir, { recursive: true, force: true }); // a copy that is not whole
       try { renameSync(tmp, dir); } catch (e) { if (!whole()) throw e; } // another start made it first
     } finally { rmSync(tmp, { recursive: true, force: true }); }
@@ -91,11 +101,12 @@ export function keptCopy(root: string, store: string, bun: string = process.exec
   return { dir, bun: ownBun ? keptBun : bun };
 }
 
-/** Called by cli.ts before anything else. Returns the bundle to go on with when this command is to run from a kept copy, else null. In a
+/** Called by cli.ts before anything else. Returns the bundle to go on with when this command is to work from a kept copy, else null. In a
  *  process that already runs from a copy it only notes that the copy is in use. */
 export async function handOverToKeptCopy(argv: readonly string[]): Promise<string | null> {
   if (existsSync(join(REPO_ROOT, KEPT_COPY_MARK))) { try { use(REPO_ROOT); } catch { /* a read-only home: the run goes on */ } return null; }
-  if (!(await startsRun(argv))) return null;
+  const run = await startsRun(argv);
+  if (!run && !(argv.length > 1 && (await import("../cli/registry.ts")).staysUp(argv))) return null;
   try {
     // Only the installed bundle: a source checkout, a compiled binary and an entry someone named themselves work as they always have.
     const entry = realpathSync(process.argv[1] ?? "");
@@ -106,6 +117,7 @@ export async function handOverToKeptCopy(argv: readonly string[]): Promise<strin
     statSync(bundle);
     delete process.env[COPY_FAILED_ENV];
     process.env["LOKI_INSTALL_ROOT"] = REPO_ROOT;
+    if (!run) return bundle;
     process.argv[1] = bundle; // every later part is started from these two
     process.execPath = kept.bun;
     process.argv[0] = kept.bun;

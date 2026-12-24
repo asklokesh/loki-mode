@@ -9,14 +9,14 @@ Read-only column: offered by `loki mcp --read-only` (the 19 tools of the former 
 
 | Tool | Group | Read-only | Backing | Port status |
 |---|---|---|---|---|
-| loki_memory_retrieve | memory | yes | files under .loki/memory (memory_store.ts) | kept |
-| loki_memory_store_pattern | memory | no | files under .loki/memory | kept |
-| loki_memory_capture_session_summary | memory | no | files under .loki/memory | kept |
-| loki_consolidate_memory | memory | no | files under .loki/memory | kept |
-| mem_search | memory | yes | files under .loki/memory | kept |
-| mem_timeline | memory | yes | files under .loki/memory | kept |
-| mem_get | memory | yes | files under .loki/memory | kept |
-| loki_memory_redact | memory | no | Anthropic managed-agents memory stores (API key and LOKI_MANAGED_AGENTS and LOKI_MANAGED_MEMORY) | kept, outside system |
+| loki_memory_retrieve | memory | yes | none: answers one line that names .loki-knowledge/ | removed, name kept |
+| loki_memory_store_pattern | memory | no | none: answers one line that names .loki-knowledge/ | removed, name kept |
+| loki_memory_capture_session_summary | memory | no | none: answers one line that names .loki-knowledge/ | removed, name kept |
+| loki_consolidate_memory | memory | no | none: answers one line that names .loki-knowledge/ | removed, name kept |
+| mem_search | memory | yes | none: answers one line that names .loki-knowledge/ | removed, name kept |
+| mem_timeline | memory | yes | none: answers one line that names .loki-knowledge/ | removed, name kept |
+| mem_get | memory | yes | none: answers one line that names .loki-knowledge/ | removed, name kept |
+| loki_memory_redact | memory | no | none: answers one line that names .loki-knowledge/ | removed, name kept |
 | loki_task_queue_list | project | no | the file .loki/state/task-queue.json | kept, lead to decide (no consumer) |
 | loki_task_queue_add | project | no | the file .loki/state/task-queue.json | kept, lead to decide (no consumer) |
 | loki_task_queue_update | project | no | the file .loki/state/task-queue.json | kept, lead to decide (no consumer) |
@@ -65,20 +65,15 @@ These tools are ported, so the count stays 42, but what stands behind them is th
 4. `loki_agent_metrics` field `token_economics` reads `.loki/metrics/token-economics.json`: no writer exists.
 5. `loki_code_search` and `loki_code_search_stats` need a ChromaDB container (`docker start loki-chroma`), the `chromadb` Python client (it embeds the query text) and an index built by `tools/index-codebase.py`, which indexes the loki-mode repository only.
    They cannot be proven without that container. PLAN-FINAL section 5 keeps the vector path "only if test D shows it wins".
-6. `loki_memory_redact` needs a real API key and a managed-memory store; it is tested with a stand-in client only.
-7. `loki_magic_generate`, `loki_magic_update` and `loki_magic_debate` run `loki magic`, a bash command on the Python `magic/` package (class HIDE, "Legacy UI generator" in the registry). `loki_magic_tokens_extract`, `_list`, `_get` and `_stats` are TypeScript and need no Python.
+6. `loki_magic_generate`, `loki_magic_update` and `loki_magic_debate` run `loki magic`, a bash command on the Python `magic/` package (class HIDE, "Legacy UI generator" in the registry). `loki_magic_tokens_extract`, `_list`, `_get` and `_stats` are TypeScript and need no Python.
 
 Removed: `loki_get_doc_coverage`. It read `.loki/docs/docs-manifest.json`, which no Loki command writes.
+The eight memory tools and the resource `loki://memory/index`: what Loki remembers is the folder `.loki-knowledge/` in the checkout; each old name answers one line that says so.
 
 ## Where the TypeScript tool differs from the Python one
 
-- Memory retrieval is the keyword path, as the Python tools always ran it (they never turned embeddings on). Per-namespace stores and the cross-project index are not carried.
-  `LOKI_MEMORY_BASE_PATH` (one store for the repositories of an app) is honored, as `memory/storage.py` does.
-  The files written are the same ones (`episodic/<date>/task-<id>.json`, `semantic/patterns.json`, `skills/*.json`, `index.json`, `timeline.json`), so either side reads the other's store.
-- `mem_timeline` reads `phase` and `goal` from the episode's `context` when the top level has none (the Python tool returned null for both).
 - `loki_magic_list` and `loki_magic_get` return the entries as objects (the Python tool returned the dataclass repr as a string).
   `loki_magic_update` and `loki_magic_debate` call `loki magic update --name N [--force]` and `loki magic debate N --rounds R`, the flags the command takes; `spec_update` and `personas` are refused with a plain error because the command has no such flag.
-- `loki_memory_redact` takes a JavaScript regular expression (Python took `re` syntax); `\A` and `\Z`, which would match nothing, are refused.
 - `loki_code_search` runs the `python3` on PATH. The Python server's own virtualenv (`.loki/mcp-venv`) and the Docker images had the `chromadb` client; neither has it now, so a user of code
   search installs it (`python3 -m pip install 'chromadb>=1.5.9,<2.0.0'`), and the tool says so when it is missing.
 - `loki mcp --yes` and `--` (flags of the Python launcher) are accepted and do nothing, so an older client config still starts the server.

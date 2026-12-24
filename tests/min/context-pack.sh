@@ -61,7 +61,8 @@
 #  26. self_review.ts precommitFlags: `continue;` in place of the fail-hook push (RC); rc_hooks reads 0.
 #  27. self_review.ts banFlags: drop the base-usage exemption (RC); rc_bans flags DataKey<any>.
 #  28. self_review.ts banFlags: drop the exceptions loop (RC); rc_bans flags `as const`.
-#  29. self_review.ts selfReviewChecks: `if (false && repoConventionsOn(env)` (RC); rc_item reads no conventions item.
+#  29. self_review.ts selfReviewChecks: gate (i) again on an env switch (RC); rc_item reads no item.
+#  30. conventions.ts learnProfile: use history under PROFILE_MIN (RP); rp_form reads history for 5.
 #  LARGE-REPO plants (#842): safe_git.ts safeGit: `maxBuffer` without the `?? SAFE_GIT_MAX_BUFFER` default (lg_default and lg_overflow fail); the same in safeGitSpawn (lg_overflow fails);
 #      noteOverflow's write removed (lg_overflow fails); repomap.ts listRepoFiles: `ls-files` without `-z` (lg_default fails on the newline and quote names); buildRepoMap: the `if (failed) throw` line
 #      removed (lg_broken fails: an empty map is built and cached); insideWorkTree always true (lg_outside fails: a quiet non-repository becomes a failure).
@@ -450,12 +451,31 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
     const base = (f: string) => (f === "src/B.tsx" ? "type K = DataKey<any>;\n" : "");
     const flag = (lines: string[]) => sr.banFlags(bans, added({ "src/B.tsx": lines }), base).map((x: string) => x.split(":")[0]!.slice(19, 24)).join(",") || "-";
     out.rc_bans = [bans.map((b: { token: string }) => b.token).join(","), flag(["const v = get(item as any, k);"]), flag(["const c = [1, 2] as const;"]), flag(["import * as path from \"node:path\";"]), flag(["dataKey: DataKey<any> | undefined,"]), flag(["// we never cast as anything here", "const s = \"as any\";"]), flag(["let v: any = 1;"])].join(" | ");
-    out.rc_knob = [sr.repoConventionsOn({}), sr.repoConventionsOn({ LOKI_E10_REPO_CONVENTIONS: "1" })].join(",");
+    out.rc_always = String(typeof sr.repoConventionsOn);
     const rc = repo("rc-item", { "CONTRIBUTING.md": "- Do not use `as` type assertions, ever.\n", "src/B.ts": "export const b = 1;\n" });
     writeFileSync(join(rc.d, "src/B.ts"), "const b = (1 as number);\nexport { b };\n");
-    const rcOn = sr.selfReviewChecks(rc.d, rc.base, sr.treeStaged(rc.d, rc.base), "Fix b", plan, { LOKI_E10_REPO_CONVENTIONS: "1" }), rcOff = sr.selfReviewChecks(rc.d, rc.base, sr.treeStaged(rc.d, rc.base), "Fix b", plan, {});
+    const rcOn = sr.selfReviewChecks(rc.d, rc.base, sr.treeStaged(rc.d, rc.base), "Fix b", plan, {});
     const rcBrief = sr.selfReviewBrief(rc.d, rcOn);
-    out.rc_item = [rcOn.find((i: { item: string }) => i.item === "conventions")?.status, rcOff.some((i: { item: string }) => i.item === "conventions"), rcBrief.includes("(i) repo conventions:"), rcBrief.includes("|i>"), JSON.stringify([...sr.parseReviewLines("REVIEW i: fixed: renamed").entries()])].join(" | "); }
+    writeFileSync(join(rc.d, "src/B.ts"), "export const b = 2;\n");
+    const rcClean = sr.selfReviewChecks(rc.d, rc.base, sr.treeStaged(rc.d, rc.base), "Fix b", plan, {}), rcCleanBrief = sr.selfReviewBrief(rc.d, rcClean);
+    out.rc_item = [rcOn.find((i: { item: string }) => i.item === "conventions")?.status, rcBrief.includes("(i) repo conventions:"), rcClean.some((i: { item: string }) => i.item === "conventions"), rcCleanBrief.includes("(i)") || rcCleanBrief.includes("|i"), JSON.stringify([...sr.parseReviewLines("REVIEW i: fixed: renamed").entries()])].join(" | "); }
+  // RP review profile: the form a repository accepts, one line per broken rule, the read order by part
+  { const cv = await import(join(SRC, "project_model/conventions.ts")), pb = await import(join(SRC, "engine10/pr_body.ts"));
+    const row = { title: "area: what", merged: true, reviewed: true, signed: false, merge_commits: true };
+    const none = { guide: "", release_note: false, test_helpers: [] as string[] }, guide = { ...none, guide: "Please update the docs." }, now = new Date();
+    const hist = cv.learnProfile(Array(40).fill(row), none, now), thin = cv.learnProfile(Array(5).fill(row), guide, now), gen = cv.learnProfile(Array(5).fill(row), none, now);
+    out.rp_form = [hist.from, hist.title_form, thin.from, thin.title_form, gen.from, gen.title_form].join(",");
+    const broken = cv.profileProblems(thin, { title: "", commits: [], files: ["src/a.ts"] }), kept = cv.profileProblems(thin, { title: "", commits: [], files: ["src/a.ts", "docs/a.md"] });
+    const rules = ["a title like type(scope): what", "a sign-off line on every commit", "a release note", "a docs entry", "a rebased branch", "its own test helpers"];
+    out.rp_line = [broken.length, broken[0]?.say === cv.PROFILE_LINE("a docs entry"), rules.every((r) => cv.PROFILE_LINE(r).split(/\s+/).length <= 25), kept.length].join(",");
+    const rp = repo("rp-names", { "CONTRIBUTING.md": "Please update the docs.\n" });
+    out.rp_names = Object.keys(cv.reviewProfile(rp.d, {})).sort().join(",");
+    const files = ["a/1.ts", "a/2.ts", "b/1.ts", "b/2.ts"].map((path) => ({ path, added: 1, deleted: 0 })), facts = { not_proven: [], protected: [], tests: [], generated: [] };
+    const two = [{ name: "first", files: ["a/1.ts", "a/2.ts"] }, { name: "second", files: ["b/1.ts", "b/2.ts"] }];
+    const ig = await import(join(SRC, "engine10/integrate.ts")), said = ig.concernOf({ units: [{ id: "u1", items: ["Fixes #12 for @octocat\nand more"] }] }, "u1");
+    out.rp_commit = [/fixes #12/i.test(said), said.includes("@octocat"), said.includes("\n"), rf(join(SRC, "engine10/stages/seal.ts"), "utf8").includes("Signed-off-by")].join(",");
+    const today = pb.readingOrder(files, facts)!.text;
+    out.rp_order = [pb.readingOrder(files, facts, two)!.text.startsWith("This change has 2 parts."), pb.readingOrder(files, facts, [two[0]!])!.text === today, pb.readingOrder(files, facts, [two[0]!, { name: "x", files: ["a/1.ts", "b/1.ts", "b/2.ts"] }])!.text === today].join(",");
   // TG LOKI_E10_REVIEW_TURN_GUARD: the turn's edits are taken back only when a test that passes without them fails with them; the implement diff stays.
   { const ts = await import(join(SRC, "e10ext/treeswap.ts")), rd = (d: string, f: string) => { try { return rf(join(d, f), "utf8"); } catch { return "<gone>"; } };
     const runT = (d: string) => (t: { path: string }) => (rd(d, t.path).includes("bad") ? "fail" : "pass") as "pass" | "fail";
@@ -840,8 +860,13 @@ eqv sr_mode "on,off,always,0,4,0" "SR knob: on by default, =0 off, always; no re
 eqv sr_receipt '[{"self_review":{"mode":"on","turn":null,"items":[]}},{},{}]' "SR the receipt carries self_review only when the stage recorded it"
 eqv rc_hooks '[1,1,true]' "RC pre-commit: a local fail hook rejects a changelog file its verbose exclude does not allow (a numbered one passes), a pygrep hook finds its regex in an added Python line, a hook that needs an environment is skipped"
 eqv rc_bans 'any,as | Never,Do no | - | - | - | - | Never' "RC guide bans: never/do not use \`X\` become bans; \`item as any\` is flagged; \`as const\` (the stated exception), an import alias, the repo's own DataKey<any>, comments and strings are not; \`let v: any\` is"
-eqv rc_knob "false,true" "RC knob: off by default until measured, LOKI_E10_REPO_CONVENTIONS=1 on"
-eqv rc_item 'flagged | false | true | true | [["conventions",{"verdict":"fixed","reason":"renamed"}]]' "RC item (i): with the knob on a guide ban the change breaks flags the conventions item, the review brief names it and its REVIEW i line parses; off adds no item"
+eqv rc_always "undefined" "RC the repository's own checks have no switch"
+eqv rc_item 'flagged | true | false | false | [["conventions",{"verdict":"fixed","reason":"renamed"}]]' "RC item (i): with no switch a guide ban the change breaks flags the conventions item and the brief names it; a clean change has no item and no (i) line or reply letter"
+eqv rp_form "history,area: what,rules,,general," "RP 40 reviewed merges titled area: what give that form; 5 give the written rules, or the general rules without a guide, and no form"
+eqv rp_line "1,true,true,0" "RP a broken rule gives one line of at most 25 words, an unbroken one none"
+eqv rp_names "branch,docs,from,read_at,release_note,reviewed_merges,sign_off,test_helpers,title_form,v" "RP the profile holds only the contract's keys, no title or name"
+eqv rp_commit "false,false,false,false" "RP a part's name in a merge commit closes no issue and mentions nobody; Loki adds no sign-off line in a person's name"
+eqv rp_order "true,true,true" "RP two parts group the read order; one part, or a code file in two, gives the order by file"
 eqv tg_revert "true|tests/t_a.txt|other.txt,tests/t_a.txt,tests/t_new.txt|2|ok|<gone>|o" "TG a review turn that breaks a test passing without it is taken back on its own paths only (edit restored, added file removed, deleted file back); the implement edit stays"
 eqv tg_both "false|bad after" "TG a test that also fails without the turn keeps the turn"
 eqv tg_none null "TG a turn that changed nothing runs no test"
@@ -969,7 +994,7 @@ console.log([once(b, cx.LOKI_RUNS_AFTER_LINE) && once(b, cx.NO_REPEAT_LINE), at(
 ' 2>&1)"
 [ "$TLD" = "true true true true true true true" ] \
     && ok "TOLD: the thin brief says once what Loki runs after the session and what not to repeat, between the run-the-product and cut-command lines; the issue rules say it without the separate proof session, the plain rules also without a reviewer; no rules text says the suite depends on the risk tier" || bad "TOLD gave: $TLD"
-# BARE-SPLIT base bytes (BARE-SESSION D9): the bare brief is built from sentences split out of these constants; every one must keep the bytes it had on
+# BRIEF base bytes: these constants are built from shared sentences; every one must keep the bytes it had on
 # d4de2714f (sha256 prefixes taken there; the fixed-rules texts were taken again when TOLD changed them). Plant: drop the space between THIN_TESTS_SENTENCE and THROWAWAY_SERVICES_SENTENCE in THIN_AUTHOR_TESTS_LINE (red).
 BS="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const cx = await import("./src/e10ext/context.ts"), pf = await import("./src/features/issue_preflight.ts"), { createHash } = await import("node:crypto");
@@ -979,45 +1004,13 @@ console.log([cx.THIN_AUTHOR_TESTS_LINE, cx.CONTRACT_LEAD, cx.ISSUE_RULE_LINE, cx
 [ "$BS" = "29bd2fe201cecd07 bca09553236e29fe 9f1f0160edbaedc6 5e7aea10aadb97ef ad7549098c087345 95639fdc51dcb8b0 d9e57915a22e7f0e fffb16dc6e61603a e3d8920bb7c17e28 0a926bcb28feab9a" ] \
     && ok "BARE-SPLIT base bytes: the tests line, the contract lead, the issue rule line, both preflight rules texts keep their d4de2714f bytes, and both fixed-rules texts and the issue and text-task rules keep the bytes they got with TOLD" || bad "BARE-SPLIT base bytes gave: $BS"
 
-# BARE-BRIEF (BARE-SESSION T3, D5, F6): the bare thin brief from the S0 fixture inputs is the plan 12.3 block list (task, preflight facts, preflight rules without
-# the coaching tail, the contract under CONTRACT_LEAD_BARE, RELEASE A: the repository card with its verified setup, the boundary, the card line, the finish line) and nothing else; it holds none of the dropped coaching
-# and rules constants; the boundary carries the throwaway-services, leave-running, never-signal, no-push, config-restore and guard sentences. The bare full-route
-# brief (a prose issue) also holds the spec block, the repository card, the supply declaration, the proof-script and setup-first lines and, with no contract,
-# the evidence line. Plants: context.ts bareImplementBrief: add THIN_TESTS_SENTENCE (the banned row goes red); BARE_BOUNDARY: drop NO_PUSH_RULE (red).
-TB4="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
-const dir = "../tests/min/fixtures/thin-wrap", g = await import(dir + "/gen-briefs.ts"), cx = await import("./src/e10ext/context.ts"), ty = await import("./src/engine10/types.ts"), pf = await import("./src/features/issue_preflight.ts"), lp = await import("./src/features/lean_prefix.ts"), rm = await import("./src/e10ext/repomemory.ts");
-const q = ty.taskBlock(g.task).join("\n\n"), pre = pf.preflightBriefBlock(g.preflightIntake, {}, true), contract = cx.contractBlock(g.contractAsks, {}, cx.CONTRACT_LEAD_BARE);
-const thin = cx.bareImplementBrief({ quotedTask: q, preflight: pre, contract, route: "thin", specBlocks: ["SPEC BLOCK"], repoCard: "REPO CARD", cardLine: g.card, finish: ty.ISSUE_FINISH_LINE }, {});
-const want = [q, pre[0], pf.preflightRules({}, true), contract, "REPO CARD", cx.BARE_BOUNDARY, `${cx.LOKI_RUNS_AFTER_LINE} ${cx.NO_REPEAT_LINE}`, g.card, ty.ISSUE_FINISH_LINE].join("\n\n");
-const once = (b, s) => b.split(s).length === 2;
-const kept = [q, pre[0], cx.CONTRACT_JUDGED, cx.CONTRACT_NO_WEAKEN, cx.CONTRACT_CLOSING, "REPO CARD", cx.BARE_BOUNDARY, `${cx.LOKI_RUNS_AFTER_LINE} ${cx.NO_REPEAT_LINE}`, g.card, ty.ISSUE_FINISH_LINE];
-const rules = cx.FIXED_RULES.split("\n").filter((l) => l.startsWith("- ") && l !== cx.NO_PUSH_RULE);
-const banned = [lp.STAGE_PREFIX, lp.PARALLEL_TOOL_CALLS_INSTRUCTION, ...rules, (await import("./src/engine10/stages/implement.ts")).FOLD_PLAN_INSTRUCTION, cx.PLAN_HINT_LEAD, "Follow this plan", "No separate plan was made", "Impacted tests", cx.THIN_TESTS_SENTENCE, cx.CONTRACT_WRITE_CHECK, pf.PREFLIGHT_TAIL_COACHING.trim(), cx.PROVE_BY_RUNNING_BLOCK, cx.OLD_RECORD_PROOF_LINE, cx.TAKE_THE_TIME_LINE, cx.DELIVER_EACH_LINE, cx.PROOF_SCRIPT_LINE, "SPEC BLOCK", "Code that reads untrusted input", lp.BARE_SYSTEM_PROMPT];
-const cov = (await import("./src/util/conflict_resume.ts")).coverageFoldLines();
-const boundary = [cx.THROWAWAY_SERVICES_SENTENCE, cx.LEAVE_RUNNING_SENTENCE, cx.NEVER_SIGNAL_SENTENCE, "Do not commit or push.", cx.FENCE_RESTORE_SENTENCE, cx.GUARD_BODY_SENTENCE].every((x) => cx.BARE_BOUNDARY.includes(x));
-const full = cx.bareImplementBrief({ quotedTask: q, preflight: [], contract: "", route: "full", specBlocks: ["SPEC BLOCK"], repoCard: "REPO CARD", cardLine: null, finish: ty.ISSUE_FINISH_LINE }, {});
-const fullNoCard = cx.bareImplementBrief({ quotedTask: q, preflight: [], contract: "", route: "full", specBlocks: [], repoCard: null, cardLine: null, finish: ty.ISSUE_FINISH_LINE }, { LOKI_REPO_CARD: "0" });
-const thinNoContract = cx.bareImplementBrief({ quotedTask: q, preflight: pre, contract: "", route: "thin", specBlocks: [], repoCard: null, cardLine: g.card, finish: ty.ISSUE_FINISH_LINE }, {});
-console.log([thin === want, kept.every((k) => once(thin, k)), banned.filter((b) => b && thin.includes(b)).length, cov.filter((c) => c && thin.includes(c)).length, boundary,
-  ["SPEC BLOCK", "REPO CARD", cx.SUPPLY_DECLARE_SENTENCE, cx.PROOF_SCRIPT_LINE, rm.SETUP_FIRST_LINE, cx.THIN_AUTHOR_EVIDENCE_LINE, cx.BARE_BOUNDARY, cx.LOKI_RUNS_ISSUE_TEXT].every((k) => once(full, k)),
-  !fullNoCard.includes(rm.SETUP_FIRST_LINE) && fullNoCard.includes(cx.PROOF_SCRIPT_LINE), once(thinNoContract, cx.THIN_AUTHOR_EVIDENCE_LINE) && !thin.includes(cx.THIN_AUTHOR_EVIDENCE_LINE) && !thinNoContract.includes(cx.PROOF_SCRIPT_LINE),
-  thin.split(/\s+/).length < (g.briefs["brief-thin.txt"]()).split(/\s+/).length + 120].join(" "));
-' 2>&1)"
-[ "$TB4" = "true true 0 0 true true true true true" ] \
-    && ok "BARE-BRIEF: the bare thin brief is exactly the task, the preflight facts and rules without the coaching tail, the contract under the bare lead, the repository card (RELEASE A), the boundary, what Loki runs after the session (TOLD), the card line and the finish line, each once; none of the stage prefix, coaching rules, folds, plan lines, prove-by-running, proof-script or retrieved text is in it; the boundary carries all six sentences; the full route adds the spec, repository card, supply declaration, proof-script and setup-first lines and the evidence line" \
-    || bad "BARE-BRIEF gave: $TB4"
-
 # RELEASE A ONE BRIEF: every Claude route carries the decisions made, the repository's REVIEW.md rules (read from the base commit, on the path to the known
-# files) and the verified setup. Cell 1: the bare brief puts the decisions and the rules after the preflight block on both routes, the full route keeping its spec
-# block first. Cell 2: repoRulesBlock reads REVIEW.md at the root and in a known file's folder from the base commit (not the working tree), cuts a long text
-# and says so, and is "" with no base or no file. Cell 3: the files the implement stage knows (implement.ts knownFiles: its own lists and understand.json's)
-# set LOKI_E10_GUIDANCE_PATHS, and the session's guidance read then carries the nested api/AGENTS.md and names its folder (none without the paths). Plants: bareImplementBrief drops p.decisions (cell 1 reads false); repoRulesBlock reads the working tree
-# (cell 2's edited-tree cell reads false).
+# files) and the verified setup. Cell 1: repoRulesBlock reads REVIEW.md at the root and in a known file's folder from the base commit (not the working tree), cuts a long text
+# and says so, and is "" with no base or no file. Cell 2: the files the implement stage knows (implement.ts knownFiles: its own lists and understand.json's)
+# set LOKI_E10_GUIDANCE_PATHS, and the session's guidance read then carries the nested api/AGENTS.md and names its folder (none without the paths). Plant: repoRulesBlock reads the working tree
+# (cell 1's edited-tree cell reads false).
 OB="$(cd "$ROOT/loki-ts" && OBT="$T/one-brief" bun --no-env-file --config=/dev/null -e '
-const cx = await import("./src/e10ext/context.ts"), ty = await import("./src/engine10/types.ts"), { execFileSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs");
-const q = ty.taskBlock("add dark mode").join("\n\n"), p = { quotedTask: q, preflight: ["PRE"], contract: "CONTRACT", specBlocks: ["SPECBLOCK-1"], decisions: ["DECISIONS"], rules: "RULES", repoCard: "CARD", cardLine: null, finish: ty.TEXT_FINISH_LINE };
-const thin = cx.bareImplementBrief({ ...p, route: "thin" }, {}), full = cx.bareImplementBrief({ ...p, route: "full" }, {});
-const c1 = thin.startsWith([q, "PRE", "DECISIONS", "RULES", "CONTRACT"].join("\n\n")) && thin.includes("CARD\n\n" + cx.BARE_BOUNDARY) && !thin.includes("SPECBLOCK-1") && full.startsWith([q, "PRE", "SPECBLOCK-1", "DECISIONS", "RULES", "CONTRACT"].join("\n\n")) && thin.endsWith(ty.TEXT_FINISH_LINE);
+const cx = await import("./src/e10ext/context.ts"), { execFileSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs");
 const d = process.env.OBT; mkdirSync(d + "/api", { recursive: true }); const g = (...a) => execFileSync("git", ["-C", d, "-c", "user.name=t", "-c", "user.email=t@e.invalid", ...a], { encoding: "utf8" }).trim();
 g("init", "-q"); writeFileSync(d + "/REVIEW.md", "Never log a session token.\n"); writeFileSync(d + "/api/REVIEW.md", "Every handler checks the tenant.\n" + "x".repeat(9000) + "\n"); writeFileSync(d + "/api/h.ts", "x\n"); writeFileSync(d + "/api/AGENTS.md", "Nested rule for the api folder.\n"); g("add", "."); g("commit", "-qm", "base");
 const base = g("rev-parse", "HEAD"); writeFileSync(d + "/REVIEW.md", "Planted on the work branch.\n");
@@ -1026,10 +1019,10 @@ const im = await import("./src/engine10/stages/implement.ts"), pv = await import
 const known = im.knownFiles(rd, ["api/h.ts"], [], undefined), gr = pv.projectGuidanceRead(d, { LOKI_E10_BASE_SHA: base, [pv.GUIDANCE_PATHS_ENV]: JSON.stringify(known) });
 const c3 = JSON.stringify(known) === JSON.stringify(["api/h.ts", "web/page.tsx"]) && gr.text.includes("Nested rule for the api folder.") && (gr.record.folders ?? []).includes("api") && !pv.projectGuidanceRead(d, { LOKI_E10_BASE_SHA: base }).text.includes("Nested rule for the api folder.");
 const c2 = [b.startsWith(cx.REPO_RULES_LEAD + "\n"), b.includes("Never log a session token.") && b.includes("Every handler checks the tenant."), !b.includes("Planted on the work branch"), b.includes("[cut at 8000 characters; the rest is in REVIEW.md, api/REVIEW.md]"), root.includes("Never log a session token.") && !root.includes("tenant"), cx.repoRulesBlock(d, undefined, ["api/h.ts"]) === "", cx.repoRulesBlock(d + "/api", "0000000000000000000000000000000000000000", []) === ""];
-console.log([c1, ...c2, c3].join(" "));
+console.log([...c2, c3].join(" "));
 ' 2>&1 | tail -1)"
-[ "$OB" = "true true true true true true true true true" ] \
-    && ok "RELEASE A one brief: the bare brief carries the decisions and the review rules on both routes and the repository card on the thin route; repoRulesBlock reads REVIEW.md at the root and on the path to a known file from the base commit only, says where a long text was cut, and gives nothing with no base; the known files (understand.json's included) make the session read a nested AGENTS.md" \
+[ "$OB" = "true true true true true true true true" ] \
+    && ok "RELEASE A one brief: repoRulesBlock reads REVIEW.md at the root and on the path to a known file from the base commit only, says where a long text was cut, and gives nothing with no base; the known files (understand.json's included) make the session read a nested AGENTS.md" \
     || bad "RELEASE A one brief gave: $OB"
 
 prep_changeset() { # a public package that keeps changesets (the fixture's own manifest is private)
@@ -1060,10 +1053,10 @@ else
     bad "e2e fragment writer off: no run events"
 fi
 
-# KNOWLEDGE (project docs passages for the brief and `loki ask`): the probe prints one name=value line per cell; every cell must be true.
-# Plants: selectPassages drops the `need` threshold (no_match_is_empty red); selectPassages skips redactKeepingLines (redacted and multiline_secret_redacted red); body() uses a one-pass tag strip (tag_forgery_blocked red); the heading uses the raw p.label instead of fence(p.label) (path_fence_blocked red); workspacePaths pairs repo and path by line order (path_first_pairs red); readable() drops the symlink check (symlink_not_read red); safeRelative accepts ".." (cfg_unsafe_skipped red).
+# KNOWLEDGE (project docs passages for `loki ask`): the probe prints one name=value line per cell; every cell must be true.
+# Plants: selectPassages drops the `need` threshold (no_match_is_empty red); selectPassages skips redactKeepingLines (redacted and multiline_secret_redacted red); workspacePaths pairs repo and path by line order (path_first_pairs red); readable() drops the symlink check (symlink_not_read red); safeRelative accepts ".." (cfg_unsafe_skipped red).
 KP="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/knowledge/probe.ts" "$ROOT/loki-ts/src" "$T" 2>&1)"
-for cell in fired cites_readme_and_docs no_changelog_no_unrelated untrusted_wrapper redacted tag_neutralized deterministic chars_match budget_cap opt_out no_match_is_empty receipt_context receipt_no_pack cfg_docs_glob cfg_sibling_repo cfg_unsafe_skipped cfg_missing_repo_skipped path_first_pairs workspaces_off_skipped workspace_path_bounded tag_forgery_blocked path_fence_blocked multiline_secret_redacted multiline_lines_exact symlink_not_read ask_cited; do
+for cell in cites_readme_and_docs no_changelog_no_unrelated redacted deterministic no_match_is_empty cfg_docs_glob cfg_sibling_repo cfg_unsafe_skipped cfg_missing_repo_skipped path_first_pairs workspaces_off_skipped workspace_path_bounded multiline_secret_redacted multiline_lines_exact symlink_not_read ask_cited; do
     case "$KP" in *"
 $cell=true"*|"$cell=true"*) ok "knowledge: $cell" ;; *) bad "knowledge: $cell ($(printf '%s' "$KP" | command grep "^$cell=" | head -1))" ;; esac
 done

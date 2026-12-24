@@ -762,7 +762,7 @@ _loki_start_flag_kind() {
     case "${1%%=*}" in
         --provider|--brief|--budget|--cost|--prd|--issue|--isolation|--compliance|--max-duration|--max-time|--log-level|--bmad-project|--openspec|--mirofish-rounds|--mirofish-timeout|--output|--config|--vars|--env-file|--remote|--attempts|--mirofish-docker) _LOKI_START_FLAG_KIND=value ;;
         --mirofish) _LOKI_START_FLAG_KIND=optional ;;
-        --parallel|--allow-haiku|--haiku|--regen-prd|--regenerate-prd|--regen|--fresh-prd|--bg|--background|--simple|--complex|--github|--no-dashboard|--api|--sandbox|--skip-memory|--yes|-y|--quiet|--mirofish-bg|--no-mirofish|--no-plan|--fast|--repo-fast|--full|--repo-full|--dry-run|--no-start|--worktree|-w|--pr|--prepare-pr|--ship|--detach|-d|--help|-h|--resume|--) _LOKI_START_FLAG_KIND=bool ;;
+        --parallel|--allow-haiku|--regen-prd|--regenerate-prd|--regen|--fresh-prd|--bg|--background|--simple|--complex|--github|--no-dashboard|--api|--sandbox|--skip-memory|--yes|-y|--quiet|--mirofish-bg|--no-mirofish|--no-plan|--fast|--repo-fast|--full|--repo-full|--dry-run|--no-start|--worktree|-w|--pr|--prepare-pr|--ship|--detach|-d|--help|-h|--resume|--) _LOKI_START_FLAG_KIND=bool ;;
         *) return 1 ;;
     esac
     # A "--flag=value" token carries its own value, so it never consumes the next one.
@@ -789,31 +789,6 @@ _loki_e10_resume_map() {
         *) _LOKI_E10_RC="$1"; return 1 ;;
     esac
     return 0
-}
-
-# TEN-COST-01 lean levers (the bash twin of COST_PROFILES.lean in loki-ts/src/util/cost_profile.ts).
-# Fills only unset variables, so explicit env wins. Shared by --cost lean and --haiku.
-# $1 names the flag for the one line printed when an explicit LOKI_ROUTER wins.
-loki_lean_levers() {
-    case "${LOKI_ROUTER:-auto}" in
-        auto|AUTO|Auto|1|on|ON|true|TRUE) ;;
-        *) [ -n "${_LOKI_ROUTER_KEPT_NOTED:-}" ] || echo "${1:---cost lean}: LOKI_ROUTER=${LOKI_ROUTER} is already set and wins; the auto preset is not applied" >&2
-           _LOKI_ROUTER_KEPT_NOTED=1 ;;
-    esac
-    : "${LOKI_ROUTER:=auto}" "${LOKI_E10_TRIM:=1}" "${LOKI_E10_SMALL_NO_RUNNER:=1}" "${LOKI_E10_SMALL_MAX_CHARS:=1200}"
-    export LOKI_ROUTER LOKI_E10_TRIM LOKI_E10_SMALL_NO_RUNNER LOKI_E10_SMALL_MAX_CHARS
-}
-
-# --haiku opt-in: the lean levers. Does not change the
-# default model. bin/loki strips the flag and sets the same levers before
-# engine10; this covers a direct bash start and LOKI_CONFIG_DUMP.
-loki_apply_haiku_optin() {
-    local _a
-    for _a in "$@"; do
-        [ "$_a" = "--haiku" ] || continue
-        loki_lean_levers --haiku
-        return 0
-    done
 }
 
 # Same default as _loki_trim_default in bin/loki. Direct bash starts never
@@ -935,8 +910,6 @@ cmd_start() {
                 echo "  --spec FILE           Run against an edited .loki/specs/<slug>.md (from 'loki plan <task> --spec')"
                 echo "  --spec-first          Write .loki/specs/<slug>.md for you to edit, then stop"
                 echo "  --budget USD          Per-run cost cap (alias --max-cost; default: none, the run stops when done or making no progress)"
-                echo "  --cost PROFILE        Opt-in cost profile: lean (LOKI_ROUTER=auto, LOKI_E10_TRIM=1, LOKI_E10_SMALL_NO_RUNNER=1, LOKI_E10_SMALL_MAX_CHARS=1200 unless already set) or off"
-                echo "  --haiku                Opt in to Haiku for implement and fix (LOKI_ROUTER=auto, the --cost lean levers). Work that stalls moves to Sonnet, then Opus. An explicit LOKI_ROUTER wins. Without it a Claude run uses Sonnet (--session-model sets another; LOKI_DEFAULT_SESSION_MODEL=provider keeps the Claude CLI default)"
                 echo "  Proof                 A change to code is not VERIFIED when its own tests also pass on the old code. Tool logs are trimmed before the next turn; a command's tail is kept. Opt out of the trimming: LOKI_E10_TRIM=0"
                 echo "  --max-duration DUR    Wall-clock cap: seconds, or 90m / 2h (default: none)"
                 echo "  --max-time DUR        Outer time limit the run finishes inside, sealing what is done (LOKI_RUN_DEADLINE_S): seconds, or 90m / 2h."
@@ -6169,8 +6142,7 @@ cmd_factory() {
         echo "When the contract cannot be satisfied the run stops with one question (BLOCKED)."
         echo "The summary still prints outcome, receipt, cost and the next command."
         echo ""
-        echo "loki start runs Claude on Sonnet by default. Pass --haiku (or --cost lean) to run implement and"
-        echo "fix on Haiku (LOKI_ROUTER=auto); work that stalls moves to Sonnet, then Opus. --max-cost stays the hard cap."
+        echo "loki start runs Claude on Sonnet by default. Pass --session-model haiku to choose Haiku."
         return 0
     fi
     exec "$SKILL_DIR/bin/loki" start "$@"
@@ -8993,8 +8965,6 @@ main() {
             if declare -f loki_maybe_apply_config_file >/dev/null 2>&1; then
                 loki_maybe_apply_config_file "$@"
             fi
-            # --haiku is opt-in. The dump below shows the levers when the flag is present.
-            loki_apply_haiku_optin "$@"
             loki_trim_default "$command" "$@"
             # #691: documented observation hook. When LOKI_CONFIG_DUMP=1, print
             # the resolved LOKI_* environment (after the config pre-pass AND any

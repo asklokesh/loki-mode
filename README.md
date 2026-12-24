@@ -55,6 +55,11 @@ That is all. Loki plans the change, builds it on a branch of its own, runs the c
 
 ## Watch it work
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/hub.gif" alt="An idea typed into the Loki Hub becomes a checked pull request, ready to merge" width="860">
+  <br><sub>The Hub, sped up, with example data.</sub>
+</p>
+
 ```bash
 loki dashboard
 ```

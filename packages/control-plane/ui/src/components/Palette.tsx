@@ -31,7 +31,7 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
     ["Knowledge", href.hub("knowledge"), "facts sources stale repositories tracker documents"],
     ["Moves", href.hub("moves"), "transform modernize migrate slices equivalence cut over old system"],
     ["Known holes", href.hub("holes"), "security gaps weaknesses"],
-    ["Spend", href.montrics(montricsRows("spent")), "money cost budget"], ["Why work was not delivered", href.montrics(montricsRows("not_delivered")), "causes failures"], ["Still standing after the merge", href.montrics(montricsRows("standing_known")), "scorecard outcomes stayed taken back"], ["Merged as delivered and stood", href.montrics(montricsRows("kept")), "kept settled edited reverted cost"],
+    ["Spend", href.montrics(montricsRows("spent")), "money cost budget"], ["Why work was not delivered", href.montrics(montricsRows("not_delivered")), "causes failures"], ["Still standing after the merge", href.montrics(montricsRows("standing_known")), "scorecard outcomes stayed taken back"], ["Kept: reviewed or checked, and stood", href.montrics(montricsRows("kept")), "kept settled edited reverted cost"],
     ["Connections", href.settings("connections"), "outside parts test remove put back notice webhook email slack teams deploy database secrets code host model"], ["Runners", href.settings("runners"), "machines fleet"], ["What is real today", href.settings("about"), "features code only proven"],
   ];
   for (const [label, h, w] of tabs) a.push({ group: "Go to", label, go: to(h), words: w });

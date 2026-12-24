@@ -141,6 +141,7 @@ for df in ("docker/Dockerfile", "docker/Dockerfile.sandbox"):
             if top in ignored_top and top not in reincluded and not src.startswith("tests/docker"):
                 ignored.append(src)
     res("%s: %d COPY sources exist in git" % (df, n), missing)
+    res("%s: copies all of loki-ts/dist, the chunks beside loki.js included" % df, [] if re.search(r"(?m)^COPY [^\n]*loki-ts/dist/ ", text) else ["loki-ts/dist/"])
     res("%s: .dockerignore keeps every COPY source" % df, ignored)
     if n < 10:
         res("%s: parsed too few COPY lines (%d)" % (df, n), ["parse"])

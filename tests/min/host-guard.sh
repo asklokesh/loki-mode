@@ -630,16 +630,15 @@ say("leg1-vitest", readFileSync(join(r.d, "vitest.config.ts"), "utf8").trim()); 
 say("leg1-created-removed", !existsSync(join(r.d, "tsconfig.build.json"))); say("leg1-product-kept", readFileSync(join(r.d, "src/a.ts"), "utf8").trim()); say("leg1-done", res.markers.done);
 say("leg1-event", r.events.filter((e) => e.type === "config_fence.restored").map((e) => (e.data["paths"] as string[]).sort()));
 say("leg1-record", readFenceRecord(join(r.d, ".loki/runs/r1")).restored.map((x: { path: string }) => x.path).sort()); say("leg1-notes", fenceNotes(readFenceRecord(join(r.d, ".loki/runs/r1"))).capped);
-// BARE-SESSION C2 (the restore does not depend on the session mode, and the bare predicate set the marker; this says nothing about tool-time behavior): the same
-// Bash edits through a claude bare implement call (stage implement, the run scratch, LOKI_E10_SESSION_MODE=bare) are put back the same way, the product edit
-// stays, and the child saw LOKI_E10_BARE_SESSION=1. Plus: restoreReadOnly (implement.ts) puts back a Wall file rewritten with printf >.
-{ const d = fixture("bare-c2"); mkdirSync(join(d, ".loki"), { recursive: true }); const scr = join(T, "bare-c2-scratch"), saw = join(T, "bare-c2-saw"); mkdirSync(scr, { recursive: true });
-  delete process.env["LOKI_CONFIG_FENCE"]; process.env["LOKI_E10_TASK_TEXT"] = "Fix the off by one in src/a.ts"; process.env["LOKI_E10_RUN_ID"] = "r1"; process.env["LOKI_E10_SESSION_MODE"] = "bare"; process.env["LOKI_RETRY_WATCHDOG"] = "0";
+// The same Bash edits through an implement call with its scratch are put back the same way and the product edit stays. Plus: restoreReadOnly (implement.ts) puts
+// back a Wall file rewritten with printf >.
+{ const d = fixture("bare-c2"); mkdirSync(join(d, ".loki"), { recursive: true }); const scr = join(T, "bare-c2-scratch"); mkdirSync(scr, { recursive: true });
+  delete process.env["LOKI_CONFIG_FENCE"]; process.env["LOKI_E10_TASK_TEXT"] = "Fix the off by one in src/a.ts"; process.env["LOKI_E10_RUN_ID"] = "r1"; process.env["LOKI_RETRY_WATCHDOG"] = "0";
   const ev: { type: string; data: Record<string, unknown> }[] = [];
-  const rn = createSessionRunner({ provider: "claude", lokiRoot: join(d, ".loki"), emit: (type: string, _s: string | null, data: Record<string, unknown>) => ev.push({ type, data }), childCommand: ["bash", ["-c", `printf '%s' "$LOKI_E10_BARE_SESSION" > '${saw}'; ${EDIT}`]] });
+  const rn = createSessionRunner({ provider: "claude", lokiRoot: join(d, ".loki"), emit: (type: string, _s: string | null, data: Record<string, unknown>) => ev.push({ type, data }), childCommand: ["bash", ["-c", `${EDIT}`]] });
   await rn.run({ stage: "implement", brief: "b", tier: "development", iterationId: "itb", limitS: 30, signal: new AbortController().signal, cwd: d, sessionEnv: { LOKI_SCRATCH: scr } });
-  delete process.env["LOKI_E10_SESSION_MODE"]; delete process.env["LOKI_RETRY_WATCHDOG"];
-  say("bare-c2", [ev.filter((e) => e.type === "config_fence.restored").map((e) => (e.data["paths"] as string[]).sort()), readFileSync(join(d, "src/a.ts"), "utf8").trim(), existsSync(saw) ? readFileSync(saw, "utf8") : "none"]);
+  delete process.env["LOKI_RETRY_WATCHDOG"];
+  say("bare-c2", [ev.filter((e) => e.type === "config_fence.restored").map((e) => (e.data["paths"] as string[]).sort()), readFileSync(join(d, "src/a.ts"), "utf8").trim()]);
   const { restoreReadOnly } = await import(`${src}/engine10/stages/implement.ts`), wf = join(d, "src", "wall.test.ts"); writeFileSync(wf, "expect(add(1, 2)).toBe(3);\n");
   execFileSync("bash", ["-c", `printf 'expect(true).toBe(true);\\n' > '${wf}'`]);
   say("bare-c2-wall", [restoreReadOnly([{ path: wf, content: "expect(add(1, 2)).toBe(3);\n" }]).length, readFileSync(wf, "utf8")]);
@@ -774,8 +773,8 @@ fchk "real session: created config removed" "leg1-created-removed true"
 fchk "real session: product change kept" "leg1-product-kept export const a = 2;"
 fchk "real session: still reads LOKI_DONE" "leg1-done true"
 fchk "restore emits config_fence.restored with the paths" 'leg1-event [["tsconfig.build.json","tsconfig.json","vitest.config.ts"]]'
-fchk "BARE-SESSION C2 (restore is mode-independent; the predicate set the marker): a bare implement call's Bash edits to config are put back the same way, the product edit stays, the child saw the marker" 'bare-c2 [[["tsconfig.build.json","tsconfig.json","vitest.config.ts"]],"export const a = 2;","1"]'
-fchk "BARE-SESSION C2: restoreReadOnly puts back a Wall file rewritten with printf >" 'bare-c2-wall [1,"expect(add(1, 2)).toBe(3);\n"]'
+fchk "config restore: an implement call's Bash edits to config are put back the same way and the product edit stays" 'bare-c2 [[["tsconfig.build.json","tsconfig.json","vitest.config.ts"]],"export const a = 2;"]'
+fchk "config restore: restoreReadOnly puts back a Wall file rewritten with printf >" 'bare-c2-wall [1,"expect(add(1, 2)).toBe(3);\n"]'
 fchk "restore recorded for the receipt" 'leg1-record ["tsconfig.build.json","tsconfig.json","vitest.config.ts"]'
 fchk "a restore alone does not cap the verdict" "leg1-notes false"
 fchk "task naming tsconfig strict: tsconfig.json edit kept" "leg2-tsconfig-kept true"

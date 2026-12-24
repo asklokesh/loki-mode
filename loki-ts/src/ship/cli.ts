@@ -10,7 +10,7 @@ import { openBrowser } from "../commands/control.ts";
 import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
 import { liveUrl, type AfterDeploy } from "./after_deploy.ts";
-import { deliveryOf, localDeps, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmAllByPerson, disarmByPerson } from "./deliver_local.ts";
+import { deliveryOf, headChecks, localDeps, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmAllByPerson, disarmByPerson } from "./deliver_local.ts";
 import { ended, mayBeArmed, readRecords, step } from "./deliver.ts";
 import { checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
@@ -73,7 +73,7 @@ const MERGE_HELP = `loki merge policy: which VERIFIED changes may merge without 
   loki merge policy check [--base B] [--head H | --pr N] [--post]    Exit 0: may merge without a reviewer; 1: needs one, and why. --post reports it on the commit
   loki merge policy rule [--branch main]      The GitHub branch rule that makes the code host enforce it
 
-The bar: of the newest ${EARN_BAR.window} settled changes of a kind by Loki here, ${EARN_BAR.kept} merged as delivered and stayed and none taken back.
+The bar: of the newest ${EARN_BAR.window} settled changes of a kind by Loki here, ${EARN_BAR.kept} reviewed or checked and stood, and none taken back.
 Loki does not merge: your branch rule does. With delivery on (loki deliver on), Loki reports the status on its pull requests itself; check --post is for a repository with delivery off. ${NO_ENGINEERS}
 `;
 
@@ -550,8 +550,10 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
     }
     if (verb !== "check") return usage(`unknown: merge policy ${verb}`);
     const p = placeOf(dir, env);
-    const pr = a.get("--pr") ? (JSON.parse(gh(["pr", "view", a.get("--pr")!, "--json", "headRefOid,baseRefOid"], env)) as { headRefOid: string; baseRefOid: string }) : null;
-    const answer = await mergeAnswer(p, commit(p, pr?.baseRefOid ?? a.get("--base") ?? "origin/HEAD"), commit(p, pr?.headRefOid ?? a.get("--head")));
+    const pr = a.get("--pr") ? (JSON.parse(gh(["pr", "view", a.get("--pr")!, "--json", "headRefOid,baseRefOid,number"], env)) as { headRefOid: string; baseRefOid: string; number?: number }) : null;
+    const checks = pr ? await headChecks(dir, String(pr.number ?? a.get("--pr")), env) : null;
+    if (checks && !checks.ok) throw new Error(checks.reason);
+    const answer = await mergeAnswer(p, commit(p, pr?.baseRefOid ?? a.get("--base") ?? "origin/HEAD"), commit(p, pr?.headRefOid ?? a.get("--head")), checks?.value);
     if (a.has("--json")) out(JSON.stringify(answer));
     else out(answer.may ? `May merge without a reviewer: a VERIFIED ${answer.category} change, and your policy allows it.` : `Needs a reviewer:\n${answer.reasons.map((r) => `  - ${r}`).join("\n")}`);
     if (a.has("--post")) {

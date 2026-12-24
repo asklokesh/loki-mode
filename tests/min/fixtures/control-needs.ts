@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { actorStore } from "../../../packages/control-plane/src/server/actor.ts";
-import { withWritten, wroteOf } from "../../../packages/control-plane/src/server/routes/needs.ts";
+import { checksOf, withWritten, wroteOf } from "../../../packages/control-plane/src/server/routes/needs.ts";
 import type { GhRunner } from "../../../packages/control-plane/src/server/repos.ts";
 
 const said = (id: number, login: string, body: string, at = "2026-01-03T00:00:00Z") => ({ id, body, user: { login, type: "User" }, created_at: at, html_url: "" });
@@ -26,17 +26,24 @@ console.log("PASS the Needs you card counts and shows only people with write acc
 
 // Which cards are read at all: the run names its pull request itself, so the issue must be of that repository and a member only gets one of theirs.
 process.on("exit", (code) => { if (code !== 0) console.log("FAIL only a pull request this person may see is read with the Hub's sign-in"); });
-let reads = 0;
+// The host's checks are read for every card with a pull request this person may see, whatever started the work.
+let reads = 0, looks = 0;
 const cards = (issue: string) => withWritten(
-  { db: { $client: { query: () => ({ get: () => ({ r: issue }) }) } }, ghImpl: async () => { reads++; return { code: 1, stdout: "", stderr: "" }; } } as never,
+  { db: { $client: { query: () => ({ get: () => ({ r: issue }) }) } }, ghImpl: async (argv: string[]) => { if (argv[0] === "pr" && argv[1] === "checks") looks++; else reads++; return { code: 1, stdout: "", stderr: "" }; } } as never,
   [{ id: "w", kind: "hold", run: { source_id: "s", run_id: "r" }, pr_url: "https://github.com/o/r/pull/7", actions: [] }] as never, true);
-const read = (issue: string): number => { reads = 0; cards(issue); return reads; };
+const read = (issue: string): number => { reads = 0; looks = 0; cards(issue); return reads; };
 if (read("o/r#3") !== 1) throw new Error("the owner's card was not read");
 if (read("o/other#3") !== 0) throw new Error("an issue of another repository was read");
 if (read("jira:AB-1") !== 0) throw new Error("work that no GitHub issue started was read");
+if (looks !== 1) throw new Error("the checks of work that no issue started were not read");
 const member = { kind: "user", label: "bo", userId: "bo", orgId: "beta", role: "admin", scopes: ["runs:read"], repos: null } as never;
-if (actorStore.run(member, () => read("o/r#3")) !== 0) throw new Error("a member read a repository their organisation does not hold");
+if (actorStore.run(member, () => read("o/r#3")) !== 0 || looks !== 0) throw new Error("a member read a repository their organisation does not hold");
 console.log("PASS only a pull request this person may see is read with the Hub's sign-in");
+
+// Plant: checksOf without "cancel"; the code host's own adapter calls it red too.
+const seenChecks = await checksOf(async () => ({ code: 1, stdout: JSON.stringify([{ name: "build", bucket: "cancel" }, { name: "lint", bucket: "pass" }, { name: "e2e", bucket: "pending" }]), stderr: "" }), "o/r", 7);
+if (JSON.stringify(seenChecks) !== JSON.stringify({ red: ["build"], running: ["e2e"] })) throw new Error(`checks: ${JSON.stringify(seenChecks)}`);
+console.log("PASS a cancelled check holds a merge like a failed one");
 
 // One label on every page: an attested run on a Hub with no key reads the same on the list of work and on Needs you, and both say the signature was not checked.
 const LABEL_LEG = "Work and Needs you show one label, one count and one signature state for a run";

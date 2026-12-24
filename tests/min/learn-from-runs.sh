@@ -556,22 +556,24 @@ const base0 = git("rev-parse", "HEAD"), out = {};
 const comments = (n) => [
   { html_url: `https://github.com/o/r/pull/${n}#discussion_r1`, body: "Please validate the divide input before dividing; a zero divisor must throw a RangeError", user: { login: "alice" }, path: "calc.ts" },
   { html_url: `https://github.com/o/r/pull/${n}#discussion_r2`, body: "LGTM", user: { login: "alice" } },
-  { html_url: `https://github.com/o/r/pull/${n}#discussion_r3`, body: "Consider adding more tests for the divide function in this file", user: { login: "coder[bot]", type: "Bot" } },
+  { html_url: `https://github.com/o/r/pull/${n}#discussion_r3`, body: "Consider adding more tests for the divide function in this file", user: { login: "dave" } },
+  { html_url: `https://github.com/o/r/pull/${n}#discussion_r9`, body: "Consider adding more tests for the divide function in this module", user: { login: "coder[bot]", type: "Bot" } },
   { html_url: `https://github.com/o/r/pull/${n}#discussion_r4`, body: "Please do not use `console.log` in library code; use the logger instead", user: { login: "alice" }, path: "src/a.ts" },
   { html_url: `https://github.com/o/r/pull/${n}#discussion_r5`, body: "Same as loki-lesson:prl-000000000000 here, keep the divide guard strict", user: { login: "bob" } },
   { html_url: `https://github.com/o/r/pull/${n}#discussion_r6`, body: "Please do not remove `validateInput` here, it guards the divide path", user: { login: "alice" }, path: "calc.ts" },
   { html_url: `https://github.com/o/r/pull/${n}#discussion_r7`, body: "Please do not leave `validateInput` out of this path, it guards the divide", user: { login: "alice" }, path: "calc.ts" },
   { html_url: `https://github.com/o/r/pull/${n}#discussion_r8`, body: "Do not keep `validateInput` commented out, restore the call here please", user: { login: "alice" }, path: "calc.ts" },
-];
+].map((c) => ({ ...c, created_at: "2026-10-01T00:00:00Z" }));
 const gh = async (args) => { const u = args[args.length - 1], n = Number(/pulls\/(\d+)/.exec(u)?.[1] ?? 0), j = (v) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
-  return u.endsWith("/comments") ? j(comments(n)) : u.endsWith("/reviews") || u.endsWith("/commits") ? j([]) : j({ merged_at: "2026-11-01T00:00:00Z", html_url: `https://github.com/o/r/pull/${n}`, body: "" }); };
+  return u.endsWith("/comments") ? j(comments(n)) : u.endsWith("/reviews") ? j(n === 9 || n === 10 ? [{ user: { login: "bob" }, state: "APPROVED" }] : []) : u.endsWith("/commits") ? j([{ sha: "c1", parents: [], commit: { committer: { date: "2026-10-02T00:00:00Z" } } }]) : j({ merged_at: "2026-11-01T00:00:00Z", html_url: `https://github.com/o/r/pull/${n}`, body: "", user: { login: "carol" }, merge_commit_sha: mergedAs ?? git("rev-parse", "HEAD") }); };
+let mergedAs = null;
+git("remote", "add", "origin", "https://github.com/o/r.git");
 delete process.env.LOKI_PR_LESSONS_APPROVAL; process.env.LOKI_PR_LESSONS = "1";
-process.env.LOKI_KNOWLEDGE = "0"; // these legs read what approval lets retrieve give; with knowledge on, an agreed note is said by runKnowledge instead (ONCE legs)
 const r = await L.learnFromPr(R, "o/r#7", gh);
 const lessons = () => L.loadLessons(R), by = (k, n = 7) => lessons().find((l) => l.source.comment_url === `https://github.com/o/r/pull/${n}#discussion_r${k}`);
 const l1 = by(1), l4 = by(4), l5 = by(5), p4 = l4.approval?.proposal;
 out.learn = { added: r.added, proposed: r.proposed, state: l1.approval?.state ?? null, bound: l1.approval?.text_sha256 === sha(l1.text), file: l1.approval?.proposal?.file ?? null, own_marker: !!l1.approval?.proposal?.line?.includes("loki-lesson:" + l1.id),
-  lgtm: !!by(2).approval?.proposal, bot: !!by(3).approval?.proposal, item: p4?.item ? { file: p4.file, forbid: p4.item.check.forbid_added, paths: p4.item.trigger.paths, id: p4.item.id === l4.id } : null };
+  lgtm: !!by(2).approval?.proposal, bot: !!by(9), item: p4?.item ? { file: p4.file, forbid: p4.item.check.forbid_added, paths: p4.item.trigger.paths, id: p4.item.id === l4.id } : null };
 out.negated = { item: [6, 7, 8].some((k) => !!by(k).approval?.proposal?.item), line: [6, 7, 8].every((k) => !!by(k).approval?.proposal?.line) };
 out.marker = (l5.approval.proposal.line.match(/loki-lesson:prl-[0-9a-f]{12}/g) ?? []).join(" ") === "loki-lesson:" + l5.id;
 // A lesson stored before R3 (no approval field) in the same store.
@@ -585,12 +587,15 @@ const d2 = JSON.parse(fs.readFileSync(f, "utf8")); d2.lessons.find((l) => l.id =
 out.edited = { held: !got(base0).includes(l1.id) }; L.approveLesson(R, l1.id); out.edited.reapproved = got(base0).includes(l1.id);
 const a5 = L.applyProposal(R, l5.id), agents = fs.readFileSync(join(R, "AGENTS.md"), "utf8");
 out.base = { wrote: a5.wrote, file: a5.file, section: agents.includes("## Review lessons\n"), uncommitted: got(null).includes(l5.id) };
-git("add", "AGENTS.md"); git("commit", "-q", "-m", "guidance"); const base1 = git("rev-parse", "HEAD");
+git("add", "AGENTS.md"); git("commit", "-q", "-m", "guidance (#9)"); const base1 = git("rev-parse", "HEAD");
+out.unread_line = !L.approvedOnBase(R, base1).has(l5.id);
+mergedAs = "0".repeat(40); await L.readGuideMerges(R, gh); out.named_line = !L.approvedOnBase(R, base1).has(l5.id); mergedAs = null; // plant: readGuideMerges without the merge_commit_sha test
+await L.readGuideMerges(R, gh);
 out.base.merged = got(base1).includes(l5.id); out.base.older = got(base0).includes(l5.id); out.base.twice = L.applyProposal(R, l5.id).wrote;
 const CT = "stop adding console logging to the library code, use the logger";
 const a4 = L.applyProposal(R, l4.id), cl = JSON.parse(fs.readFileSync(join(R, ".loki-checklist.json"), "utf8"));
 out.check = { wrote: a4.wrote, valid: C.checklistProblem(cl) === null, uncommitted: got(base1, CT).includes(l4.id) };
-git("add", ".loki-checklist.json"); git("commit", "-q", "-m", "checklist"); const base2 = git("rev-parse", "HEAD");
+git("add", ".loki-checklist.json"); git("commit", "-q", "-m", "checklist (#10)"); const base2 = git("rev-parse", "HEAD"); await L.readGuideMerges(R, gh);
 out.check.read_back = C.readChecklist(R, base2).items.map((i) => i.id).includes(l4.id); out.check.merged = got(base2, CT).includes(l4.id);
 fs.writeFileSync(join(R, ".loki-checklist.json"), "{bad"); let refused = false; try { L.applyProposal(R, l4.id); } catch { refused = true; }
 out.check.invalid_refused = refused && fs.readFileSync(join(R, ".loki-checklist.json"), "utf8") === "{bad"; git("checkout", "-q", "--", ".loki-checklist.json");
@@ -612,6 +617,8 @@ print(json.dumps(d,sort_keys=True))' "$1" 2>/dev/null; }
     && ok "approval-learn: every learned lesson is proposed and bound to its text; a worth-keeping comment proposes an AGENTS.md line, a do-not-use comment a checklist item; LGTM and a bot get none" \
     || bad "approval-learn: $(aj learn) | $(printf '%s' "$AR" | tail -n 3 | cut -c1-400)"
 [ "$(aj negated)" = '{"item": false, "line": true}' ] && ok "approval-negated: \"do not remove \`x\`\", \"do not leave \`x\` out\" and \"do not keep \`x\` commented out\" each propose a guide line, never a checklist item forbidding x" || bad "approval-negated: $(aj negated)"
+[ "$(aj unread_line)" = "true" ] && ok "approval-unread: a guide line waits for a yes until the merge that brought it is read as reviewed" || bad "approval-unread: $(aj unread_line)"
+[ "$(aj named_line)" = "true" ] && ok "approval-named: a commit message that names a reviewed pull request the host merged as another commit approves nothing" || bad "approval-named: $(aj named_line)"
 [ "$(aj marker)" = "true" ] && ok "approval-marker: a comment quoting another lesson's marker yields a guide line with only its own" || bad "approval-marker: $(aj marker)"
 [ "$(aj held)" = '{"legacy": true, "proposed": false}' ] && ok "approval-held: a lesson stored before is read as before; a proposed one is not" || bad "approval-held: $(aj held)"
 [ "$(aj approve)" = '{"by": "engineer", "read": true, "unknown": true}' ] && ok "approval-engineer: loki lessons approve makes it read; an unknown id is refused" || bad "approval-engineer: $(aj approve)"
@@ -665,11 +672,12 @@ AW="$ROOT/autonomy/loki"
 ! grep -q 'LOKI_PR_REPAIR' "$AW" && ! grep -q 'git push origin "HEAD:refs/heads/\$branch"' "$AW" && grep -q "Loki no longer repairs a failing check here" "$AW" \
     && ok "merge watch: no repair session and no ungated push remain; a red check names loki address" || bad "merge watch still repairs or pushes without a verdict"
 
-# --- ONCE: a note a person agreed to is said once to every session (util/pr_lessons.ts learnedHere, e10ext/knowledge_facts.ts runKnowledge).
+# --- ONCE: a note a person agreed to is a file every session finds (util/pr_lessons.ts learnedHere, e10ext/knowledge_facts.ts drawReviews).
 # Each row and the one edit that turns it red:
-#   once-said      runKnowledge: drop the learnedHere call.
+#   once-said      openFolder: drop the drawReviews call (moveOver still draws the first ones: once-later stays red).
+#   once-later     drawReviews: only at the first open.
+#   once-back-out  drawReviews: drop the loop over what was drawn before.
 #   once-proposed  learnedHere: drop the approved-or-on-base test.
-#   once-twice     retrieve: drop the `said` filter.
 #   once-gone      learnedHere: drop the inTree test.
 #   once-back      isDemoted: give every kind the run lesson's `verified === 0` condition.
 #   once-old       loadLessons: drop the fallback to .loki/memory/semantic/pr-lessons.json.
@@ -680,7 +688,7 @@ printf 'export const a = 1;\n' > "$T/once/repo/calc.ts"
 git -C "$T/once/repo" add calc.ts
 git -C "$T/once/repo" -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m base
 cat > "$T/once/legs.ts" <<'LEGS'
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const [root, R] = process.argv.slice(2) as [string, string];
 const L = await import(`${root}/loki-ts/src/util/pr_lessons.ts`), K = await import(`${root}/loki-ts/src/e10ext/knowledge_facts.ts`);
@@ -692,14 +700,18 @@ writeFileSync(join(R, ".loki/memory/semantic/pr-lessons.json"), JSON.stringify({
   note("prl-000000000001", "Guard the divide input", "approved", "calc.ts"), note("prl-000000000002", "Proposed words only", "proposed", "calc.ts"),
   note("prl-000000000003", "About a removed file", "approved", "gone.ts"), note("prl-000000000004", "Sent back twice", "approved", "calc.ts", back) ] }));
 delete process.env.LOKI_NO_PR_LESSONS; delete process.env.LOKI_KNOWLEDGE;
-const sha = git("rev-parse", "HEAD"), old = L.loadLessons(R).length, text = K.runKnowledge(R, sha, process.env)?.text ?? "";
-process.env.LOKI_PR_LESSONS = "1";
-const again = L.retrieveLessons(R, "guard the divide input", 20, [], sha).map((l: { id: string }) => l.id);
-console.log(JSON.stringify({ said: text.includes("Guard the divide input (calc.ts)"), proposed: text.includes("Proposed words"), gone: text.includes("removed file"), back: text.includes("Sent back twice"), twice: again.includes("prl-000000000001"), old }));
+const sha = git("rev-parse", "HEAD"), old = L.loadLessons(R).length, dir = join(R, ".loki-knowledge/reviews");
+const words = (run: string): string => { K.openFolder(R, run, sha); try { return readdirSync(dir).map((f) => readFileSync(join(dir, f), "utf8")).join("\n"); } catch { return ""; } };
+const text = words("e10-one");
+L.approveLesson(R, "prl-000000000002");
+const later = words("e10-two").includes("Proposed words");
+L.removeLesson(R, "prl-000000000002");
+const out = words("e10-three").includes("Proposed words");
+console.log(JSON.stringify({ said: text.includes("Guard the divide input") && text.startsWith("review\n"), proposed: text.includes("Proposed words"), gone: text.includes("removed file"), back: text.includes("Sent back twice"), later, out, old }));
 LEGS
 once="$(HOME="$T/once/home" bun "$T/once/legs.ts" "$ROOT" "$T/once/repo" 2>&1)"
-[ "$once" = '{"said":true,"proposed":false,"gone":false,"back":false,"twice":false,"old":4}' ] \
-    && ok "once: an agreed note is said with no switch, once; a proposed, a gone-file and a twice-returned note are not; the old file is read" \
+[ "$once" = '{"said":true,"proposed":false,"gone":false,"back":false,"later":true,"out":false,"old":4}' ] \
+    && ok "once: an agreed note is a review file with no switch; a proposed, a gone-file and a twice-returned note are not; one agreed later is added, one dropped goes; the old file is read" \
     || bad "once: $(printf '%s' "$once" | tail -n 3 | cut -c1-400)"
 git -C "$T/once/repo" add -f .loki/memory/semantic/pr-lessons.json
 once="$(HOME="$T/once/home" bun -e 'const L = await import(process.argv[1]); process.stdout.write(String(L.loadLessons(process.argv[2]).length))' "$ROOT/loki-ts/src/util/pr_lessons.ts" "$T/once/repo" 2>&1)"
@@ -754,16 +766,15 @@ done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "loop driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
 # KNOWLEDGE (ADR-0007 sections 3 to 5): committed repository knowledge, e10ext/knowledge_facts.ts, through fixtures/knowledge/facts.ts from source (each
-# leg names its planted defect): write: false and a run with no pull request write nothing; a run writes one new .loki-knowledge/runs/ file with valid
-# front matter; an uncited fact is rejected; a gone symbol is dropped at read; the run branch is never read; bidi stripped; a secret dropped; two runs
+# leg names its planted defect): write: false and a run with no pull request write nothing; a run delivers one new .loki-knowledge/checked/ file per fact; an uncited fact is rejected; a gone symbol is dropped at read; the run branch is never read; bidi stripped; a secret dropped; two runs
 # never share a file; compaction is lossless and skips issue-text facts; LOKI_KNOWLEDGE=off; separate-pr held out of the work commit and opened alone; show and compact from the CLI.
 # KNOWLEDGE.md (on by default): no loki.yaml writes a run file and the page; the first run fills setup and test from the card; a second run adds one
 # line; two run files in any order give a byte-identical page; a stale page is regenerated; the AGENTS.md pointer is added once; pointer: false adds
 # none; the 11.214.0 flat layout is still read; the pointer and knowledge files add no scope note; loki knowledge on|off edits loki.yaml.
 # #796 and #773 (written 2026-12-11, not yet run in this suite; each plant tried once against the legs run directly): the card's setup script becomes
 # numbered cited steps (plant K1: the squashed script as one fact); the first page carries the Project Model's test command (plant K2: initialFacts skips
-# commands.test); knowledge-read.json is written with or without a read, with LOKI_COMPARE_ID and the project-docs passages (plant K3: written only
-# when facts were read); a proof-harness setup script gives only the steps a person runs, cited, and a (cd x && cmd) card command reaches the page
+# commands.test); knowledge-read.json is written with or without files in the folder, with LOKI_COMPARE_ID (plant K3: written only
+# when files were found); a proof-harness setup script gives only the steps a person runs, cited, and a (cd x && cmd) card command reaches the page
 # (plants K4: citeStep without the cd chain; K5: no heredoc skip; K6: no manifest-script citation).
 # READ PATH (same driver): CLAUDE.md, rules and AGENTS.md come from the base commit, never the run branch; symlink refused; cut recorded; bidi
 # stripped by the one shared function; opencode base copy; host kind per remote; rungs L0/L1/L2 with reasons through a fake exec (no network).
@@ -822,17 +833,13 @@ mkdir -p "$T/again"; r="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" T_AGAIN="$T/again" 
 want='{"r0":"asked=0 fixes=0 unjudged=0 reads=-","rx":"asked=1 fixes=0 unjudged=1 reads=true","r1":"asked=1 fixes=0 unjudged=0 reads=true","r2":"asked=0 fixes=0 unjudged=0 reads=-","left":"open=0 held=11","r4":"asked=0 fixes=0 unjudged=0 reads=-","r5":"asked=1 fixes=0 unjudged=0 reads=true","r3":"asked=1 fixes=1 unjudged=0 reads=true"}'
 [ "$r" = "$want" ] && ok "review thread opened again: a reply that asks for nothing starts no run and is remembered, also after the person pushes, one that asks runs, a failed judgment waits" || bad "review thread opened again gave: $r"
 
-# store: `loki memory` reads and writes the store files with no Python (a store subcommand each, the rebuilt index, the removed names, no bun).
+# store: `loki memory` with no Python: the project store subcommands are gone and say where memory is now, the learnings ones work, the removed names, no bun.
 MS="$T/memstore"; mkdir -p "$MS/home" "$MS/repo"
 ms() { (cd "$MS/repo" && HOME="$MS/home" LOKI_NO_COMPLETIONS=1 LOKI_TELEMETRY_DISABLED=true bash "$ROOT/bin/loki" memory "$@" 2>&1); }
-printf '{"goal":"add a due date filter","outcome":"success","files_modified":["a.ts"]}' | ms ingest --from-stdin > "$T/ms.ingest"
-ep="$(basename "$(sed -n 's/^Stored //p' "$T/ms.ingest")" .json)"; ep="${ep#task-}"
-rm -f "$MS/repo/.loki/memory/index.json"
-has "store: index rebuild counts the stored episode" "$(ms index rebuild)" "Index rebuilt: 1 memories indexed"
-has "store: episode <id> prints it" "$(ms episode "$ep")" "add a due date filter"
-has "store: retrieve finds it by its words" "$(ms retrieve "due date filter" --top 1)" "$ep"
-printf '{"goal":"not kept"}' | (cd "$MS/repo" && HOME="$MS/home" LOKI_MEMORY_CAPTURE_DISABLED=true bash "$ROOT/bin/loki" memory ingest --from-stdin) >/dev/null 2>&1
-grep -rq "not kept" "$MS/repo/.loki" && bad "store: ingest wrote with capture switched off" || ok "store: ingest writes nothing with capture switched off"
+for s in index timeline consolidate retrieve episode pattern skill ingest; do
+    out="$(ms "$s" </dev/null)"; rc=$?
+    [ "$rc" = 2 ] && grep -qF "the project store was removed; what Loki remembers is the folder .loki-knowledge/ in the checkout" <<< "$out" && ok "store: memory $s says the store is gone and where memory is" || bad "store: memory $s gave $rc: $out"
+done
 mkdir -p "$MS/home/.loki/learnings"; printf '{"description":"Use X"}\n{"description":"use x "}\n' > "$MS/home/.loki/learnings/patterns.jsonl"
 has "store: dedupe folds the same learning" "$(ms dedupe)" "patterns: kept 1, removed 1 duplicates"
 out="$(cd "$MS/repo" && env -u CI -u LOKI_AUTO_CONFIRM HOME="$MS/home" bash "$ROOT/bin/loki" memory clear 2>&1)"; rc=$?
@@ -848,6 +855,28 @@ done
 # loki trust is retired: with or without the engine it exits 2 and names what replaced it, and starts nothing.
 out="$(cd "$MS/repo" && env -i HOME="$MS/home" PATH=/usr/bin:/bin LOKI_TELEMETRY_DISABLED=true LOKI_CONTROL=0 bash "$ROOT/bin/loki" trust list </dev/null 2>&1)"; rc=$?
 [ "$rc" = 2 ] && grep -q "'loki trust' was removed. Use: loki merge policy, which shows the record of each kind of change" <<< "$out" && ok "store: loki trust exits 2 and names loki merge policy" || bad "store: loki trust gave $rc: $out"
+
+# Reviewed learning: a self-closed, a superseded and a bot-closed pull request give no rejected lesson; an unread merge gives none; a round gives one with its source.
+RL="$(cd "$ROOT/loki-ts" && SRC="$ROOT/loki-ts/src" R="$T/reviewed" LOKI_PROMOTED_DIR="$T/promoted-rl" bun -e '
+const L = await import(process.env.SRC + "/util/pr_lessons.ts"), fs = await import("node:fs"), { execFileSync } = await import("node:child_process"), R = process.env.R;
+fs.mkdirSync(R, { recursive: true }); execFileSync("git", ["-C", R, "init", "-q"]); fs.writeFileSync(R + "/AGENTS.md", "x\n");
+const ask = { user: { login: "dana" }, state: "CHANGES_REQUESTED", submitted_at: "2026-01-02T00:00:00Z", html_url: "https://github.com/o/r/pull/1#r1", body: "Please validate the input before using it here" };
+const seen = [], reviews = { 1: [ask], 2: [ask], 3: [ask], 4: [ask], 5: [], 6: [ask], 11: [ask], 12: [{ ...ask, state: "APPROVED" }], 13: [] };
+const closedBy = { 1: { login: "author" }, 2: { login: "dana" }, 3: { login: "x[bot]", type: "Bot" }, 4: { login: "dana" } };
+const gh = async (args) => { const u = args[args.length - 1], n = Number(/(?:pulls|issues)\/(\d+)/.exec(u)?.[1] ?? 0), j = (v) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" }); seen.push(u);
+  if (u.includes("?state=closed")) return j([13, 12, 11].map((k) => ({ number: k, merged_at: `2026-02-${k}T00:00:00Z`, user: { login: "author" } })));
+  if (u.includes("/issues/")) return j(u.endsWith("/comments") ? (n === 2 ? [{ body: "Closing in favor of #9" }] : []) : { closed_by: closedBy[n] });
+  if (u.endsWith("/reviews")) return j(reviews[n]);
+  if (u.endsWith("/comments")) return j([]);
+  if (u.endsWith("/commits")) return j(n === 6 ? [{ sha: "c", parents: [], commit: { committer: { date: "2026-01-03T00:00:00Z" } } }] : n <= 4 ? [{ sha: "c", parents: [], commit: { message: "x\n\nLoki-Run: r1", committer: { date: "2026-01-01T00:00:00Z" } } }] : []);
+  return j({ merged_at: n <= 4 ? null : "2026-02-01T00:00:00Z", state: "closed", body: "", user: { login: "author" } }); };
+const out = [];
+for (const n of [1, 2, 3, 4, 5, 6]) { const r = await L.learnFromPr(R, `o/r#${n}`, gh); out.push([r.added, r.unread ?? false, (r.reason ?? "").split("merge ")[1] ?? ""]); }
+const l = L.loadLessons(R), met = l.find((x) => x.source.pr === "o/r#6");
+seen.length = 0; const rec = await L.learnRecent(R, "o/r", 2, gh);
+console.log(JSON.stringify([out.map((x) => x[0]), out[4][1], l.find((x) => x.source.pr === "o/r#4")?.kind, out[0][2], out[1][2], out[2][2], met?.source.how, !!met?.approval?.proposal?.line?.includes("asked and met in review"), rec.unread, seen.includes("repos/o/r/pulls/13/comments")]));' 2>&1)"
+want='[[0,0,0,1,0,1],true,"rejected","by its author; no lesson.","and names a newer pull request; no lesson.","by a bot; no lesson.","asked_and_met",true,1,false]'
+[ "$(printf '%s' "$RL" | tail -n 1)" = "$want" ] && ok "reviewed learning: closed in silence or as a duplicate teaches no rejection, an unread merge teaches nothing, a met ask says so" || bad "reviewed learning: $(printf '%s' "$RL" | tail -n 3 | cut -c1-400)"
 
 # Update and check again (fixtures/update-head.ts): a pull request behind its target, against a local bare repository and a stub run.
 mkdir -p "$T/update-head/home"

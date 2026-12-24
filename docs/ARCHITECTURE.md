@@ -184,7 +184,6 @@ providers/                 Provider configs (shell-sourceable)
 
 loki-ts/src/mcp/           Model Context Protocol server (TypeScript; `loki mcp`)
   server.ts                MCP server (tools + resources + prompts)
-  memory_store.ts          The .loki/memory store: episodes, patterns, retrieval, consolidation
   tools_*.ts               Tool groups (memory, project, runs, code, magic, control plane)
   lsp.ts                   LSP proxy (references, definitions, symbols; `loki mcp lsp`)
 

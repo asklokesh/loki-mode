@@ -154,18 +154,18 @@ _route_issue_task() {
 
 # loki_route_resolve VERB ARGS...   VERB = start | quick | bare
 # Sets: R_DECIDED R_E10 R_HARD R_ENGINE R_REASON R_INPUT_TYPE R_INPUT R_PROVIDER
-#       R_MODEL R_NOTICE R_ERR R_EXPLAIN R_JSON R_E10_ARGS[] R_CLEAN[] R_SESSION_MODEL R_SESSION_MODE R_VERB R_ROLE_ENV[] (KEY=VALUE per-role model settings)
+#       R_MODEL R_NOTICE R_ERR R_EXPLAIN R_JSON R_E10_ARGS[] R_CLEAN[] R_SESSION_MODEL R_VERB R_ROLE_ENV[] (KEY=VALUE per-role model settings)
 #       R_ROLE_LINES[] (the dry-run's per-role lines, set by _route_role_preview)
 # R_* are the result interface read by the sourcing caller.
 # shellcheck disable=SC2034
 loki_route_resolve() {
     local verb="$1"; shift
     R_DECIDED=0; R_E10=0; R_HARD=0; R_ENGINE=""; R_REASON=""; R_INPUT_TYPE=""; R_INPUT=""
-    R_PROVIDER=""; R_MODEL=""; R_NOTICE=""; R_ERR=""; R_EXPLAIN=0; R_JSON=0; R_SESSION_MODEL=""; R_SESSION_MODE=""; R_VERB=""
-    R_ROLE_ENV=(); R_FRONT=0; R_E10_ARGS=(); R_CLEAN=(); R_ADAPTER=""; R_CAPDIFF=(); R_E10_CAP_S=""; R_DEADLINE_S=""; R_VERIFY_MAX_S=""; R_DRY=0; R_MAXCOST=""; R_PR_ARGS=(); R_ROLE_LINES=(); R_ANSWER_ARGS=(); R_COST=""
+    R_PROVIDER=""; R_MODEL=""; R_NOTICE=""; R_ERR=""; R_EXPLAIN=0; R_JSON=0; R_SESSION_MODEL=""; R_VERB=""
+    R_ROLE_ENV=(); R_FRONT=0; R_E10_ARGS=(); R_CLEAN=(); R_ADAPTER=""; R_CAPDIFF=(); R_E10_CAP_S=""; R_DEADLINE_S=""; R_VERIFY_MAX_S=""; R_DRY=0; R_MAXCOST=""; R_PR_ARGS=(); R_ROLE_LINES=(); R_ANSWER_ARGS=()
     if [ "$verb" = "start" ] && _route_pr_mode "$@"; then return 0; fi
 
-    local bare_type="" a engine_req="" dry=0 help=0 front_flag="" legacy_flag="" session_model="" session_mode="" provider_flag="" max_duration="" max_time="" verify_max="" cap_err="" input_flag="" answer_set=0 answer_text=""
+    local bare_type="" a engine_req="" dry=0 help=0 front_flag="" legacy_flag="" session_model="" provider_flag="" max_duration="" max_time="" verify_max="" cap_err="" input_flag="" answer_set=0 answer_text=""
     local -a positionals=() passthru=()
     local i=0 n=$#
     local -a argv=("$@")
@@ -204,13 +204,6 @@ loki_route_resolve() {
                     --prd|--brief) input_flag="$name"; positionals+=("$val"); continue ;;
                     --provider) provider_flag="$val"; passthru+=(--provider "$val"); continue ;;
                     --session-model) session_model="$val"; continue ;;
-                    --session) # BARE-SESSION: the build-session mode (engine10/supervisor.ts validates it; bin/loki exports LOKI_SESSION). #756: a missing, empty, flag-shaped or repeated value is refused as commands/start.ts refuses it
-                        if [ -z "$val" ] || { [ "$name" = "$a" ] && [ "${val#-}" != "$val" ]; }; then
-                            if [ "$name" = "$a" ] && [ "$i" -gt "$n" ]; then val="nothing"; elif [ -z "$val" ]; then val="an empty value"; else val="'$val'"; fi
-                            [ -n "$cap_err" ] || cap_err="loki: --session needs a value, got $val (use --session=VALUE for a dash-leading value)"
-                        elif [ -n "$session_mode" ]; then [ -n "$cap_err" ] || cap_err="loki: --session was given more than once; pass it a single time"
-                        else session_mode="$val"; fi
-                        continue ;;
                     # ROLE-MODELS: per-role models for engine10 (loki-ts/src/util/claude_model.ts roleSettings validates them; bin/loki exports R_ROLE_ENV)
                     --plan-model|--dev-model|--test-model|--review-model|--advisor-model|--helper-model|--escalate-model|--models) R_ROLE_ENV+=("$(_route_role_key "$name")=$val"); continue ;;
                     --budget|--budget-limit|--max-cost) passthru+=(--max-cost "$val"); R_MAXCOST="$val"; continue ;;
@@ -238,9 +231,6 @@ loki_route_resolve() {
                         esac ;;
                     --worktree|-w) passthru+=(--isolation worktree); continue ;; # the short form: --isolation worktree
                     --answer) answer_set=1; answer_text="$val"; continue ;; # answers a BLOCKED run through loki answer (features/blocked_answer.ts)
-                    --cost) # cost profile: lean sets the router levers bin/loki exports for engine10 (the --haiku levers); off sets none
-                        case "$val" in lean|off) R_COST="$val" ;; *) [ -n "$cap_err" ] || cap_err="loki: --cost takes lean or off, got '$val'" ;; esac
-                        continue ;;
                     --max-duration)
                         max_duration="$(_route_duration_s "$val")"
                         if [ -z "$max_duration" ] && [ -z "$cap_err" ]; then
@@ -259,6 +249,12 @@ loki_route_resolve() {
                             cap_err="loki: --verify-max-time '$val' is not a duration (use seconds, or 90m / 2h)"
                         fi
                         continue ;;
+                esac
+                # Removed settings, the same sentences as REMOVED_SETTINGS (loki-ts/src/commands/start.ts). `--session full` passes, silently.
+                case "$name" in
+                    --haiku|--cost-first) [ -n "$cap_err" ] || cap_err="loki: $name was removed. Pass --session-model haiku, or list the build models weakest first under model_policy in loki.yaml."; continue ;;
+                    --cost) [ -n "$cap_err" ] || cap_err="loki: --cost was removed. A spend line is --max-cost; the build models are model_policy in loki.yaml."; continue ;;
+                    --session) [ "$val" = "full" ] || [ -n "$cap_err" ] || cap_err="loki: --session${val:+ $val} was removed. Every build session is the full one."; continue ;;
                 esac
                 if _route_has "$_ROUTE_NOOP_FLAGS" "$name"; then continue; fi
                 if _route_has "$_ROUTE_E10_FLAGS" "$name"; then passthru+=("$name"); continue; fi
@@ -402,7 +398,6 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
     elif [ "$R_PROVIDER" = "claude" ]; then
         # acc-156: no model named, so engine10 pins its default (DEFAULT_SESSION_MODEL in loki-ts/src/util/claude_model.ts; tests/min/newcomer-path.sh checks the two agree)
         local _dsm; _dsm="$(printf '%s' "${LOKI_DEFAULT_SESSION_MODEL:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-        case "$(printf '%s' "${LOKI_ROUTER:-}" | tr '[:upper:]' '[:lower:]')" in 1|true|on|auto) _dsm=provider ;; esac # the router picks per unit (claude_model.ts chooseSessionModel)
         case "$_dsm" in
             provider) R_MODEL="claude (provider default)" ;;
             "") R_MODEL="sonnet (Loki default)" ;;
@@ -412,7 +407,6 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
         R_MODEL="$R_PROVIDER (model not recorded)"
     fi
     R_SESSION_MODEL="$session_model"
-    R_SESSION_MODE="$session_mode"
 
     # Task text for engine10: a PRD file is read, anything else is the words. A PRD over _ROUTE_PRD_MAX goes as its file.
     local task sz=0
@@ -650,5 +644,5 @@ _route_task_first() {
     else
         R_E10_ARGS=(--no-pr "$@")
     fi
-    R_DECIDED=1; R_E10=1; R_HARD=0; R_ENGINE=engine10; R_VERB="$verb"; R_SESSION_MODEL=""; R_SESSION_MODE=""; R_E10_CAP_S=""; R_DEADLINE_S=""; R_VERIFY_MAX_S=""
+    R_DECIDED=1; R_E10=1; R_HARD=0; R_ENGINE=engine10; R_VERB="$verb"; R_SESSION_MODEL=""; R_E10_CAP_S=""; R_DEADLINE_S=""; R_VERIFY_MAX_S=""
 }

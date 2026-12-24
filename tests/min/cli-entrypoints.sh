@@ -10,7 +10,7 @@
 # tree all equal the registry, each of the 11 answers --help with exit 0, and hidden commands still run.
 #
 # Planted defects used to prove this test can fail (each committed first, then reverted by file):
-#   1. in loki-ts/dist/loki.js change the embedded version string to the previous release (a stale
+#   1. in the loki-ts/dist file that holds the version string change it to the previous release (a stale
 #      bundle); the `bun loki-ts/dist/loki.js version` case must fail.
 #   2. registry.ts: cmd("quick", "HIDE" ...) back to "KEEP": the 11-visible and the help, completion
 #      and help-all list checks fail.
@@ -25,7 +25,7 @@
 #   13. registry.ts: flip one FOLD entry to REMOVED without a table row in bin/loki: the table check fails.
 #   14. bin/loki: re-add `outcomes` to the removed table (and registry REMOVED): the outcomes live-command checks fail.
 #   15. registry.ts renderHelp: print "Default spend cap per run: 100 USD" again: the no-default-cap help check fails (#744).
-#   16. autonomy/loki start help: say "Default is the provider model" for --haiku again: the Sonnet-default help check fails (#744).
+#   16. autonomy/loki start help: say "Default is the provider model" again: the Sonnet-default help check fails (#744).
 #   9. bin/loki: make `plan` exit 2 (hidden command removed early): the hidden-commands-still-run check fails.
 #   #777 evidence legs (written; not yet run in this suite):
 #   E1. registry.ts: drop the evidence from `verify` (code-only): the Experimental-rows and evidence-line checks fail.
@@ -99,9 +99,9 @@ case "$help_out$start_help" in
     *) ok "start, help all and run help name no default cap" ;;
 esac
 case "$start_help" in
-    *"Default is the provider model"*|*"keeps the provider model"*) bad "--haiku help still says the default is the provider model" ;;
-    *"Without it a Claude run uses Sonnet"*"runs Claude on Sonnet by default"*) ok "--haiku and factory help say a Claude run defaults to Sonnet" ;;
-    *) bad "--haiku or factory help does not name the Sonnet default" ;;
+    *"Default is the provider model"*|*"keeps the provider model"*) bad "a help screen still says the default is the provider model" ;;
+    *"runs Claude on Sonnet by default"*) ok "factory help says a Claude run defaults to Sonnet" ;;
+    *) bad "factory help does not name the Sonnet default" ;;
 esac
 
 doc_out="$(run bin/loki doctor --json)"
@@ -191,8 +191,13 @@ for n in $(rb 'import { SETTINGS } from "./src/cli/registry.ts"; console.log(SET
 done
 [ -z "$set_unread" ] && ok "every supported setting is read by code" || bad "settings listed but read by no code:$set_unread"
 set_count="$(cd "$ROOT/loki-ts" && bun scripts/gen-command-lists.ts settings-count 2>&1 | sed -n 's/^LOKI_ names read by the code: \([0-9]*\);.*/\1/p')"
-SET_CEILING=1285 # 1285 adds, on purpose, LOKI_CHAT_SLACK_APP_TOKEN (the listening chat connection) and LOKI_TOOL_DOOR_URL (where a building session finds the company tools); 1283 adds, on purpose, the four names of the chat door (LOKI_CHAT_ADAPTER, LOKI_CHAT_SLACK_SIGNING_SECRET, LOKI_CHAT_SLACK_TOKEN, LOKI_CHAT_STAND_IN_URL); 1279 adds, on purpose, LOKI_CONTROL_DB_CHECK_MS (how often the Hub looks whether its database file is still there); 1278 adds, on purpose, LOKI_DEBUG (the details behind a plain "something stopped" line); 1277 adds, on purpose, the names of known holes (LOKI_HOLE_SCANNER, _COMMAND, _STANDIN, LOKI_OSV_URL, LOKI_EXPLOITED_LIST, _STANDIN, _URL), of code hosts and pushing (LOKI_CODE_HOSTS, LOKI_FORGEJO_TOKEN, LOKI_GITLAB_TOKEN, LOKI_PUSH_TOKEN), of the served Hub (LOKI_CONTROL_TLS_CERT, _KEY, LOKI_CONTROL_SHARE_FILE, LOKI_CONTROL_FROM_SOURCE, LOKI_SSO_SECRET), of one change in many repositories (LOKI_WIDE_ID, _ITEM, _LAUNCHER, _WAY_SHA256), of the hang watch (LOKI_E10_HANG_SAMPLE_S, _WATCH_S), LOKI_E10_ASKED_READER and LOKI_JOURNEYS_EVERY, less the three LOKI_EARNED_MERGE names; before that 1241, the names 13.11.0 and 13.12.0 came with (jobs that repeat: LOKI_JOB, LOKI_JOB_FIRING, LOKI_JOBS_TICK_MS, LOKI_LINE, LOKI_WORK_ID; notices by mail and Teams: LOKI_SMTP_URL, LOKI_TEAMS_WEBHOOK_URL, LOKI_NOTIFY_*; LOKI_PARTS_ROOT), less the three label settings 13.13.0 took out, the name of a followed run (LOKI_FOLLOWED_FROM) and the names of the plan wait (LOKI_PLAN_WAIT) and of the secret stores (LOKI_SECRET_ and its five endings); scripts/ is counted too (the verify limits live there); lowered when names are deleted (the legacy shim went in 12.0.0); a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
+SET_CEILING=1240 # 1240 is what is left after the routes no run took, the cheap-first start and six quiet switches were deleted; before that 1285 adds, on purpose, LOKI_CHAT_SLACK_APP_TOKEN (the listening chat connection) and LOKI_TOOL_DOOR_URL (where a building session finds the company tools); 1283 adds, on purpose, the four names of the chat door (LOKI_CHAT_ADAPTER, LOKI_CHAT_SLACK_SIGNING_SECRET, LOKI_CHAT_SLACK_TOKEN, LOKI_CHAT_STAND_IN_URL); 1279 adds, on purpose, LOKI_CONTROL_DB_CHECK_MS (how often the Hub looks whether its database file is still there); 1278 adds, on purpose, LOKI_DEBUG (the details behind a plain "something stopped" line); 1277 adds, on purpose, the names of known holes (LOKI_HOLE_SCANNER, _COMMAND, _STANDIN, LOKI_OSV_URL, LOKI_EXPLOITED_LIST, _STANDIN, _URL), of code hosts and pushing (LOKI_CODE_HOSTS, LOKI_FORGEJO_TOKEN, LOKI_GITLAB_TOKEN, LOKI_PUSH_TOKEN), of the served Hub (LOKI_CONTROL_TLS_CERT, _KEY, LOKI_CONTROL_SHARE_FILE, LOKI_CONTROL_FROM_SOURCE, LOKI_SSO_SECRET), of one change in many repositories (LOKI_WIDE_ID, _ITEM, _LAUNCHER, _WAY_SHA256), of the hang watch (LOKI_E10_HANG_SAMPLE_S, _WATCH_S), LOKI_E10_ASKED_READER and LOKI_JOURNEYS_EVERY, less the three LOKI_EARNED_MERGE names; before that 1241, the names 13.11.0 and 13.12.0 came with (jobs that repeat: LOKI_JOB, LOKI_JOB_FIRING, LOKI_JOBS_TICK_MS, LOKI_LINE, LOKI_WORK_ID; notices by mail and Teams: LOKI_SMTP_URL, LOKI_TEAMS_WEBHOOK_URL, LOKI_NOTIFY_*; LOKI_PARTS_ROOT), less the three label settings 13.13.0 took out, the name of a followed run (LOKI_FOLLOWED_FROM) and the names of the plan wait (LOKI_PLAN_WAIT) and of the secret stores (LOKI_SECRET_ and its five endings); scripts/ is counted too (the verify limits live there); lowered when names are deleted (the legacy shim went in 12.0.0); a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
 [ -n "$set_count" ] && [ "$set_count" -le "$SET_CEILING" ] && ok "the code reads $set_count LOKI_ names (ceiling $SET_CEILING)" || bad "the code reads ${set_count:-?} LOKI_ names, above the ceiling $SET_CEILING: register the new one in SETTINGS or lower the others"
+quiet_back=""
+for n in LOKI_REPO_PROFILE LOKI_REPO_PROFILE_MAX_CHARS LOKI_REPO_PROFILE_TTL_SECONDS LOKI_STATUS_PROBE_RETRY_DELAY_MS LOKI_CONTROL_KEEP_MS LOKI_CONTROL_REPLACE_WAIT_MS LOKI_LABELS LOKI_VPR_PY; do
+    (cd "$ROOT" && git grep -q -w -e "$n" -- loki-ts/src autonomy bin scripts providers) && quiet_back="$quiet_back $n"
+done
+[ -z "$quiet_back" ] && ok "the switches no person could find stay out of the code" || bad "a removed switch is read again:$quiet_back"
 # An agent's session cannot give a service the right to spend. Plant: a2a.ts without the agentSeated line (it then asks the Hub, and says it did not answer).
 a2a_seat="$(rb 'const { a2aCmd } = await import("./src/commands/a2a.ts"); console.log("rc=" + await a2aCmd(["caller-add", "svc", "5"], { LOKI_AGENT_ROLE: "builder" }, { url: "http://127.0.0.1:9" }));')"
 case "$a2a_seat" in *"Only a person names"*"rc=1"*) ok "an agent's session cannot name a service that may start work" ;; *) bad "caller-add in an agent's session gave: $a2a_seat" ;; esac
@@ -784,7 +789,7 @@ ht_flag() { # FLAG PLACEHOLDER
         --worktree) ht_probe "$1" "\"\$L\" start -w $G --explain-route" "engine10" ;;
         --dry-run) ht_probe "$1" "\"\$L\" start $G --dry-run" "dry-run" ;;
         --deploy) ht_probe "$1" "\"\$L\" start --deploy $G --explain-route" "engine10" ;;
-        --provider|--model|--no-pr|--budget|--cost|--haiku|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard)
+        --provider|--model|--no-pr|--budget|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard)
             ht_probe "$1" "\"\$L\" start $1 $(ht_val "$2") $G --explain-route" "engine10" ;;
         --allow-unpinned-agent) ht_probe "$1" "\"\$L\" start --allow-unpinned-agent $G --explain-route" "engine10" ;; # #945
         --host) ht_probe "$1" "\"\$L\" start --host ghe.example.com $G --explain-route" "engine10" ;; # #996
@@ -831,10 +836,10 @@ grep -q '"cancel"' "$HT/repo/.loki/runs/e10-20260101T000000Z-help/control-reques
 (cd "$ROOT/loki-ts" && bun -e 'const { generateKeyPairSync } = require("node:crypto"); process.stdout.write(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }))' > "$HT/key.pem")
 ht_k1="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/key.pem' \"\$L\" receipt key")"; ht_k2="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/key.pem' \"\$L\" keys export")"
 [[ "$ht_k1" == *'"kty":"OKP"'*$'\nrc=0' ]] && [ "$ht_k1" = "$ht_k2" ] && ok "receipt key prints the same public JWK as keys export" || bad "receipt key: $ht_k1 / keys export: $ht_k2"
-# route.sh sourced as bin/loki sources it, under /bin/bash (3.2 on macOS): --bg becomes engine10's --detach, --cost lean is
-# kept for bin/loki's lever export, and the bare issue forms classify and rewrite as engine10 reads them.
-ht_r="$(cd "$HT/repo" && /bin/bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/route.sh"; loki_route_resolve start --bg --cost lean "add x"; printf "%s|%s|" "${R_E10_ARGS[*]}" "$R_COST"; for p in 123 PROJ-456 "#5" 2048x; do printf "%s=%s:%s " "$p" "$(_route_classify "$p")" "$(_route_issue_task "$p")"; done' _ "$ROOT" 2>&1)"
-[ "$ht_r" = "add x --detach|lean|123=issue:#123 PROJ-456=issue:jira:PROJ-456 #5=issue:#5 2048x=brief:2048x " ] && ok "route.sh: --bg is --detach, --cost lean reaches bin/loki, 123 / PROJ-456 / #5 are issues handed on as #123 / jira:PROJ-456 / #5" || bad "route.sh --bg/--cost/issue forms gave: $ht_r"
+# route.sh sourced as bin/loki sources it, under /bin/bash (3.2 on macOS): --bg becomes engine10's --detach, and
+# the bare issue forms classify and rewrite as engine10 reads them.
+ht_r="$(cd "$HT/repo" && /bin/bash -c '. "$1/providers/loader.sh"; . "$1/autonomy/route.sh"; loki_route_resolve start --bg "add x"; printf "%s|" "${R_E10_ARGS[*]}"; for p in 123 PROJ-456 "#5" 2048x; do printf "%s=%s:%s " "$p" "$(_route_classify "$p")" "$(_route_issue_task "$p")"; done' _ "$ROOT" 2>&1)"
+[ "$ht_r" = "add x --detach|123=issue:#123 PROJ-456=issue:jira:PROJ-456 #5=issue:#5 2048x=brief:2048x " ] && ok "route.sh: --bg is --detach, 123 / PROJ-456 / #5 are issues handed on as #123 / jira:PROJ-456 / #5" || bad "route.sh --bg/issue forms gave: $ht_r"
 ht_m="$(cd "$ROOT/loki-ts" && HT="$HT" timeout 60 bun -e '
 const { startMany } = await import("./src/commands/issues_run.ts");
 const calls = []; let live = 0, peak = 0;

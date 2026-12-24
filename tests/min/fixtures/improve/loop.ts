@@ -19,7 +19,6 @@ const data = await import(src("metrics/improve_data.ts"));
 const { blameKey } = await import(src("metrics/blame.ts"));
 const { redactSecrets } = await import(src("util/redact.ts"));
 const { cardDir } = await import(src("e10ext/repomemory.ts"));
-const { repoHistoryFloor } = await import(src("runner/router/history.ts"));
 for (const k of ["LOKI_PR_LESSONS", "LOKI_WORKED_EXAMPLE", "LOKI_NO_PR_LESSONS", "LOKI_IMPROVE_LOOP", "LOKI_RUN_LESSONS", "LOKI_DIR", "LOKI_IMPROVE_MIN_OBSERVE", "LOKI_IMPROVE_MIN_TRIAL", "LOKI_IMPROVE_MAX_OPEN", "LOKI_IMPROVE_WINDOW", "LOKI_E10_STAGE"]) delete process.env[k];
 
 const out: string[] = [];
@@ -462,14 +461,13 @@ await leg("C6 a setup fact is advice only: counted and shown, never ready; promo
   ok(show.stdout.includes("advice about your setup"), "shown");
   eq(existsSync(card), cardBefore, "repo card folder");
 });
-await leg("C7 a route raise is advice only; promote exits 2; repoHistoryFloor is the same before and after", async () => {
-  const repo = newRepo("c7"), floor = JSON.stringify(repoHistoryFloor(repo));
+await leg("C7 a route raise is advice only; promote exits 2", async () => {
+  const repo = newRepo("c7");
   addRun(repo, { task: 1, cascade: true }); addRun(repo, { task: 2, cascade: true }); tick(); step(repo);
   const c = ledger(repo).candidates.find((x: { kind: string }) => x.kind === "route_raise");
   ok(c && c.advise_only && c.target === "claude-sonnet-5-5", `candidate: ${JSON.stringify(c)}`);
   const p = await cli(repo, ["promote", c.id]);
   eq(p.rc, 2, "promote"); ok(/advice only/.test(p.stderr), `reason: ${p.stderr}`);
-  eq(JSON.stringify(repoHistoryFloor(repo)), floor, "repoHistoryFloor");
 });
 
 // ---- C8 history
@@ -519,7 +517,7 @@ await leg("C10 a secret-shaped string in an evidence line is in no ledger and no
 });
 
 // ---- C11 to C18 (13.22.0): self start, results of pull requests, one view and one act
-const merged = (extra: Record<string, unknown> = {}): unknown => ({ state: "merged", merged_at: "2026-09-01T00:00:00Z", read_at: "2026-10-30T00:00:00Z", reverted: false, edit: { kind: "as-delivered", commits: 0, base_merges: 0 }, ...extra });
+const merged = (extra: Record<string, unknown> = {}): unknown => ({ state: "merged", merged_at: "2026-09-01T00:00:00Z", read_at: "2026-10-30T00:00:00Z", reverted: false, edit: { kind: "as-delivered", commits: 0, base_merges: 0 }, review: { others: 1, approvals: 1, asked: 0, rounds: 0, own: 0, open_minutes: 60 }, later_fix: false, ...extra });
 const reverted = (): unknown => merged({ reverted: { sha: "abc" } });
 /** Gives every run of a candidate's tally its pull request result. */
 const settle = (repo: string, id: string, tally: "observe" | "trial", of: (i: number) => unknown): void => { cand(repo, id)[tally].runs.forEach((run: string, i: number) => outcomes.set(run, of(i))); };
@@ -544,7 +542,7 @@ await leg("C12 with settled results on both sides a note whose kept share is low
   step(repo);
   const c = cand(repo, id);
   eq([c.state, c.observe.settled, c.observe.kept, c.trial.settled, c.trial.kept, c.trial.taken_back], ["rolled_back", 3, 3, 5, 1, 4], "state and tallies");
-  ok(c.reason.includes("1 of 5 settled pull requests of runs with it merged as delivered and stayed, against 3 of 3 before"), `reason: ${c.reason}`);
+  ok(c.reason.includes("1 of 5 settled pull requests of runs with it were reviewed or checked and stood, against 3 of 3 before"), `reason: ${c.reason}`);
   outcomes = new Map();
 });
 await leg("C13 with no settled result the note is kept on labels and the reason ends with the labels-only sentence", async () => {

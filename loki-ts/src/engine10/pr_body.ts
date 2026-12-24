@@ -84,14 +84,29 @@ export function readingInputs(repoDir: string, base: string, head: string, notPr
     return null;
   }
 }
-/** "Read in this order": the first 12 rows as text in the pull request; the receipt never holds it. */
-export function readingOrder(files: ReadFiles, facts: ReadFacts): PrBodySection | null {
+/** "Read in this order": grouped by part when the run built the change in parts and every code file is in exactly one; else the first 12 rows. Text in the
+ *  pull request; the receipt never holds it. */
+export function readingOrder(files: ReadFiles, facts: ReadFacts, concerns: readonly { name: string; files: readonly string[] }[] = []): PrBodySection | null {
   const rows = readingRows(files, facts);
   if (!rows.length) return null;
-  const lines = rows.slice(0, 12).map((f, n) => `${n + 1}. ${quoteSafe(f.path)} (+${f.added} -${f.deleted}): ${f.why}`);
+  const line = (f: ReadRow, n: number): string => `${n + 1}. ${quoteSafe(f.path)} (+${f.added} -${f.deleted}): ${f.why}`;
+  const partsOf = (path: string): number => concerns.filter((c) => c.files.includes(path)).length;
+  const parts = concerns.map((c) => ({ name: c.name, rows: rows.filter((r) => c.files.includes(r.path) && partsOf(r.path) === 1) })).filter((c) => c.rows.length);
+  const code = rows.filter((r) => r.kind !== "moved" && !facts.tests.includes(r.path) && !facts.generated.includes(r.path));
+  if (parts.length >= 2 && code.every((r) => partsOf(r.path) === 1)) {
+    let n = 0;
+    const lines = [`This change has ${parts.length} parts. Read them in this order.`];
+    parts.forEach((c, k) => lines.push(`Part ${k + 1}: ${quoteSafe(c.name)}`, ...c.rows.map((r) => line(r, n++))));
+    const shared = rows.filter((r) => partsOf(r.path) !== 1);
+    if (shared.length) lines.push("Shared by the parts", ...shared.map((r) => line(r, n++)));
+    return { name: "Read in this order", text: lines.join("\n") };
+  }
+  const lines = rows.slice(0, 12).map(line);
   if (rows.length > 12) lines.push(`and ${rows.length - 12} more`);
   return { name: "Read in this order", text: lines.join("\n") };
 }
+/** Said first in the pull request when the repository asks for a sign-off. Loki never signs for a person, whatever their git settings say. */
+export const signOffSay = (base: string): string => `This repository asks for a sign-off line on every commit. Loki does not sign for you. Add it with: git rebase --signoff origin/${base} && git push --force-with-lease. The signed record names the commit before the sign-off.`;
 /** What holds nothing, for a person: a reviewer's note in its own words, the files outside the request as one line, a known kind in its plain sentence. A
  *  line of the record that has no plain meaning is counted, never printed. */
 export function noteLines(rest: readonly string[], more: readonly string[] = []): string[] {

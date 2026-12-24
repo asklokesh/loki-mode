@@ -2,6 +2,7 @@
 // relative "extends"), by key and never by file name. null when the package declares nothing.
 import { isOff } from "../council/role_agents.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
+import { repoId, repoRecord, writeAtomic } from "../util/repo_record.ts";
 import { isTestFile } from "../util/test_file_text.ts";
 import { symbolSpans } from "../util/context_pack.ts";
 import { loadProjectApi, siteFor } from "./resolve.ts";
@@ -830,4 +831,125 @@ export function phantomReason(miss: string[], repoFiles: string[], testDir = "",
   const hint = (m: string): string => { const n = basename(m), near = [...new Set(repoFiles.flatMap((f) => { const s = f.split("/"), k = s.indexOf(n); return k >= 0 && s.slice(0, k + 1).join("/") !== m ? [s.slice(0, k + 1).join("/")] : []; }))].slice(0, 3); return near.length ? `${m} (a path named ${n} exists at ${near.join(", ")})` : m; };
   const wrong = loc.length ? `references repo path(s) built from the wrong directory: your test file is copied to ${testDir}/, so __dirname and import.meta.dir are that directory, not the repo root; ${loc.join("; ")}. Compute the root from ${testDir}/ (go up ${testDir.split("/").length} level(s)) or use process.cwd() only if the runner starts at the root, and build every repo path from it` : "", typo = rest.length ? `references repo path(s) that do not exist in the repository and that the plan does not create: ${rest.map(hint).join("; ")}. Locate the real code by searching the repository; do not copy a name from the task text as a path` : "";
   return [wrong, typo].filter(Boolean).join(". Also, it ");
+}
+
+/** How this repository reviews: fixed strings, counts and repository paths only, never a title, a name or review text. */
+export interface ReviewProfile { v: 1; read_at: string; reviewed_merges: number; from: "history" | "rules" | "general";
+  title_form: string | null; sign_off: boolean; release_note: boolean; docs: boolean; branch: "rebase" | "merge" | null; test_helpers: string[] }
+export const PROFILE_MIN = 30; // reviewed merges under which history is thin and the written rules, then the general rules, hold
+export const PROFILE_FILE = "review-profile.json"; // in the repository record directory
+const PROFILE_DAYS = 7;
+export interface ClosedPr { title: string; merged: boolean; reviewed: boolean; signed: boolean; merge_commits: boolean }
+/** The title forms a repository can be learned to use, most specific first. */
+const TITLE_FORMS: readonly [string, RegExp][] = [
+  ["type(scope): what", /^(?:feat|fix|docs|chore|refactor|test|ci|build|perf|style|revert)\([^)]+\)!?:\s+\S/i],
+  ["type: what", /^(?:feat|fix|docs|chore|refactor|test|ci|build|perf|style|revert)!?:\s+\S/i],
+  ["area: what", /^[\w./-]+:\s+\S/],
+  ["[area] what", /^\[[^\]]+\]\s*\S/],
+];
+const SIGN_OFF_RULE = /signed-off-by|\bDCO\b|sign[- ]off/i;
+export function learnProfile(rows: readonly ClosedPr[], rules: { guide: string; release_note: boolean; test_helpers: string[] }, now: Date): ReviewProfile {
+  const seen = rows.filter((r) => r.merged && r.reviewed), n = seen.length;
+  const most = (hit: (r: ClosedPr) => boolean): boolean => n > 0 && seen.filter(hit).length * 10 >= n * 8;
+  const base = { v: 1 as const, read_at: now.toISOString(), reviewed_merges: n };
+  if (n >= PROFILE_MIN) {
+    const form = TITLE_FORMS.find(([, re], i) => most((r) => re.test(r.title) && !TITLE_FORMS.slice(0, i).some(([, x]) => x.test(r.title))));
+    const asksDocs = docsAsked(rules.guide);
+    return { ...base, from: "history", title_form: form?.[0] ?? null, sign_off: most((r) => r.signed), release_note: rules.release_note, docs: asksDocs, branch: most((r) => !r.merge_commits) ? "rebase" : null, test_helpers: rules.test_helpers };
+  }
+  if (rules.guide.trim()) return { ...base, from: "rules", title_form: null, sign_off: SIGN_OFF_RULE.test(rules.guide), release_note: rules.release_note, docs: docsAsked(rules.guide), branch: /\brebase\b/i.test(rules.guide) ? "rebase" : null, test_helpers: rules.test_helpers };
+  return { ...base, from: "general", title_form: null, sign_off: false, release_note: rules.release_note, docs: false, branch: null, test_helpers: [] };
+}
+const docsAsked = (guide: string): boolean => guide.split("\n").some((l) => /\bdocs?\b|\bdocumentation\b/i.test(l) && LOG_ASK.test(l) && !LOG_FORBID.test(l) && !LOG_SOFT.test(l));
+
+const CLOSED_QUERY = "query($o:String!,$n:String!){repository(owner:$o,name:$n){pullRequests(states:MERGED,first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{title author{login} reviews(first:20){nodes{author{login __typename} body}} commits(first:100){nodes{commit{message parents{totalCount}}}}}}}}";
+interface GqlPr { title?: string; author?: { login?: string } | null; reviews?: { nodes?: { author?: { login?: string; __typename?: string } | null; body?: string }[] }; commits?: { nodes?: { commit?: { message?: string; parents?: { totalCount?: number } } }[] } }
+/** The newest merged pull requests of the host, as flags only. null for a local repository or when the host cannot be read. */
+function closedForProfile(repoDir: string, env: NodeJS.ProcessEnv): ClosedPr[] | null {
+  const id = repoId(repoDir);
+  if (id.local || id.segments.length !== 2) return null;
+  const r = spawnSync("gh", ["api", "graphql", ...(id.host === "github.com" ? [] : ["--hostname", id.host]), "-f", `query=${CLOSED_QUERY}`, "-f", `o=${id.segments[0]}`, "-f", `n=${id.segments[1]}`], { cwd: repoDir, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) return null;
+  const nodes = (JSON.parse(r.stdout) as { data?: { repository?: { pullRequests?: { nodes?: GqlPr[] } } } }).data?.repository?.pullRequests?.nodes;
+  return Array.isArray(nodes) ? nodes.map((p) => {
+    const commits = (p.commits?.nodes ?? []).map((c) => c.commit ?? {});
+    return {
+      title: String(p.title ?? ""),
+      merged: true,
+      reviewed: (p.reviews?.nodes ?? []).some((v) => !!v.author?.login && v.author.login !== p.author?.login && v.author.__typename !== "Bot" && !v.author.login.endsWith("[bot]") && !String(v.body ?? "").startsWith("<!-- loki")),
+      signed: commits.length > 0 && commits.every((c) => SIGNED_LINE.test(String(c.message ?? ""))),
+      merge_commits: commits.some((c) => (c.parents?.totalCount ?? 1) > 1),
+    };
+  }) : null;
+}
+const SIGNED_LINE = /^Signed-off-by:/m;
+const HELPER_PATH = /(^|\/)(tests?|spec|__tests__)\/.*(helpers?|fixtures?|testutils?|conftest|factories)/i;
+
+/** The profile kept in the repository record, read again from the host after a week. When that read fails the written rules hold and nothing is kept. Never throws. */
+export function reviewProfile(repoDir: string, env: NodeJS.ProcessEnv = process.env): ReviewProfile {
+  const now = new Date();
+  let rules = { guide: "", release_note: false, test_helpers: [] as string[] };
+  try {
+    const file = join(repoRecord(repoDir, { env }).dir, PROFILE_FILE);
+    try {
+      const p = JSON.parse(readFileSync(file, "utf8")) as ReviewProfile;
+      if (p.v === 1 && Array.isArray(p.test_helpers) && now.getTime() - Date.parse(p.read_at) < PROFILE_DAYS * 86_400_000) return p;
+    } catch { /* none yet, or unreadable: read again */ }
+    rules = writtenRules(repoDir, env);
+    const rows = closedForProfile(repoDir, env);
+    if (rows) {
+      const p = learnProfile(rows, rules, now);
+      writeAtomic(file, JSON.stringify(p) + "\n");
+      return p;
+    }
+  } catch { /* the written rules hold */ }
+  return learnProfile([], rules, now);
+}
+function writtenRules(repoDir: string, env: NodeJS.ProcessEnv): { guide: string; release_note: boolean; test_helpers: string[] } {
+  const ls = safeGitSpawn(repoDir, ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const helpers = ls.status === 0 ? String(ls.stdout).split("\0").filter((f) => HELPER_PATH.test(f)).slice(0, 5) : [];
+  return { guide: contributionGuides(repoDir), release_note: releaseNoteConvention(repoDir, env) !== null, test_helpers: helpers };
+}
+
+const SOURCE_PATH = /\.(?:[cm]?[jt]sx?|py|go|rs|rb|java|kt|cs|php|swift|scala)$/;
+const TEST_PATH = /(^|\/)(tests?|spec|__tests__)\/|[._](test|spec)\.|(^|\/)test_/i;
+const DOC_PATH = /\.(?:md|mdx|rst)$|(^|\/)docs?\//i;
+const NOTE_PATH = /(^|\/)(\.changeset|changelog\.d|newsfragments|\.changes)\/|(^|\/)(change_?log|changes|history|news|release[-_]?notes)(\.[a-z]+)?$/i;
+/** The rules of this repository a change breaks. An empty title or commit list is not checked. */
+export function profileProblems(p: ReviewProfile, change: { title: string; commits: string[]; files: string[] }): { rule: string; say: string }[] {
+  const out: string[] = [];
+  const source = change.files.some((f) => SOURCE_PATH.test(f) && !TEST_PATH.test(f));
+  const form = TITLE_FORMS.find(([name]) => name === p.title_form);
+  if (form && change.title && !form[1].test(change.title)) out.push(`a title like ${form[0]}`);
+  if (p.sign_off && change.commits.some((m) => !SIGNED_LINE.test(m))) out.push("a sign-off line on every commit");
+  if (p.release_note && source && !change.files.some((f) => NOTE_PATH.test(f))) out.push("a release note");
+  if (p.docs && source && !change.files.some((f) => DOC_PATH.test(f))) out.push("a docs entry");
+  if (p.branch === "rebase" && change.commits.some((m) => m.startsWith("Merge "))) out.push("a rebased branch");
+  const beside = p.test_helpers.filter((h) => !/conftest/i.test(h)); // conftest loads by itself
+  if (beside.length && !change.files.some((f) => p.test_helpers.includes(f))
+    && change.files.some((f) => SOURCE_PATH.test(f) && TEST_PATH.test(f) && beside.some((h) => dirname(h) === dirname(f)))) out.push("its own test helpers");
+  return out.map((rule) => ({ rule, say: PROFILE_LINE(rule) }));
+}
+export const PROFILE_LINE = (rule: string): string => `This repository's reviewers ask for ${rule}. Your change does not meet it: fix it, or say why not.`;
+
+/** The profile as sentences for a person. */
+export function profileText(p: ReviewProfile): string[] {
+  const unread = p.reviewed_merges === 0 ? "No reviewed merge was found or read" : null; // a failed read is never shown as a counted 0
+  const head = p.from === "history" ? `learned from ${p.reviewed_merges} reviewed merges, read ${p.read_at.slice(0, 10)}.`
+    : p.from === "rules" ? `from its written rules. ${unread ?? `${p.reviewed_merges} reviewed merges were found, fewer than ${PROFILE_MIN}`}, so its history is not used.`
+      : `no written rules and fewer than ${PROFILE_MIN} reviewed merges, so the general rules hold.`;
+  const rules = [p.title_form ? `a title like ${p.title_form}` : "", p.sign_off ? "a sign-off line on every commit" : "", p.release_note ? "a release note" : "", p.docs ? "a docs entry" : "", p.branch === "rebase" ? "a rebased branch" : "", p.test_helpers.length ? "its own test helpers" : ""].filter(Boolean);
+  return [`How this repository reviews: ${head}`, ...(rules.length ? rules.map((r) => `It asks for ${r}.`) : ["It asks for nothing a change must carry."])];
+}
+
+/** A run's title in the repository's title form. A title that already carries a form, or that the form cannot be made from, stays as it is. */
+export function titleInForm(form: string | null, title: string, files: readonly string[]): string {
+  if (!form || !title || TITLE_FORMS.some(([, re]) => re.test(title))) return title;
+  const tops = new Set(files.map((f) => (f.includes("/") ? f.slice(0, f.indexOf("/")) : "")));
+  const area = tops.size === 1 ? [...tops][0]! : "";
+  const type = FEAT.test(title) ? "feat" : FIX.test(title) ? "fix" : null;
+  if (form === "type: what") return type ? `${type}: ${title}` : title;
+  if (form === "type(scope): what") return type && area ? `${type}(${area}): ${title}` : title;
+  if (form === "area: what") return area ? `${area}: ${title}` : title;
+  return form === "[area] what" && area ? `[${area}] ${title}` : title;
 }

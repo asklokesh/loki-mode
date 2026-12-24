@@ -21,13 +21,12 @@ const GATES: Record<string, string> = {
   "loki-ts/src/runner/providers.ts roundTripArgv": "one fixed sentence, nothing of the person's or the repository's",
   "loki-ts/src/runner/stop_checks.ts createStopChecksHook": "mask",
   "loki-ts/src/runner/compact_card.ts createCompactCardHook": "mask",
-  "loki-ts/src/runner/sdk_stream_parser.ts createTurnMeter": "three numbers Loki counted: the turn, the time and the context size",
   "packages/control-plane/src/ask/invoke.ts buildInvocation": "the prompt goes in on stdin, from ask/prompt.ts buildPrompt, which masks it",
 };
 const MASKS: [file: string, fn: string, mask: string][] = [["loki-ts/src/runner/agent_loop.ts", "askModel", "maskMessage("], ["loki-ts/src/runner/agent_loop.ts", "maskMessage", "maskForModel("], ["loki-ts/src/runner/provider_acp.ts", "protocolPrompt", "maskForModel("], ["loki-ts/src/runner/provider_acp.ts", "protocolTurn", "text: protocolPrompt("], ["loki-ts/src/runner/sdk_invoker.ts", "runJudge", "outbound("], ["loki-ts/src/runner/sdk_invoker.ts", "toolLessCall", "outbound("], ["loki-ts/src/runner/sdk_invoker.ts", "toolLessViaCli", "outbound("], ["loki-ts/src/runner/sdk_invoker.ts", "outbound", "maskForModel("], ["loki-ts/src/runner/sdk_invoker.ts", "modelCall", "outbound("],
-  ["loki-ts/src/runner/providers.ts", "projectGuidance", "maskForModel("], ["loki-ts/src/engine10/proof_rerun.ts", "writeTaskMemory", "maskForModel("], ["packages/control-plane/src/ask/prompt.ts", "buildPrompt", "maskForModel("]];
+  ["loki-ts/src/runner/providers.ts", "projectGuidance", "maskForModel("], ["packages/control-plane/src/ask/prompt.ts", "buildPrompt", "maskForModel("]];
 /** The one call each builder ends in; every one of them passes a gate above. */
-const BUILDS = /(?:^|\.)(?:sessions\.run|runner\.run|toolLessCall|judge|judgeTextOutcome|judgeJsonOutcome|reviewArgv|buildOpencodeArgv|consultCallFor|patchCallFor)$/;
+const BUILDS = /(?:^|\.)(?:sessions\.run|runner\.run|toolLessCall|judge|judgeTextOutcome|judgeJsonOutcome|reviewArgv|buildOpencodeArgv|consultCallFor)$/;
 const files = execFileSync("git", ["-C", root, "ls-files", "loki-ts/src", "packages/control-plane/src"], { encoding: "utf8" }).split("\n").filter((f) => /\.ts$/.test(f));
 const sinks = new Map<string, string[]>(), builders = new Set<string>(), bodies = new Map<string, string>();
 for (const f of files) {

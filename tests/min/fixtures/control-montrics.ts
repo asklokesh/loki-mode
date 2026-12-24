@@ -231,6 +231,9 @@ for (const [who, token] of askers) {
   }
   const f1 = mf.factsOf(h.db, undefined, NOW);
   say("M7 a known revert or a person's override decides over an older card, and a card's rollback still counts", JSON.stringify([ids(f1, "standing"), ids(f1, "taken_back")]) === JSON.stringify([["pr-2"], ["pr-1", "pr-3", "pr-4"]]), f1.pieces.map((x: any) => [x.pr?.url, x.pr?.reverted, x.pr?.stayed]));
+  // planted faults: outcomesOf gives a merge it knows no review of as reviewed; merged_unreviewed and its note count different rows
+  const k9 = (id: string): any => comp.figure(id, f1, {}, per, () => ""), settled = comp.rowsOf("settled", f1, {}, per);
+  say("K9 kept is the length of its rows; a merge with no review read says so and is not kept; the not reviewed rows are the note's count", k9("kept").n === comp.rowsOf("kept", f1, {}, per).length && comp.rowsOf("kept", f1, {}, per).length === 0 && settled.some((r: any) => r.result === "merged, reviews not read") && !k9("kept").note.includes("merged, not reviewed") && comp.rowsOf("merged_unreviewed", f1, {}, per).length === 0, [k9("kept"), settled.map((r: any) => r.result)]);
   // a long goal with three failed parts, and a Loki command typed as a task
   const { a: g } = hub(), gid = "ab".repeat(8);
   for (const n of [1, 2, 3]) await ingest(g, "src-goal", `part-${n}`, eventsOf(`part-${n}`, "red/api", "failed", 2, { change_id: `program-${gid}`, issue_ref: `red/api#${n}` }));

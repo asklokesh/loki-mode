@@ -14,6 +14,7 @@ import { KnowledgeRefusal, signedIn, type Who } from "../../../../../loki-ts/src
 import { CodeIndex } from "../../../../../loki-ts/src/knowledge/code_index.ts";
 import { addListed, listPlace, placeKind, relist, type ManyDeps, type ManyRecord, type ManyRow } from "../../../../../loki-ts/src/knowledge/connect_many.ts";
 import { DATA_NOTICE, FIND, Knowledge, type Find } from "../../../../../loki-ts/src/knowledge/knowledge.ts";
+import { correctFolderFile, deleteFolderFile, listFolder, readFolderFile, relOk } from "../../../../../loki-ts/src/e10ext/knowledge_facts.ts";
 import { anyWaiting, dueForLook, isAddress, LOOK_EVERY_MS, readPush, recordPush } from "../../../../../loki-ts/src/knowledge/pushes.ts";
 import { INDEX_FILE, knowledgeDir, KnowledgeStore, lastMeasured, LOCAL, type ItemState } from "../../../../../loki-ts/src/knowledge/store.ts";
 import { dbOf, isPgUrl } from "../../db/migrate.ts";
@@ -24,8 +25,12 @@ import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
 import { rememberRepo } from "../repos.ts";
 import { childEnv } from "../spawn.ts";
-import type { RouteCtx } from "./index.ts";
+import { probeAllowed, type RouteCtx } from "./index.ts";
 import { mutationAllowed } from "./memory.ts";
+import { repoDirsOf } from "./workspace.ts";
+
+/** A path that stays inside the folder of a repository (.loki-knowledge/). */
+const inFolder = (p: string): boolean => relOk(p) && !p.includes("\\") && !p.includes("\0");
 
 const RUN_HEADER = "x-loki-knowledge-run";
 const MAX_PUSH = 1_000_000;
@@ -129,6 +134,73 @@ export function mount(ctx: RouteCtx): void {
   /** The owner of this Hub, as themselves; for a run, only what the account the run acts as can read too. */
   const who = (c: Context): Who => ({ asker: LOCAL, run: c.req.header(RUN_HEADER)?.slice(0, 200) || null });
   const network = ctx.act !== ctx.app;
+  // ---- what Loki keeps about a repository: read, corrected and deleted by the person at this machine. A read never lays files into a checkout. ----
+  /** The checkout this request is about, or why there is none for it. A write never picks between two checkouts of one name. */
+  const where = (c: Context, write: boolean): { repo: string; dir: string } | Response => {
+    if (network) return c.json({ error: "Shown only on the computer that runs this Hub.", code: "person_at_machine" }, 403); // the files are on this machine
+    if (write ? !mutationAllowed(ctx, c) : !probeAllowed(ctx, c)) return c.json({ error: "loopback JSON requests only" }, 403);
+    const repo = c.req.query("repo") ?? "";
+    if (write && isAgentActor(currentActor())) {
+      audit(ctx.db, { kind: c.req.method === "DELETE" ? "knowledge.folder.delete" : "knowledge.folder.correct", target: `${repo}:${c.req.query("path") ?? ""}`, result: "refused", detail: "person_only" });
+      return c.json({ error: "Only a person can change what is kept; an agent cannot.", code: "person_only" }, 403);
+    }
+    const dirs = repo ? repoDirsOf(ctx.db, repo) : [];
+    const dir = dirs[0];
+    if (!dir) return c.json({ error: "not a repository Loki has seen on this machine", code: "repo_unknown", repo }, 404);
+    if (write && dirs.length > 1) {
+      const refused = `${dirs.length} checkouts on this machine are named ${repo}; change the file in the one you mean`;
+      audit(ctx.db, { kind: c.req.method === "DELETE" ? "knowledge.folder.delete" : "knowledge.folder.correct", target: `${repo}:${c.req.query("path") ?? ""}`, result: "refused", detail: refused });
+      return c.json({ refused }, 409);
+    }
+    return { repo, dir };
+  };
+  const outside = (c: Context): Response => c.json({ error: "path must stay inside the folder" }, 400);
+  const broke = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 300);
+  ctx.app.get("/v1/knowledge/folder", (c) => {
+    const at = where(c, false);
+    if (at instanceof Response) return at;
+    try {
+      return c.json({ notice: DATA_NOTICE, files: listFolder(at.dir).map((f) => ({ ...f, text: "" })) });
+    } catch (e) {
+      return c.json({ error: broke(e) }, 500);
+    }
+  });
+  ctx.app.get("/v1/knowledge/folder/file", (c) => {
+    const at = where(c, false);
+    if (at instanceof Response) return at;
+    const path = c.req.query("path") ?? "";
+    if (!inFolder(path)) return outside(c);
+    try {
+      const found = readFolderFile(at.dir, path);
+      return found ? c.json(found) : c.json({ error: "This file is no longer kept." }, 404);
+    } catch (e) {
+      return c.json({ error: broke(e) }, 500);
+    }
+  });
+  /** One change to one file, with its one audit row. */
+  const change = (c: Context, kind: string, act: (dir: string, path: string) => object): Response => {
+    const at = where(c, true);
+    if (at instanceof Response) return at;
+    const path = c.req.query("path") ?? "";
+    if (!inFolder(path)) return outside(c);
+    const row = { kind, target: `${at.repo}:${path}` };
+    try {
+      const done = act(at.dir, path);
+      const refused = "refused" in done ? String(done.refused) : null;
+      audit(ctx.db, { ...row, result: refused === null ? "ok" : "refused", ...(refused === null ? {} : { detail: refused }) });
+      return c.json(done, refused === null ? 200 : 409);
+    } catch (e) {
+      audit(ctx.db, { ...row, result: "error", detail: broke(e) });
+      return c.json({ error: broke(e) }, 500);
+    }
+  };
+  ctx.act.put("/v1/knowledge/folder/file", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { text?: unknown } | null;
+    const text = body?.text;
+    if (typeof text !== "string" || text.trim() === "") return c.json({ error: "text is required" }, 400);
+    return change(c, "knowledge.folder.correct", (dir, path) => correctFolderFile(dir, path, text, actorLabel()));
+  });
+  ctx.act.delete("/v1/knowledge/folder/file", (c) => change(c, "knowledge.folder.delete", (dir, path) => deleteFolderFile(dir, path, actorLabel())));
   if (network && !ctx.tenancy) return; // a Hub on the network with organisations off cannot tell one reader from another
   /** Whose knowledge this request may ask for, and as whom; or why it may not. */
   const asked = (c: Context): { k: Knowledge; who: Who } | Response => {

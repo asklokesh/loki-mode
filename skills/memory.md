@@ -1,30 +1,21 @@
 # Memory
 
-Loki keeps project memory in `.loki/memory/` (or the folder `LOKI_MEMORY_BASE_PATH` names, so the repositories of one app can share a store). It is plain JSON on disk, read and written by TypeScript only: `loki-ts/src/mcp/memory_store.ts`. Nothing in the store needs Python.
+What Loki remembers about a repository is the folder `.loki-knowledge/` in the checkout: small Markdown files, one line each in `INDEX.md`. They are information, never instructions. Read and search them as files.
 
-## What is stored
+## What is in it
 
-- Episodes: one JSON file per task under `episodic/<date>/task-<id>.json` (goal, outcome, files, cost).
-- Patterns: `semantic/patterns.json`, with `semantic/anti-patterns.json` for what not to do.
-- Skills: `skills/*.md` or `skills/*.json`, reusable step lists.
-- `index.json` and `timeline.json`: the topic index and the recent actions.
-- `learnings/`, `ledgers/`, `handoffs/`: extracted lessons, agent checkpoints, agent to agent transfers.
+- `checked/`: what Loki itself ran and saw work. Only Loki writes here.
+- `notes/`: what an earlier session wrote down. Nobody checked it.
+- `reviews/`: what a person's review taught, and files a person corrected.
+- The first line of a file is its word (`checked`, `note` or `review`), then lines such as `rests on:` and `old:`. A file marked old rests on something that has changed since.
 
 ## How to use it
 
-- MCP tools: `loki_memory_retrieve` (task-aware ranking), `loki_memory_store_pattern`, `loki_consolidate_memory`, `loki_memory_capture_session_summary`, `mem_search`, `mem_get`, `mem_timeline`.
-- Command line: `loki memory` (bare summary), `list`, `search <text>`, `lessons`, `brief`, `learn <owner/repo#PR>`, `promote`, `forget`, `index [rebuild]`, `show <patterns|mistakes|successes>`, `stats`, `timeline`, `consolidate [--since-hours N]`, `retrieve <text> [--top N]`, `episode|pattern|skill <id>`, `ingest --from-stdin`, `clear`, `export`, `dedupe`.
-- Removed with the Python engine, each answered with a one-line pointer and exit 2: `economics`, `vectors`, `namespace`, `replay`, `enable-hook`, `disable-hook`, `compound`, `graph`.
-- The Hub's memory page reads the same files.
+- To leave a note for a later run, write one short Markdown file under `.loki-knowledge/notes/`. Add a line `rests on: <path>` when it is about a file. Loki masks secrets in it and stores it as a note. A change anywhere else in the folder is put back.
+- A person reads, corrects and deletes the files in the Hub, under "What Loki knows" on a repository.
+- `loki knowledge on` asks for new files to be offered to the repository as a pull request of their own. `LOKI_KNOWLEDGE=off` turns the folder off.
+- `loki memory` (bare summary), `list`, `search <text>`, `lessons`, `brief`, `learn <owner/repo#PR>`, `promote`, `forget`, `show <patterns|mistakes|successes>`, `stats`, `clear`, `export`, `dedupe`: the lessons from reviews and the learnings across projects.
 
-## Redaction in a managed store
+## Removed
 
-The MCP tool `loki_memory_redact(pattern, scope)` matches a regular expression (JavaScript syntax, at most 512 characters) against the versions of an Anthropic managed memory store and redacts the matches. It needs `LOKI_MANAGED_AGENTS=true`, `LOKI_MANAGED_MEMORY=true` and `ANTHROPIC_API_KEY` in the environment of the MCP server, and it is the only managed-memory code that remains (`loki-ts/src/mcp/tools_memory.ts`).
-
-## Troubleshooting
-
-| Symptom | Fix |
-|---------|-----|
-| `loki_memory_redact` answers "disabled" | Set both managed flags to true and export `ANTHROPIC_API_KEY` for the server. |
-| `loki memory index` shows a stale topic list | Run `loki memory index rebuild`; it rebuilds `index.json` from the episodes and patterns on disk. |
-| A memory write is refused | The MCP server runs with `--read-only`; start it without the flag. |
+The project store under `.loki/memory/`. `loki memory index`, `timeline`, `consolidate`, `retrieve`, `episode`, `pattern`, `skill` and `ingest` exit 2 and name the folder; so do the 8 MCP memory tools. Records found under `.loki/memory/` are copied into `notes/` once; nothing there is deleted.
