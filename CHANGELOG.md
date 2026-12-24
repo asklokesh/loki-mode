@@ -5,6 +5,52 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.68.0 - What happens in production comes back as one incident and ends in a fix
+
+### New
+- **One incident, one story:** an error, an alert or a slow page sent to the Hub by a source that names a repository is now one card on Needs you. It says what arrived and since when, which change most likely caused it and why Loki thinks so, and it keeps signals of the same cause together.
+- **Choices said in full:** "Take the change back" takes the change off production and is offered when exactly one change is the likely cause. "Repair it" starts one piece of work that proposes a fix as a new pull request. "This is not a problem" closes the card without starting anything. When a repair cannot start, the card says why.
+- **The likely cause, with its evidence:** Loki names the build that was live when the signal came and the change that build was the first to carry. When a build carried several changes it says so and names none as the cause.
+- **Well again:** the card reads "Well again" when the sender reported every problem of the incident resolved, or when the work has ended and the sender has since sent other signals but none of this kind. When the sender has sent nothing since, it reads "Not measured".
+- **More senders:** beside the plain webhook, the Hub takes OpenTelemetry logs as JSON and plain log lines that hold the words you choose. A plain signal can now say its kind, its own name for the problem, the release that was running, firing or resolved, and a number.
+
+### Changed: please read
+- Accept and Reject are gone from an incident: the choices above replace them. Other proposals keep them.
+- An incident can only start work in its own repository.
+- For one change, an accepted incident and "Start a repair" are now one start: only one repair runs.
+- A problem sent again after its work has ended says "Came back" on its card.
+- When one change is the likely cause, pressing a choice records the incident on the build for you. `loki deploy incident` still works in the terminal.
+- A signal's text is shown and quoted as data. Secrets in it are masked before it is stored.
+- A signal sent to the plain webhook address or with `loki control signals send` names no repository, so it does not open an incident. Add a source with a repository for that.
+- The older `/sentry` door on the trigger server still starts work with no press. Send alerts to the Hub, and do not point the same alert at both.
+
+## v13.67.0 - Review a whole change in the Hub, on a phone too
+
+### New
+- **One road through a change:** the Change part of a piece of work lists every file in the order to read it, with a line on why it is there. Nothing is behind a dialog, on a phone too.
+- **What you can skip is folded:** generated and lock files, and files that only moved, are folded into rows that say what they hold. Show them when you want, or mark them all as read in one press. A file moved into or out of a protected place is not folded as only moved.
+- **A mark for what you read:** tick Read on a file and the Hub keeps it for you. A file whose content changed afterwards says so, and the page can show only what changed since you read.
+- **A remark on a line or a range:** tap a line number, write, keep. Send the kept remarks to Loki with one press; it is one start. When they do not all fit in one start, the rest stay kept and are named. Loki's answer stands under the same line with the new lines.
+- **Remarks from the code host in the same place:** what reviewers wrote on the pull request stands under its line with the replies, and "Have Loki answer this" keeps it to send to the builder.
+- **Approve or ask for changes from the Hub:** the page says under which name on the code host you answer before you press. The answer goes only to the lines the page shows; when the pull request has moved past them, the Hub says so and writes nothing.
+
+### Changed: please read
+- The file list of a change is no longer sorted by size, risk or name. It is the reading order.
+- A long file is read in pieces with "Show the next lines". The limit of 200 listed files is gone.
+- "Read in this order" moved from "How this change fits together" into the Change part.
+- A file with something to check no longer carries an alert icon. The reading order and the line on why say it.
+- A run with no work id no longer lists its files on its page. The count and the pull request link stay.
+- An agent's credential, a run's token and an API token cannot mark a file as read, write a remark, approve or ask for changes. Loki never approves by itself.
+- The lines of a change are shown to the owner of the Hub, on the Hub's machine or with the Hub's token.
+- A read mark and an approval change no label and nothing about what may merge.
+- Approving from the Hub uses the code host sign-in of the Hub's machine, so it is offered to the owner on that machine. An answer given in the Hub is changed on the pull request.
+- A remark does not start work on a pull request the Hub knows as merged or closed.
+- A remark sent from the Hub gets no reply from Loki on the code host's thread.
+- Reviews are read and written on GitHub. On other code hosts the page says so and links to the pull request.
+
+### Removed
+- The Files dialog and the sort menu of the old line view, and its one file at a time view on a phone.
+
 ## v13.66.0 - The Hub opens quickly, and a book is only ever a book
 
 ### Fixed
