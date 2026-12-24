@@ -89,11 +89,12 @@ export const notesCapped = (notes: number, reasons: number): boolean => notes >=
 export const reviewNoteBody = (n: string): string => n.replace(/^cross-review \w+ \([^)]*\):\s*/, "");
 /** The lead of that reason. It is Loki's own next step (machine.ts fullPass runs it after the rounds), so it is never an open item a round works on or is measured by. */
 export const FULL_PASS_LEAD = "the full pass did not run on the final commit: ";
-/** Why no full pass stands behind a reading, or null when one does: the last verify was a round (verify_scope is not "complete"), or it measured another tree than the one sealed. A verify with no `tree` field is judged by its scope alone. Pure. */
+/** Why no full pass stands behind a reading, or null when one does: the last verify was a round (verify_scope is not "complete"), or it measured another tree than the one sealed. A complete verify that recorded no tree is a hold; an old build with no scope and no tree never reaches here (seal.ts evaluateSeal). Pure. */
 export function fullPassGap(verify: Record<string, unknown> | undefined, tree: string): string | null {
   const scope = verify?.["verify_scope"], at = verify?.["tree"];
   if (scope !== "complete") return `${FULL_PASS_LEAD}the last verify was ${typeof scope === "string" ? `a ${scope} pass` : "not recorded as a complete pass"}`;
-  return typeof at === "string" && at !== "" && at !== tree ? `${FULL_PASS_LEAD}the last verify measured another tree` : null;
+  if (typeof at !== "string" || at === "") return `${FULL_PASS_LEAD}the last verify did not record the tree it measured`;
+  return at !== tree ? `${FULL_PASS_LEAD}the last verify measured another tree` : null;
 }
 const QUESTION_HOLD = /^QUESTION: /; // implement.ts QUESTION_HOLD_LEAD
 /** REVIEW-REREAD (#842): the review state's holds after the follow-up read `fr` of reviewReread's `rr`. Without a usable read (none, not a model read, or no
