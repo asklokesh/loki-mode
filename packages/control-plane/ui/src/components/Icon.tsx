@@ -3,7 +3,7 @@
 // <Sprite /> is drawn once by the frame. An icon never stands alone without words or an aria-label on its button (rule 6).
 // The first group are the shapes of the new look. The second group keeps the names pages used before: each draws a new shape, so no page changes with them.
 export type IconId =
-  | "inbox" | "work" | "repo" | "get" | "ship" | "chart" | "gear" | "search" | "plus" | "down" | "right" | "back" | "more" | "copy" | "filter" | "cols" | "panel" | "fold" | "ext"
+  | "home" | "inbox" | "work" | "repo" | "get" | "ship" | "chart" | "gear" | "search" | "plus" | "down" | "right" | "back" | "more" | "copy" | "filter" | "cols" | "panel" | "fold" | "ext"
   | "up" | "dn" | "x" | "check" | "lock" | "alert" | "ask" | "clock" | "stop" | "pr" | "user" | "play" | "sun" | "file" | "key" | "save" | "move"
   | "queued" | "running" | "needs" | "ready" | "merged" | "closed" | "half" | "dash" | "coin" | "grip" | "pause" | "moon" | "org" | "menu" | "list" | "server" | "book" | "plug"
   | "run" | "done" | "all" | "why" | "change" | "arrow";
@@ -14,6 +14,7 @@ const OLD: Partial<Record<IconId, IconId>> = { run: "clock", done: "check", all:
 export function Sprite() {
   return (
     <svg width="0" height="0" className="lk-sr" aria-hidden="true">
+      <symbol id="i-home" viewBox="0 0 16 16"><path d="M2.5 7 8 2.5 13.5 7v6.5h-4v-4h-3v4h-4z"/></symbol>
       <symbol id="i-inbox" viewBox="0 0 16 16"><path d="M2 9h3.2l1 2h3.6l1-2H14M2 9l2-5.5h8L14 9v3.5H2z"/></symbol>
       <symbol id="i-work" viewBox="0 0 16 16"><path d="M6 4h8M6 8h8M6 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/></symbol>
       <symbol id="i-repo" viewBox="0 0 16 16"><path d="M3.5 12.5v-9a1.5 1.5 0 0 1 1.5-1.5h7.5v9H5a1.5 1.5 0 0 0 0 3h7.5v-3"/></symbol>
