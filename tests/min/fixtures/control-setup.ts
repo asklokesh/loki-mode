@@ -77,7 +77,7 @@ await leg("U1 not set up: the sentence, what it can run, the three steps in orde
 });
 await leg("U2 the switch shows the longer file that calls no action, names its runner, and opens GitHub without the short file filled in", () => {
   const h = card({}, {}, { noAction: true });
-  has(h, "My organization allows only its own actions", "Not sure? On GitHub, open your organization's Settings, then Actions, then General.", "It runs on GitHub's own machines. If you use your own runners, replace ubuntu-latest with their label everywhere in the file.");
+  has(h, "My organisation allows only its own actions", "Not sure? On GitHub, open your organisation's Settings, then Actions, then General.", "It runs on GitHub's own machines. If you use your own runners, replace ubuntu-latest with their label everywhere in the file.");
   has(card({ file_no_action: initWorkflow("11.250.0", { runsOn: "self-hosted" }) }, {}, { noAction: true }), "with the label self-hosted", "To use GitHub's own machines, replace that label with ubuntu-latest everywhere in the file.");
   ok(/<label[^>]*><input type="checkbox"[^>]*checked=""/.test(h), "the switch is a checked checkbox inside its label");
   ok(shown(h) === file_no_action && file_no_action !== file, "the longer file is not the one shown");
@@ -105,7 +105,7 @@ await leg("U4 each state has its own sentence: reading, not signed in, not on th
   has(bad(new HttpError(502, "gh is not signed in. Run gh auth login, then refresh.")), "Run gh auth login, then refresh. Do that on the machine that serves this page."); for (const x of ["GitHub took too long to answer. Try again in a moment.", "GitHub gave no default branch for this repository. It may be empty."]) hasNot(bad(new HttpError(502, x)), "gh auth login"); 
   // U4c: the sign-in advice only where signing in helps.
   const net = bad(new HttpError(502, "GitHub could not give this repository: error connecting to api.github.com")), perm = bad(new HttpError(502, "This GitHub sign-in may not read this. Its token lacks the permission, or the organization does not allow it."));
-  has(net, "error connecting to api.github.com. Try Refresh in a moment."); has(perm, "Ask an admin of the organization to allow it."); for (const x of [net, perm]) hasNot(x, "gh auth login", "Sign in with");
+  has(net, "error connecting to api.github.com. Try Refresh in a moment."); has(perm, "Ask an admin of the organisation to allow it."); for (const x of [net, perm]) hasNot(x, "gh auth login", "Sign in with");
   has(bad(new HttpError(403, "loopback only")), vs.NOT_HERE); has(bad(new HttpError(404, "x"), "hub.example.com"), vs.NOT_HERE);
   has(bad(new HttpError(404, "x")), "This control service does not set up the check yet."); hasNot(bad(new HttpError(403, "This token lacks a scope.", "scope_missing")), vs.NOT_HERE);
   has(card({ fit: null }), "Loki has no copy of this repository on this machine, so it cannot read its files here. To see this, run loki verify-pr init inside a copy of the repository. It also writes the file there if it is missing.");
@@ -331,7 +331,7 @@ if (b) try {
     ok((await page.locator(".lk-panel pre.lk-code").textContent()) === file, "the short file is not shown first");
     await page.getByRole("button", { name: "Copy the file" }).focus(); await page.keyboard.press("Enter");
     await page.locator('[role="status"]', { hasText: "Copied" }).waitFor({ timeout: 3000 }); ok((await clip()) === file, "the short file was not copied");
-    await page.getByRole("checkbox", { name: "My organization allows only its own actions" }).focus(); await page.keyboard.press("Space");
+    await page.getByRole("checkbox", { name: "My organisation allows only its own actions" }).focus(); await page.keyboard.press("Space");
     ok((await page.locator(".lk-panel pre.lk-code").textContent()) === file_no_action, "the switch did not change the file");
         await page.getByRole("button", { name: "Copy the file" }).press("Enter"); await page.getByText("Copied.", { exact: true }).nth(1).waitFor({ timeout: 3000 }); ok((await clip()) === file_no_action, "the longer file was not copied");
     ok(asked.filter((a) => a.startsWith("/v1/verify-pr/setup")).length === 1 && !asked.some((a) => a.startsWith("OUTSIDE")), `asked: ${asked.join(" ")}`);
@@ -362,14 +362,15 @@ if (b) try {
     await back(); ok(reads() === 1, `read again with no link opened: ${reads()}`);
     await page.context().route("https://github.com/**", (r: any) => r.fulfill({ contentType: "text/html", body: "GitHub" }));
     const tab = page.context().waitForEvent("page"); await page.getByRole("button", { name: "Turn on" }).click(); await page.getByRole("link", { name: "Open GitHub with the file filled in" }).click(); await (await tab).close();
+    await page.waitForTimeout(5_200); // what was read under 5 seconds ago is not read again (lib/touch.ts STALE_MS)
     await back(); ok(reads() >= 2 && (await text(page)).includes("does not run the check yet"), `no read on coming back: ${reads()}`);
-    there = true; await back(); await page.getByText("The file is on main. It uses loki-mode 11.250.0.").waitFor({ timeout: 3000 });
+    there = true; await page.waitForTimeout(5_200); await back(); await page.getByText("The file is on main. It uses loki-mode 11.250.0.").waitFor({ timeout: 3000 });
     const n = reads(); await back(); ok(reads() === n, "still reads on every focus after the file is there");
     await page.context().close();
   });
   await leg("U3d in the browser: a repository with the longer file is offered the longer file, until the person clears the box", async () => {
     const { page } = await open("?p=repo&repo=acme%2Fapi", { answer: () => [200, setup({ installed: { version: "11.249.0", no_action: true, runs_on: "ubuntu-latest", require_verified: false } })] });
-    await page.getByRole("button", { name: "Update the file" }).click(); const box = page.getByRole("checkbox", { name: "My organization allows only its own actions" });
+    await page.getByRole("button", { name: "Update the file" }).click(); const box = page.getByRole("checkbox", { name: "My organisation allows only its own actions" });
     ok(await box.isChecked() && (await page.locator(".lk-panel pre.lk-code").textContent()) === file_no_action, "the update offers the short file");
     await box.uncheck(); ok((await page.locator(".lk-panel pre.lk-code").textContent()) === file, "the box does not change the file");
     await page.context().close();

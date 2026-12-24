@@ -5,7 +5,7 @@ import { agentSeated } from "../util/agent_identity.ts";
 import { hubOf, repoNameOf } from "./holes.ts";
 
 export const BOOK_USAGE = `Usage: loki control book <command> [--repo owner/name]
-  make [--yes] [--go-on] [--older] [--language documents]  Show what the book takes: the time and the expected cost. With --yes, write it. With --older, only the chapters older than the code. With --go-on, keep the chapters already written (a person only)
+  make [--yes] [--go-on] [--older] [--take-over] [--language documents]  Show what the book takes: the time and the expected cost. With --yes, write it. With --older, only the chapters older than the code. With --go-on, keep the chapters already written. With --take-over, write here a book another Hub is writing (a person only)
   show [--json]           The chapters with their paragraphs and sources, and the proposed edits
   save <file>             Write the book as one Markdown file
   edit <paragraph> <file> Propose the text of the file as the new paragraph (a person only)
@@ -13,12 +13,14 @@ export const BOOK_USAGE = `Usage: loki control book <command> [--repo owner/name
   drop ID                 Drop a proposed edit; nothing is started
 `;
 
+const SEE_TAKE_OVER = "To see what taking it over costs: loki control book make --take-over";
+
 type Paragraph = Partial<BookSection>;
 interface Chapter { key?: ChapterKey; title: string; sections: Paragraph[] }
 interface Answer {
   say?: string; error?: string; brief?: string; chapters?: Chapter[]; sections?: Paragraph[]; made_at?: string | null;
   edits?: { id: string; section: string; state: string; text: string }[];
-  job?: { state?: string; say?: string; go_on?: boolean } | null;
+  job?: { state?: string; say?: string; go_on?: boolean; beat_at?: string } | null;
   plan?: { say?: string };
   older?: { title: string; changed?: string[] }[];
 }
@@ -86,7 +88,7 @@ export function bookMarkdown(b: Answer, repo: string): string {
 export async function bookCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o: { url: string }): Promise<number> {
   const out = (s: string): void => void process.stdout.write(s), err = (s: string): void => void process.stderr.write(s);
   const pos: string[] = [];
-  let repo = "", yes = false, asJson = false, goOn = false, older = false;
+  let repo = "", yes = false, asJson = false, goOn = false, older = false, takeOver = false;
   let language: string | null = null;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
@@ -96,6 +98,7 @@ export async function bookCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o
     else if (a === "--json") asJson = true;
     else if (a === "--go-on") goOn = true;
     else if (a === "--older") older = true;
+    else if (a === "--take-over") takeOver = true;
     else if (a === "--language") language = rest[++i] ?? "";
     else if (a.startsWith("--language=")) language = a.slice(11);
     else if (a === "--help" || a === "-h" || a === "help") { out(BOOK_USAGE); return 0; }
@@ -115,18 +118,23 @@ export async function bookCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o
   const read = () => hub.call("GET", `/v1/book?repo=${encodeURIComponent(name)}`);
 
   if (act === "make") {
-    const r = await hub.call("POST", "/v1/book/make", { repo: name, ...(older ? { only: "older" } : {}), ...(language ? { language } : {}), ...(goOn ? { go_on: true } : {}), ...(yes ? { yes: true } : {}) });
+    const r = await hub.call("POST", "/v1/book/make", { repo: name, ...(older ? { only: "older" } : {}), ...(language ? { language } : {}), ...(goOn ? { go_on: true } : {}), ...(takeOver ? { take_over: true } : {}), ...(yes ? { yes: true } : {}) });
     if (r.status === 0) {
       err("No answer came from the Hub. To see whether a write is running: loki control book show\n");
       return 1;
     }
-    if (r.status !== 200) return failed(r);
+    if (r.status !== 200) {
+      failed(r);
+      if ((r.body as { code?: string }).code === "writing_elsewhere") err(`${SEE_TAKE_OVER}\n`);
+      return 1;
+    }
     const b = r.body as Answer;
     if (yes) {
       out(b.job?.state === "running" ? `${clean(b.job.say)}\nYou can close this window; nothing is lost. To follow it: loki control book show\n` : `${clean(b.say)}\n`);
     } else if (b.plan) {
       const flags = `${older ? " --older" : ""}${language ? ` --language ${language}` : ""}`;
-      out(`${clean(b.plan.say)}\nNothing started. ${goOn ? `To go on: loki control book make --go-on${flags} --yes` : `To write it: loki control book make${flags} --yes`}\n`);
+      const next = takeOver ? "To take the writing over: loki control book make --take-over --yes" : goOn ? `To go on: loki control book make --go-on${flags} --yes` : `To write it: loki control book make${flags} --yes`;
+      out(`${clean(b.plan.say)}\nNothing started. ${next}\n`);
     } else {
       out(`${clean(b.say)}\n`);
     }
@@ -139,6 +147,8 @@ export async function bookCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o
     if (asJson) { out(`${JSON.stringify(b)}\n`); return 0; }
     out(`${clean(b.say)}\n`);
     if (b.job?.state === "running") out(`${clean(b.job.say)}\n`);
+    // the say above is already the job's sentence
+    if (b.job?.state === "writing_elsewhere") out(`${SEE_TAKE_OVER}\n`);
     if ((b.job?.state === "stopped" || b.job?.state === "failed") && b.job.go_on) out(`${clean(b.job.say)}\nTo go on from the chapters that are kept: loki control book make --go-on --yes\n`);
     out(bookText(b));
     for (const e of b.edits ?? []) out(`\nEdit ${clean(e.id)} of ${clean(e.section)}: ${clean(e.state)}\n${clean(e.text)}\n`);

@@ -28,7 +28,7 @@ import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
 import { hubQueues, queueEnds, type QueueEnd } from "./queue.ts";
 import { canStart } from "./start.ts";
 import { folderSources } from "./workspace.ts";
-import { resultLines, storyOf, whoOf, type PrOfWork, type ResultLines } from "../result_lines.ts";
+import { resultLines, shownOf, storyOf, whoOf, type PrOfWork, type ResultLines } from "../result_lines.ts";
 import { actionsOf, deliveryNeeds, deliveryRepos, heldDeployNeeds, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
 import { wideNeeds } from "./wide.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
@@ -429,6 +429,11 @@ export function standReader(db: Db, now = Date.now()): (a: { id: string; latest:
   };
 }
 
+/** The attempt whose pull request speaks for a piece: the newest that has one, unless that one was closed and an earlier one was merged. */
+export function prRunOf<R extends { prUrl: string | null }>(newestFirst: readonly R[], stateOf: (url: string) => string | null | undefined): R | undefined {
+  const newest = newestFirst.find((r) => !!r.prUrl);
+  return newest && stateOf(newest.prUrl!) === "closed" ? newestFirst.find((r) => !!r.prUrl && stateOf(r.prUrl) === "merged") ?? newest : newest;
+}
 export interface Item { id: string; list: Row[]; latest: Row; /** the attempt the piece is told by: the one whose pull request was merged, whatever a later one did, else the newest */ shown: Row; bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; ack: { by: string; at: string } | null; odd: Odd | null; hidden: boolean; app: AppRef | null; trust: "not_trusted" | null; /** how the queue stands on its newest attempt, when its item went back there */ queue: QueueEnd | null; doing: Doing | null }
 /** Every piece of work the given runs make, with what each waits for and what was read to say so: the one derivation the list (listWork) and the work index (syncWork) share. rows must hold every attempt of each piece they name. */
 export function derive(db: Db, q: WorkQuery, rows: Row[], knownIsRun?: IsRun) {
@@ -452,7 +457,7 @@ export function derive(db: Db, q: WorkQuery, rows: Row[], knownIsRun?: IsRun) {
 
   // The pull request of a piece of work is the newest attempt's that has one: a later attempt that opened none does not take it away, and neither does one that was closed when an earlier one was merged.
   const prs = prReads(db, [...new Set([...groups.values()].flat().map((r) => r.prUrl).filter((u): u is string => !!u))]);
-  const prOf = (list: Row[]): Row | undefined => { const newest = list.find((r) => !!r.prUrl); return newest && prs.get(newest.prUrl!)?.state === "closed" ? list.find((r) => !!r.prUrl && prs.get(r.prUrl)?.state === "merged") ?? newest : newest; };
+  const prOf = (list: Row[]) => prRunOf(list, (u) => prs.get(u)?.state);
   // The outcome event of every finished newest attempt, in one chunked query: it says whether a person stopped the run and what its next step is.
   const finished = latests.filter((r) => r.endedAt);
   const outcomes = finished.length ? eventsOf(db, finished, eq(events.type, "outcome")) : new Map<string, EventEnvelope[]>();
@@ -468,7 +473,7 @@ export function derive(db: Db, q: WorkQuery, rows: Row[], knownIsRun?: IsRun) {
     const refused = refusedBy.get(keyOf(latest)), distrust = stand.distrusted;
     const record = verdictOf(latest).toUpperCase().startsWith("UNVERIFIED") ? "unsigned" : "edited";
     const odd: Odd | null = distrust ? null : waiting?.on === "check" || (latest.endedAt && INTEGRITY_VERDICT.test(verdictOf(latest))) ? { kind: "edited", say: recordSay(verdictOf(latest)), record } : pausedSaid ? { kind: "paused", say: pausedSaid, ...(refused ? { places: refused.places } : {}) } : refused ? { kind: "refused", say: refusedSay(refused.n), places: refused.places } : null;
-    const shown = pr?.state === "merged" && prRun!.endedAt && latest.endedAt && bucket === "delivered" && !distrust ? prRun! : latest;
+    const shown = shownOf({ latest, prRun: prRun ?? null, prState: pr?.state, bucket, distrust });
     items.push({ id, list, latest, shown, bucket, waiting, ack, odd, app: stand.app, trust: distrust ? "not_trusted" : null, hidden: list.length === 1 && hiddenRun(latest, titles.get(keyOf(latest)) ?? null, sealed.has(keyOf(latest))), queue: stand.queue, doing: stand.doing });
   }
   return { groups, by, items, titles, readTitles, prs, prOf, outcomeOf, pausedBy, refusedBy, doing, verdictOf, isRun };

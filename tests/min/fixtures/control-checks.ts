@@ -64,7 +64,7 @@ const draw = (p: object): string => renderToStaticMarkup(createElement(ck.Checks
 const words = (html: string): string => html.replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 // since 13.18.0 the list is the shared table and a pull request opens in the side panel; its sentence is the cell Why
 const rowsOf = (html: string): { key: string; chip: string; text: string; mark: string }[] => [...html.matchAll(/<tr data-row="([^"]+)"[\s\S]*?<\/tr>/g)].map((m) => ({ key: m[1]!, chip: words(/data-testid="check-result"[^>]*>([\s\S]*?)<\/span><\/span>/.exec(m[0])?.[1] ?? ""), mark: /data-testid="check-result"[^>]*>\s*<svg[^>]*>/.exec(m[0])?.[0] ?? "", text: words(m[0]) }));
-const PANEL = 'class="lk-panel"', panel = (html: string): string => { const i = html.indexOf(PANEL); return i < 0 ? "" : html.slice(html.lastIndexOf("<", i)); };
+const PANEL = 'class="lk-panel', panel = (html: string): string => { const i = html.indexOf(PANEL); return i < 0 ? "" : html.slice(html.lastIndexOf("<", i)); };
 
 await leg("K1 one row per pull request, each chip with its word and the check's own title as the sentence", () => {
   const rows = rowsOf(draw({ query: { show: "all" } })), chip = Object.fromEntries(rows.map((r) => [r.key, r.chip]));
@@ -155,7 +155,7 @@ await leg("K4 the detail splits what checkRunFor really writes, for every kind, 
     if (fill) ok(words(detail).includes("Replace the part in angle brackets with your test command first.") && !/<button[^>]*>Copy</.test(detail), `${k}: a line to fill in is not offered to copy`);
     ok(/<time /.test(detail) && !/aria-live="(polite|assertive)"/.test(detail), `${k}: the clock is not read aloud each minute`);
     for (const s of ["the install left out fsevents", "Where it ran"]) ok(!outside.includes(s), `${k}: "${s}" belongs behind Details`);
-    ok(/<summary>Details<\/summary>/.test(detail) && !/<details[^>]* open/.test(detail), `${k}: Details are closed`);
+    ok(/<summary[^>]*>Details<\/summary>/.test(detail) && !/<details[^>]* open/.test(detail), `${k}: Details are closed`);
     ok(detail.includes('href="https://github.com/acme/web/pull/1"') && detail.includes("Open on GitHub"), `${k}: the link to GitHub`);
   }
   const tested = ck.blocksOf(ck.splitCheck(runOf("TESTED").output.summary).next).filter((b: { t: string }) => b.t === "code");

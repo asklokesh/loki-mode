@@ -1,15 +1,15 @@
 // The receipt card on a run's Record tab: the picture, what is on it, and the buttons that share it. New file: WorkDetail.tsx holds the tab, not a card.
 import { useEffect, useState } from "react";
-import { canCopyImage, canShareImage, copyImage, getCard, pngOf, saveCardPdf, saveImage, shareImage, svgSrc, type CardAnswer, type CardShape, type CardShow } from "../lib/card";
+import { canShareImage, getCard, pngOf, saveCardPdf, saveImage, shareImage, svgSrc, type CardAnswer, type CardShape, type CardShow } from "../lib/card";
 import { todoOf } from "../lib/detail";
-import { copyText } from "../lib/touch";
+import { canCopyImage, copyImage, copyText } from "../lib/touch";
 import { Button, Segmented, Switch, toast } from "./Controls";
 import { FactList, Loading, Note } from "./Status";
 
 const PARTS: [key: keyof CardShow, label: string][] = [["repo", "Repository name"], ["ask", "What was asked"], ["cost", "Cost"]];
 const SHAPES = [{ value: "wide", label: "Wide, 1200 by 630" }, { value: "tall", label: "Tall, 1080 by 1350" }];
 
-export function ReceiptCard({ source, run, merged }: { source: string; run: string; merged: boolean }) {
+export function ReceiptCard({ source, run, merged, signerSay }: { source: string; run: string; merged: boolean; /** whose key sealed the receipt, the server's sentence */ signerSay?: string | undefined }) {
   const [show, setShow] = useState<CardShow>({ repo: true, ask: true, cost: true });
   const [shape, setShape] = useState<CardShape>("wide");
   const [answer, setAnswer] = useState<CardAnswer | null>(null);
@@ -63,6 +63,7 @@ export function ReceiptCard({ source, run, merged }: { source: string; run: stri
           </div>
           {png === "none" ? <Note>This browser cannot make the picture. Download the PDF instead.</Note> : canCopyImage() ? null : <p className="lk-f2">This browser cannot copy a picture from this page. Download it instead.</p>}
           <p><b>{card.label}</b>. {answer.lowered ? answer.lowered.sentence : card.under}{card.shown_as ? ` Shown on the Hub as ${card.shown_as}.` : ""}</p>
+          {signerSay ? <p>{signerSay}</p> : null}
           {answer.lowered ? (
             <>
               <p>Why: {answer.lowered.why}</p>

@@ -210,6 +210,22 @@ for (const kind of ["gitlab", "forgejo"] as const) {
   } finally { s.close(); rmSync(dir, { recursive: true, force: true }); }
 }
 
+// gh missing and gh signed out are two facts, each said in its own sentence with the one command that puts it right
+{
+  const P = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-gh-state.")), was = process.env["GH_HOST"];
+  writeFileSync(join(P, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const { publishPlan, publishNote } = await import("../../../loki-ts/src/util/one_line_goal.ts");
+  const plan = (PATH: string) => publishPlan("https://github.com/o/r.git", async () => false, undefined, { PATH }), tail = "so no pull request will be opened; the result stays on a local branch.";
+  try {
+    delete process.env["GH_HOST"];
+    const out = await plan(P), gone = await plan(join(P, "none"));
+    say(out.gh === "signed_out" && gone.gh === "missing" && [out, gone].every((p) => p.noPr && p.reason === "gh_unauthenticated"), `gh: a gh on PATH reads signed out, none reads missing (${out.gh} ${gone.gh})`);
+    say(publishNote("gh_unauthenticated", undefined, "signed_out") === `publish: gh is installed but signed out, ${tail} Run: gh auth login` && publishNote("gh_unauthenticated", undefined, "missing") === `publish: gh is not installed, ${tail} Install it from https://cli.github.com, then run: gh auth login`, "gh: each state has its own sentence");
+    process.env["GH_HOST"] = "git.acme.test";
+    say(publishNote("gh_unauthenticated", undefined, "signed_out").endsWith("Run: gh auth login --hostname git.acme.test"), "gh: a company server is named in the login command");
+  } finally { if (was === undefined) delete process.env["GH_HOST"]; else process.env["GH_HOST"] = was; rmSync(P, { recursive: true, force: true }); }
+}
+
 // a merged change on each of the two hosts says which commit it became, who merged it and its base; a wrong shape reads as not given
 for (const kind of ["gitlab", "forgejo"] as const) {
   const dir = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-host-merged.")), r = join(dir, "work"), at = "https://git.example.com/o/r.git", made = "b".repeat(40), head = "a".repeat(40);

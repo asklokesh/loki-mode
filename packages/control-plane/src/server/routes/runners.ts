@@ -13,6 +13,7 @@ import type { Context } from "hono";
 import { audit } from "../audit.ts";
 import { currentActor } from "../actor.ts";
 import { isLoopbackHost } from "../auth.ts";
+import { recomputeLegacy } from "../runs.ts";
 import type { RouteCtx } from "./index.ts";
 import { doingReader } from "./work.ts";
 import { originOk } from "./start.ts";
@@ -66,7 +67,7 @@ const intIn = (v: unknown, lo: number, hi: number): number | null | undefined =>
 /** The changes of what runners wait for, oldest first, kept in the audit list. org is as in the runners table: '' for the owner's. */
 function waitRows(sqlite: Database, target: string | null = null): { org: string; target: string; detail: string; ts: string }[] {
   return sqlite.query(`select case when o.owner = 1 or a.org_id is null then '' else a.org_id end org, a.target, a.detail, a.ts from actions a left join orgs o on o.id = a.org_id
-    where a.kind = 'runner.waits' and (?1 is null or a.target = ?1) order by a.id`).all(target) as { org: string; target: string; detail: string; ts: string }[];
+    where a.kind = 'runner.waits' and a.target = coalesce(?, a.target) order by a.id`).all(target) as { org: string; target: string; detail: string; ts: string }[];
 }
 
 /** Records one report. Idempotent: the same report twice leaves one row (last_heard_at moves) and one run claim. */
@@ -341,7 +342,11 @@ export function registerRunners(ctx: RouteCtx): void {
     if (a && a.kind !== "owner") return c.json({ error: "only the owner can trust or revoke a runner's key", code: "owner_only" }, 403);
     let body: unknown; try { body = JSON.parse(await c.req.text()); } catch { return c.json({ error: "invalid JSON", code: "bad_request" }, 400); }
     if (body === null || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be a JSON object", code: "bad_request" }, 400);
-    return safe(c, () => setRunnerKey(sqlite, ctx.db, c.req.param("id"), body as Record<string, unknown>));
+    return safe(c, () => {
+      const out = setRunnerKey(sqlite, ctx.db, c.req.param("id"), body as Record<string, unknown>);
+      if (out.status === 200) recomputeLegacy(ctx.db); // the runs this key sealed are judged again now, not at the next start
+      return out;
+    });
   });
   app.delete("/v1/runners/:id", (c) => {
     const no = refusal(c, "forget");

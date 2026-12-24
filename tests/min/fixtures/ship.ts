@@ -1989,12 +1989,14 @@ await leg("P1 the first place is written once as one local target with one envir
 await leg("P2 the Hub sets up a place only for the owner and a yes to the lines read, and lists the apps with none", async () => {
   const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
   const { repositories, doorsOf } = await import(join(ROOT, "packages/control-plane/src/server/routes/ship.ts"));
-  const dir = appDir(), path = join(dir, ".loki", "policies.json"), key = repositories(dir, null)[0]!.key;
+  const dir = appDir(), path = join(dir, ".loki", "policies.json"), key = repositories(dir, null).find((r: { dir: string }) => r.dir === dir)!.key; // the list also holds the repositories of the legs before this one
   const hub = createApp({ dbPath: join(T, "place.db"), loopbackOnly: true, repoDir: dir });
-  const listed = async (): Promise<boolean> => ((await (await hub.app.request("/v1/ship/history")).json()) as any).no_place.some((x: any) => x.repo === key);
-  const post = async (body: Record<string, unknown>): Promise<[number, unknown]> => { const r = await hub.app.request("/v1/ship/place", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); return [r.status, ((await r.json()) as any).code]; };
+  // These routes answer this machine only, by the address of the socket: a request with none is refused (403).
+  const ask = (path: string, init: RequestInit = {}) => hub.app.request(`http://127.0.0.1${path}`, { ...init, headers: { host: "127.0.0.1", "content-type": "application/json" } }, { requestIP: () => ({ address: "127.0.0.1" }) });
+  const listed = async (): Promise<boolean> => ((await (await ask("/v1/ship/history")).json()) as any).no_place.some((x: any) => x.repo === key);
+  const post = async (body: Record<string, unknown>): Promise<[number, unknown]> => { const r = await ask("/v1/ship/place", { method: "POST", body: JSON.stringify(body) }); return [r.status, ((await r.json()) as any).code]; };
   eq(await listed(), true, "listed with no place");
-  const got = (await (await hub.app.request(`/v1/ship/place?repo=${encodeURIComponent(key)}`)).json()) as any;
+  const got = (await (await ask(`/v1/ship/place?repo=${encodeURIComponent(key)}`)).json()) as any;
   eq([got.has, got.proposal.start_from, got.proposal.port], [false, "not found", 4300], "proposal");
   eq(await post({ repo: key, start: "node server.js", port: 4300, shown: got.proposal.sha256 }), [409, "changed"], "the yes is to the lines");
   const hidden = "node server.js\u202e", hiddenSha = (await import(src("ship/targets.ts"))).firstPlace(dir, { start: hidden, port: 4300 }).sha256;
@@ -2003,7 +2005,7 @@ await leg("P2 the Hub sets up a place only for the owner and a yes to the lines 
   const targets = await import(src("ship/targets.ts"));
   eq((await post({ repo: key, start: "node server.js", port: 4300, shown: targets.firstPlace(dir, { start: "node server.js", port: 4300 }).sha256 }))[0], 200, "set up");
   eq(await listed(), false, "not listed with a place");
-  const row = ((await (await hub.app.request("/v1/ship/history")).json()) as any).repos.find((x: any) => x.repo === key);
+  const row = ((await (await ask("/v1/ship/history")).json()) as any).repos.find((x: any) => x.repo === key);
   eq(row?.door.map((d: any) => [d.target, d.actions.map((a: any) => `${a.id}@${a.body.environment}`)]), [["this-computer", ["put_staging@preview"]]], "a place with no build yet has the press that starts the app");
   const stand = [{ target: "this-computer", environment: "preview", commit: "a".repeat(40), state: "live", url: "http://127.0.0.1:4300" }] as any;
   const door = (may: boolean) => doorsOf("r", stand, may, () => null)[0]!.open?.url ?? null;
