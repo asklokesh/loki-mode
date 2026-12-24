@@ -40,7 +40,8 @@ function SayLive({ busy, read }: { busy: boolean; read: (liveAt: string) => void
 export function Moved({ repo }: { repo?: string }) {
   const { data, error, said, busy, run } = useNumbers(repo), phone = usePhone();
   const [query, setQuery] = useState(""), [minutes, setMinutes] = useState("60"), [live, setLive] = useState(""), [every, setEvery] = useState(false);
-  if (!data) return error ? <div className="lk-pad"><Unread what="The watched numbers could not be read." details={error} retry={() => void run(() => getNumbers(repo))} /></div> : <Loading what="Loading numbers" />;
+  if (!data) return error ? <div className="lk-pad"><Unread what="The watched numbers could not be read." details={error} retry={() => void run(() => getNumbers(repo))} /></div> : null;
+  if (!data.on) return null; // turned off in Settings: this page has nothing to say about it
   const source = data.sources[0];
   const liveMs = Date.parse(live);
   const add = async (): Promise<void> => {
@@ -50,10 +51,9 @@ export function Moved({ repo }: { repo?: string }) {
   return (
     <div className="lk-pad"><section className="lk-sect" data-testid="moved">
       <h2>Did it move</h2>
-      {!data.on ? <p className="lk-f2">{data.say}</p> : null}
       {error ? <Note tone="bad">{error}</Note> : null}
       {said ? <Note>{said}</Note> : null}
-      {data.on && data.watched.length === 0 ? <Empty small title="No number is watched">{source ? "Name one number for a shipped change." : "Add a metrics source in Settings first."}</Empty> : null}
+      {data.watched.length === 0 ? <Empty small title="No number is watched">{source ? "Name one number for a shipped change." : "Add a metrics source in Settings first."}</Empty> : null}
       {data.watched.map((w) => (
         <div key={w.id} className="lk-line" data-testid="watched-number">
           {phone && w.before !== null && w.after !== null ? <Tiles flat><Tile label="Before" value={w.before} /><Tile label="After" value={w.after} /></Tiles> : null}
@@ -61,11 +61,11 @@ export function Moved({ repo }: { repo?: string }) {
           {repo ? null : <span className="lk-f3 lk-long">{w.repo}</span>}
           <span className="lk-f3"><Time at={w.at} /></span>
           {data.can.watch && w.every_change ? <Button small busy={busy} onClick={() => void run(() => setEveryChange(w.id, false, repo), true)}>Stop watching every change</Button> : null}
-          {data.on && data.can.watch && w.state !== "watching" ? <Button small busy={busy} onClick={() => void run(() => readNumber(w.id, repo), true)}>Read again</Button> : null}
-          {data.on && data.can.watch && w.state === "watching" && !w.live ? <SayLive busy={busy} read={(at) => void run(() => readNumber(w.id, repo, at), true)} /> : null}
+          {data.can.watch && w.state !== "watching" ? <Button small busy={busy} onClick={() => void run(() => readNumber(w.id, repo), true)}>Read again</Button> : null}
+          {data.can.watch && w.state === "watching" && !w.live ? <SayLive busy={busy} read={(at) => void run(() => readNumber(w.id, repo, at), true)} /> : null}
         </div>
       ))}
-      {data.on && repo && source && data.can.watch ? (
+      {repo && source && data.can.watch ? (
         <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); void add(); }}>
           <TextField label="Number to watch" value={query} onChange={(e) => setQuery(e.target.value)} help="A query of your metrics source that answers one value. $window stands for the window." />
           <TextField label="Window in minutes" inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value)} />

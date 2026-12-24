@@ -39,6 +39,7 @@ await leg("S3: Mark as seen names the attempt on screen; a newer attempt is said
   const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js")), { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
   const { Seen } = await import(join(ui, "components/WorkDetail.tsx")), api = await import(join(ui, "api.ts")), draw = (o: Record<string, unknown>): string => renderToStaticMarkup(createElement(Seen, { work: { id: "issue:acme/api#1", bucket: "needs", waiting: { on: "review", why: "Its pull request is open." }, ack: null, latest: { run_id: "r2" }, ...o }, onChange: () => {} }));
   const text = (x: string): string => x.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(), h = draw({}); ok0(text(h) === "Needs you. Its pull request is open. Mark as seen What this does", `the button: ${h}`);
+  const once = text(renderToStaticMarkup(createElement(Seen, { work: { id: "w", bucket: "needs", waiting: { on: "review", why: "Its pull request is open." }, ack: null, latest: { run_id: "r2" } }, told: true, onChange: () => {} }))); eq(once, "Mark as seen What this does", "a reason that stands above the tabs is said a second time");
   const seen = draw({ bucket: "history", waiting: null, ack: { by: "ana", at: new Date().toISOString() } }); ok0(seen.includes("Marked as seen by ana just now") && seen.includes(">Put it back</button>") && !seen.includes(">Mark as seen<"), `who and when: ${seen}`);
   eq(draw({ bucket: "delivered", waiting: null }), "", "nothing waits");
   const was = globalThis.fetch, sent: unknown[] = []; let status = 200, body: unknown = { ok: true, by: "ana", at: "t" };
@@ -687,7 +688,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (over.includes("renders search input")) throw new Error("an information line stands open on the overview");
     for (const s of ["activity", "promised"]) if (!over.includes(`#run/s/r/${s}"`)) throw new Error(`no link to the ${s} section`);
     const open = page("open");
-    const held = open.lastIndexOf("An existing test was changed."), info = open.indexOf("Notes that hold nothing");
+    const held = open.lastIndexOf("An existing test was changed."), info = open.indexOf("Other notes");
     if (held < 0 || info < 0 || held > info) throw new Error("the holding item is not first");
     if (open.includes("Tests that were already failing before this change") || open.includes("renders search input")) throw new Error("an information group is open by default (the holding item is listed above them, open)");
     if (open.includes('data-testid="promises"')) throw new Error("the promised lines stand under What is left");
@@ -986,11 +987,11 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     if (text(open).includes(line)) throw new Error("the count of what is left is said a second time, in a sentence over the list");
         if (/class="tiles"/.test(over)) throw new Error("the Overview repeats the tabs as tiles");
     if (!open.includes("<h2>3 things to check</h2>")) throw new Error("What is left does not say 3 things");
-    const nums = (h: string): string[] => [...h.matchAll(/<span class="lk-mono">(\d+)<\/span>/g)].map((m) => m[1]!);
-    eq(nums(open), ["1", "2", "3"], "each item numbered 1, 2, 3 under things to check"); // the first tab holds them since 13.18.0
+    ok0(!/<span class="lk-mono">\d+<\/span>/.test(open), "a number stands on a row of its own above an item");
     // Since the three item groups (60edd9558), the two findings and the check that did not run are all under "Loki can fix 3", with one fix button
     // for the group after its last item; the findings still stand together under their kind's title.
-    if ((open.match(/>Have Loki fix these 3<\/button>/g) ?? []).length !== 1 || !text(open).includes("Loki can fix 3") || open.indexOf("2 reviewer findings are still open</h2>") < 0 || open.indexOf("2 reviewer findings are still open</h2>") > open.indexOf(">DEFECT</span>") || open.indexOf(">Have Loki fix these 3</button>") < open.indexOf("sla-business-hours.test.ts")) throw new Error("the two findings are not shown together under their kind with one fix button");
+    const can = page("open", {}, { result: { ...result, lines: { ...result.lines, can_rerun: true } } });
+    if ((can.match(/>Have Loki fix these 3<\/button>/g) ?? []).length !== 1 || !text(open).includes("Loki can fix 3") || open.indexOf("2 reviewer findings are still open</h2>") < 0 || open.indexOf("2 reviewer findings are still open</h2>") > open.indexOf(">DEFECT</span>") || can.indexOf(">Have Loki fix these 3</button>") < can.indexOf("sla-business-hours.test.ts")) throw new Error("the two findings are not shown together under their kind with one fix button");
     const g = model.groupHolding([...checks.items, { kind: "other", plain: "PR not opened: x", raw: "PR not opened: push failed" }]);
     eq(g.map((x: { kind: string; items: unknown[] }) => [x.kind, x.items.length]), [["finding", 2], ["notrun", 1]], "groups, the delivery line left out");
     eq(model.holdingLine(model.groupHolding([checks.items[0], checks.items[1]].filter((i: { kind: string }) => i.kind !== "other").concat(checks.items.filter((i: { kind: string }) => i.kind === "other").slice(0, 1)))), "2 things keep it from verified: 1 reviewer finding is still open, and 1 check did not run.", "1 finding and 1 check that did not run are 2 things");
@@ -998,22 +999,24 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
   await leg("hub actions: each kind reads plainly with its controls: findings as text with their tag and a fix action, the check with why and its command, decisions off with the reason on a NOT PROVEN run", () => {
     const open = page("open"), t2 = text(open);
-    for (const want of [">DEFECT</span>", ">UNMET</span>", ">Have Loki fix these 3</button>", "Read the whole finding", "it ends here in the run&#x27;s own record",
+    for (const want of [">DEFECT</span>", ">UNMET</span>", "Read the whole finding", "it ends here in the run&#x27;s own record",
       "The file ran, but no test in it ran: it has no tests, or every test in it was skipped.", "cd backend &amp;&amp; npx --no-install vitest run tests/integration/sla-business-hours.test.ts", ">Copy the command</button>",
       ]) if (!open.includes(want)) throw new Error(`To check lacks: ${want}`);
-    // the button that fixes them is there with its reason when it is off: here the pull request comes first, in the run's own next step (WorkDetail.tsx fixWhyNot)
-    const off3 = /<button type="button" class="lk-btn" aria-disabled="true" title="([^"]*)"[^>]*>Have Loki fix these 3<\/button><\/div><p[^>]*>([^<]*)</.exec(open);
-    eq([off3?.[1], off3?.[2]], Array(2).fill(`Not now. ${result.lines.next}.`), "why the fix is off");
+    // a press that cannot be used is not drawn: here the pull request comes first, and the run's own next step says so under the title
+    ok0(!open.includes("Have Loki fix") && !open.includes("Not now."), "a fix that cannot start is drawn");
     const on = page("open", {}, { result: { ...result, lines: { ...result.lines, can_rerun: true } } });
     if (!/<button type="button" class="lk-btn[^>]*>Have Loki fix these 3<\/button><\/div><p[^>]*>This starts fresh from the issue, because there is no draft pull request to continue\./.test(on) || /disabled="[^>]*>Have Loki fix/.test(on)) throw new Error("the fix is not on when another run helps");
     if (page("open", {}, { result: { ...result, odd: { kind: "edited", say: "x" } } }).includes("Have Loki fix")) throw new Error("an edited record offers a fix");
     if (t2.includes("reviewer finding still open after the fix")) throw new Error("the engine prefix is shown");
-    // Since the three item groups (60edd9558) a finding another run can help is under "Loki can fix" with no decision buttons; decision buttons, off
-    // with the reason on a run that cannot take decisions, belong to "Needs your decision".
+    // A run that cannot take decisions draws no decision button and no sentence about them; what every item would say is said once, or not at all.
     if (open.includes("It is fair") || open.includes("Decisions are taken only")) throw new Error("a fixable finding draws decision buttons");
-    const off = "Decisions are taken only on a run labelled TESTED. This one reads NOT PROVEN, so the decision buttons are off.";
-    const q = renderToStaticMarkup(createElement(ci.ItemSections, { items: [{ id: "q1", kind: "weakened or changed tests", plain: "An existing test was changed.", file: "src/x.test.ts", raw: "weakened test: src/x.test.ts", holds: true, diff: null }], full: true, decideOff: off }));
-    if (!q.includes(off) || !/<button type="button" class="lk-btn" aria-disabled="true" title="Decisions are taken only[^"]*"[^>]*>It is fair<\/button>/.test(q)) throw new Error("a decision item's buttons are not off with their reason");
+    const list = (items: object[]): string => renderToStaticMarkup(createElement(ci.ItemSections, { items: items.map((x, i) => ({ id: `q${i}`, holds: true, diff: null, file: null, ...x })), full: true })), plain = (n: number) => ({ kind: `odd ${n}`, plain: `Thing ${n}.`, raw: `odd ${n}: x` }), edit = (n: number) => ({ kind: "weakened or changed tests", plain: "An existing test was changed.", file: `src/${n}.test.ts`, raw: `weakened test: src/${n}.test.ts` });
+    const times = (h: string, w: string): number => h.split(w).length - 1, counts = "as a reason the work is not verified", fair = "If the test still checks what it used to, this is fine.";
+    eq([times(list([plain(1), plain(2)]), counts), times(renderToStaticMarkup(createElement(ci.HoldList, { items: [plain(1), plain(2), edit(1)].map((x) => ({ holds: true, diff: null, file: null, ...x })), full: true })), counts), times(list([edit(1), edit(2)]), fair), times(list([plain(1), edit(1), edit(2)]), fair)], [0, 1, 1, 1], "a sentence is said on every item");
+    const stuck = (n: number) => ({ ...plain(n), advice: { can_another_run_help: false, why: `reason ${n}.`, next: `Do ${n}.` } }), three = list([stuck(1), stuck(2), stuck(3)]);
+    eq([times(three, "Another run cannot fix"), times(three, "need your decision"), three.includes(">Reason 2.</p>")], [1, 1, true], "that no run helps is said on every item");
+    ok0(!list([edit(1)]).includes("It is fair") && !/<button[^>]*disabled/.test(list([edit(1)])), "a decision button on a run that takes none");
+    ok0(!list([{ kind: "no fail-then-pass test", plain: "No test was shown to fail before the change and pass after it.", raw: "no fail-then-pass test" }]).includes("Read why it failed"), "a test that was never shown to fail is called a failure");
     const f = model.findingOf("reviewer finding still open after the fix: UNMET: First sentence here is long enough. And a second part that the record cuts mid-wo");
     eq([f.tag, f.short, f.more, f.cut], ["UNMET", "First sentence here is long enough.", true, true], "finding reading");
     eq([model.notRunWhy("no tests executed (ran 0 tests, empty or all skipped)")?.startsWith("The file ran"), model.notRunWhy("odd reason"), model.notRunWhy(null)], [true, "Loki recorded: odd reason", null], "why a check did not run");
@@ -1044,6 +1047,9 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     // Plant: WorkDetail.tsx without the files check: a run that changed nothing is told its branch is missing and to start again.
     const away = (files: object[]) => page("overview", { pr_url: null, diff_stat: { base: "a".repeat(40), head: "b".repeat(40), files, added: 1, removed: 0 } }, { caps: { act: true, queue: false, repo_local: false, start: true, start_who: null } }).includes("The branch is not on this computer");
     eq([away([{ path: "a.ts", added: 1, removed: 0 }]), away([])], [true, false], "only a run with a change speaks of its branch");
+    // One sentence in all when nothing can be done about it here, and not the one that stands above the tabs.
+    const card = (next: string): string => { const h = page("overview", { pr_url: null }, { caps: { act: true, queue: false, repo_local: false, start: true, start_who: null }, result: { ...result, actions: [], lines: { ...result.lines, next, command: null, can_rerun: false } } }), at = h.indexOf('data-testid="card-change"'); return text(h.slice(at, h.indexOf('data-testid="card-see"', at))).replace(/^[^>]*>/, "").replace(/<[^>]*$/, "").replace("See what changed", "").trim(); };
+    eq([card(goneSaid), card("Review it")], ["The change No pull request was opened.", "The change The branch is not on this computer, so start the work again from New work."], "a run whose work is gone");
     const failed = page("overview", { verdict: "FAILED", effective_verdict: "FAILED", display_label: "FAILED" });
     if (/>Open the pull request<\/button>/.test(failed) || !failed.includes("Loki opens a pull request only for work labelled")) throw new Error("a FAILED run offers to open a pull request, or does not say why it cannot");
     // One story (2026-12-23): the page reads the server's one answer. Red if the to check button comes back when nothing is left to do, or if an unmeasured run counts zero proven.
@@ -2930,7 +2936,7 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
   } finally { [g.localStorage, g.sessionStorage] = was; }
   const draw = (c: unknown, p: Record<string, unknown>): string => renderToStaticMarkup(createElement(c, p));
   eq([draw(st.AsOf, { at: null }), draw(st.StillReading, { what: "the work list", on: true })], ["", ""], "nothing to say yet");
-  ok0(draw(st.AsOf, { at: Date.now() - 120_000 }).includes("as of 2 minutes ago"), "the age of a kept list");
+  ok0(draw(st.AsOf, { at: Date.now() - 1_200_000 }).includes("as of 20 minutes ago") && draw(st.AsOf, { at: Date.now() - 120_000 }) === "", "the age of a kept list, only when it is old");
   ok0(draw(st.Bar, { w: "l" }).includes("lk-greybar is-l"), "the grey bar");
   for (const f of ["App.tsx", "components/Status.tsx"]) ok0(!/Opening/.test(readFileSync(join(ui, f), "utf8")), `${f} says Opening`);
   const html = readFileSync(join(ui, "../index.html"), "utf8"), root = html.slice(html.indexOf('<div id="root">'), html.indexOf("<script"));

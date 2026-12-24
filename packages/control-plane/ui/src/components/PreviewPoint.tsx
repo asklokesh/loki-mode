@@ -139,18 +139,15 @@ export function PreviewPoint({ workId }: { workId: string }) {
     setSaid(say);
     load();
   };
-  if (err) return <Unread what="The preview could not be read." details={err} retry={load} />;
-  if (!data) return <Loading what="Reading the preview" />;
-  const words = seeWords(data, seen);
-  if (words.only) return <section className="lk-sect"><p>{words.only}</p></section>;
+  // With no picture, no answer and no preview to open, the part is not drawn, and the page hides its heading with it.
+  const words = data ? seeWords(data, seen) : null, shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) > 0;
+  if (!data || !words || words.only || !(shown || said || data.running || data.starting || words.open || data.points.length)) return null;
   const running = data.running;
   return (
     <section className="lk-sect">
-      {!data.of ? <p>{data.say}</p>
-        : seenErr ? <Unread what="What there is to see could not be read." details={seenErr} retry={loadSeen} />
-        : seen ? <p>{seen.say}</p>
-        : <Loading what="Reading what there is to see" />}
-      {source && run && seen ? <Changes workId={workId} source={source} run={run} seen={seen} canRemark={!!data.can.remark} done={kept} /> : null}
+      {err ? <Unread what="The preview could not be read." details={err} retry={load} /> : null}
+      {seenErr ? <Unread what="What there is to see could not be read." details={seenErr} retry={loadSeen} /> : shown && seen?.say ? <p>{seen.say}</p> : null}
+      {source && run && seen && shown ? <Changes workId={workId} source={source} run={run} seen={seen} canRemark={!!data.can.remark} done={kept} /> : null}
       {words.note ? <p className="lk-f3 lk-sm">{words.note}</p> : null}
       {said ? <Note tone="ok">{said}</Note> : null}
       {running ? (
@@ -162,7 +159,7 @@ export function PreviewPoint({ workId }: { workId: string }) {
           {words.stop ? <Button small busy={busy} onClick={() => act(stopRunning(running.id))}>Stop it</Button> : null}
         </div>
       ) : null}
-      {words.lines.map((line) => <p key={line} className="lk-long">{line}</p>)}
+      {words.lines.filter((line) => line !== data.open_say).map((line) => <p key={line} className="lk-long">{line}</p>)}
       {words.starting ? <Button small busy={busy} onClick={() => act(stopRunning(words.starting!))}>Stop it</Button> : null}
       {words.open ? <div className="lk-block"><Button small kind="main" busy={busy} onClick={() => act(openRunning(workId))}>Open it running</Button></div> : null}
       {data.points.map((p) => (

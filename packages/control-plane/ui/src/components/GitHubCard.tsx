@@ -60,25 +60,25 @@ export interface PublishAction { can: boolean; whyNot: string | null; busy: bool
 
 /** Delivery, at the top of a finished run on every tab: the pull request as a link with its state, or, when none was opened, that it was not, why
  *  (the run's own words beside the plain sentence), the branch and commit the work is on, the command that publishes it, and Open the pull request. */
-export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, say, head, publish, gone, primary, changeId }: {
-  prUrl: string | null; prDraft: boolean | null; prState: PrStateEntry | null; checking: boolean; delivery: Delivery | null | undefined; /** the server's one answer on how this work was delivered; absent on an older server */ say?: DeliverySay; head: string | null; publish: PublishAction; /** the work of this run is not on this Hub's computer any more */ gone: boolean; primary: boolean; /** the piece of work, whose pull request can be brought up to date from here */ changeId: string | null;
+export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, say, head, publish, gone, primary, changeId, todo = "" }: {
+  prUrl: string | null; prDraft: boolean | null; prState: PrStateEntry | null; checking: boolean; delivery: Delivery | null | undefined; /** the server's one answer on how this work was delivered; absent on an older server */ say?: DeliverySay; head: string | null; publish: PublishAction; /** the work of this run is not on this Hub's computer any more */ gone: boolean; /** what to press or do about it (lib/model.ts notOpenedDo) */ todo?: string; primary: boolean; /** the piece of work, whose pull request can be brought up to date from here */ changeId: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const said = publish.msg ? <Note tone={publish.msg.bad ? "bad" : "ok"}>{publish.msg.t}</Note> : null;
-  if (prUrl) return <section className="lk-sect" aria-label="Pull request"><h2>Pull request</h2><PrRow url={prUrl} draft={prDraft} state={prState} checking={checking} />{changeId && onGitHub(prUrl) && prState?.state !== "merged" && prState?.state !== "closed" ? <UpdateOnMain changeId={changeId} /> : null}{said}</section>;
-  if (say && (say.state === "unchanged" || say.state === "unknown") && !publish.can) return <section className="lk-sect" aria-label="Pull request"><h2>Pull request</h2><Fact>{say.say}</Fact></section>;
+  if (prUrl) return <section className="lk-sect" aria-label="Pull request"><PrRow url={prUrl} draft={prDraft} state={prState} checking={checking} />{changeId && onGitHub(prUrl) && prState?.state !== "merged" && prState?.state !== "closed" ? <UpdateOnMain changeId={changeId} /> : null}{said}</section>;
+  if (say && (say.state === "unchanged" || say.state === "unknown") && !publish.can) return <section className="lk-sect" aria-label="Pull request"><Fact>{say.say}</Fact></section>;
+  if (gone) return <section className="lk-sect" aria-label="Pull request"><Fact>{todo || <b>No pull request was opened.</b>}</Fact></section>; // nothing can be done about it here: one sentence
   const why = delivery?.not_opened ?? null, plain = notOpenedPlain(why);
   // The generic reason says little on its own, so the run's own line is shown open beside it.
   const generic = plain === PUSH_FAILED;
   return (
     <section className="lk-sect" aria-label="Pull request">
-      <h2>Pull request</h2>
-      <Fact><b>No pull request was opened.</b> {why ? plain : publish.whyNot ?? "The run did not say why."}</Fact>
-      <p className="lk-text lk-f2">{delivery?.branch ? <>Branch <span className="lk-mono">{delivery.branch}</span>{head ? <> at commit <span className="lk-mono">{shortSha(head)}</span></> : null}{gone ? "." : ", in this machine's checkout."}</> : "The run did not record its branch."}</p>
+      <Fact><b>No pull request was opened.</b> {why ? plain : publish.whyNot ?? ""} {todo}</Fact>
+      <p className="lk-text lk-f2">{delivery?.branch ? <>Branch <span className="lk-mono">{delivery.branch}</span>{head ? <> at commit <span className="lk-mono">{shortSha(head)}</span></> : null}, in this machine's checkout.</> : "The run did not record its branch."}</p>
       {why ? <details open={generic || open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}><summary className="lk-tap">What the run recorded</summary><pre className="lk-code">{why}</pre></details> : null}
       {publish.can ? <div><Button kind={primary ? "main" : "quiet"} busy={publish.busy} onClick={publish.onPublish}>{publish.busy ? "Opening the pull request" : "Open the pull request"}</Button></div> : why && publish.whyNot ? <p className="lk-f2">{publish.whyNot}</p> : null}
       {said}
-      {delivery?.publish_command && !gone && (say ? say.can_open : true) ? <details><summary className="lk-tap">Or from a terminal in the repository</summary><Command cmd={delivery.publish_command} /></details> : null}
+      {delivery?.publish_command && (say ? say.can_open : true) ? <details><summary className="lk-tap">Or from a terminal in the repository</summary><Command cmd={delivery.publish_command} /></details> : null}
     </section>
   );
 }

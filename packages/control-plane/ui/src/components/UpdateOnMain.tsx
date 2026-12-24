@@ -47,5 +47,7 @@ export function UpdateOnMain({ changeId }: { changeId: string }) {
   const running = u?.last?.state === "running";
   useLive(load, EVERY_MS, running);
   const [before, setBefore] = useState<string | null>(null), { busy, said, act } = useAct(load);
+  // Not read yet, or no folder of the repository here: there is no press to offer, and the head already leads to the pull request.
+  if (!error && (u === undefined || (u && !u.can && !u.last && !(u as Kept).keep?.on && /\bno copy of this repository\b/.test(u.why ?? "")))) return null;
   return <UpdateView u={u} error={error} onRetry={load} busy={busy} said={said} before={before} onPress={() => { setBefore(u?.last?.at ?? null); void act(async () => (await startUpdate(changeId)).say); }} />;
 }
