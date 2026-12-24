@@ -86,6 +86,12 @@ const offsets = [...odd.slice(table).matchAll(/^(\d{10}) 00000 n $/gm)].map((m) 
 row("card: the PDF's table points at each of its nine objects", [true, true, 9, true], [odd.startsWith("%PDF-1.4\n"), odd.startsWith("xref\n", table), offsets.length, offsets.every((o, i) => odd.startsWith(`${i + 1} 0 obj\n`, o))]);
 row("card: outside text is escaped in the PDF", [true, false], [odd.includes("(a \\) Tj ET \\(x \\\\ ?)"), odd.includes("(a ) Tj")]);
 
+const times = (s: string, part: string): number => s.split(part).length - 1;
+row("card: a PDF with a replaced character says so on both pages", 2, times(odd, "Some text on this card is not in Latin letters"));
+const marks = Buffer.from(pdf.cardPdf(card.cardOf({ ...facts, ask: "Keep the user\u2019s name \u2014 as typed" }, check))).toString("latin1");
+const plain = Buffer.from(pdf.cardPdf(card.cardOf(facts, check))).toString("latin1");
+row("card: a PDF in Latin letters says nothing", [0, 0, true, true], [times(plain, "not in Latin letters"), times(marks, "not in Latin letters"), marks.includes("\x92"), marks.includes("\x97")]);
+
 const forged = Buffer.from(pdf.cardPdf(card.cardOf(facts, { ...check, integrity: "TAMPERED", receipt_sha256: "checked by nobody" }), "checked by nobody")).toString("latin1");
 row("card: a hash that is not a hash is not printed in the PDF", false, forged.includes("checked by nobody"));
 
