@@ -5,6 +5,62 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.64.0 - From install to a first piece of work without reading a document
+
+### New
+- **Loki proposes your first piece of work:** Start here in the Hub shows one small issue from your repository's sorted backlog, with a sentence that says why. Nothing starts until you press Start.
+- **A known hole when no issue is ready:** the proposal names a safe package update that clears a known hole and links to the repository's known holes.
+- **Time and cost before the press:** the proposal shows what finished runs on this Hub took and cost. Where there is no figure it says "not measured".
+- **One thing to do when something is missing:** Start here names the first thing that holds Loki back on the computer that serves the Hub, says how many more follow, and has a Check again button.
+
+### Changed: please read
+- **Start here is one road:** it is the first thing a new Hub shows, the step you are at is open and the others are one line each. The box that starts work stands in its own step, after the check of your computer. When nothing is proposed, it says why and keeps the Start button.
+- **A first `loki doctor` ends with one next step** and says what is missing once. On a computer where everything is ready it sends you to the Hub.
+- **A refused start on a first run names the first thing to fix** and how many more there are. Later runs, CI and `loki start --dry-run` list everything.
+- **Installing and the welcome screen point to `loki doctor`.** The install line shows in a terminal when the installer lets it through.
+- **"What to do now" agrees with the buttons:** where a run cannot be started again from this Hub, a sentence that said "start it again" says what can be done instead, and the start button is off with its reason.
+- **A run with a change and no pull request says what to press** where there is something to press.
+- **Stop everything holds every Start press in the Hub,** including with the queue off. A halted queue refuses them too.
+
+### Fixed
+- One stored assessment that cannot be read no longer fails the whole backlog page.
+- `loki doctor` on a computer without git keeps its step about git.
+
+### Removed or replaced
+- The choice of two commands at the end of a first `loki doctor`.
+- The list of every failing check on Start here.
+- `loki tour`, `loki quickstart`, `loki start ./prd.md` and the docs link on the terminal welcome. The commands still work.
+- The start box above Start here on a new Hub. It is in the second step now.
+- The runner line on Start here now shows only after all six steps are done.
+
+## v13.63.0 - One result for one run, on the list and on its receipt
+
+### New
+- **One reading of a run's result:** the run list, the work page, the run page, Needs you, the receipt check, the receipt card, the counts for leaders and the Hub API now take a run's word from one place.
+- **A lowered result says why:** the receipt card and the verify button say in one sentence that a run sealed VERIFIED reads NOT PROVEN under today's rule, then why, then what to do. The receipt and the run's log stay as they were sealed. For a change that is merged already, it says to start new work instead of fixing the pull request.
+- **The Hub API carries the reason:** run, work, change, job, program part and wide change answers add `lowered` when a run reads lower.
+- **Counts say what moved:** when earlier runs read lower, the leaders page says from which day the rule holds and how many there are. `loki stats` gives the count, without a day. The sentence on the leaders page covers the runs you can see in the chosen period and does not follow the team or repository filters.
+- **One more kind of wrong change is held:** an edit to a function beside the one the task asks for is held unless a passing check names that function, or names a function in another file that uses it.
+
+### Changed: please read
+- When a receipt check or a receipt card on the Hub finds that a run's latest sealed receipt reads lower than the list says, the list is lowered to match and the act is written to the audit log. This needs a receipt that is whole, and it never raises a word.
+- A right change that also tidies such a function is now held until a check names it or the edit is taken out.
+- The accuracy ledger keeps the word a run was sealed with and puts `lowered` beside it. Runs lowered before this version show VERIFIED there again, so ledger numbers can change. A run whose record is damaged stays NOT_PROVEN.
+- MCP: `cp_runs_compare` returns `effective_verdict` and `lowered`, and no raw `verdict`.
+- MCP: `loki_seal_diff` and `loki_v10_verify` give `verdict` by today's rule, with `sealed_as` and `why` beside it. In `loki_v10_verify` all three are null when the receipt does not check out.
+- `loki proof`, the review queue and the program parts in `loki status` say so when a receipt was sealed VERIFIED and reads lower today.
+
+### Removed or replaced
+- The separate readers of a run's result in the counts, the metrics, the cost ledger, lines, programs and wide changes. They use the one reader now.
+- The raw stored word in the MCP run comparison.
+- The rule that let an edited function pass because another file might call it.
+
+### Not in this version
+- Job rows, program parts, wide changes, change rows and work rows do not yet show the reason as text on the page.
+- The MCP answer for a single run and the Hub's own run comparison still include the raw word beside today's word, and `loki_v10_status` reports the word the run ended with.
+- A text Loki already wrote on a pull request is not changed. The next text `loki proof` renders for it carries the new line.
+- A task line that holds two parts in one sentence is still split only by a reading.
+
 ## v13.62.0 - The book costs less and keeps itself right
 
 ### New
