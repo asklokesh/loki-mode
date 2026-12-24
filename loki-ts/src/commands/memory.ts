@@ -314,7 +314,7 @@ function headApprovals(): () => Set<string> {
   return () => (ids ??= approvedOnBase(process.cwd(), null));
 }
 const PROPOSED_NOTE = "later runs read a proposed lesson only once it is approved: see loki lessons";
-const LESSONS_USAGE = "Usage: loki lessons [--json]          list the lessons, where each stands and its proposed guidance edit\n       loki lessons approve <id>     approve one so later runs read it (local to this checkout)\n       loki lessons apply <id>       write its proposed AGENTS.md line or .loki-checklist.json item for you to commit\n(also: loki memory lessons ...)";
+const LESSONS_USAGE = "Usage: loki lessons [--json]          list the lessons, where each stands and its proposed guidance edit\n       loki lessons approve <id>     approve one so every later run here is told it (on this machine)\n       loki lessons apply <id>       write its proposed AGENTS.md line or .loki-checklist.json item for you to commit\n(also: loki memory lessons ...)";
 
 // "Did you mean" line for a mistyped flag, or empty when no allowed flag is close.
 function flagHint(bad: string, allowed: readonly string[]): string {

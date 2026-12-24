@@ -24,7 +24,7 @@ import { readReceiptsAgain, syncWork } from "./work_index.ts";
 import { backfill } from "../shipper/backfill.ts";
 import { applyRetention, removeRun } from "../db/prune.ts";
 import { START_WATCH_MS, type runCheck, type spawnStart } from "./spawn.ts";
-import { reconcileDeadRuns } from "./reconcile.ts";
+import { goOnCut, reconcileDeadRuns } from "./reconcile.ts";
 import { followLocal } from "./follow.ts";
 import { accuracyState, accuracyTick, defaultGh, runFolderOf, syncLocalRepos, type AccuracyPass, type GhRunner } from "./repos.ts";
 import { estateTick } from "./routes/estate.ts";
@@ -52,7 +52,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   }
   if (!far) { cleanupLeakedFixtures(sqlite); recomputeLegacy(db); }
   if (!far) try { syncChanges(db, fillRun); } catch (err) { background("rebuilding the change list", err); } // A1: never blocks the server
-  if (!far) try { reconcileDeadRuns(db); } catch (err) { background("reconciling dead runs at start", err); } // review M1: the server always starts
+  if (!far) try { reconcileDeadRuns(db, { cut: (r) => { void goOnCut(db, r).catch((err) => background("going on after a restart", err)); } }); } catch (err) { background("reconciling dead runs at start", err); } // review M1: the server always starts
   if (!far) try { syncWork(db); } catch (err) { background("filling the work index at start", err); } // a store of an older version is filled here, not on the first page a person opens
   // D3 accuracy ledger (LOKI_CP_ACCURACY=1, serve.ts): one bounded GitHub refresh pass on the same 60 s timer, on a loopback-bound server only (gh
   // runs on this machine, as /v1/pr-state does). Off: no pass, no gh call, nothing written to pr_outcomes.
@@ -85,7 +85,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     try { receipts(); } catch (err) { background("reading stored receipts", err); }
     follow();
     try { damagedRuns(sqlite); } catch (err) { background("looking for damaged records", err); }
-    try { reconcileDeadRuns(db); } catch (err) { background("reconciling dead runs", err); }
+    try { reconcileDeadRuns(db, { cut: (r) => { void goOnCut(db, r).catch((err) => background("going on after a restart", err)); } }); } catch (err) { background("reconciling dead runs", err); }
     void accTick().catch((err: unknown) => background("reading pull request outcomes", err));
     void settleHere(sqlite).catch((err: unknown) => background("closing work started here", err));
     try { holesTick(sqlite); } catch (err) { background("checking known holes", err); }

@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { tookField, tookText } from "../runner/repo_profile.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { maskOutbound, redactSecrets, stripInvisible } from "../util/redact.ts"; // check commands, and a setup run's output in the brief (maskOutbound); see extractSetup for why a setup is refused, not redacted
@@ -21,7 +22,7 @@ import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { storeDir } from "../util/repo_record.ts";
 
 export type CardKind = "setup" | "quirk" | "env" | "command" | "patch";
-export interface CardFact { kind: CardKind; key: string; text: string; sha: string; lock: string; commit_time: number; run: string }
+export interface CardFact { kind: CardKind; key: string; text: string; sha: string; lock: string; commit_time: number; run: string; /** seconds a command took on `sha` in Loki's own run; kept on this machine only */ took_s?: number }
 export interface RepoCard { v: 1; repo: string; facts: CardFact[] }
 export const CARD_FILE = ".github/loki-repo-card.md", CARD_MIRROR = ".loki/memory/repo-card.md", SETUP_FILE = "loki-setup.sh";
 export const SETUP_FIX_FILE = "loki-setup-fix.patch";
@@ -66,11 +67,13 @@ function writeLocalCard(repoDir: string, card: RepoCard): void {
   writeFileSync(tmp, JSON.stringify(card, null, 2) + "\n", { mode: 0o600 }); renameSync(tmp, p);
 }
 
+/** A fact without the time its command took: that time is this machine's, so it is neither written to the shared file nor believed from one. */
+const untimed = ({ took_s: _own, ...f }: CardFact): CardFact => f;
 /** The card as a page a person can read; the last line carries the same facts for Loki to read back (the setup is taken from its code block). */
 export function renderCardFile(card: RepoCard): string {
   const fs = sortFacts(card.facts.filter(shared)), by = (k: CardKind): CardFact[] => fs.filter((f) => f.kind === k), on = (f: CardFact): string => `verified on a change based on ${f.sha.slice(0, 12)}, lockfiles ${f.lock.slice(0, 12) || "none"}`;
   const setup = by("setup")[0];
-  const data = JSON.stringify({ v: 1, repo: card.repo, facts: fs.map((f) => (f.kind === "setup" ? { ...f, text: "(the bash block above)" } : f)) }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+  const data = JSON.stringify({ v: 1, repo: card.repo, facts: fs.map(untimed).map((f) => (f.kind === "setup" ? { ...f, text: "(the bash block above)" } : f)) }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
   return [
     "# Repo card", "",
     `What Loki has verified about this repository (${card.repo}) by running it. Written by \`loki knowledge export\`; edit by re-running it, not by hand.`,
@@ -88,7 +91,7 @@ export function parseCardFile(text: string): RepoCard | null {
     const m = /<!-- loki-repo-card (\{.*\}) -->/.exec(text); if (!m) return null;
     const card = asCard(JSON.parse(m[1]!)); if (!card) return null;
     const code = /```bash\n([\s\S]*?)\n```/.exec(text)?.[1] ?? "";
-    card.facts = card.facts.filter(shared).flatMap((f) => (f.kind !== "setup" ? [{ ...f, text: f.text.slice(0, 400) }] : code && setupRefusal(code) === null ? [{ ...f, text: code }] : [])); // a committed setup passes the same test as a captured one, or is not read
+    card.facts = card.facts.filter(shared).map(untimed).flatMap((f) => (f.kind !== "setup" ? [{ ...f, text: f.text.slice(0, 400) }] : code && setupRefusal(code) === null ? [{ ...f, text: code }] : [])); // a committed setup passes the same test as a captured one, or is not read
     return card;
   } catch { return null; }
 }
@@ -179,7 +182,7 @@ export function updateRepoCard(a: { repoDir: string; runId: string; baseSha?: st
       facts = facts.filter((f) => f.kind === "command"); setup = "dropped"; why = "a proof script that carried it exited non-zero before any check ran";
     }
     const pass = a.checks.filter((c) => c.result === "pass" && c.cmd && c.cmd.length <= 400).slice(0, 8), notRun = new Set(a.checks.filter((c) => c.result === "not_run").map((c) => c.name));
-    if (pass.length || notRun.size) facts = [...facts.filter((f) => f.kind !== "command" || (!notRun.has(f.key) && !pass.some((c) => c.name === f.key))), ...pass.map((c): CardFact => ({ kind: "command", key: c.name.slice(0, 120), text: redactSecrets(c.cmd), ...stamp }))];
+    if (pass.length || notRun.size) facts = [...facts.filter((f) => f.kind !== "command" || (!notRun.has(f.key) && !pass.some((c) => c.name === f.key))), ...pass.map((c): CardFact => ({ kind: "command", key: c.name.slice(0, 120), text: redactSecrets(c.cmd), ...tookField(a.repoDir, sha, c.cmd), ...stamp }))];
     const cmds = facts.filter((f) => f.kind === "command"); if (cmds.length > 8) facts = [...facts.filter((f) => f.kind !== "command"), ...cmds.sort((x, y) => y.commit_time - x.commit_time).slice(0, 8)];
     const card: RepoCard = { v: 1, repo: repoName(a.repoDir), facts: sortFacts(facts) }, dir = cardDir(a.repoDir);
     if (!card.facts.length && !old) return { wrote: false, facts: 0, setup, ...(why ? { why } : {}), dir };
@@ -264,7 +267,7 @@ export function repoCardBrief(repoDir: string, scratchDir: string | null, env: N
       ...checked,
       ...(by("quirk").length ? [`Known quirks:\n${by("quirk").map((f) => `- ${f.text}${tag(f)}`).join("\n")}`] : []),
       ...by("env").map((f) => `Environment: ${f.text}${tag(f)}`),
-      ...(by("command").length ? [`Check commands that passed in Loki's own verify:\n${by("command").map((f) => `- ${f.key}: ${f.text}${tag(f)}`).join("\n")}`] : []),
+      ...(by("command").length ? [`Check commands that passed in Loki's own verify:\n${by("command").map((f) => `- ${f.key}: ${f.text}${tookText(f.took_s)}${tag(f)}`).join("\n")}`] : []),
     ].join("\n");
     return { text, record: { facts: card.facts.length, stale: card.facts.filter(stale).length, bytes: Buffer.byteLength(text), setup_file: setupFile, ...sources, ...(checked.length && check ? { check: check.result } : {}) } };
   } catch { return null; }

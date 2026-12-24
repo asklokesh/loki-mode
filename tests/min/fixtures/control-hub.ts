@@ -2090,6 +2090,12 @@ await leg("ask on a database server: another Hub's running answer is left alone,
   eq([store.getMessage(t.db, assistantId).status, store.activeCount(t.db)], ["interrupted", 0], "its place is free");
   t.close();
 });
+// set the state of after_restart to on for a fresh store, or drop it from the group "starts" in switches.ts: red
+await leg("going on after a restart is listed by its name under How work starts, says what it spends and is off", async () => {
+  const t = mk(), w = (await call(t, "/v1/switches")).json.switches.find((x: any) => x.name === "after_restart");
+  eq([w?.on, w?.group, w?.spends], [false, "starts", "It spends what the rest of the run takes, with no press."], JSON.stringify(w));
+  t.close();
+});
 await leg("set-up: a yes to another list is refused, only what was off is turned on, and the way back leaves what changed since", async () => {
   const t = mk(), org = ten.ownerOrg(t.db) ?? "", sql = t.db.$client;
   onSwitch(t, "footprint");

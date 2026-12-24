@@ -193,7 +193,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   }),
   cmd("lessons", "HIDE", "bun", "Review lessons learned from merged PRs: list them, approve one so later runs read it, or write its proposed guidance edit", "R3 approved learning; the same subtree as loki memory lessons", {
     flags: [json], subcommands: [
-      sub("approve", "Approve one lesson so later runs read it (local to this checkout)", { positionals: [{ name: "id", type: "string" }] }),
+      sub("approve", "Approve one lesson so every later run in this repository is told it (on this machine)", { positionals: [{ name: "id", type: "string" }] }),
       sub("apply", "Write the lesson's proposed AGENTS.md line or .loki-checklist.json item into the working tree for you to commit", { positionals: [{ name: "id", type: "string" }] }),
     ], example: "loki lessons approve prl-0123456789ab",
   }),
@@ -546,6 +546,11 @@ const ENTRY_STUB = codeOnly("Unproven with a real workspace. Shown by control-ui
 const hub = (part: string, state: FeatureState, behind: string, evidence: Evidence): FeatureSpec => ({ part, surface: "hub", state, behind, evidence });
 const feat = (part: string, behind: string, evidence: Evidence, state: FeatureState = "live"): FeatureSpec => ({ part, surface: "feature", state, behind, evidence });
 export const FEATURES: readonly FeatureSpec[] = [
+  feat("A note a person agreed to is kept for the repository and said once to every session of a later run", "loki lessons approve; Yes, later runs may read it, in the Hub", codeOnly("unproven: stub legs only, not run yet; no real run has been told a note")),
+  feat("Work a restart of the computer cut off goes on by itself", "the switch Go on after a restart, off until a person turns it on", codeOnly("unproven: stub legs only, not run yet; no computer was restarted")),
+  feat("A run with no time or dollar cap waits while its model provider cannot be reached, then goes on in the same session", "on for the claude provider; a capped run ends as before", codeOnly("unproven: stub legs with a counting clock only, not run yet; no real connection was lost")),
+  feat("The Hub says why a run waits for its provider and when it goes on", "Work, the run's own page, Montrics and Runners in the Hub", codeOnly("unproven: stub legs only, not run yet; no real run has waited under it")),
+  feat("A session is told how long each known command took in Loki's own run on the same commit", "the repository commands and the repo card in the brief", codeOnly("unproven: stub legs only, not run yet; no real session has read a time")),
   feat("A change carried from pull request to live under journeys a person confirmed", "loki journeys; loki deliver on --by NAME", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
   feat("A change across repositories deployed in its order and rolled back in reverse", "loki deploy program <id> --target T --environment E; --rollback", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
   feat("Time to change a line of the plan before the build, without a terminal", "LOKI_PLAN_WAIT; GET and POST /v1/programs/:id/plan; loki answer --text", codeOnly("stand-ins only; no real account, cluster or chat workspace")),
