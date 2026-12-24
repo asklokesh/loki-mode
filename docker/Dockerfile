@@ -140,7 +140,6 @@ COPY --chown=loki:loki agents/ ./agents/
 COPY --chown=loki:loki assets/ ./assets/
 COPY --chown=loki:loki tools/ ./tools/
 COPY --chown=loki:loki events/ ./events/
-COPY --chown=loki:loki dashboard/ ./dashboard/
 COPY --chown=loki:loki magic/ ./magic/
 COPY --chown=loki:loki templates/ ./templates/
 COPY --chown=loki:loki integrations/ ./integrations/

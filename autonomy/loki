@@ -1510,9 +1510,9 @@ except (json.JSONDecodeError, OSError): pass
             LOKI_REG_TARGET="$(pwd)" LOKI_REG_SKILL="${SKILL_DIR:-$PROJECT_DIR}" \
             _loki_py - <<'PYSTOP' >/dev/null 2>&1 || true
 import os, sys
-sys.path.insert(0, os.environ.get("LOKI_REG_SKILL", "."))
+sys.path.insert(0, os.path.join(os.environ.get("LOKI_REG_SKILL", "."), "autonomy", "lib"))
 try:
-    from dashboard import registry
+    import project_registry as registry
     registry.mark_project_stopped(os.path.abspath(os.environ["LOKI_REG_TARGET"]))
 except Exception:
     pass
@@ -1538,9 +1538,9 @@ PYSTOP
             _dash_decision=$(LOKI_REG_SKILL="${SKILL_DIR:-$PROJECT_DIR}" \
                 _loki_py - <<'PYDASH' 2>/dev/null || true
 import os, sys
-sys.path.insert(0, os.environ.get("LOKI_REG_SKILL", "."))
+sys.path.insert(0, os.path.join(os.environ.get("LOKI_REG_SKILL", "."), "autonomy", "lib"))
 try:
-    from dashboard import registry
+    import project_registry as registry
     alive = 0
     for p in registry.list_projects(include_inactive=True):
         pid = p.get("pid")
@@ -10790,7 +10790,7 @@ else:
                 exit 1
             fi
 
-            # Route the read-modify-write through dashboard/registry.py so the
+            # Route the read-modify-write through autonomy/lib/project_registry.py so the
             # mutation is serialized under its fcntl lock and written atomically
             # (tempfile + os.replace), matching the v7.45.1 hardening that
             # register_project and mark_project_stopped already use. The
@@ -10812,9 +10812,9 @@ path = os.environ['_PROJ_PATH']
 name = os.environ['_PROJ_NAME'] or os.path.basename(path)
 alias = os.environ['_PROJ_ALIAS'] or None
 
-sys.path.insert(0, os.environ.get('_REGISTRY_SKILL', '.'))
+sys.path.insert(0, os.path.join(os.environ.get('_REGISTRY_SKILL', '.'), 'autonomy', 'lib'))
 try:
-    from dashboard import registry
+    import project_registry as registry
 except Exception:
     registry = None
 
@@ -10897,9 +10897,9 @@ import tempfile
 registry_file = os.environ['_REGISTRY_FILE']
 identifier = os.environ['_IDENTIFIER']
 
-sys.path.insert(0, os.environ.get('_REGISTRY_SKILL', '.'))
+sys.path.insert(0, os.path.join(os.environ.get('_REGISTRY_SKILL', '.'), 'autonomy', 'lib'))
 try:
-    from dashboard import registry
+    import project_registry as registry
 except Exception:
     registry = None
 
@@ -11029,9 +11029,9 @@ from datetime import datetime, timezone
 
 registry_file = os.environ['_REGISTRY_FILE']
 
-sys.path.insert(0, os.environ.get('_REGISTRY_SKILL', '.'))
+sys.path.insert(0, os.path.join(os.environ.get('_REGISTRY_SKILL', '.'), 'autonomy', 'lib'))
 try:
-    from dashboard import registry
+    import project_registry as registry
 except Exception:
     registry = None
 
@@ -14518,9 +14518,9 @@ _loki_docker_register_host() {
     LOKI_REG_TARGET="$(pwd)" LOKI_REG_SKILL="$_skill" LOKI_REG_STATE="$_state" \
     _loki_py - <<'PYDOCKERREG' >/dev/null 2>&1 || true
 import os, sys
-sys.path.insert(0, os.environ.get("LOKI_REG_SKILL", "."))
+sys.path.insert(0, os.path.join(os.environ.get("LOKI_REG_SKILL", "."), "autonomy", "lib"))
 try:
-    from dashboard import registry
+    import project_registry as registry
     target = os.path.abspath(os.environ["LOKI_REG_TARGET"])
     state = os.environ.get("LOKI_REG_STATE", "running")
     if state == "stopped":

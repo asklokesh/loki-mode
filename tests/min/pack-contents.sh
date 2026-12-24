@@ -84,11 +84,11 @@ elif webapp_tracked:
 res("Purple Lab is removed: no web-app/ folder and no web-app entry in package.json files",
     not os.path.exists("web-app") and not webapp_files and not webapp_packed, webapp_detail)
 
-# The classic Python dashboard server was removed (#677): the tarball keeps dashboard/ library modules only.
+# The classic Python dashboard server was removed (#677): the tarball has no dashboard/ folder.
 classic = [e for e in entries if e in ("dashboard/server.py", "dashboard/requirements.txt", "dashboard/Dockerfile", "dashboard/auth.py") or e.startswith("collab/")]
 classic_listed = [f for f in pkg["files"] if f in ("dashboard/requirements.txt",) or f.startswith("collab")]
 res("the classic dashboard server is removed: no dashboard/server.py, requirements.txt, auth.py or collab/ packed or listed",
-    not classic and not classic_listed and not os.path.exists("dashboard/server.py") and "dashboard/registry.py" in entries,
+    not classic and not classic_listed and not os.path.exists("dashboard/server.py") and "autonomy/lib/project_registry.py" in entries and "autonomy/lib/audit_verify.py" in entries,
     " ".join(classic + classic_listed))
 
 # The slimming release: memory/ and learning/ ship in no channel, and dead modules are gone.
@@ -102,7 +102,8 @@ GONE = ["dashboard/failure_extractor.py", "dashboard/prompt_optimizer.py", "tool
         "dashboard/migration_engine.py", "magic/core/prd_scanner.py", "tools/tool-index.py", "tools/regen-state-machine-refs.py",
         "scripts/dogfood-stats.sh", "tools/cost-attribute.py", "tools/run-replay.py",
         "tools/index-codebase.py", "tools/token-guard.py", "tools/estimate-run.py", "tools/model-advisor.py", "tools/calibration-audit.py", "tools/preflight.sh",
-        "dashboard/api_releases.py", "dashboard/rigour_integration.py"]
+        "dashboard/api_releases.py", "dashboard/rigour_integration.py",
+        "dashboard/__init__.py", "dashboard/registry.py", "dashboard/audit.py", "tools/outcome-router.py"]
 gone_packed = [e for e in entries if e.startswith(("memory/", "learning/")) or e in GONE]
 gone_listed = [f for f in pkg["files"] if f.startswith(("memory", "learning", "state", "completions")) or f in GONE]
 res("memory/, learning/ and the removed modules are not packed or listed (%d files packed)" % len(entries),
