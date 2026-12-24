@@ -5,6 +5,37 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.75.0 - Loki looks at the running product
+
+### New
+- **Loki drives a browser itself.** Pictures of a changed page no longer need a browser test tool in your repository. Loki uses a browser already on the computer that is built on the Chromium engine; you can name one with `LOKI_BROWSER`. When there is none, it says so, names the two ways to get one, and takes no picture. Your repository gets no new dependency and no new file.
+- **The proof checker looks before it checks.** In `loki app-proof run`, a line about what a person sees or clicks is now checked by a session that opened the running change, read the page as text (roles, names, values), and pressed, typed and scrolled one step at a time.
+- **The steps are kept as a script.** What the checker did becomes a script Loki runs again by itself on the change, and, when that passes, on a stand in with the line's routes cut out. A picture never counts and a model's sentence never counts. A line the look could not finish, or whose expected thing was not there when the look asked for it, is never counted as shown.
+- **The version before the change is checked too.** When the receipt names the commit the change started from, `loki app-proof run` also starts that version and runs each passing script on it, so you can see whether the line already held. No label reads this.
+- **You see it.** The Hub's See it part shows each checked line with its steps, its pictures and what happened before the change, for runs kept on the Hub's own computer. The pull request's Before / After part lists what Loki did to take its pictures.
+- **What it cost is shown.** After a look, Loki prints what the model calls of the proof cost, or "not measured".
+
+### Changed: please read
+- A browser line on a computer with no browser now reads "not runnable" with the reason. With `LOKI_VISUAL_GATE=1`, a run that needs a picture and finds no browser fails verification.
+- `loki app-proof run` takes longer when it also starts the version before the change. That start is refused when the version's tracked environment files point at a database on a named host.
+- A look makes one model call for each step, with no limit on the number of steps. The first Ctrl-C ends the look and what was proved is still written.
+- The routes a browser line depends on are now the ones the page asked for, not the ones a model listed.
+- After a deploy, a browser line that cannot run because the computer has no working browser is recorded as not run, never as passed.
+- The browser cannot reach other hosts, gets none of your keys from the environment and cannot save downloads. Text on a page is given to the model as data, not as instructions.
+
+### Removed or replaced
+- The skip "playwright not resolvable in the repo" and the advice to add a browser test tool to your repository.
+- Browser scripts written without a look at the page.
+- The checker's own list of routes for a browser line.
+
+### Not in this version
+- The picture is not sent to a model; the model works from the page as text.
+- The look is started with `loki app-proof run`; there is no start for it in the Hub yet.
+- The steps of a look are not written back onto the pull request.
+- Lines proved on a runner do not appear in the Hub.
+- Video still uses the repository's own tool where it has one.
+- Only browsers built on the Chromium engine are used.
+
 ## v13.74.1 - Loki keeps its own order: loops end, a live build is told as live, a stop is a stop
 
 This release repairs faults where Loki's own states did not match what had happened. Nothing new to turn on and no new limit. Your data stays as it is.
