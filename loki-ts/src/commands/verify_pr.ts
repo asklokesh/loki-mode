@@ -34,6 +34,7 @@ import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { proofOnPrOn, publishProof } from "../util/receipt_surface.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
+import { flakeAdd, flakeLine, type FlakeRow, flakeSeen, jestOtherOrder } from "./verify_pr_history.ts";
 import { serviceNotes, type ServiceSpec, servicesOf, type Started, startServices, stopServices, systemPackagesOf } from "./verify_pr_services.ts";
 import { attestedWorkflow, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest, type OpenOnPr, trustedKeysFrom } from "../util/receipt_record.ts"; import { pubFor } from "../util/receipt_signer.ts";
 
@@ -230,6 +231,8 @@ export interface VerifyPrDeps {
   services?: { start: (specs: readonly ServiceSpec[]) => Started; stop: (s: Pick<Started, "network" | "ids">) => void };
   /** --label-version 2 (#939): the base commit's own tests are measured as proof too, and the reading is put beside the result. Absent: nothing more runs. */
   labelV2?: true;
+  /** #938: the folder whose .loki keeps which tests of a repository changed result on the same code. Absent: nothing is kept or read. */
+  flakesIn?: string;
   outDir: string;
   env: NodeJS.ProcessEnv;
   out: (s: string) => void;
@@ -1532,7 +1535,10 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
       const g = groups.find((x) => x.cmd === cmd);
       if (!g) return { why: "the order of the issue's check cannot be changed" };
       if (g.files.length < 2) return { why: "the tests are in one file" };
-      if (g.runner === "jest") return { why: "Jest picks the order of the test files" };
+      if (g.runner === "jest") {
+        const c = jestOtherOrder(g.cmd, [...g.files].reverse());
+        return c ? { cmd: c } : { why: "the Jest call is not one Loki can reorder" };
+      }
       const like = (x: OwnTestGroup): boolean => x.dir === g.dir && x.runner === g.runner;
       let o = mixed.find(like);
       if (!o || o.files.join("\0") === g.files.join("\0")) o = back.find(like);
@@ -1544,6 +1550,9 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     const ran: string[] = [];
     let unsteady = 0, moved = 0, mixedRuns = 0;
     const unread = new Set<string>();
+    const rows: FlakeRow[] = [];
+    const asked: string[] = [];
+    const row = (test: string, kind: FlakeRow["kind"]): FlakeRow => ({ test, base: meta.baseSha, head: meta.headSha, kind, pr: ref.number, at: new Date().toISOString() });
     for (const cmd of cmds) {
       const rc = reportedCheck(cmd);
       if ("reason" in rc) continue;
@@ -1557,6 +1566,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
       const again = Array.from({ length: BASE_ROUTE_RUNS - 1 }, () => ({ there: failsThere(), here: passesHere() }));
       const steady = turned.filter((id) => again.every((r) => r.there.get(id) === first.get(id) && r.here.has(id)));
       unsteady += turned.length - steady.length;
+      asked.push(...turned);
+      rows.push(...turned.filter((id) => !steady.includes(id)).map((id) => row(id, "run")));
       if (steady.length === 0) continue;
       const other = otherOrder(cmd), oc = "cmd" in other ? reportedCheck(other.cmd) : null;
       if (!oc || "reason" in oc) {
@@ -1565,16 +1576,25 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
         continue;
       }
       const there = failsThere(oc), here = passesHere(oc);
+      if (groups.find((x) => x.cmd === cmd)?.runner === "jest" && there.size === 0 && here.size === 0) {
+        unread.add("Jest did not start with Loki's order file");
+        shown.push(...steady);
+        continue;
+      }
       const held = steady.filter((id) => there.get(id) === first.get(id) && here.has(id));
       moved += steady.length - held.length;
+      rows.push(...steady.filter((id) => !held.includes(id)).map((id) => row(id, "order")));
       mixedRuns++;
       shown.push(...held);
     }
     if (mixedRuns > 0 && unread.size === 0) order = "measured";
+    const before = deps.flakesIn ? flakeLine(flakeSeen(deps.flakesIn, ref.repo, asked)) : null; // read before today's rows are added
+    if (deps.flakesIn) flakeAdd(deps.flakesIn, ref.repo, rows);
     const flaky = [
       ...(unsteady > 0 ? [`${unsteady} test(s) gave another result or another message in one of ${BASE_ROUTE_RUNS} runs and do not count`] : []),
       ...(moved > 0 ? [`${moved} test(s) changed result when the order changed and do not count`] : []),
       ...[...unread].map((w) => `order not measured: ${w}`),
+      ...(before ? [before] : []),
     ];
     if (shown.length === 0) return read(least, [], [...flaky, "no test of the base commit fails there and passes on the pull request"]);
     const suites = (v1.verdict === "NOT PROVEN" || v1.suiteUnjudged ? runSuites(prep) : null) ?? mergeCheck(prep, ran, reverted);
@@ -2131,7 +2151,7 @@ function realDeps(ref: PrRef, o: { outDir: string; env: NodeJS.ProcessEnv; out: 
   const { outDir, env, out, err } = o;
   const base: Omit<VerifyPrDeps, "image" | "install"> = {
     prMeta: (r) => defaultPrMeta(r, env), current: (r) => defaultCurrent(r, env), findings: (r, a) => defaultFindings(r, a, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
-    sandbox: (d, c, op) => defaultSandbox(d, c, env, op), services: { start: (s) => startServices(s, env), stop: (s) => stopServices(s, env) }, packageSuites: defaultPackageSuites, outDir, env, out, err,
+    sandbox: (d, c, op) => defaultSandbox(d, c, env, op), services: { start: (s) => startServices(s, env), stop: (s) => stopServices(s, env) }, packageSuites: defaultPackageSuites, outDir, env, out, err, ...(outDir ? { flakesIn: process.cwd() } : {}),
   };
   const deps: VerifyPrDeps = {
     ...base,

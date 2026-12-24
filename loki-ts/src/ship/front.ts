@@ -187,6 +187,10 @@ export async function runFront(args: readonly string[], deps: FrontDeps = produc
   let drc = 0;
   if (f.workspace) {
     const targets = ordered.filter((r) => worktrees[r] && detectType(worktrees[r]!));
+    if (Object.keys(worktrees).length === 0) { // a finished goal removes its working folders (plan/driver.ts)
+      process.stderr.write(`${RED}The goal of workspace ${f.workspace} is done and its working folders are removed, so nothing was deployed from here.${NC} Deploy its change with: loki deploy program <id> --target T --environment E\n`);
+      return 1;
+    }
     if (!targets.length) { process.stderr.write(`${RED}--deploy found no repo of workspace ${f.workspace} with a deployable project; nothing was deployed${NC}\n`); return 1; }
     for (const r of targets) {
       process.stdout.write(`Deploying ${r} from ${worktrees[r]}\n`);

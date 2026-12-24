@@ -107,6 +107,7 @@ export const EVENT_TYPES = [
   "tests.restored", "test.result", "test.scoped_out", "test.skipped_on_base", "fix.round", "already.read", "already.vetoed", "spec.conflict",
   "session.group_reaped",
   "network.allowed", // a host a person allowed in the Hub for this repository, once in a run: host, by, until, grant
+  "package.asked", // a new npm package a container session wanted, and what the goal's grants said: session_id, target, allowed, grant or why
   "escalated", "cap.hit", "cap.sized", "tamper.detected", "receipt.sealed", "pr.opened",
   "proof.rerun", "proof.base", "proof.relevance", "proof.kept", "reading.order", "review.since", "review.moved", "pr.findings", "acceptance.round", "review.early", "review.cost", "review.discarded", "judge", "repo.card", "knowledge.pack", "knowledge.folder", "rungs", "seal.steps", "verify.steps", "deep.started", "deep.completed", "receipt.addendum", "run.completed", "log.sealed", "variant", "route", "route.escalated", "provider.failover", "project_model.fallback", "intent.revised", "steer.discarded", "cancel_requested", "cancel_effective", "loop.repeat", "next.decided" /* fix_in_run.ts NextDecision: what the run does after a check that did not pass, and who decided */, "deps.install", "scaffold.applied", "watchdog.silent", "attempts.selected", "nrd.completed", "s1b.resumed", "env.card", "scratch.cleanup", "prove.started", "prove.ask", "prove.completed", "contract.frozen", "test.weakening", "drift.report", "issue.preflight",
   "policy.decided", "approval.recorded", "deploy.recorded", "change.linked",

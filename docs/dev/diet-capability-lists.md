@@ -272,7 +272,8 @@ The legs for all six: the registry REMOVED rows equal the `bin/loki` table, each
 | --- | --- |
 | `list`, `show`, `infer`, `run`, `status`, the off switch and `loki.yaml` errors | `runWorkspaceCli` (`loki-ts/src/workspace/index.ts`) |
 | Order of repositories | `orderRepos` and `layersOf` (`loki-ts/src/workspace/select.ts`) |
-| Integration command, signed composite, plan file | `runIntegration`, `sealComposite`, `loadPlan` (`loki-ts/src/workspace/run.ts`) |
+| Integration command | `runWorkspaceCheck` (`loki-ts/src/plan/integrate.ts`), one row of the goal's closing check |
+| Signed composite, plan file | the goal's own receipt and plan (`loki-ts/src/plan/`); the workspace ones went with `workspace/run.ts` |
 | Pull request comment | `loki-ts/src/workspace/comment.ts` |
 | `affected <name> <goal>` | No command since 177a6758f: selection runs inside a run (`selectAffected`); ask `loki wide` which repositories a goal touches |
 

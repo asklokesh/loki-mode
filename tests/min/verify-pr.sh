@@ -89,6 +89,11 @@ res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr.
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
 grep -qx 'VPR-DONE' <<< "$res" || { bad "the verify-pr fixture did not finish"; tail -15 <<< "$res" | sed 's/^/    | /'; }
 
+# ---- unsteady tests kept per repository, the second Jest order, the test values of a one-suite repository ----
+res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr-flaky.ts" "$ROOT" "$T/fx-flaky" 2>&1)"; rc=$?
+while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
+[ "$rc" = 0 ] && grep -q '^  PASS: ' <<< "$res" || { bad "the unsteady-test fixture did not finish (exit $rc)"; tail -15 <<< "$res" | sed 's/^/    | /'; }
+
 # ---- practice on past work (loki-ts/src/commands/practice.ts, fake deps: no docker, no gh, no model) ----
 res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/practice.ts" "$ROOT" "$T/fx-practice" 2>&1)"
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
@@ -110,6 +115,13 @@ A=b"*"
 echo a") ok "S1b setup steps and env reach the container" ;; *) bad "S1b setup argv: $(tr '\n' ' ' <<< "$sargv")" ;; esac
 bash "$SB" --repo "$T/repo" --out "$T/out" --cmd true --image img:1 --env PATH=x --print-argv >/dev/null 2>&1; [ $? = 2 ] && ok "S1c --env may not set PATH" || bad "S1c --env PATH was accepted"
 bash "$SB" --repo "$T/repo" --out "$T/out" --deps "$T/deps" --install --setup-step x --cmd true --image img:1 --print-argv >/dev/null 2>&1; [ $? = 2 ] && ok "S1d an install takes no setup step" || bad "S1d --install --setup-step was accepted"
+NET="loki-vpr-net-0123456789abcdef"
+nargv="$(bash "$SB" --repo "$T/repo" --out "$T/out" --cmd true --image img:1 --network "$NET" --print-argv)"
+case "$nargv" in *"--network
+none"*) bad "S1e a named network: the box still has none" ;; *"--network
+$NET"*) ok "S1e the box joins the network verify-pr made" ;; *) bad "S1e network argv: $(tr '\n' ' ' <<< "$nargv")" ;; esac
+bash "$SB" --repo "$T/repo" --out "$T/out" --cmd true --image img:1 --network host --print-argv >/dev/null 2>&1; [ $? = 2 ] && ok "S1e --network host is refused" || bad "S1e --network host was accepted"
+bash "$SB" --repo "$T/repo" --out "$T/out" --deps "$T/deps" --install --network "$NET" --cmd true --image img:1 --print-argv >/dev/null 2>&1; [ $? = 2 ] && ok "S1e an install takes no network name" || bad "S1e --install --network was accepted"
 iargv="$(bash "$SB" --repo "$T/repo" --out "$T/out" --deps "$T/deps" --install --cmd true --image img:1 --print-argv)"
 case "$iargv" in *"--network"*|*"/deps:ro"*) bad "S2 install argv: $(tr '\n' ' ' <<< "$iargv")" ;;
     *"$T/deps:/deps

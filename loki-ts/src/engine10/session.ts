@@ -22,7 +22,7 @@ import { actorOf, accountName } from "../util/run_identity.ts";
 import { outsideRoot, type EgressLine, type SessionEnd, type SessionSeat } from "../util/safe_types.ts";
 import { readSessionId, writeSessionId } from "../runner/session_resume.ts";
 import { agentModelVar, type AdapterEvent, type AdapterSandbox } from "../runner/types.ts";
-import { egressDown, egressLog, egressPlan, egressUp, modelAddress, registryEnv } from "../runner/container_network.ts";
+import { egressDown, egressLog, egressPlan, egressUp, modelAddress, packageAsks, packageGate, registryEnv } from "../runner/container_network.ts";
 import { boxDriverName, boxEndMinutes } from "../runner/box/open.ts"; import { boxPulseFile, boxRowsFile, type BoxSessionPlan } from "../runner/box/session_box.ts";
 import { borrowedTrees, dockerClientEnv, extraLabelArgs, runLabel } from "../runner/container_check.ts";
 import { endpointRefusal } from "../util/company_endpoints.ts";
@@ -290,7 +290,7 @@ export function launchSession(executor: SessionExecutor, cmd: string, args: stri
       const name = `loki-session-${(o.sessionId ?? "s").replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 40)}-${randomUUID().slice(0, 8)}`, provider = o.provider ?? "claude", image = sandboxImage(o.env);
       const modelVar = agentModelVar(provider), access = containerAccess(provider, provider === "claude" ? o.env : { ...process.env, ...(modelVar ? { [modelVar]: o.env[modelVar] } : {}) }); // the person's own settings, for the model this call runs
       if ("why" in access) throw new Error(`container session refused: ${access.why}`);
-      const plan = egressPlan(access, cwd), egress = egressUp(name, plan, image), logins = plan.logins;
+      const plan = egressPlan(access, cwd), egress = egressUp(name, plan, image, process.env, { gate: packageGate(cwd, { ...process.env, ...o.env }) }), logins = plan.logins;
       const model = access.gateway && access.addressIn ? access.addressIn(modelAddress(egress.proxy)) : {};
       let child: ChildProcess;
       try {
@@ -305,6 +305,7 @@ export function launchSession(executor: SessionExecutor, cmd: string, args: stri
         child.on("exit", () => {
           spawnSync("docker", ["rm", "-f", name], { env: run.clientEnv, stdio: "ignore", timeout: 30000 });
           containerRequests.set(child, egressLog(name));
+          for (const a of packageAsks(name)) o.onRow?.({ type: "package.asked", data: { session_id: o.sessionId ?? "", ...a } }); // egressDown drops them
           containerRefused.set(child, egressDown(name));
           rmSync(masks, { recursive: true, force: true });
         });
@@ -320,7 +321,7 @@ export function launchSession(executor: SessionExecutor, cmd: string, args: stri
       const cwd = resolve(o.cwd ?? process.cwd()), provider = o.provider ?? "claude", image = sandboxImage(o.env), name = `loki-session-${(o.sessionId ?? "s").replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 40)}-${randomUUID().slice(0, 8)}`;
       const modelVar = agentModelVar(provider), access = containerAccess(provider, provider === "claude" ? o.env : { ...process.env, ...(modelVar ? { [modelVar]: o.env[modelVar] } : {}) });
       if ("why" in access) throw new Error(`container session refused: ${access.why}`);
-      const plan = egressPlan(access, cwd), egress = egressUp(name, plan, image), logins = plan.logins;
+      const plan = egressPlan(access, cwd), egress = egressUp(name, plan, image, process.env, { gate: packageGate(cwd, { ...process.env, ...o.env }) }), logins = plan.logins;
       const model = access.gateway && access.addressIn ? access.addressIn(modelAddress(egress.proxy)) : {};
       const dir = ownedTempDir("loki-box-plan-", o.env);
       let child: ChildProcess;
@@ -345,6 +346,7 @@ export function launchSession(executor: SessionExecutor, cmd: string, args: stri
         if (names.dropped.length > 0) containerDropped.set(child, names.dropped);
         child.on("exit", () => {
           containerRequests.set(child, egressLog(name));
+          for (const a of packageAsks(name)) o.onRow?.({ type: "package.asked", data: { session_id: o.sessionId ?? "", ...a } }); // egressDown drops them
           containerRefused.set(child, egressDown(name));
           try {
             let open: string | null = null;

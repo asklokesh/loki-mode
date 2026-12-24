@@ -138,7 +138,7 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   const r2 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1) : done(0, junit([{ name: "doubles" }]))));
   expect("T5b base red with no runner report: NOT PROVEN", r2.res.verdict === "NOT PROVEN" && /without a readable runner report/.test(r2.res.reasons.join(" ")), JSON.stringify(r2.res.reasons));
   const r3 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "x" }]))));
-  expect("T5c own tests red on head: NOT PROVEN", r3.res.verdict === "NOT PROVEN" && /fail in Loki's container \(exit 1\).*no network and no services/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res.reasons));
+  expect("T5c own tests red on head: NOT PROVEN", r3.res.verdict === "NOT PROVEN" && /fail in Loki's container \(exit 1\).*no network beyond the services Loki started/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res.reasons));
 }
 // T6: suites. Red on head with every failing test already failing on base: TESTED with a note. A new failure, or no report, is NOT PROVEN.
 {
@@ -615,7 +615,7 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const r2 = run(trees(BASE, { "src/calc.ts": "export function double(x: number) { return x * 2 }\nexport function triple(x: number) { return x * 3 }\n", "tests/calc.test.ts": "new test\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "triples", fail: "TypeError: (0 , __vi_import_0__.triple) is not a function" }])) : done(0, junit([{ name: "triples" }]))));
   expect("F2 tests fail on base only for a name the PR adds: neutral, not failed", r2.res.verdict === "NOT PROVEN" && r2.res.failed === undefined && conc(r2) === "neutral", JSON.stringify(r2.res));
   const r3 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "x" }]))));
-  expect("F3 own tests fail on head: neutral with the container reason, not failed", r3.res.failed === undefined && conc(r3) === "neutral" && /fail in Loki's container \(exit 1\), which has no network and no services, so Loki cannot tell whether the change or the container is the cause/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res));
+  expect("F3 own tests fail on head: neutral with the container reason, not failed", r3.res.failed === undefined && conc(r3) === "neutral" && /fail in Loki's container \(exit 1\), which has no network beyond the services Loki started, so Loki cannot tell whether the change or the container is the cause/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res));
   const was = junit([{ name: "db", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }]);
   const r4 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "now broken", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }])) : done(1, was)) : own(s)));
   expect("F4 a suite test that passed on base fails on head: failed, a failure check, still exit 4", r4.res.verdict === "NOT PROVEN" && r4.res.failed === true && r4.code === 4 && conc(r4) === "failure" && vp.checkRunFor(r4.res).output.title === "Not proven: a test fails on this pull request", JSON.stringify(r4.res));

@@ -73,10 +73,9 @@ export function networkSummary(lines: readonly OutsideLine[]): NetworkSummary {
 export function recordSession(seat: SessionSeat, end: SessionEnd, emit: SeatEmit): void {
   if (!seat.runId) return;
   const base = { run: seat.runId, session: seat.sessionId, agent: seat.agentId };
-  type Cmd = SessionEnd["commands"][number] & { timed?: false };
   const add: Omit<OutsideLine, "v" | "n" | "prev">[] = [
     ...end.requests.map((r) => ({ ...base, ts: r.ts || new Date().toISOString(), kind: "request" as const, source: "proxy" as const, host: hostOnly(r.host), port: r.port, method: r.method.slice(0, 16), allowed: r.allowed, bytes: r.bytes, ...(r.why ? { why: cut(r.why, 120) } : {}) })),
-    ...end.commands.map((c: Cmd) => ({ ...base, ts: new Date().toISOString(), kind: "command" as const, source: "session" as const, tool: c.tool.slice(0, 40), what: cut(c.what, 200), ...(c.timed === false ? {} : { seconds: c.elapsed_s }) })),
+    ...end.commands.map((c) => ({ ...base, ts: new Date().toISOString(), kind: "command" as const, source: "session" as const, tool: c.tool.slice(0, 40), what: cut(c.what, 200), ...(c.timed === false ? {} : { seconds: c.elapsed_s }) })),
     ...end.denied.map((d) => ({ ...base, ts: new Date().toISOString(), kind: "denied" as const, source: "guard" as const, what: cut(d.what, 200), why: cut(d.why, 200) })),
   ];
   const at = appendOutside(seat.repoDir, seat.runId, add), sum = networkSummary(add.map((a, i) => ({ v: 1, n: i, prev: "", ...a })));
