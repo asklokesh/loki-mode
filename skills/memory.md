@@ -12,7 +12,7 @@ What Loki remembers about a repository is the folder `.loki-knowledge/` in the c
 ## How to use it
 
 - To leave a note for a later run, write one short Markdown file under `.loki-knowledge/notes/`. Add a line `rests on: <path>` when it is about a file. Loki masks secrets in it and stores it as a note. A change anywhere else in the folder is put back.
-- A person reads, corrects and deletes the files in the Hub, on the Knowledge tab of a repository.
+- A person reads, corrects and deletes the files in the Hub, under "What Loki knows" on a repository.
 - `loki knowledge on` asks for new files to be offered to the repository as a pull request of their own. `LOKI_KNOWLEDGE=off` turns the folder off.
 - `loki memory` (bare summary), `list`, `search <text>`, `lessons`, `brief`, `learn <owner/repo#PR>`, `promote`, `forget`, `show <patterns|mistakes|successes>`, `stats`, `clear`, `export`, `dedupe`: the lessons from reviews and the learnings across projects.
 

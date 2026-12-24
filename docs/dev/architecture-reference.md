@@ -401,7 +401,7 @@ What Loki remembers about a repository is one folder of small Markdown files tha
 - **In the repository only when asked.** loki.yaml on the default branch says `knowledge: {write: true}` (`loki knowledge on` sets it in the working tree for you to commit). After the work pull request is open, `deliverSeparateKnowledge` adds each new file of the folder (checked facts and this run's notes) on `loki/knowledge-<run id>` and opens one pull request. Notes are left out when the run read text from outside the team.
 - **Off.** `LOKI_KNOWLEDGE=off`: nothing is laid in, taken or delivered.
 - **Record.** `knowledge-read.json` in the run folder says whether the folder was on and how many files the implement session found, for `loki runs --compare knowledge`.
-- **Hub.** The Knowledge tab of a repository lists the files, opens, corrects and deletes them (`/v1/knowledge/folder`), only on the computer that runs the Hub.
+- **Hub.** "What Loki knows" on a repository in the Hub lists the files, opens, corrects and deletes them (`/v1/knowledge/folder`), only on the computer that runs the Hub.
 
 ## Why runs fail: `loki improve` (v11.202.0)
 
