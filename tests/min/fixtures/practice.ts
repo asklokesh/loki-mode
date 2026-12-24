@@ -18,7 +18,7 @@ const put = (file: string, text: string) => {
 };
 const MERGE = "c".repeat(40);
 const change = (number: number, files = ["src/a.ts", "tests/a.test.ts"]): Change => ({ number, title: `change ${number}`, mergedAt: `2026-01-0${number}`, mergeSha: MERGE, files, issues: [`o/r#${number}0`] });
-const events = (cost: number) => [{ type: "run.started", run: "x", ts: "2026-01-01T00:00:00Z", data: {} }, { type: "run.completed", run: "x", ts: "2026-01-01T00:01:00Z", data: { cost_usd: cost } }].map((e) => JSON.stringify(e)).join("\n");
+const events = (cost: number) => [{ v: 1, seq: 0, stage: null, type: "run.started", run: "x", ts: "2026-01-01T00:00:00Z", data: {} }, { v: 1, seq: 1, stage: null, type: "run.completed", run: "x", ts: "2026-01-01T00:01:00Z", data: { cost_usd: cost } }].map((e) => JSON.stringify(e)).join("\n");
 
 let n = 0;
 /** A checkout of its own, and deps that record what the build was given. */
