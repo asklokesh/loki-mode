@@ -744,9 +744,9 @@ export function withWritten(ctx: RouteCtx, cards: Need[], canAct: boolean): Need
     }
     if (!fromIssue) return n;
     const said = cache.get(key)?.said;
-    const red = !said && !!checksFor(ctx.db, from?.o, key)?.red.length;
+    const red = said ? null : checksFor(ctx.db, from?.o, key)?.red.find(Boolean) ?? null;
     if (!said && !red) return n;
-    const go: NeedAction = { id: "start_again", label: said ? "Act on the comments" : "Fix the red check", primary: false, method: "POST", path: `${runPath(n.run)}/retry`, body: {}, ask: [], confirm: null, instead: canAct ? null : THIS_MACHINE };
+    const go: NeedAction = { id: "start_again", label: said ? "Act on the comments" : "Fix the red check", primary: false, method: "POST", path: `${runPath(n.run)}/retry`, body: red ? { red_check: red } : {}, ask: [], confirm: null, instead: canAct ? null : THIS_MACHINE };
     return { ...n, ...(said ? { wrote: said } : {}), actions: [go, ...n.actions.filter((x) => x.id !== "start_again")] };
   });
 }
