@@ -9,7 +9,7 @@ import { endedCostUsd, fold, readEvents, runCostUsd } from "../../../../../loki-
 import { repoRuns, runDirsIn, runHome } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { PRICING } from "../../../../../loki-ts/src/runner/budget.ts";
-import { readVerdict } from "../../../../../loki-ts/src/util/label_gate.ts";
+import { outcomeOf } from "../../../../../loki-ts/src/features/receipt_dsse.ts";
 import { quotedBand } from "../../../../../loki-ts/src/runner/router/cost_preview.ts";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
@@ -246,7 +246,7 @@ export function costTimeline(lokiDir: string, o: { runs?: readonly string[]; cur
     runs.push({
       run_id: p.run_id ?? basename(dir), generated_at: sealed, model: typeof p.model === "string" ? p.model : null,
       cost_usd: usd !== null ? r6(usd) : null, cost_partial: isNum(cost.measured_sessions) && isNum(cost.total_sessions) && cost.measured_sessions < cost.total_sessions,
-      final_verdict: typeof p.verdict === "string" ? readVerdict(p).verdict : null,
+      final_verdict: typeof p.verdict === "string" ? outcomeOf(p) : null,
     });
   }
   runs.sort((a, b) => String(b.generated_at ?? "").localeCompare(String(a.generated_at ?? "")));

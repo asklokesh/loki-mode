@@ -51,7 +51,7 @@ import { auditSteps, cliAnswer, repairHeld, startRepair } from "../follow.ts";
 import { personKey } from "../auth.ts";
 import { getLine, lineId, runOfFiring, turnOff, turnOn, upsertLine } from "../../db/lines.ts";
 import { problemsOf, setClosing, type ProblemRow, type ProblemState } from "../../db/problems.ts";
-import { effectiveVerdict } from "../integrity.ts";
+import { readResult } from "../integrity.ts";
 import { closingCheck, readCount } from "../../../../../loki-ts/src/ship/after_deploy.ts";
 import { liveSince } from "../../../../../loki-ts/src/ship/after_ship.ts";
 import { LINES_DIR, readLine, slug, writeLine, type LineSpec } from "../../../../../loki-ts/src/lines/line_file.ts";
@@ -772,7 +772,7 @@ export function mount(ctx: RouteCtx): void {
     const f = p.firing_id ? (sqlite.query("select trace_id, item_id, source_id, run_id, state from line_firings where id = ?").get(p.firing_id) as { trace_id: string | null; item_id: string | null; source_id: string | null; run_id: string | null; state: string } | null) : null;
     const run = f ? runOfFiring(sqlite, f, org) : null;
     const pr = run ? (sqlite.query("select pr_url from runs where source_id = ? and run_id = ?").get(run.source_id, run.run_id) as { pr_url: string | null } | null)?.pr_url ?? null : null;
-    const label = run?.verdict ? effectiveVerdict({ verdict: run.verdict, tampered: run.tampered === 1, attested: run.attested === 1, sig_checked: run.sig_checked === 1 }) : null;
+    const label = run?.verdict ? readResult({ verdict: run.verdict, tampered: run.tampered === 1, attested: run.attested === 1, sig_checked: run.sig_checked === 1 }).word : null;
     const work = run || f ? { source_id: run?.source_id ?? null, run_id: run?.run_id ?? null, pr_url: pr, label } : null;
     const out = (state: ProblemState, say: string, live_at: string | null, before: number | null, after: number | null, checked: string | null): ProblemView => ({ id: p.id, title: p.title, times: p.times, first_at: p.first_at, last_at: p.last_at, state, say, work, live_at, before, after, checked_at: checked });
     if (p.state === "stopped") return out("stopped", p.note ?? "Stopped.", p.live_at, p.count_before, p.count_after, p.checked_at);

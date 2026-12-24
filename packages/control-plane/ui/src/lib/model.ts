@@ -49,7 +49,7 @@ export type Tone = "ok" | "warn" | "bad" | "run" | "idle";
 export const isRunning = (r: Pick<RunRow, "status" | "verdict">): boolean => r.status === "running" || r.verdict === null;
 /** #687: a finished issue run whose pull request is still a draft can be continued: `loki start <issue>` picks up the draft's open holds on its branch. */
 export const canContinue = (r: Pick<RunRow, "status" | "verdict" | "pr_url" | "pr_draft" | "issue_ref">): boolean => !isRunning(r) && !!r.pr_url && r.pr_draft === true && !!(r.issue_ref ?? "").trim();
-/** The label the server decided (server integrity.ts effectiveVerdict); this page never works one out. */
+/** The label the server decided (server integrity.ts readResult); this page never works one out. */
 export const verdictOf = (r: RunRow): string | null => r.effective_verdict ?? null;
 const up = (r: RunRow): string => String(verdictOf(r) ?? "").toUpperCase();
 

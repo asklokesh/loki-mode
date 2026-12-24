@@ -50,7 +50,7 @@ held a change that is right (`wrong_holds`).
 
 | Rule | A case where it is wrong |
 | --- | --- |
-| acceptance line not addressed | The line is done and no check was written for it. |
+| acceptance line not addressed | The line is done and no check was written for it, or the task gave two parts in one sentence and a check covers one. |
 | acceptance line not addressed, when a reader holds the line | The reader names a part nothing in the change does, or a changed line that is different from what was asked, and the line it quotes is not what the person meant. It is held only when at least two readings reject the same line, in either way, and each quote is found in the line and in the change. |
 | only agent-authored tests; no agent-independent proof | The tests are right, and only their author is the same. |
 | named site unchanged without a reason | The task names the place only to explain the fault. |
@@ -69,6 +69,7 @@ held a change that is right (`wrong_holds`).
 | test runner settings changed; runner config; test settings changed | The task asks for the setting. |
 | config in commit | The setting belongs to the feature. |
 | unrelated edit | The file the task does not name is the one the fix has to touch, and no test covers it. |
+| unrelated edit, per function | A helper the fix had to tidy is run only through a caller two steps away, and no check names it. |
 | unrelated edit, when a reader holds it | At least two readings quote a removed line of the same file, one the request did not ask to change and that is not simply indented again, and that removal is what the person wanted. The reader holds only through these two existing kinds and can never give VERIFIED. |
 | protected file changed | The task asks for the edit to the protected file. |
 | intended change to a test | The change to the test is what the task asks for, and no line says so. |

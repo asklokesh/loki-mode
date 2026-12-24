@@ -52,6 +52,7 @@ export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface JudgeParams {
   prompt: string;
+  shared?: string; // a part that is the same for several calls: sent before the prompt as its own block, marked for the prompt cache
   schema: Record<string, unknown>; // JSON Schema (draft-07); Loki's loki-ts/data/*.json
   model: string; // full model id, resolved from the catalog
   effort?: Effort;
@@ -341,7 +342,7 @@ function classifyStop(msg: Anthropic.Message): JudgeOutcome<string> {
 //   refused   -> ONE retry with server-side fallback (eligible models only)
 // Anything else is returned as its named outcome. Never throws.
 /** #741: the one gate of the judges, the consults and every tool-less call: what is sent holds no token. */
-const outbound = <P extends { prompt: string; system?: string }>(p: P): P => ({ ...p, prompt: maskForModel(p.prompt), ...(p.system ? { system: maskForModel(p.system) } : {}) });
+const outbound = <P extends { prompt: string; system?: string; shared?: string }>(p: P): P => ({ ...p, prompt: maskForModel(p.prompt), ...(p.system ? { system: maskForModel(p.system) } : {}), ...(p.shared ? { shared: maskForModel(p.shared) } : {}) });
 /** Why Loki's own Claude calls may not be made in this run (#997), or null. */
 async function claudeRefusal(): Promise<string | null> {
   const { endpointRefusal } = await import("../util/company_endpoints.ts"), { modelEndpoint } = await import("./providers.ts");
@@ -354,13 +355,14 @@ async function runJudge(asked: JudgeParams | TextParams, schema: Record<string, 
   await loadSdk();
   const c = client();
   if (!c) return { kind: "transport" };
-  const { prompt, model, effort, timeoutMs = 120_000, system } = params;
+  const { prompt, shared, model, effort, timeoutMs = 120_000, system } = params;
   // The thinking type is effort-dependent per model: clamp it so the request is never a 400, and record the clamp on the ledger line.
   const { thinking, clamp } = clampThinkingForEffort(model, params.thinking, effort);
   const ledger = params.ledger && clamp ? { ...params.ledger, thinkingClamp: `${clamp.from}->${clamp.to}@${clamp.effort} (max ${clamp.max})` } : params.ledger;
 
-  const pt = ledger ? await measurePromptTokens(c, model, prompt, system) : undefined;
-  const sent = (system ?? "").length + prompt.length;
+  const pt = ledger ? await measurePromptTokens(c, model, shared ? `${shared}\n\n${prompt}` : prompt, system) : undefined;
+  const sent = (system ?? "").length + (shared ?? "").length + prompt.length;
+  const content: Anthropic.MessageParam["content"] = shared ? [{ type: "text", text: shared, cache_control: { type: "ephemeral" } }, { type: "text", text: prompt }] : prompt;
   let max = judgeMaxTokens(effort, params.maxTokens);
   let retriedTruncation = false;
   let usedFallback = false;
@@ -371,7 +373,7 @@ async function runJudge(asked: JudgeParams | TextParams, schema: Record<string, 
       max_tokens: max,
       ...(system ? { system } : {}),
       ...(thinking ? { thinking: thinking as Anthropic.ThinkingConfigParam } : {}),
-      messages: [{ role: "user", content: prompt }],
+      messages: [{ role: "user", content }],
       // LOKI_INFERENCE_GEO is billed at 1.1x (us) only if the request carries it.
       ...(inferenceGeoParam() ? { inference_geo: inferenceGeoParam() } : {}),
       // messages.create with output_config.format = { type: 'json_schema', schema }
@@ -523,6 +525,7 @@ export interface ToolLessParams {
   model: string; // full model id
   system?: string;
   prompt: string;
+  shared?: string; // a part that is the same for several calls: on the API route its own block before the prompt, marked for the prompt cache; on the Agent SDK route it stands before the prompt
   maxTokens: number;
   thinking: "off" | "low";
   timeoutMs?: number;
@@ -595,7 +598,8 @@ async function toolLessViaAgentSdkRetrying(p: ToolLessParams, ledger: ToolLessPa
   }
 }
 async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["ledger"], remaining: number | null, attempt = 1): Promise<ToolLessResult & { failure?: ToolLessFailure }> {
-  const started = Date.now(), sent = (p.system ?? "").length + p.prompt.length; let stderr = "", timedOut = false;
+  const prompt = p.shared ? `${p.shared}\n\n${p.prompt}` : p.prompt;
+  const started = Date.now(), sent = (p.system ?? "").length + prompt.length; let stderr = "", timedOut = false;
   const fail = (e: unknown): ToolLessResult & { failure: ToolLessFailure } => { const failure = toolLessFailure(e, stderr, started, timedOut, attempt); if (ledger) appendChildLedger(ledger.lokiDir, { ...withCharsSent(unmeasuredRecord(ledger.phase, p.model, "sdk-toolless"), sent), outcome: classifyToolLessFailure(failure) === "output_cap" ? "truncated" : "transport", error: failure }); return { outcome: { kind: "transport" }, route: "agent-sdk", usd: null, thinkingTokens: null, failure }; };
   try {
     const q = queryOverride ?? ((await import("@anthropic-ai/claude-agent-sdk")).query as unknown as ToolLessQuery);
@@ -608,7 +612,7 @@ async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["le
     const ac = new AbortController(), timer = setTimeout(() => { timedOut = true; ac.abort(); }, p.timeoutMs ?? 120_000);
     let text = "", result: Record<string, unknown> | null = null;
     try {
-      for await (const m of q({ prompt: p.prompt, options: {
+      for await (const m of q({ prompt, options: {
         model: p.model, cwd: p.cwd ?? tmpdir(), tools: [], maxTurns: 1, settingSources: [], persistSession: false, ...(sdkExe ? { pathToClaudeCodeExecutable: sdkExe } : {}),
         systemPrompt: p.system ?? "", title: "loki-toolless", // a fixed title: the SDK otherwise spends a second Haiku call naming the session
         thinking, ...(effort ? { effort } : {}), env, abortController: ac, stderr: (d: string) => { stderr = (stderr + d).slice(-8000); }, // T201: keep the CLI's stderr tail for the failure record
@@ -713,7 +717,7 @@ export async function toolLessCall(asked: ToolLessParams): Promise<ToolLessResul
   if (client() === null) return toolLessViaAgentSdkRetrying(p, ledger, remaining);
   const { thinking, effort, maxTokens } = toolLessThinking(p.thinking, p.model, p.maxTokens);
   const before = ledger ? sumChildLedger(ledger.lokiDir, process.env["LOKI_E10_RUN_ID"] ?? "").partialUsd : 0;
-  const outcome = await runJudge({ prompt: p.prompt, model: p.model, maxTokens, thinking, ...(effort ? { effort } : {}), ...(p.system ? { system: p.system } : {}), ...(p.timeoutMs ? { timeoutMs: p.timeoutMs } : {}), ...(ledger ? { ledger } : {}) }, null);
+  const outcome = await runJudge({ prompt: p.prompt, ...(p.shared ? { shared: p.shared } : {}), model: p.model, maxTokens, thinking, ...(effort ? { effort } : {}), ...(p.system ? { system: p.system } : {}), ...(p.timeoutMs ? { timeoutMs: p.timeoutMs } : {}), ...(ledger ? { ledger } : {}) }, null);
   const usd = ledger && process.env["LOKI_E10_RUN_ID"] ? sumChildLedger(ledger.lokiDir, process.env["LOKI_E10_RUN_ID"]).partialUsd - before : null;
   return { outcome, route: "api", usd, thinkingTokens: null };
 }

@@ -16,7 +16,7 @@ import { canonicalIssueRef } from "../../../../loki-ts/src/engine10/events.ts";
 import { CHANGE_EVENT_REQUIRED, CHANGE_STREAM_PREFIX, type EventEnvelope, type Obj } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { changes, events, runs } from "../db/schema.ts";
-import { effectiveVerdict, endSealSeq, pubkeysFromEnv, SEAL_TYPES, type KeyResolver } from "./integrity.ts";
+import { endSealSeq, pubkeysFromEnv, readResult, SEAL_TYPES, type KeyResolver, type Lowered } from "./integrity.ts";
 import { tenantOf } from "../db/tenancy.ts";
 import { PERFORMED_SOURCE, signatureHolds, signedBodyHash } from "../../../../loki-ts/src/integrations/delivery.ts";
 
@@ -105,6 +105,17 @@ export interface MemberAgg {
   input: number; output: number; cacheRead: number; cacheCreation: number; firstSeen: string | null; lastSeen: string | null;
   latest: RunRow | undefined; lastDone: RunRow | undefined; requestRef: string | null; prUrl: string | null;
 }
+/** The run a Change takes its word from: the last one that finished. */
+function lastDoneOf(db: Db, changeId: string): RunRow | undefined {
+  return db.select().from(runs).where(and(eq(runs.changeId, changeId), isNotNull(runs.endedAt))).orderBy(desc(runs.endedAt), desc(runs.runId)).limit(1).get();
+}
+const readRow = (r: RunRow) => readResult({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1, reread: r.reread });
+/** Why a Change reads lower than it was sealed: the last finished run's own. The changes table holds no column for it. */
+export function changeLowered(db: Db, changeId: string): Lowered | null {
+  const r = lastDoneOf(db, changeId);
+  return r ? readRow(r).lowered : null;
+}
+
 function memberAgg(db: Db, changeId: string): MemberAgg {
   const m = eq(runs.changeId, changeId);
   const a = db.select({
@@ -117,7 +128,7 @@ function memberAgg(db: Db, changeId: string): MemberAgg {
   }).from(runs).where(m).get()!;
   const byStart = [desc(sql`coalesce(${runs.startedAt}, '')`), desc(runs.runId)];
   const latest = db.select().from(runs).where(m).orderBy(...byStart).limit(1).get();
-  const lastDone = db.select().from(runs).where(and(m, isNotNull(runs.endedAt))).orderBy(desc(runs.endedAt), desc(runs.runId)).limit(1).get();
+  const lastDone = lastDoneOf(db, changeId);
   const requestRef = db.select({ r: runs.issueRef }).from(runs).where(and(m, isNotNull(runs.issueRef))).orderBy(asc(sql`coalesce(${runs.startedAt}, '')`), asc(runs.runId)).limit(1).get()?.r ?? null;
   const prUrl = db.select({ p: runs.prUrl }).from(runs).where(and(m, isNotNull(runs.prUrl))).orderBy(...byStart).limit(1).get()?.p ?? null;
   return { ...a, latest, lastDone, requestRef, prUrl };
@@ -137,8 +148,7 @@ export function foldChange(changeId: string, m: MemberAgg, facts: ChangeFact[]):
     changeId,
     requestRef: m.requestRef ?? str(link("request")?.data.ref),
     repo: m.latest?.originRepo ?? null, status, prUrl,
-    // review S4: the effective verdict, as GET /v1/runs shows it
-    verdict: m.lastDone ? effectiveVerdict({ verdict: m.lastDone.verdict, tampered: m.lastDone.tampered === 1, attested: m.lastDone.attested === 1, sig_checked: m.lastDone.sigChecked === 1 }) : null,
+    verdict: m.lastDone ? readRow(m.lastDone).word : null,
     lastRunId: m.latest?.runId ?? null, lastSourceId: m.latest?.sourceId ?? null,
     runCount: m.n, tampered: Number(m.tampered > 0),
     costUsd: m.n > 0 && m.nullCost === 0 ? m.cost : null, // never a fake sum: one unpriced run makes it unknown

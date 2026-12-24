@@ -594,4 +594,33 @@ for (const g of ["packages/control-plane/ui/src/**/*.{ts,tsx}", "packages/contro
 console.log(bad.join(", ") || (known.size > 5 && n > 0 ? "ok" : `read ${known.size} lists and ${n} links`));') > "$T/lists.txt" 2>&1
 [ "$(cat "$T/lists.txt")" = ok ] && ok "every link to a list of work names a list" || bad "a link names no list: $(head -c 300 "$T/lists.txt")"
 
+# ---- One reader of a result: a surface takes a run's word from readResult (CP/integrity.ts) or a receipt's from outcomeOf; a file that works one out itself is on the list below.
+# The list is pinned: a new entry fails the row, and so does an entry that no longer matches.
+# Planted defect: add `r.verdict === "VERIFIED"` to packages/control-plane/src/server/routes/lines.ts.
+echo "TEST: no surface works a result out by itself"
+(cd "$ROOT" && bun -e '
+const CP = "packages/control-plane/src/server/", E = "loki-ts/src/commands/";
+const ALLOW = {
+  [CP + "runs.ts"]: "the writer of the row: only a stored VERIFIED is read again",
+  [CP + "routes/verify.ts"]: "the reader of the receipt file",
+  [CP + "routes/metrics.ts"]: "reads a receipt file in a repository folder with outcomeOf, no row at hand",
+  [CP + "routes/cost_ledger.ts"]: "reads a receipt file in a repository folder with outcomeOf, no row at hand",
+  [E + "proof.ts"]: "the one receipt reader of the command line (sealedRead)",
+  [E + "issues_run.ts"]: "reads a receipt comment or file with readVerdict to carry its open findings on",
+  [E + "issues_combine.ts"]: "judges a combined receipt it is about to write, not a stored run",
+  [E + "verify_pr.ts"]: "the pull request check makes its own result, not a stored run",
+  [E + "memory.ts"]: "a memory unit, not a run",
+};
+const PINNED = 9, seen = new Set(), bad = [];
+for (const [dir, g] of [["packages/control-plane/src/server", "**/*.ts"], ["packages/control-plane/ui/src", "**/*.{ts,tsx}"], ["loki-ts/src/mcp", "**/*.ts"], ["loki-ts/src/commands", "**/*.ts"]]) for (const p of new Bun.Glob(g).scanSync(dir)) {
+  const f = `${dir}/${p}`, s = await Bun.file(f).text();
+  if (!/effectiveVerdict\(/.test(s) && !/^\s*(?:import|export)\b[^;]*?\b(?:readVerdict|outcomeOf)\b[^;]*?\bfrom\b/m.test(s) && !/verdict["\x27]?\]?\s*===?\s*["\x27]VERIFIED["\x27]/.test(s)) continue;
+  seen.add(f);
+  if (!ALLOW[f]) bad.push(`${f} is not on the list`);
+}
+for (const f of Object.keys(ALLOW)) if (!seen.has(f)) bad.push(`${f} no longer matches`);
+if (Object.keys(ALLOW).length !== PINNED) bad.push(`the list holds ${Object.keys(ALLOW).length} files, pinned ${PINNED}`);
+console.log(bad.join(", ") || "ok");') > "$T/oneword.txt" 2>&1
+[ "$(cat "$T/oneword.txt")" = ok ] && ok "every surface takes a result from one reader, or is on the list with its reason" || bad "a result is worked out off the list: $(head -c 300 "$T/oneword.txt")"
+
 finish

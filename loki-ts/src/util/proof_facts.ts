@@ -289,7 +289,7 @@ export interface Rests { statement: { text: string; line: number } | null; rests
 interface Source { path: string; raw: string[]; code: string[]; whole: string; spans: Span[]; cases: [number, number][] | null; assigned: Assigned[]; bound: Map<string, Binding> }
 interface Piece { src: Source; from: number; to: number; at: number } // lines [from, to] of a file, 1-based, read in the region of line `at`
 
-const WORD = /[A-Za-z_$][\w$]*/g;
+export const WORD = /[A-Za-z_$][\w$]*/g;
 const NO_NAMES = new Set("if else for while do switch case return function const let var val final auto mut async await new typeof instanceof in of not and or is None True False null undefined true false this self cls super def class func fn fun lambda with as try except catch finally raise throw throws import from export default yield delete void assert expect test it describe t nil range defer go match loop pub use package public private protected static".split(" "));
 const indentOf = (l: string): number => /^[ \t]*/.exec(l)![0].length;
 const depthOf = (s: string): { net: number; low: number } => { let net = 0, low = 0; for (const ch of s) { if ("([{".includes(ch)) net++; else if (")]}".includes(ch)) { net--; low = Math.min(low, net); } } return { net, low }; };
@@ -422,9 +422,15 @@ function throughCaller(reader: Reader, near: string, name: string, c: ChangeName
   const used = new Set(src.code.slice(at[0] - 1, at[1]).join("\n").match(WORD) ?? []);
   return c.kept.filter((k) => used.has(lastPart(k)) && [...src.bound].some(([local, b]) => c.files.some((f) => sharesModule(f, b.module)) && (local === lastPart(k) || b.name === null)));
 }
+/** Whether a check asks `name` through one caller: `asked`, the words of the passing checks, holds the name of a function of `caller` whose body uses it. One step (throughCaller).
+ *  The caller may be a file the change edits too: the check ran it as it is now. */
+export function askedThroughCaller(asked: ReadonlySet<string>, caller: string, name: string, c: ChangeNames, read: TestFiles["read"]): boolean {
+  const reader = new Reader("", { read, isTestSide: () => false }), others = { ...c, files: c.files.filter((f) => f.path !== caller) };
+  return [...new Set(read(caller)?.match(WORD) ?? [])].some((w) => asked.has(w) && throughCaller(reader, caller, w, others).some((k) => lastPart(k) === name));
+}
 /** A task that speaks of more than the function it names. */
 const ASKS_ALL = /\b(?:all|every|each|both|others?|rest|any|whole|everywhere|elsewhere|throughout|across|similar|same|consisten\w*|refactor\w*|clean\w*|tid(?:y|ies)|renam\w*|format\w*|lint\w*|typ(?:e|es|ing|ed)|functions|methods|helpers)\b/i;
-/** The functions of one changed file that the change edits beside the one the task names, and that nothing ties to it (verify.ts unrelatedEdits asks the rest of the repository).
+/** The functions of one changed file that the change edits beside the one the task names, and that nothing ties to it (verify.ts unrelatedEdits then holds one unless a passing check asks it).
  *  Empty when anything may tie one: a use by other code of the file, a changed name or import, a name of the file both use, or the same word new in both or gone from both. */
 export function strayFunctions(c: ChangeNames, f: ChangedFile): string[] {
   if (f.base === null || f.head === null || c.asked.length === 0 || ASKS_ALL.test(c.task)) return [];

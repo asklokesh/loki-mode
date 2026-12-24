@@ -441,6 +441,19 @@ await leg("A a Change keeps a row for every pull request its runs opened, each l
   eq(rows.sort(), [["rv-r", "lk/rev#34", "VERIFIED", "kept"], ["rv-r", "lk/rev#35", "FAILED", "open"], ["rv-s", "lk/rev#36", "VERIFIED", "kept"]], "rows");
   eq([RVA.by_label.FAILED?.changes, RVA.by_label.FAILED?.open], [1, 1], "the FAILED attempt is its own row");
 });
+// Planted defect: drop the WHY_UNREADABLE test in ledgerRows; the damaged run then reads VERIFIED.
+await leg("A2 a run lowered after it was sealed keeps its word and says so; a run whose record is damaged gets no success word back", async () => {
+  const { WHY_UNREADABLE } = await import(join(ROOT, "packages/control-plane/src/db/unreadable.ts")), sql = rv.db.$client;
+  const was = sql.query("select verdict, reread from runs where run_id = ?").get(rid(54)) as { verdict: string; reread: string | null };
+  const set = (verdict: string, reread: string | null): void => void sql.query("update runs set verdict = ?, reread = ? where run_id = ?").run(verdict, reread, rid(54));
+  const row = (): unknown[] => { const r = stats.ledgerRows(rv.db, null, null, tr).find((x: any) => x.change_id === "rv-s"); return [r?.label, r?.lowered !== null]; };
+  set("NOT_PROVEN", "sealed VERIFIED; reads NOT PROVEN under today's rule: no check failed before");
+  const low = row();
+  set("NOT_PROVEN", WHY_UNREADABLE);
+  const damaged = row();
+  set(was.verdict, was.reread);
+  eq([low, damaged], [["VERIFIED", true], ["NOT_PROVEN", true]], "labels");
+});
 await leg("B a pull request of another repository than the Change's is pr_other_repo, in no rate, even when it merged and was kept", async () => {
   const x = new Run(rid(56), 4).add("run.started", { task_source: "text", provider: "claude", model: "sonnet", change_id: "rv-x", origin_repo: "lk/rev" }).seal("VERIFIED", "https://github.com/x/y/pull/1");
   await ingest(rvApp, x);

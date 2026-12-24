@@ -13,10 +13,12 @@ import { ownerOrg } from "../db/tenancy.ts";
 import { damagedWork } from "../db/unreadable.ts";
 import { events, runs, workIndex, workRuns } from "../db/schema.ts";
 import { actorStore } from "./actor.ts";
+import { refoldSafely } from "./changes.ts";
+import { readResult } from "./integrity.ts";
 import { riskOf } from "./risk_reading.ts";
 import { hubVersion } from "./repos.ts";
 import { resultLines } from "./result_lines.ts";
-import { DISPLAY_TYPES, displayFor, readReceipts, titleOf } from "./runs.ts";
+import { DISPLAY_TYPES, displayFor, readReceipts, rereadOf, titleOf, underReceipt } from "./runs.ts";
 import { goalOfChange } from "./routes/programs.ts";
 import { folderSources } from "./routes/workspace.ts";
 import { derive, eventsOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
@@ -115,7 +117,7 @@ function build(db: Db, rows: Row[], isRun?: IsRun): { put: Put[]; members: Map<s
   const proofEvs = eventsOf(db, items.map((i) => i.latest), inArray(events.type, ["stage.completed", "proof.rerun"]));
   const shownEvs = eventsOf(db, items.map((i) => i.latest), inArray(events.type, DISPLAY_TYPES));
   const put = items.map((it): Put => {
-    const l = it.latest, prUrl = d.prOf(it.list)?.prUrl, pr = prUrl ? d.prs.get(prUrl)?.state : undefined, verdict = d.verdictOf(l);
+    const l = it.latest, prUrl = d.prOf(it.list)?.prUrl, pr = prUrl ? d.prs.get(prUrl)?.state : undefined, verdict = String(readResult({ verdict: l.verdict, tampered: l.tampered, attested: l.attested, sig_checked: l.sigChecked, reread: l.reread }).word ?? "UNKNOWN");
     // the word is the one the list, the page and Needs you all show: a NOT PROVEN receipt may read TESTED (runs.ts displayFor)
     const word = verdict === "NOT_PROVEN" && l.endedAt ? displayFor(db, l.sourceId, l.runId, verdict, shownEvs.get(keyOf(l)) ?? []).display_label || verdict : verdict;
     const proof = proofOf(word, !!l.endedAt, proofEvs.get(keyOf(l)) ?? []);
@@ -191,12 +193,41 @@ export function refreshRuns(db: Db, keys: readonly { s: string; r: string }[]): 
   })();
 }
 
+/** The meta key: the day (UTC) a row was first lowered on this Hub, or "before <day>" when rows were lowered before this was kept. Set once. */
+export const LOWERED_SINCE = "receipts_lowered_since";
+const today = (): string => new Date().toISOString().slice(0, 10);
+const markLowered = (db: Db, v: string): void => { if (meta(db, LOWERED_SINCE) === null) setMeta(db, LOWERED_SINCE, v); };
+
+/** The one writer besides ingest: lowers the row of a run sealed VERIFIED when the receipt its newest seal names reads lower today. A run that was answered seals once per attempt, and the
+ *  receipt of an earlier attempt says nothing of the last one. It never raises a word. True when it lowered. */
+export function lowerNow(db: Db, sourceId: string, runId: string, receipt: Record<string, unknown>): boolean {
+  return actorStore.exit(() => db.$client.transaction(() => {
+    const at = and(eq(runs.sourceId, sourceId), eq(runs.runId, runId));
+    const row = db.select({ verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, changeId: runs.changeId }).from(runs).where(at).get();
+    if (!row || row.verdict !== "VERIFIED" || row.tampered !== 0 || row.attested !== 1) return false;
+    const own = receipt["receipt_sha256"];
+    if (typeof own !== "string") return false;
+    const sealed = db.select({ d: events.data }).from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), eq(events.type, "receipt.sealed"))).orderBy(desc(events.seq)).limit(1).get();
+    if ((sealed?.d as { receipt_sha256?: unknown } | null | undefined)?.receipt_sha256 !== own) return false;
+    const read = rereadOf(receipt);
+    if (!read) return false; // it stands, or it names no word and nothing is known
+    const { verdict, reread } = underReceipt(row, read);
+    db.update(runs).set({ verdict, reread }).where(at).run();
+    refoldSafely(db, row.changeId ?? runId);
+    refreshRuns(db, [{ s: sourceId, r: runId }]);
+    markLowered(db, today());
+    return true;
+  }).immediate());
+}
+
 /** Reads the receipts not read yet (runs.ts readReceipts) and derives the pieces of the runs whose label was lowered. Another version of Loki may read a receipt otherwise, so its first
  *  start reads each stored VERIFIED once more. All or nothing, so no start can leave the runs and the index apart. Returns how many were lowered. */
 export const readReceiptsAgain = (db: Db): number => actorStore.exit(() => db.$client.transaction(() => {
   const by = hubVersion();
   if (meta(db, "receipts_read_by") !== by) { db.update(runs).set({ reread: null }).where(eq(runs.reread, "")).run(); setMeta(db, "receipts_read_by", by); }
+  if (db.$client.query("select 1 from runs where reread is not null and reread <> '' limit 1").get()) markLowered(db, `before ${today()}`);
   const low = readReceipts(db);
+  if (low.length > 0) markLowered(db, today());
   refreshRuns(db, low);
   return low.length;
 })());

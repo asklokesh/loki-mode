@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 export interface LineRow { id: string; org_id: string | null; repo: string; name: string; file: string; spec: string; spec_sha256: string; off: number; off_by: string | null; off_at: string | null; /** the version of the file a person said yes to, and who: nothing else ever starts */ approved_sha256: string | null; approved_by: string | null; approved_at: string | null; moved_from: string | null; first_read_at: string; read_at: string }
 export interface FiringRow { id: string; line_id: string; org_id: string | null; due_at: string; fired_at: string | null; cause: "schedule" | "webhook" | "once"; by: string | null; late: number; /** starting: the row is written and the start has not answered yet */ state: "starting" | "fired" | "refused" | "skipped_off"; note: string | null; item_id: string | null; trace_id: string | null; source_id: string | null; run_id: string | null }
 /** cost_usd is null when no session reported a price. */
-export interface FiringRun { source_id: string; run_id: string; verdict: string | null; tampered: number; attested: number; sig_checked: number; cost_usd: number | null; ended_at: string | null }
+export interface FiringRun { source_id: string; run_id: string; verdict: string | null; tampered: number; attested: number; sig_checked: number; reread: string | null; cost_usd: number | null; ended_at: string | null }
 
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
 export const lineId = (repo: string, name: string): string => sha(`${repo}\n${name}`).slice(0, 16);
@@ -96,10 +96,10 @@ export function webhookSeen(sqlite: Database, lineId: string, by: string): boole
 export function runOfFiring(sqlite: Database, f: Pick<FiringRow, "trace_id" | "item_id" | "source_id" | "run_id">, org: string | null): FiringRun | null {
   const h = held(org);
   if (f.trace_id) {
-    const r = sqlite.query(`select source_id, run_id, verdict, tampered, attested, sig_checked, case when measured_sessions > 0 then cost_usd end cost_usd, ended_at from runs where trace_id = ?${h.sql} order by started_at desc limit 1`).get(f.trace_id, ...h.args) as FiringRun | null;
+    const r = sqlite.query(`select source_id, run_id, verdict, tampered, attested, sig_checked, reread, case when measured_sessions > 0 then cost_usd end cost_usd, ended_at from runs where trace_id = ?${h.sql} order by started_at desc limit 1`).get(f.trace_id, ...h.args) as FiringRun | null;
     if (r) return r;
   }
-  if (f.source_id && f.run_id) return (sqlite.query(`select source_id, run_id, verdict, tampered, attested, sig_checked, case when measured_sessions > 0 then cost_usd end cost_usd, ended_at from runs where source_id = ? and run_id = ?${h.sql}`).get(f.source_id, f.run_id, ...h.args) as FiringRun | null) ?? null;
+  if (f.source_id && f.run_id) return (sqlite.query(`select source_id, run_id, verdict, tampered, attested, sig_checked, reread, case when measured_sessions > 0 then cost_usd end cost_usd, ended_at from runs where source_id = ? and run_id = ?${h.sql}`).get(f.source_id, f.run_id, ...h.args) as FiringRun | null) ?? null;
   return null;
 }
 

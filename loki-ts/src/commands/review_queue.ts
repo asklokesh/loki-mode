@@ -5,7 +5,8 @@ import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { verifyEnvelopeWith } from "../engine10/verify_cmd.ts";
 import { takePubkey } from "../engine10/keys_cmd.ts";
-import { isEnvelope, outcomeOf } from "../features/receipt_dsse.ts";
+import { isEnvelope } from "../features/receipt_dsse.ts";
+import { sealedRead } from "./proof.ts";
 import { classifyRisk, criticalRules, diffFilesFromPatch, type RiskTier } from "../util/check_result.ts";
 import { passportsIn, renderProofCard } from "../util/receipt_surface.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
@@ -23,7 +24,7 @@ export interface ReviewQueueDeps {
 
 export type PassportStatus = "verified" | "unchecked" | "tampered" | "stale" | "disagree" | "none";
 interface PrRow { number: number; title: string; url: string; headRefName: string; headRefOid: string; baseRefOid: string; isDraft: boolean; labels: string[]; additions: number; deletions: number; changedFiles: number }
-interface PassportView { status: PassportStatus; outcome: string | null; receipt_sha256: string | null; kid: string | null; reason: string | null; predicate: Record<string, unknown> | null }
+interface PassportView { status: PassportStatus; outcome: string | null; receipt_sha256: string | null; kid: string | null; reason: string | null; predicate: Record<string, unknown> | null; sealed_higher: string | null }
 export interface QueueEntry {
   pr: PrRow; ready: boolean; rank: number; reasons: string[]; tier: RiskTier; riskReasons: string[]; riskSummary: string; reading: "routine" | "look"; look: { path: string; line: number | null; why: string }[];
   passport: PassportView; checks: "green" | "pending" | "red" | "none"; lines: number; files: number; paths: string[];
@@ -56,7 +57,7 @@ function parseRows(stdout: string): PrRow[] | null {
 /** One passport verdict per envelope: only --pubkey or the local JWKS decides trust (the embedded JWK is never used), then the commit must be the PR head. */
 function judgePassport(bodies: string, head: string, pubkey: KeyObject | undefined): PassportView {
   const found = passportsIn(bodies);
-  const none: PassportView = { status: "none", outcome: null, receipt_sha256: null, kid: null, reason: "no proof passport in the PR comments", predicate: null };
+  const none: PassportView = { status: "none", outcome: null, receipt_sha256: null, kid: null, reason: "no proof passport in the PR comments", predicate: null, sealed_higher: null };
   if (found.length === 0) return none;
   const views: PassportView[] = [];
   for (const p of found) {
@@ -67,8 +68,8 @@ function judgePassport(bodies: string, head: string, pubkey: KeyObject | undefin
     if (v.verdict === "UNCHECKED") { views.push({ ...none, status: "unchecked", reason: `passport key is not trusted here: ${v.reasons[0] ?? "unknown key"}; pass --pubkey FILE` }); continue; }
     if (v.verdict !== "VERIFIED") { views.push({ ...none, status: "tampered", reason: `passport failed verification: ${v.reasons[0] ?? v.verdict}` }); continue; }
     const pred = (JSON.parse(Buffer.from(env.payload, "base64").toString()) as { predicate: Record<string, unknown> }).predicate;
-    const commit = String(pred["head_sha"] ?? ""), outcome = outcomeOf(env as unknown as Record<string, unknown>);
-    const base = { outcome, receipt_sha256: typeof pred["receipt_sha256"] === "string" ? pred["receipt_sha256"] : null, kid: env.signatures[0]?.keyid ?? null, predicate: pred };
+    const commit = String(pred["head_sha"] ?? ""), read = sealedRead(env as unknown as Record<string, unknown>);
+    const base = { outcome: read.verdict, sealed_higher: read.line, receipt_sha256: typeof pred["receipt_sha256"] === "string" ? pred["receipt_sha256"] : null, kid: env.signatures[0]?.keyid ?? null, predicate: pred };
     views.push(commit === head ? { ...base, status: "verified", reason: null } : { ...base, status: "stale", reason: `passport is for commit ${short(commit)}, PR head is ${short(head)}` });
   }
   const good = views.filter((v) => v.status === "verified");
@@ -89,7 +90,7 @@ function assess(row: PrRow, d: ReviewQueueDeps, repo: string[], pubkey: KeyObjec
   const n = String(row.number);
   const checks = checksOf(d.gh(["pr", "checks", n, ...repo]));
   const comments = d.gh(["pr", "view", n, ...repo, "--json", "comments", "-q", ".comments[].body"]);
-  const passport = comments.rc === 0 ? judgePassport(comments.stdout, row.headRefOid, pubkey) : { status: "none" as const, outcome: null, receipt_sha256: null, kid: null, reason: "PR comments could not be read", predicate: null };
+  const passport = comments.rc === 0 ? judgePassport(comments.stdout, row.headRefOid, pubkey) : { status: "none" as const, outcome: null, receipt_sha256: null, kid: null, reason: "PR comments could not be read", predicate: null, sealed_higher: null };
   const diff = d.gh(["pr", "diff", n, ...repo]);
   let tier: RiskTier = "high", reading: QueueEntry["reading"] = "look", look: QueueEntry["look"] = [], riskReasons = ["diff could not be read, so risk is not known"], riskSummary = "risk unknown: diff unavailable", lines = row.additions + row.deletions, files = row.changedFiles, paths: string[] = [];
   if (diff.rc === 0 && diff.stdout.trim() !== "") {
@@ -106,7 +107,7 @@ function assess(row: PrRow, d: ReviewQueueDeps, repo: string[], pubkey: KeyObjec
   if (tier !== "low") reasons.push(`risk tier ${tier}: ${riskReasons[0] ?? ""}`.trim());
   else if (reading !== "routine") reasons.push("look: the reader could not read every changed line, so it cannot tell");
   if (passport.status !== "verified") reasons.push(passport.reason ?? "no verified passport");
-  else if (passport.outcome !== "VERIFIED" && passport.outcome !== "ALREADY_SATISFIED") reasons.push(`passport run outcome is ${passport.outcome}`);
+  else if (passport.outcome !== "VERIFIED" && passport.outcome !== "ALREADY_SATISFIED") reasons.push(passport.sealed_higher ?? `passport run outcome is ${passport.outcome}`);
   return { pr: row, ready: reasons.length === 0 && reading === "routine", rank: 0, reasons, tier, riskReasons, riskSummary, reading, look, passport, checks, lines, files, paths };
 }
 

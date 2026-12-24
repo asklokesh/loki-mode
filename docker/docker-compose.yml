@@ -61,7 +61,7 @@ services:
       # - ../.loki-oauth-credentials.json:/home/loki/.claude/.credentials.json:rw
     environment:
       # Loki Mode configuration
-      - LOKI_NOTIFICATIONS=false  # No desktop notifications in container
+      - LOKI_NOTIFY_DESKTOP=0  # No desktop notifications in container
       # The Control Plane binds 0.0.0.0:47821 in the container, behind a token
       # (LOKI_CONTROL_TOKEN, else a generated one in .loki/dashboard/control-token).
       - LOKI_DASHBOARD=true

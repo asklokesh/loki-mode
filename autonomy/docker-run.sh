@@ -197,7 +197,7 @@ loki_docker_build_argv() {
     [ -n "${GITHUB_TOKEN:-}" ] && argv+=(-e "GITHUB_TOKEN=${GITHUB_TOKEN}")
     [ -n "${GH_TOKEN:-}" ] && argv+=(-e "GH_TOKEN=${GH_TOKEN}")
     # No desktop notifications inside a container.
-    argv+=(-e "LOKI_NOTIFICATIONS=false")
+    argv+=(-e "LOKI_NOTIFY_DESKTOP=0")
     # The container runs as uid 1000 but a macOS Docker Desktop bind mount can
     # look root-owned, so the repo tool refuses /workspace ("dubious ownership").
     # Trust it via env config, appending after any caller-set GIT_CONFIG_COUNT=N.

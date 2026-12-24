@@ -1,7 +1,7 @@
 // The work detail's own data: a run's events (paged, then live), the receipt verify and download calls, and the pure readings the detail tabs draw
 // (the stage bar, the running sentence, cost per stage, the plain feed). New file: api.ts belongs to the Foundation lane and has no client for the
 // events, run stream, verify or artifact routes; these use its exported authToken and failIfNotOk so every call is authorised and worded the same way.
-import { authToken, failIfNotOk, type RunDetail, type RunRow, type TimelineStage } from "../api";
+import { authToken, failIfNotOk, type Lowered, type RunDetail, type RunRow, type TimelineStage } from "../api";
 import { STAGES, STAGE_MAP, duration, moneyText, stageIndex } from "./model";
 
 export const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
@@ -128,17 +128,20 @@ export function mergeEvents(have: readonly RunEvent[], add: readonly RunEvent[])
 }
 
 /** POST .../verify: the engine's own receipt check. */
-export interface VerifyResult { verdict: string; integrity: string; outcome: string; /** the verdict that was signed, and why today's rules read it lower, when they do */ signed?: string | null; read_why?: string | null; reasons: string[]; receipt_sha256: string | null; verified_at: string }
+export interface VerifyResult { verdict: string; integrity: string; outcome: string; /** the verdict that was signed, and why today's rules read it lower, when they do */ signed?: string | null; read_why?: string | null; /** the word the list and the page show */ effective_verdict?: string | null; lowered?: Lowered | null; /** this check lowered the run */ lowered_now?: boolean; reasons: string[]; receipt_sha256: string | null; verified_at: string }
 export async function verifyReceipt(source: string, run: string): Promise<VerifyResult> {
   const res = await fetch(`${base()}${runPath(source, run)}/verify`, { method: "POST", headers: headers({ "content-type": "application/json" }), body: "{}" });
   await failIfNotOk(res);
   return (await res.json()) as VerifyResult;
 }
+/** What to do about a result that reads lower today. A merged change has no pull request left to fix it in. */
+export const todoOf = (l: { todo: string }, merged: boolean): string => (merged ? "The change is merged already. Start new work in this repository to fix or prove it" : l.todo);
 /** The verify answer in plain words, from integrity and outcome (verdict folds the two together: an intact NOT PROVEN receipt reads NOT_VERIFIED there). */
-export function verifySentence(v: Pick<VerifyResult, "integrity" | "outcome" | "signed" | "read_why" | "reasons">): { t: string; bad: boolean } {
+export function verifySentence(v: Pick<VerifyResult, "integrity" | "outcome" | "signed" | "read_why" | "lowered" | "reasons">, merged = false): { t: string; bad: boolean } {
   const word = (x: string): string => x.replace(/_/g, " ");
-  const outcome = !v.outcome || v.outcome === "UNREADABLE" ? "" : v.signed && v.signed !== v.outcome
-    ? ` It was signed as ${word(v.signed)}. By the rules Loki has today it reads ${word(v.outcome)}${v.read_why ? `: ${v.read_why.replace(/[.\s]+$/, "")}` : ""}.`
+  const flat = (x: string): string => x.replace(/[.\s]+$/, "");
+  const outcome = v.lowered ? ` ${v.lowered.sentence} Why: ${flat(v.lowered.why)}. What to do: ${flat(todoOf(v.lowered, merged))}.` : !v.outcome || v.outcome === "UNREADABLE" ? "" : v.signed && v.signed !== v.outcome
+    ? ` It was signed as ${word(v.signed)}. By the rules Loki has today it reads ${word(v.outcome)}${v.read_why ? `: ${flat(v.read_why)}` : ""}.`
     : ` It records the run as ${word(v.outcome)}.`;
   if (v.integrity === "VERIFIED") return { t: `The signature checks out: the receipt is exactly what Loki signed.${outcome}`, bad: false };
   if (v.integrity === "UNSIGNED") return { t: `The receipt is intact, but it was not signed, so its origin cannot be proven.${outcome}`, bad: false };

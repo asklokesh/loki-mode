@@ -12,7 +12,7 @@ import type { Db } from "../../db/migrate.ts";
 import { changes, prState, runs } from "../../db/schema.ts";
 import { askedView } from "../auth.ts";
 import { within, type View } from "../../db/company.ts";
-import { changeFacts, type ChangeFact } from "../changes.ts";
+import { changeFacts, changeLowered, type ChangeFact } from "../changes.ts";
 import { parseRun, runFilterQuery, runFilterSql } from "../runs.ts";
 import { diffGap, diffStatFor, fileDiffFor, runDirFor } from "../diffstat.ts";
 import { listWork, ownView } from "./work.ts";
@@ -63,7 +63,7 @@ export function listChanges(db: Db, q: ChangeQuery) {
   const total = db.select({ n: sql<number>`count(*)` }).from(changes).where(where).get()?.n ?? 0;
   const rows = db.select().from(changes).where(where).orderBy(desc(changes.lastSeen), asc(changes.changeId)).limit(limit).offset(offset).all();
   const pr = prStates(db, rows.map((r) => r.prUrl));
-  return { changes: rows.map((r) => parseChange(r, pr)), total, next_cursor: offset + rows.length < total ? String(offset + rows.length) : null };
+  return { changes: rows.map((r) => ({ ...parseChange(r, pr), lowered: changeLowered(db, r.changeId) })), total, next_cursor: offset + rows.length < total ? String(offset + rows.length) : null };
 }
 
 const factOut = (f: ChangeFact) => ({ ts: f.ts, source_id: f.source_id, run_id: f.run_id, seq: f.seq, from_stream: f.from_stream, counted: f.counted, in_signed_log: f.in_signed_log, source: f.source, signed: f.signed, not_counted_reason: f.not_counted_reason, data: f.data });
@@ -91,6 +91,7 @@ export function changeDetail(db: Db, asked: string, view?: View) {
   const newest = db.select().from(runs).where(eq(runs.changeId, id)).orderBy(desc(sql`coalesce(${runs.startedAt}, '')`), desc(runs.runId)).limit(DETAIL_RUNS).all().reverse();
   return {
     ...parseChange(r, prStates(db, [r.prUrl])),
+    lowered: changeLowered(db, r.changeId),
     runs: newest.map(parseRun), runs_truncated: r.runCount > newest.length,
     unsigned_decision_count: facts.filter((f) => !f.in_signed_log && f.type === "policy.decided").length, unsigned_approval_count: facts.filter((f) => !f.in_signed_log && f.type === "approval.recorded").length,
     unsigned_deploy_count: facts.filter((f) => !f.counted && f.type === "deploy.recorded").length, unsigned_link_count: facts.filter((f) => !f.in_signed_log && f.type === "change.linked").length,
