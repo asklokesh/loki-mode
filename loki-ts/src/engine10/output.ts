@@ -5,7 +5,7 @@ import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens
 export { formatClock, formatDuration, formatTokens }; // one owner: util/term_width.ts
 import { prRefOf } from "../util/receipt_record.ts";
 import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
-import { conflictReasonOf, summaryCost } from "./events.ts"; import { fourLines, leftAsk, type DisplayLabel, type RunResult } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
+import { conflictReasonOf, summaryCost } from "./events.ts"; import { fourLines, leftLines, lineAsk, type DisplayLabel, type RunResult } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
 const NAME_WIDTH = 12; // fits "implement" + padding to align the next column
 const STATUS_WIDTH = 8; // E-44: "skipped" plus one separating space (7 ran it into the duration)
 const LABEL_WIDTH = 12; // fits "NOT PROVEN:" + one space
@@ -240,8 +240,8 @@ export function mergeLine(r: RunResult, headSha: string | null, draft: boolean):
 /** THE end of a run on the terminal: the label, the four lines (each open item on a line of its own), the pull request, what it cost and where the rest is.
  *  The supervisor prints this and nothing else. cost: a caller's own cost words (a partly measured run). more: the file that holds the details. */
 export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; models?: string | null; more?: string | null; dashboard?: string | null; unsigned?: string | null; kept?: readonly string[]; merge?: string | null; numbers?: { said: readonly string[]; worse: readonly string[] } | null } = {}): string[] {
-  const row = (name: string, text: string): string => `${labelCol(name)}${plainLine(text, 600)}`, pad = " ".repeat(LABEL_WIDTH);
-  return [row("Outcome", r.label === "CANCELLED" ? "Stopped" : labelWords(r.label)), ...(o.unsigned ? [row("Signed", o.unsigned)] : []), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && r.left.length > 1 ? [...r.left.slice(0, HOLD_LINES).map((i) => `${pad}${plainLine(leftAsk(i), 300)}`), ...(r.left.length > HOLD_LINES ? [`${pad}and ${r.left.length - HOLD_LINES} more`] : [])] : [])]),
+  const row = (name: string, text: string): string => `${labelCol(name)}${plainLine(text, 600)}`, pad = " ".repeat(LABEL_WIDTH), left = leftLines(r.left); // the lines the Left row counts
+  return [row("Outcome", r.label === "CANCELLED" ? "Stopped" : labelWords(r.label)), ...(o.unsigned ? [row("Signed", o.unsigned)] : []), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && left.length > 1 ? [...left.slice(0, HOLD_LINES).map((l) => `${pad}${plainLine(lineAsk(l), 300)}`), ...(left.length > HOLD_LINES ? [`${pad}and ${left.length - HOLD_LINES} more`] : [])] : [])]),
     ...[...(o.numbers?.said ?? []), ...(o.numbers?.worse ?? [])].map((s) => row("Number", s)),
     ...(r.pr_url ? [`${row("PR", r.pr_url)}${o.draft ? " (draft)" : ""}`] : []), ...(o.merge ? [row("Merge", `when the rules of the branch pass: ${o.merge}`)] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.models ? [row("Models", o.models)] : []), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.kept ?? []), ...(o.more ? [row("Details", o.more)] : [])];
 }

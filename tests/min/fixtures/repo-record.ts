@@ -1116,8 +1116,9 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   });
   await leg("RR2 the same question is asked once with its files, and Loki's own limit is a note", () => {
     const edited = ["a.ts", "b.ts", "c.ts"].map((f) => `protected file changed: ${f} (runner config): a person must accept it`);
-    const dir = seedRun(join(T, "work", "rr2"), { ...partial, id: "e10-once", end: { verdict: "NOT_PROVEN", not_proven: [...edited, "the helper did not answer (harness-owned)"] } });
-    const r = hl.runResultOf({ runId: "e10-once", events: ev.readEvents(join(dir, "events.jsonl")), receipt: hl.readReceipt(dir) });
+    const notes = [...edited, "the helper did not answer (harness-owned)"], held = notes.map((detail) => ({ kind: detail.startsWith("protected") ? "protected file changed" : "harness-owned failure", detail }));
+    const dir = seedRun(join(T, "work", "rr2"), { ...partial, id: "e10-once", held, end: { verdict: "NOT_PROVEN", not_proven: notes } });
+    const r = hl.runResultOf({ runId: "e10-once", events: ev.readEvents(join(dir, "events.jsonl")), receipt: hl.readReceiptJson(join(dir, "receipt.json")) });
     const files = r.left.filter((i: { kind: string }) => i.kind === "protected file changed"), one = hl.leftLines(files);
     eq([files.length, one.length, one[0].n, one[0].id, one[0].question], [3, 1, 3, files[0].id, "Is this right?"], "one line, one question, every item kept");
     yes(["3 files", "a.ts", "b.ts", "c.ts"].every((x) => one[0].what.includes(x)), one[0].what);
@@ -1128,6 +1129,8 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     eq([pair.length, pair[0].question, pair[0].what.includes("Loki's own limit")], [1, null, true], "one check, one line");
     const whole = hl.leftLines([it("4", "check not run", "a check did not run: lint:tsc", "environment"), it("5", "harness-owned failure", "Loki stopped lint:tsc before it ended", "loki")]);
     eq([whole.length, whole[0].what.includes("Loki stopped lint:tsc before it ended")], [1, true], "a folded note keeps its words"); // red when a note that is the item's whole text is dropped
+    const said = hl.leftLines([it("6", "reviewer finding still open", "a reviewer finding is still open: DEFECT: case 1 is not handled", "change"), it("7", "reviewer finding still open", "a reviewer finding is still open: DEFECT: case 2 is not handled", "change")]);
+    eq(said.map((l: { n: number }) => l.n), [1, 1], "two findings are two lines"); // red when leftLines groups what is no file
     eq(hl.leftLines([it("3", "open note", "is it wanted", "person", "Is this right?")])[0].question, "Is this right?", "a person's item keeps its question");
   });
   await leg("RP1 the replay prints what a function returns, reaches no network and leaves the run folder as it was", () => {

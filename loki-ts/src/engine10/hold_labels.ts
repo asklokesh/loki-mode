@@ -781,16 +781,15 @@ const plainWords = (t: string): string => t.replace(/,? ?\bharness-owned\b/g, ""
 const CAUSE_NOTE: Readonly<Record<Cause, string>> = { change: "", person: "", environment: " (this machine, not the change)", loki: " (Loki's own limit, not the change)" };
 /** One open item as a person reads it, with whose fault it is not. */
 export const leftLine = (i: LeftItem, max = 220): string => `${clipWords(i.what, max).replace(/(?<!\.)\.$/, "")}${i.cause && !/not from the change/.test(i.what) ? CAUSE_NOTE[i.cause] : ""}`;
-/** An open item in a list, where the Next line does not speak of it alone: with the question it asks, when no check decides it. */
-export const leftAsk = (i: LeftItem, max = 220): string => lineAsk({ what: leftLine(i, max), question: i.question ?? null });
 /** A sentence that counts its files, where one sentence stands for several items. A kind with no row says its own sentence once. */
 const SAY_MANY: Readonly<Record<string, (n: number) => string>> = {
   "protected file changed": (n) => `the change edits ${n} files that decide how the tests run. Read them and accept them if they are what you want`,
 };
+const TAIL = /: [^:]* [^:]*$/; // the words that follow a file's name
 const CHECK_KINDS: ReadonlySet<string> = new Set(["check not run", "check fails", "a check fails"]);
 /** The open items as printed lines. For printing only: `left`, its ids and its count keep every item. Items that differ only in the file they name are one
- *  line, and Loki's own limit about a check another item names is a note on that item's line. */
-export function leftLines(left: readonly LeftItem[]): { id: string; what: string; question: string | null; raw: string; n: number }[] {
+ *  line, and Loki's own limit about a check another item names is a note on that item's line. A finding or a sentence is not a file: each stays its own line. */
+export function leftLines(left: readonly LeftItem[], max = 220): { id: string; what: string; question: string | null; raw: string; n: number }[] {
   const split = (i: LeftItem): [head: string, name: string] => { const at = i.what.indexOf(": "); return at < 0 ? [i.what, ""] : [i.what.slice(0, at).replace(/\.$/, ""), i.what.slice(at + 2)]; };
   const checkOf = (i: LeftItem): string => CHECK_KINDS.has(i.kind) ? split(i)[1].replace(/ \(.*\)$/, "") : "";
   const notes = new Map<LeftItem, string[]>(), folded = new Set<LeftItem>();
@@ -805,22 +804,24 @@ export function leftLines(left: readonly LeftItem[]): { id: string; what: string
   const groups = new Map<string, LeftItem[]>();
   for (const i of left) {
     if (folded.has(i)) continue;
-    const [head, name] = split(i), key = name && !notes.has(i) ? JSON.stringify([i.kind, i.question ?? "", i.cause, head]) : i.id;
+    const [head, name] = split(i), tail = TAIL.exec(name)?.[0] ?? "", file = name.slice(0, name.length - tail.length).replace(/ \(.*\)$/, "");
+    const key = name && !notes.has(i) && (CHECK_KINDS.has(i.kind) || !/\s/.test(file)) ? JSON.stringify([i.kind, i.question ?? "", i.cause, head, ...(CHECK_KINDS.has(i.kind) ? [] : [tail])]) : i.id;
     groups.set(key, [...(groups.get(key) ?? []), i]);
   }
   return [...groups.values()].map((g) => {
     const first = g[0]!, question = first.question ?? null, why = notes.get(first);
     if (g.length === 1) {
-      const line = leftLine(first), added = why ? `${why.map((w) => ` (${clipWords(w, 160)})`).join("")}${line.includes(CAUSE_NOTE.loki) ? "" : CAUSE_NOTE.loki}` : "";
+      const line = leftLine(first, max), added = why ? `${why.map((w) => ` (${clipWords(w, 160)})`).join("")}${line.includes(CAUSE_NOTE.loki) ? "" : CAUSE_NOTE.loki}` : "";
       return { id: first.id, what: `${line}${added}`, question, raw: first.raw, n: 1 };
     }
-    const names = g.map((i) => split(i)[1]), tail = /: [^:]* [^:]*$/.exec(names[0]!)?.[0] ?? ""; // words after the name that every item repeats are not part of a name
+    const names = g.map((i) => split(i)[1]), tail = TAIL.exec(names[0]!)?.[0] ?? ""; // words after the name that every item repeats are not part of a name
     const shared = tail && names.every((x) => x.endsWith(tail)) ? names.map((x) => x.slice(0, -tail.length)) : names;
     const head = SAY_MANY[first.kind]?.(g.length) ?? split(first)[0];
     return { id: first.id, what: `${head}: ${namesAndMore(shared, 5)}${first.cause ? CAUSE_NOTE[first.cause] : ""}`, question, raw: first.raw, n: g.length };
   });
 }
-const lineAsk = (l: { what: string; question: string | null }): string => `${l.what}${l.question ? `. ${l.question}` : ""}`;
+/** An open item in a list, where the Next line does not speak of it alone: with the question it asks, when no check decides it. */
+export const lineAsk = (l: { what: string; question: string | null }): string => `${l.what}${l.question ? `. ${l.question}` : ""}`;
 const WHO: Readonly<Record<RunResult["who"], string>> = { you: "you", loki: "Loki", nobody: "nobody" };
 /** THE four lines. Every surface prints these and words none of them again: what is done, what is left, whose turn it is, and the one next step. */
 export function fourLines(r: RunResult): [name: "Done" | "Left" | "Who" | "Next", text: string][] {
