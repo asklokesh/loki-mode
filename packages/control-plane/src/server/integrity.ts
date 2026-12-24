@@ -30,13 +30,34 @@ const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
 const pemList = (raw: string | undefined): KeyObject[] => (raw ?? "").split(":").map((f) => f.trim()).filter(Boolean).flatMap((f) => {
   try { const k = createPublicKey(readFileSync(f)); return k.asymmetricKeyType === "ed25519" ? [k] : []; } catch { return []; }
 });
+/** A public Ed25519 key from a reported JWK, rebuilt from x alone; null for anything else, a private part included. */
+function jwkKey(j: { kty: string; crv: string; x: string }): KeyObject | null {
+  if (!j || j.kty !== "OKP" || j.crv !== "Ed25519" || typeof j.x !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(j.x) || "d" in j) return null;
+  try {
+    return createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: j.x }, format: "jwk" });
+  } catch {
+    return null;
+  }
+}
+/** Whose key a kid is without asking the runners: "own" (the local signer or a retired one), "listed" (LOKI_CP_RECEIPT_PUBKEYS), else null. */
+export function hubKeyKind(kid: string): "own" | "listed" | null {
+  const own = loadSigningKey(false);
+  const mine = [...(own ? [createPublicKey(own)] : []), ...pemList(process.env["LOKI_RECEIPT_RETIRED_PUBKEYS"])];
+  if (mine.some((k) => kidOf(k) === kid)) return "own";
+  return pemList(process.env["LOKI_CP_RECEIPT_PUBKEYS"]).some((k) => kidOf(k) === kid) ? "listed" : null;
+}
 /** Verification keys by kid: the local signer's public half, LOKI_RECEIPT_RETIRED_PUBKEYS (trusted, as `loki verify` honours them) and
- *  LOKI_CP_RECEIPT_PUBKEYS (colon-separated Ed25519 public PEM files for remote or team keys). Unreadable or non-Ed25519 files are skipped.
+ *  LOKI_CP_RECEIPT_PUBKEYS (colon-separated Ed25519 public PEM files for keys from elsewhere). Unreadable or non-Ed25519 files are skipped.
+ *  `extra` is the public JWKs of the runner keys the owner trusted (changes.ts hubKeys), so those need no PEM file here; one whose kid is not its key's is skipped.
  *  `strict` is true only when LOKI_CP_RECEIPT_PUBKEYS names at least one usable key: then an unknown kid is TAMPERED (the operator declared the key set).
  *  With only implicit keys an unknown kid (CI, another machine, a rotation) is NOT CHECKED, as `loki verify` treats it. */
-export function pubkeysFromEnv(): KeyResolver {
+export function pubkeysFromEnv(extra: readonly { kid: string; jwk: { kty: string; crv: string; x: string }; name: string }[] = []): KeyResolver {
   const own = loadSigningKey(false), reason = own ? null : signingKeyProblem(), explicit = pemList(process.env["LOKI_CP_RECEIPT_PUBKEYS"]);
   const keys = [...(own ? [createPublicKey(own)] : []), ...pemList(process.env["LOKI_RECEIPT_RETIRED_PUBKEYS"]), ...explicit];
+  for (const e of extra) {
+    const k = jwkKey(e.jwk);
+    if (k && kidOf(k) === e.kid && !keys.some((have) => kidOf(have) === e.kid)) keys.push(k);
+  }
   const fn: KeyResolver = (kid) => keys.find((k) => kidOf(k) === kid);
   fn.configured = keys.length > 0;
   fn.strict = explicit.length > 0;
