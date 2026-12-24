@@ -3,6 +3,8 @@ import type { GoalRow } from "./lib/model";
 
 export type Verdict = "VERIFIED" | "NOT_PROVEN" | "FAILED" | "SPEC_CONFLICT" | string;
 
+/** A run sealed VERIFIED that reads lower under today's rule: the server's three texts (server integrity.ts readResult). */
+export interface Lowered { sentence: string; why: string; todo: string }
 export interface RunRow {
   source_id: string;
   run_id: string;
@@ -40,6 +42,7 @@ export interface RunRow {
   sig_checked?: boolean;
   integrity_reasons?: string[];
   effective_verdict?: string | null;
+  lowered?: Lowered | null;
   /** #760 F2: the display label of a finished run (TESTED for a NOT PROVEN receipt that only needs a person to check a few items) and its one-clause reason. Display only. */
   display_label?: string | null;
   display_reason?: string | null;
@@ -379,7 +382,7 @@ export async function resumeRun(source: string, run: string): Promise<{ ok: bool
  *  cost_usd is null when any run is unpriced: show "not measured", never a sum. decision_count and approval_count count only events in a signed, untampered log. */
 export interface ChangeRow {
   change_id: string; request_ref: string | null; repo: string | null; status: string; pr_url: string | null;
-  pr_state: { state: string; merged_at: string | null; checked_at: string } | null; verdict: string | null; last_run: { source_id: string; run_id: string } | null;
+  pr_state: { state: string; merged_at: string | null; checked_at: string } | null; verdict: string | null; lowered?: Lowered | null; last_run: { source_id: string; run_id: string } | null;
   run_count: number; tampered: boolean; cost_usd: number | null; partial_usd: number | null; measured_sessions: number; total_sessions: number;
   decision_count: number; approval_count: number; deploy: { status: string; environment: string | null; at: string | null } | null; first_seen: string | null; last_seen: string | null;
 }
@@ -394,7 +397,7 @@ export const getChange = (id: string): Promise<ChangeDetail> => get<ChangeDetail
 /** GET /v1/stats?since=: run counts by outcome, priced spend and blocked_waiting (finished runs labelled SPEC_CONFLICT), all for runs started since. */
 export interface StatsReport {
   since: string | null; runs_total: number; runs_finished: number; runs_running: number; blocked_waiting: number; verified_rate: number | null;
-  breakdown: { verified: number; failed: number; already_satisfied: number; other: number }; verified_unchecked: number;
+  breakdown: { verified: number; failed: number; already_satisfied: number; other: number }; verified_unchecked: number; /** absent on an older server */ rule?: LabelRule;
   cost: { measured_usd: number | null; measured_runs: number; partial_usd: number | null; partial_runs: number; label: string };
 }
 /** HUB FILTERS R2: a list route's query string from the filters a view sets (empty values dropped), "" when none. */
@@ -607,7 +610,7 @@ export interface WorkLatest extends RunStatement { source_id: string; run_id: st
 export interface WorkPr { url: string; state: "merged" | "open" | "closed" | null; draft: boolean | null; checked_at: string | null }
 /** One piece of work: every run that shares an issue_ref, or one run with none. label is the latest attempt's display label, or RUNNING. runs are newest first, at most 50. */
 export interface WorkItem {
-  id: string; change_id?: string; issue_ref: string | null; title: string; origin_repo: string | null; label: string; reason: string | null;
+  id: string; change_id?: string; issue_ref: string | null; title: string; origin_repo: string | null; label: string; reason: string | null; lowered?: Lowered | null;
   folder?: string; // as RunRow.folder
   /** The items that hold a NOT PROVEN latest attempt's label (kind and raw line, the server's holdingItems); null on any other label or an older server. */
   holds?: HoldRef[] | null;
@@ -1018,7 +1021,10 @@ export interface ReadAt { runs: string; prs: string | null }
 export interface Late { what: string; last: string }
 export interface Difference { what: string; a: { where: string; value: string }; b: { where: string; value: string }; mend: "counted again from its events" | "send the missing lines" | "none"; mended: boolean; say: string }
 export interface DriftReport { checked_at: string; compared: number; not_compared: number; differences: Difference[]; say: string }
+/** From which day today's label rule holds on this Hub, by which version, and how many finished runs read lower because of it. */
+export interface LabelRule { since: string | null; by: string; lowered: number }
 export interface MontricsPage {
+  /** absent on an older server */ rule?: LabelRule;
   period: Period; before: Period; days: number; scope: Scope; tz: "UTC"; read_at: ReadAt; late: Late[]; say: string; six: Figure[]; cost_per_delivered: string; /** the server's text, printed as sent */ cost_per_kept: string;
   activity: { sessions: Figure; pieces: number; running: Figure; lost: Figure; not_now?: Figure; repositories: number; people: number };
   weeks: Week[]; causes: { cause: string; whose: Whose; n: number; rows: string }[]; waits: { on: string; n: number; oldest: string | null; rows: string }[];
@@ -1070,7 +1076,7 @@ export const testNotices = (channel?: string): Promise<NoticeTest> => sendJson("
 
 
 // ---- Recurring jobs: work that starts by itself (server routes/lines.ts). ----
-export interface LineRun { firing: string; due_at: string; fired_at: string | null; cause: "schedule" | "webhook" | "once"; late: boolean; state: "fired" | "refused" | "skipped_off"; note: string | null; by: string | null; run: { source_id: string; run_id: string } | null; label: string | null; usd: number | null }
+export interface LineRun { firing: string; due_at: string; fired_at: string | null; cause: "schedule" | "webhook" | "once"; late: boolean; state: "fired" | "refused" | "skipped_off"; note: string | null; by: string | null; run: { source_id: string; run_id: string } | null; label: string | null; lowered?: Lowered | null; usd: number | null }
 export interface LineView {
   id: string; name: string; repo: string; file: string; sha256: string; when: string; what: string; where: string; leave: string; owner: string; stand_in: string; off: boolean; off_by: string | null; off_at: string | null;
   /** its file waits for a person's yes */ waits: "moved" | "new" | "changed" | null; /** who turned this version on */ on_by: string | null; next_due: string | null;

@@ -18,7 +18,7 @@ import { orgRepos, type ScopedActor } from "../../db/tenancy.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
 import { displayLabel, holdClassOf, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
-import { effectiveVerdict } from "../integrity.ts";
+import { readResult } from "../integrity.ts";
 import { answerStands } from "../answers.ts";
 import { appsDir } from "../spawn.ts";
 import { runFolderOf } from "../repos.ts";
@@ -394,7 +394,7 @@ export function standReader(db: Db, now = Date.now()): (a: { id: string; latest:
 export interface Item { id: string; list: Row[]; latest: Row; bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; ack: { by: string; at: string } | null; odd: Odd | null; hidden: boolean; app: AppRef | null; trust: "not_trusted" | null; /** how the queue stands on its newest attempt, when its item went back there */ queue: QueueEnd | null; doing: Doing | null }
 /** Every piece of work the given runs make, with what each waits for and what was read to say so: the one derivation the list (listWork) and the work index (syncWork) share. rows must hold every attempt of each piece they name. */
 export function derive(db: Db, q: WorkQuery, rows: Row[], knownIsRun?: IsRun) {
-  const verdictOf = (r: Row): string => String(effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }) ?? "UNKNOWN");
+  const verdictOf = (r: Row): string => String(readResult({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }).word ?? "UNKNOWN");
   const groups = new Map<string, Row[]>();
   const isRun = knownIsRun ?? retriedRuns(db);
   for (const r of rows) { const g = groupOf(r, isRun); const list = groups.get(g) ?? []; list.push(r); groups.set(g, list); }
@@ -528,7 +528,7 @@ export function listWork(db: Db, q: WorkQuery) {
     const latest = w.latest, lp = parseRun(latest), l = label(latest, w.doing), costs = w.list.map((r) => r.costUsd), prRun = prOf(w.list), pr = prRun?.prUrl ? prs.get(prRun.prUrl) : undefined;
     return {
       id: w.id, change_id: changeOf(latest), issue_ref: latest.issueRef, title: titleFor(w), origin_repo: w.list.map((r) => r.originRepo).find((o) => !!o) ?? null,
-      label: l.label, reason: l.reason, holds: l.holds, bucket: w.bucket, waiting: w.waiting, queue, ack: w.ack, odd: w.odd, app: w.app, trust: w.trust, lines: latest.endedAt && !w.doing ? afterMark(afterQueue(resultLines(db, latest.sourceId, latest.runId, prRun ? pr?.state ?? null : null), queue), w.trust === "not_trusted") : null, attempts: w.list.length,
+      label: l.label, reason: l.reason, lowered: lp.lowered, holds: l.holds, bucket: w.bucket, waiting: w.waiting, queue, ack: w.ack, odd: w.odd, app: w.app, trust: w.trust, lines: latest.endedAt && !w.doing ? afterMark(afterQueue(resultLines(db, latest.sourceId, latest.runId, prRun ? pr?.state ?? null : null), queue), w.trust === "not_trusted") : null, attempts: w.list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
       pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
       latest: {

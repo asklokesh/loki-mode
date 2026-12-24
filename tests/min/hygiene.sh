@@ -595,36 +595,23 @@ console.log(bad.join(", ") || (known.size > 5 && n > 0 ? "ok" : `read ${known.si
 [ "$(cat "$T/lists.txt")" = ok ] && ok "every link to a list of work names a list" || bad "a link names no list: $(head -c 300 "$T/lists.txt")"
 
 # ---- One reader of a result: a surface takes a run's word from readResult (CP/integrity.ts) or a receipt's from outcomeOf; a file that works one out itself is on the list below.
-# The list is pinned: a new entry fails the row, and so does an entry that no longer matches. "join:" entries leave when their release joins.
+# The list is pinned: a new entry fails the row, and so does an entry that no longer matches.
 # Planted defect: add `r.verdict === "VERIFIED"` to packages/control-plane/src/server/routes/lines.ts.
 echo "TEST: no surface works a result out by itself"
 (cd "$ROOT" && bun -e '
-const CP = "packages/control-plane/src/server/", E = "loki-ts/src/commands/", M = "loki-ts/src/mcp/";
+const CP = "packages/control-plane/src/server/", E = "loki-ts/src/commands/";
 const ALLOW = {
-  [CP + "runs.ts"]: "the writer of the row; join: its wrapper call reads readResult",
-  [CP + "work_index.ts"]: "lowerNow asks what the receipt reads before it lowers",
+  [CP + "runs.ts"]: "the writer of the row: only a stored VERIFIED is read again",
   [CP + "routes/verify.ts"]: "the reader of the receipt file",
-  [CP + "routes/work.ts"]: "join: reads readResult",
-  [CP + "routes/ship.ts"]: "join: reads readResult",
-  [CP + "result_lines.ts"]: "join: reads readResult",
-  [CP + "changes.ts"]: "join: every-surface",
-  [CP + "routes/lines.ts"]: "join: every-surface",
-  [CP + "wide_deps.ts"]: "join: every-surface",
-  [CP + "montrics_facts.ts"]: "join: counts-since",
-  [CP + "routes/stats.ts"]: "join: counts-since",
-  [CP + "routes/metrics.ts"]: "join: counts-since",
-  [CP + "routes/cost_ledger.ts"]: "join: counts-since",
-  [E + "stats.ts"]: "join: counts-since",
-  [M + "tools_run.ts"]: "join: every-surface",
-  [E + "proof.ts"]: "reads a receipt file with outcomeOf",
-  [E + "status.ts"]: "reads a receipt file with outcomeOf",
-  [E + "review_queue.ts"]: "reads a receipt file with outcomeOf",
+  [CP + "routes/metrics.ts"]: "reads a receipt file in a repository folder with outcomeOf, no row at hand",
+  [CP + "routes/cost_ledger.ts"]: "reads a receipt file in a repository folder with outcomeOf, no row at hand",
+  [E + "proof.ts"]: "the one receipt reader of the command line (sealedRead)",
   [E + "issues_run.ts"]: "reads a receipt comment or file with readVerdict to carry its open findings on",
   [E + "issues_combine.ts"]: "judges a combined receipt it is about to write, not a stored run",
   [E + "verify_pr.ts"]: "the pull request check makes its own result, not a stored run",
   [E + "memory.ts"]: "a memory unit, not a run",
 };
-const PINNED = 22, seen = new Set(), bad = [];
+const PINNED = 9, seen = new Set(), bad = [];
 for (const [dir, g] of [["packages/control-plane/src/server", "**/*.ts"], ["packages/control-plane/ui/src", "**/*.{ts,tsx}"], ["loki-ts/src/mcp", "**/*.ts"], ["loki-ts/src/commands", "**/*.ts"]]) for (const p of new Bun.Glob(g).scanSync(dir)) {
   const f = `${dir}/${p}`, s = await Bun.file(f).text();
   if (!/effectiveVerdict\(/.test(s) && !/^\s*(?:import|export)\b[^;]*?\b(?:readVerdict|outcomeOf)\b[^;]*?\bfrom\b/m.test(s) && !/verdict["\x27]?\]?\s*===?\s*["\x27]VERIFIED["\x27]/.test(s)) continue;

@@ -158,7 +158,7 @@ export function mount(ctx: RouteCtx): void {
   const view = (c: Context, line: LineRow, now = new Date()): LineView & { failed: boolean } => {
     const org = orgOfCaller(), { spec, sha256, file } = fileOf(line), t = spec ? trigger(spec.when) : null;
     const f = firingsOf(sqlite, line.id, org, 10), found = f.map((x) => runOfFiring(sqlite, x, org));
-    const readOf = (r: (typeof found)[number]) => (r?.verdict ? readResult({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sig_checked === 1, reread: (r as { reread?: string | null }).reread ?? null }) : null);
+    const readOf = (r: (typeof found)[number]) => (r?.verdict ? readResult({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sig_checked === 1, reread: r.reread }) : null);
     const labelOf = (r: (typeof found)[number]): string | null => readOf(r)?.word ?? null;
     const runs: LineRun[] = f.map((x, i) => {
       const r = found[i] ?? null;

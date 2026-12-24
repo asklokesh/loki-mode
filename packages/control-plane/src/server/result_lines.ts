@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { fourLines, HOLD_LABELS, labelOf, leftLines, NO_RERUN_NEXT, plainHold, runResultOf, WORDS_PR_NEXT } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { Db } from "../db/migrate.ts";
 import { prState, runs } from "../db/schema.ts";
-import { effectiveVerdict } from "./integrity.ts";
+import { readResult } from "./integrity.ts";
 import { readRunJson, runDirFor } from "./diffstat.ts";
 import { wordsFolder } from "./repos.ts";
 import { loadEvents, loweredFacts } from "./runs.ts";
@@ -31,7 +31,7 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
   if (!row?.endedAt) return null;
   const state = pr !== undefined ? pr : row.prUrl ? db.select({ state: prState.state }).from(prState).where(eq(prState.prUrl, row.prUrl)).get()?.state ?? null : null;
   const tampered = row.tampered === 1, attested = row.attested === 1, checked = row.sigChecked === 1;
-  const verdict = String(effectiveVerdict({ verdict: row.verdict, tampered, attested, sig_checked: checked }) ?? "");
+  const verdict = String(readResult({ verdict: row.verdict, tampered, attested, sig_checked: checked }).word ?? "");
   const key = `${source}/${run}/${row.endedAt}/${row.tampered}${row.attested}${row.sigChecked}${row.reread ?? "?"}`, hit = cache.get(key);
   const shown = (l: ResultLines): ResultLines => { const x = afterPr(l, verdict, state); return x.can_rerun && noNewStart(db, source, run, state) ? { ...x, can_rerun: false } : x; }; // never offered where it would open a second pull request
   if (hit) return shown(hit);

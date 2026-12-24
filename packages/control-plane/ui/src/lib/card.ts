@@ -1,5 +1,5 @@
 // The receipt card of a run in the browser: read it, make its PNG, copy, save and share it. New file: lib/detail.ts holds the run's events and its receipt, no picture.
-import { failIfNotOk } from "../api";
+import { failIfNotOk, type Lowered } from "../api";
 import { base, headers, runPath, saveBlob } from "./detail";
 
 export interface CardShow { repo: boolean; ask: boolean; cost: boolean }
@@ -12,7 +12,7 @@ export interface CardAnswer {
   plain: string;
   show: CardShow;
   /** The run was sealed VERIFIED and reads lower today. */
-  lowered?: { sentence: string; why: string; todo: string } | null;
+  lowered?: Lowered | null;
   lowered_now?: boolean;
 }
 

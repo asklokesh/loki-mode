@@ -10,7 +10,6 @@ import { and, asc, desc, eq, inArray, notInArray, sql, type SQL } from "drizzle-
 import { within, type View } from "../db/company.ts";
 import { hasTable, type Db } from "../db/migrate.ts";
 import { ownerOrg } from "../db/tenancy.ts";
-import { displayFactsOf } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { damagedWork } from "../db/unreadable.ts";
 import { events, runs, workIndex, workRuns } from "../db/schema.ts";
 import { actorStore } from "./actor.ts";
@@ -19,7 +18,7 @@ import { readResult } from "./integrity.ts";
 import { riskOf } from "./risk_reading.ts";
 import { hubVersion } from "./repos.ts";
 import { resultLines } from "./result_lines.ts";
-import { DISPLAY_TYPES, displayFor, readReceipts, titleOf, underReceipt } from "./runs.ts";
+import { DISPLAY_TYPES, displayFor, readReceipts, rereadOf, titleOf, underReceipt } from "./runs.ts";
 import { goalOfChange } from "./routes/programs.ts";
 import { folderSources } from "./routes/workspace.ts";
 import { derive, eventsOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
@@ -209,10 +208,9 @@ export function lowerNow(db: Db, sourceId: string, runId: string, receipt: Recor
     if (typeof own !== "string") return false;
     const sealed = db.select({ d: events.data }).from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), eq(events.type, "receipt.sealed"))).all();
     if (!sealed.some((e) => (e.d as { receipt_sha256?: unknown } | null)?.receipt_sha256 === own)) return false;
-    if (typeof receipt["verdict"] !== "string" || receipt["verdict"] === "") return false; // no word named: nothing is known
-    const f = displayFactsOf([], receipt, "NOT_PROVEN");
-    if (f.verdict === "VERIFIED") return false;
-    const { verdict, reread } = underReceipt(row, f.reread ?? `sealed VERIFIED; its receipt says ${f.verdict}`);
+    const read = rereadOf(receipt);
+    if (!read) return false; // it stands, or it names no word and nothing is known
+    const { verdict, reread } = underReceipt(row, read);
     db.update(runs).set({ verdict, reread }).where(at).run();
     refoldSafely(db, row.changeId ?? runId);
     refreshRuns(db, [{ s: sourceId, r: runId }]);

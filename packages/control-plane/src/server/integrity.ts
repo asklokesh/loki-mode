@@ -127,5 +127,3 @@ export function readResult(r: RowWords): ReadResult {
   };
   return { word: word(), lowered };
 }
-/** The word alone, for runs.ts, routes/work.ts, result_lines.ts and routes/ship.ts until they read readResult. */
-export const effectiveVerdict = (r: RowWords): string | null => readResult(r).word;
