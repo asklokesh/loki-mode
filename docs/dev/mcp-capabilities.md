@@ -1,11 +1,11 @@
-# MCP capability list (the 42 tools of `server.json`)
+# MCP capability list (the 40 tools of `server.json`)
 
 The Loki MCP server is TypeScript: `loki-ts/src/mcp/`, started by `loki mcp` over stdio (or loopback HTTP with `--transport http`). The language-server
 proxy is a second server, `loki mcp lsp` (section at the end). `tests/min/mcp-server.sh` starts the server, lists its tools and checks that the list equals
 `server.json` (`_meta` publisher-provided `tools`), this table and the code registry (`loki-ts/src/mcp/registry.ts`). Add a tool in all four places or the
 test fails.
 
-Read-only column: offered by `loki mcp --read-only` (the 19 tools of the former allowlist; every other tool is absent there).
+Read-only column: offered by `loki mcp --read-only` (the 18 tools of the former allowlist; every other tool is absent there).
 
 | Tool | Group | Read-only | Backing | Port status |
 |---|---|---|---|---|
@@ -33,8 +33,6 @@ Read-only column: offered by `loki mcp --read-only` (the 19 tools of the former 
 | loki_v10_verify | run | no | bin/loki verify | kept |
 | loki_seal_diff | run | no | bin/loki --seal-existing on a scratch clone | kept |
 | loki_verify_fast | run | no | loki-ts/src/verify/fast.ts, the code of `loki verify --fast` | kept |
-| loki_code_search | code | yes | a ChromaDB container and the chromadb Python client (tools/index-codebase.py builds the index) | kept, outside system |
-| loki_code_search_stats | code | no | a ChromaDB container and the chromadb Python client | kept, outside system |
 | loki_graph_query | code | no | the graphify command and graphify-out/graph.json | kept |
 | loki_magic_generate | magic | no | loki magic generate (bash command, Python magic/ package) | kept |
 | loki_magic_list | magic | no | .loki/magic/registry.json | kept |
@@ -54,7 +52,7 @@ Read-only column: offered by `loki mcp --read-only` (the 19 tools of the former 
 
 ## Where the backing is gone or outside Loki (for the lead to decide)
 
-These tools are ported, so the count stays 42, but what stands behind them is thin. Each line names the command that shows it.
+These tools are ported, so the count is 40, but what stands behind them is thin. Each line names the command that shows it.
 
 1. `loki_task_queue_list`, `loki_task_queue_add`, `loki_task_queue_update` and the `loki://queue/pending` resource read and write `.loki/state/task-queue.json`.
    `grep -rIl "task-queue.json" loki-ts/src autonomy packages/control-plane/src tools scripts providers` finds only these tools (`loki-ts/src/mcp/tools_project.ts`):
@@ -63,19 +61,16 @@ These tools are ported, so the count stays 42, but what stands behind them is th
    the loop that stopped on this signal was removed with the legacy loop.
 3. `loki_quality_report` field `council` reads `.loki/state/council-results.json`: no writer exists (`grep -rIl council-results ...` finds only the tool); the `loki council` command is removed. `gates` reads `.loki/state/quality-gates.json`: no writer exists since 13.47.0 (the hook that wrote it was never started by Loki and is gone).
 4. `loki_agent_metrics` field `token_economics` reads `.loki/metrics/token-economics.json`: no writer exists.
-5. `loki_code_search` and `loki_code_search_stats` need a ChromaDB container (`docker start loki-chroma`), the `chromadb` Python client (it embeds the query text) and an index built by `tools/index-codebase.py`, which indexes the loki-mode repository only.
-   They cannot be proven without that container. PLAN-FINAL section 5 keeps the vector path "only if test D shows it wins".
-6. `loki_magic_generate`, `loki_magic_update` and `loki_magic_debate` run `loki magic`, a bash command on the Python `magic/` package (class HIDE, "Legacy UI generator" in the registry). `loki_magic_tokens_extract`, `_list`, `_get` and `_stats` are TypeScript and need no Python.
+5. `loki_magic_generate`, `loki_magic_update` and `loki_magic_debate` run `loki magic`, a bash command on the Python `magic/` package (class HIDE, "Legacy UI generator" in the registry). `loki_magic_tokens_extract`, `_list`, `_get` and `_stats` are TypeScript and need no Python.
 
 Removed: `loki_get_doc_coverage`. It read `.loki/docs/docs-manifest.json`, which no Loki command writes.
 The eight memory tools and the resource `loki://memory/index`: what Loki remembers is the folder `.loki-knowledge/` in the checkout; each old name answers one line that says so.
+`loki_code_search` and `loki_code_search_stats`: they needed a ChromaDB container started by hand. Use `loki_graph_query` for structure, `lsp_workspace_symbols` (`loki mcp lsp`) for names, or the client's own search.
 
 ## Where the TypeScript tool differs from the Python one
 
 - `loki_magic_list` and `loki_magic_get` return the entries as objects (the Python tool returned the dataclass repr as a string).
   `loki_magic_update` and `loki_magic_debate` call `loki magic update --name N [--force]` and `loki magic debate N --rounds R`, the flags the command takes; `spec_update` and `personas` are refused with a plain error because the command has no such flag.
-- `loki_code_search` runs the `python3` on PATH. The Python server's own virtualenv (`.loki/mcp-venv`) and the Docker images had the `chromadb` client; neither has it now, so a user of code
-  search installs it (`python3 -m pip install 'chromadb>=1.5.9,<2.0.0'`), and the tool says so when it is missing.
 - `loki mcp --yes` and `--` (flags of the Python launcher) are accepted and do nothing, so an older client config still starts the server.
 - `loki_start_project` extracts a PDF or DOCX spec in-process with the same extractor `loki start` uses (the Python tool ran `loki internal spec-text`).
 - The HTTP transport is stateless: a server and transport per request, loopback only, `/mcp`, bearer token from `LOKI_MCP_AUTH_TOKEN`. A request whose Host or Origin is not a loopback name is refused with 403, so a web page cannot reach it.

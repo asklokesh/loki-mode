@@ -6,7 +6,7 @@ import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, 
 import { createServer } from "node:net";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { homedir, hostname, uptime, userInfo } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { discoveryRefusal, gitOrigin, HUB_URL_ENV, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watch.ts";
@@ -1108,6 +1108,33 @@ export function lokiEntryArgv(env: NodeJS.ProcessEnv): string[] | null {
   return entry && bun ? [bun, ...SAFE_BUN_FLAGS, entry] : null;
 }
 
+/** What a unit names: the `loki` on PATH when it is this install's launcher, a path an update keeps. Else the versioned one above. */
+export function stableLokiArgv(env: NodeJS.ProcessEnv): string[] | null {
+  const launcher = Bun.which("loki", { PATH: env.PATH ?? "" });
+  try {
+    if (launcher && realpathSync(launcher) === realpathSync(join(REPO_ROOT, "bin/loki"))) return [launcher];
+  } catch { /* a dangling link or no launcher in this install: the versioned path */ }
+  return lokiEntryArgv(env);
+}
+
+/** The command the installed unit starts, read as data and never run. Null when there is no unit or it names none. */
+function unitStarts(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] | null {
+  const file = unattendedFiles(env, platform)?.[0];
+  if (!file) return null;
+  let text: string;
+  try { text = readFileSync(file, "utf8"); } catch { return null; }
+  if (platform === "linux") {
+    const line = /^ExecStart=(.*)$/m.exec(text)?.[1];
+    const argv = [...(line ?? "").matchAll(/"((?:\\.|[^"\\])*)"/g)].map((m) => m[1]!.replace(/\\(.)/g, "$1").replace(/%%/g, "%").replace(/\$\$/g, "$$"));
+    return argv.length ? argv : null;
+  }
+  const array = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(text)?.[1];
+  const argv = [...(array ?? "").matchAll(/<string>([\s\S]*?)<\/string>/g)].map((m) => m[1]!.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
+  return argv.length ? argv : null;
+}
+
+const goneFrom = (argv: string[]): string | undefined => argv.find((a) => isAbsolute(a) && !existsSync(a));
+
 const xml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 /** The LaunchAgent: for the helper RunAtLoad plus StartInterval 900, no KeepAlive; for the Hub (kind "hub") RunAtLoad plus KeepAlive, so it starts at
  *  login and again whenever it stops. Only PATH and HOME go in its environment (no token, no other variable). */
@@ -1188,6 +1215,7 @@ export interface UnattendedDeps {
 export function helperStartsHub(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
   const files = unattendedFiles(env, platform);
   if (!files?.every((f) => existsSync(f))) return false;
+  if (goneFrom(unitStarts(env, platform) ?? [])) return false; // a unit whose program is gone starts nothing
   if (platform !== "linux") return true;
   try { return /^KillMode=process$/m.test(readFileSync(files[0]!, "utf8")); } catch { return false; }
 }
@@ -1459,6 +1487,13 @@ export function unattended(args: string[], env: NodeJS.ProcessEnv, d: Unattended
       if (!files) { out(`loki control unattended: not available on ${platform} (macOS and Linux only).\n`); return 0; }
       const have = files.filter((f) => existsSync(f)), st = readUnattendedState(env);
       out(have.length === files.length ? `installed: ${have.join(", ")}\n` : have.length ? `partly installed (${have.join(", ")}); run install again or uninstall\n` : "not installed (opt-in: loki control unattended install)\n");
+      const starts = unitStarts(env, platform);
+      if (starts) {
+        const gone = goneFrom(starts), now = d.entry ?? stableLokiArgv(env);
+        if (gone) out(`the installed unit starts ${gone}, which no longer exists, so the helper does nothing. Run once: loki control unattended install\n`);
+        else if (now && [...now, "control", "unattended", "reconcile"].join("\0") !== starts.join("\0"))
+          out(`installed by another version of Loki: the unit starts ${starts[starts.indexOf("control") - 1] ?? starts[0]}. It still runs. To point it at the path that stays the same across updates, run once: loki control unattended install\n`);
+      }
       out(existsSync(stopMarkerPath(env)) ? `stop marker: set (${stopMarkerPath(env)}); nothing is resumed until: loki control unattended resume\n` : "stop marker: none\n");
       if (!st.last) out("last pass: never\n");
       else {
@@ -1469,7 +1504,7 @@ export function unattended(args: string[], env: NodeJS.ProcessEnv, d: Unattended
     }
     case "install": {
       if (!files) { err(`loki control unattended: not available on ${platform}; it supports macOS (launchd) and Linux (systemd user units). Nothing was written.\n`); return 2; }
-      const entry = d.entry ?? lokiEntryArgv(env);
+      const entry = d.entry ?? stableLokiArgv(env);
       if (!entry) { err("loki control unattended: this install has no loki entry (loki-ts/dist/loki.js or loki-ts/src/cli.ts). Nothing was written.\n"); return 1; }
       mkdirSync(controlDir(env), { recursive: true, mode: 0o700 }); // the helper's log goes here
       if (platform === "darwin") {
@@ -1489,6 +1524,7 @@ export function unattended(args: string[], env: NodeJS.ProcessEnv, d: Unattended
         out(b.ok ? "Enabled the timer: it runs a minute after you log in and every 15 minutes.\n" : `Not enabled (${b.out}). Enable it with: systemctl --user daemon-reload && systemctl --user enable --now loki-unattended.timer\n`);
         out(`To keep it running after you log out and start it at boot, run this yourself once: loginctl enable-linger ${env.USER || env.LOGNAME || "$USER"}\n`);
       }
+      if (!d.entry && entry.length > 1) out(`No loki on PATH leads to this install, so the unit names ${entry[entry.length - 1]}. If an update moves this folder, run loki control unattended install again.\n`);
       out("Remove it with: loki control unattended uninstall\n");
       for (const l of UNATTENDED_LIMITS) out(`${l}\n`);
       return 0;
@@ -1758,7 +1794,7 @@ export async function serviceCmd(args: string[], env: NodeJS.ProcessEnv, d: HubC
     out("The Hub stops with it. Start it by hand when you want it: loki dashboard\n");
     return 0;
   }
-  const entry = d.entry ?? lokiEntryArgv(env);
+  const entry = d.entry ?? stableLokiArgv(env);
   if (!entry) { err("loki dashboard service: this install has no loki entry (loki-ts/dist/loki.js or loki-ts/src/cli.ts). Nothing was written.\n"); return 1; }
   // a Hub that runs now would keep the port from the service (and not read the switch below), so it ends first; the service starts it again at the same address
   if (!d.url && await liveControlPlane(env, { replace: false }) && await stopControlPlane(env) !== 0) { err("loki dashboard service: the Hub that runs now could not be stopped, so nothing was installed. Stop it with: loki dashboard stop\n"); return 1; }

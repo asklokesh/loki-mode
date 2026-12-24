@@ -3,7 +3,7 @@
 # contract (errors with a code and a hint, stored text under untrusted_content, results cut to the byte cap), paths held inside the project, every tool group on made-up
 # projects, read-only mode, the loopback HTTP transport with its bearer token, `loki mcp install`, and the language-server proxy (`loki mcp lsp`) on a stand-in
 # language server. New file: no tests/min file owns the MCP server (cli-entrypoints.sh only checks that `loki mcp --help` answers).
-# Offline and hermetic: stand-ins for bin/loki, ChromaDB, the Hub, graphify, the managed-memory client and the language servers; no model runs.
+# Offline and hermetic: stand-ins for bin/loki, the Hub, graphify, the managed-memory client and the language servers; no model runs.
 #
 # Planted defects used to prove this test can fail (each committed first, then reverted by file):
 #   1. server.json: drop one name from _meta tools: the tool-count leg fails.
@@ -22,7 +22,7 @@
 #  16. loki-ts/src/mcp/tools_run.ts runLokiBin: spawnSync again (the server stands still and 1 MB of output stops the run): the run leg fails.
 #  17. tools_run.ts git helper: drop maxBuffer (a diff over 1 MB is not read): the run leg fails. 18. DROPPED_ENV without LOKI_MCP_AUTH_TOKEN: the run leg fails.
 #  19. server.ts serveHttp: skip loopbackRequest: the http leg fails (a page of another site is served).
-#  20. tools_code.ts CHROMA_PY: drop its first line: the code leg fails (the project's json.py runs). 21. drop the ImportError branch: the code leg fails.
+#  20. tools_code.ts CODE_TOOLS: add a tool that server.json does not name: the tool-count leg fails.
 #  23. server.ts serveStdio: do not wait for inFlight: the upgrade leg fails. 24. commands/mcp.ts: refuse --yes: the upgrade leg fails.
 #  25. lsp.ts dispatchLsp: wait for the request before it: the lsp concurrency leg fails.
 #  15. docker/Dockerfile: add back `COPY --chown=loki:loki mcp/ ./mcp/`: the entry-point leg fails.
@@ -79,5 +79,11 @@ no_py="$(cd "$ROOT" && git ls-files 'mcp/*' autonomy/mcp-launch.sh | head -3 | t
 [ -z "$no_py" ] && ok "no Python MCP server file is tracked (mcp/, autonomy/mcp-launch.sh)" || bad "tracked Python MCP files remain: $no_py"
 bun_less="$(PATH=/usr/bin:/bin "$ROOT/autonomy/loki" mcp 2>&1 </dev/null)"; bun_rc=$?
 { [ "$bun_rc" = 2 ] && case "$bun_less" in *"needs bun"*) true ;; *) false ;; esac; } && ok "without bun the bash fallback of loki mcp says it needs bun and exits 2" || bad "bash cmd_mcp without bun: rc $bun_rc: $bun_less"
+
+# ---- The dropped code search and its scripts ----
+gone="$(cd "$ROOT" && git ls-files tools/index-codebase.py tools/token-guard.py tools/estimate-run.py tools/model-advisor.py tools/calibration-audit.py tools/preflight.sh | tr '\n' ' ')"
+[ -z "$gone" ] && ok "the six dropped scripts are not tracked" || bad "tracked again: $gone"
+! grep -qiE 'chroma|python3|index-codebase|loki_code_search' "$ROOT/loki-ts/src/mcp/tools_code.ts" && ok "no code tool needs a container or Python" || bad "tools_code.ts names ChromaDB, python3 or a dropped tool"
+! grep -q 'adapters/index' "$ROOT/loki-ts/src/ship/credentials.ts" && ok "credentials.ts reads the names from their owners" || bad "credentials.ts imports adapters/index.ts again (the import circle)"
 
 finish
