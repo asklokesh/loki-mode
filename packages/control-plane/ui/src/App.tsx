@@ -4,9 +4,8 @@ import { RepoUnknown, Shell } from "./components/Shell";
 import { Button, Dialog, toast, useMedia } from "./components/Controls";
 import { ErrorNote, FactList, Loading } from "./components/Status";
 import { Home } from "./components/Home";
-import { useStops } from "./components/Runners";
 import { authToken, getService, getWorkCaps, signOut } from "./api";
-import { recentWork, useAsks, useData, useDoor, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useTenancy, useViewer } from "./lib/data";
+import { recentWork, useAsks, useData, useDoor, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useStops, useTenancy, useViewer } from "./lib/data";
 import { MEDIA, useLive } from "./lib/touch";
 import { goalTitle, mayAdminister, releaseLine, repoName, runKey, runTitle, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { menuOf } from "./lib/nav";
@@ -128,7 +127,8 @@ export function App() {
       // j and k step through the rows of the table on screen (Table.tsx owns them); a digit opens that section of the open run; Escape goes back to the list.
       const at = parse(location.hash), cur = at.run ?? at.work ?? at.goal ?? (at.view === "org" ? at.org : null);
       if (cur && /^[1-9]$/.test(e.key)) {
-        const tab = document.querySelectorAll<HTMLAnchorElement>(".lk-tabs a, .tabs:not(.views) a")[Number(e.key) - 1];
+        // beside its list the piece has tabs of its own, and the digits are theirs
+        const tab = (document.querySelector('[data-testid="detail-page"]') ?? document).querySelectorAll<HTMLAnchorElement>(".lk-tabs a, .tabs:not(.views) a")[Number(e.key) - 1];
         if (tab) { e.preventDefault(); location.hash = tab.getAttribute("href")!; }
       } else if (cur && e.key === "Escape" && at.goal) { e.preventDefault(); location.hash = href.view(lastRef.current); }
       else if (cur && e.key === "Escape" && (at.run || at.work)) { e.preventDefault(); location.hash = href.view(lastRef.current); }

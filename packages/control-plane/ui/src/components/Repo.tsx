@@ -10,18 +10,16 @@ import { copyText } from "../lib/touch";
 import { GuideIntro, GuideLine } from "./Book";
 import { ChecksLine } from "./Checks";
 import { Button, FoldLine, MenuButton, PageHead, Tabs, type MenuItem } from "./Controls";
-import { EdgeMoves } from "./EdgeMoves";
 import { HolesLine } from "./Holes";
 import { Icon } from "./Icon";
 import { KnowledgeLine } from "./Knowledge";
-import { Delivery, Learning } from "./Learning";
+import { Delivery } from "./Learning";
 import { MoveTab, useHasMove } from "./Moves";
 import { IssuesCard } from "./RepoIssues";
 import { DAY30, needLine, readAllWork } from "./Repos";
 import { useFrame } from "./Shell";
 import { AsOf, Empty, ErrorNote, Loading, Proof, Quiet, Time, proofWord, stateIcon } from "./Status";
 import { ListRow, ListRows } from "./Table";
-import { VerifySetup } from "./VerifySetup";
 import { WideForRepo } from "./Wide";
 
 export const REPO_TABS: readonly [RepoTab, string][] = [["work", "Work"], ["issues", "Issues"], ["about", "About"], ["move", "Move"]];
@@ -135,10 +133,9 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
                 <GuideIntro repo={name} />
                 <GuideLine {...line("guide")} />
                 <ChecksLine {...line("checks")} />
-                {part === "checks" ? <VerifySetup key={name} repo={name} /> : null}
                 <HolesLine {...line("holes")} />
                 <KnowledgeLine {...line("knowledge")} />
-                {part === "knowledge" ? <>{knowledgeCard(d)}{code ? <Learning key={name} repo={name} /> : null}</> : null}
+                {part === "knowledge" ? knowledgeCard(d) : null}
                 <FoldLine label="Live" state={code ? "Where it runs and the last release" : null} quiet={code ? undefined : "Loki recorded no code host for this folder, so there is nothing to take live."} open={part === "live"} onToggle={line("live").onToggle}>
                   {code ? <Delivery key={name} repo={name} /> : null}
                 </FoldLine>
@@ -147,9 +144,7 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
           </div>
         )
         : tab === "move" ? (
-          <div className="lk-scroll" tabIndex={0} aria-label="Move of this repository">
-            {name ? <><MoveTab repo={name} folder={folder} /><div className="lk-pad"><EdgeMoves key={`edge:${name}`} repo={name} /></div></> : null}
-          </div>
+          name ? <MoveTab repo={name} folder={folder} /> : null
         )
         : (
           <>

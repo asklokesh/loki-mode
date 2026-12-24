@@ -188,20 +188,9 @@ export function restartsLine(rs: { at: string; exit: number | null; signal: stri
 
 // ---- Run page sections and grouping (the run page shows the big picture first; each section has its own address) ----
 export type RunSection = "overview" | "promised" | "open" | "change" | "activity" | "proof" | "rounds" | "cost" | "history" | "record";
-/** The four tabs a work page draws (Promises, Change, Activity, Record); the top of the page (result, what to do now) is always there. */
-export type RunTab = "open" | "change" | "activity" | "proof";
-export const SECTIONS: [RunTab, string][] = [["open", "Promises"], ["change", "Change"], ["activity", "Activity"], ["proof", "Record"]];
 const OLD_SECTIONS: readonly string[] = ["overview", "promised", "open", "change", "activity", "proof", "rounds", "cost", "history", "record"];
-/** Every address ever drawn still opens: the old names are accepted, and tabOf folds them onto the four tabs. */
+/** Every address ever drawn still opens: the old names are accepted, and pieceTab (lib/detail.ts) puts each on its tab. */
 export const isSection = (s: string | undefined): s is RunSection => !!s && OLD_SECTIONS.includes(s);
-/** The tab an address opens, and whether it also unfolds the record's folds (rounds, cost and attempts live there now). overview, promised and open open Promises; proof and record open Record. */
-export function tabOf(s: RunSection): { tab: RunTab; details: boolean } {
-  if (s === "overview" || s === "promised" || s === "open") return { tab: "open", details: false };
-  if (s === "record" || s === "proof") return { tab: "proof", details: false };
-  if (s === "rounds" || s === "cost" || s === "history") return { tab: "proof", details: true };
-  return { tab: s, details: false };
-}
-
 export interface HoldItem { kind: string; plain: string; holds: "yes" | "no" | "unknown"; raw: string }
 export interface HoldGroup { key: string; title: string; note: string; holds: "yes" | "no" | "unknown"; items: { text: string; h: HoldItem }[] }
 /** Kinds the product words itself: a line that starts with one of these prefixes belongs to that group and is shown without the prefix. */

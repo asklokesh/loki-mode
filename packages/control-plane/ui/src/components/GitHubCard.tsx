@@ -137,7 +137,7 @@ export function AppHome({ app, source, run, recordHref }: { app: { name: string 
   const url = state?.has ? safeHttpsHref(state.url ?? null) : null;
   return (
     <div className="lk-sect">
-      <p className="lk-f2">This is {app.name}, an app that lives in a folder on the machine that runs this Hub. <a className="lk-link" href={recordHref}>Its proof is in Record.</a></p>
+      <p className="lk-f2">This is {app.name}, an app that lives in a folder on the machine that runs this Hub. <a className="lk-link" href={recordHref}>Its proof is under History.</a></p>
       {!state ? <p className="lk-note" role="status">{err === null ? "Reading whether it has a repository on a code host." : `Whether it has a repository on a code host could not be read here: ${err}`}</p> : null}
       {state && !state.has ? <p className="lk-note">This app has no repository on a code host, so it has no pull request and nothing to merge.</p> : null}
       {state && !state.has && state.can ? (

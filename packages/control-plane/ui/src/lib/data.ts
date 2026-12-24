@@ -1,7 +1,7 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useLive } from "./touch";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { answerAsk, authToken, followSignIn, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, ownsHub, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
+import { answerAsk, authToken, followSignIn, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getStops, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, ownsHub, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type StopView, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { repoName, runKey, runTitle, startView, tenancyFrom, workHref, type GoalRow } from "./model";
 import type { RecentWork } from "../components/Shell";
 import { hubGet } from "./pages";
@@ -47,6 +47,26 @@ export function useData(): Data {
     return () => window.removeEventListener("loki-hub-changed", reload);
   }, [reload]);
   return { runs, repos: ws.repos, folders: ws.folders, error, signedOut, loading, tick, reload, down, ended, forbidden, restarting };
+}
+
+/** The stops of this Hub and whether this person may stop: read on each tick and after any stop or lift; nobody may until it is read. */
+export function useStops(tick: unknown): { stops: StopView[]; inForce: boolean; mayStop: boolean } {
+  const [stops, setStops] = useState<StopView[]>([]);
+  const [mayStop, setMayStop] = useState(false);
+  const [changed, setChanged] = useState(0);
+  useEffect(() => {
+    const on = (): void => setChanged((n) => n + 1);
+    window.addEventListener("loki-hub-changed", on);
+    return () => window.removeEventListener("loki-hub-changed", on);
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    getStops().then((r) => { if (alive) setStops(r.stops); }, () => { if (alive) setStops([]); }); // an older Hub has no /v1/stop: nothing to show
+    // With tenancy on, only the owner may stop or forget; tenancy off (no whoami route) means this page is the owner's.
+    void probeWhoami().then(({ status, body }) => { if (alive) setMayStop(!(status === 200 && (body as { kind?: string } | null)?.kind !== "owner")); });
+    return () => { alive = false; };
+  }, [tick, changed]);
+  return { stops, inForce: stops.some((s) => s.kind === "all" && !s.lifted_at), mayStop };
 }
 
 // ---- Kept lists: what this browser saw last, drawn in the first second and marked with its age ----

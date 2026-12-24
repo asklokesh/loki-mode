@@ -73,7 +73,8 @@ export function HomeView({ needs, running, done, total, canStart, repos, repo = 
           <div className="lk-try">
             <p>Try one:</p>
             {TRY.map((t) => <button key={t} type="button" onClick={() => setFill({ text: t })}>{t}</button>)}
-            {first ? <button type="button" onClick={() => setFill({ text: first.start.issue ?? first.start.words ?? first.title })}>{first.title}</button> : null}
+            {first?.kind === "issue" ? <button type="button" onClick={() => setFill({ text: first.start.issue ?? first.start.words ?? first.title })}>{first.title}</button> : null}
+            {first?.kind === "hole" ? <p><a href={href.repo(first.start.repo, "holes")}>{first.title}</a></p> : null}
           </div>
         ) : null}
         {fresh && !needs.told ? <Proposals /> : <NeedsView {...needs} />}

@@ -8,7 +8,6 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-base,.lk-base *,.lk-base *::before,.lk-base *::after,[class^="lk-"],[class*=" lk-"]{box-sizing:border-box}
 :where(.lk-base) :is(h1,h2,h3,p,ul,dl,dd,figure){margin:0;padding:0}
 :where(.lk-base) ul{list-style:none}
-.lk-road{margin:0;padding:0;list-style:none}
 :where(.lk-base) a{color:var(--ac);text-decoration:none}
 :where(.lk-base) a:hover{text-decoration:underline}
 :where(.lk-base) :where(p,li,dd,summary,.lk-note) a:not([class]),.lk-base :is(a,p button).lk-link{text-decoration:underline}
@@ -300,7 +299,6 @@ dialog.lk-dialog footer{display:flex;justify-content:flex-end;gap:var(--s-2);pad
 .lk-log>:nth-child(2){color:var(--fg-3)}
 .lk-fold{display:flex;align-items:center;gap:var(--s-2);min-height:32px;padding:0 var(--s-3);width:100%;font:var(--w-name) var(--t-sm)/var(--l-sm) var(--font);border-top:1px solid var(--line)}
 .lk-code>header+.lk-fold{border-top:0}
-.lk-diff{display:grid;grid-template-columns:240px minmax(0,1fr);gap:var(--s-4);margin-top:var(--s-3)}
 div.lk-spacer{height:var(--h)}
 .lk-tall{max-height:70dvh}
 .lk-log.is-nowrap{white-space:pre}
@@ -390,7 +388,6 @@ rect.lk-part{fill:var(--bg-selected);stroke:var(--ac)} rect.lk-beside{fill:var(-
 .lk-btn:not(.lk-icon),.lk-tag,.lk-mark,.lk-token{white-space:normal;overflow-wrap:break-word;max-width:100%;min-width:0}
 dialog.lk-dialog:not(.lk-slim) footer{flex-direction:column-reverse}
 dialog.lk-dialog.lk-slim footer .lk-btn{flex:1}
-.lk-diff{grid-template-columns:minmax(0,1fr)}
 .lk-steps{grid-template-columns:minmax(0,1fr)}
 .lk-steps button{border-top:0;border-left:4px solid var(--line);padding:var(--s-1) var(--s-3);grid-template-columns:var(--icon) minmax(0,1fr) auto}
 .lk-steps .lk-took{grid-column:3}

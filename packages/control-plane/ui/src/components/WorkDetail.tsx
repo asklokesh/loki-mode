@@ -714,7 +714,7 @@ export function DeliveryStepsView({ change, repo, busy = false, said = null, onR
         );
       })}</ul> : <Empty title="No step yet" action={<Button onClick={onRetry}>Read again</Button>} />}
       <Say said={said && !said.bad && said.t.trim() === change.steps.at(-1)?.say.trim() ? null : said} />
-      {repo ? <p className="lk-sm"><a className="lk-link" href={href.repo(repo, "delivery")}>What delivery does here, what it spent and how to turn it off</a></p> : null}
+      {repo ? <p className="lk-sm"><a className="lk-link" href={href.repo(repo, "live")}>What delivery does here, what it spent and how to turn it off</a></p> : null}
       {cur ? <ConfirmDialog title="Undo this step?" say={UNDO_SAYS[cur.undo!]} verb="Undo" busy={busy} onClose={() => setAsked(null)} onConfirm={() => { setAsked(null); onUndo(cur.n); }} /> : null}
     </Section>
   );

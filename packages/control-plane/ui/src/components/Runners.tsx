@@ -5,7 +5,8 @@
 // source. RELEASE C: where it runs, its pool and repositories, filters and group-by from the hash query (#settings/runners?state=live&group=pool; the part is drawn inside Connections), gone runners hidden
 // unless asked for (with their count), and the serving machine's projects counted from folders that still exist (GET /v1/fleet/summary).
 import { useEffect, useState } from "react";
-import { forgetRunner, getRunners, getStops, getWork, liftStopById, notServed, postStop, probeWhoami, type Runner, type RunnersResponse, type StopView } from "../api";
+import { forgetRunner, getRunners, getWork, liftStopById, notServed, postStop, type Runner, type RunnersResponse, type StopView } from "../api";
+import { useStops } from "../lib/data";
 import { hubGet } from "../lib/pages";
 import { setQuery, useRoute } from "../lib/router";
 import { useDo } from "./Admin";
@@ -95,26 +96,6 @@ function StopNotes({ stops, busy, onLift }: { stops: StopView[]; busy: boolean; 
 }
 
 const hubChanged = (): void => { window.dispatchEvent(new Event("loki-hub-changed")); };
-
-/** The stops of this Hub and whether this person may stop: read on each tick and after any stop or lift. */
-export function useStops(tick: unknown): { stops: StopView[]; inForce: boolean; mayStop: boolean } {
-  const [stops, setStops] = useState<StopView[]>([]);
-  const [mayStop, setMayStop] = useState(true);
-  const [changed, setChanged] = useState(0);
-  useEffect(() => {
-    const on = (): void => setChanged((n) => n + 1);
-    window.addEventListener("loki-hub-changed", on);
-    return () => window.removeEventListener("loki-hub-changed", on);
-  }, []);
-  useEffect(() => {
-    let alive = true;
-    getStops().then((r) => { if (alive) setStops(r.stops); }, () => { if (alive) setStops([]); }); // an older Hub has no /v1/stop: nothing to show
-    // With tenancy on, only the owner may stop or forget; tenancy off (no whoami route) means this page is the owner's.
-    void probeWhoami().then(({ status, body }) => { if (alive) setMayStop(!(status === 200 && (body as { kind?: string } | null)?.kind !== "owner")); });
-    return () => { alive = false; };
-  }, [tick, changed]);
-  return { stops, inForce: stops.some((s) => s.kind === "all" && !s.lifted_at), mayStop };
-}
 
 /** Stop everything: a reason and a typed word, then the stop is in force until a person lifts it. With one in force it shows the stops and Lift, and no form. */
 export function StopEverything({ onClose, onDone }: { onClose: () => void; onDone?: () => void }) {

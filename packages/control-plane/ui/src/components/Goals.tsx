@@ -248,7 +248,7 @@ function Needed({ g, ledger }: { g: Goal; ledger: Ledger }) {
       {!you ? <p className="lk-f2">{g.state === "finished" ? "Nobody. The goal is finished." : isStopped(g) ? "Nobody, until someone continues it." : "Nobody. It goes on by itself."}</p> : <>
         <p><b>You.</b> {words || (g.plan_waits ? "Its plan needs your go" : "Loki asked something about the goal")}.</p>
         {said.length ? <ul className="lk-left" aria-label="What Loki asked">{said.map((t) => <li key={t}><Icon id="ask" tone="warn" /><span>{t}</span><span /></li>)}</ul> : null}
-        <div><Button href={href.hub("needs")}>Everything waiting on you</Button></div>
+        <div><Button href={href.home()}>Everything waiting on you</Button></div>
       </>}
     </Sect>
   );

@@ -15,7 +15,7 @@ import { useTouch } from "../lib/touch";
 export function afterSignIn(to: string | null | undefined, hash: string = typeof location === "undefined" ? "" : location.hash): string {
   const own = (h: string): boolean => /^#?\/?(signin|join)(\/|\?|$)/.test(h);
   const pick = [to, hash].find((h): h is string => !!h && !own(h) && h !== "#" && h !== "");
-  return pick ? (pick.startsWith("#") ? pick : `#${pick}`) : "#needs";
+  return pick ? (pick.startsWith("#") ? pick : `#${pick}`) : "#home";
 }
 /** Keep the sign-in and open the page that was asked for. */
 function enter(token: string, to: string | null | undefined): void {
@@ -76,7 +76,7 @@ export function SignIn({ door, why = null, detail = null, to = null }: { door: D
       </Page>
     );
   }
-  if (!door) return <Page><Loading what="Opening the sign-in page" rows={2} /></Page>;
+  if (!door) return <Page><Loading what="Reading the sign-in page" rows={2} /></Page>;
   if (why === "setup" || (door.setup && !door.here && door.company.length === 0)) return <Page title="This Hub is not set up yet"><p className="lk-f2">The person who installed it finishes set-up with the link the install printed. The link works for ten minutes; this prints a new one there:</p><p className="lk-line"><code className="lk-grow">loki dashboard link --setup</code><CopyButton text="loki dashboard link --setup" what="the command" /></p><OtherWays to="#setup" own={false} /></Page>;
   const note = why === "ended" ? <Note icon="alert">Your sign-in ended. Sign in again to go back to where you were.</Note>
     : why === "link_used" ? <Note icon="alert">This sign-in link was already used or is too old.</Note> : null;
@@ -221,7 +221,7 @@ export function Join({ token }: { token: string }) {
   const [info, setInfo] = useState<InviteInfo | "restarting" | null | undefined>(undefined);
   const [name, setName] = useState(""), [email, setEmail] = useState(""), [said, setSaid] = useState<string | null>(null), [busy, setBusy] = useState(false);
   useEffect(() => { let live = true; getInviteInfo(token).then((i) => { if (live) setInfo(i); }); return () => { live = false; }; }, [token]);
-  if (info === undefined) return <Page><Loading what="Opening the invite" rows={2} /></Page>;
+  if (info === undefined) return <Page><Loading what="Reading the invite" rows={2} /></Page>;
   if (info === "restarting") return <Restarting />;
   if (!info || info.state !== "open") return <SignIn door={null} why="invite_used" detail={info?.by ?? null} />;
   const join = async (e: { preventDefault: () => void }): Promise<void> => {
@@ -230,7 +230,7 @@ export function Join({ token }: { token: string }) {
     setBusy(true); setSaid(null);
     const r = await joinWithInvite(token, name.trim(), email.trim());
     setBusy(false);
-    if ("token" in r) enter(r.token, "#needs"); else setSaid(r.error);
+    if ("token" in r) enter(r.token, "#home"); else setSaid(r.error);
   };
   return (
     <Page title={`Join ${info.org_name || info.org} on Loki Hub`}>
@@ -251,7 +251,7 @@ export function LinkIn({ token }: { token: string }) {
     setBusy(true); setSaid(null);
     const r = await signInWithLink(token);
     setBusy(false);
-    if ("token" in r) enter(r.token, "#needs"); else setSaid(r.error);
+    if ("token" in r) enter(r.token, "#home"); else setSaid(r.error);
   };
   return (
     <Page title="Sign in to Loki Hub">

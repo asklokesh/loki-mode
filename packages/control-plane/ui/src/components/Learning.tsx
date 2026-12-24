@@ -86,7 +86,7 @@ function ChangeLines({ rows, reverts, repairs, can, busy, onRepair }: { rows: re
   })}</ul>;
 }
 
-/** Delivery of one repository (its Delivery tab), pure in its props: what it is doing now, what it spent and the switch come first while it is on; what the press will mean comes first while it is
+/** Delivery of one repository (the Live line of its About), pure in its props: what it is doing now, what it spent and the switch come first while it is on; what the press will mean comes first while it is
  *  off. The switch is drawn only when `can` offers the press, and the sentences are the server's. */
 export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff, onRepair }: { data: DeliveryView | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onOn: (ask: DeliveryOnAsk) => void; onOff: () => void; onRepair?: (change: string) => void }) {
   const [limit, setLimit] = useState(""), [badLimit, setBadLimit] = useState(false), [until, setUntil] = useState(""), [targets, setTargets] = useState("");
@@ -267,5 +267,5 @@ export function Learning({ repo }: { repo: string }) {
   }, [repo, again]);
   // useAct shows the server's sentence, calls pulse() and, on success, reads again
   const { busy, said, act } = useAct(retry);
-  return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can also take a change to live by itself. <a className="lk-link" href={href.repo(repo, "delivery")}>Open Delivery</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => (await CALL[a](repo, id)).say); }} onApprove={(id, shown) => { if (!busy) void act(async () => (await approveReviewNote(repo, id, shown)).say); }} onDrop={(id, shown) => { if (!busy) void act(async () => (await dropReviewNote(repo, id, shown)).say); }} onCase={(id, shown) => { if (!busy) void act(async () => (await confirmReviewCase(repo, id, shown)).say); }} />;
+  return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can also take a change to live by itself. <a className="lk-link" href={href.repo(repo, "live")}>Open Live</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => (await CALL[a](repo, id)).say); }} onApprove={(id, shown) => { if (!busy) void act(async () => (await approveReviewNote(repo, id, shown)).say); }} onDrop={(id, shown) => { if (!busy) void act(async () => (await dropReviewNote(repo, id, shown)).say); }} onCase={(id, shown) => { if (!busy) void act(async () => (await confirmReviewCase(repo, id, shown)).say); }} />;
 }

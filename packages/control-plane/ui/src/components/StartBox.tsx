@@ -198,7 +198,6 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         <>
           <div className="lk-chips">
             <Chip label={(asIssue && read.own ? read.choice?.label : chosen?.label) ?? "A new app"} onClick={() => setWhere(!where)} />
-            <Chip label="Ask before merging" />
             <Button kind="plain" onClick={() => { keepDraft(text); setText(""); onMore?.(); }}>More options</Button>
             <Button kind="main" type="submit" busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : "Start"}</Button>
           </div>

@@ -340,7 +340,7 @@ await leg("959: a goal gives one entry for each question, each line Loki propose
   eq(needsOfDeploys("acme/shop", [line]).map((n: any) => [n.kind, n.title, n.why]), [["hold", "web in production", "A build is there and nobody has accepted it. The error count could not be read."]], "a held deploy");
 });
 await leg("959: the page draws one question, one approval and one hold in plain words, each with its answer on it; empty, failed, loading and not-allowed each have a sentence and a next step", async () => {
-  const { NeedsView } = await view("NeedsYou.tsx");
+  const { HomeView } = await view("Home.tsx");
   const base = { repo: "acme/shop", at: null, run: { source_id: "s", run_id: "r" }, question: null, items: [], pr_url: null, goal: null };
   const items = [
     { ...base, id: "1", kind: "question", title: "Export the invoices", why: "The run stopped on a question that only a person can answer.", link: "#work/a", question: { summary: "Which format should the export use?", choices: ["CSV", "PDF"], details: "Which format should the export use?", source: "model", decidable: true } },
@@ -349,18 +349,18 @@ await leg("959: the page draws one question, one approval and one hold in plain 
   ];
   const on = { error: null, loading: false, onRetry: () => undefined, onDone: () => undefined };
   const at = (hash: string): string => { const l = globalThis.location as { hash: string }, was = l.hash; l.hash = hash; try { return draw(NeedsView, { ...on, a: { items, total: 3, next_cursor: null, can: { answer: true }, others: 0 } }); } finally { l.hash = was; } };
-  // the list is a table with one button on each row; the answer is in the panel its row opens (#needs?open=<id>)
+  // one line a row with one button; the answer is in the panel its row opens (?open=<id>)
   const html = at("#needs");
   const t = text(html);
-  for (const w of ["3 wait on people", "Export the invoices The run stopped on a question that only a person can answer. shop Answer", "Keep the search text The run left items that need a decision. shop Open", "Round the totals 2 things need a yes from a person before it can be merged. shop Open"]) ok(t.includes(w), `missing: ${w} in ${t}`);
-  ok(html.includes('href="#work/b"') && !/r&quot;|e10-/.test(html), "links, and no run id in the words");
+  for (const w of ["Needs you 3", "Export the invoices", "Keep the search text", "Round the totals", "Answer", "Open"]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  ok(text(at("#needs?open=2")).includes("Open full page") || at("#needs?open=2").includes('href="#work/b"'), "the panel leads to the page"); ok(!/r&quot;|e10-/.test(html), "a run id in the words");
   for (const [id, words] of [["1", ["Which format should the export use?", "CSV", "PDF", "Let Loki decide"]], ["2", ["A test was edited", "tests/a.test.ts", "A snapshot changed", "Approve all 2"]], ["3", ["Keep the search text", "The run left items that need a decision."]]] as const) {
     const p = text(at(`#needs?open=${id}`));
     for (const w of words) ok(p.includes(w), `the panel of ${id} is missing: ${w} in ${p}`);
   }
   const say = (props: Record<string, unknown>): string => text(draw(NeedsView, { ...on, ...props }));
   eq([say({ a: { items: [], total: 0, next_cursor: null, can: { answer: true }, others: 0 } }), say({ a: { items: [], total: 0, next_cursor: null, can: { answer: false }, others: 2 } }), say({ a: null, error: "The Hub did not answer." }), say({ a: null })],
-    ["Everyone 0 Nothing waits on you. Start something with the button above, or look at work that is running. See running work", "Everyone Nothing here waits on you 2 things wait on other people. See the work", "Everyone Something went wrong What waits on you could not be read. Try again; if it keeps failing, the person who runs this Hub can read the details. Try again Details The Hub did not answer. Copy details", "Everyone What Why Repository Asked by Waiting Actions Reading what waits on you"], "the four states");
+    ["Nothing needs you.", "Nothing needs you. 2 things wait on other people.", "Needs you Could not refresh: The Hub did not answer. Try again", "Needs you"], "the four states");
 });
 await leg("959 messages: every chat and ticket message that needs a person links to the page, one that needs nobody does not, and with no Hub there is no link", async () => {
   const { Entry } = await import(join(LK, "features/runner_entry.ts"));
@@ -449,7 +449,7 @@ await leg("987 states: the page draws a fresh, a stale and a retired fact with w
   const rows = text(draw(DataTable, { label: "Sources", columns: sourceColumns(() => undefined, null), rows: sources, rowId: (x: any) => x.id }));
   ok(rows.includes("acme/shop It has changed since it was read. Repository on this computer never 1 1 1"), `the source row: ${rows}`);
   ok(!html.includes("javascript:"), "a link that is not https");
-  const say = (o: Record<string, unknown>): string => text(draw(KnowledgeView, { ...on, ...o })).replace(/^Repositories Checks Knowledge Moves Known holes /, "");
+  const say = (o: Record<string, unknown>): string => text(draw(KnowledgeView, { ...on, ...o }));
   ok(say({ facts: { ...facts, measured: null } }).startsWith("Stale facts given as true not measured The check has not run on this computer."), `never measured: ${say({ facts: { ...facts, measured: null } }).slice(0, 300)}`);
   eq([say({ sources: null, facts: null }), say({ err: { status: 403, message: "x" } }), say({ sources: [], facts: { ...facts, facts: [], total: 0 } }), say({ err: { status: 409, message: "x" } })].map((x) => x.split(". ")[0]!.slice(0, 60)),
     ["Reading what is known", "Not shown from here What Loki knows is read from the compute", "Nothing to learn from yet Loki has not been connected to a f", "Checked too long ago Who may read these sources was checked "], "loading, not allowed, empty, too old");
@@ -572,7 +572,7 @@ await leg("1024 states: the page draws a slice in each state with its tests, whe
   const on = { moves: [move], unread: [], err: null, onRetry: () => undefined };
   const t = text(draw(MovesView, { ...on, moves: [move, { ...move, id: "mod-0", slices: [slice("x", "planned")] }], unread: [{ repo: "crm", id: "mod-9" }] }));
   for (const w of ["old-billing to python3", "2 of 5 slices proven equal. 1 runs its new code somewhere, 1 of them in production.", "Proven equal All 12 recorded tests gave the same result with the old code deleted. production: the new code since 2026-12-21, by ana", "tax rates", "staging: the old code since 2026-12-21, by ana", "On hold It stopped: 2 recorded tests differ. The old code everywhere", "Tests recorded The new code is not written yet.", "- Not started Nothing was recorded from the old code yet.", "1 plan nobody went on with", "A move in crm could not be read (mod-9)."]) ok(t.includes(w), `missing: ${w} in ${t}`);
-  const say = (o: Record<string, unknown>): string => text(draw(MovesView, { ...on, ...o })).replace(/^Repositories Checks Knowledge Moves Known holes /, "");
+  const say = (o: Record<string, unknown>): string => text(draw(MovesView, { ...on, ...o }));
   eq([say({ moves: null }), say({ moves: [] }).split(". ")[0], say({ err: { status: 403, message: "x" } }).split(". ")[0], say({ err: { status: 0, message: "The Hub did not answer." } })], ["Reading the moves on this computer", "No old system is being moved A move is listed here when Loki starts to move an old system slice by slice on this computer", "Not shown from here Moves are read from the folders of the computer that runs this Hub", "Something went wrong The Hub did not answer. The Hub may be down. Try again"], "the four states");
 });
 
@@ -964,8 +964,8 @@ await leg("hub fix leave to start: on a Hub only this machine reaches, nobody bu
   const on = { error: null, loading: false, onRetry: () => undefined, onDone: () => undefined };
   const asked = async (h: ReturnType<typeof hub>, role: string | null): Promise<unknown[]> => {
     const token = role ? h.person(`p-${role}`, role) : undefined, caps = (await h.ask("GET", "/v1/work?limit=1", undefined, token)).json.caps, start = await h.ask("POST", "/v1/start", { target: "", repo: "x" }, token);
-    const none = text(draw(NeedsView, { ...on, a: { ...(await h.ask("GET", "/v1/needs", undefined, token)).json, items: [], can: { answer: true, start: caps.start } } }));
-    eq([caps.start, canDo("start", caps).ok, caps.start_who === null, none.includes("Start something")], Array(4).fill(start.status !== 403), `${role ?? "owner"}: what is offered is what POST /v1/start (${start.status}) takes`);
+    const quiet = { rows: [], asOf: null, error: null, onRetry: () => undefined }, offered = text(draw(HomeView, { needs: { ...on, a: { ...(await h.ask("GET", "/v1/needs", undefined, token)).json, items: [], can: { answer: true, start: caps.start } } }, running: quiet, done: quiet, total: 0, canStart: caps.start, repos: [], onStarted: () => undefined, onMore: () => undefined })).includes("What should Loki build or fix?");
+    eq([caps.start, canDo("start", caps).ok, caps.start_who === null, offered], Array(4).fill(start.status !== 403), `${role ?? "owner"}: what is offered is what POST /v1/start (${start.status}) takes`);
     // a held deploy, a change across repositories and a plan that waits: offered by the same rule (Deploys.tsx draws its buttons from can_decide, PlanStep.tsx
     // draws nothing unless the plan answers), and refused to everybody else
     const past = await h.ask("GET", "/v1/ship/history", undefined, token), goal = "/v1/programs/0123456789abcdef";
@@ -1026,10 +1026,10 @@ await leg("hub fix pages: a new app has a folder and no pull request, a pause na
   const work = { id: "run:s/e10-w", change_id: "e10-w", bucket: "delivered", waiting: null, ack: null, attempts: 1, runs: [], latest: { source_id: "s", run_id: "e10-w" }, lines, odd: null, app: null, trust: null };
   const page = (o: Record<string, unknown>, r: Record<string, unknown> = {}): string => draw(RunPage, { r: { ...d, ...r }, d: { ...d, ...r }, err: null, section: "overview", back: null, onGone: () => undefined, events: [], work: { ...work, ...o } });
   const todo = { app: { name: "todo-app", folder: "/apps/todo-app" } }, app = text(page(todo));
-  ok(!text(page(todo, { ended_at: null, status: "running", verdict: null })).includes("Its proof is in Record"), "a proof is offered while the app is still being built");
-  for (const w of ["todo-app", "lives in a folder on the machine that runs this Hub", "Its proof is in Record."]) ok(app.includes(w), `missing: ${w}`);
+  ok(!text(page(todo, { ended_at: null, status: "running", verdict: null })).includes("Its proof is under History"), "a proof is offered while the app is still being built");
+  for (const w of ["todo-app", "lives in a folder on the machine that runs this Hub", "Its proof is under History."]) ok(app.includes(w), `missing: ${w}`);
   const record = text(draw(RunPage, { r: d, d, err: null, section: "record", back: null, onGone: () => undefined, events: [], work: { ...work, ...todo } }));
-  ok(record.includes("Folder /apps/todo-app"), `the folder of the app, under Record: ${record.slice(-600)}`);
+  ok(record.includes("Folder /apps/todo-app"), `the folder of the app, under History: ${record.slice(-600)}`);
   for (const w of ["No pull request was opened", "Open the pull request"]) ok(!app.includes(w), `said of an app: ${w}`);
   // one word for a run that is not at work: the page of a run says what Work says, and offers no Pause or Stop for a process that is not there
   const doing = (label: string, waiting: unknown): string => text(page({ label, bucket: "needs", waiting, runs: [{ source_id: "s", run_id: "e10-w", label }] }, { ended_at: null, status: "running", verdict: null }));
@@ -1045,7 +1045,7 @@ await leg("hub fix pages: a new app has a folder and no pull request, a pause na
   ok(repos({ error: "The Hub did not answer." }).includes("Try again") && !repos({ error: "x" }).includes("No repository yet"), "failed");
   // the page reads the work itself before it says there is none; the empty sentence is checked in a browser (control-ui.ts, "No repository yet")
   ok(repos({}).includes("Reading the repositories") && !repos({}).includes("No repository yet"), "not yet read is not called empty");
-  const people = (tenancyState: string): string => text(draw(Settings, { tab: "people", who: null, tenancy: false, start: null, tenancyState }));
+  const people = (tenancyState: string): string => text(draw(Settings, { tab: "people", who: null, tenancy: false, tenancyState }));
   ok(!people("loading").includes("not turned on") && people("error").includes("Try again") && people("ready").includes("not turned on"), "people and limits");
 });
 

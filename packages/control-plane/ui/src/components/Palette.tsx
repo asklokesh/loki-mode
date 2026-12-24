@@ -37,7 +37,7 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
   for (const [label, h, w] of tabs) a.push({ group: "Go to", label, go: to(h), words: w });
   for (const [name, label] of PARTS) a.push({ group: "Go to", label: `Settings: ${label}`, go: to(`#settings/connections?part=${name}`), words: "switch turn on off part connections" });
   if (o.org) { a.push({ group: "Go to", label: "People and roles", go: to("#settings/people"), words: "organisation admin members" }); a.push({ group: "Go to", label: "Access, endpoints and audit", go: to("#settings/access"), words: "endpoints retention tenants tokens audit export" }); }
-  for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 4"], ["New work", "n"], ["Open this search", "/, Shift K or Ctrl K"], ["Show these keys", "?"]] as const)
+  for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 3"], ["New work", "n"], ["Open this search", "/, Shift K or Ctrl K"], ["Show these keys", "?"]] as const)
     a.push({ group: "Keys", label, cli, go: () => undefined });
   for (const r of o.repos) a.push({ group: "Repositories", label: r, go: to(href.repo(r)), words: "repository repo" });
   return a;

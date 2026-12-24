@@ -451,9 +451,9 @@ export function Chip({ label, on, onClick, icon }: { label: string; on?: boolean
 }
 /** What each line of a repository's About is given. */
 export interface AboutLineProps { repo: string; folder: boolean; open: boolean; onToggle: () => void }
-/** One line: its name and state, and the whole part under it when open. With no state and no quiet sentence there is nothing to say, so nothing is drawn. */
+/** One line: its name and state, and the whole part under it when open. With no state and no quiet sentence there is nothing to say, so a closed one is not drawn; one an address opened is. */
 export function FoldLine({ label, state, quiet, open, onToggle, children }: { label: string; state?: string | null; quiet?: ReactNode; open: boolean; onToggle: () => void; children?: ReactNode }) {
-  if (!state && !quiet) return null;
+  if (!state && !quiet && !open) return null;
   return (
     <>
       <button type="button" className="lk-foldline" aria-expanded={open} onClick={onToggle}><Icon id={open ? "down" : "right"} /><span className="lk-name">{label}</span>{state ? <span className="lk-grow lk-cut lk-f3">{state}</span> : null}</button>

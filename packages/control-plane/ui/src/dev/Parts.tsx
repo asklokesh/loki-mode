@@ -136,7 +136,7 @@ function NeedsOrWork({ page, open, folded, setFolded }: { page: string; open: bo
   const frame = (view: ReactNode, panel?: ReactNode): ReactNode => (
       <Frame folded={folded} side={<Side current={page === "needs" ? "home" : "work"} onFold={() => setFolded(true)} />}
         top={<TopBar crumbs={[{ label: page === "needs" ? "Needs you" : "Work" }]} onSearch={() => undefined} unfold={folded ? () => setFolded(false) : undefined} />}
-        phone={<PhoneBar current={page === "needs" ? "home" : "work"} entries={ENTRIES.slice(0, 2)} onNew={() => undefined} more={MORE} />}>
+        phone={<PhoneBar current={page === "needs" ? "home" : "work"} entries={ENTRIES.slice(0, 2)} onNew={() => undefined} more={{ current: false, groups: [{ items: MORE }] }} />}>
         {view}{panel}
       </Frame>);
   return page === "needs" ? <NeedsState open={open}>{(v, p) => frame(v, p)}</NeedsState> : <>{frame(<WorkPage />)}</>;
@@ -286,7 +286,7 @@ function All() {
       <S id="frame" title="Frame parts" text="Top bar, page head and the phone bar. The side bar is in the frame view.">
         <div className="box"><TopBar crumbs={[{ label: "Work", href: "#work" }, { label: "acme/billing-api", href: "#" }, { label: "Send every customer one statement a month" }]} onSearch={() => undefined} /></div>
         <div className="box"><div className="lk-pad"><PageHead title="Send every customer one statement a month" state="waiting" facts={<><span>billing-worker</span><span>Maren Voss</span><Time at={at(1)} now={NOW} /></>} actions={<><Button kind="main">Go</Button><Button>Change the plan</Button><MenuButton ariaLabel="More" items={[{ label: "Copy link", icon: "copy" }, "line", { label: "Stop", harm: true }]} /></>} /></div></div>
-        <div className="box w"><PhoneBar current="work" entries={ENTRIES.slice(0, 2)} onNew={() => undefined} more={MORE} /></div>
+        <div className="box w"><PhoneBar current="work" entries={ENTRIES.slice(0, 2)} onNew={() => undefined} more={{ current: false, groups: [{ items: MORE }] }} /></div>
       </S>
       <ToastHost />
     </main>
