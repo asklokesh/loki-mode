@@ -706,7 +706,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
           if (workRun) { liveInRepo.set(workRun.runDir, Math.max(0, (liveInRepo.get(workRun.runDir) ?? 1) - 1)); recoverSessionWork(cfg, workRun, opts.stage, sessionId, "end"); } // WORK-RECOVERY: every way a session ends (its own exit, a stop rule, the stage limit, the run cap, the watchdog, a cancel) passes here; before the guard and the fence judge the tree
           if (seatRunId && WRITER_STAGES.has(opts.stage)) { // KNOWLEDGE FOLDER: the notes it left are kept, however it ended
             try {
-              takeNotes(seatRepo, seatRunId);
+              takeNotes(seatRepo, seatRunId, false, seat.agentId);
             } catch (e) {
               cfg.emit?.("knowledge.folder", opts.stage, { session_id: sessionId, step: "take", reason: folderFault(e) });
             }

@@ -66,6 +66,16 @@ try {
   await probe.request(`/v1/runs/${SRC}/${RUN}`, { headers: { authorization: `Bearer ${AGENT}`, host: "localhost" } });
   say(label.startsWith("agent:") && label.includes(`${RUN}/it1`) && !label.startsWith("user:"), "audit label starts with agent:", label);
 
+  // the commands of a run: the vouched log's lines, else the event's rows, and null when no event holds a total
+  const { commandsOf } = await import(join(CP, "server/routes/safety.ts"));
+  const row = (type: string, data: Record<string, unknown>): Record<string, unknown> => ({ type, ts: "2026-12-24T00:00:00Z", stage: null, seq: 0, data });
+  const cmd = (what: string): Record<string, unknown> => ({ kind: "command", ts: "2026-12-24T00:00:00Z", session: "c1", agent: "r1/c1", what, seconds: 2 });
+  const ranTwo = [row("session.started", { session_id: "c1", agent_id: "r1/c1" }), row("session.commands", { session_id: "c1", total: 2, commands: [{ tool: "Bash", seconds: 2, what: "npm test" }] })];
+  say(commandsOf([row("session.commands", { session_id: "c1", commands: [] })], null) === null, "commands with no total read as not recorded");
+  const all = commandsOf(ranTwo, [cmd("npm test"), cmd("ls")]);
+  say(all?.total === 2 && all.shown.length === all.total, "a vouched log shows every command", JSON.stringify(all));
+  const five = commandsOf(ranTwo, null);
+  say(five?.total === 2 && five.shown.length === 1 && five.shown[0].agent === "r1/c1", "with no vouched log the event's rows are shown with their agent", JSON.stringify(five));
   // safety sums the two network.summary events
   const safety = await (await req(`/v1/runs/${SRC}/${RUN}/safety`)).json() as { trace: { id: string }; agents: unknown[]; network: { reached: { host: string; count: number; bytes: number }[]; refused: { host: string; count: number }[]; commands: number; denied: number; sessions: number; log_sha256: string; source: string }; trust: { state: string } };
   const api = safety.network.reached.find((h) => h.host === "api.example.com");

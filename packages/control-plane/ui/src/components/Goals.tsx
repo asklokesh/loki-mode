@@ -2,10 +2,10 @@
 // what is proven, its parts, its pull request, and how to tell it something or stop it. New file: no component owns a program (WorkList and Changes own runs).
 // It reads GET /v1/programs and GET /v1/programs/:id, which read the program's own record through `loki status`; nothing is kept on either side.
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
 import { actOnGoal, getPrState, getRunDetail, giveGrant, HttpError, listGrantAsks, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type GrantAsk, type PrStates, type QuestionCard as Card } from "../api";
-import { useAct, useStartWatch } from "../lib/data";
+import { useAct, useStartWatch, useStops } from "../lib/data";
 import { useLive } from "../lib/touch";
 import { duration, goalWait, safeHttpsHref, type GoalRow } from "../lib/model";
 import { hubGet, labelText, usd } from "../lib/pages";
@@ -459,8 +459,12 @@ function Continue({ g, going, lead, onContinued, onActed }: { g: Goal; /** set g
   );
 }
 /** Tell a goal at work something, or stop it. onStop: it was stopped, and what the route says that does. */
+// loaded on asking, so this page does not pull in the runners page
+const StopDialog = lazy(() => import("./Runners").then((m) => ({ default: m.StopEverything })));
+
 function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => void } & Acts) {
   const [text, setText] = useState(""), [busy, setBusy] = useState(false), [asking, setAsking] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
+  const [stopping, setStopping] = useState(false), { mayStop } = useStops(0);
   const n = steerLength(text), over = n > STEER_MAX;
   const act = async (f: () => Promise<string | null>): Promise<void> => {
     setBusy(true); setMsg(null);
@@ -471,9 +475,10 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
       <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (text.trim() && !over && !busy) void act(async () => { const { applies } = await post(g, "steer", { text: text.trim() }); setText(""); onActed?.(); return `Sent. ${applies ?? "Read before the next round of parts."}`; }); }}>
         <TextArea label="Tell it something" kind="text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two"
           error={over ? `That is ${n} characters. Shorten it to ${STEER_MAX} to send it.` : undefined} help="Read before the next round of parts." />
-        <div className="lk-line"><Button type="submit" disabled={busy || over || !text.trim()}>Send</Button><Button kind="harm" icon="pause" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}>Stop</Button></div>
+        <div className="lk-line"><Button type="submit" disabled={busy || over || !text.trim()}>Send</Button><Button kind="harm" icon="pause" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}>Stop</Button>{mayStop ? <Button kind="harm" icon="stop" disabled={busy} onClick={() => setStopping(true)}>Stop on every runner</Button> : null}</div>
       </form>
       {asking ? <ConfirmDialog title="Stop this goal?" say="No new part starts. A part that is running finishes its own work first." verb="Stop the goal" busy={busy} onClose={() => setAsking(false)} onConfirm={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })} /> : null}
+      {stopping ? <Suspense fallback={null}><StopDialog scope={{ kind: "goal", target: g.program_id, name: g.goal }} onClose={() => setStopping(false)} /></Suspense> : null}
       {msg ? <Told t={msg.t} bad={msg.bad} /> : null}
     </Sect>
   );

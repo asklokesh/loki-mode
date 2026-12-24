@@ -4,7 +4,7 @@ import { agentSeated } from "../util/agent_identity.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 
 const USAGE = `usage: loki control grants list [--goal <key>] [--json]
-       loki control grants give --goal <key> --actions pr.open,... --repos owner/repo,... --until <ISO time | 7d | 12h> --limit <n> [--targets a,b] [--limit-usd <usd>]
+       loki control grants give --goal <key> --actions pr.open,... --repos owner/repo,... --until <ISO time | 7d | 12h> --limit <n> [--targets a,b] [--limit-usd <usd>] [--widen this_act|this_repository|this_goal]
        loki control grants take-back <grant id>`;
 
 function flags(args: string[]): { pos: string[]; f: Record<string, string>; json: boolean } {
@@ -54,7 +54,7 @@ export async function runGrants(args: string[], env: NodeJS.ProcessEnv = process
   if (action === "give") {
     if (csv(f["actions"]).includes(HOST_REACH)) { err("Allow a host on the run's page in the Hub, where you see what asked for it.\n"); return 1; }
     if (!f["goal"] || !f["actions"] || !f["repos"] || !f["until"] || !f["limit"]) { err(`${USAGE}\n`); return 2; }
-    const r = await call("POST", "/v1/grants", { goal: f["goal"], actions: csv(f["actions"]), repos: csv(f["repos"]), targets: csv(f["targets"]), until: untilOf(f["until"]), limit: Number(f["limit"]), ...(f["limit-usd"] ? { limit_usd: Number(f["limit-usd"]) } : {}) });
+    const r = await call("POST", "/v1/grants", { goal: f["goal"], actions: csv(f["actions"]), repos: csv(f["repos"]), targets: csv(f["targets"]), until: untilOf(f["until"]), limit: Number(f["limit"]), ...(f["widen"] ? { widen: f["widen"] } : {}), ...(f["limit-usd"] ? { limit_usd: Number(f["limit-usd"]) } : {}) });
     if (r.status !== 200) return fail(r);
     const g = r.j["grant"] as Grant;
     out(json ? `${JSON.stringify(g)}\n` : `given: ${grantLine(g)}\n`);

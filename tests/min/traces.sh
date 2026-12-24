@@ -46,7 +46,7 @@ const slashed = a.flatMap((s: any) => Object.entries(s.attributes)).filter(([k, 
 leg("T6 no attribute holds a path or task text", slashed.length === 0 && !text.includes("billing") && !text.includes("login") && !text.includes("/tmp"), slashed);
 leg("T7 only the names of the contract are attributes", a.every((s: any) => Object.keys(s.attributes).every((k) => sp.ALLOWED_ATTRIBUTES.has(k))) && sp.ALLOWED_ATTRIBUTES.has("loki.goal") && sp.ALLOWED_ATTRIBUTES.has("loki.cache_write_tokens"));
 const b = sp.spansOf(log(OTHER), TRACE, "g1"), mine = new Set(a.map((s: any) => s.spanId));
-leg("T8 two runs of one trace share no span id except the goal's", b.every((s: any) => !mine.has(s.spanId)) && new Set(a.map((s: any) => s.spanId)).size === a.length, a.length);
+leg("T8 two runs of one trace share no span id except the goal's", b.every((s: any) => s.kind === "goal" || !mine.has(s.spanId)) && new Set(a.map((s: any) => s.spanId)).size === a.length, a.length);
 leg("T9 the run span carries the goal, the work and the try", (() => { const r = a.find((s: any) => s.kind === "run"); return r.attributes["loki.goal"] === "g1" && r.attributes["loki.work"] === "chg-1" && r.attributes["loki.try"] === 2 && r.parentSpanId === ids.spanIdOf(TRACE, "goal", "g1"); })());
 // the worker's word
 mkdirSync(join(repo, ".loki", "runs", RUN), { recursive: true });

@@ -3056,6 +3056,7 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
     ok0(dialog.indexOf("hubChanged(); // after a failure too") > 0 && dialog.indexOf("hubChanged(); // after a failure too") < dialog.indexOf("if (!ok) { setRefused(why); return; }"), "a stop whose answer was lost is not looked for");
     const d = { rows: [], thresholds: null, err: null, missing: false, fleet: null };
     ok0(!draw(rv.RunnersView, { d, origin: null, owner: false }).includes("More runner actions"), "a person who may not stop is offered it");
+    ok0(dialog.includes("Stop this organisation") && dialog.includes("Commits, pull requests and records are kept") && !dialog.includes('postStop("all", reason.trim())') && draw(rv.StopEverything, { onClose: () => undefined }).includes("Stop everything?"), "the one dialog stops one scope or everything");
     ok0(src("components/Deploys.tsx").includes('title: "Live"'), "the title of Live");
   });
 }

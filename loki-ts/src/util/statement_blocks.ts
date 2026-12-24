@@ -11,11 +11,12 @@ import { REPO_ROOT } from "./paths.ts";
 import { isClaudeModel, ROLE_FLAG_ENV, roleModel } from "./claude_model.ts";
 import { uncalibrated } from "./company_endpoints.ts";
 import { adapterIdentity, adapterNameOf, isolationTier, sessionIsolationTier } from "../runner/providers.ts";
+import { sessionRuntime } from "../runner/box/open.ts";
 import { type CheckerModel, policyInForce } from "../runner/router/policy.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 
 /** The version of schemas/statement.schema.json; a change to the schema file needs a bump here and in the file (tests/min/receipt-roundtrip.sh compares the hash). */
-export const STATEMENT_SCHEMA_VERSION = 2;
+export const STATEMENT_SCHEMA_VERSION = 3;
 
 export interface Unknown { unknown: string }
 export type Known<T> = T | Unknown;
@@ -89,7 +90,7 @@ export function statementBlocks(i: StatementInput): StatementBlocks {
   try {
     const tier = i.refused ? "none: no session ran" : sessionIsolationTier(i.provider, env);
     // nothing reads how a box resolves names, so DNS is never claimed
-    isolation = { tier, asked: isolationTier(i.provider, env).asked, wall: tier.startsWith("container") ? (env["LOKI_BOX_RUNTIME_CLASS"] ?? "").trim() || null : null, dns: "not checked" };
+    isolation = { tier, asked: isolationTier(i.provider, env).asked, wall: tier.startsWith("container") ? sessionRuntime(env) : null, dns: "not checked" };
   } catch (e) { isolation = { tier: `unknown: ${String((e as Error)?.message ?? e).slice(0, 120)}`, asked: "unknown" }; }
   const checker = policyInForce(i.provider, i.model, env).checker;
   const set = OVERRIDE_VARS.filter((n) => (env[n] ?? "").trim() !== "").map((n) => `${n}=${(env[n] ?? "").trim()}`);

@@ -166,7 +166,7 @@ receipts sealed by Loki 13.0 or later.
 | `label_definition_version` | The version of the definition the outcome was decided under. Left out of a receipt sealed before Loki 12.1.0. |
 | `adapter` | Optional. The agent that built the change: `name`, the agent's `version` and the `checksum` of Loki's file for it. |
 | `model_used` | Optional. The models the sessions that wrote the code were started with (`id`), and the host their requests went to (`endpoint_host`). |
-| `isolation` | Optional. What confined the sessions (`tier`), and what was asked for (`asked`). |
+| `isolation` | Optional. What confined the sessions (`tier`), what was asked for (`asked`), the runtime class their boxes were started with (`wall`, null for none) and how names were resolved (`dns`, today always `not checked`). |
 | `checker_roles` | Optional. The models of Loki's own checking sessions: `proof_session`, `blind_test_writer` and `line_mapping`, and each setting that changed one (`override`). `calibration` is there when one of them is a model of your own with no held-out count yet, and says which. |
 | `provider` | The coding provider. |
 | `model` | The model the work was given to. |

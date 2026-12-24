@@ -584,14 +584,16 @@ export function Settings({ tab, part = null, tick = 0, who, tenancy, tenancyStat
     go();
     return stop;
   }, [shown, part]);
+  // offered only to a person who may stop: the route refuses anybody else
+  const org = who?.org && (who.kind === "owner" || who.scopes?.includes("fleet:stop")) ? { id: who.org, name: who.org } : undefined;
   let body: ReactNode;
   if (away && tenancyState === "loading") body = <Loading what="Reading who may use this Hub" />;
   else if (away && tenancyState === "error") body = <ErrorNote what="Who may use this Hub could not be read." who={plainScope(tenancyError ?? "")} action={<Button onClick={onRetry}>Try again</Button>} />;
-  else if (runnersAlone) body = <Runners tick={tick} />;
+  else if (runnersAlone) body = <Runners tick={tick} org={org} />;
   else if (noConnections) body = <ConnectNotAllowed />;
   else if (away) body = <Empty icon="lock" title="These pages are for admins" action={<Button href={href.settings("hub")}>Go to This Hub</Button>}>{tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."}</Empty>;
   else if (shown === "hub") body = <><Hub tick={tick} who={who} />{seen.has("connections") ? null : <Parts />}</>;
-  else if (shown === "connections") body = <><PageHead title="Connections" /><section className="lk-parts" aria-label="Parts of this Hub"><Parts /></section><Connect /><section id="set-runners" tabIndex={-1} aria-label="Runners"><Runners tick={tick} under /></section></>;
+  else if (shown === "connections") body = <><PageHead title="Connections" /><section className="lk-parts" aria-label="Parts of this Hub"><Parts /></section><Connect /><section id="set-runners" tabIndex={-1} aria-label="Runners"><Runners tick={tick} under org={org} /></section></>;
   else if (shown === "people") body = <><PeopleLimits who={who} tick={tick} /><section id="set-access" tabIndex={-1} aria-label="Access"><div className="lk-read"><Access who={who} tick={tick} /></div></section></>;
   else if (shown === "audit") body = <AuditLog who={who} />;
   else body = <Real />;

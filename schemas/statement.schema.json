@@ -3,7 +3,7 @@
   "$id": "https://autonomi.dev/loki-mode/schemas/statement.schema.json",
   "title": "Loki statement (the signed receipt of a run, .loki/runs/<run id>/receipt.json)",
   "description": "What a Loki run states about one change: both commits, the label and the version of the label definitions that decided it, the adapter, model and endpoint, the isolation tier the sessions ran in, the checker's own model roles, each check with its source and its before and after results, and each acceptance line. A statement written by this release validates against this file. The file's version changes only with its content: tests/min/receipt-roundtrip.sh compares the hash of this file with the hash recorded for the version, so a change without a bump fails. The receipt is signed with the local key named in verification.kid (docs/SIGNED-RECEIPTS.md); every field is described in docs/STATEMENT-SPEC.md.",
-  "version": 2,
+  "version": 3,
   "type": "object",
   "required": ["schema", "run_id", "task", "repo", "base_sha", "head_sha", "verdict", "label_definition_version", "adapter", "model_used", "isolation", "checker_roles", "provider", "model", "checks", "not_proven", "receipt_sha256", "verification"],
   "properties": {
@@ -36,7 +36,7 @@
     "isolation": {
       "type": "object",
       "required": ["tier", "asked"],
-      "properties": { "tier": { "type": "string", "description": "The tier the sessions really ran in." }, "asked": { "type": "string", "description": "The OS sandbox setting the sessions were started under; auto is settled to on or off when the run starts." } }
+      "properties": { "tier": { "type": "string", "description": "The tier the sessions really ran in." }, "asked": { "type": "string", "description": "The OS sandbox setting the sessions were started under; auto is settled to on or off when the run starts." }, "wall": { "type": ["string", "null"], "description": "The runtime class the sessions' boxes were started with; null for none." }, "dns": { "enum": ["through the proxy", "not through the proxy", "not checked"], "description": "How the sessions resolved names." } }
     },
     "checker_roles": {
       "type": "object",

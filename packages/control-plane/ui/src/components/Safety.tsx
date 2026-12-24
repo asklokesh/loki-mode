@@ -191,10 +191,9 @@ function Withdrawn({ a }: { a: { withdrawn: string[]; used_by: string[] } }) {
   );
 }
 
-type Commands = { total: number; shown: { at: string; session: string; agent: string | null; text: string; seconds: number | null }[] } | null;
 
 /** How many commands ran, and each one on expand. The text is an agent's: shown as text. */
-function CommandList({ run, x }: { run: string; x: Commands }) {
+function CommandList({ run, x }: { run: string; x: NonNullable<RunSafety["commands"]> | null }) {
   if (!x) return <p className="lk-f3 lk-sm">The commands of this run were not recorded.</p>;
   const all = x.shown.length === x.total;
   return (
@@ -239,7 +238,7 @@ export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps
           </>
         )}
         <div className="lk-sect"><h2 className="lk-h2">Commands</h2>
-          <CommandList run={run} x={(x as RunSafety & { commands?: Commands }).commands ?? null} />
+          <CommandList run={run} x={x.commands ?? null} />
         </div>
         <div className="lk-sect"><h2 className="lk-h2">What the watch noted</h2>
           {x.watch.length === 0 ? <p className="lk-f3 lk-sm">The watch noted nothing.</p> : (

@@ -13,7 +13,7 @@ import { gaugeProof, needNumbers } from "../proof_rerun.ts"; import { gaugesBloc
 import { createHash } from "node:crypto"; import { execFileSync } from "node:child_process"; import { unitSpecReceiptBlock } from "../../features/speed/unit_mode.ts";
 import { existsSync, readdirSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { withheldFile, withheldName } from "../../util/withheld.ts";
-import { basename, isAbsolute, join, relative, resolve } from "node:path"; import { aiTrailers } from "../pr_body.ts";
+import { basename, isAbsolute, join, relative, resolve } from "node:path"; import { aiTrailers } from "../pr_body.ts"; import { builderNameOf } from "../../util/reviewer_brief.ts";
 import { type FailBefore, mutationProof, PROOF_RUN_ENV, proofTestSideOn, testSideSupport, type MutationProof, type ProofBefore, type SupportFile } from "../../util/mutation_proof.ts";
 import { lookAlikes, type Stub, stubsFor, withoutMadeUp } from "../../util/base_stubs.ts";
 import { escapeRegex } from "../../util/regex_escape.ts";
@@ -418,7 +418,7 @@ export const commitStage: Stage = {
     const format = fmtRec.records.length ? { format: fmtRec.records } : {};
     if ((await git(ctx, ["diff", "--cached", "--quiet"])).code === 0) return { status: "completed", data: { committed: false, scope_notes: notes, ...late, ...format } };
     const title = maskOutbound((str(ctx.outputs().intake?.title) ?? `run ${ctx.runId}`).split("\n")[0]!.slice(0, 72)); // #741: a commit message is pushed with its commit
-    const trailers = [`Loki-Run: ${ctx.runId}`, ...aiTrailers({ runId: ctx.runId, provider: ctx.provider, model: externalRun(ctx.outputs()) ? EXTERNAL_MODEL_LABEL : ctx.model, receiptRel: receiptRel(ctx) })].join("\n");
+    const trailers = [`Loki-Run: ${ctx.runId}`, ...aiTrailers({ runId: ctx.runId, provider: ctx.provider, model: externalRun(ctx.outputs()) ? EXTERNAL_MODEL_LABEL : ctx.model, receiptRel: receiptRel(ctx), agent: builderNameOf(readEvents(join(ctx.runDir, "events.jsonl"))) })].join("\n");
     const verified = (await git(ctx, ["write-tree"])).out.trim(), kept = staged.filter(({ f, st }) => !dropped.has(f) && st !== "D").map(({ f }) => f); // the tree verify judged, before any hook can restage it
     const commit = (subject: string, hooks = true) => git(ctx, [...(hooks ? [] : ["-c", "core.hooksPath=/dev/null"]), "commit", "-q", "-m", subject, "-m", trailers], { repoDrivers: true, userHooks: true }, 120000); // a repo pre-commit hook (lint-staged) can take longer than 20 s
     const putBack = async (): Promise<void> => { // a hook that ran a formatter and restaged leaves the index changed: the verified tree and the run's own files, never a dropped (user) file
