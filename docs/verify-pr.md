@@ -21,7 +21,8 @@ loki verify-pr init                      # or write that file into this reposito
 | NOT PROVEN, blocked | 2 | Loki could not run the checks (no Docker, an image it could not pull, dependencies it could not install). This says nothing about the code. |
 
 Services named by the CI file of the base commit, or its compose file when the CI file names none, are started beside the box
-and answer under their own names, not localhost.
+and answer under their own names, not localhost. Every run gets them new, so nothing one run leaves in them reaches another.
+A service with no health check counts as started once it listens; one Loki cannot see listening is named as not prepared.
 
 The result is written to `.loki/verify-pr/verify-pr-result.json` (or `--out DIR`); `--json` prints it.
 

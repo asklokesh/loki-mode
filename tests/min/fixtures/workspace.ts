@@ -90,6 +90,18 @@ const capture = async (fn: () => Promise<number>): Promise<{ rc: number; out: st
 };
 const cwd = join(T, "cliwd"); mkdirSync(cwd); process.chdir(cwd);
 { const r = await capture(() => cli.runWorkspaceCli(["run", "shop"], w3)); chk("CLI run without a goal exits 2", r.rc === 2, r.rc); }
+// the cost limit a person set holds for a workspace goal: one that cannot be read stops it before anything is asked or started
+{
+  const at = join(T, "capped");
+  mkdirSync(join(at, "web"), { recursive: true });
+  for (const d of [at, join(at, "web")]) Bun.spawnSync(["git", "init", "-q", d]);
+  writeFileSync(join(at, "loki.yaml"), `workspaces:\n  shop:\n    repos:\n      - repo: acme/api\n        path: ${at}\n      - repo: acme/web\n        path: ${join(at, "web")}\n`);
+  process.chdir(at);
+  process.env["LOKI_BUDGET_LIMIT"] = "ten";
+  const two = { shop: { repos: [{ repo: "acme/api", path: at }, { repo: "acme/web", path: join(at, "web") }] } };
+  try { const r = await capture(() => cli.runWorkspaceCli(["run", "shop", "say hello"], two)); chk("a workspace goal reads the person's cost limit before it starts", r.rc === 2 && r.out.includes("LOKI_BUDGET_LIMIT must be a positive number"), r); }
+  finally { delete process.env["LOKI_BUDGET_LIMIT"]; process.chdir(cwd); }
+}
 // list, show, status (capability b)
 {
   const r = await capture(() => cli.runWorkspaceCli(["list"], w3));

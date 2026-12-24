@@ -11,6 +11,7 @@ import { readProgram } from "../plan/record.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { cmdSilenceS } from "../engine10/types.ts";
 import { maskForModel } from "../util/redact.ts";
+import { resolveCap } from "../e10ext/budget_cap.ts";
 import { goalTerms, inferEdges, localRoots, orderRepos, REF_RE } from "./select.ts";
 import type { RepoEntry } from "./config.ts";
 import { loadWorkspaces } from "./config.ts";
@@ -80,11 +81,13 @@ async function runGoal(name: string, brief: string, workspaces: Workspaces): Pro
   const integ = ws.integration;
   if (integ?.timeout_s !== undefined) say(`workspace ${name}: integration.timeout_s is not applied to a goal; the check is stopped only when it prints nothing for ${cmdSilenceS()}s`);
   if (integ?.per_stage) say(`workspace ${name}: integration.per_stage is not used; the check runs once, on the final trees`);
+  const cap = resolveCap(null, home); // the limit a person set for their runs holds for this goal too
+  if ("error" in cap) { say(`workspace: ${cap.error}`); return failed(2); }
   const g = goalOf(brief);
   if ("why" in g) { say(`workspace: ${brief} could not be read (${g.why})`); return failed(2); }
   say(`workspace ${name}: working from ${home}`);
   const { startProgram } = await import("../plan/driver.ts");
-  const rc = await startProgram({ repoDir: home, goal: g.goal, explicit: true, noPr: false, provider: process.env["LOKI_PROVIDER"] || "claude" });
+  const rc = await startProgram({ repoDir: home, goal: g.goal, explicit: true, noPr: false, capUsd: cap.usd, provider: process.env["LOKI_PROVIDER"] || "claude" });
   const p = readProgram(home, g.goal);
   if (!p) return failed(rc);
   const valueOf = (nm: string): string => (nm === "." ? seen.home : ordered.find((e) => e.repo !== seen.home && e.repo.split("/").pop() === nm)?.repo ?? nm);

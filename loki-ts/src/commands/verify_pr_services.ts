@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanLine } from "../contrib/verify_pr_f2p.ts";
+import { installId, labelArgs } from "../runner/box/labels.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
 import { type CiSetup, dockerBin, readYaml, REFUSED_ENV, vprTimeout, yamlMap } from "./verify_pr.ts";
 
@@ -54,7 +55,14 @@ export function systemPackagesOf(setup: CiSetup | null): string[] {
   return [...names];
 }
 
-/** Never throws. Every container id is recorded as soon as it exists (create, then start), so a failed start leaves nothing unrecorded. */
+/** True when /proc/net/tcp or tcp6 shows a socket that listens on an address another container can reach. */
+const listens = (table: string): boolean => table.split("\n").some((l) => {
+  const [, local, , state] = l.trim().split(/\s+/), address = local?.split(":")[0] ?? "";
+  return state === "0A" && !/7F$/i.test(address) && !/^0{24}01000000$/.test(address);
+});
+
+/** Never throws. A service counts as started when its own health check says so, or, with none, when it listens: a test that ran before that would fail for
+ *  want of the service, and such a failure on the base commit must never read as proof. Every container id is recorded as soon as it exists (create, then start), so a failed start leaves nothing unrecorded. */
 export function startServices(specs: readonly ServiceSpec[], env: NodeJS.ProcessEnv): Started {
   const out: Started = { network: null, ids: [], started: [], failed: [] };
   const docker = dockerBin(env), e = tokenFreeEnv(env), seconds = vprTimeout(env);
@@ -63,8 +71,9 @@ export function startServices(specs: readonly ServiceSpec[], env: NodeJS.Process
     return { status: r.error ? null : r.status, stdout: String(r.stdout ?? ""), stderr: String(r.stderr ?? "") };
   };
   const last = (s: string): string => cleanLine(s.trim().split("\n").pop() ?? "").slice(0, 160);
+  const labels = labelArgs({ install: installId(env), org: "local", run: env["LOKI_E10_RUN_ID"] || `pid-${process.pid}`, attempt: "0", role: "check" }, Math.floor(Date.now() / 1000) + 86_400); // what a killed check leaves behind is found by these
   const net = `loki-vpr-net-${randomBytes(8).toString("hex")}`;
-  if (run(["network", "create", "--internal", net], seconds * 1000).status !== 0) {
+  if (run(["network", "create", "--internal", ...labels, net], seconds * 1000).status !== 0) {
     out.failed = specs.map((s) => ({ name: s.name, why: "the network could not be made" }));
     return out;
   }
@@ -74,7 +83,7 @@ export function startServices(specs: readonly ServiceSpec[], env: NodeJS.Process
     const fail = (why: string): void => { out.failed.push({ name: s.name, why }); };
     const late = `was not ready in ${seconds} seconds`;
     if (run(["image", "inspect", s.image], left()).status !== 0 && run(["pull", "--quiet", s.image], left()).status !== 0) return fail("image could not be pulled");
-    const made = run(["create", "--pull", "never", "--name", `loki-vpr-svc-${randomBytes(8).toString("hex")}-${k}`, "--network", net, "--network-alias", s.name, "--hostname", s.name,
+    const made = run(["create", "--pull", "never", ...labels, "--name", `loki-vpr-svc-${randomBytes(8).toString("hex")}-${k}`, "--network", net, "--network-alias", s.name, "--hostname", s.name,
       "--security-opt", "no-new-privileges", ...s.env.flatMap((v) => ["-e", v]), s.image], left());
     const id = /^[0-9a-f]{64}$/m.exec(made.stdout)?.[0];
     if (id) out.ids.push(id);
@@ -83,7 +92,12 @@ export function startServices(specs: readonly ServiceSpec[], env: NodeJS.Process
     if (up.status !== 0) return fail(`did not start: ${last(up.stderr)}`);
     for (;;) {
       const [running, health] = run(["inspect", "-f", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", id], left()).stdout.trim().split(" ");
-      if (running === "true" && (!health || health === "healthy")) { out.started.push(s.name); return; }
+      if (running === "true" && health === "healthy") { out.started.push(s.name); return; }
+      if (running === "true" && !health) {
+        const seen = run(["exec", id, "cat", "/proc/net/tcp", "/proc/net/tcp6"], left());
+        if (listens(seen.stdout)) { out.started.push(s.name); return; }
+        if (seen.status === 126 || seen.status === 127) return fail("it has no health check and Loki cannot see whether it listens");
+      }
       if (left() <= 0) return fail(late);
       if (running !== "true") return fail("stopped right after start");
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
@@ -108,7 +122,7 @@ export function serviceNotes(specs: readonly ServiceSpec[], left_out: readonly s
     ...(packages.length ? [`system packages ${few(packages)} (the box runs without root, so nothing is installed into it)`] : []),
   ];
   return [
-    ...(up.length ? [`Services started beside the box: ${few(up)}. Each answers under its own name; a test that asks for localhost does not reach it. Their data stays between the runs on the base commit and on the pull request.`] : []),
+    ...(up.length ? [`Services started beside the box: ${few(up)}. Each answers under its own name; a test that asks for localhost does not reach it. They are started new for every run, so no run sees what another left in them.`] : []),
     ...(not.length ? [`Could not be prepared: ${few(not)}`] : []),
   ];
 }

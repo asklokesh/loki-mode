@@ -833,17 +833,20 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const files = { ...BASE, ".github/workflows/ci.yml": yml };
   const r = run(trees(files, headChange), () => done(0, junit([{ name: "doubles" }])), { services });
   const notes = r.res.notes.join(" ");
-  expect("V2n services start once, every run joins their network, they are stopped once, and the notes say what started and what did not", starts === 1 && stops.join() === `${net} i1` && r.calls.length > 0 && r.calls.every((c) => c.network === net) && notes.includes("Services started beside the box: postgres (postgres:16@sha256:abc)") && notes.includes("Could not be prepared: system packages libpq-dev, pkg-config") && !notes.includes("Service containers are not started"), JSON.stringify([starts, stops, r.calls, r.res.notes]));
+  expect("V2n the services are started new for every run, each set is stopped, every run joins their network, and the notes say what started and what did not", starts === r.calls.length && stops.length === starts && r.calls.length > 1 && r.calls.every((c) => c.network === net) && notes.includes("Services started beside the box: postgres (postgres:16@sha256:abc)") && notes.includes("Could not be prepared: system packages libpq-dev, pkg-config") && !notes.includes("Service containers are not started"), JSON.stringify([starts, stops, r.calls, r.res.notes]));
+  let n = 0;
+  const lost = run(trees(files, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(0, junit([{ name: "doubles" }]))), { services: { ...services, start: () => (n++ === 0 ? services.start() : { network: null, ids: [], started: [], failed: [] }) } });
+  expect("V2n3 services that do not start again make the run not count, never a label", lost.res.verdict === "NOT PROVEN" && lost.calls.length === 1, JSON.stringify([lost.res.verdict, lost.res.reasons, lost.calls]));
   stops.length = 0;
   try { run(trees(files, headChange), () => { throw new Error("boom"); }, { services }); } catch { /* the stop is what is measured */ }
   expect("V2n2 services are stopped when the sandbox throws", stops.join() === `${net} i1`, JSON.stringify(stops));
   const fake = join(TMP!, "fake-docker"), log = join(TMP!, "fake-docker.log"), id = "a".repeat(64);
-  writeFileSync(fake, `#!/bin/sh\necho "$@" >> '${log}'\ncase "$1" in create) echo ${id} ;; inspect) echo "true " ;; esac\n`);
+  writeFileSync(fake, `#!/bin/sh\necho "$@" >> '${log}'\ncase "$1" in create) echo ${id} ;; inspect) echo "true " ;; exec) echo "0: 0100007F:1538 00000000:0000 0A"; [ -e '${log}.up' ] && echo "1: 00000000:1538 00000000:0000 0A"; touch '${log}.up' ;; esac\n`);
   chmodSync(fake, 0o755);
-  const env = { PATH: process.env["PATH"], LOKI_VPR_DOCKER: fake };
+  const env = { PATH: process.env["PATH"], HOME: TMP!, LOKI_VPR_DOCKER: fake };
   const got = vs.startServices(named.specs, env);
   vs.stopServices(got, env);
   const argv = readFileSync(log, "utf8").trim().split("\n");
-  expect("V2o the network is internal, no container gets a mount, a port or privilege, and only the recorded id and network are removed", got.started.join() === "postgres" && argv[0] === `network create --internal ${got.network}` && argv.filter((l) => l.startsWith("create ")).every((l) => !/ (-v|-p|--privileged|--volume|--publish|--mount) /.test(l)) && argv.slice(-2).join("\n") === `rm -f -v ${id}\nnetwork rm ${got.network}`, JSON.stringify([got, argv]));
+  expect("V2o a service that listens on its own loopback only is not started yet, what is made carries the labels, the network is internal, no container gets a mount, a port or privilege, and only the recorded id and network are removed", got.started.join() === "postgres" && argv[0]!.startsWith("network create --internal --label loki.install=") && argv[0]!.endsWith(` ${got.network}`) && argv.filter((l) => l.startsWith("exec ")).length === 2 && argv.filter((l) => l.startsWith("create ")).every((l) => l.includes("--label loki.role=check")) && argv.filter((l) => l.startsWith("create ")).every((l) => !/ (-v|-p|--privileged|--volume|--publish|--mount) /.test(l)) && argv.slice(-2).join("\n") === `rm -f -v ${id}\nnetwork rm ${got.network}`, JSON.stringify([got, argv]));
 }
 console.log("VPR-DONE");

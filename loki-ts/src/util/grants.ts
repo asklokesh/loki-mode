@@ -65,13 +65,15 @@ export function actWords(a: Pick<Act, "action" | "repo" | "target">): string {
 }
 /** The one sentence a refused act asks a person with. */
 export const askWords = (a: Pick<Act, "goal" | "action" | "repo" | "target">, why: string): string => `Loki wants to ${actWords(a)} for goal ${a.goal || "(none)"} and has no leave to (${why}). Answer it on the goal's page in the Hub, or with loki control grants give.`;
+/** The reason when there is no Hub to ask at all. */
+export const NO_HUB = "no Hub to ask";
 const noAnswer = (a: Act, why: string, code?: "no_hub" | "no_grants"): GrantAnswer => ({ allowed: false, why, ask: askWords(a, why), ...(code ? { code } : {}) });
 
 /** Asks the Hub's check route, once. No Hub, or any error: not allowed. code says when there was nothing to ask: no Hub (or one too old to keep grants), or a
  *  goal nobody gave a grant. A Hub that is there and does not answer has no code, so a grant that was taken back is never passed over because it was slow. */
 export async function askGrant(a: Act, env: NodeJS.ProcessEnv = process.env): Promise<GrantAnswer> {
   const base = await hubBase(env);
-  if (!base) return noAnswer(a, "no Hub to ask", "no_hub");
+  if (!base) return noAnswer(a, NO_HUB, "no_hub");
   try {
     const { hubHeaders } = await import("./credential_env.ts");
     const r = await fetch(`${base}/v1/grants/check`, { method: "POST", headers: { ...hubHeaders(env, base), "content-type": "application/json" }, body: JSON.stringify(a), signal: AbortSignal.timeout(8000) });

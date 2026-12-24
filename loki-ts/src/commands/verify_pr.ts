@@ -227,7 +227,7 @@ export interface VerifyPrDeps {
   image: (headDir: string, changed: readonly string[], issue?: { checks: readonly string[]; baseDir: string }) => { image: string; kind: VprKind | null } | { blocked: string };
   /** Installs one tree's dependencies in their own container (network on, no token, install scripts only of packages the base commit already lets run them) and returns the folder to mount read-only, or nothing when the tree needs none. `blocked` is never a verdict about the pull request. */
   install: (dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, baseDir?: string) => { deps?: string; note?: string } | { blocked: string };
-  /** #870: the services of the base commit, started once beside the box and stopped when the check ends. Absent: none is started. */
+  /** #870: the services of the base commit, started beside the box, new for every run, and stopped when the check ends. Absent: none is started. */
   services?: { start: (specs: readonly ServiceSpec[]) => Started; stop: (s: Pick<Started, "network" | "ids">) => void };
   /** --label-version 2 (#939): the base commit's own tests are measured as proof too, and the reading is put beside the result. Absent: nothing more runs. */
   labelV2?: true;
@@ -1270,7 +1270,17 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
   const sv = servicesOf(co.baseDir, setup);
   if (sv.specs.length > 0 && deps.services) later.services = deps.services.start(sv.specs);
   res.notes.push(...serviceNotes(sv.specs, sv.left_out, systemPackagesOf(setup), later.services ?? null, few));
-  const network = later.services?.started.length ? later.services.network : null;
+  const up = sv.specs.filter((s) => later.services?.started.includes(s.name));
+  let served = false;
+  /** Every run gets the services new: what one run leaves in them, the pull request's own code above all, must never decide how another run ends. False when they did not all come up again. */
+  const renewed = (): boolean => {
+    if (served) {
+      deps.services!.stop(later.services!);
+      later.services = deps.services!.start(up);
+    }
+    served = true;
+    return up.every((s) => later.services!.started.includes(s.name));
+  };
   let told = false;
   const tellSetup = (s: CiSetup, failed: readonly number[]): void => {
     if (s.steps.length > 0 || failed.length > 0) res.notes.push(`CI setup: ran ${s.steps.length} step(s) that ${s.file} (job ${cleanLine(s.job)}) lists before its tests${failed.length ? `; ${failed.length} failed and the run went on: ${few(failed.map((k) => (k === 0 ? "putting a git repository around the tree" : cleanLine(s.steps[k - 1] ?? "a step"))))}` : ""}`);
@@ -1282,6 +1292,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     if (parts.length) res.notes.push(parts.join(". "));
   };
   const box = (dir: string, cmd: string, opts: SandboxOpts): SandboxResult => {
+    if (up.length > 0 && !renewed()) return { status: "ERROR", exit_code: null, detail: "the services beside the box did not all start again, so this run does not count" };
+    const network = up.length > 0 ? later.services!.network : null;
     const r: SetupResult = deps.sandbox(dir, cmd, { ...opts, ...(setup ? { setup } : {}), ...(network ? { network } : {}) });
     if (!r.setup) return r;
     if (setup && !told) { told = true; tellSetup(setup, r.setup.failed); }
