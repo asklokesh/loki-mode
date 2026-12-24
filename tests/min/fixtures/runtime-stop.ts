@@ -167,16 +167,16 @@ try {
 
   // a token that only has fleet:stop: it stops inside its organisation, once per target, and does nothing else
   const only = ten.createToken(db, { orgId: "acme", name: "monitor", role: "operator", scopes: ["fleet:stop"] }).token;
-  const first = await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "org" } });
-  const fb = await first.json() as { stop: { id: string } };
+  const onlyFirst = await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "org" } });
+  const fb = await onlyFirst.json() as { stop: { id: string } };
   say(first.status === 200, "a stop-only token stops its organisation", `status ${first.status}`);
   const list = await req("/v1/stop", { bearer: only }), lifted = await req(`/v1/stop/${fb.stop.id}/lift`, { method: "POST", bearer: only });
   say(list.status === 403 && lifted.status === 403, "a stop-only token neither lists nor lifts", `list ${list.status}, lift ${lifted.status}`);
   const every = await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "all" } }), other = await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "org", target: "beta" } });
   say(every.status === 403 && other.status === 403, "a stop-only token stops nothing outside its organisation", `all ${every.status}, other ${other.status}`);
   const rows = stopsNow();
-  const again = await (await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "org" } })).json() as { already?: boolean; stop: { id: string } };
-  say(again.already === true && again.stop.id === fb.stop.id && stopsNow() === rows, "the same stop posted twice gives one row", JSON.stringify(again));
+  const repeat = await (await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "org" } })).json() as { already?: boolean; stop: { id: string } };
+  say(repeat.already === true && repeat.stop.id === fb.stop.id && stopsNow() === rows, "the same stop posted twice gives one row", JSON.stringify(repeat));
   // a Hub that ended after the row and before the rest: the second press reaches what is left. Plant: answering the open stop without reaching anything.
   const left = item("acme");
   await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "org" } });
