@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
 import { authorFolder } from "../../util/withheld.ts";
 import { goPackagePath } from "../../runner/repo_profile.ts";
 import { wallRequiredCases } from "../../features/self_review.ts";
-import { basename, dirname, join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { defaultBudgetsOn, type RunContext, type RunnerName, type Stage, type StageResult, type TestMap, type TestRef, taskBlock } from "../types.ts";
 import { clauseDroppedNote, extractClauses, untaggedClauses, type ClauseSet } from "../../util/spec_file.ts";
 import { unitSpec } from "../../features/speed/unit_mode.ts";
@@ -22,7 +22,6 @@ import { baseFailureClass, type FailureClass, proofExcerpt, sealedWallDir, asser
 import { conventionViolation, conventionsBrief, dotenvFileRead, outOfRepoReask, outOfRepoTarget, phantomReason, phantomRepoPaths, readPackageConventions, rustArities, rustCallClash, vacuousCheck } from "../../project_model/conventions.ts"; // FC-23
 
 import { dotnetTestProject } from "../../util/stack_tools.ts";
-import { EXEC_SPEC_BRIEF_FILE, EXEC_SPEC_TELEMETRY_FILE, execSpecAuthor, execSpecEnabled, execSpecModel } from "../../features/exec_spec.ts"; import { probeIntake, tournamentEnabled, writeTournamentInput } from "../../features/tournament.ts"; import { wallConcurrent } from "../../util/wall_knobs.ts"; import { nrdEnabled, nrdProbeIntake } from "../../features/no_regression.ts";
 const WALL_PREFIX = "loki_wall_";
 
 export interface WallSealedFile { path: string; sha256: string; runner?: RunnerName; } // path: absolute, in the repo working tree
@@ -130,11 +129,10 @@ function wallTargetDir(repoDir: string, existingTests: TestRef[], runners: Runne
 /** Runner for a generated file: extension decides for Python/Go, a JS/TS file takes the repo's detected JS runner; anything else never guesses (unselectable). */
 
 /** WC-01a: what wallAuthor hands installWall. Sealed copies live in check_result.ts sealedWallDir; nothing here touches repoDir. */
-export interface WallAuthored { kind: "authored"; staged?: boolean; execSpec?: Record<string, unknown>; model?: string; iterationId?: string; task: string; sizeName: string; runners: RunnerName[]; targetDir: string; generated: string[]; contents: Map<string, string>; discarded: { file: string; reason: string }[]; manifestSha256?: string; holdoutDir?: string; clauses?: ClauseSet; evidence?: WallEvidence; }
+export interface WallAuthored { kind: "authored"; staged?: boolean; model?: string; iterationId?: string; task: string; sizeName: string; runners: RunnerName[]; targetDir: string; generated: string[]; contents: Map<string, string>; discarded: { file: string; reason: string }[]; manifestSha256?: string; holdoutDir?: string; clauses?: ClauseSet; evidence?: WallEvidence; }
 export type WallAuthorOutcome = { kind: "done"; result: StageResult } | WallAuthored;
 
-/** The task's size, the runners a Wall or exec spec targets, and whether the lean path applies (Wall skipped; the exec spec runs there when it is on). One function for wallAuthor
- *  and intake's exec-spec prefetch (SPEED-EXEC-SPEC-PREFETCH), so both take the same decision on the same inputs. */
+/** The task's size, the runners a Wall targets, and whether the lean path applies (Wall skipped). */
 export function wallRoute(ctx: Pick<RunContext, "repoDir" | "externalPatch" | "tests"> & { runDir?: string }, task: string, repoMap: ReturnType<typeof loadRepoMap>, testMap: TestMap | null): { sz: ReturnType<typeof sizeTask>; runners: RunnerName[]; lean: boolean; api: ProjectApi | null; targetRoot: string } {
   const existingTests: TestRef[] = testMap?.tests ?? [];
   const sz = sizeFor(ctx.runDir, task, repoMap, testMap); // JUDGE INTAKE: the size plan used (sizing.ts effectiveSize)
@@ -147,16 +145,12 @@ export function wallRoute(ctx: Pick<RunContext, "repoDir" | "externalPatch" | "t
   const runners: RunnerName[] = testMap ? harnessRunners(engineMap?.packageRunners?.[targetRoot] ?? (packageTests.length ? [...new Set(packageTests.map((t) => t.runner))] : testMap.runners), repoMap?.files ?? [], process.env, ctx.repoDir, focus) : [];
   return { sz, runners, api, targetRoot, lean: !ctx.externalPatch && planMode() !== "always" && !(wallEnabled() && wallOnLeanOn()) && smallTaskPath(sz.size, hasRelevantTests(task, repoMap, testMap, ctx.tests.impacted)) === "lean" };
 }
-/** The exec-spec call execSpecWall makes, built from the same inputs; intake passes it to prefetchExecSpec so the generator call overlaps the baseline run. */
-export const execSpecCall = (ctx: Pick<RunContext, "repoDir" | "runId" | "sessions">, task: string, runners: RunnerName[], existingTests: string[], signal: AbortSignal): Parameters<typeof execSpecAuthor>[0] =>
-  ({ task, repoDir: ctx.repoDir, runners, existingTests, sessions: ctx.sessions as never, iterationId: `${ctx.runId}-execspec`, signal, ...(nrdEnabled() ? { probe: nrdProbeIntake() } : tournamentEnabled() ? { probe: probeIntake } : {}) });
-
 /** Session plus compile check. Writes only the sealed copies; repoDir is read, never written. */
 export async function wallAuthor(ctx: RunContext, signal: AbortSignal, retry?: { suffix: string; note?: string | undefined }): Promise<WallAuthorOutcome> {
   const done = (result: StageResult): WallAuthorOutcome => ({ kind: "done", result });
   if (signal.aborted) return done({ status: "failed", data: {}, reason: "aborted before wall started" });
   const WALL_OFF = "Wall session off (default; LOKI_E10_WALL=1 turns it on)";
-  if (!wallEnabled() && !execSpecEnabled()) return done({ status: "skipped", data: {}, reason: WALL_OFF });
+  if (!wallEnabled()) return done({ status: "skipped", data: {}, reason: WALL_OFF });
 
   const prior = ctx.outputs();
   const task = loadTaskText(ctx, prior.intake?.task as string | undefined);
@@ -170,11 +164,8 @@ export async function wallAuthor(ctx: RunContext, signal: AbortSignal, retry?: {
   const { sz, runners, lean, api, targetRoot } = wallRoute(ctx, task, repoMap, testMap);
   if (lean) {
     const leanWhy = `${sz.size} task with a relevant visible test: Wall skipped, verify runs that test at the end`;
-    if (!execSpecEnabled()) return done({ status: "skipped", data: { size: sz.size }, reason: leanWhy });
-    if (wallEnabled() && wallConcurrent()) return done({ status: "skipped", data: { size: sz.size, exec_spec: { status: "skipped" } }, reason: `${leanWhy}; exec spec not run: with the Wall on it is authored alongside implement (LOKI_E10_WALL_CONCURRENT=0 runs it first)` });
-    return execSpecWall(ctx, signal, task, sz.size, runners, existingTests.map((t) => t.path), leanWhy);
+    return done({ status: "skipped", data: { size: sz.size }, reason: leanWhy });
   }
-  if (!wallEnabled()) return done({ status: "skipped", data: {}, reason: WALL_OFF }); // exec spec on, not the lean path: the Wall stays off
 
   if (testMap && runners.length === 0) { const miss = missingStackTool(repoMap?.files ?? [], process.env, ctx.repoDir); return done({ status: "skipped", data: { size: sz.size, files: [], no_runner: true, skip_code: harnessSkipCode(), not_proven: [miss ? `Wall not run: ${miss.tool} is not installed on this machine, so this repo could not be tested (harness-owned); ${miss.install}` : "Wall skipped: no runnable test command for this stack"] }, reason: miss ? `${miss.tool} is not installed: the Wall cannot run this repo's tests (harness-owned, not proven); ${miss.install}` : "no runnable test command detected: the Wall cannot write a runnable check" }); } // FC-17: decided before any model session
 
@@ -227,23 +218,6 @@ export async function wallAuthor(ctx: RunContext, signal: AbortSignal, retry?: {
   return { kind: "authored", ...(generated.length > 0 ? { staged: true } : {}), model, iterationId, task, sizeName: sz.size, runners, targetDir, generated, contents, discarded, ...(clauseSet.clauses.length ? { clauses: clauseSet } : {}), ...(evidence ? { evidence } : {}), ...(wm ? { manifestSha256: wm.sha256 } : {}), ...(held ? { holdoutDir: held.dir } : {}) };
 }
 
-/** LOKI_E10_EXEC_SPEC on the lean path (features/exec_spec.ts): one tool-less generator call, a harness base run per case, and only the
- *  binding cases (red on base, every expected value stated by the issue) sealed as this run's Wall file through installWall. Advisory
- *  cases reach implement as a brief block only (<runDir>/exec-spec-brief.txt), never sealed, never blocking. */
-async function execSpecWall(ctx: RunContext, signal: AbortSignal, task: string, sizeName: string, runners: RunnerName[], existingTests: string[], leanWhy: string): Promise<WallAuthorOutcome> {
-  const iterationId = `${ctx.runId}-execspec`, out = await execSpecAuthor(execSpecCall(ctx, task, runners, existingTests, signal));
-  writeTournamentInput(ctx.runDir, out); // LOKI_E10_TOURNAMENT: the Go probe cases and the full spec file, for implement's gate
-  const summary = { status: out.status, reason: out.reason, ...(out.runner ? { runner: out.runner } : {}), atoms: out.atoms, sites: out.sites, binding: out.binding, advisory: out.advisory, guards: out.guards, dropped: out.dropped, ...(out.relation ? { relation: out.relation.cases } : {}), ...(out.uncoveredSites?.length ? { uncovered_sites: out.uncoveredSites } : {}), ...(out.prefetch ? { prefetch: out.prefetch } : {}), duration_s: out.durationS };
-  if (out.brief) { try { mkdirSync(ctx.runDir, { recursive: true }); writeFileSync(join(ctx.runDir, EXEC_SPEC_BRIEF_FILE), out.brief, "utf8"); } catch { /* best effort: implement runs without the block */ } }
-  try { mkdirSync(ctx.runDir, { recursive: true }); writeFileSync(join(ctx.runDir, EXEC_SPEC_TELEMETRY_FILE), JSON.stringify({ status: out.status, seconds: out.durationS, binding: out.binding.length, ...(out.generatorUsd !== undefined ? { usd: out.generatorUsd } : out.runner ? { iteration_id: iterationId } : {}) }), "utf8"); } catch { /* best effort: the receipt then omits exec_spec */ } // the receipt's exec_spec block (seconds and dollars of this stage)
-  const spent = out.runner ? { iteration_ids: [iterationId] } : {}; // a generator session ran: its spend reaches the ledger
-  const sealedFiles = [...(out.file && out.targetRel ? [{ rel: out.targetRel, text: out.file }] : []), ...(out.relation ? [{ rel: out.relation.targetRel, text: out.relation.file }] : [])]; // the generated spec and the harness's relation cases share one package directory
-  if (out.status !== "sealed" || sealedFiles.length === 0) return { kind: "done", result: { status: "skipped", data: { size: sizeName, exec_spec: summary, ...spent }, reason: `${leanWhy}; ${out.reason}` } };
-  const sealedDir = sealStageDir(ctx.runId, ctx.repoDir); rmSync(sealedDir, { recursive: true, force: true }); mkdirSync(sealedDir, { recursive: true, mode: 0o700 });
-  for (const f of sealedFiles) writeFileSync(join(sealedDir, basename(f.rel)), f.text, { mode: 0o600 });
-  return { kind: "authored", staged: true, execSpec: summary, model: execSpecModel(), iterationId, task, sizeName, runners: [out.runner as RunnerName], targetDir: join(ctx.repoDir, dirname(sealedFiles[0]!.rel)), generated: sealedFiles.map((f) => basename(f.rel)), contents: new Map(sealedFiles.map((f) => [basename(f.rel), f.text])), discarded: [] };
-}
-
 /** The install-time compile check, run once implement has written its code: a Rust Wall call whose argument count no definition in the crate has AS IT NOW STANDS (so a task that changes a constructor keeps the test that proves it). `afterImplement` false (the sequential Wall installs before implement): nothing is decided here; the delivery over a Wall conflict handles a Wall file that then fails to compile. */
 export function wallInstallReject(repoDir: string, task: string, runners: RunnerName[], afterImplement: boolean): (name: string, content: string) => string | null {
   if (!afterImplement || !runners.includes("cargo")) return () => null;
@@ -282,7 +256,7 @@ function* installCore(ctx: RunContext, a: WallAuthored, baseDir: string, opts: W
     status: "completed",
     data: {
       files: sealedFiles,
-      ...(a.manifestSha256 ? { manifest_sha256: a.manifestSha256 } : {}), ...(a.execSpec ? { exec_spec: a.execSpec } : {}),
+      ...(a.manifestSha256 ? { manifest_sha256: a.manifestSha256 } : {}),
       readOnlyFiles,
       base_run: baseRun,
       ...(notRunFiles.length ? { not_run_files: notRunFiles } : {}),
@@ -313,7 +287,6 @@ export const WALL_REAUTHOR_EXHAUSTED = "Wall re-authored once and still no Wall 
 export async function runWall(ctx: RunContext, signal: AbortSignal, opts: WallOptions = {}): Promise<StageResult> {
   const t0 = Date.now(), a = await wallAuthor(ctx, signal);
   const first = a.kind === "done" ? a.result : await installWallAsync(ctx, a, ctx.repoDir, opts);
-  if (a.kind === "authored" && a.execSpec) return first; // an exec spec is never re-authored by a Wall session: its cases were already filtered on base
   // Written again exactly once, with the base run's results, when a test was written and then dropped (no real base result, or it did not compile). Nothing
   // written, a stopped session or a Wall already green on the base stands as it is: the same model would say the same again.
   const usable = a.kind === "authored" && first.status === "completed", unusable = usable && ((first.data.files as unknown[] | undefined) ?? []).length === 0;
