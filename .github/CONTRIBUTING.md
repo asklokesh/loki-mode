@@ -21,9 +21,6 @@ cd loki-mode
 
 # loki-ts (TypeScript runner; Bun)
 cd loki-ts && bun install && cd ..
-
-# Dashboard backend + memory system (Python; optional unless touching those areas)
-pip install -r dashboard/requirements.txt
 ```
 
 ## Runtime architecture (read this first)
@@ -101,7 +98,7 @@ providers/            # Provider adapters (Claude, opencode)
 skills/               # On-demand skill modules
 references/           # Detailed documentation
 memory/               # Memory system (Python)
-dashboard/            # Dashboard backend (FastAPI)
+dashboard/            # Python library modules the CLI imports
 packages/control-plane/ # Control Plane (browser UI)
 events/               # Event bus (Python, TypeScript, Bash)
 tests/                # Test suites
