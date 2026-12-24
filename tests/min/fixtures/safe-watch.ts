@@ -95,7 +95,7 @@ const paused = (seat: ReturnType<typeof mkSeat>): boolean => { const f = join(se
   git("init", "-q");
   git("commit", "-q", "--allow-empty", "-m", "base");
   writeFileSync(join(seat.runDir, "plan-scope.json"), JSON.stringify({ files: ["src"] }));
-  writeFileSync(join(seat.runDir, "events.jsonl"), `${JSON.stringify({ v: 1, seq: 0, ts: "t", run: seat.runId, type: "stage.completed", stage: "intake", data: { base_sha: git("rev-parse", "HEAD") } })}\n`);
+  writeFileSync(join(seat.runDir, "events.jsonl"), `${JSON.stringify({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: seat.runId, type: "stage.completed", stage: "intake", data: { base_sha: git("rev-parse", "HEAD") } })}\n`);
   for (const p of ["src/a.ts", "lib/b.ts"]) {
     mkdirSync(join(seat.cwd, p, ".."), { recursive: true });
     writeFileSync(join(seat.cwd, p), "x");
