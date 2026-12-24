@@ -84,7 +84,7 @@ export function Book({ repo }: { repo: string }) {
   });
   return (
     <section className="lk-sect" aria-label="Product book">
-      <h2>The book of this product</h2>
+      <h2>The book of {repo.split("/").pop()}</h2>
       {problem ? <Note tone="bad">{problem}</Note> : null}
       {!chapters.length && !writing && !halted ? <p>The book explains this product in plain words: what it is, who uses it, what each kind of user can do, how its main flows go and the words it uses. How it is built comes last and is short. Loki reads the code and documents of this repository and a model writes the chapters. Every paragraph names what it was written from.</p> : null}
       {writing ? <p role="status">{job.chapter ? `Writing chapter ${job.step} of ${job.of}: ${job.chapter}.` : job.say} You can close this page; nothing is lost.</p> : null}
@@ -171,7 +171,7 @@ function Reading({ book, chapters, at, repo, problem }: { book: BookAnswer; chap
         <CopyButton label="Copy link" text={() => `${location.origin}${location.pathname}${withQuery(location.hash, { read: inView(chapters) })}`} />
       </div>
       {problem ? <Note tone="bad">{problem}</Note> : null}
-      <h2>The book of this product</h2>
+      <h2>The book of {repo.split("/").pop()}</h2>
       {book.made_at ? <p className="lk-f2">Written <Time at={book.made_at} /></p> : null}
       <nav className="lk-book-toc" aria-label="Contents">
         <h3>Contents</h3>
