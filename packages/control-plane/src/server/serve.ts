@@ -1,6 +1,7 @@
 // Entry for `loki control serve` (bundled to dist/server.js). Config comes from env: PORT, LOKI_CONTROL_DB (a SQLite file, or a postgres:// URL).
 // Binds loopback unless LOKI_CONTROL_HOST is set (the container image sets 0.0.0.0). It binds PORT or nothing: a taken port is never swapped for a
 // random one. It exits 3 then (the wrapper decides: the Hub already running there is used, or one plain sentence says who holds the port).
+// Second entry: with --ask-tools it only serves the read only Ask tools on stdio (ask/tools_server.ts); no Hub starts.
 import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createApp } from "./app.ts";
@@ -12,6 +13,13 @@ import { bindRefusal, isLoopbackHost, tenancyOn } from "./auth.ts";
 import { hubTokenFile, keptToken } from "../../../../loki-ts/src/util/credential_env.ts";
 import { hubOwner } from "../../../../loki-ts/src/util/run_identity.ts";
 import { latestReader } from "../../../../loki-ts/src/util/update_check.ts";
+import { ASK_TOOLS_ARG } from "../ask/policy.ts";
+import { runAskTools } from "../ask/tools_server.ts";
+
+if (process.argv.includes(ASK_TOOLS_ARG)) {
+  await runAskTools();
+  process.exit(0);
+}
 
 // A non-loopback bind needs LOKI_CONTROL_TOKEN. Refuse before opening the DB or binding.
 const refusal = bindRefusal(process.env);
