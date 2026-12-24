@@ -11,7 +11,7 @@ import { QUICK_ONLY_NOTE } from "../e10ext/select.ts"; import { safeGit, treeDif
 import { assumptionOf, consultAvailable, judge, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
 import { awayOf, rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
 import { LOKI_ASKS } from "./hold_labels.ts"; import { issueAcceptanceOf } from "../util/intent_card.ts"; import { REGISTRY } from "./registry.ts"; import { cachedRerun } from "./proof_rerun.ts"; import { environmentShaped } from "./failures.ts";
-import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { declinedLines, linesNamed } from "./stages/xreview.ts"; import { attemptDeps, QUESTION_HOLD_LEAD, questionSentence, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { buildModelNow, type Escalation, escalateBuild, nextBuildModel, policyInForce } from "../runner/router/policy.ts"; import { blindChecks, eventForLog, builderWords, decideNext, isBlind, type NextDecision, nextEvent, type NextState, type NextStep, noStrongerLine, NO_STRONGER_LEAD } from "./fix_in_run.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase } from "./stages/wall.ts";
+import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { readAllowedHosts } from "../runner/container_network.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { declinedLines, linesNamed } from "./stages/xreview.ts"; import { attemptDeps, QUESTION_HOLD_LEAD, questionSentence, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { buildModelNow, type Escalation, escalateBuild, nextBuildModel, policyInForce } from "../runner/router/policy.ts"; import { blindChecks, eventForLog, builderWords, decideNext, isBlind, type NextDecision, nextEvent, type NextState, type NextStep, noStrongerLine, NO_STRONGER_LEAD } from "./fix_in_run.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase } from "./stages/wall.ts";
 import { backstopS, clockHold, defaultBudgetsOn, DEEP_IMPLEMENT_LIMIT_S, DEFAULT_CAP_S, hangSilenceS, MAX_FIX_ROUNDS, noProgressRounds, STAGE_BUDGETS, VERIFY_STOPPED_NOTE, type EventType, type Obj, type RunContext, type Stage, type StageName, type StageResult } from "./types.ts";
 import { treeFingerprint } from "../util/anti_loop.ts"; import { changedFiles, newFailingIds, stallSame, stallSignature, SUITE_FIX_SKIP_NOTE, suiteSkipHolds } from "../util/check_result.ts"; import { NOOP_FIX_LINE, noopFixHolds, repeatedNoopFix } from "../util/anti_loop.ts"; import { deliverOverWallConflict, wallOnlyAfterFix, wallSignature } from "../util/conflict_resume.ts";
 import { PROVE_MIN_S, proveApplies, proveBudgetS, proveReserveOfS, proveNotRun, proveScope, recheckProve, type ProveRecord } from "./stages/prove.ts"; import { capCeilingS } from "../util/run_cap.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
@@ -273,6 +273,14 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   /** FIX IN RUN: the reading closeOpenItems kept. The seal stage then publishes exactly it (one evaluation per run, as a run with nothing open had
    *  before), instead of evaluating again. Used once; null means the seal stage evaluates as always. */
   let sealKept: import("./stages/seal.ts").SealEvaluation | null = null;
+  const toldHosts = new Set<string>();
+  const hostsNow = async (): Promise<void> => {
+    for (const h of await readAllowedHosts(ctx.repoDir)) {
+      if (toldHosts.has(h.host)) continue;
+      toldHosts.add(h.host);
+      ctx.emit("network.allowed", null, { host: h.host, by: h.by, until: h.until, grant: h.grant });
+    }
+  };
   const runStage = async (name: StageName, underCap: boolean): Promise<StageResult | null> => {
     if (limited) throw new UsageLimitCut(); // USAGE-LIMIT: nothing runs after a limit, the tail (commit, seal) included
     const st0 = await load(name), kept = name === "seal" ? sealKept : null; if (name === "seal") sealKept = null;
@@ -282,6 +290,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       return null;
     }
     if (underCap && capReached()) { markCap(name); return null; }
+    if (name === "fix") await hostsNow(); // fix rounds run inside one step of the flow, for hours at times: a host taken back is gone at the next round
     const limitS0 = name === "implement" ? (ctx.deep ? DEEP_IMPLEMENT_LIMIT_S : st.limitS >= STAGE_BUDGETS.implement.limitS ? implementLimitS(st.limitS) : st.limitS) : (name === "verify" && st.limitS >= STAGE_BUDGETS.verify.limitS ? verifyLimitS(st.limitS) : name === "fix" ? fixLimitS(st.limitS) : name === "prove" ? (sctx.proveBudgetS ?? st.limitS) : st.limitS) + (st.extraLimitS?.(sctx) ?? 0), limitS = unbounded && !(name === "verify" || (name === "implement" && Number.isFinite(ctx.capS))) ? Infinity : limitS0; /* a user time limit still sizes implement and verify from the time left */ if (name === "implement") { implementBudgetS = limitS; implementStartMs = ctx.clock.now(); } // FC-19: implement gets the run budget left, not a fixed 480s
     ctx.emit("stage.started", name, { target_s: st.targetS, limit_s: limitS, ...(name === "wall" ? { start_ms: ctx.clock.now() } : {}) });
     const t0 = ctx.clock.now();
@@ -519,7 +528,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const note = (line: string): void => { const f = outputs.fix ?? holder; f.not_proven = [...((f.not_proven as string[] | undefined) ?? []), line]; };
     const judged = new Map<string, import("./fix_in_run.ts").ItemJudgment>(), asked = new Set<string>(); let roundsRun = 0, roundsKept = 0, firstVerdict = "";
     const tried = new Set<NextStep>(), earlier: string[] = []; let again: NextDecision | null = null; // the step decided after a round that was undone
-    let ev = start ?? await evaluateSeal(sctx, capCtl.signal);
+    let ev = start ?? await evaluateSeal(sctx, capCtl.signal, await (await import("./review_since.ts")).reviewSince(sctx));
     for (let round = 1; ; round++) {
       if ("failed" in ev) { sealKept = null; return false; } // the seal stage evaluates and fails as it always did
       sealKept = ev; if (!firstVerdict) firstVerdict = ev.verdict;
@@ -713,6 +722,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const isTail = todo.every((n) => TAIL.includes(n));
       if (jumped && !isTail) continue;
       if (!isTail && !jumped && await runControlBoundary(ctx.runDir, (t, d) => ctx.emit(t as EventType, null, d ?? {}))) { jumped = true; stopped = "cancelled by request"; continue; } // P12-10: pause/cancel read at stage boundaries only
+      await hostsNow(); // before each stage, tail stages too: what a person allows or takes back holds from here
       if (!isTail && capReached()) markCap(todo[0] as StageName);
       if (capHit && !isTail) { jumped = true; continue; }
       if (wallConcurrent() && wallEnabled() && todo.includes("plan") && todo.includes("wall") && !wallJob && await startWallAuthor()) todo = todo.filter((n) => n !== "wall"); // the Wall is now a background job, joined before verify

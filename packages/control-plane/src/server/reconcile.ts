@@ -2,12 +2,13 @@
 // The worker PID is the one the supervisor recorded in <run dir>/run.pid (verified by start time, never matched by name). A run whose repo is not on
 // this machine cannot be checked and is left alone. The runs row is a projection: a later event for the run rebuilds it, so a revived run recovers.
 // A run that a restart of the computer cut off may go on by itself, behind the organisation switch after_restart (off until a person turns it on).
+// One that was last alive while this Hub was off is not called cut: the Hub cannot tell whether the restart cut it, so a person decides.
 import { realpathSync } from "node:fs";
 import { uptime } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { readRunControl } from "../../../../loki-ts/src/util/run_control.ts";
-import { verifyRunPid } from "../../../../loki-ts/src/util/run_pid.ts";
+import { ALIVE_BEAT_MS, readAliveBeat, verifyRunPid } from "../../../../loki-ts/src/util/run_pid.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, localRepos, runs } from "../db/schema.ts";
 import { startRight } from "../db/tenancy.ts";
@@ -27,10 +28,12 @@ export const CUT_REASON = "cut off when this computer restarted";
 export const CUT_GOES_ON = "Cut off when this computer restarted. Loki goes on with it by itself.";
 export const CUT_AGAIN = "Loki went on with it after a restart and it stopped again before it finished a step. It waits for you.";
 export const cutFailed = (why: string): string => `Loki could not go on with it after the restart: ${why.replace(/[.\s]+$/, "")}.`;
+export const OFF_REASON = "stopped while the Hub was off";
+export const OFF_WHY = "the Hub was off when it stopped, so Loki cannot tell whether the restart cut it";
 
-export interface CutRun { sourceId: string; runId: string; orgId: string | null; changeId: string | null; lastEventAt: string; settled: number }
+export interface CutRun { sourceId: string; runId: string; orgId: string | null; changeId: string | null; lastEventAt: string; settled: number; /** the Hub was off when the run was last alive */ unsure?: boolean }
 
-export function reconcileDeadRuns(db: Db, o: { now?: number; graceMs?: number; verify?: typeof verifyRunPid; /** when this computer started */ bootAt?: number; /** told of each run this call ended because a restart cut it off */ cut?: (r: CutRun) => void } = {}): number {
+export function reconcileDeadRuns(db: Db, o: { now?: number; graceMs?: number; verify?: typeof verifyRunPid; /** when this computer started */ bootAt?: number; /** told of each run this call ended because a restart cut it off, or may have */ cut?: (r: CutRun) => void } = {}): number {
   const now = o.now ?? Date.now(), grace = o.graceMs ?? STALE_GRACE_MS, verify = o.verify ?? verifyRunPid, bootAt = o.bootAt ?? Date.now() - uptime() * 1000;
   let n = 0;
   for (const r of db.select().from(runs).where(isNull(runs.endedAt)).all()) {
@@ -47,13 +50,14 @@ export function reconcileDeadRuns(db: Db, o: { now?: number; graceMs?: number; v
     const ending = db.select({ d: events.data }).from(events).where(and(eq(events.sourceId, r.sourceId), eq(events.runId, r.runId), eq(events.type, "run.completed"))).orderBy(desc(events.seq)).limit(1).get()?.d as { verdict?: unknown } | undefined;
     // a run with an ending of its own (a question, a stop a person made) is left as that ending says: a restart did not cut it
     const cut = !r.verdict && !ending && bootAt > last && cutNow(db, r.sourceId, r.runId, last, bootAt);
+    const unsure = cut && hubWasOff(db, dir, last, bootAt, grace);
     // of two Hubs on one store, only the one whose update ended the row goes on with it
     const ended = db.update(runs).set({ endedAt: r.lastEventAt ?? new Date(last).toISOString(), verdict: r.verdict ?? (typeof ending?.verdict === "string" ? currentLabel(ending.verdict) : STOPPED_VERDICT) })
       .where(and(eq(runs.sourceId, r.sourceId), eq(runs.runId, r.runId), isNull(runs.endedAt))).returning({ id: runs.runId }).all().length > 0;
-    audit(db, { kind: "run.stopped", target: `${r.sourceId}/${r.runId}`, result: "ok", detail: cut ? CUT_REASON : STOPPED_REASON, org: r.orgId }); // no event says so, so the audit list does
+    audit(db, { kind: "run.stopped", target: `${r.sourceId}/${r.runId}`, result: "ok", detail: unsure ? OFF_REASON : cut ? CUT_REASON : STOPPED_REASON, org: r.orgId }); // no event says so, so the audit list does
     refoldSafely(db, r.changeId ?? r.runId); // A1: the Change of a stopped run stops showing as running
     n++;
-    if (cut && ended) o.cut?.({ sourceId: r.sourceId, runId: r.runId, orgId: r.orgId, changeId: r.changeId, lastEventAt: new Date(last).toISOString(), settled: settledOf(db, r.sourceId, r.runId) });
+    if (cut && ended) o.cut?.({ sourceId: r.sourceId, runId: r.runId, orgId: r.orgId, changeId: r.changeId, lastEventAt: new Date(last).toISOString(), settled: settledOf(db, r.sourceId, r.runId), ...(unsure ? { unsure } : {}) });
   }
   return n;
 }
@@ -65,6 +69,17 @@ function cutNow(db: Db, source: string, run: string, last: number, bootAt: numbe
   if (!heard || !(Date.parse(heard) < bootAt)) return false;
   const before = db.$client.query("select ts from actions where kind = 'run.stopped' and target = ? order by id desc limit 1").get(`${source}/${run}`) as { ts: string } | null;
   return !before || Date.parse(before.ts) <= last;
+}
+
+/** Whether this Hub had gone quiet before the run did: the newest thing it wrote before the computer started is older, by more than the grace, than the run's last sign of life
+ *  (its last event, or the sign its own process kept writing). Then the run may have ended at any time while the Hub was off. A silent run writes an event every two
+ *  minutes, found at its next beat, so two beats are allowed on top of the grace: a long quiet step beside a Hub that runs is not a Hub that was off. */
+function hubWasOff(db: Db, dir: string, last: number, bootAt: number, grace: number): boolean {
+  const boot = new Date(bootAt).toISOString();
+  const wrote = db.$client.query("select max(t) t from (select max(received_at) t from events where received_at < ? union all select max(ts) t from actions where ts < ?)")
+    .get(boot, boot) as { t: string | null } | null;
+  if (!wrote?.t) return true;
+  return Math.max(last, readAliveBeat(dir) ?? 0) - Date.parse(wrote.t) > grace + 2 * ALIVE_BEAT_MS;
 }
 
 const settledOf = (db: Db, source: string, run: string): number =>
@@ -100,6 +115,7 @@ function wentInCircle(db: Db, r: CutRun): boolean {
 export function mayGoOnCut(db: Db, r: CutRun): string | null {
   const sqlite = db.$client, org = orgOfCut(db, r);
   if (!switchOn(sqlite, org, "after_restart")) return "going on after a restart is switched off";
+  if (r.unsure) return OFF_WHY;
   if (stoppedFor(sqlite, { org, run: r.runId }) || queueSettings(sqlite).halted) return "a stop covers it";
   const folder = runFolderOf(db, r.sourceId, r.runId);
   if (!folder) return "its folder is not on this computer";
@@ -123,6 +139,7 @@ export async function goOnCut(db: Db, r: CutRun): Promise<void> {
   const why = mayGoOnCut(db, r), at = `settled ${r.settled}`;
   const row = (result: string, detail: string): boolean => audit(db, { kind: "run.went_on", target: `${r.sourceId}/${r.runId}`, result, detail, org: r.orgId });
   if (why === CUT_AGAIN && wentOn(db, r.sourceId, r.runId)?.result !== "waiting") row("waiting", `${at}: ${CUT_AGAIN}`);
+  if (why === OFF_WHY && wentOn(db, r.sourceId, r.runId)?.detail !== `${at}: ${OFF_WHY}`) row("failed", `${at}: ${OFF_WHY}`);
   if (why) return;
   if (!row("intent", at)) return;
   let refused: string | null;

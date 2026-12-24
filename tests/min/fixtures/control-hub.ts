@@ -213,6 +213,30 @@ await leg("GET /v1/service names the newest release from the injected source, an
   u.close();
 });
 
+// Red if atLogin() names a starter where no unit file stands (Settings would then promise a Hub that does not come back).
+await leg("at_login is null in a home with no unit file, and names the login helper where its file is", async () => {
+  const { atLogin } = await import(join(CP, "server/routes/service.ts"));
+  const { unattendedFiles } = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+  const home = join(T, `login-${++n}`);
+  mkdirSync(home, { recursive: true });
+  const env = { HOME: home };
+  eq(atLogin(env, "darwin"), null, "no unit file: nothing starts the Hub");
+  const file = unattendedFiles(env, "darwin", "unattended")[0];
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, "x");
+  eq(atLogin(env, "darwin"), "helper", "the helper's file");
+  // red when a unit of an older Loki counts: systemd ends the Hub it starts as soon as the pass is over
+  const box = { HOME: home, LOKI_IN_CONTAINER: "0" };
+  const [unit, timer] = unattendedFiles(box, "linux", "unattended");
+  mkdirSync(join(unit, ".."), { recursive: true });
+  writeFileSync(timer, "x");
+  writeFileSync(unit, "[Service]\nType=oneshot\n");
+  eq(atLogin(box, "linux"), null, "a unit that cannot keep the Hub up");
+  writeFileSync(unit, "[Service]\nType=oneshot\nKillMode=process\n");
+  eq(atLogin(box, "linux"), "helper", "a unit that can");
+  eq([atLogin({ ...box, LOKI_IN_CONTAINER: "1" }, "linux"), atLogin(env, "win32")], [undefined, undefined], "in a container, and where there is no helper, nothing is said");
+});
+
 // E4: PUT /v1/config stores a realistic sentence (long, double quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines) in a
 // text field and reads it back unchanged. Red if the config route gains a character allowlist on string values (they are YAML data, never run).
 await leg("PUT /v1/config takes a realistic sentence in a text field and reads it back unchanged", async () => {
@@ -937,6 +961,21 @@ await leg("HUB retry carries: a Hub start's own options (provider, model, budget
   await put(t, "srcFar", "w-c9", { repo: "Other/Thing", verdict: "FAILED", task: "Tidy page 9", pr: PRU(9) }); setPr(t, PRU(9), "open");
   const c9 = await post(t, "/v1/runs/srcFar/w-c9/retry");
   eq([c9.status, c9.json.code, c9.json.pr_url, c9.json.error, spawned.length - s0], [409, "pull_request_open", PRU(9), "Start it again with the same words on the machine it ran on; it goes on with the open pull request.", 8], "a second pull request is never started");
+  // Plant: control.ts retry ignores the body's budget: the start carries the old 5 and the run stops on the same limit again.
+  await put(t, "srcCarry", "w-c10", { repo: "Acme/API", issue: "Acme/API#84", verdict: "FAILED", started: { max_cost_usd: 5 } });
+  const c10 = await post(t, "/v1/runs/srcCarry/w-c10/retry", { body: { budget: "12" } }), x10 = spawned.at(-1)!;
+  x10.exit();
+  eq([c10.status, x10.argv], [200, [BIN, "start", "Acme/API#84", "--provider", "claude", "--budget", "12"]], `a new limit in the body wins over the carried one ${c10.text.slice(0, 200)}`);
+  // Plant: control.ts checks the stronger model before it knows the run's provider: a model id with a slash is refused.
+  await put(t, "srcCarry", "w-c11", { repo: "Acme/API", issue: "Acme/API#85", verdict: "FAILED", started: { provider: "opencode" } });
+  const c11 = await post(t, "/v1/runs/srcCarry/w-c11/retry", { body: { stronger: "openrouter/some/model-2" } }), x11 = spawned.at(-1)!;
+  x11.exit();
+  eq([c11.status, x11.argv], [200, [BIN, "start", "Acme/API#85", "--provider", "opencode", "--escalate-model", "openrouter/some/model-2"]], `a stronger model is read by the run's own provider ${c11.text.slice(0, 200)}`);
+  // Plant: control.ts retryRun without everythingStopped: a press starts a run while everything is stopped.
+  const s1 = spawned.length;
+  t.db.$client.query("insert into stops(id, kind, target, org_id, stopped_by, stopped_at) values('st-retry', 'all', 'all', null, 'test', '2026-12-01T00:00:00Z')").run();
+  const c12 = await post(t, "/v1/runs/srcCarry/w-c11/retry");
+  eq([c12.status, c12.json.code, spawned.length - s1], [409, "stopped", 0], "nothing starts while everything is stopped");
   t.close();
 });
 

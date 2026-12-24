@@ -13,6 +13,7 @@ These 90 are the settings Loki supports. The code reads 1271 `LOKI_` names in al
 | `LOKI_NO_RESUME` | `--fresh` | a stopped run goes on from where it stopped | Set to 1 to start a new run instead. |
 | `LOKI_E10_FIX_RESUME` | - | on: the plan session continues into implement | Set to 0 to start a fresh session for each step instead. |
 | `LOKI_PR_FORK` | - | on: a repo you cannot push to gets your fork | Set to 0 to stop Loki pushing to your fork when you cannot push to the repo. |
+| `LOKI_E10_EXPLAIN` | - | on: one model call writes how the change fits together into the pull request | Set to 0 to leave the explanation out. |
 | `LOKI_E10_ULTRACODE` | - | off: one session builds | Set to 1 to let the build session start many agents of its own. It costs more. |
 | `LOKI_PLAN_WAIT` | - | 0: the build starts at once; 10m for a long goal started from the Hub or by a queue worker | How long a long goal shows its plan and waits for your changes when nobody is at a terminal: a time such as 30s, 10m or 2h, or go to hold it until you say go. |
 
@@ -52,7 +53,7 @@ These 90 are the settings Loki supports. The code reads 1271 `LOKI_` names in al
 | `LOKI_KUBE_TOKEN_FILE` | - | the service account's token file in the pod | The file the Kubernetes API token is read from. |
 | `LOKI_KUBE_CA_FILE` | - | the service account's ca.crt in the pod | The certificate file that proves the Kubernetes API. |
 | `LOKI_SANDBOX_IMAGE` | - | loki-mode:sandbox, built once for each version of Loki | The image those containers start from, when your project needs a tool that one does not have. Build it on loki-mode:sandbox. |
-| `LOKI_SANDBOX_ALLOW_HOSTS` | - | the model's endpoint and the package registries only | More hosts a session in a container may reach, separated by commas. |
+| `LOKI_SANDBOX_ALLOW_HOSTS` | - | the model's endpoint and the package registries only | More hosts a session in a container may reach, separated by commas. One host for one repository can also be allowed from the run's page in the Hub. |
 | `LOKI_SANDBOX_MEMORY` | - | 4g | Memory for each of those containers. |
 | `LOKI_SANDBOX_CPUS` | - | 2 | CPUs for each of those containers. |
 | `LOKI_SANDBOX_PIDS` | - | 256 | How many processes each of those containers may hold. |

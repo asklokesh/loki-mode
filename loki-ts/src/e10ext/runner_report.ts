@@ -16,7 +16,7 @@ import { hubToken, hubUrl } from "../util/credential_env.ts";
 export type RunnerKind = "cli" | "queue" | "ci";
 export type RunnerWhere = "machine" | "container" | "pod" | "ci";
 export interface RunnerIdentity { id: string; name: string; kind: RunnerKind; version: string; where?: RunnerWhere; pool?: string; capacity?: number; holding?: number }
-export interface RunnerReport { runner: RunnerIdentity & { key?: KeyClaim }; source?: string; run_id?: string }
+export interface RunnerReport { runner: RunnerIdentity & { key?: KeyClaim; waits?: "sign_in" }; source?: string; run_id?: string }
 /** Fleet lane 5: the public half of the key this machine signs receipts with (its kid and Ed25519 JWK). Sent in a queue worker's live report only (never on
  *  run.started, whose bytes are sealed), so the Hub owner can mark it trusted; the Hub stores it as a claim, never as trusted. */
 export interface KeyClaim { kid: string; jwk: { kty: "OKP"; crv: "Ed25519"; x: string } }
@@ -159,14 +159,14 @@ export function startRunReports(o: { env: NodeJS.ProcessEnv; source: string; run
   return loop(url, hubToken(o.env, url), () => ({ runner: id, source: o.source, run_id: o.runId }), o.fetchImpl, o.everyMs);
 }
 
-/** A queue worker's reports: capacity 1 (the worker runs one item at a time) and the items it holds now. Null when LOKI_CONTROL_URL is not set. */
-export function startWorkerReports(o: { env: NodeJS.ProcessEnv; holding: () => number; discovered?: string | null; fetchImpl?: typeof fetch; everyMs?: number }): (() => void) | null {
+/** A queue worker's reports: capacity 1 (the worker runs one item at a time), the items it holds now, and what it waits for when it takes no work. Null when LOKI_CONTROL_URL is not set. */
+export function startWorkerReports(o: { env: NodeJS.ProcessEnv; holding: () => number; waits?: () => "sign_in" | null; discovered?: string | null; fetchImpl?: typeof fetch; everyMs?: number }): (() => void) | null {
   const url = runnerReportsOn(o.env, o.discovered);
   if (!url) return null;
   const id = runnerIdentity(o.env, "queue", {}, getVersion, url);
   if (!id) return null;
   let key: KeyClaim | null = null; void signingKeyClaim().then((k) => { key = k; }); // read once; the next report carries it
-  return loop(url, hubToken(o.env, url), () => ({ runner: { ...id, capacity: 1, holding: Math.max(0, Math.min(1, o.holding())), ...(key ? { key } : {}) } }), o.fetchImpl, o.everyMs);
+  return loop(url, hubToken(o.env, url), () => ({ runner: { ...id, capacity: 1, holding: Math.max(0, Math.min(1, o.holding())), ...(key ? { key } : {}), ...(o.waits?.() ? { waits: "sign_in" as const } : {}) } }), o.fetchImpl, o.everyMs);
 }
 
 /** Sends at once, then whenever REPORT_EVERY_MS has passed or the report changed (a worker taking or finishing an item), checked each second. */

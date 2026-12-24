@@ -42,6 +42,8 @@ export interface RunnerRow {
   where: string | null; pool: string | null; repos: string[]; runs_total: number; last_run_at: string | null;
   /** S8: the work running on it now, newest first, at most WORK_NOW_MAX (running is the full count); the change id opens the piece of work. A gone runner holds none. */
   work_now: { source_id: string; run_id: string; change_id: string | null }[];
+  /** What it says it waits for, and since when (audit rows runner.waits). A gone runner waits for nothing. */
+  waits: "sign_in" | null; waits_since: string | null;
 }
 export const WORK_NOW_MAX = 5;
 /** S8: how many of the runners that match every filter but the state are live, quiet and gone, for the side bar and the page head. */
@@ -60,6 +62,12 @@ const cleanName = (s: string): string => s.replace(/[\p{Cc}\p{Cf}]/gu, " ").repl
 const ver = (v: string | null): [number, number, number] | null => { const m = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})/.exec(v ?? ""); return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null; };
 const older = (a: [number, number, number], b: [number, number, number]): boolean => a[0] !== b[0] ? a[0] < b[0] : a[1] !== b[1] ? a[1] < b[1] : a[2] < b[2];
 const intIn = (v: unknown, lo: number, hi: number): number | null | undefined => v === undefined || v === null ? undefined : Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi ? (v as number) : null;
+
+/** The changes of what runners wait for, oldest first, kept in the audit list. org is as in the runners table: '' for the owner's. */
+function waitRows(sqlite: Database, target: string | null = null): { org: string; target: string; detail: string; ts: string }[] {
+  return sqlite.query(`select case when o.owner = 1 or a.org_id is null then '' else a.org_id end org, a.target, a.detail, a.ts from actions a left join orgs o on o.id = a.org_id
+    where a.kind = 'runner.waits' and (?1 is null or a.target = ?1) order by a.id`).all(target) as { org: string; target: string; detail: string; ts: string }[];
+}
 
 /** Records one report. Idempotent: the same report twice leaves one row (last_heard_at moves) and one run claim. */
 export function report(sqlite: Database, db: RouteCtx["db"], b: Record<string, unknown>, o: { now?: Date; orgId?: string } = {}): Result {
@@ -102,6 +110,12 @@ export function report(sqlite: Database, db: RouteCtx["db"], b: Record<string, u
         changed = `${prev.kind} ${prev.name} ${prev.version ?? "?"} ${prev.where_kind ?? "?"} ${prev.pool ?? "-"} -> ${r.kind} ${name} ${version ?? "?"} ${where ?? prev.where_kind ?? "?"} ${pool ?? "-"}`;
         audit(db, { kind: "runner.changed", target: r.id as string, result: "ok", detail: changed });
       }
+    }
+    // Only the fixed word counts. A run under a queue worker reports the worker's id with no capacity and no word: it changes nothing here.
+    const waits = r.waits === "sign_in" ? "sign_in" : "none";
+    if (waits === "sign_in" || r.kind !== "queue" || capacity !== undefined) {
+      const said = waitRows(sqlite, r.id as string).filter((x) => x.org === org).at(-1)?.detail.startsWith("sign_in") ? "sign_in" : "none";
+      if (said !== waits) audit(db, { kind: "runner.waits", target: r.id as string, result: "ok", detail: waits, org: org || null });
     }
     if (key) { // F5 (#828): a reported key is a claim. The same kid keeps its state (trusted stays trusted); a new kid replaces the key, unmarked.
       const cur = sqlite.query("select key_kid from runners where org_id = ? and id = ?").get(org, r.id as string) as { key_kid: string | null } | null;
@@ -205,13 +219,14 @@ export function listRunners(sqlite: Database, db: RouteCtx["db"], o: { now?: Dat
   }
   const rows = sqlite.query("select org_id, id, name, kind, version, capacity, holding, where_kind, pool, last_heard_at from runners").all() as { org_id: string; id: string; name: string; kind: string; version: string | null; capacity: number | null; holding: number | null; where_kind: string | null; pool: string | null; last_heard_at: string }[];
   const out: RunnerRow[] = [], seen = new Set<string>();
-  const shape = (a: Agg | undefined): Pick<RunnerRow, "repos" | "runs_total" | "last_run_at" | "work_now"> => ({ repos: [...(a?.repos ?? [])].sort().slice(0, 20), runs_total: a?.total ?? 0, last_run_at: a?.last || null, work_now: (a?.now ?? []).sort((p, q) => (p.at < q.at ? 1 : p.at > q.at ? -1 : 0)).slice(0, WORK_NOW_MAX).map(({ source_id, run_id, change_id }) => ({ source_id, run_id, change_id })) });
+  const shape = (a: Agg | undefined): Pick<RunnerRow, "repos" | "runs_total" | "last_run_at" | "work_now" | "waits" | "waits_since"> => ({ repos: [...(a?.repos ?? [])].sort().slice(0, 20), runs_total: a?.total ?? 0, last_run_at: a?.last || null, work_now: (a?.now ?? []).sort((p, q) => (p.at < q.at ? 1 : p.at > q.at ? -1 : 0)).slice(0, WORK_NOW_MAX).map(({ source_id, run_id, change_id }) => ({ source_id, run_id, change_id })), waits: null, waits_since: null });
+  const said = new Map(waitRows(sqlite).map((x) => [`${x.org}\0${x.target}`, x])); // the newest row of each runner wins
   for (const r of rows) {
-    const l = agg.get(`${r.org_id}\0${r.id}`);
+    const l = agg.get(`${r.org_id}\0${r.id}`), w = said.get(`${r.org_id}\0${r.id}`);
     if (scoped && !(r.org_id === o.orgId || l?.visible)) continue;
     seen.add(`${r.org_id}\0${r.id}`);
     out.push({ id: r.id, name: r.name, kind: r.kind, version: r.version, running: l?.running ?? 0, capacity: r.kind === "queue" ? r.capacity : null, holding: r.kind === "queue" ? r.holding : null,
-      last_heard_at: r.last_heard_at, state: stateOf(r.last_heard_at, now), version_behind: false, identity: "reported", source: null, where: r.where_kind, pool: r.pool, ...shape(l) });
+      last_heard_at: r.last_heard_at, state: stateOf(r.last_heard_at, now), version_behind: false, identity: "reported", source: null, where: r.where_kind, pool: r.pool, ...shape(l), ...(w?.detail.startsWith("sign_in") ? { waits: "sign_in" as const, waits_since: w.ts } : {}) });
   }
   for (const [id, rec] of recorded) { // known only from run.started: heard when its newest run last wrote an event
     const l = agg.get(`\0${id}`); if (seen.has(`\0${id}`) || !l?.visible) continue;
@@ -228,7 +243,7 @@ export function listRunners(sqlite: Database, db: RouteCtx["db"], o: { now?: Dat
     const at = g.last || new Date(0).toISOString();
     out.push({ id: `source:${src}`, name: UNNAMED, kind: "unknown", version: null, running: g.running, capacity: null, holding: null, last_heard_at: at, state: stateOf(at, now), version_behind: false, identity: "none", source: src, where: null, pool: null, ...shape(g) });
   }
-  for (const r of out) if (r.state === "gone") { r.running = 0; r.work_now = []; } // a gone row never counts running work (a run killed without run.completed stays "open" forever)
+  for (const r of out) if (r.state === "gone") { r.running = 0; r.work_now = []; r.waits = null; r.waits_since = null; } // a gone row never counts running work (a run killed without run.completed stays "open" forever)
   let newest: [number, number, number] | null = null;
   for (const r of out) { const v = ver(r.version); if (v && (!newest || older(newest, v))) newest = v; }
   if (newest) for (const r of out) { const v = ver(r.version); r.version_behind = !!v && older(v, newest); }

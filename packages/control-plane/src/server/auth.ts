@@ -116,6 +116,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/grants", "work:start"],
   ["POST", "/v1/grants/:id/take-back", "work:start"],
   ["POST", "/v1/grants/check", "runs:ingest"],
+  ["POST", "/v1/grants/hosts", "runs:ingest"],
   // what Loki learned in a repository and what it may do alone there (routes/improve.ts): a reader of runs reads; the four acts are a person's, the route refuses any other credential, and allowing a kind is an administrator's
   ["GET", "/v1/learning", "runs:read"],
   ["POST", "/v1/learning/lessons/:id/try", "work:start"], ["POST", "/v1/learning/lessons/:id/take-back", "work:start"], ["POST", "/v1/learning/reviews/:id/approve", "work:start"], ["POST", "/v1/learning/reviews/:id/drop", "work:start"], ["POST", "/v1/learning/reviews/:id/case", "work:start"],
@@ -189,7 +190,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/runs/:source/:run/undo", "machine"],
   ["POST", "/v1/ship/accept", "machine"],
   ["POST", "/v1/ship/rollback", "machine"],
-  ["POST", "/v1/repos/add", "machine"],
+  ["POST", "/v1/repos/add", "machine"], ["GET", "/v1/repos/remote", "machine"], ["POST", "/v1/repos/remote", "machine"],
   // ingest (#792): the owner, or a run token a queue worker derived for the run it started (runs:ingest, which no role and so no API token holds);
   // a scoped API token is refused here before the body is read.
   ["POST", "/v1/ingest", "runs:ingest"],
@@ -239,7 +240,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/connections/:kind/:name/restore", "org:admin"],
   ["PUT", "/v1/connections/:kind/:name/key", "org:admin"], ["DELETE", "/v1/connections/:kind/:name/key", "org:admin"], // as turning a connection off; the handler also asks for this machine
   ["POST", "/v1/notices/test", "org:admin"],
-  ["POST", "/v1/needs/wrong-call", "runs:write"], ["GET", "/v1/ship/plan", "machine"], ["POST", "/v1/ship/to", "machine"],
+  ["POST", "/v1/needs/wrong-call", "runs:write"], ["GET", "/v1/ship/plan", "machine"], ["GET", "/v1/ship/place", "machine"], ["POST", "/v1/ship/place", "machine"], ["POST", "/v1/ship/to", "machine"],
   ["GET", "/v1/jobs", "runs:read"], ["POST", "/v1/jobs", "machine"], /* writes a file into a folder of this machine */ ["POST", "/v1/jobs/read", "work:start"], ["POST", "/v1/jobs/on", "work:start"], ["POST", "/v1/jobs/off", "work:start"], ["POST", "/v1/jobs/left-out", "work:start"], ["POST", "/v1/jobs/:id/off", "work:start"], ["POST", "/v1/jobs/:id/on", "work:start"], ["POST", "/v1/jobs/:id/run", "work:start"], ["POST", "/v1/jobs/:id/fire", "work:start"],
   ["POST", "/v1/notices/send", "runs:ingest"], ["GET", "/v1/notices/choice", "runs:read"], ["PUT", "/v1/notices/choice", "runs:write"], ["GET", "/v1/notices/question", "runs:read"],
   ["GET", "/v1/fleet/runs", "runs:read"],
@@ -325,6 +326,9 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // Hub steering (routes/steer.ts): a person of the run's organisation gives it a direction, under their own name (#1030); stopping it is the owner's
   ["POST", "/v1/runs/:source/:run/steer", "runs:write"],
   ["GET", "/v1/runs/:source/:run/steer", "runs:read"],
+  // a remark kept for after the run: a person starts it as the next change or drops it; the start also asks for the right to start work
+  ["POST", "/v1/runs/:source/:run/steer/:id/start", "runs:write"],
+  ["POST", "/v1/runs/:source/:run/steer/:id/drop", "runs:write"],
   ["POST", "/v1/runs/:source/:run/stop-after-step", "machine"],
   // long goals (routes/programs.ts): read from, and written in, the folders of this machine, so the owner's
   ["GET", "/v1/programs", "machine"],

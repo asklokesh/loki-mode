@@ -210,6 +210,7 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
           ))}
         </div>
         <p>{got.money_say}</p>
+        {got.rounds_say ? <p>{got.rounds_say}</p> : null}
         {got.looks ? <p>{looksSay(got.looks)}</p> : null}
         {parts?.map((p) => (p.note ? <p key={p.key}>{p.note}</p> : null))}
         {parts?.length ? <>

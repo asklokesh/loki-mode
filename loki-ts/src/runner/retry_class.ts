@@ -45,12 +45,18 @@ const NON_RETRYABLE_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
   ["quota_exhausted", /\b(?:insufficient[_ -]?(?:quota|credit|funds)|billing[_ -]?(?:hard[_ -]?limit|issue)|credit[_ -]?balance[_ -]?(?:is[_ -]?)?too[_ -]?low|exceeded your current quota|check your plan and billing details)/i],
 ];
 
+/** A lost connection to the model provider, the one list every reader takes it from. `codes` count anywhere in a provider-written line. `words` carry no code, so
+ *  they count only as the whole text of the engine's own line (the SDK's two wrappers allowed), never inside a longer sentence, a model's text or a test's output. */
+export const LOST_CONNECTION = {
+  codes: "ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up",
+  words: /^\[sdk-loop error: (?:Claude Code returned an error result: )?(?:API Error: )?(?:Connection error|fetch failed|network error|terminated|other side closed|premature close|(?:The )?socket connection was closed unexpectedly)\.?\]$/i,
+} as const;
+
 // Explicitly TRANSIENT markers that must win even if a permanent-looking word
 // appears nearby. A rate limit is the classic case: it often carries a 4xx and
 // quota-adjacent wording, but it absolutely does clear with time, and treating
 // it as permanent would abandon healthy builds.
-const TRANSIENT_OVERRIDE =
-  /\b(?:rate[_ -]?limit|429\b|overloaded|please try again|temporarily unavailable|timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up|502\b|503\b|504\b|529\b|bad gateway|gateway time-?out|service unavailable)/i;
+const TRANSIENT_OVERRIDE = new RegExp(String.raw`\b(?:rate[_ -]?limit|429\b|overloaded|please try again|temporarily unavailable|timeout|timed out|${LOST_CONNECTION.codes}|502\b|503\b|504\b|529\b|bad gateway|gateway time-?out|service unavailable)`, "i");
 
 // Provider billing wording that is unambiguous even when sent with a 429: OpenAI
 // and Google models (reachable through opencode) return exhausted-funds errors under 429, so this must beat the
@@ -117,11 +123,11 @@ export function limitMarkerTail(logText: string): string {
   return (logText.match(/^\[sdk-loop error: .*\]$/gm) ?? []).join("\n");
 }
 const cleanLine = (s: string): string => redactSecrets(s.replace(/\s+/g, " ").trim()).slice(0, 200);
-const AWAY = /\b(?:ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up)\b/i;
+const AWAY = new RegExp(String.raw`\b(?:${LOST_CONNECTION.codes})\b`, "i");
 /** NET-WAIT: the engine-written line that says a failed session lost its model provider (redacted, at most 200 characters), else null. Read from limitMarkerTail only, so agent text and tool output never count. */
 export function awayOf(r: { exit: number | null; killed?: boolean; stderrTail?: string }): string | null {
   if (r.exit === 0 || r.exit === null || r.killed) return null;
-  const line = limitMarkerTail(r.stderrTail ?? "").split("\n").find((l) => AWAY.test(l));
+  const line = limitMarkerTail(r.stderrTail ?? "").split("\n").find((l) => AWAY.test(l) || LOST_CONNECTION.words.test(l));
   return line === undefined ? null : cleanLine(line.replace(/^\[sdk-loop error: |\]$/g, ""));
 }
 /** USAGE-LIMIT: the provider's limit line (redacted, at most 200 characters) and the reset it names ("Nov 18 at 12pm (America/New_York)", or null), for a failed session that hit a usage limit; null otherwise.

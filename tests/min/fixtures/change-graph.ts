@@ -13,7 +13,7 @@ const ev = await import(join(ROOT, "loki-ts/src/engine10/events.ts"));
 const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
 const { openDb } = await import(join(ROOT, "packages/control-plane/src/db/migrate.ts"));
 const { pruneRuns } = await import(join(ROOT, "packages/control-plane/src/db/prune.ts"));
-const { reconcileDeadRuns, mayGoOnCut, CUT_AGAIN } = await import(join(ROOT, "packages/control-plane/src/server/reconcile.ts"));
+const { reconcileDeadRuns, mayGoOnCut, goOnCut, CUT_AGAIN, CUT_REASON, OFF_REASON, OFF_WHY } = await import(join(ROOT, "packages/control-plane/src/server/reconcile.ts"));
 const { pubkeysFromEnv } = await import(join(ROOT, "packages/control-plane/src/server/integrity.ts"));
 const { localRepos } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
 const { drizzle } = await import("drizzle-orm/bun-sqlite");
@@ -621,6 +621,55 @@ await leg("after a restart: cut is told only for a run older than the computer's
       sqlite.query("update work_index set latest_run = ? where latest_run = ?").run(next.id, told[0].runId);
       eq(mayGoOnCut(db, { ...told[0], runId: next.id }), CUT_AGAIN, "a new run of the same change that settled no more");
       eq(mayGoOnCut(db, { ...told[0], runId: next.id, settled: told[0].settled + 1 }), null, "one that settled a step goes on");
+    } finally { sqlite.close(); }
+  } finally { b.close(); }
+});
+
+// A run that was last alive while this Hub was off is not called cut by the restart. Red when: hubWasOff is not asked, or it reads the last event only and not the sign of life.
+await leg("after a restart: a run that died while the Hub was off asks a person and starts nothing", async () => {
+  const path = join(TMP, "off.db");
+  const b = quiet(() => createApp({ dbPath: path }));
+  try {
+    const r = new Run(rid(33), 22).started({ origin_repo: "acme/api", change_id: "off-1" }).cost(0.1);
+    await quiet(() => ingest(b.app, r.id, r.evs));
+    const { sqlite, db } = openDb(path);
+    try {
+      db.insert(localRepos).values({ sourceId: "cg-src", realpath: cwd, name: "cg", discoveredAt: "2025-01-01T00:00:00.000Z" }).run();
+      // in the past, because a sign of life from the future is refused
+      const boot = Date.parse("2026-01-01T00:00:00Z"), at = (ms: number) => new Date(boot - ms).toISOString();
+      const told: any[] = [];
+      const run = (hubWrote: number) => {
+        sqlite.query("delete from actions").run();
+        sqlite.query("update events set received_at = ?").run(at(hubWrote));
+        sqlite.query("update runs set ended_at = null, verdict = null, last_event_at = ?").run(at(20_000));
+        told.length = 0;
+        quiet(() => reconcileDeadRuns(db, { now: Date.parse("2030-01-01T00:00:00Z"), bootAt: boot, verify: () => ({ ok: false }) as never, cut: (c: unknown) => { told.push(c); } }));
+      };
+      const stopped = () => (sqlite.query("select detail from actions where kind = 'run.stopped'").get() as { detail: string }).detail;
+      const went = () => sqlite.query("select result from actions where kind = 'run.went_on'").all().map((x: any) => x.result).join(",");
+      run(10_000);
+      eq(told[0]?.unsure, undefined, "the Hub was writing when the run was last alive");
+      eq(stopped(), CUT_REASON, "cut, as before");
+      run(3_620_000);
+      eq(told[0]?.unsure, true, "the Hub had gone quiet an hour before");
+      eq(stopped(), OFF_REASON, "the audit list says so");
+      await goOnCut(db, told[0]);
+      eq(went(), "", "with the switch off no row is written");
+      const org = (sqlite.query("select id from orgs where owner = 1").get() as { id: string }).id;
+      sqlite.query("insert into org_switches (org_id, name, state, by, at) values (?, 'after_restart', 'on', 'test', '2025-01-01T00:00:00Z')").run(org);
+      eq(mayGoOnCut(db, told[0]), OFF_WHY, "the reason is named");
+      await goOnCut(db, told[0]);
+      await goOnCut(db, told[0]);
+      eq(went(), "failed", "one question and no start");
+      const held = join(cwd, ".loki", "runs", r.id);
+      mkdirSync(held, { recursive: true });
+      writeFileSync(join(held, "alive"), `${boot - 5_000}\n`);
+      run(160_000);
+      eq(told[0]?.unsure, true, "a sign of life newer than the last event counts as the last sign");
+      // red when the grace alone is allowed: a long quiet step writes an event only every two minutes
+      run(135_000);
+      eq(told[0]?.unsure, undefined, "a quiet step beside a Hub that runs is not a Hub that was off");
+      rmSync(join(held, "alive"));
     } finally { sqlite.close(); }
   } finally { b.close(); }
 });

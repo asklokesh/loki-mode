@@ -7,6 +7,9 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
+import { githubRepoFromUrl, readOriginUrl } from "../util/engine_origin.ts";
+import { hostRefusal, hubBase } from "../util/grants.ts";
+import { hubHeaders } from "../util/credential_env.ts";
 import { installId, labelArgs } from "./box/labels.ts";
 import type { EgressLine } from "../util/safe_types.ts";
 
@@ -56,8 +59,6 @@ export interface ModelAccess {
   /** Where the login is, in the words of the statement. */
   login: string;
 }
-/** Where the session image holds its own Loki (docker/Dockerfile.sandbox). */
-export const IMAGE_ROOT = "/opt/loki-mode";
 export const LOGIN_OUTSIDE = "held outside the session by the proxy";
 const STAND_IN_MARK = randomBytes(8).toString("hex");
 /** The stand-in a session holds in place of its n-th login. It is worth nothing anywhere but at the session's own proxy, and it differs from one run to
@@ -107,9 +108,35 @@ function pythonLogin(env: NodeJS.ProcessEnv): RegistryLogin[] {
     return [];
   }
 }
-/** Everything one session may reach: the registries, its model, and any host the person listed in LOKI_SANDBOX_ALLOW_HOSTS. */
+/** A host a named person allowed for this repository from the Hub, until a time they chose. */
+export interface AllowedHost { host: string; by: string; until: string; grant: string }
+// Held in the engine's own process only: never in a file a session could write, never in the environment a session is given.
+let allowed: AllowedHost[] = [];
+let runToken: string | undefined;
+/** The run's Hub token, which the supervisor handed this process over a pipe: held here and taken out of the environment, so no check and no session is started with it. */
+export function holdHubToken(env: NodeJS.ProcessEnv = process.env): void {
+  runToken = env["LOKI_CONTROL_TOKEN"];
+  delete env["LOKI_CONTROL_TOKEN"];
+}
+/** Asks the Hub what is allowed now. No Hub, no remote, or any failure: nothing, so a take-back is never outlived by a Hub that does not answer. */
+export async function readAllowedHosts(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<AllowedHost[]> {
+  let next: AllowedHost[] = [];
+  try {
+    const repo = githubRepoFromUrl(readOriginUrl(repoDir)), base = repo ? await hubBase(env) : null;
+    if (repo && base) {
+      const r = await fetch(`${base}/v1/grants/hosts`, { method: "POST", headers: { ...hubHeaders(runToken ? { ...env, LOKI_CONTROL_TOKEN: runToken } : env, base), "content-type": "application/json" }, body: JSON.stringify({ repo }), signal: AbortSignal.timeout(8000) });
+      const rows = r.ok ? ((await r.json()) as { hosts?: unknown }).hosts : null;
+      if (Array.isArray(rows)) next = (rows as Partial<AllowedHost>[]).filter((h): h is AllowedHost => typeof h?.host === "string" && hostRefusal(h.host) === null && typeof h.until === "string" && !Number.isNaN(Date.parse(h.until)) && typeof h.by === "string" && typeof h.grant === "string");
+    }
+  } catch { next = []; }
+  allowed = next;
+  return next;
+}
+/** The allowed hosts whose end has not passed. */
+export const allowedHosts = (now = Date.now()): AllowedHost[] => allowed.filter((h) => Date.parse(h.until) > now);
+/** Everything one session may reach: the registries, its model, the hosts in LOKI_SANDBOX_ALLOW_HOSTS and the hosts a person allowed in the Hub. */
 export const egressPlan = (access: Pick<ModelAccess, "endpoint" | "gateway">, cwd: string, env: NodeJS.ProcessEnv = process.env): EgressPlan => ({
-  hosts: [...REGISTRY_HOSTS, ...listedHosts(env)], endpoint: access.endpoint, logins: [...npmLogins(env, cwd), ...pythonLogin(env)], ...(access.gateway ? { gateway: access.gateway } : {}),
+  hosts: [...new Set([...REGISTRY_HOSTS, ...listedHosts(env), ...allowedHosts().map((h) => h.host)])], endpoint: access.endpoint, logins: [...npmLogins(env, cwd), ...pythonLogin(env)], ...(access.gateway ? { gateway: access.gateway } : {}),
 });
 /** A plan that reaches these hosts and nothing else: no model, no login, nothing the person listed for sessions. */
 export const registryPlan = (hosts: readonly string[]): EgressPlan => ({ hosts: [...hosts], endpoint: "", logins: [] });

@@ -19,7 +19,9 @@ import { currentActor } from "../actor.ts";
 import { stoppedFor } from "../stopper.ts";
 import { syncWork } from "../work_index.ts";
 import { checkMany, hubEnv, makeAppFolder, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, runFlags, type RunOpts } from "../spawn.ts";
-import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo, startFolder } from "../repos.ts";
+import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo, startFolder, makeRemote, originHasBranch, runFolderOf, webUrl } from "../repos.ts";
+import { isAgentActor } from "../agent_actor.ts";
+import { readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
 import type { RouteCtx } from "./index.ts";
 import { goalFolder } from "./programs.ts";
 import { enqueueHubBrief, hubStart, hubStartIssues, queueSettings, type QueueResult } from "./queue.ts";
@@ -136,7 +138,7 @@ function dropUntaken(sqlite: Database): void {
   const now = new Date().toISOString();
   const left = sqlite.query("select id, org_id org, json_extract(request, '$.via') via from queue_items where kind = 'start' and state = 'queued' and leased_at is null and json_valid(request)").all() as { id: string; org: string | null; via: string | null }[];
   for (const q of left) {
-    if (!/^(take|repair|finding|signal|playbook|book|point|a2a):|^holes$/.test(q.via ?? "")) continue;
+    if (!/^(take|repair|finding|signal|playbook|book|point|remark|a2a):|^holes$/.test(q.via ?? "")) continue;
     sqlite.transaction(() => {
       sqlite.query("update queue_items set state = 'cancelled', finished_at = ?, updated_at = ?, last_error = ?, request = json_set(request, '$.via', ?) where id = ? and state = 'queued'")
         .run(now, now, "Never started: the queue of this Hub is off. Start it again.", `was:${q.via}`, q.id);
@@ -214,6 +216,15 @@ export function mount(ctx: RouteCtx): void {
     if (!plan.ok) { audit(db, { kind, target, result: "refused", detail: plan.error }); return { status: plan.status ?? 400, body: { error: plan.error } }; }
     return { plan, target, body };
   };
+  type Refusal = { status: 403 | 409; code: "agent_refused" | "not_local" | "stopped"; error: string };
+  /** Why this caller may not make a repository for the folder of this name now; null when they may. */
+  const mayMake = (name: string): Refusal | null => {
+    const a = currentActor(), org = ownerOrg(db), sqlite = ctx.sqlite ?? (db as unknown as { $client: Database }).$client;
+    if (a && (isAgentActor(a) || a.kind === "service")) return { status: 403, code: "agent_refused", error: "An agent cannot do this for a person." };
+    if (tenantOf(db, name) !== org || (a && a.kind !== "owner" && (a.orgId !== org || (a.repos !== null && !a.repos.includes(name.toLowerCase()))))) return { status: 403, code: "not_local", error: "You may not start work in this repository." };
+    if (stoppedFor(sqlite, { org }) || queueSettings(sqlite).halted) return { status: 409, code: "stopped", error: "Everything on this Hub is stopped, so nothing starts until a person lifts the stop." };
+    return null;
+  };
   /** One start on this machine, from its plan to the first true answer: the registry of starts in flight, the folder of a new app, the request and its log, the spawn and the audit row.
    *  POST /v1/start and a yes in a conversation both come through here. kept: the start is written down before its process exists, so a restart of this Hub finds it. */
   const begin = async (p: Planned, url: string | undefined, kept?: { work: string; starts: string | null; env: Record<string, string>; opened: (id: string) => void }): Promise<Said> => {
@@ -221,10 +232,23 @@ export function mount(ctx: RouteCtx): void {
     const keys = startKeys(target, plan.cwd), free = () => { for (const k of keys) inflight.delete(k); };
     if (startClash(keys, inflight)) { audit(db, { kind: "run.start", target, result: "conflict", detail: "start already in flight" }); return { status: 409, body: { error: keys.length > 1 ? "a run of this repository is already starting or running from this folder, or this issue is already starting from this Hub" : "a run is already starting or running in this repo", code: "start_busy", retry_after_s: 20 } }; }
     for (const k of keys) inflight.add(k); // before the folder is made, so two presses at once cannot both start in it
+    let repo: { repo_url: string; repo_say: string } | null = null;
     if (plan.newApp) {
+      const wanted = (p.body as { make_repo?: unknown } | null)?.make_repo === true;
+      const no = wanted ? mayMake(plan.newApp) : null;
+      if (no) { free(); audit(db, { kind: "run.start", target, result: "refused", detail: no.error }); return { status: 409, body: { error: no.error, code: no.code } }; }
       const made = await makeAppFolder(plan.cwd);
       if (!made.ok) { free(); audit(db, { kind: "run.start", target, result: "refused", detail: made.error }); return { status: 409, body: { error: made.error } }; }
       rememberRepo(db, plan.cwd);
+      if (wanted) { // before the run, so its work ends as a pull request; a failure starts nothing and leaves the folder free for the next start
+        const r = await makeRemote(db, ctx.ghImpl ?? cloneGh, plan.cwd, plan.newApp);
+        // a folder nobody used yet that has its repository: an earlier press made it and its run never began
+        const there = !r.ok && r.code === "has_remote" && !!r.url;
+        // a stop may have come while the code host answered
+        const late = mayMake(plan.newApp);
+        if (late || !(there || (r.ok && r.pushed))) { free(); const error = late?.error ?? (r.ok ? r.say : r.error); audit(db, { kind: "run.start", target, result: "refused", detail: error.slice(0, 500) }); return { status: 409, body: { error, ...(late ? { code: late.code } : {}) } }; }
+        repo = { repo_url: r.url!, repo_say: r.ok ? r.say : r.error };
+      }
     }
     const issueM = target ? ISSUE_TARGET.exec(target.trim()) : null;
     const b = p.body as RunOpts;
@@ -236,6 +260,7 @@ export function mount(ctx: RouteCtx): void {
     const r = await spawnWatched({ ...watch, spawnImpl }, req, plan.argv, plan.cwd, { ...plan.env, ...hubEnv(url), ...kept?.env }, free);
     if ("error" in r) { free(); audit(db, { kind: "run.start", target, result: "error", detail: r.error }); return { status: 500, body: { error: r.error } }; }
     const a = startAnswer(r.view, plan.newApp ? { folder: plan.cwd, app: plan.newApp } : {});
+    if (repo) Object.assign(a.body, repo);
     audit(db, { kind: "run.start", target, result: r.view.state === "refused" ? "refused" : "started", detail: `pid ${r.view.pid}; request ${req.id}; ${r.view.command}${r.view.state === "refused" ? `; ${r.view.reason ?? ""}` : ""}`.slice(0, 2000) });
     return a;
   };
@@ -327,6 +352,38 @@ export function mount(ctx: RouteCtx): void {
     const r = await addRepo(db, ctx.ghImpl ?? cloneGh, repo);
     audit(db, { kind: "repo.add", target: repo.slice(0, 200), result: r.ok ? "added" : "refused", detail: r.ok ? "cloned" : r.error });
     return r.ok ? c.json({ repo: r.repo, folder: r.folder }) : c.json({ error: r.error }, r.status);
+  });
+
+  // GET /v1/repos/remote?source=&run= or ?repo=<folder name>: whether this folder has a repository on a code host. POST {source, run or repo, name}: makes a
+  // private one and pushes. The folder comes from this Hub's own records, never from a path in the request.
+  const remoteFolder = (q: { source?: unknown; run?: unknown; repo?: unknown }): string | null => {
+    if (typeof q.source === "string" && typeof q.run === "string") return runFolderOf(db, q.source, q.run);
+    const hits = typeof q.repo === "string" && q.repo ? repoPathsByName(db, q.repo) : [];
+    return hits.length === 1 ? hits[0]! : null;
+  };
+  const NO_FOLDER = "This work has no folder on the computer that runs this Hub.";
+  act.get("/v1/repos/remote", async (c: Context) => {
+    if (!ctx.peerIsLoopback(c) || !isLoopbackHost(c.req.header("host"))) return c.json({ error: "loopback requests only", code: "not_local" }, 403);
+    const folder = remoteFolder({ source: c.req.query("source"), run: c.req.query("run"), repo: c.req.query("repo") });
+    if (!folder) return c.json({ error: NO_FOLDER, code: "not_local" }, 409);
+    const name = basename(folder), origin = readOriginUrl(folder), url = origin ? webUrl(origin) : null;
+    const has = !!origin && await originHasBranch(folder), no = mayMake(name);
+    return c.json({ has, url, name, can: !has && !no, why_not: has ? null : no?.error ?? null, say: has ? "This app has a repository on a code host." : "This app has no repository on a code host, so it has no pull request and nothing to merge." });
+  });
+  act.post("/v1/repos/remote", async (c: Context) => {
+    const refuse = (status: 400 | 403 | 409 | 413 | 502, code: string, error: string, target?: string) => { audit(db, { kind: "repo.remote", target, result: "refused", detail: error.slice(0, 500) }); return c.json({ error, code }, status); };
+    if (!local(c)) return refuse(403, "not_local", "loopback JSON requests only");
+    if (!originOk(c.req.header("origin"))) return refuse(403, "not_local", "origin not allowed");
+    const text = await c.req.text();
+    if (text.length > START_BODY_MAX) return refuse(413, "host_refused", "body too large");
+    let body: { source?: unknown; run?: unknown; repo?: unknown; name?: unknown } | null;
+    try { body = JSON.parse(text) as typeof body; } catch { return refuse(400, "host_refused", "invalid JSON"); }
+    const folder = remoteFolder(body ?? {});
+    if (!folder) return refuse(409, "not_local", NO_FOLDER);
+    const no = mayMake(basename(folder));
+    if (no) return refuse(no.status, no.code, no.error, basename(folder));
+    const r = await makeRemote(db, ctx.ghImpl ?? cloneGh, folder, typeof body?.name === "string" ? body.name : basename(folder));
+    return r.ok ? c.json({ ok: true, url: r.url, pushed: r.pushed, say: r.say }) : c.json({ error: r.error, code: r.code }, r.status);
   });
 
   // POST /v1/repos/start-issues {repo, numbers[], where: "managed"|"checkout", checkout?, per_run_usd? (absent, null or empty: no cost cap), parallel?, tries?}

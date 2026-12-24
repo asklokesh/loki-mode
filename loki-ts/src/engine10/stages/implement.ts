@@ -750,13 +750,18 @@ export const implementStage: Stage = {
       lastReviewRan = modelReviewRan(xr); lastFound = found; takeDefects(xr); if (lastReviewRan) { addDisclosed(disclosed, xr); reviewedTree = tree; lastReadFound = found; lastRead = { level: xr!.level, findings: raw, follow: false, still_open: [], tree, read: readOf(xr!) }; }
       return found;
     };
+    // A run that goes on with a pull request reads only what moved since the commit a model passed (review_since.ts). A second such read keeps its own cost file: a follow-up's file is named by n, not by costTag.
+    const readFirst = async (tree: string, costTag = ""): Promise<CrossReview | null> => {
+      const { firstRead } = await import("../review_since.ts");
+      return firstRead(ctx, tree, (f) => crossReview(ctx, "VERIFIED", tree, signal, true, f && costTag ? { ...f, n: f.n + 1 } : f, costTag), (x) => discardRead(ctx, x, discardedCosts));
+    };
     const reviewFound = async (tree: string, costTag = ""): Promise<string[]> => {
       // REVIEW-THEN-FIX: the review is read first, with the first passing proof run, so the session hears the reviewer and the acceptance check in one turn.
       if (reviewedEarly) return [];
       reviewedEarly = true;
-      return reviewRecord(await crossReview(ctx, "VERIFIED", tree, signal, true, undefined, costTag), tree);
+      return reviewRecord(await readFirst(tree, costTag), tree);
     };
-    const earlyDeps: EarlyReviewDeps | undefined = reviewBesideProofOn() ? { read: (tree) => crossReview(ctx, "VERIFIED", tree, signal, true), use: (xr, tree) => reviewRecord(xr, tree, true), discard: (xr) => discardRead(ctx, xr, discardedCosts) } : undefined;
+    const earlyDeps: EarlyReviewDeps | undefined = reviewBesideProofOn() ? { read: (tree) => readFirst(tree), use: (xr, tree) => reviewRecord(xr, tree, true), discard: (xr) => discardRead(ctx, xr, discardedCosts) } : undefined;
     // A follow-up review of what the last fix turn changed (reviewedTree..tree); the earlier findings are named so the reviewer says which are still open. It ends when it finds nothing (lastFound is then empty).
     const fullOf = new Map<string, string>(), keepFull = (xs: readonly string[]): void => { for (const x of xs) fullOf.set(x.slice(0, 300), x); }; // DELIVER-ENG: review_state.still_open keeps 300 characters (what seal reads); the whole finding is kept beside it
     const rounds = reviewRounds(ctx.runDir, ctx.repoDir, ctx.baseSha); startRounds(ctx.runDir); // ROUNDS: each turn after a review waits here for the next read of it, the closing one included

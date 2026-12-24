@@ -1,6 +1,8 @@
 // The deploy targets of a repository and the policy decision for one deploy (#1006, #1013). The list lives in .loki/policies.json under `production`
 // and is read and judged by the policy engine (src/policies/engine.js), which `loki deploy --execute` asks too, so there is one allow list and one reader.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
@@ -47,6 +49,46 @@ export function productionPolicy(repoDir: string): ProductionPolicy {
   const got = new PolicyEngine(repoDir).production() ?? { targets: [], approvers: [], merge_without_review: [], team: null };
   for (const t of got.targets) if (t.database && !t.database.provider) t.database.provider = t.provider === "rehearsal" ? "rehearsal" : "postgres"; // a target that names a database and no provider gets the open default, a rehearsal the stand-in
   return got;
+}
+
+export type AddedTarget = { ok: true } | { ok: false; code: "agent_refused" | "policy_unreadable" | "policy_not_json" | "has_target" | "bad_target"; error: string };
+/** Writes one target under production.targets through the engine, which judges it first. */
+export function addTarget(repoDir: string, spec: TargetSpec): AddedTarget {
+  const load = createRequire(ENGINE);
+  const { PolicyEngine } = load(ENGINE) as { PolicyEngine: new (dir: string) => { addTarget(t: TargetSpec): AddedTarget } };
+  return new PolicyEngine(repoDir).addTarget(spec);
+}
+
+export const FIRST_PLACE = "this-computer";
+const FIRST_PORT = 4300;
+/** The start command an app proof found for this repository: the app runner's own record, else that of the newest run that has one. Empty when there is none. */
+function startFound(repoDir: string): string {
+  const read = (dir: string): { command: string; at: number } | null => {
+    const file = join(dir, ".loki", "app-runner", "detection.json");
+    try {
+      const command = (JSON.parse(readFileSync(file, "utf8")) as { command?: unknown }).command;
+      return typeof command === "string" && command.trim() ? { command, at: statSync(file).mtimeMs } : null;
+    } catch {
+      return null;
+    }
+  };
+  const own = read(repoDir);
+  if (own) return own.command;
+  let runs: string[] = [];
+  try { runs = readdirSync(join(repoDir, ".loki", "runs")); } catch { /* no run here */ }
+  const found = runs.map((id) => read(join(repoDir, ".loki", "runs", id, "app-proof", "checkout"))).filter((x) => x !== null);
+  return found.sort((a, b) => b.at - a.at)[0]?.command ?? "";
+}
+/** The first place of an app, as it would be written: on this computer, in preview (staging takes only a build that is on preview, and a local target has one
+ *  environment). `lines` is the text a person reads and says yes to; `sha256` is of it. `used`: the ports other places on this computer have. */
+export function firstPlace(repoDir: string, given?: { start: string; port: number }, used: readonly number[] = []): { spec: TargetSpec; start: string; port: number; found: boolean; lines: string; sha256: string } {
+  const found = given ? "" : startFound(repoDir);
+  const start = given ? given.start : found;
+  let port = given ? given.port : FIRST_PORT;
+  while (!given && used.includes(port)) port++;
+  const spec: TargetSpec & { local: LocalSpec } = { name: FIRST_PLACE, environments: ["preview"], provider: "local", local: { start: ["sh", "-c", start], port } };
+  const lines = JSON.stringify(spec, null, 2);
+  return { spec, start, port, found: found !== "", lines, sha256: createHash("sha256").update(lines).digest("hex") };
 }
 
 /** The environment a policy child runs in: no secret of the person reaches it. */

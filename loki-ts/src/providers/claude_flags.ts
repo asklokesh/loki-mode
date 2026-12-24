@@ -13,7 +13,7 @@
 // Side-effect free: reads env + filesystem only. Returns flags as an array of
 // alternating ["--flag", "value", ...] that the caller appends to its CLI argv.
 import { containerAccess, sessionIsolationTier } from "../runner/providers.ts";
-import { listedHosts } from "../runner/container_network.ts";
+import { allowedHosts, listedHosts } from "../runner/container_network.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve as resolvePath, dirname } from "node:path";
@@ -805,10 +805,11 @@ export interface RunIsolation { isolation: string; network: string; push: string
 export function runIsolation(env: NodeJS.ProcessEnv): RunIsolation {
   const provider = env["LOKI_PROVIDER"] || "claude", isolation = sessionIsolationTier(provider, env), box = isolation.startsWith("container"), sandbox = isolation === "process with OS sandbox";
   const access = box ? containerAccess(provider, env) : null, hosts = listedHosts(env);
+  const more = [...(hosts.length ? [`${hosts.join(", ")} (LOKI_SANDBOX_ALLOW_HOSTS)`] : []), ...allowedHosts().map((h) => `${h.host} (allowed in the Hub by ${h.by} until ${h.until.slice(0, 10)})`)];
   const token = GITHUB_TOKEN_VARS.filter((k) => env[k] && !env[k]!.startsWith(SENTINEL_PREFIX));
   return {
     isolation,
-    network: access ? `limited to ${"endpoint" in access ? access.endpoint : "the model's endpoint"} and the package registries${hosts.length ? `, and ${hosts.join(", ")} (LOKI_SANDBOX_ALLOW_HOSTS)` : ""}, by a filtering proxy outside the session` : sandbox ? "Loki sets no limit; Claude Code's sandbox applies its own to shell commands" : "open: a session can reach every host this machine can",
+    network: access ? `limited to ${"endpoint" in access ? access.endpoint : "the model's endpoint"} and the package registries${more.map((m) => `, and ${m}`).join("")}, by a filtering proxy outside the session` : sandbox ? "Loki sets no limit; Claude Code's sandbox applies its own to shell commands" : "open: a session can reach every host this machine can",
     push: token.length ? `allowed: sessions were given ${token.join(" and ")}` : box ? "no GitHub login or key is given to the container" : sandbox ? "no GitHub login is given, and this account's key files cannot be read" : "no GitHub login is given; a key this account can use over SSH would still work",
     model_login: access && "login" in access ? access.login : "inside the session: it runs on this machine",
     given: Object.keys(env).filter((k) => env[k] !== undefined).sort(),

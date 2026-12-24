@@ -1,34 +1,68 @@
-// The product book of one repository: paragraphs with their sources and dates, Edit on each, the proposed edits with Start and Drop, Make again.
-// New file: no component owns the book. Built from the shared parts only (Status, Controls); no style of its own.
+// The book of one repository: what it takes and the press that writes it, the progress, a reading view, one Edit mode, and the proposed edits with Start and Drop.
+// New file: no component owns the book.
 import { byName } from "../lib/wide";
 import { useCallback, useEffect, useState } from "react";
 import { getExpected } from "../lib/expected";
-import { decideEdit, editSection, getBook, makeBook, type BookAnswer } from "../lib/book";
-import { Button, TextArea } from "./Controls";
-import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
+import { bookHtml, chaptersOf, decideEdit, editSection, getBook, planBook, sourcesOf, writeBook, type BookAnswer, type BookChapter, type BookPlan } from "../lib/book";
+import { href, setQuery, useRoute, withQuery } from "../lib/router";
+import { Button, CopyButton, TextArea } from "./Controls";
+import { ErrorNote, Loading, Money, Note, Time } from "./Status";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const POLL_MS = 3000;
 
 export function Book({ repo }: { repo: string }) {
   const [book, setBook] = useState<BookAnswer | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [said, setSaid] = useState<string | null>(null);
+  const [pollErr, setPollErr] = useState<string | null>(null);
+  const [plan, setPlan] = useState<BookPlan | null>(null);
   const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [editMode, setEditMode] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [asked, setAsked] = useState<{ id: string; cost: string } | null>(null);
+  const reading = useRoute().query?.["read"];
+  const loaded = book !== null;
 
   useEffect(() => {
     let live = true;
-    setBook(null); setErr(null); setSaid(null); setEditing(null); setAsked(null);
+    setBook(null); setErr(null); setPollErr(null); setPlan(null); setEditMode(false); setDrafts({}); setAsked(null);
     getBook(repo).then((b) => { if (live) setBook(b); }, (e: unknown) => { if (live) setErr(why(e)); });
     return () => { live = false; };
   }, [repo]);
+
+  // While a write runs the page only reads, one call at a time. A failed read keeps the last book and asks again.
+  useEffect(() => {
+    if (book?.job?.state !== "running") return;
+    let live = true;
+    const timer = setTimeout(() => {
+      getBook(repo).then(
+        (b) => { if (live) { setPollErr(null); setBook(b); } },
+        (e: unknown) => { if (live) { setPollErr(why(e)); setBook((was) => (was ? { ...was } : was)); } },
+      );
+    }, POLL_MS);
+    return () => { live = false; clearTimeout(timer); };
+  }, [book, repo]);
+
+  useEffect(() => {
+    if (reading && loaded) document.getElementById(`book-${reading}`)?.scrollIntoView();
+  }, [reading, loaded]);
 
   const run = useCallback(async (f: () => Promise<void>) => {
     setBusy(true); setErr(null);
     try { await f(); } catch (e) { setErr(why(e)); } finally { setBusy(false); }
   }, []);
-  const took = (b: BookAnswer): void => { setBook(b); setSaid(b.say); };
+  const took = (b: BookAnswer): void => setBook(b);
+
+  const seeWhatItTakes = (): Promise<void> => run(async () => {
+    const b = await planBook(repo);
+    setBook(b); setPlan(b.plan ?? null);
+  });
+  // A refusal (another tab is writing, an open stop) is shown, and the book is read again so the page says where it stands.
+  const pressed = (write: () => Promise<BookAnswer>): Promise<void> => run(async () => {
+    try { took(await write()); setPlan(null); } catch (e) { await getBook(repo).then(took, () => undefined); throw e; }
+  });
+  const writeTheBook = (): Promise<void> => pressed(() => writeBook(repo));
+  const goOnWriting = (): Promise<void> => pressed(() => writeBook(repo, true));
 
   const ask = (id: string): Promise<void> => run(async () => {
     const b = await decideEdit(id, "start");
@@ -37,32 +71,49 @@ export function Book({ repo }: { repo: string }) {
   });
 
   if (!book) return err ? <ErrorNote what={err} /> : <Loading what="Reading the book" />;
+  const chapters = chaptersOf(book);
+  const job = book.job ?? null;
+  const writing = job?.state === "running";
+  const halted = job?.state === "stopped" || job?.state === "failed";
+  const problem = err ?? pollErr;
+  if (reading && chapters.length) return <Reading book={book} chapters={chapters} at={reading} repo={repo} problem={problem} />;
+
+  const edit = (id: string, was: string): void => void run(async () => {
+    took(await editSection(repo, id, drafts[id] ?? was));
+    setDrafts(({ [id]: _sent, ...rest }) => rest);
+  });
   return (
     <section className="lk-sect" aria-label="Product book">
-      <h2>What this product does</h2>
-      {err ? <Note tone="bad">{err}</Note> : null}
-      <p className="lk-f2" role="status">{said ?? book.say}</p>
-      {book.can.make ? <Button busy={busy} onClick={() => void run(async () => took(await makeBook(repo)))}>{book.sections.length ? "Make again" : "Make the book"}</Button> : null}
-      {book.sections.length === 0 ? <Empty small title="No book yet">The book is made from the wiki, the confirmed journeys and the knowledge facts of this repository.</Empty> : null}
-      {book.sections.map((s, i) => (
-        <article key={s.id}>
-          {book.sections[i - 1]?.title === s.title ? null : <h3>{s.title}</h3>}
-          {editing?.id === s.id ? (
-            <>
-              <TextArea label="Paragraph" rows={6} maxLength={4000} value={editing.text} onChange={(e) => setEditing({ id: s.id, text: e.target.value })} />
-              <Button kind="main" busy={busy} disabled={!editing.text.trim() || editing.text === s.text} onClick={() => void run(async () => { took(await editSection(repo, s.id, editing.text)); setEditing(null); })}>Propose this edit</Button>
-              <Button onClick={() => setEditing(null)}>Cancel</Button>
-            </>
-          ) : (
-            <p>{s.text}</p>
-          )}
-          <details>
-            <summary className="lk-tap">From {s.sources.length} {s.sources.length === 1 ? "source" : "sources"}, <Time at={s.made_at} /></summary>
-            <ul>{s.sources.map((x) => <li key={`${x.path}:${x.symbol}`} className="lk-long">{x.path} ({x.symbol})</li>)}</ul>
-          </details>
-          {book.can.edit && editing?.id !== s.id ? <Button small className="lk-tap" onClick={() => setEditing({ id: s.id, text: s.text })}>Edit</Button> : null}
-        </article>
-      ))}
+      <h2>The book of this product</h2>
+      {problem ? <Note tone="bad">{problem}</Note> : null}
+      {!chapters.length && !writing && !halted ? <p>The book explains this product in plain words: what it is, who uses it, what each kind of user can do, how its main flows go and the words it uses. How it is built comes last and is short. Loki reads the code and documents of this repository and a model writes the chapters. Every paragraph names what it was written from.</p> : null}
+      {writing ? <p role="status">{job.chapter ? `Writing chapter ${job.step} of ${job.of}: ${job.chapter}.` : job.say} You can close this page; nothing is lost.</p> : null}
+      {halted ? <p role="status">{job.say}</p> : null}
+      {chapters.length && !writing && !halted ? <p className="lk-f2" role="status">{book.say}</p> : null}
+      {job && !writing ? <p className="lk-f2">Cost of the last write: <Money usd={job.usd} missing="cost not measured" /></p> : null}
+      {plan && !writing ? <p role="status">{plan.say}</p> : !chapters.length && !job && book.say ? <p className="lk-f2" role="status">{book.say}</p> : null}
+      <div className="lk-book-acts">
+        {chapters.length ? <Button kind="main" onClick={() => setQuery({ read: "1" })}>Read the book</Button> : null}
+        {halted && job.go_on && book.can.make ? <Button busy={busy} onClick={() => void goOnWriting()}>Go on</Button> : null}
+        {!book.can.make || writing || (halted && job.go_on) ? null : plan ? (
+          <>
+            <Button kind="main" busy={busy} onClick={() => void writeTheBook()}>Write the book</Button>
+            <Button onClick={() => setPlan(null)}>Not now</Button>
+          </>
+        ) : <Button busy={busy} onClick={() => void seeWhatItTakes()}>{chapters.length ? "Write it again" : "See what it takes"}</Button>}
+        {book.can.edit && chapters.length ? <Button onClick={() => { setEditMode(!editMode); setDrafts({}); }}>{editMode ? "Done editing" : "Edit"}</Button> : null}
+      </div>
+      {editMode && book.can.edit ? chapters.map((c) => (
+        <div key={c.key}>
+          <h3>{c.title}</h3>
+          {c.sections.map((s) => (
+            <article key={s.id}>
+              <TextArea label="Paragraph" rows={6} maxLength={4000} value={drafts[s.id] ?? s.text} onChange={(e) => setDrafts({ ...drafts, [s.id]: e.target.value })} />
+              <Button busy={busy} disabled={!(drafts[s.id] ?? "").trim() || drafts[s.id] === s.text} onClick={() => edit(s.id, s.text)}>Propose this edit</Button>
+            </article>
+          ))}
+        </div>
+      )) : null}
       {book.edits.length ? <h3>Proposed edits</h3> : null}
       {book.edits.map((e) => (
         <article key={e.id}>
@@ -81,6 +132,61 @@ export function Book({ repo }: { repo: string }) {
             </>
           )}
         </article>
+      ))}
+    </section>
+  );
+}
+
+/** The chapter at the top of the window, for a link to it; "1" is the start of the book. */
+const inView = (chapters: BookChapter[]): string => [...chapters].reverse().find((c) => (document.getElementById(`book-${c.key}`)?.getBoundingClientRect().top ?? Infinity) <= 160)?.key ?? "1";
+
+function saveFile(book: BookAnswer, repo: string): void {
+  const url = URL.createObjectURL(new Blob([bookHtml(book)], { type: "text/html" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${repo.split("/").filter(Boolean).pop() ?? "repository"}-book.html`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function Chapter({ chapter }: { chapter: BookChapter }) {
+  return (
+    <>
+      {chapter.sections.map((s) => <p key={s.id}>{s.text}</p>)}
+      <details className="lk-book-src">
+        <summary className="lk-tap">Sources</summary>
+        <ul>{sourcesOf(chapter).map((x) => <li key={x} className="lk-long">{x}</li>)}</ul>
+      </details>
+    </>
+  );
+}
+
+function Reading({ book, chapters, at, repo, problem }: { book: BookAnswer; chapters: BookChapter[]; at: string; repo: string; problem: string | null }) {
+  return (
+    <section className="lk-book" aria-label="Product book">
+      <div className="lk-book-acts">
+        <Button onClick={() => setQuery({ read: null })}>Back to the book page</Button>
+        <Button onClick={() => window.print()}>Print</Button>
+        <Button onClick={() => saveFile(book, repo)}>Save as one file</Button>
+        <CopyButton label="Copy link" text={() => `${location.origin}${location.pathname}${withQuery(location.hash, { read: inView(chapters) })}`} />
+      </div>
+      {problem ? <Note tone="bad">{problem}</Note> : null}
+      <h2>The book of this product</h2>
+      {book.made_at ? <p className="lk-f2">Written <Time at={book.made_at} /></p> : null}
+      <nav className="lk-book-toc" aria-label="Contents">
+        <h3>Contents</h3>
+        <ol>{chapters.map((c) => <li key={c.key}><a className="lk-tap" href={withQuery(href.repo(repo, "book"), { read: c.key })}>{c.title}</a></li>)}</ol>
+      </nav>
+      {chapters.map((c) => c.key === "builders" ? (
+        <details key={c.key} open={at === c.key || undefined}>
+          <summary className="lk-tap"><h2 id={`book-${c.key}`}>{c.title}</h2></summary>
+          <Chapter chapter={c} />
+        </details>
+      ) : (
+        <div key={c.key}>
+          <h2 id={`book-${c.key}`}>{c.title}</h2>
+          <Chapter chapter={c} />
+        </div>
       ))}
     </section>
   );

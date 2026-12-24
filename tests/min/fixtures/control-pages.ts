@@ -491,6 +491,28 @@ await leg("1016 history: a deploy and a rollback are listed under their environm
   const say = (o: Record<string, unknown>): string => text(draw(DeploysView, { ...on, ...o })).replace("Deploys and rollbacks Scorecard ", "").replace("What is live where, since when, and what is waiting for a yes.", "").trim();
   eq([say({}), say({ repos: [] }).split(". ")[0], say({ err: { status: 403, message: "x" } }).split(". ")[0], say({ err: { status: 500, message: "The control service hit an error." } })], ["Reading what was deployed", "Nothing has been deployed through this Hub yet", "Deploys are read on the computer that runs this Hub The person this Hub belongs to sees what is live", "Something went wrong The control service hit an error. Reading what was deployed failed. Try again"], "the four states");
 });
+await leg("first place: Deploys offers the set-up to who decides, and a local address is a link only on this computer", async () => {
+  const { DeploysView, PlacePanel, placeLinesFor } = await view("Deploys.tsx"), { appHref } = await view("AppDoor.tsx");
+  const on = { repos: [], err: null, onRetry: () => undefined, noPlace: [{ repo: "github.com/acme/notes", kind: "node" }] };
+  const mine = text(draw(DeploysView, { ...on, canDecide: true })), theirs = text(draw(DeploysView, on));
+  for (const t of [mine, theirs]) ok(t.includes("Apps with no place yet") && t.includes("acme/notes has an app and no place to run it."), `the part: ${t}`);
+  ok(mine.includes("Set up a place on this computer") && !theirs.includes("Set up a place on this computer"), "the press is for who decides");
+  const none = () => undefined;
+  const panel = text(draw(PlacePanel, { repo: "github.com/acme/notes", start: "", port: "4300", lines: "{}", found: false, fixed: false, busy: false, ready: false, onStart: none, onPort: none, onYes: none, onClose: none }));
+  ok(panel.includes("not on the internet") && !/\blive\b|internet/i.test(panel.replace("not on the internet", "")), `the panel claims no more than this computer: ${panel}`);
+  eq(JSON.parse((placeLinesFor as (l: string, s: string, p: number) => string)(JSON.stringify({ name: "this-computer", local: { start: ["sh", "-c", ""], port: 4300 } }, null, 2), "npm start", 4400)), { name: "this-computer", local: { start: ["sh", "-c", "npm start"], port: 4400 } }, "the lines follow the fields");
+  const { AppHome } = await view("GitHubCard.tsx");
+  ok(text(draw(AppHome, { app: { name: "notes" }, source: "s", run: "r", recordHref: "#x" })).includes("Reading whether it has a repository"), "the page of an app says what it reads");
+  const href = appHref as (u: string) => string | null, here = globalThis.location as { hostname: string }, was = here.hostname;
+  try {
+    here.hostname = "hub.example.test";
+    eq([href("http://127.0.0.1:4300"), href("http://example.test"), href("https://shop.example.com")], [null, null, "https://shop.example.com/"], "away from this computer");
+    here.hostname = "127.0.0.1";
+    eq([href("http://127.0.0.1:4300"), href("http://example.test")], ["http://127.0.0.1:4300", null], "on this computer");
+  } finally {
+    here.hostname = was;
+  }
+});
 await leg("1016 scorecard: Montrics, where the scorecard is since 13.8.0, shows what stayed out of what is known, a share of nothing in words, and a cost nobody measured as not measured, never as $0.00 or 0%", async () => {
   const { MontricsView, askedOf, questionOf } = await view("Montrics.tsx");
   const { costPerDelivered, figure, split, weeks } = await import(join(LK, "measures/compute.ts"));
