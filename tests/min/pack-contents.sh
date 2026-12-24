@@ -111,6 +111,9 @@ res("memory/, learning/ and the removed modules are not packed or listed (%d fil
 have = set(entries)
 absent = [r for r in required if r not in have]
 res("required runtime entries are packed", not absent, " ".join(absent))
+chunks = {n for e in have if re.match(r"loki-ts/dist/[^/]+\.js$", e) for n in re.findall(r"loki-[0-9a-f]{16}\.js", open(e, encoding="utf-8").read())}
+lost = sorted(n for n in chunks if "loki-ts/dist/" + n not in have)
+res("every chunk the packed dist names is packed (%d)" % len(chunks), chunks and not lost, " ".join(lost[:8]))
 
 import subprocess
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True).stdout.split("\n"))

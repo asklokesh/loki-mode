@@ -13,6 +13,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
+import { SPREAD_LONGEST_MS } from "../../../../../loki-ts/src/runner/endings.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { recordAction } from "../audit.ts";
@@ -549,8 +550,10 @@ const isResult = (x: Row | QueueResult): x is QueueResult => "status" in x && "b
 /** Extend a held lease. 409 lease_lost when the token does not hold the item (expired and taken, completed, cancelled). */
 /** F5 (#828): a heartbeat may carry the worker's stage (running, pushing); a change of stage is one queue.stage actions row, so the item's stage is read
  *  from its newest such row (itemView) and repeated beats of one stage write nothing. */
-export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unknown; lease_epoch?: unknown; lease_seconds?: unknown; stage?: unknown; checkpoint?: unknown }, o: { now?: Date } = {}): QueueResult {
+export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unknown; lease_epoch?: unknown; lease_seconds?: unknown; stage?: unknown; checkpoint?: unknown; checkpoint_n?: unknown }, o: { now?: Date } = {}): QueueResult {
   if (b.checkpoint !== undefined && b.checkpoint !== null && (typeof b.checkpoint !== "string" || !/^[0-9a-f]{7,64}$/.test(b.checkpoint))) return bad("checkpoint must be a commit id");
+  const n = b.checkpoint_n ?? null;
+  if (n !== null && !(Number.isSafeInteger(n) && (n as number) >= 0)) return bad("checkpoint_n must be a whole number of 0 or more");
   const secs = b.lease_seconds === undefined ? 300 : Number.isInteger(b.lease_seconds) && (b.lease_seconds as number) >= 1 && (b.lease_seconds as number) <= 3600 ? (b.lease_seconds as number) : NaN;
   if (Number.isNaN(secs)) return bad("lease_seconds must be an integer from 1 to 3600");
   if (b.stage !== undefined && (typeof b.stage !== "string" || !/^[a-z][a-z _-]{0,39}$/.test(b.stage))) return bad("stage must be 1 to 40 lower-case letters, spaces, _ or -");
@@ -565,8 +568,15 @@ export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unkno
     if (stale) { out = stale; return; }
     const expires = new Date(t.getTime() + secs * 1000).toISOString();
     sqlite.query("update queue_items set lease_expires_at = ?, updated_at = ? where id = ?").run(expires, t.toISOString(), id);
-    // a checkpoint the item has not had before is progress: the count of lost leases starts again
-    if (typeof b.checkpoint === "string" && hasEndings(sqlite) && b.checkpoint !== r.last_checkpoint) sqlite.query("update queue_items set last_checkpoint = ?, losses = 0 where id = ?").run(b.checkpoint, id);
+    // progress is a higher count of checkpoints than the item ever had (an older runner sends no count: an id never seen on the item); it starts the lost leases and the not-now stretch again
+    const checkpoint = typeof b.checkpoint === "string" ? b.checkpoint : null;
+    if ((checkpoint !== null || n !== null) && hasEndings(sqlite)) {
+      const seen = checkpointSeen(sqlite, id, checkpoint ?? "");
+      const grew = n !== null ? (n as number) > seen.best : !seen.known;
+      if (grew || !seen.known) record(sqlite, t.toISOString(), "checkpoint", id, checkpoint ?? "", { owner: r.lease_owner, checkpoint, n });
+      if (grew) sqlite.query("update queue_items set losses = 0, not_now_since = null where id = ?").run(id);
+      if (checkpoint !== null) sqlite.query("update queue_items set last_checkpoint = ? where id = ?").run(checkpoint, id);
+    }
     if (typeof b.stage === "string" && stageOf(sqlite, id) !== b.stage) record(sqlite, t.toISOString(), "stage", id, b.stage, { owner: r.lease_owner, stage: b.stage });
     out = { status: 200, body: { id, lease_expires_at: expires } };
   }).immediate();
@@ -624,8 +634,10 @@ export function release(sqlite: Database, id: string, b: { lease_token?: unknown
     const stale = staleEpoch(r, b.lease_epoch);
     if (stale) { out = stale; return; }
     if (wait && hasEndings(sqlite)) {
-      // the first not-now of a stretch starts the clock; 24 hours of them hold the item with the last reason
-      const since = r.not_now_since ?? now, reason = typeof b.reason === "string" && b.reason.trim() ? clip(redactSecrets(b.reason.trim()), 300) : "The provider is not answering.";
+      // 24 hours of not-nows hold the item with the last reason. A passed wait for the provider's own reset starts the clock again; the short pause between two tries does not, or an item whose provider stays away would be tried for ever
+      const waited = (sqlite.query("select ts, json_extract(case when json_valid(detail) then detail end, '$.not_before') nb from actions where kind = 'queue.release' and target = ? and result = 'deferred' order by id desc limit 1").get(id) as { ts: string; nb: string | null } | null) ?? null;
+      const reset = waited !== null && waited.nb !== null && waited.nb <= now && Date.parse(waited.nb) - Date.parse(waited.ts) > SPREAD_LONGEST_MS;
+      const since = reset ? now : r.not_now_since ?? now, reason = typeof b.reason === "string" && b.reason.trim() ? clip(redactSecrets(b.reason.trim()), 300) : "The provider is not answering.";
       if (Date.parse(now) - Date.parse(since) > NOT_NOW_TOTAL_MS) {
         sqlite.query("update queue_items set state = 'queued', lease_owner = null, lease_token_sha256 = null, lease_expires_at = null, leased_at = null, updated_at = ?, held_reason = ?, held_cause = 'not_now_24h', held_at = ?, not_now_since = ? where id = ?").run(now, reason, now, since, id);
         record(sqlite, now, "hold", id, "held", { owner: r.lease_owner, cause: "not_now_24h", reason });
@@ -921,6 +933,11 @@ const HUB_ISSUE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1
 
 /** F5 (#828): the newest stage a heartbeat reported for an item, or null. */
 export const stageOf = (sqlite: Database, id: string): string | null => (sqlite.query("select result from actions where kind = 'queue.stage' and target = ? order by id desc limit 1").get(id) as { result: string } | null)?.result ?? null;
+/** The highest count of checkpoints an item ever reported (0: none), and whether this checkpoint id is in one of its queue.checkpoint rows. */
+function checkpointSeen(sqlite: Database, id: string, checkpoint: string): { best: number; known: boolean } {
+  const r = sqlite.query("select max(cast(json_extract(case when json_valid(detail) then detail end, '$.n') as integer)) best, max(case when result = ? then 1 else 0 end) known from actions where kind = 'queue.checkpoint' and target = ?").get(checkpoint, id) as { best: number | null; known: number | null };
+  return { best: r.best ?? 0, known: !!r.known };
+}
 /** What the UI shows for one item: state, place in line (queued only, 1 = next), age in seconds, the worker holding it, the run it made and the stage its worker reported. */
 export function itemView(sqlite: Database, r: Row, now: Date = new Date()): { state: string; position: number | null; age_s: number; runner: string | null; run_id: string | null; source_id: string | null; stage: string | null } {
   let position: number | null = null;

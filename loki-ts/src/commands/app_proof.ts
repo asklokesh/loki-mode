@@ -4,8 +4,10 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createServer } from "node:net";
 import { basename, join, resolve } from "node:path";
 import { appProbe, stopApp } from "../util/app_probe.ts";
+import { findBrowser } from "../util/own_browser.ts";
 import { lokiDir } from "../util/paths.ts";
 import { readPromise } from "../util/intent_card.ts";
 import { roleModel } from "../util/claude_model.ts";
@@ -31,6 +33,8 @@ run      Starts the app from a clean checkout of the run's commit with its docum
          it write one script per acceptance line, runs each script and keeps a recording per line, runs each again with the line's routes stubbed out (a
          script that still passes there proves nothing), and writes .loki/runs/<run-id>/app-proof.json beside the receipt. Each line ends shown, not shown or
          not runnable, with the reason; the label follows the lines only. Exit 0 when every line is shown, 1 otherwise.
+         A line about what a person sees is checked on the page itself with Loki's own browser: the checker acts one step at a time and the steps are
+         kept as a script. Each shown script is also run on the version before the change. The cost of the look is printed.
 safety   The fixed list run before any preview is published: a secret in what the browser downloads, a route that returns data to a visitor who has not
          signed in (needs --url), row level security off on a Postgres database, a development database pointed at production. Exit 1 on any finding nobody accepted.
 accept   A named person takes one finding of the safety list on purpose, for this app and with a reason: a route that is meant to be public, a database with
@@ -57,8 +61,8 @@ export interface FreshApp { url: string | null; command: string; result: string;
 /** The app started from a clean checkout of `head` (tracked files only: none of the working copy's data files, environment files or database) with its documented command.
  *  given: settings of this start only (a port, a database made for it). o.refuse reads the checkout before the app starts and its sentence ends the start;
  *  o.limitMs null waits as long as the start command is alive, or until o.signal ends the wait. */
-export async function startFresh(repoDir: string, head: string, runDir: string, lokiRoot: string, given: Record<string, string> = {}, o: { limitMs?: number | null; refuse?: (dir: string) => string | null; signal?: AbortSignal } = {}): Promise<FreshApp> {
-  const dir = join(runDir, APP_PROOF_DIR, "checkout"), ownProject = `loki-proof-${randomBytes(6).toString("hex")}`; // the containers and volumes of a compose app are this start's own
+export async function startFresh(repoDir: string, head: string, runDir: string, lokiRoot: string, given: Record<string, string> = {}, o: { limitMs?: number | null; refuse?: (dir: string) => string | null; signal?: AbortSignal; folder?: string } = {}): Promise<FreshApp> {
+  const dir = join(runDir, APP_PROOF_DIR, o.folder ?? "checkout"), ownProject = `loki-proof-${randomBytes(6).toString("hex")}`; // the containers and volumes of a compose app are this start's own
   rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true }); // what an earlier start left there (a database, an install) is not a clean checkout
   const x = spawnSync("sh", ["-c", 'git -C "$0" archive "$1" | tar -x -C "$2"', repoDir, head, dir], { encoding: "utf8", timeout: 120_000 });
   const tracked = spawnSync("git", ["-C", repoDir, "ls-tree", "-r", "--name-only", head], { encoding: "utf8", timeout: 30_000 }).stdout?.split("\n").filter((f) => /\.(db|sqlite3?)$/i.test(f)) ?? [];
@@ -82,6 +86,19 @@ export async function startFresh(repoDir: string, head: string, runDir: string, 
   return { url: ok ? probe.url : null, command, result, database, dir, pid: probe.pid, stop: () => stopApp(dir, { ownProject }) };
 }
 
+/** Why the version before the change is not started: an older version on the database the change is using now could change what the lines find there. */
+const sharedDatabase = (dir: string): string | null => {
+  const at = databaseHostsOf(dir)[0];
+  return at ? `${at.file} points it at the database on ${at.host}, which the change may be using` : null;
+};
+const freePort = (): Promise<number> => new Promise((ok, no) => {
+  const s = createServer();
+  s.once("error", no);
+  s.listen(0, "127.0.0.1", () => {
+    const at = s.address();
+    s.close(() => (at && typeof at === "object" ? ok(at.port) : no(new Error("no free port"))));
+  });
+});
 /** The findings with this name in the first reading that has one: more than one when the same file was read in two folders and differs. A new reading comes first when
  *  the person named a folder or an address, as the safety command prints it; else the newest reading kept here (a preview that was stopped, or a run's app proof). */
 async function findingsNamed(dir: string, id: string, fresh: () => Promise<SafetyResult>, given: boolean): Promise<SafetyFinding[]> {
@@ -198,6 +215,8 @@ export async function runAppProof(args: readonly string[], d: Inject = {}): Prom
     url = app.url; start = { command: app.command, result: app.result, database: app.database };
   }
   const head0 = { runDir, start, linesFrom, runId: id, receiptSha256: typeof receipt?.["receipt_sha256"] === "string" ? receipt["receipt_sha256"] : null, headSha: !app || head === "HEAD" ? null : head }; // an address the person gave says nothing about which commit answers there
+  let baseApp: FreshApp | null = null;
+  const baseLoki = join(runDir, APP_PROOF_DIR, "base-loki"), stopped = new AbortController(), onStop = (): void => stopped.abort();
   try {
     if (!url) {
       err(`The app did not start from a clean checkout with its documented command (${start.command || "none found"}): ${start.result}\n`);
@@ -208,11 +227,35 @@ export async function runAppProof(args: readonly string[], d: Inject = {}): Prom
     const call = d.call ?? consultCallFor(model, lokiRoot, process.env, 180_000, { maxTokens: 12_000, thinking: "off", role: "test" });
     const at = url, here = spawnSync("git", ["-C", cwd, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 10_000 }).stdout?.trim();
     const code = app && head !== "HEAD" && here !== head ? { dir: app.dir, envDir: cwd } : { dir: cwd, ...(app ? { builtDir: app.dir } : {}) }; // the run may have worked elsewhere: its own code is then read, with this folder's environment files
-    const p: AppProof = await proveLines({ ...head0, brief, lines: useLines, url, liveUrl: opt["--live-url"] ?? null, call, ...(flags.has("--no-safety") ? {} : { safety: async (routes) => asAccepted(cwd, await safetyCheck({ ...code, url: at, routes })) }) }); // the person's own folder holds the environment files; the checkout holds what this start built
+    const baseSha = typeof receipt?.["base_sha"] === "string" && /^[0-9a-f]{7,64}$/i.test(receipt["base_sha"]) ? receipt["base_sha"] : null;
+    let baseUrl: string | null = null;
+    if (!app) out("the base was not run: the address was given, so Loki started no version itself\n");
+    else if (!baseSha) out("the base was not run: the receipt names no base commit\n");
+    else {
+      try {
+        baseApp = await (d.start ?? startFresh)(cwd, baseSha, runDir, baseLoki, { LOKI_APP_PORT: String(await freePort()) }, { folder: "checkout-base", refuse: sharedDatabase });
+        // The head's own address answering for the base (one fixed port) would read the change as the version before it.
+        if (baseApp.url && new URL(baseApp.url).port !== new URL(at).port) baseUrl = baseApp.url;
+        else out(`the base was not run: the version before the change did not start (${baseApp.url ? "it answered on the address of the change" : baseApp.result})\n`);
+      } catch (e) {
+        out(`the base was not run: the version before the change did not start (${(e as Error).message})\n`);
+      }
+    }
+    const askBrowser: NonNullable<ProveOptions["askBrowser"]> = () => {
+      process.once("SIGINT", onStop); // the first Ctrl-C ends the looks and what was proved is still written; a second one ends Loki
+      return findBrowser(process.env);
+    };
+    const p: AppProof = await proveLines({ ...head0, brief, lines: useLines, url, liveUrl: opt["--live-url"] ?? null, baseUrl, askBrowser, signal: stopped.signal, call, ...(flags.has("--no-safety") ? {} : { safety: async (routes) => asAccepted(cwd, await safetyCheck({ ...code, url: at, routes })) }) }); // the person's own folder holds the environment files; the checkout holds what this start built
     for (const l of proofText(p)) out(`${l}\n`);
     out(`Record: ${join(runDir, "app-proof.json")}\n`);
     return p.label === "VERIFIED" ? 0 : 1;
   } finally {
+    process.removeListener("SIGINT", onStop);
+    if (baseApp) {
+      baseApp.stop();
+      rmSync(baseApp.dir, { recursive: true, force: true });
+      rmSync(baseLoki, { recursive: true, force: true });
+    }
     app?.stop();
     if (app?.url) rmSync(app.dir, { recursive: true, force: true }); // one that did not start is kept, with its log, until the next start
   }

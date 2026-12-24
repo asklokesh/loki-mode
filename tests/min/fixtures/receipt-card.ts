@@ -41,6 +41,10 @@ for (const integrity of ["VERIFIED", "UNSIGNED", "TAMPERED", "UNCHECKED", ""]) {
 row("card: VERIFIED is the label only when the check and the outcome say so", [], wrong);
 row("card: the PDF writes the same label", [], pdfWrong);
 
+// the seal: over 24 lines a closed one is a ring of 60 pieces 22.8 wide (3.8 of 24 units) on the wide card
+const closed = (o: object): boolean => { const c = card.cardOf({ ...facts, promises: { met: 40, total: 40 } }, { ...check, ...o }); return card.cardDraw(c, "wide").ops.filter((x: { width?: number }) => Math.abs((x.width ?? 0) - 22.8) < 0.01).length >= 60; };
+row("card: only a proven and signed run has the heavy closed seal", [true, false, false, false, false, false, false], [{}, { integrity: "UNSIGNED" }, { outcome: "ALREADY_SATISFIED" }, { outcome: "TESTED" }, { outcome: "NOT_PROVEN" }, { outcome: "FAILED" }, { integrity: "TAMPERED" }].map(closed));
+
 // a stored word that only looks like an outcome is never the label
 const lookalikes = ["VERIFIED_", "VERIFIED ", "VERIFIED_BY_ALL", "verified", "Verified", "VERIFIED\u200b", "PASSED <b>"].map((w) => card.cardOf(facts, { ...check, outcome: w })).map((c) => `${c.label}/${c.tone}`);
 row("card: a word that only looks like VERIFIED reads UNREADABLE", ["UNREADABLE/bad"], [...new Set(lookalikes)]);

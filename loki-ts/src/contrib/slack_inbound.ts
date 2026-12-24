@@ -10,6 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ChatAdapter, ChatMention } from "../integrations/chat.ts";
+import { installRoot } from "../util/paths.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { conflictReasonOf, readEvents } from "../engine10/events.ts";
 import { actCtxOf, replyAct } from "../engine10/acts.ts";
@@ -303,7 +304,7 @@ export async function runSlackCli(args: string[], env: NodeJS.ProcessEnv = proce
   const state = newInboundState(join(process.cwd(), ".loki", "slack-seen-events"));
   state.allowedUsers = parseAllowedUsers(env.LOKI_SLACK_ALLOWED_USERS);
   if (!state.allowedUsers) process.stderr.write("slack: warning: LOKI_SLACK_ALLOWED_USERS is not set, so every mention is rejected (set user IDs, or * to allow anyone)\n");
-  const deps: InboundDeps = { ...spawnRunDeps(process.cwd(), env), post: slackPoster(token), update: slackUpdater(token), allowed: () => parseAllowedUsers(readAllowFile(env) ?? env.LOKI_SLACK_ALLOWED_USERS), ...opts.deps };
+  const deps: InboundDeps = { ...spawnRunDeps(process.cwd(), env, join(installRoot(), "bin", "loki")), post: slackPoster(token), update: slackUpdater(token), allowed: () => parseAllowedUsers(readAllowFile(env) ?? env.LOKI_SLACK_ALLOWED_USERS), ...opts.deps };
   const serve = opts.serve ?? ((o) => Bun.serve(o));
   const server = serve({ hostname: host, port, fetch: makeSlackFetch(secret, state, deps) });
   process.stdout.write(`slack: listening on http://${host}:${server.port}\n`);

@@ -6,7 +6,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { askToOpen, discoverCompany, endAsk, getInviteInfo, joinWithInvite, keepToken, readAsk, signInWithLink, signOut, tokenWorks, type AskRefusal, type Door, type InviteInfo, type OpenAsk, type PendingAsk } from "../api";
 import { Button, Dialog, TextField, CopyButton } from "./Controls";
-import { Icon, Logo, Sprite } from "./Icon";
+import { Logo, Sprite } from "./Icon";
+import { Dots } from "./Mark";
 import { ErrorNote, Loading, Note } from "./Status";
 import { Say } from "./Shell";
 import { useTouch } from "../lib/touch";
@@ -15,7 +16,7 @@ import { useTouch } from "../lib/touch";
 export function afterSignIn(to: string | null | undefined, hash: string = typeof location === "undefined" ? "" : location.hash): string {
   const own = (h: string): boolean => /^#?\/?(signin|join)(\/|\?|$)/.test(h);
   const pick = [to, hash].find((h): h is string => !!h && !own(h) && h !== "#" && h !== "");
-  return pick ? (pick.startsWith("#") ? pick : `#${pick}`) : "#needs";
+  return pick ? (pick.startsWith("#") ? pick : `#${pick}`) : "#home";
 }
 /** Keep the sign-in and open the page that was asked for. */
 function enter(token: string, to: string | null | undefined): void {
@@ -42,7 +43,7 @@ function Page({ title, children, wide }: { title?: string; children: ReactNode; 
 
 /** The Hub did not answer: it is starting again. The page asks by itself and goes on when it answers. */
 export function Restarting() {
-  return <Page title="Loki Hub is restarting"><p className="lk-f2 lk-waiting" role="status"><Icon id="running" spin /> This page comes back by itself.</p></Page>;
+  return <Page title="Loki Hub is restarting"><p className="lk-f2 lk-waiting" role="status"><Dots className="is-lit" /> This page comes back by itself.</p></Page>;
 }
 
 /** This person's role does not reach the page. role and org are what the Hub said of them (null when it said nothing). */
@@ -76,10 +77,10 @@ export function SignIn({ door, why = null, detail = null, to = null }: { door: D
       </Page>
     );
   }
-  if (!door) return <Page><Loading what="Opening the sign-in page" rows={2} /></Page>;
+  if (!door) return <Page><Loading what="Reading the sign-in page" rows={2} /></Page>;
   if (why === "setup" || (door.setup && !door.here && door.company.length === 0)) return <Page title="This Hub is not set up yet"><p className="lk-f2">The person who installed it finishes set-up with the link the install printed. The link works for ten minutes; this prints a new one there:</p><p className="lk-line"><code className="lk-grow">loki dashboard link --setup</code><CopyButton text="loki dashboard link --setup" what="the command" /></p><OtherWays to="#setup" own={false} /></Page>;
-  const note = why === "ended" ? <Note icon="alert">Your sign-in ended. Sign in again to go back to where you were.</Note>
-    : why === "link_used" ? <Note icon="alert">This sign-in link was already used or is too old.</Note> : null;
+  const note = why === "ended" ? <Note>Your sign-in ended. Sign in again to go back to where you were.</Note>
+    : why === "link_used" ? <Note>This sign-in link was already used or is too old.</Note> : null;
   return door.here ? <Here door={door} to={to} note={note} /> : <Network door={door} to={to} note={note} />;
 }
 
@@ -113,7 +114,7 @@ function Here({ door, to, note }: { door: Door; to: string | null; note: ReactNo
       <Page title="Confirm on this computer">
         <p className="lk-f2">{ask.ways.includes("screen") ? "A window on this computer asks if this browser may open your Hub. Check that it shows this code, then press Allow." : "Open a browser where your Hub is already open and press Allow there."}</p>
         <p className="lk-pair" aria-label={`Code ${ask.code}`}>{ask.code}</p>
-        <p className="lk-f2 lk-waiting" role="status"><Icon id="running" spin /> Waiting for you to press Allow</p>
+        <p className="lk-f2 lk-waiting" role="status"><Dots className="is-lit" /> Waiting for you to press Allow</p>
         <Button onClick={() => { void endAsk(ask.id, ask.secret); setPhase({ k: "idle" }); }}>Cancel</Button>
       </Page>
     );
@@ -221,7 +222,7 @@ export function Join({ token }: { token: string }) {
   const [info, setInfo] = useState<InviteInfo | "restarting" | null | undefined>(undefined);
   const [name, setName] = useState(""), [email, setEmail] = useState(""), [said, setSaid] = useState<string | null>(null), [busy, setBusy] = useState(false);
   useEffect(() => { let live = true; getInviteInfo(token).then((i) => { if (live) setInfo(i); }); return () => { live = false; }; }, [token]);
-  if (info === undefined) return <Page><Loading what="Opening the invite" rows={2} /></Page>;
+  if (info === undefined) return <Page><Loading what="Reading the invite" rows={2} /></Page>;
   if (info === "restarting") return <Restarting />;
   if (!info || info.state !== "open") return <SignIn door={null} why="invite_used" detail={info?.by ?? null} />;
   const join = async (e: { preventDefault: () => void }): Promise<void> => {
@@ -230,7 +231,7 @@ export function Join({ token }: { token: string }) {
     setBusy(true); setSaid(null);
     const r = await joinWithInvite(token, name.trim(), email.trim());
     setBusy(false);
-    if ("token" in r) enter(r.token, "#needs"); else setSaid(r.error);
+    if ("token" in r) enter(r.token, "#home"); else setSaid(r.error);
   };
   return (
     <Page title={`Join ${info.org_name || info.org} on Loki Hub`}>
@@ -251,12 +252,12 @@ export function LinkIn({ token }: { token: string }) {
     setBusy(true); setSaid(null);
     const r = await signInWithLink(token);
     setBusy(false);
-    if ("token" in r) enter(r.token, "#needs"); else setSaid(r.error);
+    if ("token" in r) enter(r.token, "#home"); else setSaid(r.error);
   };
   return (
     <Page title="Sign in to Loki Hub">
       <p className="lk-f2">This link signs this browser in, once.</p>
-      {said ? <Note tone="bad" icon="alert">{said}</Note> : null}
+      {said ? <Note tone="bad">{said}</Note> : null}
       <Button kind="main" busy={busy} onClick={() => void go()}>Sign in</Button>
     </Page>
   );
@@ -291,7 +292,7 @@ export function ConnectComputer({ code, asks, ready, denied = false, onAnswer }:
           <>
             <h1 className="lk-say">Connect this computer?</h1>
             <p>{ask.name || ask.program} asks to use this Hub as you. Allow only if its terminal shows this code: <strong className="lk-pair lk-inline">{ask.code}</strong>.</p>
-            {failed ? <Note tone="bad" icon="alert">{failed}</Note> : null}
+            {failed ? <Note tone="bad">{failed}</Note> : null}
             <div className="lk-door-act"><Button kind="main" busy={busy} onClick={() => void answer(true)}>Connect</Button><Button disabled={busy} onClick={() => void answer(false)}>Do not connect</Button></div>
           </>
         )

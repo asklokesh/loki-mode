@@ -5,9 +5,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { get, sendJson } from "../api";
 import { day } from "../lib/model";
-import { Field, Button, Dialog, PageHead, Segmented, Select, Switch, TextArea, TextField } from "./Controls";
-import { Icon, type IconId, type Tone } from "./Icon";
-import { repoTabs } from "./Repos";
+import { Field, Button, Dialog, FoldLine, type AboutLineProps, PageHead, Segmented, Select, Switch, TextArea, TextField } from "./Controls";
+import { StateWord, type Weight } from "./LabelWord";
 import { FindingsImported } from "./FindingsImported";
 import { DataTable, type Column } from "./Table";
 import { Count, Empty, ErrorNote, FactList, Loading, Note, Tag, Time } from "./Status";
@@ -22,14 +21,14 @@ export interface HoleStep { name: string; from: string; to: string | null; clear
 export interface HoleGroup { key: string; repo: string; kind: "safe" | "breaking" | "no fix"; steps: HoleStep[]; say?: string; actions?: HoleAction[] }
 export interface HoleRule { fix_by_days: Record<string, number>; open_at_once: number | null; use_list_date: boolean; rescan_hours: number | null; hold_new_at: Sev | null; private_prefixes: string[]; send_unknown: boolean; fix_safe_a_day?: number | null; scan_new?: boolean }
 
-const SEV: Record<Sev, [string, IconId, Tone]> = { critical: ["Critical", "alert", "bad"], high: ["High", "alert", "bad"], moderate: ["Moderate", "half", "warn"], low: ["Low", "dash", "f3"], unknown: ["Not rated", "dash", "f3"] };
+const SEV: Record<Sev, [string, Weight]> = { critical: ["Critical", "look"], high: ["High", "look"], moderate: ["Moderate", undefined], low: ["Low", "quiet"], unknown: ["Not rated", "quiet"] };
 const KIND: Record<HoleGroup["kind"], string> = { safe: "Safe step", breaking: "Breaking step", "no fix": "No fix yet" };
 const FILTERS = [["open", "Open"], ["fixing", "Being fixed"], ["gone", "Gone"], ["all", "All"]] as const;
 const FIXING = new Set(["fix running", "pull request open", "merged", "waits on a person"]);
 const GONE = new Set(["gone", "live"]);
 const s = (n: number): string => (n === 1 ? "" : "s");
 
-export const sevMark = (v: Sev) => { const [w, i, t] = SEV[v] ?? SEV.unknown; return <span className="lk-mark"><Icon id={i} tone={t} /><span>{w}</span></span>; };
+export const sevMark = (v: Sev) => { const [w, weight] = SEV[v] ?? SEV.unknown; return <StateWord word={w} weight={weight} />; };
 /** The filter's own rows: Open is what still needs doing, Being fixed is work in flight, Gone is fixed or live. Pure. */
 export function inFilter(r: Pick<HoleRow, "state">, f: string): boolean {
   if (f === "all") return true;
@@ -123,6 +122,25 @@ function RuleForm({ rule, onSaved }: { rule: HoleRule; onSaved: (r: HoleRule) =>
   );
 }
 
+/** The quiet line of a part that cannot be read, with what to press. */
+export const CouldNotRead = ({ onRetry }: { onRetry: () => void }) => <>Could not be read. Try again. <Button small className="lk-tap" onClick={onRetry}>Try again</Button></>;
+const wasRead = (a: HolesAnswer): boolean => (a.holes ?? []).length > 0 || a.repos.some((r) => !!r.scanned_at);
+
+export function HolesLine(p: AboutLineProps) {
+  const [a, setA] = useState<HolesAnswer | null>(null), [broken, setBroken] = useState(false), [again, setAgain] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setBroken(false);
+    get<HolesAnswer>(`/v1/holes?repo=${encodeURIComponent(p.repo)}`).then((x) => { if (live) setA(x); }, () => { if (live) setBroken(true); });
+    return () => { live = false; };
+  }, [p.repo, p.open, again]);
+  return (
+    <FoldLine label="Known holes" state={a ? (wasRead(a) ? lede(a.counts) : "not scanned yet") : null} quiet={!a && broken ? <CouldNotRead onRetry={() => setAgain((n) => n + 1)} /> : null} open={p.open} onToggle={p.onToggle}>
+      {p.open ? <Holes key={p.repo} repo={p.repo} /> : null}
+    </FoldLine>
+  );
+}
+
 export function Holes({ repo }: { repo?: string }) {
   const [a, setA] = useState<HolesAnswer | null>(null), [groups, setGroups] = useState<HoleGroup[]>([]), [rule, setRule] = useState<HoleRule | null>(null);
   const [err, setErr] = useState<string | null>(null), [f, setF] = useState<string>("open"), [busy, setBusy] = useState<string | null>(null), [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
@@ -163,11 +181,9 @@ export function Holes({ repo }: { repo?: string }) {
     { key: "eff", label: "What it does", cell: (g) => g.say ?? stepSay(g) },
     { key: "go", label: "Fix", w: 90, cell: (g) => !(g.actions ?? []).length ? null : <Button small kind="main" className="lk-tap" busy={busy === g.key} onClick={() => fix([g.key], g.key)}>Fix</Button> },
   ];
-  const read = all.length > 0 || a.repos.some((r) => !!r.scanned_at); // with no scan yet, "no known hole" would be a claim nobody checked
+  const read = wasRead(a); // with no scan yet, "no known hole" would be a claim nobody checked
   return (
-    <>
-    {repo ? null : repoTabs("holes")}
-    <section className="lk-scroll" aria-label="Known holes"><div className="lk-pad">
+    <section className={repo ? undefined : "lk-scroll"} aria-label="Known holes"><div className="lk-pad">
       {repo ? <div className="lk-head"><div className="lk-grow"><p className="lk-facts">{read ? lede(a.counts) : NOT_READ}</p></div><div className="lk-acts">
         {a.can?.scan === false ? null : <Button busy={busy === "scan"} onClick={scan}>Scan now</Button>}
         {repo ? null : <Button kind="main" disabled={!safe.length} reason="No safe step is waiting" busy={busy === "all"} onClick={() => fix(safe.map((g) => g.key), "all")}>Fix all safe ones</Button>}
@@ -179,26 +195,25 @@ export function Holes({ repo }: { repo?: string }) {
       </>} />}
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
       {a.repos.filter((r) => !r.scanned_at || r.not_read.length || r.names_not_asked_about).map((r) => (
-        <Note key={r.repo} tone="warn" icon="alert">
+        <Note key={r.repo}>
           {r.repo}: {r.scanned_at ? <>not scanned since <Time at={r.scanned_at} /></> : "never scanned"}
           {r.not_read.length ? `. ${r.not_read.length} file${s(r.not_read.length)} not read (${r.not_read.slice(0, 2).map((x) => x.path).join(", ")})` : ""}
           {r.names_not_asked_about ? `. ${r.names_not_asked_about} name${s(r.names_not_asked_about)} not asked about` : ""}.{r.rule_say ? ` ${r.rule_say}` : ""}
         </Note>
       ))}
-      {read ? <FactList items={[["Open", <Count key="o" n={a.counts.open} />], ["Past the date", <Count key="p" n={a.counts.past_fix_by} hot={a.counts.past_fix_by > 0} />], ["Fixed", <Count key="g" n={a.counts.gone} />], ["Came back", <Count key="c" n={a.counts.came_back} hot={a.counts.came_back > 0} />], ["Not judged", <Count key="n" n={a.counts.not_judged} />]]} /> : null}
+      {read ? <FactList items={[["Open", <Count key="o" n={a.counts.open} />], ["Past the date", <Count key="p" n={a.counts.past_fix_by} />], ["Fixed", <Count key="g" n={a.counts.gone} />], ["Came back", <Count key="c" n={a.counts.came_back} />], ["Not judged", <Count key="n" n={a.counts.not_judged} />]]} /> : null}
       <Segmented label="Show" value={f} options={FILTERS.map(([value, label]) => ({ value, label }))} onChange={setF} />
       <DataTable<HoleRow> label="Known holes" columns={cols} rows={rows} rowId={(r) => r.key} flush wrap onOpen={(r) => setOpen(r.key)}
-        summary={(r) => ({ icon: SEV[r.severity]?.[1] ?? "dash", tone: SEV[r.severity]?.[2], title: `${r.name} ${(r.versions ?? []).join(", ")}`.trim(), facts: [r.state, r.say, beforeSay(r)].filter(Boolean).join(" · ") })}
-        empty={!read ? <Empty icon="list" title="Not scanned yet">Press Scan now, and Loki reads the package files of {repo ? "this repository" : "your repositories"}.</Empty> : <Empty icon="check" title={all.length ? "Nothing here" : "No known hole"}>{all.length ? "No hole is in this state." : "Nothing was found in what was read. Scan now reads again."}</Empty>} />
+        summary={(r) => ({ right: sevMark(r.severity), title: `${r.name} ${(r.versions ?? []).join(", ")}`.trim(), facts: [r.state, r.say, beforeSay(r)].filter(Boolean).join(" · ") })}
+        empty={!read ? <Empty title="Not scanned yet">Press Scan now, and Loki reads the package files of {repo ? "this repository" : "your repositories"}.</Empty> : <Empty title={all.length ? "Nothing here" : "No known hole"}>{all.length ? "No hole is in this state." : "Nothing was found in what was read. Scan now reads again."}</Empty>} />
       <FindingsImported repo={repo} />
       {groups.length ? <>
         <h2>What Loki proposes</h2>
-        <DataTable<HoleGroup> label="Proposed fixes" columns={gcols} rows={groups} rowId={(g) => g.key} flush wrap summary={(g) => ({ icon: "pr", title: g.steps[0] ? `${g.steps[0].name} ${g.steps[0].from} to ${g.steps[0].to ?? "no fix"}` : g.key, facts: `${KIND[g.kind]} · ${g.say ?? stepSay(g)}` })} />
+        <DataTable<HoleGroup> label="Proposed fixes" columns={gcols} rows={groups} rowId={(g) => g.key} flush wrap summary={(g) => ({ title: g.steps[0] ? `${g.steps[0].name} ${g.steps[0].from} to ${g.steps[0].to ?? "no fix"}` : g.key, facts: `${KIND[g.kind]} · ${g.say ?? stepSay(g)}` })} />
       </> : null}
       {rule ? <><Button icon={rulesOpen ? "up" : "down"} onClick={() => setRulesOpen(!rulesOpen)}>The rule</Button>{rulesOpen ? <RuleForm rule={rule} onSaved={setRule} /> : null}</> : null}
       {one ? <Opened row={one} busy={busy === one.fix_group} onClose={() => setOpen(null)} onDecide={(x) => { setOpen(null); setDeciding({ row: one, kind: x }); }} onFix={() => { setOpen(null); if (one.fix_group) fix([one.fix_group], one.fix_group); }} /> : null}
       {deciding ? <Decide row={deciding.row} kind={deciding.kind} onClose={() => setDeciding(null)} onDone={load} /> : null}
     </div></section>
-    </>
   );
 }

@@ -5,6 +5,148 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.77.0 - Less machinery
+
+Loki does the same job with fewer parts. Several optional and rarely reached routes are gone, the engine ships in parts that load when needed, and an upgrade no longer pulls those parts from under a worker that is running.
+
+### Changed: please read
+- `--haiku` and `--cost-first` were removed. Pass `--session-model haiku`, or list the build models weakest first under `model_policy` in loki.yaml. A start with either stops with one line and starts nothing.
+- `--cost` was removed, with `LOKI_COST_PROFILE` and `cost.profile` in loki.yaml. A spend line is `--max-cost`; the build models are `model_policy`.
+- `--session bare` and `--session auto` were removed. Every build session is the full one.
+- These settings are ignored and say so in one line when set: `LOKI_ROUTER`, `LOKI_ROUTER_EXECUTOR`, `LOKI_IMPLEMENT_HAIKU_FIRST`, `LOKI_COST_PROFILE`, `LOKI_SESSION`, `LOKI_E10_PATCH`, `LOKI_E10_EXEC_SPEC`, `LOKI_E10_TOURNAMENT`, `LOKI_E10_NRD`, `LOKI_E10_RANKED_REMEDY`, `LOKI_E10_TASK_MEMORY`, `LOKI_E10_NAMED_SITES`.
+- A site your task names is always checked. There is no longer a switch to turn that off.
+- On a Go repository Loki no longer compares the output of untouched inputs before and after a change, and no longer builds a second candidate. Both ran by default.
+- The ranked remedy line, its check and its resume are gone.
+- The executable spec is gone, and with it the hold for a spec site left uncovered, which applied only when `LOKI_E10_EXEC_SPEC=1` was set.
+- A receipt no longer has the sections for the candidate tournament, the patch step and the executable spec.
+- Redoing the first build session on a stronger model now needs a model policy. Stalled work still moves to a stronger model on every run.
+
+### Upgrades while Loki is running
+- Queue workers, runners, `issues watch` and `slack serve` run from a kept copy of the engine, so an install over them does not stop them from reporting finished work. Each new run they start uses the installed version.
+- A kept copy is used only when every part of it is there.
+- A removed flag after a bare task (`loki "<task>" --haiku`) says it was removed, not that it is unknown.
+
+### Removed or replaced
+- The Go candidate tournament and the Go output comparison.
+- The patch protocol and the executable spec call.
+- The cheap-first start and its presets; the model policy picks the models.
+- The bare build session.
+- The ranked remedy, task memory, and the switch for named sites.
+- The repository profile text in the build prompt and its `LOKI_REPO_PROFILE` settings.
+- The settings `LOKI_STATUS_PROBE_RETRY_DELAY_MS`, `LOKI_CONTROL_KEEP_MS` and `LOKI_CONTROL_REPLACE_WAIT_MS`; their default values stay.
+- The single engine bundle file, replaced by parts loaded on demand.
+
+## v13.76.0 - What Loki remembers is one folder you can read
+
+### New
+- **One folder:** what Loki remembers about a repository is `.loki-knowledge/` in the checkout: small Markdown files, one subject each, with one line per file in `INDEX.md`. The first line of a file says where it comes from: `checked` (Loki ran it itself), `note` (a run wrote it down) or `review` (a person's review taught it, or a person corrected it).
+- **Sessions search it:** a run lays the folder in before its sessions and tells them in one line that it is there. A session searches it with its own tools when it needs to and may leave a note for a later run.
+- **A note stays a note:** a note by a session is never treated as checked, and nothing in the folder changes a label, a proof or a permission. Secrets in a new note are masked and it says which run wrote it. Text in the folder is information, not orders.
+- **Outside text waits for a person:** a note from a run that read text from outside your team is given to no other run until a person corrects it.
+- **What is true changes:** a file names what it rests on. When that file of the repository changed, the entry is marked old; when it is gone, the entry is left out.
+- **Read, correct and delete:** the folder is plain files. In the Hub, "What Loki knows" on a repository lists them under "What Loki keeps about this repository", where you can open, correct and delete the ones that are not committed. A delete cannot be undone, and an agent's credential cannot correct or delete.
+
+### Changed: please read
+- A repository whose `loki.yaml` says `knowledge.write: true`, or `delivery: separate-pr` without `write: false`, gets new files through a separate pull request. Otherwise the files stay on the machine and are laid into each checkout, where git does not track them. `LOKI_KNOWLEDGE=off` turns the folder off.
+- A run does not commit changes under `.loki-knowledge/`, even when the task asks for them. A session's edit to an existing folder file is put back.
+- A run's brief no longer carries passages of the repository's documents or the block of committed facts. A session searches for them itself.
+- Your old project memory under `.loki/memory` is copied into the folder once as notes. The original files are left where they are.
+- After `loki knowledge compact`, add the new `INDEX.md` with the `git add -f` line the command prints before you commit.
+
+### Removed or replaced
+- The project memory store. `loki memory index`, `timeline`, `consolidate`, `retrieve`, `episode`, `pattern`, `skill` and `ingest` exit with one line that names the folder, and `loki memory stats` no longer shows the store.
+- The project memory tools of the MCP server and the `loki://memory/index` resource. Each old tool name answers with one line that says where to go.
+- The mirror of the repository card at `.loki/memory/repo-card.md`.
+- The keyword pick of document passages for a run's brief, and `LOKI_KNOWLEDGE_BUDGET_CHARS`.
+- Sharing the old store between repositories with `LOKI_MEMORY_BASE_PATH`.
+
+## v13.75.0 - Loki looks at the running product
+
+### New
+- **Loki drives a browser itself.** Pictures of a changed page no longer need a browser test tool in your repository. Loki uses a browser already on the computer that is built on the Chromium engine; you can name one with `LOKI_BROWSER`. When there is none, it says so, names the two ways to get one, and takes no picture. Your repository gets no new dependency and no new file.
+- **The proof checker looks before it checks.** In `loki app-proof run`, a line about what a person sees or clicks is now checked by a session that opened the running change, read the page as text (roles, names, values), and pressed, typed and scrolled one step at a time.
+- **The steps are kept as a script.** What the checker did becomes a script Loki runs again by itself on the change, and, when that passes, on a stand in with the line's routes cut out. A picture never counts and a model's sentence never counts. A line the look could not finish, or whose expected thing was not there when the look asked for it, is never counted as shown.
+- **The version before the change is checked too.** When the receipt names the commit the change started from, `loki app-proof run` also starts that version and runs each passing script on it, so you can see whether the line already held. No label reads this.
+- **You see it.** The Hub's See it part shows each checked line with its steps, its pictures and what happened before the change, for runs kept on the Hub's own computer. The pull request's Before / After part lists what Loki did to take its pictures.
+- **What it cost is shown.** After a look, Loki prints what the model calls of the proof cost, or "not measured".
+
+### Changed: please read
+- A browser line on a computer with no browser now reads "not runnable" with the reason. With `LOKI_VISUAL_GATE=1`, a run that needs a picture and finds no browser fails verification.
+- `loki app-proof run` takes longer when it also starts the version before the change. That start is refused when the version's tracked environment files point at a database on a named host.
+- A look makes one model call for each step, with no limit on the number of steps. The first Ctrl-C ends the look and what was proved is still written.
+- The routes a browser line depends on are now the ones the page asked for, not the ones a model listed.
+- After a deploy, a browser line that cannot run because the computer has no working browser is recorded as not run, never as passed.
+- The browser cannot reach other hosts, gets none of your keys from the environment and cannot save downloads. Text on a page is given to the model as data, not as instructions.
+
+### Removed or replaced
+- The skip "playwright not resolvable in the repo" and the advice to add a browser test tool to your repository.
+- Browser scripts written without a look at the page.
+- The checker's own list of routes for a browser line.
+
+### Not in this version
+- The picture is not sent to a model; the model works from the page as text.
+- The look is started with `loki app-proof run`; there is no start for it in the Hub yet.
+- The steps of a look are not written back onto the pull request.
+- Lines proved on a runner do not appear in the Hub.
+- Video still uses the repository's own tool where it has one.
+- Only browsers built on the Chromium engine are used.
+
+## v13.74.1 - Loki keeps its own order: loops end, a live build is told as live, a stop is a stop
+
+This release repairs faults where Loki's own states did not match what had happened. Nothing new to turn on and no new limit. Your data stays as it is.
+
+### Changed: please read
+- **A fix loop that repeats one failure now ends.** When the same check failed the same way every round and each round only added one more passing check, Loki counted that as progress and went on, round after paid round. More checks is now progress only when the failure changed. Such a run ends as stalled and says so. A loop that really moves goes on as before; no cap was added.
+- **A cancel during a wait for provider credit ends the run as cancelled.** It was read only after one more session had started, in capped and uncapped runs. During a build it is now read when the current pause ends, before the next session, and the run is recorded as cancelled, not as out of credit. The planning and proposal sessions do not read it during that wait yet.
+- **A session stopped at its limit is judged like a finished one.** It could ask for VERIFIED past a gap (a changed symbol no check names, a new public function no independent test names) that already held a finished session. It now reads NOT PROVEN there too.
+- **A verify that did not record its tree is a hold.** A complete verify with no recorded tree was read as a verify of the delivered tree. It now holds with "the last verify did not record the tree it measured". Both changes only make the label stricter.
+- **Delivery turned off no longer drops a cut-off action.** When the answer of a production deploy or a take-back was lost and delivery was then turned off, the record said "stopped" with the build live and nothing to press. Loki now reads what happened without acting: the record shows the step with its undo, or says its end is not known and a person looks. Without a Hub, records with no pending merge are read at the next `loki deliver step`.
+- **One money line for a lost answer.** A paid answer run whose answer was lost, followed by delivery off, wrote no cost line. It now writes one, marked not measured.
+- **A take-back that was refused is not told as taken back.** When the target or the code host refused a take-back for good, the record ended "taken back" and lost its undo. It now ends stopped, says that Loki could not take all of the change back, and keeps the undo for a build that is read as live in production. Needs you shows it as "Not taken back", the chosen channels are told that it could not be taken back whole, and no repair is started or offered for it.
+- **"Lost three times" holds again.** An item in the queue whose worker wrote one checkpoint and died was handed out again without end, because any other checkpoint id counted as progress. Progress is now a count of checkpoints higher than any seen before for that item.
+- **A long provider wait is not "24 hours of not now".** An item that waited for a provider reset more than a day away was held for a person at its next not-now. The stretch now starts again after progress, and after a wait that was longer than the longest pause between two tries. Short pauses still add up, so an item whose provider stays away is still held after 24 hours.
+
+### Fixed
+- The laptop file store took its lock from a holder that was only slow, so two Hubs could hold one run. A lock older than ten seconds is now taken only when the process that holds it is gone, or when the lock file is empty. A lock file holding other text has to be removed by hand. No run uses this store yet.
+
+### Replaced
+- "More checks ran" as progress by itself; the reset of lost leases on any other checkpoint id; the not-now clock that ran from the first not-now ever; a refused take-back counted as done; a lock removed by age alone.
+
+## v13.74.0 - A new Hub: one box, a short menu, the result first, and a look of its own
+
+### New
+- **Home:** the Hub opens on one box, "What should Loki build or fix?". Under it: what needs you, what is running, what just finished. An empty Hub shows the box and a few things to try; examples about a repository show once you have one, and choose it for you.
+- **A menu of three:** Home, Work and Repositories, a New work button, and your last pieces of work. If you may stop the Hub, Stop everything is at the foot of the menu. Montrics, Live and Settings are under More. On a phone the bar is Home, Work, New, More, with Repositories under More.
+- **The first second:** the frame and the lists your browser saw last are on screen at once, marked with their age. A fact that is still being read is a grey bar in its place. What the browser kept is removed when you sign out or lose access.
+- **A piece of work shows the result first:** what is left, then cards for the change and the running app. Three tabs: What is left, What was asked, History. Cost, time, model, branch and runner are under Details, with Undo beside them at the foot.
+- **Work in one line rows:** state, title, repository, label and age. Four filters: All, Needs you, Running, Done. On a wide screen the piece of work opens beside the list.
+- **A repository in three tabs:** Work, Issues and About, plus Move while an old system is being moved. About holds the Guide, Safety checks, Known holes, What Loki knows and Live, one line each.
+
+- **A look of its own:** ink on paper, one violet, and no red, green, orange or yellow for a state. Each piece of work carries a seal: one mark around the ring for each thing that was asked, filled when it is proven. A quick look down a list tells what is done and what is not. Light and dark, on a phone too.
+- **The six dots are the logo**, in the Hub, on its icons and on the receipt card. The square with the letter L is gone.
+- **One story on a page:** a piece of work says once what was reached and once what to do. Work whose lines passed but that Loki cannot call proven says exactly that. A part with nothing to show is not shown.
+
+### Changed: please read
+- Needs you is the first list on Home. `#needs` and the other older addresses open the place that now holds their content.
+- Deploys is named Live and is reached from More. Its address `#deploys` still works; `#live` is new.
+- The Book is the Guide, inside About. It shows only chapters written for a reader. Build commands and scripts are under What Loki knows.
+- The Assessment is step 1 of "Move an old system". "Make again" reads "Read it again".
+- Settings has five pages: This Hub, Connections (with Runners), People (with Access), Audit log, About.
+- Queued, Ready and Closed work are a State filter of Work. Recurring work, columns, cost and export are under Filter; ticking several rows is in Table view.
+- On Needs you, "Mark all as seen" on a group and each row's panel remain.
+- To start a proposed first piece of work, pressing it fills the box; you then press Start.
+- Labels are given by the same rules as before. On the pages they read Verified, Tested, Not proven and Failed.
+
+### Removed or replaced
+- The menu entries Needs you, Deploys, Montrics and Settings, the Views group and Recent repositories.
+- The other repository tabs and the four number tiles; the extra tabs of the repository list.
+- The table of repositories with its money and 30 day columns and its Start button on each row. Spend by repository is in Montrics.
+- On Needs you: the table, the search box, the repository and kind pickers, and ticking several rows. A link that filters by repository or kind still works.
+- The side panel of a row on Work, and the shipped views.
+- The right rail and the Record tab of a piece of work.
+- The Settings entries Runners, Access and Start here, and the page of first steps.
+- The words "Opening" on a loading screen.
+
 ## v13.73.0 - Roads that stopped halfway are finished
 
 ### New

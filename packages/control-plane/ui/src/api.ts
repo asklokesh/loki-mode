@@ -104,7 +104,13 @@ export function followSignIn(): () => void {
   return () => globalThis.removeEventListener("storage", on);
 }
 /** Forget the sign-in of this browser. */
-export function dropToken(): void { try { localStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(TOKEN_KEY); } catch { /* storage blocked */ } }
+export function dropToken(): void {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(TOKEN_KEY);
+    for (const k of Object.keys(localStorage)) if (k.startsWith("loki.kept.")) localStorage.removeItem(k); // the lists this browser kept (lib/data.ts) go with the sign-in
+  } catch { /* storage blocked */ }
+}
 /** A tab that holds a token in sessionStorage (opened by an older link) trades it, once, for a sign-in of this browser: POST /v1/sessions, kept in localStorage, sessionStorage cleared.
  *  Any failure leaves the old token in place, so the tab keeps working. */
 let moving = false;
@@ -407,16 +413,9 @@ export interface ChangeDetail extends ChangeRow {
   policy_decisions: ChangeFact[]; approvals: ChangeFact[]; deploys: ChangeFact[]; links: ChangeFact[];
 }
 export const getChange = (id: string): Promise<ChangeDetail> => get<ChangeDetail>(`/v1/changes/${encodeURIComponent(id)}`);
-/** GET /v1/stats?since=: run counts by outcome, priced spend and blocked_waiting (finished runs labelled SPEC_CONFLICT), all for runs started since. */
-export interface StatsReport {
-  since: string | null; runs_total: number; runs_finished: number; runs_running: number; blocked_waiting: number; verified_rate: number | null;
-  breakdown: { verified: number; failed: number; already_satisfied: number; other: number }; verified_unchecked: number; /** absent on an older server */ rule?: LabelRule;
-  cost: { measured_usd: number | null; measured_runs: number; partial_usd: number | null; partial_runs: number; label: string };
-}
 /** HUB FILTERS R2: a list route's query string from the filters a view sets (empty values dropped), "" when none. */
 export type ViewFilter = Readonly<Partial<Record<"repo" | "runner" | "actor" | "model" | "since" | "until" | "kind" | "label", string>>>;
 export const filterQs = (f: ViewFilter = {}, extra: Record<string, string | null | undefined> = {}): string => { const p = new URLSearchParams(); for (const [k, v] of Object.entries({ ...extra, ...f })) if (v) p.set(k, v); const s = p.toString(); return s ? `?${s}` : ""; };
-export const getStats = (since: string | null, f: ViewFilter = {}): Promise<StatsReport> => get<StatsReport>(`/v1/stats${filterQs(f, { since })}`);
 
 // ---- Organisation (mounted only with LOKI_TENANCY=1). `org` is asked for by the Hub's owner, who may open any; a token's own is used whatever is asked. ----
 export interface WhoAmI { kind: "owner" | "user" | "service"; actor?: string; org?: string; user?: string | null; role?: string; scopes?: string[]; token_id?: string; /** the repositories they are held to; null: all of the organisation's */ held_to?: string[] | null; company?: { id: string; role: string } | null }
@@ -428,7 +427,7 @@ export async function probeWhoami(): Promise<{ status: number; body: unknown }> 
   } catch { return { status: 0, body: null }; }
 }
 /** The reads only the Hub's owner may make (server/auth.ts "machine"). A person of an organisation is told so here, as the server would tell them, and nothing is sent. */
-const OWNER_ONLY = /^\/v1\/(doctor|programs|providers|repo\/knowledge|repos|repos\/issues|service|share|ship\/history|workspace)([/?]|$)/;
+const OWNER_ONLY = /^\/v1\/(doctor|programs|providers|repo\/knowledge|knowledge\/folder|repos|repos\/issues|service|share|ship\/history|workspace)([/?]|$)/;
 let signedAs: { token: string; owner: Promise<boolean> } | null = null;
 /** Whether this sign-in is the Hub's owner's (or the Hub has no organisations), asked of /v1/whoami once per token; no clear answer counts as yes and is asked again. */
 export function ownsHub(): Promise<boolean> {
@@ -953,6 +952,13 @@ export interface KnownFact { id: string; source: string; kind: string; title: st
 export interface FactsAnswer { facts: KnownFact[]; total: number; next_cursor: string | null; measured: { at: string; stale: { cases: number; served: number }; leaks: { cases: number; served: number } } | null }
 export const getKnownSources = (): Promise<{ sources: KnownSource[] }> => get("/v1/knowledge");
 export const getFacts = (f: { source?: string; state?: string; q?: string }, cursor: string | null = null): Promise<FactsAnswer> => get(`/v1/knowledge/facts${filterQs({}, { ...f, cursor })}`);
+/** What Loki keeps about one repository: the files of its .loki-knowledge/ folder. text is empty in the list. */
+export interface FolderFile { path: string; word: "checked" | "note" | "review"; subject: string; run: string | null; commit: string | null; restsOn: string[]; old: string | null; by: string | null; committed: boolean; text: string }
+export const getFolder = (repo: string): Promise<{ notice: string; files: FolderFile[] }> => get(`/v1/knowledge/folder?repo=${encodeURIComponent(repo)}`);
+const folderFile = (repo: string, path: string): string => `/v1/knowledge/folder/file?repo=${encodeURIComponent(repo)}&path=${encodeURIComponent(path)}`;
+export const getFolderFile = (repo: string, path: string): Promise<FolderFile> => get(folderFile(repo, path));
+export const correctFolderFile = (repo: string, path: string, text: string): Promise<FolderFile> => sendJson("PUT", folderFile(repo, path), { text });
+export const deleteFolderFile = (repo: string, path: string): Promise<{ deleted: true }> => sendJson("DELETE", folderFile(repo, path), {});
 /** Reads one source again, or every one; resolves when it is done, which can take minutes. */
 export const syncKnowledge = (source: string | null): Promise<{ results: unknown }> => postJson("/v1/knowledge/sync", source ? { source } : {});
 

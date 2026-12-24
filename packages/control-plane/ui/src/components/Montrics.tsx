@@ -9,9 +9,10 @@ import { looksSay, tokensSay } from "../../../../../loki-ts/src/measures/stages"
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
 import { getStages, getTarget, removeTarget, ruleSay, setTarget, type BuildPart, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
-import { setQuery, useRoute, withQuery } from "../lib/router";
+import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { copyText, useLive, useTouch } from "../lib/touch";
 import { Bars, Columns, Tile, Tiles } from "./Chart";
+import { useFrame } from "./Shell";
 import { Button, Fold, MenuButton, Segmented, Tabs, TextField, vars } from "./Controls";
 import { DriftLine } from "./DriftLine";
 import { MontricsRows } from "./MontricsRows";
@@ -21,8 +22,6 @@ import { Empty, ErrorNote, Loading, NotAllowed, Note } from "./Status";
 const DAY = 86_400_000;
 const day = (t: number): string => new Date(t).toISOString().slice(0, 10);
 const plural = (n: number, one: string, many: string): string => (n === 1 ? one : many);
-/** A figure's text when it is a bare number: the noun is added; any other text (already a sentence) is printed as sent. */
-const withNoun = (text: string, one: string, many: string): string => (/^\d+$/.test(text) ? `${text} ${plural(Number(text), one, many)}` : text);
 
 export interface Asked { period: string; from: string; to: string; org: string; team: string; repo: string; /** a long goal or a wide change: only its own work */ goal: string; by: string; open: string }
 /** The filters out of the address; anything the page does not know is dropped. */
@@ -62,6 +61,8 @@ export function printLine(p: Pick<MontricsPage, "period" | "scope" | "read_at" |
   return `Montrics for ${p.period.from.slice(0, 10)} to ${day(Date.parse(p.period.to) - 1)}${scope ? `, ${scope}` : ""}. Read ${p.read_at.runs.slice(0, 16).replace("T", " ")} UTC.`;
 }
 
+/** How many pieces of work a figure is made of. */
+const ofPieces = (n: number): string => `from ${n} ${plural(n, "piece", "pieces")} of work`;
 const CAP = (s: string): string => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
 const BYS: readonly [string, string][] = [["repo", "Repository"], ["team", "Team"], ["model", "Model"]];
 const TOP = 20;
@@ -111,7 +112,7 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
     <section className="lk-sect" data-testid="montrics-split">
       <h2>Where does it go well, and where not?</h2>
       <Tabs label="Split by" tabs={tabs} current={by} inPage />
-      <p className="lk-f2 lk-sm">Most not delivered and waiting first.{by === "model" ? " Models did different work, so this is not a ranking of models." : ""}</p>
+      {by === "model" ? <p className="lk-f2 lk-sm">Models did different work, so this is not a ranking of models.</p> : null}
       {/* eight columns do not fit a narrow page: figures scrolls them inside the table's own box, the name pinned, so none is dropped and the page never scrolls sideways */}
       <DataTable label="Split of the numbers" figures flush wrap columns={cols} rows={rows} rowId={(r) => r.key} loading={!got && !err} error={err ?? undefined}
         empty={<Empty title="Nothing to split in this period." />} />
@@ -154,7 +155,7 @@ function Target({ target, changed }: { target: TargetView; changed: () => void }
         ) : null}
         {target.set ? <p><Button busy={busy} onClick={() => act(removeTarget())}>Remove the target</Button></p> : null}
       </> : null}
-      {err ? <p className="lk-sm lk-bad" role="status">{err}</p> : null}
+      {err ? <Note tone="bad">{err}</Note> : null}
     </section>
   );
 }
@@ -170,8 +171,6 @@ const PART_COLUMNS: Column<BuildPart>[] = [
 ];
 /** On a phone a part is a row with its figures under its name, in the order of the columns. */
 const partRow = (p: BuildPart): Summary => ({
-  icon: "clock",
-  tone: "f3",
   title: p.name,
   facts: [
     p.usd === null || p.usd === undefined ? "dollars not measured" : dollars(p.usd),
@@ -269,10 +268,10 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
     one("org", "Organisation", page.filters.orgs, page.names?.orgs), one("team", "Team", page.filters.teams, page.names?.teams), one("repo", "Repository", page.filters.repos),
   ];
   const groups = needs?.groups, needCount = needs?.count;
-  const needBars = groups ? NEED_GROUPS.filter((g) => groups[g] > 0).map((g) => ({ key: g, label: GROUP_WORDS[g], n: groups[g], text: String(groups[g]), rows: "#needs" })) : [];
+  const needBars = groups ? NEED_GROUPS.filter((g) => groups[g] > 0).map((g) => ({ key: g, label: GROUP_WORDS[g], n: groups[g], text: String(groups[g]), rows: href.home() })) : [];
   const few = (f: Figure | undefined): boolean => !!f && f.value !== null && f.n < 5;
   const go = (rows: string): void => { if (rows.startsWith("#")) location.hash = rows; else onOpen(rows); };
-  const readLine = `Read ${ago(page.read_at.runs) || "just now"}${page.read_at.prs ? "" : ", pull requests not read yet"}. Weeks are UTC.`;
+  const readLine = `Read ${ago(page.read_at.runs) || "just now"}${page.read_at.prs ? "" : ", pull requests not read yet"}. A week starts on Monday, UTC.`;
   return (
     <section className="lk-split" data-testid="montrics">
       <div className="lk-head" data-testid="page-head">
@@ -280,7 +279,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
         <div className="lk-acts"><Button icon="copy" onClick={share}>Share link</Button><Button icon="get" onClick={csv}>CSV</Button><MenuButton ariaLabel="More" icon="more" items={[{ label: "Print", onSelect: () => window.print() }]} /></div>
       </div>
       <div>
-        {said ? <p className={`lk-sm ${said.bad ? "lk-bad" : "lk-f2"}`} role="status">{said.t}</p> : null}
+        {said ? <p className="lk-sm" role={said.bad ? "alert" : "status"}>{said.t}</p> : null}
         <p className="lk-sr">{printLine(page)}</p>
         <FilterBar filters={filters} />
         {asked.goal ? <Note tone="ok">Only the work of {asked.goal.startsWith("wc-") ? <a href={`#wide/${encodeURIComponent(asked.goal)}`}>one change in every repository</a> : "one long goal"} ({asked.goal}). <Button onClick={() => onFilter("goal", "")}>Show all work</Button></Note> : null}
@@ -296,16 +295,16 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
         {page.removed ? <p className="lk-f2 lk-sm">{page.removed}</p> : null}
         {nothing ? <Empty title={`Nothing was delivered in the last ${page.days} days.`} action={<Button href="#work">See all work</Button>}>Hand in a piece of work from Work and it shows here.</Empty> : <>
           <Tiles>
-            {delivered ? <Tile label="Delivered" value={delivered.text} href={rowsHref(delivered.rows)} change={delivered.change ?? undefined} sample={`n = ${delivered.n}`} /> : null}
+            {delivered ? <Tile label="Delivered" value={delivered.text} href={rowsHref(delivered.rows)} change={delivered.change ?? undefined} /> : null}
             {kept ? <Tile label={kept.name} state="said" value={kept.text} href={rowsHref(kept.rows)} change={kept.change ?? undefined} sample={[kept.note, `Cost per such change: ${page.cost_per_kept}`].filter(Boolean).join(" · ")} /> : null}
-            {needs === undefined ? <Tile label="Needs you" state="loading" /> : needs === null || needCount === undefined ? <Tile label="Needs you" state="error" /> : <Tile label={q["org"] || q["team"] || q["repo"] ? "Needs you, whole Hub" : "Needs you"} value={needCount} href="#needs" sample={groups && groups.harm > 0 ? `${groups.harm} could cause harm` : undefined} />}
-            {time ? <Tile label="Time to delivered" value={time.text} state={few(time) ? "few" : time.value === null ? "missing" : "value"} href={rowsHref(time.rows)} change={baseline("time_to_delivered") ?? time.change ?? undefined} sample={`n = ${time.n}`} /> : null}
-            {spent && delivered ? <Tile label="Cost per delivered piece" value={page.cost_per_delivered} state={few(delivered) ? "few" : spent.value === null ? "missing" : "value"} href={rowsHref(spent.rows)} sample={spent.note || `n = ${delivered.n}`} /> : null}
+            {needs === undefined ? <Tile label="Needs you" state="loading" /> : needs === null || needCount === undefined ? <Tile label="Needs you" state="error" /> : <Tile label={q["org"] || q["team"] || q["repo"] ? "Needs you, whole Hub" : "Needs you"} value={needCount} href={href.home()} sample={groups && groups.harm > 0 ? `${groups.harm} could cause harm` : undefined} />}
+            {time ? <Tile label="Time to delivered" value={time.text} state={few(time) ? "few" : time.value === null ? "missing" : "value"} href={rowsHref(time.rows)} change={baseline("time_to_delivered") ?? time.change ?? undefined} sample={ofPieces(time.n)} /> : null}
+            {spent && delivered ? <Tile label="Cost per delivered piece" value={page.cost_per_delivered} state={few(delivered) ? "few" : spent.value === null ? "missing" : "value"} href={rowsHref(spent.rows)} sample={spent.note || ofPieces(delivered.n)} /> : null}
           </Tiles>
           <section className="lk-sect">
             <h2>Are we delivering, week by week?</h2>
-            <p className="lk-f2 lk-sm">Pieces of work by the week they were merged or given up, the last 13 weeks, UTC weeks from Monday. The filters apply; the period does not.</p>
-            <Columns id="weeks" aria="Delivered and not delivered by week." series={[{ name: "Delivered", hatch: "solid" }, { name: "Not delivered", hatch: "dots" }]} besideName="Kept: reviewed or checked, and stood" items={weekItems} onOpen={onOpen} />
+            <p className="lk-f2 lk-sm">The last 13 weeks, whatever period is chosen above. A piece of work counts in the week it was merged or given up.</p>
+            <Columns aria="Delivered and not delivered by week." series={[{ name: "Delivered" }, { name: "Not delivered" }]} besideName="Kept: reviewed or checked, and stood" items={weekItems} onOpen={onOpen} />
           </section>
           <Stages q={q} readAt={page.read_at.runs} />
           {target === "reading" ? <Loading what="Reading the target" rows={1} /> : target === "failed" ? <p className="lk-f2 lk-sm">The target could not be read.</p> : known ? <Target target={known} changed={targetChanged ?? (() => undefined)} /> : null}
@@ -327,15 +326,14 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
           <section className="lk-sect">
             <h2>Is cost under control?</h2>
             <p className="lk-f2 lk-sm">Spent by week, failed work included. Only what the models cost.</p>
-            <Columns id="cost" aria="Spend by week." series={[{ name: "Spent", hatch: "solid" }]} items={costItems} onOpen={onOpen} size="panel" />
+            <Columns aria="Spend by week." series={[{ name: "Spent" }]} items={costItems} onOpen={onOpen} size="panel" />
           </section>
           <details className="lk-sect">
-            <summary className="lk-tap">Deploys, time and activity</summary>
-            <p className="lk-f2 lk-sm">{d.made.n ? <>{d.made.text} in the period, {d.taken_back.text} taken back{d.held.n ? `, ${d.held.text} held` : ""}.</> : "No real deploy was recorded in the period."}</p>
+            <summary className="lk-tap">Releases, time and activity</summary>
+            <p className="lk-f2 lk-sm">{d.made.n ? <>{d.made.text} in the period, {d.taken_back.text} taken back{d.held.n ? `, ${d.held.text} held` : ""}.</> : "Nothing was put live in the period."}</p>
             {page.delivery ? <div data-testid="delivery-figures">{[page.delivery.person_acts, page.delivery.opened_to_live].map((f) => <p key={f.id} className="lk-f2 lk-sm">{f.name}: <button type="button" className="lk-link lk-tap" aria-label={`${f.name}: ${f.value === null ? "not measured" : f.text}. Show the rows`} onClick={() => onOpen(f.rows)}>{f.value === null ? "not measured" : f.text}</button>{f.id === "opened_to_live" && baseline("opened_to_live") ? ` ${baseline("opened_to_live")}.` : null}</p>)}</div> : null}
             <p className="lk-f2 lk-sm">{page.time_buckets.some((b) => b.n > 0) ? `${page.time_buckets.map((b) => `${b.label}: ${b.n}`).join("; ")}.` : "Nothing was delivered in the period."}</p>
             <p className="lk-f2 lk-sm">{a.sessions.text} started on {a.pieces} {a.pieces === 1 ? "piece" : "pieces"} of work in {a.repositories} {a.repositories === 1 ? "repository" : "repositories"}, asked for by {a.people} {a.people === 1 ? "person" : "people"}. {a.running.n ? `${a.running.text} running now.` : "Nothing is running."}</p>
-            <p className="lk-f2 lk-sm">Every number is counted from the same stored events that the command line, the API and the CSV read.</p>
           </details>
         </aside>
       )}
@@ -346,6 +344,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
 export function Montrics({ who }: { who: WhoAmI | null }) {
   const route = useRoute();
   const asked = askedOf(route.query), q = questionOf(asked), key = JSON.stringify(q);
+  useFrame({ title: "Montrics" }); // the page draws its own heading
   const [page, setPage] = useState<MontricsPage | null>(null);
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);

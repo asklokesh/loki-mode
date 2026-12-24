@@ -1,6 +1,6 @@
 // E-06: harvest result-cost side files (`<lokiRoot>/metrics/result-cost-<iter>.json`, the exact shape writeResultCost in src/runner/sdk_stream_parser.ts writes: {total_cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, model}) into cost-event data. Absent/unreadable/no-total_cost_usd, or a dollar figure with all-zero usage (E-69, the EV-8 failure mode), all mean UNKNOWN: usd null, never 0. E-06b: also writes `<lokiRoot>/metrics/efficiency/iteration-<N>.json`, the shape ENGINE.md section 10 and autonomy/lib/cost-summary.py read (not ours to change). Unlike the removed legacy bash writer (autonomy/run.sh), which always wrote cost_usd (defaulting to 0 when unknown), this omits cost_usd when there is no dollar figure.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"; import type { CostRecords, CostTotals, EventEnvelope, SpendNowData } from "./types.ts"; import { hooks } from "./hooks.ts"; import { type CostBreakdown, costBreakdown } from "../util/cost_breakdown.ts";
-import { join } from "node:path"; import { type ChildBucket, runCost, sumChildLedger, sumOddInput, withChildren } from "../util/child_ledger.ts"; export { sumChildLedger }; import { sessionPlanEnabled } from "../runner/router/flag.ts";
+import { join } from "node:path"; import { type ChildBucket, runCost, sumChildLedger, sumOddInput, withChildren } from "../util/child_ledger.ts"; export { sumChildLedger }; import { advisorOnlyEnabled } from "../runner/router/advisor_probe.ts";
 
 import { type OddInput, UNMETERED } from "../providers/provider_cost.ts"; export { UNMETERED }; // D48 marker, defined beside neverRan
 
@@ -42,9 +42,9 @@ export interface CostResult {
   source: string; // comma-joined result-cost file paths that were read
   missing: string[]; // iterations with no dollar figure: no file, a file with no total_cost_usd, or all-zero usage (see noUsage below)
 }
-/** R1-08: router telemetry is recorded only when the router flag is on (1/true/on, same as the router flag readers), so LOKI_ROUTER unset or 0  leaves the result-cost file and CostResult byte-identical to pre-router. Shared by the stream parser. */
+/** Advisor telemetry is recorded only when the advisor is asked for, so the result-cost file and CostResult hold no extra field without it. Shared by the stream parser. */
 export function routerTelemetryOn(env: Record<string, string | undefined> = process.env): boolean {
-  return sessionPlanEnabled(env); // the router, or the advisor alone (#246: a parity run must show the advisor attached)
+  return advisorOnlyEnabled(env); // #246: a parity run must show the advisor attached
 }
 export function num(v: unknown): number { return typeof v === "number" && Number.isFinite(v) ? v : 0; }
 

@@ -20,7 +20,6 @@ import { hasFrontFlag } from "../ship/front.ts";
 import { SPEC_INLINE_MAX, specTaskText } from "../util/spec_file.ts";
 import { policyPreview } from "../runner/router/policy.ts";
 import { GENERIC_TIERS, ROLE_FLAG_ENV, rolePreview, roleSettings, VALID_TIERS } from "../util/claude_model.ts";
-import { applyCostProfile, COST_PROFILES, routerKeptNote } from "../util/cost_profile.ts";
 import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { VALID_PROVIDERS, unsupportedProviderMessage } from "../runner/types.ts";
@@ -36,6 +35,42 @@ function argVal(args: readonly string[], flag: string): string | undefined {
   return undefined;
 }
 
+// Settings that went with their routes. Environment names are stored without their LOKI_ prefix.
+const PICK_MODEL = "Pass --session-model haiku, or list the build models weakest first under model_policy in loki.yaml.";
+const SPEND_LINE = "A spend line is --max-cost; the build models are model_policy in loki.yaml.";
+const FULL_SESSION = "Every build session is the full one.";
+const ROUTE_GONE = "This route was deleted; the build session, Loki's own proof and the fix loop do the job.";
+export const REMOVED_SETTINGS: ReadonlyArray<{ name: string; now: string }> = [
+  ...["--haiku", "--cost-first", "ROUTER", "ROUTER_EXECUTOR", "IMPLEMENT_HAIKU_FIRST"].map((name) => ({ name, now: PICK_MODEL })),
+  ...["--cost", "COST_PROFILE"].map((name) => ({ name, now: SPEND_LINE })),
+  ...["--session", "SESSION"].map((name) => ({ name, now: FULL_SESSION })),
+  ...["E10_PATCH", "E10_EXEC_SPEC", "E10_TOURNAMENT", "E10_NRD", "E10_RANKED_REMEDY", "E10_TASK_MEMORY"].map((name) => ({ name, now: ROUTE_GONE })),
+  { name: "E10_NAMED_SITES", now: "A site the task names is always checked." },
+];
+/** loki.yaml cost.profile went with --cost: the line for a repository that still sets it, or null. */
+export function removedYamlLine(dir: string): string | null {
+  return lokiYamlTexts(dir).some((t) => yamlKey(t, "cost", "profile") !== null) ? `loki: cost.profile in loki.yaml was removed and is ignored. ${SPEND_LINE}` : null;
+}
+/** One sentence per removed flag in `args` and per removed variable set in `env`. A variable is deleted from `env`, so no child says it again. */
+export function removedSettingLines(args: readonly string[], env: Record<string, string | undefined>): string[] {
+  const out: string[] = [];
+  const end = args.indexOf("--"), flags = end < 0 ? args : args.slice(0, end);
+  for (const { name, now } of REMOVED_SETTINGS) {
+    if (!name.startsWith("--")) {
+      const key = `LOKI_${name}`;
+      if (env[key]) out.push(`loki: ${key} was removed and is ignored. ${now}`);
+      delete env[key];
+      continue;
+    }
+    const i = flags.findIndex((a) => a === name || a.startsWith(`${name}=`));
+    if (i < 0) continue;
+    if (name !== "--session") { out.push(`loki: ${name} was removed. ${now}`); continue; }
+    const v = flags[i]!.includes("=") ? flags[i]!.slice(name.length + 1) : (flags[i + 1] ?? "");
+    if (v !== "full") out.push(`loki: ${name}${v ? ` ${v}` : ""} was removed. ${now}`);
+  }
+  return out;
+}
+
 // ROLE-MODELS: one model per role (util/claude_model.ts roleSettings), exported for engine10; validated below, a bad value exits 2.
 const ROLE_FLAGS = ROLE_FLAG_ENV;
 // RUNNER value-flags: consume the next token, map to a ParsedStartOpts field.
@@ -45,10 +80,9 @@ const VALUE_FLAGS = new Set([
   "--budget", // alias of --budget-limit (bash uses --budget); closes the divergence
   "--provider",
   "--session-model",
-  "--session", // BARE-SESSION: the build-session mode (full|bare|auto), exported as LOKI_SESSION; engine10's supervisor validates it
+  "--session", // only `--session full` still passes (removedSettingLines refuses any other value)
   "--prd", // explicit spec path (overrides positional)
   "--brief", // one-liner spec text
-  "--cost", // TEN-COST-01: cost profile (lean|off); also LOKI_COST_PROFILE
   "--max-time", // NO-DEFAULT-BUDGET: the user's outer time limit (LOKI_RUN_DEADLINE_S)
   "--host", // #996: the GitHub server owner/repo#N means, exported as GH_HOST
   "--verify-max-time", // NO-DEFAULT-BUDGET: the user's verify time limit (LOKI_E10_VERIFY_MAX_S)
@@ -56,7 +90,7 @@ const VALUE_FLAGS = new Set([
 
 // TEN-STABILITY-33: free-text value flags. A missing, empty or dash-leading value is an error (use --flag=-x for a dash-leading value).
 // TEN-UX-48: --provider, --session-model, --cost and --spec take a required value too.
-const TEXT_VALUE_FLAGS = new Set(["--prd", "--brief", "--provider", "--session-model", "--session", "--cost", "--spec", "--host", ...ROLE_FLAGS.keys()]);
+const TEXT_VALUE_FLAGS = new Set(["--prd", "--brief", "--provider", "--session-model", "--session", "--spec", "--host", ...ROLE_FLAGS.keys()]);
 
 // Boolean env-mapping flags: no value token; each sets an env var engine10 reads. The legacy loop's
 // --simple, --complex, --skip-memory and --allow-haiku are not here: autonomy/route.sh refuses them on a plain start.
@@ -84,7 +118,6 @@ const ATTEMPTS_VALUE_FLAGS = new Set([
   "--session",
   "--prd",
   "--brief",
-  "--cost",
   "--attempts", // N independent attempts in separate worktrees (1-5)
   "--host",
   "--max-time",
@@ -115,7 +148,6 @@ function acceptedFlags(attemptsMode: boolean, specMode = false): Set<string> {
   s.add("--help");
   s.add("-h");
   s.add("--dry-run");
-  if (!engineOnly) s.add("--haiku");
   return s;
 }
 
@@ -144,8 +176,8 @@ export interface ParsedStartOpts {
 
 export const START_USAGE =
   "usage: loki start <spec> [--budget-limit USD] [--max-time DUR] [--verify-max-time DUR]\n" +
-  "                        [--provider claude|opencode|codex|gemini|loki] [--session-model small|medium|high|opus|sonnet|haiku] [--session full|bare|auto]\n" +
-  "                        [--prd FILE | --brief TEXT] [--cost lean|off] [--haiku] [--host HOST]\n" +
+  "                        [--provider claude|opencode|codex|gemini|loki] [--session-model small|medium|high|opus|sonnet|haiku]\n" +
+  "                        [--prd FILE | --brief TEXT] [--host HOST]\n" +
   "                        [--spec FILE | --spec-first] [--dry-run]\n" +
   "                        [--plan-model M] [--dev-model M] [--test-model M] [--review-model M] [--advisor-model M]\n" +
   "                        [--helper-model M] [--escalate-model M] [--models plan=M,dev=M,...]\n" +
@@ -154,8 +186,6 @@ export const START_USAGE =
   "  <spec> = a PRD path, an issue ref, or a one-line brief. Every spec runs on the Loki 10\n" +
   "  engine; --workspace and --deploy can be combined: the deploy runs as its own step after the build, with its credentials held back from it.\n" +
   "  --workspace NAME  run the loki.yaml workspace NAME for the brief; --deploy deploys after the run through the gated loki deploy --execute\n" +
-  "  --cost lean|off   opt-in cost profile (also LOKI_COST_PROFILE=lean): sets LOKI_ROUTER=auto, LOKI_E10_TRIM=1, LOKI_E10_SMALL_NO_RUNNER=1 and LOKI_E10_SMALL_MAX_CHARS=1200 unless already set; recorded in .loki/cost-profile.json\n" +
-  "  --haiku          opt in to Haiku for implement and fix (LOKI_ROUTER=auto and the lean levers). Work that stalls moves to Sonnet, then Opus. Without it the model is the provider default, same as a raw session\n" +
   "  Proof            A change to code is not VERIFIED when its own tests also pass on the old code. Tool logs are trimmed before the next turn; LOKI_E10_TRIM=0 turns that off\n" +
   "  --plan-model M ... --models plan=M,dev=M,test=M,review=M,advisor=M,helper=M,escalate=M\n" +
   "                pick the model per role (M = haiku|sonnet|opus|fable or a model id; an opencode id on opencode). Roles: plan (the plan session),\n" +
@@ -165,7 +195,7 @@ export const START_USAGE =
   "                --escalate-model. Unset roles keep Loki's choice; loki.yaml model_policy names the allowed models for good. The model that proves the change does\n" +
   "                not follow the one that builds it: --test-model and --review-model set it, and the statement then says so. Older per-call variables (LOKI_E10_WALL_TIER, LOKI_E10_CONSULT_MODEL, ...) still win\n" +
   "                --advisor-model picks the advisor's model only; it does not turn the advisor on. Turn it on with LOKI_E10_OPUS_CONSULT=1 (the consult)\n" +
-  "                or LOKI_ADVISOR=1 (the advisor tool alone; LOKI_ROUTER=1 or auto also attaches it)\n" +
+  "                or LOKI_ADVISOR=1 (the advisor tool alone)\n" +
   "  --host HOST   owner/repo#N is on your own GitHub Enterprise Server at HOST (also GH_HOST); its token is GH_ENTERPRISE_TOKEN or gh's login there. See docs/server-hosted-github.md\n" +
   "  --fresh       skip the offer to resume an interrupted or cancelled run (also LOKI_NO_RESUME=1); without it, loki start offers to resume or start fresh itself; on an issue whose open Loki draft a rerun would continue, it starts over and the new pull request names the one it replaces\n" +
   "  --allow-unpinned-agent  run on the agent you have installed when it is not the version Loki was tested with; the statement says unpinned agent\n" +
@@ -254,13 +284,6 @@ export function parseStartArgs(
         seenValueFlags.add(name);
       }
       const boolEnv = BOOL_ENV_FLAGS.get(name);
-      if (name === "--haiku") { // the lean profile's levers; explicit env wins
-        const kept = routerKeptNote("--haiku", process.env); if (kept) err(kept + "\n");
-        for (const [k, v] of Object.entries(COST_PROFILES.lean!)) {
-          if (process.env[k] === undefined || process.env[k] === "") applyEnv(k, v);
-        }
-        continue;
-      }
       if (boolEnv) {
         applyEnv(boolEnv[0], boolEnv[1]);
         continue;
@@ -341,33 +364,11 @@ export function parseStartArgs(
     }
     applyEnv("GH_HOST", clean);
   }
-  const sessionMode = argVal(args, "--session"); if (sessionMode !== undefined) applyEnv("LOKI_SESSION", sessionMode); // BARE-SESSION: validated in one place, engine10/supervisor.ts
   // ROLE-MODELS: --plan-model, --dev-model, --test-model, --review-model, --advisor-model, --helper-model, --escalate-model and --models.
   const roleEnv: Record<string, string> = {};
   for (const [flag, key] of ROLE_FLAGS) { const v = argVal(args, flag); if (v !== undefined) roleEnv[key] = v; }
   try { roleSettings({ ...process.env, ...roleEnv }); } catch (e) { err(`start: ${(e as Error).message}\n`); return 2; }
   for (const [k, v] of Object.entries(roleEnv)) applyEnv(k, v);
-
-  // TEN-COST-01: opt-in cost profile; fills only unset levers, records them, names them on one line.
-  // TEN-COST-27: loki.yaml cost.profile is the team default; --cost and LOKI_COST_PROFILE win. An invalid yaml value warns and falls back.
-  let costRaw = args.find((a) => a.startsWith("--cost="))?.slice("--cost=".length) ?? argVal(args, "--cost") ?? process.env["LOKI_COST_PROFILE"];
-  if (costRaw === undefined) {
-    for (const t of lokiYamlTexts(process.cwd())) {
-      const v = yamlKey(t, "cost", "profile");
-      if (v === null) continue;
-      if (Object.hasOwn(COST_PROFILES, v.trim().toLowerCase())) costRaw = v;
-      else err(`start: ignoring loki.yaml cost.profile '${v}' (expected lean or off)\n`);
-      break;
-    }
-  }
-  try {
-    const kept = (costRaw ?? "").trim().toLowerCase() === "lean" && !args.includes("--haiku") ? routerKeptNote("--cost lean", process.env) : ""; if (kept) err(kept + "\n");
-    const note = applyCostProfile(costRaw, process.env, applyEnv, process.env["LOKI_DIR"] ?? ".loki");
-    if (note) out(note + "\n");
-  } catch (e) {
-    err(`start: ${(e as Error).message}\n`);
-    return 2;
-  }
 
   // TEN-COST-36: a present numeric flag with a missing, non-numeric, zero or negative value is an error, not a silent default.
   for (const f of ["--budget-limit", "--budget"]) {
@@ -699,6 +700,9 @@ export function prStartArgs(args: readonly string[], parsePrRef: (s: string) => 
 }
 
 export async function runStart(args: readonly string[]): Promise<number> {
+  const gone = removedSettingLines(args, process.env);
+  for (const l of gone) process.stderr.write(`${l}\n`);
+  if (gone.some((l) => !l.includes(" and is ignored."))) return 2; // a removed flag: nothing starts
   { // A github.com PR URL anywhere in the args is sealed by the existing verify-pr path (mirrors _route_pr_mode in autonomy/route.sh): no plan, no implement, nothing pushed.
     const { parsePrRef, runVerifyPr } = await import("./verify_pr.ts");
     const pr = prStartArgs(args, parsePrRef);

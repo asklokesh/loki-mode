@@ -1,6 +1,7 @@
-// The door to a running app: Open your app, Put it in staging, Put it live, Take back staging or live, from the server's repo.door (GET /v1/ship/history). New file: Deploys, a finished
+// The door to a running app: Open your app, Put it in staging, Put it live, Take back staging or live, from the server's repo.door (GET /v1/ship/history). New file: Live, a finished
 // run's page and a finished goal all show the same door, and Goals.tsx held a private copy. A put button first shows the plan (GET /v1/ship/plan) with how its
 // provider was tried; the yes sends that plan's digest, and a plan that changed meanwhile is shown again. Buttons exist only for what the server listed.
+import { href } from "../lib/router";
 import { useEffect, useState } from "react";
 import { doAction, getShipHistory, HttpError, type AppDoor as DoorOf, type NeedAction, type PlanView, type ShipPlanAnswer } from "../api";
 import { useAct } from "../lib/data";
@@ -182,7 +183,7 @@ export function AppDoors({ repo, doors, notThis = false, onDone = () => undefine
 
 /** The buttons of each door a page may draw: none for a change that was taken back, and no take back for one that is not merged. */
 export const doorsShown = (doors: readonly DoorOf[], openOnly: boolean, noBack: boolean): DoorOf[] => doors.map((d) => ({ ...d, actions: openOnly ? [] : noBack ? d.actions.filter((a) => a.id !== "take_back") : d.actions }));
-/** The doors of one repository, read from the ship record: for a page that has a repository and no list of deploys (a finished run, a finished goal). Nothing is drawn while it loads; a Hub that cannot say shows one sentence and the way to Deploys. */
+/** The doors of one repository, read from the ship record: for a page that has a repository and no list of deploys (a finished run, a finished goal). Nothing is drawn while it loads; a Hub that cannot say shows one sentence and the way to Live. */
 export function RepoDoor({ repo, quiet = false, notThis = false, openOnly = false, noBack = false }: { repo: string; /** a page that is not about the app says nothing when there is no door */ quiet?: boolean; notThis?: boolean; /** the change of this page is not merged: there is nothing of it to take back */ noBack?: boolean; /** the change of this page was taken back: the app can be opened, and no build is moved from here */ openOnly?: boolean }) {
   const [found, setFound] = useState<{ repo: string; doors: DoorOf[] } | null | undefined>(undefined), [n, setN] = useState(0);
   useEffect(() => {
@@ -195,7 +196,7 @@ export function RepoDoor({ repo, quiet = false, notThis = false, openOnly = fals
     return () => { live = false; };
   }, [repo, n]);
   if (found === undefined) return null;
-  if (!found || found.doors.length === 0) return quiet ? null : <section className="lk-sect"><p className="lk-f2">No running address was recorded.</p><div className="lk-line"><Button href="#deploys">Open Deploys</Button></div></section>;
+  if (!found || found.doors.length === 0) return quiet ? null : <section className="lk-sect"><p className="lk-f2">No running address was recorded.</p><div className="lk-line"><Button href={href.hub("deploys")}>Open Live</Button></div></section>;
   const doors = doorsShown(found.doors, openOnly, noBack);
   return <AppDoors repo={found.repo} doors={doors} notThis={notThis} onDone={() => setN((x) => x + 1)} />;
 }

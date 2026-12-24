@@ -452,7 +452,7 @@ export function portHolder(port: number): string | null {
 }
 
 export type HubPlan = { kind: "use"; url: string; pid: number | null } | { kind: "bind"; port: number } | { kind: "blocked"; reason: string };
-export interface ClaimOpts extends StaleOpts { current?: string; /** the wait for a retired Hub to let its port go (default LOKI_CONTROL_REPLACE_WAIT_MS or 10 s) */ replaceWaitMs?: number; log?: (line: string) => void; /** names the holder of a port (tests) */ holder?: (port: number) => string | null; /** is the port free (tests) */ free?: (port: number) => Promise<boolean> }
+export interface ClaimOpts extends StaleOpts { current?: string; /** the wait for a retired Hub to let its port go (default 10 s) */ replaceWaitMs?: number; log?: (line: string) => void; /** names the holder of a port (tests) */ holder?: (port: number) => string | null; /** is the port free (tests) */ free?: (port: number) => Promise<boolean> }
 
 /** One Hub per database on one fixed port. What a start without an explicit port does (`loki control serve`, and the serve `loki start`,
  *  `loki dashboard` and the o key start): look at the default port, this HOME's record and the ports this HOME's serve.log names (GET /health
@@ -483,7 +483,7 @@ export async function claimHubPort(env: NodeJS.ProcessEnv, db: string, o: ClaimO
   }));
   seen.sort((a, b) => (a.port === port ? -1 : b.port === port ? 1 : 0));
   const kill = (s: HubSeen): string => `kill ${s.supervised ? s.h.keeper_pid : s.h.pid}`;
-  const waitMs = o.replaceWaitMs ?? (intEnv(env.LOKI_CONTROL_REPLACE_WAIT_MS, 10_000) || 10_000);
+  const waitMs = o.replaceWaitMs ?? 10_000;
   let stuck: HubSeen | null = null;
   for (const s of seen) {
     if (!s.ours || !s.stale) continue;
@@ -1023,7 +1023,7 @@ export async function keepControlPlane(env: NodeJS.ProcessEnv, o: KeepOpts): Pro
   } catch (e) { return { action: "failed", reason: (e as Error).message.split("\n")[0]!.slice(0, 200) }; }
 }
 
-/** #743: called (fire and forget) by every `loki start`: one "start" call, then a "tick" every 60 s (LOKI_CONTROL_KEEP_MS) on an unref'd timer,
+/** #743: called (fire and forget) by every `loki start`: one "start" call, then a "tick" every 60 s on an unref'd timer,
  *  one call at a time. It can never delay, fail or outlive the run. A failed first start prints one line, never fatal. Returns the stop. */
 export function startKeeping(env: NodeJS.ProcessEnv, repoDir: string, o: Partial<KeepOpts> & { write?: (s: string) => void } = {}): () => void {
   if ((env.LOKI_CONTROL ?? process.env.LOKI_CONTROL) === "0") return () => {};
@@ -1039,7 +1039,7 @@ export function startKeeping(env: NodeJS.ProcessEnv, repoDir: string, o: Partial
     } catch { /* never reaches the run */ } finally { busy = false; }
   };
   void run("start");
-  const t = setInterval(() => { void run("tick"); }, intEnv(env.LOKI_CONTROL_KEEP_MS, 60_000) || 60_000);
+  const t = setInterval(() => { void run("tick"); }, 60_000);
   (t as { unref?: () => void }).unref?.();
   return () => { done = true; clearInterval(t); };
 }

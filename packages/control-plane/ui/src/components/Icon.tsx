@@ -1,9 +1,11 @@
 // Icons: one inline sprite, nothing fetched. Every icon is 16 px, stroke 1.5, currentColor, round caps (20 px only in the phone bottom bar, by its rule).
-// <Icon id tone? spin? className? />: id is an IconId; tone is "f2" | "f3" | "ok" | "warn" | "bad" | "ac" (the colour of the mark, never a state by itself); spin turns the running arc.
+// <Icon id tone? spin? className? />: id is an IconId; tone "f2", "f3" or "ac" is its colour; a state has none, so "ok", "warn" and "bad" draw in ink; spin turns the running arc.
 // <Sprite /> is drawn once by the frame. An icon never stands alone without words or an aria-label on its button (rule 6).
 // The first group are the shapes of the new look. The second group keeps the names pages used before: each draws a new shape, so no page changes with them.
+import { Dots } from "./Mark";
+
 export type IconId =
-  | "inbox" | "work" | "repo" | "get" | "ship" | "chart" | "gear" | "search" | "plus" | "down" | "right" | "back" | "more" | "copy" | "filter" | "cols" | "panel" | "fold" | "ext"
+  | "home" | "inbox" | "work" | "repo" | "get" | "ship" | "chart" | "gear" | "search" | "plus" | "down" | "right" | "back" | "more" | "copy" | "filter" | "cols" | "panel" | "fold" | "ext"
   | "up" | "dn" | "x" | "check" | "lock" | "alert" | "ask" | "clock" | "stop" | "pr" | "user" | "play" | "sun" | "file" | "key" | "save" | "move"
   | "queued" | "running" | "needs" | "ready" | "merged" | "closed" | "half" | "dash" | "coin" | "grip" | "pause" | "moon" | "org" | "menu" | "list" | "server" | "book" | "plug"
   | "run" | "done" | "all" | "why" | "change" | "arrow";
@@ -14,6 +16,7 @@ const OLD: Partial<Record<IconId, IconId>> = { run: "clock", done: "check", all:
 export function Sprite() {
   return (
     <svg width="0" height="0" className="lk-sr" aria-hidden="true">
+      <symbol id="i-home" viewBox="0 0 16 16"><path d="M2.5 7 8 2.5 13.5 7v6.5h-4v-4h-3v4h-4z"/></symbol>
       <symbol id="i-inbox" viewBox="0 0 16 16"><path d="M2 9h3.2l1 2h3.6l1-2H14M2 9l2-5.5h8L14 9v3.5H2z"/></symbol>
       <symbol id="i-work" viewBox="0 0 16 16"><path d="M6 4h8M6 8h8M6 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/></symbol>
       <symbol id="i-repo" viewBox="0 0 16 16"><path d="M3.5 12.5v-9a1.5 1.5 0 0 1 1.5-1.5h7.5v9H5a1.5 1.5 0 0 0 0 3h7.5v-3"/></symbol>
@@ -41,7 +44,7 @@ export function Sprite() {
       <symbol id="i-alert" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.3v.01"/></symbol>
       <symbol id="i-ask" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M6.3 6.4A1.75 1.75 0 1 1 8 8.3v.5M8 11v.01"/></symbol>
       <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M8 4.8V8l2.2 1.4"/></symbol>
-      <symbol id="i-stop" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="m6 6 4 4M10 6l-4 4"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 16 16"><path d="M4 4h8v8H4z" fill="currentColor"/></symbol>
       <symbol id="i-pr" viewBox="0 0 16 16"><circle cx="4" cy="3.8" r="1.5"/><circle cx="4" cy="12.2" r="1.5"/><circle cx="12" cy="12.2" r="1.5"/><path d="M4 5.3v5.4M12 10.7V6a2 2 0 0 0-2-2H8M9.5 2.3 7.8 4l1.7 1.7"/></symbol>
       <symbol id="i-user" viewBox="0 0 16 16"><circle cx="8" cy="5.3" r="2.6"/><path d="M3 13.5a5 5 0 0 1 10 0"/></symbol>
       <symbol id="i-play" viewBox="0 0 16 16"><path d="M5 3.2v9.6L12.5 8z"/></symbol>
@@ -73,11 +76,9 @@ export function Sprite() {
 }
 
 export function Icon({ id, tone, spin, className }: { id: IconId; tone?: Tone; spin?: boolean; className?: string }) {
-  const cls = ["lk-i", tone ? `lk-${tone}` : "", spin ? "lk-spin" : "", className ?? ""].filter(Boolean).join(" ");
+  const cls = ["lk-i", tone && /^(f2|f3|ac)$/.test(tone) ? `lk-${tone}` : "", spin ? "lk-spin" : "", className ?? ""].filter(Boolean).join(" ");
   return <svg className={cls} aria-hidden="true"><use href={`#i-${OLD[id] ?? id}`} /></svg>;
 }
 
-/** The Loki mark: an indigo square with an L, 24 px. Used in the side bar. */
-export function Logo() {
-  return <svg className="lk-logo" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" className="lk-lg" /><path d="M8 6v10.5h8.5" className="lk-ll" /></svg>;
-}
+/** The logo: Autonomi's six dots (Mark.tsx). The name stands beside it. */
+export const Logo = () => <Dots size={24} />;

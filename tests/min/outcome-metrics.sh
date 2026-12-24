@@ -386,17 +386,15 @@ qa="$(cd "$ROOT/loki-ts" && bun -e "$QAJS" "$QA/.loki/runs" 2>&1)"
 (cd "$QA" && LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js" bash "$ROOT/bin/loki" stats --outcomes) >"$T/qa-cli.txt" 2>&1
 grep -q 'Quote accuracy  *5 of 6 in range, median error 34%' "$T/qa-cli.txt" && ok "loki stats --outcomes prints the Quote accuracy row" || bad "stats --outcomes text row: $(grep -i quote "$T/qa-cli.txt" | head -2)"
 
-# 11.182.0 run-says (#686). (b) outcomeFor writes a not_proven row for NOT PROVEN and none for SPEC_CONFLICT. (c) not_proven rows leave the
-# router unchanged (isCodeLoss, routeScore, haikuFloorExecutor). (d) A piped LiveLine prints a line per turn, proof run, acceptance
+# 11.182.0 run-says (#686). (b) outcomeFor writes a not_proven row for NOT PROVEN and none for SPEC_CONFLICT. (d) A piped LiveLine prints a line per turn, proof run, acceptance
 # round and review, and repeats the status every 60 s; a terminal gets none of it. The LiveLine cell lives here, not in
 # engine10-e2e-stub.sh, because that file is owned by another lane this round.
-# Planted defects: (b) outcomeFor returns null for NOT PROVEN; (c) haikuFloorExecutor
-# stops skipping not_proven rows; (d) LiveLine.tick never repeats, and separately pipedEvent also runs on a terminal.
+# Planted defects: (b) outcomeFor returns null for NOT PROVEN;
+# (d) LiveLine.tick never repeats, and separately pipedEvent also runs on a terminal.
 RSJS="$T/run-says.ts"
 cat > "$RSJS" <<'TS'
 const SRC = process.argv[2]!, cache = process.argv[3]!;
 const cp = await import(`${SRC}/runner/router/cost_preview.ts`);
-const hi = await import(`${SRC}/runner/router/history.ts`);
 const { LiveLine } = await import(`${SRC}/e10ext/liveline.ts`);
 const out: Record<string, unknown> = {};
 const shape = "ts-lib", W = cp.WALL_KIND;
@@ -405,15 +403,6 @@ const partial = cp.outcomeFor(shape, "claude-sonnet-4", "NOT_PROVEN", 5.42, 1972
 out.partial = partial === null ? null : { verdict: partial.verdict, owner: partial.owner, escalated: partial.escalated, usd: partial.usd, wallS: partial.wallS, wallKind: partial.wallKind };
 out.spec_conflict = cp.outcomeFor(shape, "sonnet", "SPEC_CONFLICT", 1, 10);
 out.already = cp.outcomeFor(shape, "sonnet", "ALREADY_SATISFIED", 1, 10);
-const base = [row("pass", 0.1, "haiku"), row("fail", 0.1, "haiku", "code"), row("pass", 0.1, "haiku"), row("pass", 0.2, "sonnet"), row("pass", 0.2, "sonnet"), row("fail", 0.2, "sonnet", "code")];
-const withNp = [...base, row("not_proven", 3, "haiku"), row("not_proven", 3, "sonnet"), row("not_proven", 3, "haiku", "code")];
-out.router_same = [hi.routeScore(base, shape, "haiku"), hi.routeScore(base, shape, "sonnet")].map((x) => JSON.stringify(x)).join("|") === [hi.routeScore(withNp, shape, "haiku"), hi.routeScore(withNp, shape, "sonnet")].map((x) => JSON.stringify(x)).join("|");
-out.loss_same = base.every((r, i) => hi.isCodeLoss(r) === hi.isCodeLoss(r)) && withNp.slice(base.length).every((r) => hi.isCodeLoss(r) === false);
-// Three haiku rows (one code loss) then a not_proven haiku row: the floor window must still see the first three, so the answer matches the history without it.
-const floorRows = [row("fail", 0.1, "haiku", "code"), row("fail", 0.1, "haiku", "code"), row("pass", 0.1, "haiku")];
-for (const r of floorRows) hi.appendRunOutcome("k-floor-a", r, cache);
-for (const r of [...floorRows, row("not_proven", 5, "haiku"), row("not_proven", 5, "haiku")]) hi.appendRunOutcome("k-floor-b", r, cache);
-out.floor = [hi.haikuFloorExecutor("k-floor-a", shape, cache), hi.haikuFloorExecutor("k-floor-b", shape, cache)].join(",");
 const ev = (type: string, stage: string | null, data: Record<string, unknown> = {}) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: "r1", type, stage, data });
 const drive = (tty: boolean) => {
   let buf = "", t = 0; const ll = new LiveLine({ tty, write: (s: string) => { buf += s; }, now: () => t, columns: 200, graceS: 0, env: {} });
@@ -435,7 +424,6 @@ TS
 rs="$(cd "$ROOT/loki-ts" && bun "$RSJS" "$ROOT/loki-ts/src" "$T/rs-cache" 2>&1)"
 rsj() { printf '%s' "$rs" | jq -r "$1" 2>/dev/null; }
 [ "$(rsj '.partial|[.verdict,.owner,.escalated,.usd,.wallS,.wallKind]|@json')" = '["not_proven",null,false,5.42,1972,"total-v1"]' ] && [ "$(rsj .spec_conflict)" = "null" ] && [ "$(rsj .already)" = "null" ] && ok "outcomeFor: NOT_PROVEN is a not_proven row; SPEC_CONFLICT and ALREADY_SATISFIED write none" || bad "outcomeFor: $rs"
-[ "$(rsj .router_same)" = "true" ] && [ "$(rsj .loss_same)" = "true" ] && [ "$(rsj .floor)" = "sonnet,sonnet" ] && ok "not_proven rows leave routeScore, isCodeLoss and haikuFloorExecutor unchanged" || bad "router with not_proven rows: $rs"
 [ "$(rsj '.pipe|length')" = "7" ] && [ "$(rsj '.pipe[0]')" = "[implement] implementing  0s  run 0s  spend not measured yet" ] && [ "$(rsj '.pipe[1]|startswith("[implement] turn 2 started  run 2s  spend not measured yet")')" = "true" ] && [ "$(rsj '.pipe[2]')" = "[implement] Loki ran the proof: 30 passed, 0 failed" ] && [ "$(rsj '.pipe[3]')" = "[implement] acceptance check, round 1: 6 of 8 lines met" ] && [ "$(rsj '.pipe[4]')" = "[implement] independent review: block, 12 findings" ] && [ "$(rsj '[.pipe[5],.pipe[6]]|map(startswith("[implement] implementing"))|all')" = "true" ] && ok "piped LiveLine: one stage line, a line per turn, proof, acceptance round and review, two repeats in 130 s of silence" || bad "piped LiveLine: $rs"
 [ "$(rsj '.tty_events|length')" = "0" ] && [ "$(rsj .tty_newline)" = "false" ] && ok "terminal LiveLine: the same events add no line" || bad "terminal LiveLine: $rs"
 

@@ -258,7 +258,7 @@ async function runStatusBadge(): Promise<number> {
 
 // loki status --probe: re-probe the newest deploy record's health_url now. Exit 0 when healthy
 // (2xx/3xx) or when there is nothing to probe; exit 1 on a 4xx/5xx, timeout or network error
-// that persists across one retry after 5 seconds (LOKI_STATUS_PROBE_RETRY_DELAY_MS overrides).
+// that persists across one retry after 5 seconds.
 // With json=true the only stdout is one JSON object {url, ok, status, attempts, reason}; exit codes are unchanged.
 async function runStatusProbe(json = false): Promise<number> {
   const say = (t: string): void => {
@@ -281,8 +281,7 @@ async function runStatusProbe(json = false): Promise<number> {
   }
   const ms = Number(process.env["LOKI_STATUS_PROBE_TIMEOUT_MS"]);
   const timeoutMs = Number.isFinite(ms) && ms > 0 ? ms : 10000;
-  const rd = Number(process.env["LOKI_STATUS_PROBE_RETRY_DELAY_MS"]);
-  const retryMs = Number.isFinite(rd) && rd >= 0 ? rd : 5000;
+  const retryMs = 5000;
   // One attempt: returns a failure reason, or null when healthy (prints the OK line).
   let lastStatus: number | null = null;
   const attempt = async (): Promise<string | null> => {

@@ -13,8 +13,6 @@ import { REDO_CHALLENGE } from "../../util/conflict_resume.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
 import { redactSecrets, sanitizeReason } from "../../util/redact.ts";
 import { findConfig, loadSchema, validate, type Json } from "../../workspace/config.ts";
-import { presetExecutor, routerEnabled } from "./flag.ts";
-import { repoHistoryFloor } from "./history.ts";
 
 type Env = Record<string, string | undefined>;
 export const CHECKER_ROLES = ["proof-session", "blind-writer", "line-mapping"] as const;
@@ -168,14 +166,6 @@ function listWithoutFile(env: Env, adapter: string, runModel: string, repoDir: s
     if (tierOf(m) >= 0) return ladder.filter((x) => tierOf(x) > tierOf(m));
     return m === PROVIDER_DEFAULT_MODEL ? ladder.slice(-1) : [];
   };
-  if (routerEnabled(env) && envOverride(env) === null) {
-    const start = presetExecutor(env);
-    const fixed = (env["LOKI_ROUTER_EXECUTOR"] ?? "").trim() !== "";
-    const lost = !fixed && tierOf(start.model) === 0 && repoDir !== null && repoHistoryFloor(repoDir) === "sonnet";
-    const first = lost ? "sonnet" : start.model;
-    const why = lost ? "measured: Haiku lost 2 of its last 3 runs in this repository, so Sonnet starts" : start.reason;
-    return { source: "default", basis: why, build: [first, ...(next ? then : upFrom(first))] };
-  }
   let explicit = false;
   try { explicit = chooseSessionModel(e).source === "explicit"; } catch { /* the start refuses a bad pin itself */ }
   if (explicit) return { source: "named", basis: "the model you named for this run", build: [runModel, ...then] };
@@ -338,17 +328,15 @@ export function escalateBuild(ctx: BuildCtx, stage: "implement" | "fix", reason:
   ctx.emit("route.escalated", stage, { unit: "run", trigger, ...moved });
   return moved;
 }
-/** One redo of the first build session on the next allowed model, when it ended without doing the work: stopped at its limit, a conflict, its own ask for a
- *  stronger model, or a claim that nothing is left while nothing changed. Only where the person asked to start on a cheaper model. */
+/** One redo of the first build session on the next allowed model, when it ended without doing the work: stopped at its limit, a conflict, or a claim that nothing is left while nothing changed. Only where the person asked to start on a cheaper model. */
 export async function redoOnNext(ctx: RunContext, first: SessionRunOptions, session: SessionResult, ids: string[], changedNothing: () => boolean): Promise<{ session: SessionResult; trigger: string | null }> {
   const m = session.markers;
   const claim = !session.killed && m.alreadyDone !== null && changedNothing();
   const found: [string, string] | null = session.killed ? ["limit_kill", "the session was stopped at its limit"]
-    : m.escalate ? ["escalate_marker", m.escalate]
     : m.specConflict ? ["spec_conflict", m.specConflict]
     : claim ? ["already_done_claim", `it said the work was done and changed nothing: ${m.alreadyDone}`]
     : null;
-  const cheaperFirst = routerEnabled() || policyInForce(ctx.provider, ctx.model).source === "file";
+  const cheaperFirst = policyInForce(ctx.provider, ctx.model).source === "file";
   const moved = found && cheaperFirst ? escalateBuild(ctx, "implement", found[1], "rule", found[0]) : null;
   if (!found || !moved) return { session, trigger: null };
   Object.assign(first, policyPin(moved.to, ctx.provider), { iterationId: `${first.iterationId}-esc` });

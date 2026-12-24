@@ -14,7 +14,7 @@
 // The dispatch table always returns an adapter; an unknown name throws.
 
 import { mkdirSync, existsSync, readFileSync, appendFileSync, writeFileSync, lstatSync, readdirSync } from "node:fs";
-import { dirname, join, isAbsolute, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { run as shellRun, shellQuote } from "../util/shell.ts";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -40,8 +40,8 @@ import {
   REVIEW_GUARD_DENYLIST,
 } from "../providers/claude_flags.ts";
 import { mcpConfigPath, toolDoorServers } from "../providers/mcp_config.ts";
-import { BARE_SYSTEM_PROMPT, LEAN_PREFIX } from "../features/lean_prefix.ts";
-import { adapterEventsOf, consumeSdkStream, createTurnMeter, meterOn, type StopRules, type StreamMsg } from "./sdk_stream_parser.ts";
+import { LEAN_PREFIX } from "../features/lean_prefix.ts";
+import { adapterEventsOf, consumeSdkStream, type StopRules, type StreamMsg } from "./sdk_stream_parser.ts";
 import { writeSessionId } from "./session_resume.ts";
 import { createTrimHook } from "./trim.ts";
 import { CHILD_TOOLS, childSessionCap, createChildCapHook, createConfigFenceHook, createHostGuardHook, HOST_GUARD_SCRIPT, hookTimeoutSeconds, hostGuardConfig, type HostGuardConfig } from "./host_guard.ts";
@@ -52,8 +52,7 @@ import { sessionBinaryVersion } from "../commands/doctor.ts";
 import { fenceEnabled, fencedDenyRules, harnessOutputs, stateDenyRules } from "../util/config_fence.ts";
 import { createStopChecksHook, parseStopChecks, STOP_HOOK_MARGIN_S } from "./stop_checks.ts";
 import { compactCardOn, createCompactCardHook, createPostCompactRecordHook, TASK_CARD_ENV } from "./compact_card.ts";
-import { advisorPair, probeAdvisor, routerAdvisorModel } from "./router/advisor_probe.ts";
-import { advisorOnlyEnabled, routerEnabled, sessionPlanEnabled } from "./router/flag.ts";
+import { advisorPair, probeAdvisor, routerAdvisorModel, advisorOnlyEnabled } from "./router/advisor_probe.ts";
 import type {
   AdapterCapabilities,
   AdapterTurn,
@@ -381,12 +380,6 @@ export function hostGuardSettingsJson(config?: HostGuardConfig): string {
 }
 
 // ---------------------------------------------------------------------------
-// ROUTER-1 R1-07 (docs/v11/ROUTER-1.md 4.4, 4.5). Under LOKI_ROUTER=1 a routed
-// session carries the Opus advisor and a 100K auto-compact window. In SDK 0.3.293
-// both are fields of `interface Settings` (sdk.d.ts), reached via Options.settings,
-// not top-level Options. Flag off (the default until R1-19) adds nothing, so the
-// options and argv stay byte-identical to the pre-router build.
-// ---------------------------------------------------------------------------
 // T036: the 100K window keeps Haiku requests under the 100K price cliff with headroom. 100000 is the settings minimum
 // (sdk.d.ts: "100000 to 1000000"); Claude Code 2.1.316 reads a smaller value as the minimum, so 90K is not settable. The
 // window is not the trigger: the CLI compacts at window - min(maxOutputTokens, 20000) - 13000, which is 67K for Haiku 5.5
@@ -400,7 +393,7 @@ const hasNoPriceCliff = (m: string): boolean => /sonnet|opus/i.test(m) && !/haik
 const FULL_COMPACT_WINDOW = 1000000;
 /** T036: the compact window a session carries. Every Haiku session gets 100K (router on or off, advisor or not). Any other model the catalog
  *  records at a 1M window gets 1M, so Claude Code's newer 400K default never shrinks a Sonnet, Opus or Fable session; a catalog model with a
- *  smaller window gets nothing. A routed session on a model the catalog does not know gets the 100K ceiling. One definition for both invokers and planRouterSession. */
+ *  smaller window gets nothing. A routed session on a model the catalog does not know gets the 100K ceiling. One definition for both invokers. */
 export function compactWindowSettings(model: string, routed = false, env: NodeJS.ProcessEnv = process.env): { autoCompactWindow: number } | undefined {
   if (/^(0|off|false|no)$/i.test((env["LOKI_E10_COMPACT_WINDOW"] ?? "").trim())) return undefined; // LOKI_E10_COMPACT_WINDOW=0: no window for any model (Haiku arm measurement knob); the model's own default applies
   if (isHaikuModel(model)) return { autoCompactWindow: ROUTER_AUTO_COMPACT_WINDOW };
@@ -424,25 +417,6 @@ export async function claudeCodeVersionForRoute(env: Record<string, string | und
 // Any haiku id ("haiku", "claude-haiku-5-5", ...) is a haiku executor.
 const isHaikuModel = (m: string): boolean => /haiku/i.test(m);
 
-// TASK MEMORY (LOKI_E10_TASK_MEMORY=1 opts in; default off: lever e10-task-memory's kill rule fired on two C1 Haiku tasks, two seeds). The 100K window above compacts every Haiku implement session (35 of 35 saved Haiku
-// transcripts, 254 compactions) and a summary keeps a median 1% of the brief's lines. Claude Code reads the auto-memory MEMORY.md again from disk after
-// each compaction (measured on the SDK route, Claude Code 2.1.318: the instructions attachment after compact_boundary carried text written after the
-// session started). engine10/stages/implement.ts writes a short read-only MEMORY.md (task title, acceptance lines, named sites) in the session's scratch
-// directory and names it in LOKI_E10_TASK_MEMORY_DIR; a Haiku implement session (and every resume of it) then carries autoMemoryDirectory on both routes.
-// Every other session is unchanged (no auto-memory setting or env from Loki). The memory directory is exempt from blockWritesOutsideWorkingDirectories (measured), so it is made read-only on disk instead.
-export const TASK_MEMORY_DIR_ENV = "LOKI_E10_TASK_MEMORY_DIR";
-export const taskMemoryOn = (env: Readonly<Record<string, string | undefined>> = process.env): boolean => /^(1|on|true|yes)$/i.test((env["LOKI_E10_TASK_MEMORY"] ?? "").trim());
-/** The auto-memory setting a session carries: only a Haiku implement session whose scratch holds Loki's task memory. One definition for both routes. */
-export function taskMemorySettings(model: string, env: Readonly<Record<string, string | undefined>> = process.env): { autoMemoryDirectory: string } | undefined {
-  const dir = env[TASK_MEMORY_DIR_ENV];
-  return dir && isAbsolute(dir) && env["LOKI_E10_STAGE"] === "implement" && isHaikuModel(model) && taskMemoryOn(env) ? { autoMemoryDirectory: dir } : undefined;
-}
-/** The auto-memory env of a session that carries Loki's task memory: an inherited off switch is cleared (measured on the CLI: =0 keeps the memory, =1 drops it).
- *  Every other session gets nothing from Loki. */
-export function autoMemoryEnv(env: Readonly<Record<string, string | undefined>>, memory: boolean): Record<string, string> {
-  return memory && env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] !== undefined ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" } : {};
-}
-
 // Cached per process and CLI path; only a successful read is cached so a transient failure is retried.
 const _installedVersionCache = new Map<string, string>();
 async function installedClaudeCodeVersion(cli: string): Promise<string> {
@@ -458,17 +432,12 @@ async function installedClaudeCodeVersion(cli: string): Promise<string> {
   }
 }
 
-const ROUTER_SONNET_ADVISOR_EFFORT = "medium";
-
 export interface RouterSessionPlan {
-  settings?: { advisorModel: string; autoCompactWindow?: number };
+  settings: { advisorModel: string };
   model: string;
-  advisorReason?: string;
-  // Docs: a Sonnet executor with an Opus advisor runs at medium effort. Set only when the advisor is attached.
-  effort?: string;
 }
 
-// Pure: both flags off -> null (caller adds nothing). Flag on -> advisor settings when the probe says available; the executor is never changed here.
+// Pure: null (the caller adds nothing) unless the advisor was asked for and the probe says it is available. The model is never changed here.
 export function planRouterSession(args: {
   model: string;
   runDir: string;
@@ -476,29 +445,14 @@ export function planRouterSession(args: {
   env?: Record<string, string | undefined>;
 }): RouterSessionPlan | null {
   const env = args.env ?? process.env;
-  const routed = routerEnabled(env);
-  if (!routed && !advisorOnlyEnabled(env)) return null;
-  if (routed && /opus/i.test(args.model)) return null; // an Opus executor (a plan, or a fix round that climbed to Opus) gets no Opus advisor
+  if (!advisorOnlyEnabled(env)) return null;
   const probe = probeAdvisor(env, "claude", args.claudeCodeVersion, args.runDir, advisorPair(env, args.model));
-  // Advisor alone (#246): the advisor and nothing else. No executor swap, no compact window, so the only variable is the advisor.
-  if (!routed) return probe.available ? { model: args.model, settings: { advisorModel: routerAdvisorModel(env) } } : null;
-  if (probe.available) {
-    return {
-      model: args.model,
-      ...(/sonnet/i.test(args.model) ? { effort: ROUTER_SONNET_ADVISOR_EFFORT } : {}),
-      settings: {
-        advisorModel: routerAdvisorModel(env),
-        ...compactWindowSettings(args.model, true),
-      },
-    };
-  }
-  if (env["LOKI_ADVISOR_SCOPE"] === "off") return null; // a stage the advisor is not scoped to (implement, Wall)
-  return { model: args.model, advisorReason: probe.reason }; // the model policy picked the executor: a missing advisor never replaces it
+  return probe.available ? { model: args.model, settings: { advisorModel: routerAdvisorModel(env) } } : null;
 }
 
 // One --settings JSON for the CLI route: the host guard hooks (when required) merged with the router's
-// advisor settings (when the router is on and the advisor is available) and the native sandbox block (LOKI_OS_SANDBOX).
-function cliSettingsJson(hostGuard: boolean, router: (Partial<NonNullable<RouterSessionPlan["settings"]>> & { autoMemoryDirectory?: string }) | undefined, fence?: WriteFence, sandbox?: SandboxSettings, guardConfig?: HostGuardConfig): string {
+// advisor settings (when the advisor is asked for and available) and the native sandbox block (LOKI_OS_SANDBOX).
+function cliSettingsJson(hostGuard: boolean, router: RouterSessionPlan["settings"] | { autoCompactWindow?: number } | undefined, fence?: WriteFence, sandbox?: SandboxSettings, guardConfig?: HostGuardConfig): string {
   if (!router && !fence && !sandbox) return hostGuardSettingsJson(guardConfig);
   const guard = hostGuard ? (JSON.parse(hostGuardSettingsJson(guardConfig)) as Record<string, unknown>) : {};
   return JSON.stringify({ ...guard, ...router, ...fence, ...(sandbox ? { sandbox } : {}) });
@@ -808,7 +762,7 @@ export async function claudeTurn(call: AdapterTurn): Promise<AdapterTurnResult> 
   const cli = resolveCli("LOKI_CLAUDE_CLI", "claude");
   const refused = (message: string): AdapterTurnResult => ({ exitCode: 1, output: `${message}\n` });
   const baseModel = claudeModelFor(call);
-  const routed = sessionPlanEnabled()
+  const routed = advisorOnlyEnabled()
     ? planRouterSession({
         model: baseModel,
         runDir: process.env["LOKI_DIR"] ?? resolve(call.cwd, ".loki"),
@@ -817,8 +771,7 @@ export async function claudeTurn(call: AdapterTurn): Promise<AdapterTurnResult> 
     : null;
   const model = routed && !process.env["LOKI_E10_ROLE_MODEL"] ? routed.model : baseModel; // ROLE-MODELS: a role pin keeps its model; the advisor settings still attach
   const window = compactWindowSettings(model); // T036: every Haiku session, routed or not
-  const memory = taskMemorySettings(model); // TASK MEMORY: a Haiku implement session only (the SDK route reads the same helper)
-  const sessionSettings = routed?.settings || window || memory ? { ...window, ...routed?.settings, ...memory } : undefined;
+  const sessionSettings = routed?.settings || window ? { ...window, ...routed?.settings } : undefined;
   const modelArgv = useProviderDefaultModel(call) ? [] : ["--model", model];
 
   // v7.5.19 Phase B: prime the claude --help cache once, then compose
@@ -910,7 +863,7 @@ export async function claudeTurn(call: AdapterTurn): Promise<AdapterTurnResult> 
   const _callTimeoutMs = providerCallTimeoutMs(process.env);
   const r = await shellRun(argv, {
     cwd: call.cwd,
-    env: { ...otelPassthroughEnv(process.env), ...cavemanEnv, ...modelRouteEnv(process.env), ...engine10CacheTtlEnv(process.env), ...autoMemoryEnv(process.env, memory !== undefined), ...hiddenEnvFileEnv(sandbox) },
+    env: { ...otelPassthroughEnv(process.env), ...cavemanEnv, ...modelRouteEnv(process.env), ...engine10CacheTtlEnv(process.env), ...hiddenEnvFileEnv(sandbox) },
     timeoutMs: _callTimeoutMs,
     ...(onStdin ? { input: prompt } : {}),
     ...(call.signal ? { signal: call.signal } : {}),
@@ -1007,7 +960,7 @@ export interface SdkLoopExtraOptions {
   fallbackModel?: string;
   tools?: string[];
   model?: string;
-  settings?: { advisorModel?: string; autoCompactWindow?: number; permissions?: WriteFence["permissions"]; autoMemoryDirectory?: string } & Record<string, unknown>;
+  settings?: { advisorModel?: string; autoCompactWindow?: number; permissions?: WriteFence["permissions"]} & Record<string, unknown>;
   authEnv?: Record<string, string>; // the user's auth and proxy env from ~/.claude/settings.json, for a session that does not load the user source
   sandbox?: SandboxSettings; // #291: Options.sandbox, from LOKI_OS_SANDBOX (osSandboxSettings)
   noAppend?: boolean;
@@ -1019,12 +972,6 @@ export interface SdkLoopExtraOptions {
 // The engine brief carries its own rules, so the legacy append (commits, CONTINUITY.md, design) does not apply;
 // user/local settings would pull the operator's CLAUDE.md, memory and plugins into every session.
 const ENGINE10_TOOLS = ["Bash", "Read", "Edit", "Write", "Glob", "Grep"];
-/** BARE-SESSION: the per-call marker of a bare implement session. engine10/session.ts childEnv sets it only for a bare call (bareSession) and deletes it for every
- *  other call; the supervisor never lets it be inherited. Like every LOKI_E10_* var it is stripped from the model's own shell (sdkTurn). */
-export const BARE_SESSION_ENV = "LOKI_E10_BARE_SESSION";
-/** The marker as the session child honors it: set, and the call is an implement session (LOKI_E10_STAGE is set on the child's env only). engine10StaticPrefix stays
- *  a pure function of the marker, because recordCost calls it on the worker's env, which holds no stage. */
-export const bareSessionCall = (env: Readonly<Record<string, string | undefined>> = process.env): boolean => env[BARE_SESSION_ENV] === "1" && env["LOKI_E10_STAGE"] === "implement";
 /** The engine10 inputs to the cached prefix that do not vary per call: tool list, system text and the dynamic-section switch.
  *  buildSdkLoopOptions applies exactly this, and session.ts hashes exactly this (prefixParts), so the cache-cause key cannot drift. */
 export function engine10StaticPrefix(env: Readonly<Record<string, string | undefined>>): { tools: string[]; systemPrompt?: string; excludeDynamic: boolean } {
@@ -1032,8 +979,6 @@ export function engine10StaticPrefix(env: Readonly<Record<string, string | undef
   // FULL SESSION (LOKI_E10_FULL_SESSION=1, set by engine10/session.ts for the implement session of an issue run): Claude Code as it ships: its own
   // system prompt and every tool it has (subagents, task list, background shells), not six tools under a replacement prompt. The session that does the
   // work is the product's intelligence; Loki adds the brief, the safety and the independent check around it, and no longer narrows it.
-  // BARE-SESSION: one tool and the fixed descriptive prompt (features/lean_prefix.ts BARE_SYSTEM_PROMPT). First, so it outranks the full session a bare call also carries.
-  if (env[BARE_SESSION_ENV] === "1") return { tools: ["Bash"], systemPrompt: BARE_SYSTEM_PROMPT, excludeDynamic: false };
   if (env["LOKI_E10_FULL_SESSION"] === "1") return { tools: [], excludeDynamic: env["LOKI_E10_STABLE_PREFIX"] !== "0" };
   const lean = env["LOKI_E10_PREFIX"] === "lean";
   return { tools: ENGINE10_TOOLS, ...(lean ? { systemPrompt: LEAN_PREFIX } : {}), excludeDynamic: !lean && env["LOKI_E10_STABLE_PREFIX"] !== "0" };
@@ -1147,7 +1092,7 @@ export function buildSdkLoopOptions(args: {
   claudeCodeVersion?: string;
 }): SdkLoopExtraOptions {
   const out: SdkLoopExtraOptions = {};
-  const router = sessionPlanEnabled()
+  const router = advisorOnlyEnabled()
     ? planRouterSession({
         model: args.model,
         runDir: args.runDir ?? process.env["LOKI_DIR"] ?? resolve(args.cwd, ".loki"),
@@ -1160,8 +1105,6 @@ export function buildSdkLoopOptions(args: {
   }
   const window = compactWindowSettings(out.model ?? args.model); // T036: every Haiku session, routed or not
   if (window) out.settings = { ...window, ...out.settings };
-  const memory = taskMemorySettings(out.model ?? args.model); // TASK MEMORY: the same helper as the CLI route
-  if (memory) out.settings = { ...out.settings, ...memory };
   const guardDir = hostGuardRequired(args.cwd) ? hostGuardConfig(args.cwd, process.env["LOKI_SCRATCH"])?.dir : undefined; // the same per-process config the SDK hook hands the guard
   const fence = implementWriteFence(undefined, guardDir, args.cwd);
   if (fence) out.settings = { ...out.settings, ...fence };
@@ -1169,7 +1112,7 @@ export function buildSdkLoopOptions(args: {
   if (sandbox) out.sandbox = sandbox;
   const engine10 = Boolean(process.env["LOKI_E10_STAGE"]);
   if (engine10) {
-    const sp = engine10StaticPrefix(process.env[BARE_SESSION_ENV] === "1" && !bareSessionCall(process.env) ? { ...process.env, [BARE_SESSION_ENV]: undefined } : process.env); // BARE-SESSION F5: the marker counts on an implement session only
+    const sp = engine10StaticPrefix(process.env);
     if (sp.tools.length) out.tools = sp.tools; // an empty list (full session) leaves the tool set at Claude Code's own default
     out.noAppend = true;
     out.strictMcpConfig = true; // no MCP servers at all, ambient .mcp.json included
@@ -1208,7 +1151,7 @@ export function buildSdkLoopOptions(args: {
 
   // effort tier (same mapping as buildAutoFlags).
   try {
-    out.effort = process.env["LOKI_E10_EFFORT"] || router?.effort || effortForTier(args.tier, args.complexity);
+    out.effort = process.env["LOKI_E10_EFFORT"] || effortForTier(args.tier, args.complexity);
   } catch {
     // omit
   }
@@ -1262,11 +1205,9 @@ async function* tapSdkEvents(q: AsyncIterable<StreamMsg>, see: (m: StreamMsg) =>
   }
 }
 
-/** The PostToolUse hook list of an SDK session, pure. Not bare: the trim entry when LOKI_E10_TRIM=1, exactly as before. Bare (bareSessionCall): no trim entry
- *  (Bash is the only way to read a file, so trimming its output would cut every file read; plan 12.0, critic F11), and the meter on Bash when it is on. */
-export function postToolUseHooks(o: { bare: boolean; trim: boolean; meter: { hook: (input?: unknown) => Promise<Record<string, unknown>> } | null }): Array<{ matcher?: string; hooks: Array<(input?: unknown) => Promise<unknown>> }> {
-  if (!o.bare) return o.trim ? [{ hooks: [createTrimHook()] }] : [];
-  return o.meter ? [{ matcher: "Bash", hooks: [o.meter.hook] }] : [];
+/** The PostToolUse hook list of an SDK session, pure: the trim entry when LOKI_E10_TRIM=1. */
+export function postToolUseHooks(o: { trim: boolean }): Array<{ matcher?: string; hooks: Array<(input?: unknown) => Promise<unknown>> }> {
+  return o.trim ? [{ hooks: [createTrimHook()] }] : [];
 }
 export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
   // Subcalls (council judge, etc.) NEVER run through query(): only the main
@@ -1313,7 +1254,6 @@ export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
       allowHaiku: process.env["LOKI_ALLOW_HAIKU"] === "true",
     });
     Object.assign(env, hiddenEnvFileEnv(extra.sandbox));
-    if (extra.settings?.autoMemoryDirectory) delete env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]; // TASK MEMORY: a session with Loki's task memory drops an inherited off switch; every other session's env is unchanged
     for (const [k, v] of Object.entries(extra.authEnv ?? {})) if (env[k] === undefined) env[k] = v; // user-settings auth and proxy env, never over a value the process has
 
     // The Agent SDK query() prompt is a plain string; the Agent SDK/CLI applies prompt caching to the system prompt and history itself.
@@ -1325,7 +1265,7 @@ export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
     const sdkGuardConfig = hostGuardRequired(call.cwd) ? hostGuardConfig(call.cwd, process.env["LOKI_SCRATCH"]) ?? undefined : undefined; // GUARD-CONFIG: written before the session starts
     if (hostGuardRequired(call.cwd) && !sdkGuardConfig) throw new Error("host command guard could not write its configuration file");
     const stopSpec = process.env["LOKI_E10_STAGE"] ? parseStopChecks(process.env["LOKI_E10_STOP_CHECKS"]) : null; // read here, before the LOKI_E10_* strip applies to the child's env
-    const bareCall = bareSessionCall(process.env), meter = bareCall && meterOn(process.env) ? createTurnMeter(Date.now()) : null, postHooks = postToolUseHooks({ bare: bareCall, trim: process.env["LOKI_E10_TRIM"] === "1", meter }); // BARE-SESSION: read before the strip, as stopSpec
+    const postHooks = postToolUseHooks({ trim: process.env["LOKI_E10_TRIM"] === "1" }); // read before the strip, as stopSpec
     // L034: LOKI_SDK_NODE_MODULES (test seam, also read by doctor's sdkBinaryPresent) names the node_modules whose platform binary
     // the SDK runs, so preflight, doctor and this invoker agree on one binary. Unset (production): one installed beside Loki, else the fetched copy (agent_fetch.ts).
     const sdkExe = await (await import("./agent_fetch.ts")).agentBinary(process.env); // #901: the seam's binary, one installed beside Loki, else the copy fetched once on first use
@@ -1373,7 +1313,7 @@ export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
                       ],
                     }
                   : {}),
-                ...(postHooks.length ? { PostToolUse: postHooks } : {}), // postToolUseHooks: the trim entry as before, or a bare session's meter
+                ...(postHooks.length ? { PostToolUse: postHooks } : {}),
               },
             }
           : {}),
@@ -1416,7 +1356,6 @@ export async function sdkTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
       requestedModel: defaultModel ? PROVIDER_DEFAULT_MODEL : (extra.model ?? model), // P12-23: the exact value resolved for this call, never an inherited env var
       write: (s) => process.stdout.write(s),
       ...(stageStopRules() ? { stop: stageStopRules() } : {}),
-      ...(meter ? { onTurn: meter.onTurn } : {}), // BARE-SESSION meter
       ...(process.env["LOKI_E10_STAGE"] ? { onSessionId: (id: string) => writeSessionId(call.cwd, process.env["LOKI_ITERATION"] ?? "0", { sessionId: id }) } : {}),
     });
     captured = structured !== undefined ? JSON.stringify(structured) : res.capturedText;

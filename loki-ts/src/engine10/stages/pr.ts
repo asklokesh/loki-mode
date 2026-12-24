@@ -304,11 +304,11 @@ export function prTitle(verdict: Verdict, runDir: string, task: string, failing:
   return `${head}${cut}${ref}`;
 }
 /** The label a person can act on without reading the code, and its GitHub label name and color. */
-export const LOKI_LABELS = { safe: { name: "loki: safe to merge", color: "0E8A16", description: "Loki checked every acceptance line of the issue by running the change" }, needs: { name: "loki: needs you", color: "D93F0B", description: "Loki could not prove every acceptance line; the pull request says which" }, ready: { name: "loki: tested", color: "FBCA04", description: "Every acceptance line is met; a few items need a person to check them; the pull request lists them" } } as const;
+export const PR_LABELS = { safe: { name: "loki: safe to merge", color: "0E8A16", description: "Loki checked every acceptance line of the issue by running the change" }, needs: { name: "loki: needs you", color: "D93F0B", description: "Loki could not prove every acceptance line; the pull request says which" }, ready: { name: "loki: tested", color: "FBCA04", description: "Every acceptance line is met; a few items need a person to check them; the pull request lists them" } } as const;
 /** The name the "loki: tested" label had before 12.1: taken off wherever a result puts the current one. */
 const OLD_LABEL = "loki: ready for review";
 /** The GitHub label of a result, from the one label table (hold_labels.ts LABELS): only a VERIFIED result is ever green. */
-export const lokiLabelFor = (label: string): (typeof LOKI_LABELS)["safe" | "needs" | "ready"] => LOKI_LABELS[labelOf(label).github];
+export const lokiLabelFor = (label: string): (typeof PR_LABELS)["safe" | "needs" | "ready"] => PR_LABELS[labelOf(label).github];
 /** What a blocked run asks, under its result: the question, its choices, every way to answer it, what is done and what is open. "" for every other run. */
 export interface RunState { verdict: Verdict; runId: string; question: string | null; done: string[]; open: string[]; card?: QuestionCard | null; // #746 card: the plain question
   held?: { kind: "question" | "not_here"; spentUsd: number | null; where: string | null } | null } // RELEASE A: the run stopped at the understand step, before any session changed code
@@ -377,7 +377,7 @@ export function driftSection(receipt: Record<string, unknown> | null): string {
  *  that cannot be read are left alone. Best effort: a miss is returned as a note, never a failed stage. */
 export function applyLokiLabel(a: { label: string; url: string; runDir: string; env: NodeJS.ProcessEnv; timeoutMs: number }): string | null {
   const m = pageRe("pull", false).exec(a.url); if (!m) return null; // GitHub pull requests only
-  const repo = m[1]!, want = lokiLabelFor(a.label), others: string[] = [...Object.values(LOKI_LABELS).filter((l) => l !== want).map((l) => l.name), OLD_LABEL];
+  const repo = m[1]!, want = lokiLabelFor(a.label), others: string[] = [...Object.values(PR_LABELS).filter((l) => l !== want).map((l) => l.name), OLD_LABEL];
   const gh = (args: string[]): string | null => { try { const r = spawnSync("gh", args, { env: a.env, encoding: "utf8", timeout: a.timeoutMs, killSignal: "SIGKILL" }); return r.status === 0 ? r.stdout ?? "" : null; } catch { return null; } };
   const put = (kind: "pr" | "issue", n: string): boolean => {
     const have = gh(["api", `repos/${repo}/issues/${n}/labels`, "--jq", ".[].name"])?.split("\n"); if (!have) return false;

@@ -139,6 +139,9 @@ try {
   if (needsOfNotes("o/r", []).length) throw new Error("a card with no note");
   const taken = (can_repair: boolean) => needsOfDelivery("o/r", { changes: [], batches: [], failing: [], can: [], taken_back: [{ change: "7", say: "", at: null, pr_url: null, revert_url: null, answered: false, can_repair }] }, null)[0]!.actions.some((a: { id: string }) => a.id === "repair");
   if (!taken(true) || taken(false)) throw new Error("Start a repair does not follow can_repair");
+  const { NOT_ALL_BACK } = await import(join(server, "../../../../loki-ts/src/ship/deliver.ts"));
+  const refused = needsOfDelivery("o/r", { changes: [], batches: [], failing: [], can: [], taken_back: [{ change: "7", say: `${NOT_ALL_BACK} the target refused.`, at: null, pr_url: null, revert_url: null, answered: false, can_repair: false }] }, null)[0]!;
+  if (!refused.title.startsWith("Not taken back: ")) throw new Error(`a refused take-back reads: ${refused.title}`);
   close();
   console.log(`PASS ${NOTE_LEG}`);
 } catch (e) {

@@ -1,9 +1,10 @@
-// D62-VIS: visual evidence for PRs, on by default (LOKI_VISUAL_EVIDENCE=0 turns it off). Screenshots of changed pages (Playwright CLI already installed in the repo, never downloaded)
+// D62-VIS: visual evidence for PRs, on by default (LOKI_VISUAL_EVIDENCE=0 turns it off). Screenshots of changed pages (Loki's own browser road, util/own_browser.ts)
 // or an HTTP transcript for API repos. Capture never throws and never fails a run: a skip is recorded.
 // Each screenshot's sha256 goes into receipt.evidence_screens; `loki verify` rechecks it when present.
 // R2: with @playwright/test installed, each screenshotted page also gets a short video beside its screenshot (LOKI_VISUAL_VIDEO=0 opts out; the trace stays).
 import { spawn } from "node:child_process";
 import { isMultiRoot, loadProjectApi } from "../project_model/resolve.ts";
+import { findBrowser, NO_BROWSER, shot as takeShot } from "../util/own_browser.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -141,7 +142,7 @@ async function recordE2eMedia(dirs: string[], runDir: string, relDir: string, ba
 export interface CaptureOpts { budgetMs?: number; maxRoutes?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; onServer?: (pgid: number) => void } // onServer: the dev server's own process group, so a supervisor can reap it on a hard kill
 const DEFAULT_BUDGET_MS = 25_000; // well under the 60s seal stage limit
 const MAX_ROUTES = 5;
-/** Async screenshot with a hard timeout and kill; resolves true on exit 0. Honors the abort signal. */
+/** Async run of the repository's own tool (the video) with a hard timeout and kill; resolves true on exit 0. Honors the abort signal. */
 function shoot(pw: string, args: string[], cwd: string, ms: number, signal?: AbortSignal): Promise<boolean> {
   return new Promise((res) => {
     if (ms <= 0 || signal?.aborted) return res(false);
@@ -200,11 +201,11 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
       if (!script) return skip("no dev, preview or start script");
     }
     const pages = changed.filter(isPageFile);
-    const explicitOn = (opts.env ?? process.env)["LOKI_VISUAL_EVIDENCE"] === "1"; // the API transcript needs an explicit =1; the default only acts on changed pages with Playwright
+    const explicitOn = (opts.env ?? process.env)["LOKI_VISUAL_EVIDENCE"] === "1"; // the API transcript needs an explicit =1; the default only acts on changed pages
     const apiPaths = pages.length === 0 && explicitOn ? openapiPaths(repoDir) : [];
     if (pages.length === 0 && apiPaths.length === 0) return skip(explicitOn ? "no changed page files and no openapi routes" : "no changed page files (set LOKI_VISUAL_EVIDENCE=1 for the API transcript)");
-    const pw = pages.length > 0 ? (playwrightBin(appDir) ?? playwrightBin(repoDir)) : null;
-    if (pages.length > 0 && !pw) return skip("playwright not resolvable in the repo");
+    const browser = pages.length > 0 ? findBrowser(opts.env ?? process.env).browser : null;
+    if (pages.length > 0 && !browser) return skip(NO_BROWSER);
     const budget = opts.budgetMs ?? DEFAULT_BUDGET_MS, end = Date.now() + budget, left = (): number => end - Date.now();
     const aborted = (): boolean => signal?.aborted === true;
     const port = await freePort(), base = `http://127.0.0.1:${port}`;
@@ -219,15 +220,15 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
     if (pages.length > 0) {
       const rel0 = join("evidence", randomBytes(6).toString("hex"));
       mkdirSync(join(runDir, rel0)); // non-recursive: refuses an existing path
-      const rels: string[] = [], shot: string[] = [];
+      const rels: string[] = [], shotRoutes: string[] = [];
       for (const route of [...new Set(pages.map(routeFor))].slice(0, opts.maxRoutes ?? MAX_ROUTES)) {
         if (aborted() || left() <= 0) break;
         const rel = join(rel0, `${screenName(route)}.png`);
-        const ok = await shoot(pw!, ["screenshot", `${base}${route}`, join(runDir, rel)], appDir, left(), signal);
-        if (ok && !aborted() && !isSymlink(join(runDir, rel)) && existsSync(join(runDir, rel))) { rels.push(rel); shot.push(route); }
+        const ok = await takeShot(browser!, `${base}${route}`, join(runDir, rel), left(), signal);
+        if (ok && !aborted() && !isSymlink(join(runDir, rel)) && existsSync(join(runDir, rel))) { rels.push(rel); shotRoutes.push(route); }
       }
       if (aborted()) return skip("aborted");
-      const media = rels.length > 0 && left() > 0 ? await recordE2eMedia([appDir, repoDir], runDir, rel0, base, shot, left(), signal, visualVideoEnabled(opts.env)) : { rels: [] as string[], skipped: null }; // R2: only the pages that were screenshotted get a video
+      const media = rels.length > 0 && left() > 0 ? await recordE2eMedia([appDir, repoDir], runDir, rel0, base, shotRoutes, left(), signal, visualVideoEnabled(opts.env)) : { rels: [] as string[], skipped: null }; // R2: only the pages that were screenshotted get a video
       if (aborted()) return skip("aborted");
       const screens = hashScreens(runDir, [...rels, ...media.rels]); // video and trace are hashed like screenshots so `loki verify` rechecks them
       return screens.length > 0 ? { screens, http: false, skipped: null, e2eSkipped: media.skipped } : skip(left() <= 0 ? `screenshots did not finish within ${Math.round(budget / 1000)}s` : "screenshots failed");

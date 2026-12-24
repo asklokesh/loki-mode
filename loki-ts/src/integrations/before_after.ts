@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFil
 import { basename, join } from "node:path";
 import { isMultiRoot, loadProjectApi } from "../project_model/resolve.ts";
 import { safeGit } from "../util/safe_git.ts";
+import { NO_BROWSER } from "../util/own_browser.ts";
 import { maskOutbound } from "../util/redact.ts";
 import { captureVisualEvidence, hasPickableScript, isPageFile, routeFor, screenName, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen } from "../features/visual_evidence.ts";
 
@@ -45,7 +46,7 @@ export function plainWhy(reason: string): string {
   if (reason.includes("LOKI_VISUAL_EVIDENCE is 0")) return "Pictures are turned off on the computer that ran this (LOKI_VISUAL_EVIDENCE=0).";
   if (/no openapi routes|no changed UI route/.test(reason)) return "This change touched no page and the repository describes no web answers, so there is nothing to see.";
   if (/no dev or start command|no dev, preview or start script|no (root )?package\.json/.test(reason)) return "No picture: Loki found no command that starts this app. Name one in the manifest (dev, preview or start).";
-  if (reason.includes("playwright not resolvable")) return "No picture: the repository has no browser test tool installed. Add it to the repository to get pictures.";
+  if (reason.includes(NO_BROWSER)) return "No picture: no browser on this computer. Name one with LOKI_BROWSER, or install one that is built on Chromium.";
   if (reason.includes("did not answer")) return "No picture: the app did not answer after it was started.";
   if (reason.startsWith("base worktree failed")) return "No picture of before: the earlier version could not be checked out.";
   return `No picture: ${maskOutbound(reason)}`;
@@ -160,7 +161,9 @@ export function beforeAfterSection(r: BeforeAfterResult | null): string {
   const byName = new Map(r.after.map((s) => [name(s.path), s]));
   const vid = (vs: EvidenceScreen[] | undefined, png: string): string => { const v = (vs ?? []).find((x) => name(x.path) === name(png).replace(/\.png$/, ".webm")); return v ? `<br>video: ${v.path} (sha256:${v.sha256})` : ""; }; // no video: the cell bytes are unchanged
   const rows = r.before.map((b) => { const a = byName.get(name(b.path)); return `| ${name(b.path).replace(/\.png$/, "")} | ${b.path} (sha256:${b.sha256})${vid(r.beforeVideos, b.path)} | ${a ? `${a.path} (sha256:${a.sha256})${vid(r.afterVideos, a.path)}` : "not captured"} |`; });
-  return `\n## Before / After\n| Route | Before | After |\n| --- | --- | --- |\n${rows.join("\n")}\n`;
+  const routes = r.routes.map((x) => `\`${maskOutbound(x).replace(/[`\u0000-\u001f]/g, "")}\``).join(", ");
+  const steps = `\nSteps Loki took:\n1. Started the change and the version before it.\n2. Opened ${routes} in both.\n3. Took a picture of each.\n\nA picture shows the change. It is not what the label rests on.\n`;
+  return `\n## Before / After\n| Route | Before | After |\n| --- | --- | --- |\n${rows.join("\n")}\n${steps}`;
 }
 /** PR hook: "" when opted out (byte-identical body), never throws. */
 export async function beforeAfterBlock(repoDir: string, runDir: string, changed: string[], baseRef: string, o: Parameters<typeof captureBeforeAfter>[4] = {}): Promise<string> {

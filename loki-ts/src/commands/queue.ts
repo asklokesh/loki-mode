@@ -22,7 +22,7 @@ import { atomicWriteText } from "../util/atomic.ts";
 import { envCredential, ghHost, GITHUB, hostUrl, pageRe, tokenVars } from "../util/code_host.ts";
 import { HANDED_FD_ENV, hubHeaders, namedHub, splitForHandOver } from "../util/credential_env.ts";
 import { withheldKey } from "../util/withheld.ts";
-import { REPO_ROOT } from "../util/paths.ts";
+import { installRoot, REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { partialCostText } from "../engine10/output.ts";
 import { armTimer } from "../engine10/types.ts";
@@ -1260,8 +1260,8 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       let itemLoki = d.lokiDir, part: PartPrep | null = null, runFolder: string | null = null;
       let notesDone: { id: string; why?: string }[] = []; // #1030: the directions of the last heartbeat that are where the run reads them, said with the next one
       let waitSeen = null as Awaited<ReturnType<typeof providerWaitOf>> | null; // fleet lane 5: a part run that is waiting on its provider is stopped and handed back (A0.6), never held here
-      // section 4: the commit of the last checkpoint row of the run's folder, when there is one (plain JSON lines; nothing imported from runner/ckpt)
-      const checkpointOf = async (): Promise<{ checkpoint?: string }> => {
+      // section 4: the count of checkpoint rows of the run's folder and the commit of the last one, when the file can be read (plain JSON lines; nothing imported from runner/ckpt)
+      const checkpointOf = async (): Promise<{ checkpoint?: string; checkpoint_n?: number }> => {
         try {
           if (runFolder === null) {
             if (part) runFolder = join(part.wt, ".loki", "runs", part.runId);
@@ -1270,7 +1270,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
           if (runFolder === null) return {};
           const lines = readFileSync(join(runFolder, "checkpoints.jsonl"), "utf8").split("\n").filter((l) => l.trim());
           const c = (JSON.parse(lines[lines.length - 1] ?? "{}") as { commit?: unknown }).commit;
-          return typeof c === "string" && c ? { checkpoint: c } : {};
+          return { checkpoint_n: lines.length, ...(typeof c === "string" && c ? { checkpoint: c } : {}) };
         } catch { return {}; }
       };
       const beat = async (): Promise<void> => {
@@ -2008,7 +2008,7 @@ export async function runQueue(args: readonly string[], inject?: Partial<QueueDe
   const lokiDir = inject?.lokiDir ?? process.env["LOKI_DIR"] ?? resolve(process.cwd(), ".loki");
   const d: QueueDeps = {
     lokiDir,
-    runner: inject?.runner ?? makeDefaultRunner(lokiDir),
+    runner: inject?.runner ?? makeDefaultRunner(lokiDir, resolve(installRoot(), "bin", "loki")), // each run from the install, never from the copy this worker works from
     governor: inject?.governor ?? defaultGovernor,
     now: inject?.now ?? (() => new Date()),
     out: inject?.out ?? ((s) => void process.stdout.write(s)),

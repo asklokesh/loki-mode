@@ -157,14 +157,14 @@ const seal = (dir: string, o: { verdict?: string; asked?: string; badsig?: boole
 };
 const { APP_PROOF_SCHEMA, writeRecord } = await import(src("features/app_proof.ts"));
 /** The app proof of a sealed run: each line held before the deploy and failed with its routes stubbed out. */
-const prove = (dir: string, id: string, made: { line: string; routes: string[]; script: string; stub?: string }[]): void => {
+const prove = (dir: string, id: string, made: { line: string; routes: string[]; script: string; stub?: string; kind?: string }[]): void => {
   const d = join(dir, ".loki", "runs", id);
   mkdirSync(join(d, "app-proof"), { recursive: true });
   const receipt = JSON.parse(readFileSync(join(d, "receipt.json"), "utf8"));
   const held = (reason: string) => ({ state: "shown", reason, recording: null });
   const rows = made.map((m, i) => {
     writeFileSync(join(d, "app-proof", `line-${i + 1}.mjs`), m.script);
-    return { n: i + 1, line: m.line, kind: "http", routes: m.routes, script_file: `app-proof/line-${i + 1}.mjs`, script_sha256: createHash("sha256").update(m.script).digest("hex"), local: held("held here"), stub_out: { result: m.stub ?? "fails", reason: "404" }, live: null, state: "shown", reason: "held here" };
+    return { n: i + 1, line: m.line, kind: m.kind ?? "http", routes: m.routes, script_file: `app-proof/line-${i + 1}.mjs`, script_sha256: createHash("sha256").update(m.script).digest("hex"), local: held("held here"), stub_out: { result: m.stub ?? "fails", reason: "404" }, live: null, state: "shown", reason: "held here" };
   });
   writeRecord(d, { schema: APP_PROOF_SCHEMA, run_id: id, receipt_sha256: receipt.receipt_sha256, head_sha: receipt.head_sha, proof_kind: "used the running app", start: { command: "npm start", result: "started", database: "fresh" }, url_local: "http://127.0.0.1:1", url_live: null, lines_from: "the run's receipt", lines: rows, safety: null, label: "VERIFIED", label_reason: "all", made_at: "2026-12-21T09:00:00Z" });
 };
@@ -920,6 +920,14 @@ await leg("D9 a line that cannot be started after the deploy is recorded as that
   put(dir, { "not-a-folder": "x" });
   const r = await after.runLines({ runDir: join(dir, ".loki", "runs", id), head: JSON.parse(readFileSync(join(dir, ".loki", "runs", id, "receipt.json"), "utf8")).head_sha }, "http://127.0.0.1:9", join(dir, "not-a-folder", "logs"));
   eq([r.lines.map((l: { state: string }) => l.state), after.failedLines(r).length], [["not_runnable"], 1], JSON.stringify(r));
+});
+
+await leg("D10 a computer with no browser that starts says nothing about the live app, so a looked line there is not run and holds no deploy", async () => {
+  const dir = mkRepo();
+  const id = seal(dir);
+  prove(dir, id, [{ line: "The page greets a visitor", routes: ["GET /hello"], kind: "browser", script: 'console.log("the browser did not start: x"); process.exit(3);' }]);
+  const r = await after.runLines({ runDir: join(dir, ".loki", "runs", id), head: JSON.parse(readFileSync(join(dir, ".loki", "runs", id, "receipt.json"), "utf8")).head_sha }, "http://127.0.0.1:9", join(dir, "logs"));
+  eq([r.lines.map((l: { state: string }) => l.state), after.failedLines(r).length], [["not_run"], 0], JSON.stringify(r));
 });
 
 // ---------- P: the company's pipeline (#1013) ----------

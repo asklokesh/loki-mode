@@ -4,7 +4,6 @@
 import { useEffect, useState } from "react";
 import { getChange, HttpError, type ChangeDetail, type ChangeFact } from "../api";
 import { accessText, ago, factFields, signedLine, splitFacts, UNSIGNED_KIND, type KindFact } from "../lib/model";
-import { Icon } from "./Icon";
 import { Button } from "./Controls";
 import { ErrorNote, Loading, Note } from "./Status";
 
@@ -21,7 +20,6 @@ function FactLines({ items, signedGroup }: { items: KindFact[]; signedGroup: boo
     <div data-group={signedGroup ? "signed" : "unsigned"}>
       {items.slice(0, n).map((x, i) => (
         <div className="lk-line" key={i}>
-          <Icon id={signedGroup ? "check" : "dash"} tone={signedGroup ? "ok" : "f3"} />
           <span>{signedGroup ? signedLine(x) : UNSIGNED_KIND[x.kind]}</span>
           <span className="lk-f3 lk-sm">{ago(x.f.ts)}</span>
           {!signedGroup ? <span className="lk-f3 lk-mono lk-long lk-cut">{factFields(x.f.data).map(([k, v]) => `${k}: ${v}`).join("  ")}</span> : null}

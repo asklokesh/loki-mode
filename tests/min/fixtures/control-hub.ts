@@ -343,6 +343,41 @@ await leg("read road: a person's mark stays while the file's content stays, only
   t.close();
 });
 
+// Plants for the leg below, each in routes/knowledge.ts: the list without text ""; inFolder answers true; where() without the agent test; probeAllowed for a write.
+await leg("folder: the list carries no text, a path outside it is refused, a corrected checked file is a review by a person, a committed file and an agent are refused, and only JSON from this machine changes one", async () => {
+  const t = mk();
+  await put(t, "kf", "w-folder", { repo: "acme/api", title: "Folder", verdict: "FAILED" });
+  const { dir } = repoFor(t, "kf", "w-folder");
+  mkdirSync(join(dir, ".loki-knowledge/checked"), { recursive: true });
+  writeFileSync(join(dir, ".loki-knowledge/checked/in-git.md"), "checked\nsubject: in git\n\nkept in git\n");
+  git(dir, "add", ".loki-knowledge/checked/in-git.md"); git(dir, "commit", "-qm", "a committed file");
+  const card = await import(join(ROOT, "loki-ts/src/e10ext/repomemory.ts")), folder = join(card.cardDir(dir), "folder/checked");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "quirk-tz.md"), "checked\nsubject: tests need TZ\n\ntests need TZ=UTC\n");
+  const at = (path: string) => `/v1/knowledge/folder/file?repo=acme%2Fapi&path=${encodeURIComponent(path)}`;
+  const send = async (method: string, path: string, body: unknown, type = "application/json", who?: unknown) => {
+    const run = () => t.app.fetch(new Request(`http://127.0.0.1${at(path)}`, { method, headers: { host: "127.0.0.1", "content-type": type }, body: JSON.stringify(body) }), LOOP);
+    const { actorStore } = await import(join(CP, "server/actor.ts"));
+    const r = await (who ? actorStore.run(who, run) : run());
+    return { status: r.status as number, json: (await r.json()) as any };
+  };
+  const list = (await call(t, "/v1/knowledge/folder?repo=acme%2Fapi")).json;
+  ok(typeof list.notice === "string" && list.files.length === 2 && list.files.every((f: any) => f.text === ""), "two files, no text");
+  for (const p of ["../x", "/etc/x", "a//b"]) eq((await send("PUT", p, { text: "x" })).status, 400, `refused path ${p}`);
+  const bytes = readFileSync(join(dir, ".loki-knowledge/checked/in-git.md"), "utf8");
+  for (const m of ["PUT", "DELETE"]) { const r = await send(m, "checked/in-git.md", { text: "x" }); eq([r.status, typeof r.json.refused], [409, "string"], `${m} of a committed file`); }
+  eq(readFileSync(join(dir, ".loki-knowledge/checked/in-git.md"), "utf8"), bytes, "the committed file is untouched");
+  eq((await send("PUT", "checked/quirk-tz.md", { text: "mine" }, "text/plain")).status, 403, "not JSON");
+  eq((await send("PUT", "checked/quirk-tz.md", { text: "mine" }, "application/json", { kind: "service", label: "agent:r/s for x" })).json.code, "person_only", "an agent");
+  const done = await send("PUT", "checked/quirk-tz.md", { text: "tests need TZ=Etc/UTC" });
+  eq([done.status, done.json.word, typeof done.json.by], [200, "review", "string"], "corrected");
+  eq((await send("DELETE", done.json.path, {})).json, { deleted: true }, "deleted");
+  const page = readFileSync(join(CP, "../ui/src/components/KnowledgeFolder.tsx"), "utf8");
+  ok(!/dangerouslySetInnerHTML|href=/.test(page), "the text of a file is drawn as text");
+  ok(page.includes("f.restsOn ?? []") && page.includes("a.files ?? []") && page.includes("f.text ?? \"\""), "a field a Hub leaves out does not stop the page");
+  t.close();
+});
+
 // Plants for the leg below: person() in routes/review.ts answers for an agent actor; send claims without "sent_at is null"; the verdict route drops the head test, or showsHead(); a cut answer drops the claim; send drops note_carried, or endedPr(); lost() answers false; remarksNote drops fence().
 await leg("review remarks: an agent can write nothing, two sends are one start, words from outside are fenced data, a moved head writes no verdict, and Loki's own remark on the code host starts nothing", async () => {
   const head = "a".repeat(40), wrote: string[][] = [], url = PRU(7);
@@ -776,7 +811,14 @@ await leg("WHOLE sent: a receipt is kept only for its own run, only beside a log
   const log = [ev(run, 0, "run.started", { origin_repo: "Acme/API" }), ev(run, 1, "receipt.sealed", { verdict: "NOT_PROVEN", receipt_sha256: hash, not_proven: [] }, "seal"), ev(run, 2, "run.completed", { verdict: "NOT_PROVEN", not_proven: [] })];
   const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "srcSent", run_id: run, events: log }) }), LOOP);
   eq(r.status, 200, "ingest");
-  eq((await call(t, base)).json.say, "The runner that made this run has not sent its pictures yet.", "nothing was sent yet");
+  eq((await call(t, base)).json.say, "", "the run ended and names no runner: nothing is on its way, so nothing is said");
+  const { eq: same } = await import(join(ROOT, "packages/control-plane/node_modules/drizzle-orm/index.js")), ofRun = same(schema.runs.runId, run);
+  const at = (ended: string | null, runner: string | null) => t.db.update(schema.runs).set({ endedAt: ended, runnerId: runner }).where(ofRun).run(), was = t.db.select().from(schema.runs).where(ofRun).get();
+  at(new Date().toISOString(), "r-1");
+  eq((await call(t, base)).json.say, "The runner that made this run has not sent its pictures yet.", "a run its runner ended just now: they may be on their way");
+  at(new Date(Date.now() - 3_600_000).toISOString(), "r-1");
+  eq((await call(t, base)).json.say, "", "an hour later none is on its way");
+  at(was.endedAt, was.runnerId);
   const give = async (name: string, body: string, type = "application/json"): Promise<[number, string | undefined]> => {
     const x = await t.app.fetch(new Request(`http://127.0.0.1${base}/kept/${name}`, { method: "PUT", headers: { host: "127.0.0.1", "content-type": type, "x-loki-sha256": createHash("sha256").update(body).digest("hex") }, body }), LOOP);
     return [x.status, ((await x.json()) as { code?: string }).code];
@@ -853,6 +895,29 @@ await leg("WHOLE acts: Loki's own copy is read and never acted in, a repository 
     for (const dir of [only, ...made]) rmSync(dir, { recursive: true, force: true });
     t.close();
   }
+});
+
+await leg("SIGHT See it: a signed app proof gives its lines, no path of this computer and no file outside its own pictures; one of another run gives none", async () => {
+  const t = mkHub(), L = join(T, "local-sight"), runDir = join(L, ".loki", "runs", "sight-run"); mkdirSync(join(runDir, "app-proof"), { recursive: true });
+  process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }));
+  try {
+    const { signDeployRecord } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+    await put(t, "srcSight", "sight-run", { repo: "acme/shop", title: "A shop" });
+    t.db.insert(schema.localRepos).values({ sourceId: "srcSight", realpath: L, name: "local-sight", discoveredAt: ts() }).run();
+    writeFileSync(join(runDir, "app-proof", "line-1.local.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const line = (n: number, picture: string, base: object) => ({ n, line: `line ${n}`, state: "shown", steps: ["Opened /"], local: { state: "shown", picture }, base });
+    const write = (run_id: string): void => writeFileSync(join(runDir, "app-proof.json"), JSON.stringify(signDeployRecord({
+      run_id, receipt_sha256: null, cost: { usd: null, calls: 3 }, browser: `Loki uses the browser at ${L}/browser.`,
+      lines: [line(1, "app-proof/line-1.local.png", { state: "not_shown", reason: `at ${L}` }), line(2, "app-proof/../receipt.json", { state: "not_shown", reason: "", unanswered: true })],
+    })));
+    write("sight-run");
+    const r = await call(t, "/v1/runs/srcSight/sight-run/seen");
+    eq(r.json.lines.map((l: any) => [l.n, l.after, l.base]), [[1, "app-proof/line-1.local.png", "Before the change this failed, as it should."], [2, null, "Before the change this could not be run."]], "the lines");
+    eq([r.json.cost, r.json.browser, r.text.includes(L)], ["This look cost: not measured, in 3 model calls.", "Loki uses the browser.", false], "cost, browser, no path");
+    write("another-run");
+    const other = await call(t, "/v1/runs/srcSight/sight-run/seen");
+    eq([other.json.lines, String(other.json.left[0]).startsWith("The steps of this run are not shown:")], [undefined, true], "a proof of another run");
+  } finally { delete process.env.LOKI_RECEIPT_SIGNING_KEY; t.close(); }
 });
 
 await leg("PV previews (#915): the Hub lists the live previews of a run's build; one of an unproven build says so before its link, and a state file nobody here signed gives no label", async () => {
@@ -2054,9 +2119,9 @@ await leg("the measured numbers of a result come from its receipt, and one that 
 
 await leg("patch 13.23.1: one reading of the proof word, a step that took something back is no green tick, and allowing a kind says what it allows and how to take it back", async () => {
   const ui = join(ROOT, "packages/control-plane/ui/src/components");
-  const { proofWord } = await import(join(ui, "Status.tsx")), { stepMark } = await import(join(ui, "WorkDetail.tsx")), { allowSay } = await import(join(ui, "Learning.tsx"));
+  const { proofWord } = await import(join(ui, "Status.tsx")), { stepLook } = await import(join(ui, "WorkDetail.tsx")), { allowSay } = await import(join(ui, "Learning.tsx"));
   eq([proofWord("TESTED"), proofWord("tested"), proofWord("NOT PROVEN"), proofWord("not_checked")], ["Tested", "Tested", "Not proven", "Not checked yet"], "proof word");
-  eq(["take_back", "revert", "pause", "arm"].map((act) => stepMark({ ok: true, act }).tone), ["bad", "bad", "bad", "ok"], "step tones");
+  eq(["take_back", "revert", "pause", "arm"].map((act) => stepLook({ ok: true, act })), [true, true, true, false], "steps to look at");
   ok(allowSay("tests").includes("without a reviewer") && allowSay("tests").includes("press Take back"), allowSay("tests"));
 });
 
@@ -2070,6 +2135,8 @@ await leg("the part See it offers a press only when the Hub does, and says what 
   eq([up.stop, up.open], [true, false], "running: Stop it and no Open it running");
   eq(seeWords(a, { pictures: [], answers: [] }).note, null, "no picture or answer, no sentence about pictures");
   eq(seeWords(a, { pictures: [{ route: "/" }] }).note, PICTURE_SAY, "a picture brings the sentence");
+  eq(seeWords(a, { lines: [{ n: 1, line: "x", state: "shown", after: "app-proof/line-1.local.png" }] }).note, PICTURE_SAY, "a line's picture brings the sentence");
+  eq(seeWords(a, { lines: [{ n: 1, line: "x", state: "not_runnable" }] }).note, null, "a line without a picture brings none");
 });
 
 // CRASH-FUZZ, the Hub half: cut cells one at a time and together, bad bodies on every write route, a rejecting timer and a throwing one.
@@ -3005,7 +3072,7 @@ await leg("ONE STORY: merged and looked at again, merged only, a change with no 
   eq([w.label, w.proof.proven, w.proof.total, w.shown.run_id, w.latest.run_id, w.attempts], [before.label, before.proof.proven, before.proof.total, "os-a1", "os-a2", 2], "the merged attempt's label and count, neither lowered nor raised");
   eq([w.proof.proven, w.proof.total], [2, 2], "its count");
   eq([w.lines.nothing, w.lines.command, w.lines.next, w.lines.delivery.state, w.lines.delivery.url, w.lines.delivery.can_open], [true, null, "Nothing to do: the pull request was merged", "merged", PRU(901), false], "nothing to do, and the merged pull request is the delivery");
-  ok(/Checked again \S+Z: nothing needed to change$/.test(w.lines.done) && w.lines.left.includes("A later check did not confirm it"), `the later look: ${w.lines.done} / ${w.lines.left}`);
+  ok(/Checked again \S+Z: nothing needed to change\. A later check did not confirm it$/.test(w.lines.done) && w.lines.left === "", `the later look: ${w.lines.done} / ${w.lines.left}`);
   eq([own.done, own.left, own.next], [w.lines.done, w.lines.left, w.lines.next], "the later run's own page says the same");
   eq(await publish("os-a2"), [409, "already_merged", "Pull request #901 of this work was merged, so there is nothing to open."], "merged");
   await run("os-a3", 901, { verdict: "NOT_PROVEN", np: ["Loki read this as already in the code, but a second reading did not confirm that all of it is there"], committed: false, lines: none, tested: true });
@@ -3029,6 +3096,32 @@ await leg("ONE STORY: merged and looked at again, merged only, a change with no 
   eq([s.lines.delivery.state, s.lines.delivery.say, s.proof.total], ["unchanged", "Nothing changed, so there is no pull request.", 0], "nothing changed, and no count of a run that measured no line");
   eq(await publish("os-same"), [409, "nothing_to_publish", "Nothing changed, so there is no pull request."], "nothing to publish");
   eq(spawned, 0, "no command was started for any refusal");
+  t.close();
+});
+
+// One truth on a page (2026-12-23): "proven" only where the label is VERIFIED or TESTED, a stopped run says what its last proof run found, and no record word reaches a person.
+// Red if doneOf ignores the label, if lastProofRows is dropped, or if plainRecordLine is not read by plainHold.
+await leg("ONE TRUTH: held, part met, stopped and merged runs each say one sentence that fits the label, and record words are plain", async () => {
+  const t = mk(), { resultLines } = await import(join(CP, "server/result_lines.ts")), { proofMissing } = await import(join(CP, "server/work_index.ts")), hl = await import(join(ROOT, "loki-ts/src/engine10/hold_labels.ts"));
+  const put1 = async (id: string, rows: string[], end: Record<string, unknown>, sealed: boolean, pr?: string) => {
+    const lines = rows.map((status, i) => ({ line: `line ${i}`, status, checks: 1 })), np = ["weakened test: a.test.ts", "scope not determined; all edits committed"];
+    const list: [string, string | null, Record<string, unknown>][] = [["run.started", null, { task_source: "text", origin_repo: "acme/api" }], ["session.started", "implement", {}], ["proof.rerun", "implement", { round: 1, exit: 0, statuses: lines }],
+      ...(sealed ? [["stage.completed", "seal", { verdict: "NOT_PROVEN", not_proven: np, issue_acceptance: lines }], ["receipt.sealed", null, { receipt_sha256: "a".repeat(64), verdict: "NOT_PROVEN", not_proven: np }]] as [string, string | null, Record<string, unknown>][] : []), ["run.completed", null, { ...(sealed ? { verdict: "NOT_PROVEN", not_proven: np } : {}), ...(pr ? { pr_url: pr } : {}), ...end }]];
+    await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "s1", run_id: id, events: list.map(([type, stage, data], seq) => ({ v: 1, seq, ts: ts(), run: id, type, stage, data })) }) }), LOOP);
+    const l = resultLines(t.db, "s1", id)!; return [l.label, l.done, l.left];
+  };
+  const stop = (signal: string) => ({ verdict: "FAILED", cancelled: true, signal, outcome: "CANCELLED", not_proven: [`run cancelled by ${signal}`] });
+  eq(await put1("ot-held", ["met", "met", "met"], {}, true), ["NOT PROVEN", "all 3 things asked for passed their checks, but Loki cannot call it proven yet: 2 things to check", ""], "all met, held");
+  eq(await put1("ot-part", ["met", "unmet", "met"], {}, true), ["NOT PROVEN", "2 of 3 things asked for passed their checks, so Loki cannot call it proven yet: 2 things to check", ""], "part met");
+  eq(await put1("ot-term", ["met", "met"], stop("SIGTERM"), false), ["STOPPED", "all 2 things asked for passed their checks, but the run was stopped before it finished", ""], "stopped by a signal nobody is named for");
+  eq(await put1("ot-int", [], stop("SIGINT"), false), ["STOPPED", "you stopped it before it finished, and nothing was proven by then", ""], "stopped by the person, nothing measured");
+  eq(proofMissing(t.db, { proofLabel: "failed", proofProven: 2, proofTotal: 2, latestSource: "s1", latestRun: "ot-term" } as never), "the run was stopped before it finished", "the header says the same");
+  await put1("ot-merged", ["met", "met"], {}, true, PRU(951)); setPr(t, PRU(951), "merged");
+  const m = resultLines(t.db, "s1", "ot-merged")!; eq([m.done, m.left, m.nothing], ["all 2 things asked for passed their checks", "", true], "merged: only what was reached");
+  const plain = (raw: string) => hl.plainHold(raw, { verdict: "NOT_PROVEN", heldByKinds: [] });
+  eq([plain("run cancelled by SIGINT").plain, plain("run cancelled by SIGTERM").plain, plain("run stopped by ann from the Hub").plain], ["You stopped this run.", "The run was stopped.", "The run was stopped by ann from the Hub."], "who stopped it");
+  const sc = plain("scope not determined; all edits committed"); eq([/Look for files that do not belong\.$/.test(sc.plain), sc.raw, sc.holds], [true, "scope not determined; all edits committed", "unknown"], "a record word: plain to read, the line and what it holds unchanged");
+  eq(plain("a line no rule knows").plain, "a line no rule knows", "its own words");
   t.close();
 });
 

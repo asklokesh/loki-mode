@@ -148,10 +148,10 @@ receipts sealed by Loki 13.0 or later.
 | `prove` | Optional. The proof stage: what was asked, the command, and its result on both commits. |
 | `self_review` | Optional. Each check made before delivery and how it was settled. |
 | `review` | Optional. The reviewing model's provider, and whether its vendor differs from the builder's. |
-| `no_regression` | Optional. Behaviours compared before and after the change. |
+| `no_regression` | Only in receipts of older runs; read as data. |
 | `named_unchanged` | Optional. Places the task named that the change did not touch, with the reason. |
 | `pinned_test_updates` | Optional. Existing tests changed to what the issue states, with the issue's words. |
-| `exec_spec` | Optional. The checks made from the task's text: status, seconds, how many bind, cost. |
+| `exec_spec` | Only in receipts of older runs; read as data. |
 | `seeded_corpus` | Optional. The set of planted defects this Loki was measured on, and the share it caught. |
 | `seal_accuracy` | Optional. A measured line on how often this kind of result was wrong. |
 | `evidence` | What showed that the work was already done. Empty on other outcomes. |
@@ -180,10 +180,10 @@ receipts sealed by Loki 13.0 or later.
 | `model_policy` | Optional. The one model policy of the run: the models the build was to use in order and why (`build`, `basis`), the checker model, what decided after a failed check (`what_next`), and each move to a stronger model with its cost (`escalations`). |
 | `cascade` | Optional. Whether the work moved to a stronger model, from which to which. |
 | `failover` | Optional. Each move to another provider: stage, from, to, reason and the line that showed it. |
-| `tournament` | Optional. Candidates compared and the decision. |
+| `tournament` | Only in receipts of older runs; read as data. |
 | `attempts` | Optional. Extra attempts and why one was chosen. |
 | `verified_mode` | Optional. The limits and rounds of a run told to continue until VERIFIED. |
-| `patch` | Optional. The outcome of a change made as one patch. |
+| `patch` | Only in receipts of older runs; read as data. |
 | `context` | Optional. How much of the changed code the brief had named. |
 | `env_card` | Optional. The services the repository needs and where they were. |
 | `supply` | Optional. New dependencies and what was known about each. |

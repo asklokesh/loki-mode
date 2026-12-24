@@ -5,11 +5,10 @@ import { useState } from "react";
 import { EVIDENCE_WORD, REAL, REAL_FEATURES, type RealRow } from "../lib/real";
 import { setQuery, useRoute } from "../lib/router";
 import { PageHead, SidePanel, Fold } from "./Controls";
-import { Icon, type IconId, type Tone } from "./Icon";
+import { StateWord } from "./LabelWord";
 import { DataTable, FilterBar, type Column, type Group, usePhone } from "./Table";
 import { Empty, FactList } from "./Status";
 
-const STATE_MARK: Record<RealRow["state"], [IconId, Tone, string]> = { live: ["check", "ok", "Live"], prev: ["half", "warn", "Preview"], none: ["dash", "f3", "Not built"] };
 const WORD = { live: "Live", prev: "Preview", none: "Not built" } as const;
 type Line = RealRow & { id: string; section: string };
 const SECTIONS: [string, readonly RealRow[]][] = [["Hub parts", REAL], ["Features in the release notes", REAL_FEATURES]];
@@ -24,7 +23,7 @@ export function Real() {
   const groups: Group<Line>[] = SECTIONS.map(([section]) => { const rs = rows.filter((r) => r.section === section); return { id: section, label: section, count: rs.length, rows: rs, fold: { open: !shut[section] || !!q || state.length > 0, onToggle: () => setShut({ ...shut, [section]: !shut[section] }) } }; }).filter((g) => g.count > 0);
   const cols: Column<Line>[] = [
     { key: "part", label: "Part", cell: (r) => <span className="lk-cut">{r.part}</span> },
-    { key: "state", label: "State", w: 130, cell: (r) => { const [icon, tone, word] = STATE_MARK[r.state]; return <span className="lk-mark"><Icon id={icon} tone={tone} />{word}</span>; } },
+    { key: "state", label: "State", w: 130, cell: (r) => <StateWord word={WORD[r.state]} weight={r.state === "live" ? undefined : "quiet"} /> },
     { key: "by", label: "Shown by", w: 200, cell: (r) => shownBy(r) },
   ];
   const one = LINES.find((r) => r.id === open) ?? null;
@@ -36,12 +35,12 @@ export function Real() {
       <FilterBar search={{ value: find, onChange: setFind, placeholder: "Search in list" }}
         filters={[{ key: "state", label: "State", options: (Object.keys(WORD) as (keyof typeof WORD)[]).map((v) => ({ value: v, label: WORD[v] })), value: state, onChange: setState }]} />
       <DataTable label="What is real today" columns={cols} rows={rows} groups={groups.filter((g) => !folded.includes(g.id))} rowId={(r) => r.id} openId={open} onPeek={(r) => setQuery({ open: r.id })} flush
-        summary={(r) => ({ icon: STATE_MARK[r.state][0], tone: STATE_MARK[r.state][1], title: r.part, facts: `${STATE_MARK[r.state][2]} · ${shownBy(r)}`, right: <Icon id="right" /> })}
+        summary={(r) => ({ title: r.part, facts: shownBy(r), right: <StateWord word={WORD[r.state]} weight={r.state === "live" ? undefined : "quiet"} /> })}
         empty={<Empty icon="search" title="No part matches">Try fewer letters, or clear the state filter.</Empty>} />
       {phone && !q && !state.length ? groups.map((g) => <span key={g.id} className="lk-tap"><Fold label={g.label} count={g.count} open={g.fold!.open} onToggle={g.fold!.onToggle} /></span>) : null}
       {one ? (
         <SidePanel held title={one.part} onClose={() => setQuery({ open: null })} label={`${one.part}, details`}>
-          <FactList rail items={[["State", STATE_MARK[one.state][2]], ["Shown by", shownBy(one)], ["Basis", one.basis], ["How it is reached", one.behind ? <code key="b">{one.behind}</code> : ""], ["Part of", one.section]]} />
+          <FactList rail items={[["State", WORD[one.state]], ["Shown by", shownBy(one)], ["Basis", one.basis], ["How it is reached", one.behind ? <code key="b">{one.behind}</code> : ""], ["Part of", one.section]]} />
           <p className="lk-f2 lk-sm">Live means released and on. Preview means released, off until you set its switch. Not built means not in this release.</p>
         </SidePanel>
       ) : null}

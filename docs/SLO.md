@@ -27,7 +27,7 @@ The targets below should be treated as goals, not contracts. They will be revise
 |----------|--------|-------------|
 | Byte-divergence between Bash and Bun routes for the ported commands | 0 divergences | the per-command parity suites (run on demand) |
 
-The eight commands currently in scope: `version`, `status`, `stats`, `doctor`, `provider show`, `provider list`, `memory list`, `memory index`.
+The seven commands currently in scope: `version`, `status`, `stats`, `doctor`, `provider show`, `provider list`, `memory list`.
 
 ---
 

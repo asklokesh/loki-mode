@@ -5,6 +5,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { proofOfRun, rerunLine, type LineState } from "../features/app_proof.ts";
 import { judge, type JudgeCtx } from "../features/opus_consult.ts";
+import { NO_BROWSER } from "../util/own_browser.ts";
 import { bindingReceipts } from "./gate.ts";
 import type { Environment } from "./ledger.ts";
 import { probeHealth as probe } from "./record.ts";
@@ -108,6 +109,8 @@ export function proofAtReceipt(receipt: string): ProofAt | null {
   }
 }
 
+/** The browser of this computer is missing or ended (a kept look ends with 3): no word about the live app, so no reason to hold or take back a deploy. */
+const noBrowser = (kind: string, reason: string): boolean => kind === "browser" && (reason.startsWith(NO_BROWSER) || /^the script ended with exit code 3\b/.test(reason));
 const readsOnly = (route: string): boolean => READS.has(/^([A-Z]+)\s/.exec(route)?.[1] ?? "GET");
 /** Runs each kept line script of the build's app proof against the live address, behind the read-only door. The scripts were written by a model, so they get no
  *  secret and no write reaches the app. A line that has to write, or was not shown before the deploy, is not run and is never counted as passed. */
@@ -131,7 +134,7 @@ export async function runLines(at: ProofAt | null, live: string | null, logs: st
       door = readOnlyDoor(live);
       const r = await rerunLine(at.runDir, l, door.url, { dir: logs });
       if (door.refused()) say("not_run", "it tried to write and was refused, so it says nothing about the live app");
-      else say(r.state, r.reason);
+      else say(r.state === "not_runnable" && noBrowser(l.kind, r.reason) ? "not_run" : r.state, r.reason);
     } catch (e) { // the build is out there already: its record must still be written
       say("not_runnable", (e as Error).message);
     } finally {

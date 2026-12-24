@@ -112,7 +112,7 @@ export const maskOutbound = (s: string): string => {
 const SHAPE_RULES = RULES.filter(([, to]) => typeof to === "string" && to.includes("[REDACTED:"));
 /** A whole prompt on its way to a model endpoint, whatever built it (#741): each token known by its shape is masked, and a web token a cut ended early; every other byte, the
  *  code in it included, stays. The gates call it: engine10/session.ts childEnv (every session, on every provider route), runner/sdk_invoker.ts runJudge and toolLessCall,
- *  the read-only CLI calls (reviewArgv, consultCallFor, patchCallFor), runner/providers.ts projectGuidance, buildOpencodeArgv, the texts a hook adds to a session (runner/stop_checks.ts, runner/compact_card.ts), its memory file and the Hub's Ask. It is the last net, not the only one: a builder that quotes what a command of
+ *  the read-only CLI calls (reviewArgv, consultCallFor), runner/providers.ts projectGuidance, buildOpencodeArgv, the texts a hook adds to a session (runner/stop_checks.ts, runner/compact_card.ts), its memory file and the Hub's Ask. It is the last net, not the only one: a builder that quotes what a command of
  *  the run printed masks that text with maskOutbound itself. tests/min/fixtures/model-gates.ts lists the gates and fails when a call reaches a provider past them. */
 export const maskForModel = (s: string): string => {
   let cur = s;
