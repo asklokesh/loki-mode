@@ -3,6 +3,7 @@
 // impacted tests with one exact command each (the repo card, e10ext/repomemory.ts, is added by the implement stage). Data only, no
 // verdict logic (D42). plan.ts/verify.ts are stages, so core passes selectRelevantFiles and runnerCmd in.
 import { isOff } from "../council/role_agents.ts";
+import { FOLDER_LINE } from "../features/lean_prefix.ts";
 import { cleanQuoted } from "../util/redact.ts";
 import { readRepoMapCache, repoCacheDir, repoKey } from "../engine10/cache.ts";
 import type { RepoMap } from "../engine10/repomap.ts";
@@ -197,9 +198,9 @@ export const BARE_BOUNDARY = [THROWAWAY_SERVICES_SENTENCE, BIND_LOCAL_SENTENCE, 
  *  (RELEASE A) the repository card with its verified setup; the boundary; on the
  *  full route the supply declaration, the proof-script line and (repoCardOn) the setup-first line, which the proof side reads; the evidence line when there is
  *  no contract; the machine card line; the finish line. Pure. */
-export function bareImplementBrief(p: { quotedTask: string; preflight: string[]; contract: string; route: "thin" | "full"; specBlocks: string[]; decisions?: string[] /* RELEASE A: the decisions made (assumptionsBlock), every route */; rules?: string /* RELEASE A: repoRulesBlock, every route */; repoCard: string | null; cardLine: string | null; finish: string; knowledge?: string /* committed .loki-knowledge facts (e10ext/knowledge_facts.ts), framed data, every route */; standards?: string /* D1: the applicable standards rules, per-task untrusted data after the contract; absent adds nothing */ }, env: NodeJS.ProcessEnv = process.env): string {
+export function bareImplementBrief(p: { quotedTask: string; preflight: string[]; contract: string; route: "thin" | "full"; specBlocks: string[]; decisions?: string[] /* RELEASE A: the decisions made (assumptionsBlock), every route */; rules?: string /* RELEASE A: repoRulesBlock, every route */; repoCard: string | null; cardLine: string | null; finish: string; standards?: string /* D1: the applicable standards rules, per-task untrusted data after the contract; absent adds nothing */ }, env: NodeJS.ProcessEnv = process.env): string {
   const full = p.route === "full";
-  return [p.quotedTask, ...p.preflight, ...(full ? p.specBlocks : []), ...(p.decisions ?? []), p.rules ?? "", p.contract, p.standards ?? "", p.knowledge ?? "", p.repoCard ?? "", BARE_BOUNDARY, full ? LOKI_RUNS_ISSUE_TEXT : `${LOKI_RUNS_AFTER_LINE} ${NO_REPEAT_LINE}`, full ? SUPPLY_DECLARE_SENTENCE : "", full ? PROOF_SCRIPT_LINE : "", full && repoCardOn(env) ? SETUP_FIRST_LINE : "", p.contract ? "" : THIN_AUTHOR_EVIDENCE_LINE, p.cardLine ?? "", p.finish].filter(Boolean).join("\n\n");
+  return [p.quotedTask, ...p.preflight, ...(full ? p.specBlocks : []), ...(p.decisions ?? []), p.rules ?? "", p.contract, p.standards ?? "", FOLDER_LINE, p.repoCard ?? "", BARE_BOUNDARY, full ? LOKI_RUNS_ISSUE_TEXT : `${LOKI_RUNS_AFTER_LINE} ${NO_REPEAT_LINE}`, full ? SUPPLY_DECLARE_SENTENCE : "", full ? PROOF_SCRIPT_LINE : "", full && repoCardOn(env) ? SETUP_FIRST_LINE : "", p.contract ? "" : THIN_AUTHOR_EVIDENCE_LINE, p.cardLine ?? "", p.finish].filter(Boolean).join("\n\n");
 }
 export const pinnedTestUpdateEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PINNED_TEST_UPDATE"] ?? "").trim());
 /** The rules block the implement and fix briefs lead with: FIXED_RULES by default, the v11.139.0 text with the knob off. Either way a constant, so the prefix stays cache-stable. */

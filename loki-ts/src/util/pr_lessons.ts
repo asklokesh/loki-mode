@@ -30,7 +30,6 @@ import { liveLessonCandidates, stepLoop } from "../metrics/improve_loop.ts"; // 
 import { improveDir, type AppliedItem } from "../metrics/improve.ts"; // used inside function bodies only
 import { standingOf } from "./provenance.ts";
 import { gitDirs } from "./repo_record.ts";
-import { knowledgeOn } from "./knowledge.ts";
 import type { WorkRecord, WorkRef } from "./work_record.ts";
 
 export interface GhResult { code: number; stdout: string; stderr: string }
@@ -571,7 +570,7 @@ function loopLessons(repoDir: string): { apply: Set<string>; watch: Set<string> 
 /** How much of the agreed notes one brief carries: these two shape a text, they hold no run back. */
 export const SAID_MAX = 5, SAID_BYTES = 900;
 const AGREED_KINDS: ReadonlySet<string> = new Set(["pr", "ticket", "rejected"]);
-/** The notes a person agreed to for this repository, said once to every session, with no task. No date, run id or count in the text:
+/** The notes a person agreed to for this repository: the files of .loki-knowledge/reviews/ (e10ext/knowledge_facts.ts), with no task. No date, run id or count in the text:
  *  its bytes change only when a note or its order does. Read by the builder only; nothing in verify, seal or a label calls this. */
 export function learnedHere(repoDir: string, baseSha?: string | null, env: NodeJS.ProcessEnv = process.env): { ids: string[]; lines: string[] } {
   const out: { ids: string[]; lines: string[] } = { ids: [], lines: [] };
@@ -618,8 +617,7 @@ function retrieve(repoDir: string, task: string, limit: number, likelyFiles: rea
   const onBase = (): Set<string> => (base ??= approvedOnBase(repoDir, baseSha)); // read from the base commit at most once, and only when a proposed lesson asks
   const pool = [...local, ...loadPromoted().filter((l) => !have.has(l.id))].filter((l) => !isDemoted(l) && l.kind !== "receipt");
   const read = pool.filter((l) => readForRuns(l, onBase)), held = pool.length - read.length;
-  const said = new Set(knowledgeOn() ? learnedHere(repoDir, baseSha).ids : []); // an agreed note the brief already says is not said twice
-  const all = read.filter((l) => !said.has(l.id));
+  const all = read; // an agreed note is also a file under .loki-knowledge/reviews/, which no brief carries
   const tw = words(task), ti = identWords(task), likely = [...new Set([...likelyFiles.filter((f) => typeof f === "string" && f !== ""), ...named(task, all.flatMap((l) => l.files ?? []))])];
   if (tw.size === 0 && likely.length === 0) return { lessons: [], held, improve: [] };
   const scored = all

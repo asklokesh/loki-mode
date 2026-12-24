@@ -1,14 +1,10 @@
-// Knowledge.tsx is redrawn on another branch and is not this lane's; this section is mounted there by one line.
+// The Knowledge tab of a repository (Knowledge.tsx) mounts this section above its facts.
 // The files of a repository's folder (.loki-knowledge/). Their text is somebody else's words: it is drawn as text, never as markup or a link.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { get, HttpError, sendJson } from "../api";
+import { correctFolderFile, deleteFolderFile, getFolder, getFolderFile, HttpError, type FolderFile } from "../api";
 import { Button, ConfirmDialog, Dialog, MenuButton, TextArea, toast } from "./Controls";
 import { Empty, ErrorNote, Loading } from "./Status";
 import { DataTable, usePhone, type Column } from "./Table";
-
-interface FolderFile { path: string; word: "checked" | "note" | "review"; subject: string; run: string | null; commit: string | null; restsOn: string[]; old: string | null; by: string | null; committed: boolean; text: string }
-const listOf = (repo: string): Promise<{ notice: string; files: FolderFile[] }> => get(`/v1/knowledge/folder?repo=${encodeURIComponent(repo)}`);
-const fileAt = (repo: string, path: string): string => `/v1/knowledge/folder/file?repo=${encodeURIComponent(repo)}&path=${encodeURIComponent(path)}`;
 
 const WORD: Record<FolderFile["word"], string> = { checked: "Checked by Loki", note: "Noted by a run", review: "From a review" };
 const ELSEWHERE = "Shown only on the computer that runs this Hub.";
@@ -47,7 +43,7 @@ export function KnowledgeFolder({ repo, onCount }: { repo: string; onCount?: (n:
   const turn = useRef(0);
   const load = useCallback((): void => {
     const my = ++turn.current;
-    listOf(repo).then((a) => {
+    getFolder(repo).then((a) => {
       if (my !== turn.current) return;
       setFiles(a.files);
       setErr(null);
@@ -79,7 +75,7 @@ export function KnowledgeFolder({ repo, onCount }: { repo: string; onCount?: (n:
       setShown({ act, file: f });
       return;
     }
-    get<FolderFile>(fileAt(repo, f.path)).then((file) => {
+    getFolderFile(repo, f.path).then((file) => {
       setText(file.text);
       setShown({ act, file });
     }).catch((e: unknown) => {
@@ -91,9 +87,9 @@ export function KnowledgeFolder({ repo, onCount }: { repo: string; onCount?: (n:
       failed(e);
     });
   };
-  const change = (method: "PUT" | "DELETE", path: string, body: object): void => {
+  const change = (sent: Promise<unknown>): void => {
     setBusy(true);
-    sendJson(method, fileAt(repo, path), body).then(() => {
+    sent.then(() => {
       setShown(null);
       load();
     }).catch(failed).finally(() => setBusy(false));
@@ -123,12 +119,12 @@ export function KnowledgeFolder({ repo, onCount }: { repo: string; onCount?: (n:
         </Dialog>
       ) : null}
       {file && shown.act === "correct" ? (
-        <Dialog title={file.subject} onClose={close} foot={<><Button onClick={close}>Cancel</Button><Button kind="main" busy={busy} disabled={text.trim() === ""} reason="Write some text first" onClick={() => change("PUT", file.path, { text })}>Save</Button></>}>
+        <Dialog title={file.subject} onClose={close} foot={<><Button onClick={close}>Cancel</Button><Button kind="main" busy={busy} disabled={text.trim() === ""} reason="Write some text first" onClick={() => change(correctFolderFile(repo, file.path, text))}>Save</Button></>}>
           {file.word === "checked" ? <p>Loki did not check the new text. It is kept as From a review, with your name.</p> : null}
           <TextArea label="Text of this file" rows={12} value={text} onChange={(e) => setText(e.target.value)} />
         </Dialog>
       ) : null}
-      {file && shown.act === "delete" ? <ConfirmDialog title="Delete this file?" say="Later runs will not see it." verb="Delete" busy={busy} onClose={close} onConfirm={() => change("DELETE", file.path, {})} /> : null}
+      {file && shown.act === "delete" ? <ConfirmDialog title="Delete this file?" say="Later runs will not see it." verb="Delete" busy={busy} onClose={close} onConfirm={() => change(deleteFolderFile(repo, file.path))} /> : null}
     </div>
   );
 }

@@ -2403,7 +2403,7 @@ prb_run() {
     fi
     PRB_AFTER="$(prb_state "$REPO")"
 }
-# prb_facts -> "<receipt verdict> <pr.opened count> <draft> <receipt base is origin main: yes|no> <pr_base.mode> <pr_base.target> <pr_files>/<measured_files> <commits pushed past the target> <other.txt pushed: yes|no> <sessions> <files in the pull request, sorted, comma separated; the run's own knowledge file reads RUNFILE>"
+# prb_facts -> "<receipt verdict> <pr.opened count> <draft> <receipt base is origin main: yes|no> <pr_base.mode> <pr_base.target> <pr_files>/<measured_files> <commits pushed past the target> <other.txt pushed: yes|no> <sessions> <files in the pull request, sorted, comma separated>
 # A run's one commit holds the change alone (the knowledge write is gone): the receipt's files in the pull request and the files it measured are both calc.ts, 1/1.
 prb_facts() {
     python3 -I - "$REPO" "$RUNDIR" "$D" "${1:-main}" <<'PY'
@@ -2417,11 +2417,10 @@ pb = rec.get("pr_base") or {}
 br = "loki/" + os.path.basename(rd)
 pushed = g("rev-list", "--count", "%s..%s" % (tgt, br)) or "none"
 files = g("diff", "--name-only", "%s...%s" % (tgt, br)).split()
-runf = ".loki-knowledge/runs/%s-%s.md" % (__import__("time").strftime("%Y%m%d", __import__("time").gmtime()), os.path.basename(rd))
 stub = os.path.join(d, "stub.log")
 print(rec.get("verdict", "none"), len(pr), bool(pr and pr[0]["data"].get("draft")), "yes" if rec.get("base_sha") == g("rev-parse", "main") else "no",
       pb.get("mode", "none"), pb.get("target", "none"), "%s/%s" % (pb.get("pr_files"), pb.get("measured_files")), pushed,
-      "yes" if "other.txt" in files else "no", sum(1 for _ in open(stub)) if os.path.exists(stub) else 0, ",".join(sorted("RUNFILE" if f == runf else f for f in files)) or "none")
+      "yes" if "other.txt" in files else "no", sum(1 for _ in open(stub)) if os.path.exists(stub) else 0, ",".join(sorted(files)) or "none")
 PY
 }
 PRB_OWN="calc.ts" # the run's own files in its pull request: the change alone (a run writes no knowledge file into its commit)
@@ -5329,16 +5328,16 @@ E2E_STUB_KNOW=1 run_engine done; KN_B="$(know_facts) outcome=$(outcome)"; KN_RB=
 KN_TREE="$(git -C "$REPO" ls-tree -r --name-only HEAD -- .loki-knowledge | tr '\n' ' ')"; KN_RANGE="$(git -C "$REPO" diff --name-only main HEAD | tr '\n' ' ')"
 [ "$KN_A" = "$KN_B" ] && [ "$KN_RA" = "$KN_RB" ] && ok "KNOW-PROBE: a .loki-knowledge file in the diff leaves verdict, Outcome, verify checks, risk tier, scope notes and NOT PROVEN unchanged ($KN_B; loki verify: $KN_RB)" \
     || { bad "KNOW-PROBE: the run with a knowledge file differs"; printf '    | without %s (%s)\n    | with    %s (%s)\n' "$KN_A" "$KN_RA" "$KN_B" "$KN_RB"; }
-[ "$KN_TREE" = ".loki-knowledge/20261210-e10-x.md " ] && case " $KN_RANGE" in *" .loki-knowledge/20261210-e10-x.md "*) true ;; *) false ;; esac \
-    && ok "KNOW-PROBE: the knowledge file is in the run's own commit, beside calc.ts (commit filter keeps it; changed: $KN_RANGE)" \
-    || bad "KNOW-PROBE: knowledge file not committed: tree '$KN_TREE' changed '$KN_RANGE'"
+[ -z "$KN_TREE" ] && case " $KN_RANGE" in *.loki-knowledge*) false ;; *) true ;; esac \
+    && ok "KNOW-PROBE: a file a session wrote in the knowledge folder is not in the run's commit (changed: $KN_RANGE)" \
+    || bad "KNOW-PROBE: a knowledge file was committed: tree '$KN_TREE' changed '$KN_RANGE'"
 # ---- KNOW-PROBE end ----
 # ---- KNOW-WRITE (e10ext/knowledge_facts.ts, ADR-0007 sections 3 to 5) ----
 # What a run learned never enters its change: in a plain repository and in one that asks for knowledge (base loki.yaml says knowledge: {write: true}; its
 # facts go in a pull request of their own, fixtures/knowledge/facts.ts), the commit holds the change and nothing else: no .loki-knowledge, AGENTS.md or
 # CLAUDE.md, and a CLAUDE.md that was there is as it was. Plant (knowledge_facts.ts): knowledgeBeforeCommit writes AGENTS.md in the repository folder.
-# Read (a second clone after a knowledge pull request merged): a knowledge file committed at base reaches the implement brief framed as data, and
-# knowledge.pack reports it kept. Plant: implement.ts leaves kfText out of the brief.
+# Read: a knowledge file committed at base stays a file; no brief carries its text, every brief names the folder once, and the run records what it held.
+# Plant: session.ts drops the openFolder call (files=0).
 know_ask_prep() { printf 'knowledge: {write: true}\n' > "$1/loki.yaml"; printf '# House rules\n' > "$1/CLAUDE.md"; git -C "$1" add loki.yaml CLAUDE.md; git -C "$1" commit -q -m "ask for what runs learn"; }
 run_engine done; KW_A="$(git -C "$REPO" diff --name-status main HEAD | tr '\n\t' ' :')"
 E2E_PREP=know_ask_prep run_engine done; KW_B="$(git -C "$REPO" diff --name-status main HEAD | tr '\n\t' ' :')"; KW_LEFT="$(git -C "$REPO" status --porcelain -- AGENTS.md CLAUDE.md .loki-knowledge)"
@@ -5347,13 +5346,10 @@ E2E_PREP=know_ask_prep run_engine done; KW_B="$(git -C "$REPO" diff --name-statu
     || bad "KNOW-WRITE: plain '$KW_A', asking '$KW_B', left in the folder '$KW_LEFT'"
 know_read_prep() { mkdir -p "$1/.loki-knowledge"; printf -- '---\nschema: loki.knowledge/1\nrun: e10-earlier\nbase: 0\nvisibility: repository\nfacts:\n  - {"kind":"convention","scope":".","citation":{"path":"calc.ts","symbol":"export function add"},"source":"code","supersedes":[],"text":"KW-READ-MARK add returns a plain number"}\n  - {"kind":"quirk","scope":".","citation":{"path":"calc.ts","symbol":"export function gone"},"source":"code","supersedes":[],"text":"KW-GONE-MARK stale"}\n---\n' > "$1/.loki-knowledge/20261201-e10-earlier.md"; git -C "$1" add .loki-knowledge; git -C "$1" commit -q -m "merged knowledge from an earlier run"; }
 E2E_PREP=know_read_prep run_engine done; KW_BRIEF="$RUNDIR/implement-brief.txt"
-KW_EV="$(python3 -I -c 'import json,sys
-for l in open(sys.argv[1]):
-    e=json.loads(l) if l.strip().startswith("{") else {}
-    if e.get("type")=="knowledge.pack": c=e.get("data",{}).get("committed") or {}; print("kept=%s dropped=%s" % (c.get("kept"), len(c.get("dropped",[]))))' "$RUNDIR/events.jsonl" 2>/dev/null | head -1)"
-grep -q "KW-READ-MARK" "$KW_BRIEF" 2>/dev/null && grep -q "<untrusted-repository-facts>" "$KW_BRIEF" && ! grep -q "KW-GONE-MARK" "$KW_BRIEF" && [ "$KW_EV" = "kept=1 dropped=1" ] \
-    && ok "KNOW-READ: a fact merged at base reaches the implement brief as framed data, the one whose symbol is gone does not, knowledge.pack says kept=1 dropped=1" \
-    || bad "KNOW-READ: brief has mark=$(grep -c KW-READ-MARK "$KW_BRIEF" 2>/dev/null) gone=$(grep -c KW-GONE-MARK "$KW_BRIEF" 2>/dev/null); event '$KW_EV'"
+KW_EV="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("switch=%s found=%s" % (d.get("switch"), d.get("files", 0) > 0))' "$RUNDIR/knowledge-read.json" 2>/dev/null)"
+[ "$(grep -c 'has a folder .loki-knowledge/' "$KW_BRIEF" 2>/dev/null)" = 1 ] && ! grep -q "KW-READ-MARK\|KW-GONE-MARK" "$KW_BRIEF" && [ "$KW_EV" = "switch=on found=True" ] \
+    && ok "KNOW-READ: the implement brief names the folder once and carries none of its text; knowledge-read.json says the session found it" \
+    || bad "KNOW-READ: brief names it $(grep -c 'has a folder .loki-knowledge/' "$KW_BRIEF" 2>/dev/null) time(s), marks $(grep -c 'KW-READ-MARK' "$KW_BRIEF" 2>/dev/null); record '$KW_EV'"
 # ---- KNOW-WRITE end ----
 
 # ---- DEFAULT ROAD (#819): the work road a text task takes by default since v11.222.0; every suite now runs it (tests/min/lib.sh sets no opt-out) ----

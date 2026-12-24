@@ -5,6 +5,7 @@ import { getFacts, getKnownSources, HttpError, syncKnowledge, type FactsAnswer, 
 import { day, safeHttpsHref } from "../lib/model";
 import { setQuery, useRoute } from "../lib/router";
 import { Button, Fold, Tip } from "./Controls";
+import { KnowledgeFolder } from "./KnowledgeFolder";
 import { filtersOf, repoTabs } from "./Repos";
 import { firstSentence } from "./QuestionCard";
 import { Tile, Tiles } from "./Chart";
@@ -101,6 +102,7 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
   const [again, setAgain] = useState(0);
+  const [kept, setKept] = useState<number | null>(null); // files of the repository's folder; null until read
   const turn = useRef(0);
   const short = repo?.split("/").pop()?.toLowerCase() ?? "";
   const mine = repo && sources ? sources.filter((x) => x.name.toLowerCase() === repo.toLowerCase() || x.name.toLowerCase().endsWith(`/${short}`) || x.name.toLowerCase().includes(`:${repo.toLowerCase()}`)) : null;
@@ -137,7 +139,8 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
     setMsg({ t: "Reading the sources again. A large repository can take some minutes.", bad: false });
     syncKnowledge(id).then(() => setMsg({ t: "Read again.", bad: false }), (e: Error) => setMsg({ t: e.message, bad: true })).finally(() => { setBusy(null); retry(); });
   };
-  if (repo && mine && mine.length === 0 && !loading) return <Empty small icon="book" title="No facts have been read from its sources yet" action={<Button href="#settings/connections">Open Connections</Button>}>Connect its folder in Settings, Connections, and Loki reads its facts from there.</Empty>;
-  return <KnowledgeView embedded={!!repo} sources={mine ?? sources} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
-    bar={<FilterBar filters={filtersOf(specs, route.query, setQuery)} search={{ value: values["q"] ?? "", onChange: (v) => setQuery({ q: v || null }), placeholder: "Search facts" }} />} />;
+  const folder = repo ? <KnowledgeFolder repo={repo} onCount={setKept} /> : null;
+  if (repo && mine && mine.length === 0 && !loading) return <>{folder}{kept === 0 ? <Empty small icon="book" title="No facts have been read from its sources yet" action={<Button href="#settings/connections">Open Connections</Button>}>Connect its folder in Settings, Connections, and Loki reads its facts from there.</Empty> : null}</>;
+  return <>{folder}<KnowledgeView embedded={!!repo} sources={mine ?? sources} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
+    bar={<FilterBar filters={filtersOf(specs, route.query, setQuery)} search={{ value: values["q"] ?? "", onChange: (v) => setQuery({ q: v || null }), placeholder: "Search facts" }} />} /></>;
 }

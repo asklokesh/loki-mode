@@ -15,7 +15,6 @@
 #   7. loki-ts/src/mcp/server.ts buildServer: do not filter by readOnly: the read-only leg fails.
 #   8. loki-ts/src/mcp/server.ts serveHttp: skip the bearer check: the http leg fails.
 #   9. loki-ts/src/mcp/tools_magic.ts PLACEMENT_RE: accept anything: the magic leg fails (a bad placement reaches loki).
-#  10. loki-ts/src/mcp/tools_memory.ts: capture without scrub: the memory leg fails (a secret reaches the episode).
 #  11. loki-ts/src/mcp/lsp.ts (document sync): never send didChange: the lsp leg's edited-file diagnostics check fails.
 #  12. loki-ts/src/mcp/lsp.ts (framing): wrong Content-Length: every lsp leg fails.
 #  13. .mcp.json: command python3, args -m mcp.server (#970): the entry-point leg fails.
@@ -24,7 +23,6 @@
 #  17. tools_run.ts git helper: drop maxBuffer (a diff over 1 MB is not read): the run leg fails. 18. DROPPED_ENV without LOKI_MCP_AUTH_TOKEN: the run leg fails.
 #  19. server.ts serveHttp: skip loopbackRequest: the http leg fails (a page of another site is served).
 #  20. tools_code.ts CHROMA_PY: drop its first line: the code leg fails (the project's json.py runs). 21. drop the ImportError branch: the code leg fails.
-#  22. memory_store.ts memoryRoot: ignore LOKI_MEMORY_BASE_PATH: the memory leg fails.
 #  23. server.ts serveStdio: do not wait for inFlight: the upgrade leg fails. 24. commands/mcp.ts: refuse --yes: the upgrade leg fails.
 #  25. lsp.ts dispatchLsp: wait for the request before it: the lsp concurrency leg fails.
 #  15. docker/Dockerfile: add back `COPY --chown=loki:loki mcp/ ./mcp/`: the entry-point leg fails.

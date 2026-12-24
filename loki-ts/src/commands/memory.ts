@@ -1,4 +1,4 @@
-// `loki memory`: the lessons, learnings and store subcommands, all in TypeScript over mcp/memory_store.ts.
+// `loki memory`: the lessons and the cross-project learnings. What Loki remembers about a repository is the folder .loki-knowledge/ (e10ext/knowledge_facts.ts).
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
@@ -19,7 +19,7 @@ import { inScope, listRepoFilesForStandards, loadStandardsPacks, standardsBlock,
 import { evaluateStandards, stdDeadlineS } from "../util/skill_checks.ts";
 import { changedFiles } from "../util/check_result.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { captureDisabled, consolidate, ensureStore, getStats, ingestFromSummary, loadEpisode, loadPattern, loadPatterns, loadSkill, loadSkills, memoryRoot, readJson, rebuildIndex, retrieveTaskAware, type Rec } from "../mcp/memory_store.ts";
+type Rec = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- a line of a learnings file
 
 const LEARNINGS_DIR = resolve(homeLokiDir(), "learnings");
 
@@ -59,26 +59,6 @@ export async function runMemoryList(json = false): Promise<number> {
   return rc;
 }
 
-export async function runMemoryIndex(rebuild: boolean): Promise<number> {
-  const base = memoryRoot();
-  if (rebuild) {
-    try {
-      process.stdout.write(`Index rebuilt: ${rebuildIndex(ensureStore()).total_memories} memories indexed\n`);
-      return 0;
-    } catch (e) {
-      process.stderr.write(`Error: index rebuild failed: ${e instanceof Error ? e.message : String(e)}\n`);
-      return 1;
-    }
-  }
-  return printStoreJson(resolve(base, "index.json"), "No index found");
-}
-
-function printStoreJson(file: string, none: string): number {
-  const data = readJson(file);
-  process.stdout.write(data ? `${JSON.stringify(data, null, 4)}\n` : `${none}\n`);
-  return 0;
-}
-
 const LEARNING_KINDS = ["patterns", "mistakes", "successes"] as const;
 
 const learningsHeader = (): string => `${JSON.stringify({ version: "1.0", created: new Date().toISOString().replace(/\.\d+Z$/, "Z") })}\n`;
@@ -91,11 +71,11 @@ function argValue(argv: readonly string[], flag: string, fallback: string): stri
 const REMOVED_MEMORY: Record<string, string> = {
   economics: "Use: loki stats",
   vectors: 'Use: loki ask "<question>" or loki knowledge',
-  namespace: "Set LOKI_MEMORY_BASE_PATH to the store folder the repositories share",
-  ns: "Set LOKI_MEMORY_BASE_PATH to the store folder the repositories share",
-  "--namespace": "Set LOKI_MEMORY_BASE_PATH to the store folder the repositories share",
+  namespace: "What Loki remembers is the folder .loki-knowledge/ in each checkout",
+  ns: "What Loki remembers is the folder .loki-knowledge/ in each checkout",
+  "--namespace": "What Loki remembers is the folder .loki-knowledge/ in each checkout",
   replay: "Use: loki memory lessons",
-  "enable-hook": "The episode hook is removed; the MCP tool loki_memory_capture_session_summary stores a session",
+  "enable-hook": "What Loki remembers is the folder .loki-knowledge/ in the checkout",
   "disable-hook": "The episode hook is removed; if you installed it, delete the SessionEnd entry that names loki-session-end.sh from ~/.claude/settings.json",
   compound: 'It drove the removed legacy loop; use: loki start "<goal>"',
   graph: "What Loki knows across repositories is: loki knowledge sources, loki knowledge find (connect a repository with: loki knowledge add <folder>)",
@@ -110,16 +90,16 @@ function memoryHelp(): string {
 
 const json2 = (v: unknown): string => `${JSON.stringify(v, null, 2)}\n`;
 
-/** The store subcommands that read and write .loki/memory (or LOKI_MEMORY_BASE_PATH) through memory_store.ts. Returns null when `sub` is not one of them. */
-async function runStoreSub(sub: string, argv: readonly string[]): Promise<number | null> {
+const STORE_SUBS: ReadonlySet<string> = new Set(["index", "timeline", "consolidate", "retrieve", "episode", "pattern", "skill", "ingest"]);
+const STORE_GONE = "loki memory: the project store was removed; what Loki remembers is the folder .loki-knowledge/ in the checkout\n";
+/** The subcommands over the cross-project learnings (~/.loki/learnings). Returns null when `sub` is not one of them. */
+async function runLearningsSub(sub: string, argv: readonly string[]): Promise<number | null> {
   const rest = argv.slice(1);
-  const base = memoryRoot();
   if (sub === "help" || argv.includes("--help") || argv.includes("-h")) {
     process.stdout.write(memoryHelp());
     return 0;
   }
   switch (sub) {
-    case "index": return runMemoryIndex(argv[1] === "rebuild");
     case "show": {
       const kind = rest[0] && !rest[0].startsWith("-") ? rest[0].replace(/s?$/, "s") : "all";
       const limit = Number(argValue(rest, "--limit", argValue(rest, "-l", "20"))) || 20;
@@ -138,7 +118,6 @@ async function runStoreSub(sub: string, argv: readonly string[]): Promise<number
       const projects = new Map<string, number>();
       for (const [, rows] of cats) for (const e of rows) projects.set(e["project"] ?? "unknown", (projects.get(e["project"] ?? "unknown") ?? 0) + 1);
       process.stdout.write(`${BOLD}Learning Statistics${NC}\nBy Category:\n${cats.filter(([, r]) => r.length).map(([k, r]) => `  ${k}: ${r.length}\n`).join("")}\nBy Project:\n${[...projects].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([p, n]) => `  ${p}: ${n}\n`).join("")}`);
-      process.stdout.write(`\nMemory store: ${json2(getStats(base))}`);
       return 0;
     }
     case "clear": {
@@ -179,43 +158,6 @@ async function runStoreSub(sub: string, argv: readonly string[]): Promise<number
         if (bad) process.stdout.write(`${k}: ${bad} line(s) could not be read; they are kept as they are\n`);
       }
       process.stdout.write(`\nTotal: kept ${kept} unique entries, removed ${removed} duplicates\n`);
-      return 0;
-    }
-    case "timeline": return printStoreJson(resolve(base, "timeline.json"), "No timeline found");
-    case "consolidate": {
-      const hours = Number(argValue(rest, "--since-hours", rest[0] && rest[0] !== "--since-hours" ? rest[0] : "24")); // `consolidate 48` is the older spelling
-      if (!Number.isFinite(hours) || hours <= 0) { process.stderr.write("Usage: loki memory consolidate [--since-hours N]\n"); return 2; }
-      process.stdout.write(json2(consolidate(ensureStore(), hours)));
-      return 0;
-    }
-    case "retrieve": {
-      const text = rest.filter((a, i) => !a.startsWith("-") && rest[i - 1] !== "--top").join(" ").trim();
-      if (!text) { process.stderr.write("Usage: loki memory retrieve <text> [--top N]\n"); return 2; }
-      process.stdout.write(json2(retrieveTaskAware(base, { goal: text }, Number(argValue(rest, "--top", "5")) || 5)));
-      return 0;
-    }
-    case "episode": case "pattern": case "skill": {
-      const id = rest[0];
-      if (!id && sub !== "episode") {
-        const all = sub === "pattern" ? loadPatterns(base) : loadSkills(base);
-        process.stdout.write(all.length ? all.map((r) => `${r["id"]}: ${String(r["pattern"] ?? r["name"] ?? r["description"] ?? "").slice(0, 60)}\n`).join("") : `No ${sub}s found\n`);
-        return 0;
-      }
-      if (!id) { process.stderr.write("Usage: loki memory episode <id>\n"); return 2; }
-      const got = sub === "episode" ? loadEpisode(base, id) : sub === "pattern" ? loadPattern(base, id) : loadSkill(base, id);
-      if (!got) { process.stderr.write(`Error: no such ${sub} '${id}'\n`); return 1; }
-      process.stdout.write(json2(got));
-      return 0;
-    }
-    case "ingest": {
-      if (rest.includes("--from-claude-transcript")) { process.stderr.write("loki: 'loki memory ingest --from-claude-transcript' was removed. Use: loki memory ingest --from-stdin.\n"); return 2; }
-      if (captureDisabled()) { process.stderr.write("Memory capture is switched off (LOKI_MEMORY_CAPTURE_DISABLED or memory.disabled in .loki/config.json); nothing stored\n"); return 0; }
-      if (!rest.includes("--from-stdin")) { process.stderr.write("Usage: loki memory ingest --from-stdin   (a JSON summary: goal, outcome, files_modified, files_read, tool_calls_summary, duration_seconds)\n"); return 2; }
-      let d: Rec;
-      try { d = JSON.parse(await new Response(Bun.stdin.stream()).text()) as Rec; } catch { process.stderr.write("Error: stdin is not JSON\n"); return 1; }
-      const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
-      const path = ingestFromSummary(base, { goal: String(d["goal"] ?? ""), outcome: String(d["outcome"] ?? "success"), filesModified: list(d["files_modified"]), filesRead: list(d["files_read"]), toolCallsSummary: typeof d["tool_calls_summary"] === "string" ? d["tool_calls_summary"] : null, durationSeconds: Number(d["duration_seconds"]) || 0 });
-      process.stdout.write(`Stored ${path}\n`);
       return 0;
     }
     default: return null;
@@ -317,7 +259,7 @@ function headApprovals(): () => Set<string> {
 const PROPOSED_NOTE = "later runs read a proposed lesson only once it is approved: see loki lessons";
 /** The line for comments whose note a person dropped before; empty when there are none. */
 const droppedSay = (n: number): string => (n ? `${n} ${n === 1 ? "note was" : "notes were"} dropped before and ${n === 1 ? "stays" : "stay"} dropped.\n` : "");
-const LESSONS_USAGE = "Usage: loki lessons [--json]          list the lessons, where each stands and its proposed guidance edit\n       loki lessons approve <id>     approve one so every later run here is told it (on this machine)\n       loki lessons apply <id>       write its proposed AGENTS.md line or .loki-checklist.json item for you to commit\n(also: loki memory lessons ...)";
+const LESSONS_USAGE = "Usage: loki lessons [--json]          list the lessons, where each stands and its proposed guidance edit\n       loki lessons approve <id>     approve one so every later run here finds it in .loki-knowledge/reviews/ (on this machine)\n       loki lessons apply <id>       write its proposed AGENTS.md line or .loki-checklist.json item for you to commit\n(also: loki memory lessons ...)";
 
 // "Did you mean" line for a mistyped flag, or empty when no allowed flag is close.
 function flagHint(bad: string, allowed: readonly string[]): string {
@@ -395,7 +337,7 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
           if (agentSeated(process.env)) { process.stderr.write("only a person can approve a lesson; an agent's session cannot\n"); return 1; }
           const l = approveLesson(process.cwd(), id);
           if (!l) { process.stderr.write(`Error: no such lesson '${id}'\n`); return 1; }
-          process.stdout.write(`Approved ${l.id}: every later run in this repository is told it once, on this machine. To share it with the team, run 'loki lessons apply ${l.id}' and merge the edit.\n`);
+          process.stdout.write(`Approved ${l.id}: every later run in this repository finds it under .loki-knowledge/reviews/, on this machine. To share it with the team, run 'loki lessons apply ${l.id}' and merge the edit.\n`);
           return 0;
         }
         try {
@@ -497,8 +439,12 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
     }
     default: {
       const removed = REMOVED_MEMORY[sub];
+      if (STORE_SUBS.has(sub)) {
+        process.stderr.write(STORE_GONE);
+        return 2;
+      }
       if (removed !== undefined) { process.stderr.write(`loki: 'loki memory ${sub}' was removed. ${removed}.\n`); return 2; }
-      const rc = await runStoreSub(sub, argv);
+      const rc = await runLearningsSub(sub, argv);
       if (rc !== null) return rc;
       process.stderr.write(`Error: unknown subcommand '${sub}' for 'memory'\n`);
       return 2;
