@@ -175,9 +175,8 @@ export const CACHE_TTL_5M_MS = 5 * 60_000;
 export const CACHE_TTL_1H_MS = 60 * 60_000;
 /** Idle time between two same-stage sessions: this session's start (end minus its own runtime) minus the previous session's end. Never negative. */
 export const idleGapMs = (endedAtMs: number, durationMs: number, prevEndedAtMs: number): number => Math.max(0, (endedAtMs - durationMs) - prevEndedAtMs);
-/** The one TTL rule: 1h only when the median idle gap is over 5m (a 5m cache expires between calls) and under 60m (past that neither TTL hits). */
-export const cacheTtlFor = (medianIdleGapMs: number): "5m" | "1h" => (medianIdleGapMs > CACHE_TTL_5M_MS && medianIdleGapMs < CACHE_TTL_1H_MS ? "1h" : "5m");
-export const median = (g: number[]): number => { const a = [...g].sort((x, y) => x - y); return a[Math.floor(a.length / 2)]!; };
+/** The one TTL rule: 1h only when the wait is over 5m (a 5m cache expires between calls) and under 60m (past that neither TTL hits). */
+export const cacheTtlFor = (waitMs: number): "5m" | "1h" => (waitMs > CACHE_TTL_5M_MS && waitMs < CACHE_TTL_1H_MS ? "1h" : "5m");
 /** The answers that paid for the whole context again (`cold_turns` on a cost event), one part per stage and cache lifetime. The lifetime is the `cache_ttl` of
  *  that session's session.started event. A session that ran with five minutes, or whose lifetime is not in the events, ends the line with the setting
  *  (LOKI_E10_CACHE_TTL, read by engine10CacheTtlEnv in runner/providers.ts); one that already had the one hour cache is said so and offered nothing.
