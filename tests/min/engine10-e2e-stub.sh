@@ -7250,11 +7250,12 @@ grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ONEVOUT" && [ ! -e "$INST" ] && !
     && ok "ONE VERSION: the install moved away while the run works and the run ends VERIFIED from its kept copy" || bad "ONE VERSION kept copy: $(printf '%s\n' "$ONEVOUT" | tail -5)"
 # The bundle is an entry and the parts it loads on demand. A copy that lacks a part is made again, an install that lacks one is never kept, and the
 # programs that stay up (a queue worker, a runner, the issue watch, the chat door) work from the copy too, so an install over a worker cannot take
-# away the part that reports a paid run. Plants: engine_copy.ts wholeBundle returns true after the entry check (parts); staysUp returns false (stays).
+# away the part that reports a paid run. Plants: engine_copy.ts wholeBundle returns true after the entry check (parts); registry.ts staysUp returns false (stays).
 ONEVP="$(cd "$ROOT/loki-ts" && P="$INST.gone" S="$ONEV/store" bun -e '
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { keptCopy, staysUp } from "./src/util/engine_copy.ts";
+import { staysUp } from "./src/cli/registry.ts";
+import { keptCopy } from "./src/util/engine_copy.ts";
 const P = process.env.P!, S = process.env.S!;
 const part = (root: string): string => join(root, "loki-ts/dist", readdirSync(join(root, "loki-ts/dist")).find((n) => n.endsWith(".js") && n !== "loki.js")!);
 const dir = keptCopy(P, S).dir, lost = part(dir);

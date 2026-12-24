@@ -1220,3 +1220,14 @@ export function commandShapedGoal(text: string): string | null {
   // "update docs for the new API" is a goal; "config path" and "route start fix-the-bug" are commands: a word-for-word command line stays short.
   return words.length <= 3 && (subs.has(second) || commandWord(second)) ? first : null;
 }
+
+/** The programs that stay up between runs. The bundle loads its parts on demand, so without a copy an install over a worker takes away the part that
+ *  reports a finished run. They read their own parts from the copy; each run they start comes from the install and makes its own choice. */
+export function staysUp(argv: readonly string[]): boolean {
+  const [cmd, verb] = argv;
+  if (argv.includes("--help") || argv.includes("-h")) return false;
+  if (cmd === "queue") return verb === "run" || verb === "work" || verb === "campaign";
+  if (cmd === "runner") return verb === "start" || verb === "listen";
+  if (cmd === "issues") return verb === "watch";
+  return cmd === "slack" && verb === "serve";
+}

@@ -27,17 +27,6 @@ export async function startsRun(argv: readonly string[]): Promise<boolean> {
   return m === "supervisor.ts" || m === "../transform/cli.ts";
 }
 
-/** The programs that stay up between runs. The bundle loads its parts on demand, so without a copy an install over a worker takes away the part that
- *  reports a finished run. They read their own parts from the copy; each run they start comes from the install and makes its own choice. */
-export function staysUp(argv: readonly string[]): boolean {
-  const [cmd, verb] = argv;
-  if (argv.includes("--help") || argv.includes("-h")) return false;
-  if (cmd === "queue") return verb === "run" || verb === "work" || verb === "campaign";
-  if (cmd === "runner") return verb === "start" || verb === "listen";
-  if (cmd === "issues") return verb === "watch";
-  return cmd === "slack" && verb === "serve";
-}
-
 const sha = (file: string): string => createHash("sha256").update(readFileSync(file)).digest("hex").slice(0, 16);
 /** The entry is the one asked for and every part it was built with is there: the entry carries one hash over them (scripts/build.ts). */
 function wholeBundle(root: string, hash: string): boolean {
@@ -117,7 +106,7 @@ export function keptCopy(root: string, store: string, bun: string = process.exec
 export async function handOverToKeptCopy(argv: readonly string[]): Promise<string | null> {
   if (existsSync(join(REPO_ROOT, KEPT_COPY_MARK))) { try { use(REPO_ROOT); } catch { /* a read-only home: the run goes on */ } return null; }
   const run = await startsRun(argv);
-  if (!run && !staysUp(argv)) return null;
+  if (!run && !(argv.length > 1 && (await import("../cli/registry.ts")).staysUp(argv))) return null;
   try {
     // Only the installed bundle: a source checkout, a compiled binary and an entry someone named themselves work as they always have.
     const entry = realpathSync(process.argv[1] ?? "");

@@ -515,7 +515,7 @@ route_is "start <100001-byte PRD> --engine engine10 runs engine10 with the file"
 route_is "start --engine legacy is refused in one line (the legacy engine was removed)" "loki: the legacy engine was removed; drop --engine legacy (and unset LOKI_ENGINE) and the same task runs on the Loki 10 engine~" -- start --engine legacy prd.md
 route_is "LOKI_ENGINE=legacy start is refused in one line" "loki: the legacy engine was removed; drop --engine legacy (and unset LOKI_ENGINE) and the same task runs on the Loki 10 engine~" LOKI_ENGINE=legacy -- start prd.md
 route_is "LOKI_SDK_MODE=full start --provider opencode --engine legacy is refused in one line" "loki: the legacy engine was removed; drop --engine legacy (and unset LOKI_ENGINE) and the same task runs on the Loki 10 engine~" LOKI_SDK_MODE=full -- start --provider opencode --engine legacy prd.md
-[ ! -e "loki-ts/src/runner/""autonomous.ts" ] && ! grep -q "runAutonomous" loki-ts/dist/loki.js && ok "the separate Bun loop (runAutonomous) is gone from src and the bundle" || bad "runAutonomous still ships"
+[ ! -e "loki-ts/src/runner/""autonomous.ts" ] && ! grep -q "runAutonomous" loki-ts/dist/*.js && ok "the separate Bun loop (runAutonomous) is gone from src and the bundle" || bad "runAutonomous still ships"
 # The real engine: `start --attempts 1` and LOKI_SDK_LOOP=1 each seal an engine10 receipt and never write legacy state.
 fixture_repo l009-att1
 printf '# PRD\n\nAdd a multiply(a, b) function to calc.ts.\n' > "$REPO/prd.md"
