@@ -3,18 +3,18 @@
 // Which repositories a change touches is `loki wide`, which asks the knowledge layer.
 // On by default; LOKI_WORKSPACES=0 turns it off. Ported from main() and the printers in autonomy/lib/workspace.py.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { oneLine, workspaceOf } from "../plan/orders.ts";
 import { readProgram } from "../plan/record.ts";
+import { hostUrl } from "../util/code_host.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
-import { cmdSilenceS } from "../engine10/types.ts";
 import { maskForModel } from "../util/redact.ts";
 import { resolveCap } from "../e10ext/budget_cap.ts";
-import { goalTerms, inferEdges, localRoots, orderRepos, REF_RE } from "./select.ts";
+import { checkoutOf, inferEdges, localRoots, orderRepos, REF_RE } from "./select.ts";
 import type { RepoEntry } from "./config.ts";
-import { loadWorkspaces } from "./config.ts";
+import { loadSchema, loadWorkspaces, unusedKeys } from "./config.ts";
 import type { Workspaces } from "./config.ts";
 
 const say = (s: string): void => { process.stdout.write(`${s}\n`); };
@@ -25,7 +25,7 @@ const unknown = (name: string, workspaces: Workspaces): void => say(`workspace: 
 export function show(name: string, workspaces: Workspaces, out: (s: string) => void = say): number {
   const ws = workspaces[name];
   if (!ws) { out(`workspace: unknown workspace '${name}' (known: ${known(workspaces)})`); return 2; }
-  out(`${name} (concurrency ${ws.concurrency || 2})`);
+  out(name);
   for (const e of ws.repos ?? []) out(`${e.repo ?? "?"}  path: ${e.path || "(clone)"}${e.after?.length ? `; after: ${e.after.join(", ")}` : ""}`);
   out(`integration: ${ws.integration?.command || "not configured"}`);
   return 0;
@@ -50,8 +50,40 @@ export function infer(name: string, workspaces: Workspaces, out: (s: string) => 
   return 0;
 }
 
-export interface RunResult { rc: number; evidencePath: string | null; worktrees: Record<string, string>; ordered: string[]; runDir: string | null }
-const failed = (rc: number): RunResult => ({ rc, evidencePath: null, worktrees: {}, ordered: [], runDir: null });
+/** A finished goal, as its deploy needs it: the checkout that keeps its record, the id `loki deploy program` takes (null when it changed only that checkout, so
+ *  there is no signed order), and what it built in each repository, in the order to deploy. */
+export interface WorkspaceGoal { home: string; program: string | null; builds: { repo: string; dir: string; commit: string }[] }
+export interface RunResult { rc: number; goal: WorkspaceGoal | null }
+const failed = (rc: number): RunResult => ({ rc, goal: null });
+
+/** Clones every member that names no `path` and has no checkout here into ~/.loki/repos, with the person's own git sign-in. `home`: the member that is the current
+ *  checkout, wherever it lies. The sentence for the first one that cannot be cloned, else null. */
+export function cloneMissing(entries: readonly RepoEntry[], home: string | null, out: (s: string) => void = say): string | null {
+  for (const e of entries) {
+    const dir = checkoutOf(e);
+    if (e.path || e.repo === home || existsSync(join(dir, ".git"))) continue;
+    out(`workspace: ${e.repo} has no checkout on this machine; cloning it into ${dir}`);
+    mkdirSync(dirname(dir), { recursive: true });
+    const r = spawnSync("git", ["clone", "--quiet", "--", hostUrl(`${e.repo}.git`), dir], { encoding: "utf8", env: process.env });
+    if (r.status === 0) continue;
+    const told = (r.stderr || r.error?.message || "").trim().split("\n"), why = (told.find((l) => l.startsWith("fatal: ")) ?? told.at(-1)!).replace(/(:\/\/)[^/@\s]*@/g, "$1") || "no reason given";
+    return `${e.repo} could not be cloned into ${dir} (git said: ${why}); sign git in to it, or name a checkout you have with path: in loki.yaml, and run again`;
+  }
+  return null;
+}
+
+/** What a finished goal built: the steps of its signed order, else the one branch it made in its own checkout. */
+export function finishedGoal(home: string, goal: string): WorkspaceGoal | null {
+  const p = readProgram(home, goal);
+  if (!p?.rec.complete) return null;
+  const id = basename(p.path, ".json"), order = join(dirname(p.path), `${id}.composite`, "composite.json");
+  if (existsSync(order)) {
+    const { steps } = JSON.parse(readFileSync(order, "utf8")) as { steps: { name: string; title: string; head: string }[] };
+    return { home, program: id, builds: steps.map((s) => ({ repo: s.title || s.name, dir: s.name === "." ? home : p.rec.repos?.[s.name]?.path ?? home, commit: s.head })) };
+  }
+  const tip = safeGitSpawn(home, ["rev-parse", "--verify", "-q", `refs/heads/${p.rec.branch}^{commit}`], { encoding: "utf8" });
+  return tip.status === 0 ? { home, program: null, builds: [{ repo: basename(home), dir: home, commit: tip.stdout.trim() }] } : null;
+}
 
 /** An issue ref is read with gh and becomes the goal's words (data, never instructions); any other text is the goal as typed. */
 function goalOf(brief: string): { goal: string } | { why: string } {
@@ -71,16 +103,19 @@ async function runGoal(name: string, brief: string, workspaces: Workspaces): Pro
   if (!ws) { unknown(name, workspaces); return failed(2); }
   let ordered: RepoEntry[];
   try { ordered = orderRepos(ws); } catch (e) { say(`workspace: ${name}: ${(e as Error).message}`); return failed(2); }
-  const roots = localRoots(ordered);
+  const dead = unusedKeys({ workspaces: { [name]: ws } }, loadSchema());
+  if (dead.length) say(`workspace ${name}: ${dead.join(", ")} in loki.yaml ${dead.length === 1 ? "has" : "have"} no effect any more; you can delete ${dead.length === 1 ? "it" : "them"}`);
   const top = safeGitSpawn(process.cwd(), ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
-  const here = top.status === 0 ? resolve(top.stdout.trim()) : "";
-  const home = here && workspaceOf(here)?.name === name ? here : ordered.map((e) => roots[e.repo]).find((d) => d && existsSync(join(d, ".git")));
-  if (!home) { say(`workspace: no repository of '${name}' has a checkout on this machine; clone one and run again`); return failed(2); }
-  const seen = workspaceOf(home);
-  if (seen?.name !== name) { say(`workspace ${name}: the loki.yaml in ${home} does not name it for that checkout, so a goal there would not reach the other repositories; add the workspaces block to it`); return failed(2); }
-  const integ = ws.integration;
-  if (integ?.timeout_s !== undefined) say(`workspace ${name}: integration.timeout_s is not applied to a goal; the check is stopped only when it prints nothing for ${cmdSilenceS()}s`);
-  if (integ?.per_stage) say(`workspace ${name}: integration.per_stage is not used; the check runs once, on the final trees`);
+  const here = top.status === 0 ? resolve(top.stdout.trim()) : "", mine = here ? workspaceOf(here) : null;
+  const pick = (): string | undefined => (mine?.name === name ? here : ordered.map(checkoutOf).find((d) => existsSync(join(d, ".git"))));
+  const had = pick();
+  if (!had || workspaceOf(had)?.name === name) { // a checkout that cannot carry the goal is said below, before anything is cloned
+    const lost = cloneMissing(ordered, mine?.name === name ? mine.home : null);
+    if (lost) { say(`workspace ${name}: ${lost}. Nothing was started.`); return failed(2); }
+  }
+  const home = had ?? pick();
+  if (!home) { say(`workspace: no repository of '${name}' has a checkout where its path: says; clone one there, or take the path out so that Loki clones it, and run again`); return failed(2); }
+  if (workspaceOf(home)?.name !== name) { say(`workspace ${name}: the loki.yaml in ${home} does not name it for that checkout, so a goal there would not reach the other repositories; add the workspaces block to it`); return failed(2); }
   const cap = resolveCap(null, home); // the limit a person set for their runs holds for this goal too
   if ("error" in cap) { say(`workspace: ${cap.error}`); return failed(2); }
   const g = goalOf(brief);
@@ -88,13 +123,7 @@ async function runGoal(name: string, brief: string, workspaces: Workspaces): Pro
   say(`workspace ${name}: working from ${home}`);
   const { startProgram } = await import("../plan/driver.ts");
   const rc = await startProgram({ repoDir: home, goal: g.goal, explicit: true, noPr: false, capUsd: cap.usd, provider: process.env["LOKI_PROVIDER"] || "claude" });
-  const p = readProgram(home, g.goal);
-  if (!p) return failed(rc);
-  const valueOf = (nm: string): string => (nm === "." ? seen.home : ordered.find((e) => e.repo !== seen.home && e.repo.split("/").pop() === nm)?.repo ?? nm);
-  const trees: [string, string | undefined][] = [[".", p.rec.integration?.worktree], ...Object.entries(p.rec.repos ?? {}).map(([nm, r]): [string, string | undefined] => [nm, r.integration?.worktree])];
-  const worktrees = Object.fromEntries(trees.flatMap(([nm, d]) => (d && existsSync(d) ? [[valueOf(nm), d]] : [])));
-  const receipt = p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => x.closing && x.result?.receipt).at(-1)?.result?.receipt;
-  return { rc, evidencePath: receipt ? resolve(home, receipt) : null, worktrees, ordered: ordered.map((e) => e.repo), runDir: dirname(p.path) };
+  return { rc, goal: rc === 0 ? finishedGoal(home, g.goal) : null };
 }
 
 /** Every run recorded by an older version of Loki, oldest first: workspace, run id and its evidence (or an unreadable marker). */
@@ -156,5 +185,3 @@ export async function runWorkspaceStart(name: string, brief: string): Promise<Ru
   if (l.errors.length) { for (const e of l.errors) say(`workspace: config error: ${e}`); return failed(2); }
   return runGoal(name, brief, l.workspaces);
 }
-
-export { goalTerms };

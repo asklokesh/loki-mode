@@ -54,7 +54,7 @@ TypeScript lines deleted 1,835 (`state/manager.ts`, `state/index.ts`), bash line
 
 | Folder or file | Lines | Action | Reason |
 |---|---|---|---|
-| `loki-ts/src/workspace/` | see `wc -l loki-ts/src/workspace/*.ts` | kept | `run.ts` is deleted: `loki workspace run` and `loki start --workspace` start one goal (`startProgram`, `loki-ts/src/plan/driver.ts`) and the workspace's command is `runWorkspaceCheck` (`loki-ts/src/plan/integrate.ts`). What stays is the command surface and `status` for the runs of older versions (`index.ts`), the `loki.yaml` reader (`config.ts`) and the repository order (`select.ts`). `comment.ts` and `selectAffected` have no caller in a run now; its suite is `tests/min/workspace.sh`. |
+| `loki-ts/src/workspace/` | see `wc -l loki-ts/src/workspace/*.ts` | kept | `run.ts` is deleted: `loki workspace run` and `loki start --workspace` start one goal (`startProgram`, `loki-ts/src/plan/driver.ts`) and the workspace's command is `runWorkspaceCheck` (`loki-ts/src/plan/integrate.ts`). What stays is the command surface and `status` for the runs of older versions (`index.ts`), the clone of a member with no checkout, the `loki.yaml` reader (`config.ts`) and the repository order (`select.ts`). `comment.ts` and `selectAffected` are deleted; its suite is `tests/min/workspace.sh`. |
 
 ## 13.43
 

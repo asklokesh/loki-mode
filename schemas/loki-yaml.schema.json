@@ -192,7 +192,7 @@
               "properties": {
                 "repo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
                 "path": { "type": "string", "minLength": 1 },
-                "setup": { "type": "string", "minLength": 1 },
+                "setup": { "type": "string", "minLength": 1, "deprecated": true, "description": "not used any more, a workspace run is one goal; you can delete this line." },
                 "after": { "type": "array", "items": { "type": "string" } }
               }
             }
@@ -202,14 +202,14 @@
             "additionalProperties": false,
             "properties": {
               "command": { "type": "string", "minLength": 1 },
-              "timeout_s": { "type": "integer", "minimum": 1 },
-              "per_stage": { "type": "boolean" }
+              "timeout_s": { "type": "integer", "minimum": 1, "deprecated": true, "description": "not used any more, a workspace run is one goal; you can delete this line." },
+              "per_stage": { "type": "boolean", "deprecated": true, "description": "not used any more, a workspace run is one goal; you can delete this line." }
             }
           },
-          "concurrency": { "type": "integer", "minimum": 1 },
-          "plan": { "type": "boolean" },
-          "affected": { "type": "boolean" },
-          "integration_files": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          "concurrency": { "type": "integer", "minimum": 1, "deprecated": true, "description": "not used any more, a workspace run is one goal; you can delete this line." },
+          "plan": { "type": "boolean", "deprecated": true, "description": "not used any more, a workspace run is one goal; you can delete this line." },
+          "affected": { "type": "boolean", "deprecated": true, "description": "not used any more, a workspace run is one goal; you can delete this line." },
+          "integration_files": { "type": "array", "items": { "type": "string", "minLength": 1 }, "deprecated": true, "description": "not used any more, a workspace run is one goal; you can delete this line." }
         }
       }
     },

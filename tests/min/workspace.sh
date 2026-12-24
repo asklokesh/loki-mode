@@ -1,24 +1,21 @@
 #!/usr/bin/env bash
-# Workspaces in TypeScript (loki-ts/src/workspace): goal-driven repo selection, inferred ordering, the workspace check on the final trees, the status of
-# an older version's run, the infer output, the loki.yaml schema key and the CLI. A run itself is a goal (loki-ts/src/plan). Offline: throwaway git repos
-# (acme/api, acme/web, acme/docs, plus acme/crm in the boundary case) and a fake gh on PATH. The legs are in tests/min/fixtures/workspace.ts, which
-# drives the workspace functions with config objects, so no YAML parser is involved.
+# Workspaces in TypeScript (loki-ts/src/workspace): inferred ordering, the clone of a member with no checkout, the deploy of a finished workspace goal, the
+# workspace check on the final trees, the status of an older version's run, the infer output, the loki.yaml keys and the CLI. A run itself is a goal
+# (loki-ts/src/plan). Offline: throwaway git repos (acme/api, acme/web, acme/docs), local bare repositories in place of the code host, rehearsal deploy
+# targets and a fake gh on PATH. The legs are in tests/min/fixtures/workspace.ts.
 #
 # Capability list of the workspace path (from docs/WORKSPACES.md); every item has a leg here or a run, none is left to "it still works":
 #   a. config: the `workspaces:` block is validated against the schema and fails closed (a misspelled key names itself)      schema legs
-#   b. list, show, status, infer, affected, run: the CLI, usage and exit 2 for a missing goal or an unknown workspace        CLI legs
+#   b. list, show, status, infer, run: the CLI, usage and exit 2 for a missing goal or an unknown workspace        CLI legs
 #   c. integration command once on the final trees, LOKI_WS_DIR_* for every repo, its exit a row before the label is decided  workspace check legs
-#   d. `affected`: terms, word boundaries, fallback to every repo, issue owner, unscanned repos                               selection legs
-#   e. `loki start --workspace NAME <brief>` is the same goal from the primary command, combinable with --deploy              ship-front legs in delivery.sh
+#   d. a member with no path and no checkout is cloned into ~/.loki/repos, or one sentence says why not                       clone legs
+#   e. `loki start --workspace NAME <brief>` is the same goal from the primary command, combinable with --deploy              deploy legs
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
-#   1. select.ts variants: drop the camel variant (words[0] + caps.slice(1)): the terms, the selection and the ordering assertions fail.
-#   2. select.ts termRegex: drop the trailing (?![a-z0-9]) lookahead: acme/crm is selected through customerIdentity.
-#   3. select.ts selectAffected: return the empty selection instead of the fallback: the "add dark mode" assertion fails.
-#   4. select.ts selectAffected: drop the issue owner inclusion: the issue-ref assertion fails.
-#   5. select.ts inferEdges: drop the manifest branch: the infer golden assertion fails.
-#   6. config.ts validate: ignore additionalProperties false: the schema assertion fails.
-#   7. index.ts runWorkspaceCli: the affected subcommand writes under base_dir (or exits 0 for an unknown workspace): the CLI assertion fails.
+#   1. select.ts inferEdges: drop the manifest branch: the infer golden assertion fails.
+#   2. config.ts validate: ignore additionalProperties false: the schema assertion fails.
+# Plants for the deploy and clone legs (not run yet): front.ts deployGoal without the `program` branch; front.ts without workspaceDeployRefusal; index.ts
+# cloneMissing without the `e.path` test; index.ts without the call of cloneMissing.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 command -v git >/dev/null 2>&1 || { echo "workspace: git missing, skipped"; exit 0; }
@@ -42,7 +39,6 @@ mk api 'package.json:{"name": "@acme/api", "version": "1.0.0"}' 'src/customer.ts
 mk web 'package.json:{"name": "web", "dependencies": {"@acme/api": "^1.0.0"}}' 'src/view.ts:import { x } from "@acme/api"
 const a = row.customer_id'
 mk docs 'README.md:Nothing relevant here.'
-mk crm 'src/id.ts:export const customerIdentity = 3'
 
 # fake gh: issue view
 mkdir -p "$T/bin"

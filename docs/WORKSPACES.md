@@ -28,7 +28,8 @@ loki workspace status            # runs recorded by an older version
 
 A workspace run is one goal, with the same work orders, ledger and questions as any other goal. See it with `loki status` in the folder it works from.
 
-- It works from the current checkout when that is a member, otherwise from the first member (in `after` order) that has a checkout on this machine. With no checkout at all it refuses; it does not clone one.
+- It works from the current checkout when that is a member, otherwise from the first member (in `after` order) that has a checkout on this machine. 
+- A member that names no `path` and has no checkout on this machine is cloned into `~/.loki/repos/<owner>__<name>` before the goal starts, with your own git sign-in. When one cannot be cloned, nothing is started and one sentence says why. A member whose `path` holds no checkout is not cloned: the goal names it as not on this machine and goes on without it.
 - The `loki.yaml` of that checkout must name the workspace for it, or the run refuses.
 - A member folder must be inside the parent folder of that checkout or inside `~/.loki/repos`.
 - `after` orders the work across repositories.
@@ -36,9 +37,24 @@ A workspace run is one goal, with the same work orders, ledger and questions as 
 - The `integration.command` runs once on the final trees: changed repositories as the goal left them, unchanged ones as checked out. `LOKI_WS_DIR_<OWNER>_<REPO>` points at each. A failing or silent command keeps the goal from VERIFIED; a passing one adds nothing to the label. A plain `loki start` goal in a member checkout runs it too.
 - Your cost limit (`LOKI_BUDGET_LIMIT` or `budgets.per_run`) applies to the goal.
 - `loki workspace infer <name>` prints suggested `after:` edges read from package.json, go.mod and pyproject.toml dependencies on other listed repos. It also suggests an edge from (1) a source import (TS/JS import or require, Python import, Go import path) of a sibling's package or module name even when the manifest does not declare it, scanning at most 400 source files per repo, and (2) a client generator config (openapitools.json, openapi-generator*.yaml, orval.config.*) whose input spec path lies inside a sibling checkout. Each inferred edge prints its evidence as `file:line`. It is print-only and cycle-checked; it never edits loki.yaml.
-- `--deploy`: a finished goal removes its working folders, so `loki start --workspace NAME "<brief>" --deploy` then deploys nothing and exits 1. Deploy the change with `loki deploy program <id> --target T --environment E`.
+- Each repository the goal changed gets its own pull request. Its text lists every repository of the goal with its label and the address of its pull request, the order to merge them in, and the signed statement that covers them all. Nothing is added as a comment.
 
-No longer applied: the keys `concurrency`, `plan`, `affected`, `setup`, `integration.timeout_s` and `integration.per_stage`, and the variables `LOKI_WORKSPACE_CONCURRENCY`, `_AFFECTED`, `_PLAN`, `_COMMENT`, `_LAUNCHER` and `_VERIFY`. A run no longer posts linked pull request comments or writes its own `integration.json` and `composite.json`.
+No longer applied: the keys `concurrency`, `plan`, `affected`, `setup`, `integration_files`, `integration.timeout_s` and `integration.per_stage`. A run names the ones your `loki.yaml` still holds once, at its start; you can delete them. The variables `LOKI_WORKSPACE_CONCURRENCY`, `_AFFECTED`, `_PLAN`, `_COMMENT`, `_LAUNCHER` and `_VERIFY` do nothing either. A run no longer writes its own `integration.json` and `composite.json`.
+
+## Deploy the change
+
+```bash
+loki start --workspace shop "<brief>" --deploy --target web --destination staging
+loki start --workspace shop "<brief>" --deploy --destination preview
+```
+
+A goal that ends VERIFIED goes on to its deploy; any other end deploys nothing and keeps its own exit code.
+
+- With `--target NAME`, every repository the goal changed moves to that target in the order of the goal, as `loki deploy program` does. The target must be listed in the `.loki/policies.json` of each of them. When a step fails, the ones before it are taken back. A goal that changed only the checkout it works from is deployed as `loki deploy to` does it.
+- The environment is `--destination`, or production when you name none. The gates are the ones of `loki deploy`: staging comes after preview and production after staging, and production needs a VERIFIED build, a named person's yes for each repository's build (`loki deploy yes`) and an answer to every hold. So a first start with production is refused, says what is missing and names the command to run when it is settled. A VERIFIED build is one whose files a single run sealed: a repository that several work orders changed ends on files no single run sealed, so it reaches preview and staging but not production.
+- With no target, only `--destination preview` works. Each changed repository a host can run gets a live preview, one after the other, with the same yes as the preview of one repository. A preview made of a merged change says it is unproven, because no single run sealed that commit.
+- A target that uses the host's own command line tool (provider `cli`) takes a preview only: for staging and production that tool ships the folder it runs in, and the change is on its own branch.
+- `--health-url`, `--health-match`, `--auto-rollback`, `--canary`, `--env-file` and `--domain` belong to the deploy of one repository. With `--target` they are refused before the goal starts; the target's own settings hold the address and the health path, and `loki deploy secrets` the values.
 
 ## Let the goal pick the repos
 
