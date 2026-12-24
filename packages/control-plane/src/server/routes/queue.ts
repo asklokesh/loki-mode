@@ -975,7 +975,7 @@ export function enqueueHubStart(sqlite: Database, s: { ref: string; opts?: RunOp
 }
 
 /** GAP-PODS: a brief (text) start from the Hub as a queue item of the GitHub repository it names (owner/name). The options are checked as for an issue. */
-export function enqueueHubBrief(sqlite: Database, s: { brief: string; repo: string; opts?: RunOpts; via: string; /** who asked, when no signed-in person does: the person who set a standing take */ by?: string }): QueueResult {
+export function enqueueHubBrief(sqlite: Database, s: { brief: string; repo: string; opts?: RunOpts; via: string; /** who asked, when no signed-in person does: the person who set a standing take */ by?: string; /** a retry joins the change of the run it retries */ changeId?: string }): QueueResult {
   const brief = s.brief.trim();
   if (!briefTextOk(brief)) return bad("a brief for a run on another machine is 1 to 8000 characters, does not start with a dash and has no control characters", "bad_brief");
   if (!REPO_RE.test(s.repo) || s.repo.startsWith("checkout.local/")) return bad("a brief for a run on another machine needs the GitHub repository it runs in (owner/name)", "not_queueable");
@@ -991,7 +991,7 @@ export function enqueueHubBrief(sqlite: Database, s: { brief: string; repo: stri
   if (fl.env.LOKI_E10_ATTEMPTS !== undefined) request.tries = Number(fl.env.LOKI_E10_ATTEMPTS);
   if (o.split === true) request.split = true;
   const repo = normRepo(s.repo);
-  const r = enqueue(sqlite, { kind: "start", ref: briefRef(repo, brief), repo, request }, { org: askingOrg() });
+  const r = enqueue(sqlite, { kind: "start", ref: briefRef(repo, brief), repo, request }, { org: askingOrg(), ...(s.changeId ? { internal: { changeId: s.changeId } } : {}) });
   if (r.status === 200 || r.status === 201) keepFootprint(sqlite, (r.body.item as QueueItemOut).id, repo, brief);
   return r;
 }

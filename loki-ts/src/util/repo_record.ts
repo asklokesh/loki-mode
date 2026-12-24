@@ -705,12 +705,12 @@ export function limits(dir: string): { global: number; repo: number } {
 const heldMirror = new Set<string>();
 /** Runs f while holding <record>/mirror.lock (fetch, worktree add and worktree remove happen only under it). Re-entrant within one process. A lock
  *  is taken over only when its holder is dead by the lease rule (holderLive: same host, gone or a differing start time; else older than 6 hours). Waits up to LOKI_MIRROR_LOCK_WAIT_MS
- *  (default 15 minutes), then throws naming the holder. */
-export function withMirrorLock<T>(dir: string, f: () => T): T {
+ *  (default 15 minutes), then throws naming the holder. The wait holds the whole process, so a server passes wait 0: it takes the lock now or throws. */
+export function withMirrorLock<T>(dir: string, f: () => T, wait?: number): T {
   const path = join(dir, "mirror.lock");
   if (heldMirror.has(path)) return f();
   const me = { pid: process.pid, start: startOf(process.pid), host: rawHostId(), at: new Date().toISOString(), nonce: Math.random().toString(16).slice(2) };
-  const body = JSON.stringify(me) + "\n", waitMs = Number(process.env["LOKI_MIRROR_LOCK_WAIT_MS"] ?? "") || 15 * 60_000, t0 = Date.now();
+  const body = JSON.stringify(me) + "\n", waitMs = wait ?? (Number(process.env["LOKI_MIRROR_LOCK_WAIT_MS"] ?? "") || 15 * 60_000), t0 = Date.now();
   const dead = (j: unknown): boolean => {
     if (!isObj(j)) { try { return Date.now() - statSync(path).mtimeMs > 30_000; } catch { return true; } }
     const at = Date.parse(String(j["at"])), old = !(at > Date.now() - 6 * 3600_000);

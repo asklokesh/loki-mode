@@ -668,6 +668,50 @@ await leg("WHOLE delivery: a repository's checkout is found through its record, 
   } finally { deliveryIo.deliveryOf = real; t.close(); }
 });
 
+await leg("WHOLE acts: Loki's own copy is read and never acted in, a repository named with its host is never another host's, two of one short name are named, and a held record is not waited for", async () => {
+  const t = mkHub(), only = RR.recordDir("github.com/gamma/onlycopy"), mirror = join(only, "mirror.git");
+  mkdirSync(mirror, { recursive: true });
+  git(mirror, "init", "-q", "--bare");
+  git(mirror, "remote", "add", "origin", "https://github.com/gamma/onlycopy.git");
+  writeFileSync(join(only, "record.json"), JSON.stringify({ v: 1, id: "github.com/gamma/onlycopy", display: "gamma/onlycopy" }));
+  const made: string[] = [];
+  const checkout = (name: string, url: string): void => {
+    const dir = join(T, name);
+    mkdirSync(dir, { recursive: true });
+    git(dir, "init", "-q");
+    git(dir, "remote", "add", "origin", url);
+    made.push(RR.repoRecord(dir).dir, dir);
+  };
+  const accept = (repo: string) => post(t, "/v1/ship/accept", { body: { repo, target: "web", environment: "staging", reason: "looked at it" } });
+  const s0 = spawned.length;
+  try {
+    const place = await post(t, "/v1/ship/place", { body: { repo: "gamma/onlycopy", start: "npm start", port: 4300, shown: "x" } });
+    const look = await post(t, "/v1/ship/look-after", { body: { repo: "gamma/onlycopy", target: "web", on: true } });
+    const held = await accept("gamma/onlycopy"), arm = await post(t, "/v1/ship/delivery/on", { body: { repo: "gamma/onlycopy" } });
+    for (const [what, r, status] of [["place", place, 404], ["look after", look, 404], ["accept", held, 404], ["delivery on", arm, 409]] as const) {
+      eq([r.status, r.json.code], [status, "repo_not_local"], `${what} ${r.text.slice(0, 200)}`);
+      ok(String(r.json.error).includes("only Loki's own copy"), `${what} says why: ${r.json.error}`);
+    }
+    eq([existsSync(join(mirror, ".loki")), existsSync(join(mirror, "loki"))], [false, false], "nothing was written into the copy");
+    checkout("delta-app", "https://gitlab.com/delta/app.git");
+    const other = await accept("github.com/delta/app");
+    eq([other.status, other.json.code], [404, "repo_not_local"], `the same name on another host ${other.text.slice(0, 200)}`);
+    checkout("eps-app", "https://github.com/eps/app.git");
+    const two = await accept("app");
+    eq([two.status, two.json.code], [409, "repo_ambiguous"], `a short name two repositories have ${two.text.slice(0, 200)}`);
+    ok(["gitlab.com/delta/app", "github.com/eps/app"].every((k) => String(two.json.error).includes(k)), `both are named: ${two.json.error}`);
+    eq(spawned.length - s0, 0, "nothing ran");
+    writeFileSync(join(only, "mirror.lock"), "held"); // no holder can be read in it, so it counts as held while it is new
+    let said = "";
+    const from = Date.now();
+    try { RR.withMirrorLock(only, () => "ran", 0); } catch (e) { said = (e as Error).message; }
+    ok(said.includes("mirror.lock held") && Date.now() - from < 5000, `no wait for a held record: ${said}`);
+  } finally {
+    for (const dir of [only, ...made]) rmSync(dir, { recursive: true, force: true });
+    t.close();
+  }
+});
+
 await leg("PV previews (#915): the Hub lists the live previews of a run's build; one of an unproven build says so before its link, and a state file nobody here signed gives no label", async () => {
   const t = mkHub(), L = join(T, "local-pv"), folder = join(L, ".loki", "previews"); mkdirSync(folder, { recursive: true });
   process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }));
@@ -1208,6 +1252,18 @@ await leg("HUBQ remote: a non-loopback Hub queues start and start-issues for the
   eq([h.json.act, h.json.hub_work], [false, "queue"], "health flags");
   const st = await getR(t, "/v1/queue/stats");
   ok(typeof st.json.runners.sentence === "string" && st.json.runners.quiet === true, `no runner sentence ${JSON.stringify(st.json.runners)}`);
+  t.close();
+});
+
+await leg("HUBQ retry words: a task in words with no folder here is queued in the change of the run it retries; a new limit for one that is queued already is refused, never dropped", async () => {
+  const t = mkQ({ loopback: true }), before = spawned.length, run = "/v1/runs/pod-words/e10-words/retry";
+  await put(t, "pod-words", "e10-words", { repo: "zeta/words", task: "Write the changelog page", verdict: "FAILED", started: { change_id: "chg-words-1" } });
+  const r = await post(t, run);
+  const kept = t.db.$client.query("select change_id, json_extract(request, '$.brief') brief from queue_items where id = ?").get(r.json.item_id) as { change_id: string; brief: string } | null;
+  eq([r.status, r.json.state, kept], [200, "queued", { change_id: "chg-words-1", brief: "Write the changelog page" }], `queued ${r.text.slice(0, 200)}`);
+  const more = await post(t, run, { body: { budget: 9 } });
+  eq([more.status, more.json.code], [409, "already_queued"], `a new limit ${more.text.slice(0, 200)}`);
+  eq(spawned.length, before, "nothing spawned");
   t.close();
 });
 

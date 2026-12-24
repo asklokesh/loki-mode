@@ -227,12 +227,15 @@ export function mount(ctx: RouteCtx): void {
     const fl = runFlags({ provider: carry.opts.provider, model: carry.opts.model, roles: carry.opts.roles, tries: carry.opts.tries });
     const shownCarry = { from: carry.from, ...carry.opts };
     const hub = { ...hubEnv(a.url), ...(by ? { LOKI_ACTOR: by } : {}) };
+    /** What a person changed for this start is not in the item that was open already, so the press is refused rather than taken without it. */
+    const notTaken = (deduped: boolean, what: string): Response | null => (deduped && changed.length ? done(409, "refused", { error: `This ${what} is already in the queue, so the ${changed.join(" and the ")} was not taken. Take it out of the queue first, then start it again.`, code: "already_queued" }) : null);
     // HUB-QUEUE: the retry as a start item for a worker (routes/queue.ts): the same issue, the carried options, the change of the run it retries
     const viaQueue = (): Response => {
       const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : null;
       const queued = enqueueHubStart(ctx.sqlite!, { ref: row.issueRef!, opts: carry.opts, via: "retry", from_run: a.run, changeId: change, note, by });
       const joined = queued.body.deduped === true; // the item that was already open keeps its own request
-      if (joined && changed.length) return done(409, "refused", { error: `This issue is already in the queue, so the ${changed.join(" and the ")} was not taken. Take it out of the queue first, then start it again.`, code: "already_queued" });
+      const refused = notTaken(joined, "issue");
+      if (refused) return refused;
       const kept = (queued.body.item as { request?: { tries?: number } | null } | undefined)?.request?.tries; // an item already open keeps its own number
       const x = hubQueuedAnswer(ctx.sqlite!, queued, { where: "queue", ...said(joined ? kept ?? 1 : tries), carried: shownCarry, note_carried: note !== null && !joined && queued.status < 300, ...(note !== null && joined ? { note_reason: "this issue was already queued, so the note was not added; send it as a direction once the run has begun" } : {}), from_run: a.run });
       return done(x.status as 200 | 400 | 409, x.status === 200 ? "queued" : "refused", x.body);
@@ -266,16 +269,17 @@ export function mount(ctx: RouteCtx): void {
     const second = noNewStart(db, a.source, a.run);
     if (second) return done(409, "refused", { error: `${second}.`, code: "pull_request_open", pr_url: row.prUrl });
     const own = wordsFolder(db, a.source, a.run, row.originRepo), base = own ? null : runBaseOf(db, a.source, a.run);
-    const at = own ?? (base?.kind === "checkout" ? base.git : null);
+    // a brief's retry joins the same change as the run it retries (engine10/events.ts changeIdFor honours LOKI_CHANGE_ID)
+    const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : a.run;
+    const at = own ?? (base?.kind === "checkout" && !hubQueues(ctx, true) ? base.git : null); // a Hub that queues everything starts nothing in a folder of a person
     if (!at && row.originRepo && hubQueues(ctx, false)) {
-      const queued = enqueueHubBrief(ctx.sqlite!, { brief, repo: row.originRepo, opts: carry.opts, via: "retry", ...(by ? { by } : {}) });
+      const queued = enqueueHubBrief(ctx.sqlite!, { brief, repo: row.originRepo, opts: carry.opts, via: "retry", changeId: change, ...(by ? { by } : {}) }), refused = notTaken(queued.body.deduped === true, "task");
+      if (refused) return refused;
       const x = hubQueuedAnswer(ctx.sqlite!, queued, { where: "queue", ...said(tries), carried: shownCarry, note_carried: false, ...(note !== null ? { note_reason: "a task in words goes to the runner as it was written, so the note was not added" } : {}), from_run: a.run });
       return done(x.status as 200 | 400 | 409, x.status === 200 ? "queued" : "refused", x.body);
     }
     if (!at && !a.repo) return done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
     if (!at) return done(409, "refused", { error: "this task ran in Loki's own copy of the repository, and this machine has no other folder of it; start the task again from New work", code: "retry_unplannable" });
-    // a brief's retry joins the same change as the run it retries (engine10/events.ts changeIdFor honours LOKI_CHANGE_ID)
-    const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : a.run;
     const plan = planStart({ target: brief, repo: at, ...carry.opts }, [at], bin);
     if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
     const r = requests.open({ kind: "run.retry", target: null, cwd: plan.cwd, opts: carry.opts, note });

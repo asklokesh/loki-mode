@@ -36,6 +36,7 @@ import { isLoopbackHost, runInOrg } from "../auth.ts";
 import { defaultGh, managedWorktree, notLocalSentence, runBaseOf, runFileOf, runFolderOf, type GhRunner } from "../repos.ts";
 import { readRunJson } from "../diffstat.ts";
 import { noNewStart } from "../result_lines.ts";
+import { stoppedFor } from "../stopper.ts";
 import { changeAt } from "../../../../../loki-ts/src/integrations/host_names.ts";
 import { otherHostFor } from "../../../../../loki-ts/src/integrations/other_hosts.ts";
 import { holdingItems, loadEvents, runDetail, type HoldingItem, displayFactsFor } from "../runs.ts";
@@ -176,9 +177,16 @@ export function acceptedComment(who: string, receipt: string, items: readonly { 
 }
 
 type Base = NonNullable<ReturnType<typeof runBaseOf>>;
+/** Publish and ready act outside this computer, so neither is done while a stop covers the run. */
+const STOPPED = { error: "Everything here is stopped, so nothing goes to the code host until a person lifts the stop.", code: "stopped" };
+const stopCovers = (sql: Database, source: string, run: string): boolean => {
+  const org = (sql.query("select org_id from runs where source_id = ? and run_id = ?").get(source, run) as { org_id: string | null } | null)?.org_id ?? null;
+  return stoppedFor(sql, { org, run }) !== null;
+};
 const gitHas = (dir: string, what: string): boolean => { try { safeGit(dir, ["cat-file", "-e", what]); return true; } catch { return false; } };
-/** Puts the run's own worktree back where its start line says it was, from the record's mirror, so publish has the folder it works in. No -b, no force. */
-function restoreWorktree(base: Base, source: string, run: string): void {
+/** Puts the run's own worktree back where its start line says it was, from the record's mirror, so publish has the folder it works in. No -b, no force.
+ *  "busy" when another Loki holds the record now: waiting for it here would stop this whole Hub, a person's stop with it. */
+function restoreWorktree(base: Base, source: string, run: string): "busy" | void {
   const path = findRun(source, run)?.start.path, branch = base.branch;
   if (!path || !branch || existsSync(path) || !gitHas(base.git, `refs/heads/${branch}^{commit}`) || !keptRun(source, run)) return;
   try {
@@ -188,8 +196,11 @@ function restoreWorktree(base: Base, source: string, run: string): void {
     withMirrorLock(base.record, () => {
       safeGit(base.git, ["worktree", "prune"]); // forgets only worktrees whose folder is gone
       safeGit(base.git, ["worktree", "add", path, branch]);
-    });
-  } catch { /* not restored: the caller answers the publish sentence */ }
+    }, 0);
+  } catch (e) {
+    if (/mirror\.lock held/.test(String((e as Error)?.message))) return "busy";
+    // not restored: the caller answers the publish sentence
+  }
 }
 /** The run's folder inside a worktree of Loki's own, copied back from the record when it is missing. True when the event log is there. */
 function hasRunFolder(repo: string, source: string, run: string): boolean {
@@ -326,6 +337,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const already = runDetail(db, k.source, k.run)?.delivery.published?.url ?? null;
     if (already) return done(200, "unchanged", { ok: true, existing: true, pr_url: already, command: PUBLISH_ARGV("loki", k.run).slice(1).join(" ") }, `already published ${already}`);
     if (!PUBLISHABLE.includes(String(v.label ?? ""))) return done(409, "refused", { error: `only a run labelled VERIFIED, ${DISPLAY_READY} or NOT PROVEN is published; this one reads ${v.label?.replace(/_/g, " ") ?? "no label"}`, code: "not_publishable", display_label: v.label });
+    if (stopCovers(sql, k.source, k.run)) return done(409, "refused", STOPPED);
     let repo = runFolderOf(db, k.source, k.run) ?? ""; // local_repos, else the record index (a run in a Loki-managed worktree)
     const base = repo ? null : runBaseOf(db, k.source, k.run);
     const gone = () => done(404, "refused", { error: notLocalSentence("publish"), code: "repo_not_local" });
@@ -335,7 +347,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     busy.add(key);
     try {
       if (base) {
-        restoreWorktree(base, k.source, k.run);
+        if (restoreWorktree(base, k.source, k.run) === "busy") return done(409, "refused", { error: "Loki is working in its copy of this repository now, so nothing was published. Press again in a moment.", code: "busy" });
         repo = runFolderOf(db, k.source, k.run) ?? "";
         if (!repo) return gone();
       }
@@ -380,6 +392,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const prev = sql.query("select * from run_ready where source_id = ? and run_id = ? and receipt_sha256 = ?").get(k.source, k.run, v.receipt) as ReadyRow | null;
     // Done before (comment and status both set): answered as before. A ready whose comment or status failed is retried: only the missing part is redone.
     if (prev && prev.comment_posted === 1 && prev.status_set === 1) return done(200, "unchanged", { ok: true, existing: true, pr_url: prev.pr_url, by: prev.actor, at: prev.created_at, comment_posted: true, status_set: true });
+    if (stopCovers(sql, k.source, k.run)) return done(409, "refused", STOPPED);
     const pm = PR_URL.exec(v.prUrl ?? "");
     if (!pm) return done(409, "refused", { error: "the run has no GitHub pull request", code: "no_pull_request" });
     const folder = runFolderOf(db, k.source, k.run); // local_repos, else the record index (a run in a Loki-managed worktree); the head rule below is unchanged
@@ -387,11 +400,12 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const gone = () => done(404, "refused", { error: notLocalSentence("ready"), code: "repo_not_local" });
     if (!git) return gone();
     const sealedNow = () => (folder ? sealedHeadOf(folder, k.run, v.receipt!) : keptSealedHead(db, k.source, k.run, v.receipt!));
-    // A bare mirror shows no .loki of the worktree. A policy the sealed commit carries would be skipped, so such a run is not marked ready through it.
-    if (base?.kind === "mirror") {
+    // The base is not the folder the run worked in. A policy the sealed commit carries and the base does not show would be skipped, so such a run is not marked
+    // ready through it (a bare mirror shows none).
+    if (base) {
       const s = sealedNow();
       if ("error" in s) return done(409, "refused", { error: `the sealed commit cannot be confirmed: ${s.error}`, code: "receipt_unverifiable" });
-      if (!gitHas(git, `${s.head}^{commit}`) || ["json", "yaml"].some((x) => gitHas(git, `${s.head}:.loki/policies.${x}`))) return gone();
+      if (!gitHas(git, `${s.head}^{commit}`) || ["json", "yaml"].some((x) => gitHas(git, `${s.head}:.loki/policies.${x}`) && !existsSync(join(git, ".loki", `policies.${x}`)))) return gone();
     }
     // The pinned origin: this checkout's remote.origin.url, which must name the repository the run recorded in its signed prefix and the pull request's.
     const origin = (deps.originOf ?? readOriginUrl)(git), originRepo = githubRepoFromUrl(origin);
