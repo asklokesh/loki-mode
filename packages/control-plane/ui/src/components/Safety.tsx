@@ -191,6 +191,26 @@ function Withdrawn({ a }: { a: { withdrawn: string[]; used_by: string[] } }) {
   );
 }
 
+type Commands = { total: number; shown: { at: string; session: string; agent: string | null; text: string; seconds: number | null }[] } | null;
+
+/** How many commands ran, and each one on expand. The text is an agent's: shown as text. */
+function CommandList({ run, x }: { run: string; x: Commands }) {
+  if (!x) return <p className="lk-f3 lk-sm">The commands of this run were not recorded.</p>;
+  const all = x.shown.length === x.total;
+  return (
+    <>
+      <p className="lk-text">{x.total === 0 ? "No commands were run." : x.total === 1 ? "1 command was run." : `${x.total} commands were run.`}</p>
+      {all ? null : <p className="lk-f3 lk-sm">The Hub holds the longest of each session. The full list is on the machine that ran it: <span className="lk-mono lk-long">loki runs --network {run} --commands</span></p>}
+      {x.shown.length === 0 ? null : (
+        <details>
+          <summary className="lk-tap">{all ? "Show all commands" : "Show the longest commands"}</summary>
+          <ul className="lk-text">{x.shown.map((c, i) => <li key={`${c.session}-${i}`}><span className="lk-mono lk-long">{c.text || "not shown: this session writes independent tests"}</span>, {c.seconds === null ? "time not recorded" : `${c.seconds} s`}</li>)}</ul>
+        </details>
+      )}
+    </>
+  );
+}
+
 export interface SafetyViewProps { x: RunSafety | null; error: string | null; source: string; run: string; onChanged: () => void }
 /** Pure in its props. */
 export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps) {
@@ -215,9 +235,12 @@ export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps
               {x.network.refused.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : <RefusedHosts source={source} run={run} repo={x.repo} rows={x.network.refused} then={x.paused ? "go_on" : x.again ? "again" : null} grants={grants.rows} onDone={onChanged} />}
             </div>
             {!x.repo ? null : grants.rows ? <AllowedRows rows={grants.rows} onDone={onChanged} /> : grants.error ? <ErrorNote title="Could not read what is allowed for this repository" what={grants.error} /> : <Loading what="Reading what is allowed for this repository" />}
-            <p className="lk-f3 lk-sm">{x.network.commands} command{s(x.network.commands)} run, {x.network.denied} denied.</p>
+            <p className="lk-f3 lk-sm">{x.network.denied} denied by Loki.</p>
           </>
         )}
+        <div className="lk-sect"><h2 className="lk-h2">Commands</h2>
+          <CommandList run={run} x={(x as RunSafety & { commands?: Commands }).commands ?? null} />
+        </div>
         <div className="lk-sect"><h2 className="lk-h2">What the watch noted</h2>
           {x.watch.length === 0 ? <p className="lk-f3 lk-sm">The watch noted nothing.</p> : (
             <ul className="lk-text">{x.watch.map((w, i) => (
