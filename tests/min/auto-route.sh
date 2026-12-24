@@ -1007,4 +1007,16 @@ hub.stop(true);' 2>&1)"
 [ "$CH" = "false:true false:a-usual-model" ] \
     && ok "CHOOSE: a model the run did not offer, or one that checks the run, is never built with, whatever the Hub answers" || bad "CHOOSE gave: $CH"
 
+# ONE-LAUNCHER: a throwaway install tree whose only bun is the bundled one, a stand-in that logs its `--version` looks and its runs.
+OL="$T/one-launcher"; mkdir -p "$OL/bin" "$OL/autonomy" "$OL/loki-ts/dist" "$OL/node_modules/@oven/bun-x/bin" "$OL/home"
+cp "$ROOT/bin/loki" "$OL/bin/loki"; cp "$ROOT/autonomy/route.sh" "$OL/autonomy/"; cp -R "$ROOT/providers" "$OL/providers"; : > "$OL/loki-ts/dist/loki.js"
+printf '#!/bin/sh\necho "BASH $*"\n' > "$OL/autonomy/loki"
+printf '#!/bin/sh\nif [ "$1" = --version ]; then echo look >> "%s"; exit 0; fi\nshift 3; echo run >> "%s"; echo "BUN $*"\n' "$OL/log" "$OL/log" > "$OL/node_modules/@oven/bun-x/bin/bun"
+chmod +x "$OL/autonomy/loki" "$OL/node_modules/@oven/bun-x/bin/bun"
+ol() { : > "$OL/log"; (cd "$OL" && env -i PATH=/usr/bin:/bin HOME="$OL/home" DO_NOT_TRACK=1 LOKI_NO_COMPLETIONS=1 "$@" 2>&1); }
+OLS="$(ol bash bin/loki status)|$(ol LOKI_LEGACY_BASH=1 bash bin/loki status)|$(ol LOKI_LEGACY_BASH=1 bash bin/loki config path)"
+[ "$OLS" = "BUN status|BUN status|BASH config path" ] && ok "one launcher: with no bun on PATH the bundled bun answers status, also with LOKI_LEGACY_BASH=1, which still sends config to bash" || bad "one launcher status gave: $OLS"
+ol bash bin/loki doctor >/dev/null; OLD="$(grep -c run "$OL/log")"; ol bash bin/loki "fix the bug" >/dev/null; OLF="$(grep -c look "$OL/log")"
+[ "$OLD:$OLF" = "1:1" ] && ok "one launcher: doctor starts the bundled bun once, and a task looks at bun --version once" || bad "one launcher: doctor runs and task looks gave $OLD:$OLF"
+
 finish
