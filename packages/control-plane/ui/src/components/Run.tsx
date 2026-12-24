@@ -8,8 +8,9 @@
 //   pr.short is the word on a phone ("Pull request"). Unified by default, side by side from 1440 px by a switch; quiet stretches fold ("Show 20 more lines").
 // PromiseList {items: {text, state: "proven"|"not"|"failed"|"unchecked"}[]}   the promises of a piece of work, the ones not proven first, each with its mark and word.
 // TraceTimeline {source, run, tick?}, TraceView {t, runId}: the bars of a run's spans on one scale (agent, model call, outside act).
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getRunTrace, HttpError, type RunTrace } from "../api";
+import { useStops } from "../lib/data";
 import { getEnvOfRun } from "../lib/envs";
 import { safeHttpsHref } from "../lib/model";
 import { getRemarks, getRoad, getRoadPatch, markRead, patchLines, type DiffLine, type Remark, type Remarks, type Road, type RoadFile, type RoadFold } from "../lib/review";
@@ -389,8 +390,12 @@ type SpanView = RunTrace["spans"][number];
 const laneClass = (k: SpanView["kind"]): string | undefined => (k === "model_call" ? "is-model" : k === "act" ? "is-act" : undefined);
 const FIRST = 60; // a long run has hundreds of steps; the rest open on asking
 
+// loaded on asking, so the run page does not pull in the runners page
+const StopDialog = lazy(() => import("./Runners").then((m) => ({ default: m.StopEverything })));
+
 /** Pure in its props. The bars sit on one shared scale: the earliest start to the latest end among the spans shown. */
-export function TraceView({ t, runId }: { t: RunTrace; runId: string }) {
+export function TraceView({ t, runId, mayStop = false }: { t: RunTrace; runId: string; mayStop?: boolean }) {
+  const [stopping, setStopping] = useState(false);
   const shown = t.spans.filter((s) => s.kind !== "run").sort((a, b) => Date.parse(a.start) - Date.parse(b.start) || Date.parse(b.end) - Date.parse(a.end));
   const [all, setAll] = useState(false);
   const rows = all ? shown : shown.slice(0, FIRST);
@@ -400,6 +405,8 @@ export function TraceView({ t, runId }: { t: RunTrace; runId: string }) {
   return (
     <div className="lk-trace" data-testid="trace">
       <p className="lk-sm lk-f3">{t.goal_id ? <>Goal <b>{t.goal_id}</b> / </> : null}Work <b>{t.work_id ?? "none"}</b> / run <b>{runId}</b> / session <b>{sessions.length === 0 ? "none recorded" : sessions[0]!.session ?? sessions[0]!.id}</b>{sessions.length > 1 ? ` and ${sessions.length - 1} more` : ""}</p>
+      {t.goal_id && mayStop ? <Button kind="harm" small onClick={() => setStopping(true)}>Stop this goal</Button> : null}
+      {t.goal_id && stopping ? <Suspense fallback={null}><StopDialog scope={{ kind: "goal", target: t.goal_id, name: t.goal_id }} onClose={() => setStopping(false)} /></Suspense> : null}
       {shown.length === 0 ? <p className="lk-f2">This run recorded no steps yet.</p> : (
         <div role="group" aria-label="Timeline of the run: agents, model calls, checks and outside acts in order">
           {rows.map((s) => {
@@ -432,6 +439,7 @@ export function TraceTimeline({ source, run, tick }: { source: string; run: stri
     return () => { live = false; };
   }, [source, run, tick]);
   const [env, setEnv] = useState<string | null>(null);
+  const { mayStop } = useStops(tick);
   useEffect(() => {
     let live = true;
     setEnv(null);
@@ -440,5 +448,5 @@ export function TraceTimeline({ source, run, tick }: { source: string; run: stri
   }, [run]);
   if (error) return <ErrorNote title="The trace could not be read" what={error} />;
   if (!t) return <Loading what="Reading the trace" rows={2} />;
-  return <>{env ? <p className="lk-sm lk-f2">{env}</p> : null}<TraceView t={t} runId={run} /></>;
+  return <>{env ? <p className="lk-sm lk-f2">{env}</p> : null}<TraceView t={t} runId={run} mayStop={mayStop} /></>;
 }

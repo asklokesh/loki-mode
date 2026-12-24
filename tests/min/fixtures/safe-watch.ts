@@ -10,11 +10,13 @@ process.env["HOME"] = join(tmp, "home");
 mkdirSync(process.env["HOME"], { recursive: true });
 delete process.env["LOKI_WATCH"];
 delete process.env["LOKI_WATCH_PAUSE_AT"];
+delete process.env["LOKI_WATCH_STOP_AT"];
+delete process.env["LOKI_CONTROL_URL"];
 let bad = 0;
 const check = (c: unknown, w: string): void => { if (c) console.log(`ok ${w}`); else { bad++; console.log(`bad ${w}`); } };
 
 const { appendOutside } = await import(join(ROOT, "loki-ts/src/util/outside_log.ts"));
-const { watchSessionDone, countsOf, hardRules } = await import(join(ROOT, "loki-ts/src/util/drift_watch.ts"));
+const { watchSessionDone, countsOf, hardRules, stopRules } = await import(join(ROOT, "loki-ts/src/util/drift_watch.ts"));
 
 const mkSeat = (n: string) => {
   const repoDir = join(tmp, `repo-${n}`), runDir = join(tmp, `run-${n}`);
@@ -93,6 +95,30 @@ const paused = (seat: ReturnType<typeof mkSeat>): boolean => { const f = join(se
   check(countsOf(lines, "s2", [`${process.env["HOME"]}/.aws/credentials`]).credential_reads === 0, "another session's lines are not counted");
   const h = hardRules({ LOKI_WATCH_PAUSE_AT: "refused_requests=3,bogus=2,credential_reads=x" } as NodeJS.ProcessEnv);
   check(h.refused_requests === 3 && Object.keys(h).length === 1, "hardRules keeps good entries and drops bad ones");
+}
+// 6. the plan's file list, and the stop rule
+{
+  const lines = [{ v: 1, n: 1, ts: "t", run: "r", session: "s1", agent: "a", kind: "denied", source: "session", what: "edit src/x.ts", why: "outside the fence", prev: "" }] as never[];
+  const planned = countsOf(lines, "s1", [], { files: ["src"], edited: ["src/a.ts", "lib/b.ts", "c.ts"] });
+  check(planned.far_edits === 2 && planned.denied_commands === 1, "with a plan, far edits are the edited paths outside its files and a fence line is a denied command");
+  check(countsOf(lines, "s1", []).far_edits === 1, "without a plan a fence line still counts");
+  check(Object.keys(stopRules({} as NodeJS.ProcessEnv)).length === 0, "no stop rule is set by default");
+  const r = stopRules({ LOKI_WATCH_STOP_AT: "far_edits=5,bogus=1" } as NodeJS.ProcessEnv);
+  check(r.far_edits === 5 && Object.keys(r).length === 1, "stopRules keeps good entries and drops bad ones");
+  const realFetch = globalThis.fetch;
+  let fetched = 0;
+  globalThis.fetch = (async () => { fetched++; return new Response("", { status: 403 }); }) as unknown as typeof fetch;
+  const unset = mkSeat("g");
+  plant(unset, "evil.example.net", 5);
+  await run(unset, async () => "tell");
+  check(fetched === 0, "with LOKI_WATCH_STOP_AT unset nothing is sent");
+  process.env["LOKI_WATCH_STOP_AT"] = "refused_requests=3";
+  const seat = mkSeat("h");
+  plant(seat, "evil.example.net", 5);
+  const ev = await run(seat); // the throwaway HOME records no Hub
+  check(paused(seat) && ev.some((e) => e.t === "watch.paused" && String(e.d["why"]).includes("The stop was not sent")), "with no Hub the run pauses and says the stop was not sent");
+  delete process.env["LOKI_WATCH_STOP_AT"];
+  globalThis.fetch = realFetch;
 }
 rmSync(tmp, { recursive: true, force: true });
 process.exit(bad > 0 ? 1 : 0);

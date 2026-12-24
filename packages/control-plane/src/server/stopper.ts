@@ -129,10 +129,16 @@ export function listStops(sqlite: Database, org: string | null, limit = 50): Sto
   return rows.map(viewOf);
 }
 
-/** The stop that covers an organisation or a run, or null. */
-export function stoppedFor(sqlite: Database, q: { org?: string | null; run?: string }): StopView | null {
-  const r = sqlite.query("select * from stops where lifted_at is null and (kind = 'all' or (kind = 'org' and target = ?) or (kind = 'run' and target = ?)) order by stopped_at desc limit 1")
-    .get(q.org ?? "\u0000", q.run ?? "\u0000") as Row | null;
+/** The open stop with this kind, target and organisation, or null: asked before a second row is written. */
+export function openStopOf(sqlite: Database, kind: StopKind, target: string, org: string | null): StopView | null {
+  const r = sqlite.query("select * from stops where lifted_at is null and kind = ? and target = ? and org_id is ? order by stopped_at desc limit 1").get(kind, kind === "all" ? "*" : target, org) as Row | null;
+  return r ? viewOf(r) : null;
+}
+
+/** The stop that covers an organisation, a run or a goal, or null. */
+export function stoppedFor(sqlite: Database, q: { org?: string | null; run?: string; goal?: string }): StopView | null {
+  const r = sqlite.query("select * from stops where lifted_at is null and (kind = 'all' or (kind = 'org' and target = ?) or (kind = 'run' and target = ?) or (kind = 'goal' and target = ?)) order by stopped_at desc limit 1")
+    .get(q.org ?? "\u0000", q.run ?? "\u0000", q.goal ?? "\u0000") as Row | null;
   return r ? viewOf(r) : null;
 }
 
