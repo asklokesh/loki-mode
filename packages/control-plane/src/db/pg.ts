@@ -47,7 +47,8 @@ export function toPg(sql: string): string {
   let ignore = false, n = 0;
   let out = sql.replace(/\bcase when json_valid\(([^()\s]+)\) then \1 end\b/gi, "$1") // SQLite's guard against a damaged cell: loki_json is that guard here
     .replace(/\bcast\(round\(([^()]+)\)\s+as\s+integer\)/gi, "cast(round(($1)::numeric) as bigint)") // half away from zero, as SQLite rounds
-    .replace(/json_extract\(\s*([^,()]+?)\s*,\s*'\$\.([a-z_]+(?:\.[a-z_]+)*)'\s*\)/gi, (_, col: string, path: string) => (path.includes(".") ? `(loki_json(${col})#>>'{${path.split(".").join(",")}}')` : `(loki_json(${col})->>'${path}')`));
+    .replace(/json_extract\(\s*([^,()]+?)\s*,\s*'\$\.([a-z_]+(?:\.[a-z_]+)*)'\s*\)/gi, (_, col: string, path: string) => (path.includes(".") ? `(loki_json(${col})#>>'{${path.split(".").join(",")}}')` : `(loki_json(${col})->>'${path}')`))
+    .replace(/\bjson_set\(\s*([^,()]+?)\s*,\s*'\$\.([a-z_]+)'\s*,\s*\?\s*\)/gi, "jsonb_set(loki_json($1)::jsonb, '{$2}', to_jsonb((?)::text))::text"); // the value is text at every caller
   out = searchToPg(out).replace(/\bselect\s+value\s+from\s+json_each\(\s*\?\s*\)/gi, "select value from json_array_elements_text((?)::json) as value");
   out = out.replace(/\bon conflict \(([^)]*)\)/gi, (_, cols: string) => `on conflict (${cols.replace(/"[a-z_]+"\."/g, '"')})`); // the table is not named there
   out = outsideQuotes(out, (code) => code
@@ -60,6 +61,9 @@ export function toPg(sql: string): string {
     .replace(/\bas\s+integer\)/gi, "as bigint)")
     .replace(/\bjulianday\(/gi, "to_timestamptz_loki(")
     .replace(/\bgroup_concat\(/gi, "string_agg(")
+    .replace(/\bifnull\(/gi, "coalesce(")
+    .replace(/\binstr\(/gi, "strpos(")
+    .replace(/\bjson_valid\(([^()]+)\)/gi, "(loki_json($1) is not null)")
     .replace(/\bchar\((\d+)\)/gi, "chr($1)"));
   out = outsideQuotes(out, (code) => code.replace(/\?/g, () => `$${++n}`));
   if (/^\s*insert into "[a-z_]+" \("id",/i.test(out)) out = out.replace(/(values |\), )\(null,/g, "$1(default,"); // drizzle's way to say: number this row

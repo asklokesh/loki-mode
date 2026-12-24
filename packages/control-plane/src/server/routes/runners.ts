@@ -66,7 +66,7 @@ const intIn = (v: unknown, lo: number, hi: number): number | null | undefined =>
 /** The changes of what runners wait for, oldest first, kept in the audit list. org is as in the runners table: '' for the owner's. */
 function waitRows(sqlite: Database, target: string | null = null): { org: string; target: string; detail: string; ts: string }[] {
   return sqlite.query(`select case when o.owner = 1 or a.org_id is null then '' else a.org_id end org, a.target, a.detail, a.ts from actions a left join orgs o on o.id = a.org_id
-    where a.kind = 'runner.waits' and (?1 is null or a.target = ?1) order by a.id`).all(target) as { org: string; target: string; detail: string; ts: string }[];
+    where a.kind = 'runner.waits' and a.target = coalesce(?, a.target) order by a.id`).all(target) as { org: string; target: string; detail: string; ts: string }[];
 }
 
 /** Records one report. Idempotent: the same report twice leaves one row (last_heard_at moves) and one run claim. */

@@ -616,8 +616,8 @@ _loki_removed_suffix() {
         explain) printf '%s' 'Use: loki chat' ;;
         sentrux) printf '%s' 'Use: loki start' ;;
         analyze) printf '%s' 'Use: loki start "<goal>"' ;;
-        backup) printf '%s' 'It backed up the removed classic dashboard'\''s folder; archive ~/.loki/dashboard with tar' ;;
-        restore) printf '%s' 'It restored the removed classic dashboard'\''s folder; unpack your archive into ~/.loki/dashboard with tar' ;;
+        backup) printf '%s' 'Use: loki control backup <file>' ;;
+        restore) printf '%s' 'Use: loki control restore <file>' ;;
         why) printf '%s' 'Use: loki status' ;;
         next) printf '%s' 'Use: loki status' ;;
         test) printf '%s' 'It wrote test stubs for the removed legacy loop; use: loki start "add tests for <path>"' ;;

@@ -1,7 +1,7 @@
 // What was shown by using the running app, line by line, and the page a person can make of it for people with no sign-in (#925). New file: the Proof tab
 // (WorkDetail.tsx) owns the run's receipt; the app proof is a record of its own, made after the run, with its own route (server routes/proof_page.ts).
 import { useEffect, useRef, useState } from "react";
-import { getAppProof, shareAppProof, unshareAppProof, type AppProofAnswer, type LineState } from "../api";
+import { base, getAppProof, shareAppProof, unshareAppProof, type AppProofAnswer, type LineState } from "../api";
 import { useAct } from "../lib/data";
 import { Button, Checkbox } from "./Controls";
 import { Note, Tag } from "./Status";
@@ -76,6 +76,6 @@ export function AppProof({ source, run }: { source: string; run: string }) {
     setA(await f());
     return done;
   });
-  return <AppProofCard a={a} busy={busy} msg={said} origin={(globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? ""}
+  return <AppProofCard a={a} busy={busy} msg={said} origin={base()}
     onShare={(videos) => change(() => shareAppProof(source, run, videos), "The page is made.")} onUnshare={() => change(() => unshareAppProof(source, run), "The page is taken down.")} />;
 }

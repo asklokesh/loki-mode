@@ -72,7 +72,7 @@ export interface RunDetailResponse extends RunRow, Omit<RunStatement, "model"> {
 
 export interface RunFilters { verdict?: string; repo?: string; since?: string }
 
-const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
+export const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
 
 const TOKEN_KEY = "loki-control-token";
 
@@ -638,7 +638,7 @@ export type WorkFacets = Record<"actors" | "models" | "runners" | "repos", Facet
 /** hidden: rows that are not work (a Loki command line recorded as a run); never a run with an issue_ref, a pull request or a receipt. */
 /** What this Hub can do from this page (routes/work.ts WorkCaps): act routes registered and the caller on this machine, the queue on, and for one
  *  attempt whether its repository folder is on this machine (null: not asked). Absent on an older server: every control is drawn as before. */
-export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null; /** this viewer may start work from this page; absent on an older server */ start?: boolean; /** when start is false: one line that says who can */ start_who?: string | null }
+export interface WorkCaps { act: boolean; queue: boolean; repo_local: boolean | null; /** this viewer may start something from this page; absent on an older server */ start?: boolean; /** when start is false: one line that says who can */ start_who?: string | null }
 /** total and runs: the pieces of work this list holds and the runs behind them, over every page; next_cursor: where the next page starts, null at the end. goals: the long goals of this list
  *  (first page). facets: first page. checking: the Hub is reading pull requests from GitHub right now, so a later answer may differ. */
 export interface WorkResponse {

@@ -23,7 +23,7 @@ export function ChatThread({ workId }: { workId: string }) {
   return (
     <section className="lk-sect" aria-label="Chat thread">
       <h2>Chat thread</h2>
-      {a.mark === "stand-in" ? <Note>These lines came through a stand-in, not a real chat workspace.</Note> : null}
+      {a.mark === "stand-in" ? <Note>These lines came through a test copy, not a real chat workspace.</Note> : null}
       <ul>
         {a.lines.map((l) => (
           <li key={l.id}><strong>{l.who}</strong> <span className="lk-f3"><Time at={l.at} /></span><div style={{ whiteSpace: "pre-wrap" }}>{l.text}</div></li>

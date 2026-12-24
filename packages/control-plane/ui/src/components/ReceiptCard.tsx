@@ -1,8 +1,8 @@
 // The receipt card on a run's Record tab: the picture, what is on it, and the buttons that share it. New file: WorkDetail.tsx holds the tab, not a card.
 import { useEffect, useState } from "react";
-import { canCopyImage, canShareImage, copyImage, getCard, pngOf, saveCardPdf, saveImage, shareImage, svgSrc, type CardAnswer, type CardShape, type CardShow } from "../lib/card";
+import { canShareImage, getCard, pngOf, saveCardPdf, saveImage, shareImage, svgSrc, type CardAnswer, type CardShape, type CardShow } from "../lib/card";
 import { todoOf } from "../lib/detail";
-import { copyText } from "../lib/touch";
+import { canCopyImage, copyImage, copyText } from "../lib/touch";
 import { Button, Segmented, Switch, toast } from "./Controls";
 import { FactList, Loading, Note } from "./Status";
 

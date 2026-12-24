@@ -1,11 +1,11 @@
 // The shapes and calls of the numbers parts (GET and PUT /v1/numbers, server/routes/numbers.ts). New file: no lib holds a watched number.
-import { sendJson } from "../api";
+import { sendJson, type PartMark } from "../api";
 import { hubGet } from "./pages";
 
 export interface NumbersAnswer {
   sources: { id: string; name: string; address: string; key_ref: string | null; last_test: string | null }[];
   watched: { id: string; repo: string | null; work: string | null; query: string; state: string; before: number | null; after: number | null; line: string; at: string; live: boolean; reads_at: string | null; every_change?: boolean }[];
-  on: boolean; say: string; can: { source: boolean; watch: boolean }; mark: "stand-in" | "real" | "not run";
+  on: boolean; say: string; can: { source: boolean; watch: boolean }; mark: PartMark;
 }
 
 export const getNumbers = (repo?: string): Promise<NumbersAnswer> => hubGet(`/v1/numbers${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`);

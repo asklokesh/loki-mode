@@ -247,8 +247,8 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("deploy", "Print the provider rollback command for the last deploy (read-only)"),
     ],
   }),
-  cmd("backup", "REMOVED", "bash", "Back up dashboard state (audit log, checkpoint) with a sha256 manifest", "Removed", { migrate: "loki control backup <file>" }),
-  cmd("restore", "REMOVED", "bash", "Restore dashboard state from a verified backup archive", "Removed", { migrate: "loki control restore <file>" }),
+  cmd("backup", "REMOVED", "bash", "Back up dashboard state (audit log, checkpoint) with a sha256 manifest", "Removed", { migrate: "Use: loki control backup <file>" }),
+  cmd("restore", "REMOVED", "bash", "Restore dashboard state from a verified backup archive", "Removed", { migrate: "Use: loki control restore <file>" }),
   cmd("receipt", "KEEP", "both", "Inspect and share proof-of-run receipts", "The Evidence Receipt", {
     evidence: codeOnly("receipts are signed on real runs, but only receipt key has a suite leg; show, share, card and bundle have none"),
     aliases: ["proof"],

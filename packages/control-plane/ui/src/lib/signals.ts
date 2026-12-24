@@ -1,10 +1,10 @@
 // The shape and calls of business signals and their proposals (server routes/signals.ts). New file: no lib module read a signal.
-import { sendJson } from "../api";
+import { sendJson, type PartMark } from "../api";
 import { hubGet } from "./pages";
 
 export interface Proposal { id: string; title: string; why: string; repo: string | null; signals: number; customers: number; sources: string[]; state: string; /** how the accepted work ended; null while it runs */ end: string | null; work: string | null; work_run?: string | null; at: string }
-export interface SignalRow { id: string; source: string; customer: string | null; text: string; at: string; mark: "stand-in" | "real" }
-export interface ProposalsAnswer { proposals: Proposal[]; repos: string[]; recent: SignalRow[]; address: string; mark: "stand-in" | "real" | "not run"; say: string; can: { decide: boolean }; /** accept without yes: the text a start hands over, its mark and its expected cost */ brief?: string; seen?: string; expected?: string }
+export interface SignalRow { id: string; source: string; customer: string | null; text: string; at: string; mark: Exclude<PartMark, "not run"> }
+export interface ProposalsAnswer { proposals: Proposal[]; repos: string[]; recent: SignalRow[]; address: string; mark: PartMark; say: string; can: { decide: boolean }; /** accept without yes: the text a start hands over, its mark and its expected cost */ brief?: string; seen?: string; expected?: string }
 
 export const getProposals = (): Promise<ProposalsAnswer> => hubGet<ProposalsAnswer>("/v1/proposals");
 export const decideProposal = (id: string, body: { act: "accept" | "reject" | "withdraw"; repo?: string; yes?: boolean; seen?: string }): Promise<ProposalsAnswer> =>
