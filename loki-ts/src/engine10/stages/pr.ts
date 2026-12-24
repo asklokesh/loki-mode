@@ -276,6 +276,13 @@ export function issueLink(runDir: string, verdict: Verdict): string {
     return ok ? `\n${verdict === "VERIFIED" ? "Closes" : "Refs"} ${i.repo as string}#${i.number as number}\n` : "";
   } catch { return ""; }
 }
+/** A part of a split issue names itself on its Refs line, read from its own task (issues_epic.ts sliceTask). Its id is the model's, so K is the sentence that
+ *  counts it, else a numbered id. Anything else leaves the links as they are. */
+export function partLink(task: string, links: string): string {
+  const head = /^Slice (\S+) of (\d+) for ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+): /.exec(task.trimStart());
+  const k = head ? /^This is slice (\d+) of a larger issue/m.exec(task)?.[1] ?? /^s?(\d+)$/.exec(head[1]!)?.[1] : undefined;
+  return k ? links.replace(`\nRefs ${head![3]}\n`, `\nRefs ${head![3]} (part ${k} of ${head![2]})\n`) : links;
+}
 /** FireLater#21: the PR title says what changed: the slice title with its epic reference "(#21 s2)", else the issue title "(#24)", else the task's
  *  first line; the outcome once, as a "[NOT PROVEN]" prefix, or "[FAILED: <first failing check> +N]" (a VERIFIED PR carries none); never the run id (it is in the body and the branch). A repository
  *  with a learned title form gets that form and no prefix: its label is the first line of the body. Clipped
@@ -554,9 +561,13 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const signLead = profile.sign_off && !tipSigned && !heldRun ? `${signOffSay(onto)}\n\n` : "";
   const env = pushEnv(ctx.repoDir, pinnedOrigin);
   // Loki's older open pull requests of this issue: which ones this one replaces is read before the text is written, so the ones that stay open are named in it
-  const older = await im?.olderOwn({ repoDir: ctx.repoDir, runDir: ctx.runDir, branch: pushBranch, on: cont?.pr_url ?? null, replaces: result.label === "VERIFIED" && !draft /* one that is not proven never replaces one that is */, env }) ?? { close: [], leave: [] };
-  const stillOpen = older.leave.length ? `- Also open for this issue and left open: ${older.leave.map((n) => `#${n}`).join(", ")}.` : "";
-  writeFileSync(bodyFile, noLocalPaths(resultBody({ runId: ctx.runId, verdict, result, receipt: sealedReceipt, outputs: ctx.outputs(), rest, assumed, lead: scanLead + mg.bodyLead + signLead, links: question + link + stackSection(process.env, base, link !== "", ctx.repoDir), evidence: evidenceSection(seal.receipt_path) + beforeAfter, notes: [goesOn, stillOpen, scopeGate.line.trim(), specPrLine(process.env).trim()],
+  const older = await im?.olderOwn({ repoDir: ctx.repoDir, runDir: ctx.runDir, branch: pushBranch, on: cont?.pr_url ?? null, replaces: !!im?.closeOlderOn(process.env) && result.label === "VERIFIED" && !draft /* one that is not proven never replaces one that is */, env }) ?? { close: [], leave: [] };
+  // Only one that states it is not verified is closed; those left open with that result are named as such
+  const unverified = new Set(im?.olderUnverified({ repoDir: ctx.repoDir, runDir: ctx.runDir, numbers: [...older.close, ...older.leave], env }) ?? []);
+  const toClose = older.close.filter((n) => unverified.has(n)), left = [...older.leave, ...older.close.filter((n) => !unverified.has(n))];
+  const nums = (l: number[]): string => l.map((n) => `#${n}`).join(", "), notVerified = left.filter((n) => unverified.has(n)), others = left.filter((n) => !unverified.has(n));
+  const stillOpen = [notVerified.length ? `- Older pull requests of this issue that are not verified: ${nums(notVerified)} (left open).` : "", others.length ? `- Also open for this issue and left open: ${nums(others)}.` : ""].filter(Boolean).join("\n");
+  writeFileSync(bodyFile, noLocalPaths(resultBody({ runId: ctx.runId, verdict, result, receipt: sealedReceipt, outputs: ctx.outputs(), rest, assumed, lead: scanLead + mg.bodyLead + signLead, links: question + partLink(String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), link + stackSection(process.env, base, link !== "", ctx.repoDir)), evidence: evidenceSection(seal.receipt_path) + beforeAfter, notes: [goesOn, stillOpen, scopeGate.line.trim(), specPrLine(process.env).trim()],
     sha: seal.receipt_sha256 ?? null, signed: typeof seal.signed === "boolean" ? seal.signed : null, route: typeof seal.route_line === "string" ? seal.route_line : null, template: readPrTemplate(ctx.repoDir), marker: aiMarkerLine({ runId: ctx.runId, provider: ctx.provider, model: ctx.model }), repoDir: ctx.repoDir, how, since: sinceSection(runEvents) }), ctx.repoDir), "utf8");
   const title = prTitle(verdict === "VERIFIED" && result.label !== verdict ? "NOT_PROVEN" : verdict, ctx.runDir, String((ctx.outputs().intake as { task?: unknown } | undefined)?.task ?? ""), failing, result.label, profile.title_form, reading?.[0].map((f) => f.path) ?? []); // PR-FIRST-1 prefix, FireLater#21 wording, FAILED-PR check label
   const scriptPath = opts.pushScriptPath ?? DEFAULT_PUSH_SH;
@@ -582,8 +593,8 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   else if (!cont && existing === true && !localOk) { const rr = await refreshPr({ repoDir: ctx.repoDir, branch: pushBranch, bodyFile, url, pinnedOrigin, scriptPath, env, keepDraft: draft, title }); if (!rr.ok) contNotes.push(`the open pull request kept its old body: ${rr.reason}`); } // ADR-0007: the one pull request of this branch is rewritten at the end, never a second one
   if (draft && !localOk && !otherHost(pinnedOrigin)) recordRunDraft(ctx.runDir, url, pushBranch);
   ctx.emit("pr.opened", "pr", { url, draft, existing });
-  if (older.close.length && !localOk && stillHeld()) {
-    const said = await im!.closeOlder({ ctx: { run: ctx.runId, runDir: ctx.runDir, check: () => fenceNote, emit: (t, d) => ctx.emit(t as unknown as EventType, "pr", d) }, repoDir: ctx.repoDir, numbers: older.close, newer: url, sh: im!.claimSh(ctx.repoDir, pinnedOrigin, { scriptPath, env }), env });
+  if (toClose.length && im!.closeOlderOn(process.env) && !localOk && stillHeld()) {
+    const said = await im!.closeOlder({ ctx: { run: ctx.runId, runDir: ctx.runDir, check: () => fenceNote, emit: (t, d) => ctx.emit(t as unknown as EventType, "pr", d) }, repoDir: ctx.repoDir, numbers: toClose, newer: url, sh: im!.claimSh(ctx.repoDir, pinnedOrigin, { scriptPath, env }), env });
     for (const line of said) process.stderr.write(`loki: ${line}\n`);
   }
   const headSha = ctx.headSha ?? safeGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();

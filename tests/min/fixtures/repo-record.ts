@@ -622,6 +622,20 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     left(theirs, GOAL); const its = pull(9, { body: "no issue here" }); eq((await start(k, GOAL, [its]))[0], "on 9", "a goal's own pull request"); left("e10-20261201T000005Z-cccc", `${GOAL}\n\n## ${wk.CONTINUE_HEAD}\nmore`); const twice = await start(k, GOAL, [its]); eq([twice[0], twice[1].includes("so far: 2 runs")], ["on 9", true], `the run that went on is the same goal's: ${twice[1]}`);
     eq([(await start(k, GOAL, [], "merged"))[0], (await start(k, "Another goal", [its]))[0]], ["start", "start"], "merged since, or other words: new work"); const fork = await start(k, GOAL, [pull(9, { headRepositoryOwner: { login: "someone" }, body: "" })]); eq([fork[0], fork[1].includes("second pull request")], [2, true], `from a fork: ${fork[1]}`);
     eq([...ir.coveredIssues(slug, [{ headRefName: "loki/x", body: "rewritten", title: "Add paging (#12)" }, { headRefName: "feature/x", title: "y (#13)" }])], [12], "Loki's title names the issue when a person rewrote the text");
+    // One pull request per issue. Planted defects: the skip branch back; lastTryHolds always false; closeOlderOn always true; partLink writing a `#` in its suffix.
+    eq([...ir.coveringPr(slug, [{ number: 7, headRefName: "loki/x", body: `Refs ${slug}#12 (part 2 of 5)` }])], [[12, 7]], "a part's line still covers its issue");
+    let out = "", json = "";
+    const rows = JSON.stringify([12, 13].map((number) => ({ number, title: "t", body: "b", labels: [] }))), open = JSON.stringify([{ number: 7, headRefName: "loki/x", body: `Closes ${slug}#12` }]);
+    const deps = { repoDir: d, lokiDir: join(T, "ca10-mass"), gh: (g: readonly string[]) => ({ rc: 0, stderr: "", stdout: g[0] === "issue" ? rows : g[1] === "list" ? open : "[]" }), triage: async () => ({ decision: "actionable", reason: "r" }), decompose: async () => "", runner: async () => ({ rc: 1 }), estimate: () => ({ ok: false, reason: "none" }), confirm: async () => true, isTTY: false, worktree: { create: () => "", remove: () => undefined }, sleep: async () => undefined, now: () => new Date(), out: (s: string) => { out += s; }, err: () => undefined };
+    const args = { slug, label: null, milestone: null, limit: 5, parallel: 1, draft: false, dryRun: true, yes: true, comment: false, split: true, triage: false };
+    await ir.issuesRun({ ...args, json: false }, deps);
+    await ir.issuesRun({ ...args, json: true }, { ...deps, out: (x: string) => { json += x; } });
+    eq([out.includes("#12: goes on in #7"), out.includes("open Loki PR exists"), (JSON.parse(json) as { decision: string; covered_by_pr: boolean }[]).map((r) => [r.decision, r.covered_by_pr])], [true, false, [["go_on", true], ["pending", false]]], `a mass start goes on: ${out}`);
+    const last = { pr: 7, head: "a", updated: "t" };
+    eq([ir.lastTryHolds(last, last), ir.lastTryHolds(last, { ...last, head: "b" }), ir.lastTryHolds(undefined, last)], [true, false, false], "the circle guard is a fact");
+    eq([ir.closeOlderOn({}), ir.closeOlderOn({ LOKI_ISSUES_CLOSE_OLDER: "1" })], [false, true], "closing is off until the person turns it on");
+    const { partLink } = await import(join(ROOT, "loki-ts/src/engine10/stages/pr.ts")), refs = `\nRefs ${slug}#12\n`;
+    eq([partLink(`Slice s2 of 5 for ${slug}#12: t`, refs), partLink("Add paging", refs)], [`\nRefs ${slug}#12 (part 2 of 5)\n`, refs], "a part says which part it is");
   });
   await leg("CA7 a receipt comment counts only from the pull request's author or the signed-in user, or with a trusted signature: a stranger's is ignored and said so", async () => {
     const { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
