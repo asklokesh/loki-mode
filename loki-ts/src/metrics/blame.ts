@@ -87,7 +87,9 @@ const BLOCKER_PLAIN: Readonly<Record<string, string>> = {
   no_provider: "no provider is set up", not_logged_in: "the provider is not signed in", prd_missing: "the task file was not found", unsupported_flag: "a flag is not supported",
   disk: "the disk is too full", other: "a setup check failed",
 };
-const KIND_PLAIN = new Map<string, string>(HOLD_LABELS.flatMap((r) => r.kinds.map((k) => [k, r.plain] as const)));
+// Built at first use: these modules sit on an import circle with hold_labels.ts, so HOLD_LABELS may not be set while this file loads.
+let kindPlain: Map<string, string> | undefined;
+const KIND_PLAIN = (): Map<string, string> => (kindPlain ??= new Map(HOLD_LABELS.flatMap((r) => r.kinds.map((k) => [k, r.plain] as const))));
 
 /** The kind a hold line resolves to: the closure.ts rule that knows the line, else the given kind (closurePlan makes the same resolution). */
 function resolveKind(line: string, own: string | null): { kind: string | null; known: boolean } {
@@ -262,7 +264,7 @@ export function blameRun(events: readonly EventEnvelope[], receipt: Record<strin
     if (r.kind === null || !r.known) { unknownLines.push({ line, ref: refs[refs.length - 1]!, at }); return; }
     if (NO_STEP_KINDS.has(r.kind) || OWNED_ELSEWHERE.has(r.kind)) return;
     const layer = LAYER_BY_KIND[r.kind]!;
-    b12.push({ rule: "B12", layer, cause: r.kind, subject: null, confidence: layer === "unknown" ? null : "mapped", plain: cut(layer === "unknown" ? `${KIND_PLAIN.get(r.kind) ?? "An open item"} The record does not say whose it is.` : KIND_PLAIN.get(r.kind) ?? r.kind, 300), evidence: refs, stage: at ? (typeof at.stage === "string" && at.stage ? at.stage : null) : "seal", at });
+    b12.push({ rule: "B12", layer, cause: r.kind, subject: null, confidence: layer === "unknown" ? null : "mapped", plain: cut(layer === "unknown" ? `${KIND_PLAIN().get(r.kind) ?? "An open item"} The record does not say whose it is.` : KIND_PLAIN().get(r.kind) ?? r.kind, 300), evidence: refs, stage: at ? (typeof at.stage === "string" && at.stage ? at.stage : null) : "seal", at });
   };
   if (heldBy) {
     for (const h of heldBy) {
