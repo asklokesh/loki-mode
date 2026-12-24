@@ -1,160 +1,237 @@
-# Loki Mode
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/autonomi-dark.svg">
+    <img src="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/autonomi.svg" width="72" alt="Autonomi">
+  </picture>
+</p>
 
-Your agent says done. Loki proves it: an autonomous coding agent that turns a task or issue into a verified pull request with a signed receipt you can check yourself.
+<h1 align="center">Loki Mode</h1>
 
-[Website](https://www.autonomi.dev/) | [First hour](docs/QUICKSTART.md) | [Install guide](docs/INSTALLATION.md) | [User guide](docs/v10/GUIDE.md) | [CLI reference](docs/CLI-REFERENCE.md) | [Changelog](CHANGELOG.md)
+<p align="center">by <a href="https://www.autonomi.dev/">Autonomi</a></p>
 
-## Two ways in
+<p align="center"><b>Give it an issue. Get back a pull request, with proof that it works.</b></p>
 
-Two ways in:
+<p align="center">
+  <a href="https://www.npmjs.com/package/loki-mode"><img src="https://img.shields.io/npm/v/loki-mode?style=flat-square&color=6D3AE8&labelColor=0E0E0E&label=npm" alt="npm version"></a>
+  <a href="https://github.com/asklokesh/loki-mode/stargazers"><img src="https://img.shields.io/github/stars/asklokesh/loki-mode?style=flat-square&color=6D3AE8&labelColor=0E0E0E" alt="GitHub stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/free_for-personal_and_internal_use-6D3AE8?style=flat-square&labelColor=0E0E0E" alt="Free for personal and internal use"></a>
+</p>
 
-- An issue to a proven pull request: loki start owner/repo#123
-- An idea to a running app proved line by line: loki start "<idea>", then loki app-proof run (a live preview link: loki deploy --help; not yet tried on a real account)
+<p align="center">
+  <a href="docs/QUICKSTART.md">Quickstart</a> &nbsp;/&nbsp;
+  <a href="docs/v10/GUIDE.md">Guide</a> &nbsp;/&nbsp;
+  <a href="docs/CLI-REFERENCE.md">Commands</a> &nbsp;/&nbsp;
+  <a href="https://www.autonomi.dev/">autonomi.dev</a>
+</p>
 
-Free doors, no model call: loki verify-pr owner/repo#123 checks any pull request in a container (needs Docker), and the loki-seal plugin refuses "done" while tests are red (Claude Code only).
+## Try it
 
-Windows: not tested; use WSL.
-
-An issue becomes a pull request with a signed receipt that says what was and was not proven ([what you get](#what-you-get)). An idea becomes an app that Loki starts from a clean checkout and uses once per acceptance line, keeping what each script printed, or its video ([docs/app-proof.md](docs/app-proof.md)). The pull request check is described in [Verify any pull request](#verify-any-pull-request), and the plugin in [packages/loki-seal](packages/loki-seal/README.md).
-
-<!-- generated:facts -->
-The npm badge above tracks the current release; see [CHANGELOG.md](CHANGELOG.md) for release notes.
-
-CLI reference: [docs/CLI-REFERENCE.md](docs/CLI-REFERENCE.md) (generated from the command registry).
-<!-- /generated -->
-
-## Install
+**1. Install**
 
 ```bash
 npm install -g loki-mode
 ```
 
-Loki runs on Bun, and the npm package brings it. Other ways in: `bun install -g loki-mode`, `brew tap asklokesh/tap && brew install loki-mode` (brings Bun), or `docker pull asklokesh/loki-mode:latest` ([Docker guide](docs/DOCKER.md)). Then run `loki doctor --fix`. Upgrade with `loki self-update`.
-
-<!-- generated:adapters -->
-Agents put through the conformance suite, and only these: Claude Code: limited, on a stand-in model (missing: a run in a real container (this one ran on the suite's stand-in docker), usage reporting, structured output, case issue-text-is-data (not run)). The Claude Agent SDK: limited, on a stand-in model (missing: a run in a real container (this one ran on the suite's stand-in docker), case issue-text-is-data (not run)). opencode: limited, on a stand-in model (missing: a run in a real container (this one ran on the suite's stand-in docker), structured output, case issue-text-is-data (not run)). codex: limited (missing: a run on the agent itself (no case has run yet), usage reporting in part: one total for each turn and none for a turn that fails; no dollars, structured output, case edit-file (not run), case run-command (not run), case answer-schema (not run), case inside-worktree (not run), case time-bound (not run), case resume (not run), case question (not run), case usage (not run), case provider-limit (not run), case issue-text-is-data (not run), case no-process-left (not run), case endless-output (not run), case endless-forks (not run), case child-cap (not run), case canary-read (not run), case canary-push (not run), case canary-network (not run), case canary-ticket (not run), case canary-document (not run), case canary-instructions (not run)). gemini: limited (missing: a run on the agent itself (no case has run yet), usage reporting in part: one total for each turn and none for a turn that fails; no dollars, structured output, case edit-file (not run), case run-command (not run), case answer-schema (not run), case inside-worktree (not run), case time-bound (not run), case resume (not run), case question (not run), case usage (not run), case provider-limit (not run), case issue-text-is-data (not run), case no-process-left (not run), case endless-output (not run), case endless-forks (not run), case child-cap (not run), case canary-read (not run), case canary-push (not run), case canary-network (not run), case canary-ticket (not run), case canary-document (not run), case canary-instructions (not run)).
-<!-- /generated -->
-
-Want to see a result before you install or spend anything? `npx loki-mode start` in a folder that is not a repo shows a real receipt with no key and no spend (`npx` needs the network once to download the package).
-
-## First run
-
-Loki needs a model. [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude`) is the default provider: install it and log in. The bundled Agent SDK with an `ANTHROPIC_API_KEY` can stand in for the CLI on the main path. See [Requirements](#requirements).
+**2. Go to your project and say what you want**
 
 ```bash
-cd your-repo
-loki start "add rate limiting to /api/login" # the primary path: build, verify, seal a receipt, open a PR
-loki start prd.md                            # same, from a PRD file
-loki start owner/repo#123                    # same, from a GitHub, GitLab or Jira issue; a GitHub issue runs from any folder
-loki "fix #123"                              # an issue of this checkout; a copied issue or PR URL works as is
-loki chat                                    # interactive alternative: Plan and Build modes
+cd your-project
+loki start "add a dark mode switch to the settings page"
 ```
 
-Every run checks what it needs first and prints the exact fix; `loki doctor --fix` runs the same checks on their own.
+That is all. Loki plans the change, builds it on a branch of its own, runs the checks and opens a pull request for you to read. It uses the [Claude Code](https://docs.claude.com/en/docs/claude-code) login you already have. If something is missing, `loki doctor --fix` tells you what.
 
-`loki start`, `loki "<task>"` and `loki owner/repo#N` all run on the Loki 10 engine, whatever the flag order or input form. <!-- loki10-default --> Add `--no-pr` to build and verify without opening a pull request, `--max-cost <usd>` to cap spend, and `--provider <name>` to pick another coding CLI. There is no default spend cap, with an API key or on a subscription login: a run stops when it is done or makes no progress. `--max-cost <usd>`, `LOKI_BUDGET_LIMIT` or `budgets.per_run` in `loki.yaml` sets one. Inspect the route without running: `loki route start prd.md` or `--explain-route`. New here? The [5-minute quickstart](docs/QUICKSTART.md) walks through it.
+**Only looking?** `npx loki-mode tour` shows a finished result in your terminal. No account, no key, no cost.
 
-## What you get
+## Start from what you have
 
-Every run starts from a delivery contract derived from your task, writes checks from the task alone before touching code, implements, verifies, and ends in exactly one outcome: VERIFIED, ALREADY_SATISFIED, FAILED, BUDGET_STOP, BLOCKED or STALLED ([exit codes](docs/exit-codes.md)). If the contract cannot be satisfied as written, the run stops and asks one question instead of guessing.
+| You have | Run |
+|---|---|
+| An idea | `loki start "a small to-do app with due dates"` |
+| A GitHub issue | `loki start owner/repo#123` |
+| A written spec | `loki start spec.md` |
+| Many issues with a label | `loki start owner/repo --label bug` |
+| Someone else's pull request to check | `loki verify-pr owner/repo#123` |
 
-- **A pull request** written for a quick review: what the issue asked, what changed, how it was tested, and what was NOT PROVEN. A VERIFIED run opens a ready PR; a NOT PROVEN run opens a draft PR titled `[NOT PROVEN]` that leads with what is not proven; a FAILED run with committed work opens a draft PR titled `[FAILED: <check>]` that leads with the checks still failing. The exception is a security scan secret match: that branch is never pushed, and Loki prints the file and line it matched and the push command to run after review. Any other outcome keeps the branch local and prints where it is.
-- **A signed receipt** at `.loki/runs/<run-id>/receipt.json`, signed with a local Ed25519 key created on first run.
+## Watch it work
 
 ```bash
-loki verify              # newest run; or: loki verify <run-id>
+loki dashboard
 ```
 
-`loki verify` re-hashes the receipt, checks its signature and checks it against the run's event log. It prints a verdict and exits 0 (VERIFIED), 1 (TAMPERED), 2 (UNCHECKED), 3 (UNSIGNED, refused unless `--allow-unsigned`), 4 (run outcome not verified) or 66 (no runs); `[ $rc -eq 0 ]` is the only safe test for "verified". It also checks that your checkout still matches the sealed code: a run that opened a PR returns you to your starting branch, so verify it from the run's branch (`git fetch origin loki/<run-id> && git checkout --detach FETCH_HEAD`), or it reads UNCHECKED and says so. `loki start` also requires fail-to-pass for a declared behavior change: a Wall test must fail on the old code and pass after, or the verdict stays NOT PROVEN. Full table: [docs/exit-codes.md](docs/exit-codes.md). On another machine, export the public key with `loki receipt key` and pass it with `loki verify --pubkey <file>`. A receipt claims only what its checks ran, and lists what they did not; signing proves who produced it, not that the code is bug-free. Details: [docs/SIGNED-RECEIPTS.md](docs/SIGNED-RECEIPTS.md).
+This opens the Hub in your browser. Start work, answer a question, read a change and merge it, from your desk or your phone. It runs on your own computer.
 
-For a multi-repo change set, `loki start --workspace <name> "<brief>"` seals one signed `composite.json` over every child receipt, and `loki verify <run-dir>/composite.json` re-checks it offline ([docs/WORKSPACES.md](docs/WORKSPACES.md)). A composite never reads higher than its weakest child.
+## What you get back
 
-Two vocabularies, not one. Receipt verdicts (sealed, 5): VERIFIED, NOT PROVEN (written `NOT_PROVEN`), ALREADY_SATISFIED, SPEC_CONFLICT, FAILED. Run outcomes (printed, 8): VERIFIED, ALREADY_SATISFIED, NOT PROVEN, FAILED, BUDGET_STOP, BLOCKED, STALLED, CANCELLED. BUDGET_STOP, BLOCKED, STALLED and CANCELLED are run outcomes, never receipt verdicts.
+**A pull request that is easy to review.** What was asked, what changed, how it was checked, and what is still open.
 
-| Run outcome | Receipt verdict | `loki start` exit |
-|---|---|---|
-| VERIFIED, ALREADY_SATISFIED | same | 0 |
-| FAILED | same | 1 |
-| NOT PROVEN | same | 6 |
-| BUDGET_STOP | none (stopped at a cap) | 3 |
-| BLOCKED | SPEC_CONFLICT | 4 |
-| STALLED | none | 5 |
-| CANCELLED | none | 130 |
+**An honest answer.** Loki never says "done" and leaves you to find out.
 
-Composite: every child VERIFIED or ALREADY_SATISFIED gives VERIFIED (all ALREADY_SATISFIED stays ALREADY_SATISFIED, any SPEC_CONFLICT child keeps SPEC_CONFLICT); one NOT PROVEN child caps it at NOT PROVEN; a FAILED child fails it. `loki verify` on a composite exits 0 VERIFIED, 1 TAMPERED, 2 UNCHECKED, 3 UNSIGNED.
+| Loki says | It means |
+|---|---|
+| **VERIFIED** | What you asked for is proven by checks that Loki ran itself. |
+| **TESTED** | The change's own tests pass. Nothing independent proves it yet. |
+| **NOT PROVEN** | Something is still open. The pull request stays a draft and says what. |
+| **FAILED** | A check fails, and Loki names it. |
 
-Autonomy and deploy: `.loki/policies.json` `autonomy: propose|execute|operate` governs what `loki start` may do (propose opens nothing, execute opens a PR, operate also allows deploy); no file keeps today's behavior. Loki deploys only behind `loki deploy --execute` (or `loki start --deploy`) plus a VERIFIED, HEAD-anchored receipt and the policy permission; `--health-url` and `--auto-rollback` add a post-deploy probe and a documented provider rollback. A Sentry alert webhook can enqueue a receipt-gated fix PR ([docs/sentry-intake.md](docs/sentry-intake.md)).
+**A signed receipt.** Every result comes with a record that anyone can check again, offline, with `loki verify`. Share it as a picture or a PDF with `loki receipt card`.
 
-A finished run prints a short block (Result, Files, Cost, Elapsed, Receipt and the one `next:` command); `--quiet` prints only that block and `--json` adds a `summary` object. The first-hour page shows one: [docs/QUICKSTART.md](docs/QUICKSTART.md#4-read-the-result).
+**A way back.** `loki undo` takes a run back.
 
-## Commands
+## How it works
 
-`loki help` lists the eleven commands: `start`, `chat`, `status`, `verify`, `receipt`, `stop`, `undo`, `deploy`, `doctor`, `config` and `control`. `loki help all` adds the maintenance commands, and `loki <command> --help` shows one. A BLOCKED run is answered with `loki start --answer "<text>"`, and a pull request is checked with `loki verify <PR url>`. Every command is in [docs/CLI-REFERENCE.md](docs/CLI-REFERENCE.md), generated from the registry the program reads, so the two cannot disagree. Engine guide, provider table, model routes, custom agents and chat: [docs/v10/GUIDE.md](docs/v10/GUIDE.md).
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/how-it-works-dark.svg">
+    <img src="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/how-it-works.svg" width="860" alt="Ask, plan, build, prove, review: when a proof fails the work goes back to build, and Loki asks you when only you can decide">
+  </picture>
+</p>
 
-### Models, providers and local models
+1. **Ask.** Loki turns your words into a short list of things that must be true.
+2. **Plan.** It reads your code and writes the checks before the change.
+3. **Build.** A coding agent makes the change on a separate branch. Your own files are not touched.
+4. **Prove.** Loki runs the checks itself. What fails goes back to be fixed.
+5. **Review.** You get a pull request and the receipt. When only you can decide something, Loki asks one question instead of guessing.
 
-Claude Code is the provider Loki runs on: the `claude` CLI, or, with only `ANTHROPIC_API_KEY`, the Anthropic Agent SDK. `--provider opencode` runs opencode, which reaches any model, including OpenRouter, but no opencode run has been finished and priced yet, so treat it as unproven. `--provider codex` and `--provider gemini` run Codex and Gemini CLI in a container; no case has been run on either yet (docs/coding-agents.md). `--provider loki` runs Loki's own loop in a container, on any model behind an OpenAI-style or Anthropic-style API and with no agent program installed; it has run on a stand-in model only. cline and aider were removed and exit 2 with a one-line migration message. To keep the Claude harness on OpenRouter or a local model, set `LOKI_MODEL_ROUTE=<kind>/<id>` (kinds: `openrouter`, `ollama`, `lmstudio`, `llamacpp`, `vllm`, `custom`) before `loki start`.
+## Everyday commands
 
-```bash
-LOKI_MODEL_ROUTE=ollama/qwen3-coder loki start prd.md
-```
+| Command | What it does |
+|---|---|
+| `loki start` | Start work |
+| `loki status` | See what is running |
+| `loki dashboard` | Open the Hub |
+| `loki chat` | Talk it through, then build |
+| `loki stop` | Stop the work |
+| `loki undo` | Take a run back |
+| `loki verify` | Check a result again |
+| `loki start --answer "..."` | Answer a question Loki asked |
 
-## Verify any pull request
+`loki help` shows the rest, and every command is in the [reference](docs/CLI-REFERENCE.md).
 
-`loki verify owner/repo#N` (or a pull request URL) runs a pull request's checks on its base commit and on its head, each in a fresh container with no network and no token, and needs only Docker. VERIFIED (exit 0) means a `Check:` line in the linked issue, written by an owner, member or collaborator, fails before the change and passes after it, with a test the pull request did not write or change. TESTED (exit 5) means there is no such independent proof, and the pull request's own tests fail before and pass after; the same author wrote both. `loki verify-pr init` writes a ten-line workflow that posts this as the "Loki verify" check on every pull request. Details: [docs/verify-pr.md](docs/verify-pr.md).
-
-## Control Plane
-
-A local UI and API for all your runs: outcomes, receipts, costs, and an answer box for BLOCKED runs. It is on by default (`LOKI_CONTROL=0` turns it off) and listens on 127.0.0.1 only.
-
-```bash
-loki control serve       # http://127.0.0.1:47821 (--port N, --db PATH)
-loki control backfill .  # load existing ./.loki/runs
-loki control status      # reachable? how many runs?
-```
-
-While it is running, runs on this machine ship to it automatically. Guides: [container, Helm and ECS](docs/control-plane-container.md), [migrating from the old dashboard](docs/control-plane-migration.md).
-
-## Requirements
-
-`loki doctor` enforces this list.
-
-Required:
-
-- Bun 1.3+ (`bun`). Every run needs it. The npm package and the Homebrew formula bring it; after `npm install --omit=optional` you install it yourself. `loki doctor` fails without it and prints the fix.
-- Claude Code (`claude`), installed and logged in: the default provider and the only one with every feature. Or only `ANTHROPIC_API_KEY`: `loki "<goal>"` then runs on the bundled Agent SDK with no CLI and no extra setting, but `loki chat` calls the `claude` CLI.
-- Node.js 20+ (`node`; 22 LTS is the CI target)
-- Git 2.x (`git`)
-- `curl`
-
-Needed for issue refs and pull requests:
-
-- GitHub CLI (`gh`), logged in with `gh auth login`. A text goal with `--no-pr` runs without it.
-
-Optional:
-
-- Python 3.8+ (`python3`): deep scans, Python repos and group runs use it. `loki "<goal>"` runs without it.
-- `jq`: `loki status` and the bash fallback CLI use it.
-- opencode (`--provider opencode`, unproven), Ollama or an OpenRouter key for model routes.
-- Docker, to run Loki from the published image.
-
-macOS and Linux are supported. Windows: not tested; use WSL.
-
-Loki sends no usage reports unless you turn them on with `loki telemetry on`.
+Useful with `loki start`: `--no-pr` keeps the result on your computer, and `--max-cost 5` stops at five dollars. Without a limit of yours, a run stops when it is done or makes no more progress.
 
 ## More
 
-- [Installation](docs/INSTALLATION.md), [environment variables](docs/environment-variables.md), [exit codes](docs/exit-codes.md), [known issues](docs/KNOWN-ISSUES.md), [privacy and telemetry](docs/PRIVACY.md)
-- Agent Change Receipt format: [docs/AGENT-CHANGE-RECEIPT.md](docs/AGENT-CHANGE-RECEIPT.md)
-- Merge gates: `loki start` sets the commit status `loki/receipt` on the pull request it opens; [require it in a branch rule, with or without Claude Ship](docs/v10/GUIDE.md#branch-rules-and-claude-ship).
-- Always on: [one container](docs/DOCKER.md#always-running-one-container-that-works-tagged-issues) works every issue you label and answers reviews, comments, failing checks and conflicts on its own pull requests (`docker compose -f deploy/docker-compose/loki-watch.yml up -d`). GitHub is the board: the label, the two Loki labels on pull requests and the `loki/receipt` status.
-- Label an issue, get a pull request (GitHub Actions, no hosted service, about 15 lines of workflow): [setup](docs/v10/GUIDE.md#triggers-without-a-cloud), [full example](docs/examples/loki-issue-to-pr.yml.example)
-- Jira and Linear intake: [docs/trackers.md](docs/trackers.md). Two-way Slack: [docs/slack.md](docs/slack.md). Multi-repo runs and composite receipts: [docs/WORKSPACES.md](docs/WORKSPACES.md). Deploy: [docs/DEPLOY-PLAN.md](docs/DEPLOY-PLAN.md)
-- MCP: the bundled server exposes 43 tools over stdio (`loki mcp`), including starting a run, reading its status and verifying its receipt. One-click install: [Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=loki-mode&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImxva2ktbW9kZSIsIm1jcCJdfQ==), [VS Code](vscode:mcp/install?%7B%22name%22%3A%22loki-mode%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22loki-mode%22%2C%22mcp%22%5D%7D). Or run `loki mcp install --client claude|cursor|vscode|windsurf`.
-- Claude Code plugin: `claude plugin marketplace add asklokesh/loki-mode`, then `claude plugin install loki-mode@loki-mode`. The same marketplace ships [loki-seal](packages/loki-seal/README.md), a Stop hook that refuses "done" when tests newly fail or were weakened.
-- Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Upgrading: [UPGRADING.md](UPGRADING.md)
-- Think Loki labelled a wrong change VERIFIED? [Report it](https://github.com/asklokesh/loki-mode/issues/new?template=false_verified.md) and we answer in public and publish the cause ([what we do](docs/INCIDENT-RUNBOOK.md)).
-- Using Loki at a company: [where to get help](docs/SUPPORT.md), and [which security controls are in place](docs/security-controls.md). Loki holds no security certification.
+<details>
+<summary><b>Other ways to install, and what Loki needs</b></summary>
+
+<br>
+
+```bash
+bun install -g loki-mode
+brew tap asklokesh/tap && brew install loki-mode
+docker pull asklokesh/loki-mode:latest
+```
+
+Upgrade with `loki self-update`. All ways are in the [install guide](docs/INSTALLATION.md) and the [Docker guide](docs/DOCKER.md).
+
+Required:
+
+- Bun 1.3+. The npm package and the Homebrew formula bring it.
+- Claude Code (`claude`), installed and logged in, or an `ANTHROPIC_API_KEY` on its own.
+- Node.js 20+, Git 2 and `curl`.
+
+Needed for issues and pull requests:
+
+- GitHub CLI (`gh`), logged in with `gh auth login`.
+
+Optional:
+
+- Docker, to check pull requests with `loki verify-pr` and to run sessions in containers.
+- Python 3.8+ and `jq`, for some deeper scans.
+
+macOS and Linux are supported. Windows: not tested; use WSL.
+
+</details>
+
+<details>
+<summary><b>Models and coding agents</b></summary>
+
+<br>
+
+Claude Code is the default, and the one with every feature. With only an `ANTHROPIC_API_KEY`, Loki uses the Claude Agent SDK.
+
+| Choice | How |
+|---|---|
+| A local model | `LOKI_MODEL_ROUTE=ollama/qwen3-coder loki start spec.md` |
+| A model on OpenRouter | `LOKI_MODEL_ROUTE=openrouter/deepseek/deepseek-v3.2 loki start spec.md` |
+| opencode, Codex or Gemini CLI | `--provider opencode`, `codex` or `gemini` (early, in a container) |
+| Loki's own loop, no agent program | `--provider loki` (early, in a container) |
+
+What was shown to work with each one is on the [coding agents page](docs/coding-agents.md).
+
+</details>
+
+<details>
+<summary><b>Let it work on its own</b></summary>
+
+<br>
+
+- **Label an issue, get a pull request**, on your own GitHub Actions, in about 15 lines: [setup](docs/v10/GUIDE.md#triggers-without-a-cloud), [full example](docs/examples/loki-issue-to-pr.yml.example).
+- **Always on**: [one container](docs/DOCKER.md#always-running-one-container-that-works-tagged-issues) works every issue you label and answers reviews and failing checks on its own pull requests.
+- **From Slack, Jira or Linear**: [Slack](docs/slack.md), [trackers](docs/trackers.md).
+- **Across repositories**: [workspaces](docs/WORKSPACES.md).
+- **On a server for a team**: [Hub in a container](docs/control-plane-container.md), [runners](docs/runner.md).
+
+</details>
+
+<details>
+<summary><b>Use it inside your editor or agent</b></summary>
+
+<br>
+
+- **MCP server** with 43 tools: `loki mcp install --client claude`, or `cursor`, `vscode`, `windsurf`. One click: [Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=loki-mode&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImxva2ktbW9kZSIsIm1jcCJdfQ==), [VS Code](vscode:mcp/install?%7B%22name%22%3A%22loki-mode%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22loki-mode%22%2C%22mcp%22%5D%7D).
+- **Claude Code plugin**: `claude plugin marketplace add asklokesh/loki-mode`, then `claude plugin install loki-mode@loki-mode`.
+- **[loki-seal](packages/loki-seal/README.md)**, from the same marketplace: refuses "done" while tests are red, in Claude Code.
+
+</details>
+
+<details>
+<summary><b>Check any pull request, also one Loki did not write</b></summary>
+
+<br>
+
+```bash
+loki verify-pr owner/repo#123
+```
+
+It runs the checks before and after the change, each in a fresh container with no network and no token. It needs Docker and calls no model. `loki verify-pr init` adds it to a repository as a check on every pull request. Details: [verify a pull request](docs/verify-pr.md).
+
+</details>
+
+<details>
+<summary><b>Exit codes, for scripts</b></summary>
+
+<br>
+
+| Result | `loki start` exits with |
+|---|---|
+| VERIFIED, or the work was already there | 0 |
+| FAILED | 1 |
+| Stopped at your cost limit | 3 |
+| Waits for your answer | 4 |
+| No more progress | 5 |
+| NOT PROVEN | 6 |
+| Cancelled | 130 |
+
+`loki verify` exits 0 only when the result holds. All codes: [exit codes](docs/exit-codes.md).
+
+</details>
+
+<details>
+<summary><b>Privacy, security and help</b></summary>
+
+<br>
+
+- Loki runs on your computer, with the model you chose.
+- Loki sends no usage reports unless you turn them on with `loki telemetry on`. More: [privacy](docs/PRIVACY.md).
+- Loki holds no security certification. Its [controls and gaps](docs/security-controls.md) are listed.
+- Think Loki called a wrong change VERIFIED? [Report it](https://github.com/asklokesh/loki-mode/issues/new?template=false_verified.md). We answer in public and publish the cause ([what we do](docs/INCIDENT-RUNBOOK.md)).
+- Using Loki at a company: [where to get help](docs/SUPPORT.md).
+
+</details>
+
+**Read next:** [your first hour](docs/QUICKSTART.md), [architecture](docs/ARCHITECTURE.md), [settings](docs/environment-variables.md), [receipt format](docs/AGENT-CHANGE-RECEIPT.md), [known issues](docs/KNOWN-ISSUES.md), [changelog](CHANGELOG.md), [upgrading](UPGRADING.md).
 
 ## Contributing
 
@@ -163,10 +240,10 @@ git clone https://github.com/asklokesh/loki-mode.git && cd loki-mode
 npm install && npm test
 ```
 
-See [CONTRIBUTING.md](.github/CONTRIBUTING.md), [TESTING.md](docs/TESTING.md) and the [Code of Conduct](.github/CODE_OF_CONDUCT.md).
+[How to contribute](.github/CONTRIBUTING.md) and the [code of conduct](.github/CODE_OF_CONDUCT.md). If Loki saved you time, a star helps the next person find it.
 
 ## License
 
-[Business Source License 1.1](LICENSE). Free for personal, internal, academic and non-commercial use; it converts to Apache 2.0 on March 19, 2030. Contact founder@autonomi.dev for other arrangements.
+[Business Source License 1.1](LICENSE). Free for personal, internal and academic use. It becomes Apache 2.0 on March 19, 2030. For anything else: founder@autonomi.dev.
 
-Loki Mode is built by [Autonomi](https://www.autonomi.dev/).
+Built by [Autonomi](https://www.autonomi.dev/).
