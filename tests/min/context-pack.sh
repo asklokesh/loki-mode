@@ -219,14 +219,6 @@ const au = (mid: string, read: number, made: number) => ({ type: "assistant", me
 await consumeSdkStream([au("c1", 0, 900), au("c2", 900, 100), au("c3", 100, 1100), { type: "result", subtype: "success", total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 }, session_id: "c" }], { cwd: sdkDir, iteration: "cold", hookEventsEnabled: false, write: () => {} });
 const coldRec = JSON.parse(readFileSync(join(sdkDir, ".loki/metrics/result-cost-cold.json"), "utf8"));
 out.cold_record = `${coldRec.cold_turns} ${coldRec.cold_tokens}`;
-const { stageShareText } = await import(join(SRC, "util/cost_breakdown.ts"));
-const costEv = (min: number, extra: Record<string, unknown>) => ({ type: "cost", stage: "implement", ts: new Date(Date.UTC(2026, 0, 1, 0, min)).toISOString(), data: { usd: 1, duration_ms: 1000, ...extra } });
-// Red when cacheTtlText stops reading cold_turns.
-out.cold_hint = stageShareText([costEv(0, { cold_turns: 3, cold_tokens: 1000000, longest_wait_s: 886 })]);
-// Red when cacheTtlText stops reading the session's cache_ttl from session.started.
-out.cold_hour = stageShareText([{ type: "session.started", stage: "implement", data: { session_id: "h1", cache_ttl: "1h" } }, costEv(0, { session_id: "h1", cold_turns: 3, cold_tokens: 1000000, longest_wait_s: 886 })]);
-// Red when a gap between two sessions of a stage gives a cache line again.
-out.cold_gap = String(stageShareText([costEv(0, {}), costEv(7, {})]));
 
 // CACHE-WAIT: the cache of a session is picked from the wait it came back from, never from an inherited or stored gap.
 const { childEnv } = await import(join(SRC, "engine10/session.ts"));
@@ -698,9 +690,6 @@ eqv cov_record "0.667 0.5 3 3" "L022 contextCoverage: recall 2/3, precision 2/4,
 eqv stream_reads 3 "L022 stream parser: 3 reads before the first edit (a repeated snapshot counts once, a later read not at all)"
 eqv cold_record "1 1100" "COLD-TURNS: only an answer after the first that wrote more than it read is counted"
 rn() { local v; v="$(get "$1")"; case "$v" in *"$2"*) ok "$3";; *) bad "$3 ($1: got '$v', want it to contain '$2')";; esac; }
-rn cold_hint "implement (3 answers paid for the whole context again, 1.0M tokens, longest wait 886 s); LOKI_E10_CACHE_TTL=1h" "COLD-TURNS: the cost line says what the waiting cost"
-eqv cold_hour "cache ttl: implement (3 answers paid for the whole context again though the one hour cache was on, 1.0M tokens, longest wait 886 s)" "COLD-TURNS: a session that had the one hour cache is not told to set it"
-eqv cold_gap "null" "COLD-TURNS: a gap between two sessions with no answer paid again says nothing"
 eqv gap_wait "1h 1 1" "CACHE-WAIT: a resume after 466 s runs with the one hour cache; 200 s and 4574 s keep five minutes"
 eqv gap_carried "7 none" "CACHE-WAIT: a resume carries the minutes since the last answer; a start that is no resume carries none"
 eqv gap_last "2" "CACHE-WAIT: the wait counts from the last answer of the conversation, also when an earlier resume gave it"

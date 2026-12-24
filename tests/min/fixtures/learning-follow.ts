@@ -277,4 +277,29 @@ await leg("F11 a change Loki took back gets one repair where the switch is on, n
   h11.close();
 });
 
+await leg("F12 a note a person dropped stays dropped when its pull request is read again", async () => { // plant: learnFromPr without the `gone` test; save without the carried list
+  const { learnFromPr, loadLessons, removeLesson, approveLesson, proposeFromTakenBack, lessonsPath } = await import(src("util/pr_lessons.ts"));
+  const dir = checkout("dropped").dir;
+  const note = (n: number) => ({ html_url: `https://github.com/acme/dropped/pull/42#r${n}`, body: `Keep the old name ${n}.`, user: { login: "dana" } });
+  const api = (comments: object[]) => (args: string[]) => {
+    const path = args.at(-1)!;
+    const out = path.endsWith("/pulls/42") ? { state: "closed", merged_at: new Date(NOW).toISOString() } : path.endsWith("/comments") ? comments : [];
+    return Promise.resolve({ code: 0, stdout: JSON.stringify(out), stderr: "" });
+  };
+  const kept = () => JSON.parse(readFileSync(lessonsPath(dir), "utf8")).dropped;
+  eq((await learnFromPr(dir, "acme/dropped#42", api([note(1)]))).added, 1, "first read");
+  const id = loadLessons(dir)[0].id;
+  eq(removeLesson(dir, id)?.id, id, "dropped");
+  eq(kept(), [id], "id kept");
+  const again = await learnFromPr(dir, "acme/dropped#42", api([note(1)]));
+  eq([again.added, again.skipped, again.dropped_before, loadLessons(dir).length], [0, 1, 1, 0], "read again");
+  eq(approveLesson(dir, id), null, "approve");
+  eq((await learnFromPr(dir, "acme/dropped#42", api([note(1), note(2)]))).added, 1, "a second comment");
+  eq(kept(), [id], "carried over a save");
+  const back = { run_id: "r42", pr: "acme/dropped#43", pr_url: "https://github.com/acme/dropped/pull/43", how: "reverted" as const, title: "t", files: [] };
+  eq(proposeFromTakenBack(dir, back).added, true, "taken back");
+  removeLesson(dir, loadLessons(dir).find((l: { id: string }) => l.id.startsWith("tb-"))!.id);
+  eq(proposeFromTakenBack(dir, back).added, false, "taken back again");
+});
+
 process.exit(bad ? 1 : 0);
