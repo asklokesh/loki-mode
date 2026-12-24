@@ -1,7 +1,7 @@
 // Driver for the unit rows of tests/min/false-verified.sh: checker rules through the real modules on small repositories made here (git and python3, node; no
 // model, no network). Prints "PASS: <row>" or "FAIL: <row>: <why>", then "RULES-DONE". Usage: bun checker-rules.ts <repo root> <tmp dir>
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const [, , ROOT, TMP] = process.argv;
@@ -111,13 +111,25 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
 }
 // UE: an edit that has nothing to do with the task (#859). Plant: unrelatedEdits returns [].
 {
-  const { unrelatedEdits } = await src("engine10/stages/verify.ts");
+  const { suiteTestFiles, unrelatedEdits } = await src("engine10/stages/verify.ts");
   const base = { "src/pager.ts": "export const page = 1;\n", "src/limits.ts": "export const MAX = 1;\n", "src/server.ts": "import { page } from './pager';\nimport { MAX } from './limits';\nexport const s = page + MAX;\n", "src/clock.ts": "export const MODE = 1;\n" };
   const r = repo(base, { "src/pager.ts": "export const page = 2;\n", "src/limits.ts": "export const MAX = 2;\n", "src/clock.ts": "export const MODE = 2;\n", "src/fresh.ts": "export const x = 1;\n" });
   const all = ["src/pager.ts", "src/limits.ts", "src/clock.ts", "src/fresh.ts"];
-  const ask = (task: string, uncovered = all, planned: string[] = [], changed = all): string => unrelatedEdits(r.dir, r.base, changed, uncovered, task, planned).join();
+  const ask = (task: string, uncovered = all, planned: string[] = [], changed = all): string => unrelatedEdits(r.dir, r.base, changed, uncovered, task, planned, () => []).join();
   expect("UE1 an edited file nothing connects to the change is named; one that shares an importer with it, and a file the change adds, are not", ask("Fix pager") === "src/clock.ts", ask("Fix pager"));
   expect("UE2 controls: the task names the file or its changed symbol, the plan lists it, a passing check runs it, or it is the only code file", [ask("Fix pager and clock"), ask("Fix pager, set MODE"), ask("Fix pager", all, ["src/clock.ts"]), ask("Fix pager", ["src/pager.ts"]), ask("Fix pager", all, [], ["src/clock.ts"])].join("") === "", [ask("Fix pager and clock"), ask("Fix pager, set MODE")]);
+  const money = (total: string, sub: string): string => `export function total(a, b) {\n  return ${total};\n}\n\nexport function sub(a, b) {\n  return ${sub};\n}\n`;
+  const report = (body: string): string => `import { sub } from "./money.mjs";\n\nexport function owed(a, b) {\n${body}}\n`, was = report("  return sub(a, b);\n");
+  const test = { "gone.test.mjs": "sub(5, 3);\n", "kept.test.mjs": "total(1, 2);\n" };
+  const from = { "money.mjs": money("a + b", "a - b"), "report.mjs": was, ...test }, to = money("Math.round((a + b) * 100) / 100", "b - a");
+  const one = repo(from, { "money.mjs": to }), two = repo(from, { "money.mjs": to, "report.mjs": report("  const left = sub(a, b);\n  return left;\n") });
+  const held = (t: typeof one, changed: string[], ...texts: (string | null)[]): string => unrelatedEdits(t.dir, t.base, changed, [], "total(a, b) in money.mjs has to round its sum", [], () => texts).join();
+  // Plant: askedThroughCaller without `others` (the caller the change edits too is then held).
+  const asks = [held(one, ["money.mjs"], "total(1, 2)"), held(one, ["money.mjs"], "owed(5, 3)"), held(two, ["money.mjs", "report.mjs"], "owed(5, 3)"), held(one, ["money.mjs"], "total(1, 2)", null)];
+  expect("UE3 a function another file calls is held unless a passing check asks it or that caller, edited or not; a text that was not read frees it", asks.join("|") === "money.mjs: sub|||", asks);
+  // Plant: suiteTestFiles without existsSync (one deleted test then frees every function).
+  rmSync(join(one.dir, "gone.test.mjs"));
+  expect("UE4 a test file the change deleted is not one the suite ran", suiteTestFiles(one.dir).join() === "kept.test.mjs", suiteTestFiles(one.dir));
 }
 // PF: what the receipt says of a protected file, and when an edited base test is what the task asked for (#888). Plant: taskAsksFor returns false.
 {

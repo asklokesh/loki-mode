@@ -288,7 +288,9 @@ await leg("W1 the word is the one the old table gave", () => {
   const word = (r: Record<string, unknown>) => readResult({ verdict: "VERIFIED", tampered: 0, attested: 1, sig_checked: 1, ...r }).word;
   eq([word({ tampered: 1 }), word({ attested: 0 }), word({ verdict: "FAILED", attested: 0 }), word({ sig_checked: 0 }), word({}), word({ verdict: null }), word({ verdict: "NOT_PROVEN", reread: "x" })],
     ["TAMPERED", "UNVERIFIED", "FAILED (unattested)", "VERIFIED (signature not checked)", "VERIFIED", null, "NOT_PROVEN"], "words");
-  eq(word({ verdict: "ALREADY_SATISFIED", sig_checked: null }), "ALREADY_SATISFIED", "sig_checked unknown reads as checked");
+  eq(word({ verdict: "ALREADY_SATISFIED", sig_checked: undefined }), "ALREADY_SATISFIED", "sig_checked not given reads as checked");
+  // Planted defect: drop the two null tests in readResult; a stored row nobody evaluated then reads VERIFIED.
+  eq([word({ attested: null }), word({ sig_checked: null })], ["UNVERIFIED", "VERIFIED (signature not checked)"], "a row nobody evaluated");
 });
 // Planted defect: give DEFECT_TODO to every match in loweredOf.
 await leg("W2 lowered gives its three texts for each stored shape", () => {
@@ -316,6 +318,15 @@ await leg("W4 a wrong hash, an unattested row and a receipt that stands change n
   const before = JSON.stringify([rowOf(t, "r1"), rowOf(t, "r2")]);
   eq([wi.lowerNow(t.db, "s", "r1", { ...openFinding, receipt_sha256: "b".repeat(64) }), wi.lowerNow(t.db, "s", "r2", openFinding), wi.lowerNow(t.db, "s", "r1", { verdict: "VERIFIED", receipt_sha256: HASH })], [false, false, false], "refused");
   eq([JSON.stringify([rowOf(t, "r1"), rowOf(t, "r2")]), since(t)], [before, null], "untouched");
+  t.close();
+});
+// Planted defect: accept the hash of any receipt.sealed event in lowerNow.
+await leg("W4b the receipt of an earlier attempt does not lower a run that was sealed again", () => {
+  const t = mk(setupGh(null)), last = "c".repeat(64);
+  addRun(t, "r1");
+  t.db.insert(schema.events).values({ sourceId: "s", runId: "r1", seq: 5, ts: "2026-12-22T11:00:00Z", type: "receipt.sealed", stage: "seal", data: { verdict: "VERIFIED", receipt_sha256: last }, lineSha256: "y", receivedAt: "2026-12-22T11:00:00Z" }).run();
+  eq([wi.lowerNow(t.db, "s", "r1", openFinding), rowOf(t, "r1").verdict], [false, "VERIFIED"], "the earlier receipt");
+  eq([wi.lowerNow(t.db, "s", "r1", { ...openFinding, receipt_sha256: last }), rowOf(t, "r1").verdict], [true, "NOT_PROVEN"], "the last receipt");
   t.close();
 });
 // Planted defect: leave lowerNow out of settle in routes/verify.ts.

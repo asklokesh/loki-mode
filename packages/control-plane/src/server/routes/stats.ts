@@ -5,6 +5,7 @@
 import { runFilterQuery, runKeysMatching } from "../runs.ts";
 import { eq, isNotNull } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
+import { WHY_UNREADABLE } from "../../db/unreadable.ts";
 import { changes, events, prOutcomes, prState, runs } from "../../db/schema.ts";
 import { readResult, pubkeysFromEnv } from "../integrity.ts";
 import { hubVersion, prKeyOf } from "../repos.ts";
@@ -409,8 +410,8 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null, no
     const pool = k ? carriers : all, fit = mergedAt ? pool.filter((r) => r.endedAt && r.endedAt <= mergedAt) : pool;
     const run = latestOf(fit);
     const lowered = run ? rowOf(run).lowered : null;
-    // only a VERIFIED is ever lowered: the word at the time is that one, read with the row's own attestation and signature facts
-    const label = run ? (lowered ? rowOf({ ...run, verdict: "VERIFIED", reread: null }).word : run.verdict ? rowOf(run).word : null) ?? "(no verdict)" : all.length === 0 ? "(no surviving run)" : latestOf(pool) ? "(no run finished before the merge)" : "(no verdict)";
+    // a receipt that reads lower was sealed VERIFIED: the word at the time is that one, read with the row's own attestation and signature facts. A damaged record proves no word and stays lowered
+    const label = run ? (lowered && run.reread !== WHY_UNREADABLE ? rowOf({ ...run, verdict: "VERIFIED", reread: null }).word : run.verdict ? rowOf(run).word : null) ?? "(no verdict)" : all.length === 0 ? "(no surviving run)" : latestOf(pool) ? "(no run finished before the merge)" : "(no verdict)";
     const earlier = !!run && all.some((r) => r.endedAt && r.endedAt < run.endedAt! && rowOf(r).word !== "VERIFIED");
     const base = { change_id: c.id, repo: c.repo ?? "(unknown)", label, lowered, first_seen: c.first, pr_url: url, pr_key: k?.key ?? null, pr_changes: k ? onPr.get(k.key)! : [], earlier_not_verified: earlier };
     const none = { pr_state: null, merged_at: null, merge_sha: null, merged_into_default: null, revert_rule: null, revert_ref: null, revert_at: null, observed_at: null, checked_at: null, source: null, override: null, withdrawn: null } as const;

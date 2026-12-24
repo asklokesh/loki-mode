@@ -113,7 +113,7 @@ function loweredOf(reread: string): Lowered {
 
 /** The one reader of a run's row (FC-08). `word`: TAMPERED when the log failed integrity. When it is not attested, a success claim shows UNVERIFIED and any other verdict carries
  *  an "(unattested)" marker. An attested success whose seal no key checked shows "<verdict> (signature not checked)"; plain VERIFIED only for a signature-checked run.
- *  sig_checked undefined (older captures) reads as checked. `lowered`: the row was lowered under today's rule, and why. */
+ *  sig_checked undefined (older captures) reads as checked; null (a stored row nobody evaluated) reads as unattested and as not checked. `lowered`: the row was lowered under today's rule, and why. */
 export function readResult(r: RowWords): ReadResult {
   if (r.tampered === true || r.tampered === 1) return { word: "TAMPERED", lowered: null };
   const lowered = typeof r.reread === "string" && r.reread !== "" ? loweredOf(r.reread) : null;
@@ -121,8 +121,8 @@ export function readResult(r: RowWords): ReadResult {
   const word = (): string | null => {
     if (said === null) return r.verdict;
     const v = said.trim().toUpperCase();
-    if (r.attested === false || r.attested === 0) return SUCCESS_VERDICTS.has(v) ? "UNVERIFIED" : `${said} (unattested)`;
-    if (SUCCESS_VERDICTS.has(v)) return r.sig_checked === false || r.sig_checked === 0 ? `${v} (signature not checked)` : v;
+    if (r.attested === false || r.attested === 0 || r.attested === null) return SUCCESS_VERDICTS.has(v) ? "UNVERIFIED" : `${said} (unattested)`;
+    if (SUCCESS_VERDICTS.has(v)) return r.sig_checked === false || r.sig_checked === 0 || r.sig_checked === null ? `${v} (signature not checked)` : v;
     return said;
   };
   return { word: word(), lowered };

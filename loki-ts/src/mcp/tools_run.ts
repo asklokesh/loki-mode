@@ -278,9 +278,11 @@ export async function v10Verify(receiptPath: string, repoPath: string): Promise<
   const out = `${p.stdout}${p.stderr}`.trim();
   let words: { verdict: string | null; sealed_as: string | null; why: string | null } = { verdict: null, sealed_as: null, why: null };
   try {
-    const at = given ? null : runsRoot(cwd);
-    const path = given || (at?.newest ? join(at.root, at.newest, "receipt.json") : "");
-    if (path)
+    // the run the command itself checked, by the name it printed
+    const id = given ? "" : /^run: ([A-Za-z0-9][\w.-]*)$/m.exec(p.stdout)?.[1] ?? "";
+    const path = given || (id ? join(runsRoot(cwd, id).root, id, "receipt.json") : "");
+    // 0: signed and verified; 4: whole, and it reads lower. Any other (edited, unsigned, unknown key) could have been typed in, so no word of it is repeated.
+    if (path && (p.status === 0 || p.status === 4))
       words = (await receiptWords(JSON.parse(readFileSync(path, "utf8")))).words;
   }
   catch {
@@ -418,7 +420,7 @@ const v10Status_: ToolDef = {
 
 const v10Verify_: ToolDef = {
   name: "loki_v10_verify",
-  description: "Run `loki verify` on a receipt (or the newest run of a repo).\nUse it to re-verify a finished run's receipt through the same check as `loki verify`. Do not use it to follow a run in progress (use loki_v10_status) or to check changed files quickly (use loki_verify_fast). Returns exit_code, verified, verdict, sealed_as, why and an output summary.",
+  description: "Run `loki verify` on a receipt (or the newest run of a repo).\nUse it to re-verify a finished run's receipt through the same check as `loki verify`. Do not use it to follow a run in progress (use loki_v10_status) or to check changed files quickly (use loki_verify_fast). Returns exit_code, verified, verdict, sealed_as, why (all three null when the receipt does not check out) and an output summary.",
   params: [
     { name: "receipt_path", type: "string", default: "", description: "Path to a receipt.json (takes priority)" },
     { name: "repo_path", type: "string", default: "", description: "Repository directory; verifies its newest run" },

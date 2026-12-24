@@ -198,7 +198,8 @@ export const LOWERED_SINCE = "receipts_lowered_since";
 const today = (): string => new Date().toISOString().slice(0, 10);
 const markLowered = (db: Db, v: string): void => { if (meta(db, LOWERED_SINCE) === null) setMeta(db, LOWERED_SINCE, v); };
 
-/** The one writer besides ingest: lowers the row of a run sealed VERIFIED when a receipt its own seal names reads lower today. It never raises a word. True when it lowered. */
+/** The one writer besides ingest: lowers the row of a run sealed VERIFIED when the receipt its newest seal names reads lower today. A run that was answered seals once per attempt, and the
+ *  receipt of an earlier attempt says nothing of the last one. It never raises a word. True when it lowered. */
 export function lowerNow(db: Db, sourceId: string, runId: string, receipt: Record<string, unknown>): boolean {
   return actorStore.exit(() => db.$client.transaction(() => {
     const at = and(eq(runs.sourceId, sourceId), eq(runs.runId, runId));
@@ -206,8 +207,8 @@ export function lowerNow(db: Db, sourceId: string, runId: string, receipt: Recor
     if (!row || row.verdict !== "VERIFIED" || row.tampered !== 0 || row.attested !== 1) return false;
     const own = receipt["receipt_sha256"];
     if (typeof own !== "string") return false;
-    const sealed = db.select({ d: events.data }).from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), eq(events.type, "receipt.sealed"))).all();
-    if (!sealed.some((e) => (e.d as { receipt_sha256?: unknown } | null)?.receipt_sha256 === own)) return false;
+    const sealed = db.select({ d: events.data }).from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), eq(events.type, "receipt.sealed"))).orderBy(desc(events.seq)).limit(1).get();
+    if ((sealed?.d as { receipt_sha256?: unknown } | null | undefined)?.receipt_sha256 !== own) return false;
     const read = rereadOf(receipt);
     if (!read) return false; // it stands, or it names no word and nothing is known
     const { verdict, reread } = underReceipt(row, read);
@@ -216,7 +217,7 @@ export function lowerNow(db: Db, sourceId: string, runId: string, receipt: Recor
     refreshRuns(db, [{ s: sourceId, r: runId }]);
     markLowered(db, today());
     return true;
-  })());
+  }).immediate());
 }
 
 /** Reads the receipts not read yet (runs.ts readReceipts) and derives the pieces of the runs whose label was lowered. Another version of Loki may read a receipt otherwise, so its first

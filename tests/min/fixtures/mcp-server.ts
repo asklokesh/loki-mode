@@ -271,7 +271,7 @@ await leg("run tools: ref and path checks, start a run (stand-in loki), follow i
   writeFileSync(stub, `#!/bin/sh
 env > "$LOKI_STUB_ENV"
 case "$1" in
-  verify) sleep 0.4; echo "verify args: $*"; [ -f "$2" ] && exit 0; exit 1 ;;
+  verify) sleep 0.4; echo "verify args: $*"; case "$2" in *edited*) exit 1 ;; esac; [ -f "$2" ] && exit 0; exit 1 ;;
   start-run) exit 0 ;;
 esac
 if [ "$2" = "--seal-existing" ]; then
@@ -321,6 +321,10 @@ sleep 1
     const envSeen = readFileSync(seenEnv, "utf8");
     ok(envSeen.includes("LOKI_NO_BROWSER=1") && !/auth-tok-1|hub-tok-1|slack-tok-1/.test(envSeen), "a token of this server, the Hub or Slack reached the loki it started");
     ok(vv.verified === true && vv.exit_code === 0 && vv.output.includes("verify args: verify"), `verify: ${JSON.stringify(vv)}`);
+    // Planted defect: give the words whatever the exit code of the check.
+    writeFileSync(join(d, "edited.json"), '{"verdict":"FAILED"}');
+    const typed = await v10Verify(join(d, "edited.json"), "");
+    ok(typed.verified === false && typed.verdict === null && typed.sealed_as === null && typed.why === null, `a receipt that does not check out gave its word: ${JSON.stringify(typed)}`);
     ok((await v10Verify(join(d, "missing.json"), "")).error?.includes("receipt not found") && (await v10Verify("", "")).error?.includes("required"), "verify argument checks");
     // A clean git repository of its own (the folder above holds .loki run files, which a seal would see as changes).
     const g = proj();
