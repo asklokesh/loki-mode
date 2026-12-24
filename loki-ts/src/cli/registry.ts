@@ -1091,7 +1091,7 @@ export function classOf(c: CmdSpec): CmdClass {
   return c.cls ?? "HIDE";
 }
 
-/** Order of the 11 core commands on the front page and in generated docs. */
+/** Order of the core commands on the front page and in generated docs. */
 export const CORE_ORDER = ["start", "chat", "status", "verify", "receipt", "stop", "undo", "deploy", "doctor", "config", "control"] as const;
 
 /** Commands shown in completions and help: the KEEP class, nothing else, in CORE_ORDER. */
