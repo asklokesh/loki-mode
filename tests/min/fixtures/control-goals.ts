@@ -173,6 +173,16 @@ await leg("G8 no percent, no sample text, no score and no estimate; a question i
 
 // ---- what the real routes send: a goal's record on disk, read by the real `loki status`, sent by the real route, drawn by the page ----
 const ROUTES = join(CP, "src/server/routes/programs.ts");
+await leg("G18 a part says where it runs, a part that waits is listed, and each repository says whose turn it is to merge", () => {
+  const say = "No runner that holds acme/api has reported to this Hub. Start one there with loki queue work.";
+  const out = goal("g1", { parts: [done("p1", "Store each team's own settings"), part("p3", "Show who joined and when", "running", { where: { say, waits: true, no_runner: true } })] });
+  const page = one(out); has(words(block(page, "Parts")), say); has(words(block(page, "Waiting on you")), `Part Show who joined and when: ${say}`); // the phone summary draws only in a browser
+  const url = (n: number): string => `https://github.com/acme/r/pull/${n}`, repos = [{ name: ".", parts_done: 1, parts: 1, pull_request: url(1), draft: false }, { name: "acme/api", parts_done: 1, parts: 1, pull_request: url(2), draft: false }];
+  const two = goal("g2", { state: "finished", repos, merge_order: [".", "acme/api"] });
+  const turns = (first: string): string => words(block(one(two, { prs: { checking: false, states: { [url(1)]: { state: first }, [url(2)]: { state: "open" } } } }), "Repositories of this goal"));
+  has(turns("open"), "Merge this one now."); has(turns("open"), "Merge after web (this folder)."); has(turns("merged"), "Merged."); has(turns("merged"), "Merge this one now."); hasNot(turns("merged"), "Merge after");
+  hasNot(words(one(two)), "Merge this one now.");
+});
 if (!existsSync(ROUTES)) console.log("SKIP G17: this tree has no goal routes yet (server/routes/programs.ts)");
 else await leg("G17 the real route's answer has every field the fixed data here has, with the words of each promised line, and a stopped goal stays in it", async () => {
   const t = realpathSync(mkdtempSync(join(tmpdir(), "loki-control-goals-real-"))), was = process.env["HOME"];
