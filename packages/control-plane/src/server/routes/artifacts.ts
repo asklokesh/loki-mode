@@ -1,13 +1,13 @@
-// Run artifacts read API (CPE-04): a run's events (paged) and an allowlist of files from <repo>/.loki/runs/<run>/.
+// Run artifacts read API (CPE-04): a run's events (paged) and an allowlist of files of the run's folder.
 // Events come from the store. Files are read from disk, so that route is loopback-only (on `act`) and every path is contained:
-// the run id must be a known ingested run with a discovered local repo, the name must match a fixed allowlist, and the
-// realpath of the file must stay under the realpath of <repo>/.loki/runs/<run>. The repo path never appears in a response.
-import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { join, sep } from "node:path";
+// the run id must be a known ingested run, the name must match a fixed allowlist, and repos.ts runFileOf finds the file in the run's
+// folder or in the copy the repository's record keeps, contained in it. No path appears in a response. The receipt alone has a route of its own (verify.ts).
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { and, asc, eq, gt } from "drizzle-orm";
 import type { Context } from "hono";
 import { events, localRepos, runs } from "../../db/schema.ts";
 import { listPreviews } from "../../../../../loki-ts/src/ship/adapters/hosted_preview.ts";
+import { runFileOf } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
 
 export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024;
@@ -96,16 +96,8 @@ export function mount(ctx: RouteCtx): void {
     // Traversal, absolute names, backslashes, NUL and anything off the allowlist all fail this one exact match.
     if (!NAME.test(name)) return c.json({ error: "artifact not on the allowlist" }, 404);
     if (!known(source, run)) return c.json({ error: "run not found" }, 404);
-    const repo = db.select({ p: localRepos.realpath }).from(localRepos).where(eq(localRepos.sourceId, source)).get();
-    if (!repo) return c.json({ error: "artifact not available" }, 404);
-    let runsRoot: string, runDir: string, file: string;
-    try {
-      runsRoot = realpathSync(join(repo.p, ".loki", "runs"));
-      runDir = realpathSync(join(runsRoot, run));
-    } catch { return c.json({ error: "artifact not found" }, 404); }
-    if (runDir !== join(runsRoot, run)) return c.json({ error: "artifact not found" }, 404);
-    try { file = realpathSync(join(runDir, name)); } catch { return c.json({ error: "artifact not found" }, 404); }
-    if (!file.startsWith(runDir + sep)) return c.json({ error: "artifact not found" }, 404);
+    const file = runFileOf(db, source, run, name);
+    if (!file) return c.json({ error: "This Hub's computer does not have this file of the run.", code: "file_not_here" }, 404);
     const r = readCapped(file);
     if (r.status === 413) return c.json({ error: `artifact over ${MAX_ARTIFACT_BYTES} bytes` }, 413);
     if (r.status !== 200) return c.json({ error: "artifact not found" }, 404);

@@ -94,6 +94,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/runs/:id", "runs:read"],
   ["GET", "/v1/runs/:source/:run", "runs:read"],
   ["GET", "/v1/runs/:source/:run/events", "runs:read"],
+  ["GET", "/v1/runs/:source/:run/receipt", "runs:read"], ["POST", "/v1/runs/:source/:run/verify", "runs:read"], // held to the hash the run was sealed with (routes/verify.ts)
   ["GET", "/v1/runs/:source/:run/stream", "runs:read"],
   ["POST", "/v1/runs/:source/:run/answer", "runs:write"],
   ["GET", "/v1/runs/:source/:run/answers", "runs:read"],
@@ -181,7 +182,6 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/runs/:source/:run/stop", "machine"],
   ["POST", "/v1/runs/:source/:run/retry", "machine"],
   ["POST", "/v1/runs/:source/:run/resume", "machine"],
-  ["POST", "/v1/runs/:source/:run/verify", "machine"],
   // each runs a command, or writes a folder, on this machine: its owner's
   ["POST", "/v1/runs/:source/:run/undo", "machine"],
   ["POST", "/v1/ship/accept", "machine"],

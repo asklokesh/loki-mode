@@ -280,9 +280,28 @@ await leg("threat: a viewer token cannot call a write route; a member can; scope
   eq((await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.alice.token, body: { answer: "x" } })).json.code, "scope_missing", "demoted member loses write at once");
   ten.setMembership(t.db, { orgId: "acme", userId: "alice", role: "member" });
 });
+// Planted defects, not yet planted: P34 repos.ts runFileOf without keptRun; P35 verify.ts receiptAt without the sealed hash for a person; P36 repo_record.ts keptRun without the source.
+await leg("a receipt is found in the record's copy once the run's folder is gone; a person gets only the one the run was sealed with", async () => {
+  const home = join(T, "receipt-home"), rec = join(home, ".loki/repos/github.com/acme/api"), was = process.env.HOME, sha = "a".repeat(64);
+  mkdirSync(join(rec, "runs/rk1"), { recursive: true }); mkdirSync(join(rec, "runs/rk2"), { recursive: true });
+  writeFileSync(join(rec, "VERSION"), "1\n");
+  writeFileSync(join(rec, "record.json"), JSON.stringify({ v: 1, id: "github.com/acme/api", remote: null, display: "acme/api", node_id: null, upstream: null, aliases: [], created_at: "2026-12-01T00:00:00.000Z" }));
+  const start = (run: string, source: string) => JSON.stringify({ ev: "start", run_id: run, host_id: "h", source_id: source, path: "/gone/worktrees/x", kind: "managed", issue: null, branch: "b", started_at: "2026-12-01T00:00:00.000Z" });
+  writeFileSync(join(rec, "runs.jsonl"), `${start("rk1", "srcK")}\n${start("rk2", "another")}\n`);
+  for (const r of ["rk1", "rk2"]) writeFileSync(join(rec, "runs", r, "receipt.json"), JSON.stringify({ run_id: r, verdict: "VERIFIED", receipt_sha256: sha }));
+  process.env.HOME = home;
+  try {
+    for (const [r, h] of [["rk1", sha], ["rk2", sha]] as const) eq((await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcK", run_id: r, events: [started(r, "acme/api"), ev(r, 1, "receipt.sealed", { receipt_sha256: h, signed: true })] } })).status, 200, `ingest ${r}`);
+    for (const tok of [OWNER, tk.ada.token]) { const x = await call(t, "GET", "/v1/runs/srcK/rk1/receipt", { tok }); eq([x.status, x.json?.run_id], [200, "rk1"], "the kept copy"); }
+    const gone = await call(t, "GET", "/v1/runs/srcK/rk2/receipt", { tok: OWNER }); eq([gone.status, gone.json?.code], [404, "receipt_not_here"], "a copy of another source's run");
+    writeFileSync(join(rec, "runs/rk1/receipt.json"), JSON.stringify({ run_id: "rk1", verdict: "VERIFIED", receipt_sha256: "b".repeat(64) }));
+    for (const [m, p] of [["GET", "receipt"], ["POST", "verify"]] as const) { const x = await call(t, m, `/v1/runs/srcK/rk1/${p}`, { tok: tk.ada.token, ...(m === "POST" ? { body: {} } : {}) }); eq([x.status, x.json?.code], [404, "receipt_differs"], `${p} of another file`); }
+    const never = await call(t, "POST", "/v1/runs/srcA/ra1/verify", { tok: OWNER, body: {} }); eq([never.status, never.json?.code], [404, "no_receipt"], "a run without a receipt");
+  } finally { process.env.HOME = was; }
+});
 await leg("threat: machine routes and the owner's views are refused to every scoped token, even an org admin", async () => {
   for (const [m, p, b] of [["GET", "/v1/workspace"], ["GET", "/v1/repo/knowledge?repo=beta/web"], ["GET", "/v1/cost/snapshot"], ["GET", "/v1/metrics"], ["DELETE", "/v1/runs/srcA/ra1", {}], ["POST", "/v1/start", {}], ["PUT", "/v1/config", {}],
-    ["POST", "/v1/runs/srcA/ra1/stop", {}], ["POST", "/v1/runs/srcA/ra1/retry", {}], ["POST", "/v1/runs/srcA/ra1/resume", {}], ["POST", "/v1/runs/srcA/ra1/verify", {}], ["GET", "/v1/runs/srcA/ra1/artifact/receipt.json"]] as [string, string, unknown?][]) {
+    ["POST", "/v1/runs/srcA/ra1/stop", {}], ["POST", "/v1/runs/srcA/ra1/retry", {}], ["POST", "/v1/runs/srcA/ra1/resume", {}], ["GET", "/v1/runs/srcA/ra1/artifact/receipt.json"]] as [string, string, unknown?][]) {
     const r = await call(t, m, p, { tok: tk.ada.token, body: b });
     eq([r.status, r.json?.code], [403, "scope_missing"], `${m} ${p}`);
   }
