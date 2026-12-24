@@ -791,6 +791,8 @@ function proofVars(runDir: string, tree: string, path: string): Record<string, s
   try { const c = JSON.parse(readFileSync(withheldFile(runDir, RERUN_CACHE), "utf8")) as { tree?: string; vars?: Record<string, Record<string, string>> }; return c.tree === tree ? c.vars?.[path] ?? {} : {}; } catch { return {}; }
 }
 
+/** The variables of a record that name a database or a cache. A record verify kept whole (`check`) lists the run's whole environment, so none of its names is one Loki started. */
+export const serviceVars = (r: CheckRecord): string[] => ("check" in r ? [] : r.vars.filter((v) => /DATABASE|POSTGRES|REDIS|^PG|^DB_|_DB_/.test(v)));
 // ---- A TEST FILE'S OWN RESULT ----
 // A test that needs a database skips itself when nobody gives it one, so verify reads "ran 0 tests" for a file the proof ran for real on the same tree. The
 // proof's result for that file is read first, when the proof ran the whole file; with none, Loki starts the services the file asks for, sets the variables the

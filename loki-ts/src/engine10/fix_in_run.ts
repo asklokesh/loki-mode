@@ -12,7 +12,7 @@ import { resultTree } from "../util/safe_git.ts";
 import { NOT_ADDRESSED } from "../util/intent_card.ts"; import { askWords, proofWords, sessionWords } from "../util/withheld.ts";
 import { type CapReason, fileOfCheck, FULL_PASS_LEAD, ruleOf, wallCheckNames } from "./closure.ts";
 import { type Cause, NO_MERGE_NOTE } from "./hold_labels.ts";
-import type { ProofRerun } from "./proof_rerun.ts";
+import { type ProofRerun, serviceVars } from "./proof_rerun.ts";
 
 /** The lead of the line that says the work stalled and the person allowed no stronger model (noStrongerLine). */
 export const NO_STRONGER_LEAD = "no stronger model is allowed: ";
@@ -65,8 +65,6 @@ export function judgmentsOf(v: unknown, items: readonly OpenItemIn[]): ItemJudgm
  *  goes to the builder, so what it reads of a blind check is what the builder may see (builderWords). */
 // MEASURED BY LOKI: the judges read what Loki's own checks gave on the tree of now, above what a session wrote. Never a record of the proof (what it runs stays
 // withheld), of a held-out check or of a blind test.
-/** The variables of a record that name a database or a cache. A record verify kept whole (`check`) lists the run's whole environment, so none of its names is one Loki started. */
-const serviceVars = (r: CheckRecord): string[] => ("check" in r ? [] : r.vars.filter((v) => /DATABASE|POSTGRES|REDIS|^PG|^DB_|_DB_/.test(v)));
 export function measuredLines(records: readonly CheckRecord[], tree: string | null): string[] {
   if (!tree) return [];
   const newest = new Map<string, CheckRecord>();
