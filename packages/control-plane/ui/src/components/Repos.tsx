@@ -6,6 +6,7 @@ import { getRepos, getWorkIndex, sendJson, type PieceState, type WorkCaps, type 
 import { inFolder, keep, useAct, useKept } from "../lib/data";
 import { sigUnchecked } from "../lib/model";
 import { href } from "../lib/router";
+import { useFrame } from "./Shell";
 import { Button, Dialog, TextField } from "./Controls";
 import { Mark } from "./Mark";
 import { AsOf, Empty, ErrorNote, Loading, NotAllowed, Note, Time } from "./Status";
@@ -111,6 +112,7 @@ export function filtersOf(specs: readonly { key: string; label: string; options:
 
 /** loading, error and onRetry are the read of the repository list; until App passes them the list is taken as read. */
 export function Repos({ repos, tick, onHandIn, folders, loading = false, error = null, onRetry = () => undefined }: { repos: string[]; tick: number; onHandIn: (repo: string) => void; folders?: Readonly<Record<string, string>>; loading?: boolean; error?: string | null; onRetry?: () => void }) {
+  useFrame({ ownMain: true });
   const [work, setWork] = useState<WorkItem[] | null>(null), [caps, setCaps] = useState<WorkCaps | null>(null), [err, setErr] = useState<string | null>(null);
   const [added, setAdded] = useState<string[]>([]), [dlg, setDlg] = useState(false), [many, setMany] = useState(false), [q, setQ] = useState(""), [again, setAgain] = useState(0);
   useEffect(() => {

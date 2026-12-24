@@ -34,8 +34,12 @@
 .lk-inkbars .lk-ink.is-on{fill:var(--ac)} .lk-inkbars .lk-ink.is-part.is-on{fill:var(--bg);stroke:var(--ac)} .lk-inkbars .lk-ink:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
 .lk-base .lk-hbars .lk-track{height:7px;background:none;border-bottom:1px solid var(--line)} .lk-base .lk-hbars .lk-fill{background:var(--fg)}
 .lk-base .lk-hbars button:is(:hover,:focus-visible) .lk-fill{background:var(--ac)}
-/* a row: the label word in its own column, the age in mono */
+/* five numbers: three, then two, so no row is left with a hole */
+@media (min-width:1024px){.lk-tiles.lk-five{grid-template-columns:repeat(6,minmax(0,1fr))} .lk-tiles.lk-five>*{grid-column:span 2} .lk-tiles.lk-five>:nth-child(n+4){grid-column:span 3;border-top:1px solid var(--line)}
+.lk-tiles.lk-five>:nth-child(4){border-left:0} .lk-tiles.lk-five>:nth-child(5):last-child{grid-column:span 3;border-left:1px solid var(--line)}}
+/* a part of a page that follows another part: room above its head */
+.lk-pad>.lk-list-head:not(:first-child),section>.lk-list-head{margin-top:var(--s-6)}
+/* a row: the label word in its own column, the age in mono, as wide on every row */
 .lk-row1-r .lk-lw{width:148px} .lk-row1-r time{min-width:56px;text-align:right;font-family:var(--mono);font-size:var(--t-xs);font-variant-numeric:tabular-nums}
-/* the head of one repository: its seal beside its name */
-.lk-withseal{display:flex;align-items:center;gap:var(--s-4)} .lk-withseal>:last-child{flex:1;min-width:0}
-@media (max-width:619px){.lk-row1-r .lk-lw{width:auto} .lk-withseal .lk-mk{width:40px;height:40px} .lk-withseal{align-items:flex-start;gap:var(--s-3)}}
+/* the filters of a list inside a padded page start where its text starts */
+.lk-pad .lk-bar{padding-left:0;padding-right:0}

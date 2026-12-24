@@ -107,7 +107,7 @@ interface RepoViewProps {
 
 /** The repository page, pure in its props, so a test can draw it from fixed data. */
 export function RepoView({ name, d, tab = "work", part = null, folder = false, onShowWork, onHandIn, issues, wide, hasMove = false, asOf = null, onRetry }: RepoViewProps) {
-  useFrame({ repo: name, ownMain: !!onHandIn });
+  useFrame({ title: name, repo: name, ownMain: !!onHandIn });
   const work = d.work, now = Date.now();
   const count = (s: WorkItem["state"]): number => work?.filter((w) => w.state === s).length ?? 0;
   const code = name.includes("/") && !folder;
@@ -124,10 +124,8 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
   return (
     <>
       <div className="lk-pad lk-nobot lk-long">
-        <div className="lk-withseal">
-          {work ? <RepoSeal size="page" c={{ waiting: count("waiting"), ready: count("ready"), running: count("running"), proven: work.filter(isProven).length, all: work.length }} /> : null}
-          <PageHead title={name} facts={work ? <span>{needLine({ needs: count("waiting") + count("ready"), running: count("running"), merged30: work.filter((w) => w.state === "merged" && inLast30(w, now)).length, all: work.length })}</span> : undefined} actions={<>{start}<MenuButton ariaLabel="More" items={more} /></>} />
-        </div>
+        <PageHead title={name} seal={work ? <RepoSeal size="page" c={{ waiting: count("waiting"), ready: count("ready"), running: count("running"), proven: work.filter(isProven).length, all: work.length }} /> : undefined}
+          facts={work ? <span>{needLine({ needs: count("waiting") + count("ready"), running: count("running"), merged30: work.filter((w) => w.state === "merged" && inLast30(w, now)).length, all: work.length })}</span> : undefined} actions={<>{start}<MenuButton ariaLabel="More" items={more} /></>} />
       </div>
       <Tabs label="Repository" current={tab} tabs={tabs} />
       {tab === "issues" ? <div className="lk-scroll">{issues ?? null}</div>
@@ -161,10 +159,11 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
                 : work.length ? <ListRows label="Work">{work.map(workRow)}</ListRows>
                 : <Empty icon="work" title="Nothing has been done here yet." action={start ?? undefined}>{null}</Empty>}
               {name ? (
-                <>
+                <div className="lk-pad">
                   <div className="lk-list-head"><h2>About this repository</h2><a className="lk-link" href={href.repo(name, "about")}>Open About</a></div>
                   <GuideIntro repo={name} />
-                </>
+                  <p className="lk-f2">Its guide, its safety checks, its known holes, what Loki knows about it and where it runs.</p>
+                </div>
               ) : null}
             </div>
           </>

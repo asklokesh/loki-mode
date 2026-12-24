@@ -46,7 +46,7 @@ export function OrgReady({ org }: { org?: string }) {
   return (
     <section className="lk-sect" aria-label="Repository readiness">
       <h2>Repository readiness</h2>
-      <p className="lk-f2">{data.say}</p>
+      {data.rows.length || data.can.scan === false ? <p className="lk-f2">{data.say}</p> : null}
       {failed ? <Note tone="bad">{failed}</Note> : null}
       {data.can.scan ? (
         <form className="lk-block" onSubmit={scan}>

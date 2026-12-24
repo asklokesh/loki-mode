@@ -36,9 +36,8 @@ export function SavedEnvs({ org }: { org?: string }) {
   return (
     <section className="lk-sect" aria-label="Saved environments">
       <h2>Saved environments</h2>
-      <p className="lk-f2">{data.say}</p>
-      <p className="lk-line"><Switch label="Environments" checked={data.on} disabled={busy || !data.can.keep} onChange={keep} /><span>Environments</span><span className="lk-f2 lk-sm">{sizeText(Math.round((data.total_bytes ?? 0) / 1024))} in all</span><a href="#settings/connections?part=saved_env">Also in Settings, Connections</a></p>
-      <p className="lk-f2 lk-sm">Each repository keeps one image.</p>
+      {data.on ? <p className="lk-f2">{data.say}</p> : null}
+      <p className="lk-line"><Switch label="Environments" checked={data.on} disabled={busy || !data.can.keep} onChange={keep} /><span>Keep one environment for each repository</span><span className="lk-f2 lk-sm">{sizeText(Math.round((data.total_bytes ?? 0) / 1024))} in all</span></p>
       {failed ? <Note tone="bad">{failed}</Note> : null}
       <DataTable label="Saved environments" columns={columns} rows={data.rows} rowId={(r) => r.repo} wrap empty={<Empty small title="Nothing saved">{data.on ? "The next run that installs dependencies in a box keeps its environment." : "Turn on the switch above, or save one from a checkout with loki control env save."}</Empty>} />
     </section>

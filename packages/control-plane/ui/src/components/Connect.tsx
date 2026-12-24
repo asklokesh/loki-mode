@@ -173,7 +173,7 @@ export function ConnectionTable({ data, open, busy, find, kind, state, on }: Con
     { key: "name", label: "Name", cell: (r) => <span className="lk-line"><b className="lk-name lk-cut">{r.title}</b>{r.stand_in ? <Tag>Test copy</Tag> : null}</span> },
     { key: "kind", label: "Kind", from: 1280, w: 140, cell: (r) => KIND_WORD[r.kind] ?? r.kind },
     { key: "state", label: "State", w: 190, cell: (r) => { const s = stateOf(r); return <StateWord word={s.word} weight={s.weight} />; } },
-    { key: "tested", label: "Last tested", from: 1280, w: 120, num: true, cell: (r) => (r.last_answered_at ? <Time at={r.last_answered_at} /> : <span className="lk-f3">Never</span>) },
+    { key: "tested", label: "Last tested", from: 1280, w: 120, num: true, cell: (r) => (r.last_answered_at ? <Time at={r.last_answered_at} /> : null) },
     { key: "do", label: "", w: 110, num: true, cell: act },
   ];
   return (

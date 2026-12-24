@@ -12,6 +12,7 @@ import { getStages, getTarget, removeTarget, ruleSay, setTarget, type BuildPart,
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { copyText, useLive, useTouch } from "../lib/touch";
 import { Bars, Columns, Tile, Tiles } from "./Chart";
+import { useFrame } from "./Shell";
 import { Button, Fold, MenuButton, Segmented, Tabs, TextField, vars } from "./Controls";
 import { DriftLine } from "./DriftLine";
 import { MontricsRows } from "./MontricsRows";
@@ -343,6 +344,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
 export function Montrics({ who }: { who: WhoAmI | null }) {
   const route = useRoute();
   const asked = askedOf(route.query), q = questionOf(asked), key = JSON.stringify(q);
+  useFrame({ title: "Montrics" }); // the page draws its own heading
   const [page, setPage] = useState<MontricsPage | null>(null);
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);

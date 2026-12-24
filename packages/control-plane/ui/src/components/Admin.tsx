@@ -66,7 +66,7 @@ export function Endpoints({ endpoints, onSet }: { endpoints: readonly AllowedEnd
     <section className="lk-sect" aria-label="Places Loki may reach">
       <h2>Places Loki may reach</h2>
       <p className="lk-f2">{endpoints.length ? "A run starts only when its model is behind one of these. Any other is stopped before it sends any code." : "No list is set, so a run may send code to whichever model it was given. Add an address, and only listed ones are used from then on."}</p>
-      <DataTable label="Allowed endpoints" columns={cols} rows={[...endpoints]} rowId={(e) => e.host} flush summary={(e) => ({ title: e.host, facts: "", right: cols.length > 1 ? cols[cols.length - 1]!.cell(e, { selected: false, slot: (i) => i }) : undefined })} empty={<Empty small icon="lock" title="No list is set">Code may go to any model address until you add one.</Empty>} />
+      {endpoints.length === 0 ? null : <DataTable label="Allowed endpoints" columns={cols} rows={[...endpoints]} rowId={(e) => e.host} flush summary={(e) => ({ title: e.host, facts: "", right: cols.length > 1 ? cols[cols.length - 1]!.cell(e, { selected: false, slot: (i) => i }) : undefined })} />}
       <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (host.trim() && !busy) void run(async () => { await onSet(hostText(host), true); setHost(""); return "Saved. Runs that start from now on are held to this list."; }); }}>
         <TextField kind="code" label="Address" value={host} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setHost(e.target.value)} placeholder="api.example.com" help="The host only, with no https and no path. A star stands for every host under a name: *.example.com." width="m" />
         <Button type="submit" disabled={busy || !host.trim()}>Allow it</Button>
@@ -185,6 +185,8 @@ export function auditFilters(f: AuditPage["facets"], values: AuditFilter, onFilt
   ];
 }
 export interface AuditProps { page: AuditPage; loading: boolean; filter: AuditFilter; onFilter: (f: Record<string, string>) => void; onMore: () => void; onExport: (format: "csv" | "jsonl") => Promise<void>; onOpen: (r: AuditRecord) => void; openId: string | null }
+/** A label in the record is a code word; a person reads the word every other page prints. Anything else is shown as recorded. */
+const resultWord = (r: string | null | undefined): string => (r && /^[A-Z_]+$/.test(r) ? r.charAt(0) + r.slice(1).toLowerCase().replace(/_/g, " ") : r ?? "");
 export const auditKey = (r: AuditRecord, i: number): string => `${r.type}-${r.action}-${r.id}-${r.ts}-${i}`;
 export function Audit({ page, loading, filter, onFilter, onMore, onExport, onOpen, openId }: AuditProps) {
   const set = Object.values(filter).filter(Boolean).length;
@@ -195,14 +197,14 @@ export function Audit({ page, loading, filter, onFilter, onMore, onExport, onOpe
     { key: "did", label: "Did what", cell: ({ r }) => r.action },
     { key: "to", label: "To what", from: 1280, cell: ({ r }) => <code className="lk-cut">{clip(r.target)}</code> },
     { key: "from", label: "From where", from: 1400, w: 150, cell: ({ r }) => r.runner ?? r.login_kind ?? "" },
-    { key: "result", label: "Result", from: 1400, w: 160, cell: ({ r }) => <span className="lk-cut">{r.result}</span> },
+    { key: "result", label: "Result", from: 1400, w: 160, cell: ({ r }) => <span className="lk-cut">{resultWord(r.result)}</span> },
   ];
   return (
     <>
       <FilterBar filters={auditFilters(page.facets, filter, onFilter)} search={{ value: filter.run ?? "", onChange: (v) => onFilter({ ...(filter as Record<string, string>), run: v }), placeholder: "Run id" }}
         right={<><Button small icon="save" onClick={() => void onExport("csv")}>Save as a table</Button><Button small icon="save" onClick={() => void onExport("jsonl")}>Save as JSON lines</Button></>} />
       <DataTable label="Audit log" columns={cols} rows={rows} rowId={(x) => x.k} openId={openId} onPeek={(x) => onOpen(x.r)} loading={loading && rows.length === 0}
-        summary={({ r }) => ({ title: `${r.actor ?? "Not recorded"}: ${r.action ?? ""}`, facts: `${ago(r.ts)}${r.result ? ` · ${r.result}` : ""}` })}
+        summary={({ r }) => ({ title: `${r.actor ?? "Not recorded"}: ${r.action ?? ""}`, facts: `${ago(r.ts)}${r.result ? ` · ${resultWord(r.result)}` : ""}` })}
         empty={<Empty icon="list" title={set ? "No record matches" : "Nothing has been recorded yet"}>{page.next_cursor ? "Nothing in the newest records matches. Older ones have not been looked through yet." : set ? "Clear a filter to see more." : "Changes made here and by the command line show up in this list."}</Empty>} />
       {page.next_cursor ? <div className="lk-acts"><Button busy={loading} onClick={onMore}>Show older records</Button></div> : null}
       <p className="lk-f2 lk-sm">Runs, what people and services did through the Hub, and policy decisions. Reading a page is not recorded. Nothing here can change a record.</p>

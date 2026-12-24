@@ -9,6 +9,7 @@ import {
 } from "../api";
 import { accessText, goalTitle, mayAdminister, ORG_CLI } from "../lib/model";
 import { setQuery, useRoute } from "../lib/router";
+import { useFrame } from "./Shell";
 import { Audit, auditKey, CopyRow, Endpoints, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
 import { Button, Checkbox, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, Switch, TextArea, TextField, CopyButton } from "./Controls";
 import { Icon } from "./Icon";
@@ -207,6 +208,7 @@ function Invites({ org, invites, again }: { org: string | undefined; invites: In
 
 /** People and limits: who is in the organisation, their role, what they spent this month and their cap. The row opens a panel to change role and cap. */
 export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: number }) {
+  useFrame({ ownMain: true });
   const route = useRoute(), org = route.query?.["org"], open = route.query?.["open"] ?? null, qs = org ? `?org=${encodeURIComponent(org)}` : "";
   const may = mayAdminister(who);
   const [held, setHeld] = useState<{ org: string; teams: TeamRow[] }>({ org: "", teams: [] });
@@ -289,7 +291,7 @@ export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number })
     r.err ? <section className="lk-sect"><Refused what={what} err={r.err} cli={cli} retry={r.again} /></section> : r.data === null ? <section className="lk-sect"><Loading what={`Reading ${what}`} rows={2} /></section> : draw(r.data);
   return (
     <>
-      <div className="lk-list-head"><h2>Access</h2><span className="lk-f2 lk-sm">{who?.kind === "owner" ? "You are the owner of this Hub." : `You are signed in as ${who?.actor ?? who?.kind}, role ${who?.role ?? "unknown"}.`}</span></div>
+      <div className="lk-list-head"><h2>Access</h2><span className="lk-f2 lk-sm">{who?.kind === "owner" ? "Signed in as the owner of this Hub." : `Signed in as ${who?.actor ?? who?.kind}, role ${who?.role ?? "unknown"}.`}</span></div>
       <section className="lk-sect" aria-label="Roles"><h2>What each role may do</h2><RolesTable /></section>
       <CompanySignIn org={org} mayChange={owner} />
       {load(ends, "the allowed endpoints", (d) => <Endpoints endpoints={d} onSet={async (host, allowed) => { ends.set((await setEndpoint(org, host, allowed)).endpoints); }} />)}
@@ -428,7 +430,7 @@ export function CompanyView({ read, form, dirty, busy, saved = false, confirm, o
       <div><Button small icon="plus" onClick={() => set({ groups: [...form.groups, { group: "", role: "member" }] })}>Add a group</Button></div>
       <div className="lk-acts">
         <Button disabled={busy || (!dirty && !read.unreadable)} onClick={onSave}>Save</Button>
-        <Button kind={good ? "quiet" : "main"} busy={busy} onClick={onTest}>Test sign-in</Button>
+        <Button busy={busy} onClick={onTest}>Test sign-in</Button>
         {on && !waiting ? null : <Button kind={good ? "main" : "quiet"} disabled={busy || !good} reason="Test the sign-in first." onClick={onOn}>{on ? "Use the new settings" : "Switch on"}</Button>}
         {on ? <StateWord word="On" /> : null}
       </div>

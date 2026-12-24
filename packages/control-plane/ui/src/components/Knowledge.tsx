@@ -113,7 +113,7 @@ export function KnowledgeLine(p: AboutLineProps) {
     <FoldLine label="What Loki knows" state={n ? `${n} source${n === 1 ? "" : "s"} read` : null} quiet={quiet} open={p.open} onToggle={p.onToggle}>
       {p.open ? <>
         {p.repo.includes("/") && !p.folder ? <Learning key={p.repo} repo={p.repo} /> : null}
-        <Knowledge repo={p.repo} />
+        {n === 0 ? null : <Knowledge repo={p.repo} />}
         <BuiltChapters repo={p.repo} />
       </> : null}
     </FoldLine>

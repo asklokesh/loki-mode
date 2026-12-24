@@ -50,7 +50,7 @@ export function IssuesView(p: IssuesViewProps) {
     <section aria-label="Open issues" data-testid="issues">
       <FilterBar filters={[]} lead={<span className="lk-f2 lk-sm" aria-live="polite">{d ? `${form.selected.length} of ${free} that can start selected${free < d.issues.length ? `, ${d.issues.length - free} cannot start now` : ""}` : "Open issues"}</span>}
         right={<Button icon="running" busy={st.loading} onClick={p.onRefresh}>Refresh</Button>} />
-      {blocked ? <Note tone="warn">{blocked}</Note> : null}
+      {blocked && !st.err && d ? <Note tone="warn">{blocked}</Note> : null}
       {d && !d.prs_checked ? <Note tone="warn">Loki could not read the open pull requests of {d.repo}, so it cannot tell which issues are already in review. Starting is off until a refresh can read them.</Note> : null}
       {d?.truncated ? <p className="lk-f3 lk-xs">Showing the {d.issues.length} newest open issues. {d.repo} has more on GitHub.</p> : null}
       {form.selected.length > 0 && d && !st.err ? (

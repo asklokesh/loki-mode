@@ -298,6 +298,8 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
   else if (asked.length === 0) empty = <Empty icon="repo" title="Which repository?" action={<AddRepo added={added} onAdd={onAdd} onRemove={onRemove} />}>Loki has not worked in a GitHub repository on this machine yet. Name one to see its pull requests here. Nothing is sent anywhere but GitHub.</Empty>;
   else if (all.length === 0) empty = failed.size >= 1 && got.every((g) => !g?.answer) ? null : <Empty icon="pr" title="No open pull request">{`No open pull request${where || " in these repositories"}.${missed}`}</Empty>;
   else empty = <Empty icon={show === "needs" && settled && some && !unsure && !where && all.every((r) => r.state !== "NONE") ? "check" : "pr"} title={show === "needs" ? (!settled ? "Nothing needs a look so far." : some ? clear : `No pull request here has been checked yet.${missed}`) : "No pull request here has this result."} action={<Button onClick={() => set({ show: "all" })}>{all.length === 1 ? "Show the open pull request" : `Show all ${all.length} open pull requests`}</Button>}>{show === "needs" ? "" : missed}</Empty>;
+  /** nothing could be read: the line above says so, and an empty table under it would say nothing */
+  const noneRead = !notHere && all.length === 0 && failed.size >= 1 && got.every((g) => !g?.answer) && !(knownError && known === null && !picked);
   const loadingRows = (known === null && !picked && !knownError) || (all.length === 0 && !settled && asked.length > 0);
 
   return (
@@ -312,15 +314,15 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
       {!some && settled && all.length > 0 ? <Note tone="warn">None of these pull requests has a Loki verify check. <a href={href.repo(all[0]!.repo, "checks")}>Set it up on a repository's page.</a></Note> : null}
       </div>
       <div className="lk-scroll" tabIndex={0} aria-label="Pull requests" aria-busy={busy}>
-        <DataTable label="Pull request checks" columns={columns(now, at, query)} rows={notHere ? [] : rows} rowId={(r) => r.key} openId={open?.key ?? null} hrefOf={undefined} onPeek={(r) => onFilter?.({ pr: r.key })}
+        {noneRead ? null : <DataTable label="Pull request checks" columns={columns(now, at, query)} rows={notHere ? [] : rows} rowId={(r) => r.key} openId={open?.key ?? null} hrefOf={undefined} onPeek={(r) => onFilter?.({ pr: r.key })}
           loading={loadingRows && !knownError}
           error={knownError && known === null && !picked ? <ErrorNote what={knownError} action={<Button onClick={onRefresh}>Try again</Button>} /> : undefined}
           empty={rows.length === 0 && !loadingRows ? empty : undefined}
-          summary={(r) => ({ title: r.pr.title, right: <Result state={r.state} />, facts: `${r.repo} #${r.pr.number}`, href: withQuery(at, { ...query, pr: r.key }) })} />
+          summary={(r) => ({ title: r.pr.title, right: <Result state={r.state} />, facts: `${r.repo} #${r.pr.number}`, href: withQuery(at, { ...query, pr: r.key }) })} />}
         {asked.filter((r) => reads[r]?.answer?.truncated).map((r) => <p key={r} className="lk-f3 lk-xs">{r} has more open pull requests. These are the {reads[r]!.answer!.prs.length} that changed last.</p>)}
         {!picked && left > 0 && !notHere ? <p className="lk-f3 lk-xs">{left} more {left === 1 ? "repository was" : "repositories were"} not read. Pick one under Repository to read it.</p> : null}
       </div>
-      {notHere || asked.length === 0 ? null : (
+      {notHere || noneRead || asked.length === 0 ? null : (
         <div className="lk-pad">
           <details><summary className="lk-tap">How to read this</summary>
             {ORDER.filter((s) => !RARE.includes(s) || all.some((r) => r.state === s)).map((s) => <section key={s} className="lk-field"><Result state={s} /><p className="lk-text lk-f2">{STATES[s].means}</p></section>)}

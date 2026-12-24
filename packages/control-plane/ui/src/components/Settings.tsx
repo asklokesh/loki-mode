@@ -116,9 +116,9 @@ function Dashboard({ tick }: { tick: number }) {
         : info === null ? <Loading what="Reading this Hub's version" rows={2} />
         : (
           <>
-            <ServiceFacts info={info} />
+            <div className="lk-field"><ServiceFacts info={info} /></div>
             {!info.supervised ? <NotAllowed>{serviceText("unsupervised")}</NotAllowed> : null}
-            {msg ? <Note tone={phase === "error" || phase === "timeout" ? "bad" : phase === "back" ? "ok" : "warn"}>{msg}</Note> : <p className="lk-f2 lk-sm">{SERVICE_HINT}</p>}
+            {msg ? <Note tone={phase === "error" || phase === "timeout" ? "bad" : phase === "back" ? "ok" : "warn"}>{msg}</Note> : null}
           </>
         )}
       {confirm ? <ConfirmDialog title="Stop this Hub?" say="It stays down until the next loki start or loki dashboard. Runs keep going." verb="Stop it" onClose={() => setConfirm(false)} onConfirm={() => void stop()} /> : null}

@@ -445,7 +445,7 @@ export function Deploys() {
   const [err, setErr] = useState<DeploysViewProps["err"]>(null), [noPlace, setNoPlace] = useState<readonly NoPlace[]>([]);
   const [again, setAgain] = useState(0);
   const filter = route.query?.["repo"];
-  useFrame({ title: "Live", repo: filter ?? null });
+  useFrame({ repo: filter ?? null, ownMain: !!repos }); // Deploy a piece of work is the press of this page
   useEffect(() => {
     let live = true;
     setErr(null);
