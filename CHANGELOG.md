@@ -5,6 +5,19 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.85.6 - Bringing a pull request up to date gets through, and a conflict gets resolved
+
+### Fixed
+- A pull request whose branch conflicts with its target was only offered a plain merge, which stopped at the conflict every time. Delivery now sends it to the step that resolves conflicts.
+- A plain merge of the target into the branch was thrown away when a test failed that had already failed before the merge, when a suite printed a summary Loki could not read, or when the merge brought in protected files. When the new head is exactly the merge git makes of the two, Loki now pushes it, and names each check that failed before too or whose result it could not read. The receipt still reads NOT PROVEN, and what may merge or be deployed on its own is as strict as before.
+- Loki no longer takes its own `loki/receipt` status for a failed check of the pull request and starts no run to answer it.
+- The cost of an answer now counts the judge calls too, so a money limit is held against what was really spent.
+- When Loki cannot read the summary of a full test suite, the last lines of its output are kept in the run's log, with secrets removed.
+
+### Removed or replaced
+- The update of a branch no longer asks every check to pass; git says whether the head is the plain merge, and only a check that did not fail before counts against it.
+- The cost of an answer is no longer added up from the agent sessions alone; the run's own total is read.
+
 ## v13.85.5 - After a restart of a Mac, delivery goes on at once
 
 ### Fixed
