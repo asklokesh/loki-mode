@@ -388,6 +388,7 @@
 # 253p. base_guard.ts guardEnv: rmSync the path instead of renameSync (the moved cell's dest and ledger read false).
 # 253q. install.ts unusedInstallNotes: undeclared lines go to N/A unconditionally (the undeclared install cap leg's first cell reads na).
 # 253ab. install.ts prepareDeps flush: await each job in turn (the install together side cell reads not_run,not_run).
+# 253ac. install.ts placesOf: drop reachesOut or workspaceDirs (the install together overlap cell reads an overlap); drop the stop check after the flush (the stop cell reads 1 for the .venv).
 # 254. testmap.ts buildTestMap: ignore pyCfg (the pytest-fallback leg's conftest.py case reads unittest).
 # 255. package_suite.ts runPackageSuites: drop the cwd !== "." guard (the empty-subsuite-na leg's root package reads not applicable).
 # 256. check_result.ts assertionFailure REPORTED-KIND type path: drop the MISSING_API guard (the reported-kind unit's ImportError case reads true).
@@ -4018,7 +4019,7 @@ DI_WANT="guide:pass:100:0:0/0 cite:pass:100:0:0/0 ci:pass:100:0:0/0 script:pass:
 [ "$DI_OUT" = "$DI_WANT" ] && ok "declared installs and intake venv: declared non-pip installs run, an invented one does not; an unlocked pip install gets a Loki-made .venv at intake and runs only through its python -m pip; an existing .venv or VIRTUAL_ENV is never replaced; no pip or a failed venv is skipped with the note; never outside intake; the receipt names it and it is the baseline ($DI_OUT)" || bad "declared installs and intake venv: got '$DI_OUT' want '$DI_WANT'"
 
 # INSTALL-TOGETHER (install.ts prepareDeps, not yet run): packages in separate folders install side by side; nested ones, and unsure commands, one after the other; lines keep root order.
-IT="$T/inst-together"; rm -rf "$IT"; mkdir -p "$IT/bin" "$IT/side/a" "$IT/side/b" "$IT/nest/sub"
+IT="$T/inst-together"; rm -rf "$IT"; mkdir -p "$IT/bin" "$IT/side/a" "$IT/side/b" "$IT/nest/sub" "$IT/link/a" "$IT/link/b" "$IT/ws/a" "$IT/ws/b"
 cat > "$IT/bin/npm" <<'SH'
 #!/bin/sh
 n="$(basename "$PWD")"
@@ -4035,8 +4036,11 @@ mkdir -p node_modules/.x
 exit 0
 SH
 chmod +x "$IT/bin/npm"
-for p in side/a side/b nest nest/sub; do printf '{"name":"x","lockfileVersion":3,"packages":{}}\n' > "$IT/$p/package-lock.json"; printf '{"name":"x"}\n' > "$IT/$p/package.json"; done
-for r in side nest; do printf 'node_modules\n' > "$IT/$r/.gitignore"; (cd "$IT/$r" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid && git add -- . && git commit -q -m base); done
+for p in side/a side/b nest nest/sub link/a link/b; do printf '{"name":"x","lockfileVersion":3,"packages":{}}\n' > "$IT/$p/package-lock.json"; printf '{"name":"x"}\n' > "$IT/$p/package.json"; done
+printf '{"name":"x","dependencies":{"b":"file:../b"}}\n' > "$IT/link/a/package.json" # its install also writes ../b/node_modules
+printf '{"name":"root","private":true,"workspaces":["*"]}\n' > "$IT/ws/package.json"
+for p in ws/a ws/b; do printf '{"name":"x"}\n' > "$IT/$p/package.json"; done # a workspace with no lockfile: both installs write the root
+for r in side nest link ws; do printf 'node_modules\n' > "$IT/$r/.gitignore"; (cd "$IT/$r" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid && git add -- . && git commit -q -m base); done
 IT_OUT="$(cd "$ROOT/loki-ts" && env -u VIRTUAL_ENV PATH="$IT/bin:$PATH" IT_DIR="$IT" timeout 120 bun --no-env-file --config=/dev/null -e 'import { prepareDeps } from "./src/project_model/install.ts";
 import { rmSync } from "node:fs";
 const d = process.argv[1]!, out: string[] = [], sig = new AbortController().signal;
@@ -4049,11 +4053,20 @@ process.env["IT_PEER"] = "1"; out.push("side " + await run("side", ["a", "b"], "
 rmSync(d + "/log", { force: true }); rmSync(d + "/busy", { recursive: true, force: true }); // the overlap above is the point; from here on none may happen
 delete process.env["IT_PEER"]; out.push("nest " + await run("nest", [".", "sub"], "npm ci", "it-nest"));
 out.push("unsure " + await run("side", ["a", "b"], "npm ci && true", "it-unsure"));
+out.push("link " + await run("link", ["a", "b"], "npm ci", "it-link"));
+out.push("ws " + await run("ws", ["a", "b"], "npm install", "it-ws"));
+const stop = new AbortController(), begun: string[] = []; // stopped during the first install: the second gets no .venv
+const pipModel = { installFor: (r: string) => ({ cmd: r === "a" ? "npm ci && true" : "pip install -r requirements.txt", cwd: r, cite: [] }), packages: () => [] } as any;
+const cut = await prepareDeps({ repoDir: d + "/side", model: pipModel, failed: ["a", "b"].map((root) => ({ root, harnessOwned: true })), signal: stop.signal, timeoutMs: Infinity, opts: { runId: "it-stop" }, intake: true, onStart: (c) => { begun.push(c.name); stop.abort(); } });
+out.push("stop " + cut.checks.map((c) => c.name + "=" + c.result).join(",") + "|" + begun.join(",") + "|" + cut.lokiVenvMade.length);
 console.log(out.join("\n"));' "$IT" 2>&1)"
 has "install together: two packages in separate folders run at once, each start is told, lines keep root order" "$IT_OUT" "side install:a=pass,install:b=pass|s:install:a:npm ci:a,s:install:b:npm ci:b"
 has "install together: a package inside another waits for it" "$IT_OUT" "nest install:.=pass,install:sub=pass|"
 has "install together: a command that is more than one plain command runs alone" "$IT_OUT" "unsure install:a=pass,install:b=pass|"
-[ ! -s "$IT/log" ] && ok "install together: nested and unsure installs never overlapped" || bad "install together: overlap seen: $(cat "$IT/log")"
+has "install together: a package linked to its neighbour is installed" "$IT_OUT" "link install:a=pass,install:b=pass|"
+has "install together: two members of a workspace with no lockfile are installed" "$IT_OUT" "ws install:a=pass,install:b=pass|"
+has "install together: a stop during one install starts no other and makes no .venv" "$IT_OUT" "stop install:a=not_run,install:b=not_run|install:a|0"
+[ ! -s "$IT/log" ] && ok "install together: nested, unsure, linked and shared workspace installs never overlapped" || bad "install together: overlap seen: $(cat "$IT/log")"
 
 # DEPS-UNKNOWN-MODEL (realpr 01 and 11 on 11.200.0): a repo whose Project Model is unknown (no model saved, as for a
 # single directory or a runner the test map alone named) had nothing installed at intake, so vitest was "command not found" and every pytest an

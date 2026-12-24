@@ -1517,10 +1517,10 @@ TW4C="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const p = await import("./src/engine10/stages/prove.ts"), cx = await import("./src/e10ext/context.ts"), im = await import("./src/engine10/stages/implement.ts"), v = await import("./src/engine10/stages/verify.ts");
 const W = p.PROOF_WRITE_LINE, b = p.proofAuthorBrief("Add b", null, null, true, ""), off = p.proofAuthorBrief("Add b", null, null, true, "", { ...process.env, LOKI_E10_PROOF_WRITE_LINE: "0" });
 const again = p.proofAuthorBrief("Add b", null, null, false, "x"), noAuth = p.proofAuthorBrief("Add b", null, null, true, "", process.env, false);
-const cf = p.changeFacts([{ path: "src/a.ts", kind: "file" }, { path: "bad\nname.ts", kind: "file" }, { path: "FILES", kind: "delete" }]), card = "CARD-TEXT";
+const cf = p.changeFacts([{ path: "src/a.ts", kind: "file" }, { path: "bad\nname.ts", kind: "file" }, { path: "bad\u0085next.ts", kind: "file" }, { path: "FILES", kind: "delete" }]), card = "CARD-TEXT";
 const withC = p.proofAuthorBrief("Add b", null, card, true, "", process.env, true, false, cf), noC = p.proofAuthorBrief("Add b", null, card, true, "", process.env, true, false, null), againC = p.proofAuthorBrief("Add b", null, card, false, "x", process.env, true, false, cf);
 const s1 = [b.includes(cx.PROOF_SCRIPT_LINE + "\n\n" + W), off === b, !again.includes(W), noAuth.includes(W), /Write tool/.test(W) && /cp is fine/.test(W), p.proofWriteLineOn === undefined, p.changeFacts([]) === null,
-  cf.startsWith(p.PROOF_CHANGE_LEAD + "\n\n") && cf.includes("\nsrc/a.ts\n") && !cf.includes("bad") && cf.includes("\n./FILES\n") && cf.includes("1 path is not listed") && cf.endsWith("\nFILES"),
+  cf.startsWith(p.PROOF_CHANGE_LEAD + "\n\n") && cf.includes("\nsrc/a.ts\n") && !cf.includes("bad") && cf.includes("\n./FILES\n") && cf.includes("2 paths are not listed") && cf.endsWith("\nFILES"),
   withC.includes(card + "\n\n" + cf + "\n\n" + p.PROOF_AUTHOR_RULES), withC.replace("\n\n" + cf, "") === noC && noC === p.proofAuthorBrief("Add b", null, card, true, ""),
   !againC.includes(p.PROOF_CHANGE_LEAD) && againC === p.proofAuthorBrief("Add b", null, card, false, "x")].join(" ");
 const u = (o) => im.earlyReadUsable({ tree0: "t", tree: "t", restored: [], created: [], runRestored: [], ...o });

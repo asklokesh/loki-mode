@@ -18,7 +18,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
 import { baselineCmdS, baselineSuites, rootManifestInstall, suiteBaselineBudgetS } from "../runner/repo_profile.ts";
-import { LOCK_RULES, has, inWorkspace, isYarnBerry, type LockRule } from "../util/lock_ecosystems.ts";
+import { LOCK_RULES, has, inWorkspace, isYarnBerry, text as fileText, type LockRule } from "../util/lock_ecosystems.ts";
 import { armTimer, cmdSilenceS, defaultBudgetsOn, type RunContext, type RunnerName } from "../engine10/types.ts";
 import { hangGuard, hangReason, watchEnv, type HungInfo } from "../runner/worker_proc.ts";
 import { projectApi, type ProjectApi } from "./api.ts";
@@ -331,17 +331,30 @@ const excerpt = (tail: string): string => {
 };
 
 const PLAIN_TOOL = /^(?:npm|pnpm|bun|uv|pip[\d.]*)$/;
-/** The folders an install writes: its own, each lockfile folder and uv workspace root that governs it. null when unsure (not one plain command of a tool that
- *  guards its own download folder, a global or absolute target, a shared uv environment); such an install runs alone. */
+/** A manifest that names a path outside its own folder (a dependency linked from `../lib`, a script that runs `cd ..`): the install can write there. */
+const reachesOut = (cwd: string, words: readonly string[]): boolean =>
+  ["package.json", "pyproject.toml", "setup.py", ...words.filter((w) => /\.(?:txt|in)$/.test(w)).map((w) => w.replace(/^(?:-r|--requirement=)/, ""))].some((f) => /\.\.[/\\"'\s&;]/.test(fileText(cwd, f) ?? ""));
+/** The folders above `cwd`, inside the repository, that declare a workspace holding it: a member's install writes there, with a lockfile or without. */
+function workspaceDirs(top: string, cwd: string): string[] {
+  const out: string[] = [];
+  for (let d = cwd; d !== top && d !== dirname(d);) {
+    d = dirname(d);
+    if (LOCK_RULES.some((rule) => rule.ws !== undefined && inWorkspace(rule.ws(d), relative(d, cwd).split("\\").join("/")))) out.push(d);
+  }
+  return out;
+}
+/** The folders an install writes: its own and each workspace root above it. null when unsure (not one plain command of a tool that guards its own download
+ *  folder, a global or absolute target, a shared uv environment, a manifest that reaches outside its folder); such an install runs alone. */
 function placesOf(repoDir: string, cwd: string, modelCmd: string, env: Record<string, string>): string[] | null {
   if (/[&;|\n`<>]|\$\(|\.\.|(?:^|\s)cd\s|(?:^|[\s=])[/~]|\s(?:-g|--global|--user)(?:\s|=|$)/.test(modelCmd) || env["UV_PROJECT_ENVIRONMENT"]) return null;
   const w = modelCmd.trim().split(/\s+/), words = w.slice(Math.max(0, w.findIndex((x) => !/^[A-Za-z_]\w*=/.test(x))));
   const tool = words[0] ?? "";
   if (!PLAIN_TOOL.test(tool) && !(tool === "python" && words[1] === "-m" && words[2] === "pip")) return null;
   if (tool === "uv" && words[1] === "pip") return null; // it installs into whatever environment is active
+  if (reachesOut(cwd, words)) return null;
   try {
-    const ws = uvWorkspaceRoot(realpathSync(repoDir), cwd);
-    return [cwd, ...LOCK_RULES.map((rule) => lockDir(repoDir, cwd, rule)).filter((d): d is string => d !== null), ...(ws ? [ws] : [])];
+    const top = realpathSync(repoDir), ws = uvWorkspaceRoot(top, cwd);
+    return [cwd, ...workspaceDirs(top, cwd), ...(ws ? [ws] : [])];
   } catch { return null; }
 }
 /** Two installs clash when a folder of one is, holds or lies inside a folder of the other. */
@@ -400,6 +413,7 @@ export async function prepareDeps(input: PrepareInput): Promise<PrepareResult> {
     let places = placesOf(input.repoDir, cwd, mc.cmd, env);
     // what follows reads the tree, so an install that writes the same place ends first
     if (places === null || wave.some((j) => j.places === null || clash(j.places, places!))) await flush();
+    if (input.signal.aborted) { notRun("aborted"); continue; } // stopped while the installs before this one ran: nothing is made for this one, no .venv either
     li = lockedInstall(input.repoDir, cwd, mc.cmd);
     const skip = (why: string): void => { slot.checks.push(mk("not_run", 0, why)); slot.notProven.push(`${why} (${name}; harness-owned)`); };
     let decl: boolean | string = true;
