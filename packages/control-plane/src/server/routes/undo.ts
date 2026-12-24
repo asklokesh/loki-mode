@@ -24,7 +24,7 @@ export function mount(ctx: RouteCtx): void {
     let apply = false;
     try { apply = (JSON.parse((await c.req.text()) || "{}") as { apply?: unknown }).apply === true; } catch { return c.json({ error: "invalid JSON" }, 400); }
     const folder = runFolderOf(ctx.db, source, run);
-    if (!folder) return c.json({ error: "This run ran on another machine, or its folder is no longer on this one, so this Hub cannot reach it.", code: "repo_not_local" }, 404);
+    if (!folder) return c.json({ error: "The work of this run is gone from this computer, so there is nothing here to undo.", code: "repo_not_local" }, 404);
     const bin = ctx.startBin ?? "loki", command = `LOKI_UNDO=1 loki undo ${run}`, on = process.env["LOKI_UNDO"] === "1";
     if (apply) {
       if (!on) { audit(ctx.db, { kind: "run.undo", target, result: "refused", detail: "LOKI_UNDO is not 1" }); return c.json({ error: OFF, command }, 409); }
