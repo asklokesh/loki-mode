@@ -187,9 +187,9 @@ loki-ts/src/mcp/           Model Context Protocol server (TypeScript; `loki mcp`
   tools_*.ts               Tool groups (memory, project, runs, code, magic, control plane)
   lsp.ts                   LSP proxy (references, definitions, symbols; `loki mcp lsp`)
 
-dashboard/                 Python library modules the CLI imports (registry, releases,
-                           migrate, rigour scan); audit.py only verifies audit logs
-                           older installs wrote (the FastAPI server was removed)
+dashboard/                 Python library modules the CLI imports (registry); audit.py
+                           only verifies audit logs older installs wrote (the FastAPI
+                           server was removed)
 packages/control-plane/    Control Plane: browser UI and service (Bun)
 
 events/                    Unified event bus (py + ts + sh emitter)
