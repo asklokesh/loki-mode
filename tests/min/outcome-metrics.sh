@@ -488,7 +488,7 @@ case "$res" in *PASS*) ;; *) bad "change graph driver printed no legs: $(head -3
 # (D3), a squash merge matched (D4), a three-run Change counted once (D5), rates withheld below the minimum sample (D6), a gh failure keeping
 # the old values (D7), no pass or gh call and unchanged CLI output with the switches off (D8), a dropped pr_outcomes table failing nothing (D9),
 # owner-only scope (D10), no GitHub text stored (D11), the per-pass bound at 5000 Changes (D12), and `loki outcomes` with
-# LOKI_OUTCOMES_SOURCE=control (D13; the real bin/loki, committed bundle), the 0013 migration (D15), a full revert pull
+# LOKI_OUTCOMES_SOURCE=control (D13; the real bin/loki, committed bundle; the leg after it holds the bundled bun), the 0013 migration (D15), a full revert pull
 # request page (D16), a pull request resolved by pr view (D17) and the gh jq filter run by the real jq (D18). Planted defects: the driver's header.
 mkdir -p "$T/accuracy-ledger"
 res="$(bun "$ROOT/tests/min/fixtures/accuracy-ledger.ts" "$T/accuracy-ledger" "$HOME/.loki/keys/receipt-ed25519.pem" 2>&1)"; arc=$?
@@ -500,6 +500,22 @@ while IFS= read -r l; do
     case "$l" in PASS\ *) ok "accuracy ledger ${l#PASS }" ;; FAIL\ *) bad "accuracy ledger ${l#FAIL }" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "accuracy ledger driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
+# ledger with no bun on PATH: cmd_outcomes uses the bundled bun, and with none says what is missing and reads nothing.
+# Plant: put `command -v bun` back in cmd_outcomes.
+NB="$T/nb"
+mkdir -p "$NB/autonomy/lib" "$NB/loki-ts/dist" "$NB/node_modules/@oven/bun-t/bin"
+cp "$ROOT/autonomy/loki" "$NB/autonomy/loki"
+cp "$ROOT/autonomy/lib/bun-entry.sh" "$NB/autonomy/lib/bun-entry.sh"
+ln -s "$ROOT/providers" "$NB/providers"
+ln -s "$(command -v bun)" "$NB/node_modules/@oven/bun-t/bin/bun"
+echo 'console.log(["LEDGER-READ", ...process.argv.slice(2)].join(" "));' > "$NB/loki-ts/dist/loki.js"
+nbrun() { env -u LOKI_TS_ENTRY PATH=/usr/bin:/bin SKILL_DIR="$NB" LOKI_OUTCOMES_SOURCE=control bash "$NB/autonomy/loki" outcomes --json 2>"$T/nb.err"; }
+out="$(nbrun)"; rc=$?
+[ "$rc" -eq 0 ] && [ "$out" = "LEDGER-READ outcomes --json" ] && ! grep -q 'needs bun' "$T/nb.err" && ok "ledger with no bun on PATH is read by the bundled bun" || bad "ledger with no bun on PATH: rc=$rc out=$out err=$(head -3 "$T/nb.err")"
+rm -rf -- "$NB/node_modules"
+out="$(nbrun)"; rc=$?
+[ "$rc" -eq 1 ] && [ -z "$out" ] && grep -q '^loki outcomes: the ledger was not read: bun missing' "$T/nb.err" && ok "ledger with no runtime says so and prints nothing" || bad "ledger with no runtime: rc=$rc out=$out err=$(head -3 "$T/nb.err")"
 
 # B3 METERING: GET /v1/cost/metering and `loki stats --metering` (commands/stats.ts runMetering) on an in-memory Control Plane with
 # priced, unpriced (partly priced) and subscription runs in organisations acme (api, web, ops) and beta (lab), teams acme/t1 = api, web and
