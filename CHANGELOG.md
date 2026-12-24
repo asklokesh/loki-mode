@@ -5,6 +5,35 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.57.0 - A product book a person can read
+
+### New
+- **A real book:** "Write the book" on a repository's Book tab now writes six short chapters in plain words: what the product is, who uses it, what each kind of user can do, how its main flows go, the words it uses and, last and short, how it is built. A model writes them from the code and documents of the repository.
+- **You see what it takes first:** before anything starts, the page says what the book is, how many chapters will be written, and gives an estimate of the time and the cost. Nothing is written until you press "Write the book".
+- **Progress you keep:** the page says which chapter is being written. You can close it; finished chapters are kept and can be read at once. A write that stopped shows one sentence and "Go on".
+- **A reading view:** "Read the book" opens the book with a contents list, chapters and type made for reading. It is laid out for phones and for print, saves as one file, and a link opens it at a chapter.
+- **Sources on demand:** each chapter has one "Sources" part that names what its paragraphs were written from. A paragraph that names no source is not shown.
+- **For builders:** commands and build facts sit in a small part at the end, not in the chapters.
+
+### Changed: please read
+- Making the book now uses a model and can cost money. It starts only on your press, after the estimate was shown. After a write the cost may read "not measured".
+- Writing the book needs a person who may start work on this Hub. An agent cannot do it. With no model to write with, the Hub says so and writes nothing.
+- `loki control book make` shows the time and the cost and starts nothing; `loki control book make --yes` writes. `--go-on --yes` continues a stopped write and keeps the chapters already written.
+- `loki control book show` prints chapters, and `loki control book save <file>` writes the book as one Markdown file.
+- The page has one "Edit" button. In edit mode you change a paragraph and propose the edit, as before. Proposed edits, Start and Drop work as before.
+- A book made before this version stays on the page until a new one is written. The new book replaces it chapter by chapter, and writing again cannot be undone. An edit still proposed on a replaced paragraph can no longer be started.
+- Messages about the book no longer name internal files or commands.
+
+### Removed or replaced
+- The old book that copied paragraphs of the wiki, the confirmed journeys and the knowledge facts, which needed no model.
+- The "Not read: ..." message with file paths and a command.
+- The Edit button and the sources line on every paragraph.
+
+### Not in this version
+- A book for a repository that is not on the machine that runs the Hub.
+- A book that writes itself again when the code changes.
+- Very large repositories may be more than the model accepts in one call; the write then stops and says the chapter could not be written.
+
 ## v13.56.0 - You understand a change in one minute, and a second review reads only what moved
 
 ### New
