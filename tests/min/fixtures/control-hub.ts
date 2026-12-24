@@ -545,7 +545,7 @@ const ghStub = async (argv: string[]) => {
 };
 type Spawned = { argv: string[]; cwd: string; env: Record<string, string>; exit: () => void };
 const spawned: Spawned[] = [];
-const spawnStub = async (argv: string[], cwd: string, onExit: () => void = () => {}, env: Record<string, string> = {}) => { spawned.push({ argv, cwd, env, exit: onExit }); return { pid: 4_000_000 + spawned.length }; };
+const spawnStub = async (argv: string[], cwd: string, onExit: () => void = () => {}, env: Record<string, string> = {}, o: { logFile?: string } = {}) => { spawned.push({ argv, cwd, env, exit: onExit, log: o.logFile }); return { pid: 4_000_000 + spawned.length }; };
 const mkHub = () => {
   const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
   git(join(dir, "repo"), "init", "-q");
@@ -3172,11 +3172,20 @@ await leg("PRACTICE: reading starts nothing; a start needs the price now, runs o
   const two = await Promise.all([press(null), press(null)]);
   eq([two.map((r) => r.status).sort(), spawned.length - before], [[202, 409], 1], "two presses, one start");
   eq(spawned.at(-1)!.argv, [BIN, "practice", "3", "acme/api", "--yes"], "the command");
+  // a command that refuses after the press: the page gets its reason, and a new press clears it
+  const seen = async () => (await call(t, "/v1/repo/practice?repo=acme%2Fapi")).json;
+  eq([(await seen()).starting, (await seen()).start_failed], [true, null], "while the command still reads");
+  const cmd = spawned.at(-1) as unknown as { exit: (code: number) => void; log: string };
+  writeFileSync(cmd.log, "the price line\nloki practice: gh is not signed in\n");
+  cmd.exit(1);
+  eq([(await seen()).starting, (await seen()).start_failed], [false, "Practice did not start: gh is not signed in."], "the reason of a start that failed");
+  eq([(await press(null)).status, (await seen()).start_failed], [202, null], "a new press");
+  (spawned.at(-1) as unknown as { exit: (code: number) => void }).exit(0);
   // a stop of everything ends the job of a checkout, and a stop of another organisation does not
   const { endPractices } = await import(join(CP, "server/routes/practice.ts"));
   const at = join(dir, ".loki", "practice", "acme__api"), file = join(at, "job.json");
   mkdirSync(at, { recursive: true });
-  writeFileSync(file, JSON.stringify({ schema: "loki.practice/1", repo: "acme/api", pid: 0, started_at: new Date().toISOString(), ended_at: null, stopped_at: null, asked: 3, changes: [1, 2, 3], not_reviewed: null, price: { usd: null, minutes: null, runs: 0, basis: "" }, started_by: "x" }));
+  writeFileSync(file, JSON.stringify({ schema: "loki.practice/1", repo: "acme/api", pid: 0, started_at: new Date().toISOString(), ended_at: null, stopped_at: null, asked: 3, changes: [1, 2, 3], unreviewed: [], not_reviewed: 0, price: { usd: null, minutes: null, runs: 0, basis: "" }, started_by: "x" }));
   const stoppedAt = (): unknown => JSON.parse(readFileSync(file, "utf8")).stopped_at;
   eq([endPractices(t.db, "beta"), stoppedAt()], [[], null], "a stop of another organisation");
   eq([endPractices(t.db, null), typeof stoppedAt()], [[], "string"], "a stop of everything");

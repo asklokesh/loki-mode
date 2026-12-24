@@ -10,7 +10,7 @@ import { tenantOf } from "../../db/tenancy.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
-import { hubEnv, runCheck, spawnStart } from "../spawn.ts";
+import { hubEnv, logTail, runCheck, spawnStart, StartRequests } from "../spawn.ts";
 import { stoppedFor } from "../stopper.ts";
 import { mayAct } from "./decisions.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
@@ -53,7 +53,9 @@ export function endPractices(db: Db, org: string | null): string[] {
 export function registerPractice(ctx: RouteCtx): void {
   const { act, app, db } = ctx;
   const people = ctx.tenancy ? app : act;
-  const inflight = ctx.inflight ?? new Set<string>();
+  const inflight = ctx.inflight ?? new Set<string>(), requests = ctx.requests ?? new StartRequests(null);
+  /** Why the last press on a repository started nothing, in the command's own words, until the next press. */
+  const failed = new Map<string, string>();
   const bin = (): string => ctx.startBin ?? "loki";
   // "owner/repo" only: the name is one argument of the command, and it must not read as a flag
   const dirsOf = (repo: string): string[] => (/^[^-/\s][^/\s]*\/[^-/\s][^/\s]*$/.test(repo) && !held(db, repo) ? repoDirsOf(db, repo) : []);
@@ -82,13 +84,15 @@ export function registerPractice(ctx: RouteCtx): void {
     const n = wholeFrom1(asked) ? asked : summary?.asked;
     const price = n ? practicePrice(dir, n) : NO_PRICE;
     const why = whyNot(repo, summary);
-    return c.json({ summary, price, can_start: why === null, why_not: why, lines: summary ? practiceLines(summary) : [] });
+    // starting: the command still lists the merged changes, so neither a job nor a refusal is there yet
+    const starting = inflight.has(`practice:${repo}`) && !summary?.running;
+    return c.json({ summary, starting, start_failed: starting || summary?.running ? null : (failed.get(repo) ?? null), price, can_start: why === null, why_not: why, lines: summary ? practiceLines(summary) : [] });
   });
 
   people.post("/v1/repo/practice", async (c) => {
     const o = await opened(c);
     if (o instanceof Response) return o;
-    const { repo: name, n, price_seen: seen } = o.b;
+    const { repo: name, n, price_seen: seen, unreviewed } = o.b;
     const repo = typeof name === "string" ? name : "";
     const no = (status: 400 | 403 | 404 | 409 | 500, error: string, code: string): Response => {
       audit(db, { kind: "repo.practice_start", target: repo.slice(0, 200), result: "refused", detail: code });
@@ -110,18 +114,25 @@ export function registerPractice(ctx: RouteCtx): void {
     // nothing is awaited between the checks and this claim, so two presses at once make one start
     const key = `practice:${repo}`;
     inflight.add(key);
+    failed.delete(repo);
     const log = (result: string, detail: string): boolean => audit(db, { kind: "repo.practice_start", target: repo, result, detail });
     if (!log("intent", `${actorLabel()}: ${n} changes`)) {
       inflight.delete(key);
       return c.json({ error: "the start could not be recorded, so nothing was started", code: "audit_failed" }, 500);
     }
-    const ended = (code?: number | null): void => {
+    const out = requests.open({ kind: "practice", target: repo, cwd: dir }).log;
+    const ended = (code?: number | null, signal?: NodeJS.Signals | null): void => {
       inflight.delete(key);
-      if (code) log("failed", `loki practice ended with code ${code}`);
+      if (code || signal) {
+        const said = logTail(out).filter((l) => l.startsWith("loki practice: ")).at(-1)?.slice("loki practice: ".length);
+        const why = `Practice did not start: ${said ? said.replace(/[.\s]*$/, "") : `the command ended with ${signal ?? `code ${code}`} and gave no reason`}.`;
+        failed.set(repo, why);
+        log("failed", why);
+      }
       // a stop pressed after the check above and before the job was claimed found no job to end
       try { if (stopOpen(repo)) stopPractice(practiceDir(dir, repo)); } catch { /* the Hub is closing */ }
     };
-    const res = await (ctx.spawnImpl ?? spawnStart)([bin(), "practice", String(n), repo, "--yes"], dir, ended, hubEnv(c.req.url));
+    const res = await (ctx.spawnImpl ?? spawnStart)([bin(), "practice", String(n), repo, ...(unreviewed === true ? ["--unreviewed"] : []), "--yes"], dir, ended, hubEnv(c.req.url), out ? { logFile: out } : {});
     if ("error" in res) {
       inflight.delete(key);
       log("failed", res.error);

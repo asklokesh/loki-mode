@@ -507,6 +507,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     }
 
     case "engine10": {
+      if (process.env["LOKI_E10_END_WITH"]) (await import("./util/run_control.ts")).endWithStarter();
       await runNotice(); // E3: loki start / loki "<task>" / loki owner/repo#N reach here from the shim
       const { runEngine10 } = await import("./engine10/cli.ts");
       const { registryLoader } = await import("./engine10/registry.ts");

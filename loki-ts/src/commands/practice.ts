@@ -2,41 +2,49 @@
 // merged change added. New file: verify_pr_history.ts replays the check with no model call; practice builds, spends and keeps a job of its own.
 // Started only by a person. It opens no pull request, pushes nothing and writes only under practiceDir and its own temp directory.
 
-import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { ATTEMPT_EXCLUDES, assertScrubbedEnv } from "../features/attempts.ts";
 import { originRepo } from "../integrations/delivery.ts";
+import { withholdGithubTokens } from "../runner/github_token.ts";
 import { finishedRun, finishedRuns } from "../runner/router/cost_preview.ts";
+import { containerAvailable, truthy, userAuthSettings } from "../runner/providers.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { agentSeated } from "../util/agent_identity.ts";
-import { GITHUB_TOKEN_VARS } from "../util/credential_env.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
+import { END_WITH_ENV } from "../util/run_control.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { isTestFile, isTestSidePath } from "../util/test_file_text.ts";
 import { defaultCheckout, defaultPrMeta, ghText, judgeMerged, parsePrRef, passedChecks, type PrMeta, type PrRef, type VerifyPrResult } from "./verify_pr.ts";
+import { isReviewed, type ListedReviews, reviewsByOthers } from "./verify_pr_history.ts";
 
 export const PRACTICE_SCHEMA = "loki.practice/1";
 /** null reads "not measured", never 0. basis is one plain sentence: where the numbers come from. */
 export interface PracticePrice { usd: [number, number] | null; minutes: [number, number] | null; runs: number; basis: string }
-export interface PracticeJob { schema: "loki.practice/1"; repo: string; pid: number; started_at: string; ended_at: string | null; stopped_at: string | null; asked: number; changes: number[]; not_reviewed: number | null; price: PracticePrice; started_by: string }
+export interface PracticeJob { schema: "loki.practice/1"; repo: string; pid: number; started_at: string; ended_at: string | null; stopped_at: string | null; asked: number; changes: number[]; /** those of `changes` nobody but the author reviewed, taken because the person asked for them */ unreviewed: number[]; /** merges passed over because nobody but the author reviewed them */ not_reviewed: number; price: PracticePrice; started_by: string }
 export type PracticeResult = "built" | "not_built" | "no_judge" | "blocked";
 export interface PracticeRow { number: number; title: string; result: PracticeResult; reason: string; usd: number | null; seconds: number; tests_added: number; failed_on_base: number; passed_on_change: number }
-export interface PracticeSummary { repo: string; asked: number; done: number; built: number; not_built: number; no_judge: number; blocked: number; not_reviewed: number | null; usd: number | null; minutes: number | null; running: boolean; stopped: boolean; price: PracticePrice; rows: PracticeRow[] }
+/** built counts reviewed changes only; the others are counted in `unreviewed`. wanted: how many the person asked for; asked: how many were taken. */
+export interface PracticeSummary { repo: string; wanted: number; asked: number; done: number; built: number; not_built: number; no_judge: number; blocked: number; unreviewed: { asked: number; built: number }; not_reviewed: number; usd: number | null; minutes: number | null; running: boolean; stopped: boolean; price: PracticePrice; rows: (PracticeRow & { reviewed: boolean })[] }
 export const practiceDir = (cwd: string, repo: string): string => join(cwd, ".loki", "practice", repo.replace("/", "__").toLowerCase());
 
 export interface PracticeChange { number: number; title: string; mergedAt: string; mergeSha: string; files: string[]; issues: string[] }
 export interface PracticeDeps {
   env: NodeJS.ProcessEnv;
   tty: boolean;
+  /** Why no practice can start on this machine, in one sentence, or null. Asked before the price. */
+  ready?(): string | null;
   list(repo: string, limit: number): PracticeChange[];
+  /** How many reviews by somebody else than its author a listed change has; null: could not be read. */
+  others(repo: string, change: PracticeChange): number | null;
   /** The issue's title and body, never its comments. */
   issueText(repo: string, n: number): string | null;
   /** The tree the merged change started from, exported under `workDir`. */
   baseTree(ref: PrRef, workDir: string): string;
   /** Asked before each build is paid for, about the person's own checkout: the spend limits and the model endpoints an admin set. A sentence when the build may not
-   *  start, else null, with what is left to spend, the endpoints and the saved provider put where the build reads them. `spent`: what this practice cost so far. */
+   *  start, else null, with what is left to spend, the endpoints, the saved provider and the person's own sign-in put where the build finds them. `spent`: what this practice cost so far. */
   allowed?(checkout: string, change: number, spent: number, buildEnv: NodeJS.ProcessEnv): Promise<string | null>;
   build(tree: string, task: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<{ usd: number | null; seconds: number; runDir: string | null }>;
   judge(ref: PrRef, lokiTree: string): VerifyPrResult;
@@ -90,31 +98,34 @@ export function practiceSummary(dir: string): PracticeSummary | null {
   if (!job) return null;
   const rows = rowsOf(dir, job.changes);
   const count = (r: PracticeResult): number => rows.filter((x) => x.result === r).length;
+  const alone = new Set(job.unreviewed), builtAlone = rows.filter((r) => r.result === "built" && alone.has(r.number)).length;
   const ran = rows.filter((r) => r.seconds > 0);
   return {
-    repo: job.repo, asked: job.changes.length, done: rows.length, built: count("built"), not_built: count("not_built"), no_judge: count("no_judge"), blocked: count("blocked"),
-    not_reviewed: job.not_reviewed,
+    repo: job.repo, wanted: job.asked, asked: job.changes.length, done: rows.length, built: count("built") - builtAlone, not_built: count("not_built"), no_judge: count("no_judge"), blocked: count("blocked"),
+    unreviewed: { asked: alone.size, built: builtAlone }, not_reviewed: job.not_reviewed,
     usd: ran.length && ran.every((r) => r.usd !== null) ? ran.reduce((s, r) => s + r.usd!, 0) : null,
     minutes: ran.length ? Math.max(1, Math.round(ran.reduce((s, r) => s + r.seconds, 0) / 60)) : null,
-    running: isRunning(dir, job), stopped: job.stopped_at !== null, price: job.price, rows,
+    running: isRunning(dir, job), stopped: job.stopped_at !== null, price: job.price, rows: rows.map((r) => ({ ...r, reviewed: !alone.has(r.number) })),
   };
 }
 
 export function practiceLines(s: PracticeSummary): string[] {
+  const reviewed = s.asked - s.unreviewed.asked;
   return [
-    `Built: ${s.built} of ${s.asked} past changes of ${s.repo}.`,
+    ...(reviewed ? [`Built: ${s.built} of ${reviewed} reviewed past changes of ${s.repo}.`] : []),
+    ...(s.unreviewed.asked ? [`Built: ${s.unreviewed.built} of ${s.unreviewed.asked} past changes of ${s.repo} that nobody but the author reviewed, counted apart.`] : []),
+    ...(s.wanted > s.asked ? [`You asked for ${s.wanted}. Reviewed by somebody other than the author: ${reviewed} of the last ${s.asked + s.not_reviewed} merged changes.`] : s.not_reviewed ? [`Passed over, because nobody but the author reviewed them: ${s.not_reviewed}.`] : []),
     ...(s.no_judge ? [`${s.no_judge} had no test to judge by.`] : []),
-    ...(s.not_reviewed === null ? ["Which merges were reviewed is not known here."] : s.not_reviewed ? [`${s.not_reviewed} merged without a review, not practised on.`] : []),
     s.usd === null ? "Cost: not measured." : `Cost: $${s.usd.toFixed(2)}. Time: ${s.minutes} min.`,
     ...(s.stopped ? [`Stopped at ${s.done} of ${s.asked}.${s.done < s.asked ? " What the unfinished change cost is not counted." : ""}`] : s.running ? [`Practising: ${s.done} of ${s.asked} done.`] : []),
   ];
 }
 
-const USAGE = `Usage: loki practice [N] [owner/repo] [--yes]
+const USAGE = `Usage: loki practice [N] [owner/repo] [--unreviewed] [--yes]
        loki practice status [owner/repo]
        loki practice stop [owner/repo]
-Builds N past merged changes of the repository from the commit before each, with only the issue text, and counts how many pass the tests the merged
-change added. It spends money: the price is shown first and nothing starts without your yes. Needs Docker and gh.
+Builds the N newest merged changes that somebody other than their author reviewed, each from the commit before it, with only the issue text, and counts
+how many pass the tests the merged change added. With --unreviewed, merges nobody else reviewed fill up to N, counted apart. It spends money: the price is shown first and nothing starts without your yes. Needs Docker and gh.
 `;
 
 /** Ends the practice that runs in `dir` and nothing else: a process id that now belongs to another program is left alone. The time of the stop, or null when none runs. */
@@ -129,9 +140,16 @@ export function stopPractice(dir: string): string | null {
   return at;
 }
 
+/** gh's own words for a call that failed, without the command that was run. */
+function ghSaid(e: unknown): string {
+  const x = e as { code?: string; stderr?: unknown; message?: string };
+  if (x.code === "ENOENT") return "gh is not installed";
+  return clean((String(x.stderr ?? "").trim() || String(x.message ?? e)).replace(/\s+/g, " ")).slice(0, 300);
+}
+
 export function runPractice(args: readonly string[], cwd: string, host: string, deps: PracticeDeps, out: (s: string) => void, err: (s: string) => void): number {
-  const yes = args.includes("--yes");
-  const rest = args.filter((a) => a !== "--yes");
+  const yes = args.includes("--yes"), fill = args.includes("--unreviewed");
+  const rest = args.filter((a) => a !== "--yes" && a !== "--unreviewed");
   const verb = rest[0] === "status" || rest[0] === "stop" ? rest.shift() : null;
   let asked = !verb && /^\d+$/.test(rest[0] ?? "") ? Number(rest.shift()) : null;
   const named = rest.shift();
@@ -153,15 +171,17 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
   /** Another start took this job while the question stood open or the merged changes were listed: its claim is never moved aside. */
   const taken = (): boolean => jobOf(dir)?.started_at !== job?.started_at;
   if (job && isRunning(dir, job)) return (out(`A practice on ${clean(repo)} is already running here (process ${job.pid}), so no second one was started.\n`), 1);
+  const notReady = deps.ready?.() ?? null;
+  if (notReady !== null) return (err(`loki practice: ${clean(notReady)}\n`), 1);
   const unstarted = (): number => (err(`Nothing was started. Run loki practice ${asked ?? "N"} --yes to start without a question.\n`), 2);
   if (!yes && !deps.tty) return asked === null ? (err(USAGE), 2) : unstarted();
   const begin = (next: PracticeJob): number => {
     const pid = deps.start(dir);
-    out(`It runs in the background (process ${pid}), ${next.changes.length} changes.\nSee how far it is: loki practice status\n`);
+    out(`It runs in the background (process ${pid}), ${next.changes.length} change${next.changes.length === 1 ? "" : "s"}.\nSee how far it is: loki practice status\n`);
     return 0;
   };
   // A practice that died before its end is gone on with: only the changes with no row are built, after the price of what is left and a yes.
-  if (job && job.ended_at === null && job.stopped_at === null && (asked === null || asked === job.asked)) {
+  if (job && job.ended_at === null && job.stopped_at === null && (asked === null || asked === job.asked) && (!fill || job.unreviewed.length > 0)) {
     const done = rowsOf(dir, job.changes).length;
     const left = job.changes.filter((n) => !existsSync(join(dir, `${n}.json`)));
     out(`The last practice stopped before its end at ${done} of ${job.changes.length}.\n`);
@@ -178,17 +198,23 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
   }
   asked ??= deps.tty ? deps.askNumber("How many past changes?") : null;
   if (asked === null || asked < 1) return (err(USAGE), 2);
-  const price = practicePrice(cwd, asked, deps.env);
+  let price = practicePrice(cwd, asked, deps.env);
   out(`${priceSentence(price, asked, clean(repo))}\n`);
   if (!yes && !deps.confirm(`Practise on ${asked} past changes?`)) return (out("Nothing was started.\n"), 0);
   let list: PracticeChange[];
-  try { list = deps.list(repo, Math.max(100, asked * 2)); } catch (e) { return (err(`loki practice: could not list the merged changes of ${clean(repo)}: ${clean((e as Error).message).slice(0, 200)}\n`), 2); }
-  // Stand-in until the review field of MergedPr joins (J1): nobody knows here whether a merge was reviewed.
-  const reviewed = (_c: PracticeChange): boolean | null => null;
-  const picked = [...list].filter((c) => reviewed(c) !== false).sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : -1)).slice(0, asked);
-  if (!picked.length) return (err(`loki practice: ${clean(repo)} has no merged change\n`), 1);
+  try { list = deps.list(repo, Math.max(100, asked * 2)); } catch (e) { return (err(`loki practice: could not list the merged changes of ${clean(repo)}: ${ghSaid(e)}\n`), 2); }
+  if (!list.length) return (err(`loki practice: ${clean(repo)} has no merged change\n`), 1);
+  const own: PracticeChange[] = [], alone: PracticeChange[] = [];
+  for (const c of [...list].sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : -1))) {
+    if (own.length >= asked) break;
+    (isReviewed({ others: deps.others(repo, c) }) ? own : alone).push(c);
+  }
+  const filled = fill ? alone.slice(0, asked - own.length) : [], picked = [...own, ...filled];
+  if (!picked.length) return (err(`loki practice: none of the last ${list.length} merged changes of ${clean(repo)} was reviewed by somebody other than its author, so nothing was started. Add --unreviewed to practise on them anyway, counted apart\n`), 1);
+  if (own.length < asked) out(`Reviewed by somebody other than the author: ${own.length} of the last ${list.length} merged changes of ${clean(repo)}. ${filled.length ? `Taken without such a review, counted apart: ${filled.length}.` : `Practising on ${own.length}. Add --unreviewed to take others too, counted apart.`}\n`);
+  if (picked.length < asked) price = practicePrice(cwd, picked.length, deps.env);
   mkdirSync(dir, { recursive: true });
-  const next: PracticeJob = { schema: PRACTICE_SCHEMA, repo, pid: 0, started_at: new Date().toISOString(), ended_at: null, stopped_at: null, asked, changes: picked.map((c) => c.number), not_reviewed: null, price, started_by: deps.env["LOKI_STARTED_BY"] ?? deps.env["USER"] ?? "unknown" };
+  const next: PracticeJob = { schema: PRACTICE_SCHEMA, repo, pid: 0, started_at: new Date().toISOString(), ended_at: null, stopped_at: null, asked, changes: picked.map((c) => c.number), unreviewed: filled.map((c) => c.number), not_reviewed: alone.length - filled.length, price, started_by: deps.env["LOKI_STARTED_BY"] ?? deps.env["USER"] ?? "unknown" };
   if (taken()) return refused();
   if (job) { // the rows of an ended or stopped practice are kept aside, so they never count as done
     try { renameSync(join(dir, "job.json"), join(dir, "job.prev.json")); } catch { return refused(); }
@@ -217,14 +243,39 @@ function removeRecordedTmp(dir: string): void {
 
 /** What would tell the Hub, a chat or a tracker about a practice build as if it were a delivered change, or write to the person's own data folder. */
 const REPORTS = /^(?:LOKI_CONTROL|LOKI_WRITEBACK|LOKI_SLACK|LOKI_TEAMS|LOKI_NOTIFY)(?:_|$)|^LOKI_(?:WEBHOOK(?:_|$)|STARTED_BY$|DATA_DIR$)/;
-/** The environment of the build: no token, no login, no path back to the person's folders. Its HOME also moves the repository record. The person's own time cap stays. */
+/** The environment of the build: no GitHub token, no path back to the person's folders. Its HOME is a folder of its own, so it finds nothing Loki keeps about this
+ *  repository (~/.loki: records, checkouts, memory); linkSignIn puts the model's sign-in there. The person's own time cap stays. */
 function buildEnv(env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env };
   for (const k of Object.keys(out)) if (k.startsWith("GIT_") || (k.startsWith("LOKI_E10_") && k !== "LOKI_E10_CAP_S") || REPORTS.test(k)) delete out[k];
-  for (const k of [...GITHUB_TOKEN_VARS, "SSH_AUTH_SOCK", "LOKI_DIR", "LOKI_ISOLATED_WORKTREE", "PWD", "OLDPWD", "INIT_CWD"]) delete out[k];
-  Object.assign(out, { HOME: home, GH_CONFIG_DIR: join(home, "gh"), XDG_CONFIG_HOME: join(home, "config"), GIT_CONFIG_NOSYSTEM: "1", LOKI_CONTROL: "0" });
+  for (const k of ["LOKI_ALLOW_AGENT_GITHUB_TOKEN", "LOKI_DIR", "LOKI_ISOLATED_WORKTREE", "PWD", "OLDPWD", "INIT_CWD"]) delete out[k];
+  Object.assign(out, { HOME: home, XDG_CONFIG_HOME: join(home, "config"), GIT_CONFIG_NOSYSTEM: "1", LOKI_CONTROL: "0" });
+  out["USER"] ||= userInfo().username; // the keychain is asked for this person's entry by name
+  withholdGithubTokens(out, () => {}); // a value that does not work, never an unset one: gh would then find its login in the keychain linkSignIn opens
   assertScrubbedEnv(out);
   return out;
+}
+
+/** Links the places the provider keeps its sign-in and its own settings into the build's HOME, so a build signs in as `loki start` does. Links to whole folders where
+ *  a sign-in is written back: a renewed one then lands where the person's own sessions read it. Nothing is read or copied here. */
+export function linkSignIn(provider: string, env: NodeJS.ProcessEnv, build: NodeJS.ProcessEnv, os: NodeJS.Platform = process.platform): void {
+  const from = env["HOME"] || homedir(), home = build["HOME"]!;
+  const link = (rel: string, target = join(from, rel)): void => {
+    if (!existsSync(target)) return;
+    mkdirSync(dirname(join(home, rel)), { recursive: true });
+    symlinkSync(target, join(home, rel));
+  };
+  if (provider === "opencode") {
+    link("config/opencode", join(env["XDG_CONFIG_HOME"] || join(from, ".config"), "opencode"));
+    if (!env["XDG_DATA_HOME"]) link(".local/share/opencode/auth.json");
+  }
+  if (provider !== "claude") return; // every other provider signs in with a key from the environment
+  if (!env["CLAUDE_CONFIG_DIR"]) link(".claude");
+  if (os === "darwin") link("Library/Keychains");
+  const all = { ...userAuthSettings(env).env, ...env };
+  if (truthy(all["CLAUDE_CODE_USE_BEDROCK"])) link(".aws");
+  if (truthy(all["CLAUDE_CODE_USE_VERTEX"])) link(".config/gcloud");
+  if (truthy(all["CLAUDE_CODE_USE_FOUNDRY"])) link(".azure");
 }
 
 /** A tree with one commit, no history and no remote. */
@@ -237,14 +288,16 @@ function sealedTree(from: string, to: string, env: NodeJS.ProcessEnv): void {
   writeFileSync(join(env["HOME"]!, ".gitconfig"), "[user]\n\tname = loki practice\n\temail = practice@localhost\n");
 }
 
-/** What the build's own record says it saw: true when it names the merged change or the person's checkout. */
+/** What the build's own record says it saw: true when it names the merged change, the person's checkout, or the folder of their model sessions about it (named after
+ *  the checkout's path, beside the sign-in linkSignIn links). */
 function sawTheAnswer(tree: string, change: PracticeChange, checkout: string): boolean {
   const runs = join(tree, ".loki", "runs");
   const ids = existsSync(runs) ? readdirSync(runs) : [];
+  const talks = checkout.replace(/[^A-Za-z0-9]/g, "-").slice(0, 200);
   return ids.some((id) => {
     let text = "";
     try { text = readFileSync(join(runs, id, "events.jsonl"), "utf8"); } catch { return false; }
-    return (change.mergeSha !== "" && text.includes(change.mergeSha)) || new RegExp(`pull/${change.number}(?![0-9])`).test(text) || text.includes(`${checkout}${sep}`) || text.includes(`${checkout}"`);
+    return (change.mergeSha !== "" && text.includes(change.mergeSha)) || new RegExp(`pull/${change.number}(?![0-9])`).test(text) || text.includes(`${checkout}${sep}`) || text.includes(`${checkout}"`) || text.includes(`projects/${talks}`);
   });
 }
 
@@ -338,6 +391,8 @@ export async function runPracticeJob(dir: string, deps: PracticeDeps, out: (s: s
   writeJson(join(dir, "job.json"), { ...job, pid: process.pid });
   const stop = new AbortController();
   const onSignal = (): void => stop.abort();
+  const owns = globalThis as Record<symbol, unknown>, STOPS = Symbol.for("loki.ownsStopSignals"); // cli.ts's blanket exit(143) stands down, so the build is ended and its folder removed first
+  owns[STOPS] = true;
   process.on("SIGTERM", onSignal);
   // a stop that could not reach this process is still in the job's file
   const watch = setInterval(() => { if (jobOf(dir)?.stopped_at) stop.abort(); }, 1000);
@@ -354,6 +409,7 @@ export async function runPracticeJob(dir: string, deps: PracticeDeps, out: (s: s
   } finally {
     clearInterval(watch);
     process.off("SIGTERM", onSignal);
+    owns[STOPS] = false;
   }
   writeJson(join(dir, "job.json"), { ...(jobOf(dir) ?? job), ended_at: new Date().toISOString() });
   out(`${practiceLines(practiceSummary(dir)!).map(clean).join("\n")}\n`);
@@ -374,17 +430,29 @@ export function productionPracticeDeps(env: NodeJS.ProcessEnv, host: string): Pr
     const m = defaultPrMeta(r, env, true);
     return { ...m, targetSha: m.baseSha, mergeBase: m.baseSha, issueRefs: [], files: undefined, sideBase: undefined };
   };
+  const listed = new Map<number, ListedReviews>();
   return {
     env,
     tty: process.stdin.isTTY === true,
+    ready: () => {
+      // the changes are judged in containers; asked now, so that nothing is paid for a build that cannot be judged
+      const c = containerAvailable("", (argv) => {
+        if (argv[0] !== "info") return { status: 0, out: "" }; // the images are the judge's own to fetch
+        const r = spawnSync(env["LOKI_VPR_DOCKER"] || "docker", argv, { env, encoding: "utf8", timeout: 20_000, stdio: ["ignore", "pipe", "ignore"] });
+        return { status: r.error ? null : r.status, out: (r.stdout ?? "").trim() };
+      });
+      return c.ok ? null : `practice judges each change in a container, and ${c.why}. Start Docker, then start the practice again`;
+    },
     list: (repo, limit) => {
-      type Listed = { number: number; title: string; mergedAt: string; mergeCommit: { oid?: string } | null; files: { path: string }[] | null; closingIssuesReferences: { number: number; repository?: { name?: string; owner?: { login?: string } } }[] | null };
-      const all = JSON.parse(gh(["pr", "list", "--repo", repo, "--state", "merged", "--limit", String(limit), "--json", "number,title,mergedAt,mergeCommit,files,closingIssuesReferences"])) as Listed[];
+      type Listed = { number: number; title: string; mergedAt: string; mergeCommit: { oid?: string } | null; files: { path: string }[] | null; closingIssuesReferences: { number: number; repository?: { name?: string; owner?: { login?: string } } }[] | null } & ListedReviews;
+      const all = JSON.parse(gh(["pr", "list", "--repo", repo, "--state", "merged", "--limit", String(limit), "--json", "number,title,mergedAt,mergeCommit,files,closingIssuesReferences,author,reviews"])) as Listed[];
+      for (const { number, author, reviews } of all) listed.set(number, { author, reviews });
       return all.map((p) => ({
         number: p.number, title: p.title, mergedAt: p.mergedAt, mergeSha: p.mergeCommit?.oid ?? "", files: (p.files ?? []).map((f) => f.path),
         issues: (p.closingIssuesReferences ?? []).map((i) => `${i.repository?.owner?.login ?? repo.split("/")[0]}/${i.repository?.name ?? repo.split("/")[1]}#${i.number}`),
       }));
     },
+    others: (repo, c) => reviewsByOthers(repo, c.number, listed.get(c.number) ?? {}, env, host),
     issueText: (repo, n) => {
       const j = JSON.parse(gh(["api", `repos/${repo}/issues/${n}`])) as { title?: string; body?: string | null };
       return `${j.title ?? ""}\n\n${j.body ?? ""}`.trim() || null;
@@ -397,6 +465,7 @@ export function productionPracticeDeps(env: NodeJS.ProcessEnv, host: string): Pr
       const rp = resolveRunProvider(undefined, env, checkout);
       if (rp.refusal) return rp.refusal.trim().split("\n")[0]!;
       if (rp.source === "saved") buildEnv["LOKI_PROVIDER"] = rp.provider;
+      linkSignIn(rp.provider, env, buildEnv);
       const cap = resolveCap(null, checkout, env);
       if ("error" in cap) return `${cap.error}.`;
       const asked = { ...env };
@@ -413,7 +482,7 @@ export function productionPracticeDeps(env: NodeJS.ProcessEnv, host: string): Pr
     build: async (tree, task, childEnv, signal) => {
       const t0 = Date.now();
       // --isolation checkout: it builds in this tree, not in a worktree of its own; the container boundary stays as the person has it.
-      const child = spawn(process.execPath, [...SAFE_BUN_FLAGS, process.argv[1] ?? "", "engine10", "--no-pr", "--isolation", "checkout", "--", task], { cwd: tree, env: childEnv, stdio: ["ignore", "inherit", "inherit"] });
+      const child = spawn(process.execPath, [...SAFE_BUN_FLAGS, process.argv[1] ?? "", "engine10", "--no-pr", "--isolation", "checkout", "--", task], { cwd: tree, env: { ...childEnv, [END_WITH_ENV]: String(process.pid) }, stdio: ["ignore", "inherit", "inherit"] });
       const end = (): void => { child.kill("SIGTERM"); };
       signal.addEventListener("abort", end, { once: true });
       await new Promise<void>((done) => {

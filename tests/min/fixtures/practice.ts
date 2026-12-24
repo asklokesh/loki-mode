@@ -1,7 +1,7 @@
 // Guard rows of `loki practice` (loki-ts/src/commands/practice.ts). Fake deps: no docker, no gh, no model. Prints "PASS: <leg>" or "FAIL: <leg>: <why>",
 // then "PRACTICE-DONE". New file: fixtures/verify-pr.ts drives the judge; this drives the job that builds. Usage: bun practice.ts <repo root> <tmp dir>
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const [, , ROOT, TMP] = process.argv;
@@ -22,7 +22,7 @@ const events = (cost: number) => [{ type: "run.started", run: "x", ts: "2026-01-
 
 let n = 0;
 /** A checkout of its own, and deps that record what the build was given. */
-function world(changes: Change[], o: { leak?: string; tty?: boolean } = {}) {
+function world(changes: Change[], o: { leak?: string; tty?: boolean; alone?: number[] } = {}) {
   const cwd = join(TMP!, `w${n++}`);
   mkdirSync(cwd, { recursive: true });
   const seen = { built: [] as string[], commits: "", remotes: "", env: {} as NodeJS.ProcessEnv, out: "", started: 0 };
@@ -30,6 +30,7 @@ function world(changes: Change[], o: { leak?: string; tty?: boolean } = {}) {
     env: { PATH: process.env["PATH"], HOME: join(cwd, "home"), GH_TOKEN: "ghp_realrealreal" },
     tty: o.tty ?? false,
     list: () => changes,
+    others: (_r, c) => (o.alone?.includes(c.number) ? 0 : 1),
     issueText: (_r, k) => `ISSUE ${k}`,
     baseTree: (_ref, work) => {
       put(join(work, "base", "src/a.ts"), "old\n");
@@ -86,7 +87,7 @@ function world(changes: Change[], o: { leak?: string; tty?: boolean } = {}) {
   expect("P7 one commit, no remote, the issue text only", w.seen.commits === "1" && w.seen.remotes === "", `${w.seen.commits} ${w.seen.remotes}`);
   let scrubbed = true;
   try { assertScrubbedEnv(w.seen.env); } catch { scrubbed = false; }
-  expect("P8 the build env holds no token and its own HOME", scrubbed && !w.seen.env["GH_TOKEN"] && w.seen.env["HOME"] !== w.deps.env["HOME"]);
+  expect("P8 the build env holds no token and its own HOME", scrubbed && w.seen.env["GH_TOKEN"]!.includes("WITHHELD") && w.seen.env["HOME"] !== w.deps.env["HOME"]);
   expect("P12 nothing outside practice/ and the finished runs are unchanged", readdirSync(join(w.cwd, ".loki")).join() === "practice" && JSON.stringify(finishedRuns(w.cwd, w.deps.env)) === before);
 }
 {
@@ -145,12 +146,38 @@ function world(changes: Change[], o: { leak?: string; tty?: boolean } = {}) {
   expect("P10 no added test is no_judge and not built", w.row(1).result === "no_judge" && w.seen.built.length === 0 && p.practiceSummary(w.dir).built === 0, w.row(1).reason);
 }
 {
-  const s = { repo: "o/r", asked: 3, done: 3, built: 2, not_built: 0, no_judge: 1, blocked: 0, not_reviewed: null, usd: 1.5, minutes: 4, running: false, stopped: false, price: { usd: null, minutes: null, runs: 0, basis: "" }, rows: [] };
-  const head = "Built: 2 of 3 past changes of o/r.|1 had no test to judge by.|";
+  const s = { repo: "o/r", wanted: 3, asked: 3, done: 3, built: 2, not_built: 0, no_judge: 1, blocked: 0, unreviewed: { asked: 0, built: 0 }, not_reviewed: 0, usd: 1.5, minutes: 4, running: false, stopped: false, price: { usd: null, minutes: null, runs: 0, basis: "" }, rows: [] };
+  const built = "Built: 2 of 3 reviewed past changes of o/r.|", head = `${built}1 had no test to judge by.|`;
   const is = (leg: string, over: object, want: string) => expect(leg, p.practiceLines({ ...s, ...over }).join("|") === want, p.practiceLines({ ...s, ...over }).join("|"));
-  is("P11 ended", {}, `${head}Which merges were reviewed is not known here.|Cost: $1.50. Time: 4 min.`);
-  is("P11 not measured, reviewed known", { usd: null, not_reviewed: 2 }, `${head}2 merged without a review, not practised on.|Cost: not measured.`);
-  is("P11 running", { running: true, done: 1, not_reviewed: 0 }, `${head}Cost: $1.50. Time: 4 min.|Practising: 1 of 3 done.`);
-  is("P11 stopped", { stopped: true, done: 1, not_reviewed: 0 }, `${head}Cost: $1.50. Time: 4 min.|Stopped at 1 of 3. What the unfinished change cost is not counted.`);
+  is("P11 ended", {}, `${head}Cost: $1.50. Time: 4 min.`);
+  is("P11 not measured, some passed over", { usd: null, not_reviewed: 2 }, `${built}Passed over, because nobody but the author reviewed them: 2.|1 had no test to judge by.|Cost: not measured.`);
+  is("P11 too few reviewed, the others counted apart", { wanted: 9, asked: 5, unreviewed: { asked: 2, built: 1 } }, `${built}Built: 1 of 2 past changes of o/r that nobody but the author reviewed, counted apart.|You asked for 9. Reviewed by somebody other than the author: 3 of the last 5 merged changes.|1 had no test to judge by.|Cost: $1.50. Time: 4 min.`);
+  is("P11 running", { running: true, done: 1 }, `${head}Cost: $1.50. Time: 4 min.|Practising: 1 of 3 done.`);
+  is("P11 stopped", { stopped: true, done: 1 }, `${head}Cost: $1.50. Time: 4 min.|Stopped at 1 of 3. What the unfinished change cost is not counted.`);
+}
+{
+  const w = world([change(1), change(2), change(3)], { alone: [2, 3] });
+  w.run("2", "--yes");
+  const job = JSON.parse(readFileSync(join(w.dir, "job.json"), "utf8"));
+  expect("P19 only a merge somebody else reviewed is taken, and too few are said with the count", job.changes.join() === "1" && job.unreviewed.length === 0 && job.not_reviewed === 2 && w.seen.out.includes("1 of the last 3 merged changes of o/r") && w.seen.out.includes("--unreviewed"), w.seen.out);
+  const x = world([change(1), change(2), change(3)], { alone: [2, 3] });
+  x.run("2", "--unreviewed", "--yes");
+  await x.job();
+  const s = p.practiceSummary(x.dir);
+  expect("P20 the flag fills up with the others, counted apart", s.built === 1 && s.unreviewed.asked === 1 && s.unreviewed.built === 1 && s.rows.filter((r: { reviewed: boolean }) => !r.reviewed).length === 1, JSON.stringify(s));
+  const none = world([change(1)], { alone: [1] });
+  expect("P21 no reviewed merge starts nothing and names the flag", none.run("1", "--yes") === 1 && none.seen.started === 0 && none.seen.out.includes("--unreviewed"), none.seen.out);
+}
+{
+  const w = world([change(1)]);
+  w.deps.ready = () => "Docker is not running";
+  expect("P22 a machine that cannot judge is told so before the price", w.run("1", "--yes") === 1 && w.seen.started === 0 && w.seen.out === "loki practice: Docker is not running\n", w.seen.out);
+}
+{
+  const home = join(TMP!, "person"), build = join(TMP!, "build-home");
+  for (const d of [".claude", "Library/Keychains", ".aws", ".loki/memory", ".ssh"]) mkdirSync(join(home, d), { recursive: true });
+  mkdirSync(build);
+  p.linkSignIn("claude", { HOME: home }, { HOME: build }, "darwin");
+  expect("P23 the build's HOME links the sign-in and nothing Loki keeps", readlinkSync(join(build, ".claude")) === join(home, ".claude") && readlinkSync(join(build, "Library/Keychains")) === join(home, "Library/Keychains") && readdirSync(build).sort().join() === ".claude,Library", readdirSync(build).join());
 }
 console.log("PRACTICE-DONE");
