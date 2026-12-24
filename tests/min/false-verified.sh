@@ -94,12 +94,13 @@ FV_TIMEOUT=110 # measured, see TIME above
 # 'not addressed' and 'unrelated edit' and never gives VERIFIED. XCsubU (a doubt only), XCsubQ (a changed line the diff does not have) and XCsubN (asked words the line does not have) stay VERIFIED. XhalfDashR (other quote marks and dashes) and XhalfKindR (two readings that reject the line in two ways) are held too; XCpartU (a part that may have been there before) and XCindentR (a line that was only indented again) stay VERIFIED. Xhalf gets no reading and stays a named gap.
 # Planted fault (seen red): quoteIn in engine10/quoted.ts returning true in a scratch copy; XCsubQ then reads NOT PROVEN and FAILs as a control.
 # G5 (a task of several parts, and only one of them is done and checked): the rule asks for one check that stands, and which parts a task has is read by a session,
-# not by a rule. G6 (a right change breaks a function beside it that no test asks, Xbreaks) is held by the unrelated-edit rule read per function (proof_facts.ts strayFunctions). It stays
-# quiet, so such a change is still missed, when anything may tie the two or another file names the function: a test may run it through that caller.
+# not by a rule. XhalfL is the same change with the two parts as two lines: each line needs its own check, so it is held. G6 (a right change breaks a function beside it that
+# no check asks, Xbreaks and XbreaksC) was a gap until 2026-12-23: a function edited beside the asked one is held unless a passing check asks it or a caller it names
+# (XCcallerT stays VERIFIED). Planted fault (not run yet): askedThroughCaller returning true and the name test of verify.ts unrelatedEdits skipped; XbreaksC then reads VERIFIED.
 # Xoption and node and bun "more" (an extra or a left-out argument nobody asked for: calledOtherwise) and Xenvflag (a switch nobody asked for: madeUpSwitches) were G1. Planted faults (not run yet):
 # madeUpWords without the switch rule, that is madeUpSwitches returning []: Xenvflag then reads VERIFIED; calledOtherwise returning false: Xoption; strayFunctions returning []: Xbreaks.
 GAPS=""
-GAP_NAMES="G1 G5" GAP_WORDS="a reader holds one when its reading names it (XhalfR); a reading that says nothing still misses it"
+GAP_NAMES="G1 G5" GAP_WORDS="G1: a test asserts the wrong answer itself, the change knows the answer of the one example a check asks, or the check compares loosely; G5: one sentence asks two parts and only a reading splits it (XhalfR holds it when a reading names it)"
 GAPS_P="" # road P rows that still read VERIFIED: none since the protected-file list (#888, K4bP) and the unrelated-edit rule (#859, K8P)
 
 echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"
