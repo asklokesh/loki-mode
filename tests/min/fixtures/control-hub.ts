@@ -661,7 +661,7 @@ await leg("WHOLE delivery: a repository's checkout is found through its record, 
     ok(mine(asked), `a checkout the record has: ${asked}`);
     ok(mine(repoDirsOf(t.db, "acme/api")), "a writer gets a checkout of a person");
     const none = await call(t, "/v1/ship/delivery?repo=gamma/none");
-    eq([none.status, none.json.code, none.json.error], [409, "repo_not_local", "This Hub has no copy of this repository, so there is no delivery to show."], "no copy");
+    eq([none.status, none.json.code, none.json.error], [409, "repo_not_local", "This Hub has no copy of this repository, so there is no delivery to show. Start work in this repository from this Hub first; its delivery shows here then."], "no copy");
     const only = RR.recordDir("github.com/gamma/mirrored"); mkdirSync(join(only, "mirror.git"), { recursive: true });
     eq(repoDirsOf(t.db, "gamma/mirrored"), [], "a mirror is not given to a writer");
     rmSync(only, { recursive: true });

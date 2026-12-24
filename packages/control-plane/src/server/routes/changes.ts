@@ -184,7 +184,7 @@ export function mount(ctx: RouteCtx): void {
     // It runs with the sign-ins of the machine this Hub is on, so only the person it belongs to may start it, there (lines.ts atHome)
     if (!ctx.peerIsLoopback(c) || (a && a.kind !== "owner")) return { ok: false, why: `Updating uses the sign-ins of the machine that runs this Hub, so only the person it belongs to can do it, on that machine. On a machine of yours: ${byHand(pr.ref)}`, status: 403, code: "not_here" };
     const named = repositories(ctx.repoDir, pr.repo), exact = named.find((x) => x.key.endsWith(`/${pr.repo}`) || x.key === pr.repo), dir = (exact ?? (named.length === 1 ? named[0] : undefined))?.dir;
-    if (!dir) return { ok: false, why: "This repository is not on the machine that runs this Hub, so the Hub cannot update it. On a machine where you are signed in to GitHub: " + byHand(pr.ref), status: 409 };
+    if (!dir) return { ok: false, why: "This Hub's computer has no copy of this repository, so it cannot update this pull request. You can update the branch on GitHub instead.", status: 409 };
     if (updating.has(r.changeId)) return { ok: false, why: "An update of this pull request is running now.", status: 409 };
     return { ok: true, ref: pr.ref, dir };
   };

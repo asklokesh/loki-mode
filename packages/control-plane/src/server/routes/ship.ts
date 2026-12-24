@@ -86,7 +86,7 @@ export function repositories(repoDir: string, want: string | null): { key: strin
   return [...out].map(([key, dir]) => ({ key, dir })).filter((r) => want === null || r.key === want || r.key.endsWith(`/${want}`)).sort((a, b) => a.key.localeCompare(b.key));
 }
 
-const NO_COPY = "This Hub has no copy of this repository, so there is no delivery to show.";
+const NO_COPY = "This Hub has no copy of this repository, so there is no delivery to show. Start work in this repository from this Hub first; its delivery shows here then.";
 const ONLY_COPY = "This Hub has only Loki's own copy of this repository, which does not hold the rules a person set for it, so nothing was done.";
 /** copy: dir is the record's own mirror.git. It has no working tree, so no .loki/policies.json: it is read from, and no act is judged or written in it. */
 type Found = { key: string; dir: string; copy?: true };

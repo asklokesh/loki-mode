@@ -17,7 +17,7 @@ const HUB_OWNER: Words = ["This can only be done by the person who runs this Hub
 const GONE: Words = ["That is not here any more, or you cannot see it.", "you", "Go back to the list and open it again."];
 const NOT_UNDERSTOOD: Words = ["The Hub could not read what this page sent.", "loki", "Reload the page and try again."];
 const BUSY: Words = ["Something is already working on this.", "you", "Wait for it to finish, then try again."];
-const NOT_HERE: Words = ["This Hub has no copy of this repository, so there is no delivery to show.", "you", "Start work in this repository from this Hub; its delivery shows here after that."];
+const NOT_HERE: Words = ["This Hub has no copy of this repository, so there is no delivery to show.", "you", "Start work in this repository from this Hub first; its delivery shows here then."];
 const NO_REACH: Words = ["This Hub cannot reach that from here.", "you", "Reload to see where it stands."];
 
 /** By code: one row per kind of failure; several codes share a row. */

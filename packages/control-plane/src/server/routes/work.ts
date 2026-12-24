@@ -21,7 +21,7 @@ import { displayLabel, holdClassOf, WORDS_PR_NEXT } from "../../../../../loki-ts
 import { effectiveVerdict } from "../integrity.ts";
 import { answerStands } from "../answers.ts";
 import { appsDir } from "../spawn.ts";
-import { runBaseOf, runFolderOf } from "../repos.ts";
+import { notLocalSentence, runBaseOf, runFolderOf, wordsFolder } from "../repos.ts";
 import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { goalInRepo, goalOfChange, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
@@ -296,6 +296,13 @@ export function refusedRuns(db: Db): Map<string, { n: number; places: string[] }
   return out;
 }
 
+/** Why a task in words cannot be started again from this Hub, by the places control.ts retryRun looks in; null when it can, and for an issue, which starts from its number. */
+export function cannotStartAgain(ctx: RouteCtx, at: { source_id: string; run_id: string }): string | null {
+  const row = ctx.db.select({ issue: runs.issueRef, repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, at.source_id), eq(runs.runId, at.run_id))).get();
+  if (!row || row.issue || (row.repo && hubQueues(ctx, false)) || wordsFolder(ctx.db, at.source_id, at.run_id, row.repo)) return null;
+  if (runBaseOf(ctx.db, at.source_id, at.run_id)?.kind === "checkout" && !hubQueues(ctx, true)) return null;
+  return runFolderOf(ctx.db, at.source_id, at.run_id) ? "This task ran in Loki's own copy of the repository, and this computer has no other folder of it. Start the task again from New work." : notLocalSentence("retry");
+}
 const issueKeyOf = (r: Row): string | null => (r.issueRef ? (canonicalIssueRef(r.issueRef, r.originRepo) ?? r.issueRef.toLowerCase()) : null);
 /** True when the change id of a run is the id of another run of the same source: the run is a retry of that one (routes/control.ts retry of a task given in words). */
 export type IsRun = (source: string, changeId: string) => boolean;
@@ -778,7 +785,7 @@ export function mount(ctx: RouteCtx): void {
     const mine = w && w.latest.run_id === run && w.latest.source_id === source ? w : null;
     const lines = mine ? mine.lines : resultLines(db, source, run);
     const odd = mine?.odd ?? null;
-    return c.json({ lines, odd, actions: actionsOf({ run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines: mine ? lines : null, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust(), distrusted: mine?.trust === "not_trusted", queue: mine?.queue ?? null, noQueue: noQueue(ctx) }) });
+    return c.json({ lines, odd, actions: actionsOf({ run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines: mine ? lines : null, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust(), distrusted: mine?.trust === "not_trusted", queue: mine?.queue ?? null, noQueue: noQueue(ctx), gone: cannotStartAgain(ctx, { source_id: source, run_id: run }) }) });
   });
   // DB reads plus, for a named changed file, a git diff in the run's discovered checkout. The diff is read only for the owner on a server where the
   // bearer token is the gate or the peer is loopback (probeAllowed, as the spawning reads); a scoped token gets the items with diff null.

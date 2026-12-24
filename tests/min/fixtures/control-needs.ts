@@ -154,6 +154,9 @@ try {
   for (const raw of ["cost limit: x", "no stronger model is allowed: x", "model session failed: x"]) {
     if (starts(raw, { distrusted: true }).length || starts(raw, { noStart: true }).length) throw new Error(`a button where none may be: ${raw}`);
   }
+  // work whose repository is gone from this Hub: the sentence stands in the button's place, and what the viewer may not do still comes first
+  if (starts("model session failed: x", { gone: "gone" })[0]?.instead !== "gone" || starts("model session failed: x")[0]?.instead !== null) throw new Error("a start that cannot work was offered");
+  if (starts("model session failed: x", { gone: "gone", canAct: false })[0]?.instead === "gone") throw new Error("the viewer's own refusal comes first");
   const made = runFlags({ roles: { escalate: "opus" } });
   if (!made.ok || made.flags.join(" ") !== "--escalate-model opus") throw new Error(`escalate: ${JSON.stringify(made)}`);
   if (runFlags({ roles: { helper: "opus" } }).ok) throw new Error("an unknown role was taken");

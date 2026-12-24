@@ -44,9 +44,13 @@ export function ReceiptCard({ source, run }: { source: string; run: string }) {
     <>
       {error ? <Note tone="bad">{error}</Note> : null}
       {svg && card ? <img src={svgSrc(svg)} alt={`Receipt card: ${card.label}. ${card.under}`} style={{ display: "block", width: "100%", maxWidth: shape === "wide" ? 600 : 360, height: "auto" }} /> : error ? null : <Loading what="Drawing the card" />}
-      <p className="lk-f2">This picture is everything that is shared. Nothing leaves this page until you press a button.</p>
-      <Segmented label="Shape of the picture" value={shape} options={SHAPES} onChange={(v) => setShape(v === "tall" ? "tall" : "wide")} />
-      {PARTS.map(([key, label]) => <p key={key} className="lk-line"><Switch label={label} checked={show[key]} onChange={(v) => setShow({ ...show, [key]: v })} /><span>{label}</span></p>)}
+      {error && !card ? null : (
+        <>
+          <p className="lk-f2">This picture is everything that is shared. Nothing leaves this page until you press a button.</p>
+          <Segmented label="Shape of the picture" value={shape} options={SHAPES} onChange={(v) => setShape(v === "tall" ? "tall" : "wide")} />
+          {PARTS.map(([key, label]) => <p key={key} className="lk-line"><Switch label={label} checked={show[key]} onChange={(v) => setShow({ ...show, [key]: v })} /><span>{label}</span></p>)}
+        </>
+      )}
       {answer && card ? (
         <>
           <div className="lk-line">
