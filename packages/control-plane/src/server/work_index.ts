@@ -17,7 +17,8 @@ import { refoldSafely } from "./changes.ts";
 import { readResult } from "./integrity.ts";
 import { riskOf } from "./risk_reading.ts";
 import { hubVersion } from "./repos.ts";
-import { resultLines } from "./result_lines.ts";
+import { HOLD_LABELS, plainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { resultLines, type ResultLines } from "./result_lines.ts";
 import { DISPLAY_TYPES, displayFor, readReceipts, rereadOf, titleOf, underReceipt } from "./runs.ts";
 import { goalOfChange } from "./routes/programs.ts";
 import { folderSources } from "./routes/workspace.ts";
@@ -60,13 +61,20 @@ export function toldBy(db: Db, r: Pick<IndexRow, "id" | "state" | "latestSource"
   return db.select({ source_id: runs.sourceId, run_id: runs.runId }).from(workRuns).innerJoin(runs, and(eq(runs.sourceId, workRuns.sourceId), eq(runs.runId, workRuns.runId)))
     .where(and(eq(workRuns.workId, r.id), sql`${runs.endedAt} is not null`, hasTable(db.$client, "pr_outcomes") ? sql`(${inArray(runs.prUrl, merged(prState))} or ${inArray(runs.prUrl, merged(prOutcomes))})` : inArray(runs.prUrl, merged(prState)))).orderBy(desc(runs.startedAt)).limit(1).get() ?? newest;
 }
+/** The first thing a run left open, in its plain sentence when it is the only one: the line itself may say nothing any more once the work was merged. */
+function firstLeft(lines: ResultLines, more: boolean): string {
+  const i = lines.left_items[0];
+  if (!i) return lines.left === "nothing" ? "" : lines.left;
+  const p = more ? null : plainHold(i.raw, { verdict: null, heldByKinds: [] });
+  return p && HOLD_LABELS.some((h) => h.plain === p.plain) ? p.plain : i.what;
+}
 /** What the run a row is told by names as missing (its own "Left" line, cached per run); null when it names nothing, undefined for every other row. */
 export function proofMissing(db: Db, r: Pick<IndexRow, "proofLabel" | "proofProven" | "proofTotal" | "latestSource" | "latestRun">, at = { source_id: r.latestSource, run_id: r.latestRun }): string | null | undefined {
   if (!heldAllMet(r.proofLabel, r.proofProven, r.proofTotal)) return undefined;
   const lines = resultLines(db, at.source_id, at.run_id);
   if (!lines) return null;
   const more = lines.left_count > 1 ? ` (and ${lines.left_count - 1} more)` : "";
-  const named = lines.label === "TAMPERED" ? "the record was changed after it was sealed" : more ? lines.left_items[0]?.what ?? "" : lines.left === "nothing" ? "" : lines.left;
+  const named = lines.label === "TAMPERED" ? "the record was changed after it was sealed" : firstLeft(lines, !!more);
   const said = named.slice(0, MISSING_MAX).replace(/[.\s]+$/, "");
   return said ? `${said}${lines.label === "TAMPERED" ? "" : more}` : null;
 }

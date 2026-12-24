@@ -272,6 +272,8 @@ export function displayFor(db: Db, sourceId: string, runId: string, verdict: str
 export const heldByKindsOf = (d: Record<string, unknown> | undefined | null): string[] => (Array.isArray(d?.["held_by"]) ? (d!["held_by"] as unknown[]) : []).map((h) => String((h as { kind?: unknown } | null)?.kind ?? ""));
 /** The id of a holding item: the first 16 hex of the sha256 of its raw receipt line (what the decisions table keys on). */
 export { holdItemId }; // one definition in hold_labels.ts, shared with `loki answer --accept`
+/** An item as it stands by itself on a page: a capital first, and a stop at the end of more than one sentence. */
+const asSentence = (t: string): string => `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?] /.test(t) && !/[.!?]$/.test(t) ? "." : ""}`;
 export interface HoldingItem { id: string; kind: string; plain: string; file: string | null; raw: string; advice?: ItemAdvice /* JUDGE: the end-of-run advice {next, can_another_run_help, why} the display label carries for this line, display only */ }
 /** The items that hold a finished run's label: every plain line whose holds is "yes", then the display label's own items (what "N items to check" and
  *  "N items left to finish" count), each raw line once. One reader for GET /v1/work, the checks route and the decisions routes, so they cannot
@@ -280,7 +282,7 @@ export function holdingItems(plain: readonly PlainHold[], dlItems: readonly Disp
   const items: HoldingItem[] = [], seen = new Set<string>();
   const fileOf = (raw: string): string | null => dlItems.find((i) => i.raw === raw)?.file ?? null, adviceOf = (raw: string): { advice?: ItemAdvice } => { const a = dlItems.find((i) => i.raw === raw && i.advice)?.advice; return a ? { advice: a } : {}; };
   for (const p of plain) if (p.holds === "yes" && !seen.has(p.raw)) { seen.add(p.raw); items.push({ id: holdItemId(p.raw), kind: p.kind, plain: p.plain, file: fileOf(p.raw), raw: p.raw, ...adviceOf(p.raw) }); }
-  for (const i of dlItems) if (!seen.has(i.raw)) { seen.add(i.raw); items.push({ id: holdItemId(i.raw), kind: i.kind, plain: i.what, file: i.file, raw: i.raw, ...(i.advice ? { advice: i.advice } : {}) }); }
+  for (const i of dlItems) if (!seen.has(i.raw)) { seen.add(i.raw); items.push({ id: holdItemId(i.raw), kind: i.kind, plain: asSentence(i.what), file: i.file, raw: i.raw, ...(i.advice ? { advice: i.advice } : {}) }); }
   return items;
 }
 const withLive = (db: Db, r: typeof runs.$inferSelect, stat = diffStatFor) => {
