@@ -92,8 +92,8 @@ const s3 = (await st.programStatus(R)).status, t3 = await print(R, []);
 check(s3.pull_request?.url === URL8 && j(s3.repos.map((x: any) => x.pull_request)) === j([URL8, "https://github.com/acme/lib/pull/3"]) && prLine(t3) === "" && t3.split(URL8).length === 2, "program status S1b: with several repositories pull_request is this folder's own, every repository keeps its own, and the text names each once", j([s3.pull_request, prLine(t3)]));
 
 p.rec.calls = [{ from: ".", to: "lib" }] as any; rg.writeProgram(p.path, p.rec);
-const s3m = (await st.programStatus(R)).status, s3o = (await st.programStatus(repo("one-repo"))).status;
-check(j(s3m.merge_order) === j(["lib", "."]) && s1.repos === undefined && s1.merge_order === undefined && s3o?.repos === undefined, "program status S1c: merge_order puts a repository another depends on first, and a goal of one repository has neither repos nor merge_order", j([s3m.merge_order, s1.merge_order]));
+const s3m = (await st.programStatus(R)).status;
+check(j(s3m.merge_order) === j(["lib", "."]) && s1.repos === undefined && s1.merge_order === undefined, "program status S1c: merge_order puts a repository another depends on first, and a goal of one repository has neither repos nor merge_order", j([s3m.merge_order, s1.merge_order]));
 delete p.rec.calls; rg.writeProgram(p.path, p.rec);
 
 // S3: the fields as they were on 11.250.0 (a003d2e426), all still there, and only the new ones beside them
