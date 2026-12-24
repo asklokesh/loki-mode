@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteText } from "../util/atomic.ts";
-import { repoId } from "../util/repo_record.ts";
+import { createExclusive, repoId } from "../util/repo_record.ts";
 import { cronProblem } from "./schedule.ts";
 
 export const LINES_DIR = "loki/jobs";
@@ -123,6 +123,14 @@ export function writeLine(repoDir: string, line: LineSpec): string {
   const path = join(dir, `${line.name}.json`);
   atomicWriteText(path, `${JSON.stringify(line, null, 2)}\n`);
   return path;
+}
+
+/** Makes the job file only when no file has its name: the whole text appears at once or not at all. Null when the name is taken. */
+export function writeLineNew(repoDir: string, line: LineSpec): string | null {
+  const dir = join(repoDir, LINES_DIR);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${line.name}.json`);
+  return createExclusive(path, `${JSON.stringify(line, null, 2)}\n`) ? path : null;
 }
 
 /** A name as a file name of a job: lower case letters, digits and dashes. */
