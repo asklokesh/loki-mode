@@ -7,7 +7,7 @@ import { pulse } from "../lib/pulse";
 import { useLive, useTouch } from "../lib/touch";
 import { Button, TextArea } from "./Controls";
 import { Icon } from "./Icon";
-import { Tag } from "./Status";
+import { CommandSaid, Tag } from "./Status";
 
 /** The first sentence of a line, cut at a word (never mid-word). Mirrors loki-ts/src/util/term_width.ts firstSentence for a server that sends no card. */
 export function firstSentence(s: string, max = 200): string {
@@ -132,6 +132,7 @@ export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card
       ) : <div><Button kind="plain" disabled={off} onClick={() => setOwn(true)}>Write your own answer</Button></div>}
       {hasMore(card) ? <details><summary>Details</summary><pre className="lk-code">{card.details}</pre></details> : null}
       {msg ? <p ref={status} tabIndex={-1} className={`lk-note${msg.bad ? " lk-bad" : " lk-ok"}`} role="status">{msg.t}</p> : null}
+      {msg?.bad ? <CommandSaid of={msg.t} /> : null}
     </div>
   );
 }

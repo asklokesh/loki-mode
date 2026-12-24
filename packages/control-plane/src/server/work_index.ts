@@ -11,7 +11,7 @@ import { within, type View } from "../db/company.ts";
 import { hasTable, type Db } from "../db/migrate.ts";
 import { ownerOrg } from "../db/tenancy.ts";
 import { damagedWork } from "../db/unreadable.ts";
-import { events, runs, workIndex, workRuns } from "../db/schema.ts";
+import { events, prOutcomes, prState, runs, runTrust, workIndex, workRuns } from "../db/schema.ts";
 import { actorStore } from "./actor.ts";
 import { refoldSafely } from "./changes.ts";
 import { readResult } from "./integrity.ts";
@@ -23,7 +23,7 @@ import { goalOfChange } from "./routes/programs.ts";
 import { folderSources } from "./routes/workspace.ts";
 import { derive, eventsOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
 
-export const INDEX_VERSION = "5"; // 5: a queue item id is never the person who asked, so stored rows are made again
+export const INDEX_VERSION = "6"; // 6: a merged piece keeps the proof of the attempt that was merged, so stored rows are made again
 export const STATES = ["queued", "running", "waiting", "ready", "merged", "closed"] as const;
 export type WorkState = (typeof STATES)[number];
 export const CLOSED_BECAUSE = ["stopped", "done", "given_up", "pr_closed", "seen"] as const;
@@ -52,10 +52,18 @@ export const sigOf = (db: Db, source: string, run: string): SigState => (db.sele
 /** Every promise is met and the word is still not a pass: the count alone would not say what is missing. */
 export const heldAllMet = (label: string, proven: number, total: number): boolean => (label === "not_proven" || label === "failed") && total > 0 && proven >= total;
 const MISSING_MAX = 160;
-/** What the newest run of such a piece names as missing (its own "Left" line, cached per run); null when it names nothing, undefined for every other row. */
-export function proofMissing(db: Db, r: Pick<IndexRow, "proofLabel" | "proofProven" | "proofTotal" | "latestSource" | "latestRun">): string | null | undefined {
+/** The attempt whose proof a row holds: the one whose pull request was merged, else the newest (routes/work.ts derive, shown), for a reader that has the row and not the piece. */
+export function toldBy(db: Db, r: Pick<IndexRow, "id" | "state" | "latestSource" | "latestRun">): { source_id: string; run_id: string } {
+  const newest = { source_id: r.latestSource, run_id: r.latestRun };
+  if (r.state !== "merged" || db.select({ s: runTrust.state }).from(runTrust).where(and(eq(runTrust.sourceId, r.latestSource), eq(runTrust.runId, r.latestRun), eq(runTrust.state, "not_trusted"))).get()) return newest;
+  const merged = (t: typeof prState | typeof prOutcomes) => db.select({ u: t.prUrl }).from(t).where(eq(t.state, "merged"));
+  return db.select({ source_id: runs.sourceId, run_id: runs.runId }).from(workRuns).innerJoin(runs, and(eq(runs.sourceId, workRuns.sourceId), eq(runs.runId, workRuns.runId)))
+    .where(and(eq(workRuns.workId, r.id), sql`${runs.endedAt} is not null`, hasTable(db.$client, "pr_outcomes") ? sql`(${inArray(runs.prUrl, merged(prState))} or ${inArray(runs.prUrl, merged(prOutcomes))})` : inArray(runs.prUrl, merged(prState)))).orderBy(desc(runs.startedAt)).limit(1).get() ?? newest;
+}
+/** What the run a row is told by names as missing (its own "Left" line, cached per run); null when it names nothing, undefined for every other row. */
+export function proofMissing(db: Db, r: Pick<IndexRow, "proofLabel" | "proofProven" | "proofTotal" | "latestSource" | "latestRun">, at = { source_id: r.latestSource, run_id: r.latestRun }): string | null | undefined {
   if (!heldAllMet(r.proofLabel, r.proofProven, r.proofTotal)) return undefined;
-  const lines = resultLines(db, r.latestSource, r.latestRun);
+  const lines = resultLines(db, at.source_id, at.run_id);
   if (!lines) return null;
   const more = lines.left_count > 1 ? ` (and ${lines.left_count - 1} more)` : "";
   const named = lines.label === "TAMPERED" ? "the record was changed after it was sealed" : more ? lines.left_items[0]?.what ?? "" : lines.left === "nothing" ? "" : lines.left;
@@ -67,13 +75,16 @@ const metSaid = (label: string, total: number, missing: string | null): string =
 /** The proof as a sentence: the word, the count, and that the signature was not checked where the word is Verified and this Hub could not check it. With `missing` (null: the run names nothing), a row whose promises are all met says what holds it back. */
 export const proofSaid = (label: string, proven: number, total: number, sig: SigState, missing?: string | null): string => (missing !== undefined && heldAllMet(label, proven, total) ? metSaid(label, total, missing)
   : `${PROOF_WORDS[label] ?? label}${total > 0 ? ` ${proven} of ${total}` : ""}${label === "verified" && sig === "not_checked" ? ", signature not checked here" : ""}`);
-/** The proof of the newest attempt in the four honest words, with how many promises are met of how many: the seal's final table, else the last proof run, else the lines intake read. */
+/** Whether a finished run measured any line: a line Loki found met or unmet, never one it did not get to. */
+export const measuredAny = (table: readonly unknown[]): boolean => table.some((x) => { const s = (x as { status?: unknown } | null)?.status; return s === "met" || s === "unmet"; });
+/** The proof of the attempt a piece is told by in the four honest words, with how many promises are met of how many: the seal's final table, else the last proof run, else the lines intake read.
+ *  A finished run that measured no line has no count: none of 5 proven would read as five that failed. */
 export function proofOf(verdict: string, ended: boolean, evs: readonly { type: string; stage: string | null; data: unknown }[]): { label: ProofLabel; proven: number; total: number } {
   const label = proofLabel(verdict, ended);
   const data = (e: { data: unknown } | undefined): Record<string, unknown> | undefined => e?.data as Record<string, unknown> | undefined;
   const seal = data(evs.findLast((e) => e.type === "stage.completed" && e.stage === "seal")), again = data(evs.findLast((e) => e.type === "proof.rerun")), intake = data(evs.find((e) => e.type === "stage.completed" && e.stage === "intake"));
   const table: unknown[] = Array.isArray(seal?.["issue_acceptance"]) ? (seal!["issue_acceptance"] as unknown[]) : Array.isArray(again?.["statuses"]) ? (again!["statuses"] as unknown[]) : Array.isArray(intake?.["issue_acceptance"]) ? (intake!["issue_acceptance"] as unknown[]).map(() => ({ status: "waiting" })) : [];
-  return { label, proven: table.filter((x) => (x as { status?: unknown } | null)?.status === "met").length, total: table.length };
+  return { label, proven: table.filter((x) => (x as { status?: unknown } | null)?.status === "met").length, total: ended && !measuredAny(table) ? 0 : table.length };
 }
 
 /** The six words and, for a closed piece, why. One decision over what derive read: the bucket says who it waits on, the pull request says whether it was merged. */
@@ -114,13 +125,13 @@ function build(db: Db, rows: Row[], isRun?: IsRun): { put: Put[]; members: Map<s
   const d = derive(db, { include_hidden: true }, rows, isRun);
   const items = d.items, members = new Map<string, Row[]>(items.map((i) => [i.id, i.list]));
   const intake = eventsOf(db, items.flatMap((i) => i.list), and(eq(events.type, "stage.completed"), eq(events.stage, "intake")));
-  const proofEvs = eventsOf(db, items.map((i) => i.latest), inArray(events.type, ["stage.completed", "proof.rerun"]));
-  const shownEvs = eventsOf(db, items.map((i) => i.latest), inArray(events.type, DISPLAY_TYPES));
+  const proofEvs = eventsOf(db, items.map((i) => i.shown), inArray(events.type, ["stage.completed", "proof.rerun"]));
+  const shownEvs = eventsOf(db, items.map((i) => i.shown), inArray(events.type, DISPLAY_TYPES));
   const put = items.map((it): Put => {
-    const l = it.latest, prUrl = d.prOf(it.list)?.prUrl, pr = prUrl ? d.prs.get(prUrl)?.state : undefined, verdict = String(readResult({ verdict: l.verdict, tampered: l.tampered, attested: l.attested, sig_checked: l.sigChecked, reread: l.reread }).word ?? "UNKNOWN");
+    const l = it.latest, prUrl = d.prOf(it.list)?.prUrl, pr = prUrl ? d.prs.get(prUrl)?.state : undefined, wordOf = (r: Row): string => String(readResult({ verdict: r.verdict, tampered: r.tampered, attested: r.attested, sig_checked: r.sigChecked, reread: r.reread }).word ?? "UNKNOWN"), verdict = wordOf(l), told = it.shown, own = wordOf(told);
     // the word is the one the list, the page and Needs you all show: a NOT PROVEN receipt may read TESTED (runs.ts displayFor)
-    const word = verdict === "NOT_PROVEN" && l.endedAt ? displayFor(db, l.sourceId, l.runId, verdict, shownEvs.get(keyOf(l)) ?? []).display_label || verdict : verdict;
-    const proof = proofOf(word, !!l.endedAt, proofEvs.get(keyOf(l)) ?? []);
+    const word = own === "NOT_PROVEN" && told.endedAt ? displayFor(db, told.sourceId, told.runId, own, shownEvs.get(keyOf(told)) ?? []).display_label || own : own;
+    const proof = proofOf(word, !!told.endedAt, proofEvs.get(keyOf(told)) ?? []);
     const stopped = /^(STOPPED|CANCELLED)/.test(verdict) || d.outcomeOf(l)?.["ended"] === "stopped";
     const { state, because } = stateOf(it, pr, proof, stopped);
     const repo = it.list.map((r) => r.originRepo).find((o) => !!o) ?? null, open = state === "waiting" || state === "ready";
