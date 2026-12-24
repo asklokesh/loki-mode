@@ -6,6 +6,7 @@
 //   POST /v1/signals/in/:kind/:id  a source's own address, named by the sender's check; no sign-in
 //   GET, PUT, DELETE /v1/signals/sources and POST .../:id/test   the sources (DELETE with ?forget=1 forgets the kept secret and leaves the source); a test posts the sender's own sample and is a stand-in pass
 //   GET  /v1/proposals             proposals ranked by signals, then customers, then newest, each with how its accepted work ended; the address to give a sender; the last signals received
+// A signal lands on the repository it names, or on the one its service is named after.
 // An error, alert or slow signal joins the incident of the production build live at its time; a one-change incident is accepted as a repair (follow.ts).
 //   POST /v1/proposals/:id/decide  accept (needs repo; without yes it only shows the brief; yes: true needs seen, the mark of the brief shown), reject, withdraw; an agent's credential is refused
 import { createHash, randomBytes } from "node:crypto";
@@ -44,6 +45,7 @@ const STAND_IN = /^stand-in/i;
 
 interface PRow { id: string; repo: string | null; title: string; why: string; state: string; item_id: string | null; at: string; decided_at: string | null; kind: string | null; cause: string | null; well_at: string | null; well_say: string | null }
 const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+const PLACE = "No repository is named, so this cannot become an incident. Choose the repository when you accept.";
 interface Src { id: string; org_id: string; kind: string; name: string; secret_ref: string | null; repo: string | null; label: string | null; last_test: string | null; real_at: string | null; removed_at: string | null; rule: string | null; last_at: string | null }
 const REFUSED = "The post was refused: its signature or shared secret does not match this source.";
 
@@ -118,6 +120,25 @@ export function mount(ctx: RouteCtx): void {
 
   /** The connected repository of this organisation that this name means, in its stored spelling, or null. */
   const connected = (org: string, repo: string): string | null => (sqlite.query("select repo from project_repos where org_id = ? and lower(repo) = lower(?)").get(org, repo) as { repo: string } | null)?.repo ?? held(org).find((r) => r.toLowerCase() === repo.toLowerCase()) ?? null;
+
+  /** Where the signals of one delivery land: the named repository, else the only connected one whose name is the service. The names are read once. */
+  const placer = (org: string): ((s: Signal) => string | null) => {
+    let names: string[] | undefined;
+    const all = (): string[] => {
+      const own = (sqlite.query("select repo from project_repos where org_id = ?").all(org) as { repo: string }[]).map((r) => r.repo);
+      return [...new Map([...own, ...held(org)].map((r) => [r.toLowerCase(), r])).values()];
+    };
+    const placeOf = (s: Signal): string | null => {
+      if (!s.repo && !s.service) return null;
+      names ??= all();
+      const wanted = s.repo?.toLowerCase(), named = names.find((r) => r.toLowerCase() === wanted) ?? null;
+      if (named || !s.service) return named;
+      const service = s.service.toLowerCase();
+      const hits = names.filter((r) => r.toLowerCase().split("/").pop() === service);
+      return hits.length === 1 ? hits[0]! : null;
+    };
+    return placeOf;
+  };
 
   /** The checkout of this repository on this machine, or null. Loki's own copy holds no rules, so no act is offered from it. */
   const folderOf = (repo: string): string | null => {
@@ -226,7 +247,7 @@ export function mount(ctx: RouteCtx): void {
     const records = recordsNow();
     const proposals = rows.map((p) => {
       const all = by.get(p.id) ?? [], mine = all.filter((s) => s.state !== RESOLVED);
-      return { incident: incidentOf(p, org, all, records), id: p.id, title: p.title, why: p.why, repo: p.repo, signals: mine.length, customers: new Set(mine.flatMap((s) => (s.customer ? [s.customer] : []))).size, sources: [...new Set(mine.map((s) => s.source))], state: p.state, end: ran(p) ? endOfProposal(p, org) : null, work: p.item_id, work_run: p.item_id ? (sqlite.query("select run_id from runs where started_by = ? and coalesce(org_id, ?) = ? order by started_at desc limit 1").get(`queue:${p.item_id}`, org, org) as { run_id: string } | null)?.run_id ?? null : null, at: p.at };
+      return { incident: incidentOf(p, org, all, records), id: p.id, title: p.title, why: p.why, repo: p.repo, place: p.repo ? null : PLACE, signals: mine.length, customers: new Set(mine.flatMap((s) => (s.customer ? [s.customer] : []))).size, sources: [...new Set(mine.map((s) => s.source))], state: p.state, end: ran(p) ? endOfProposal(p, org) : null, work: p.item_id, work_run: p.item_id ? (sqlite.query("select run_id from runs where started_by = ? and coalesce(org_id, ?) = ? order by started_at desc limit 1").get(`queue:${p.item_id}`, org, org) as { run_id: string } | null)?.run_id ?? null : null, at: p.at };
     }).sort((a, b) => Number(!!b.incident) - Number(!!a.incident) || b.signals - a.signals || b.customers - a.customers || b.at.localeCompare(a.at));
     const a = currentActor(), waiting = proposals.filter((p) => p.state === "proposed").length;
     return c.json({
@@ -262,10 +283,10 @@ export function mount(ctx: RouteCtx): void {
   };
 
   /** The cause of each new incident signal whose repository has a folder here, once for each problem. Git runs, so this is read before the write lock. */
-  const causesOf = (org: string, read: readonly Signal[]): Map<Signal, Cause> => {
+  const causesOf = (org: string, read: readonly Signal[], place: ReadonlyMap<Signal, string | null>): Map<Signal, Cause> => {
     const out = new Map<Signal, Cause>(), seen = new Map<string, Cause>(), asked = new Set<string>();
     for (const s of read) {
-      const repo = s.repo ? connected(org, s.repo) : null;
+      const repo = place.get(s) ?? null;
       if (!repo || s.state === RESOLVED || !isIncident(s) || sqlite.query("select 1 from signals where id = ?").get(idOf(org, s))) continue;
       const problem = JSON.stringify([repo, storedKey(s)]);
       if (asked.has(problem) || knownBy(org, s, repo)) continue;
@@ -290,9 +311,11 @@ export function mount(ctx: RouteCtx): void {
 
   /** Stores the signals of one delivery and groups them into proposals. standIn says which of them came from a stand-in. */
   const take = (org: string, read: readonly Signal[], standIn: (source: string) => boolean) => {
-    let added = 0, repeated = 0, made = 0, resolvedUnknown = 0;
+    let added = 0, repeated = 0, made = 0, resolvedUnknown = 0, unplaced = 0;
     const touched = new Set<string>(), now = new Date().toISOString();
-    const causes = causesOf(org, read);
+    const placeOf = placer(org);
+    const place = new Map(read.map((s) => [s, placeOf(s)]));
+    const causes = causesOf(org, read, place);
     if (sqlite.query("select 1 from proposals where org_id = ? and state = 'accepted'").get(org)) syncWork(db);
     // work that ended and did not end the problem waits for a person again; a pull request that still waits is not an end
     const cameBack = (p: PRow, at: string): void => {
@@ -317,7 +340,8 @@ export function mount(ctx: RouteCtx): void {
           }
           continue;
         }
-        const repo = s.repo ? connected(org, s.repo) : null;
+        const repo = place.get(s) ?? null;
+        const named = repo ?? s.repo;
         let pid: string, have: PRow | null;
         if (resolved) {
           const open = sqlite.query("select proposal_id from signals where org_id = ? and key = ? and source = ? and coalesce(state, 'firing') != 'resolved' order by at desc limit 1").get(org, key, source) as { proposal_id: string } | null;
@@ -337,12 +361,13 @@ export function mount(ctx: RouteCtx): void {
             sqlite.query("insert into proposals (id, org_id, repo, title, why, state, decided_by, decided_at, item_id, at, updated_at, kind, cause) values (?, ?, ?, ?, '', 'proposed', null, null, null, ?, ?, ?, ?)")
               .run(pid, org, repo, clip(text, TITLE_MAX), s.at, now, cause ? "incident" : null, cause ? JSON.stringify(cause.build ? cause : { ...cause, changes: [] }) : null);
             made++;
-          } else if (have.state === "proposed" && have.kind !== "incident" && have.repo && s.repo && s.repo.toLowerCase() !== have.repo.toLowerCase()) {
+          } else if (have.state === "proposed" && have.kind !== "incident" && have.repo && named && named.toLowerCase() !== have.repo.toLowerCase()) {
             sqlite.query("update proposals set repo = null where id = ?").run(pid); // two signals disagree: a person chooses
           } else cameBack(have, s.at);
         }
         sqlite.query("insert into signals (id, org_id, source, customer, text, count, proposal_id, stand_in, at, kind, key, release, state, measure) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
           .run(id, org, source, s.customer ? short(s.customer, 120) : null, text, s.count, pid, standIn(source) ? 1 : 0, s.at, s.kind ?? null, key, s.release ? short(s.release, 80) : null, s.state ?? null, s.measure ? JSON.stringify({ ...s.measure, name: short(s.measure.name, 80), unit: s.measure.unit ? short(s.measure.unit, 40) : null }) : null);
+        if (!resolved && isIncident(s) && !repo && have?.kind !== "incident") unplaced++; // one that joined an incident by its key or words is not lost
         touched.add(pid);
         added++;
       }
@@ -352,7 +377,8 @@ export function mount(ctx: RouteCtx): void {
       }
     }).immediate(); // two Hubs may take the same delivery at once
     act("signal.in", `signals:${now}`, org, { added, repeated, proposals: made });
-    return { ok: true, added, repeated, proposals: made, resolved_unknown: resolvedUnknown, say: `${count(added, "signal")} taken, ${repeated} already counted, ${count(made, "new proposal")}.`, can: {} };
+    const lost = unplaced ? ` ${count(unplaced, "signal")} ${unplaced === 1 ? "names" : "name"} no repository Loki knows, so ${unplaced === 1 ? "it" : "they"} cannot become an incident. Send repo with the signal, or name the service as its repository is named.` : "";
+    return { ok: true, added, repeated, proposals: made, resolved_unknown: resolvedUnknown, unplaced, say: `${count(added, "signal")} taken, ${repeated} already counted, ${count(made, "new proposal")}.${lost}`, can: {} };
   };
 
   ctx.app.post("/v1/signals", async (c) => {

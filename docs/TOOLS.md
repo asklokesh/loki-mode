@@ -1,6 +1,6 @@
 # Bundled tools
 
-`tools/` holds 22 standalone scripts that ship with loki-mode. They read
+`tools/` holds 14 standalone scripts that ship with loki-mode. They read
 artifacts a run leaves behind and answer one question each. None of them starts
 a build or spends money on inference.
 
@@ -8,7 +8,7 @@ Two qualifications to that, because "read-only" is not true of all of them:
 `probe-model-catalog.py` makes network requests to provider documentation pages,
 and `index-codebase.py` writes the codebase index. Where a
 tool asserts read-only in its own help, this page repeats the assertion;
-`preflight.sh`, `cost-attribute.py` and `run-replay.py` do.
+`preflight.sh` does.
 
 Every command and every output on this page was executed against loki-mode
 9.8.1 before being written down. Where a tool reports UNKNOWN or refuses to
@@ -27,8 +27,10 @@ bash    tools/<name>.sh [args]
 Installed from npm, they live under the package root. `ls tools/` lists what shipped.
 
 Tools that take a workspace as a positional argument and read nothing relative
-to cwd (`cost-attribute.py`, `run-replay.py`, `estimate-run.py`,
+to cwd (`estimate-run.py`,
 `model-advisor.py`, `preflight.sh`) can be run from anywhere.
+
+Searching the codebase is `loki ask` and `loki memory search`.
 
 The receipt and merge-gate tools (`receipt-*`, `ci-gate.py`, `gate-*`,
 `policy-*`, `baseline-pin.py`, `cost-guard.py`, `cost-history.py`,
@@ -144,16 +146,6 @@ Run cost ESTIMATE -- /tmp/ws
 Exit 0: "no basis" is an honest answer to the question asked, and no gate
 consumes this exit code.
 
-### `cost-attribute.py`
-
-**Answers:** where did a run's cost and time actually GO, stage by stage?
-
-```
-$ python3 tools/cost-attribute.py /tmp/ws
-NO DATA: no events at /tmp/ws/.loki/events.jsonl -- pass the workspace directory of a completed run
-```
-Exit 66. Needs `.loki/events.jsonl` from a completed run.
-
 ### `model-advisor.py`
 
 **Answers:** would a cheaper model have done this job, and what would it have
@@ -180,23 +172,6 @@ Model cost advisor -- /tmp/ws
 ```
 Exit 0 with no basis, by design. This is a deliberate judgement: forcing an advisor non-zero
 trains operators to ignore a failing advisor.
-
----
-
-## Diagnose a run
-
-### `run-replay.py`
-
-**Answers:** what did a completed run actually do, iteration by iteration?
-Reconstructs from artifacts; starts nothing, spends nothing.
-
-```
-$ python3 tools/run-replay.py /tmp/ws
-no events at /tmp/ws/.loki/events.jsonl -- pass the workspace directory of a completed run
-```
-Exit 66. Point it at the workspace of a run that finished.
-
-Searching the codebase is `loki ask` and `loki memory search`.
 
 ---
 

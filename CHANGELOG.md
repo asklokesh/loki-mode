@@ -5,6 +5,24 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.69.0 - Roads that stopped halfway are finished
+
+### New
+- **A signal finds its repository:** a signal sent to the Hub can name its repository, or the service it is about. When the service has the name of one connected repository, the signal lands there and can become an incident. The answer says how many signals could not be placed and what to send.
+- **A take-back by a person is told too:** the channels you chose hear of a change taken back from production also when a person took it back, with that person's name.
+
+### Changed: please read
+- The MCP tool `loki_get_doc_coverage` is gone. It read a file that no Loki command has written since `loki docs` was removed. The server has 42 tools.
+- `tools/cost-attribute.py` and `tools/run-replay.py` left the package. Nothing in Loki called them.
+
+### Fixed
+- Two requests that made a job with the same name at the same moment could overwrite each other. Now one makes the job and the other is told the name is taken.
+- The first answer of Needs you after a start waited behind git commands run one after another. What they read is kept until the repository changes.
+- A signal with no repository was taken and could never become an incident, and nothing said so.
+
+### Removed
+- `loki_get_doc_coverage`, `tools/cost-attribute.py`, `tools/run-replay.py`.
+
 ## v13.68.0 - What happens in production comes back as one incident and ends in a fix
 
 ### New
