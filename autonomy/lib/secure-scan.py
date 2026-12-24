@@ -25,7 +25,7 @@ The v1 rules (rules 6, 7, 8, 9 and 10 added later) (see internal/LOOP4-SECURE-BY
   4. debug-in-prod           (MEDIUM) a debug flag enabled in a production-config file
   5. cors-wildcard-credentials (MEDIUM) ACAO * together with ACAC true
 
-CLI (mirrors dashboard/audit.py shim style):
+CLI (mirrors autonomy/lib/audit_verify.py shim style):
     python3 autonomy/lib/secure-scan.py <target_dir> [--json]
   Prints a JSON result:
     {
@@ -884,7 +884,7 @@ def scan(target_dir, secrets_everywhere=False):
 
 
 # ---------------------------------------------------------------------------
-# CLI shim (mirrors dashboard/audit.py style)
+# CLI shim (mirrors autonomy/lib/audit_verify.py style)
 # ---------------------------------------------------------------------------
 
 def _cli(argv=None):

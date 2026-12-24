@@ -67,7 +67,3 @@ docs/screenshots/
 **/test_*.py
 **/tests/
 
-# Dashboard frontend source (keep server.py only)
-dashboard/frontend/
-dashboard/.venv/
-dashboard/__pycache__/

@@ -110,7 +110,7 @@ export function usedWithdrawn(repoDir: string, run: string, env: NodeJS.ProcessE
   const standing = standingOf(repoDir, env);
   return [...used].filter((x) => standing.item(x) === "withdrawn");
 }
-export const withdrawnNote = (n: number): string | null => (n > 0 ? `Note: this run used ${n} items that were later withdrawn.` : null);
+export const withdrawnNote = (n: number): string | null => (n > 0 ? `Note: this run used ${n === 1 ? "1 item that was" : `${n} items that were`} later withdrawn.` : null);
 
 /** `loki undo --distrust <run> [--why "<text>"] [--json]` */
 export async function runDistrust(args: string[]): Promise<number> {

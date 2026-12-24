@@ -2,7 +2,7 @@
 # ----------------------------------------
 # Use with: helm install autonomi ./deploy/helm/autonomi -f deploy/helm/autonomi/values-production.yaml
 
-# The control-plane audit log is a single-writer hash chain (dashboard/audit.py),
+# The control-plane audit log is a single-writer hash chain (checked by autonomy/lib/audit_verify.py),
 # so the audit-writing control plane runs a single replica. >1 replica against
 # the chart's ReadWriteOnce audit volume is rejected by a render-time preflight
 # (it would hang extra pods Pending and corrupt the chain if shared RWM). See

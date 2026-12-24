@@ -116,7 +116,7 @@ What the passport does not cover:
 
 A pull request takes no file from the token Loki uses, so the receipt comment says that nothing is attached. In your own GitHub Actions workflow that runs `loki start`, upload the folder with `actions/upload-artifact` and set `LOKI_PROOF_ARTIFACT` to the artifact's name on the `loki start` step: the comment then links that workflow run. Leave it unset when nothing is uploaded.
 
-`LOKI_PROOF_ON_PR=1` publishes the proof as one more comment on the pull request, titled "Loki proof". It names the head commit, is written with your own `gh` login and is replaced on a later push. It is off by default.
+`LOKI_PROOF_ON_PR=1` publishes the proof as one more comment on the pull request, titled "Loki proof". It names the head commit and is written with your own `gh` login. A later push opens a new entry in the same comment and folds the earlier commits below it, each with its result. It is off by default.
 
 `LOKI_PR_PASSPORT=0` turns the passport off; the comment then says `Passport: passport disabled`. See `docs/merge-queue.md` for `loki review queue`, which ranks open Loki PRs and marks the ones whose passport verifies.
 

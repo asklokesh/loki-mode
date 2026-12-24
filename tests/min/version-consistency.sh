@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every file that advertises the release version agrees with VERSION: package.json,
 # server.json (MCP registry, two places), the Claude plugin manifest,
-# both Dockerfiles, the dashboard and MCP package versions, the Helm
+# both Dockerfiles, the MCP package version, the Helm
 # charts, and the committed Bun bundle (embedded at build time). Also runs the two
 # manifest freshness checks release.yml already calls.
 #
@@ -34,7 +34,6 @@ expect packages/loki-seal/.claude-plugin/plugin.json "\"version\": \"$VERSION_NO
 expect docker/Dockerfile "LABEL version=\"$VERSION_NOW\"" 1
 expect docker/Dockerfile "org.opencontainers.image.version=\"$VERSION_NOW\"" 1
 expect docker/Dockerfile.sandbox "LABEL version=\"$VERSION_NOW\"" 1
-expect dashboard/__init__.py "__version__ = \"$VERSION_NOW\"" 1
 for c in deploy/helm/autonomi/Chart.yaml deploy/helm/control-plane/Chart.yaml; do
     [ -f "$c" ] && expect "$c" "appVersion: \"$VERSION_NOW\"" 1
 done

@@ -930,7 +930,7 @@ export interface RunSafety {
   agents: { agent_id: string; role: string; acts_for: string; stage: string | null; started: string; ended: string | null }[];
   network: { reached: { host: string; count: number; bytes: number }[]; refused: { host: string; count: number }[]; commands: number; denied: number; sessions: number; log_sha256: string | null; source: "proxy" | "none" };
   watch: { at: string; kind: "counts" | "noted" | "paused" | "stopped"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
-  trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null };
+  trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null; withdrawn_note?: string | null };
   /** the run's repository as "owner/name", for a host allowance; null when the run recorded none */ repo: string | null;
   paused: boolean;
   /** ended, and this Hub may start it again */ again: boolean;
