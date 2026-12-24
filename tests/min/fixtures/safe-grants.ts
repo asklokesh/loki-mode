@@ -105,4 +105,39 @@ check("the list line shows what is left and the end", /0 of 2 uses left/.test(gr
 }
 check("the pull request gate sets LOKI_GOAL_ID", (await Bun.file(join(ROOT, "loki-ts/src/plan/driver.ts")).text()).includes("LOKI_GOAL_ID: o.key"));
 
+// 13.53.0 host rows: one host of one repository, given by a person, read back by a run.
+{
+  const hostGive = { actions: ["host.reach"], repos: ["acme/app"], targets: ["API.Example.com"], until: soon, why: "the docs live there" };
+  for (const h of ["10.0.0.1", "localhost", "*.example.com", "example", "EXAMPLE.com", "login.example.com", "db.example.com", `${"a.".repeat(126)}ab`]) check(`hostRefusal refuses ${h.slice(0, 30)}`, G.hostRefusal(h) !== null);
+  check("hostRefusal passes a plain name", G.hostRefusal("api.example.com") === null);
+  for (const who of ["run:abc", "agent:r/s for ann", "service:x"]) {
+    check(`host give by ${who.split(":")[0]} is 403`, (await call("POST", "/v1/grants", hostGive, who)).status === 403);
+    check(`host take-back by ${who.split(":")[0]} is 403`, (await call("POST", "/v1/grants/gr_x/take-back", undefined, who)).status === 403);
+  }
+  check("the refusals are audited", (sqlite.query("select count(*) n from actions where result = 'refused' and detail like 'person_only%'").get() as any).n >= 6);
+  check("a host with another act is refused", (await call("POST", "/v1/grants", { ...hostGive, actions: ["host.reach", "pr.open"] })).status === 400);
+  check("a host give with no reason is refused", (await call("POST", "/v1/grants", { ...hostGive, why: " " })).status === 400);
+  const one = await call("POST", "/v1/grants", hostGive), hid = one.j["grant"]?.id as string;
+  const row = sqlite.query("select goal, limit_count, targets from grants where id = ?").get(hid) as any;
+  check("one row, goal empty, limit 0, host in lower case", row?.goal === "" && row?.limit_count === 0 && row?.targets === '["api.example.com"]');
+  const said = sqlite.query("select detail d from actions where kind = 'grant.give' and target = ?").all(hid) as any[];
+  check("one audit row ends in the reason", said.length === 1 && said[0].d.endsWith("; why: the docs live there") && one.j["grant"]?.why === "the docs live there");
+  check("a second give writes no second row", (await call("POST", "/v1/grants", hostGive)).j["grant"]?.id === hid && (sqlite.query("select count(*) n from grants where actions = '[\"host.reach\"]'").get() as any).n === 1);
+  check("the check route still refuses an empty goal", (await call("POST", "/v1/grants/check", { goal: "", action: "pr.open", repo: "acme/app" }, "run:abc")).j["allowed"] === false);
+  check("a host row never covers pr.open", G.covers({ ...base, goal: "", actions: ["host.reach"], limit: 0 }, { ...act, goal: "" }, now) !== null);
+  const hosts = async (who = "owner") => (await call("POST", "/v1/grants/hosts", { repo: "acme/app" }, who)).j["hosts"] as any[];
+  check("a run reads the host", (await hosts())[0]?.host === "api.example.com");
+  check("the list by repository carries why", (await call("GET", "/v1/grants?host_repo=acme/app")).j["grants"]?.[0]?.why === "the docs live there");
+  check("another organisation's caller sees none", (await hosts("stranger")).length === 0);
+  sqlite.query("update actions set detail = 'u9' where kind = 'grant.by' and target = ?").run(hid);
+  check("a giver who lost the right is left out", (await hosts()).length === 0 && (await hosts()).length === 0);
+  check("and it is written down once a day", (sqlite.query("select count(*) n from actions where kind = 'grant.host' and target = ? and result = 'left_out'").get(hid) as any).n === 1);
+  sqlite.query("update actions set detail = 'owner' where kind = 'grant.by' and target = ?").run(hid);
+  sqlite.query("update grants set until = ? where id = ?").run(new Date(Date.now() - 1000).toISOString(), hid);
+  check("an ended row is left out", (await hosts()).length === 0);
+  const two = (await call("POST", "/v1/grants", hostGive)).j["grant"].id as string;
+  await call("POST", `/v1/grants/${two}/take-back`);
+  check("a taken back row is left out", (await hosts()).length === 0);
+}
+
 process.exit(bad ? 1 : 0);
