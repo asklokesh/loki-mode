@@ -148,6 +148,7 @@ function ghSaid(e: unknown): string {
 }
 
 export function runPractice(args: readonly string[], cwd: string, host: string, deps: PracticeDeps, out: (s: string) => void, err: (s: string) => void): number {
+  if (args.includes("--help") || args.includes("-h")) return (out(USAGE), 0);
   const yes = args.includes("--yes"), fill = args.includes("--unreviewed");
   const rest = args.filter((a) => a !== "--yes" && a !== "--unreviewed");
   const verb = rest[0] === "status" || rest[0] === "stop" ? rest.shift() : null;
