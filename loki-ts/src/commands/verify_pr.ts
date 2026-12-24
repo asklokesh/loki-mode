@@ -34,6 +34,7 @@ import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { proofOnPrOn, publishProof } from "../util/receipt_surface.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
+import { serviceNotes, type ServiceSpec, servicesOf, type Started, startServices, stopServices, systemPackagesOf } from "./verify_pr_services.ts";
 import { attestedWorkflow, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest, type OpenOnPr, trustedKeysFrom } from "../util/receipt_record.ts"; import { pubFor } from "../util/receipt_signer.ts";
 
 /** Reads `path` and applies `test` to its text; an unreadable file counts as a hit (fail closed). */
@@ -124,14 +125,14 @@ export interface IssueInfo { body: string; /** Every version of the text, oldest
 /** `reported` maps a suite command to the same suite asked to write a runner report (REPORT_TOKEN), when its test script is one recognised runner invocation. */
 export interface PackageSuites { suites: string[]; removed: string[]; reported?: Record<string, string> }
 /** Where and how one sandbox run happens: the image, the tree's installed dependencies (mounted read-only), install mode (fills `deps` with network on), and the time limit in seconds. */
-export interface SandboxOpts { image?: string; deps?: string; install?: boolean; timeout?: number; setup?: CiSetup }
+export interface SandboxOpts { image?: string; deps?: string; install?: boolean; timeout?: number; setup?: CiSetup; network?: string }
 /** What the base commit's CI file lists before its tests: `env` is NAME=VALUE, `left_out` names the steps and variables that are not used. */
 export interface CiSetup { file: string; job: string; steps: string[]; env: string[]; left_out: string[]; services: string[] }
 /** What the setup steps of one sandbox run did: the failed steps by number (0: the git repository) and the files they wrote. */
 type SetupResult = SandboxResult & { setup?: { failed: number[]; made: string[] } };
 type Yaml = string | Yaml[] | { [k: string]: Yaml };
 /** The part of YAML a workflow file uses, read by indent: mappings, lists, plain, quoted and block text. Anything else stays text or is skipped. */
-function readYaml(text: string): Yaml {
+export function readYaml(text: string): Yaml {
   const lines = text.split(/\r?\n/);
   let i = 0;
   const depth = (l: string): number => l.length - l.trimStart().length;
@@ -176,9 +177,9 @@ function readYaml(text: string): Yaml {
   };
   return node(0);
 }
-const yamlMap = (v: Yaml | undefined): { [k: string]: Yaml } => (typeof v === "object" && !Array.isArray(v) ? v : {});
+export const yamlMap = (v: Yaml | undefined): { [k: string]: Yaml } => (typeof v === "object" && !Array.isArray(v) ? v : {});
 /** Variables a CI file never sets in the sandbox: they decide which program or code runs. */
-const REFUSED_ENV = /^(?:PATH|HOME|CI|NODE_OPTIONS|BASH_ENV|ENV|PYTHON.*|LD_.*|GO.*|COREPACK_.*|npm_config_.*|pnpm_config_.*|LOKI_.*)$/;
+export const REFUSED_ENV = /^(?:PATH|HOME|CI|NODE_OPTIONS|BASH_ENV|ENV|PYTHON.*|LD_.*|GO.*|COREPACK_.*|npm_config_.*|pnpm_config_.*|LOKI_.*)$/;
 /** The setup of the BASE commit's CI: in the first workflow (by name) with a test step, the `run:` steps before it. Null when there is none. Nothing comes from the host's environment. */
 export function ciSetup(baseDir: string): CiSetup | null {
   const dir = join(baseDir, ".github/workflows");
@@ -225,6 +226,8 @@ export interface VerifyPrDeps {
   image: (headDir: string, changed: readonly string[], issue?: { checks: readonly string[]; baseDir: string }) => { image: string; kind: VprKind | null } | { blocked: string };
   /** Installs one tree's dependencies in their own container (network on, no token, install scripts only of packages the base commit already lets run them) and returns the folder to mount read-only, or nothing when the tree needs none. `blocked` is never a verdict about the pull request. */
   install: (dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, baseDir?: string) => { deps?: string; note?: string } | { blocked: string };
+  /** #870: the services of the base commit, started once beside the box and stopped when the check ends. Absent: none is started. */
+  services?: { start: (specs: readonly ServiceSpec[]) => Started; stop: (s: Pick<Started, "network" | "ids">) => void };
   /** --label-version 2 (#939): the base commit's own tests are measured as proof too, and the reading is put beside the result. Absent: nothing more runs. */
   labelV2?: true;
   outDir: string;
@@ -578,7 +581,7 @@ export function defaultSandbox(dir: string, cmd: string, env: NodeJS.ProcessEnv 
   const reportPath = `/work/.loki-vpr-${randomBytes(16).toString("hex")}`;
   try {
     const r = spawnSync("bash", [join(REPO_ROOT, "scripts/verify-pr-sandbox.sh"), "--repo", dir, "--out", out, "--cmd", (reporting ? cmd.split(REPORT_TOKEN).join(reportPath) : cmd).split(HITS_TOKEN).join(""), "--image", image, "--timeout", String(opts.timeout ?? vprTimeout(env)), "--max-output", "1048576", // the most the script allows; it keeps the start, and the first error needs the end
-      ...(reporting ? ["--report", reportPath] : []), ...(hitting ? ["--hits"] : []), ...(opts.deps ? ["--deps", opts.deps] : []), ...(opts.install ? ["--install"] : []),
+      ...(reporting ? ["--report", reportPath] : []), ...(hitting ? ["--hits"] : []), ...(opts.deps ? ["--deps", opts.deps] : []), ...(opts.install ? ["--install"] : []), ...(opts.network ? ["--network", opts.network] : []),
       ...(opts.setup ? ["--git", ...opts.setup.steps.flatMap((s) => ["--setup-step", s]), ...opts.setup.env.flatMap((e) => ["--env", e])] : [])], { env: tokenFreeEnv(env), encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
     const res = join(out, "result.json");
     if (!existsSync(res)) return { status: r.status === 3 ? "BLOCKED" : "ERROR", exit_code: null, detail: (r.stderr ?? "").trim().slice(0, 200) || `runner rc ${r.status}` };
@@ -659,7 +662,7 @@ export function pickImage(headDir: string, changed: readonly string[], env: Node
   const own = env["LOKI_VPR_IMAGE"];
   return own ? { image: own, kind, pinned: false } : { image: kind === "go" ? VPR_IMAGES.go : versionImage(issue?.baseDir ?? headDir, issue ? issue.checks.flatMap((c) => checkFiles(c, issue.baseDir)) : tests.length ? tests : changed, kind ?? "node"), kind, pinned: true };
 }
-const dockerBin = (env: NodeJS.ProcessEnv): string => env["LOKI_VPR_DOCKER"] || "docker";
+export const dockerBin = (env: NodeJS.ProcessEnv): string => env["LOKI_VPR_DOCKER"] || "docker";
 /** Makes sure the image is present: an image Loki pinned is pulled once, explicitly, if missing; an image named in LOKI_VPR_IMAGE must already be there. The sandbox itself never pulls (--pull never). */
 export function ensureImage(image: string, pinned: boolean, env: NodeJS.ProcessEnv = process.env): { ok: true } | { blocked: string } {
   const docker = dockerBin(env), e = tokenFreeEnv(env);
@@ -1154,7 +1157,13 @@ function placeFences(fences: readonly TestFence[], trees: readonly string[]): st
 }
 
 export function judgePr(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPrResult {
-  const t0 = Date.now(), later: Later = {}, got = judgePrSteps(ref, deps, workDir, later), bad = later.spoiled;
+  const later: Later = {};
+  try { return judgePrBody(ref, deps, workDir, later); }
+  finally { if (later.services) deps.services?.stop(later.services); }
+}
+
+function judgePrBody(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: Later): VerifyPrResult {
+  const t0 = Date.now(), got = judgePrSteps(ref, deps, workDir, later), bad = later.spoiled;
   const v1: VerifyPrResult = bad === undefined ? got : { ...got, verdict: "NOT PROVEN", blocked: true, failed: undefined, proof: undefined, reasons: [bad, ...got.reasons.filter((x) => x !== bad)] };
   const read = deps.labelV2 ? later.baseTests?.(v1) ?? notMeasured(v1, "the pull request could not be run, so nothing was measured") : undefined;
   const measured: VerifyPrResult = read ? { ...v1, label_v2: later.spoiled === undefined ? read : { ...read, label: "NOT PROVEN", reasons: [later.spoiled, ...read.reasons] } } : v1;
@@ -1169,6 +1178,8 @@ interface Later {
   spoiled?: string;
   /** Who opened the pull request. */
   author?: string;
+  /** The services started for this check, stopped by judgePr. */
+  services?: Started;
 }
 const BASE_ROUTE_RUNS = 3;
 const BASE_ROUTE_FILES = 20;
@@ -1253,19 +1264,22 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
   if (links.length > 0) return { ...np(`sandbox blocked: the tree has symlinks that point outside it, which Loki does not copy or run: ${links.slice(0, 5).join(", ")}`), blocked: true };
   // CI SETUP: the base commit's own steps run in the sandbox before every command; every run of this function goes through `box`.
   const setup = ciSetup(co.baseDir);
+  const sv = servicesOf(co.baseDir, setup);
+  if (sv.specs.length > 0 && deps.services) later.services = deps.services.start(sv.specs);
+  res.notes.push(...serviceNotes(sv.specs, sv.left_out, systemPackagesOf(setup), later.services ?? null, few));
+  const network = later.services?.started.length ? later.services.network : null;
   let told = false;
   const tellSetup = (s: CiSetup, failed: readonly number[]): void => {
     if (s.steps.length > 0 || failed.length > 0) res.notes.push(`CI setup: ran ${s.steps.length} step(s) that ${s.file} (job ${cleanLine(s.job)}) lists before its tests${failed.length ? `; ${failed.length} failed and the run went on: ${few(failed.map((k) => (k === 0 ? "putting a git repository around the tree" : cleanLine(s.steps[k - 1] ?? "a step"))))}` : ""}`);
     const skipped = s.left_out.filter((x) => !x.startsWith("env ")).length, names = s.env.filter((e) => e.endsWith("=loki-stand-in")).map((e) => e.slice(0, e.indexOf("=")));
     const parts = [
       skipped ? `CI setup left out: ${skipped} step(s) that call an action, have a condition or need a value Loki does not have` : "",
-      s.services.length ? `Service containers are not started: ${few(s.services.map(cleanLine))}` : "",
       names.length ? `Stand-in values for: ${few(names)}` : "",
     ].filter(Boolean);
     if (parts.length) res.notes.push(parts.join(". "));
   };
   const box = (dir: string, cmd: string, opts: SandboxOpts): SandboxResult => {
-    const r: SetupResult = deps.sandbox(dir, cmd, setup ? { ...opts, setup } : opts);
+    const r: SetupResult = deps.sandbox(dir, cmd, { ...opts, ...(setup ? { setup } : {}), ...(network ? { network } : {}) });
     if (!r.setup) return r;
     if (setup && !told) { told = true; tellSetup(setup, r.setup.failed); }
     const wrote = r.setup.made.find((p) => isProofSidePath(p) || isTestFile(p) || ALWAYS_CONFIG.test(p) || RUNNER_CONFIGS.some((s) => !s.shared && s.re.test(p)));
@@ -2117,7 +2131,7 @@ function realDeps(ref: PrRef, o: { outDir: string; env: NodeJS.ProcessEnv; out: 
   const { outDir, env, out, err } = o;
   const base: Omit<VerifyPrDeps, "image" | "install"> = {
     prMeta: (r) => defaultPrMeta(r, env), current: (r) => defaultCurrent(r, env), findings: (r, a) => defaultFindings(r, a, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
-    sandbox: (d, c, op) => defaultSandbox(d, c, env, op), packageSuites: defaultPackageSuites, outDir, env, out, err,
+    sandbox: (d, c, op) => defaultSandbox(d, c, env, op), services: { start: (s) => startServices(s, env), stop: (s) => stopServices(s, env) }, packageSuites: defaultPackageSuites, outDir, env, out, err,
   };
   const deps: VerifyPrDeps = {
     ...base,

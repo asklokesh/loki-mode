@@ -4,7 +4,7 @@
 # Contract (VPR-1; consumed by VPR-2). See docs/v11/VERIFY-PR-SANDBOX.md.
 #   verify-pr-sandbox.sh --repo DIR --out DIR --cmd 'SHELL CMD' [--image IMG]
 #                        [--timeout SECS] [--max-output BYTES] [--report /work/NAME] [--hits] [--print-argv]
-#                        [--deps DIR] [--install] [--git] [--setup-step CMD]... [--env NAME=VALUE]...
+#                        [--deps DIR] [--install] [--network NAME] [--git] [--setup-step CMD]... [--env NAME=VALUE]...
 # Exit codes: 0 the check ran (read exit_code in result.json), 2 refused (bad
 # input), 3 BLOCKED (docker absent, daemon down, image missing, pool exhausted).
 # --deps DIR mounts the dependencies installed for this tree read-only at /deps: each node_modules under it is linked
@@ -27,7 +27,7 @@
 # Env: LOKI_VPR_IMAGE (default image), LOKI_VPR_DOCKER (docker binary, tests), and the limits above.
 set -uo pipefail
 
-REPO="" OUT="" CMD="" IMAGE="${LOKI_VPR_IMAGE:-}" TIMEOUT=120 MAX_OUT=65536 PRINT_ARGV=0 REPORT="" HITS="" DEPS="" INSTALL=""
+REPO="" OUT="" CMD="" IMAGE="${LOKI_VPR_IMAGE:-}" TIMEOUT=120 MAX_OUT=65536 PRINT_ARGV=0 REPORT="" HITS="" DEPS="" INSTALL="" NETWORK=""
 GIT="" STEPS=() NSTEPS=0 ENV_ARGS=()
 MEMORY="${LOKI_VPR_MEMORY:-2g}" CPUS="${LOKI_VPR_CPUS:-2}" DISK="${LOKI_VPR_DISK:-1g}"
 DOCKER="${LOKI_VPR_DOCKER:-docker}"
@@ -46,6 +46,7 @@ while [ $# -gt 0 ]; do
         --hits) HITS=1; shift ;;
         --deps) [ $# -ge 2 ] || die "$1 needs a value"; DEPS="$2"; shift 2 ;;
         --install) INSTALL=1; shift ;;
+        --network) [ $# -ge 2 ] || die "$1 needs a value"; NETWORK="$2"; [[ "$NETWORK" =~ ^loki-vpr-net-[0-9a-f]{16}$ ]] || die "--network must be a network verify-pr made"; shift 2 ;;
         --git) GIT=1; shift ;;
         --setup-step) [ $# -ge 2 ] || die "$1 needs a value"; STEPS+=("$2"); NSTEPS=$((NSTEPS + 1)); shift 2 ;;
         --env) [ $# -ge 2 ] || die "$1 needs a value"
@@ -79,6 +80,7 @@ grep -Eq '^[0-9]{1,2}(\.[0-9]{1,2})?$' <<< "$CPUS" && [ "$CPUS" != 0 ] || die "L
 [ -z "$INSTALL" ] || MEMORY="${LOKI_VPR_MEMORY:-4g}"
 if [ -n "$INSTALL" ]; then [ -n "$DEPS" ] || die "--install needs --deps"; [ -z "$REPORT$HITS" ] || die "--install takes no --report or --hits"; fi
 if [ -n "$INSTALL" ] && { [ -n "$GIT" ] || [ "$NSTEPS" -gt 0 ] || [ "${#ENV_ARGS[@]}" -gt 0 ]; }; then die "--install takes no --git, --setup-step or --env"; fi
+if [ -n "$INSTALL" ] && [ -n "$NETWORK" ]; then die "--install takes no --network"; fi
 if [ -n "$DEPS" ]; then mkdir -p "$DEPS" || die "cannot create --deps"; fi
 
 mkdir -p "$OUT" || die "cannot create --out"
@@ -227,7 +229,7 @@ fi
 if [ -n "$INSTALL" ]; then
     MODE_ARGS=(--tmpfs "/tmp:rw,nosuid,size=512m,uid=65534,gid=65534,mode=0700" -v "$DEPS_REAL:/deps" -e HOME=/tmp)
 else
-    MODE_ARGS=(--network none --tmpfs "/work:rw,exec,nosuid,size=$DISK,uid=65534,gid=65534,mode=0700"
+    MODE_ARGS=(--network "${NETWORK:-none}" --tmpfs "/work:rw,exec,nosuid,size=$DISK,uid=65534,gid=65534,mode=0700"
         --tmpfs "/tmp:rw,noexec,nosuid,size=512m,uid=65534,gid=65534,mode=0700" --workdir /work -e HOME=/work)
 fi
 ARGV=(run --rm -i --name "$NAME" --pull never --read-only
