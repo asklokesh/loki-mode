@@ -164,7 +164,7 @@ export function judgeModel(env: NodeJS.ProcessEnv = process.env, floor?: string)
   return resolveLabelModel(FAMILIES[r]!);
 }
 export interface JudgeCtx { runDir: string; repoDir: string; stage?: string; emit?(type: string, stage: string | null, data: Record<string, unknown>): void }
-export interface JudgeAsk<T> { question: string; evidence: string[]; schema: (v: unknown) => T | null; tier?: string; model?: string /* the model policy's own pick for this question, in place of judgeModel's */; key: string; maxTokens?: number; timeoutMs?: number; eventData?: (v: T) => Record<string, unknown> }
+export interface JudgeAsk<T> { question: string; evidence: string[]; schema: (v: unknown) => T | null; tier?: string; model?: string /* the model policy's own pick for this question, in place of judgeModel's */; key: string; maxTokens?: number; timeoutMs?: number; eventData?: (v: T) => Record<string, unknown>; from?: string /* an earlier run's folder whose answer to this question stands, because the thing it is about did not change: nothing is asked, and with no such answer it is null */ }
 export interface JudgeRecord { key: string; model: string; outcome: string; usd: number | null; tokens: number | null; used: "model" | "rule"; ask?: string; answer?: unknown } // ask: sha256 of the model, the prompt and the tree (null tree: absent); answer: the parsed JSON a model answer was checked from
 /** The tree a judge question is asked over: HEAD and every working-tree change against it (anti_loop.ts treeFingerprint), or null (no git tree, or unreadable). */
 function judgeTree(repoDir: string): string | null {
@@ -204,13 +204,14 @@ export async function judge<T>(ctx: JudgeCtx, ask: JudgeAsk<T>, env: NodeJS.Proc
     const file = join(ctx.runDir, JUDGE_FILE), slot = (r: JudgeRecord): void => { try { mkdirSync(ctx.runDir, { recursive: true }); appendFileSync(file, `${JSON.stringify(r)}\n`, "utf8"); } catch { /* best effort */ } };
     const prompt = [`Question (${ask.key}):\n${ask.question}`, ...ask.evidence.map((e, i) => `Evidence ${i + 1}:\n${e}`)].join("\n\n");
     const tree = judgeTree(ctx.repoDir), askHash = tree ? createHash("sha256").update(`${model}\0${ask.key}\0${prompt}\0${tree}`).digest("hex") : undefined;
-    const hit = askHash ? prior.findLast((x) => x.ask === askHash && x.used === "model" && x.answer !== undefined) : undefined;
+    const hit = ask.from !== undefined ? readJudgments(ask.from).findLast((x) => x.key === ask.key && x.used === "model" && x.answer !== undefined) : askHash ? prior.findLast((x) => x.ask === askHash && x.used === "model" && x.answer !== undefined) : undefined;
     const reused = hit ? ask.schema(hit.answer) : null;
     if (reused !== null) { // REUSE: no call, no "started" slot (a user's LOKI_JUDGE_MAX counts calls), a measured $0 (the first call's line already holds its dollars)
-      slot({ key: ask.key, model, outcome: "reused", usd: 0, tokens: 0, used: "model", ask: askHash });
+      slot({ key: ask.key, model, outcome: "reused", usd: 0, tokens: 0, used: "model", ask: askHash, ...(ask.from !== undefined ? { answer: hit!.answer } : {}) });
       try { ctx.emit?.("judge", ctx.stage ?? null, { key: ask.key, tier: model, tokens: 0, usd: 0, outcome: "reused", used: "model", ...(ask.eventData ? ask.eventData(reused) : {}) }); } catch { /* display only */ }
       return reused;
     }
+    if (ask.from !== undefined) return null;
     if (prior.filter((x) => x.outcome === "started").length >= judgeMax(env)) return null; // the per-run limit on judge calls the user set, never a cost stop: the rule decides
     slot({ key: ask.key, model, outcome: "started", usd: null, tokens: null, used: "rule" }); // the slot is taken before the call: a crash mid-call never buys another
     const lokiDir = join(ctx.repoDir, ".loki"), phase = `judge-${ask.key}`;
