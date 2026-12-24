@@ -166,7 +166,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | outcomes | autonomy/loki | HIDE | code only | The local ledger is replaced by report scorecard |  |
 | worktree | autonomy/loki | REMOVED |  | Legacy parallel mode | It drove the removed legacy loop; use: loki start "<goal>" |
 | wt | autonomy/loki | REMOVED |  | Alias of worktree |  |
-| checkpoint | autonomy/loki | REMOVED |  | Legacy engine | Use: loki undo <run-id> --plan |
+| checkpoint | autonomy/loki | REMOVED |  | Legacy engine | Use: loki rollback list, then loki rollback to <id>. To undo a run: loki undo <run-id> --plan |
 | cp | autonomy/loki | REMOVED |  | Alias of checkpoint |  |
 | analyze | autonomy/loki | REMOVED |  | Legacy analyze flow | Use: loki start "<goal>" |
 | demo | autonomy/loki | FOLD | code only | Legacy engine demo | loki start outside a repo |

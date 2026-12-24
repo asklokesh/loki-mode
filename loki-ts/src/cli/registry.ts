@@ -517,7 +517,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("steer", "FOLD", "bash", "Nudge a running build", "Session control", { migrate: "loki chat --attach" }),
   cmd("outcomes", "HIDE", "bash", "The Control Plane accuracy ledger (LOKI_OUTCOMES_SOURCE=control) and its owner corrections; canary {plan,record,evaluate,receipt,verify}", "The local ledger is replaced by report scorecard"),
   cmd("worktree", "REMOVED", "bash", "Worktree management", "Legacy parallel mode", { aliases: ["wt"], migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
-  cmd("checkpoint", "REMOVED", "bash", "Legacy checkpoints", "Legacy engine", { aliases: ["cp"], migrate: "Use: loki undo <run-id> --plan" }),
+  cmd("checkpoint", "REMOVED", "bash", "Legacy checkpoints", "Legacy engine", { aliases: ["cp"], migrate: "Use: loki rollback list, then loki rollback to <id>. To undo a run: loki undo <run-id> --plan" }),
   cmd("analyze", "REMOVED", "bash", "Codebase analysis", "Legacy analyze flow", { migrate: "Use: loki start \"<goal>\"" }),
   cmd("demo", "FOLD", "bash", "Build the sample todo app", "Legacy engine demo", { migrate: "loki start outside a repo" }),
 

@@ -677,8 +677,8 @@ _loki_removed_suffix() {
         failover) printf '%s' 'It configured the removed legacy loop; use: loki start "<goal>"' ;;
         migrate) printf '%s' 'Use: loki modernize <repo> --to "<target>"' ;;
         docs) printf '%s' 'Use: loki wiki generate, or loki start "write the docs for <path>"' ;;
-        checkpoint) printf '%s' 'Use: loki undo <run-id> --plan' ;;
-        cp) printf '%s' 'Use: loki undo <run-id> --plan' ;;
+        checkpoint) printf '%s' 'Use: loki rollback list, then loki rollback to <id>. To undo a run: loki undo <run-id> --plan' ;;
+        cp) printf '%s' 'Use: loki rollback list, then loki rollback to <id>. To undo a run: loki undo <run-id> --plan' ;;
         notify) printf '%s' 'Notices of a run need no command; loki doctor --parts names the channels, loki control notify test sends a test notice' ;;
         *) return 1 ;;
     esac

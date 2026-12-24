@@ -768,7 +768,7 @@ were removed; use `loki modernize <repo> --to "<target>"`.
 
 ## Checkpoint Commands
 
-`loki checkpoint` and `loki cp` were removed. To go back to an earlier state of a run, use `loki undo <run-id> --plan`.
+`loki checkpoint` and `loki cp` were removed. To go back to a saved checkpoint, use `loki rollback list`, then `loki rollback to <id>`. To undo a run, use `loki undo <run-id> --plan`.
 
 ---
 

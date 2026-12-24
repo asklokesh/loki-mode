@@ -229,8 +229,8 @@ gone() { # gone "<words>" "<what to use>": through the launcher, then the bash C
 }
 gone migrate 'Use: loki modernize <repo> --to "<target>"'
 gone docs 'Use: loki wiki generate, or loki start "write the docs for <path>"'
-gone checkpoint 'Use: loki undo <run-id> --plan'
-gone cp 'Use: loki undo <run-id> --plan'
+gone checkpoint 'Use: loki rollback list, then loki rollback to <id>. To undo a run: loki undo <run-id> --plan'
+gone cp 'Use: loki rollback list, then loki rollback to <id>. To undo a run: loki undo <run-id> --plan'
 gone "modernize migrate" 'Use: loki modernize <repo> --to "<target>"'
 dmr edit bash "$ROOT/autonomy/loki" edit "remove $DTOK"; dm_ok edit "loki edit"
 dmr classify bash -c '. "$1/autonomy/quickstart.sh"; _qs_classify_invoke "a page with $2"' _ "$ROOT" "$DTOK"; dm_ok classify "the quickstart question"
