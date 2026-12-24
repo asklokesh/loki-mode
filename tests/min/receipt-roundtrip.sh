@@ -35,6 +35,7 @@
 #   V7e verificationStamp: read `there` before `alreadyOk`; S2a fails.
 #   V7f seal.ts: write observed entries into notProven (shown red by the V2 W2 cell in run-safety.sh, which reads seal.ts).
 #
+#   The proof: rows of fixtures/receipt-card.ts hold publishProof (receipt_surface.ts): one comment by gh's own login, only on the head the proof is of, off unless LOKI_PROOF_ON_PR=1.
 #   F849a receipt_surface.ts buildProofFolder: copy the screens without checkScreens; the altered-picture leg copies a changed file.
 #   F849b receipt_surface.ts plainFile: drop the link check; the linked-recording leg copies a file from outside the run.
 #   F849c receipt_surface.ts renderProofPage: drop noLocalPaths; the secret and home-folder leg prints them in the page.

@@ -860,12 +860,16 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const d = mkRepo("g9");
     const commit = (file: string, text: string): string => { writeFileSync(join(d, file), text); g(d, "add", file); g(d, "commit", "-qm", file); return g(d, "rev-parse", "HEAD"); };
     const a = commit("a.txt", "one\n"), b = commit("b.txt", "two\n"), fix = commit("a.txt", "uno\n");
+    const at = (s: string) => new Date(Number(g(d, "log", "-1", "--format=%at", s)) * 1000).toISOString(), pc = (...s: string[]) => s.map((x) => ({ a: at(x), m: g(d, "log", "-1", "--format=%s", x) }));
     g(d, "update-ref", "refs/remotes/origin/main", fix);
-    const hit = await gradeRead({ pr: { merge: a } }, d), clean = await gradeRead({ pr: { merge: b } }, d), none = await gradeRead({ pr: { merge: a } });
+    const hit = await gradeRead({ pr: { merge: a }, prCommits: pc(a) }, d), clean = await gradeRead({ pr: { merge: b }, prCommits: pc(b) }, d), none = await gradeRead({ pr: { merge: a } });
     eq([hit?.later_fix, clean?.later_fix, none?.later_fix], [{ sha: fix }, false, null], "later fix");
     // plant: laterFixOf says no from a checkout that is behind the host
-    const behind = await gradeRead({ pr: { merge: b, merged_at: new Date().toISOString() }, commits: [{ s: "e".repeat(40), m: "later" }] }, d);
+    const behind = await gradeRead({ pr: { merge: b, merged_at: new Date().toISOString() }, commits: [{ s: "e".repeat(40), m: "later" }], prCommits: pc(b) }, d);
     eq(behind?.later_fix, null, "a checkout behind the host is not a no");
+    // G10. plant: landedOf returns the merge commit alone
+    const rebased = await gradeRead({ pr: { merge: b }, prCommits: pc(a, b) }, d), unread = await gradeRead({ pr: { merge: b } }, d);
+    eq([rebased?.later_fix, unread?.later_fix], [{ sha: fix }, null], "a repair of a line an earlier rebased commit added is seen; unread commits are not a no");
   });
   // ---- the pull request after it opens: refreshPr and followPr (util/pr_lessons.ts) read what became of it into the work record; baseMoved (util/base_guard.ts) ----
   const wk = await import(join(ROOT, "loki-ts/src/util/work_record.ts")), pl = await import(join(ROOT, "loki-ts/src/util/pr_lessons.ts")), bg = await import(join(ROOT, "loki-ts/src/util/base_guard.ts"));

@@ -436,6 +436,10 @@ the same assertion and passes each time here, the package suites pass, and so do
 `label_v2` of the result file and on the last lines. It is a report: the verdict, the exit code and the "Loki verify" check stay
 those of version 1 until version 2 has passed its own measurement (`docs/PROOF-PASSPORT.md`).
 
+The steps the base commit's CI file lists before its tests run in the sandbox first, without network or secrets
+(`scripts/verify-pr-sandbox.sh --git`, `--setup-step`, `--env`; `OUT/setup.txt`). Service containers are not started. With
+`--label-version 2`, a base test must also hold with the test files in another order.
+
 ## Commands
 
 | Command | What it does |

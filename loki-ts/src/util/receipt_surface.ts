@@ -424,7 +424,7 @@ export async function publishProof(o: { repoDir: string; prUrl: string; headSha:
     const own = listed.split("\n").map((l) => l.split(" ")).filter(([id, login]) => /^\d+$/.test(id ?? "") && login === me).map(([id]) => id!);
     // the signed record holds the run's cost, so a repository that keeps the receipt comment off keeps the record off this one too
     const body = proofBody(o, env, (await import("./receipt_record.ts")).receiptCommentOn(o.repoDir, o.headSha));
-    const file = join(dirname(o.folder.dir), "proof-comment.json");
+    const file = join(o.runId ? dirname(o.folder.dir) : o.folder.dir, "proof-comment.json");
     writeFileSync(file, JSON.stringify({ body }), "utf8");
     let miss: string | null = null;
     const write = (method: string, path: string, ...rest: string[]): void => {

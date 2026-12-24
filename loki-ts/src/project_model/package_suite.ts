@@ -10,7 +10,7 @@ import { changedForLines, jsWorkspace, suiteEmptyOnBase, type WorkspaceMember } 
 import { classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, firstError, fullSuiteCmd, goRunner, exitCodedId, isExitCodedScript, NO_TESTS_REASON, plainTestEnv, stripAnsi } from "../util/check_result.ts";
 import { run, shellWord } from "../util/shell.ts";
 import { maskValues } from "../ship/secrets.ts";
-import type { ProfileCommand } from "../runner/repo_profile.ts"; // type-only: no import cycle
+import type { Given, ProfileCommand } from "../runner/repo_profile.ts"; // type-only: no import cycle
 import { STACK_TOOLS, repoScopeAll, repoTestCommand, toolOk } from "../util/stack_tools.ts";
 import { changeLines, errorsById, failedCount, failIds, lineNamesChange, unhandledBlock } from "../engine10/failures.ts";
 import type { RunnerName } from "../engine10/types.ts";
@@ -224,6 +224,14 @@ export function suiteCmdsOpt(repoDir: string, testmap: unknown): { suiteCmds?: s
 }
 /** FC-FULLSUITE-ANSI-IDS: the plain child env (FC-69) for a full-suite run, with the caller's PATH override when present. Test values go under the plain env, so a value never replaces one of its names. */
 export function suiteEnv(path?: string, values?: Record<string, string>): Record<string, string> { return { ...(values ?? {}), ...plainTestEnv(), ...(path ? { PATH: path } : {}) }; }
+
+/** The run's test values for every run of a package suite: head, its rerun, base, the merge and the last check read the same, so none of them differs for want of a
+ *  value. Undefined with no values, and in a repository with no package suites: its one suite gets none on any side. */
+export function suiteGiven(repoDir: string, values: Record<string, string>): Given | undefined {
+  const names = Object.keys(values).sort();
+  if (!names.length || !packageSuiteSpecs(loadProjectApi(repoDir), repoDir)) return undefined;
+  return { names: names.join(","), values, mask: (s) => maskValues(s, values) };
+}
 
 /** FC-SEAL-NA-AS-UNPROVEN: a note that is informational, not a gap, travels in the same Set with this prefix; consumers split it with naNote/naText. */
 export const NA_PREFIX = "n/a: ";

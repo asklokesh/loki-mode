@@ -28,6 +28,7 @@
 #             none when not relevant, failed or LOKI_OUTCOMES=off; O9 a rewritten branch reads unknown, a full page of base commits with no
 #             revert reads not read, hidden Unicode stripped from file names; O10 an unreadable pull request stops the reading there, the ones before it
 #             kept and the ones after it not tried; O11 per label, pull requests counted not runs (merged, closed, open, reverted, unread apart)
+#   grades    G10 (receipt_record.ts landedOf): a repair of a line that an earlier commit of a rebase merge added is seen, and commits that were not read are never a no
 #   compare   CM1-CM4 (#773/#772, metrics/compare_arms.ts over run copies written through EventLog): CM1 too few runs said plainly with the minimum
 #             and why (an older run's knowledge.pack with kept facts counts as with); CM2 finish rate, median cost with unpriced apart, median time,
 #             mean fix rounds, without = off + nothing to read, unknown and no-copy counted apart; CM3 LOKI_COMPARE_ID pairs; CM4 the outcomes arm

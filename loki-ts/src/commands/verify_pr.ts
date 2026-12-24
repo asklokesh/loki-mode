@@ -32,6 +32,7 @@ import { holeProof } from "../supply/hole_proof.ts";
 import { depFilesAt, isDepFile, type LockText } from "../supply/lock_read.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
+import { proofOnPrOn, publishProof } from "../util/receipt_surface.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
 import { attestedWorkflow, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest, type OpenOnPr, trustedKeysFrom } from "../util/receipt_record.ts"; import { pubFor } from "../util/receipt_signer.ts";
 
@@ -2198,6 +2199,10 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     writeFileSync(join(outDir, "loki-receipt-status.json"), `${JSON.stringify(status)}\n`);
     out(`Loki verify: ${run.conclusion} (${run.output.title})\n`);
     if (post) { if (run.head_sha) postCheckRun(res.pr, run, env, err); else err("loki verify-pr: warning: the result names no head commit, so no check was posted\n"); }
+    if (post && run.head_sha && proofOnPrOn(env)) {
+      const p = await publishProof({ repoDir: process.cwd(), prUrl: `https://${res.pr.host ?? GITHUB}/${res.pr.repo}/pull/${res.pr.number}`, headSha: run.head_sha, folder: { dir: outDir, files: ["loki-verify-summary.md"], pictures: 0, left: [] }, runId: "", env });
+      if (p.warning) err(`loki verify-pr: warning: ${p.warning}\n`);
+    }
     if (short) return (err(`loki verify-pr: VERIFIED is required and the result is ${res.verdict}${res.verdict === "VERIFIED" && res.limit !== undefined ? `, but ${res.limit}` : ""}\n`), 1);
     return 0;
   }

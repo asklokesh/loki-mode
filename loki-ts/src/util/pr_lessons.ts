@@ -1230,7 +1230,7 @@ export const CHECK_ATTEMPTS = 2;
 export const checkKey = (name: string): string => `check:${createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
 /** The issue a Loki pull request names in its own link line (stages/pr.ts issueLink: "Closes owner/repo#N" or "Refs owner/repo#N"), when it is in `repo`. */
 export function linkedIssue(repo: string, prBody: string): number | null {
-  const all = [...prBody.matchAll(/^(?:Closes|Refs) ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)\s*$/gm)], m = all[all.length - 1];
+  const all = [...prBody.matchAll(/^(?:Closes|Refs) ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)(?: \(part \d+ of \d+\))?\s*$/gm)], m = all[all.length - 1];
   return m && m[1]!.toLowerCase() === repo.toLowerCase() ? Number(m[2]) : null;
 }
 export const MAX_RESPOND = 5;
