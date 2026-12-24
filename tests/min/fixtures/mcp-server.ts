@@ -279,7 +279,9 @@ if [ "$2" = "--seal-existing" ]; then
   mkdir -p .loki/runs/e10-seal-1
   printf '{"run_id":"e10-seal-1"}' > .loki/engine.json
   head=$(git rev-parse HEAD)
-  printf '{"verdict":"VERIFIED","head_sha":"%s","not_proven":["the tests"]}' "$head" > .loki/runs/e10-seal-1/receipt.json
+  word=VERIFIED
+  case "$1" in *failing*) word=FAILED ;; esac
+  printf '{"verdict":"%s","head_sha":"%s","not_proven":["the tests"]}' "$word" "$head" > .loki/runs/e10-seal-1/receipt.json
   exit 0
 fi
 mkdir -p .loki/runs/e10-new-1
@@ -334,10 +336,12 @@ sleep 1
     writeFileSync(join(d, "a.txt"), "2\n");
     writeFileSync(join(d, "new.txt"), "n\n".repeat(1500000)); // a diff and a run output over 1 MB each: neither may stop the seal
     const seal = await sealDiff(d, "change a");
-    ok(seal.run_id === "e10-seal-1" && seal.verdict === "VERIFIED" && seal.verdict_is_verified === true && seal.not_proven[0] === "the tests" && existsSync(seal.receipt_path), `seal: ${JSON.stringify(seal)}`);
+    ok(seal.run_id === "e10-seal-1" && seal.sealed_as === "VERIFIED" && seal.verdict !== "VERIFIED" && seal.verdict_is_verified === false && typeof seal.why === "string" && seal.not_proven[0] === "the tests" && existsSync(seal.receipt_path), `seal: ${JSON.stringify(seal)}`);
     ok(seal.sealed_ref === "refs/loki/seal/e10-seal-1" && git(d, "rev-parse", "--verify", "-q", seal.sealed_ref).status === 0, "the sealed ref is not in the user repo");
     ok(readFileSync(join(d, "a.txt"), "utf8") === "2\n" && git(d, "status", "--porcelain").stdout.includes("a.txt"), "the user's tree was touched");
     ok((await sealDiff(d, "-bad")).error?.includes("invalid intent"), "an intent starting with - was accepted");
+    const red = await sealDiff(d, "a failing change");
+    ok(red.verdict === "FAILED" && red.sealed_as === "FAILED" && red.why === null, `failed seal: ${JSON.stringify(red)}`);
   }
   finally {
     process.chdir(here);
@@ -394,11 +398,11 @@ await leg("control plane tools: only GETs on allowlisted paths, ids and artifact
     }
     if (q.url?.startsWith("/v1/runs/s1/r1")) {
       r.setHeader("content-type", "application/json");
-      r.end(JSON.stringify({ source_id: "s1", run_id: "r1", verdict: "VERIFIED", cost_usd: 0.25, repo_path: "/secret/path", note: `see http://127.0.0.1:${(hub.address() as any).port}/x with Bearer abc123tok` }));
+      r.end(JSON.stringify({ source_id: "s1", run_id: "r1", verdict: "VERIFIED", effective_verdict: "NOT_PROVEN", lowered: { sentence: "This run was sealed VERIFIED and reads NOT PROVEN under today's rule.", why: "a reviewer finding is still open", todo: "Run loki start on this task again" }, cost_usd: 0.25, repo_path: "/secret/path", note: `see http://127.0.0.1:${(hub.address() as any).port}/x with Bearer abc123tok` }));
       return;
     }
     if (q.url?.startsWith("/v1/runs/s1/r2")) {
-      r.end(JSON.stringify({ source_id: "s1", run_id: "r2", verdict: "FAILED", cost_usd: 0.75 }));
+      r.end(JSON.stringify({ source_id: "s1", run_id: "r2", verdict: "FAILED", effective_verdict: "FAILED", cost_usd: 0.75 }));
       return;
     }
     if (q.url?.startsWith("/v1/repos")) {
@@ -429,7 +433,7 @@ await leg("control plane tools: only GETs on allowlisted paths, ids and artifact
     const art = await cp.runArtifact(mk(), "s1", "r1", "receipt.json");
     ok(art.name === "receipt.json" && art.content.includes("VERIFIED"), `artifact: ${JSON.stringify(art)}`);
     const cmp = await cp.runsCompare(mk(), "s1", "r1", "s1", "r2");
-    ok(cmp.cost_delta_usd === 0.5 && cmp.runs.length === 2 && cmp.runs[1].verdict === "FAILED", `compare: ${JSON.stringify(cmp)}`);
+    ok(cmp.cost_delta_usd === 0.5 && cmp.runs.length === 2 && !("verdict" in cmp.runs[0]) && cmp.runs[0].effective_verdict === "NOT_PROVEN" && cmp.runs[0].lowered.sentence === "This run was sealed VERIFIED and reads NOT PROVEN under today's rule." && cmp.runs[1].effective_verdict === "FAILED", `compare: ${JSON.stringify(cmp)}`);
     const rl = await cp.reposList(mk());
     ok(JSON.stringify(rl.repos) === '["a/b","c/d"]' && rl.paths === undefined, `repos: ${JSON.stringify(rl)}`);
     ok((await cp.cpStats(mk(), "2026-01-01")).total === 3, "stats");

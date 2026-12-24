@@ -25,7 +25,8 @@ import { BOLD, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
 import { main as verifyRunMain, verifyReceipt } from "../engine10/verify_cmd.ts";
 import { fold, onlyUnmetered, readEvents, runCostUsd } from "../engine10/events.ts";
 import { currentLabel, type EventEnvelope } from "../engine10/types.ts";
-import { outcomeOf, runIdGuard } from "../features/receipt_dsse.ts";
+import { isEnvelope, outcomeOf, runIdGuard } from "../features/receipt_dsse.ts";
+import { readVerdict } from "../util/label_gate.ts";
 import { buildAuditBundle, buildPassport, buildReceiptBundle, commitsInRange, receiptsInRange } from "../util/receipt_bundle.ts";
 import { runSecureScan } from "../util/secure_scan.ts";
 import { buildProofFolder, cardFacts } from "../util/receipt_surface.ts";
@@ -113,6 +114,22 @@ function receiptOr(id: string | undefined, usageCode: number, missingCode: numbe
   return missingCode;
 }
 
+/** A receipt as it reads today beside the word it was sealed with: the one receipt reader of the command line. `line` is set only when it was sealed
+ *  VERIFIED and reads lower. `why` can quote a reviewer, from a file anyone may write: it is kept to one plain line of 300 characters. */
+export function sealedRead(j: Record<string, unknown>): { verdict: string; sealed_as: string | null; why: string | null; line: string | null; is_verified: boolean } {
+  try {
+    const p = (isEnvelope(j) ? (JSON.parse(Buffer.from(j.payload, "base64").toString()) as { predicate: Record<string, unknown> }).predicate : j) as Record<string, unknown>;
+    const verdict = outcomeOf(j);
+    const sealed_as = typeof p["verdict"] === "string" ? p["verdict"] : null;
+    const raw = readVerdict(p).why;
+    const why = raw === null ? null : raw.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, " ").trim().slice(0, 300);
+    const lower = sealed_as === "VERIFIED" && verdict !== "VERIFIED" && verdict !== "UNREADABLE";
+    return { verdict, sealed_as, why, is_verified: verdict === "VERIFIED", line: lower ? `Sealed VERIFIED, reads NOT PROVEN under today's rule${why ? `: ${why}` : "."}` : null };
+  } catch {
+    return { verdict: "UNREADABLE", sealed_as: null, why: null, line: null, is_verified: false };
+  }
+}
+
 /** A run folder with an event log and no receipt. RUNNING while `loki status` would call it running, else UNCHECKED: a run still at work has not lost its receipt. */
 function bareRow(dir: string, id: string): ReceiptRow {
   let events: EventEnvelope[] = [];
@@ -120,11 +137,11 @@ function bareRow(dir: string, id: string): ReceiptRow {
   const going = runOwnerAlive(join(dir, id)) || (events.length > 0 && summarize(id, events, dir, Date.now()).outcome === "running");
   const f = fold(events), end = events.findLastIndex((e) => e.type === "run.completed"), resumed = events.findLastIndex((e) => e.type === "run.resumed");
   const done = end > resumed && !f.run.tampered ? events[end]!.data["cost_usd"] : null; // the order the Hub reads a run's cost in (control-plane server/runs.ts)
-  return { id, verdict: going ? "RUNNING" : "UNCHECKED", sealed: null, cost_usd: typeof done === "number" && Number.isFinite(done) && done >= 0 && !(done === 0 && onlyUnmetered(events)) ? done : runCostUsd(events, f.run.tampered, lokiDir()) };
+  return { id, verdict: going ? "RUNNING" : "UNCHECKED", sealed: null, sealed_higher: null, cost_usd: typeof done === "number" && Number.isFinite(done) && done >= 0 && !(done === 0 && onlyUnmetered(events)) ? done : runCostUsd(events, f.run.tampered, lokiDir()) };
 }
 
 /** This project's Loki 10 runs (.loki/runs/<run id>), newest first: the sealed receipt of each, or a row that says it has none. */
-type ReceiptRow = { id: string; verdict: string | null; sealed: string | null; cost_usd: number | null };
+type ReceiptRow = { id: string; verdict: string | null; sealed: string | null; sealed_higher: string | null; cost_usd: number | null };
 function receiptRows(): ReceiptRow[] {
   const dir = join(lokiDir(), "runs");
   let names: string[] = [];
@@ -145,9 +162,10 @@ function receiptRows(): ReceiptRow[] {
       continue;
     }
     const read = readRecord(rp), d = read ?? {}; // a receipt that cannot be read is listed as UNCHECKED
+    const today = read === null ? null : sealedRead(d);
     let sealed: string | null = null;
     try { sealed = statSync(rp).mtime.toISOString(); } catch { /* none */ }
-    rows.push({ at: sealed ?? "", row: { id, verdict: read === null ? "UNCHECKED" : typeof d["verdict"] === "string" ? currentLabel(outcomeOf(d)) : null, sealed, cost_usd: receiptUsd(d["cost"]) } });
+    rows.push({ at: sealed ?? "", row: { id, verdict: today === null ? "UNCHECKED" : typeof d["verdict"] === "string" ? currentLabel(today.verdict) : null, sealed, sealed_higher: today?.line ?? null, cost_usd: receiptUsd(d["cost"]) } });
   }
   return rows.sort((x, y) => (x.at === y.at ? (x.row.id < y.row.id ? 1 : -1) : x.at < y.at ? 1 : -1)).map((r) => r.row);
 }
@@ -160,7 +178,10 @@ function listProofs(asJson = false): number {
     return 0;
   }
   process.stdout.write(`${pad("RUN_ID", 34)}  ${pad("SEALED", 20)}  ${pad("VERDICT", 18)}  COST_USD\n`);
-  for (const r of rows) process.stdout.write(`${pad(r.id, 34)}  ${pad(r.sealed?.slice(0, 19) ?? (r.verdict === "RUNNING" ? "not sealed yet" : "no receipt"), 20)}  ${pad(r.verdict ?? "-", 18)}  ${r.cost_usd === null ? "cost not recorded" : r.cost_usd.toFixed(4)}\n`);
+  for (const r of rows) {
+    process.stdout.write(`${pad(r.id, 34)}  ${pad(r.sealed?.slice(0, 19) ?? (r.verdict === "RUNNING" ? "not sealed yet" : "no receipt"), 20)}  ${pad(r.verdict ?? "-", 18)}  ${r.cost_usd === null ? "cost not recorded" : r.cost_usd.toFixed(4)}\n`);
+    if (r.sealed_higher) process.stdout.write(`    ${r.sealed_higher}\n`);
+  }
   return 0;
 }
 
@@ -249,6 +270,9 @@ async function mdProof(id: string | undefined): Promise<number> {
   const usd = receiptUsd(r["cost"]);
   const out: string[] = [];
   out.push(`**Loki receipt \`${runId}\`: ${s("verdict") ? currentLabel(outcomeOf(r)) : "verdict unknown"}** (signature ${v.verdict})`, "");
+  const today = sealedRead(r);
+  // the reason is outside text: inside a code span, with no backtick of its own, it notifies no one and runs no markup
+  if (today.line) out.push(today.why ? `Sealed VERIFIED, reads NOT PROVEN under today's rule: \`${today.why.replace(/`/g, "")}\`` : today.line, "");
   if (s("base_sha") && s("head_sha")) out.push(`- Commits: \`${s("base_sha").slice(0, 12)}..${s("head_sha").slice(0, 12)}\``);
   if (checks.length) out.push(`- Checks: ${count("pass")} passed, ${count("fail")} failed, ${count("not_run")} not run`);
   if (notProven.length) out.push(`- Not proven: ${notProven.join("; ")}`);
@@ -283,10 +307,10 @@ async function cardCheck(rp: string): Promise<CardCheck> {
 }
 
 /** The card of a run. A receipt that is not whole gives its label only: none of its numbers is repeated. */
-async function runCard(rp: string, show: Partial<CardShow> = {}): Promise<{ card: ReceiptCard; check: CardCheck }> {
+async function runCard(rp: string, show: Partial<CardShow> = {}): Promise<{ card: ReceiptCard; check: CardCheck; sealed_higher: string | null }> {
   const check = await cardCheck(rp);
   const whole = check.integrity === "VERIFIED" || check.integrity === "UNSIGNED";
-  return { card: cardOf(cardFacts(dirname(rp), basename(dirname(rp)), whole ? readRecord(rp) : null), check, show), check };
+  return { card: cardOf(cardFacts(dirname(rp), basename(dirname(rp)), whole ? readRecord(rp) : null), check, show), check, sealed_higher: sealedRead(readRecord(rp) ?? {}).line };
 }
 
 const CARD_USAGE = "Usage: loki receipt card <run-id> [--out <dir>] [--no-repo] [--no-ask] [--no-cost]\n";
@@ -315,8 +339,9 @@ async function cardProof(argv: readonly string[]): Promise<number> {
     process.stderr.write(`${RED}No card:${NC} ${to} already exists and is not an empty folder; refusing to mix files in\n`);
     return 1;
   }
-  const { card, check } = await runCard(rp, show);
+  const { card, check, sealed_higher } = await runCard(rp, show);
   process.stdout.write(`${cardPlain(card)}\n`);
+  if (sealed_higher) process.stdout.write(`${sealed_higher}\n`);
   const files: [name: string, body: string | Uint8Array][] = [["card.svg", cardSvg(card, "wide")], ["card-tall.svg", cardSvg(card, "tall")], ["card.pdf", cardPdf(card, check.receipt_sha256)], ["card.md", cardText(card)]];
   mkdirSync(to, { recursive: true });
   for (const [name, body] of files) writeFileSync(join(to, name), body);
@@ -494,7 +519,9 @@ async function shareRun(id: string, receiptPath: string, skipConfirm: boolean, v
     }
     const url = res.stdout.trim();
     process.stdout.write(`${GREEN}Shared: ${url}${NC}\n`);
-    process.stdout.write(`\n${BOLD}Text to post with it${NC}:\n${cardPlain((await runCard(receiptPath)).card)}`);
+    const posted = await runCard(receiptPath);
+    process.stdout.write(`\n${BOLD}Text to post with it${NC}:\n${cardPlain(posted.card)}`);
+    if (posted.sealed_higher) process.stdout.write(`\n${posted.sealed_higher}\n`);
     return 0;
   } finally {
     try {
