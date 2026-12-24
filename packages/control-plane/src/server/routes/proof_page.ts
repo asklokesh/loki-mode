@@ -242,14 +242,14 @@ export function mount(ctx: RouteCtx): void {
     const d = at && runDetail(db, source, run);
     const proof = at && readRecord(at.runDir);
     if (!at || !d || !proof) return null;
-    const name = d.origin_repo ?? at.repoReal.split("/").pop() ?? "This app";
-    const key = createHash("sha256").update(d.origin_repo ? `repository ${d.origin_repo.toLowerCase()}` : `folder ${at.repoReal}`).digest("hex");
+    const name = d.origin_repo ?? at.repoReal?.split("/").pop() ?? "This app";
+    const key = createHash("sha256").update(d.origin_repo ? `repository ${d.origin_repo.toLowerCase()}` : at.repoReal ? `folder ${at.repoReal}` : `run ${source}/${run}`).digest("hex");
     const transcript = (rec: string): string | null => {
       const file = recordingFile(at.runDir, rec, MAX_VIDEO);
       return file ? readFileSync(file, "utf8") : null;
     };
-    const now: AppProof = { ...proof, safety: proof.safety && asAccepted(at.repoReal, proof.safety) }; // what people accepted, or took back, since the proof was made
-    const view = (videos: boolean): PublicProof => publicProof(now, { label: d.display_label ?? d.effective_verdict ?? null, label_version: d.label_version }, { app: name, folders: [at.runDir, at.repoReal, process.env.HOME ?? homedir()], videos, transcript });
+    const now: AppProof = { ...proof, safety: proof.safety && at.repoReal ? asAccepted(at.repoReal, proof.safety) : proof.safety }; // what people accepted, or took back, since the proof was made
+    const view = (videos: boolean): PublicProof => publicProof(now, { label: d.display_label ?? d.effective_verdict ?? null, label_version: d.label_version }, { app: name, folders: [at.runDir, at.repoReal, process.env.HOME ?? homedir()].filter((x): x is string => !!x), videos, transcript });
     return { proof, problem: recordProblem(at.runDir, run, proof), runDir: at.runDir, app: publicText(name), key, view };
   };
   // current: the page says what this run's proof says now; false for another run's, and once the lines ran again on the live link
