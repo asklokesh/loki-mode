@@ -3,21 +3,24 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { getFacts, getKnownSources, HttpError, syncKnowledge, type FactsAnswer, type FactState, type KnownFact, type KnownSource } from "../api";
 import { day, safeHttpsHref } from "../lib/model";
-import { setQuery, useRoute } from "../lib/router";
-import { Button, Fold, Tip } from "./Controls";
+import { href, setQuery, useRoute } from "../lib/router";
+import { Button, Fold, FoldLine, Tip, type AboutLineProps } from "./Controls";
+import { filtersOf } from "./Repos";
+import { BuiltChapters } from "./Book";
+import { CouldNotRead } from "./Holes";
+import { Learning } from "./Learning";
 import { KnowledgeFolder } from "./KnowledgeFolder";
-import { filtersOf, repoTabs } from "./Repos";
 import { firstSentence } from "./QuestionCard";
 import { Tile, Tiles } from "./Chart";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 import { DataTable, FilterBar, type Column } from "./Table";
-import { Icon } from "./Icon";
+import { StateWord, type Weight } from "./LabelWord";
 
 const KIND: Record<KnownSource["kind"], string> = { code: "Repository on this computer", code_host: "Issues and reviews", tracker: "Tickets", documents: "Documents" };
-const STATE: Record<FactState, { word: string; icon: "check" | "half" | "x"; tone: "ok" | "warn" | "f3"; means: string }> = {
-  current: { word: "Fresh", icon: "check", tone: "ok", means: "Nothing it is about has changed since." },
-  stale: { word: "Stale", icon: "half", tone: "warn", means: "What it is about has changed since. It is marked whenever it is used." },
-  retired: { word: "Retired", icon: "x", tone: "f3", means: "Its check failed, or it was taken back. It is not used any more." },
+const STATE: Record<FactState, { word: string; weight?: Weight; means: string }> = {
+  current: { word: "Fresh", means: "Nothing it is about has changed since." },
+  stale: { word: "Stale", weight: "look", means: "What it is about has changed since. It is marked whenever it is used." },
+  retired: { word: "Retired", weight: "quiet", means: "Its check failed, or it was taken back. It is not used any more." },
 };
 const s = (n: number): string => (n === 1 ? "" : "s");
 
@@ -51,15 +54,15 @@ const factColumns: Column<KnownFact>[] = [
   { key: "source", label: "Source", w: 200, from: 1280, cell: (f) => f.source },
   { key: "date", label: "Changed", w: 120, cell: (f) => day(f.date) || <Tip text="Not dated"><span className="lk-f3">-</span></Tip> },
   { key: "commit", label: "Commit", w: 96, from: 1400, cell: (f) => (f.commit ? <span className="lk-mono">{f.commit.slice(0, 7)}</span> : <Tip text="No commit"><span className="lk-f3">-</span></Tip>) },
-  { key: "state", label: "State", w: 112, cell: (f) => <Tip text={STATE[f.state].means}><span className="lk-mark"><Icon id={STATE[f.state].icon} tone={STATE[f.state].tone} /><span>{STATE[f.state].word}</span></span></Tip> },
+  { key: "state", label: "State", w: 112, cell: (f) => <Tip text={STATE[f.state].means}><StateWord word={STATE[f.state].word} weight={STATE[f.state].weight} /></Tip> },
 ];
 
 export interface KnowledgeViewProps {
   sources: readonly KnownSource[] | null; facts: FactsAnswer | null; /** status 409: who may read a source was checked too long ago */ err: { status: number; message: string } | null; loading: boolean;
-  busy: string | null; msg: { t: string; bad: boolean } | null; onSync: (id: string | null) => void; onRetry: () => void; onMore: () => void; filtered: boolean; bar?: ReactNode; /** drawn inside a repository page: no tabs of the all-repository lists */ embedded?: boolean;
+  busy: string | null; msg: { t: string; bad: boolean } | null; onSync: (id: string | null) => void; onRetry: () => void; onMore: () => void; filtered: boolean; bar?: ReactNode;
 }
 /** The page, pure in its props. */
-export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync, onRetry, onMore, filtered, bar = null, embedded = false }: KnowledgeViewProps) {
+export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync, onRetry, onMore, filtered, bar = null }: KnowledgeViewProps) {
   const [fold, setFold] = useState(false);
   const said = msg ? <Note tone={msg.bad ? "bad" : "ok"}>{msg.t}</Note> : null;
   let body: ReactNode;
@@ -75,24 +78,51 @@ export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync,
       {facts.measured ? <p className="lk-f3 lk-xs">Measured <Time at={facts.measured.at} /> on cases Loki plants to catch itself. They say nothing about the facts below.</p> : null}
       {said}
       <Fold label="Where it comes from" open={fold} onToggle={() => setFold((o) => !o)} count={sources.length} />
-      {fold ? <><DataTable label="Sources" flush columns={sourceColumns(onSync, busy)} rows={[...sources]} rowId={(x) => x.id} summary={(x) => ({ icon: "book", title: x.name, facts: `${KIND[x.kind] ?? x.kind} · ${x.items.current} fresh · ${x.items.stale} stale` })} />
+      {fold ? <><DataTable label="Sources" flush columns={sourceColumns(onSync, busy)} rows={[...sources]} rowId={(x) => x.id} summary={(x) => ({ title: x.name, facts: `${KIND[x.kind] ?? x.kind} · ${x.items.current} fresh · ${x.items.stale} stale` })} />
         <div><Button small busy={busy === "all"} disabled={busy !== null} onClick={() => onSync(null)}>Read all again</Button></div></> : null}
       </div>
       {bar}
       <div className="lk-scroll lk-pad" tabIndex={0} aria-label="What is known">
         <DataTable label="What is known" flush columns={factColumns} rows={facts.facts} rowId={(f) => f.id} wrap onNeedMore={facts.next_cursor && !loading ? onMore : undefined}
           empty={<Empty icon="book" title={filtered ? "No fact matches" : "Nothing was learned yet"} action={filtered ? <Button href="#knowledge">Clear the filters</Button> : <Button busy={busy !== null} onClick={() => onSync(null)}>Read the sources again</Button>}>{filtered ? "Clear a filter to see more." : "Nothing was learned from these sources yet."}</Empty>}
-          summary={(f) => ({ icon: STATE[f.state].icon, tone: STATE[f.state].tone, title: firstSentence(f.title, 160), facts: `${STATE[f.state].word} · ${f.source}` })} />
+          summary={(f) => ({ title: firstSentence(f.title, 160), facts: f.source, right: <StateWord word={STATE[f.state].word} weight={STATE[f.state].weight} /> })} />
         {facts.next_cursor ? <p className="lk-f3 lk-xs">{loading ? "Loading more" : `Showing ${facts.facts.length} of ${facts.total}. Scroll for more.`}</p> : <p className="lk-f3 lk-xs">{facts.total} fact{s(facts.total)}. Fresh: nothing it is about has changed. Stale: it has. Retired: its check failed, so it is not used.</p>}
       </div>
       {err ? <ErrorNote title="Could not refresh" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} /> : null}
     </>
   );
-  return <>{embedded ? null : repoTabs("knowledge")}{body}</>;
+  return <>{body}</>;
 }
 
 const errOf = (e: unknown): { status: number; message: string } => ({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message });
-/** repo: one repository (its page draws this under its Knowledge tab); the sources and facts shown are the ones named for it. */
+/** The sources named for one repository. */
+const mineOf = (repo: string, sources: readonly KnownSource[]): KnownSource[] => {
+  const short = repo.split("/").pop()?.toLowerCase() ?? "";
+  return sources.filter((x) => x.name.toLowerCase() === repo.toLowerCase() || x.name.toLowerCase().endsWith(`/${short}`) || x.name.toLowerCase().includes(`:${repo.toLowerCase()}`));
+};
+
+export function KnowledgeLine(p: AboutLineProps) {
+  const [n, setN] = useState<number | null>(null), [broken, setBroken] = useState(false), [again, setAgain] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setBroken(false);
+    getKnownSources().then((a) => { if (live) setN(mineOf(p.repo, a.sources).length); }, () => { if (live) setBroken(true); });
+    return () => { live = false; };
+  }, [p.repo, p.open, again]);
+  const quiet = n === 0 ? <>Connect its folder to read this. <a href={href.settings("connections")}>Open Connections</a></> : n === null && broken ? <CouldNotRead onRetry={() => setAgain((k) => k + 1)} /> : null;
+  return (
+    <FoldLine label="What Loki knows" state={n ? `${n} source${n === 1 ? "" : "s"} read` : null} quiet={quiet} open={p.open} onToggle={p.onToggle}>
+      {p.open ? <>
+        {p.repo.includes("/") && !p.folder ? <Learning key={p.repo} repo={p.repo} /> : null}
+        <KnowledgeFolder key={`folder ${p.repo}`} repo={p.repo} />
+        {n === 0 ? null : <Knowledge repo={p.repo} />}
+        <BuiltChapters repo={p.repo} />
+      </> : null}
+    </FoldLine>
+  );
+}
+
+/** repo: one repository (its About line draws this); the sources and facts shown are the ones named for it. */
 export function Knowledge({ repo }: { repo?: string } = {}) {
   const route = useRoute();
   const [sources, setSources] = useState<KnownSource[] | null>(null);
@@ -102,10 +132,8 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
   const [again, setAgain] = useState(0);
-  const [kept, setKept] = useState<number | null>(null); // files of the repository's folder; null until read
   const turn = useRef(0);
-  const short = repo?.split("/").pop()?.toLowerCase() ?? "";
-  const mine = repo && sources ? sources.filter((x) => x.name.toLowerCase() === repo.toLowerCase() || x.name.toLowerCase().endsWith(`/${short}`) || x.name.toLowerCase().includes(`:${repo.toLowerCase()}`)) : null;
+  const mine = repo && sources ? mineOf(repo, sources) : null;
   const specs = [
     ...(repo ? [] : [{ key: "source", label: "Source", options: (sources ?? []).map((x) => ({ value: x.name, label: x.name })) }]),
     { key: "state", label: "State", options: (Object.keys(STATE) as FactState[]).map((k) => ({ value: k, label: STATE[k].word.toLowerCase() })) },
@@ -139,8 +167,7 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
     setMsg({ t: "Reading the sources again. A large repository can take some minutes.", bad: false });
     syncKnowledge(id).then(() => setMsg({ t: "Read again.", bad: false }), (e: Error) => setMsg({ t: e.message, bad: true })).finally(() => { setBusy(null); retry(); });
   };
-  const folder = repo ? <KnowledgeFolder repo={repo} onCount={setKept} /> : null;
-  if (repo && mine && mine.length === 0 && !loading) return <>{folder}{kept === 0 ? <Empty small icon="book" title="No facts have been read from its sources yet" action={<Button href="#settings/connections">Open Connections</Button>}>Connect its folder in Settings, Connections, and Loki reads its facts from there.</Empty> : null}</>;
-  return <>{folder}<KnowledgeView embedded={!!repo} sources={mine ?? sources} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
-    bar={<FilterBar filters={filtersOf(specs, route.query, setQuery)} search={{ value: values["q"] ?? "", onChange: (v) => setQuery({ q: v || null }), placeholder: "Search facts" }} />} /></>;
+  if (repo && mine && mine.length === 0 && !loading) return <Empty small icon="book" title="No facts have been read from its sources yet" action={<Button href={href.settings("connections")}>Open Connections</Button>}>Connect its folder in Settings, Connections, and Loki reads its facts from there.</Empty>;
+  return <KnowledgeView sources={mine ?? sources} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
+    bar={<FilterBar filters={filtersOf(specs, route.query, setQuery)} search={{ value: values["q"] ?? "", onChange: (v) => setQuery({ q: v || null }), placeholder: "Search facts" }} />} />;
 }

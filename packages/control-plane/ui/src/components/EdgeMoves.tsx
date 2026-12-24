@@ -23,7 +23,7 @@ export function EdgeMoves({ repo }: { repo: string }) {
       <h2>Old and new compared</h2>
       <p className="lk-f2">{a.say}</p>
       <DataTable label="Replays" rows={a.moves} rowId={(r) => r.id} wrap
-        summary={(r) => ({ icon: r.cases > 0 && r.same === r.cases ? "check" : "alert", title: `${r.same} of ${r.cases} answers the same`, facts: `${r.old_address} to ${r.new_address} · first difference: ${r.first_diff ?? "None"}`, right: <Time at={r.at} /> })}
+        summary={(r) => ({ title: `${r.same} of ${r.cases} answers the same`, facts: `${r.old_address} to ${r.new_address} · first difference: ${r.first_diff ?? "None"}`, right: <Time at={r.at} /> })}
         columns={[
         { key: "same", label: "Result", cell: (r) => `${r.same} of ${r.cases} answers the same` },
         { key: "first_diff", label: "First difference", cell: (r) => r.first_diff ?? "None" },

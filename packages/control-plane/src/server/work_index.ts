@@ -17,7 +17,8 @@ import { refoldSafely } from "./changes.ts";
 import { readResult } from "./integrity.ts";
 import { riskOf } from "./risk_reading.ts";
 import { hubVersion } from "./repos.ts";
-import { resultLines, shownOf } from "./result_lines.ts";
+import { HOLD_LABELS, plainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { resultLines, shownOf, type ResultLines } from "./result_lines.ts";
 import { runDirFor } from "./diffstat.ts";
 import { DISPLAY_TYPES, displayFor, readReceipts, rereadOf, titleOf, underReceipt } from "./runs.ts";
 import { goalOfChange } from "./routes/programs.ts";
@@ -64,6 +65,13 @@ export function toldBy(db: Db, r: Pick<IndexRow, "id" | "state" | "latestSource"
   const told = shownOf({ latest, prRun, prState: prRun ? "merged" : null, bucket: r.state === "merged" ? "delivered" : "", distrust });
   return { source_id: told.source_id, run_id: told.run_id };
 }
+/** The first thing a run left open, in its plain sentence when it is the only one: the line itself may say nothing any more once the work was merged. */
+function firstLeft(lines: ResultLines, more: boolean): string {
+  const i = lines.left_items[0];
+  if (!i) return lines.left === "nothing" ? "" : lines.left;
+  const p = more ? null : plainHold(i.raw, { verdict: null, heldByKinds: [] });
+  return p && HOLD_LABELS.some((h) => h.plain === p.plain) ? p.plain : i.what;
+}
 const NOTHING_KNOWN = "the run's folder cannot be read any more and the store holds nothing about how it ended";
 /** What the store still says about how a run ended, for a run whose record names nothing: its label, end time and last step; a part not known is left out. */
 function storeSay(db: Db, at: { source_id: string; run_id: string }, label: string): string {
@@ -81,7 +89,7 @@ export function proofMissing(db: Db, r: Pick<IndexRow, "proofLabel" | "proofProv
   const lines = resultLines(db, at.source_id, at.run_id);
   if (!lines) return storeSay(db, at, r.proofLabel);
   const more = lines.left_count > 1 ? ` (and ${lines.left_count - 1} more)` : "";
-  const named = lines.label === "TAMPERED" ? "the record was changed after it was sealed" : more ? lines.left_items[0]?.what ?? "" : lines.left === "nothing" ? "" : lines.left;
+  const named = lines.label === "TAMPERED" ? "the record was changed after it was sealed" : firstLeft(lines, !!more);
   const said = named.slice(0, MISSING_MAX).replace(/[.\s]+$/, "");
   return said ? `${said}${lines.label === "TAMPERED" ? "" : more}` : storeSay(db, at, r.proofLabel);
 }

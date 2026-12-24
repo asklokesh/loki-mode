@@ -9,23 +9,23 @@ import { ago, safeHttpsHref } from "../lib/model";
 import { href } from "../lib/router";
 import { Button, CopyButton, Switch } from "./Controls";
 import { usePhone } from "./Table";
-import type { IconId, Tone } from "./Icon";
-import { Empty, ErrorNote, FactList, Loading, Note, NotAllowed, Tag } from "./Status";
+import { StateWord, type Weight } from "./LabelWord";
+import { Empty, ErrorNote, FactList, Loading, Note, NotAllowed } from "./Status";
 
 export const LOOK_AFTER_NOT_ALLOWED = "Your sign-in may not read this part of the Hub. Ask the person who runs it.";
 export const LOOK_AFTER_EMPTY = "No problem has come in for this app yet. When one does, it is listed here.";
 const MARK: Record<LookAfterAnswer["mark"], string> = { "stand-in": "Loki has taken alerts only from a test sender so far, not a real one.", real: "Loki has taken alerts from a real sender.", "not run": "Loki has not taken an alert from any sender yet." };
-const CHIP: Record<ProblemView["state"], [string, IconId, Tone | undefined]> = { watching: ["Watching", "dash", undefined], fix_proposed: ["Fix proposed", "needs", "warn"], live: ["Fix live", "needs", "warn"], stopped: ["Stopped", "check", "ok"], still_happening: ["Still happening", "alert", "bad"], cannot_tell: ["Cannot tell", "needs", "warn"] };
+const STATE: Record<ProblemView["state"], [string, Weight]> = { watching: ["Watching", undefined], fix_proposed: ["Fix proposed", "look"], live: ["Fix live", "look"], stopped: ["Stopped", undefined], still_happening: ["Still happening", "look"], cannot_tell: ["Cannot tell", "look"] };
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
 const clean = (s: string): string => { const t = s.replace(CONTROL, " ").replace(/\s+/g, " ").trim(); return t.length > 200 ? `${t.slice(0, 200)}...` : t; };
 const num = (n: number | null): string => (n === null ? "not read" : String(n));
 
 function Problem({ p }: { p: ProblemView }) {
-  const [word, icon, tone] = CHIP[p.state], pr = safeHttpsHref(p.work?.pr_url ?? null);
+  const [word, weight] = STATE[p.state], pr = safeHttpsHref(p.work?.pr_url ?? null);
   return (
     <div role="listitem" className="lk-sect">
-      <div className="lk-line"><Tag icon={icon} tone={tone}>{word}</Tag><span className="lk-cut">"{clean(p.title)}", came {p.times} time{p.times === 1 ? "" : "s"}.</span></div>
+      <div className="lk-line"><StateWord word={word} weight={weight} /><span className="lk-cut">"{clean(p.title)}", came {p.times} time{p.times === 1 ? "" : "s"}.</span></div>
       <p className="lk-f2 lk-sm">{clean(p.say)}</p>
       <div className="lk-line">
         {p.work?.source_id && p.work.run_id ? <Button small href={href.run(p.work.source_id, p.work.run_id)}>Open the work</Button> : null}

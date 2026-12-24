@@ -11,6 +11,7 @@ import { Icon } from "./Icon";
 import { Said } from "./Shell";
 import { DataTable, type Column } from "./Table";
 import { Empty, ErrorNote, Loading, Money, NotAllowed, Note } from "./Status";
+import { Mark, type MarkState } from "./Mark";
 
 /** What a person allows, said before the Allow button. */
 export const ALLOW_MEANS = "If you allow a kind, Loki answers yes on such a change by itself and your branch rule merges it; the first revert, rollback or incident ends this permission.";
@@ -58,7 +59,7 @@ function KindRow({ k, log, act, busy, onAct }: { k: AloneKind; log: AloneLine[];
   );
 }
 
-const list = (title: string, items: string[]): ReactNode => (items.length ? <><p className="lk-f2 lk-sm">{title}</p><ul className="lk-left">{items.map((x, i) => <li key={i} className="lk-sm"><Icon id="dash" tone="f3" /><span>{x}</span><span /></li>)}</ul></> : null);
+const list = (title: string, items: string[]): ReactNode => (items.length ? <><p className="lk-f2 lk-sm">{title}</p><ul className="lk-left">{items.map((x, i) => <li key={i} className="lk-sm"><Icon id="dash" /><span>{x}</span><span /></li>)}</ul></> : null);
 /** What the fields of the switch ask for; an empty field asks for nothing, and a limit that is not a number above zero is left out (the view says so and holds the switch). */
 export function onAsk(limit: string, until: string, targets: string): DeliveryOnAsk {
   const t = targets.split(",").map((x) => x.trim()).filter(Boolean), n = Number(limit);
@@ -68,6 +69,9 @@ const over = (c: DeliveryChangeView): boolean => c.state === "stayed" || c.state
 type Repair = NonNullable<DeliveryView["taken_back"][number]["repair"]>;
 /** A change with a repair started waits on no one. */
 const waitsOnPerson = (c: DeliveryChangeView, repair?: Repair): boolean => !!c.waits || c.state === "waiting_for_yes" || c.state === "waiting_for_merge" || (c.state === "taken_back" && !repair?.say.startsWith("Loki started a repair for this change"));
+
+/** The seal of a change: it holds no count of its lines, so the ring stays dotted. A change that was stopped or taken back is never drawn as merged. */
+const markOf = (c: DeliveryChangeView, repair?: Repair): MarkState => (waitsOnPerson(c, repair) ? "waiting" : c.state === "stayed" ? "merged" : c.state === "stopped" || c.state === "taken_back" ? "closed" : "running");
 
 /** The press for a change that was taken back, also by a person: such a change has no card in Needs you. */
 function RepairPress({ busy, onRepair }: { busy: boolean; onRepair: () => void }) {
@@ -80,13 +84,13 @@ function ChangeLines({ rows, reverts, repairs, can, busy, onRepair }: { rows: re
   return <ul className="lk-left">{rows.map((c) => {
     const pr = safeHttpsHref(c.pr_url), back = safeHttpsHref(reverts.get(c.change) ?? undefined), repair = repairs.get(c.change);
     return (
-      <li key={c.change}><Icon id={waitsOnPerson(c, repair) ? "half" : over(c) ? "check" : "running"} tone={waitsOnPerson(c, repair) ? "warn" : over(c) ? "ok" : "ac"} />
+      <li key={c.change}><Mark state={markOf(c, repair)} />
         <span>{c.run_id ? <a className="lk-link" href={href.work(c.run_id)}>{c.title}</a> : c.title}{pr ? <> <a className="lk-link lk-sm" href={pr} target="_blank" rel="noopener noreferrer" aria-label={`Pull request of ${c.title}`}>Pull request</a></> : null}<br /><span className="lk-f2 lk-sm">{c.say}{back ? <> <a className="lk-link" href={back} target="_blank" rel="noopener noreferrer">The pull request that reverts it</a></> : null}</span>{repair ? <><br /><span className="lk-f2 lk-sm">{repair.say}{repair.work ? <> <a className="lk-link" href={href.work(repair.work)}>Open the repair</a></> : null}</span></> : null}{onRepair && can.has(c.change) ? <RepairPress busy={busy} onRepair={() => onRepair(c.change)} /> : null}</span><span /></li>
     );
   })}</ul>;
 }
 
-/** Delivery of one repository (its Delivery tab), pure in its props: what it is doing now, what it spent and the switch come first while it is on; what the press will mean comes first while it is
+/** Delivery of one repository (the Live line of its About), pure in its props: what it is doing now, what it spent and the switch come first while it is on; what the press will mean comes first while it is
  *  off. The switch is drawn only when `can` offers the press, and the sentences are the server's. */
 export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff, onRepair }: { data: DeliveryView | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onOn: (ask: DeliveryOnAsk) => void; onOff: () => void; onRepair?: (change: string) => void }) {
   const [limit, setLimit] = useState(""), [badLimit, setBadLimit] = useState(false), [until, setUntil] = useState(""), [targets, setTargets] = useState("");
@@ -115,7 +119,7 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff,
   const now = data.changes.filter((c) => !over(c)), past = data.changes.filter(over);
   const work = (
     <>
-      {data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.say}{data.can.length ? <>{" "}<a className="lk-link" href={`#needs?open=${encodeURIComponent(`delivery:${data.repo.replace(/^github\.com\//, "")}:${b.target}:${b.commit}`)}`}>Say yes or look first</a></> : null}</Note>)}
+      {data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.say}{data.can.length ? <>{" "}<a className="lk-link" href={`#home?open=${encodeURIComponent(`delivery:${data.repo.replace(/^github\.com\//, "")}:${b.target}:${b.commit}`)}`}>Say yes or look first</a></> : null}</Note>)}
       {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines rows={now} reverts={reverts} repairs={repairs} can={can} busy={busy} onRepair={onRepair} /></> : on ? <Empty small title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
       {past.length ? <details><summary className="lk-tap">Finished ({past.length})</summary><ChangeLines rows={past} reverts={reverts} repairs={repairs} can={can} busy={busy} onRepair={onRepair} /></details> : null}
     </>
@@ -274,5 +278,5 @@ export function Learning({ repo }: { repo: string }) {
   }, [repo, again]);
   // useAct shows the server's sentence, calls pulse() and, on success, reads again
   const { busy, said, act } = useAct(retry);
-  return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can also take a change to live by itself. <a className="lk-link" href={href.repo(repo, "delivery")}>Open Delivery</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => (await CALL[a](repo, id)).say); }} onApprove={(id, shown) => { if (!busy) void act(async () => (await approveReviewNote(repo, id, shown)).say); }} onDrop={(id, shown) => { if (!busy) void act(async () => (await dropReviewNote(repo, id, shown)).say); }} onCase={(id, shown) => { if (!busy) void act(async () => (await confirmReviewCase(repo, id, shown)).say); }} onBringBack={(id) => { if (!busy) void act(async () => (await bringBackReviewNote(repo, id)).say); }} />;
+  return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can also take a change to live by itself. <a className="lk-link" href={href.repo(repo, "live")}>Open Live</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => (await CALL[a](repo, id)).say); }} onApprove={(id, shown) => { if (!busy) void act(async () => (await approveReviewNote(repo, id, shown)).say); }} onDrop={(id, shown) => { if (!busy) void act(async () => (await dropReviewNote(repo, id, shown)).say); }} onCase={(id, shown) => { if (!busy) void act(async () => (await confirmReviewCase(repo, id, shown)).say); }} onBringBack={(id) => { if (!busy) void act(async () => (await bringBackReviewNote(repo, id)).say); }} />;
 }

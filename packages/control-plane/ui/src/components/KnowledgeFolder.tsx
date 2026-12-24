@@ -1,4 +1,4 @@
-// The Knowledge tab of a repository (Knowledge.tsx) mounts this section above its facts.
+// "What Loki knows" on a repository (KnowledgeLine in Knowledge.tsx) mounts this section above the facts.
 // The files of a repository's folder (.loki-knowledge/). Their text is somebody else's words: it is drawn as text, never as markup or a link.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { correctFolderFile, deleteFolderFile, getFolder, getFolderFile, HttpError, type FolderFile } from "../api";

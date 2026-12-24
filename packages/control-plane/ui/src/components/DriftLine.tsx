@@ -48,7 +48,7 @@ export function DriftLine({ check, canCheck }: { check: MontricsPage["check"]; c
       <Said said={said} />
       {problem ? <Note tone="bad">{problem}</Note> : null}
       {list ? <DataTable label={`${diffWord(list.length)} found`} flush columns={cols} rows={list} rowId={(d) => d.what}
-        summary={(d) => ({ icon: "needs", title: d.what, facts: `${d.a.where}: ${d.a.value} · ${d.b.where}: ${d.b.value} · ${mendText(d)}` })} /> : null}
+        summary={(d) => ({ title: d.what, facts: `${d.a.where}: ${d.a.value} · ${d.b.where}: ${d.b.value} · ${mendText(d)}` })} /> : null}
     </section>
   );
 }

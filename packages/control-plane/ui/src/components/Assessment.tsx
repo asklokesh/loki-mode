@@ -1,8 +1,8 @@
 // What modernizing a repository would have to deal with, read from its code. New file: no component shows this reading.
-// Assessment {repo}   self-reading: GET /v1/assess. Make and Forget show only when the server says so.
+// Assessment {repo}   step 1 of the Move tab; self-reading: GET /v1/assess. Read and Forget show only when the server says so.
 import { useCallback, useEffect, useState } from "react";
-import { type AssessAnswer, forgetAssessment, getAssessment, makeAssessment } from "../lib/assess";
-import { Button } from "./Controls";
+import { type AssessAnswer, forgetAssessment, getAssessment, leadOf, makeAssessment, movableParts } from "../lib/assess";
+import { Button, MenuButton } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 import { DataTable } from "./Table";
 
@@ -24,17 +24,21 @@ export function Assessment({ repo }: { repo: string }) {
   if (err && !a) return <ErrorNote what="The assessment could not be read." action={<Button onClick={() => run(getAssessment)}>Try again</Button>} details={err} />;
   if (!a) return <Loading what="Reading the assessment" />;
   const s = a.assessment;
-  const make = a.can.make ? <Button kind="main" busy={busy} onClick={() => run(makeAssessment)}>{s ? "Make again" : "Assess"}</Button> : null;
+  const make = a.can.make ? <Button kind="main" busy={busy} onClick={() => run(makeAssessment)}>{s ? "Read it again" : "Assess"}</Button> : null;
   if (!s) return <>{err ? <Note tone="bad">{err}</Note> : null}<Empty small title="Assessment" action={make}>{a.say}</Empty></>;
+  const first = movableParts(s)[0];
   return (
     <section>
-      <h2>Assessment</h2>
-      <p className="lk-f2">{a.say} <Time at={s.at} /></p>
+      <p>{leadOf(s)}</p>
+      {first ? <p>To start, open New work and ask Loki to move {first}.</p> : null}
       {err ? <Note tone="bad">{err}</Note> : null}
       <div className="lk-acts">
         {make}
-        {a.can.forget ? <Button busy={busy} onClick={() => run(forgetAssessment)}>Forget</Button> : null}
+        {a.can.forget ? <MenuButton label="More" items={[{ label: "Forget this assessment", harm: true, disabled: busy, onSelect: () => run(forgetAssessment) }]} /> : null}
       </div>
+      <details>
+      <summary className="lk-tap">How this was counted</summary>
+      <p className="lk-f2">{a.say} <Time at={s.at} />. Commit <span className="lk-mono">{s.commit.slice(0, 7)}</span></p>
       <h3>Languages</h3>
       <DataTable label="Languages" rows={s.languages} rowId={(r) => r.name} columns={[
         { key: "name", label: "Language", cell: (r) => r.name },
@@ -58,6 +62,7 @@ export function Assessment({ repo }: { repo: string }) {
       <ol className="lk-long">{s.order.map((o) => <li key={o.part}>{o.part}: {o.why}</li>)}</ol>
       <h3>Not read</h3>
       {s.not_read.length === 0 ? <p>Nothing was left unread.</p> : <ul className="lk-long">{s.not_read.map((x) => <li key={x}>{x}</li>)}</ul>}
+      </details>
     </section>
   );
 }

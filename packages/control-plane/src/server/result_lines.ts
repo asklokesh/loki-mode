@@ -3,19 +3,20 @@
 // Nothing here words a result: runResultOf builds it from what the run stored, fourLines and LABELS say it, and the Hub shows those words as they are.
 import { and, eq } from "drizzle-orm";
 import { PR_NOT_OPENED, publishableNote } from "../../../../loki-ts/src/engine10/output.ts";
-import { fourLines, HOLD_LABELS, labelOf, leftLines, NO_RERUN_NEXT, plainHold, runResultOf, WORDS_PR_NEXT } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { fourLines, HOLD_LABELS, labelOf, leftLines, NOT_PROVEN_YET, NO_RERUN_NEXT, plainHold, runResultOf, WORDS_PR_NEXT } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { Db } from "../db/migrate.ts";
 import { prState, runs } from "../db/schema.ts";
 import { readResult } from "./integrity.ts";
 import { diffStatFor, readRunJson, runDirFor } from "./diffstat.ts";
 import { wordsFolder } from "./repos.ts";
-import { deliveryIn, loadEvents, loweredFacts } from "./runs.ts";
+import { deliveryIn, loadEvents, loweredFacts, runDetail } from "./runs.ts";
+import { runChecks } from "./routes/work.ts";
 
 export type Who = "you" | "loki" | "nobody";
 export interface ResultLines {
   label: string;
   /** whether this Hub checked the signature of the run's record */ sig: "checked" | "not_checked";
-  done: string; left: string; /** the engine's own line when left was put in plain words, else null */ left_raw: string | null; who: Who; next: string;
+  done: string; /** "nothing", or "" when the sentence in done says it already or nobody has to look at it any more */ left: string; /** the engine's own line when left was put in plain words, else null */ left_raw: string | null; who: Who; next: string;
   command: string | null;
   left_items: { id: string; what: string; question: string | null; raw: string }[];
   left_count: number;
@@ -102,8 +103,9 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
     // one thing left that the hold table knows is said in the table's plain sentence; the engine's own line stays in left_raw
     const only = r.left.length === 1 && HOLD_LABELS.some((h) => h.kinds.includes(r.left[0]!.kind)) ? r.left[0]! : null;
     const engineLeft = four.get("Left") ?? "", plainLeft = only ? plainHold(only.raw, { verdict: r.label, heldByKinds: [] }).plain : null;
+    const said = oneSentence(four.get("Done") ?? "", plainLeft ?? engineLeft, r.left.length === 1 && r.left[0]!.kind === "stopped", () => toCheck(db, source, run));
     lines = {
-      label: labelOf(r.label).words, sig: checked ? "checked" : "not_checked", done: four.get("Done") ?? "", left: plainLeft ?? engineLeft, left_raw: plainLeft ? engineLeft : null, who: r.who, next: r.next.say, command,
+      label: labelOf(r.label).words, sig: checked ? "checked" : "not_checked", ...said, left_raw: plainLeft ? engineLeft : null, who: r.who, next: r.next.say, command,
       left_items: leftLines(r.left).slice(0, 5).map(({ n: _n, ...line }) => line), left_count: r.left.length,
       can_rerun: !tampered && ((r.who === "loki" && r.next.say !== NO_RERUN_NEXT) || goesOn), ended: r.ended,
       ...nums,
@@ -119,11 +121,29 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
   return shown(lines);
 }
 
+/** How many things there are to check, as the page of the run counts them: what holds the label and, on a failed run, the lines no rule could class. 0 when it lists none. */
+function toCheck(db: Db, source: string, run: string): number {
+  const c = runChecks(db, source, run, false), d = runDetail(db, source, run);
+  if (!c || !d) return 0;
+  const unclassed = d.effective_verdict === "NOT_PROVEN" ? 0 : d.not_proven_plain.filter((h) => h.holds === "unknown" && !h.raw.startsWith(PR_NOT_OPENED)).length;
+  return c.items.length + (c.items_cut ?? 0) + unclassed;
+}
+/** Done and left of a run whose label is not a pass, or that was stopped, as one sentence: what was reached, and what keeps it from more. Every other run keeps the engine's two lines. */
+function oneSentence(done: string, left: string, stopped: boolean, count: () => number): Pick<ResultLines, "done" | "left"> {
+  const reached = done.replace(NOT_PROVEN_YET, ""), held = reached !== done;
+  if (stopped) return { done: held ? `${reached}, but ${left}` : `${left}, and nothing was proven by then`, left: "" };
+  if (!held || left === "" || left === "nothing") return { done, left };
+  const many = /^(\d+) things$/.exec(left), n = many ? count() || Number(many[1]) : 0;
+  return { done: `${done}: ${many ? `${n} thing${n === 1 ? "" : "s"} to check` : left.replace(/^(?!Loki\b)[A-Z](?![A-Z])/, (c) => c.toLowerCase())}`, left: "" };
+}
+/** The sentence of work nobody has anything to do about any more: what was reached, and nothing else. */
+const reachedOnly = (done: string): string => done.replace(/, (?:but|so) Loki cannot call it proven yet(?:: .*)?$/s, "");
+
 /** The lines are the run's own, written before a person merged or closed its pull request: after that nobody has anything to do. A record that does not hold and a question stay as they are. */
 function afterPr(lines: ResultLines, verdict: string, state: string | null): ResultLines {
   if ((state !== "merged" && state !== "closed") || /^(TAMPERED|UNVERIFIED|SPEC_CONFLICT)/.test(verdict)) return lines;
   const next = state === "merged" ? "Nothing to do: the pull request was merged" : "Nothing to do: the pull request was closed without a merge";
-  return { ...lines, who: "nobody", next, command: null, can_rerun: state === "closed" && lines.can_rerun, nothing: true };
+  return { ...lines, done: reachedOnly(lines.done), left: lines.left === "nothing" ? "nothing" : "", who: "nobody", next, command: null, can_rerun: state === "closed" && lines.can_rerun, nothing: true };
 }
 
 const STOPPED_RUN = /^(STOPPED|CANCELLED)/;
@@ -176,8 +196,8 @@ export function storyOf(db: Db, a: { shown: { source: string; run: string }; lat
   const passed = looked && loadEvents(db, l.source, l.run).some((e) => (e.data["stop"] as { tested?: unknown } | null | undefined)?.tested === true);
   const after = looked ? `Checked again${when}: nothing needed to change${passed ? ", and its tests pass" : ""}` : `A later run ${stopped ? "was stopped" : failed ? "failed" : "ended"}${when}${then?.changed === false ? " and changed nothing" : ""}`;
   // what the merged attempt left stands as it was written; a later look that proves less is said, never counted
-  const left = [own.left === "nothing" ? "" : own.left, looked && !passed && !/^(VERIFIED|TESTED|ALREADY)/.test(then!.label.toUpperCase()) ? "A later check did not confirm it" : "", then?.changed ? "The change of the later run is not in the merged pull request" : ""].map((s) => s.trim().replace(/\.$/, "")).filter(Boolean);
-  return { ...own, done: `${own.done.replace(/\.$/, "")}. ${after}`, left: left.length ? `${left.join(". ")}${left.length > 1 ? "." : ""}` : "nothing", delivery };
+  const more = [looked && !passed && !/^(VERIFIED|TESTED|ALREADY)/.test(then!.label.toUpperCase()) ? "A later check did not confirm it" : "", then?.changed ? "The change of the later run is not in the merged pull request" : ""].filter(Boolean);
+  return { ...own, done: [own.done.replace(/\.$/, ""), after, ...more].join(". "), delivery };
 }
 
 /** Why this Hub does not start this run again, or null when it may: it was started from words, it has ended, its pull request is not merged or closed, and this machine

@@ -83,6 +83,8 @@ const RECORD = "before_after/seen.json";
 const KEPT = /^kept\/(receipt\.json|events\.jsonl|app-proof\.json)$/;
 const NONE_MADE = "No pictures were made for this run.";
 const NOT_SENT = "The runner that made this run has not sent its pictures yet.";
+/** A runner sends its pictures right after the run: once this has passed, none are on their way. */
+const SENDING_MS = 10 * 60_000;
 const NOT_THIS_RUN = "This receipt is not the one this run was sealed with, so it is not kept.";
 const KEPT_DIFFERS = "This Hub already keeps this file of the run with other content, so the new one is not kept.";
 const LOG_DIFFERS = "The log kept for this run does not hold this receipt's seal, so the receipt is not kept.";
@@ -106,7 +108,7 @@ const seenStore = (ctx: RouteCtx): string => join(seenHome(ctx.requestsDir), "se
 interface Shot { file: string; sha: string }
 interface Side { status: number | null; body: string }
 export interface Seen {
-  say: string;
+  /** "" when there is nothing to see and nothing on its way */ say: string;
   pictures: { route: string; before: string | null; after: string | null }[];
   answers: { request: string; before: Side | null; after: Side | null; changed: boolean }[];
   left: string[];
@@ -119,7 +121,8 @@ export function seenOf(ctx: RouteCtx, source: string, run: string): { seen: Seen
   const left: string[] = [];
   // A source id is chosen by whoever sends events, so for everyone but the owner the run must name the repository of the folder.
   const a = currentActor();
-  const named = ctx.db.select({ r: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.r?.toLowerCase() ?? null;
+  const row = ctx.db.select({ r: runs.originRepo, ended: runs.endedAt, runner: runs.runnerId }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+  const named = row?.r?.toLowerCase() ?? null, coming = !row?.ended || (!!row.runner && Date.now() - Date.parse(row.ended) < SENDING_MS);
   const sentDir = join(seenStore(ctx), source, run);
   let sentReal = sentDir;
   try { sentReal = realpathSync(sentDir); } catch { /* nothing was sent */ }
@@ -141,7 +144,7 @@ export function seenOf(ctx: RouteCtx, source: string, run: string): { seen: Seen
     }
   }
   // a runner sends its receipt after the pictures, so a kept receipt with no record means there were none
-  if (!record) return { seen: { say: runDir || existsSync(join(sentDir, "receipt.json")) ? NONE_MADE : NOT_SENT, pictures: [], answers: [], left, from: null }, shots };
+  if (!record) return { seen: { say: runDir || existsSync(join(sentDir, "receipt.json")) ? NONE_MADE : coming ? NOT_SENT : "", pictures: [], answers: [], left, from: null }, shots };
 
   const take = (side: unknown, route: string): string | null => {
     const s = obj(side);

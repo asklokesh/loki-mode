@@ -1,46 +1,38 @@
-/* Loki Slate tokens: the one place a colour, size, space, corner or shadow is written. Parts and pages use these names only.
+/* Loki tokens: the one place a colour, size, space, corner or shadow is written. Parts and pages use these names only.
    Dark and density only reassign the same names. The dark block also applies under prefers-color-scheme when no theme is set. */
+@import "./seal.css";
 :root{
-  --bg:#FFFFFF; --bg-sub:#F6F7F9; --bg-raised:#FFFFFF; --bg-hover:#EDEFF2; --bg-selected:#EBECF8;
-  --line:#DCDFE4; --line-strong:#868C96;
-  --fg:#14161A; --fg-2:#454B55; --fg-3:#626975;
-  --ac:#3D3A9C; --ac-hover:#2E2B7E; --on-ac:#FFFFFF;
-  --ok:#17714A; --ok-bg:#E4F3EA; --warn:#8A5200; --warn-bg:#FAEFD8; --bad:#B4261E; --bad-bg:#FBE8E6;
-  --font:system-ui,-apple-system,"Segoe UI Variable Text","Segoe UI",Roboto,"Noto Sans","Liberation Sans",Arial,sans-serif;
-  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  --bg:#F4F3F1; --bg-sub:#ECEAE6; --bg-raised:#FBFAF9; --bg-hover:#E6E4DF; --bg-selected:#E9E2FB;
+  --line:#D9D7D1; --line-strong:#77746D; --fg:#0E0E0E; --fg-2:#3B3A37; --fg-3:#5F5D58; --ac:#6D3AE8; --ac-hover:#5A2BD0; --on-ac:#FFFFFF;
+  /* a state has no hue; only the lines of a diff keep a quiet tint */
+  --ok:var(--fg); --ok-bg:var(--bg-sub); --warn:var(--fg); --warn-bg:var(--bg-sub); --bad:var(--fg); --bad-bg:var(--bg-sub); --add-bg:#E1ECDD; --del-bg:#F4E1DC;
+  --font:Inter,"Inter fallback",system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",Arial,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
   /* sizes in rem and line heights without a unit, so text follows the size set on the device */
-  --t-xs:.75rem; --l-xs:1.3333; --t-sm:.8125rem; --l-sm:1.5385; --t-md:.875rem; --l-md:1.4286;
-  --t-lg:1rem; --l-lg:1.5; --t-xl:1.25rem; --l-xl:1.4; --t-2xl:1.5rem; --l-2xl:1.3333;
-  --w-text:400; --w-name:500; --w-head:600;
+  --t-xs:.6875rem; --l-xs:1.4545; --t-sm:.8125rem; --l-sm:1.5385; --t-md:.875rem; --l-md:1.4286;
+  --t-lg:1.0625rem; --l-lg:1.4118; --t-xl:1.5rem; --l-xl:1.2; --t-2xl:2.5rem; --l-2xl:1.05;
+  --w-text:400; --w-name:550; --w-head:700; --track-head:-.035em; --track-caps:.12em;
   --s-0:2px; --s-1:4px; --s-2:8px; --s-3:12px; --s-4:16px; --s-5:24px; --s-6:32px; --s-7:48px;
-  --r-1:4px; --r-2:6px; --r-3:8px;
-  --shadow:0 0 0 1px rgba(20,22,26,.06),0 8px 24px rgba(20,22,26,.14); --scrim:rgba(15,17,20,.44);
-  --side:224px; --side-min:56px; --top:48px; --bar:40px; --rail:320px; --panel:480px; --read:720px;
-  --row:40px; --row-2:56px; --ctl:32px; --th:32px; --icon:16px;
+  --r-1:0px; --r-2:2px; --r-3:2px; --hair:1px; --rule:2px; --mark-row:20px; --mark-page:56px;
+  --shadow:0 0 0 1px var(--fg); --scrim:rgba(14,14,14,.5);
+  --side:216px; --side-min:56px; --top:48px; --bar:40px; --rail:320px; --panel:480px; --read:720px;
+  --row:36px; --row-2:52px; --ctl:32px; --th:32px; --icon:16px;
   /* touch screens: the notch, the on screen keyboard, the target and input sizes */
   --safe-t:env(safe-area-inset-top,0px); --safe-r:env(safe-area-inset-right,0px); --safe-b:env(safe-area-inset-bottom,0px); --safe-l:env(safe-area-inset-left,0px);
   --kb:0px; --tap:44px; --t-in:var(--t-md);
-  --fast:120ms; --slow:160ms; --ease:cubic-bezier(.2,0,0,1);
+  --fast:120ms; --slow:200ms; --draw:1400ms; --turn:1500ms; --ease:cubic-bezier(.2,0,0,1);
 }
 :root[data-theme="dark"]{
-  --bg:#0F1114; --bg-sub:#15181C; --bg-raised:#1A1E23; --bg-hover:#1F242B; --bg-selected:#23254A;
-  --line:#2A2F37; --line-strong:#6E7683;
-  --fg:#E8EAED; --fg-2:#B0B6C0; --fg-3:#8E95A1;
-  --ac:#A6A9F5; --ac-hover:#BFC1F8; --on-ac:#101126;
-  --ok:#4CC38A; --ok-bg:#12301F; --warn:#E5A63D; --warn-bg:#33260C; --bad:#F2857B; --bad-bg:#3A1A17;
-  --shadow:0 0 0 1px rgba(255,255,255,.08),0 8px 24px rgba(0,0,0,.5);
-  color-scheme:dark;
+  --bg:#0E0E0E; --bg-sub:#171716; --bg-raised:#171716; --bg-hover:#201F1E; --bg-selected:#221A3D;
+  --line:#2B2A28; --line-strong:#7F7C75; --fg:#F4F3F1; --fg-2:#C4C1BA; --fg-3:#9A978F; --ac:#A78BFA; --ac-hover:#BDA6FC; --on-ac:#0E0E0E;
+  --add-bg:#17261A; --del-bg:#2F1B18; --scrim:rgba(0,0,0,.6); color-scheme:dark;
 }
 :root[data-density="compact"]{ --row:32px; --row-2:48px; --ctl:28px; --th:28px; --t-md:.8125rem; --l-md:1.5385; }
 @media (max-width:619px){ :root{ --ctl:44px; --row-2:60px; } }
 @media (pointer:coarse) and (max-width:1023px){ :root,:root[data-density]{ --ctl:44px; --row:44px; --t-in:max(1rem,16px); } }
 :root[data-theme="light"]{ color-scheme:light; }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#0F1114; --bg-sub:#15181C; --bg-raised:#1A1E23; --bg-hover:#1F242B; --bg-selected:#23254A;
-  --line:#2A2F37; --line-strong:#6E7683;
-  --fg:#E8EAED; --fg-2:#B0B6C0; --fg-3:#8E95A1;
-  --ac:#A6A9F5; --ac-hover:#BFC1F8; --on-ac:#101126;
-  --ok:#4CC38A; --ok-bg:#12301F; --warn:#E5A63D; --warn-bg:#33260C; --bad:#F2857B; --bad-bg:#3A1A17;
-  --shadow:0 0 0 1px rgba(255,255,255,.08),0 8px 24px rgba(0,0,0,.5);
-  color-scheme:dark;
+  --bg:#0E0E0E; --bg-sub:#171716; --bg-raised:#171716; --bg-hover:#201F1E; --bg-selected:#221A3D;
+  --line:#2B2A28; --line-strong:#7F7C75; --fg:#F4F3F1; --fg-2:#C4C1BA; --fg-3:#9A978F; --ac:#A78BFA; --ac-hover:#BDA6FC; --on-ac:#0E0E0E;
+  --add-bg:#17261A; --del-bg:#2F1B18; --scrim:rgba(0,0,0,.6); color-scheme:dark;
 }}
