@@ -835,6 +835,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
             if (more) continue;
             break;
           }
+          if (fx.status === "completed" && outputs.fix?.exit === "spec_conflict" && outputs.verify?.full_suite_deferred === true) await runStage("verify", true); // no candidate follows a conflict, so the full suite this one put off runs now (no model session): seal measures the conflict by it
           if (fx.status === "completed" && outputs.fix?.exit === "spec_conflict") { outputs.implement = { ...outputs.implement, exit: "spec_conflict", spec_conflict_reason: outputs.fix.spec_conflict_reason ?? null }; break; } // FC-FIX-CONFLICT-STALLED: a confirmed fix-round conflict is the implement conflict for seal, output and the supervisor
           const settle = (why: string, o: { stalled: boolean; grace?: boolean }): void => { // the round moved nothing: what was tried is not offered again until something moves
             signal = why; stalled = o.stalled; grace = o.grace === true;
