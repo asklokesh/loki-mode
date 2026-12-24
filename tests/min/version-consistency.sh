@@ -88,7 +88,7 @@ PY
 # The publishing part of release.yml ends at publishing-done, which lets the next release start: it waits for every job that publishes, no such job waits for
 # a check, and an older version never takes a moving name. Plants: drop docker from its needs; put -t latest back in the fixed tags; unpin an action.
 rp="$(python3 - <<'PY'
-import re
+import json, os, re, subprocess, textwrap
 y = open(".github/workflows/release.yml").read()
 jobs = dict(re.findall(r"\n  ([a-z][a-z0-9-]*):\n(.*?)(?=\n  [a-z][a-z0-9-]*:\n|\Z)", y.split("\njobs:", 1)[1], re.S))
 def needs(j):
@@ -110,6 +110,16 @@ want("image SBOM from the pushed digest", "image SBOM" not in docker and "digest
 want("latest only when newest", y.count("asklokesh/loki-mode:latest") == 1 and 0 < docker.find("--is-newest") < docker.find("asklokesh/loki-mode:latest"))
 want("formula only when newest", "--is-newest" in jobs.get("update-homebrew", ""))
 want("SDK published output", all("        id: new\n" in jobs.get(j, "") and "      published: " in jobs.get(j, "") for j in ("publish-ts-sdk", "publish-python-sdk")))
+want("SDK compared with the last one published", all(src in jobs.get(j, "") and "ls-remote" not in jobs.get(j, "") for j, src in (("publish-ts-sdk", "npm view loki-mode-sdk versions"), ("publish-python-sdk", "pypi.org/pypi/loki-mode-sdk/json"))))
+brew = jobs.get("update-homebrew", "")
+want("formula sha read before the question", 0 < brew.find("CURRENT_SHA=") < brew.find("--is-newest"))
+want("formula checked first", 'c="homebrew,${c}"' in jobs.get("smoke-channels", ""))
+def done_exit(**other):
+    res = {j: {"result": "success"} for j in ends}
+    res.update({j.replace("_", "-"): {"result": r} for j, r in other.items()})
+    script = textwrap.dedent(done.split("        run: |\n", 1)[-1])
+    return subprocess.run(["bash", "-e", "-c", script], env={**os.environ, "RESULTS": json.dumps(res), "GITHUB_STEP_SUMMARY": os.devnull}, capture_output=True).returncode
+want("publishing-done result", [done_exit(), done_exit(update_homebrew="skipped", publish_plugin="skipped"), done_exit(docker="skipped"), done_exit(publish_npm="skipped"), done_exit(release="failure"), done_exit(docker="cancelled")] == [0, 0, 1, 1, 1, 1])
 want("day cache", re.findall(r"^ +cache-to: .*$", y, re.M) != [] and all("ignore-error=true" in c for c in re.findall(r"^ +cache-to: .*$", y, re.M)) and all("buildcache-${{ matrix.arch }}-" in c for c in re.findall(r"^ +cache-from: .*$", y, re.M)))
 want("an action not pinned to a commit", all(re.search(r"@[0-9a-f]{40}\b", u) for u in re.findall(r"^ +(?:- )?uses: .*$", y, re.M)))
 print("; ".join(bad) or "ok")

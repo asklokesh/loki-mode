@@ -183,8 +183,8 @@ gh release view vX.Y.Z
 
 The Release workflow runs `scripts/smoke-channels.sh` itself as its last job (`smoke-channels`), after every publish job: each channel must serve the
 version and what it serves must start. A red one names the channel. Nothing waits on it.
-The next release may start when the job `publishing-done` of the run is green; the registry read, the SBOMs and the channel check finish later in the same run and turn it red when they fail.
-`loki-mode-sdk` on npm and PyPI is published only when `sdk/typescript` or `sdk/python` changed since the last release tag; its number is then the release number. The channel check leaves out an SDK that was not published.
+The next release may start when the job `publishing-done` of the run has ended (red: a channel was not published); the registry read, the SBOMs and the channel check finish later in the same run and turn it red when they fail.
+`loki-mode-sdk` on npm and PyPI is published only when `sdk/typescript` or `sdk/python` changed since the last version the registry has; its number is then the release number. The channel check of the run leaves out an SDK that was not published; by hand, name the others: `--only npm,docker,homebrew,mcp-registry`.
 
 ### Publish check
 Wait for the Release workflow publish-npm job to land (seconds after the push). `latest` and `next` are set together by that job; do not move them by hand, and never unpublish (npm deprecate is allowed).

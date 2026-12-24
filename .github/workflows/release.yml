@@ -9,11 +9,11 @@ name: Release
 #   update-homebrew              asklokesh/homebrew-tap formula (needs the release asset)
 #   publish-plugin               loki-seal plugin tarball on the release, then a marketplace install smoke at the release version (fails the release)
 #   notify-slack                 release announcement
-#   publish-ts-sdk               npm loki-mode-sdk under latest AND next, only when sdk/typescript changed since the last release tag
+#   publish-ts-sdk               npm loki-mode-sdk under latest AND next, only when sdk/typescript changed since the last one published
 #   verify-sdk-registry          converges loki-mode-sdk dist-tags once the version resolves
-#   publish-python-sdk           PyPI loki-mode-sdk, only when sdk/python changed since the last release tag
+#   publish-python-sdk           PyPI loki-mode-sdk, only when sdk/python changed since the last one published
 #   docker-build -> docker       Docker Hub asklokesh/loki-mode multi-arch, cosign keyless signature; latest only when no newer release tag exists; day layer cache
-#   publishing-done              last job of the publishing part: the next release may start when it is green
+#   publishing-done              last job of the publishing part: the next release may start when it has ended; red when a channel was not published
 #   attach-sbom                  generates the image SBOM from the pushed digest and attaches the SPDX SBOMs (npm tarball, image) to the GitHub Release; all continue-on-error
 #   publish-mcp-registry         server.json to the MCP registry (GitHub OIDC) once npm serves the version; continue-on-error
 #   smoke-channels               once every publish job has ended: each channel serves this version and what it serves starts (scripts/smoke-channels.sh);
@@ -584,6 +584,8 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           set -euo pipefail
+          # Read before the question: when another run writes the formula in between, the PUT below is refused.
+          CURRENT_SHA=$(gh api repos/asklokesh/homebrew-tap/contents/Formula/loki-mode.rb --jq '.sha')
           if line="$(bash scripts/release.sh --is-newest "$VERSION")"; then rc=0; else rc=$?; fi
           if [ "$rc" -eq 1 ]; then
             echo "formula stays: ${line}" >> "$GITHUB_STEP_SUMMARY"
@@ -596,7 +598,6 @@ jobs:
           # The description and caveats name only the agents with a "full" or "limited" conformance result file (scripts/adapter_list.py).
           python3 scripts/adapter_list.py formula "${VERSION}" "${SHA256}" > "${RUNNER_TEMP}/loki-mode.rb"
           grep -q "sha256 \"${SHA256}\"" "${RUNNER_TEMP}/loki-mode.rb" || { echo "FATAL: formula render failed"; exit 1; }
-          CURRENT_SHA=$(gh api repos/asklokesh/homebrew-tap/contents/Formula/loki-mode.rb --jq '.sha')
           CONTENT=$(base64 < "${RUNNER_TEMP}/loki-mode.rb" | tr -d '\n')
           gh api repos/asklokesh/homebrew-tap/contents/Formula/loki-mode.rb \
             -X PUT \
@@ -711,7 +712,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Is there a change in sdk/python since the last release tag
+      - name: Is there a change in sdk/python since the last one published
         id: new
         env:
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_republish == 'true' }}
@@ -719,8 +720,9 @@ jobs:
           set -uo pipefail
           VERSION="$(tr -d '\n' < VERSION)"
           published=true
+          # Against the last version the registry has, not the last release tag: a publish that failed is then made up by the next release.
           if [ "$FORCE" != "true" ]; then
-            PREV="$( { git ls-remote --tags --refs origin 'v*' | sed -n 's#.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p'; echo "$VERSION"; } | sort -V -u | awk -v v="$VERSION" '$0==v{print p}{p=$0}')" || PREV=""
+            PREV="$( { curl -fsS --max-time 30 https://pypi.org/pypi/loki-mode-sdk/json | jq -r '.releases | to_entries[] | select(.value | length > 0) | .key'; echo "$VERSION"; } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V -u | awk -v v="$VERSION" '$0==v{print p}{p=$0}')" || PREV=""
             if [ -n "$PREV" ] && git fetch --depth 1 origin tag "v${PREV}"; then
               if git diff --quiet "v${PREV}" HEAD -- sdk/python; then
                 published=false
@@ -767,7 +769,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Is there a change in sdk/typescript since the last release tag
+      - name: Is there a change in sdk/typescript since the last one published
         id: new
         env:
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_republish == 'true' }}
@@ -775,8 +777,9 @@ jobs:
           set -uo pipefail
           VERSION="$(tr -d '\n' < VERSION)"
           published=true
+          # Against the last version the registry has, not the last release tag: a publish that failed is then made up by the next release.
           if [ "$FORCE" != "true" ]; then
-            PREV="$( { git ls-remote --tags --refs origin 'v*' | sed -n 's#.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p'; echo "$VERSION"; } | sort -V -u | awk -v v="$VERSION" '$0==v{print p}{p=$0}')" || PREV=""
+            PREV="$( { npm view loki-mode-sdk versions --json --prefer-online | jq -r '.[]'; echo "$VERSION"; } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V -u | awk -v v="$VERSION" '$0==v{print p}{p=$0}')" || PREV=""
             if [ -n "$PREV" ] && git fetch --depth 1 origin tag "v${PREV}"; then
               if git diff --quiet "v${PREV}" HEAD -- sdk/typescript; then
                 published=false
@@ -1059,9 +1062,14 @@ jobs:
           bad=0
           while read -r job result; do
             echo "- ${job}: ${result}" >> "$GITHUB_STEP_SUMMARY"
-            case "$result" in failure | cancelled) bad=1 ;; esac
+            # docker and publish-npm are skipped only when the build before them failed.
+            case "$job $result" in
+              "publish-npm skipped" | "docker skipped") bad=1 ;;
+              *" success" | *" skipped") ;;
+              *) bad=1 ;;
+            esac
           done <<< "$(jq -r 'to_entries[]|"\(.key) \(.value.result)"' <<< "$RESULTS")"
-          [ "$bad" -eq 0 ] || { echo "FATAL: a publishing job failed or was cancelled"; exit 1; }
+          [ "$bad" -eq 0 ] || { echo "FATAL: a publishing job failed, was cancelled or had nothing to publish"; exit 1; }
 
   # Additive: nothing depends on this job and it never fails the run.
   attach-sbom:
@@ -1155,7 +1163,8 @@ jobs:
           [ "$TS" = "skipped" ] || c="${c},npm-sdk"
           [ "$PY" != "true" ] || c="${c},pypi"
           if bash scripts/release.sh --is-newest "$(tr -d '\n' < VERSION)"; then rc=0; else rc=$?; fi
-          [ "$rc" -eq 1 ] || c="${c},homebrew"
+          # First, right after the question: the next release may write its own formula while the other channels are checked.
+          [ "$rc" -eq 1 ] || c="homebrew,${c}"
           echo "CHANNELS=$c" >> "$GITHUB_ENV"
           echo "Channels checked: $c" >> "$GITHUB_STEP_SUMMARY"
 

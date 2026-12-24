@@ -1171,7 +1171,7 @@ ship_require_ancestor() {
 # Exit 0: no stable tag above VERSION. Exit 1: one exists, named on stdout.
 # Exit 2: bad argument or unreadable tags. Needs only git (sparse checkout).
 ship_is_newest() {
-    local ver="${1#v}" url="$SHIP_REMOTE" out newer
+    local ver="${1#v}" url="$SHIP_REMOTE" out newer try
     if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         echo "--is-newest: not a version: $1" >&2
         return 2
@@ -1179,7 +1179,13 @@ ship_is_newest() {
     if [ -n "${GITHUB_REPOSITORY:-}" ]; then
         url="https://github.com/${GITHUB_REPOSITORY}.git"
     fi
-    out="$(GIT_TERMINAL_PROMPT=0 git -C "$ROOT_DIR" ls-remote --tags --refs "$url" 2>/dev/null)" || return 2
+    for try in 1 2 3; do
+        if out="$(GIT_TERMINAL_PROMPT=0 git -C "$ROOT_DIR" ls-remote --tags --refs "$url" 2>/dev/null)"; then
+            break
+        fi
+        [ "$try" -lt 3 ] || return 2
+        sleep 2
+    done
     newer="$(printf '%s\n' "$out" | awk -v ver="$ver" '
         function above(x, y,    p, q, i) {
             split(x, p, ".")

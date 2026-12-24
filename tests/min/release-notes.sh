@@ -147,6 +147,7 @@ cat > "$NW/bin/git" <<'GIT'
 case " $* " in *" ls-remote "*) ;; *) exit 2 ;; esac
 printf '%s\n' "${@: -1}" > "$NW_URL"
 [ "$NW_TAGS" != fail ] || exit 128
+if [ "${NW_TAGS%% *}" = once ]; then NW_TAGS="${NW_TAGS#once }"; [ -e "$NW_URL.once" ] || { : > "$NW_URL.once"; exit 128; }; fi
 for t in $NW_TAGS; do printf '%040d\trefs/tags/%s\n' 0 "$t"; done
 GIT
 chmod +x "$NW/bin/git"
@@ -161,6 +162,8 @@ r="$(newest "v13.53.0 v13.54.0" "" 13.54.0)|$(newest "v14.0.0-rc1 v99 v13.53.0" 
 [ "$r" = "0 |0 " ] && ok "release newest NW2: the highest tag exits 0 with no line; a tag with a suffix or a short tag is ignored" || bad "release newest NW2: $r"
 r="$(newest fail "" 13.53.0)|$(newest v13.53.0 "")|$(newest v13.53.0 "" "")|$(newest v13.53.0 "" latest)"
 [ "$r" = "2 |2 |2 |2 " ] && ok "release newest NW3: unreadable tags, no VERSION, an empty one and a word exit 2, never 1" || bad "release newest NW3: $r"
+r="$(newest "once v13.53.0 v13.54.0" "" 13.53.0)"
+[ "$r" = "1 v13.54.0 is newer than v13.53.0" ] && ok "release newest NW5: one failed read of the tags is tried again" || bad "release newest NW5: $r"
 newest v13.53.0 a/b 13.53.0 >/dev/null; u1="$(cat "$NW/url")"; newest v13.53.0 "" 13.53.0 >/dev/null; u2="$(cat "$NW/url")"
 [ "$u1 $u2" = "https://github.com/a/b.git origin" ] && ok "release newest NW4: a workflow reads its own repository by address, a person the ship remote" || bad "release newest NW4: $u1 $u2"
 
