@@ -223,8 +223,55 @@ const { stageShareText } = await import(join(SRC, "util/cost_breakdown.ts"));
 const costEv = (min: number, extra: Record<string, unknown>) => ({ type: "cost", stage: "implement", ts: new Date(Date.UTC(2026, 0, 1, 0, min)).toISOString(), data: { usd: 1, duration_ms: 1000, ...extra } });
 // Red when cacheTtlText stops reading cold_turns.
 out.cold_hint = stageShareText([costEv(0, { cold_turns: 3, cold_tokens: 1000000, longest_wait_s: 886 })]);
-// Red when the median gap rule is dropped for events without the field.
-out.cold_median = stageShareText([costEv(0, {}), costEv(7, {})]);
+// Red when cacheTtlText stops reading the session's cache_ttl from session.started.
+out.cold_hour = stageShareText([{ type: "session.started", stage: "implement", data: { session_id: "h1", cache_ttl: "1h" } }, costEv(0, { session_id: "h1", cold_turns: 3, cold_tokens: 1000000, longest_wait_s: 886 })]);
+// Red when a gap between two sessions of a stage gives a cache line again.
+out.cold_gap = String(stageShareText([costEv(0, {}), costEv(7, {})]));
+
+// CACHE-WAIT: the cache of a session is picked from the wait it came back from, never from an inherited or stored gap.
+const { childEnv } = await import(join(SRC, "engine10/session.ts"));
+const { engine10CacheTtlEnv } = await import(join(SRC, "runner/providers.ts"));
+const ttlFor = (gap?: string) => engine10CacheTtlEnv(childEnv({ stage: "implement", tier: "development", brief: "b", iterationId: "x", limitS: 5, ...(gap ? { sessionEnv: { LOKI_E10_CACHE_GAP_MS: gap } } : {}) }, { provider: "claude" })).FORCE_PROMPT_CACHING_5M ?? "1h";
+delete process.env.LOKI_E10_CACHE_TTL;
+// Red when cacheTtlFor loses its upper bound, or childEnv drops sessionEnv.
+out.gap_wait = `${ttlFor("466000")} ${ttlFor("200000")} ${ttlFor("4574000")}`;
+// Red when childEnv stops deleting an inherited gap.
+process.env.LOKI_E10_CACHE_GAP_MS = "466000";
+out.gap_inherited = ttlFor();
+delete process.env.LOKI_E10_CACHE_GAP_MS;
+// Red when engine10CacheTtlEnv reads the gap before the setting.
+process.env.LOKI_E10_CACHE_TTL = "5m";
+out.gap_setting = ttlFor("466000");
+delete process.env.LOKI_E10_CACHE_TTL;
+// Red when a resume stops carrying its wait (goingBack in util/conflict_resume.ts), or a start that is no resume carries one.
+const waitRepo = join(T, "waitrepo");
+mkdirSync(join(waitRepo, ".loki", "metrics"), { recursive: true });
+mkdirSync(join(waitRepo, ".loki", "sessions"), { recursive: true });
+writeFileSync(join(waitRepo, ".loki", "sessions", "e10-session-w1.json"), JSON.stringify({ session_id: "s-w1" }));
+const waitRec = join(waitRepo, ".loki", "metrics", "result-cost-w1.json");
+writeFileSync(waitRec, "{}");
+const setTimes = (await import("node:fs")).utimesSync;
+setTimes(waitRec, new Date(Date.now() - 466000), new Date(Date.now() - 466000));
+const { resumeAfterEmptyDone } = await import(join(SRC, "util/conflict_resume.ts"));
+const carried = async (iterationId: string) => {
+  let gap = "none";
+  const reply = { killed: false, durationS: 1, markers: { done: true, alreadyDone: null, specConflict: null, finishLine: null } };
+  const run = async (o: any) => { gap = o.sessionEnv?.LOKI_E10_CACHE_GAP_MS ?? "none"; return reply; };
+  await resumeAfterEmptyDone({ provider: "claude", repoDir: waitRepo, sessions: { run } } as any, { stage: "implement", tier: "development", brief: "b", iterationId, limitS: 5 } as any, reply as any);
+  return gap === "none" ? gap : Math.floor(Number(gap) / 60000);
+};
+out.gap_carried = `${await carried("w1")} ${await carried("w2")}`;
+// Red when waitSince reads the first iteration's record only, or counts another conversation's record (w1-wa) as an answer of this one.
+const answeredAgo = (id: string, sid: string, s: number) => {
+  const f = join(waitRepo, ".loki", "metrics", `result-cost-${id}.json`), at = new Date(Date.now() - s * 1000);
+  writeFileSync(f, JSON.stringify({ session_id: sid }));
+  setTimes(f, at, at);
+};
+answeredAgo("w1-rn", "s-w1", 150);
+answeredAgo("w1-wa", "s-other", 5);
+out.gap_last = String(await carried("w1"));
+// Red when stageMedianGapMs is exported again.
+out.gap_reader = String("stageMedianGapMs" in (await import(join(SRC, "providers/provider_cost.ts"))));
 
 const runs = join(T, "medruns");
 [0.5, 1, 0.25].forEach((r, i) => { mkdirSync(join(runs, `r${i}`), { recursive: true }); writeFileSync(join(runs, `r${i}`, "receipt.json"), JSON.stringify({ context: { context_recall: r } })); });
@@ -652,7 +699,14 @@ eqv stream_reads 3 "L022 stream parser: 3 reads before the first edit (a repeate
 eqv cold_record "1 1100" "COLD-TURNS: only an answer after the first that wrote more than it read is counted"
 rn() { local v; v="$(get "$1")"; case "$v" in *"$2"*) ok "$3";; *) bad "$3 ($1: got '$v', want it to contain '$2')";; esac; }
 rn cold_hint "implement (3 answers paid for the whole context again, 1.0M tokens, longest wait 886 s); LOKI_E10_CACHE_TTL=1h" "COLD-TURNS: the cost line says what the waiting cost"
-rn cold_median "implement (median gap 7m); LOKI_E10_CACHE_TTL=1h" "COLD-TURNS: a stage with no cold turn keeps the median rule"
+eqv cold_hour "cache ttl: implement (3 answers paid for the whole context again though the one hour cache was on, 1.0M tokens, longest wait 886 s)" "COLD-TURNS: a session that had the one hour cache is not told to set it"
+eqv cold_gap "null" "COLD-TURNS: a gap between two sessions with no answer paid again says nothing"
+eqv gap_wait "1h 1 1" "CACHE-WAIT: a resume after 466 s runs with the one hour cache; 200 s and 4574 s keep five minutes"
+eqv gap_carried "7 none" "CACHE-WAIT: a resume carries the minutes since the last answer; a start that is no resume carries none"
+eqv gap_last "2" "CACHE-WAIT: the wait counts from the last answer of the conversation, also when an earlier resume gave it"
+eqv gap_inherited "1" "CACHE-WAIT: an inherited gap never picks the cache"
+eqv gap_setting "1" "CACHE-WAIT: a set LOKI_E10_CACHE_TTL=5m wins over the wait"
+eqv gap_reader "false" "CACHE-WAIT: the stored middle gap reader is gone"
 eqv median "0.5 3 4" "L022 median context recall over sealed runs (an unmeasured run counted as considered only)"
 
 rn rn_changeset '"@acme/core": patch' "L3 changeset: names the package of the relevant file, not the root"

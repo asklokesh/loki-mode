@@ -246,9 +246,9 @@ export function claudeTierToModel(tier: SessionTier): string {
 // TEN-COST-12: engine10 stage sessions last 10-17s, so the 1-hour cache TTL ($4/M write) buys nothing over
 // 5 minutes ($2.50/M). Claude Code honors FORCE_PROMPT_CACHING_5M=1. Engine10 children only (LOKI_E10_STAGE is
 // set by engine10/session.ts); the main RARV loop is untouched.
-// #244: an explicit LOKI_E10_CACHE_TTL wins (1h opts out of the 5m force; any other value keeps it). Unset, the stage's
-// persisted median call gap (LOKI_E10_CACHE_GAP_MS, set by childEnv from the efficiency records) between the 5m and 60m TTLs
-// (cacheTtlFor) chooses 1h for that stage; at 60m or more neither cache hits, so 5m stays. No data keeps 5m.
+// #244: an explicit LOKI_E10_CACHE_TTL wins (1h opts out of the 5m force; any other value keeps it). Unset, the wait
+// this session came back from (LOKI_E10_CACHE_GAP_MS, set for a resume from the time of the last answer) between the 5m and 60m TTLs
+// (cacheTtlFor) chooses 1h for that session; at 60m or more neither cache hits, so 5m stays. No data keeps 5m.
 /** Ends the message stream after the SDK result frame and close()s the query so the SDK subprocess goes; a live background child must never hold a finished session. Closes on the result frame only: no marker text, timer or tool state is trusted, so a running tool or a slow Stop hook is never cut off. enabled false = passthrough. A missing result stays fail-closed, so verdict logic is untouched. */
 /** The turn cap this engine10 stage session runs under (set by session.ts from the stage budget); undefined outside an engine stage or when invalid. */
 export function stageMaxTurns(env: NodeJS.ProcessEnv = process.env): number | undefined {

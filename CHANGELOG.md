@@ -5,6 +5,61 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.50.0 - A long wait no longer makes a session pay for its whole context again and again
+
+### Better
+- **A session Loki goes back to after a wait keeps its context for an hour:** when Loki returns to a session more than five minutes after its last answer, for a correction, a repair or a change to its proof, that turn now runs with the one hour cache. Before, it ran with the five minute cache, and every later wait of more than five minutes on a command made the next answer write the whole conversation into the cache again.
+- **The cache is chosen from what that session did:** the choice rests on the wait Loki measured for this very session. It no longer rests on a stored middle value from earlier sessions of the same stage.
+- **You can see why:** the start of such a session says in the event log that the one hour cache was chosen because of a wait, and how long the wait was. The Hub says it in the session's line of the work's timeline.
+
+### Changed: please read
+- The first answer of a session Loki returns to after more than five minutes writes its context with the one hour cache. The provider bills such a write at a higher rate than a five minute write. A turn that then never waits pays that difference once.
+- `LOKI_E10_CACHE_TTL` still wins: `5m` keeps the five minute cache for every session, `1h` the one hour cache.
+- A return after more than sixty minutes keeps the five minute cache, because neither cache holds that long.
+- Labels are given by the same rules as before. No check is skipped, no session is told anything new, and no model is changed. Nothing in this version lets Loki merge or deploy more by itself.
+
+### Replaced
+- The five minute cache for a session that Loki returns to after a wait.
+- The stored middle gap between earlier sessions as the fact that picks the cache.
+
+### Not in this version
+- What a real issue costs with this version is not measured yet.
+- The first session of a run still starts with the five minute cache. Its first return after a wait writes the context once more.
+- A repair still continues the conversation that built the change, with all of it.
+- The check of the request's lines still sends the whole change twice, with nothing read from a cache.
+- Verify still runs its steps one after the other.
+
+## v13.49.0 - One goal over many repositories, each part on the runner that holds its repository
+
+### New
+- **A part in another repository runs on a runner:** a goal started with remote parts (`loki start --program --hub`) can now have parts in other repositories. Each is sent to the Hub's queue and runs on a runner that holds that repository. It starts only after the parts it depends on have landed. The computer that drives the goal fetches the work into its own checkout of that repository, checks the receipt, merges it and gives the label.
+- **Where each part runs, on the goal's page:** every part says where it is: "Runs on this computer.", "Waits in the queue for a runner that holds acme/api." or "Runs on build-2." A part that waits on a person is listed at the top with what to do, for example that no runner has reported to this Hub.
+- **Whose turn it is to merge:** in a goal over several repositories, each repository's row says "Merge this one now.", "Merge after acme/api." or "Merged."
+- **Pull requests that link each other:** each pull request of such a goal lists the other pull requests of the goal with their links, in the order to merge them.
+- **Parts on runners, from the Hub:** New work has a tick "Run the parts on runners" under the long goal tick. It is off until you tick it, for that goal only.
+
+### Changed: please read
+- In a goal with remote parts, a part of another repository no longer ends as not run. Loki asks for that repository's folder on the computer that drives the goal, as a goal without remote parts does, and then sends the part to a runner.
+- For each attempt of such a part, one branch is pushed to that repository's origin, after the same secret scan as for the goal's own repository.
+- A runner spends for such a part as it does for any queued work. Nothing is sent to a runner unless you asked for runners when you started the goal.
+- A cost limit you set on a goal also holds for its parts on runners. Under a limit those parts run one after another.
+- Labels are given by the same rules as before. A part that ran on a runner counts only under a key you registered or trusted. Nothing in this version lets Loki merge or deploy more by itself.
+
+### Replaced
+- The refusal "remote parts run only in this checkout" and its advice to start the goal again.
+- "Running" as all the goal's page said about a part on a runner or in a queue.
+- The merge order as one sentence with no word on whose turn it is.
+- A terminal as the only place to ask for parts on runners.
+
+### Not in this version
+- The order of the merges is said, not held: Loki does not keep a later pull request closed to merging until the one before it merged.
+- Undoing the code of a merged goal in every repository at once. A deploy over several repositories can be taken back in reverse on Deploys, as before.
+- The computer that drives a goal still needs a folder of every repository the goal changes.
+- A goal driven on another computer shows on the Hub as queue items, not as a goal.
+- `loki start --workspace` keeps its own runner for now.
+- With a cost limit on the goal, three cases can go past it: a runner that is lost halfway and starts the part again, a runner that reports no cost, and a runner on an older Loki.
+- Whose turn it is to merge is read for repositories on GitHub. For other code hosts the row says only what it comes after.
+
 ## v13.48.0 - A finished change leaves less for you to settle, and a repair goes where the fault is
 
 ### Better
