@@ -175,35 +175,28 @@ export const CACHE_TTL_5M_MS = 5 * 60_000;
 export const CACHE_TTL_1H_MS = 60 * 60_000;
 /** Idle time between two same-stage sessions: this session's start (end minus its own runtime) minus the previous session's end. Never negative. */
 export const idleGapMs = (endedAtMs: number, durationMs: number, prevEndedAtMs: number): number => Math.max(0, (endedAtMs - durationMs) - prevEndedAtMs);
-/** The one TTL rule: 1h only when the median idle gap is over 5m (a 5m cache expires between calls) and under 60m (past that neither TTL hits). */
-export const cacheTtlFor = (medianIdleGapMs: number): "5m" | "1h" => (medianIdleGapMs > CACHE_TTL_5M_MS && medianIdleGapMs < CACHE_TTL_1H_MS ? "1h" : "5m");
-export const median = (g: number[]): number => { const a = [...g].sort((x, y) => x - y); return a[Math.floor(a.length / 2)]!; };
-/** Measured idle gap per stage (median of idleGapMs over consecutive same-stage cost events; events without duration_ms are skipped). A stage whose
- *  median idle gap is between the 5 minute and 1 hour cache TTLs (cacheTtlFor) cannot hit a 5m cache, so the line names it and the opt-in that fits: "cache ttl: a (median gap 7m); LOKI_E10_CACHE_TTL=1h". The 5m
- *  default stays in engine10CacheTtlEnv (runner/providers.ts), the one TTL switch, which reads the persisted per-stage gaps (provider_cost.stageMedianGapMs). null when no stage has a cold turn or two timed calls over the TTL. */
-function cacheTtlText(events: { type: string; stage: string | null; ts?: string; data: Record<string, unknown> }[]): string | null {
-  const last = new Map<string, number>(), gaps = new Map<string, number[]>(), order: string[] = [];
-  const cold = new Map<string, { turns: number; tokens: number; wait: number }>(); // a measured cold turn names the stage with what was measured: the gap between calls cannot see a wait inside a session
+/** The one TTL rule: 1h only when the wait is over 5m (a 5m cache expires between calls) and under 60m (past that neither TTL hits). */
+export const cacheTtlFor = (waitMs: number): "5m" | "1h" => (waitMs > CACHE_TTL_5M_MS && waitMs < CACHE_TTL_1H_MS ? "1h" : "5m");
+/** The answers that paid for the whole context again (`cold_turns` on a cost event), one part per stage and cache lifetime. The lifetime is the `cache_ttl` of
+ *  that session's session.started event. A session that ran with five minutes, or whose lifetime is not in the events, ends the line with the setting
+ *  (LOKI_E10_CACHE_TTL, read by engine10CacheTtlEnv in runner/providers.ts); one that already had the one hour cache is said so and offered nothing.
+ *  null when no answer paid again. */
+function cacheTtlText(events: { type: string; stage: string | null; data: Record<string, unknown> }[]): string | null {
+  const ttl = new Map<unknown, unknown>(events.filter((e) => e.type === "session.started").map((e) => [e.data["session_id"], e.data["cache_ttl"]]));
+  const cold = new Map<string, { stage: string; hour: boolean; turns: number; tokens: number; wait: number }>();
   const n = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
   for (const e of events) {
     const turns = e.type === "cost" ? n(e.data["cold_turns"]) : 0;
-    if (turns > 0) {
-      const stage = e.stage || UNATTRIBUTED, had = cold.get(stage) ?? { turns: 0, tokens: 0, wait: 0 };
-      cold.set(stage, { turns: had.turns + turns, tokens: had.tokens + n(e.data["cold_tokens"]), wait: Math.max(had.wait, n(e.data["longest_wait_s"])) });
-    }
-    const t = e.type === "cost" && e.ts ? Date.parse(e.ts) : NaN;
-    if (!Number.isFinite(t)) continue;
-    const stage = e.stage || UNATTRIBUTED, dur = e.data["duration_ms"];
-    if (last.has(stage) && typeof dur === "number" && Number.isFinite(dur)) { if (!gaps.has(stage)) { gaps.set(stage, []); order.push(stage); } gaps.get(stage)!.push(idleGapMs(t, dur, last.get(stage)!)); }
-    last.set(stage, t);
+    if (turns <= 0) continue;
+    const stage = e.stage || UNATTRIBUTED, hour = ttl.get(e.data["session_id"]) === "1h", key = `${stage} ${hour}`;
+    const had = cold.get(key) ?? { stage, hour, turns: 0, tokens: 0, wait: 0 };
+    cold.set(key, { stage, hour, turns: had.turns + turns, tokens: had.tokens + n(e.data["cold_tokens"]), wait: Math.max(had.wait, n(e.data["longest_wait_s"])) });
   }
-  const slow = order.filter((s) => !cold.has(s) && cacheTtlFor(median(gaps.get(s)!)) === "1h");
-  const tok = (t: number): string => (t >= 1_000_000 ? `${(t / 1_000_000).toFixed(1)}M` : t >= 1000 ? `${Math.round(t / 1000)}k` : `${t}`);
-  const named = [
-    ...[...cold].map(([s, c]) => `${s} (${c.turns} ${c.turns === 1 ? "answer" : "answers"} paid for the whole context again, ${tok(c.tokens)} tokens${c.wait > 0 ? `, longest wait ${c.wait} s` : ""})`),
-    ...slow.map((s) => `${s} (median gap ${Math.round(median(gaps.get(s)!) / 60_000)}m)`),
-  ];
-  return named.length > 0 ? `cache ttl: ${named.join(", ")}; LOKI_E10_CACHE_TTL=1h` : null;
+  const size = (t: number): string => (t >= 1_000_000 ? `${(t / 1_000_000).toFixed(1)}M` : t >= 1000 ? `${Math.round(t / 1000)}k` : `${t}`);
+  const parts = [...cold.values()];
+  const named = parts.map((c) => `${c.stage} (${c.turns} ${c.turns === 1 ? "answer" : "answers"} paid for the whole context again${c.hour ? " though the one hour cache was on" : ""}, ${size(c.tokens)} tokens${c.wait > 0 ? `, longest wait ${c.wait} s` : ""})`);
+  const setting = parts.some((c) => !c.hour) ? "; LOKI_E10_CACHE_TTL=1h" : "";
+  return named.length > 0 ? `cache ttl: ${named.join(", ")}${setting}` : null;
 }
 
 /** IMPLEMENT-COST: the implement stage's cost split by phase, from each session's own record (<lokiRoot>/metrics/result-cost-<id>.json) and the stage's

@@ -217,6 +217,10 @@ await leg("check: the same plan runs with --dry-run appended and starts nothing"
   eq(checks.length, m + 1, "one check");
   eq(calls.length, n, "no run spawned");
 });
+await leg("check: a long goal with its parts on runners is checked without --program and --hub, which the dry run refuses", async () => {
+  eq((await postTo("/v1/start/check", { target: "add an export", repo: ROOT, program: true, hub: true })).status, 200, "status");
+  eq(checks.at(-1)?.argv, ["loki", "start", "--brief", "add an export", "--dry-run"], "argv");
+});
 await leg("check: a bad request is a 400, a workspace run is refused, and nothing runs", async () => {
   const m = checks.length;
   eq((await postTo("/v1/start/check", { target: "acme/api#1", repo: ROOT, roles: { plan: "bad value" } })).status, 400, "bad role");
@@ -353,6 +357,12 @@ await leg("pr-state: another host is read through the adapter of the checkout's 
     const held = slow.read();
     eq([held.states[hub]?.state, held.checking], ["open", true], "GitHub is read while the other host is still being waited for");
     answer(new Response("", { status: 500 }));
+    // red when: read() leaves out what also() was given, or also() takes an address that is not a GitHub pull request
+    const mine = "https://github.com/o/goal/pull/1";
+    slow.also!([mine, "https://github.com/o/goal/issues/2"]);
+    slow.read();
+    await new Promise((r) => setTimeout(r, 50));
+    eq([slow.read().states[mine]?.state, "https://github.com/o/goal/issues/2" in slow.read().states], ["open", false], "a goal's own pull request is read too");
   } finally {
     globalThis.fetch = realFetch;
     if (key === undefined) delete process.env["LOKI_GITLAB_TOKEN"]; else process.env["LOKI_GITLAB_TOKEN"] = key;
