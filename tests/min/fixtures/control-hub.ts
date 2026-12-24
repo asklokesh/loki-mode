@@ -3207,6 +3207,37 @@ await leg("PRACTICE: a service or an agent cannot start it", async () => {
   t.close();
 });
 
+// Stop where the work is, a first tab that is never empty, and no count without a held line.
+await leg("stop-tabs: a running bare address opens asked", async () => {
+  const { pieceTab } = await import(join(ROOT, "packages/control-plane/ui/src/lib/detail.ts"));
+  eq([pieceTab("overview", true).tab, pieceTab("overview", false).tab], ["asked", "left"], "the bare address");
+  for (const s of ["open", "change", "cost", "promised", "rounds", "history", "activity", "proof", "record"]) eq(pieceTab(s, true), pieceTab(s, false), `named address ${s}`);
+});
+
+await leg("stop-tabs: no count without a held line", async () => {
+  const t = mk(), { resultLines } = await import(join(CP, "server/result_lines.ts"));
+  // two lines the engine counts as left and no check of the Hub lists: not passing checks, and no hold line in not_proven
+  const lines = [{ line: "line 0", status: "unmet", checks: 1 }, { line: "line 1", status: "unmet", checks: 1 }];
+  const list: [string, string | null, Record<string, unknown>][] = [["run.started", null, { task_source: "text", origin_repo: "acme/api" }], ["stage.completed", "seal", { verdict: "NOT_PROVEN", not_proven: [], issue_acceptance: lines }], ["run.completed", null, { verdict: "NOT_PROVEN", not_proven: [] }]];
+  await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "s1", run_id: "st-count", events: list.map(([type, stage, data], seq) => ({ v: 1, seq, ts: ts(), run: "st-count", type, stage, data })) }) }), LOOP);
+  const l = resultLines(t.db, "s1", "st-count")!;
+  ok(!/things? to check/.test(l.done), `no count in done: ${l.done}`);
+  eq(l.left, "", "left");
+  t.close();
+});
+
+await leg("stop-tabs: one stop, one try again", () => {
+  const read = (f: string): string => readFileSync(join(ROOT, "packages/control-plane/ui/src/components", f), "utf8");
+  const page = read("WorkDetail.tsx"), list = read("WorkList.tsx");
+  ok(page.includes("export function StopRun"), "one shared part");
+  eq(page.split("stopRun(").length - 1, 1, "one call of the stop route");
+  ok(!page.includes("Stop requested."), "the old line is gone");
+  ok(list.includes("<StopRun") && !list.includes("stopRun("), "the list uses the shared part");
+  ok(!read("Holes.tsx").includes("read. Try again."), "one Try again");
+  const at = page.indexOf("<AppProof");
+  ok(at > page.indexOf('data-testid="card-see"') && at < page.indexOf("const recordTab"), "the app proof stands under See it");
+});
+
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
 for (const l of out) process.stdout.write(`${l}\n`);

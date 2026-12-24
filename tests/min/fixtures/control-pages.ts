@@ -25,6 +25,9 @@
 //   F6 work.ts waitingOf: the sign-in line after the one of Loki's turn (hub fix needs). F7 FourLines.tsx: left_raw always drawn (hub fix pages).
 //   Hub review fixes: G1 work.ts groupOf: `change:` for every retry (hub fix again). G2 waitingOf without the DISTRUSTED_SAY line (hub fix untrusted). G3 mayStart: any caller on
 //   this machine (hub fix leave to start). G4 routes/montrics.ts: `held` left out of the note (hub fix held deploy).
+//   X7 proof_page.ts refusalOf: the stop check dropped (hands check view). X8 0055_proof_asks: the index made non-unique (hands check claim). X9 costSay: null counted
+//   as 0 (hands check cost). X10 AppProof.tsx: the button drawn when `can` is empty (hands check card).
+//   X11 proof_page.ts endCheck: the signal sent on every call, or without checkRuns (hands check stop).
 //   X3 the video regex accepts any name (925 files). X4 the problem check dropped from the POST (925 edited proof).
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1050,8 +1053,8 @@ await leg("hub fix pages: a new app has a folder and no pull request, a pause na
   const work = { id: "run:s/e10-w", change_id: "e10-w", bucket: "delivered", waiting: null, ack: null, attempts: 1, runs: [], latest: { source_id: "s", run_id: "e10-w" }, lines, odd: null, app: null, trust: null };
   const page = (o: Record<string, unknown>, r: Record<string, unknown> = {}): string => draw(RunPage, { r: { ...d, ...r }, d: { ...d, ...r }, err: null, section: "overview", back: null, onGone: () => undefined, events: [], work: { ...work, ...o } });
   const todo = { app: { name: "todo-app", folder: "/apps/todo-app" } }, app = text(page(todo));
-  ok(!text(page(todo, { ended_at: null, status: "running", verdict: null })).includes("Its proof is under History"), "a proof is offered while the app is still being built");
-  for (const w of ["todo-app", "lives in a folder on the machine that runs this Hub", "Its proof is under History."]) ok(app.includes(w), `missing: ${w}`);
+  ok(!text(page(todo, { ended_at: null, status: "running", verdict: null })).includes("Its signed record is under History"), "a proof is offered while the app is still being built");
+  for (const w of ["todo-app", "lives in a folder on the machine that runs this Hub", "Its signed record is under History."]) ok(app.includes(w), `missing: ${w}`);
   const record = text(draw(RunPage, { r: d, d, err: null, section: "record", back: null, onGone: () => undefined, events: [], work: { ...work, ...todo } }));
   ok(record.includes("Folder /apps/todo-app"), `the folder of the app, under History: ${record.slice(-600)}`);
   for (const w of ["No pull request was opened", "Open the pull request"]) ok(!app.includes(w), `said of an app: ${w}`);
@@ -1134,6 +1137,66 @@ await leg("hub open audit: the Sign-ins filter stands for sign_in, sign_in.*, in
   const f = (auditFilters as any)({ people: [], actions: ["run.start"] }, {}, () => undefined).find((x: any) => x.key === "action");
   eq(f.options[0], { value: SIGN_INS, label: "Sign-ins" }, "the first option");
   eq(String(SIGN_INS).split(","), ["sign_in", "sign_in.", "invite.use", "open.", "session.", "setup.admin", "computer.connect"], "what it covers");
+});
+
+// hands: the check in the running app
+const checkFacts = (o: Record<string, unknown> = {}) => ({ who: null, folder: true, stopped: false, trusted: true, other: null, cost: null, ...o });
+await leg("hands check view: no button where the start would be refused, one line says why", async () => {
+  const { proofRunView } = await import(join(CP, "server/routes/proof_page.ts"));
+  const no = (o: Record<string, unknown>, say: string): void => { const v = proofRunView(null, checkFacts(o)); eq(v.can, [], say); eq(v.say, say, "the sentence"); };
+  no({ folder: false }, "This run's folder is not on this computer, and no connected runner can check an app.");
+  no({ stopped: true }, "Everything on this Hub is stopped, so nothing starts until a person lifts the stop.");
+  no({ trusted: false }, "This run is marked as not trusted, so Loki does not check it.");
+  no({ who: "Your role does not start work." }, "Your role does not start work.");
+  eq(proofRunView(null, checkFacts()).can, ["start"], "offered");
+  eq(proofRunView({ state: "running", where_at: "here", by: "sam", asked_at: "2026-12-24T00:00:00Z", note: null }, checkFacts()).can, ["stop"], "running");
+  const queued = proofRunView({ state: "waiting", where_at: "runner", by: "sam", asked_at: "2026-12-24T00:00:00Z", note: "q-1" }, checkFacts({ folder: false, runner: true }));
+  eq([queued.can, queued.say, queued.where], [["stop"], "Waiting for a runner to take it.", "runner"], "waiting for a runner");
+  eq(proofRunView(null, checkFacts({ folder: false, runner: true })).can, ["start"], "a runner can check it");
+});
+await leg("hands check claim: one open check per run, and a done one allows the next", () => {
+  const { Database } = require("bun:sqlite");
+  const d = new Database(":memory:");
+  for (const s of readFileSync(join(CP, "../drizzle/0055_proof_asks.sql"), "utf8").split("--> statement-breakpoint")) d.run(s);
+  const add = (id: string): number => d.query(`insert into proof_asks (id, org_id, source_id, run_id, state, where_at, "by", asked_at) values (?, 'o', 's', 'r', 'running', 'here', 'sam', 'now') on conflict do nothing`).run(id).changes;
+  eq([add("a"), add("b")], [1, 0], "two presses");
+  d.run("update proof_asks set state = 'done' where id = 'a'");
+  eq(add("c"), 1, "after it ended");
+});
+await leg("hands check stop: one signal to the recorded process, none to another program or another organisation's check", async () => {
+  const { endChecks } = await import(join(CP, "server/routes/proof_page.ts"));
+  const { Database } = require("bun:sqlite");
+  const d = new Database(":memory:"), heard = join(T, "hands-stop.txt");
+  for (const s of readFileSync(join(CP, "../drizzle/0055_proof_asks.sql"), "utf8").split("--> statement-breakpoint")) d.run(s);
+  writeFileSync(heard, "");
+  const child = Bun.spawn(["bash", "-c", `trap 'echo x >> "${heard}"' INT; while :; do sleep 0.1; done`, "loki", "app-proof", "run", "e10-stop"], { stdout: "ignore", stderr: "ignore" });
+  const add = (id: string, org: string, run: string, pid: number) => d.query(`insert into proof_asks (id, org_id, source_id, run_id, state, where_at, "by", asked_at, pid) values (?, ?, 's', ?, 'running', 'here', 'sam', '2026-12-24T00:00:00.000Z', ?)`).run(id, org, run, pid);
+  const at = (id: string) => (d.query("select state, note from proof_asks where id = ?").get(id) as { state: string; note: string | null });
+  try {
+    add("a", "acme", "e10-stop", child.pid);
+    add("b", "acme", "e10-other", process.pid);
+    await Bun.sleep(300);
+    eq(endChecks(d, "beta"), [], "another organisation");
+    eq(at("a").state, "running", "another organisation's check goes on");
+    eq([endChecks(d, "acme"), endChecks(d, null)], [[], []], "reached");
+    await Bun.sleep(500);
+    eq(readFileSync(heard, "utf8"), "x\n", "one signal");
+    eq([at("a").note, at("b").note], ["Stopped. Nothing new was recorded.", "Stopped. The computer that runs the check ends it in a moment."], "what is said");
+  } finally { child.kill("SIGKILL"); }
+  ok(readFileSync(join(CP, "server/routes/proof_page.ts"), "utf8").includes("policy: policyFor(db, k.org)"), "a runner is told which endpoints the organisation allows");
+});
+await leg("hands check cost: only a measured number is said, never $0 for one that was not", async () => {
+  const { costSay } = await import(join(CP, "server/routes/proof_page.ts"));
+  eq(costSay([null]), "What it costs is not measured here yet.", "none");
+  eq(costSay([null, 0.4]), "The last check of this repository cost $0.40.", "one");
+  eq(costSay([1.5, null, 0.4]), "Earlier checks of this repository cost between $0.40 and $1.50.", "two");
+});
+await leg("hands check card: no button when nothing can be started, and no word of a folder", async () => {
+  const { AppProofCard } = await view("AppProof.tsx");
+  const card = (can: string[]): string => draw(AppProofCard, { a: { proof: null, problem: null, videos: 0, page: null, reach: "network" }, busy: false, msg: null, origin: "", onShare: () => undefined, onUnshare: () => undefined, check: { can, state: "none", where: null, say: "Your role does not start work.", cost: null, by: null, asked_at: null } });
+  ok(!card([]).includes("<button") && text(card([])).includes("Your role does not start work."), "no button, one line");
+  ok(text(card(["start"])).includes("Check it in the running app"), "the button");
+  ok(!readFileSync(join(CP, "server/routes/proof_page.ts"), "utf8").includes("in its folder"), "no road to a terminal");
 });
 
 console.log(out.join("\n"));

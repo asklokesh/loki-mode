@@ -123,7 +123,7 @@ function RuleForm({ rule, onSaved }: { rule: HoleRule; onSaved: (r: HoleRule) =>
 }
 
 /** The quiet line of a part that cannot be read, with what to press. */
-export const CouldNotRead = ({ onRetry }: { onRetry: () => void }) => <>Could not be read. Try again. <Button small className="lk-tap" onClick={onRetry}>Try again</Button></>;
+export const CouldNotRead = ({ onRetry }: { onRetry: () => void }) => <>Could not be read. <Button small className="lk-tap" onClick={onRetry}>Try again</Button></>;
 const wasRead = (a: HolesAnswer): boolean => (a.holes ?? []).length > 0 || a.repos.some((r) => !!r.scanned_at);
 
 export function HolesLine(p: AboutLineProps) {

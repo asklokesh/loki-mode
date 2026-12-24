@@ -1123,7 +1123,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(det.liveSpend([at(1, { usd: null, quoted_usd: null, sessions: 0 })]), { now: "Nothing is measured yet.", quote: null }, "null is not measured, never $0.00");
     ok0(det.keepEvent(at(1, {})), "spend.now is not kept by the page");
     const live = { status: "running", verdict: null, effective_verdict: null, ended_at: null, current_stage: "implement", cost_usd: null, partial_usd: null };
-    const runPage = renderToStaticMarkup(createElement(wd.RunPage, { r: { ...d, ...live }, d: { ...d, ...live }, err: null, section: "overview", back: null, onGone: () => {}, events: [at(1, { usd: 6.5, quoted_usd: 3, sessions: 2 })] }));
+    const runPage = renderToStaticMarkup(createElement(wd.RunPage, { r: { ...d, ...live }, d: { ...d, ...live }, err: null, section: "open", back: null, onGone: () => {}, events: [at(1, { usd: 6.5, quoted_usd: 3, sessions: 2 })] }));
     ok0(text(runPage).includes("$6.50 so far.") && text(runPage).includes("more than twice the $3.00 the start quoted") && text(runPage).includes("$6.50 spent"), "the running page does not show the live dollars");
   });
   await leg("W4 the arrow keys scroll: j and k step the lists, no page answers an arrow to change the open work", () => {

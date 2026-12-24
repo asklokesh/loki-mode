@@ -3,10 +3,11 @@
 // lib/data.ts useWorkIndex); this file only draws it. The whole view lives in the address (WORK_QUERY_KEYS): filters, sort, columns and the table switch.
 // GET /v1/work takes one state, so Needs you is two reads (waiting, then ready), joined in that order.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ackWork, getViews, getWorkCsv, saveView, type PieceState, type ProofLabel, type SavedView, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkSort } from "../api";
+import { ackWork, getViews, getWorkCsv, ownsHub, saveView, type PieceState, type ProofLabel, type SavedView, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkSort } from "../api";
 import { ageText, AsOf, Bar, countText, durText, Empty, Loading, Money, Note, NotAllowed, Person, proofSay, proofWord, Quiet, RepoName, STATE_WORD, StillReading, Tag, Time } from "./Status";
 import { LabelWord, StateWord } from "./LabelWord";
 import { Mark } from "./Mark";
+import { StopRun } from "./WorkDetail";
 import { BulkBar, ColumnsMenu, DataTable, FilterBar, ListRow, ListRows, ViewMenu, type Column, type FilterDef } from "./Table";
 import { Button, Checkbox, Dialog, Tabs, TextField, toast, type TabItem } from "./Controls";
 import { copyText } from "../lib/touch";
@@ -175,6 +176,11 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const colsOn = query["cols"] ? new Set(query["cols"].split(",")) : null, show = (k: string): boolean => (colsOn ? colsOn.has(k) : DEFAULT_ON.includes(k));
   const choose = (k: string): void => { const on = new Set(colsOn ?? DEFAULT_ON); if (on.has(k)) on.delete(k); else on.add(k); put({ cols: [...on].join(",") || "none" }, true); };
   const from = (n: 1280 | 1400): 1280 | 1400 | undefined => (colsOn ? undefined : n);
+  // Stop is the owner's on this machine (the stop route's scope), so no other viewer is shown one.
+  const [owner, setOwner] = useState(false);
+  useEffect(() => { ownsHub().then(setOwner, () => undefined); }, []);
+  const stopOf = (r: Row): ReactNode => (owner && r.item && workState(r.item) === "running"
+    ? <StopRun key={r.item.latest.run_id} small source={r.item.latest.source_id} run={r.item.latest.run_id} onChanged={() => { pulse(); retry(); }} /> : null);
   const columns: Column<Row>[] = [
     { key: "state", label: "State", w: 154, sortable: true, cell: (r) => <span className="lk-line" data-testid="state-mark">{r.goal ? goalSummary(r.goal).mark : sealOf(r.item!)}{STATE_WORD[r.goal ? GOAL_STATE[r.goal.bucket] : workState(r.item!)]}</span> },
     { key: "title", label: "Title", cell: (r) => {
@@ -191,6 +197,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
     ...(show("started") ? [{ key: "started", label: "Started", w: 104, num: true, sortable: true, cell: (r: Row) => (r.item ? <Time at={r.item.started_at ?? r.item.latest.started_at} /> : null) }] : []),
     ...(show("took") ? [{ key: "took", label: "Took", w: 92, num: true, cell: (r: Row) => (r.item ? durText(r.item.latest.elapsed_s) : null) }] : []),
     ...(show("model") ? [{ key: "model", label: "Model", w: 120, cell: (r: Row) => r.item?.latest.model ?? null }] : []),
+    ...(owner ? [{ key: "stop", label: "Stop", w: 110, cell: stopOf }] : []),
   ];
 
   const stateFilter: FilterDef = {
@@ -279,7 +286,11 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
               : rows.length === 0 ? (failed ? null : empty)
                 : table ? <DataTable<Row> label="Work" columns={columns} rows={rows} rowId={(r) => r.id} sort={{ key: COL_OF[sort], dir }} onSort={sortBy} hrefOf={(r) => (r.goal ? href.goal(r.goal.program_id) : workHref(r.item!))}
                     select={{ ids: sel, onChange: setSel, column: true, canSelect: (r) => !!r.item }} summary={rowOf} onNeedMore={() => { if (hasMore && !loading) nextPage?.(); }} />
-                  : <ListRows label="Work">{rows.map((r) => { const s = rowOf(r); return <ListRow key={r.id} href={s.href} mark={s.mark} title={s.title} facts={s.facts} right={s.right} current={isOpen(r)} />; })}</ListRows>}
+                  : <ListRows label="Work">{rows.map((r) => {
+                    const s = rowOf(r), stop = stopOf(r), line = <ListRow key={r.id} href={s.href} mark={s.mark} title={s.title} facts={s.facts} right={s.right} current={isOpen(r)} />;
+                    // a row is one link, so its Stop stands beside it, never inside
+                    return stop ? <div key={r.id} className="lk-line"><div className="lk-grow">{line}</div>{stop}</div> : line;
+                  })}</ListRows>}
             {hasMore ? <div ref={sentinel} aria-hidden="true" data-testid="more-sentinel" /> : null}
             {!hasMore && total > 0 ? <p className="lk-pad lk-f3 lk-sm">{countText(total)} in all</p> : null}
           </div>
