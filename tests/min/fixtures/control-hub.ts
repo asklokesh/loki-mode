@@ -12,6 +12,7 @@
 //   H3 routes/work.ts runChecks: key de-duplication on the raw line instead of the file, the checks leg fails.
 //   H4 diffstat.ts fileDiffFor: drop the DIFF_MAX_LINES cap (the checks view's only; the change view pages by from), the checks leg fails.
 //   R1 pr_body.ts readingRows: drop the 0 and 0 test on a moved file, the "read road" leg fails on the folds.
+//   R3 pr_body.ts readingRows: test moved before protected, the "read road" leg fails on the workflow file. R4 diffstat.ts: key the cache by run alone, the marks never change.
 //   R2 routes/changes.ts read state: compare the mark's head instead of its blob, the "read road" leg fails.
 //   H5 diffstat.ts fileDiffFor: drop the "is the file in git's changed list" check, the outside-path leg fails.
 //   H6 diffstat.ts mergeFor: read the receipt before merge-state.json, the merge leg fails.
@@ -334,10 +335,14 @@ await leg("read road: a person's mark stays while the file's content stays, only
     read += p.lines.filter((l: string) => l.startsWith("+")).length; from += p.lines.length; more = p.more;
   }
   eq([read, firstMore > 0], [12001, true], "a long file is read to its end by from");
+  const { readingRows } = await import(join(ROOT, "loki-ts/src/engine10/pr_body.ts"));
+  const none = { not_proven: [], tests: [], generated: [] }, rule = { protected: [".github/workflows"] };
+  const put_ = (path: string, from: string) => readingRows([{ path, added: 0, deleted: 0 }], { ...none, ...rule, moved: [{ path, from }] }, 0)[0].kind;
+  eq([put_(".github/workflows/x.yml", "docs/x.yml"), put_("docs/x.yml", ".github/workflows/x.yml"), put_("b.ts", "a.ts")], ["protected", "protected", "moved"], "a file moved into or out of a protected place is not folded");
   t.close();
 });
 
-// Plants for the leg below: person() in routes/review.ts answers for an agent actor; send claims without "sent_at is null"; the verdict route drops the head test; remarksNote drops fence().
+// Plants for the leg below: person() in routes/review.ts answers for an agent actor; send claims without "sent_at is null"; the verdict route drops the head test, or showsHead(); a cut answer drops the claim; send drops note_carried, or endedPr(); lost() answers false; remarksNote drops fence().
 await leg("review remarks: an agent can write nothing, two sends are one start, words from outside are fenced data, a moved head writes no verdict, and Loki's own remark on the code host starts nothing", async () => {
   const head = "a".repeat(40), wrote: string[][] = [], url = PRU(7);
   const note = (id: number, body: string) => ({ body, databaseId: id, createdAt: ts(), url: `${url}#r${id}`, author: { login: "kim" } });
@@ -362,7 +367,8 @@ await leg("review remarks: an agent can write nothing, two sends are one start, 
   const { Hono } = await import(join(ROOT, "packages/control-plane/node_modules/hono/dist/index.js"));
   // the route module alone, with a retry that only counts, so no start is made here
   const app = new Hono(), starts: string[] = [];
-  app.post("/v1/runs/:source/:run/retry", async (c: any) => { starts.push(((await c.req.json()) as { note: string }).note); return c.json({ state: "running", run_id: "next", source_id: "rm" }); });
+  let reply: Record<string, unknown> = { state: "running", run_id: "next", source_id: "rm" };
+  app.post("/v1/runs/:source/:run/retry", async (c: any) => { starts.push(((await c.req.json()) as { note: string }).note); return c.json(reply); });
   review.mount({ app, act: app, db: t.db, sqlite: t.db.$client, repoDir: T, peerIsLoopback: () => true, local: () => true }, null);
   const agent = { kind: "owner", label: "agent:x" };
   for (const [path, body] of [["remarks", words], ["remarks/send", {}], ["verdict", { verdict: "approve", words: "", head }]] as const) {
@@ -381,6 +387,34 @@ await leg("review remarks: an agent can write nothing, two sends are one start, 
   eq([moved.status, moved.json.code, wrote.length, count("review_verdicts")], [409, "head_moved", 0, 0], "a moved head");
   const own = await send(t.app, "remarks", { ...words, host_id: "12" });
   eq([own.status, own.json.code, count("review_remarks")], [409, "host_cannot", 1], "Loki's own remark");
+  const unseen = await send(t.app, "verdict", { verdict: "approve", words: "", head });
+  eq([unseen.status, unseen.json.code, wrote.length, count("review_verdicts")], [409, "head_moved", 0, 0], "a head whose lines the page does not show is not approved");
+  const old = await send(app, "remarks", { ...words, head: "b".repeat(40) });
+  eq([old.status, old.json.code, count("review_remarks")], [409, "head_moved", 1], "a remark on lines of an older head");
+  await send(app, "remarks", words);
+  const waiting = () => (t.db.$client.query("select count(*) n from review_remarks where sent_at is null").get() as { n: number }).n;
+  // the code host cuts the answer to a write: the second press writes nothing
+  const real = git(join(T, "repo-rm"), "rev-parse", "HEAD"), cutApp = new Hono();
+  let writes = 0;
+  review.mount({ app: cutApp, act: cutApp, db: t.db, sqlite: t.db.$client, repoDir: T, peerIsLoopback: () => true, local: () => true }, {
+    whoAmI: async () => ({ login: "kim", host: "github.com" }),
+    lineRemarks: async () => ({ head: real, whole: true, rows: [] }),
+    writeReview: async () => { writes++; return { err: "cut off", unsure: true }; },
+  });
+  const press = () => send(cutApp, "verdict", { verdict: "approve", words: "", head: real });
+  const cutOne = await press(), cutTwo = await press();
+  eq([cutOne.status, cutTwo.json.ok, writes], [409, false, 1], "a cut answer is never written twice");
+  reply = { state: "queued", item_id: "q1", note_carried: false, note_reason: "not added" };
+  const left = await send(app, "remarks/send", {});
+  eq([left.json.sent, left.json.text, waiting()], [0, "not added", 1], "a start without the note leaves the remark kept");
+  reply = { state: "queued", item_id: "gone" };
+  await send(app, "remarks/send", {});
+  const shown = (await call(t, `/v1/work/${id}/remarks`)).json.rows.filter((r: any) => r.origin === "hub");
+  eq(shown.map((r: any) => [r.state, r.run?.id ?? null]), [["sent", "next"], ["sent", null]], "a start that left the queue with no attempt is not said to be coming");
+  await send(app, "remarks", words);
+  setPr(t, url, "merged");
+  const before = starts.length, ended = await send(app, "remarks/send", {});
+  eq([ended.status, ended.json.code, starts.length - before, waiting()], [409, "host_cannot", 0, 1], "an ended pull request gets no new work from a remark");
   t.close();
 });
 

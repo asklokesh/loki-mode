@@ -382,12 +382,12 @@ export function mount(ctx: RouteCtx): void {
       const blobs = git ? blobsAt(git, stat!.head) : null;
       const files = road.map((f) => {
         const m = marks.get(f.path);
-        const read = !m ? ("unread" as const) : blobs && m.blob === (blobs.get(f.path) ?? "gone") ? ("read" as const) : ("changed" as const);
+        const read = !m || !blobs?.size ? ("unread" as const) : m.blob === (blobs.get(f.path) ?? "gone") ? ("read" as const) : ("changed" as const);
         return { ...f, read, read_at: m?.at ?? null };
       });
       const changed = files.filter((f) => f.read === "changed").length;
       const newest = [...marks.values()].map((m) => m.at).sort().at(-1);
-      const since = stat && newest ? { at: newest, changed, say: changed ? `${changed} files changed since you read them.` : "Nothing changed since you read." } : null;
+      const since = blobs?.size && newest ? { at: newest, changed, say: changed ? `${changed} files changed since you read them.` : "Nothing changed since you read." } : null;
       return c.json({
         ...base, files, folds: foldsOf(road), added: stat?.added ?? null, removed: stat?.removed ?? null, say, code: !here ? "no_patch_here" : stat ? null : gap === "no_commits" ? "no_commits_here" : "no_range",
         since, read: { n: files.filter((f) => f.read === "read").length, of: files.length }, can_mark: personNow() ? true : personOnly,

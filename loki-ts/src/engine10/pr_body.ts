@@ -39,9 +39,11 @@ export function readingRows(files: ReadFiles, facts: ReadFacts, min = 4): ReadRo
   const why = ["named as not proven", "the repository protects it", "by lines changed", "a test", "only moved from", "generated or lock file"];
   const moved = new Map((facts.moved ?? []).map((m) => [m.path, m.from]));
   const rank = (f: ReadFiles[number]): number => {
+    // a file moved into or out of a protected place is never folded away as only moved
+    const names = [f.path, ...(moved.has(f.path) ? [moved.get(f.path)!] : [])];
+    if (facts.not_proven.some((l) => names.some((n) => namesPath(l, n)))) return 0;
+    if (facts.protected.some((p) => names.some((n) => n === p || n.startsWith(`${p.replace(/\/$/, "")}/`)))) return 1;
     if (moved.has(f.path) && f.added + f.deleted === 0) return 4;
-    if (facts.not_proven.some((l) => namesPath(l, f.path))) return 0;
-    if (facts.protected.some((p) => f.path === p || f.path.startsWith(`${p.replace(/\/$/, "")}/`))) return 1;
     if (facts.generated.includes(f.path)) return 5;
     return facts.tests.includes(f.path) ? 3 : 2;
   };
@@ -73,7 +75,7 @@ export function readingInputs(repoDir: string, base: string, head: string, notPr
     const rules = criticalRules(repoDir, base).map((r) => globToRegExp(r.glob)), paths = files.map((f) => f.path);
     return [files, {
       not_proven: notProven,
-      protected: paths.filter((p) => rules.some((r) => r.test(p))),
+      protected: [...paths, ...moved.map((m) => m.from)].filter((p) => rules.some((r) => r.test(p))),
       tests: paths.filter((p) => isTestFile(p)),
       generated: paths.filter((p) => LOCKFILE_RE.test(p) || isGeneratedSource(p)),
       moved,

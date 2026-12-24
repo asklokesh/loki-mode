@@ -197,6 +197,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
   const [road, setRoad] = useState<Road | null>(null);
   const [remarks, setRemarks] = useState<Remarks | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [remarksErr, setRemarksErr] = useState<string | null>(null);
   const [open, setOpen] = useState<Record<string, Opened>>({});
   const [mode, setMode] = useState("unified");
   const [onlySince, setOnlySince] = useState(false);
@@ -212,8 +213,12 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
     const mine = ++seq.current;
     // The remarks wait on the code host, so the files do not wait on them.
     getRemarks(workId).then((m) => {
-      if (seq.current === mine) setRemarks(m);
-    }, () => undefined);
+      if (seq.current !== mine) return;
+      setRemarks(m);
+      setRemarksErr(null);
+    }, (e: unknown) => {
+      if (seq.current === mine) setRemarksErr(sentence(e));
+    });
     getRoad(workId).then((r) => {
       if (seq.current !== mine) return;
       // Lines read at an older head are not the lines of this one.
@@ -232,6 +237,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
     head.current = null;
     setRoad(null);
     setRemarks(null);
+    setRemarksErr(null);
     setErr(null);
     setOpen({});
     setPick(null);
@@ -314,7 +320,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
       const box = pick && pick.path === f.path && pick.side === sideOf(l) && pick.to === l.n ? pick : null;
       if (!here.length && !box) return null;
       const quote = box ? lines.filter((x) => sideOf(x) === box.side && typeof x.n === "number" && x.n >= box.from && x.n <= box.to).map((x) => x.text) : [];
-      return <div>{here.map(thread)}{box ? <RemarkBox workId={workId} path={f.path} side={box.side} from={box.from} to={box.to} quote={quote} onDone={() => { setPick(null); reload(); }} /> : null}</div>;
+      return <div>{here.map(thread)}{box ? <RemarkBox workId={workId} path={f.path} side={box.side} from={box.from} to={box.to} quote={quote} head={road.head} onDone={() => { setPick(null); reload(); }} /> : null}</div>;
     };
     const copy = (): string => lines.map((l) => `${l.sign}${l.text}`).join("\n");
     return (
@@ -374,7 +380,8 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
             {showFold[x.kind] ? road.files.filter((f) => f.kind === x.kind).map(row) : null}
           </Fragment>))}
       </ul>
-      {remarks?.host.say && remarks.host.say !== remarks.verdict.can ? <p className="lk-sm lk-f2">{remarks.host.say}</p> : null}
+      {remarks?.host?.say && remarks.host.say !== remarks.verdict?.can ? <p className="lk-sm lk-f2">{remarks.host.say}</p> : null}
+      {remarksErr ? <ErrorNote what={remarksErr} action={<Button small onClick={reload}>Try again</Button>} /> : !remarks ? <Loading what="Reading the remarks" rows={2} /> : null}
       {remarks ? <ReviewEnd workId={workId} road={road} remarks={remarks} onDone={reload} /> : null}
     </div>
   );

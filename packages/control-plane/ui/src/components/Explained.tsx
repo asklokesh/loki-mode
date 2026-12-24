@@ -137,11 +137,11 @@ function usePress(onDone: () => void): { busy: boolean; say: string | null; pres
   return { busy, say, press };
 }
 
-export function RemarkBox({ workId, path, side, from, to, quote, hostId, onDone }: { workId: string; path: string; side: "+" | "-"; from: number; to: number; quote: string[]; hostId?: string; onDone: () => void }) {
+export function RemarkBox({ workId, path, side, from, to, quote, hostId, head, onDone }: { workId: string; path: string; side: "+" | "-"; from: number; to: number; quote: string[]; hostId?: string; head?: string | null; onDone: () => void }) {
   const [words, setWords] = useState("");
   const { busy, say, press } = usePress(onDone);
   const keep = async (): Promise<string | null> => {
-    await keepRemark(workId, { file: path, side, from, to, words: words.trim(), ...(hostId ? { host_id: hostId } : {}) });
+    await keepRemark(workId, { file: path, side, from, to, words: words.trim(), ...(hostId ? { host_id: hostId } : {}), ...(head ? { head } : {}) });
     setWords("");
     return null;
   };
@@ -172,10 +172,10 @@ export function RemarkThread({ workId, remark, onDone }: { workId: string; remar
   };
   return (
     <div style={wrap}>
-      <Lines rows={remark.quote} />
+      <Lines rows={remark.quote ?? []} />
       {host ? <p className="lk-sm">{remark.by} wrote on the code host:</p> : null}
       {remark.words ? <p className="lk-text" style={wrap}>{remark.words}</p> : null}
-      {remark.replies.map((r, i) => <p key={i} className="lk-text lk-sm" style={wrap}>{r.by}: {r.words}</p>)}
+      {(remark.replies ?? []).map((r, i) => <p key={i} className="lk-text lk-sm" style={wrap}>{r.by}: {r.words}</p>)}
       {hostId ? (
         fromLoki ? null : <Button small busy={busy} onClick={() => void press(() => again(hostId))}>Have Loki answer this</Button>
       ) : remark.state === "kept" || remark.state === "moved" ? (
@@ -187,14 +187,14 @@ export function RemarkThread({ workId, remark, onDone }: { workId: string; remar
         <>
           <p className="lk-sm">Loki answered in the attempt of {new Date(remark.answer.at).toLocaleString()}:</p>
           <p className="lk-text" style={wrap}>{remark.answer.say}</p>
-          <Lines rows={remark.answer.lines} />
+          <Lines rows={remark.answer.lines ?? []} />
         </>
       ) : remark.run ? (
         <p className="lk-f2 lk-sm">Sent to Loki. The answer will stand here.</p>
       ) : (
         <>
           <p className="lk-f2 lk-sm">Sent, but the start was not confirmed. Keep the remark again to send it once more.</p>
-          <Button small busy={busy} onClick={() => void press(() => again(undefined))}>Keep the remark again</Button>
+          <Button small busy={busy} onClick={() => void press(() => again(remark.host_id ?? undefined))}>Keep the remark again</Button>
         </>
       )}
       {host ? <PrLink url={remark.url} /> : null}
@@ -206,8 +206,8 @@ export function RemarkThread({ workId, remark, onDone }: { workId: string; remar
 export function ReviewEnd({ workId, road, remarks, onDone }: { workId: string; road: Road; remarks: Remarks; onDone: () => void }) {
   const [words, setWords] = useState("");
   const { busy, say, press } = usePress(onDone);
-  const v = remarks.verdict;
-  const n = remarks.kept, unread = road.read.of - road.read.n;
+  const v = remarks.verdict ?? { can: "This Hub did not say whether you can answer from here.", as: null, on: null, head: null, last: null, url: null };
+  const n = remarks.kept, unread = road.read ? road.read.of - road.read.n : 0;
   const send = async (): Promise<string | null> => (await sendRemarks(workId)).text;
   const answer = (verdict: "approve" | "changes") => async (): Promise<string | null> => {
     const a = await sendVerdict(workId, { verdict, words, head: v.head ?? "" });

@@ -2865,6 +2865,9 @@ await leg("review road: words from outside are text, a remark Loki wrote starts 
   const no = end({}), yes = end({ can: true, as: "kim", on: "github.com" });
   ok0(no.includes("Not from here.") && no.includes('href="https://github.com/acme/api/pull/7"') && !no.includes(">Approve<") && no.includes("2 files are not marked as read."), no);
   ok0(yes.includes("You answer as kim on github.com.") && yes.includes("Approve") && yes.includes("Ask for changes"), yes);
+  const bare = renderToStaticMarkup(createElement(E.ReviewEnd, { workId: "w", road: {}, remarks: { rows: [], kept: 0 }, onDone: noop }));
+  ok0(!bare.includes(">Approve<"), "an answer without the verdict part offers no approval");
+  ok0(thread({ replies: undefined, quote: undefined }).includes("Have Loki answer this"), "a remark without its newer fields is still drawn");
 });
 
 await leg("book reads, never writes by itself", async () => {

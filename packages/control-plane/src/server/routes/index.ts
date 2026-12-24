@@ -159,10 +159,10 @@ function hostReview(gh?: GhRunner): HostReview {
     const h = codeHost(url.replace(/\/pull\/\d+$/, ""));
     return gh && h.system === "github" ? githubAdapter({ gh }) : h;
   };
-  const said = async <T>(call: Promise<AdapterResult<T>> | undefined): Promise<T | { err: string }> => {
+  const said = async <T>(call: Promise<AdapterResult<T>> | undefined): Promise<T | { err: string; unsure?: true }> => {
     const r = await call;
     if (!r) return { err: NOT_READ };
-    return r.ok ? r.value : { err: r.reason };
+    return r.ok ? r.value : { err: r.reason, ...(r.unsure ? { unsure: true as const } : {}) };
   };
   return {
     whoAmI: (url) => said(of(url).whoAmI?.({ url })),

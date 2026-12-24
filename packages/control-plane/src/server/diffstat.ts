@@ -97,18 +97,18 @@ export function diffGap(db: Db, source: string, run: string): "gone" | "no_range
   return diffStatFor(db, source, run) ? null : "no_commits";
 }
 
-/** Null when the run is unknown, has no local repo or receipt, has no valid shas, or git cannot answer. Successes are cached for good (a finished run's range never changes); git failures are cached for FAIL_TTL_MS. */
+/** Null when the run is unknown, has no local repo or receipt, has no valid shas, or git cannot answer. Successes are cached per range (a run that goes on after an answer seals a new head under the same id); git failures are cached for FAIL_TTL_MS. */
 export function diffStatFor(db: Db, source: string, run: string): DiffStat | null {
   if (!ID.test(source) || !ID.test(run) || source.includes("..") || run.includes("..")) return null;
   const key = `${source}/${run}`;
-  const hit = cache.get(key);
-  if (hit) return hit;
   const loc = runDirFor(db, source, run);
   if (!loc) return null;
   const r = readRunJson(loc.runDir, "receipt.json");
   const base = typeof r?.base_sha === "string" ? r.base_sha : "", head = typeof r?.head_sha === "string" ? r.head_sha : "";
   if (!SHA.test(base) || !SHA.test(head)) return null;
   const failKey = `${key}:${base}:${head}`;
+  const hit = cache.get(failKey);
+  if (hit) return hit;
   const failedAt = failed.get(failKey);
   if (failedAt !== undefined && Date.now() - failedAt < FAIL_TTL_MS) return null;
   const git = gitOf(db, loc, source, run);
@@ -118,7 +118,7 @@ export function diffStatFor(db: Db, source: string, run: string): DiffStat | nul
     const out = safeGit(git, ["-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", `${base}..${head}`, "--"], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
     const files = parseNumstat(out);
     const stat: DiffStat = { base, head, files, added: files.reduce((n, f) => n + (f.added ?? 0), 0), removed: files.reduce((n, f) => n + (f.removed ?? 0), 0), source: "git" };
-    cache.set(key, stat);
+    cache.set(failKey, stat);
     return stat;
   } catch { failed.set(failKey, Date.now()); return null; }
 }
