@@ -2226,13 +2226,16 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
       process.stdout.write(`  - ${b}\n`);
     }
     process.stdout.write(`\n`);
-    process.stdout.write(`Then re-run: loki doctor\n`);
-    process.stdout.write(
-      `Meanwhile 'loki tour' works right now -- no provider, no key, no spend.\n`,
-    );
     emitFirstRunBlocked(tally.blockers.join("\n"));
-    // A-123: the LAST line is the one blocking reason, exactly.
-    process.stdout.write(`${tally.blockers[0]}\n`);
+    // On a first run cli.ts ends with the one next step, so the reason above is not said twice.
+    if (!firstRunOpen()) {
+      process.stdout.write(`Then re-run: loki doctor\n`);
+      process.stdout.write(
+        `Meanwhile 'loki tour' works right now -- no provider, no key, no spend.\n`,
+      );
+      // A-123: the LAST line is the one blocking reason, exactly.
+      process.stdout.write(`${tally.blockers[0]}\n`);
+    }
     return 1;
   }
   if (tally.warn > 0) {

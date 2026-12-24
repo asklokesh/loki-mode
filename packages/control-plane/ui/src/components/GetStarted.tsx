@@ -146,7 +146,7 @@ export function GetStartedView({ d, onNew, onCheck, firstRepo = null, startBox =
     </>
   );
   const something = <div className="lk-acts"><Button className="lk-tap" onClick={onNew}>Something else</Button></div>;
-  const work = !first ? <><p className="lk-f2">This Hub knows no repository yet. Name one, or press Something else to describe a new app.</p><PickRepo />{something}</>
+  const work = !first ? <><p className="lk-f2">This Hub knows no repository yet. Describe a new app here, paste an issue link, or add a repository of yours first.</p><div className="lk-acts"><Button className="lk-tap" icon="plus" href={href.hub("repos")}>Add a repository</Button></div>{startBox ?? something}</>
     : w ? <><Proposal key={w.ref} w={w} ready={st.machine === true && d.hostOk === true} blocked={blocked} />{something}</>
     : d.first?.none ? <><p className="lk-f2">{d.first.none}</p><div className="lk-acts"><Button className="lk-tap" href={href.repo(first, "issues")}>Open its issues</Button></div>{startToday}</>
     : startToday;
@@ -154,7 +154,7 @@ export function GetStartedView({ d, onNew, onCheck, firstRepo = null, startBox =
     <>
       <PageHead title="Start here" facts={<span>{n === 6 ? "Set-up is done" : `Set up: ${n} of 6 done`}</span>} />
       {n === 6 ? <Empty icon="done" title="Set-up is done" action={<Button href="https://github.com/asklokesh/loki-mode/tree/main/docs" target="_blank" rel="noreferrer">Open the docs</Button>}>All six steps are ticked. The check on pull requests is below.</Empty> : null}
-      <ol>
+      <ol className="lk-road">
         {step(0, "Check this computer", <>
           <p className="lk-f2">{doc ? `${doc.pass} check${doc.pass === 1 ? "" : "s"} pass${doc.pass === 1 ? "es" : ""}, ${doc.warn} warn, ${doc.fail} fail on the machine that serves this page.` : d.doctorErr ? `The check could not run here: ${d.doctorErr}` : "Checking the machine that serves this page..."}</p>
           {m ? <>

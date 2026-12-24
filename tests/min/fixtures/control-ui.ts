@@ -2164,16 +2164,19 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     };
     const snap = async (p: { screenshot: (o: unknown) => Promise<unknown> }, name: string): Promise<void> => { if (shots) { mkdirSync(shots, { recursive: true }); await p.screenshot({ path: join(shots, `${name}.png`) }); } };
     try {
-      await leg("frame D1b: the real empty Hub, opened in a browser, lists no repository, shows no error and no tile, and offers the start box with Get started under it", async () => {
+      await leg("frame D1b: the real empty Hub, opened in a browser, lists no repository, shows no error and no tile, and leads step by step: the first open step is the one to do, and the start box stands in its own step", async () => {
         const worn = process.env.HOME; process.env.HOME = join(box, "new-person"); // no record either
         try {
-        const p = await open(`${E}#needs`, 1280, "light", "[data-testid=startbox] textarea");
+        const p = await open(`${E}#needs`, 1280, "light", ".lk-page ol > li.lk-sect");
         await p.waitForSelector("text=A check on your pull requests");
-        const got = await p.evaluate(() => ({ err: document.querySelectorAll(".lk-note.lk-bad").length, tiles: document.querySelectorAll("[data-testid=tile]").length, badge: document.querySelectorAll(".nav .n").length, focus: !!document.activeElement?.closest("[data-testid=startbox]"), steps: document.querySelectorAll(".lk-page ol > li.lk-sect").length, done: [...document.querySelectorAll(".lk-page ol > li.lk-sect")].filter((x) => x.textContent!.includes("Done")).length,
+        const field = "[data-testid=startbox] textarea";
+        if (!(await p.$(field))) await p.click("text=Say what to build or fix"); // a computer that misses something keeps its first step open
+        await p.waitForSelector(field);
+        const got = await p.evaluate(() => ({ err: document.querySelectorAll(".lk-note.lk-bad").length, tiles: document.querySelectorAll("[data-testid=tile]").length, badge: document.querySelectorAll(".nav .n").length, boxes: document.querySelectorAll("[data-testid=startbox]").length, steps: document.querySelectorAll(".lk-page ol > li.lk-sect").length, done: [...document.querySelectorAll(".lk-page ol > li.lk-sect")].filter((x) => x.textContent!.includes("Done")).length,
           press: [...document.querySelectorAll<HTMLElement>(".lk-page button, .lk-page a")].map((x) => x.innerText.trim()) }));
-        eq([got.err, got.tiles, got.badge, got.focus, got.steps], [0, 0, 0, true, 4], "needs: the start box is ready to type in, with the four steps under it");
-        eq([got.press.indexOf("Start") >= 0 && got.press.indexOf("Start") < got.press.indexOf("Set it up"), got.press.includes("Set it up"), got.press.includes("How to add a runner")], [true, true, true], "the start first, then the check and the runner among the steps");
-        ok(got.done < 4, "a new Hub has steps left");
+        eq([got.err, got.tiles, got.badge, got.boxes, got.steps], [0, 0, 0, 1, 6], "needs: six steps, with the start box once, in its own step");
+        eq([got.press.indexOf("Start") >= 0 && got.press.indexOf("Start") < got.press.indexOf("Set it up"), got.press.includes("Set it up"), got.press.includes("How to add a runner")], [true, true, false], "the start first, then the check; the runner only when all six are done");
+        ok(got.done < 6, "a new Hub has steps left");
         await p.goto(`${E}#repos`); await p.waitForSelector("text=No repository yet");
         eq(await p.evaluate(() => [document.querySelectorAll('.lk-page a[href^="#repo/"]').length, document.querySelectorAll("tr[data-row]").length, document.querySelectorAll(".lk-note.lk-bad").length]), [0, 0, 0], "repositories: none, in one sentence");
         await p.close();
