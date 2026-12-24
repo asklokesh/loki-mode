@@ -151,6 +151,19 @@ export const LIVE_FAILS = "Something people do with the app fails on what is liv
 /** What a person can press to take this change out of production, or null. */
 export const pressable = (r: DeliveryRecord): number | null => r.steps.findLast((s) => undoOf(r, s.n) === "take_back_production")?.n ?? null;
 const PRESS = " To take this change back: ";
+const pressSay = (r: DeliveryRecord): string => {
+  const n = pressable(r);
+  return n === null ? "" : `${PRESS}loki deliver undo ${r.change} ${n} --by NAME`;
+};
+/** Begins the sentence of a take-back that a target or the code host refused for good. */
+export const NOT_ALL_BACK = "Loki could not take all of this change back, so a person looks:";
+const notBack = (r: DeliveryRecord): string | null => {
+  const failed = r.steps.filter((s) => !s.ok && (s.act === "take_back" || s.act === "revert")).map((s) => s.say);
+  return failed.length ? `${NOT_ALL_BACK} ${failed.join(" ")}` : null;
+};
+const HALF = "Loki had begun to take this change back and did not finish, so a person looks.";
+/** An act was cut off and nobody has said how it ended, so a step while off has something to tell. */
+export const owesAnEnd = (r: DeliveryRecord): boolean => !ended(r) && r.intent !== null && !r.intent.press;
 /** What a person is asked while a journey fails on what is live: since when, what fails on which build, and the step whose undo takes this change back. Null when nothing fails. */
 export const liveFails = (r: DeliveryRecord): { at: string; say: string; step: number | null } | null =>
   r.state === "watching" && r.fails_since && r.waits?.startsWith(LIVE_FAILS) ? { at: r.fails_since, say: r.waits.split(PRESS)[0]!, step: pressable(r) } : null;
@@ -194,13 +207,71 @@ async function outside<T>(r: DeliveryRecord, deps: DeliverDeps, act: DeliverAct,
   return res;
 }
 
-/** Delivery reads as off: an armed merge is disarmed (the one act done while off), then the record stops. */
+type Place = { environment: Environment; target: string };
+type End = { end: "done"; place?: Place } | { end: "not" } | { end: "unknown"; why: string };
+/** How an act that was cut off ended, read with no outside act: only the signed record says where a build is, and only the host whether a revert is open. */
+async function readEnd(r: DeliveryRecord, deps: DeliverDeps, intent: DeliverIntent, unknown: string): Promise<End> {
+  if (intent.act === "revert") {
+    const open = await deps.reverted(r);
+    if (!open.ok) return { end: "unknown", why: open.reason };
+    return { end: open.value === null ? "not" : "done" };
+  }
+  const commit = r.merge_commit;
+  const environments: Environment[] = ["preview", "staging", "production"];
+  const places = environments.flatMap((environment) => r.targets.map((target) => ({ environment, target })));
+  if (intent.act === "take_back") {
+    const back = places.find((p) => intent.key === `take_back:${p.environment}:${p.target}:${commit}`);
+    const there = back === undefined || commit === null ? null : deps.there(back.environment, back.target, commit);
+    if (there === null) return { end: "unknown", why: unknown };
+    return there ? { end: "not" } : { end: "done", place: back };
+  }
+  const put = places.find((p) => intent.key === `deploy_${p.environment}:${p.target}:${commit}`);
+  if (put === undefined || commit === null || deps.there(put.environment, put.target, commit) !== true) return { end: "unknown", why: unknown };
+  return { end: "done", place: put };
+}
+
+/** An act was cut off and delivery is off: what happened is read and written down, and nothing is done. Returns what the stop says after OFF.
+ *  The intent stays while the end is not known. */
+async function toldWhenOff(r: DeliveryRecord, deps: DeliverDeps, before: string, intent: DeliverIntent): Promise<string> {
+  const unknown = endUnknown(intent.act);
+  if (intent.act === "answer" && r.waits !== unknown) deps.spent(null, `answer on change ${r.change}`); // said once: it may have cost something
+  const seen = await readEnd(r, deps, intent, unknown);
+  if (seen.end === "unknown") return ` ${unknown}${pressSay(r)}`;
+  r.intent = null;
+  const back = intent.act === "take_back" || intent.act === "revert";
+  let tail = back ? ` ${HALF}` : "";
+  if (seen.end === "done") {
+    r.done.push(intent.key);
+    const place = seen.place;
+    let by: string | null = null;
+    let undo: DeliverUndo | null = null;
+    let say = REVERT_OPEN;
+    if (intent.act === "take_back") say = `Loki took the build back from ${place!.environment} of ${place!.target}.`;
+    else if (intent.act !== "revert") {
+      say = `This change is in ${place!.environment} of ${place!.target}.`;
+      undo = `take_back_${place!.environment}`;
+      tail = ` ${say}`;
+      if (place!.environment === "production") {
+        const yes = deps.yes(place!.target, r.merge_commit!);
+        by = yes.ok ? (yes.value?.by ?? null) : null;
+        r.live_at ??= deps.now().toISOString();
+      }
+    }
+    await move(r, deps, before, r.state, { act: intent.act, by, undo, say });
+  }
+  return `${tail}${pressSay(r)}`;
+}
+
+/** Delivery reads as off: an act that was cut off is told as it ended, an armed merge is disarmed (the one act done while off), then the record stops. */
 async function switchedOff(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   if (r.intent?.act === "pause") {
     r.intent = null;
-    return move(r, deps, before, "taken_back", { act: "pause" });
+    const end = notBack(r);
+    return move(r, deps, before, end ? "stopped" : "taken_back", { act: "pause", waits: end });
   }
-  if (!mayBeArmed(r)) return move(r, deps, before, "stopped", { waits: OFF });
+  const open = r.intent;
+  const tail = open && !open.press && open.act !== "arm" && open.act !== "disarm" ? await toldWhenOff(r, deps, before, open) : "";
+  if (!mayBeArmed(r)) return move(r, deps, before, "stopped", { waits: `${OFF}${tail}` });
   r.armed_head ??= r.head; // an arm whose end is not known counts as armed until the host says otherwise
   const res = await outside(r, deps, "disarm", `disarm:${r.armed_head}:${r.steps.length}`, () => deps.disarm(r), true);
   if (res && !res.ok) {
@@ -209,11 +280,11 @@ async function switchedOff(r: DeliveryRecord, deps: DeliverDeps, before: string)
     r.intent = null;
     if (seen.value.state === "merged") {
       await merged(r, deps, before, seen.value);
-      return move(r, deps, before, "stopped", { waits: `${OFF} The code host had already merged this change.` });
+      return move(r, deps, before, "stopped", { waits: `${OFF}${tail} The code host had already merged this change.` });
     }
   }
   r.armed_head = null;
-  return move(r, deps, before, "stopped", { act: "disarm", waits: OFF });
+  return move(r, deps, before, "stopped", { act: "disarm", waits: `${OFF}${tail}` });
 }
 
 /** Said of an act whose end nothing shows. */
@@ -272,31 +343,23 @@ async function afterMerge(r: DeliveryRecord, deps: DeliverDeps, before: string, 
     r.intent = null; // written on this machine, and the same line twice changes nothing
     return takeItBack(r, deps, before);
   }
-  const environments: Environment[] = ["preview", "staging", "production"];
-  const places = environments.flatMap((environment) => r.targets.map((target) => ({ environment, target })));
-  const back = places.find((p) => intent.key === `take_back:${p.environment}:${p.target}:${commit}`);
+  const seen = await readEnd(r, deps, intent, unknown);
+  if (seen.end === "unknown") return hold(r, deps, before, seen.why);
+  r.intent = null;
   if (intent.act === "revert") {
-    const open = await deps.reverted(r);
-    if (!open.ok) return hold(r, deps, before, open.reason);
-    r.intent = null;
-    if (open.value === null) return takeItBack(r, deps, before);
+    if (seen.end === "not") return takeItBack(r, deps, before);
     r.done.push(intent.key);
     return move(r, deps, before, "watching", { act: "revert", waits: TAKING_BACK, say: REVERT_OPEN });
   }
   if (intent.act === "take_back") {
-    const there = back === undefined || commit === null ? null : deps.there(back.environment, back.target, commit);
-    if (there === null) return hold(r, deps, before, unknown);
-    r.intent = null;
-    if (there) return watching(r, deps, before); // it did not happen: a take-back with a part done goes on, and one with none done is judged again
+    if (seen.end === "not") return watching(r, deps, before); // it did not happen: a take-back with a part done goes on, and one with none done is judged again
     r.done.push(intent.key);
     return move(r, deps, before, "watching", { act: "take_back", waits: TAKING_BACK });
   }
-  const put = places.find((p) => intent.key === `deploy_${p.environment}:${p.target}:${commit}`);
-  if (put === undefined || commit === null || deps.there(put.environment, put.target, commit) !== true) return hold(r, deps, before, unknown);
+  const put = (seen as { place: Place }).place; // a deploy that is read at all is read as arrived
   r.done.push(intent.key);
-  r.intent = null;
   if (put.environment !== "production") return placed(r, deps, before, put.environment, intent.act);
-  const yes = deps.yes(put.target, commit);
+  const yes = deps.yes(put.target, commit!);
   return move(r, deps, before, r.state, { act: intent.act, by: yes.ok ? (yes.value?.by ?? null) : null, undo: "take_back_production" });
 }
 
@@ -524,21 +587,20 @@ async function takeItBack(r: DeliveryRecord, deps: DeliverDeps, before: string):
     return { target, environment, key: `take_back:${environment}:${target}:${commit}` };
   });
   const places = at.filter((p) => p.environment === "production" || !r.done.includes(`no_staging:${p.target}`));
-  const failed = r.steps.filter((s) => !s.ok && (s.act === "take_back" || s.act === "revert")).map((s) => s.say);
-  const end = failed.length ? `Loki could not take all of this change back, so a person looks: ${failed.join(" ")}` : null;
+  const end = notBack(r);
   const part = async <T>(act: DeliverAct, key: string, run: () => Promise<R<T>> | R<T>, to: DeliverStateName, say?: string | ((value: T) => string)): Promise<DeliveryRecord> => {
     const res = await outside(r, deps, act, key, run);
     if (!res) return r;
     if (!res.ok && (res.unsure || res.retryable)) return hold(r, deps, before, res.reason);
     if (!res.ok) r.done.push(key);
-    return move(r, deps, before, to, { act, ok: res.ok, waits: res.ok ? (to === "taken_back" ? end : TAKING_BACK) : res.reason, ...(res.ok && say && !(to === "taken_back" && end) ? { say: typeof say === "function" ? say(res.value) : say } : {}) });
+    return move(r, deps, before, to, { act, ok: res.ok, waits: act === "pause" && end ? (res.ok ? end : `${end} ${res.reason}`) : res.ok ? (act === "pause" ? null : TAKING_BACK) : res.reason, ...(res.ok && say && !(act === "pause" && end) ? { say: typeof say === "function" ? say(res.value) : say } : {}) });
   };
   const place = places.find((p) => !r.done.includes(p.key));
   if (place) return part("take_back", place.key, () => deps.takeBack(place.environment, place.target, commit, TAKING_BACK), "watching", (v) => (v.moved === false ? `A journey fails on what is live. ${v.say}` : `A journey fails on what is live, so Loki took the build back from ${place.environment} of ${place.target}.`));
   if (!r.done.includes(`revert:${commit}`)) return part("revert", `revert:${commit}`, () => deps.revert(r), "watching", REVERT_OPEN);
   if (!r.done.includes(`take_kind_back:${r.change}`)) return part("take_kind_back", `take_kind_back:${r.change}`, () => deps.takeKindBack(r, TAKING_BACK), "watching", "Loki took back what this kind of change may do by itself.");
   await deps.tell(r, end ?? SENTENCE.taken_back); // said before the pause: nothing is posted once delivery reads as off
-  return part("pause", `pause:${r.change}`, () => deps.pause(`a journey fails on what is live, so the change of pull request ${r.change} was taken back`), "taken_back", "The change was taken back and delivery of this repository is paused.");
+  return part("pause", `pause:${r.change}`, () => deps.pause(`a journey fails on what is live, so the change of pull request ${r.change} was taken back`), end ? "stopped" : "taken_back", "The change was taken back and delivery of this repository is paused.");
 }
 
 const clock = (at: string): string => `${at.slice(0, 16).replace("T", " ")} UTC`;
@@ -577,14 +639,13 @@ async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): P
   if (!now.ok) return say(now.reason);
   if (!now.value.may) {
     // a failure on what is live does not say by itself which change made it: another change, or a build a person put there, may have
-    const n = pressable(r);
     const blame = deps.newest(r) ? blameOf(r, now.value) : null;
     if (blame) {
       r.fails_since ??= deps.now().toISOString();
       r.live_fail = blame.live_fail;
     }
     if (blame?.sure) return takeItBack(r, deps, before);
-    return say([LIVE_FAILS, ...now.value.reasons, `${blame?.why ?? "A later change is live too."} So Loki took nothing back. A person decides.`].join(" ") + (n === null ? "" : `${PRESS}loki deliver undo ${r.change} ${n} --by NAME`));
+    return say([LIVE_FAILS, ...now.value.reasons, `${blame?.why ?? "A later change is live too."} So Loki took nothing back. A person decides.`].join(" ") + pressSay(r));
   }
   delete r.fails_since;
   delete r.live_fail;
