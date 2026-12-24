@@ -4,9 +4,9 @@
 import { authToken, failIfNotOk, type RunDetail, type RunRow, type TimelineStage } from "../api";
 import { STAGES, STAGE_MAP, duration, moneyText, stageIndex } from "./model";
 
-const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
-const headers = (extra: Record<string, string> = {}): Record<string, string> => { const t = authToken(); return t ? { ...extra, authorization: `Bearer ${t}` } : extra; };
-const runPath = (source: string, run: string): string => `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}`;
+export const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
+export const headers = (extra: Record<string, string> = {}): Record<string, string> => { const t = authToken(); return t ? { ...extra, authorization: `Bearer ${t}` } : extra; };
+export const runPath = (source: string, run: string): string => `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}`;
 
 /** One event as GET .../events and .../stream send it. */
 export interface RunEvent { seq: number; ts: string; type: string; stage: string | null; data: Record<string, unknown> }
@@ -150,10 +150,14 @@ export function verifySentence(v: Pick<VerifyResult, "integrity" | "outcome" | "
 export async function downloadReceipt(source: string, run: string): Promise<void> {
   const res = await fetch(`${base()}${runPath(source, run)}/receipt`, { headers: headers() });
   await failIfNotOk(res);
-  const url = URL.createObjectURL(await res.blob());
+  saveBlob(await res.blob(), `receipt-${run}.json`);
+}
+/** Bytes the page holds, as a file the browser saves. */
+export function saveBlob(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
   try {
     const a = document.createElement("a");
-    a.href = url; a.download = `receipt-${run}.json`;
+    a.href = url; a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
   } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
 }

@@ -68,7 +68,7 @@ Export:
 | `loki receipt bundle <run id>` | receipt, event log, public key and `VERIFY.md` in one directory |
 | `loki receipt bundle --audit <from>..<to>` | a `.tgz` of every receipt in a commit range with `index.csv` and `verify.sh` (honours `LOKI_AUDIT_VERIFIER` and `LOKI_AUDIT_EXPECT_KID`) |
 | `loki verify --export-dsse [run id]` | the receipt as an in-toto Statement in a DSSE envelope |
-| `loki receipt share <id>` / `loki receipt badge <id>` | a GitHub Gist of the proof page / a markdown badge |
+| `loki receipt share <id>` / `loki receipt card <id>` | a GitHub Gist of the proof page / a card to share as SVG, PDF and text |
 
 ---
 

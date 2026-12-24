@@ -250,7 +250,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("backup", "REMOVED", "bash", "Back up dashboard state (audit log, checkpoint) with a sha256 manifest", "Removed", { migrate: "loki control backup <file>" }),
   cmd("restore", "REMOVED", "bash", "Restore dashboard state from a verified backup archive", "Removed", { migrate: "loki control restore <file>" }),
   cmd("receipt", "KEEP", "both", "Inspect and share proof-of-run receipts", "The Evidence Receipt", {
-    evidence: codeOnly("receipts are signed on real runs, but only receipt key has a suite leg; show, share, badge and bundle have none"),
+    evidence: codeOnly("receipts are signed on real runs, but only receipt key has a suite leg; show, share, card and bundle have none"),
     aliases: ["proof"],
     subcommands: [
       sub("key", "Print the public key that signs receipts (same as loki keys export)"),
@@ -258,7 +258,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("show", "Show a receipt", { positionals: [runId] }),
       sub("open", "Open a receipt", { positionals: [runId] }),
       sub("share", "Share a receipt", { positionals: [runId] }),
-      sub("badge", "Print a badge with the receipt's label", { positionals: [runId] }),
+      sub("card", "Write the receipt as a card to share: SVG, PDF and text", { positionals: [runId], flags: [str("--out", "<dir>", "A new or empty folder for the files (default ./loki-card-<run-id>)"), bool("--no-repo", "Leave the repository name out"), bool("--no-ask", "Leave out what was asked"), bool("--no-cost", "Leave the cost out")] }),
       sub("md", "Print a Markdown summary of a receipt", { positionals: [runId] }),
       sub("files", "Write the proof as files: the readable page, the signed statement and the pictures", { positionals: [runId] }),
       sub("bundle", "Write a self-verifying receipt bundle", { positionals: [runId] }),
@@ -691,6 +691,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Stop a run on a runner from the Hub, chat, the tracker or loki stop, within 45 seconds and with who stopped it in its record", "live", "POST /v1/runs/:source/:run/stop; loki stop <run id>", RUNNER_STUB),
   // ---- Documented features (release notes 11.213.0 to 11.216.1, and 11.250.0) ----
   feat("The proof of a run as files beside its record: a readable page, the signed statement, the sealed pictures and the app proof's recordings; the two workflows upload theirs as an artifact the pull request body or the check links, elsewhere nothing is attached and the receipt comment says so", "loki receipt files <run id>; the receipt comment of loki start; loki-verify-pr.yml and loki-issue-to-pr.yml", codeOnly("new in 13.1.0; written and read only by made-up runs and stub workflows. No real pull request has shown the artifact link, and no picture has been opened from one")),
+  feat("The receipt of a run as a small card to share: a picture, an SVG, a PDF and text, with the label the receipt gives and three parts a person can leave out", "the Record tab of a run on the Hub; GET /v1/runs/:source/:run/card; loki receipt card <run id>; the receipt comment and proof folder of loki start", codeOnly("new; the layout has not been looked at on a real run, and no picture has been pasted or shared from a real browser")),
   feat("Hand a run from this machine to a runner; it goes on there under the same id and record", "loki runner give", RUNNER_STUB),
   feat("Hand a GitHub issue to a runner with its claim, its work and its pull request", "loki runner give <owner/repo>#<n>", codeOnly("Unproven on GitHub. Shown by repo-record against a local git remote and a stand-in Hub: the claim, the branch and the record arrive; no real issue was handed over")),
   feat("The runner's Hub token and logins are in no environment a build session can read", "loki runner start", codeOnly("Unproven in the container and on Linux. Shown by control-ui with real processes and a stub model")),

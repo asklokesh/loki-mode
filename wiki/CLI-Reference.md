@@ -1539,21 +1539,17 @@ loki receipt verify <run_id>
 loki receipt md <run_id>
 loki receipt share <run_id>
 loki receipt share --public --yes <run_id>
-loki receipt badge <run_id>
+loki receipt card <run_id>
 ```
 
-### Shareable badge
+### Receipt card
 
-`loki receipt badge <run_id>` prints a copy-paste markdown badge, and
-`loki receipt share <run_id>` and `loki receipt md <run_id>` print the same
-badge, linked to the gist after a share. The badge is printed only when the
-receipt's signature verifies and its verdict is `VERIFIED` (green "VERIFIED")
-or `ALREADY_SATISFIED` (blue "ALREADY DONE"); for anything else
-`badge` prints why and exits 1.
-
-The badge uses a shields.io static-badge image URL
-(`https://img.shields.io/badge/...`), so rendering it fetches the image from
-`img.shields.io`.
+`loki receipt card <run_id>` prints the run's receipt card and writes it as
+`card.svg`, `card-tall.svg`, `card.pdf` and `card.md` in `./loki-card-<run_id>`
+or in the folder `--out` names. `--no-repo`, `--no-ask` and `--no-cost` leave a
+part out. Nothing is uploaded. A receipt that was changed gets a card that reads
+TAMPERED, and the command exits 1. For a PNG open the run's Record tab on the
+Hub and press Download image.
 
 ---
 

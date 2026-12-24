@@ -1,7 +1,8 @@
 // Guard rows of the receipt card (loki-ts/src/util/receipt_card.ts). New file: no fixture owns a card.
 // Hermetic: pure functions, no network, no model. Prints "PASS <row>" or "FAIL <row>: expected .. got ..".
 // Usage: bun receipt-card.ts <repo root>
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PROOF } from "./proof.ts";
 
@@ -9,7 +10,8 @@ const [ROOT] = process.argv.slice(2) as [string];
 const src = join(ROOT, "loki-ts/src");
 const card = await import(join(src, "util/receipt_card.ts"));
 const { outcomeOf } = await import(join(src, "features/receipt_dsse.ts"));
-const pdf = await import(join(src, "util/receipt_card_pdf.ts")).catch(() => null);
+const pdf = await import(join(src, "util/receipt_card_pdf.ts"));
+const surface = await import(join(src, "util/receipt_surface.ts"));
 
 let failed = false;
 function row(name: string, want: unknown, got: unknown): void {
@@ -24,7 +26,6 @@ const outputs = (c: unknown): string[] => [card.cardSvg(c, "wide"), card.cardSvg
 
 // row 1
 const wrong: string[] = [], pdfWrong: string[] = [];
-let pdfRan = pdf !== null;
 for (const integrity of ["VERIFIED", "UNSIGNED", "TAMPERED", "UNCHECKED", ""]) {
   for (const outcome of ["VERIFIED", "ALREADY_SATISFIED", "NOT_PROVEN", "FAILED", "UNREADABLE", ""]) {
     const c = card.cardOf(facts, { ...check, integrity, outcome });
@@ -34,17 +35,11 @@ for (const integrity of ["VERIFIED", "UNSIGNED", "TAMPERED", "UNCHECKED", ""]) {
     const got = [wide.includes(">VERIFIED</text>"), tallSvg.includes(">VERIFIED</text>"), text.includes("Loki receipt: VERIFIED**"), plain.split("\n").includes("Loki receipt: VERIFIED"), c.label === "VERIFIED"];
     const toneOk = c.tone === "ok" === (integrity === "VERIFIED" && (outcome === "VERIFIED" || outcome === "ALREADY_SATISFIED"));
     if (got.some((g) => g !== want) || !toneOk) wrong.push(`${integrity}/${outcome}`);
-    if (!pdfRan) continue;
-    try {
-      if (Buffer.from(pdf.cardPdf(c)).toString("latin1").includes("(VERIFIED)") !== want) pdfWrong.push(`${integrity}/${outcome}`);
-    } catch {
-      pdfRan = false;
-    }
+    if (Buffer.from(pdf.cardPdf(c)).toString("latin1").includes("(VERIFIED)") !== want) pdfWrong.push(`${integrity}/${outcome}`);
   }
 }
 row("card: VERIFIED is the label only when the check and the outcome say so", [], wrong);
-if (pdfRan) row("card: the PDF writes the same label", [], pdfWrong);
-else console.log("SKIP card: the PDF writes the same label (card-files not joined)");
+row("card: the PDF writes the same label", [], pdfWrong);
 
 // row 2
 const open = { id: "D-000000000001", text: "sum drops the last item", kind: "DEFECT", by: "reviewer", tree: "", place: null, expect: null, handed: false, closed: null };
@@ -69,7 +64,32 @@ const linked = card.cardOf({ ...facts, ask: "see https://example.test/x <script>
 const bare = [card.cardSvg(linked, "wide"), card.cardSvg(linked, "tall")].join("\n").replaceAll(' xmlns="http://www.w3.org/2000/svg"', "");
 row("card: the SVG holds no outside reference (the one xmlns name set aside)", [], ["href", "http", "<image", "<script", "foreignObject"].filter((t) => bare.includes(t)));
 
-// row 7: added by the joining agent (the Hub's card route)
-// row 8: added by the joining agent (the removed badge command)
+// row 7 (a person whose receipt file differs gets no card) is in control-tenancy.ts, row 8 (the removed badge command) in receipt-roundtrip.sh
+
+// the PDF: its table points at every object, and outside text cannot end a string
+const odd = Buffer.from(pdf.cardPdf(card.cardOf({ ...facts, ask: "a ) Tj ET (x \\ \u4e2d" }, check))).toString("latin1");
+const table = Number(/startxref\n(\d+)\n%%EOF\n$/.exec(odd)?.[1]);
+const offsets = [...odd.slice(table).matchAll(/^(\d{10}) 00000 n $/gm)].map((m) => Number(m[1]));
+row("card: the PDF's table points at each of its nine objects", [true, true, 9, true], [odd.startsWith("%PDF-1.4\n"), odd.startsWith("xref\n", table), offsets.length, offsets.every((o, i) => odd.startsWith(`${i + 1} 0 obj\n`, o))]);
+row("card: outside text is escaped in the PDF", [true, false], [odd.includes("(a \\) Tj ET \\(x \\\\ ?)"), odd.includes("(a ) Tj")]);
+
+// the proof folder
+const T = mkdtempSync(join(tmpdir(), "loki-card-")), runDir = join(T, "e10-card");
+mkdirSync(runDir);
+try {
+  const held = { envelope: "{}", jwk: "{}", kid: "k1", head: "h".repeat(40) };
+  const receipt = { schema: "loki.v10.receipt/1", run_id: "e10-card", verdict: "VERIFIED", receipt_sha256: "a".repeat(64), cost: { usd: 1.24 }, proof: { ...PROOF, defects: [open] } };
+  const none = surface.buildProofFolder(runDir, receipt, { missing: "no key here" });
+  row("card: a receipt that was not checked gives no card, and the folder says so", [false, true], [none.files.includes("card.svg"), none.left.includes("no card: the receipt was not checked here")]);
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify(receipt));
+  const note = (surface.proofFilesNote(surface.buildProofFolder(runDir, receipt, held), "e10-card", {}) as string[]).join("\n");
+  row("card: the comment's card reads NOT PROVEN with a finding open, and holds no cost and no marker", [true, false, false, false], [note.includes("Loki receipt: NOT PROVEN"), note.includes("$"), note.includes("Cost"), note.includes("loki-card -->")]);
+  const copied = { ...receipt, run_id: "e10-other" };
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify(copied));
+  const other = readFileSync(join(surface.buildProofFolder(runDir, copied, held).dir, "card.svg"), "utf8");
+  row("card: a receipt copied from another run reads TAMPERED", [true, false], [other.includes(">TAMPERED</text>"), other.includes(">VERIFIED</text>")]);
+} finally {
+  rmSync(T, { recursive: true, force: true });
+}
 
 process.exit(failed ? 1 : 0);

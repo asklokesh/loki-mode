@@ -145,7 +145,7 @@ loki verify --pubkey pubkey.jwk <run id or receipt.json>
 | `loki receipt bundle --audit <from>..<to> [--out <file.tgz>]` | one archive with every run receipt whose head commit is in the range, an `index.csv` (`run_id,commit,verdict,date`) and a `verify.sh` that re-checks them |
 | `loki verify --export-dsse [run id]` | the receipt of a VERIFIED or ALREADY_SATISFIED run as an in-toto Statement in a DSSE envelope; `loki verify` accepts that file too |
 | `loki receipt share <id>` | publishes the proof page as a GitHub Gist (secret by default) after a redaction preview |
-| `loki receipt badge <id>` | a markdown badge with the receipt's label, printed only when the receipt verifies |
+| `loki receipt card <id>` | the receipt as a card to share (`card.svg`, `card-tall.svg`, `card.pdf`, `card.md`), written on this computer; nothing is uploaded |
 
 `verify.sh` in an `--audit` archive runs `LOKI_AUDIT_VERIFIER` if set, else an
 installed `loki`, and requires the key id in `LOKI_AUDIT_EXPECT_KID` (or
