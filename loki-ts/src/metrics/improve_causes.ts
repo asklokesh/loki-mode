@@ -73,13 +73,14 @@ const CAUSE_PLAIN: Readonly<Record<string, string>> = {
   "lines no rule knows": "Lines on the record name no cause Loki knows.",
   "no record says why": "No record says why the run ended below VERIFIED.",
 };
-const KIND_PLAIN = new Map<string, string>(HOLD_LABELS.flatMap((r) => r.kinds.map((k) => [k, r.plain] as const)));
+let plainByKind: Map<string, string> | null = null;
+const kindPlain = (): Map<string, string> => (plainByKind ??= new Map(HOLD_LABELS.flatMap((r) => r.kinds.map((k) => [k, r.plain] as const)))); // read at the first use: hold_labels.ts can still be loading when this file loads
 const UNKNOWN_LEAD = "Loki's records do not say why.";
 /** The plain sentence of a group: the fixed sentence of its cause, else the hold kind's, else the newest run's step sentence. The unknown layer leads with
  *  "Loki's records do not say why." */
 function groupPlain(layer: BlameLayer, cause: string, newestStep: string): string {
   if (layer === "unknown" && cause === "no record says why") return "Loki's records do not say why these runs ended below VERIFIED.";
-  const body = CAUSE_PLAIN[cause] ?? KIND_PLAIN.get(cause) ?? newestStep;
+  const body = CAUSE_PLAIN[cause] ?? kindPlain().get(cause) ?? newestStep;
   return layer === "unknown" ? `${UNKNOWN_LEAD} ${body}` : body;
 }
 const SUBJECT_NOTE = (n: number): string => `The same check failed on ${n} different tasks. A check that fails whatever the task is usually fails without Loki's change too: run it on a clean checkout.`;
