@@ -2,7 +2,7 @@
 // temp folder per box. Usage: bun runtime-box.ts <repo root>. Prints "ok <name>" / "bad <name>" lines and exits 1 on any bad.
 // New file: the lane's own fixture; no existing fixture owns the box driver. Every pass here is a stand-in pass: no Docker daemon, no real wall.
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -18,7 +18,7 @@ const src = (p: string): string => join(root, "loki-ts", "src", p);
 const { containerDriver } = await import(src("runner/box/container.ts"));
 const { conformance } = await import(src("runner/box/conformance.ts"));
 const { BOX_LABEL, boxIdFor, installId, labelArgs, labelMap } = await import(src("runner/box/labels.ts"));
-const { JOB_DIR, jobStart, parseJobStatus } = await import(src("runner/box/jobs.ts"));
+const { JOB_DIR, jobStart, jobStatus, parseJobStatus } = await import(src("runner/box/jobs.ts"));
 const { sweep, stopBoxes } = await import(src("runner/box/sweep.ts"));
 const { BoxError } = await import(src("runner/box/types.ts"));
 const { isolationRefusal, boxDriverName, requiredIsolation, wallLevel } = await import(src("runner/box/open.ts")).catch(() => ({} as Record<string, never>));
@@ -162,6 +162,16 @@ try {
   say(labelMap(lab("i"), "key")[BOX_LABEL.key]?.length === 20, "labelMap carries a 20 hex key hash");
   say(parseJobStatus("running\n").state === "running" && parseJobStatus("exited 7").exit_code === 7 && parseJobStatus("what").state === "lost", "parseJobStatus reads two lines and calls the rest lost");
   say(jobStart("0123456789abcdef", ["echo", "hi"])[0] === "sh" && JOB_DIR === "/tmp/.loki-jobs", "jobStart is plain sh");
+  { // a job that ends between the look for its exit code and the look at its process: the stand-in cat writes the code as the pid is read. Red when STATUS looks for the code once
+    const at = mkdtempSync(join(tmpdir(), "loki-job-")), id = "0123456789abcdef", bin = join(at, "bin");
+    mkdirSync(join(at, id)); mkdirSync(bin);
+    writeFileSync(join(at, id, "pid"), "999999999\n");
+    writeFileSync(join(bin, "cat"), '#!/bin/sh\ncase "$1" in */pid) echo 3 > "${1%pid}code" ;; esac\nexec /bin/cat "$1"\n', { mode: 0o755 });
+    const [cmd, ...rest] = jobStatus(id, at) as string[];
+    const r = Bun.spawnSync([cmd!, ...rest], { env: { PATH: `${bin}:/usr/bin:/bin` } }), st = parseJobStatus(r.stdout.toString());
+    rmSync(at, { recursive: true, force: true });
+    say(st.state === "exited" && st.exit_code === 3, "a job that ends while its status is read is ended, not lost", JSON.stringify(st));
+  }
   say(await Promise.resolve().then(() => jobStart("zz", ["x"])).then(() => false, (e: unknown) => e instanceof BoxError), "a job id that is not 16 hex is refused");
 
   // capabilities from the runtime, never a setting
@@ -211,7 +221,6 @@ try {
   const repo = join(work, "gate-repo");
   mkdirSync(repo);
   const git = (...a: string[]): Promise<number | null> => new Promise((done) => spawn("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { stdio: "ignore" }).on("close", done));
-  const { writeFileSync } = await import("node:fs");
   await git("init", "-q");
   await git("remote", "add", "origin", "https://github.com/o/r.git");
   writeFileSync(join(repo, "package-lock.json"), JSON.stringify({ packages: { "": {}, "node_modules/left-pad": {} } }));

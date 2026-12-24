@@ -20,7 +20,8 @@ export function jobStart(id: string, command: string[], dir: string = JOB_DIR): 
   if (command.length === 0) throw new BoxError("invalid", "a job needs a command");
   return ["sh", "-c", START, "loki-job", okId(id), okDir(dir), ...command];
 }
-const STATUS = 'd="$2/$1"; if [ -f "$d/code" ]; then echo "exited $(cat "$d/code")"; elif [ -f "$d/pid" ] && kill -0 "$(cat "$d/pid")" 2>/dev/null; then echo running; else echo lost; fi';
+// The exit code is looked for again once the process is gone: it is written before the process ends, so a job that ends between the two looks is not lost.
+const STATUS = 'd="$2/$1"; if [ ! -f "$d/code" ] && [ -f "$d/pid" ] && kill -0 "$(cat "$d/pid")" 2>/dev/null; then echo running; elif [ -f "$d/code" ]; then echo "exited $(cat "$d/code")"; else echo lost; fi';
 /** Prints "running" or "exited <code>". */
 export const jobStatus = (id: string, dir: string = JOB_DIR): string[] => ["sh", "-c", STATUS, "loki-job", okId(id), okDir(dir)];
 /** Anything but those two lines is lost. */
