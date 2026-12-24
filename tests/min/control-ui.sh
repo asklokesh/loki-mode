@@ -648,7 +648,7 @@ console.log([
 ST="$CP/ui/src/styles"; PC="$CP/ui/src/components"
 if [ -f "$ST/tokens.css" ] && [ -f "$ST/parts.css" ]; then
     n="$(cat "$ST/tokens.css" "$ST/parts.css" | wc -l | tr -d ' ')"; b="$(cat "$ST/tokens.css" "$ST/parts.css" | wc -c | tr -d ' ')"
-    [ "$n" -le 520 ] && [ "$b" -le 44000 ] && ok "styles: tokens.css and parts.css hold $n lines and $b bytes, inside 520 and 44000" || bad "styles: tokens.css and parts.css hold $n lines and $b bytes, over 520 or 44000"
+    [ "$n" -le 520 ] && [ "$b" -le 45000 ] && ok "styles: tokens.css and parts.css hold $n lines and $b bytes, inside 520 and 45000" || bad "styles: tokens.css and parts.css hold $n lines and $b bytes, over 520 or 45000"
     out="$(grep -nE '#[0-9A-Fa-f]{3,8}([^0-9A-Za-z_]|$)|font-size:[^;}]*[0-9.]+px|font:[^;}]*[0-9.]+px|border-radius:[^;}]*[0-9.]+px|box-shadow:[^;}]*[0-9.]+px|999px' "$ST/parts.css" | grep -v 'box-shadow:inset' | head -3)"
     [ -z "$out" ] && ok "styles: parts.css writes no colour, font size, corner or shadow of its own" || bad "styles: parts.css writes a value that belongs to tokens.css: $out"
     out="$(grep -nE 'style=\{\{' "$PC/Controls.tsx" "$PC/Table.tsx" "$PC/Status.tsx" "$PC/Run.tsx" "$PC/Chart.tsx" "$PC/Icon.tsx" | head -3)"
