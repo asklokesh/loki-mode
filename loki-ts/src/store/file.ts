@@ -1,15 +1,25 @@
 // The laptop back end of the store contract: one folder per run under dir. events.jsonl holds one line per event ({seq, epoch, at, body}), late.jsonl the
 // bodies a stale epoch sent, lease.json the lease (written through a temp file and a rename), timers.json the timers, inbox.jsonl the inbox. Every change
-// to a run happens under a lock file made with an exclusive open, so two writers on one folder take turns.
+// to a run happens under a lock file made with an exclusive open that holds the taker's process id, so two writers on one folder of one machine take
+// turns. A lock is taken from its holder only when it is older than 10 s and that process is gone; a lock is removed on the way out only by the
+// process named in it.
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { alive } from "../ship/ledger.ts";
 import type { AppendResult, Lease, Store, StoreEvent } from "./types.ts";
 
 const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 15_000;
 const pause = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
+
+/** The text of a lock and the process id in it; null when the lock is gone. */
+function holderOf(lock: string): { text: string; pid: number | null } | null {
+  let text: string;
+  try { text = readFileSync(lock, "utf8"); } catch { return null; }
+  return { text, pid: /^\d+\n?$/.test(text) ? Number(text) : null };
+}
 
 /** A run id as one folder name: anything but letters, digits, underscore and hyphen is written as %hex, so no id can leave dir. */
 export function runFolderName(run: string): string {
@@ -41,16 +51,32 @@ export function fileStore(dir: string, o: { now?: () => Date; flush?: (fd: numbe
   };
   function locked<T>(d: string, f: () => T): T {
     const lock = join(d, "lock");
+    const mine = `${process.pid}\n`;
     const until = Date.now() + LOCK_WAIT_MS;
     for (;;) {
-      try { closeSync(openSync(lock, "wx")); break; } catch (e) {
+      try {
+        const fd = openSync(lock, "wx");
+        try { writeSync(fd, mine); } finally { closeSync(fd); }
+        break;
+      } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-        try { if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) unlinkSync(lock); } catch { /* the holder just let go */ }
+        try {
+          const h = holderOf(lock);
+          // An empty lock is a crash between open and write. Text that is not a process id is never removed.
+          if (h && Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS && (h.text === "" || (h.pid !== null && !alive(h.pid)))) {
+            // Read again: another taker may have removed the dead lock and made its own.
+            if (holderOf(lock)?.text === h.text) unlinkSync(lock);
+          }
+        } catch { /* the holder just let go */ }
         if (Date.now() > until) throw new Error(`the run folder is locked: ${d}`);
         pause(5);
       }
     }
-    try { return f(); } finally { try { unlinkSync(lock); } catch { /* already gone */ } }
+    try { return f(); } finally {
+      try {
+        if (holderOf(lock)?.text === mine) unlinkSync(lock);
+      } catch { /* already gone */ }
+    }
   }
   const readLease = (d: string): LeaseFile | null => {
     try { return JSON.parse(readFileSync(join(d, "lease.json"), "utf8")) as LeaseFile; } catch { return null; }

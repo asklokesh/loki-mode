@@ -241,7 +241,7 @@ for (const [what, change] of [["a remark", { open_remarks: 1 }], ["a red check",
   const w = world();
   let r = await begun(w);
   w.cut = "take_back";
-  r = await walk(w, r, "taken_back");
+  r = await walk(w, r, "stopped");
   row("a take-back the target refuses still reaches the pause, and says so", [["take_back", "revert", "take_kind_back", "pause"], true], [w.acts, String(r.waits).includes("could not take all of this change back")]);
 }
 {
@@ -421,4 +421,70 @@ row("an answered change says only what Loki read: a review that only comments is
   w.deps.mergeAnswer = real;
   r = await walk(w, r, "armed");
   row("one merge answer that cannot be read disarms only until the next look reads a yes", ["armed", true], [r.state, w.look.armed]);
+}
+// delivery turned off after an act was cut off: the end is read and told, nothing is done
+for (const there of [true, null]) {
+  const w = world();
+  let r = await armed(w);
+  merge(w);
+  r = await walk(w, r, "waiting_for_yes");
+  w.yes = "Ana";
+  w.die = "deploy_production";
+  await line.step(r, w.deps).catch(() => {});
+  w.die = false;
+  w.there = there;
+  w.on = false;
+  r = await line.step(w.saved, w.deps);
+  const once = w.acts.filter((a) => a === "deploy_production").length;
+  if (there) row("off after a production deploy that happened keeps its undo", ["stopped", null, "take_back_production", true, true, 1], [r.state, r.intent, line.undoOf(r, line.pressable(r) ?? 0), r.done.includes("deploy_production:web:ccc"), String(r.waits).includes("To take this change back: loki deliver undo 1 "), once]);
+  else row("off after a production deploy that cannot be read says its end is not known", ["stopped", "deploy_production", `Delivery is off for this repository. ${line.endUnknown("deploy_production")}`, 1], [r.state, r.intent?.act, r.waits, once]);
+}
+for (const onFirst of [false, true]) {
+  const w = world();
+  w.look.checks = "red";
+  let unmeasured = 0;
+  const real = w.deps.spent;
+  w.deps.spent = (usd: number | null) => {
+    if (usd === null) unmeasured++;
+    real(usd);
+  };
+  w.die = "answer";
+  await line.step(fresh(), w.deps).catch(() => {});
+  w.die = false;
+  let r = w.saved;
+  if (onFirst) r = await line.step(r, w.deps);
+  w.on = false;
+  r = await line.step(r, w.deps);
+  r = await line.step(r, w.deps);
+  row(`a lost answer then off writes one money line${onFirst ? ", also after a pass with delivery on" : ""}`, [1, "stopped"], [unmeasured, r.state]);
+}
+{
+  const w = world();
+  let r = await begun(w);
+  w.cut = "take_back";
+  r = await walk(w, r, "stopped");
+  row("a refused take-back is never told as taken back and keeps its undo", ["stopped", false, true, ["take_back", "revert", "take_kind_back", "pause"], true], [r.state, line.deliveredFact(r).taken_back, line.pressable(r) !== null, w.acts, String(r.waits).startsWith(line.NOT_ALL_BACK)]);
+}
+for (const cut of ["take_back", null]) {
+  const w = world();
+  let r = await begun(w);
+  w.cut = cut;
+  for (let i = 0; i < 10 && !w.acts.includes("take_kind_back"); i++) r = await line.step(r, w.deps);
+  w.die = "pause";
+  await line.step(r, w.deps).catch(() => {});
+  w.die = false;
+  w.on = false;
+  r = await line.step(w.saved, w.deps);
+  row(cut ? "off after a cut pause keeps a refused take-back stopped" : "off after a cut pause ends a whole take-back as taken back", cut ? ["stopped", false] : ["taken_back", true], [r.state, line.deliveredFact(r).taken_back]);
+}
+{
+  const w = world();
+  let r = await begun(w);
+  w.die = "take_back";
+  await line.step(r, w.deps).catch(() => {});
+  w.die = false;
+  w.there = false;
+  w.on = false;
+  r = await line.step(w.saved, w.deps);
+  row("off after a take-back that happened records it and says it did not finish", ["stopped", true, true, ["take_back"]], [r.state, r.done.includes("take_back:production:web:ccc"), String(r.waits).includes("did not finish"), w.acts]);
 }

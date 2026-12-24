@@ -19,6 +19,8 @@ export const ENDING_PLAIN: Record<Ending, string> = {
 };
 
 const SPREAD_BASE_MS = 60_000, SPREAD_MAX_MS = 30 * 60_000;
+/** The longest pause spreadMs gives between two tries: a not_before further ahead waits for a reset the provider named. */
+export const SPREAD_LONGEST_MS = SPREAD_MAX_MS * 1.5;
 /** 60 s doubling to 30 min by the number of tries, times a random 0.5 to 1.5 so a crowd of items does not come back together. */
 export function spreadMs(tries: number, rand: () => number = Math.random): number {
   const n = Number.isFinite(tries) && tries > 0 ? Math.min(Math.floor(tries), 20) : 0;
