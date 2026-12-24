@@ -5,6 +5,9 @@ import type { Context, Hono } from "hono";
 import type { Db } from "../../db/migrate.ts";
 import { StartRequests, type runCheck, type spawnStart } from "../spawn.ts";
 import { isLoopbackHost } from "../auth.ts";
+import { codeHost } from "../../../../../loki-ts/src/integrations/code_hosts.ts";
+import { githubAdapter } from "../../../../../loki-ts/src/integrations/github.ts";
+import type { AdapterResult, SourceControlAdapter } from "../../../../../loki-ts/src/integrations/adapter.ts";
 import { mountRepos, prReader, type GhRunner, type PrReader } from "../repos.ts";
 import { mount as artifacts } from "./artifacts.ts";
 import { mount as ask } from "./ask.ts";
@@ -77,6 +80,7 @@ import { mount as events } from "./events.ts";
 import { mount as edge } from "./edge.ts";
 import { mount as talk } from "./talk.ts";
 import { mount as push } from "./push.ts";
+import { mount as mountReview, NOT_READ, type HostReview } from "./review.ts";
 import { mount as stations } from "./stations.ts";
 import { mount as backup } from "./backup.ts";
 import { registerContract } from "./contract.ts";
@@ -149,10 +153,29 @@ export interface ServiceCtl { keeperPid: number | null; stateFile?: string; star
 
 export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, door, improve, changes, queue, campaigns, work, needs, ship, moves, proofPage, montrics, targets, drift, registerDecisions, registerRunners, registerContract, registerSteer, registerPrograms, grants, trust, safety, stop, outside, undo, connections, lines, views, holes, wide, orgReady, chat, playbooks, tools, signals, assess, looks, book, a2a, switches, expected, choose, envs, footprint, backlog, preview, estate, teamPools, numbers, events, edge, talk, push, stations, backup];
 
+/** Reviews on the code host that owns a pull request's address; a host without a call answers one sentence. gh: the tests' seam. */
+function hostReview(gh?: GhRunner): HostReview {
+  const of = (url: string): SourceControlAdapter => {
+    const h = codeHost(url.replace(/\/pull\/\d+$/, ""));
+    return gh && h.system === "github" ? githubAdapter({ gh }) : h;
+  };
+  const said = async <T>(call: Promise<AdapterResult<T>> | undefined): Promise<T | { err: string }> => {
+    const r = await call;
+    if (!r) return { err: NOT_READ };
+    return r.ok ? r.value : { err: r.reason };
+  };
+  return {
+    whoAmI: (url) => said(of(url).whoAmI?.({ url })),
+    lineRemarks: (url) => said(of(url).lineRemarks?.({ url })),
+    writeReview: (a) => said(of(a.url).writeReview?.(a)),
+  };
+}
+
 export function registerRoutes(ctx: RouteCtx): void {
   const shared: RouteCtx = { ...ctx, inflight: ctx.inflight ?? new Set<string>(), requests: ctx.requests ?? new StartRequests(ctx.requestsDir ?? null), prs: ctx.prs ?? prReader(ctx.db, ctx.ghImpl), goals: ctx.goals ?? { rows: [] } };
   mountRepos(shared.act, shared.db, shared.peerIsLoopback, shared.repoDir, shared.ghImpl, shared.inflight, shared.prs);
   for (const m of routeModules) m(shared);
+  mountReview(shared, hostReview(shared.ghImpl));
 }
 
 /** Spawning/probing read routes: with a token set the bearer (enforced by tokenGuard) is the gate; without one they are loopback-only (peer and Host), like the act routes. */

@@ -409,8 +409,7 @@ export function mount(ctx: RouteCtx): void {
       const lines = sinceLinesFor(ctx.db, at.source_id, at.run_id, file, mark.head);
       since = lines ? { lines: lines.map((l) => redactSecrets(l)) } : null;
     }
-    // truncated stays until the page reads more
-    return c.json({ ...base, file, patch: { added: d.added, removed: d.removed, lines: d.lines.map((l) => redactSecrets(l)), from: d.from, more: d.more, truncated: d.more > 0 }, since, say: null, code: null });
+    return c.json({ ...base, file, patch: { added: d.added, removed: d.removed, lines: d.lines.map((l) => redactSecrets(l)), from: d.from, more: d.more }, since, say: null, code: null });
   });
 
   // A person's own mark per file: it holds git's id of the file, so it falls away only when the content changes. It changes no label and no state of the work.

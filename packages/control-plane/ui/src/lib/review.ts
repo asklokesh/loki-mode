@@ -6,8 +6,8 @@ export interface RoadFile { path: string; from: string | null; added: number; re
 export interface RoadFold { kind: "generated" | "moved"; files: number; added: number; removed: number; say: string }
 export interface Road { work_id: string; here: boolean; base: string | null; head: string | null; files: RoadFile[]; folds: RoadFold[]; added: number | null; removed: number | null; say: string | null; code: string | null; since: { at: string; changed: number; say: string } | null; read: { n: number; of: number }; can_mark: true | string }
 export interface RoadPatch { file: string; patch: { added: number; removed: number; lines: string[]; from: number; more: number } | null; since: { lines: string[] } | null; say: string | null; code: string | null }
-export interface Remark { id: string; origin: "hub" | "host"; path: string; side: "+" | "-"; line_from: number | null; line_to: number | null; quote: string[]; words: string; by: string; at: string; state: "kept" | "sent" | "answered" | "moved"; run: { source: string; id: string } | null; answer: { say: string; at: string; lines: string[] } | null; replies: { by: string; words: string; at: string; loki: boolean }[]; resolved: boolean | null; url: string | null }
-export interface Remarks { rows: Remark[]; kept: number; host: { read: boolean; say: string | null }; can_remark: true | string; can_send: true | string; verdict: { can: true | string; as: string | null; on: string | null; head: string | null; last: { verdict: "approve" | "changes"; at: string; head: string } | null } }
+export interface Remark { id: string; origin: "hub" | "host"; path: string; side: "+" | "-"; line_from: number | null; line_to: number | null; quote: string[]; words: string; by: string; at: string; state: "kept" | "sent" | "answered" | "moved"; run: { source: string; id: string } | null; answer: { say: string; at: string; lines: string[] } | null; replies: { by: string; words: string; at: string; loki: boolean }[]; resolved: boolean | null; url: string | null; /** a remark of the code host that Loki wrote */ loki?: boolean }
+export interface Remarks { rows: Remark[]; kept: number; host: { read: boolean; say: string | null }; can_remark: true | string; can_send: true | string; verdict: { can: true | string; as: string | null; on: string | null; head: string | null; last: { verdict: "approve" | "changes"; at: string; head: string } | null; /** the pull request, for a person who cannot answer from here */ url: string | null } }
 export interface DiffLine { n: number | string | null; sign: "+" | "-" | " "; text: string }
 
 /** The unified patch lines of GET /v1/work/:id/diff?file= as numbered lines for the change view; file headers are dropped, a hunk head starts the count. */
@@ -33,7 +33,7 @@ export function getRoadPatch(workId: string, file: string, from?: number, since?
   if (since) q.push("since=1");
   return get<RoadPatch>(`${at(workId)}/diff?${q.join("&")}`);
 }
-export const markRead = (workId: string, body: { file: string; read: boolean } | { all: "generated" | "moved"; read: boolean }): Promise<{ files: { path: string; read: "read" | "unread"; read_at: string | null }[] }> => sendJson("PUT", `${at(workId)}/read`, body);
+export const markRead = (workId: string, body: ({ file: string } | { all: "generated" | "moved" }) & { read: boolean; head: string | null }): Promise<{ files: { path: string; read: "read" | "unread"; read_at: string | null }[] }> => sendJson("PUT", `${at(workId)}/read`, body);
 export const getRemarks = (workId: string): Promise<Remarks> => get<Remarks>(`${at(workId)}/remarks`);
 export const keepRemark = (workId: string, body: { file: string; side: "+" | "-"; from: number; to: number; words: string; host_id?: string }): Promise<Remark> => sendJson("POST", `${at(workId)}/remarks`, body);
 export const dropRemark = (workId: string, rid: string): Promise<{ ok: true }> => sendJson("DELETE", `${at(workId)}/remarks/${encodeURIComponent(rid)}`, {});

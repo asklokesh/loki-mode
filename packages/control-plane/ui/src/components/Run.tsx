@@ -119,7 +119,6 @@ export function LogView({ groups, running = false, name = "Log" }: { groups: Log
 }
 
 /* ---------- change ---------- */
-export type { DiffLine } from "../lib/review";
 type Chunk = { kind: "lines"; lines: DiffLine[] } | { kind: "fold"; lines: DiffLine[]; key: number };
 const KEEP = 3, MORE = 20;
 /** Unchanged stretches longer than the lines kept beside a change fold; "Show 20 more lines" opens the next 20 from the near end. shown holds how many of each stretch are open, by where the stretch starts. A line keep() names never folds. */
@@ -211,7 +210,11 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
   const reload = (): void => {
     if (!workId) return;
     const mine = ++seq.current;
-    Promise.all([getRoad(workId), getRemarks(workId).catch(() => null)]).then(([r, m]) => {
+    // The remarks wait on the code host, so the files do not wait on them.
+    getRemarks(workId).then((m) => {
+      if (seq.current === mine) setRemarks(m);
+    }, () => undefined);
+    getRoad(workId).then((r) => {
       if (seq.current !== mine) return;
       // Lines read at an older head are not the lines of this one.
       if (head.current !== null && head.current !== r.head) {
@@ -220,7 +223,6 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
       }
       head.current = r.head;
       setRoad(r);
-      setRemarks((prev) => m ?? prev);
       setErr(null);
     }).catch((e: unknown) => {
       if (seq.current === mine) setErr(sentence(e));
@@ -272,7 +274,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
   };
 
   /** The marks move at once; a refusal puts the named files back and stands under its row. */
-  const mark = (key: string, body: Parameters<typeof markRead>[1], paths: string[]): void => {
+  const mark = (key: string, body: { read: boolean } & ({ file: string } | { all: "generated" | "moved" }), paths: string[]): void => {
     const before = new Map(road.files.filter((f) => paths.includes(f.path)).map((f) => [f.path, f]));
     const merge = (next: (f: RoadFile) => RoadFile): void => setRoad((r) => {
       if (!r || r.work_id !== road.work_id) return r;
@@ -281,7 +283,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
     });
     setRowErr(({ [key]: _gone, ...rest }) => rest);
     merge((f) => (before.has(f.path) ? { ...f, read: body.read ? "read" : "unread" } : f));
-    markRead(workId, body).then((a) => {
+    markRead(workId, { ...body, head: road.head }).then((a) => {
       const got = new Map(a.files.map((f) => [f.path, f]));
       merge((f) => {
         const g = got.get(f.path);
@@ -290,6 +292,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
     }).catch((e: unknown) => {
       merge((f) => before.get(f.path) ?? f);
       setRowErr((all) => ({ ...all, [key]: sentence(e) }));
+      if (e instanceof HttpError && e.code === "head_moved") reload();
     });
   };
 
@@ -371,6 +374,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
             {showFold[x.kind] ? road.files.filter((f) => f.kind === x.kind).map(row) : null}
           </Fragment>))}
       </ul>
+      {remarks?.host.say && remarks.host.say !== remarks.verdict.can ? <p className="lk-sm lk-f2">{remarks.host.say}</p> : null}
       {remarks ? <ReviewEnd workId={workId} road={road} remarks={remarks} onDone={reload} /> : null}
     </div>
   );

@@ -2842,13 +2842,29 @@ await leg("explained: the newest explanation is read, a remark carries the part 
   eq(E.explainedOf([judge(1, { key: "other", parts: [] })]), null, "another judge call");
   eq([E.remarkNote({ says: "S.", at: "a.ts" }, "   "), E.remarkNote({ says: "S.", at: "a.ts" }, " do x ")], ["", 'About a.ts: "S."\ndo x'], "the direction");
   const why = (o: Record<string, unknown>): string | null => E.noRemarkWhy({ refused: null, prState: "open", rerun: true, ...o });
-  ok0(why({}) === null && why({ refused: "No." }) === "No." && /merged/.test(why({ prState: "merged" }) ?? "") && /closed/.test(why({ prState: "closed" }) ?? "") && /Write it on the pull request/.test(why({ rerun: false }) ?? ""), "why no remark");
-  const h = renderToStaticMarkup(createElement(E.Explained, { events, order: null, instead: "Not from here.", send: async () => null }));
+  ok0(why({}) === null && why({ refused: "No." }) === "No." && /merged/.test(why({ prState: "merged" }) ?? "") && /closed/.test(why({ prState: "closed" }) ?? "") && /Keep your remark on a line of the change below/.test(why({ rerun: false }) ?? ""), "why no remark");
+  const h = renderToStaticMarkup(createElement(E.Explained, { events, instead: "Not from here.", send: async () => null }));
   ok0(h.includes("Not from here.") && !h.includes("<button") && !h.includes("<textarea"), h);
-  eq(renderToStaticMarkup(createElement(E.Explained, { events: [], order: null, instead: null, send: async () => null })), "", "nothing to say");
+  eq(renderToStaticMarkup(createElement(E.Explained, { events: [], instead: null, send: async () => null })), "", "nothing to say");
   ok0(det.keepEvent(judge(1, {})), "judge is not kept by the page");
   const moved = reviewSinceView([{ type: "review.moved", data: { say: "Read whole.", untouched: ["a finding", 1] } }]);
   eq([moved?.read, moved?.untouched, reviewSinceView([])], ["Read whole.", ["a finding"], null], "review.moved alone is shown");
+});
+
+await leg("review road: words from outside are text, a remark Loki wrote starts nothing, a verdict that cannot be given here shows the sentence and the link, and no part draws raw markup", async () => {
+  const E = await import(join(ui, "components/Explained.tsx")), V = await import(join(ui, "lib/review.ts"));
+  eq(V.patchLines(["@@ -1,2 +1,2 @@", " a", "-b", "+c"]), [{ n: null, sign: " ", text: "@@ -1,2 +1,2 @@" }, { n: 1, sign: " ", text: "a" }, { n: null, sign: "-", text: "b" }, { n: 2, sign: "+", text: "c" }], "patch lines");
+  for (const f of ["components/Run.tsx", "components/Explained.tsx", "lib/review.ts"]) ok0(!readFileSync(join(ui, f), "utf8").includes("dangerouslySetInnerHTML"), `${f} draws raw markup`);
+  const bad = "<img src=x onerror=1>";
+  const remark = { id: "host:11", origin: "host", path: "a.ts", side: "+", line_from: 3, line_to: 3, quote: [bad], words: bad, by: "kim", at: "2026-01-02T03:04:05Z", state: "kept", run: null, answer: null, replies: [{ by: "kim", words: bad, at: "", loki: false }], resolved: false, url: null };
+  const thread = (o: Record<string, unknown>): string => renderToStaticMarkup(createElement(E.RemarkThread, { workId: "w", remark: { ...remark, ...o }, onDone: noop }));
+  ok0(!thread({}).includes("<img") && thread({}).includes("Have Loki answer this"), "a remark of the code host");
+  ok0(!thread({ loki: true }).includes("<button"), "Loki's own remark offers a start");
+  const road = { read: { n: 1, of: 3 } }, verdict = { can: "Not from here.", as: null, on: null, head: null, last: null, url: "https://github.com/acme/api/pull/7" };
+  const end = (o: Record<string, unknown>): string => renderToStaticMarkup(createElement(E.ReviewEnd, { workId: "w", road, remarks: { rows: [], kept: 0, host: { read: true, say: null }, can_remark: true, can_send: true, verdict: { ...verdict, ...o } }, onDone: noop }));
+  const no = end({}), yes = end({ can: true, as: "kim", on: "github.com" });
+  ok0(no.includes("Not from here.") && no.includes('href="https://github.com/acme/api/pull/7"') && !no.includes(">Approve<") && no.includes("2 files are not marked as read."), no);
+  ok0(yes.includes("You answer as kim on github.com.") && yes.includes("Approve") && yes.includes("Ask for changes"), yes);
 });
 
 await leg("book reads, never writes by itself", async () => {

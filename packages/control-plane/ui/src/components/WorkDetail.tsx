@@ -3,7 +3,7 @@
 // (lib/model.ts tabOf). Everything drawn comes from the run detail, its events and stream, its checks, its result lines and the piece of work; a route an older
 // server does not serve leaves its part out.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, getDecisions, getDelivery, type DeliveryChangeView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, tabOf, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, type RunTab, resultSay, sigUnchecked } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { copyText } from "../lib/touch";
@@ -24,7 +24,7 @@ import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 import { Button, ConfirmDialog, Fold, CopyButton, MenuButton, PageHead, TextArea, Tabs, Tip, vars, type MenuItem, type TabItem } from "./Controls";
 import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Proof, Time, durText, type ProofLabel as ProofWord, type WorkState, Tag, proofWord } from "./Status";
 import { ListRow, ListRows, DataTable, type Column } from "./Table";
-import { ChangeView, LogView, StageLine, TraceTimeline, type ChangeFile, type DiffLine, type LogGroup, type Step, type StepState } from "./Run";
+import { ChangeView, LogView, StageLine, TraceTimeline, type LogGroup, type Step, type StepState } from "./Run";
 import { Icon, type IconId } from "./Icon";
 import { Record, recordIds } from "./Record";
 import { AppProof } from "./AppProof";
@@ -49,7 +49,7 @@ export function ranOn(r: Pick<RunRow, "runner" | "actor" | "started_by">): { nam
 const PROMISE_CHECK_WORD: Record<string, string> = { test: "a test can check it", command: "a command can show it", read: "reading the code shows it", none: "not checkable", unclassified: "what checks it was not stated" };
 const LINE_WORD = { met: "PROVEN", unmet: "UNMET", waiting: "PENDING" } as const;
 const lineWord = (s: keyof typeof LINE_WORD, running: boolean): string => (s === "waiting" && !running ? "NOT CHECKED" : LINE_WORD[s]);
-const GROUP_PAGE = 25, FILE_ROWS = 200;
+const GROUP_PAGE = 25;
 const num = (n: number | null | undefined): string => (typeof n === "number" ? n.toLocaleString("en-US") : "not recorded");
 
 /** How long a run started from this page may take to send its first events before the page says it is not there. */
@@ -289,8 +289,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const sw = useStartWatch();
   const [pub, setPub] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null; url: string | null }>({ busy: false, msg: null, url: null });
   const [ask, setAsk] = useState<"stop" | "delete" | null>(null), [asked, setAsked] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null }>({ busy: false, msg: null });
-  const [patches, setPatches] = useState<Record<string, DiffLine[] | null>>({});
-  useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null, url: null }); setAsk(null); setAsked({ busy: false, msg: null }); setPatches({}); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null, url: null }); setAsk(null); setAsked({ busy: false, msg: null }); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const running = isRunning(r);
   const stages = d?.stages ?? [];
   const now = runningStage(r.current_stage, stages);
@@ -490,7 +489,6 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     </>
   );
   // Paths come from the change, so they are shown as text only.
-  const order = !running && !takenBack && (state === "waiting" || state === "ready") ? d?.reading_order ?? null : null;
   const since = !running && !takenBack && (state === "waiting" || state === "ready") ? d?.review_since ?? null : null; // a reviewer's sentences: shown as text only
   const sections = (
     <>
@@ -530,7 +528,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const promisesTab = (
     <>
       {work ? <PreviewPoint workId={work.id} /> : null}
-      <Explained events={events ?? []} order={order} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />
+      <Explained events={events ?? []} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />
       <Section title="Promises">
         {promiseRows.length > 0 ? <PromiseRows rows={promiseRows} note={promiseNote} />
           : <Empty title={running ? "Nothing is checked yet" : "No promise list was recorded"}>{promiseNone ? `No promise list was written: ${promiseNone}.` : running ? "Checking happens in Verify, near the end." : "This run recorded no lines to prove."}</Empty>}
@@ -559,20 +557,10 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   );
 
   const workId = work?.change_id ?? work?.id ?? r.change_id ?? d?.change_id ?? null;
-  const flagged = new Set(items.map((i) => i.file).filter((f): f is string => !!f));
-  const changeFiles: ChangeFile[] = files.slice(0, FILE_ROWS).map((f) => ({ path: f.path, added: f.added ?? 0, removed: f.removed ?? 0, ...(flagged.has(f.path) ? { mark: "risk" as const } : {}), patch: f.path in patches ? patches[f.path] : undefined }));
-  const openFile = (i: number): void => {
-    const f = files[i];
-    if (!f || f.path in patches || !workId) { if (f && !workId) setPatches((p) => ({ ...p, [f.path]: null })); return; }
-    setPatches((p) => ({ ...p, [f.path]: undefined as unknown as null }));
-    get<{ patch: { lines: string[] } | null }>(`/v1/work/${encodeURIComponent(workId)}/diff?file=${encodeURIComponent(f.path)}`)
-      .then((x) => setPatches((p) => ({ ...p, [f.path]: x.patch ? patchLines(x.patch.lines) : null })))
-      .catch(() => setPatches((p) => ({ ...p, [f.path]: null })));
-  };
   const changeTab = r.diff_stat
     ? <Section title="Change">
-        <p className="lk-f2">{files.length} file{files.length === 1 ? "" : "s"}, {r.diff_stat.added.toLocaleString("en-US")} lines added, {r.diff_stat.removed.toLocaleString("en-US")} removed, measured against <span className="lk-mono">{shortSha(r.diff_stat.base)}</span>.{files.length > FILE_ROWS ? ` The first ${FILE_ROWS} are listed.` : ""}</p>
-        <ChangeView files={changeFiles} onOpenFile={openFile} pr={prSafe ? { href: `${prSafe.replace(/\/+$/, "")}/files`, label: "Open the pull request", short: "Pull request" } : undefined} />
+        <p className="lk-f2">{files.length} file{files.length === 1 ? "" : "s"}, {r.diff_stat.added.toLocaleString("en-US")} lines added, {r.diff_stat.removed.toLocaleString("en-US")} removed, measured against <span className="lk-mono">{shortSha(r.diff_stat.base)}</span>.</p>
+        <ChangeView workId={workId} pr={prSafe ? { href: `${prSafe.replace(/\/+$/, "")}/files`, label: "Open the pull request", short: "Pull request" } : undefined} />
       </Section>
     : <Empty title="Change not measured">{running ? "The change is not measured until the run finishes." : "The files this run changed are not measured on this Hub."}</Empty>;
 
@@ -717,20 +705,6 @@ const bareText = (t: string): string => t.toLowerCase().replace(/[.\s]+/g, " ").
 const workLabelWord = (l: string): string => labelWord(l).toLowerCase();
 
 const onlyAdds = (items: readonly CheckItem[]): boolean => items.length > 0 && items.every((i) => i.diff && !i.diff.truncated && i.diff.removed === 0 && i.diff.added > 0);
-
-/** The unified patch lines of GET /v1/work/:id/diff?file= as numbered lines for the change view; file headers are dropped, a hunk head starts the count. */
-export function patchLines(lines: readonly string[]): DiffLine[] {
-  const out: DiffLine[] = [];
-  let n = 0;
-  for (const l of lines) {
-    if (l.startsWith("@@")) { n = Number(/\+(\d+)/.exec(l)?.[1] ?? n); out.push({ n: null, sign: " ", text: l }); continue; }
-    if (/^(diff --git |index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename (from|to) )/.test(l)) continue;
-    const sign = l.startsWith("+") ? "+" : l.startsWith("-") ? "-" : " ";
-    out.push({ n: sign === "-" ? null : n, sign, text: l.slice(sign === " " && !l.startsWith(" ") ? 0 : 1) });
-    if (sign !== "-") n++;
-  }
-  return out;
-}
 
 /** The log of a run: the events in plain words under the five steps, as the log view draws them. Heartbeats and cost events are left out. */
 function logOf(events: readonly RunEvent[] | null, folded: ReturnType<typeof foldStages>): LogGroup[] {

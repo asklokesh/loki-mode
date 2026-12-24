@@ -4,6 +4,7 @@
 import type { Context } from "hono";
 import { and, eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
+import type { HostRemark } from "../../../../../loki-ts/src/integrations/adapter.ts";
 import { fence } from "../../../../../loki-ts/src/util/pr_lessons.ts";
 import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
@@ -11,21 +12,24 @@ import { runs } from "../../db/schema.ts";
 import { awayStore, currentActor, type Actor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { askedView, personKey, runInOrg } from "../auth.ts";
-import { diffStatFor, fileDiffFor, runDirFor } from "../diffstat.ts";
+import { diffStatFor, filePatchFor, runDirFor } from "../diffstat.ts";
 import { resultLines } from "../result_lines.ts";
 import { mayStart } from "./chat.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { STEER_TEXT_MAX } from "./steer.ts";
 import { listWork, ownView } from "./work.ts";
 
-export interface HostRemark { id: string; thread: string | null; path: string; side: "+" | "-"; line_from: number | null; line_to: number | null; by: string; loki: boolean; body: string; at: string; resolved: boolean | null; url: string | null; replies: { by: string; body: string; at: string; loki: boolean }[] }
 export interface HostReview {
   whoAmI(url: string): Promise<{ login: string; host: string } | { err: string }>;
   lineRemarks(url: string): Promise<{ head: string; whole: boolean; rows: HostRemark[] } | { err: string }>;
   writeReview(a: { url: string; head: string; verdict: "approve" | "changes"; body: string }): Promise<{ url: string | null; by: string } | { err: string }>;
 }
 
-const NOT_READ = "Reviews on this code host are not read here. Open the pull request.";
+export const NOT_READ = "Reviews on this code host are not read here. Open the pull request.";
+const NO_PR = "This work has no pull request yet.";
+const NOT_WHOLE = "Not every remark on the code host could be read. Open the pull request to see them all.";
+/** The adapter's own sentence when the head it was given is no longer the head (integrations/github.ts writeReview). */
+const MOVED = "The pull request changed since you read it. Read what changed, then answer again.";
 const NOT_YOURS = "Approving from here uses the code host sign-in of this Hub's machine, which is not yours. Open the pull request.";
 const OWNER_ONLY = "A patch is shown only to the owner of this Hub.";
 const HERE_ONLY = "A patch is read only on the machine that runs this Hub, or with the Hub's token.";
@@ -127,9 +131,8 @@ export function mount(ctx: RouteCtx, host: HostReview | null): void {
     return a?.kind === "owner" && !awayStore.getStore() && probeAllowed({ token: undefined, peerIsLoopback: ctx.peerIsLoopback }, c);
   };
   const hostRead = async (url: string | null) => {
-    if (!host || !url) return null;
-    const r = await host.lineRemarks(url);
-    return "err" in r ? null : r;
+    if (!url) return { err: NO_PR };
+    return host ? host.lineRemarks(url) : { err: NOT_READ };
   };
 
   app.get("/v1/work/:id/remarks", async (c) => {
@@ -177,7 +180,9 @@ export function mount(ctx: RouteCtx, host: HostReview | null): void {
     const shown = (lines: string[]): string[] => (open ? lines.map((l) => redactSecrets(l)) : []);
     const said = (s: string): string => (open ? redactSecrets(s) : "");
 
-    const got = await hostRead(url);
+    const read = await hostRead(url);
+    const got = "err" in read ? null : read;
+    const hostSay = "err" in read ? read.err : read.whole ? null : NOT_WHOLE;
     const used = new Set<string>();
     const rows: Record<string, unknown>[] = [];
     for (const h of got?.rows ?? []) {
@@ -206,11 +211,11 @@ export function mount(ctx: RouteCtx, host: HostReview | null): void {
     const who = can && host && url ? await host.whoAmI(url) : null;
     const signed = who && !("err" in who) ? who : null;
     const last = key ? (sqlite.query("select verdict, at, head from review_verdicts where org_id = ? and work_id = ? and person = ? order by at desc limit 1").get(org, w.id, key) as { verdict: "approve" | "changes"; at: string; head: string } | null) : null;
-    const canVerdict: true | string = !can ? NOT_YOURS : !got || !signed ? (who && "err" in who ? who.err : NOT_READ) : true;
+    const canVerdict: true | string = !can ? NOT_YOURS : "err" in read ? read.err : !signed ? (who && "err" in who ? who.err : NOT_READ) : true;
     return c.json({
       rows,
       kept: mine.filter((r) => !r.sent_at).length,
-      host: { read: !!got, say: got ? null : NOT_READ },
+      host: { read: !!got, say: hostSay },
       can_remark: !me ? "Only a signed-in person can do this." : why ?? true,
       can_send: me && mayStart() ? true : "You may not start work here.",
       verdict: { can: canVerdict, as: signed?.login ?? null, on: signed?.host ?? null, head: got?.head ?? null, last, url },
@@ -234,7 +239,9 @@ export function mount(ctx: RouteCtx, host: HostReview | null): void {
     const hostId = typeof b.host_id === "string" && b.host_id ? b.host_id : null;
     let theirs: { by: string; body: string } | undefined;
     if (hostId) {
-      const h = (await hostRead(url))?.rows.find((x) => x.id === hostId);
+      const read = await hostRead(url);
+      if ("err" in read) return c.json({ error: read.err, code: "host_cannot" }, 409);
+      const h = read.rows.find((x) => x.id === hostId);
       if (!h) return c.json({ error: NOT_READ, code: "host_cannot" }, 409);
       if (h.loki) return c.json({ error: "Loki wrote this, and Loki's own answer never starts another.", code: "host_cannot" }, 409);
       const before = sqlite.query("select id from review_remarks where org_id = ? and work_id = ? and host_id = ? and (sent_at is null or run_id is not null)").get(org, w.id, hostId);
@@ -253,9 +260,9 @@ export function mount(ctx: RouteCtx, host: HostReview | null): void {
     if (!stat?.files.some((x) => x.path === file)) return c.json({ error: "This file is not one of the files this attempt changed.", code: "no_such_file" }, 404);
     let lines: string[] = [];
     if (from > 0) {
-      lines = cut(fileDiffFor(db, at.source_id, at.run_id, file, 5000)?.lines ?? [], side, from, to);
+      lines = cut(filePatchFor(db, at.source_id, at.run_id, file, 0, Number.MAX_SAFE_INTEGER)?.lines ?? [], side, from, to);
       if (lines.length < to - from + 1) {
-        // past what one read of the patch holds: the lines of the file itself at that side
+        // lines the patch does not show: the lines of the file itself at that side
         const dir = runDirFor(db, at.source_id, at.run_id)?.repoReal;
         const text = dir ? git(dir, ["show", `${side === "+" ? stat.head : stat.base}:${file}`]) : null;
         const whole = text?.split("\n").slice(from - 1, to) ?? [];
@@ -345,8 +352,9 @@ export function mount(ctx: RouteCtx, host: HostReview | null): void {
     if (!verdict || typeof b.head !== "string" || !b.head) return c.json({ error: "verdict and head are required", code: "bad_body" }, 400);
     if (words.includes("<!-- loki")) return c.json({ error: "Your words cannot carry Loki's own mark.", code: "bad_body" }, 400);
     const got = await hostRead(url);
-    if (!host || !url || !got) return c.json({ error: NOT_READ, code: "host_cannot" }, 409);
-    if (got.head !== b.head) return c.json({ error: "The pull request changed since you read it. Read what changed, then answer again.", code: "head_moved" }, 409);
+    if ("err" in got) return c.json({ error: got.err, code: "host_cannot" }, 409);
+    if (!host || !url) return c.json({ error: NOT_READ, code: "host_cannot" }, 409);
+    if (got.head !== b.head) return c.json({ error: MOVED, code: "head_moved" }, 409);
     const key = personKey(me);
     const claim = sqlite.query("insert or ignore into review_verdicts (org_id, work_id, person, verdict, head, at) values (?, ?, ?, ?, ?, ?)").run(org, w.id, key, verdict, got.head, new Date().toISOString());
     if (claim.changes !== 1) return c.json({ ok: false, say: "You already answered at this head.", url: null });
@@ -356,7 +364,7 @@ export function mount(ctx: RouteCtx, host: HostReview | null): void {
     const wrote = await host.writeReview({ url, head: got.head, verdict, body: words });
     if ("err" in wrote) {
       drop();
-      return c.json({ error: wrote.err, code: "host_cannot" }, 409);
+      return c.json({ error: wrote.err, code: wrote.err === MOVED ? "head_moved" : "host_cannot" }, 409);
     }
     sqlite.query("update review_verdicts set url = ? where org_id = ? and work_id = ? and person = ? and head = ?").run(wrote.url, org, w.id, key, got.head);
     return c.json({ ok: true, say: `Sent as ${wrote.by}.`, url: wrote.url });

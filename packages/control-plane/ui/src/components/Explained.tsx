@@ -160,7 +160,7 @@ export function RemarkThread({ workId, remark, onDone }: { workId: string; remar
   const host = remark.origin === "host";
   // a remark of the code host that nobody has kept here carries the host's id
   const hostId = host && remark.id.startsWith("host:") ? remark.id.slice(5) : null;
-  const fromLoki = (remark as Remark & { loki?: boolean }).loki === true;
+  const fromLoki = remark.loki === true;
   const from = remark.line_from ?? remark.line_to ?? 0, to = remark.line_to ?? from;
   const again = async (id: string | undefined): Promise<string | null> => {
     await keepRemark(workId, { file: remark.path, side: remark.side, from, to, words: id ? "" : remark.words, ...(id ? { host_id: id } : {}) });
@@ -207,7 +207,6 @@ export function ReviewEnd({ workId, road, remarks, onDone }: { workId: string; r
   const [words, setWords] = useState("");
   const { busy, say, press } = usePress(onDone);
   const v = remarks.verdict;
-  const url = (v as Remarks["verdict"] & { url?: string | null }).url;
   const n = remarks.kept, unread = road.read.of - road.read.n;
   const send = async (): Promise<string | null> => (await sendRemarks(workId)).text;
   const answer = (verdict: "approve" | "changes") => async (): Promise<string | null> => {
@@ -237,7 +236,7 @@ export function ReviewEnd({ workId, road, remarks, onDone }: { workId: string; r
       ) : (
         <>
           <p className="lk-text">{v.can}</p>
-          <PrLink url={url} />
+          <PrLink url={v.url} />
         </>
       )}
       {say ? <p className="lk-text" role="status">{say}</p> : null}

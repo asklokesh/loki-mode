@@ -107,6 +107,13 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/needs/seen", "runs:write"], ["DELETE", "/v1/needs/seen", "runs:write"], // many at once: the role is asked again in the route (decisions.ts ACTS), and only the reader's own organisation's pieces are found
   ["POST", "/v1/work/:id/ack", "runs:write"],
   ["DELETE", "/v1/work/:id/ack", "runs:write"],
+  // the review of a change (routes/changes.ts, routes/review.ts): each write also asks for a signed-in person, so an API token is refused there
+  ["PUT", "/v1/work/:id/read", "runs:write"],
+  ["GET", "/v1/work/:id/remarks", "runs:read"],
+  ["POST", "/v1/work/:id/remarks", "runs:write"],
+  ["DELETE", "/v1/work/:id/remarks/:rid", "runs:write"],
+  ["POST", "/v1/work/:id/remarks/send", "runs:write"],
+  ["POST", "/v1/work/:id/verdict", "runs:write"],
   ["GET", "/v1/runners", "runs:read"],
   ["GET", "/v1/runs/:source/:run/checks", "runs:read"],
   ["GET", "/v1/runs/:source/:run/result", "runs:read"], // the four lines of one run (runOfPath, and runInOrg in the route)

@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Button, Checkbox, ConfirmDialog, CopyButton, Tip, ReorderList, Dialog, Field, Fold, Frame, IconButton, MenuButton, PageHead, PhoneBar, Radio, Segmented, Select, SideBar, SidePanel, Switch, Tabs, TextArea, TextField, ToastHost, TopBar, focusFirstInvalid, toast, type NavEntry } from "../components/Controls";
 import { Columns, Bars, Tile, Tiles } from "../components/Chart";
 import { Icon, Sprite } from "../components/Icon";
-import { ChangeView, LogView, PromiseList, StageLine, type ChangeFile, type DiffLine, type LogGroup } from "../components/Run";
+import { ChangeView, LogView, PromiseList, StageLine, type LogGroup } from "../components/Run";
 import { STATE_WORD, ageText, stateIcon, Count, Empty, ErrorNote, FactList, Loading, Money, Note, NotAllowed, Person, Proof, StateMark, Tag, Time, type ProofLabel, type WorkState } from "../components/Status";
 import { BulkBar, ColumnsMenu, DataTable, FilterBar, ListGroup, ListRow, ListRows, ViewMenu, type Column } from "../components/Table";
 
@@ -146,14 +146,6 @@ function NeedsOrWork({ page, open, folded, setFolded }: { page: string; open: bo
 /* ---------- the long page ---------- */
 const ONLY = new URLSearchParams(location.search).get("only");
 const S = ({ id, title, text, children }: { id: string; title: string; text?: string; children: ReactNode }) => (ONLY && ONLY !== id ? null : <section id={id}><h2>{title}</h2>{text ? <p>{text}</p> : null}{children}</section>);
-const PATCH: DiffLine[] = [
-  { n: 1, sign: " ", text: 'import { find, hasKey, requireKey, type Request } from "./store";' }, { n: 2, sign: "+", text: 'import { allow, limit } from "./limit";' }, { n: 3, sign: " ", text: "" }, { n: 4, sign: " ", text: "/** The public lookup of one invoice by its number. */" },
-  { n: 5, sign: "-", text: "export const lookup = (req: Request): Response => {" }, { n: 6, sign: "-", text: "  requireKey(req);" }, { n: 5, sign: "+", text: "export const lookup = async (req: Request): Promise<Response> => {" },
-  { n: 6, sign: "+", text: "  if (!hasKey(req)) {" }, { n: 7, sign: "+", text: "    const wait = await allow(req.address, limit());" },
-  ...Array.from({ length: 24 }, (_, i) => ({ n: 8 + i, sign: " " as const, text: `  // an unchanged line ${i + 1}` })),
-  { n: 32, sign: "-", text: "  return Response.json(find(req.query.number));" }, { n: 32, sign: "+", text: "  return Response.json(find(req.query.number), { headers: { 'x-limit': String(limit()) } });" }, { n: 33, sign: " ", text: "};" },
-];
-const FILES: ChangeFile[] = [{ path: "src/lookup.ts", added: 9, removed: 2, patch: PATCH, mark: "risk" }, { path: "src/limit.ts", added: 24, removed: 0, patch: null, mark: "promise" }, { path: "test/lookup.test.ts", added: 41, removed: 0, patch: undefined }];
 const LOGS: LogGroup[] = [
   { id: "a", step: "Read the task", state: "done", seconds: 19, lines: [{ text: "Read issue and 14 files under src/pages and src/lib", time: "09:01:02" }, { text: "The list keeps its filters in memory, so going back loses them", time: "09:01:10" }] },
   { id: "b", step: "Plan", state: "done", seconds: 48, lines: [{ text: "Three promises written, none of them checked yet", time: "09:01:40" }] },
@@ -270,7 +262,7 @@ function All() {
         <div className="col"><StageLine steps={[{ name: "Read the task", state: "done", seconds: 19 }, { name: "Plan", state: "done", seconds: 48 }, { name: "Build", state: "now", seconds: 353 }, { name: "Check", state: "skipped" }, { name: "Hand over", state: "idle" }]} attempt={{ n: 3, of: 3, items: [{ label: "Attempt 1" }, { label: "Attempt 2" }] }} />
           <StageLine steps={[{ name: "Read the task", state: "done", seconds: 19 }, { name: "Plan", state: "done", seconds: 48 }, { name: "Build", state: "done", seconds: 300 }, { name: "Check", state: "broke", seconds: 90 }, { name: "Hand over", state: "idle" }]} /></div>
         <LogView groups={LOGS} running name="Log" />
-        <ChangeView files={FILES} pr={{ href: "#pr", label: "Open the pull request", short: "Pull request" }} />
+        <ChangeView workId={null} pr={{ href: "#pr", label: "Open the pull request", short: "Pull request" }} />
       </S>
 
       <S id="numbers" title="Tiles and charts" text="Four tiles in a row at 1440, six from 1920, two on a phone. A chart has a fixed height and its labels stay 12 px.">
