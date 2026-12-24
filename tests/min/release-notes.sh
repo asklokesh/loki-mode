@@ -462,7 +462,7 @@ case "$hb_f" in *'download/v9.9.9/loki-mode-9.9.9.tar.gz"'*'sha256 "deadbeef"'*)
 hb_0="$(python3 "$ROOT/scripts/adapter_list.py" --root "$T/none-here" formula 1.0.0 abc 2>&1)"
 [ ! -d "$T/none-here" ] && case "$hb_0" in *No\ such\ file*|*Traceback*) ok "HB4 a root with no template is an error, not an empty formula" ;; *) bad "HB4: $hb_0" ;; esac
 hb_real="$(python3 "$ROOT/scripts/adapter_list.py" readme)"
-hb_blk="$(sed -n '/<!-- generated:adapters -->/,/<!-- \/generated -->/p' "$ROOT/README.md" | sed '1d;$d')"
-[ "$hb_blk" = "$hb_real" ] && ok "HB5 the README install block is exactly what the result files give" || bad "HB5 README block '$hb_blk' vs '$hb_real'"
+hb_blk="$(sed -n '/<!-- generated:adapters -->/,/<!-- \/generated -->/p' "$ROOT/docs/coding-agents.md" | sed '1d;$d')"
+[ "$hb_blk" = "$hb_real" ] && ok "HB5 the agent list of docs/coding-agents.md is exactly what the result files give" || bad "HB5 block '$hb_blk' vs '$hb_real'"
 grep -q 'adapter_list.py formula' "$ROOT/.github/workflows/release.yml" && ! grep -q 'Claude Code and opencode' "$ROOT/.github/workflows/release.yml" && ok "HB6 release.yml renders the formula from the result files and holds no fixed adapter text" || bad "HB6 release.yml still holds fixed adapter text or does not call adapter_list.py"
 finish
