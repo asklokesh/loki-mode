@@ -142,9 +142,9 @@ export function openStopOf(sqlite: Database, kind: StopKind, target: string, org
 /** The stop that covers an organisation, a run or a goal, or null. A run is covered by a stop of the goal it is a part of. A goal's id comes from its words, so
  *  two organisations may have one of the same id: a goal stop with an organisation covers only that one. */
 export function stoppedFor(sqlite: Database, q: { org?: string | null; run?: string; goal?: string }): StopView | null {
-  const none = "\u0000", org = q.org ?? none, run = q.run ?? none;
+  const org = q.org ?? null, run = q.run ?? null; // a name not given is null: no comparison with it is true, in both stores (PostgreSQL takes no zero byte in a text)
   const r = sqlite.query("select * from stops where lifted_at is null and (kind = 'all' or (kind = 'org' and target = ?) or (kind = 'run' and target = ?) or (kind = 'goal' and (org_id is null or org_id = ?) and (target = ? or target in (select goal_id from runs where run_id = ?)))) order by stopped_at desc limit 1")
-    .get(org, run, org, q.goal ?? none, run) as Row | null;
+    .get(org, run, org, q.goal ?? null, run) as Row | null;
   return r ? viewOf(r) : null;
 }
 
