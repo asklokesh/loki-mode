@@ -107,7 +107,27 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       const first = await import("./util/first_label.ts");
       first.startFirstRunClock();
       const rc = await runDoctor(rest);
-      const line = rest.some((a) => ["--json", "--parts", "--model"].includes(a)) ? null : first.firstRunStep("doctor", rc === 0 ? "Next: loki tour --live for a tiny sample (it asks before it spends), or loki start owner/repo#N for an issue of yours." : "Do the fixes above, then run loki doctor --fix again.");
+      if (rest.some((a) => ["--json", "--parts", "--model"].includes(a)) || !first.firstRunOpen()) return rc;
+      const failed = "Fix the first FAIL line above, then check again: loki doctor";
+      let next = rc === 0 ? "Open the Hub: loki dashboard" : failed;
+      try { // local reads only: no model call, no network, no port
+        const d = await import("./commands/doctor.ts");
+        const { slugOnHost } = await import("./util/code_host.ts");
+        const { spawnSync } = await import("node:child_process");
+        const provider = d.readEffectiveProvider() ?? "claude";
+        const auth = d.providerAuthPath(provider, process.env);
+        let model: "ok" | "no" | "unknown" = "unknown";
+        if (d.claudeSdkReady(process.env)) model = "ok";
+        else if (provider === "claude" && Bun.which("claude")) {
+          const li = !auth.startsWith("cli_login") && auth !== "none" ? "yes" : d.claudeLoginProbeDetailed("claude").loggedIn; // a key or token is not probed, as in preflight
+          model = li === "no" ? "no" : li === "" ? "unknown" : "ok";
+        }
+        const remote = spawnSync("git", ["config", "--get", "remote.origin.url"], { encoding: "utf8" });
+        const host = slugOnHost(remote.stdout ?? "") === null ? "none" : Bun.which("gh") === null ? "no" : "ok";
+        const n = first.roadNext({ git: Bun.which("git") !== null, model, host, inRepo: remote.status === 0, hub: null });
+        next = rc !== 0 && n.run === "loki dashboard" ? failed : `${n.say} ${n.run}`;
+      } catch { /* the fallback sentence stands */ }
+      const line = first.firstRunStep("doctor", next);
       if (line) process.stdout.write(`${line}\n`);
       return rc;
     }

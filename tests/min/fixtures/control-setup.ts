@@ -114,21 +114,45 @@ await leg("U4 each state has its own sentence: reading, not signed in, not on th
   for (const [t, want] of [["acme/api", "acme/api"], [" https://github.com/acme/.github/pull/3?x=1 ", "acme/.github"], ["github.com/a/b.git", "a/b"], ["control-plane", null], ["a/..", null], ["a/b c", null], ["https://evil.example/a/b", null]] as const) ok(vs.ownerName(t) === want, `ownerName(${t}) = ${vs.ownerName(t)}`);
 });
 const noFacts = { doctor: null, runs: null, finished: null, placed: null, changed: null };
-const start = (firstRepo: string | null, facts: Record<string, unknown> = {}): string => html(createElement(gs.GetStartedView, { d: { facts: { ...noFacts, ...facts }, doctorErr: null, failing: [] }, onNew: noop, firstRepo }));
+const start = (firstRepo: string | null, facts: Record<string, unknown> = {}): string => html(createElement(gs.GetStartedView, { d: { facts: { ...noFacts, ...facts }, doctorErr: null, missing: null, hostOk: null, first: null }, onNew: noop, firstRepo }));
 await leg("U5 Get started offers the check under its six steps, links the Checks tab of the first repository, and asks for one when the Hub knows none on GitHub; the six steps stay", () => {
   const h = start("acme/api"), none = start(null), folder = start("control-plane");
-  has(h, "A check on your pull requests One file of about ten lines. It uses no AI model, so there is no model bill.", "uses your Actions minutes, which GitHub may charge for on private repositories.", "Set it up on acme/api", "Say what to build or fix", "Check this computer", "Add a repository from GitHub", "Read the result", "Open it on this computer", "Change it", "It runs on this computer only, not on the internet.", "More than one computer? A runner lets another machine do work for this Hub.", "How to add a runner");
+  has(h, "A check on your pull requests One file of about ten lines. It uses no AI model, so there is no model bill.", "uses your Actions minutes, which GitHub may charge for on private repositories.", "Set it up on acme/api", "Say what to build or fix", "Check this computer", "Read the result", "Open it on this computer", "Change it");
+  hasNot(h, "A runner lets", "Add a repository from GitHub", "ends with a label", "To fix what it can");
   hasNot(h, "no cost", "your own GitHub runners"); ok(words(h).indexOf("Say what to build or fix") < words(h).indexOf("A check on your pull requests"), "the start box comes first (13.6.0)"); ok(hrefs(h).includes("#repo/acme%2Fapi/checks"), "no link to the tab that holds the card");
-  for (const x of [none, folder]) { has(x, "Repository on GitHub, as owner/name"); hasNot(x, "Set it up on"); }
+  for (const x of [none, folder]) { has(x, "Repository on GitHub, as owner/name"); hasNot(x, "ends with a label", "To fix what it can"); hasNot(x, "Set it up on"); }
 });
 await leg("U5b no fact ticks nothing, a known repository is no step, a build on this computer ticks its own step only, and the page claims no merge and no internet", () => {
   const st = stepStates(noFacts);
   ok(Object.values(st).every((v) => v === null), "null facts ticked a step");
-  for (const r of [null, "acme/api"]) { const h = start(r); has(h, "Set up: 0 of 6 done", "Say what to build or fix", "Write an idea and Loki makes a new app in its own folder."); hasNot(h, "Done", "every run", "Merge it", "Point it at the Hub"); }
+  for (const r of [null, "acme/api"]) { const h = start(r); has(h, "Set up: 0 of 6 done", "Say what to build or fix"); hasNot(h, "Done", "every run", "Merge it", "Point it at the Hub", "Write an idea", "It runs on this computer only", "ends with a label", "To fix what it can"); }
   const placed = start(null, { placed: true });
   has(placed, "Set up: 1 of 6 done", "Open it on this computer Done");
   ok((words(placed).match(/\bDone\b/g) ?? []).length === 1, "placed ticked another step");
   ok([...words(placed).matchAll(/on the internet/g)].every((m) => words(placed).slice(0, m.index).endsWith("not ")), "the internet is claimed");
+});
+await leg("U5c what is missing is one sentence, and a proposal has one Start only when it can work", async () => {
+  const { mapDoctor, missingOf } = await import(join(CP, "src/server/routes/doctor.ts"));
+  const { missingFrom } = await import(join(ui, "lib/pages.ts"));
+  const c = (name: string, status: string): Record<string, string> => ({ name, status, detail: "x" });
+  const three = missingOf([c("Bun", "fail"), c("git", "fail"), c("Disk space", "fail")]);
+  ok(three.say.startsWith("git is not installed") && three.more === 2, "git is not first");
+  ok(missingOf([c("git", "pass"), c("gh", "warn")]) === null, "a warning gh or a pass counted");
+  ok(missingOf([c("AI provider", "warn")]).do === "loki doctor --fix", "no model program is not counted");
+  const mapped = mapDoctor(JSON.stringify({ checks: [{ name: "git", status: "fail", found: false }, { name: "curl", status: "pass", found: true }] }));
+  ok(mapped[0].do !== null && mapped[1].do === null, "mapDoctor do");
+  ok(missingFrom({ checks: [c("git", "fail")] })?.say === "git: x.", "old server fallback");
+  ok(missingFrom({ checks: [c("git", "fail")], missing: null }) === null, "a null missing was replaced");
+  const w = { kind: "issue", ref: "acme/api#4", title: "<img src=x onerror=1>", why: "It is small.", time: "about 12 minutes", cost: "not measured", from_runs: 0, start: { repo: "acme/api", issue: "4", words: null } };
+  const view = (machine: boolean): string => html(createElement(gs.GetStartedView, { d: { facts: { ...noFacts, doctor: { pass: 3, warn: 0, fail: machine ? 0 : 1 } }, doctorErr: null, missing: machine ? null : { say: "Only this is missing.", do: null, command: false, more: 0 }, hostOk: true, first: { first: w, none: null } }, onNew: noop, firstRepo: "acme/api" }));
+  const no = view(false), yes = view(true), starts = (h: string): boolean => />Start<\/button>/.test(h);
+  ok((words(no).match(/Only this is missing\./g) ?? []).length === 1 && !starts(no), "a Start stands where it cannot work");
+  has(yes, "It is small.", "Time: about 12 minutes. Cost: not measured.", "Something else");
+  ok(starts(yes) && yes.includes("&lt;img") && !yes.includes("<img src=x") && !hrefs(yes).some((h: string) => h.includes("onerror")), "outside text was not kept as text");
+  // Plant: GetStarted.tsx Proposal without the link: a known hole is proposed with nothing to press.
+  const hole = { ...w, kind: "hole", ref: "left-pad 1.0.0 to 1.0.1", title: "Update left-pad 1.0.0 to 1.0.1", start: { repo: "acme/api", issue: null, words: null } };
+  const h = html(createElement(gs.GetStartedView, { d: { facts: { ...noFacts, doctor: { pass: 3, warn: 0, fail: 0 } }, doctorErr: null, missing: null, hostOk: true, first: { first: hole, none: null } }, onNew: noop, firstRepo: "acme/api" }));
+  ok(!starts(h) && hrefs(h).includes("#repo/acme%2Fapi/holes"), "a known hole has a Start, or no way to its page");
 });
 await leg("U7 a repository's page draws the setup card on its Checks tab, above the checks, and only there", () => {
   const draw = (tab: string): string => html(createElement(rp.RepoView, { name: "acme/api", tab, checks: createElement("div", {}, "CHECKS LIST"), d: { work: [], workErr: null, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));
@@ -362,8 +386,8 @@ if (b) try {
     await page.context().close();
   });
   await leg("U5b in the browser: with no repository known, a pasted GitHub address opens that repository's page; anything else says what to type", async () => {
-    const { page } = await open("?p=start"), box = page.getByLabel("Repository on GitHub, as owner/name");
-    await box.fill("my repo"); await box.press("Enter"); await page.getByText("Give it as owner/name, or paste its GitHub address.").waitFor({ timeout: 3000 }); ok(!(await page.evaluate(() => location.hash)), "went somewhere");
+    const { page } = await open("?p=start"), box = page.getByLabel("Repository on GitHub, as owner/name").first();
+    await box.fill("my repo"); await box.press("Enter"); await page.getByText("Give it as owner/name, or paste its GitHub address.").first().waitFor({ timeout: 3000 }); ok(!(await page.evaluate(() => location.hash)), "went somewhere");
     await box.fill("https://github.com/acme/api/pulls"); await box.press("Enter"); ok((await page.evaluate(() => location.hash)) === "#repo/acme%2Fapi/checks", "did not open the tab with the card");
     await page.context().close();
   });

@@ -592,6 +592,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Work asked for by another agent over A2A", "loki control a2a; POST /v1/a2a", codeOnly("stand-in only, not run")),
   feat("A set-up environment saved and started again", "loki control env", codeOnly("stand-in only, not run")),
   feat("Work that would collide waits its turn", "loki control train list", codeOnly("stand-in only, not run")),
+  feat("One first piece of work proposed on Start here, with what finished runs took", "Start here in the Hub; GET /v1/backlog first; a person presses Start", codeOnly("unproven: stub legs only, not run yet; no real issue was started this way")),
   feat("The open issues of a repository sorted into groups", "loki control backlog", codeOnly("stand-in only, not run")),
   feat("A preview you point at to say what to change", "loki control preview", codeOnly("stand-in only, not run")),
   feat("See it on the work page: each page and each web answer a change touched, before and after, and a remark under each", "the Hub, a piece of work, first tab", codeOnly("not run")),

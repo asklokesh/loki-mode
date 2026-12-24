@@ -21,6 +21,7 @@ import { agentSdkHome, fetchAgentSdk, fetchedNodeModules, installedClaudeCode, n
 import { commandExists, run } from "../util/shell.ts";
 import { findPython3, runInline } from "../util/python.ts";
 import { BOLD, CYAN, DIM, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
+import { firstRunOpen } from "../util/first_label.ts";
 import { emitFunnel } from "../util/funnel.ts";
 import { readEvents } from "../engine10/events.ts";
 import { eventsRelPath } from "../util/engine_origin.ts";
@@ -2243,7 +2244,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   // first build with a copy-paste command, so they never dead-end here. The
   // fail branch returns above, so a failing setup is never told to build.
   process.stdout.write(`\n`);
-  process.stdout.write(`Next: loki "<goal>"  (or: loki start ./prd.md, loki start owner/repo#123)\n`);
+  if (!firstRunOpen()) process.stdout.write(`Next: loki "<goal>"  (or: loki start ./prd.md, loki start owner/repo#123)\n`);
   // A-123: the last stdout line. The key state is read WITHOUT creating a key, by the
   // same node:crypto signer the engine seals receipts with (L050: no python3 needed).
   const id = process.env["LOKI_PROVIDER"] || readEffectiveProvider() || "claude";

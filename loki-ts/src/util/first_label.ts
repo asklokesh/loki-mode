@@ -49,6 +49,32 @@ function save(file: string, clock: FirstLabel): void {
   writeFileSync(file, `${JSON.stringify(clock, null, 2)}\n`);
 }
 
+/** True while this is still a first run. Writes nothing. */
+export function firstRunOpen(o: ClockEnv = {}): boolean {
+  try {
+    return open(o) !== null;
+  } catch { return false; }
+}
+
+export interface RoadFacts { git: boolean; model: "ok" | "no" | "unknown"; host: "ok" | "no" | "none"; inRepo: boolean; hub: boolean | null }
+
+/** The one next step of a person who has finished nothing yet: one sentence and at most one command. Pure. */
+export function roadNext(f: RoadFacts): { say: string; run: string | null } {
+  if (!f.git) return { say: "Git is missing. Install Git, then check again:", run: "loki doctor" };
+  if (f.model === "no") return { say: "The model is not signed in. Sign in:", run: "claude auth login" };
+  if (f.host === "no") return { say: "Pull requests need gh, the code host's command line tool. Install it, then check again:", run: "loki doctor" };
+  return { say: "Open the Hub:", run: "loki dashboard" };
+}
+
+/** A refused start with several things to fix, told as the first one to do. Any other text comes back unchanged. Pure. */
+export function firstFix(fatal: string): string {
+  const m = /^(\d+) things to fix before this run can start:\n  1\. (.+)$/m.exec(fatal);
+  return m ? `Do this first: ${m[2]}\nand ${Number(m[1]) - 1} more after this. Loki names the next one when you start again.` : fatal;
+}
+
+/** What a refused start prints: the first thing to do on a first run; the whole list on any later run and in CI. loki start --dry-run always lists all. */
+export const refusalText = (fatal: string): string => (firstRunOpen() ? firstFix(fatal) : fatal);
+
 /** Starts the clock on a machine that has never run Loki. Called before a command does anything, because its own first files would make the machine look used. */
 export function startFirstRunClock(o: ClockEnv = {}): void {
   try {

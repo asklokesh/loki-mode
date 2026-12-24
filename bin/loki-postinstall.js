@@ -8,6 +8,7 @@ try {
   if (!process.env.CI && process.env.LOKI_NO_COMPLETIONS !== "1") {
     spawnSync(path.join(__dirname, "loki"), ["completion", "--postinstall"], { stdio: "ignore", timeout: 20000 });
   }
+  if (process.stdout.isTTY && !process.env.CI) console.log("Loki is installed. Next: loki doctor");
 } catch (e) {
   // ignore: completions are a convenience
 }
