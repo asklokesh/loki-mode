@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import { getMe, getQuestionState, HttpError, type QuestionState, type WorkItem } from "../api";
 import { getBacklog } from "../lib/backlog";
 import { useKept, useNeeds, useWorkIndex } from "../lib/data";
-import { sigUnchecked } from "../lib/model";
 import { hubGet, missingFrom, type DoctorCheck, type FirstWork, type Missing } from "../lib/pages";
 import { href, questionOf, useRoute } from "../lib/router";
 import { Button, CopyButton } from "./Controls";
@@ -12,7 +11,9 @@ import { NeedsView, type NeedsViewProps } from "./NeedsYou";
 import { Proposals } from "./Proposals";
 import { firstSentence } from "./QuestionCard";
 import { StartBox } from "./StartBox";
-import { AsOf, Bar, Proof, proofWord, Quiet, StillReading, Time } from "./Status";
+import { LabelWord } from "./LabelWord";
+import { Mark } from "./Mark";
+import { AsOf, Bar, proofSay, Quiet, StillReading, Time } from "./Status";
 import { ListRow, ListRows } from "./Table";
 import { ownerName } from "./VerifySetup";
 
@@ -36,11 +37,10 @@ function Short({ title, list, done = false }: { title: string; list: HomeList; d
       {rows?.length ? (
         <ListRows label={title}>
           {rows.map((w) => {
-            const label = done && w.proof ? proofWord(w.proof.label) : undefined;
             const at = done ? w.updated_at : w.started_at ?? w.latest.started_at;
-            return <ListRow key={w.id} href={href.work(w.id)} icon={done ? "check" : "clock"} tone="f2" title={firstSentence(w.title || w.issue_ref || "Untitled work", 160)}
-              facts={(w.origin_repo ?? w.folder ?? "").replace(/^github\.com\//, "")}
-              right={<span className="lk-line">{label ? <Proof label={label} {...(w.proof!.total ? { n: w.proof!.proven, total: w.proof!.total } : {})} unchecked={sigUnchecked(w.proof)} missing={w.proof!.missing} row /> : null}<Time at={at} ago={done} /></span>} />;
+            return <ListRow key={w.id} href={href.work(w.id)} mark={<Mark state={w.state ?? (done ? "merged" : "running")} label={w.proof?.label} proven={w.proof?.proven} total={w.proof?.total} />} title={firstSentence(w.title || w.issue_ref || "Untitled work", 160)}
+              facts={[(w.origin_repo ?? w.folder ?? "").replace(/^github\.com\//, ""), done ? proofSay(w.proof) : ""].filter(Boolean).join(" \u00b7 ")}
+              right={<>{done ? <LabelWord label={w.proof?.label} proven={w.proof?.proven} total={w.proof?.total} /> : null}<Time at={at} ago={false} /></>} />;
           })}
         </ListRows>
       ) : null}

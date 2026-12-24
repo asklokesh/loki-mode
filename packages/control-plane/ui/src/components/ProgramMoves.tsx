@@ -8,8 +8,8 @@ import { askMove, HttpError, moveProgram, type ProgramAnswer, type ProgramMove, 
 import { ago, dot, goalTitle } from "../lib/model";
 import { useLive } from "../lib/touch";
 import { Field, Button, Select, TextField } from "./Controls";
-import { type IconId, type Tone } from "./Icon";
-import { Note, Tag } from "./Status";
+import { StateWord, type Weight } from "./LabelWord";
+import { Note } from "./Status";
 import { Say } from "./Shell";
 
 const s = (n: number): string => (n === 1 ? "" : "s");
@@ -19,16 +19,16 @@ const ENVS: readonly ShipEnvironment[] = ["preview", "staging", "production"];
 /** Date and minute, in UTC, so two people read the same time. */
 export const stamp = (iso: string): string => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 
-/** What a step's end means, in words, and the chip that carries it. */
-export const END: Record<string, [word: string, tone: Tone | undefined]> = {
-  accepted: ["Live", "ok"], held: ["On hold, waiting for a yes", "warn"], failed: ["Failed", "bad"],
-  "rolled back": ["Taken back", "f3"], refused: ["Refused", "bad"], "not reached": ["Not reached", undefined],
-  "not there": ["Nothing to take back", undefined],
-  "not passed": ["Did not pass, and its new build is not there", "bad"], // held, with the build before it back in place: nothing waits for a yes
+/** What a step's end means, in words, and how heavy the word is. */
+export const END: Record<string, [word: string, weight?: Weight]> = {
+  accepted: ["Live"], held: ["On hold, waiting for a yes", "look"], failed: ["Failed", "look"],
+  "rolled back": ["Taken back", "quiet"], refused: ["Refused", "look"], "not reached": ["Not reached", "quiet"],
+  "not there": ["Nothing to take back", "quiet"],
+  "not passed": ["Did not pass, and its new build is not there", "look"], // held, with the build before it back in place: nothing waits for a yes
 };
 /** What a step's place holds today, when that is not what the move left there. */
-const SINCE: Record<string, [word: string, tone: Tone | undefined]> = { gone: ["not there any more", "f3"], held: ["on hold since", "warn"], unknown: ["not known since", "warn"], live: ["accepted since", "ok"] };
-const endOf = (e: string): [string, Tone | undefined] => END[e] ?? [cap(e), undefined];
+const SINCE: Record<string, [word: string, weight?: Weight]> = { gone: ["not there any more", "quiet"], held: ["on hold since", "look"], unknown: ["not known since", "look"], live: ["accepted since"] };
+const endOf = (e: string): [string, Weight?] => END[e] ?? [cap(e)];
 
 export interface StepEnd { step: string; /** the step in words */ name: string; end: string; /** a step that was live and then taken back */ then: string | null; /** its place holds something else today (SINCE) */ since: string | null }
 /** A step in words. "." is the home repository, and names nothing on a page. */
@@ -79,7 +79,7 @@ export function wentThrough(p: ShipProgram, today: boolean): string {
   if (!today || !p.now || p.data.order.some((x) => !(x in p.now!))) return "Every step was live when it ended.";
   return off.length ? `Every step was live when it ended. Today ${off.map((x) => `${x.name} is ${SINCE[x.since!]?.[0] ?? x.since}`).join(", ")}.` : "Every step is live.";
 }
-const STAND: Record<Standing, [string, Tone | undefined]> = { changed: ["Not all live", "warn"], waiting: ["Waiting", "warn"], moving: ["Moving", "ac"], "cut off": ["Cut off", "bad"], live: ["Live", "ok"], "taken back": ["Taken back", "f3"], stopped: ["Stopped", "warn"], "take-back stopped": ["Take-back stopped", "bad"] };
+const STAND: Record<Standing, [string, Weight?]> = { changed: ["Not all live", "look"], waiting: ["Waiting", "look"], moving: ["Moving"], "cut off": ["Cut off", "look"], live: ["Live"], "taken back": ["Taken back", "quiet"], stopped: ["Stopped", "look"], "take-back stopped": ["Take-back stopped", "look"] };
 
 export interface Change { program: string; lines: ShipProgram[]; latest: ShipProgram; /** the newest move of each place, by placeKey */ at: Map<string, ShipProgram> }
 interface Spot { target: string; environment: ShipEnvironment }
@@ -126,15 +126,13 @@ export function firstPlace(c: Change, kind: "live" | "back"): Spot {
   return (standingOf(c.latest) === "live" ? openFor(c).find((x) => x.target === c.latest.target) : undefined) ?? last ?? all[0]!;
 }
 
-const ICON: Partial<Record<Tone, IconId>> = { ok: "check", warn: "needs", bad: "alert", ac: "running", f3: "dash" };
-export const Chip = ({ word, tone }: { word: string; tone: Tone | undefined }) => <Tag icon={tone ? ICON[tone] ?? "dash" : "dash"} tone={tone}>{word}</Tag>;
-/** The standing of one change, as the chip a table cell and a panel head both draw. */
-export const StandChip = ({ p }: { p: ShipProgram }) => <Chip word={STAND[standingOf(p)][0]} tone={STAND[standingOf(p)][1]} />;
+/** The standing of one change, as the word a table cell and a panel head both write. */
+export const StandWord = ({ p }: { p: ShipProgram }) => <StateWord word={STAND[standingOf(p)][0]} weight={STAND[standingOf(p)][1]} />;
 
 function Steps({ steps }: { steps: readonly StepEnd[] }) {
   return (
     <div role="list" className="lk-sect" aria-label="Steps of the change">
-      {steps.map((x, i) => { const [w, tone] = endOf(x.end); return <div role="listitem" key={`${x.step}-${i}`} className="lk-line"><span className="lk-f3">{i + 1}</span><b className="lk-name lk-cut">{x.name}</b><Chip word={w} tone={tone} />{x.then ? <><span className="lk-f3">then</span><Chip word={endOf(x.then)[0]} tone={endOf(x.then)[1]} /></> : null}{x.since ? <Chip word={SINCE[x.since]?.[0] ?? x.since} tone={SINCE[x.since]?.[1]} /> : null}</div>; })}
+      {steps.map((x, i) => { const [w, weight] = endOf(x.end); return <div role="listitem" key={`${x.step}-${i}`} className="lk-line"><span className="lk-f3">{i + 1}</span><b className="lk-name lk-cut">{x.name}</b><StateWord word={w} weight={weight} />{x.then ? <><span className="lk-f3">then</span><StateWord word={endOf(x.then)[0]} weight={endOf(x.then)[1]} /></> : null}{x.since ? <StateWord word={SINCE[x.since]?.[0] ?? x.since} weight={SINCE[x.since]?.[1]} /> : null}</div>; })}
     </div>
   );
 }
@@ -216,7 +214,7 @@ export function ChangeView({ repo, c, canDecide, onDone }: { repo: string; c: Ch
   const kind = (k: "live" | "back"): "main" | "harm" | "quiet" => (k === "back" ? "harm" : k === lead ? "main" : "quiet");
   return (
     <div className="lk-pad" data-testid="change-view">
-      <div className="lk-line"><StandChip p={p} /><span className="lk-f3 lk-sm" title={`Change ${c.program}`}>{p.environment} of {p.target}</span></div>
+      <div className="lk-line"><StandWord p={p} /><span className="lk-f3 lk-sm" title={`Change ${c.program}`}>{p.environment} of {p.target}</span></div>
       <p className="lk-sect">
         {d.reverse ? "Taken back" : "Moved"}{p.by ? ` by ${p.by}` : ""}, <span title={p.at}>{ago(p.at)}</span>. {stopped ?? wentThrough(p, true)}
         {d.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}

@@ -50,10 +50,10 @@ export function Moved({ repo }: { repo?: string }) {
   return (
     <div className="lk-pad"><section className="lk-sect" data-testid="moved">
       <h2>Did it move</h2>
-      {!data.on ? <Note>{data.say}</Note> : null}
+      {!data.on ? <p className="lk-f2">{data.say}</p> : null}
       {error ? <Note tone="bad">{error}</Note> : null}
       {said ? <Note>{said}</Note> : null}
-      {data.watched.length === 0 ? <Empty small title="No number is watched">{source ? "Name one number for a shipped change." : "Add a metrics source in Settings first."}</Empty> : null}
+      {data.on && data.watched.length === 0 ? <Empty small title="No number is watched">{source ? "Name one number for a shipped change." : "Add a metrics source in Settings first."}</Empty> : null}
       {data.watched.map((w) => (
         <div key={w.id} className="lk-line" data-testid="watched-number">
           {phone && w.before !== null && w.after !== null ? <Tiles flat><Tile label="Before" value={w.before} /><Tile label="After" value={w.after} /></Tiles> : null}
@@ -87,7 +87,7 @@ export function NumberDoor() {
   };
   return (
     <section className="lk-blocks" data-testid="number-door">
-      {!data.on ? <Note>{data.say}</Note> : null}
+      {!data.on ? <p className="lk-f2">{data.say}</p> : null}
       {error ? <Note tone="bad">{error}</Note> : null}
       {said ? <Note>{said}</Note> : null}
       {data.sources.length === 0 ? <Empty small title="No metrics source">Loki only reads from it.</Empty> : null}

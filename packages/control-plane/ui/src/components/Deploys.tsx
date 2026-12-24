@@ -11,13 +11,13 @@ import { href, setQuery, useRoute } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
 import { appHref, DoorActions, localSay, onThisComputer, Told } from "./AppDoor";
 import { Button, CopyButton, MenuButton, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
-import { DataTable, FilterBar, usePhone, type Column, type Group } from "./Table";
-import { Icon, type IconId, type Tone } from "./Icon";
+import { DataTable, FilterBar, usePhone, type Column, type Group, type Summary } from "./Table";
+import { StateWord, type Weight } from "./LabelWord";
 import { LookAfter } from "./LookAfter";
 import { Moved } from "./Moved";
-import { changeName, changesOf, ChangeView, Chip, stamp, StandChip, standingOf, type Change } from "./ProgramMoves";
+import { changeName, changesOf, ChangeView, stamp, StandWord, standingOf, type Change } from "./ProgramMoves";
 import { useFrame, Say } from "./Shell";
-import { Empty, ErrorNote, Loading, Note, NotAllowed, Time } from "./Status";
+import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 
 const s = (n: number): string => (n === 1 ? "" : "s");
 const cap = (t: string): string => `${t.charAt(0).toUpperCase()}${t.slice(1)}`;
@@ -25,10 +25,10 @@ const short = (sha: string | null | undefined): string => (sha ? sha.slice(0, 7)
 const ended = (t: string): string => `${t.charAt(0).toUpperCase()}${t.slice(1).replace(/[.\s]+$/, "")}.`;
 const ENVS: readonly ShipEnvironment[] = ["preview", "staging", "production"];
 
-/** The six things a place can be, each with its own mark. A word and a shape, never a colour alone. */
-export type Mark = "Live" | "Held" | "Moving" | "Failed" | "Taken back" | "Never";
-const MARK: Record<Mark, [IconId, Tone, spin?: boolean]> = { Live: ["check", "ok"], Held: ["needs", "warn"], Moving: ["running", "ac", true], Failed: ["x", "bad"], "Taken back": ["back", "f3"], Never: ["dash", "f3"] };
-export const MarkOf = ({ word }: { word: Mark }) => <span className="lk-mark" data-testid="deploy-mark" data-mark={word}><Icon id={MARK[word][0]} tone={MARK[word][1]} spin={MARK[word][2]} /><span>{word}</span></span>;
+/** The six things a place can be, each in one word: heavy when a person should look, grey when nothing is there. */
+export type Stand = "Live" | "Held" | "Moving" | "Failed" | "Taken back" | "Never";
+const WEIGHT: Record<Stand, Weight> = { Live: undefined, Held: "look", Moving: undefined, Failed: "look", "Taken back": "quiet", Never: "quiet" };
+export const PlaceWord = ({ word }: { word: Stand }) => <span data-testid="deploy-mark" data-mark={word}><StateWord word={word} weight={WEIGHT[word]} /></span>;
 
 /** One plain sentence for what is in an environment now. */
 function standingLine(x: Standing): string {
@@ -38,20 +38,20 @@ function standingLine(x: Standing): string {
   return x.healthy ? "It answered when it was last checked." : "It was accepted, and nobody saw it answer.";
 }
 
-/** The word, the mark and the tone of one line of the record. */
-function wordOf(l: ShipLine): { word: string; mark: Mark | null; tone: Tone | undefined } {
+/** The word of one line of the record, how heavy it is, and what its place is after it. */
+function wordOf(l: ShipLine): { word: string; mark: Stand | null; weight?: Weight } {
   const end = l.data.end;
-  if (l.kind === "rollback") return end === "rolled back" ? { word: "Taken back", mark: "Taken back", tone: "f3" } : end === "held" && l.data.rolled_back?.unseen ? { word: "Waits for you", mark: "Held", tone: "warn" } : { word: end === "held" ? "Take-back on hold" : "Take-back failed", mark: end === "held" ? "Held" : "Failed", tone: end === "held" ? "warn" : "bad" };
+  if (l.kind === "rollback") return end === "rolled back" ? { word: "Taken back", mark: "Taken back", weight: "quiet" } : end === "held" && l.data.rolled_back?.unseen ? { word: "Waits for you", mark: "Held", weight: "look" } : { word: end === "held" ? "Take-back on hold" : "Take-back failed", mark: end === "held" ? "Held" : "Failed", weight: "look" };
   if (l.kind === "deploy") {
-    if (end === "accepted") return { word: "Live", mark: "Live", tone: "ok" };
-    if (end === "rolled back") return { word: "Taken back", mark: "Taken back", tone: "f3" };
-    if (end === "held") return { word: "Held", mark: "Held", tone: "warn" };
-    return end === "started" ? { word: "Not finished", mark: "Moving", tone: "warn" } : { word: "Failed", mark: "Failed", tone: "bad" };
+    if (end === "accepted") return { word: "Live", mark: "Live" };
+    if (end === "rolled back") return { word: "Taken back", mark: "Taken back", weight: "quiet" };
+    if (end === "held") return { word: "Held", mark: "Held", weight: "look" };
+    return end === "started" ? { word: "Not finished", mark: "Moving", weight: "look" } : { word: "Failed", mark: "Failed", weight: "look" };
   }
-  if (l.kind === "accept" && end === "held") return { word: "Still held", mark: "Held", tone: "warn" };
-  if (l.kind === "accept") return l.data.withdrawn ? { word: "Acceptance taken back", mark: null, tone: "warn" } : { word: "Accepted by a person", mark: "Live", tone: "ok" };
+  if (l.kind === "accept" && end === "held") return { word: "Still held", mark: "Held", weight: "look" };
+  if (l.kind === "accept") return l.data.withdrawn ? { word: "Acceptance taken back", mark: null, weight: "look" } : { word: "Accepted by a person", mark: "Live" };
   const other = { yes: "Yes given", approval: "Approved", database: "Database", incident: "Incident", program: "Change" }[l.kind];
-  return { word: other, mark: null, tone: l.kind === "incident" ? "bad" : undefined };
+  return { word: other, mark: null, weight: l.kind === "incident" ? "look" : undefined };
 }
 function sayOf(l: ShipLine): string {
   const d = l.data;
@@ -74,7 +74,7 @@ function Checks({ c }: { c: DeployChecks }) {
   const lines = c.lines?.lines ?? [];
   const broken = lines.filter((x) => x.state === "not_shown" || x.state === "not_runnable");
   const over = (c.errors.new_errors ?? 0) > (c.errors.allowed ?? 0);
-  const row = (tone: "ok" | "bad" | "idle", text: string): ReactNode => <div role="listitem" className="lk-line"><Icon id={tone === "ok" ? "check" : tone === "bad" ? "x" : "dash"} tone={tone === "idle" ? "f3" : tone} /><span>{text}</span></div>;
+  const row = (end: "ok" | "bad" | "idle", text: string): ReactNode => <div role="listitem"><StateWord word={end === "ok" ? "Passed" : end === "bad" ? "Failed" : "Not checked"} weight={end === "bad" ? "look" : end === "idle" ? "quiet" : undefined} /> {text}</div>;
   return (
     <div role="list" aria-label="What was checked">
       {row(c.health.status === "healthy" ? "ok" : c.health.status === "unchecked" ? "idle" : "bad", `Does it answer: ${c.health.note}`)}
@@ -92,7 +92,7 @@ function Line({ l }: { l: ShipLine }) {
   const details = [l.data.statement ? `signed statement: ${l.data.statement}` : null, l.data.decision?.by ? `decided by: ${l.data.decision.by === "model" ? "a model that read the checks" : "a fixed rule"}` : null, `record: ${l.id}`].filter(Boolean).join("\n");
   return (
     <div role="listitem" className="lk-sect" data-testid="record-line">
-      <div className="lk-line"><Chip word={w.word} tone={w.tone} />{l.data.rehearsal ? <span className="lk-f3 lk-sm">rehearsal: nothing left this computer</span> : null}<span className="lk-grow" /><span className="lk-f3 lk-sm" title={l.at}>{ago(l.at)}{l.commit ? `, build ${short(l.commit)}` : ""}</span></div>
+      <div className="lk-line"><StateWord word={w.word} weight={w.weight} />{l.data.rehearsal ? <span className="lk-f3 lk-sm">rehearsal: nothing left this computer</span> : null}<span className="lk-grow" /><span className="lk-f3 lk-sm" title={l.at}>{ago(l.at)}{l.commit ? `, build ${short(l.commit)}` : ""}</span></div>
       <p>{sayOf(l)}</p>
       {link ? <div className="lk-line"><Button small icon="ext" href={link} target="_blank" rel="noopener noreferrer">Open the incident</Button></div> : null}
       {l.data.checks ? <Checks c={l.data.checks} /> : null}
@@ -138,7 +138,7 @@ function Decide({ repo, target, environment, onDone }: { repo: string; target: s
 }
 
 /* ---------- the matrix ---------- */
-interface Cell { mark: Mark; commit: string | null; at: string | null; url: string | null; now: Standing | undefined }
+interface Cell { mark: Stand; commit: string | null; at: string | null; url: string | null; now: Standing | undefined }
 interface App { id: string; repo: ShipRepo; name: string; cells: Record<ShipEnvironment, Cell> }
 const appId = (repo: string, target: string): string => `${repo}|${target}`;
 const placeLines = (r: ShipRepo, target: string, env: ShipEnvironment): ShipLine[] => r.history.filter((l) => l.target === target && l.environment === env);
@@ -171,7 +171,7 @@ const repoName = (r: string): string => r.replace(/^github\.com\//, "");
 const nameOf = (r: { repo: string; name?: string }): string => r.name ?? repoName(r.repo);
 /** A link names a repository in full, without its host, or by its folder (the page of a new app does). */
 const isNamed = (r: { repo: string; name?: string }, by: string): boolean => r.name === by || repoName(r.repo) === repoName(by) || r.repo.endsWith(`/${by}`);
-const rank: Record<Mark, number> = { Failed: 0, Held: 1, Moving: 2, "Taken back": 3, Live: 4, Never: 5 };
+const rank: Record<Stand, number> = { Failed: 0, Held: 1, Moving: 2, "Taken back": 3, Live: 4, Never: 5 };
 
 /** The acts a cell's menu offers: only what can be done next here. Each opens the app's panel at the place, where the plan and the yes are. */
 function cellMenu(a: App, env: ShipEnvironment, c: Cell, canDecide: boolean, open: (at: ShipEnvironment) => void): MenuItem[] {
@@ -194,8 +194,7 @@ function CellView({ a, env, canDecide, open }: { a: App; env: ShipEnvironment; c
   const items = cellMenu(a, env, c, canDecide, (at) => open(a.id, at));
   return (
     <span className="lk-line">
-      <MarkOf word={c.mark} />
-      {c.commit ? <span className="lk-mono lk-f3">{short(c.commit)}</span> : null}
+      <PlaceWord word={c.mark} />
       {c.at && c.mark !== "Never" ? <span className="lk-f3 lk-wideonly"><Time at={c.at} ago={false} /></span> : null}
       <span className="lk-grow" />
       <MenuButton icon="more" bare={`${a.name}, ${cap(env)}: what you can do`} ariaLabel={`${a.name}, ${cap(env)}: what you can do`} items={items} align="end" small />
@@ -210,8 +209,8 @@ function Place({ a, env, canDecide, onDecided, first }: { a: App; env: ShipEnvir
   const SHOWN = 5;
   return (
     <section className="lk-sect" aria-label={`${cap(env)} of ${a.name}`} data-testid="place" data-first={first || undefined}>
-      <div className="lk-line"><h2>{cap(env)}</h2><MarkOf word={c.mark} />{c.commit ? <span className="lk-mono lk-f3">{short(c.commit)}</span> : null}</div>
-      {c.now ? <p className="lk-f2">{standingLine(c.now)}{c.now.commit && (c.now.state === "live" || c.now.state === "held") ? ` Build ${short(c.now.commit)}, ${c.now.verified ? "shipped with a VERIFIED receipt" : "not proven when it shipped"}, there since ${day(c.now.at)}.` : ""}{c.now.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}</p> : <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The record has lines for this place and no standing."}</p>}
+      <div className="lk-line"><h2>{cap(env)}</h2><PlaceWord word={c.mark} /></div>
+      {c.now ? <p className="lk-f2">{standingLine(c.now)}{c.now.commit && (c.now.state === "live" || c.now.state === "held") ? ` This build ${c.now.verified ? "shipped with a VERIFIED receipt" : "was not proven when it shipped"} and is there since ${day(c.now.at)}.` : ""}{c.now.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}</p> : <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The record has lines for this place and no standing."}</p>}
       {c.mark === "Held" ? (canDecide ? <Decide repo={a.repo.repo} target={a.name} environment={env} onDone={onDecided} /> : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm"><Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${a.name} --environment ${env}\``} /></p></details>) : null}
       {!url && onThisComputer(c.url) ? <p className="lk-f2 lk-sm">{localSay(c.url!)}</p> : null}
       {url && phone ? <div className="lk-line"><span className="lk-long lk-sm">{url}</span><CopyButton text={url} small what="the app address" /></div> : null}
@@ -244,11 +243,11 @@ function AppPanel({ a, at, canDecide, onDecided, onClose }: { a: App; at: ShipEn
 }
 
 /* ---------- history ---------- */
-interface Past { id: string; line: ShipLine; app: string; appId: string; env: string; word: string; tone: Tone | undefined; mark: Mark | null; repo: string }
+interface Past { id: string; line: ShipLine; app: string; appId: string; env: string; word: string; weight?: Weight; mark: Stand | null; repo: string }
 function pastOf(repos: readonly ShipRepo[]): Past[] {
   return repos.flatMap((r) => r.history.filter((l) => l.target && l.environment && (l.kind === "deploy" || l.kind === "rollback" || l.kind === "accept")).map((l) => {
     const w = wordOf(l);
-    return { id: l.id, line: l, app: l.target!, appId: appId(r.repo, l.target!), env: l.environment!, word: w.word, tone: w.tone, mark: w.mark, repo: r.repo };
+    return { id: l.id, line: l, app: l.target!, appId: appId(r.repo, l.target!), env: l.environment!, word: w.word, weight: w.weight, mark: w.mark, repo: r.repo };
   }));
 }
 
@@ -342,12 +341,12 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
   const past = useMemo(() => (repos ? pastOf(repos) : []), [repos]);
   const nothing = !!repos && repos.length === 0;
   const deployButton = <Button kind="main" icon="ship" href={href.state("delivered")}>Deploy a piece of work</Button>;
-  const tabs = <Tabs label="Live" current={tab} tabs={[{ id: "now", label: "Now", href: href.hub("deploys") }, { id: "history", label: "History", href: "#deploys/history", count: past.length }]} />;
+  const tabs = <Tabs label="Live" current={tab} tabs={[{ id: "now", label: "Now", href: href.hub("deploys") }, { id: "history", label: "History", href: "#live/history", count: past.length }]} />;
   const openCell = (id: string, where: ShipEnvironment): void => onOpen(id, where);
   const openApp = apps.find((a) => a.id === open) ?? null, openChange = changes.find((x) => `change:${x.c.program}` === open) ?? null;
   const close = (): void => onOpen(null);
 
-  if (err && (err.status === 403 || err.status === 404)) return <><div className="lk-scroll"><Empty icon="lock" title="Deploys are read on the computer that runs this Hub" action={<Button href={href.state("all")}>See all work</Button>} center>The person this Hub belongs to sees what is live. Open the Hub there.</Empty></div></>;
+  if (err && (err.status === 403 || err.status === 404)) return <><div className="lk-scroll"><Empty icon="lock" title="What is live is read on the computer that runs this Hub" action={<Button href={href.state("all")}>See all work</Button>} center>Open the Hub there.</Empty></div></>;
   if (err) return <div className="lk-scroll"><ErrorNote what={err.message} who="Reading what was deployed failed." action={<Button onClick={onRetry}>Try again</Button>} /></div>;
   if (!repos) return <><div className="lk-scroll lk-pad"><Loading what="Reading what was deployed" rows={5} /></div></>;
   const places = noPlace.length || placed ? (
@@ -367,7 +366,7 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
   const held = apps.flatMap((a) => ENVS.filter((e) => a.cells[e].mark === "Held").map((e) => ({ id: `${a.id}|${e}`, a, env: e }))), waiting = changes.filter(({ c }) => standingOf(c.latest) === "waiting");
   const heldGroups: Group<{ id: string; a?: App; env?: ShipEnvironment; change?: Change }>[] = held.length + waiting.length ? [{ id: "held", label: "Held", count: held.length + waiting.length, rows: [...held.map((h) => ({ id: h.id, a: h.a, env: h.env })), ...waiting.map(({ c }) => ({ id: `change:${c.program}`, change: c }))] }] : [];
   const heldCols: Column<{ id: string; a?: App; env?: ShipEnvironment; change?: Change }>[] = [
-    { key: "what", label: "Held", cell: (h) => <span className="lk-line"><Icon id="needs" tone="warn" /><span className="lk-cut"><b className="lk-name">{h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest)}</b> <span className="lk-f2">{h.a ? "held, waiting for a yes" : "waits for a yes at one of its steps"}</span></span></span> },
+    { key: "what", label: "Held", cell: (h) => <span className="lk-line"><span className="lk-cut"><b className="lk-name">{h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest)}</b> <span className="lk-f2">{h.a ? "held, waiting for a yes" : "waits for a yes at one of its steps"}</span></span></span> },
     { key: "age", label: "Held since", w: 124, num: true, cell: (h) => <Time at={h.a ? h.a.cells[h.env!].at : h.change!.latest.at} /> },
     { key: "go", label: "", w: 96, num: true, cell: (h) => <Button small onClick={() => (h.a ? openCell(h.a.id, h.env!) : onOpen(h.id))}>Open</Button> },
   ];
@@ -377,13 +376,13 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
     ...ENVS.map<Column<App>>((e) => ({ key: e, label: cap(e), w: 280, cell: (a) => <CellView a={a} env={e} canDecide={canDecide} open={openCell} /> })),
   ];
   const phoneFacts = (a: App): string => ENVS.map((e) => `${cap(e)} ${a.cells[e].mark.toLowerCase()}`).join(", ");
-  const worst = (a: App): Mark => ENVS.map((e) => a.cells[e].mark).sort((x, y) => rank[x] - rank[y])[0]!;
-  const sumry = (a: App): { icon: IconId; tone: Tone; spin: boolean; title: string; facts: string } => ({ icon: MARK[worst(a)][0], tone: MARK[worst(a)][1], spin: !!MARK[worst(a)][2], title: a.name, facts: phoneFacts(a) });
+  const worst = (a: App): Stand => ENVS.map((e) => a.cells[e].mark).sort((x, y) => rank[x] - rank[y])[0]!;
+  const sumry = (a: App): Summary => ({ title: a.name, facts: phoneFacts(a), right: <PlaceWord word={worst(a)} /> });
 
   const changeCols: Column<{ repo: string; c: Change }>[] = [
     { key: "name", label: "Change across repositories", cell: ({ c }) => <span className="lk-line"><b className="lk-name lk-cut">{changeName(c.latest)}</b><span className="lk-f3">{c.latest.data.order.length} step{s(c.latest.data.order.length)}</span></span> },
     { key: "where", label: "Where", w: 220, cell: ({ c }) => `${cap(c.latest.environment)} of ${c.latest.target}` },
-    { key: "state", label: "State", w: 180, cell: ({ c }) => <StandChip p={c.latest} /> },
+    { key: "state", label: "State", w: 180, cell: ({ c }) => <StandWord p={c.latest} /> },
     { key: "when", label: "When", w: 110, num: true, cell: ({ c }) => <Time at={c.latest.at} /> },
   ];
 
@@ -393,14 +392,14 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
   const sorted = [...rows].sort(cmp);
   const onSort = (key: string): void => setSort((x) => ({ key: key as SortKey, dir: x.key === key && x.dir === "desc" ? "asc" : "desc" }));
   const histCols: Column<Past>[] = [
-    { key: "result", label: "Result", w: 170, sortable: true, cell: (p) => (p.mark ? <MarkOf word={p.mark} /> : <Chip word={p.word} tone={p.tone} />) },
+    { key: "result", label: "Result", w: 170, sortable: true, cell: (p) => (p.mark ? <PlaceWord word={p.mark} /> : <StateWord word={p.word} weight={p.weight} />) },
     { key: "app", label: "App", sortable: true, cell: (p) => <b className="lk-name lk-fg">{p.app}</b> },
     { key: "env", label: "Environment", w: 150, cell: (p) => cap(p.env) },
-    { key: "version", label: "Version", w: 130, from: 1280, cell: (p) => <span className="lk-mono">{short(p.line.commit)}</span> },
+    { key: "version", label: "Build", w: 130, from: 1280, cell: (p) => <span className="lk-mono">{short(p.line.commit)}</span> },
     { key: "who", label: "Who", w: 150, cell: (p) => p.line.by ?? <span className="lk-f3">not recorded</span> },
     { key: "when", label: "When", w: 120, num: true, sortable: true, cell: (p) => <Time at={p.line.at} /> },
   ];
-  const histSummary = (p: Past): { icon: IconId; tone: Tone; spin: boolean; title: string; facts: string } => ({ icon: p.mark ? MARK[p.mark][0] : "dash", tone: p.mark ? MARK[p.mark][1] : "f3", spin: !!(p.mark && MARK[p.mark][2]), title: `${p.app} to ${p.env}`, facts: `${p.word}${p.line.by ? `, ${p.line.by.split(" ")[0]}` : ""}, ${ago(p.line.at)}` });
+  const histSummary = (p: Past): Summary => ({ title: `${p.app} to ${p.env}`, facts: `${p.line.by ? `${p.line.by.split(" ")[0]}, ` : ""}${ago(p.line.at)}`, right: p.mark ? <PlaceWord word={p.mark} /> : <StateWord word={p.word} weight={p.weight} /> });
 
   const panel = openApp ? <AppPanel key={openApp.id} a={openApp} at={(ENVS as readonly string[]).includes(at ?? "") ? (at as ShipEnvironment) : null} canDecide={canDecide} onDecided={onDecided} onClose={close} />
     : openChange ? <SidePanel held title={changeName(openChange.c.latest)} onClose={close} label="A change across repositories"><ChangeView repo={openChange.repo} c={openChange.c} canDecide={canDecide} onDone={onDecided} /></SidePanel> : null;
@@ -428,10 +427,10 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
       <div className="lk-bar lk-even"><span className="lk-f2 lk-sm lk-cut">{apps.length} app{s(apps.length)}{only(repos)}</span><span className="lk-grow" />{deployButton}</div>
       <div className="lk-scroll" tabIndex={0}>
         {places}
-        {heldGroups.length ? <DataTable label="Held for a yes" columns={heldCols} rows={[]} groups={heldGroups} rowId={(h) => h.id} summary={(h) => ({ icon: "needs", tone: "warn", title: h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest), facts: "held, waiting for a yes" })} onPeek={(h) => (h.a ? openCell(h.a.id, h.env!) : onOpen(h.id))} /> : null}
+        {heldGroups.length ? <DataTable label="Held for a yes" columns={heldCols} rows={[]} groups={heldGroups} rowId={(h) => h.id} summary={(h) => ({ title: h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest), facts: "held, waiting for a yes" })} onPeek={(h) => (h.a ? openCell(h.a.id, h.env!) : onOpen(h.id))} /> : null}
         <DataTable<App> label="What is live where" columns={matrixCols} rows={apps} rowId={(a) => a.id} openId={openApp?.id ?? null} panel={!!panel} onPeek={(a) => onOpen(a.id)} summary={sumry}
           empty={<Empty icon="ship" title="No app has a place yet." center />} />
-        {changes.length ? <DataTable<{ repo: string; c: Change }> label="Changes across repositories" columns={changeCols} rows={changes} rowId={({ c }) => `change:${c.program}`} openId={openChange ? `change:${openChange.c.program}` : null} panel={!!panel} onPeek={({ c }) => onOpen(`change:${c.program}`)} summary={({ c }) => ({ icon: "move", tone: "f2", title: changeName(c.latest), facts: `${cap(c.latest.environment)} of ${c.latest.target}, ${ago(c.latest.at)}` })} /> : null}
+        {changes.length ? <DataTable<{ repo: string; c: Change }> label="Changes across repositories" columns={changeCols} rows={changes} rowId={({ c }) => `change:${c.program}`} openId={openChange ? `change:${openChange.c.program}` : null} panel={!!panel} onPeek={({ c }) => onOpen(`change:${c.program}`)} summary={({ c }) => ({ title: changeName(c.latest), facts: `${cap(c.latest.environment)} of ${c.latest.target}, ${ago(c.latest.at)}`, right: <StandWord p={c.latest} /> })} /> : null}
         {after}
       </div>
       {panel}
@@ -446,7 +445,7 @@ export function Deploys() {
   const [err, setErr] = useState<DeploysViewProps["err"]>(null), [noPlace, setNoPlace] = useState<readonly NoPlace[]>([]);
   const [again, setAgain] = useState(0);
   const filter = route.query?.["repo"];
-  useFrame({ title: "Live", repo: filter ?? null });
+  useFrame({ repo: filter ?? null, ownMain: !!repos }); // Deploy a piece of work is the press of this page
   useEffect(() => {
     let live = true;
     setErr(null);

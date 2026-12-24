@@ -3,11 +3,11 @@ import { useLive } from "../lib/touch";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { forgetRepo, getOrgReady, scanOrg, stopRepo, type OrgReadyAnswer, type OrgReadyRow } from "../lib/org_ready";
 import { Button, TextField } from "./Controls";
-import type { IconId, Tone } from "./Icon";
+import { StateWord, type Weight } from "./LabelWord";
 import { DataTable, type Column } from "./Table";
-import { Empty, Loading, Note, Tag, Unread } from "./Status";
+import { Empty, Loading, Note, Unread } from "./Status";
 
-const STATE: Record<OrgReadyRow["state"], [string, IconId, Tone]> = { ready: ["Ready", "check", "ok"], not_yet: ["Not yet", "alert", "warn"], not_read: ["Not read", "dash", "f3"] };
+const STATE: Record<OrgReadyRow["state"], [string, Weight]> = { ready: ["Ready", undefined], not_yet: ["Not yet", "look"], not_read: ["Not read", "quiet"] };
 const STEP: Record<NonNullable<OrgReadyRow["step"]>, string> = { clone: "Getting the code", install: "Installing packages", build: "Building", test: "Starting the tests" };
 const since = (at: string): string => {
   const s = Math.max(0, Math.floor((Date.now() - Date.parse(at)) / 1000));
@@ -35,7 +35,7 @@ export function OrgReady({ org }: { org?: string }) {
   if (!data) return failed ? <Unread what="Repository readiness could not be read." details={failed} retry={() => { void load(); }} /> : <Loading what="Loading repository readiness" />;
   const columns: Column<OrgReadyRow>[] = [
     { key: "repo", label: "Repository", cell: (r) => r.repo },
-    { key: "state", label: "State", w: 120, cell: (r) => (r.running_since ? <Tag icon="dash" tone="f3">Running</Tag> : <Tag icon={STATE[r.state][1]} tone={STATE[r.state][2]}>{STATE[r.state][0]}</Tag>) },
+    { key: "state", label: "State", w: 120, cell: (r) => (r.running_since ? <StateWord word="Running" /> : <StateWord word={STATE[r.state][0]} weight={STATE[r.state][1]} />) },
     ...(data.rows.some((r) => r.running_since) ? [{ key: "now", label: "Now", cell: (r: OrgReadyRow) => (r.running_since ? `${r.step ? STEP[r.step] : "Starting"}, ${since(r.running_since)}` : "") }] : []),
     { key: "error", label: "First error", cell: (r) => (r.running_since ? "" : r.first_error ?? "") },
     ...(data.rows.some((r) => r.missing_secret) ? [{ key: "secret", label: "Missing secret", cell: (r: OrgReadyRow) => r.missing_secret ?? "" }] : []),
@@ -46,7 +46,7 @@ export function OrgReady({ org }: { org?: string }) {
   return (
     <section className="lk-sect" aria-label="Repository readiness">
       <h2>Repository readiness</h2>
-      <p className="lk-f2">{data.say}</p>
+      {data.rows.length || data.can.scan === false ? <p className="lk-f2">{data.say}</p> : null}
       {failed ? <Note tone="bad">{failed}</Note> : null}
       {data.can.scan ? (
         <form className="lk-block" onSubmit={scan}>

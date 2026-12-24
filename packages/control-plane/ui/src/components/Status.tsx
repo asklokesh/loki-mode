@@ -1,15 +1,12 @@
 // Marks, numbers and the four states. Everything a page writes about a state, a proof, a time, a sum of money or a count goes through here, so each is written one way.
-// StateMark {state: WorkState, sub?}          one of Queued, Running, Waiting, Ready to merge, Merged, Closed (5.2): a 16 px icon and the word. sub is the grey second word ("stopped").
-// stateIcon(state) gives {icon, tone, spin} for a ListRow.
-// Proof {label: ProofLabel, n?, total?, over?, compact?}   Verified, Tested, Not proven, Failed, "Not checked yet", "Did not start", always with "n of total". over (Merged or Closed) greys the icon.
-//                                             compact with nothing counted draws a dash and keeps the words for a screen reader (a table cell).
-// Count {n, hot?, short?, say?}               a number on grey for tabs and the badge; say is read out after it ("need you"); short writes 10k above 9,999 and keeps the exact number on hover. hot is the red badge (a harm item waits).
-// Tag {children, icon?, tone?}                grey text with a thin edge: "Long goal", "Recurring", "High risk".
+// A state is drawn by Mark (Mark.tsx) and a label by LabelWord; proofSay, metWords and markLabel here read the record for them. LineBar {state} is one line that was asked.
+// Count {n, hot?, short?, say?}               a small number for tabs and the menu; say is read out after it ("need you"); short writes 10k above 9,999 and keeps the exact number on hover.
+// Tag {children, icon?, tone?}                small grey words: "Long goal", "Recurring", "High risk".
 // Time {at, now?, ago?}                       a <time datetime>: "just now", 5m, 3h, 2d (then " ago" unless ago is false), then 12 Dec or 12 Dec 2025; hover gives local time with zone and UTC. at: ms, ISO text or Date.
 // Money {usd, missing?, tile?}                $0.62 in a table, $12.4k in a tile above $10,000 (exact on hover); null writes missing (default "not measured", never $0.00).
 // Person {name, id?}                          a round letter and the first name.
-// Note {tone?: "warn"|"bad"|"ok", icon?, children}    the one tinted note or banner of a page.
-// Empty {icon?, title, children?, action?, center?, small?}   nothing here: icon, title, one sentence, one button. small inside a section: one grey line. Never a command line.
+// Note {tone?: "warn"|"bad"|"ok", children}    the one note of a page: an ink rule at its left, heavier words when it is bad; tone never colours it.
+// Empty {title, children?, action?, center?, small?}   nothing here: the dotted ring, title, one sentence, one button. small inside a section: one grey line. Never a command line.
 // Loading {what, rows?, shape?: "rows"|"tiles"}       a skeleton shown after 200 ms; what is read out to a screen reader. SlowBar is the 2 px bar under the top bar for waits over 3 s.
 // ErrorNote {what, who?, action?, details?, title?}   once per page or region: what failed in plain words, who can fix it, the one button, Details with the raw text and Copy.
 // FactList {items: [label, value][], rail?}    quiet facts as a label and a value ("Repository", "Asked by", "Updated"); rail is the 104 px label column of a detail page.
@@ -24,56 +21,40 @@
 // Pure helpers for tests and tables: ageText, exactText, durText, moneyText, countText.
 import { Button, CopyButton } from "./Controls";
 import { useLive, useOnline } from "../lib/touch";
-import { Component, Fragment, useState, type CSSProperties, type ReactNode, useEffect } from "react";
-import { get } from "../api";
+import { Component, Fragment, useState, type ReactNode, useEffect } from "react";
+import { get, type WorkProof } from "../api";
 import { Icon, type IconId, type Tone } from "./Icon";
+import { Dots, Mark, type MarkLabel } from "./Mark";
+import { sigUnchecked } from "../lib/model";
 
 export type WorkState = "queued" | "running" | "waiting" | "ready" | "merged" | "closed";
 export const STATE_WORD: Record<WorkState, string> = { queued: "Queued", running: "Running", waiting: "Waiting", ready: "Ready to merge", merged: "Merged", closed: "Closed" };
-const STATE_ICON: Record<WorkState, [IconId, Tone]> = { queued: ["queued", "f3"], running: ["running", "ac"], waiting: ["needs", "warn"], ready: ["ready", "ok"], merged: ["merged", "f2"], closed: ["closed", "f3"] };
-
-/** The icon and its colour for a state: the same mark in a list row on a phone or in a panel. */
-export const stateIcon = (state: WorkState): { icon: IconId; tone: Tone; spin: boolean } => ({ icon: STATE_ICON[state][0], tone: STATE_ICON[state][1], spin: state === "running" });
-export function StateMark({ state, sub }: { state: WorkState; sub?: string }) {
-  const [icon, tone] = STATE_ICON[state];
-  return <span className="lk-mark" data-testid="state-mark" data-state={state}><Icon id={icon} tone={tone} spin={state === "running"} /><span>{STATE_WORD[state]}</span>{sub ? <span className="lk-f3 lk-cut">{sub}</span> : null}</span>;
-}
 
 export type ProofLabel = "Verified" | "Tested" | "Not proven" | "Failed" | "Not checked yet" | "Did not start";
-/** The one reading of a label word for the Proof mark: the work index's words and every label a run or receipt carries. Every screen takes it from here. */
+/** The one reading of a label word: the work index's words and every label a run or receipt carries. Every screen takes it from here. */
 /** The words that are not a mark's own name in capitals. */
 const PROOF_ALIAS: Record<string, ProofLabel> = { TAMPERED: "Failed", "NOT CHECKED": "Not checked yet" };
 export const proofWord = (label: string | null | undefined): ProofLabel | undefined => {
   const v = String(label ?? "").toUpperCase().replace(/_/g, " ");
-  return PROOF_ALIAS[v] ?? (Object.keys(PROOF) as ProofLabel[]).find((k) => k.toUpperCase() === v);
+  return PROOF_ALIAS[v] ?? WORDS.find((k) => k.toUpperCase() === v);
 };
-const PROOF: Record<ProofLabel, { icon: IconId; tone: Tone; why: string }> = {
-  Verified: { icon: "check", tone: "ok", why: "Every promise has a test that Loki ran itself" },
-  Tested: { icon: "check", tone: "f2", why: "The tests pass, but the same session wrote them" },
-  "Not proven": { icon: "half", tone: "warn", why: "Some promises have nothing that shows them" },
-  Failed: { icon: "x", tone: "bad", why: "A check still fails" },
-  "Not checked yet": { icon: "dash", tone: "f3", why: "Checking happens at the end" },
-  "Did not start": { icon: "x", tone: "bad", why: "The last start did not happen" },
-};
+const WORDS: ProofLabel[] = ["Verified", "Tested", "Not proven", "Failed", "Not checked yet", "Did not start"];
 /** The sentence after the word, when every promise is met and the word is still not a pass; "" otherwise. The server's export words it the same (work_index.ts). */
 export function metWords(label: ProofLabel | undefined, n: number, total: number, missing: string | null | undefined): string {
   if (missing === undefined || (label !== "Not proven" && label !== "Failed") || total <= 0 || n < total) return "";
   return `${total} of ${total} met, but ${missing ?? "the run does not say why. Open it to read the record"}.`;
 }
-/** In a row at most two lines; the page and the panel show all of it. */
-const TWO_LINES: CSSProperties = { whiteSpace: "normal", overflowWrap: "anywhere", display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden" };
-export function Proof({ label, n = 0, total = 0, over = false, compact = false, unchecked = false, missing, row = false }: { label: ProofLabel; n?: number; total?: number; over?: boolean; compact?: boolean; /** this Hub could not check the signature */ unchecked?: boolean; missing?: string | null; /** drawn in a table row */ row?: boolean }) {
-  const p = PROOF[label], note = unchecked && label === "Verified" ? ", signature not checked here" : "", said = metWords(label, n, total, missing);
-  if (compact && !total && label === "Not checked yet") return <span className="lk-mark lk-f3" data-testid="proof" title={p.why}><Icon id="dash" /><span className="lk-sr">{label}</span></span>;
-  return (
-    <span className="lk-mark" data-testid="proof" data-proof={label} title={note ? "This Hub holds no key to check the signature. Run loki verify where the key is." : said ? undefined : p.why}><Icon id={p.icon} tone={over ? "f3" : p.tone} /><span className={total ? undefined : "lk-f3"} style={said ? { whiteSpace: "nowrap" } : undefined}>{label}{said ? ":" : ""}</span>{said ? <span className="lk-f3 lk-long" style={row ? TWO_LINES : { whiteSpace: "normal" }}>{said}</span> : total ? <span className="lk-f3">{n} of {total}{note}</span> : note ? <span className="lk-f3">{note.slice(2)}</span> : null}</span>
-  );
-}
-
+/** What stands beside a label word when the word alone would say too much or too little: why all lines met is still no pass, or a signature nobody checked here. "" when there is nothing to add. */
+export const proofSay = (p: WorkProof | null | undefined): string => (p ? metWords(proofWord(p.label), p.proven, p.total, p.missing) || (sigUnchecked(p) ? "signature not checked here" : "") : "");
+/** A label word as Mark takes it. */
+export const markLabel = (l: ProofLabel | undefined): MarkLabel | undefined => (l === undefined ? undefined : l === "Did not start" ? "failed" : l === "Not checked yet" ? "not_checked" : (l.toLowerCase().replace(" ", "_") as MarkLabel));
+/** One line that was asked: a heavy stroke when it is proven, a hairline while it is open, a stroke knocked out of the line when it failed, dots when it was dropped or not checked. The word stands beside it. */
+export type LineState = "proven" | "not" | "failed" | "unchecked";
+export const LineBar = ({ state }: { state: LineState }) => <svg className="lk-mk" viewBox="0 0 24 24" aria-hidden="true"><path d={state === "failed" ? "M5 16L19 8" : "M4 12H20"} strokeWidth={state === "proven" || state === "failed" ? 3.2 : 1} strokeDasharray={state === "unchecked" ? "1 2.9" : undefined} /></svg>;
 export const countText = (n: number, short = false): string => (short && n > 9999 ? `${Math.round(n / 1000)}k` : n.toLocaleString("en-US"));
-export function Count({ n, hot = false, short = true, say }: { n: number; hot?: boolean; short?: boolean; say?: string }) {
+export function Count({ n, short = true, say }: { n: number; short?: boolean; say?: string }) {
   const t = countText(n, short);
-  return <span className={`lk-count n${hot ? " lk-hot" : ""}`} data-testid="count" title={t !== countText(n) ? countText(n) : undefined}>{t}{say ? <span className="lk-sr"> {say}</span> : null}</span>;
+  return <span className="lk-count n" data-testid="count" title={t !== countText(n) ? countText(n) : undefined}>{t}{say ? <span className="lk-sr"> {say}</span> : null}</span>;
 }
 
 export function Tag({ children, icon, tone }: { children: ReactNode; icon?: IconId; tone?: Tone }) {
@@ -138,13 +119,13 @@ export function Person({ name }: { name: string }) {
 /** A repository in a table: its own name, with the owner in the tip, so the part that tells two rows apart is never the part cut off. */
 export const RepoName = ({ repo }: { repo: string | null | undefined }) => <span className="lk-cut" title={(repo ?? "").replace(/^github\.com\//, "")}>{(repo ?? "").split("/").pop()}</span>;
 
-export function Note({ tone = "warn", icon, children }: { tone?: "warn" | "bad" | "ok"; icon?: IconId; children: ReactNode }) {
-  return <div className={`lk-note${tone === "warn" ? "" : ` lk-${tone}`}`} data-testid="note" role={tone === "bad" ? "alert" : "status"}>{icon ? <Icon id={icon} tone={tone} /> : null}<span>{children}</span></div>;
+export function Note({ tone = "warn", children }: { tone?: "warn" | "bad" | "ok"; icon?: IconId; children: ReactNode }) {
+  return <div className={`lk-note${tone === "warn" ? "" : ` lk-${tone}`}`} data-testid="note" role={tone === "bad" ? "alert" : "status"}><span>{children}</span></div>;
 }
 
-export function Empty({ icon = "inbox", title, children, action, center = false, small = false }: { icon?: IconId; title: string; children?: ReactNode; action?: ReactNode; center?: boolean; /** inside a section: one grey line, and a table draws no head above it */ small?: boolean }) {
+export function Empty({ title, children, action, center = false, small = false }: { icon?: IconId; title: string; children?: ReactNode; action?: ReactNode; center?: boolean; /** inside a section: one grey line, and a table draws no head above it */ small?: boolean }) {
   if (small) return <div className="lk-block" role="status" data-testid="empty"><p className="lk-f2">{title.replace(/\.$/, "")}.{children ? <> {children}</> : null}</p>{action}</div>;
-  return <div className={`lk-empty${center ? " lk-center" : ""}`} role="status" data-testid="empty"><Icon id={icon} /><h2>{title}</h2>{children ? <p className="lk-f2">{children}</p> : null}{action}</div>;
+  return <div className={`lk-empty${center ? " lk-center" : ""}`} role="status" data-testid="empty"><Mark state="queued" size="page" /><h2>{title}</h2>{children ? <p className="lk-f2">{children}</p> : null}{action}</div>;
 }
 
 export function Bar({ w = "m" }: { w?: "s" | "m" | "l" }) {
@@ -169,7 +150,7 @@ export function Quiet({ children, action }: { children: ReactNode; action?: Reac
   return <p className="lk-quiet">{children} {action}</p>;
 }
 export function Loading({ what, rows = 3, shape = "rows" }: { what: string; rows?: number; shape?: "rows" | "tiles" }) {
-  return <div className={`lk-skel${shape === "tiles" ? " lk-tilesk" : ""}`} role="status" aria-live="polite" data-testid="loading"><span className="lk-sr">{what}</span>{Array.from({ length: rows }, (_, i) => <i key={i} />)}</div>;
+  return <div className={`lk-skel${shape === "tiles" ? " lk-tilesk" : ""}`} role="status" aria-live="polite" data-testid="loading"><span className="lk-sr">{what}</span>{Array.from({ length: rows }, (_, i) => <i key={i}>{shape === "tiles" ? null : <Dots className="is-lit" />}<b /></i>)}</div>;
 }
 export const SlowBar = () => <div className="lk-wait" role="presentation" data-testid="slow-bar" />;
 
@@ -182,14 +163,14 @@ export function Offline() {
 }
 export function ErrorNote({ what, who, action, details, title = "Something went wrong" }: { what: string; who?: string; action?: ReactNode; details?: string; title?: string }) {
   return (
-    <div className="lk-empty lk-err" role="alert" data-testid="error-note"><Icon id="alert" tone="bad" /><h2>{title}</h2><p className="lk-f2">{what}{who ? ` ${who}` : ""}</p>{action}
+    <div className="lk-empty" role="alert" data-testid="error-note"><Mark state="failed" proven={0} total={3} failed={3} size="page" say="It could not be read" /><h2>{title}</h2><p className="lk-f2">{what}{who ? ` ${who}` : ""}</p>{action}
       {details ? <details><summary className="lk-tap">Details</summary><pre>{details}</pre><CopyButton text={details} label="Copy details" small /></details> : null}</div>
   );
 }
 
 /** An optional part of a page that cannot be read: one line and Try again, never a block that pushes the page down. */
 export function Unread({ what, retry, details }: { what: string; retry?: () => void; details?: string }) {
-  return <p className="lk-line lk-f2" role="alert" data-testid="error-note" title={details}><Icon id="alert" tone="bad" /><span>{what}</span>{retry ? <Button small onClick={retry}>Try again</Button> : null}</p>;
+  return <p className="lk-line lk-f2" role="alert" data-testid="error-note" title={details}><span>{what}</span>{retry ? <Button small onClick={retry}>Try again</Button> : null}</p>;
 }
 
 export function FactList({ items, rail }: { items: [string, ReactNode][]; rail?: boolean }) {
@@ -197,7 +178,7 @@ export function FactList({ items, rail }: { items: [string, ReactNode][]; rail?:
 }
 
 export function NotAllowed({ children }: { children: ReactNode }) {
-  return <p className="lk-line lk-f2 lk-sm" data-testid="not-allowed"><Icon id="lock" tone="f3" />{children}</p>;
+  return <p className="lk-line lk-f2 lk-sm" data-testid="not-allowed">{children}</p>;
 }
 
 /** The page that breaks does not take the frame with it. React error boundaries are class components. */

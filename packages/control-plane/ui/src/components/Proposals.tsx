@@ -117,7 +117,7 @@ export function IncidentCard({ p, can, busy, said, onChoice, onReject, onWithdra
         </div>
       ))}</div> : null}
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.say}</Note> : null}
-      <div>{well ? <Tag tone={i.well?.state === "well" ? "ok" : undefined}>{well}</Tag> : null} {i.well?.say}</div>
+      <div>{well ? <Tag>{well}</Tag> : null} {i.well?.say}</div>
       {can ? <div className="lk-door">
         {p.state === "proposed" ? <Button disabled={!!busy} onClick={onReject}>This is not a problem</Button> : null}
         {p.state === "accepted" || p.state === "rejected" ? <Button disabled={!!busy} onClick={onWithdraw}>Take back</Button> : null}

@@ -16,7 +16,7 @@ export function StartedLine({ onFollow }: { onFollow?: () => void }) {
   return (
     <div className="lk-sect" role="status" data-testid="started">
       <div className="lk-line">
-        <p className={`lk-grow${bad ? " lk-bad" : ""}`}>
+        <p className={`lk-grow${bad ? " lk-name" : ""}`}>
           {bad ? `${s.said ?? "The start did not go through."} Nothing is running for ${said}.`
             : s.phase === "queued" ? `${s.said ?? "Queued."} ${said}`
             : s.said ? <>{s.said} {said}. <a href={link} onClick={() => onFollow?.()}>Follow it</a></>

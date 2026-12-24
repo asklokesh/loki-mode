@@ -46,7 +46,7 @@ export function FindingsImported({ repo }: { repo?: string }) {
       {a.can.fix && a.rows.length ? <Button kind="main" busy={busy} disabled={!chosen.length} reason="Choose open findings first" onClick={ask}>Start a fix</Button> : null}
       <DataTable<ImportedRow> label="Imported findings" columns={cols} rows={a.rows} rowId={(r) => r.key} flush wrap onOpen={(r) => setOpen(r.key)}
         select={a.can.fix ? { ids, onChange: setIds, canSelect: (r) => r.state === "open", column: true } : undefined}
-        summary={(r) => ({ icon: "alert", title: r.rule, facts: `${r.state} · ${r.file}` })}
+        summary={(r) => ({ title: r.rule, facts: `${r.state} · ${r.file}` })}
         empty={<Empty small icon="list" title="Nothing imported">Run loki control holes import with a SARIF file to list another scanner's findings here.</Empty>} />
       {one ? <Dialog title={one.rule} onClose={() => setOpen(null)} foot={decide(one)}>
         <p>{sevMark(one.severity as Sev)} <Tag>{one.state}</Tag></p>

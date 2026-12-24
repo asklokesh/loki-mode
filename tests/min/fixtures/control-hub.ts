@@ -2041,9 +2041,9 @@ await leg("three files with the same question are one line of the Hub's list wit
 
 await leg("patch 13.23.1: one reading of the proof word, a step that took something back is no green tick, and allowing a kind says what it allows and how to take it back", async () => {
   const ui = join(ROOT, "packages/control-plane/ui/src/components");
-  const { proofWord } = await import(join(ui, "Status.tsx")), { stepMark } = await import(join(ui, "WorkDetail.tsx")), { allowSay } = await import(join(ui, "Learning.tsx"));
+  const { proofWord } = await import(join(ui, "Status.tsx")), { stepLook } = await import(join(ui, "WorkDetail.tsx")), { allowSay } = await import(join(ui, "Learning.tsx"));
   eq([proofWord("TESTED"), proofWord("tested"), proofWord("NOT PROVEN"), proofWord("not_checked")], ["Tested", "Tested", "Not proven", "Not checked yet"], "proof word");
-  eq(["take_back", "revert", "pause", "arm"].map((act) => stepMark({ ok: true, act }).tone), ["bad", "bad", "bad", "ok"], "step tones");
+  eq(["take_back", "revert", "pause", "arm"].map((act) => stepLook({ ok: true, act })), [true, true, true, false], "steps to look at");
   ok(allowSay("tests").includes("without a reviewer") && allowSay("tests").includes("press Take back"), allowSay("tests"));
 });
 

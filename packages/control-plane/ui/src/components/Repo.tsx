@@ -13,12 +13,14 @@ import { Button, FoldLine, MenuButton, PageHead, Tabs, type MenuItem } from "./C
 import { HolesLine } from "./Holes";
 import { Icon } from "./Icon";
 import { KnowledgeLine } from "./Knowledge";
+import { LabelWord, StateWord } from "./LabelWord";
 import { Delivery } from "./Learning";
+import { Mark } from "./Mark";
 import { MoveTab, useHasMove } from "./Moves";
 import { IssuesCard } from "./RepoIssues";
-import { DAY30, needLine, readAllWork } from "./Repos";
+import { DAY30, isProven, needLine, readAllWork, RepoSeal } from "./Repos";
 import { useFrame } from "./Shell";
-import { AsOf, Empty, ErrorNote, Loading, Proof, Quiet, Time, proofWord, stateIcon } from "./Status";
+import { AsOf, Empty, ErrorNote, Loading, metWords, Quiet, STATE_WORD, Time, proofWord } from "./Status";
 import { ListRow, ListRows } from "./Table";
 import { WideForRepo } from "./Wide";
 
@@ -39,7 +41,7 @@ function caresPart(cares: { path: string; found: boolean; bytes: number }[] | un
   return (
     <>
       <h3>What this repository says it cares about</h3>
-      {found.map((c) => <p key={c.path} className="lk-line"><Icon id="file" tone="f2" /><span><span className="lk-mono lk-long">{c.path}</span> ({KB(c.bytes)})</span></p>)}
+      {found.map((c) => <p key={c.path} className="lk-line"><Icon id="file" /><span><span className="lk-mono lk-long">{c.path}</span> ({KB(c.bytes)})</span></p>)}
       <p className="lk-text lk-f2">{found.length ? "Loki's reviewer and builder read these from the base branch. They can add weight to a finding. They cannot remove a check." : "No file about what this repository cares about was found. When docs/PRODUCT.md, docs/DESIGN.md or docs/SECURITY.md exist on the base branch, Loki's reviewer and builder read them."}</p>
     </>
   );
@@ -54,11 +56,11 @@ function knowledgeCard(d: RepoData): ReactNode {
         <>
           {d.know.instructions.length === 0 && d.know.notes.length === 0 ? <p className="lk-text lk-f2">No instructions file and no notes were found in its checkout on this machine.</p> : null}
           {d.know.instructions.map((i) => (
-            <div key={`i${i.path}`}><p className="lk-line"><Icon id="file" tone="f2" /><span>Its instructions file <span className="lk-mono lk-long">{i.path}</span> ({KB(i.bytes)}{i.truncated ? ", shown in part" : ""})</span></p>
+            <div key={`i${i.path}`}><p className="lk-line"><Icon id="file" /><span>Its instructions file <span className="lk-mono lk-long">{i.path}</span> ({KB(i.bytes)}{i.truncated ? ", shown in part" : ""})</span></p>
               <details><summary className="lk-tap">Read it</summary><pre className="lk-code lk-long">{i.text}</pre></details></div>
           ))}
           {d.know.notes.map((n) => (
-            <div key={`n${n.path}`}><p className="lk-line"><Icon id="book" tone="f2" /><span>A note Loki keeps: <span className="lk-mono lk-long">{n.path}</span> ({KB(n.bytes)})</span></p>
+            <div key={`n${n.path}`}><p className="lk-line"><Icon id="book" /><span>A note Loki keeps: <span className="lk-mono lk-long">{n.path}</span> ({KB(n.bytes)})</span></p>
               <details><summary className="lk-tap">Preview</summary><pre className="lk-code lk-long">{n.preview}</pre></details></div>
           ))}
           {caresPart(d.know.cares)}
@@ -74,13 +76,14 @@ const inLast30 = (w: WorkItem, now: number): boolean => {
   return Number.isFinite(t) && now - t <= DAY30;
 };
 
-/** One piece of work as one row. The label is the server's, drawn the way the Work list draws it. */
+/** One piece of work as one row: its seal, its name, its label word and its age. The label is the server's. */
 function workRow(w: WorkItem): ReactNode {
-  const mark = w.state ? stateIcon(w.state) : { icon: "queued" as const, tone: undefined, spin: false };
-  const over = w.state === "merged" || w.state === "closed";
+  const p = w.proof, unsure = sigUnchecked(p);
   return (
-    <ListRow key={w.id} href={workHref(w)} icon={mark.icon} tone={mark.tone} spin={mark.spin} title={workTitle(w)} facts={w.issue_ref ?? undefined}
-      right={<>{w.proof ? <Proof label={proofWord(w.proof.label)!} n={w.proof.proven} total={w.proof.total} over={over} unchecked={sigUnchecked(w.proof)} missing={w.proof.missing} row /> : null} <Time at={w.updated_at ?? w.latest.started_at} /></>} />
+    <ListRow key={w.id} href={workHref(w)} title={workTitle(w)}
+      mark={<Mark state={w.state ?? "queued"} label={p?.label} proven={p?.proven} total={p?.total} />}
+      facts={(p && metWords(proofWord(p.label), p.proven, p.total, p.missing)) || (unsure ? "signature not checked here" : w.issue_ref ?? undefined)}
+      right={<>{w.state === "running" || w.state === "queued" ? <StateWord word={STATE_WORD[w.state]} weight="quiet" /> : <LabelWord label={p?.label} proven={p?.proven} total={p?.total} />}<Time at={w.updated_at ?? w.latest.started_at} ago={false} /></>} />
   );
 }
 
@@ -104,7 +107,7 @@ interface RepoViewProps {
 
 /** The repository page, pure in its props, so a test can draw it from fixed data. */
 export function RepoView({ name, d, tab = "work", part = null, folder = false, onShowWork, onHandIn, issues, wide, hasMove = false, asOf = null, onRetry }: RepoViewProps) {
-  useFrame({ repo: name, ownMain: !!onHandIn });
+  useFrame({ title: name, repo: name, ownMain: !!onHandIn });
   const work = d.work, now = Date.now();
   const count = (s: WorkItem["state"]): number => work?.filter((w) => w.state === s).length ?? 0;
   const code = name.includes("/") && !folder;
@@ -121,8 +124,8 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
   return (
     <>
       <div className="lk-pad lk-nobot lk-long">
-        <PageHead title={name} actions={<>{start}<MenuButton ariaLabel="More" items={more} /></>} />
-        {work ? <p className="lk-sentence">{needLine({ needs: count("waiting") + count("ready"), running: count("running"), merged30: work.filter((w) => w.state === "merged" && inLast30(w, now)).length, all: work.length })}</p> : null}
+        <PageHead title={name} seal={work ? <RepoSeal size="page" c={{ waiting: count("waiting"), ready: count("ready"), running: count("running"), proven: work.filter(isProven).length, all: work.length }} /> : undefined}
+          facts={work ? <span>{needLine({ needs: count("waiting") + count("ready"), running: count("running"), merged30: work.filter((w) => w.state === "merged" && inLast30(w, now)).length, all: work.length })}</span> : undefined} actions={<>{start}<MenuButton ariaLabel="More" items={more} /></>} />
       </div>
       <Tabs label="Repository" current={tab} tabs={tabs} />
       {tab === "issues" ? <div className="lk-scroll">{issues ?? null}</div>
@@ -156,10 +159,11 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
                 : work.length ? <ListRows label="Work">{work.map(workRow)}</ListRows>
                 : <Empty icon="work" title="Nothing has been done here yet." action={start ?? undefined}>{null}</Empty>}
               {name ? (
-                <>
+                <div className="lk-pad">
                   <div className="lk-list-head"><h2>About this repository</h2><a className="lk-link" href={href.repo(name, "about")}>Open About</a></div>
                   <GuideIntro repo={name} />
-                </>
+                  <p className="lk-f2">Its guide, its safety checks, its known holes, what Loki knows about it and where it runs.</p>
+                </div>
               ) : null}
             </div>
           </>

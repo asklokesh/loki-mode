@@ -13,13 +13,13 @@ import { firstSentence } from "./QuestionCard";
 import { Tile, Tiles } from "./Chart";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 import { DataTable, FilterBar, type Column } from "./Table";
-import { Icon } from "./Icon";
+import { StateWord, type Weight } from "./LabelWord";
 
 const KIND: Record<KnownSource["kind"], string> = { code: "Repository on this computer", code_host: "Issues and reviews", tracker: "Tickets", documents: "Documents" };
-const STATE: Record<FactState, { word: string; icon: "check" | "half" | "x"; tone: "ok" | "warn" | "f3"; means: string }> = {
-  current: { word: "Fresh", icon: "check", tone: "ok", means: "Nothing it is about has changed since." },
-  stale: { word: "Stale", icon: "half", tone: "warn", means: "What it is about has changed since. It is marked whenever it is used." },
-  retired: { word: "Retired", icon: "x", tone: "f3", means: "Its check failed, or it was taken back. It is not used any more." },
+const STATE: Record<FactState, { word: string; weight?: Weight; means: string }> = {
+  current: { word: "Fresh", means: "Nothing it is about has changed since." },
+  stale: { word: "Stale", weight: "look", means: "What it is about has changed since. It is marked whenever it is used." },
+  retired: { word: "Retired", weight: "quiet", means: "Its check failed, or it was taken back. It is not used any more." },
 };
 const s = (n: number): string => (n === 1 ? "" : "s");
 
@@ -53,7 +53,7 @@ const factColumns: Column<KnownFact>[] = [
   { key: "source", label: "Source", w: 200, from: 1280, cell: (f) => f.source },
   { key: "date", label: "Changed", w: 120, cell: (f) => day(f.date) || <Tip text="Not dated"><span className="lk-f3">-</span></Tip> },
   { key: "commit", label: "Commit", w: 96, from: 1400, cell: (f) => (f.commit ? <span className="lk-mono">{f.commit.slice(0, 7)}</span> : <Tip text="No commit"><span className="lk-f3">-</span></Tip>) },
-  { key: "state", label: "State", w: 112, cell: (f) => <Tip text={STATE[f.state].means}><span className="lk-mark"><Icon id={STATE[f.state].icon} tone={STATE[f.state].tone} /><span>{STATE[f.state].word}</span></span></Tip> },
+  { key: "state", label: "State", w: 112, cell: (f) => <Tip text={STATE[f.state].means}><StateWord word={STATE[f.state].word} weight={STATE[f.state].weight} /></Tip> },
 ];
 
 export interface KnowledgeViewProps {
@@ -77,14 +77,14 @@ export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync,
       {facts.measured ? <p className="lk-f3 lk-xs">Measured <Time at={facts.measured.at} /> on cases Loki plants to catch itself. They say nothing about the facts below.</p> : null}
       {said}
       <Fold label="Where it comes from" open={fold} onToggle={() => setFold((o) => !o)} count={sources.length} />
-      {fold ? <><DataTable label="Sources" flush columns={sourceColumns(onSync, busy)} rows={[...sources]} rowId={(x) => x.id} summary={(x) => ({ icon: "book", title: x.name, facts: `${KIND[x.kind] ?? x.kind} · ${x.items.current} fresh · ${x.items.stale} stale` })} />
+      {fold ? <><DataTable label="Sources" flush columns={sourceColumns(onSync, busy)} rows={[...sources]} rowId={(x) => x.id} summary={(x) => ({ title: x.name, facts: `${KIND[x.kind] ?? x.kind} · ${x.items.current} fresh · ${x.items.stale} stale` })} />
         <div><Button small busy={busy === "all"} disabled={busy !== null} onClick={() => onSync(null)}>Read all again</Button></div></> : null}
       </div>
       {bar}
       <div className="lk-scroll lk-pad" tabIndex={0} aria-label="What is known">
         <DataTable label="What is known" flush columns={factColumns} rows={facts.facts} rowId={(f) => f.id} wrap onNeedMore={facts.next_cursor && !loading ? onMore : undefined}
           empty={<Empty icon="book" title={filtered ? "No fact matches" : "Nothing was learned yet"} action={filtered ? <Button href="#knowledge">Clear the filters</Button> : <Button busy={busy !== null} onClick={() => onSync(null)}>Read the sources again</Button>}>{filtered ? "Clear a filter to see more." : "Nothing was learned from these sources yet."}</Empty>}
-          summary={(f) => ({ icon: STATE[f.state].icon, tone: STATE[f.state].tone, title: firstSentence(f.title, 160), facts: `${STATE[f.state].word} · ${f.source}` })} />
+          summary={(f) => ({ title: firstSentence(f.title, 160), facts: f.source, right: <StateWord word={STATE[f.state].word} weight={STATE[f.state].weight} /> })} />
         {facts.next_cursor ? <p className="lk-f3 lk-xs">{loading ? "Loading more" : `Showing ${facts.facts.length} of ${facts.total}. Scroll for more.`}</p> : <p className="lk-f3 lk-xs">{facts.total} fact{s(facts.total)}. Fresh: nothing it is about has changed. Stale: it has. Retired: its check failed, so it is not used.</p>}
       </div>
       {err ? <ErrorNote title="Could not refresh" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} /> : null}
@@ -113,7 +113,7 @@ export function KnowledgeLine(p: AboutLineProps) {
     <FoldLine label="What Loki knows" state={n ? `${n} source${n === 1 ? "" : "s"} read` : null} quiet={quiet} open={p.open} onToggle={p.onToggle}>
       {p.open ? <>
         {p.repo.includes("/") && !p.folder ? <Learning key={p.repo} repo={p.repo} /> : null}
-        <Knowledge repo={p.repo} />
+        {n === 0 ? null : <Knowledge repo={p.repo} />}
         <BuiltChapters repo={p.repo} />
       </> : null}
     </FoldLine>

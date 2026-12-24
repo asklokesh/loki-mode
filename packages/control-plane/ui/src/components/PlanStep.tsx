@@ -6,9 +6,8 @@ import { getGoalPlan, HttpError, sendGoalPlan, type GoalPlan, type PlanLine } fr
 import { ago } from "../lib/model";
 import { useLive } from "../lib/touch";
 import { Button, TextField } from "./Controls";
-import { Icon } from "./Icon";
 import { Say } from "./Shell";
-import { ErrorNote, Loading, Note, StateMark } from "./Status";
+import { ErrorNote, LineBar, Loading, Note } from "./Status";
 import { usePhone } from "./Table";
 
 /** The time left before Loki builds by itself, in words; "now" once it is up. null: no time was set. */
@@ -39,7 +38,7 @@ function Line({ l, edit, text, busy, setEdit, setText, send }: { l: PlanLine; ed
   const dropped = l.state === "dropped", mine = edit !== null && edit !== "add" && edit.id === l.id ? edit : null;
   return (
     <li data-testid="plan-line">
-      <Icon id={dropped ? "x" : l.state === "proven" ? "check" : "dash"} tone={l.state === "proven" ? "ok" : "f3"} />
+      <LineBar state={dropped ? "unchecked" : l.state === "proven" ? "proven" : "not"} />
       <div>
         <span className={dropped ? "lk-f3" : undefined}><b>{l.id}</b> {dropped ? <s>{l.text}</s> : l.text}</span>
         {mine ? (
@@ -81,7 +80,7 @@ export function PlanView({ plan, err, loading, now, busy, held, said, sent, onSe
   };
   return (
     <section className="lk-sect" aria-labelledby="plan-h" data-testid="goal-plan">
-      <h2 id="plan-h">The plan, before it builds <StateMark state="waiting" sub="for your go" /></h2>
+      <h2 id="plan-h">The plan waits for your go</h2>
       <p>
         Loki shows its plan first, so you can change a line or drop it. {left === null ? (held ? "Press Go, then continue the goal below: it builds after that." : "It builds when you say go.") : left === "now" ? "The time is up, so it starts building about now." : <>It builds by itself in <b role="timer">{left}</b>.</>}{" "}
         {held ? "A changed line makes Loki plan again when you continue the goal." : `A changed line makes Loki plan again${left === null ? "" : ", and the time starts over"}.`}

@@ -79,7 +79,7 @@ export function BacklogGroups({ repo }: { repo: string }) {
         <div key={g.grp}>
           {phone ? <h3><Fold label={g.name} count={g.rows.length} open={!shut[g.grp]} onToggle={() => setShut((o) => ({ ...o, [g.grp]: !o[g.grp] }))} /></h3> : <h3>{g.name} <span className="lk-f3">{g.rows.length}</span></h3>}
           {phone && shut[g.grp] ? null : <DataTable label={g.name} columns={columnsFor(g.grp)} rows={g.rows} rowId={(r) => r.issue} flush wrap
-            summary={(r) => ({ icon: "list", title: `#${r.issue} ${r.title}`, facts: [r.question ?? r.reason, g.grp === "ready" ? r.expected?.text ?? "No estimate" : null].filter(Boolean).join(" · "), right: r.question ? <CopyButton small text={r.question} what="the question" /> : undefined })} />}
+            summary={(r) => ({ title: `#${r.issue} ${r.title}`, facts: [r.question ?? r.reason, g.grp === "ready" ? r.expected?.text ?? "No estimate" : null].filter(Boolean).join(" · "), right: r.question ? <CopyButton small text={r.question} what="the question" /> : undefined })} />}
         </div>))}
       {a.answered_week ? <p className="lk-f2">{a.answered_week === 1 ? "1 question was" : `${a.answered_week} questions were`} answered on the issue this week.</p> : null}
     </section></div>

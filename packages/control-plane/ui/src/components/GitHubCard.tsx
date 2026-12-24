@@ -8,29 +8,26 @@ import { Button, CopyButton, TextField } from "./Controls";
 import { sendJson } from "../api";
 import { hubGet } from "../lib/pages";
 import { withQuery } from "../lib/router";
-import { Icon, type IconId, type Tone } from "./Icon";
 import { Note } from "./Status";
 import { UpdateOnMain } from "./UpdateOnMain";
 
 const Command = ({ cmd }: { cmd: string }) => <div><pre className="lk-code">{cmd}</pre><CopyButton text={cmd} label="Copy the command" small /></div>;
 
-const MARK: Record<"ok" | "bad" | "info", [IconId, Tone]> = { ok: ["check", "ok"], bad: ["x", "bad"], info: ["dash", "f3"] };
-/** One fact about the branch: a mark, the sentence, and what is quiet beside it. */
-function Fact({ tone, children, aside }: { tone: "ok" | "bad" | "info"; children: React.ReactNode; aside?: React.ReactNode }) {
-  const [icon, t] = MARK[tone];
-  return <p className="lk-line" data-testid="branch-fact"><Icon id={icon} tone={t} /><span>{children}{aside ? <span className="lk-f3 lk-xs"> {aside}</span> : null}</span></p>;
+/** One fact about the branch: the sentence, and what is quiet beside it. */
+function Fact({ children, aside }: { children: React.ReactNode; aside?: React.ReactNode }) {
+  return <p className="lk-line" data-testid="branch-fact"><span>{children}{aside ? <span className="lk-f3 lk-xs"> {aside}</span> : null}</span></p>;
 }
 
 function MergeRow({ m }: { m: MergeState }) {
   const behind = typeof m.behind === "number" && m.behind > 0 ? ` ${m.target} has ${m.behind} commit${m.behind === 1 ? "" : "s"} this branch does not.` : "";
-  if (m.state === true) return <Fact tone="ok" aside="no conflicts"><b>Merges into {m.target}.</b>{behind}</Fact>;
+  if (m.state === true) return <Fact aside="no conflicts"><b>Merges into {m.target}.</b>{behind}</Fact>;
   if (m.state === false) {
     const shown = m.conflicts.slice(0, 5);
     return (
-      <Fact tone="bad" aside={`${m.conflicts.length} conflict${m.conflicts.length === 1 ? "" : "s"}`}><b>Does not merge into {m.target} as it stands.</b> {m.conflicts.length ? <>Conflicts in {shown.map((f, i) => <span key={f}>{i ? ", " : ""}<span className="lk-mono">{f}</span></span>)}{m.conflicts.length > shown.length ? ` and ${m.conflicts.length - shown.length} more` : ""}.</> : "Git reported a conflict."}{behind}</Fact>
+      <Fact aside={`${m.conflicts.length} conflict${m.conflicts.length === 1 ? "" : "s"}`}><b>Does not merge into {m.target} as it stands.</b> {m.conflicts.length ? <>Conflicts in {shown.map((f, i) => <span key={f}>{i ? ", " : ""}<span className="lk-mono">{f}</span></span>)}{m.conflicts.length > shown.length ? ` and ${m.conflicts.length - shown.length} more` : ""}.</> : "Git reported a conflict."}{behind}</Fact>
     );
   }
-  return <Fact tone="info" aside="not measured">Loki could not tell whether this merges into {m.target}.{behind}</Fact>;
+  return <Fact aside="not measured">Loki could not tell whether this merges into {m.target}.{behind}</Fact>;
 }
 
 /** The Hub updates a pull request on github.com only. Its state is read on other hosts too, and each sentence names the host from the link. */
@@ -39,10 +36,10 @@ function PrRow({ url, draft, state, checking }: { url: string; draft: boolean | 
   const safe = safeHttpsHref(url), num = prNumber(url), name = `${draft ? "draft " : ""}pull request${num ? ` #${num}` : ""}`;
   const link = safe ? <a href={safe} target="_blank" rel="noopener noreferrer">{name} on {hostOf(safe)}</a> : <span>{name}</span>;
   const at = safe && !onGitHub(url) ? hostOf(safe) : null;
-  if (!state) return <Fact tone="info" aside={link}>{checking ? `Reading this pull request's state from ${at ?? "GitHub"}.` : at ? `Loki has not read this pull request on ${at}. It is read when this Hub's machine has a checkout of the repository and a key for that host.` : "Loki has not read this pull request's state from GitHub yet."}</Fact>;
-  if (state.state === "merged") return <Fact tone="ok" aside={link}><b>Merged</b>{state.merged_at ? ` ${ago(state.merged_at)}` : ""}.</Fact>;
-  if (state.state === "closed") return <Fact tone="bad" aside={link}><b>Closed without merging.</b></Fact>;
-  return <Fact tone="info" aside={link}><b>Open{draft ? ", as a draft" : ""}.</b> Waiting for a person to review and merge it.</Fact>;
+  if (!state) return <Fact aside={link}>{checking ? `Reading this pull request's state from ${at ?? "GitHub"}.` : at ? `Loki has not read this pull request on ${at}. It is read when this Hub's machine has a checkout of the repository and a key for that host.` : "Loki has not read this pull request's state from GitHub yet."}</Fact>;
+  if (state.state === "merged") return <Fact aside={link}><b>Merged</b>{state.merged_at ? ` ${ago(state.merged_at)}` : ""}.</Fact>;
+  if (state.state === "closed") return <Fact aside={link}><b>Closed without merging.</b></Fact>;
+  return <Fact aside={link}><b>Open{draft ? ", as a draft" : ""}.</b> Waiting for a person to review and merge it.</Fact>;
 }
 
 /** Nothing to say (no merge record and no pull request): no part. */
@@ -75,7 +72,7 @@ export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, head
   return (
     <section className="lk-sect" aria-label="Pull request">
       <h2>Pull request</h2>
-      <Fact tone="bad"><b>No pull request was opened.</b> {why ? plain : "The run did not say why."}</Fact>
+      <Fact><b>No pull request was opened.</b> {why ? plain : "The run did not say why."}</Fact>
       <p className="lk-text lk-f2">{delivery?.branch ? <>Branch <span className="lk-mono">{delivery.branch}</span>{head ? <> at commit <span className="lk-mono">{shortSha(head)}</span></> : null}{gone ? "." : ", in this machine's checkout."}</> : "The run did not record its branch."}</p>
       {why ? <details open={generic || open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}><summary className="lk-tap">What the run recorded</summary><pre className="lk-code">{why}</pre></details> : null}
       <div><Button kind={primary ? "main" : "quiet"} disabled={!publish.can} busy={publish.busy} reason={publish.whyNot ?? undefined} onClick={publish.onPublish}>{publish.busy ? "Opening the pull request" : "Open the pull request"}</Button></div>
@@ -97,7 +94,7 @@ export function PreviewCard({ previews }: { previews: readonly Preview[] }) {
         const safe = safeHttpsHref(p.url), live = p.state === "live";
         return (
           <div key={p.id} className="lk-sect">
-            <Fact tone={p.proven && live ? "ok" : live ? "info" : "bad"} aside={live && safe ? <a href={safe} target="_blank" rel="noopener noreferrer">Open on {hostOf(safe)}</a> : null}>
+            <Fact aside={live && safe ? <a href={safe} target="_blank" rel="noopener noreferrer">Open on {hostOf(safe)}</a> : null}>
               <b>{p.label ? `${p.label.charAt(0).toUpperCase()}${p.label.slice(1)}.` : "This preview's record is not signed by this machine."}</b> {p.why}{" "}
               {live ? `On ${p.host}, a preview and not production.` : p.state === "removed" ? `Removed ${p.removed_at ? ago(p.removed_at) : ""}.` : `State: ${p.state}.`}
             </Fact>
@@ -138,19 +135,19 @@ export function AppHome({ app, source, run, recordHref }: { app: { name: string 
   return (
     <div className="lk-sect">
       <p className="lk-f2">This is {app.name}, an app that lives in a folder on the machine that runs this Hub. <a className="lk-link" href={recordHref}>Its proof is under History.</a></p>
-      {!state ? <p className="lk-note" role="status">{err === null ? "Reading whether it has a repository on a code host." : `Whether it has a repository on a code host could not be read here: ${err}`}</p> : null}
-      {state && !state.has ? <p className="lk-note">This app has no repository on a code host, so it has no pull request and nothing to merge.</p> : null}
+      {!state ? <p role="status">{err === null ? "Reading whether it has a repository on a code host." : `Whether it has a repository on a code host could not be read here: ${err}`}</p> : null}
+      {state && !state.has ? <p>This app has no repository on a code host, so it has no pull request and nothing to merge.</p> : null}
       {state && !state.has && state.can ? (
         <>
           <TextField label="Repository name" kind="code" value={name} onChange={(e) => setName(e.target.value.toLowerCase())} />
           <div className="lk-acts"><Button busy={busy} disabled={!name.trim()} onClick={() => void make()}>Make a private repository</Button></div>
         </>
       ) : null}
-      {state && !state.has && state.why_not ? <p className="lk-note">{state.why_not}</p> : null}
-      {state?.has ? <p className="lk-note">{url ? <a className="lk-link lk-long" href={url} target="_blank" rel="noopener noreferrer">{url}</a> : state.url}. The next change is built as a pull request you can merge.</p> : null}
-      {said?.t ? <p className={said.bad ? "lk-note lk-bad" : "lk-note"} role="status">{said.t}</p> : null}
-      <p className="lk-note"><a className="lk-link" href={withQuery("#deploys", { repo: app.name })}>Open it on this computer</a></p>
-      <p className="lk-note">To change it, press New work and choose {app.name} under Where.</p>
+      {state && !state.has && state.why_not ? <p>{state.why_not}</p> : null}
+      {state?.has ? <p>{url ? <a className="lk-link lk-long" href={url} target="_blank" rel="noopener noreferrer">{url}</a> : state.url}. The next change is built as a pull request you can merge.</p> : null}
+      {said?.t ? <p className={said.bad ? "lk-note lk-bad" : undefined} role="status">{said.t}</p> : null}
+      <p><a className="lk-link" href={withQuery("#deploys", { repo: app.name })}>Open it on this computer</a></p>
+      <p>To change it, press New work and choose {app.name} under Where.</p>
     </div>
   );
 }
