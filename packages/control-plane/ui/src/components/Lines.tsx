@@ -2,7 +2,7 @@
 // the one table, and a panel for a job that says it in sentences (when, what, where, what it may do, who owns it), how it is doing with the server's reason, its last starts with
 // label and cost, and the buttons the server listed. Nothing is counted here: the words, the pace and every cost are the server's, and a cost it could not measure reads "not measured".
 import { useCallback, useEffect, useState } from "react";
-import { doAction, getLines, HttpError, type LineRun, type LinesAnswer, type LineView, type NeedAction } from "../api";
+import { doAction, getLines, HttpError, type JobOffer, type LineRun, type LinesAnswer, type LineView, type NeedAction } from "../api";
 import { whenOf } from "../../../../../loki-ts/src/lines/schedule";
 import { ageText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Proof, Time, proofWord } from "./Status";
 import { Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, Select, SidePanel, Switch, TextArea, TextField, toast } from "./Controls";
@@ -89,7 +89,7 @@ export function Jobs({ jobs, openId, onOpen, onClose, canAdd, adding, setAdding,
       {a?.bad.map((b) => <Note key={`${b.repo} ${b.file}`} icon="alert">The file {b.file} in {b.repo.replace(/^github\.com\//, "")} could not be read, so it starts nothing: {b.why.replace(/\.$/, "")}.</Note>)}
       <div className="lk-scroll" tabIndex={0} aria-label="Recurring jobs">{body}</div>
       {cur ? <JobPanel l={cur} onClose={onClose} act={act} /> : null}
-      {adding ? <AddJob me={me} offers={(a as (LinesAnswer & { offers?: Offer[] }) | null)?.offers ?? []} start={asked ? { key: asked, repo: query?.["repo"] } : null} made={() => { pulse(); load(); }} onClose={() => setAdding(false)} /> : null}
+      {adding ? <AddJob me={me} offers={a?.offers ?? []} start={asked ? { key: asked, repo: query?.["repo"] } : null} made={() => { pulse(); load(); }} onClose={() => setAdding(false)} /> : null}
       {act.asking ? <AskDialog a={act.asking} onClose={() => act.ask(null)} then={() => { pulse(); load(); }} /> : null}
     </>
   );
@@ -133,10 +133,9 @@ function AskDialog({ a, onClose, then }: { a: NeedAction; onClose: () => void; t
 
 const WHEN: [string, string][] = [["", "Read it from the sentence"], ["0 2 * * *", "Every day at 02:00"], ["0 9 * * 1-5", "Every weekday at 09:00"], ["0 9 * * 1", "Every Monday at 09:00"], ["*/30 * * * *", "Every 30 minutes"]];
 const slug = (s: string): string => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-interface Offer { key: string; name: string; what: string; when_say: string; repo?: string; tests?: string[] }
-const offerId = (o: Offer): string => `${o.key} ${o.repo ?? ""}`;
+const offerId = (o: JobOffer): string => `${o.key} ${o.repo ?? ""}`;
 /** The form for a new job: the Hub writes its file. A person who is not on the Hub's own machine gets the file to add to the repository instead. */
-function AddJob({ me, offers, start, made, onClose }: { me?: string | null; offers: Offer[]; start: { key: string; repo?: string } | null; made: () => void; onClose: () => void }) {
+function AddJob({ me, offers, start, made, onClose }: { me?: string | null; offers: JobOffer[]; start: { key: string; repo?: string } | null; made: () => void; onClose: () => void }) {
   const first = start ? offers.find((o) => o.key === start.key && (!o.repo || !start.repo || o.repo === start.repo || o.repo.endsWith(`/${start.repo}`))) : undefined;
   const [from, setFrom] = useState(first ? offerId(first) : ""), [name, setName] = useState(first ? slug(first.name) : ""), [repo, setRepo] = useState(first?.repo ?? start?.repo ?? "");
   const [cron, setCron] = useState(first ? "0 9 * * 1" : ""), [what, setWhat] = useState(first?.what ?? ""), [opens, setOpens] = useState(false), [busy, setBusy] = useState(false);

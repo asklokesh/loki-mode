@@ -65,7 +65,8 @@ function knowledgeCard(d: RepoData): ReactNode {
             <div key={`n${n.path}`}><p className="lk-line"><Icon id="book" tone="f2" /><span>A note Loki keeps: <span className="lk-mono lk-long">{n.path}</span> ({KB(n.bytes)})</span></p>
               <details><summary className="lk-tap">Preview</summary><pre className="lk-code lk-long">{n.preview}</pre></details></div>
           ))}
-          {caresPart((d.know as RepoKnowledge & { cares?: { path: string; found: boolean; bytes: number }[] }).cares)}
+          {caresPart(d.know.cares)}
+          {d.know.unsteady ? <p className="lk-text">{d.know.unsteady} {d.know.unsteady === 1 ? "test" : "tests"} gave two results on the same commit. <a className="lk-link" href={href.state("recurring", { new: "unsteady", repo: d.know.repo })}>Make a job that fixes the cause</a></p> : null}
         </>
       )}
     </section>

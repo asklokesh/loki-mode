@@ -369,7 +369,7 @@ export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise
     let v: unknown; try { v = JSON.parse(readFileSync(file, "utf8")); } catch { d.err(`loki review eval confirm: no readable case ${id}\n`); return 1; }
     const c = caseOf(v); if (typeof c === "string") { d.err(`loki review eval confirm: ${id}: ${c}\n`); return 1; }
     const bug = typeof a.bug === "string" ? oneLine(a.bug) : "";
-    writeJson(file, { ...c, confirmed: true, ...(bug ? { bug } : {}) });
+    writeJson(file, { ...c, ...(c.confirmed ? {} : { confirmed_at: new Date().toISOString() }), confirmed: true, ...(bug ? { bug } : {}) });
     d.out(`Confirmed ${id}: ${bug || c.bug || "a healthy change"}\n`);
     return 0;
   }
