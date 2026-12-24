@@ -5,6 +5,37 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.77.0 - Less machinery
+
+Loki does the same job with fewer parts. Several optional and rarely reached routes are gone, the engine ships in parts that load when needed, and an upgrade no longer pulls those parts from under a worker that is running.
+
+### Changed: please read
+- `--haiku` and `--cost-first` were removed. Pass `--session-model haiku`, or list the build models weakest first under `model_policy` in loki.yaml. A start with either stops with one line and starts nothing.
+- `--cost` was removed, with `LOKI_COST_PROFILE` and `cost.profile` in loki.yaml. A spend line is `--max-cost`; the build models are `model_policy`.
+- `--session bare` and `--session auto` were removed. Every build session is the full one.
+- These settings are ignored and say so in one line when set: `LOKI_ROUTER`, `LOKI_ROUTER_EXECUTOR`, `LOKI_IMPLEMENT_HAIKU_FIRST`, `LOKI_COST_PROFILE`, `LOKI_SESSION`, `LOKI_E10_PATCH`, `LOKI_E10_EXEC_SPEC`, `LOKI_E10_TOURNAMENT`, `LOKI_E10_NRD`, `LOKI_E10_RANKED_REMEDY`, `LOKI_E10_TASK_MEMORY`, `LOKI_E10_NAMED_SITES`.
+- A site your task names is always checked. There is no longer a switch to turn that off.
+- On a Go repository Loki no longer compares the output of untouched inputs before and after a change, and no longer builds a second candidate. Both ran by default.
+- The ranked remedy line, its check and its resume are gone.
+- The executable spec is gone, and with it the hold for a spec site left uncovered, which applied only when `LOKI_E10_EXEC_SPEC=1` was set.
+- A receipt no longer has the sections for the candidate tournament, the patch step and the executable spec.
+- Redoing the first build session on a stronger model now needs a model policy. Stalled work still moves to a stronger model on every run.
+
+### Upgrades while Loki is running
+- Queue workers, runners, `issues watch` and `slack serve` run from a kept copy of the engine, so an install over them does not stop them from reporting finished work. Each new run they start uses the installed version.
+- A kept copy is used only when every part of it is there.
+- A removed flag after a bare task (`loki "<task>" --haiku`) says it was removed, not that it is unknown.
+
+### Removed or replaced
+- The Go candidate tournament and the Go output comparison.
+- The patch protocol and the executable spec call.
+- The cheap-first start and its presets; the model policy picks the models.
+- The bare build session.
+- The ranked remedy, task memory, and the switch for named sites.
+- The repository profile text in the build prompt and its `LOKI_REPO_PROFILE` settings.
+- The settings `LOKI_STATUS_PROBE_RETRY_DELAY_MS`, `LOKI_CONTROL_KEEP_MS` and `LOKI_CONTROL_REPLACE_WAIT_MS`; their default values stay.
+- The single engine bundle file, replaced by parts loaded on demand.
+
 ## v13.76.0 - What Loki remembers is one folder you can read
 
 ### New
