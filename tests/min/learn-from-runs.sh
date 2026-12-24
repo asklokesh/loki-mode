@@ -716,7 +716,7 @@ LOOPJ() { python3 -I -c 'import json,sys,glob,os
 p=glob.glob(sys.argv[1]+"/.loki/repos/**/improve/loop.json",recursive=True)
 if os.path.exists(sys.argv[1]+"/.loki/improve"): p=["legacy ~/.loki/improve exists"]+p
 d=json.load(open(p[0])) if len(p)==1 else None
-print(eval(sys.argv[2]) if d is not None else "no-ledger:%d" % len(p))' "$HOME" "$1" 2>&1; }
+print(eval(sys.argv[2]) if d is not None else "no-ledger:%d %s" % (len(p), " ".join(x.replace(sys.argv[1], "~") for x in p)))' "$HOME" "$1" 2>&1; }
 lk_loop() { (cd "$REPO" && LOKI_NO_COMPLETIONS=1 LOKI_IMPROVE_MIN_OBSERVE=2 env -u LOKI_PR_LESSONS -u LOKI_WORKED_EXAMPLE bash "$ROOT/bin/loki" improve loop "$@" 2>&1); }
 UNSET=(-u LOKI_PR_LESSONS -u LOKI_WORKED_EXAMPLE)
 # Earlier legs' repositories have ledgers of their own by now; LOOPJ reads the one ledger of this HOME, so start it from none.
