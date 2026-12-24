@@ -12,6 +12,7 @@
 #   3. scripts/release.sh ship_require_ci_green: skip the awk "not success" filter (the CI-green leg reads 0 for a red HEAD).
 #   5. scripts/release.sh: restore a non-empty default workflow list (the default leg reads 6 with a failing gh).
 #   4. scripts/release.sh run_ship: drop the ship_require_ci_green call (the --ship wiring leg fails).
+#   5b. scripts/release.sh ship_release_idle: drop the publishing-done name test (RW2 fails); ship_is_newest: compare tags as text (NW1 fails).
 #   6. scripts/release.sh ship_require_calibration: invert the presence test (CAL1 reads 0).
 #   7. ship_require_calibration: drop the comparison (CAL3 reads 0).
 #   8. ship_require_calibration: drop the valid-run check (CAL6 reads SHIP_CALIBRATION_WORSE).
@@ -99,7 +100,10 @@ FG="$(mktemp -d "$T/fakegh.XXXXXX")"
 cat > "$FG/gh" <<'GH'
 #!/usr/bin/env bash
 if [ "$1 $2" = "workflow view" ]; then [ "$3" = "PR fast tier" ]; exit $?; fi
+d="$(dirname "$0")"
+if [ "$1 $2" = "run view" ]; then echo "$3" >> "$d/viewed"; [ "$4 $5" = "--json jobs" ] && cat "$d/jobs.$3.json" 2>/dev/null; exit $?; fi
 [ "$1 $2" = "run list" ] || exit 2
+if [ "$3 $4" = "--workflow Release" ]; then cat "$d/runs.json" 2>/dev/null; exit $?; fi
 wf="" sha=""; while [ $# -gt 0 ]; do case "$1" in --workflow) wf="$2"; shift ;; --commit) sha="$2"; shift ;; esac; shift; done
 [ "$wf" = "PR fast tier" ] || exit 1
 if [ "$sha" = "$(git rev-parse HEAD)" ]; then r="$FAKE_HEAD"; else r="$FAKE_PARENT"; fi
@@ -112,6 +116,56 @@ r0="$(cd "$ROOT" && env -u LOKI_RELEASE_CI_WORKFLOWS PATH="$FG:$PATH" FAKE_HEAD=
 r="$(ci success failure) $(ci failure success) $(ci none success) $(ci none failure) $(ci none none) $(ci error success) $(ci hang success 1) $(ci cancelled success)"
 [ "$r" = "0 6 0 6 6 6 6 6" ] && ok "release CI-green: success on HEAD ships; red on HEAD, a red parent when HEAD has no run, no run at all, a gh error, a gh timeout and a cancelled run each refuse with exit 6 ($r)" || bad "release CI-green exit codes: $r (want 0 6 0 6 6 6 6 6)"
 awk '/^run_ship\(\)/{f=1} f && /ship_require_ci_green/{c=NR} f && /ship_phase "bump version files"/{b=NR; exit} END{exit !(c && b && c < b)}' "$ROOT/scripts/release.sh" && ok "release CI-green: --ship runs the CI check before its first write (the version bump)" || bad "release CI-green: --ship does not run ship_require_ci_green before the bump"
+
+# RELEASE RUN IN FLIGHT (scripts/release.sh ship_release_idle, polled by --ship before the push): a run holds until its job publishing-done has
+# completed. The fake gh above answers from runs.json and jobs.<id>.json and writes down every run it is asked to view.
+PD='{"name":"publishing-done","status":"completed","conclusion":"success"}'
+idle() { # idle <runs json> [<jobs json of run 7> [<jobs json of run 8>]]: prints the exit code
+    rm -f "$FG/viewed" "$FG/jobs.7.json" "$FG/jobs.8.json"; printf '%s' "$1" > "$FG/runs.json"
+    [ $# -lt 2 ] || printf '%s' "$2" > "$FG/jobs.7.json"
+    [ $# -lt 3 ] || printf '%s' "$3" > "$FG/jobs.8.json"
+    (cd "$ROOT" && PATH="$FG:$PATH" bash -c 'source scripts/release.sh; ship_release_idle' >/dev/null 2>&1); echo $?
+}
+run7='[{"status":"in_progress","databaseId":7},{"status":"completed","databaseId":6}]'
+r="$(idle "$run7" "{\"jobs\":[$PD,{\"name\":\"smoke-channels\",\"status\":\"in_progress\"}]}")"
+[ "$r" = 0 ] && [ "$(cat "$FG/viewed")" = 7 ] && ok "release wait RW1: a run whose publishing-done has completed lets the ship push while its checks still run" || bad "release wait RW1: exit $r, viewed $(tr '\n' ' ' < "$FG/viewed")"
+r="$(idle "$run7" '{"jobs":[{"name":"docker","status":"completed"},{"name":"verify-npm-registry","status":"in_progress"}]}') $(idle "$run7" '{"jobs":[{"name":"publishing-done","status":"in_progress"}]}') $(idle "$run7" "{\"jobs\":[${PD/publishing-done/publishing-done-x}]}")"
+[ "$r" = "1 1 1" ] && ok "release wait RW2: publishing-done absent, still running, or only a job with a longer name holds the ship" || bad "release wait RW2: $r (want 1 1 1)"
+r="$(idle "$run7") $(idle "$run7" 'not json') $(idle '{}') $(idle 'not json')"
+[ "$r" = "1 1 1 1" ] && ok "release wait RW3: a run that cannot be viewed, or an answer that cannot be read, holds the ship" || bad "release wait RW3: $r (want 1 1 1 1)"
+r="$(idle '[{"status":"completed","databaseId":7}]')"
+[ "$r" = 0 ] && [ ! -e "$FG/viewed" ] && ok "release wait RW4: a completed run is never viewed and holds nothing" || bad "release wait RW4: exit $r, or a completed run was viewed"
+r="$(idle '[{"status":"in_progress","databaseId":7},{"status":"queued","databaseId":8}]' "{\"jobs\":[$PD]}" '{"jobs":[]}')"
+[ "$r" = 1 ] && ok "release wait RW5: with two runs in flight, the one without the job holds" || bad "release wait RW5: exit $r (want 1)"
+grep -qF 'SHIP_RELEASE_BUSY "the publishing part of a Release run is still in flight (or gh failed) after' "$ROOT/scripts/release.sh" && ok "release wait RW6: the refusal says it is the publishing part that is in flight" || bad "release wait RW6: SHIP_RELEASE_BUSY does not name the publishing part"
+
+# NEWEST (scripts/release.sh --is-newest, asked by release.yml before it moves the image tag latest or the formula). A stand-in git prints the tags; the
+# script runs from a folder that holds only VERSION and scripts/release.sh, as in the sparse checkout.
+NW="$T/newest"; mkdir -p "$NW/bin" "$NW/repo/scripts"; cp "$ROOT/VERSION" "$NW/repo/VERSION"; cp "$ROOT/scripts/release.sh" "$NW/repo/scripts/release.sh"
+cat > "$NW/bin/git" <<'GIT'
+#!/usr/bin/env bash
+case " $* " in *" ls-remote "*) ;; *) exit 2 ;; esac
+printf '%s\n' "${@: -1}" > "$NW_URL"
+[ "$NW_TAGS" != fail ] || exit 128
+if [ "${NW_TAGS%% *}" = once ]; then NW_TAGS="${NW_TAGS#once }"; [ -e "$NW_URL.once" ] || { : > "$NW_URL.once"; exit 128; }; fi
+for t in $NW_TAGS; do printf '%040d\trefs/tags/%s\n' 0 "$t"; done
+GIT
+chmod +x "$NW/bin/git"
+newest() { # newest <tags> <repository or empty> [VERSION]: prints "<exit> <stdout>"
+    local tags="$1" repo="$2" out rc; shift 2
+    out="$(PATH="$NW/bin:$PATH" NW_URL="$NW/url" NW_TAGS="$tags" GITHUB_REPOSITORY="$repo" bash "$NW/repo/scripts/release.sh" --is-newest "$@" 2>/dev/null)"; rc=$?
+    printf '%s %s\n' "$rc" "$out"
+}
+r="$(newest "v13.53.0 v13.54.0" "" 13.53.0)|$(newest "v13.9.0 v13.10.0" "" 13.9.0)"
+[ "$r" = "1 v13.54.0 is newer than v13.53.0|1 v13.10.0 is newer than v13.9.0" ] && ok "release newest NW1: a higher tag exits 1 and is named, compared by number" || bad "release newest NW1: $r"
+r="$(newest "v13.53.0 v13.54.0" "" 13.54.0)|$(newest "v14.0.0-rc1 v99 v13.53.0" "" 13.53.0)"
+[ "$r" = "0 |0 " ] && ok "release newest NW2: the highest tag exits 0 with no line; a tag with a suffix or a short tag is ignored" || bad "release newest NW2: $r"
+r="$(newest fail "" 13.53.0)|$(newest v13.53.0 "")|$(newest v13.53.0 "" "")|$(newest v13.53.0 "" latest)"
+[ "$r" = "2 |2 |2 |2 " ] && ok "release newest NW3: unreadable tags, no VERSION, an empty one and a word exit 2, never 1" || bad "release newest NW3: $r"
+r="$(newest "once v13.53.0 v13.54.0" "" 13.53.0)"
+[ "$r" = "1 v13.54.0 is newer than v13.53.0" ] && ok "release newest NW5: one failed read of the tags is tried again" || bad "release newest NW5: $r"
+newest v13.53.0 a/b 13.53.0 >/dev/null; u1="$(cat "$NW/url")"; newest v13.53.0 "" 13.53.0 >/dev/null; u2="$(cat "$NW/url")"
+[ "$u1 $u2" = "https://github.com/a/b.git origin" ] && ok "release newest NW4: a workflow reads its own repository by address, a person the ship remote" || bad "release newest NW4: $u1 $u2"
 
 
 # CALIBRATION (VERIFY-PLAN V1, scripts/release.sh --check-calibration, run by --ship before any write). A range from the last tag
