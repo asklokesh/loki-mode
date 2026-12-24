@@ -304,8 +304,8 @@ dialog.lk-dialog footer{display:flex;justify-content:flex-end;gap:var(--s-2);pad
 div.lk-spacer{height:var(--h)}
 .lk-tall{max-height:70dvh}
 .lk-log.is-nowrap{white-space:pre}
-.lk-dl.lk-pair{grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-width:0;padding:0;white-space:normal}
-.lk-dl.lk-pair>.lk-dl{min-width:0;padding:0;overflow:hidden}
+.lk-dl.lk-sides{grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-width:0;padding:0;white-space:normal}
+.lk-dl.lk-sides>.lk-dl{min-width:0;padding:0;overflow:hidden}
 .lk-wideonly{display:none}
 .lk-files button{display:flex;gap:var(--s-2);align-items:center;width:100%;min-height:32px;padding:0 var(--s-2);border-radius:var(--r-2);font-size:var(--t-sm)}
 .lk-files button:hover{background:var(--bg-hover)}
