@@ -160,6 +160,7 @@ check("the pull request gate sets LOKI_GOAL_ID", (await Bun.file(join(ROOT, "lok
   check("widen this_repository with two repos is 400", (await give({ widen: "this_repository", repos: ["acme/app", "acme/other"] })).status === 400);
   check("a package target without ecosystem: is 400", (await give({ widen: "this_act", actions: ["package.add"], targets: ["left-pad"] })).status === 400);
   check("a run token cannot give with widen", (await give({ widen: "this_goal" }, "run:abc")).j["code"] === "person_only");
+  await Bun.sleep(2); // a grant answers what was asked before it, and both times are kept to the millisecond
   const one = await give({ widen: "this_act", targets: ["web"] });
   check("widen this_act stores limit 1 and the one target", one.j["grant"]?.limit === 1 && one.j["grant"]?.targets?.join() === "web");
   check("asked is gone once a grant covers it", !(await asked()).some((q) => q.target === "web"));
