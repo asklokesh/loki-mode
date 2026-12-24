@@ -5,6 +5,25 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.68.0 - What happens in production comes back as one incident and ends in a fix
+
+### New
+- **One incident, one story:** an error, an alert or a slow page sent to the Hub by a source that names a repository is now one card on Needs you. It says what arrived and since when, which change most likely caused it and why Loki thinks so, and it keeps signals of the same cause together.
+- **Choices said in full:** "Take the change back" takes the change off production and is offered when exactly one change is the likely cause. "Repair it" starts one piece of work that proposes a fix as a new pull request. "This is not a problem" closes the card without starting anything. When a repair cannot start, the card says why.
+- **The likely cause, with its evidence:** Loki names the build that was live when the signal came and the change that build was the first to carry. When a build carried several changes it says so and names none as the cause.
+- **Well again:** the card reads "Well again" when the sender reported every problem of the incident resolved, or when the work has ended and the sender has since sent other signals but none of this kind. When the sender has sent nothing since, it reads "Not measured".
+- **More senders:** beside the plain webhook, the Hub takes OpenTelemetry logs as JSON and plain log lines that hold the words you choose. A plain signal can now say its kind, its own name for the problem, the release that was running, firing or resolved, and a number.
+
+### Changed: please read
+- Accept and Reject are gone from an incident: the choices above replace them. Other proposals keep them.
+- An incident can only start work in its own repository.
+- For one change, an accepted incident and "Start a repair" are now one start: only one repair runs.
+- A problem sent again after its work has ended says "Came back" on its card.
+- When one change is the likely cause, pressing a choice records the incident on the build for you. `loki deploy incident` still works in the terminal.
+- A signal's text is shown and quoted as data. Secrets in it are masked before it is stored.
+- A signal sent to the plain webhook address or with `loki control signals send` names no repository, so it does not open an incident. Add a source with a repository for that.
+- The older `/sentry` door on the trigger server still starts work with no press. Send alerts to the Hub, and do not point the same alert at both.
+
 ## v13.67.0 - Review a whole change in the Hub, on a phone too
 
 ### New
