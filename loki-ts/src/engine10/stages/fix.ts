@@ -20,17 +20,28 @@ function isTestFailure(g: FailureGroup): boolean { return !g.signature.startsWit
 /** Checks whose cmd is a label Loki gave them, not a command in the repository. */
 const LOKI_OWN_CHECKS: ReadonlySet<string> = new Set([SECURITY_SCAN, "checklist"]);
 const OWN_CHECK_LINE = "This is a check Loki runs itself; the sample is its name, not a command in this repository. Do not search for it: fix what it found and Loki runs it again.";
-const NAME_ONLY_LINE = "Loki kept no command for this failure; the sample is a name, not a command.";
+const NAME_ONLY_LINE = "Loki recorded no command for this failure beyond what the sample shows.";
 /** The line under a failure's sample, or null. A stored output path is given only for a section that was read from that file. */
 export function howToRerun(g: { signature: string }, check: { name: string; cmd: string; reason?: string; secret_matches?: string[] } | undefined, storedNames: ReadonlySet<string>, storedPath: string | null): string | null {
-  if (!check) return NAME_ONLY_LINE;
   const clean = (t: string): string => t.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 600);
-  if (LOKI_OWN_CHECKS.has(check.name)) {
-    const reason = check.reason ? ` Loki recorded: ${clean(check.reason)}` : "";
-    const where = check.secret_matches?.length ? ` Where: ${clean(check.secret_matches.slice(0, 20).join(", "))}` : "";
+  if (LOKI_OWN_CHECKS.has(check?.name ?? g.signature)) {
+    const reason = check?.reason ? ` Loki recorded: ${clean(check.reason)}` : "";
+    const where = check?.secret_matches?.length ? ` Where: ${clean(check.secret_matches.slice(0, 20).join(", "))}` : "";
     return `${OWN_CHECK_LINE}${reason}${where}`;
   }
+  if (!check) return NAME_ONLY_LINE;
   return storedPath && storedNames.has(check.name) ? `full output: ${storedPath}, the part under "== ${check.name} =="` : null;
+}
+/** howToRerun for each group handed to a round. A group belongs to the failing check whose name leads its signature (machine.ts stillFailing), never to the one at
+ *  its position: a verify stopped at its limit keeps the earlier groups beside its own checks. Several failures under one name (checklist) are taken in order. */
+export function rerunLines(all: readonly FailureGroup[], groups: readonly FailureGroup[], checks: readonly { name: string; cmd: string; result: string; reason?: string; secret_matches?: string[] }[], storedNames: ReadonlySet<string>, storedPath: string | null): (string | null)[] {
+  return groups.map((g) => {
+    const led = checks.filter((c) => c.result === "fail" && (g.signature === c.name || g.signature.startsWith(`${c.name} `)));
+    const longest = Math.max(0, ...led.map((c) => c.name.length));
+    const same = led.filter((c) => c.name.length === longest);
+    const nth = all.filter((x) => x.signature === g.signature).indexOf(g);
+    return howToRerun(g, same.length > 1 ? same[nth] : same[0], storedNames, storedPath);
+  });
 }
 
 /** The block of a round that starts again with a different idea (what next: another_approach), in the ESCALATED ROUND paragraph's slot. */
@@ -193,15 +204,13 @@ async function fixRound(ctx: RunContext, signal: AbortSignal, { treeBefore, ro, 
   if (!closure && !groups.length && att.held.length && withheld === 0) return { status: "skipped", data: { ...(prior.fix ?? {}), round: priorRound, not_proven: heldLines, ...attData }, reason: "no failing check is attributed to this change: each one's base could not be measured and the structure or a judgment says the change does not reach it" };
   const how: (string | null)[] = [];
   if (!closure) {
-    const blocking = Array.isArray(prior.verify?.blocking_checks) ? (prior.verify.blocking_checks as unknown[]).map(String) : [];
-    const nameOf = new Map(allGroups.map((g, i) => [g, blocking[i]]));
-    const checks = Array.isArray(prior.verify?.checks) ? (prior.verify.checks as NonNullable<Parameters<typeof howToRerun>[1]>[]) : [];
+    const checks = Array.isArray(prior.verify?.checks) ? (prior.verify.checks as Parameters<typeof rerunLines>[2]) : [];
     const stored = join(ctx.runDir, "check-failures.txt"); // verify.ts CHECK_FAILURES_FILE
     let names = new Set<string>();
     try { names = new Set([...readFileSync(stored, "utf8").matchAll(/^== (.+) ==$/gm)].map((m) => m[1]!)); } catch { /* no stored output: no path */ }
-    // No path when a check is withheld from the builder (the file may hold its output), or in a boxed session (the file is not copied into the box).
-    const open = att.groups.length === groups.length && ![...names].some((n) => isBlind(n, blind)) && sessionExecutor(process.env, ctx.provider) !== "box";
-    for (const g of groups) how.push(howToRerun(g, checks.find((c) => c.name === nameOf.get(g)), names, open ? relative(ctx.repoDir, stored) : null));
+    // No path when a withheld check failed, handed to this round or not (a full suite's output may hold its text), or in a boxed session (the file is not copied into the box).
+    const open = withheld === 0 && prior.verify?.wall_passed !== false && ![...names].some((n) => isBlind(n, blind)) && sessionExecutor(process.env, ctx.provider) !== "box";
+    how.push(...rerunLines(allGroups, groups, checks, names, open ? relative(ctx.repoDir, stored) : null));
   }
   const diffStat = currentDiff(ctx.repoDir, ctx.baseSha, 6000, true, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created)); // stat plus bounded hunks every round
   const testFailures = groups.filter(isTestFailure);

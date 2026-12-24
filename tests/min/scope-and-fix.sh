@@ -285,7 +285,7 @@
 # 118. exec_spec.ts execSpecBriefOf: drop the knob check (exec spec atoms read brief=B,B,B).
 #  75. edit_shape.ts precedenceSites: drop the remedy wording from the why text (the python and go widening legs read false).
 #  76. edit_shape.ts editShapeSites: drop the max slice (the cap leg reads 9).
-#  77. fix.ts buildFixBrief or session_resume.ts buildFixResumeBrief: ignore hints, or conflict_resume.ts resumeForCoverage: drop the hints append (the carries-the-hints and wiring legs read false); or fix.ts howToRerun: call a Loki-run check a command, or print a stored output path with no section; or drop FIX_RUNS_LINE from either brief.
+#  77. fix.ts buildFixBrief or session_resume.ts buildFixResumeBrief: ignore hints, or conflict_resume.ts resumeForCoverage: drop the hints append (the carries-the-hints and wiring legs read false); or fix.ts rerunLines: take the check at the group's position, or the first of several checks of one name; or fixRound: give the stored path while a withheld check fails; or fix.ts howToRerun: call a Loki-run check a command, or print a stored output path with no section; or drop FIX_RUNS_LINE from either brief.
 # 233. conflict_resume.ts coverageMode: unset returns "turn" (the coverage mode, fold and e2e default legs fail).
 # 234. implement.ts buildImplementBrief: drop coverageFoldLines (the fold brief and wiring legs fail).
 # 237. opus_consult.ts consultEnabled: back to on by default (the consult default unit leg and the unset consult-off engine leg fail).
@@ -5949,7 +5949,7 @@ import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 const root = process.argv[2]!;
 const { siteHints } = await import(root + "/loki-ts/src/util/conflict_resume.ts");
-const { buildFixBrief, howToRerun, FIX_RUNS_LINE } = await import(root + "/loki-ts/src/engine10/stages/fix.ts");
+const { buildFixBrief, howToRerun, rerunLines, FIX_RUNS_LINE } = await import(root + "/loki-ts/src/engine10/stages/fix.ts");
 const { buildFixResumeBrief } = await import(root + "/loki-ts/src/runner/session_resume.ts");
 const res = (n: string, okk: boolean) => console.log((okk ? "OK " : "NO ") + n);
 const g = (d: string, ...a: string[]) => execFileSync("git", ["-C", d, ...a], { encoding: "utf8" });
@@ -5984,6 +5984,11 @@ const ownHow = [howToRerun(own[0]!, { name: "security scan", cmd: "secret-scan.s
 res("fix brief says a Loki-run check is a name, not a command", ownBrief.includes("not a command in this repository") && ownBrief.includes("a.ts:3") && !ownBrief.includes("command that reruns it"));
 res("fix briefs end the failure list with what Loki runs next", ownBrief.includes(FIX_RUNS_LINE) && ownBrief.indexOf(FIX_RUNS_LINE) > ownBrief.indexOf("sample:") && buildFixResumeBrief(own, null, null, 0, [], null, ownHow).includes(FIX_RUNS_LINE) && !buildFixBrief("task", [], null).includes(FIX_RUNS_LINE));
 res("a stored output path is given only when the section exists", howToRerun(own[0]!, { name: "lint", cmd: "x" }, new Set(["lint"]), OUT)?.includes("== lint ==") === true && howToRerun(own[0]!, { name: "lint", cmd: "x" }, new Set(), OUT) === null && howToRerun(own[0]!, { name: "lint", cmd: "x" }, new Set(["lint"]), null) === null);
+const cg = (signature: string) => ({ signature, count: 1, sample: "s" }), rg = [cg("test:a.x first error"), cg("checklist"), cg("checklist"), cg("no-regression: behavior the issue does not ask to change")];
+const rl = rerunLines(rg, rg.slice(1), [{ name: "checklist", cmd: "c", result: "fail", reason: "one" }, { name: "test:a.x", cmd: "t", result: "fail" }, { name: "checklist", cmd: "c", result: "fail", reason: "two" }], new Set(), null);
+res("each failure gets its own check's line, whatever the order; a failure with no check is not called a name", rl[0]?.includes("Loki recorded: one") === true && rl[1]?.includes("Loki recorded: two") === true && rl[2]?.includes("beyond what the sample shows") === true && !rl[2]?.includes("not a command"));
+res("a verify stopped at its limit never lends one failure another check's line", rerunLines(rg, [rg[0]!], [{ name: "security scan", cmd: "c", result: "fail", reason: "r" }, { name: "test:a.x", cmd: "t", result: "fail" }], new Set(["test:a.x"]), OUT)[0] === `full output: ${OUT}, the part under "== test:a.x =="`);
+res("wiring: no stored path while a withheld check fails", readFileSync(root + "/loki-ts/src/engine10/stages/fix.ts", "utf8").includes("const open = withheld === 0 && prior.verify?.wall_passed !== false && "));
 res("FIX_RUNS_LINE is the contract text", FIX_RUNS_LINE === "After this turn Loki runs the same checks again and compares every failing test with the base commit. Run only the failing check named above until it passes, not the whole suite, and never check out the base commit.");
 const cr = readFileSync(root + "/loki-ts/src/util/conflict_resume.ts", "utf8"), fx = readFileSync(root + "/loki-ts/src/engine10/stages/fix.ts", "utf8");
 res("wiring: resumeForCoverage appends siteHints to the coverage brief (claim or plain) and fix.ts passes siteHints to both briefs", /const hints = siteHints\(ctx\), base = claims \? COVERAGE_CLAIM_BRIEF : COVERAGE_BRIEF, r = await resumeWith\(ctx, capped, firstSession, hints \? `\$\{base\}/.test(cr) && /const hints = siteHints\(ctx\);/.test(fx) && /withheld, hintsPlus, how\)/.test(fx) && /\), hintsPlus, how\)\); \/\/ one session/.test(fx) && /const hintsPlus = \[hints, /.test(fx));
