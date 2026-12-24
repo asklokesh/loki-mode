@@ -472,7 +472,7 @@ export function takeNotes(repoDir: string, runId: string): { taken: string[]; pu
   for (const e of walk(dir)) {
     const at = join(dir, e.path);
     if (inGit.has(e.path) || files[e.path] !== undefined || seen.has(e.path)) {
-      if (!e.file) {
+      if (!e.file && files[e.path] !== undefined) {
         rmSync(at, { recursive: true, force: true }); // a link or a folder where a file was; written back below
       }
       continue;
