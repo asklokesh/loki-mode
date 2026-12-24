@@ -22,10 +22,11 @@
 # section into the CHANGELOG entry by hand instead (as done for 10.0.1 and
 # 10.2.1).
 #
-# Usage: release-notes.sh <version> [--file CHANGELOG.md] [--include v1,v2,...]
+# Usage: release-notes.sh <version> [--file CHANGELOG.md] [--include v1,v2,...] [--root DIR]
+#   --root: the tree whose agent list the notes are held against (default: this script's repository)
 set -uo pipefail
 
-USAGE="usage: release-notes.sh <version> [--file CHANGELOG.md] [--include v1,v2,...]"
+USAGE="usage: release-notes.sh <version> [--file CHANGELOG.md] [--include v1,v2,...] [--root DIR]"
 case "${1:-}" in
     -h|--help) echo "$USAGE"; exit 0 ;;
 esac
@@ -40,12 +41,16 @@ shift
 FILE="CHANGELOG.md"
 FILE_GIVEN=0
 INCLUDE=""
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(dirname "$SCRIPT_DIR")"
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --file) FILE="$2"; FILE_GIVEN=1; shift 2 ;;
         --file=*) FILE="${1#--file=}"; FILE_GIVEN=1; shift ;;
         --include) INCLUDE="$2"; shift 2 ;;
         --include=*) INCLUDE="${1#--include=}"; shift ;;
+        --root) ROOT="$2"; shift 2 ;;
+        --root=*) ROOT="${1#--root=}"; shift ;;
         *) echo "release-notes: unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -165,6 +170,22 @@ if version_at_least "$VERSION" 13.8.0; then
         echo "release-notes: v${VERSION} notes say how the release was checked, which never goes in notes: ${bad_line:0:100}" >&2
         exit 1
     fi
+fi
+
+# #919: notes name an agent only when it passed a conformance case, or say that it is not listed.
+if version_at_least "$VERSION" 13.79.0; then
+    if ! unlisted="$(python3 -I "$SCRIPT_DIR/adapter_list.py" --root "$ROOT" unlisted 2>/dev/null)"; then
+        echo "release-notes: the agent list could not be read (scripts/adapter_list.py unlisted), so the notes were not checked" >&2
+        exit 1
+    fi
+    while IFS=$'\t' read -r name file; do
+        [ -n "$name" ] || continue
+        bad_line="$(grep -iwF -- "$name" <<<"$body" | grep -m1 -viE 'not listed|no longer named' || true)"
+        if [ -n "$bad_line" ]; then
+            echo "release-notes: v${VERSION} notes name ${name}, which has no passed conformance case (${file}). Say it is \"not listed\" or take the name out: ${bad_line:0:100}" >&2
+            exit 1
+        fi
+    done <<<"$unlisted"
 fi
 
 out="$body"

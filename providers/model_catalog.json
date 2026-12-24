@@ -167,8 +167,11 @@
         "opencode": "1.18.9"
       },
       "agent_checksums": {
+        "_comment": "sha256 of package/bin/opencode in the npm package opencode-<platform>-<arch> at the pinned version, computed from the published tarball. No key for the musl or baseline packages.",
         "opencode": {
-          "darwin-arm64": "2348bf6751a04498090b2a301afcae4ff55785e0502ba76a42acba6617f3a7ea"
+          "darwin-arm64": "2348bf6751a04498090b2a301afcae4ff55785e0502ba76a42acba6617f3a7ea",
+          "linux-x64": "7c4d91c84d2bfdeabb59257e3490c5e5acb08f2aacb3e42f3ddc296a1c3f1aca",
+          "linux-arm64": "ae8a9b7c591d3c763463f16bfb5f45230c4c741f039e8967218662836449ecdf"
         }
       },
       "effort": {"flag": "--variant", "levels": ["low", "medium", "high"], "default": "medium", "cli": "opencode 1.18.9", "_comment": "Verified from opencode run --help (--variant: provider-specific reasoning effort). A model entry may carry its own effort block, which wins over this provider default."},
