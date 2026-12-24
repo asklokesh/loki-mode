@@ -1,4 +1,5 @@
 // loki-ts/src/engine10/pr_body.ts -- AI marking and DRAFT helpers (ENGINE.md section 4 "Hard cap"). Pure but for readingInputs, which reads git. prBody renders the pull request: the result block, then everything else folded, each fact once.
+import { escapeRegex } from "../util/regex_escape.ts";
 import type { Verdict } from "./types.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { criticalRules, globToRegExp, isGeneratedSource } from "../util/check_result.ts";
@@ -29,7 +30,7 @@ type ReadFiles = readonly { path: string; added: number; deleted: number }[];
 export interface ReadFacts { not_proven: readonly string[]; protected: readonly string[]; tests: readonly string[]; generated: readonly string[]; moved?: readonly { path: string; from: string }[] }
 /** Whether a line names this path as a whole word. */
 export function namesPath(line: string, path: string): boolean {
-  return new RegExp(`(^|[^\\w./-])${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w/-]|\\.\\w)`).test(line);
+  return new RegExp(`(^|[^\\w./-])${escapeRegex(path)}(?![\\w/-]|\\.\\w)`).test(line);
 }
 /** The reading order of a change of `min` files or more: what is not proven, what the repository protects, the other files largest first, then tests, then
  *  files only moved, then generated and lock files. Every file with its reason; empty under `min` files. */
