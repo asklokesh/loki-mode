@@ -5,6 +5,56 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.65.0 - A smaller command line that does less before it answers
+
+### Changed: please read
+- `loki migrate` was removed. Use `loki modernize <repo> --to "<target>"`, which moves a system in slices. `loki modernize migrate` is removed too and names the same replacement.
+- `loki docs` was removed. Use `loki wiki generate`, or `loki start "write the docs for <path>"`.
+- `loki checkpoint` and `loki cp` were removed. To restore a saved checkpoint, use `loki rollback list`, then `loki rollback to <id>`. To see what undoing a run would change, use `loki undo <run-id> --plan`.
+- Each removed command prints one line that names a replacement and exits 2.
+- Commands that stay keep their exit codes. The message for a removed provider is the same and still comes first.
+
+### Faster
+- `loki --version` answers from the launcher without starting Bun when its output is piped, in CI, air-gapped, or with the update check turned off. In a terminal it starts Bun as before, so the update notice still shows.
+- The launcher does less work before it hands a command to Bun.
+- `loki journeys`, `loki deliver` and `loki merge policy` go straight to Bun.
+
+### Fixed
+- On a machine where Bun cannot be used, `loki journeys`, `loki deliver`, `loki merge policy` and `loki stop <run-id>` now say why they could not run. Before, they exited with no message.
+
+### Removed
+- About 2,450 lines of bash from the old command line (`autonomy/loki`, from 17,185 lines to 14,732).
+- Five Python and shell files that nothing called, 2,059 lines, among them the migration engine of the removed dashboard.
+- The package ships 39,688 lines of bash (42,111 before) and 24,365 lines of Python (26,285 before).
+
+## v13.64.0 - From install to a first piece of work without reading a document
+
+### New
+- **Loki proposes your first piece of work:** Start here in the Hub shows one small issue from your repository's sorted backlog, with a sentence that says why. Nothing starts until you press Start.
+- **A known hole when no issue is ready:** the proposal names a safe package update that clears a known hole and links to the repository's known holes.
+- **Time and cost before the press:** the proposal shows what finished runs on this Hub took and cost. Where there is no figure it says "not measured".
+- **One thing to do when something is missing:** Start here names the first thing that holds Loki back on the computer that serves the Hub, says how many more follow, and has a Check again button.
+
+### Changed: please read
+- **Start here is one road:** it is the first thing a new Hub shows, the step you are at is open and the others are one line each. The box that starts work stands in its own step, after the check of your computer. When nothing is proposed, it says why and keeps the Start button.
+- **A first `loki doctor` ends with one next step** and says what is missing once. On a computer where everything is ready it sends you to the Hub.
+- **A refused start on a first run names the first thing to fix** and how many more there are. Later runs, CI and `loki start --dry-run` list everything.
+- **Installing and the welcome screen point to `loki doctor`.** The install line shows in a terminal when the installer lets it through.
+- **"What to do now" agrees with the buttons:** where a run cannot be started again from this Hub, a sentence that said "start it again" says what can be done instead, and the start button is off with its reason.
+- **A run with a change and no pull request says what to press** where there is something to press.
+- **Stop everything holds every Start press in the Hub,** including with the queue off. A halted queue refuses them too.
+
+### Fixed
+- One stored assessment that cannot be read no longer fails the whole backlog page.
+- `loki doctor` on a computer without git keeps its step about git.
+
+### Removed or replaced
+- The choice of two commands at the end of a first `loki doctor`.
+- The list of every failing check on Start here.
+- `loki tour`, `loki quickstart`, `loki start ./prd.md` and the docs link on the terminal welcome. The commands still work.
+- The start box above Start here on a new Hub. It is in the second step now.
+- The runner line on Start here now shows only after all six steps are done.
+
 ## v13.63.0 - One result for one run, on the list and on its receipt
 
 ### New
