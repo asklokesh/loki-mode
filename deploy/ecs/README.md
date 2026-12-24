@@ -8,7 +8,8 @@ from Secrets Manager at start.
 1. Build and push the image from `deploy/hub/Dockerfile` to ECR. The task holds no
    model keys: the Hub runs no model; builds run on CLI machines, queue workers and CI.
 2. Create the secrets: the token, and `loki/control-db` holding a postgres:// address. The task reads both from Secrets Manager; the address is
-   never in the task file.
+   never in the task file. A database starts empty: runs in an older SQLite file are not moved by this, so copy them first with
+   `loki control copy --to postgres://USER@HOST/DB --db PATH`.
 3. Register the task: `aws ecs register-task-definition --cli-input-json file://deploy/ecs/control-plane-task.json`
 4. Create a service with the desired count you want; every task writes to the one database. Put it behind a private load
    balancer. The task maps `LOKI_CONTROL_TOKEN` from Secrets Manager (`loki/control-token`);

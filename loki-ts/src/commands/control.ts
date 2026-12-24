@@ -1112,7 +1112,7 @@ export function lokiEntryArgv(env: NodeJS.ProcessEnv): string[] | null {
 export function stableLokiArgv(env: NodeJS.ProcessEnv): string[] | null {
   const launcher = Bun.which("loki", { PATH: env.PATH ?? "" });
   try {
-    if (launcher && realpathSync(launcher) === realpathSync(join(REPO_ROOT, "bin/loki"))) return [launcher];
+    if (launcher && isAbsolute(launcher) && realpathSync(launcher) === realpathSync(join(REPO_ROOT, "bin/loki"))) return [launcher];
   } catch { /* a dangling link or no launcher in this install: the versioned path */ }
   return lokiEntryArgv(env);
 }

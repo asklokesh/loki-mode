@@ -341,7 +341,7 @@ a plain value (see the comments inside).
 {{- if and (gt (int .Values.controlplane.replicas) 1) (not (include "autonomi.controlDbSecret" .)) }}
 {{- fail (printf "controlplane.replicas above 1 needs controlplane.database.existingSecret: a SQLite file has one writer. Got controlplane.replicas=%d and no database Secret: each replica would open its own SQLite file with a single writer, so it would be a second Hub with its own data. Set controlplane.replicas=1, or create the Secret (kubectl create secret generic loki-hub-db --from-literal=LOKI_CONTROL_DB='postgres://user:password@host/database') and set controlplane.database.existingSecret=loki-hub-db." (int .Values.controlplane.replicas)) }}
 {{- end }}
-{{- if regexMatch "^postgres(ql)?://" (toString .Values.config.controlDb) }}
+{{- if regexMatch "(?i)^\\s*postgres(ql)?://" (toString .Values.config.controlDb) }}
 {{- fail "config.controlDb holds a database address as a plain value, which would put it in the rendered manifests and the Helm release record. Put it in a Secret under the key LOKI_CONTROL_DB and set controlplane.database.existingSecret to the Secret's name." }}
 {{- end }}
 {{- if kindIs "slice" .Values.controlplane.extraEnv }}

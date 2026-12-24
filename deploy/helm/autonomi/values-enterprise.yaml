@@ -180,7 +180,8 @@ security:
     ingressFrom:
       - podSelector: {}
     # The Control Plane calls nothing outside. Egress: port 53 to any destination
-    # (DNS), and pods in this namespace.
+    # (DNS), and pods in this namespace. With controlplane.database.existingSecret and a database outside this
+    # namespace, add a rule for its address and port, or no Hub becomes ready.
     egress:
       - ports:
           - port: 53

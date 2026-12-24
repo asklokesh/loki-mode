@@ -11,7 +11,7 @@
 //   U6 VerifySetup.tsx: drop tabIndex from the file box. U7 Repo.tsx: draw the issues card first. U3b VerifySetup.tsx: drop refresh=1. N1 Connect.tsx: drop one line of NETWORK_LINES; docs/verify-pr.md: change one line.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 const ROOT = process.argv[2]!, SHOTS = process.argv[3];
 const CP = join(ROOT, "packages/control-plane"), ui = join(CP, "ui/src");
 const { createElement } = await import(join(CP, "ui/node_modules/react/index.js"));
@@ -160,7 +160,7 @@ await leg("N1 Connections ends with Details, which opens with what the check sen
 const ctl = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
 const cred = await import(join(ROOT, "loki-ts/src/util/credential_env.ts"));
 const reg = await import(join(ROOT, "loki-ts/src/cli/registry.ts"));
-const { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } = await import("node:fs");
+const { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const home = (): string => mkdtempSync(join(tmpdir(), "loki-setup-"));
 const quiet = () => { const o: string[] = [], e: string[] = []; return { o, e, out: (t: string) => void o.push(t), err: (t: string) => void e.push(t) }; };
@@ -227,6 +227,12 @@ await leg("S3 service install writes the unit with PATH and HOME only and no tok
     ok(/<key>KeepAlive<\/key>\s*<true\/>/.test(plist) && /<key>RunAtLoad<\/key>\s*<true\/>/.test(plist) && !plist.includes("StartInterval") && plist.includes("<string>serve</string>") && plist.includes("dev.autonomi.loki.hub"), "plist shape");
     ok(unit.service.includes("Restart=always") && unit.service.includes("control serve") && unit.service.includes("WantedBy=default.target") && unit.timer === "", "systemd unit shape");
     ok(!ctl.launchdPlist(entry, e).includes("KeepAlive"), "the helper's plist changed");
+    // Plant: drop isAbsolute from stableLokiArgv. A login service has another working folder, so a relative PATH entry must not reach its unit.
+    const links = join(h, "links");
+    mkdirSync(links);
+    symlinkSync(join(ROOT, "bin/loki"), join(links, "loki"));
+    ok(ctl.stableLokiArgv({ ...e, PATH: links })?.join() === join(links, "loki"), "the launcher on PATH is not what the unit names");
+    ok(ctl.stableLokiArgv({ ...e, PATH: relative(process.cwd(), links) })?.length !== 1, "a relative PATH entry is written into the unit");
     const old = ctl.systemdUnits(["/opt/old/loki.js"], e), at = ctl.unattendedFiles(e, "linux") as string[], q0 = quiet();
     mkdirSync(dirname(at[0]!), { recursive: true });
     writeFileSync(at[0]!, old.service);
