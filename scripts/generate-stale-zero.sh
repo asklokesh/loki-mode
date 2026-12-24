@@ -6,11 +6,12 @@
 # Targets:
 #   loki-ts/data/skill-guide.md  block  generated:commands
 #   docs/coding-agents.md        block  generated:adapters (scripts/adapter_list.py, from providers/conformance/)
+#   README.md                    block  generated:install (scripts/adapter_list.py, when the markers are there)
 #   deploy/helm/*/Chart.yaml     appVersion
 #   wiki/*.md                    'still ships in X.Y.Z' version stamp
 #   docs/CLI-REFERENCE.md        whole file
 #   docs/CLI-INVENTORY.md       whole file (existing registry generator)
-# Block markers: <!-- generated:NAME --> ... <!-- /generated -->
+# Block markers: <!-- generated:NAME --> ... <!-- /generated --> (or <!-- /generated:NAME -->)
 #
 # Usage: scripts/generate-stale-zero.sh [--check|--outputs]
 #   --check:   exit 1 if anything would change
@@ -23,7 +24,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 CHECK=0
 # Single source for everything this script may write; --check and release.sh both read it.
-OUTPUT_PATHSPEC="loki-ts/data/skill-guide.md docs/coding-agents.md wiki helm deploy/helm docs/CLI-REFERENCE.md docs/CLI-INVENTORY.md"
+OUTPUT_PATHSPEC="loki-ts/data/skill-guide.md docs/coding-agents.md README.md wiki helm deploy/helm docs/CLI-REFERENCE.md docs/CLI-INVENTORY.md"
 if [ "${1:-}" = "--outputs" ]; then
     printf '%s\n' $OUTPUT_PATHSPEC
     exit 0
@@ -47,7 +48,7 @@ import re, sys
 path, name, content_path = sys.argv[1:4]
 text = open(path, encoding="utf-8").read()
 body = open(content_path, encoding="utf-8").read().rstrip("\n")
-pat = re.compile(r"(<!-- generated:%s -->\n).*?(\n<!-- /generated -->)" % re.escape(name), re.S)
+pat = re.compile(r"(<!-- generated:%s -->\n).*?(\n<!-- /generated(?::%s)? -->)" % (re.escape(name), re.escape(name)), re.S)
 if not pat.search(text):
     sys.exit("missing markers generated:%s in %s" % (name, path))
 new = pat.sub(lambda m: m.group(1) + body + m.group(2), text, count=1)
@@ -63,6 +64,13 @@ replace_block loki-ts/data/skill-guide.md commands "$WORK/inline.md"
 
 python3 scripts/adapter_list.py readme >"$WORK/adapters.md"
 replace_block docs/coding-agents.md adapters "$WORK/adapters.md"
+
+if grep -qF '<!-- generated:install -->' README.md; then
+    python3 scripts/adapter_list.py install >"$WORK/install.md"
+    replace_block README.md install "$WORK/install.md"
+else
+    echo "generate-stale-zero: README.md has no generated:install block; left as it is" >&2
+fi
 
 for chart in deploy/helm/*/Chart.yaml; do
     [ -f "$chart" ] || continue
