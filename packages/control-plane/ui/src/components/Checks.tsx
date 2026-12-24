@@ -4,16 +4,18 @@
 // ChecksView is pure in its props, so tests/min/fixtures/control-checks.ts draws every state from fixed data; Checks loads, and owns the keys.
 // The address holds the state: #checks?repo=owner/name&show=tested&pr=owner/name#12.
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { getWork, HttpError } from "../api";
+import { getJourneys, getWork, HttpError, type JourneysState } from "../api";
 import { ago, plainScope } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
-import { Button, SidePanel, TextField, CopyButton, Tip } from "./Controls";
+import { Button, SidePanel, TextField, CopyButton, FoldLine, Tip, type AboutLineProps } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
-import { filtersOf, repoTabs } from "./Repos";
+import { filtersOf } from "./Repos";
+import { CouldNotRead } from "./Holes";
+import { Journeys } from "./Journeys";
 import { Empty, ErrorNote, FactList, Loading, Note, NotAllowed, Time } from "./Status";
 import { DataTable, FilterBar, type Column } from "./Table";
-import { ownerName } from "./VerifySetup";
+import { ownerName, VerifySetup } from "./VerifySetup";
 
 // ---- the route's answer ----
 export interface VerifyCheck { kind: string | null; conclusion: string | null; title: string; summary: string; url: string | null; completed_at: string | null }
@@ -300,7 +302,6 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
 
   return (
     <>
-      {embedded ? null : repoTabs("checks")}
       {notHere || (known !== null && asked.length === 0) ? null : (
         <FilterBar lead={<span className="lk-f3 lk-sm">{readAt ? `Read from GitHub ` : "Reading GitHub"}{readAt ? <Time at={readAt} now={now} /> : null}</span>} filters={filters}
           right={<Button icon="running" busy={busy} onClick={onRefresh}>Refresh</Button>} />
@@ -352,7 +353,29 @@ function read(repo: string, force: boolean): void {
 const ADDED = "loki-control-checks-repos";
 const savedRepos = (): string[] => { try { const v = JSON.parse(localStorage.getItem(ADDED) ?? "[]") as unknown; return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && OWNER_NAME.test(x)) : []; } catch { return []; } };
 
-/** repo: one repository (its page draws this under its Checks tab); without it, every repository this Hub knows. */
+/** Closed, it asks this machine alone: GitHub is read only by the open part. */
+export function ChecksLine(p: AboutLineProps) {
+  const all = useSyncExternalStore(onReads, () => reads);
+  const [j, setJ] = useState<JourneysState | null>(null), [broken, setBroken] = useState(false), [again, setAgain] = useState(0);
+  useEffect(() => {
+    if (p.folder) return;
+    let live = true;
+    setBroken(false);
+    getJourneys(p.repo).then((x) => { if (live) setJ(x); }, () => { if (live) setBroken(true); });
+    return () => { live = false; };
+  }, [p.repo, p.folder, p.open, again]);
+  const look = checkRows(all, [p.repo]).filter((r) => STATES[r.state].show === "needs").length;
+  const guarded = !j ? null : j.confirmed ? `${j.confirmed} journey${j.confirmed === 1 ? "" : "s"} guarded` : "no journey confirmed, a person merges every change";
+  const state = p.folder || !guarded ? null : look ? `${look} pull request${look === 1 ? " needs" : "s need"} a look, ${guarded}` : guarded;
+  const quiet = p.folder ? "This folder has no code host, so there are no pull requests to check." : !j && broken ? <CouldNotRead onRetry={() => setAgain((n) => n + 1)} /> : null;
+  return (
+    <FoldLine label="Safety checks" state={state} quiet={quiet} open={p.open} onToggle={p.onToggle}>
+      {p.open && !p.folder ? <><VerifySetup key={`setup:${p.repo}`} repo={p.repo} /><Journeys key={p.repo} repo={p.repo} /><Checks tick={0} repo={p.repo} /></> : null}
+    </FoldLine>
+  );
+}
+
+/** repo: one repository (its About line draws this); without it, every repository this Hub knows. */
 export function Checks({ tick, repo }: { tick: number; repo?: string }) {
   const at = repo ? `${href.repo(repo)}/checks` : href.hub("checks"), route = useRoute();
   const query = repo ? { ...(route.query ?? {}), repo } : route.query ?? {}, all = useSyncExternalStore(onReads, () => reads);

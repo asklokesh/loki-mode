@@ -4,9 +4,11 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { getMoves, HttpError, type MoveOf, type MoveSlice } from "../api";
 import { day, safeHttpsHref } from "../lib/model";
+import { getAssessment } from "../lib/assess";
+import { Assessment } from "./Assessment";
 import { Button, Tip } from "./Controls";
+import { EdgeMoves } from "./EdgeMoves";
 import { Icon, type IconId, type Tone } from "./Icon";
-import { repoTabs } from "./Repos";
 import { Empty, ErrorNote, Loading, Note } from "./Status";
 import { DataTable, type Column } from "./Table";
 
@@ -70,10 +72,37 @@ export function MovesView({ moves, unread, err, onRetry, quiet = false, folder }
     </>
   );
   if (quiet) return <section aria-label="Moves"><h2>Moves</h2>{body}</section>;
-  return <>{folder ? null : repoTabs("moves")}<div className="lk-scroll"><div className="lk-pad">{body}</div></div></>;
+  return <div className="lk-scroll"><div className="lk-pad">{body}</div></div>;
 }
 
-/** repo: one repository (its page draws this under its Moves tab). A move is kept by the name of its folder, so the ones of a folder with the repository's name are shown. */
+/** A move is kept by the name of its folder. */
+const inFolder = (folder: string | undefined, x: { repo: string }): boolean => !folder || x.repo.toLowerCase() === folder.toLowerCase();
+
+/** Whether this repository has a move or an assessment to show: null while reading. */
+export function useHasMove(repo: string): boolean | null {
+  const [has, setHas] = useState<{ repo: string; v: boolean } | null>(null);
+  useEffect(() => {
+    let live = true;
+    const folder = repo.split("/").pop();
+    const put = (v: boolean): void => { if (live) setHas({ repo, v }); };
+    Promise.allSettled([getMoves(), getAssessment(repo)]).then(([m, a]) => put((m.status === "fulfilled" && [...m.value.moves, ...m.value.unread].some((x) => inFolder(folder, x))) || (a.status === "fulfilled" && a.value.assessment !== null)));
+    return () => { live = false; };
+  }, [repo]);
+  return has?.repo === repo ? has.v : null;
+}
+
+/** The Move tab of one repository: the assessment is step 1, then the moves. */
+export function MoveTab({ repo }: { repo: string; folder: boolean }) {
+  return (
+    <div className="lk-scroll" tabIndex={0} aria-label="Moving this repository"><div className="lk-pad">
+      <Assessment key={repo} repo={repo} />
+      <EdgeMoves key={`edge:${repo}`} repo={repo} />
+      <Moves quiet repo={repo} />
+    </div></div>
+  );
+}
+
+/** repo: one repository. A move is kept by the name of its folder, so the ones of a folder with the repository's name are shown. */
 export function Moves({ quiet = false, repo }: { quiet?: boolean; repo?: string } = {}) {
   const [got, setGot] = useState<{ moves: MoveOf[]; unread: { repo: string; id: string }[] } | null>(null);
   const [err, setErr] = useState<MovesViewProps["err"]>(null);
@@ -85,6 +114,6 @@ export function Moves({ quiet = false, repo }: { quiet?: boolean; repo?: string 
     return () => { live = false; };
   }, [again]);
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
-  const folder = repo?.split("/").pop(), mine = (x: { repo: string }): boolean => !folder || x.repo.toLowerCase() === folder.toLowerCase();
+  const folder = repo?.split("/").pop(), mine = (x: { repo: string }): boolean => inFolder(folder, x);
   return <MovesView moves={got?.moves.filter(mine) ?? null} unread={got?.unread.filter(mine) ?? []} err={err} onRetry={retry} quiet={quiet} folder={folder} />;
 }

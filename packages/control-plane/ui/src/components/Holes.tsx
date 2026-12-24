@@ -5,9 +5,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { get, sendJson } from "../api";
 import { day } from "../lib/model";
-import { Field, Button, Dialog, PageHead, Segmented, Select, Switch, TextArea, TextField } from "./Controls";
+import { Field, Button, Dialog, FoldLine, type AboutLineProps, PageHead, Segmented, Select, Switch, TextArea, TextField } from "./Controls";
 import { Icon, type IconId, type Tone } from "./Icon";
-import { repoTabs } from "./Repos";
 import { FindingsImported } from "./FindingsImported";
 import { DataTable, type Column } from "./Table";
 import { Count, Empty, ErrorNote, FactList, Loading, Note, Tag, Time } from "./Status";
@@ -123,6 +122,25 @@ function RuleForm({ rule, onSaved }: { rule: HoleRule; onSaved: (r: HoleRule) =>
   );
 }
 
+/** The quiet line of a part that cannot be read, with what to press. */
+export const CouldNotRead = ({ onRetry }: { onRetry: () => void }) => <>Could not be read. Try again. <Button small className="lk-tap" onClick={onRetry}>Try again</Button></>;
+const wasRead = (a: HolesAnswer): boolean => (a.holes ?? []).length > 0 || a.repos.some((r) => !!r.scanned_at);
+
+export function HolesLine(p: AboutLineProps) {
+  const [a, setA] = useState<HolesAnswer | null>(null), [broken, setBroken] = useState(false), [again, setAgain] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setBroken(false);
+    get<HolesAnswer>(`/v1/holes?repo=${encodeURIComponent(p.repo)}`).then((x) => { if (live) setA(x); }, () => { if (live) setBroken(true); });
+    return () => { live = false; };
+  }, [p.repo, p.open, again]);
+  return (
+    <FoldLine label="Known holes" state={a ? (wasRead(a) ? lede(a.counts) : "not scanned yet") : null} quiet={!a && broken ? <CouldNotRead onRetry={() => setAgain((n) => n + 1)} /> : null} open={p.open} onToggle={p.onToggle}>
+      {p.open ? <Holes key={p.repo} repo={p.repo} /> : null}
+    </FoldLine>
+  );
+}
+
 export function Holes({ repo }: { repo?: string }) {
   const [a, setA] = useState<HolesAnswer | null>(null), [groups, setGroups] = useState<HoleGroup[]>([]), [rule, setRule] = useState<HoleRule | null>(null);
   const [err, setErr] = useState<string | null>(null), [f, setF] = useState<string>("open"), [busy, setBusy] = useState<string | null>(null), [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
@@ -163,11 +181,9 @@ export function Holes({ repo }: { repo?: string }) {
     { key: "eff", label: "What it does", cell: (g) => g.say ?? stepSay(g) },
     { key: "go", label: "Fix", w: 90, cell: (g) => !(g.actions ?? []).length ? null : <Button small kind="main" className="lk-tap" busy={busy === g.key} onClick={() => fix([g.key], g.key)}>Fix</Button> },
   ];
-  const read = all.length > 0 || a.repos.some((r) => !!r.scanned_at); // with no scan yet, "no known hole" would be a claim nobody checked
+  const read = wasRead(a); // with no scan yet, "no known hole" would be a claim nobody checked
   return (
-    <>
-    {repo ? null : repoTabs("holes")}
-    <section className="lk-scroll" aria-label="Known holes"><div className="lk-pad">
+    <section className={repo ? undefined : "lk-scroll"} aria-label="Known holes"><div className="lk-pad">
       {repo ? <div className="lk-head"><div className="lk-grow"><p className="lk-facts">{read ? lede(a.counts) : NOT_READ}</p></div><div className="lk-acts">
         {a.can?.scan === false ? null : <Button busy={busy === "scan"} onClick={scan}>Scan now</Button>}
         {repo ? null : <Button kind="main" disabled={!safe.length} reason="No safe step is waiting" busy={busy === "all"} onClick={() => fix(safe.map((g) => g.key), "all")}>Fix all safe ones</Button>}
@@ -199,6 +215,5 @@ export function Holes({ repo }: { repo?: string }) {
       {one ? <Opened row={one} busy={busy === one.fix_group} onClose={() => setOpen(null)} onDecide={(x) => { setOpen(null); setDeciding({ row: one, kind: x }); }} onFix={() => { setOpen(null); if (one.fix_group) fix([one.fix_group], one.fix_group); }} /> : null}
       {deciding ? <Decide row={deciding.row} kind={deciding.kind} onClose={() => setDeciding(null)} onDone={load} /> : null}
     </div></section>
-    </>
   );
 }
