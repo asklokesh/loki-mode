@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Syntax gate: bash -n on every shipped shell script, ast parse on every shipped
-# Python module, node --check on the JS entrypoints, bash -n on the completions.
+# Python module, node --check on the JS entrypoints.
 # Python is parsed with ast (not py_compile) so no __pycache__ is written into the tree.
 #
 # Planted defect used to prove this test can fail: append the line `if then fi`
@@ -20,7 +20,7 @@ sh_list="$T/sh.list"
 {
     ls autonomy/*.sh autonomy/loki autonomy/lib/*.sh providers/*.sh bin/loki scripts/*.sh \
         tests/*.sh tests/min/*.sh claude/hooks/*.sh .github/actions/*/check.sh \
-        plugins/loki-mode/scripts/*.sh completions/loki.bash .githooks/pre-push .githooks/pre-commit 2>/dev/null
+        plugins/loki-mode/scripts/*.sh .githooks/pre-push .githooks/pre-commit 2>/dev/null
 } | sort -u > "$sh_list"
 
 n=0; badlist=""
@@ -56,7 +56,7 @@ fi
 
 py_list="$T/py.list"
 ls dashboard/*.py mcp/*.py autonomy/*.py autonomy/lib/*.py tools/*.py \
-    api/*.py events/*.py magic/*.py magic/*/*.py swarm/*.py agents/*.py state/*.py 2>/dev/null | sort -u > "$py_list"
+    api/*.py events/*.py magic/*.py magic/*/*.py swarm/*.py agents/*.py 2>/dev/null | sort -u > "$py_list"
 py_out="$(python3 -I - "$py_list" <<'PY' 2>&1
 import ast, sys
 bad = []
@@ -96,6 +96,10 @@ PY2
 )"
 sp_bad="$(sed -n 's/^BAD=//p' <<< "$sp_out")"
 [ -z "$sp_bad" ] && ok "no printf, echo or cat piped into grep -q or head under pipefail (tests/min, scripts)" || bad "writer piped into an early-exit reader under pipefail (SIGPIPE on Linux): $sp_bad"
+
+# Completions are generated from the command list; no hand copy or state store comes back.
+left="$(git ls-files completions state; grep -nE '(completions|state)/|templates completions' package.json docker/Dockerfile docker/Dockerfile.sandbox .github/workflows/release.yml)"
+[ -z "$left" ] && ok "completions/ and state/ are gone and no package, image or release list names them" || bad "completions/ or state/ is back: $left"
 
 for j in bin/loki-mode.js bin/loki-postinstall.js; do
     check "node --check $j" node --check "$j"

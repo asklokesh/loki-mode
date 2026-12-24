@@ -144,7 +144,6 @@ COPY --chown=loki:loki dashboard/ ./dashboard/
 COPY --chown=loki:loki magic/ ./magic/
 COPY --chown=loki:loki templates/ ./templates/
 COPY --chown=loki:loki integrations/ ./integrations/
-COPY --chown=loki:loki completions/ ./completions/
 
 # Bun runtime artifacts: shim + pre-built TypeScript bundle + rolling data.
 # loki-ts/dist/loki.js is built by `bun run build` (see loki-ts/scripts/build.ts)

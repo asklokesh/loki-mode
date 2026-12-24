@@ -474,6 +474,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runAnswerCli(rest);
     }
 
+    case "completions":
     case "completion": {
       // Hidden plumbing (not in HELP): generated completions; installs run automatically.
       const { runCompletion } = await import("./commands/completion.ts");
