@@ -455,17 +455,26 @@ export function runFolderOf(db: Db, source: string, run: string): string | null 
     return shipSourceId(folder) === source ? folder : null;
   } catch { return null; }
 }
+/** The folders this computer has of a run, the one it ran in first, then the copy its repository's record keeps; each with the repository it belongs to
+ *  (owner/name in lower case, null when it has no known remote). A folder that is a link is left out. */
+export function runDirsOf(db: Db, source: string, run: string): { dir: string; repo: string | null }[] {
+  if (!RUN_ID.test(source) || !RUN_ID.test(run) || source.includes("..") || run.includes("..")) return [];
+  const folder = runFolderOf(db, source, run), out: { dir: string; repo: string | null }[] = [];
+  for (const find of [() => folder && { at: join(folder, ".loki", "runs", run), repo: originSlug(folder) }, () => { const at = keptRun(source, run); return at && { at, repo: resolve(at, "../..").split(sep).slice(-2).join("/") }; }]) {
+    try {
+      const hit = find();
+      if (!hit) continue;
+      const dir = realpathSync(hit.at);
+      if (dir === join(realpathSync(join(hit.at, "..")), run)) out.push({ dir, repo: hit.repo?.toLowerCase() ?? null });
+    } catch { /* not here: the next place */ }
+  }
+  return out;
+}
 /** One file of a run, wherever this computer still has it: the folder the run ran in (runFolderOf), else the copy its repository's record keeps once that folder
  *  is gone. `name` is a fixed name, or one the caller checked against a list. The real path must stay in the run's folder. Null when neither has it. */
 export function runFileOf(db: Db, source: string, run: string, name: string): string | null {
-  if (!RUN_ID.test(source) || !RUN_ID.test(run) || source.includes("..") || run.includes("..")) return null;
-  const folder = runFolderOf(db, source, run);
-  for (const find of [() => folder && join(folder, ".loki", "runs", run), () => keptRun(source, run)]) {
+  for (const { dir } of runDirsOf(db, source, run)) {
     try {
-      const at = find();
-      if (!at) continue;
-      const dir = realpathSync(at);
-      if (dir !== join(realpathSync(join(at, "..")), run)) continue;
       const file = realpathSync(join(dir, name));
       if (file.startsWith(dir + sep) && statSync(file).isFile()) return file;
     } catch { /* not here: the next place */ }

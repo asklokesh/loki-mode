@@ -53,10 +53,11 @@ function newestRun(runs: string): string | null {
 const jsonOf = (p: string): Record<string, unknown> | null => { try { const v: unknown = JSON.parse(readFileSync(p, "utf8")); return v && typeof v === "object" ? v as Record<string, unknown> : null; } catch { return null; } };
 
 const START_LIMIT_MS = 300_000; // a clean checkout installs its packages first
-export interface FreshApp { url: string | null; command: string; result: string; database: string; dir: string; stop: () => void }
+export interface FreshApp { url: string | null; command: string; result: string; database: string; dir: string; pid?: number | null; stop: () => void }
 /** The app started from a clean checkout of `head` (tracked files only: none of the working copy's data files, environment files or database) with its documented command.
- *  given: settings of this start only (a port, a database made for it). */
-export async function startFresh(repoDir: string, head: string, runDir: string, lokiRoot: string, given: Record<string, string> = {}): Promise<FreshApp> {
+ *  given: settings of this start only (a port, a database made for it). o.refuse reads the checkout before the app starts and its sentence ends the start;
+ *  o.limitMs null waits as long as the start command is alive, or until o.signal ends the wait. */
+export async function startFresh(repoDir: string, head: string, runDir: string, lokiRoot: string, given: Record<string, string> = {}, o: { limitMs?: number | null; refuse?: (dir: string) => string | null; signal?: AbortSignal } = {}): Promise<FreshApp> {
   const dir = join(runDir, APP_PROOF_DIR, "checkout"), ownProject = `loki-proof-${randomBytes(6).toString("hex")}`; // the containers and volumes of a compose app are this start's own
   rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true }); // what an earlier start left there (a database, an install) is not a clean checkout
   const x = spawnSync("sh", ["-c", 'git -C "$0" archive "$1" | tar -x -C "$2"', repoDir, head, dir], { encoding: "utf8", timeout: 120_000 });
@@ -64,12 +65,21 @@ export async function startFresh(repoDir: string, head: string, runDir: string, 
   const pointed = x.status === 0 ? databaseHostsOf(dir) : [];
   const database = pointed.length ? `not known to be fresh: ${pointed[0]!.file} points the app at the database on ${pointed[0]!.host}` : tracked.length ? `not fresh: the repository tracks database file${tracked.length === 1 ? "" : "s"} ${tracked.slice(0, 3).join(", ")}` : "fresh: only tracked files were checked out, with no data file, environment file or database from the working copy";
   if (x.status !== 0) return { url: null, command: "", result: `the clean checkout of ${head.slice(0, 12)} failed: ${String(x.stderr).trim().slice(0, 200)}`, database, dir, stop: () => undefined };
-  const probe = await appProbe(dir, lokiRoot, { skipStop: true, ownProject, timeoutMs: START_LIMIT_MS, env: given });
+  const refused = o.refuse?.(dir);
+  if (refused) return { url: null, command: "", result: refused, database, dir, stop: () => undefined };
+  const limitMs = o.limitMs === null ? 2_147_483_647 : o.limitMs ?? START_LIMIT_MS; // the largest wait a timer takes
+  const probe = await appProbe(dir, lokiRoot, { skipStop: true, ownProject, timeoutMs: limitMs, env: given });
   const det = jsonOf(join(dir, ".loki", "app-runner", "detection.json")), command = typeof det?.["command"] === "string" ? det["command"] : "";
   const boot = probe.checks.find((c) => c.name === "app boot"), http = probe.checks.find((c) => c.name === "http probe");
-  const ok = boot?.result === "pass" && http?.result === "pass" && !!probe.url;
+  let ok = boot?.result === "pass" && http?.result === "pass" && !!probe.url;
+  // The runner's own health check gives up after a while; with no limit, the wait goes on while the command lives.
+  while (o.limitMs === null && !ok && boot?.result === "pass" && probe.url && probe.pid && !o.signal?.aborted) {
+    try { process.kill(probe.pid, 0); } catch { break; }
+    ok = await fetch(probe.url).then(() => true, () => false);
+    if (!ok) await new Promise((r) => setTimeout(r, 250));
+  }
   const result = ok ? `started, answers at ${probe.url}` : `did not start: ${boot?.reason ?? "no result"}${http && http.result !== "pass" ? `; ${http.reason ?? ""}` : ""}`.slice(0, 300);
-  return { url: ok ? probe.url : null, command, result, database, dir, stop: () => stopApp(dir, { ownProject }) };
+  return { url: ok ? probe.url : null, command, result, database, dir, pid: probe.pid, stop: () => stopApp(dir, { ownProject }) };
 }
 
 /** The findings with this name in the first reading that has one: more than one when the same file was read in two folders and differs. A new reading comes first when

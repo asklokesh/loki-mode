@@ -1351,6 +1351,11 @@ export const previews = sqliteTable("previews", {
   state: text("state").notNull(),
   by: text("by").notNull(),
   at: text("at").notNull(),
+  why: text("why"),
+  data: text("data"),
+  commitSha: text("commit_sha"),
+  pid: integer("pid"),
+  endedAt: text("ended_at"),
 }, (t) => [index("previews_work").on(t.orgId, t.work)]);
 export const previewPoints = sqliteTable("preview_points", {
   id: text("id").primaryKey(),

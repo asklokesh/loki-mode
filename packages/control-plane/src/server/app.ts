@@ -22,7 +22,7 @@ import { within } from "../db/company.ts";
 import { streamTick } from "./audit_stream.ts";
 import { readReceiptsAgain, syncWork } from "./work_index.ts";
 import { backfill } from "../shipper/backfill.ts";
-import { applyRetention, removeRun } from "../db/prune.ts";
+import { applyRetention, dropSeen, removeRun } from "../db/prune.ts";
 import { START_WATCH_MS, type runCheck, type spawnStart } from "./spawn.ts";
 import { goOnCut, reconcileDeadRuns } from "./reconcile.ts";
 import { followLocal } from "./follow.ts";
@@ -30,6 +30,7 @@ import { accuracyState, accuracyTick, defaultGh, runFolderOf, syncLocalRepos, ty
 import { estateTick } from "./routes/estate.ts";
 import { holesTick } from "./routes/holes.ts";
 import { settleHere } from "./routes/start.ts";
+import { seenHome } from "./routes/artifacts.ts";
 import { registerRoutes, type ServiceCtl } from "./routes/index.ts";
 import { numbersTick } from "./routes/numbers.ts";
 import { awayDoor, awayKeeps, awaySecure, cameAway, farHosts, type DoorSeams } from "./routes/door.ts";
@@ -60,10 +61,11 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const accTick = (): Promise<AccuracyPass | null> => (accState ? accuracyTick(db, opts.ghImpl ?? defaultGh, accState) : Promise.resolve(null));
   // #992: retention is applied at the start and once an hour; a failure is one line and the next hour tries again
   let keptAt = 0;
+  const requestsDir = opts.requestsDir !== undefined ? opts.requestsDir : opts.dbPath === ":memory:" || isPgUrl(opts.dbPath) ? null : join(dirname(resolve(opts.dbPath)), "requests");
   const keep = (): void => {
     if (!opts.tenancy || Date.now() - keptAt < 3_600_000) return;
     keptAt = Date.now();
-    try { for (const p of applyRetention(sqlite)) process.stdout.write(`loki-control: retention removed ${Object.entries(p.removed).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(", ")} of ${p.org} from before ${p.before}\n`); } catch (err) { background("applying retention", err); }
+    try { for (const p of applyRetention(sqlite, new Date(), seenHome(requestsDir))) process.stdout.write(`loki-control: retention removed ${Object.entries(p.removed).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(", ")} of ${p.org} from before ${p.before}\n`); } catch (err) { background("applying retention", err); }
   };
   if (!far) keep();
   let following = false; // one pass at a time: a slow forge never holds the timer
@@ -301,6 +303,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     const source = c.req.param("source"), run = c.req.param("run");
     const org = db.select({ o: runs.orgId }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.o;
     const r = removeRun(sqlite, source, run, actorLabel());
+    if (r) dropSeen(seenHome(requestsDir), [{ source_id: source, run_id: run }]);
     audit(db, { kind: "run.remove", target: `${source}/${run}`.slice(0, 300), result: r ? "ok" : "not_found", org });
     if (!r) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const left = (sqlite.query("select count(*) n from runs").get() as { n: number }).n;
@@ -310,7 +313,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   if (!far) syncLocalRepos(db, repoDir);
   receipts();
   // on the app other machines reach nobody is at this computer: a carrier or a proxy that runs here connects from 127.0.0.1 too
-  registerRoutes({ app, act, db, repoDir, token: opts.token, loopback: !!opts.loopbackOnly && !far, far, secure, owner: opts.owner ?? "owner", shareFile: opts.shareFile ?? null, shareState: opts.shareState, publicUrl: opts.far?.public_url ?? opts.publicUrl ?? null, door: opts.door, tenancy: !!opts.tenancy, queue: !!opts.queue, sqlite, peerIsLoopback: far ? () => false : peerIsLoopback, local: far ? () => false : local, startBin: opts.startBin, spawnImpl: opts.spawnImpl, checkImpl: opts.checkImpl, ghImpl: opts.ghImpl, answerDir, requestsDir: opts.requestsDir !== undefined ? opts.requestsDir : dbFile ? join(dirname(dbFile), "requests") : null, startWatchMs: opts.startWatchMs ?? (opts.spawnImpl ? 0 : START_WATCH_MS), service: opts.service, versions: () => ({ version: startVersion, installed_version: readInstalled(), latest_version: opts.latestVersion?.() ?? null }) });
+  registerRoutes({ app, act, db, repoDir, token: opts.token, loopback: !!opts.loopbackOnly && !far, far, secure, owner: opts.owner ?? "owner", shareFile: opts.shareFile ?? null, shareState: opts.shareState, publicUrl: opts.far?.public_url ?? opts.publicUrl ?? null, door: opts.door, tenancy: !!opts.tenancy, queue: !!opts.queue, sqlite, peerIsLoopback: far ? () => false : peerIsLoopback, local: far ? () => false : local, startBin: opts.startBin, spawnImpl: opts.spawnImpl, checkImpl: opts.checkImpl, ghImpl: opts.ghImpl, answerDir, requestsDir, startWatchMs: opts.startWatchMs ?? (opts.spawnImpl ? 0 : START_WATCH_MS), service: opts.service, versions: () => ({ version: startVersion, installed_version: readInstalled(), latest_version: opts.latestVersion?.() ?? null }) });
   // :id is `source:run` (run ids never contain a colon), or a run id alone: the newest run of that id the caller may see
   app.get("/v1/runs/:id", (c) => {
     const id = c.req.param("id"), i = id.indexOf(":"), actor = currentActor();

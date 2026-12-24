@@ -748,7 +748,7 @@ has "V7 S3: a VERIFIED receipt carries verified_by with a proof and no observe k
 mkdir -p "$T/r2"
 R2OUT="$(cd "$ROOT/loki-ts" && R2D="$T/r2" bun -e '
 import { visualVideoEnabled, e2eSpecSource, e2eConfigSource, videoRels, e2eSkipNote, e2eRels, receiptScreensProblem, evidenceSection, sha256File } from "./src/features/visual_evidence.ts";
-import { beforeAfterSection } from "./src/integrations/before_after.ts";
+import { beforeAfterSection, pairAnswers, plainWhy, seenRecord } from "./src/integrations/before_after.ts";
 import { mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 const D = String(process.env.R2D);
@@ -782,6 +782,12 @@ const got7b = beforeAfterSection(bb);
 const e8 = (v: boolean, sv: string[], of: string[]) => { const r = e2eRels(v, sv, of); return r.rels.join(",") + ">" + String(r.skipped); }, outs = ["e/e2e/out/t/video.webm", "e/e2e/out/t/trace.zip"];
 console.log("R2-8", [e8(true, ["e/a.webm"], outs), e8(true, [], outs), e8(false, [], outs), e8(true, [], ["x.zip"]), e8(true, [], [])].join(" | "));
 console.log("R2-7", got7a === want7a ? "with-video" : "got " + JSON.stringify(got7a), got7b === want7b ? "unchanged" : "got " + JSON.stringify(got7b));
+const whys = ["LOKI_VISUAL_EVIDENCE is 0", "no changed UI route identified", "base tree: no dev, preview or start script", "changed tree: playwright not resolvable in the repo", "base tree: dev server did not answer within 30s", "base worktree failed: x", "capture failed: y"].map(plainWhy);
+console.log("SEEN-1", new Set(whys).size, whys.some((w) => w.includes("CAPTURED")) ? "captured" : "plain", whys[6]);
+const none = seenRecord({ run_id: "r", base_sha: "b", head_sha: "h", made_at: "t" }, { before: [], after: [], reason: "no changed UI route identified", routes: [] });
+console.log("SEEN-2", none.pictures.length, none.answers.length, none.why === whys[1] ? "why" : "nowhy");
+const pair = pairAnswers([], [{ method: "GET", path: "/a", status: 200, body: "ok" }]);
+console.log("SEEN-3", JSON.stringify(pair));
 ' 2>&1)"
 has "R2-1 LOKI_VISUAL_VIDEO: on when unset, empty or 1; 0 turns it off" "$R2OUT" "R2-1 true,false,true,true"
 has "R2-2 the e2e spec is one test per page from a JSON-encoded [route, video path] list, saves each page video, and parses" "$R2OUT" "R2-2 pairs,encoded,per-route,saves,parses"
@@ -790,6 +796,9 @@ has "R2-4 each page video sits beside its screenshot under the screen name; the 
 has "R2-5 verify rechecks a video hash: untouched passes, a changed byte or a symlinked video is named" "$R2OUT" "R2-5 null | evidence video was altered: evidence/ab/index.webm | evidence video path is a symlink: evidence/ab/index.webm"
 has "R2-6 the PR Evidence section lists each page video under its screenshot; a trace stays top-level" "$R2OUT" "R2-6 nested"
 has "R2-8 receipt files: saved page videos win, the runner's own out/ video is the fallback, video off keeps only traces, a missing video is named" "$R2OUT" "R2-8 e/a.webm,e/e2e/out/t/trace.zip>null | e/e2e/out/t/video.webm,e/e2e/out/t/trace.zip>null | e/e2e/out/t/trace.zip>null | x.zip>playwright e2e video skipped: no video was produced | >playwright e2e video and trace skipped: no video or trace was produced"
+has "SEEN-1 each cause of no picture reads as its own plain sentence" "$R2OUT" "SEEN-1 7 plain No picture: capture failed: y"
+has "SEEN-2 a record with no picture and no answer has two empty lists and says why" "$R2OUT" "SEEN-2 0 0 why"
+has "SEEN-3 an answer with one side missing keeps before null" "$R2OUT" 'SEEN-3 [{"method":"GET","path":"/a","before":null,"after":{"status":200,"body":"ok"}}]'
 has "R2-7 Before / After cells carry each side video; with no video the table bytes are unchanged" "$R2OUT" "R2-7 with-video unchanged"
 
 # ---- C1: attestation bundle (LOKI_ATTEST=1 at seal, loki proof bundle --attest after the fact) ----

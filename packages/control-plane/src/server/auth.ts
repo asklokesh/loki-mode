@@ -176,6 +176,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // this machine, or every organisation at once: owner only until a route is filtered by organisation. The per-run routes here find the run's
   // checkout on this machine by its source id, which an ingesting client chooses, so they stay with the owner.
   ["GET", "/v1/runs/:source/:run/artifact/*", "machine"],
+  // what there is to see of a run (routes/artifacts.ts): read by who sees the run, sent by the runner that ran it
+  ["GET", "/v1/runs/:source/:run/seen", "runs:read"], ["GET", "/v1/runs/:source/:run/seen/*", "runs:read"], ["PUT", "/v1/runs/:source/:run/seen", "runs:ingest"], ["PUT", "/v1/runs/:source/:run/seen/*", "runs:ingest"],
   ["GET", "/v1/runs/:source/:run/previews", "machine"],
   ["GET", "/v1/runs/:source/:run/app-proof", "machine"], // #925: read from the run's folder; making the page puts it before people with no sign-in
   ["POST", "/v1/runs/:source/:run/app-proof/page", "machine"],
@@ -459,9 +461,9 @@ export function runInOrg(db: Db, source: string, run: string, who: ScopedActor, 
 
 /** The routes that look only at what a person held to teams or repositories may see (each filters by viewOf or runInOrg). Any other route spans the
  *  organisation, so it refuses them: a route that is not here is closed to them until someone makes it filter. */
-const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check|levels|stages))?$/, /^\/v1\/expected$/, /^\/v1\/needs(\/(seen|accept-group))?$/, /^\/v1\/wide(\/.*)?$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/me$/, /^\/v1\/views(\/[^/]+)?$/, /^\/v1\/sessions(\/[^/]+)?$/, /^\/v1\/push(\/(test|subs(\/[^/]+)?))?$/, /^\/v1\/open\/asks(\/[^/]+)?$/, /^\/v1\/org\/endpoints$/, /^\/v1\/holes(\/(groups|report|scans|scan|fix|[^/]+\/decide))?$/];
+const HELD_ROUTES = [/^\/v1\/runs(\/.*)?$/, /^\/v1\/preview(\/points)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check|levels|stages))?$/, /^\/v1\/expected$/, /^\/v1\/needs(\/(seen|accept-group))?$/, /^\/v1\/wide(\/.*)?$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/me$/, /^\/v1\/views(\/[^/]+)?$/, /^\/v1\/sessions(\/[^/]+)?$/, /^\/v1\/push(\/(test|subs(\/[^/]+)?))?$/, /^\/v1\/open\/asks(\/[^/]+)?$/, /^\/v1\/org\/endpoints$/, /^\/v1\/holes(\/(groups|report|scans|scan|fix|[^/]+\/decide))?$/];
 // Read only for a held person: these answers name repositories and are filtered to theirs; the writes on the same paths stay with the whole organisation.
-const HELD_READS = [/^\/v1\/(envs(\/of)?|footprints|backlog|preview|estate|numbers|edge)$/];
+const HELD_READS = [/^\/v1\/(envs(\/of)?|footprints|backlog|estate|numbers|edge)$/];
 
 /** True when the store holds any API token. A store whose tenancy tables cannot be read holds none. */
 export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };
@@ -524,7 +526,9 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
       const no = scopeRefusal(c, actor, !!o.remote); if (no) return no;
       const r = o.tenancy ? runOfPath(c.req.path) : null;
       if (o.tenancy && !r && isAgentActor(actor)) return c.json({ error: "an agent's credential reads its own run only", code: "own_run_only" }, 403); // it names no organisation, so no list may answer it
-      if (r && !(c.req.method === "POST" && c.req.path.replace(/\/$/, "") === "/v1/runs") && !(isAgentActor(actor) ? r.run === actor.item : runInOrg(o.db, r.source, r.run, actor, !["GET", "HEAD"].includes(c.req.method)))) return c.json({ error: "run not found", code: "run_not_found" }, 404);
+      // a run token names no organisation: the route that takes its pictures refuses a run of another organisation itself (routes/artifacts.ts strayRun)
+      const sendsSeen = c.req.method === "PUT" && actor.label.startsWith("run:") && !!actor.item && !isAgentActor(actor) && /^\/v1\/runs\/[^/]+\/[^/]+\/seen(\/.*)?$/.test(c.req.path);
+      if (r && !sendsSeen && !(c.req.method === "POST" && c.req.path.replace(/\/$/, "") === "/v1/runs") && !(isAgentActor(actor) ? r.run === actor.item : runInOrg(o.db, r.source, r.run, actor, !["GET", "HEAD"].includes(c.req.method)))) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     }
     return actorStore.run(actor, () => next());
   };

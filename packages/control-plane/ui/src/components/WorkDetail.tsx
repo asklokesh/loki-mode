@@ -525,6 +525,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     : promise ? `${promise.lines.length} line${promise.lines.length === 1 ? "" : "s"}, ${promise.source === "plan" ? "from the plan Loki wrote" : "written by a model reading the task and the repository"}. ${PROMISE_NOT_PROVED}` : null;
   const promisesTab = (
     <>
+      {work ? <PreviewPoint workId={work.id} /> : null}
       <Section title="Promises">
         {promiseRows.length > 0 ? <PromiseRows rows={promiseRows} note={promiseNote} />
           : <Empty title={running ? "Nothing is checked yet" : "No promise list was recorded"}>{promiseNone ? `No promise list was written: ${promiseNone}.` : running ? "Checking happens in Verify, near the end." : "This run recorded no lines to prove."}</Empty>}
@@ -578,7 +579,6 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       <Section title="Log">{events ? <LogView groups={logGroups} running={running} name="Log of this run" /> : <Loading what="Reading the log" rows={3} />}{eventsCut ? <p className="lk-f2 lk-sm">This run has more events than the page reads, so the oldest lines are not shown.</p> : null}</Section>
       {stages.length > 0 || running ? <Section title="Where the time went"><TraceTimeline source={r.source_id} run={r.run_id} tick={r.last_seq} /></Section> : null}
       {work ? <ChatThread workId={work.id} /> : null}
-      {work ? <PreviewPoint workId={work.id} /> : null}
       <BuiltBy runId={r.run_id} />
       <ToolCalls runId={r.run_id} />
     </>

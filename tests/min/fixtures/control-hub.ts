@@ -1726,6 +1726,18 @@ await leg("patch 13.23.1: one reading of the proof word, a step that took someth
   ok(allowSay("tests").includes("without a reviewer") && allowSay("tests").includes("press Take back"), allowSay("tests"));
 });
 
+await leg("the part See it offers a press only when the Hub does, and says what a picture is only beside one", async () => {
+  const { seeWords, PICTURE_SAY } = await import(join(ROOT, "packages/control-plane/ui/src/lib/preview.ts"));
+  const a = { points: [], say: "", can: { decide: false, open: false }, of: { source: "s", run: "r" }, open_say: "Preview is off." };
+  eq(seeWords(a, null), { only: null, lines: ["Preview is off."], open: false, stop: false, note: null, starting: null }, "it cannot be opened: no button, and why");
+  const going = { ...a, open_say: null, starting: true, can: { decide: false, stop: true }, previews: [{ id: "p1", address: "", state: "starting", by: "x", at: "2026-12-23T00:00:00Z" }] };
+  eq([seeWords(going, null).starting, seeWords({ ...going, previews: undefined }, null).starting], ["p1", null], "a start that hangs can be stopped; an answer without the list has no button");
+  const up = seeWords({ ...a, open_say: null, can: { decide: false, open: true, stop: true }, running: { id: "p", address: "http://127.0.0.1:1", by: "x", at: "2026-12-23T00:00:00Z" } }, null);
+  eq([up.stop, up.open], [true, false], "running: Stop it and no Open it running");
+  eq(seeWords(a, { pictures: [], answers: [] }).note, null, "no picture or answer, no sentence about pictures");
+  eq(seeWords(a, { pictures: [{ route: "/" }] }).note, PICTURE_SAY, "a picture brings the sentence");
+});
+
 // CRASH-FUZZ, the Hub half: cut cells one at a time and together, bad bodies on every write route, a rejecting timer and a throwing one.
 await leg("crash: a damaged cell never takes a page down, its work is left out and counted, and it never reads VERIFIED", async () => {
   const { Database } = await import("bun:sqlite");
