@@ -52,7 +52,7 @@ These 90 are the settings Loki supports. The code reads 1271 `LOKI_` names in al
 | `LOKI_KUBE_TOKEN_FILE` | - | the service account's token file in the pod | The file the Kubernetes API token is read from. |
 | `LOKI_KUBE_CA_FILE` | - | the service account's ca.crt in the pod | The certificate file that proves the Kubernetes API. |
 | `LOKI_SANDBOX_IMAGE` | - | loki-mode:sandbox, built once for each version of Loki | The image those containers start from, when your project needs a tool that one does not have. Build it on loki-mode:sandbox. |
-| `LOKI_SANDBOX_ALLOW_HOSTS` | - | the model's endpoint and the package registries only | More hosts a session in a container may reach, separated by commas. |
+| `LOKI_SANDBOX_ALLOW_HOSTS` | - | the model's endpoint and the package registries only | More hosts a session in a container may reach, separated by commas. One host for one repository can also be allowed from the run's page in the Hub. |
 | `LOKI_SANDBOX_MEMORY` | - | 4g | Memory for each of those containers. |
 | `LOKI_SANDBOX_CPUS` | - | 2 | CPUs for each of those containers. |
 | `LOKI_SANDBOX_PIDS` | - | 256 | How many processes each of those containers may hold. |
