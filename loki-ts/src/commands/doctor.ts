@@ -8,7 +8,7 @@
 //     produced by python3 in cmd_doctor_json. Exit 1 when summary.ok is false,
 //     matching text mode and the documented CI/init-container gate contract.
 //
-// Network probes (ChromaDB, MiroFish) use AbortSignal.timeout(2000) so a slow
+// Network probes (MiroFish) use AbortSignal.timeout(2000) so a slow
 // probe never hangs the CLI. Secret env vars are checked for presence only --
 // the value is never read or echoed.
 import { PROVIDER_INSTALL } from "./provider.ts";
@@ -561,7 +561,6 @@ const integrationImpl: IntegrationProbeFns = {
 export interface IntegrationProbes {
   numpyOk: boolean;
   stOk: boolean;
-  chromaOk: boolean;
   lsp: string[];
   mirofishOk: boolean | null;
   sentruxVersion: string | null;
@@ -571,10 +570,9 @@ export interface IntegrationProbes {
 // section takes the slowest probe, not the sum. Callers render in their own
 // fixed order, so output is byte-identical to the sequential version.
 export async function probeIntegrations(mfUrl: string | undefined): Promise<IntegrationProbes> {
-  const [numpyOk, stOk, chromaOk, lspHits, mirofishOk, sentruxVersion] = await Promise.all([
+  const [numpyOk, stOk, lspHits, mirofishOk, sentruxVersion] = await Promise.all([
     pyImpl.fn("numpy", true),
     pyImpl.fn("sentence_transformers", true),
-    integrationImpl.http("http://localhost:8100/api/v2/heartbeat"),
     Promise.all(LSP_BINS.map(async (bin) => ((await integrationImpl.command(bin)) ? bin : null))),
     mfUrl ? integrationImpl.http(`${mfUrl}/health`) : Promise.resolve<boolean | null>(null),
     (async (): Promise<string | null> =>
@@ -583,7 +581,6 @@ export async function probeIntegrations(mfUrl: string | undefined): Promise<Inte
   return {
     numpyOk,
     stOk,
-    chromaOk,
     lsp: lspHits.filter((b): b is string => b !== null),
     mirofishOk,
     sentruxVersion,
@@ -1893,7 +1890,6 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   };
   on(numpyOk, "numpy (vector search)");
   on(stOk, "sentence-transformers (embeddings)");
-  on(integ.chromaOk, "ChromaDB server (port 8100)");
   on(integ.lsp.length > 0, `LSP servers detected (${integ.lsp.length}): ${integ.lsp.join(", ")}`);
   // MiroFish: only check if env var is set (we can't run docker inspect cheaply
   // without spawning docker; bash also gates on env var or docker inspect).

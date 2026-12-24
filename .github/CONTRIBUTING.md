@@ -9,7 +9,7 @@ Thank you for your interest in contributing to Loki Mode. This guide covers ever
 - **Bun 1.3+** (`brew install oven-sh/bun/bun` or `curl -fsSL https://bun.sh/install | bash`) -- powers the TypeScript runner under `loki-ts/`
 - **Bash 4+** (macOS ships 3.x; install via `brew install bash` or use Bun-route commands which are bash-version-agnostic)
 - **Node.js 18+** (npm tooling, dashboard frontend)
-- **Python 3.12** (dashboard backend, memory system, MCP server). Python 3.14 is NOT compatible with `chromadb` -- use 3.12 explicitly.
+- **Python 3.12** (dashboard backend, memory system, MCP server). Python 3.14 does not work with the memory search packages yet, so use 3.12.
 - **jq** (`brew install jq` or `apt-get install jq`)
 - **Git**
 
