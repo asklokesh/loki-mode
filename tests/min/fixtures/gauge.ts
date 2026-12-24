@@ -20,6 +20,20 @@ const not = ["closes #500", "listens on port 8080", "returns status 404", "versi
 expect("gauge: a number alone is no ask", g.numberAsks(not).length === 0, g.numberAsks(not));
 expect("gauge: units are canonical", is("at most 2 s", { value: 2000, unit: "ms", strict: false }) && is("up to 10 MB", { value: 10000000, unit: "B" }) && is("at least 1 MiB", { value: 1048576, unit: "B" }) && is("over 90%", { sense: "at_least", strict: true, unit: "%" }), g.numberAsks(["at most 2 s", "up to 10 MB", "at least 1 MiB", "over 90%"]));
 expect("gauge: no more than is a ceiling", is("no more than 5 errors", { sense: "at_most", value: 5 }), one("no more than 5 errors"));
+// Plant: numberAsks without isCondition, TEXT_LENGTH or TURNS_AWAY; an ordinary input rule is then held until something measures it.
+const rules = ["a password has at least 8 characters", "rejects files over 10 MB", "shows a pager when there are more than 10 items", "When the list has more than 10 items, it shows a pager"];
+expect("gauge: a rule about what comes in is no ask", g.numberAsks(rules).length === 0, g.numberAsks(rules));
+expect("gauge: a goal beside a condition stays an ask", is("When 1000 users search, results come in under 500 ms", { value: 500 }) && is("results come in under 500 ms when there are 1000 users", { value: 500 }) && is("rejects a wrong password in under 200 ms", { value: 200 }), "a goal was dropped");
+// Plant: the loop stopping at the first number; the second is then neither measured nor said.
+const both = g.numberAsks(["p50 under 200 ms and p95 under 500 ms"]), step = (v: number) => ({ n: 1, unit: "ms", values: [v, v, v] });
+expect("gauge: each number of a line is asked and has its own step", both.length === 2 && g.judged(both[0]!, both, [step(150), step(450)])?.verdict === "met" && g.judged(both[1]!, both, [step(150), step(450)])?.verdict === "met" && g.judged(both[0]!, both, [step(450)])?.verdict === "not_met", both);
+// Plant: judged taking the first step; a slow second one is then never read.
+const wanted = g.numberAsks(["answers in under 500 ms"]);
+expect("gauge: the worst step of a line decides it", g.judged(wanted[0]!, wanted, [step(100), step(900)])?.verdict === "not_met" && g.judged(wanted[0]!, wanted, [step(100), { n: 1, unit: "ms", values: [] }])?.verdict === "not_measured" && g.judged(wanted[0]!, wanted, []) === null, "judged");
+// Plant: lineHolds reading the checks alone; a merge that made the number worse then stays proven.
+const again = (values: number[] | null, failed = 0) => ({ lines: { "2": { proved: 1, failed } }, ...(values ? { measures: [{ n: 2, unit: "ms", values }] } : {}) });
+const holds = [again([100, 100, 100]), again([900, 900, 900]), again([]), again(null), again([100, 100, 100], 1), null].map((r) => g.lineHolds(r, 2, "[L1] answers in under 500 ms"));
+expect("gauge: a line is shown again on a merged tree only when its number still is; an older script is judged by its checks", JSON.stringify(holds) === "[true,false,false,true,false,false]", holds);
 const mid = g.sideOf([400, 410, 445]);
 expect("gauge: fewer than three values are no side, NaN is dropped", g.sideOf([1, 2]) === null && g.sideOf([1, 2, NaN]) === null && mid?.mid === 410 && mid.spread === 45, mid);
 const side = (m: number, spread = 35) => ({ values: [m, m, m], mid: m, spread });

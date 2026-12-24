@@ -25,6 +25,16 @@ const SENSE = /(?:(?<![A-Za-z])(no\s+more\s+than|no\s+less\s+than|less\s+than|mo
 const AT_LEAST: readonly string[] = ["at least", "over", "above", "more than", "no less than", ">", ">="];
 const STRICT: readonly string[] = ["under", "below", "less than", "over", "above", "more than", "<", ">"];
 
+/** A bare count of letters is the length of an input, not a number to reach. */
+const TEXT_LENGTH = /^\s*(?:[\w-]+\s+)?(?:characters?|chars?|letters?|digits?|symbols?)\b/i;
+/** A line that turns something away past a size or a count names a limit: a check shows it, no measurement can. */
+const TURNS_AWAY = /\b(?:reject|refus|ignor|truncat|disallow|forbid|den(?:y|ies|ied)\b)/i;
+/** Whether the comparison says when a rule applies ("when there are more than 10 rows, show a pager") and not what to reach. "When 1000 users search, results come in under 500 ms" stays an ask. */
+function isCondition(before: string, after: string, atLeast: boolean, bare: boolean): boolean {
+  const when = /(?:^|\s)(?:when|whenever|if|unless)\s[^,;:]*$/i.exec(before);
+  return when !== null && (atLeast || bare) && (when[0].startsWith(" ") || /^[^.;]*,/.test(after));
+}
+
 export function numberAsks(lines: readonly string[]): NumberAsk[] {
   const out: NumberAsk[] = [];
   lines.forEach((raw, i) => {
@@ -41,11 +51,14 @@ export function numberAsks(lines: readonly string[]): NumberAsk[] {
       if (fraction && !unit) continue;
       const value = Number(whole!.replace(/,/g, "") + fraction) * (unit?.[1] ?? 1);
       if (!Number.isFinite(value)) continue;
+      const rest = line.slice(numberEnd), atLeast = AT_LEAST.includes(sense), bare = !unit || unit[0] === "";
+      if (!unit && TEXT_LENGTH.test(rest)) continue;
+      if ((bare || unit[0] === "B" || unit[0] === "rows") && TURNS_AWAY.test(line)) continue;
+      if (isCondition(before, rest, atLeast, bare)) continue;
       const end = unit ? m.index! + all.length : numberEnd;
       const lead = before.trim().replace(/(?:^|\s+)(?:in|is|of|to|at|be|are|takes)$/i, "");
       const what = `${lead} ${line.slice(end).trim()}`.trim().replace(/[\s.,;:!?]+$/, "");
-      out.push({ n: i + 1, sense: AT_LEAST.includes(sense) ? "at_least" : "at_most", strict: STRICT.includes(sense), value, unit: unit?.[0] ?? "", words: line.slice(m.index, end), what: what || "this line" });
-      break; // one number per line: a Gauge is found by n
+      out.push({ n: i + 1, sense: atLeast ? "at_least" : "at_most", strict: STRICT.includes(sense), value, unit: unit?.[0] ?? "", words: line.slice(m.index, end), what: what || "this line" });
     }
   });
   return out;
@@ -78,6 +91,28 @@ export function gaugeVerdict(asked: NumberAsk, after: GaugeSide | null, measured
   }
   if (meets(most ? mid + spread : mid - spread)) return { verdict: "met", missing: "" };
   return { verdict: "within_spread", missing: `${amount(mid, asked.unit)} is inside the ${amount(spread, asked.unit)} it moves by itself` };
+}
+
+const WORST_FIRST: readonly GaugeVerdict[] = ["not_measured", "not_met", "within_spread", "met"];
+/** The measuring step that decides one number of a line (`asked`, an entry of `wanted`): the worst of the line's steps whose unit compares, as one failing check decides a line.
+ *  A line with several numbers of one unit and as many steps takes them in order. null: the line has no step. */
+export function judged<T extends { n: number; unit: string; values: readonly number[] }>(asked: NumberAsk, wanted: readonly NumberAsk[], steps: readonly T[]): { step: T; side: GaugeSide | null; verdict: GaugeVerdict; missing: string } | null {
+  const mine = steps.filter((s) => s.n === asked.n), fits = mine.filter((s) => inUnit(1, s.unit, asked.unit) !== null);
+  const peers = wanted.filter((a) => a.n === asked.n && a.unit === asked.unit);
+  const own = peers.length > 1 && peers.length === fits.length ? [fits[peers.indexOf(asked)]!] : fits.length ? fits : mine;
+  const all = own.map((step) => {
+    const side = sideOf(step.values);
+    return { step, side, ...gaugeVerdict(asked, side, step.unit) };
+  });
+  return all.sort((a, b) => WORST_FIRST.indexOf(a.verdict) - WORST_FIRST.indexOf(b.verdict))[0] ?? null;
+}
+/** Whether a run of a kept proof script on another tree still shows its line `k`: a passing check, none that fails, and each number the line names still met by the steps that
+ *  measured it. A script kept before numbers were measured has no such step and is judged by its checks alone. */
+export function lineHolds(r: { refused?: string; lines: Record<string, { proved: number; failed: number }>; measures?: readonly { n: number; unit: string; values: readonly number[] }[] } | null, k: number, line: string): boolean {
+  const e = r && !r.refused ? r.lines[String(k)] : undefined;
+  if (!e || e.proved < 1 || e.failed > 0) return false;
+  const steps = (r!.measures ?? []).filter((m) => m.n === k), wanted = numberAsks([line]).map((a) => ({ ...a, n: k }));
+  return !steps.length || wanted.every((a) => judged(a, wanted, steps)?.verdict === "met");
 }
 
 export function gaugeLine(g: Gauge): string {

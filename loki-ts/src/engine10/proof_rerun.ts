@@ -18,7 +18,7 @@ import { acceptanceLines, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptan
 import { cardPathEnv, neededOrUnread } from "../util/stack_tools.ts";
 import { maskCaptured, maskForModel, maskOutbound, redactSecrets } from "../util/redact.ts";
 import { issueRunBrief } from "./types.ts";
-import { GAUGE_MIN_RUNS, type Gauge, gaugeLine, gaugeRuns, gaugeVerdict, type GaugeSide, inUnit, type NumberAsk, numberAsks, sideOf } from "../util/gauge.ts";
+import { GAUGE_MIN_RUNS, type Gauge, gaugeLine, gaugeRuns, type GaugeSide, judged, type NumberAsk, numberAsks, sideOf } from "../util/gauge.ts";
 import { declaredPackages, isDependencyManifest, LOCKFILE_RE, repositoryPackages } from "../util/lock_ecosystems.ts";
 import { changedSymbols, checkKey as checkRecordKey, type CheckRecord, classifyCheck, CODE_FILE_EXT, DOC_FILE, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
 import { errorsById, failedCount } from "./failures.ts";
@@ -299,7 +299,7 @@ loki_cmd() {
   if [ -n "$_LR_LATE" ]; then _lp FAILED "$n" "$what | no result after $lim s | cmd: $cmdline| $snip"; _lmore "$n" "$out"; return 1; fi
   if [ "$rc" = 0 ]; then _lp PROVED "$n" "$what | exit 0 | cmd: $cmdline| $snip"; else _lp FAILED "$n" "$what | exit $rc | cmd: $cmdline| $snip"; _lmore "$n" "$out"; return 1; fi
 }
-# loki_measure <item number> "<name>" <unit> [time] -- <command...>: Loki runs the command several times and reads the last number it prints, or with "time" and unit ms the time it took. A line that names a number is met only with this step.
+# loki_measure <item number> "<name>" <unit> [time] -- <command...>: Loki runs the command several times and reads the last number on the last line of its standard output, or with "time" and unit ms the time it took. A line that names a number is met only with this step.
 loki_measure() {
   local n="\${1:-}" what="\${2:-}" unit="\${3:-}" timed="" bad="" runs="\${LOKI_GAUGE_RUNS:-}" tk="\${LOKI_PROOF_TOKEN:-session}" i=0 t val line cmdline
   if [ "$#" -ge 3 ]; then shift 3; else bad=1; fi
@@ -313,14 +313,15 @@ loki_measure() {
   local TIMEFORMAT=%3R
   what="\${what//|//}"; what="$(printf '%s' "$what" | tr '\\n' ' ')"; unit="\${unit//|//}"
   cmdline="\${timed:+time -- }$(printf '%s ' "$@" | tr '\\n' ' ' | cut -c1-200)"; cmdline="\${cmdline//|/%7C}"
-  if [ -n "\${LOKI_PROOF_LOG:-}" ]; then printf 'LOKI-PROOF %s MEASURE-CMD %s | %s | %s\\n' "$tk" "$n" "$what" "$cmdline" >> "$LOKI_PROOF_LOG" 2>/dev/null; fi
+  if [ -n "\${LOKI_PROOF_LOG:-}" ]; then printf 'LOKI-PROOF %s MEASURE-CMD %s | %s | %s | %s\\n' "$tk" "$n" "$what" "$unit" "$cmdline" >> "$LOKI_PROOF_LOG" 2>/dev/null; fi
   while [ "$i" -lt "$runs" ]; do
     i=$((i + 1)); val=""
     # The command runs directly, not under the hang watch: its poll would be part of the time taken.
     if [ -n "$timed" ]; then
       if t="$( { time "$@" >/dev/null 2>&1; } 2>&1 )"; then t="\${t//[.,]/}"; case "$t" in ''|*[!0-9]*) ;; *) val=$((10#$t)) ;; esac; fi
     else
-      if t="$("$@" 2>&1)"; then val="$(printf '%s\\n' "$t" | grep -v '^[[:space:]]*$' | tail -n 1 | grep -oE -e '-?[0-9]+([.][0-9]+)?' | tail -n 1)" || val=""; fi
+      # A number stands by itself: the 95 of p95 and the 410 of page-410 are part of a name, and 1,234 or 1.2e+03 is read whole.
+      if t="$("$@")"; then val="$(printf '%s\\n' "$t" | grep -v '^[[:space:]]*$' | tail -n 1 | sed 's/^/ /' | grep -oE -e '[^[:alnum:]_.,-]-?[0-9]+(,[0-9]+)*([.][0-9]+)?([eE][-+]?[0-9]+)?' | tail -n 1)" || val=""; val="\${val:1}"; fi
     fi
     [ -n "$val" ] || continue
     line="LOKI-PROOF $tk MEASURE $n | $what | $unit | $val"
@@ -436,18 +437,22 @@ export function notRunLines(out: string, token: string): { item: string; text: s
   }
   return found;
 }
-/** What one loki_measure step read: one value per run that gave a number. */
+/** What one loki_measure step read: one value per run that gave a number, none when its command always failed. */
 export interface Measure { n: number; name: string; unit: string; command: string; values: number[] }
 /** The values loki_measure printed with this run's token, grouped by item number and name. Name and command are session text: cut and masked, never run. */
 export function measureLines(out: string, token: string): Measure[] {
-  const found = new Map<string, Measure>(), commands = new Map<string, string>(), name = (x: string): string => maskOutbound(x.trim().slice(0, 80));
+  const found = new Map<string, Measure>();
+  const step = (n: number, what: string, unit: string): Measure => {
+    const name = maskOutbound(what.trim().slice(0, 80)), key = `${n}\u0001${name}`;
+    const e = found.get(key) ?? { n, name, unit: maskOutbound(unit.trim().slice(0, 16)), command: "", values: [] };
+    found.set(key, e);
+    return e;
+  };
   for (const raw of out.split("\n")) {
-    const l = raw.trim(), c = /^LOKI-PROOF (\S+) MEASURE-CMD (\d{1,3}) \| ([^|]*) \| (.*)$/.exec(l);
-    if (c && c[1] === token) { commands.set(`${Number(c[2])}\u0001${name(c[3]!)}`, maskOutbound(c[4]!.trim().replace(/%7C/g, "|")).slice(0, 200)); continue; }
-    const m = /^LOKI-PROOF (\S+) MEASURE (\d{1,3}) \| ([^|]*) \| ([^|]*) \| (-?\d+(?:\.\d+)?)$/.exec(l); if (!m || m[1] !== token) continue;
-    const n = Number(m[2]), who = name(m[3]!), key = `${n}\u0001${who}`;
-    const e = found.get(key) ?? { n, name: who, unit: maskOutbound(m[4]!.trim().slice(0, 16)), command: commands.get(key) ?? "", values: [] };
-    e.values.push(Number(m[5])); found.set(key, e);
+    const l = raw.trim(), c = /^LOKI-PROOF (\S+) MEASURE-CMD (\d{1,3}) \| ([^|]*) \| ([^|]*) \| (.*)$/.exec(l);
+    if (c && c[1] === token) { step(Number(c[2]), c[3]!, c[4]!).command = maskOutbound(c[5]!.trim().replace(/%7C/g, "|")).slice(0, 200); continue; }
+    const m = /^LOKI-PROOF (\S+) MEASURE (\d{1,3}) \| ([^|]*) \| ([^|]*) \| (-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?)$/.exec(l); if (!m || m[1] !== token) continue;
+    step(Number(m[2]), m[3]!, m[4]!).values.push(Number(m[5]!.replace(/,/g, "")));
   }
   return [...found.values()];
 }
@@ -1052,14 +1057,16 @@ function keepBase(runDir: string, key: string, baseSha: string, got: Awaited<Ret
   if (!r.ran) { const why = prepWhy || "the base run could not be prepared"; if (!signal?.aborted) keep({ why }); return { why, seconds: 0 }; }
   if (r.exit === null || r.timedOut) { const why = "the base run did not finish in time"; if (!signal?.aborted) keep({ why, seconds: r.seconds }); return { why, seconds: r.seconds }; } // a cut run printed only some of its checks: comparing them would call the rest absent
   const checks = proofChecks(r.results, r.token), measures = measureLines(r.results, r.token);
-  keep({ seconds: r.seconds, exit: r.exit, checks, measures, tail: r.text.replace(new RegExp(`LOKI-PROOF ${r.token} `, "g"), "").slice(-2000) });
+  if (!signal?.aborted) keep({ seconds: r.seconds, exit: r.exit, checks, measures, tail: r.text.replace(new RegExp(`LOKI-PROOF ${r.token} `, "g"), "").slice(-2000) });
   return { seconds: r.seconds, checks, measures };
 }
 /** One Gauge per number an acceptance line asks for: the values of Loki's own run on the change (`head`) and, when the head measured one, of the same script on the
  *  base commit, whatever LOKI_E10_PROOF_BASE says. A step numbered 0 (a number the repo card remembers) gives a Gauge with n 0: no line, no label, only the comparison.
  *  No line with a number and no such step: [] and nothing runs. Sets head.gauges and keeps them with the head's record. Never throws. */
 export async function gaugeProof(repoDir: string, runDir: string, baseSha: string | undefined, head: ProofRerun | null, asks: readonly string[], signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env): Promise<Gauge[]> {
-  const wanted = numberAsks(asks), after = head && !head.refused ? head.measures ?? [] : [];
+  const fixed = (m: Measure): boolean => stepKind(`x | exit 0 | cmd: ${m.command.replace(/^time -- /, "").replace(/\|/g, "%7C")}`, repoDir) === "inert"; // echo 100 measures nothing, as it checks nothing in loki_cmd
+  const real = (ms: readonly Measure[]): Measure[] => ms.map((m) => (fixed(m) ? { ...m, values: [] } : m));
+  const wanted = numberAsks(asks), after = head && !head.refused ? real(head.measures ?? []) : [];
   if (!wanted.length && !after.some((m) => m.n === 0)) return [];
   let before: Measure[] = [];
   if (head && baseSha && after.some((m) => m.n === 0 || wanted.some((a) => a.n === m.n))) {
@@ -1069,13 +1076,14 @@ export async function gaugeProof(repoDir: string, runDir: string, baseSha: strin
       let kept: Kept | null = null;
       try { kept = JSON.parse(readFileSync(withheldFile(runDir, BASE_CACHE), "utf8")) as Kept; } catch { /* no record: run it */ }
       before = kept && kept.v === KEPT_V && kept.key === key && kept.runs === gaugeRuns(env) ? kept.measures ?? [] : keepBase(runDir, key, baseSha, await runOnBase(repoDir, runDir, baseSha, text, head.seconds, signal, env), signal, env).measures ?? [];
+      before = real(before);
     } catch { /* the base could not run it: before is not measured */ }
   }
   const gauges = wanted.map((asked): Gauge => {
-    const mine = after.filter((m) => m.n === asked.n), m = mine.find((x) => inUnit(1, x.unit, asked.unit) !== null) ?? mine[0];
-    if (!m) return unmeasured(asked, head && !head.refused && head.exit !== null ? `no loki_measure step for line ${asked.n} in the proof script` : "Loki has not measured this run");
-    const b = before.find((x) => x.n === asked.n && x.name === m.name && x.unit === m.unit), side = sideOf(m.values), v = gaugeVerdict(asked, side, m.unit);
-    return { n: asked.n, name: m.name, unit: m.unit, command: m.command, asked, before: b ? sideOf(b.values) : null, after: side, verdict: v.verdict, missing: side ? v.missing : `only ${m.values.length} of ${gaugeRuns(env)} runs gave a value, ${GAUGE_MIN_RUNS} are needed` };
+    const at = judged(asked, wanted, after), m = at?.step;
+    if (!at || !m) return unmeasured(asked, head && !head.refused && head.exit !== null ? `no loki_measure step for line ${asked.n} in the proof script` : "Loki has not measured this run");
+    const b = before.find((x) => x.n === asked.n && x.name === m.name && x.unit === m.unit);
+    return { n: asked.n, name: m.name, unit: m.unit, command: m.command, asked, before: b ? sideOf(b.values) : null, after: at.side, verdict: at.verdict, missing: at.side ? at.missing : fixed(m) ? "its command only prints fixed words" : `only ${m.values.length} of ${gaugeRuns(env)} runs gave a value, ${GAUGE_MIN_RUNS} are needed` };
   });
   const same = (x: Measure, y: Measure): boolean => x.n === y.n && x.name === y.name && x.unit === y.unit;
   for (const m of [...after, ...before.filter((b) => !after.some((a) => same(a, b)))]) {
@@ -1592,7 +1600,7 @@ function exampleUnasked(line: string, cmds: readonly string[], facts?: { repo: s
 export function ruleStatus(asks: string[], r: ProofRerun | null, base?: ProofBase | null, read?: NamesRead): { line: string; status: "met" | "unmet"; evidence?: string; reason?: string; optional?: true; question?: string; check?: string; exit?: number | null; output?: string }[] {
   const empty = new Set(provesNothing(asks, r, base)), homeless = unplacedProducts(asks, read), first = homeless.length ? asks.findIndex((l) => !LOKI_LINE.test(l) && !optionalAsk(l)) : -1;
   const unrun = (i: number): string[] => [...new Set((r?.checks ?? []).filter((c) => c.item === String(i + 1)).flatMap((c) => checkCouldNotRun(c) ?? []))];
-  const old = asks.map((line, i) => {
+  const old: ReturnType<typeof ruleStatus> = asks.map((line, i) => {
     const e = r?.lines[String(i + 1)], opt = optionalAsk(line) ? { optional: true as const } : {}, counted = e ? e.proved - (e.inert ?? 0) : 0;
     const ev = (): string => `Loki's own run: ${counted} passing check${counted === 1 ? "" : "s"}; first: ${maskOutbound(e!.first_counted ?? e!.first_proved ?? "")}`.slice(0, 300);
     if (e && e.not_run && e.failed === 0) return { line, status: "unmet" as const, reason: notRunReason(e.first_not_run ?? "").slice(0, 300), ...opt }; // HUNG-NOT-SLOW: a step that could not run is never a pass, and a line with one is never met
@@ -1604,15 +1612,18 @@ export function ruleStatus(asks: string[], r: ProofRerun | null, base?: ProofBas
     if (e && e.proved > 0 && e.failed === 0) return { line, status: "met" as const, evidence: ev(), ...opt };
     return { line, status: "unmet" as const, reason: (!r ? "there is no proof script for Loki to run" : r.refused ? `Loki did not run the proof script: ${r.refused}` : r.exit === null ? "Loki's own run of the proof did not finish" : e && e.failed > 0 && unrun(i).length ? `Loki's own run could not start a check of this line: ${unrun(i).join(", ")} was not found on this machine` : e && e.failed > 0 ? `a check failed in Loki's own run: ${maskOutbound(e.first_failed ?? "")}` : !e && r.not_run_names?.length ? `Loki's own run could not start: ${r.not_run_names.join(", ")} is not installed or did not start on this machine` : "Loki's own run has no passing check for this line").slice(0, 300), ...opt, ...(r && !r.refused && r.exit !== null && e && e.failed > 0 ? ((ff) => { const xm = / \| exit (\d+) \| cmd: /.exec(ff); return { check: maskOutbound(ff.split(/ \| (?:exit \d|wanted |no result after )/)[0] ?? "").slice(0, 200), exit: xm ? Number(xm[1]) : null, output: RERUN_CACHE }; })(e.first_failed ?? "") : {}) }; // FAILED-CHECK FIELDS (#770): the failed step, its exit (a cmd step) and the run-dir file holding its output
   });
-  // A line that names a number also needs its measurement. This pass only takes met away or adds the sentence; it never makes a line met.
-  const numbers = numberAsks(asks);
-  return old.map((row: ReturnType<typeof ruleStatus>[number], i) => {
+  return needNumbers(old, r);
+}
+/** A line that names a number also needs its measurement, whoever read the line. This pass only takes met away or adds the sentence; it never makes a line met. */
+export function needNumbers<T extends { line: string; status: string; evidence?: string; reason?: string; optional?: true }>(rows: readonly T[], r: ProofRerun | null): T[] {
+  const numbers = numberAsks(rows.map((row) => row.line));
+  return rows.map((row, i): T => {
     const mine = numbers.filter((a) => a.n === i + 1);
-    if (!mine.length) return row;
+    if (!mine.length || (row.status !== "met" && row.status !== "unmet")) return row;
     const gauges = mine.map((a) => r?.gauges?.find((g) => g.n === a.n && g.asked.sense === a.sense && g.asked.strict === a.strict && g.asked.value === a.value && g.asked.unit === a.unit) ?? unmeasured(a, "Loki has not measured this run"));
     const said = gauges.map(gaugeLine).join(" ");
     if (row.status === "unmet") return { ...row, reason: `${row.reason ?? ""} ${said}`.slice(0, 500) };
     if (gauges.every((g) => g.verdict === "met")) return { ...row, evidence: `${row.evidence ?? ""} | ${said}`.slice(0, 500) };
-    return { line: row.line, status: "unmet" as const, reason: gauges.filter((g) => g.verdict !== "met").map(gaugeLine).join(" ").slice(0, 500), ...(row.optional ? { optional: true as const } : {}) };
+    return { line: row.line, status: "unmet", reason: gauges.filter((g) => g.verdict !== "met").map(gaugeLine).join(" ").slice(0, 500), ...(row.optional ? { optional: true } : {}) } as T;
   });
 }

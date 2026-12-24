@@ -270,6 +270,23 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   // Plant: MEASURE counted by tallyProof; GA6 reads proved.
   const real = await proofRun('loki_measure 1 "n" rows -- echo 7');
   expect("GA6 loki_measure gives one value per run and counts as no check", real?.measures?.[0]?.values.join() === "7,7,7,7,7" && real.proved === 0 && real.failed === 0, real);
+  // Plant: the old pattern -?[0-9]+; "p95" reads as 95, "page-410" as -410, "1,234" as 234 and "1.2e+03" as 3, each under any ceiling.
+  const read: Record<string, string> = {};
+  for (const [said, want] of [["410 ms (p95)", "410"], ["1,234 ms", "1234"], ["1.2e+03", "1200"], ["took 0.5s", "0.5"], ["page-410", ""], ["1,5", ""]] as const) {
+    const values = (await proofRun(`loki_measure 1 "n" ms -- echo "${said}"`))?.measures?.[0]?.values ?? [];
+    if (values.join() !== (want === "" ? "" : Array(5).fill(want).join())) read[said] = values.join();
+  }
+  expect("GA8 a number is read whole and never out of a name", Object.keys(read).length === 0, read);
+  const noise = await proofRun(`loki_measure 1 "n" ms -- bash -c 'echo 900; echo "3 warnings" >&2'`), none = await proofRun('loki_measure 1 "n" ms -- false');
+  expect("GA9 only standard output is read, and a step whose command always fails is kept with no value", noise?.measures?.[0]?.values[0] === 900 && none?.measures?.[0]?.values.length === 0, [noise?.measures, none?.measures]);
+  // Plant: gaugeProof without `fixed`; a number the session wrote down itself reads met.
+  const typed = head([100, 100, 100]);
+  typed.measures![0]!.command = "echo 100";
+  const said = await judged(typed);
+  expect("GA10 a command that only prints fixed words measures nothing", said.status === "unmet" && /fixed words/.test(said.reason ?? ""), said);
+  // Plant: seal.ts taking the reader's row as it is when no proof script was kept.
+  const reader = pr.needNumbers([{ line, status: "met", evidence: "read" }, { line: "has a title", status: "met" }, { line, status: "not_checked" }], null).map((x: { status: string }) => x.status);
+  expect("GA11 a line that names a number is not met on a reading alone", reader.join() === "unmet,met,not_checked", reader);
   const issue = pr.ruleStatus(["closes #500"], head(null))[0];
   expect("GA7 a number that asks nothing leaves the line as it was", issue.status === "met", issue);
 }
