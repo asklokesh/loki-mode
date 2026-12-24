@@ -316,6 +316,7 @@ export async function deliveryPass(db: Db, o: { env?: NodeJS.ProcessEnv; run?: t
 export async function followLocal(db: Db, o: { now?: number; refresh?: typeof refreshOutcomes; parts?: typeof cardParts; env?: NodeJS.ProcessEnv; bin?: string; queue?: boolean } = {}): Promise<{ repos: number; read: number; changed: number }> {
   const env = o.env ?? process.env, out = { repos: 0, read: 0, changed: 0 };
   await deliveryPass(db, { env, bin: o.bin, queue: o.queue });
+  let stepped = Date.now();
   if (!outcomesOn(env)) return out;
   const delivering = new Set(deliveringRepos(db, env).map((d) => d.dir));
   const now = o.now ?? Date.now(), refresh = o.refresh ?? refreshOutcomes, parts = o.parts ?? cardParts;
@@ -330,6 +331,11 @@ export async function followLocal(db: Db, o: { now?: number; refresh?: typeof re
     process.stderr.write(`loki-control: pull requests of ${name} not read: ${why}\n`);
   };
   for (const r of listedRepos(db, env)) { // the repositories the Hub lists: a temporary or test folder is never followed
+    // a long read of many repositories does not hold the delivery steps past the minute of the Hub's timer
+    if (Date.now() - stepped >= 60_000) {
+      await deliveryPass(db, { env, bin: o.bin, queue: o.queue });
+      stepped = Date.now(); // after the pass: one that takes over a minute must not run again before each repository
+    }
     if (now - (last.get(r.sourceId) ?? -Infinity) < (delivering.has(r.realpath) ? FOLLOW_DELIVERING_MS : FOLLOW_EVERY_MS)) continue;
     last.set(r.sourceId, now);
     try {

@@ -116,6 +116,14 @@ export const CONTINUED_AFTER_LIMIT_MARKER = "[sdk-loop error: continued after us
 export function limitMarkerTail(logText: string): string {
   return (logText.match(/^\[sdk-loop error: .*\]$/gm) ?? []).join("\n");
 }
+const cleanLine = (s: string): string => redactSecrets(s.replace(/\s+/g, " ").trim()).slice(0, 200);
+const AWAY = /\b(?:ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up)\b/i;
+/** NET-WAIT: the engine-written line that says a failed session lost its model provider (redacted, at most 200 characters), else null. Read from limitMarkerTail only, so agent text and tool output never count. */
+export function awayOf(r: { exit: number | null; killed?: boolean; stderrTail?: string }): string | null {
+  if (r.exit === 0 || r.exit === null || r.killed) return null;
+  const line = limitMarkerTail(r.stderrTail ?? "").split("\n").find((l) => AWAY.test(l));
+  return line === undefined ? null : cleanLine(line.replace(/^\[sdk-loop error: |\]$/g, ""));
+}
 /** USAGE-LIMIT: the provider's limit line (redacted, at most 200 characters) and the reset it names ("Nov 18 at 12pm (America/New_York)", or null), for a failed session that hit a usage limit; null otherwise.
  *  The marker carrying the provider's own wording wins over the rate_limit_event marker, which only carries the reset time. */
 export function usageLimitOf(r: { exit: number | null; killed?: boolean; stderrTail?: string }): { line: string; resets: string | null } | null {
@@ -124,8 +132,8 @@ export function usageLimitOf(r: { exit: number | null; killed?: boolean; stderrT
   if (marks.length && laterErrorMarker(t)) return null; // RETRY-WATCHDOG: a session that waited at a limit, went on and failed another way is that other failure, never a usage limit
   const raw = marks.length ? (marks.find((x) => USAGE_TEXT.test(x)) ?? marks.find((x) => x !== "") ?? "usage limit reached") : t.split("\n").find((l) => USAGE_TEXT.test(l));
   if (raw === undefined) return null;
-  const clean = (s: string): string => redactSecrets(s.replace(/\s+/g, " ").trim()).slice(0, 200), line = clean(/^resets?\b/i.test(raw) ? `usage limit reached, ${raw}` : raw);
-  const reset = RESETS.exec(line) ?? marks.map((x) => RESETS.exec(clean(x))).find((x) => x !== null) ?? null;
+  const line = cleanLine(/^resets?\b/i.test(raw) ? `usage limit reached, ${raw}` : raw);
+  const reset = RESETS.exec(line) ?? marks.map((x) => RESETS.exec(cleanLine(x))).find((x) => x !== null) ?? null;
   return { line, resets: reset ? reset[1]! : null };
 }
 /** USAGE-WAIT: the earliest reset any usage-limit line of this session names that parses to a time after `nowMs` (epoch ms), else null. Every marker is read, not
@@ -183,7 +191,9 @@ export interface UsageWait<R> {
   /** The reset as epoch ms when it parses to a time after nowMs (usageResetAtMs); null means poll with the 30 s to 300 s backoff. */
   resetAtMs(r: R, nowMs: number): number | null;
   /** Called when a wait starts (beat false) and then at most every beatMs while it lasts (beat true), so the supervisor's hang rule and a person see a wait, not silence. */
-  onWait(w: { line: string; resets: string | null; resetAtMs: number | null; leftMs: number; beat: boolean }): void;
+  onWait(w: { reason: "usage_limit" | "provider_away"; line: string; resets: string | null; resetAtMs: number | null; leftMs: number; beat: boolean }): void;
+  /** NET-WAIT: asked after a rerun that ends provider_away again; true when that try reached the provider and changed nothing, so the result is returned. */
+  sameAsBefore?(r: R): boolean;
   /** The call after a wait (machine.ts: continue the session when the provider recorded its id, else start fresh). */
   rerun(r: R): Promise<R>;
   beatMs: number;
@@ -201,13 +211,26 @@ export const USAGE_RESET_SLACK_MS = 60_000, USAGE_POLL_MS = 5_000;
  * With `usage` (an uncapped run), a usage_limit result is waited out with no deadline: to the provider's reset plus 60 s when it parses to a time
  * in the future, else the same 30 s to 300 s backoff, then `usage.rerun`. It returns the limit result (the caller's resumable pause) on a cancel,
  * on `signal` or `stop`, and when usage.pastResetLimit reruns after a parsed reset in a row still hit the limit.
+ * With `usage`, a "provider_away" result (a lost connection) is waited out with the same backoff and no deadline, unless usage.sameAsBefore says the last try went in a circle.
  */
 export async function rerunOnQuota<R>(run: () => Promise<R>, kindOf: (r: R) => string | null, clock: WaitClock, signal: AbortSignal | undefined, untilMs: number, stop?: () => boolean, usage?: UsageWait<R>): Promise<R> {
   const sleep = clock.sleep ?? realSleep;
   let r = await run();
   const start = clock.now(); let slept = 0; // a clock that never advances still spends the requested waits, so the loop is bounded by untilMs
   const nowMs = (): number => Math.max(clock.now(), start + slept);
-  let qi = 0, ui = 0, pastReset = 0;
+  let qi = 0, ui = 0, ai = 0, pastReset = 0;
+  /** One wait of an uncapped run, with its beats; false when a cancel, `signal` or `stop` ended it. */
+  const waitOut = async (u: UsageWait<R>, w: { reason: "usage_limit" | "provider_away"; line: string; resets: string | null; resetAtMs: number | null }, until: number): Promise<boolean> => {
+    u.onWait({ ...w, leftMs: until - nowMs(), beat: false });
+    let beatAt = nowMs();
+    while (nowMs() < until) { // the clock is read every step, so a machine that slept past the reset goes on at once
+      const step = Math.min(USAGE_POLL_MS, until - nowMs());
+      await sleep(step, signal); slept += step;
+      if (signal?.aborted || stop?.() || u.cancelled?.()) return false;
+      if (nowMs() - beatAt >= u.beatMs && nowMs() < until) { beatAt = nowMs(); u.onWait({ ...w, leftMs: until - nowMs(), beat: true }); }
+    }
+    return true;
+  };
   for (;;) {
     if (signal?.aborted || stop?.()) return r;
     const k = kindOf(r);
@@ -219,17 +242,17 @@ export async function rerunOnQuota<R>(run: () => Promise<R>, kindOf: (r: R) => s
       r = await run();
       continue;
     }
+    if (k === "provider_away" && usage) {
+      const line = awayOf(r as { exit: number | null; killed?: boolean; stderrTail?: string }) ?? "connection lost";
+      if (!(await waitOut(usage, { reason: "provider_away", line, resets: null, resetAtMs: null }, nowMs() + Math.min(QUOTA_WAIT_BASE_MS * 2 ** ai++, QUOTA_WAIT_MAX_MS)))) return r;
+      r = await usage.rerun(r);
+      if (kindOf(r) === "provider_away" && usage.sameAsBefore?.(r)) return r;
+      continue;
+    }
     const lim = k === "usage_limit" && usage ? usage.limitOf(r) : null;
     if (!usage || !lim) return r;
     const at = usage.resetAtMs(r, nowMs()), until = at !== null ? at + USAGE_RESET_SLACK_MS : nowMs() + Math.min(QUOTA_WAIT_BASE_MS * 2 ** ui++, QUOTA_WAIT_MAX_MS);
-    usage.onWait({ line: lim.line, resets: lim.resets, resetAtMs: at, leftMs: until - nowMs(), beat: false });
-    let beatAt = nowMs();
-    while (nowMs() < until) { // the clock is read every step, so a machine that slept past the reset goes on at once
-      const step = Math.min(USAGE_POLL_MS, until - nowMs());
-      await sleep(step, signal); slept += step;
-      if (signal?.aborted || stop?.() || usage.cancelled?.()) return r;
-      if (nowMs() - beatAt >= usage.beatMs && nowMs() < until) { beatAt = nowMs(); usage.onWait({ line: lim.line, resets: lim.resets, resetAtMs: at, leftMs: until - nowMs(), beat: true }); }
-    }
+    if (!(await waitOut(usage, { reason: "usage_limit", line: lim.line, resets: lim.resets, resetAtMs: at }, until))) return r;
     r = await usage.rerun(r);
     // A parsed reset has passed and the limit holds (this wait ran to a parsed reset, or the rerun names a reset already past): after pastResetLimit such
     // reruns in a row the caller pauses, resumable. Waits to an unparsed reset (the backoff) never count: with no reset to measure, polling goes on.

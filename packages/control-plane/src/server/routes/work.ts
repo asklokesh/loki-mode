@@ -212,8 +212,42 @@ export const doingOf = (a: { ended: boolean; answered?: boolean; paused: boolean
   a.ended ? (a.answered ? "ANSWERED" : null) : a.paused ? "PAUSED" : !a.queue ? "RUNNING" : a.queue.ending === "not_now" ? "WAITING" : "HELD";
 /** doingOf for any run of the store, everything it depends on read once: the older tries of a piece of work, and the runs a machine holds (routes/runners.ts). */
 export function doingReader(db: Db): (r: { sourceId: string; runId: string; endedAt: string | null; traceId: string | null; changeId: string | null; orgId: string | null }) => Doing | null {
-  const paused = new Set(pausedRuns(db, null).map((p) => `${p.source_id}/${p.run_id}`)), queueEnd = queueEnds(db.$client);
+  const paused = new Set(pausedRuns(db, null).map((p) => `${p.source_id}/${p.run_id}`)), queueEnd = endsReader(db);
   return (r) => doingOf({ ended: !!r.endedAt, paused: paused.has(keyOf(r)), queue: r.endedAt ? null : queueEnd(r) });
+}
+
+/** A live run that waits for its provider: its newest event is session.waiting. Any later event says it went on; a pause is pausedRuns' to read; a run that ended
+ *  (reconcile.ts ends one whose process is gone) waits for nothing. at: when the usage limit resets, or when the next try is, as the run said it. */
+export interface WaitingRun { source_id: string; run_id: string; since: string; reason: "usage_limit" | "provider_away"; at: string | null }
+export function waitingRuns(db: Db): WaitingRun[] {
+  const rows = db.$client.query(`select p.source_id s, p.run_id r, p.ts ts, p.data d from events p where p.type = 'session.waiting'
+    and p.seq = (select max(x.seq) from events x where x.source_id = p.source_id and x.run_id = p.run_id)
+    and not exists (select 1 from runs z where z.source_id = p.source_id and z.run_id = p.run_id and z.ended_at is not null)`).all() as { s: string; r: string; ts: string; d: string }[];
+  const out: WaitingRun[] = [];
+  for (const x of rows) {
+    let d: { reason?: unknown; resets_at?: unknown; tries_again_at?: unknown };
+    try { d = JSON.parse(x.d) as typeof d; } catch { continue; }
+    if (d.reason !== "usage_limit" && d.reason !== "provider_away") continue;
+    const at = d.reason === "usage_limit" ? d.resets_at : d.tries_again_at;
+    out.push({ source_id: x.s, run_id: x.r, since: x.ts, reason: d.reason, at: typeof at === "string" && Number.isFinite(Date.parse(at)) ? at : null });
+  }
+  return out;
+}
+/** Why it waits and when it goes on, with the time left and never a clock time, so it reads the same in every time zone. A time that is past or unknown is not promised. */
+export function waitingSay(w: Pick<WaitingRun, "reason" | "at">, now: number): string {
+  const min = w.at ? Math.ceil((Date.parse(w.at) - now) / 60_000) : 0, hours = Math.round(min / 60);
+  const left = min <= 0 ? null : min < 60 ? `in about ${min} ${min === 1 ? "minute" : "minutes"}` : hours < 48 ? `in about ${hours} ${hours === 1 ? "hour" : "hours"}` : `in about ${Math.round(hours / 24)} days`;
+  if (w.reason === "provider_away") return `Your AI provider cannot be reached. Loki tries again ${left ?? "every few minutes"} and goes on by itself.`;
+  return `Waiting for your AI provider's usage limit. ${left ? `It goes on by itself ${left}.` : "Loki tries again every few minutes and goes on by itself."}`;
+}
+/** The queue's reading of a run; else, for a live run that waits for its provider, the same "not now" with the wait's own sentence, so every page says WAITING by the
+ *  one word it has. item "": no queue item holds it and its process is alive. */
+function endsReader(db: Db, now = Date.now()): (r: { sourceId: string; runId: string; traceId: string | null; changeId: string | null; orgId: string | null }) => QueueEnd | null {
+  const queued = queueEnds(db.$client), waits = new Map(waitingRuns(db).map((w) => [`${w.source_id}/${w.run_id}`, w]));
+  return (r) => {
+    const q = queued(r), w = q ? undefined : waits.get(keyOf(r));
+    return w ? { ending: "not_now", item: "", why: waitingSay(w, now), since: w.since, until: w.at } : q;
+  };
 }
 
 /** A run the watch paused (event watch.paused) that nobody has resumed or finished since, newest first, at most 100: the one reading of it, for the list and for Needs you.
@@ -340,7 +374,7 @@ export function appFolders(): (p: string | undefined, originRepo: string | null)
 /** The one decision of what a piece of work waits for, with everything it depends on read once: waitingOf over its newest attempt, then the queue's ending, then a person's
  *  mark. The list, the badge, the cards of Needs you (listWork) and Montrics (montrics_facts.ts) all ask this, so what waits is one number. */
 export function standReader(db: Db, now = Date.now()): (a: { id: string; latest: Row; verdict: string; pr: string | null | undefined; hasPr: boolean; outcome: Record<string, unknown> | null; paused?: string | null }) => Stand {
-  const queueEnd = queueEnds(db.$client), acks = new Map(db.select().from(workAcks).all().map((a) => [a.workId, a]));
+  const queueEnd = endsReader(db, now), acks = new Map(db.select().from(workAcks).all().map((a) => [a.workId, a]));
   const marked = new Set(db.select({ s: runTrust.sourceId, r: runTrust.runId }).from(runTrust).where(eq(runTrust.state, "not_trusted")).all().map((x) => `${x.s}/${x.r}`));
   const homes = new Map(db.select({ s: localRepos.sourceId, p: localRepos.realpath }).from(localRepos).all().map((x) => [x.s, x.p])), appOf = appFolders();
   const viewer = currentActor(), showsPath = !viewer || viewer.kind === "owner";

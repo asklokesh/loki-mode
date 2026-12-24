@@ -9,11 +9,11 @@ import { noteRegenerated, regenDropOn } from "../e10ext/commit_filter.ts";
 import { readEvents } from "./events.ts"; import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, cascadeIntroducedTail, cascadeWallNote, wallFailedOf } from "../features/attempts.ts"; import { closurePlan, closureMoved, closureRounds, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
 import { QUICK_ONLY_NOTE } from "../e10ext/select.ts"; import { safeGit, treeDiffStat, treeSnapshot } from "../util/safe_git.ts"; import { growthFact, noteBuilt, recordRound } from "./rounds_record.ts";
 import { assumptionOf, consultAvailable, judge, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
-import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
+import { awayOf, rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
 import { LOKI_ASKS } from "./hold_labels.ts"; import { issueAcceptanceOf } from "../util/intent_card.ts"; import { REGISTRY } from "./registry.ts"; import { cachedRerun } from "./proof_rerun.ts"; import { environmentShaped } from "./failures.ts";
 import { readRunControl, runControlBoundary } from "../util/run_control.ts"; import { timeBudgetNote, timeNoteOn } from "../util/run_cap.ts"; import { FINISH_LINE, issueRunBrief } from "../e10ext/context.ts"; import { discardedData, withSteer } from "../util/steer.ts"; import { declinedLines, linesNamed } from "./stages/xreview.ts"; import { attemptDeps, QUESTION_HOLD_LEAD, questionSentence, restoreReadOnly, savedImplementBrief, type ReadOnlyFile } from "./stages/implement.ts"; import { AttemptsRestoreError, attemptsEarly, attemptsK, isClean, MIN_ATTEMPT_WINDOW_S, runExtraAttempts, signalNotProven, type AttemptSignal } from "../features/attempts.ts"; import { buildModelNow, type Escalation, escalateBuild, nextBuildModel, policyInForce } from "../runner/router/policy.ts"; import { blindChecks, eventForLog, builderWords, decideNext, isBlind, type NextDecision, nextEvent, type NextState, type NextStep, noStrongerLine, NO_STRONGER_LEAD } from "./fix_in_run.ts"; import { removeHoldout } from "../util/holdout.ts"; import { distrustGreenBase } from "./stages/wall.ts";
 import { backstopS, clockHold, defaultBudgetsOn, DEEP_IMPLEMENT_LIMIT_S, DEFAULT_CAP_S, hangSilenceS, MAX_FIX_ROUNDS, noProgressRounds, STAGE_BUDGETS, VERIFY_STOPPED_NOTE, type EventType, type Obj, type RunContext, type Stage, type StageName, type StageResult } from "./types.ts";
-import { changedFiles, newFailingIds, stallSame, stallSignature, SUITE_FIX_SKIP_NOTE, suiteSkipHolds } from "../util/check_result.ts"; import { NOOP_FIX_LINE, noopFixHolds, repeatedNoopFix } from "../util/anti_loop.ts"; import { deliverOverWallConflict, wallOnlyAfterFix, wallSignature } from "../util/conflict_resume.ts";
+import { treeFingerprint } from "../util/anti_loop.ts"; import { changedFiles, newFailingIds, stallSame, stallSignature, SUITE_FIX_SKIP_NOTE, suiteSkipHolds } from "../util/check_result.ts"; import { NOOP_FIX_LINE, noopFixHolds, repeatedNoopFix } from "../util/anti_loop.ts"; import { deliverOverWallConflict, wallOnlyAfterFix, wallSignature } from "../util/conflict_resume.ts";
 import { PROVE_MIN_S, proveApplies, proveBudgetS, proveReserveOfS, proveNotRun, proveScope, recheckProve, type ProveRecord } from "./stages/prove.ts"; import { capCeilingS } from "../util/run_cap.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
 
 /** WC-01b: optional split halves a wall stage may carry (see wall.ts `stage.split`). */
@@ -194,22 +194,42 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   const userSessionLimit = (stage: string): boolean => stage === "wall" && Number(process.env["LOKI_E10_WALL_LIMIT_S"]) > 0;
   type SessionCall = Parameters<typeof ctx.sessions.run>[0]; type SessionRun = ReturnType<typeof ctx.sessions.run>;
   const withDiskNote = (brief: string): string => brief.includes(INTERRUPTED_BRIEF) ? brief : brief.endsWith(FINISH_LINE) ? `${brief.slice(0, -FINISH_LINE.length)}${INTERRUPTED_BRIEF}\n\n${FINISH_LINE}` : `${brief}\n\n${INTERRUPTED_BRIEF}`;
-  const usageWait = (imp: SessionCall, call: (x: SessionCall) => SessionRun): UsageWait<Awaited<SessionRun>> => ({
+  /** True only when the session's own record was read and holds no token; an unreadable record is not proof. */
+  const noTokens = (id: string): boolean => {
+    try {
+      const c = ctx.cost.read(ctx.repoDir, [id]);
+      return !c.tokensMeasured && c.inputTokens + c.outputTokens + c.cacheReadTokens + (c.cacheCreationTokens ?? 0) === 0;
+    } catch { return false; }
+  };
+  const usageWait = (imp: SessionCall, call: (x: SessionCall) => SessionRun): UsageWait<Awaited<SessionRun>> => {
+    let waitedMs = 0, triedMs = 0, treeBefore: string | null = null; // NET-WAIT: the facts of the last try after a lost connection
+    const goOn = async (): Promise<Awaited<SessionRun>> => {
+      const own = interruptedSession(ctx, imp.iterationId);
+      if ("id" in own) { const s = await call({ ...imp, brief: INTERRUPTED_BRIEF, resumeSessionId: own.id }); if (s.killed || s.exit === 0 || sessionKind(s) === "usage_limit" || awayOf(s)) return s; } // a resume that fails another way starts fresh, as runFixSession does
+      return call({ ...imp, brief: withDiskNote(imp.brief) });
+    };
+    return {
     limitOf: (x) => usageLimitOf(x), resetAtMs: (x, now) => usageResetAtMs(x, now),
     onWait: (w) => {
-      ctx.emit("session.waiting" as EventType, imp.stage, { reason: "usage_limit", provider_line: w.line, resets: w.resets, resets_at: w.resetAtMs === null ? null : new Date(w.resetAtMs).toISOString(), wait_s: Math.round(w.leftMs / 1000), heartbeat: w.beat });
-      if (!w.beat) process.stderr.write(`loki: provider usage limit at stage ${imp.stage} (${w.line}); waiting ${w.resetAtMs === null ? `${Math.round(w.leftMs / 1000)} s, then trying again` : `until ${new Date(w.resetAtMs).toISOString()}`}; the run goes on by itself\n`);
+      const away = w.reason === "provider_away", triesAt = new Date(ctx.clock.now() + w.leftMs).toISOString();
+      if (away && !w.beat) waitedMs = w.leftMs;
+      ctx.emit("session.waiting" as EventType, imp.stage, { reason: w.reason, provider_line: w.line, ...(away ? { tries_again_at: triesAt } : { resets: w.resets, resets_at: w.resetAtMs === null ? null : new Date(w.resetAtMs).toISOString() }), wait_s: Math.round(w.leftMs / 1000), heartbeat: w.beat });
+      if (!w.beat) process.stderr.write(away ? `loki: the model provider cannot be reached at stage ${imp.stage} (${w.line}); waiting, trying again at ${triesAt}; the run goes on by itself\n` : `loki: provider usage limit at stage ${imp.stage} (${w.line}); waiting ${w.resetAtMs === null ? `${Math.round(w.leftMs / 1000)} s, then trying again` : `until ${new Date(w.resetAtMs).toISOString()}`}; the run goes on by itself\n`);
     },
     // After the wait the same session goes on when the provider recorded its id (a killed session's resume convention); else a fresh one starts with the note that work is already in the tree.
     rerun: async () => {
-      const own = interruptedSession(ctx, imp.iterationId);
-      if ("id" in own) { const s = await call({ ...imp, brief: INTERRUPTED_BRIEF, resumeSessionId: own.id }); if (s.killed || s.exit === 0 || sessionKind(s) === "usage_limit") return s; } // a resume that fails another way starts fresh, as runFixSession does
-      return call({ ...imp, brief: withDiskNote(imp.brief) });
+      treeBefore = treeFingerprint(ctx.repoDir, ctx.baseSha);
+      const at = ctx.clock.now(), s = await goOn();
+      triedMs = ctx.clock.now() - at;
+      return s;
     },
+    // NET-WAIT: a try whose record says no token was used never reached the provider: it paid nothing, so it is waited out however long the provider's own retries took.
+    // Else a try that lasted longer than the wait before it reached the provider; with the same tree after it, another try would pay for the same again.
+    sameAsBefore: () => !noTokens(imp.iterationId) && triedMs > waitedMs && treeBefore !== null && treeFingerprint(ctx.repoDir, ctx.baseSha) === treeBefore,
     beatMs: Math.min(300_000, hangSilenceS() * 500), // under half the supervisor's hang window (worker_proc.ts hang guard), never more than 5 minutes
     pastResetLimit: noProgressRounds(),
     cancelled: () => readRunControl(ctx.runDir) === "cancel",
-  });
+  }; };
   const startedIds = new Set<string>(); // TEN-COST-11 r3: every session this run started, whatever its stage later returned; seal unions these into the cost read so a killed or failed stage's spend is never lost
   const sessions = { run: async (o0: Parameters<typeof ctx.sessions.run>[0]) => {
     if (limited) return { exit: null, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: true }; // USAGE-LIMIT: no session starts after a limit
@@ -218,7 +238,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     if (intentRevs.length > n0) ctx.emit("intent.revised", o.stage, { revisions: intentRevs }); // P12-07h will seed ctx from these on re-entry; durable in events.jsonl
     const left = implementStartMs === null ? Infinity : Math.max(1, implementBudgetS - (ctx.clock.now() - implementStartMs) / 1000), imp = o.stage === "implement" ? { ...o, limitS: Math.min(Math.max(o.limitS, implementBudgetS), left) } : o;
     const call = (x: SessionCall): SessionRun => ctx.sessions.run(x.stage === "implement" && typeof x.brief === "string" && x.limitS > 0 && Number.isFinite(x.limitS) && !issueRunBrief(ctx.provider, outputs.intake?.source) && timeNoteOn() ? { ...x, brief: withTimeNote(x.brief, x.limitS) } : x);
-    const r = await rerunOnQuota(() => call(imp), sessionKind, ctx.clock, imp.signal, Number.isFinite(capAtMs) ? capAtMs : ctx.clock.now() + hangSilenceS() * 1000, () => ctx.overCap?.() === true, userCapped() ? undefined : usageWait(imp, call)); // FC-21 (c): the time note goes after the byte-stable prefix and body; FC-21b A2: a resumed session gets only the budget left, and the note sits BEFORE the closing FINISH_LINE
+    const waitKind = (x: Awaited<SessionRun>): string | null => { const k = sessionKind(x); return k !== "usage_limit" && k !== "auth" && k !== "quota_exhausted" && awayOf(x) ? "provider_away" : k; }; // NET-WAIT: only the wait reads this; every other reader keeps sessionKind
+    const r = await rerunOnQuota(() => call(imp), waitKind, ctx.clock, imp.signal, Number.isFinite(capAtMs) ? capAtMs : ctx.clock.now() + hangSilenceS() * 1000, () => ctx.overCap?.() === true, userCapped() ? undefined : usageWait(imp, call)); // FC-21 (c): the time note goes after the byte-stable prefix and body; FC-21b A2: a resumed session gets only the budget left, and the note sits BEFORE the closing FINISH_LINE
     const k = r.exit === 0 ? null : sessionKind(r as { exit: number; stderrTail?: string }); // P12-09: quota waits and reruns inside rerunOnQuota; it is fatal only if no cap ended the wait
     if (k === "auth" || (k === "quota_exhausted" && !capReached())) fatal ??= `fatal:${k}`; if (ctx.overCap?.() || (k === "quota_exhausted" && capReached())) capCtl.abort(); // D60-5: dollar cap reached, stop the running stage too
     const lim = k === "usage_limit" ? usageLimitOf(r as { exit: number | null; killed?: boolean; stderrTail?: string }) : null;

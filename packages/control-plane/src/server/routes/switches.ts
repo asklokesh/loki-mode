@@ -15,8 +15,8 @@ import { currentActor, personKey, viewOf } from "../auth.ts";
 import { mayAct } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 
-export type SwitchName = "chat" | "choose_model" | "tools" | "signals" | "a2a" | "saved_env" | "footprint" | "backlog" | "preview" | "numbers" | "events_out" | "keep_up" | "stations" | "repair" | "estate";
-const NAMES: readonly SwitchName[] = ["chat", "choose_model", "tools", "signals", "a2a", "saved_env", "footprint", "backlog", "preview", "numbers", "events_out", "keep_up", "stations", "repair", "estate"];
+export type SwitchName = "chat" | "choose_model" | "tools" | "signals" | "a2a" | "saved_env" | "footprint" | "backlog" | "preview" | "numbers" | "events_out" | "keep_up" | "stations" | "repair" | "estate" | "after_restart";
+const NAMES: readonly SwitchName[] = ["chat", "choose_model", "tools", "signals", "a2a", "saved_env", "footprint", "backlog", "preview", "numbers", "events_out", "keep_up", "stations", "repair", "estate", "after_restart"];
 const SAY: Record<SwitchName, string> = {
   chat: "Matched people may ask questions and ask for work from chat.",
   choose_model: "Loki may choose the model for a piece of work.",
@@ -33,11 +33,12 @@ const SAY: Record<SwitchName, string> = {
   stations: "A company's own step may be asked about each open change and may hold it.",
   repair: "Loki may start one repair when it took a change back.",
   estate: "Loki may open the change of a version rule when repositories fall below it.",
+  after_restart: "Loki may go on with work that was cut off when this computer restarted.",
 };
 
 type GroupKey = "starts" | "builds" | "lands" | "leaves";
 export const SWITCH_GROUPS: readonly { key: GroupKey; label: string; names: readonly SwitchName[] }[] = [
-  { key: "starts", label: "How work starts", names: ["backlog", "chat", "signals", "a2a", "estate"] },
+  { key: "starts", label: "How work starts", names: ["backlog", "chat", "signals", "a2a", "estate", "after_restart"] },
   { key: "builds", label: "How Loki builds", names: ["choose_model", "saved_env", "footprint", "tools", "preview"] },
   { key: "lands", label: "How changes land", names: ["keep_up", "stations", "repair"] },
   { key: "leaves", label: "What leaves this Hub", names: ["events_out", "numbers"] },
@@ -53,6 +54,7 @@ const SPENDS: Partial<Record<SwitchName, string>> = {
   footprint: "Work that touches other files runs at the same time, so more sessions run at once.",
   preview: "A running app is shown on an address of this Hub.",
   estate: "Reading the scope of such a change is a model call for each repository.",
+  after_restart: "It spends what the rest of the run takes, with no press.",
 };
 const LABEL: Record<SwitchName, string> = {
   chat: "Chat",
@@ -70,10 +72,11 @@ const LABEL: Record<SwitchName, string> = {
   stations: "Your own steps",
   repair: "Repair after a take-back",
   estate: "Version rules",
+  after_restart: "Go on after a restart",
 };
 
 /** The switches that spend by themselves. */
-const BY_ITSELF: ReadonlySet<SwitchName> = new Set<SwitchName>(["repair", "estate"]);
+const BY_ITSELF: ReadonlySet<SwitchName> = new Set<SwitchName>(["repair", "estate", "after_restart"]);
 
 type ProfileKey = "me" | "team" | "company";
 const ME: readonly SwitchName[] = ["backlog", "keep_up", "footprint", "saved_env"];

@@ -368,7 +368,8 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const contLine = cont && proven === 0 && (running || acc.every((a) => a.status === "waiting")) ? continuesLine(cont) : null;
   // what a run that has not ended is doing: the server's own word, the one its row in Work has
   const word = (work?.runs ?? []).find((a) => a.source_id === r.source_id && a.run_id === r.run_id)?.label, doing = isLiveWord(word) && (running || word === "ANSWERED") ? word : running ? (paused ? "PAUSED" : "RUNNING") : null;
-  const halted = doing === "HELD" || doing === "WAITING"; // its item is back in the queue: no process works on it, so there is nothing to follow, steer or stop
+  const waits = doing === "WAITING" && work?.queue?.item === ""; // it waits for its provider: the process is alive, so it can still be stopped
+  const halted = doing === "HELD" || (doing === "WAITING" && !waits); // its item is back in the queue: no process works on it, so there is nothing to follow, steer or stop
   const prSafe = safeHttpsHref(r.pr_url), prNum = prNumber(r.pr_url);
   const newer = !workPage && work && !(work.latest.source_id === r.source_id && work.latest.run_id === r.run_id) ? work : null;
   const state = stateOf(r, work, doing, running, paused, lines?.who);
@@ -462,7 +463,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const steps: Step[] = folded.map((g) => ({ name: g.name, state: (g.status === "running" ? "now" : g.status === "failed" ? "broke" : g.status === "waiting" ? "idle" : g.status) as StepState, seconds: g.seconds }));
   const resultBody = running
     ? <>
-        <p>{halted ? (doing === "HELD" ? "It is held for you. No process works on it now." : "It waits in the queue. No process works on it now.") : paused ? "Loki paused this run." : `${now.sentence}${typeof r.elapsed_s === "number" ? ` ${duration(r.elapsed_s)} so far.` : ""}`}</p>
+        <p>{waits ? work?.queue?.why : halted ? (doing === "HELD" ? "It is held for you. No process works on it now." : "It waits in the queue. No process works on it now.") : paused ? "Loki paused this run." : `${now.sentence}${typeof r.elapsed_s === "number" ? ` ${duration(r.elapsed_s)} so far.` : ""}`}</p>
         {halted || paused ? null : <StageLine steps={steps} onSelect={() => undefined} attempt={work && work.attempts > 1 ? { n: work.runs.findIndex((a) => a.run_id === r.run_id) < 0 ? work.attempts : work.attempts - work.runs.findIndex((a) => a.run_id === r.run_id), of: work.attempts, items: work.runs.filter((a) => a.run_id !== r.run_id).slice(0, 8).map((a) => ({ label: `${ago(a.started_at)}, ${workLabelWord(a.label)}`, href: href.run(a.source_id, a.run_id) })) } : undefined} />}
       </>
     : lines ? <p>{resultSay(lines)}</p>
@@ -470,7 +471,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const sentenceCount = acc.length ? `${acc.length} promise${acc.length === 1 ? "" : "s"}: ${proven} proven${acc.length - proven ? `, ${acc.length - proven} open` : ""}.` : null;
   const todo = (
     <>
-      {running && !halted && !paused ? <p className="lk-f2">Nothing to do. Loki is working on it.</p> : null}
+      {running && !halted && !paused ? <p className="lk-f2">{waits ? "Nothing to do." : "Nothing to do. Loki is working on it."}</p> : null}
       {running && !halted && !paused && spend?.quote ? <Note tone="warn">{spend.now} {spend.quote}</Note> : null}
       {halted ? <p>{work?.queue?.why ?? work?.waiting?.why ?? "No process works on it now."}</p> : null}
       {paused ? <><p>{odd?.say}</p><PausedPlaces source={r.source_id} run={r.run_id} places={odd?.places} /></> : null}
@@ -938,7 +939,7 @@ export function Seen({ work, newer = false, onChange }: { work: WorkItem; /** th
     setBusy(true); setBad(null);
     try { await f(); pulse(); onChange(false); } catch (e) { if (e instanceof HttpError && e.code === "newer_attempt") onChange(true); else setBad((e as Error).message); } finally { setBusy(false); }
   };
-  const later = work.queue?.ending === "not_now" ? work.queue.why : null;
+  const later = work.queue?.ending === "not_now" && work.queue.item !== "" ? work.queue.why : null;
   if (!newer && !work.ack && !later && work.bucket !== "needs") return null;
   return (
     <div className="lk-sect" data-testid="seen">

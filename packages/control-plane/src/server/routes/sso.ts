@@ -12,7 +12,7 @@ import { SAML, ValidateInResponseTo } from "@node-saml/node-saml";
 import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
 import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, newToHub, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, SETTINGS_UNREADABLE, turnOn, unreadableSettings, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
-import { apiTokens, memberships, orgInvites, orgs, ssoRequests, users } from "../../db/schema.ts";
+import { apiTokens, memberships, orgInvites, orgs, ssoRequests, teams, users } from "../../db/schema.ts";
 import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, USER_ID } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
@@ -286,9 +286,10 @@ export function mount(ctx: RouteCtx): void {
     const people = listMembers(db, org).map((m) => {
       const keys = [...new Set([m.user_id, m.email].filter((k): k is string => !!k).map((k) => k.toLowerCase()))];
       const sums = keys.map((k) => spent(db, org, "person", k, at));
-      return { ...m, last_seen: seen.get(m.user_id) ?? null, spent_usd: Math.round(sums.reduce((n, x) => n + x.micros, 0) / 10_000) / 100, unpriced_runs: sums.reduce((n, x) => n + x.unpriced, 0) };
+      return { ...m, held_to: heldTo(db, org, m.user_id), last_seen: seen.get(m.user_id) ?? null, spent_usd: Math.round(sums.reduce((n, x) => n + x.micros, 0) / 10_000) / 100, unpriced_runs: sums.reduce((n, x) => n + x.unpriced, 0) };
     });
-    return c.json({ org, month: at.toISOString().slice(0, 7), people });
+    const named = db.select({ id: teams.id, name: teams.name, provisioned: teams.provisioned }).from(teams).where(eq(teams.orgId, org)).orderBy(teams.name).all();
+    return c.json({ org, month: at.toISOString().slice(0, 7), people, teams: named });
   });
   // ---- invite links (S11) ----
   app.get("/v1/org/invites", (c) => {

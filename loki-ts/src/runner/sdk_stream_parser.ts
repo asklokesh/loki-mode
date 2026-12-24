@@ -115,6 +115,12 @@ export interface RunningCommand { tool: string; seconds: number; what?: string }
 /** NESTED (ultracode): the session's nested agents and workflows (any task that is not a shell and not ambient): how many started, how many completed,
  *  and the time of the last task frame of any of them. Absent until the first such frame, so a session without one writes the same file as before. */
 export interface NestedTasks { started: number; done: number; at: number }
+/** COLD-TURNS: what a session's cost record says about answers that paid for the whole context again, for its `cost` event. Absent when the record has none. */
+export function coldFields(path: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  try { const rec = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>; for (const k of ["cold_turns", "cold_tokens", "longest_wait_s"]) if (typeof rec[k] === "number") out[k] = rec[k] as number; } catch { /* no record or unreadable: no extra fields */ }
+  return out;
+}
 export interface RunningState { running?: { tool: string; elapsed_s: number; what?: string; at: number }; commands: RunningCommand[]; nested?: NestedTasks }
 export function readRunning(repoDir: string, iterationId: string): RunningState | null {
   try {
@@ -296,6 +302,7 @@ export async function consumeSdkStream(
   // immediately) still leaves its last successful write on disk.
   const usageById = new Map<string, Record<string, number>>();
   let anonUsageId = 0;
+  const ownIds = new Set<string>(); // COLD-TURNS: answers of the session's own loop (a nested agent's first answer writes its own new context)
   // S41-04: the first assistant message's own input+cache_read+cache_creation
   // sum (the "first-turn prefix" -- everything the SDK sent before any tool
   // output came back). firstTurnId pins WHICH message counts: growing
@@ -345,6 +352,16 @@ export async function consumeSdkStream(
       writeFileSync(tmp, JSON.stringify({ ...(runNow ? { running: { tool: runNow.tool, elapsed_s: runNow.elapsed_s, at: runNow.at, ...(runNow.what ? { what: runNow.what } : {}) } } : {}), commands, ...(nested ? { nested } : {}) }));
       renameSync(tmp, runFile);
     } catch { /* best-effort: a status file never breaks the loop */ }
+  };
+  // COLD-TURNS: a cold turn is an answer after the first that wrote more context to the cache than it read from it. A session with no usage records nothing.
+  const coldTelemetry = (): Record<string, number> => {
+    if (ownIds.size === 0) return {};
+    const cold = [...ownIds].slice(1).map((id) => usageById.get(id)!).filter((u) => u["cache_creation_input_tokens"]! > u["cache_read_input_tokens"]!);
+    return {
+      cold_turns: cold.length,
+      cold_tokens: cold.reduce((a, u) => a + u["cache_creation_input_tokens"]!, 0),
+      ...(cmds.size > 0 ? { longest_wait_s: Math.round(Math.max(...[...cmds.values()].map((c) => c.seconds))) } : {}),
+    };
   };
   const endRunning = (id: string): void => { if (runNow?.id === id) { runNow = undefined; saveRunning(); } };
   const guard = { truncated: false };
@@ -427,6 +444,7 @@ export async function consumeSdkStream(
           cache_read_input_tokens: Math.max(prev["cache_read_input_tokens"] ?? 0, num(u["cache_read_input_tokens"])),
           cache_creation_input_tokens: Math.max(prev["cache_creation_input_tokens"] ?? 0, num(u["cache_creation_input_tokens"])),
         });
+        if (!data.parent_tool_use_id) ownIds.add(id);
         recordRouterUsage(reqById, advisorById, id, u);
         recordAdvisorFaults(advisorFaults, id, data.message?.content, u, process.env["LOKI_DIR"] ?? lokiRoot);
         writePartialUsage(lokiRoot, ctx.iteration, usageById, data.model ?? sessionModel ?? null);
@@ -642,7 +660,7 @@ export async function consumeSdkStream(
       totalCostUsd = data.total_cost_usd ?? null;
       sessionId = data.session_id;
       if (advisorById.size === 0) recordRouterUsage(new Map(), advisorById, "#result", data.usage ?? {}); // advisor seen only on the result
-      writeResultCost(lokiRoot, ctx.iteration, data, data.model ?? sessionModel, firstTurnPromptTokens, { ...(answered.size > 0 ? { answered_by: [...answered] } : {}), ...routerTelemetry(reqById, advisorById, advisorFaults), ...toolTelemetry(), ...(compactions > 0 ? { compactions } : {}) }, ctx.requestedModel);
+      writeResultCost(lokiRoot, ctx.iteration, data, data.model ?? sessionModel, firstTurnPromptTokens, { ...(answered.size > 0 ? { answered_by: [...answered] } : {}), ...routerTelemetry(reqById, advisorById, advisorFaults), ...toolTelemetry(), ...coldTelemetry(), ...(compactions > 0 ? { compactions } : {}) }, ctx.requestedModel);
 
       maxTurns = data.subtype === "error_max_turns";
       exitCode = data.is_error || maxTurns ? 1 : 0;

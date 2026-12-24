@@ -127,8 +127,9 @@ new_repo() {
     git -C "$REPO" config user.email e2e@example.invalid
     git -C "$REPO" add calc.ts calc.test.ts bunfig.toml
     git -C "$REPO" commit -q -m base
-    LESSONS="$REPO/.loki/memory/semantic/pr-lessons.json"
 }
+# The notes file of $REPO, asked at the time of use: it lives in the repository's own store (util/pr_lessons.ts lessonsPath).
+lessons_file() { bun -e 'const L = await import(process.argv[1]); process.stdout.write(L.lessonsPath(process.argv[2]))' "$ROOT/loki-ts/src/util/pr_lessons.ts" "$REPO"; }
 
 # run_engine <n> <task> <env assignments...> -> RC, OUT, RID, PROMPTS (all prompts the stub classed as implement), ITERS. Extra loki args: XARGS array.
 run_engine() {
@@ -150,7 +151,7 @@ dump() { printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; }
 lq() {
     python3 -I -c 'import json,sys
 L=[l for l in json.load(open(sys.argv[1]))["lessons"] if l.get("kind")=="run"]
-print(eval(sys.argv[2]))' "$LESSONS" "$1" 2>/dev/null
+print(eval(sys.argv[2]))' "$(lessons_file)" "$1" 2>/dev/null
 }
 # block <file>: the run-lessons block of the first implement brief in the file, empty when there is none
 block() {
@@ -217,7 +218,7 @@ for i in range(12):
       "source":{"pr":"run:seed","pr_url":"","comment_url":"","kind":"run","author":"loki"},"learned_at":"2026-01-01T00:00:00Z","uses":[],
       "subs":[{"run_id":"seed-%d-%d"%(i,k),"text":"first error: "+("x"*300),"files":["calc.ts"],"at":"2026-01-01T00:00:00Z"} for k in range(5)],
       "seen":5,"files":["calc.ts","calc.test.ts"],"terms":["multiply","calc"]})
-json.dump(j,open(p,"w"))' "$LESSONS"
+json.dump(j,open(p,"w"))' "$(lessons_file)"
 (cd "$REPO" && LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" memory brief --task "add a modulo(a, b) function to calc.ts" > "$T/cap.txt" 2>&1)
 # `memory brief` trims the leading blank lines, so the two the brief carries are added back before counting.
 capblk="$(python3 -I -c 'import sys
@@ -235,7 +236,7 @@ j["lessons"]+= [run("run-plant-limit","stage-time-limit","The implement stage hi
   run("run-plant-other","check-failed","Check bun:other.test.ts failed: power exponent calc modulo PLANTOTHER",["other.ts","other.test.ts"]),
   run("run-plant-spec","spec-conflict","A run here stopped on a spec conflict; check the requirement against the existing tests before editing",[],"reason: squareRoot of negativeInput must throw RangeError PLANTSPEC"),
   {"id":"rcp-plant","kind":"receipt","text":"Run e10-x sealed VERIFIED: add power(a, b) to power.ts PLANTRECEIPT","source":{"pr":"run:x","pr_url":"","comment_url":"","kind":"receipt","author":"loki"},"learned_at":"2026-01-01T00:00:00Z","uses":[],"justified_by":{"run_id":"e10-x","receipt_sha256":None,"verdict":"unverified"}}]
-json.dump(j,open(p,"w"))' "$LESSONS"
+json.dump(j,open(p,"w"))' "$(lessons_file)"
 pb="$(cd "$REPO" && LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" memory brief --task "add a power(base, exponent) function to power.ts" 2>&1)"
 case "$pb" in *boom*|*PLANTLIMIT*|*PLANTSCOPE*) bad "precise: a stage-time-limit or out-of-scope lesson reached the brief" ;; *) ok "precise: stage-time-limit and out-of-scope lessons on the task's own file are not injected" ;; esac
 case "$pb" in *PLANTOTHER*) bad "precise: a check-failed lesson on another file reached the brief" ;; *) ok "precise: a check-failed lesson on another file is not injected despite shared words" ;; esac
@@ -396,7 +397,7 @@ RIDV="$RID"
 [ "$(outcome)" = "VERIFIED" ] && ok "example: run V ends VERIFIED" || { bad "example: run V outcome '$(outcome)'"; dump; }
 exv="$(python3 -I -c 'import json,sys
 L=[l for l in json.load(open(sys.argv[1]))["lessons"] if l.get("example") and l["justified_by"]["run_id"]==sys.argv[2]]
-print(len(json.dumps(L[0]["example"],separators=(",",":"),ensure_ascii=False).encode()) if L else -1, " ".join(f["path"] for f in L[0]["example"]["files"]) if L else "")' "$LESSONS" "$RIDV")"
+print(len(json.dumps(L[0]["example"],separators=(",",":"),ensure_ascii=False).encode()) if L else -1, " ".join(f["path"] for f in L[0]["example"]["files"]) if L else "")' "$(lessons_file)" "$RIDV")"
 exvb="${exv%% *}"; EXFILES="${exv#* }"
 [ "$exvb" -gt 0 ] && [ "$exvb" -le 2048 ] && ok "example: run V stored an exemplar of $exvb bytes (<= 2048): $EXFILES" || bad "example: exemplar of run V: '$exv'"
 git -C "$REPO" checkout -q main && git -C "$REPO" merge -q --ff-only "loki/$RIDV" # V's work accepted, as after its PR merges: its files are on the base
@@ -414,19 +415,19 @@ print(len(s[a:b+len(t)].encode()) if a>=0 and b>=0 else -1)' "$P21")"
 relf="$(python3 -I -c 'import sys
 s=open(sys.argv[1]).read(); a=s.find("Relevant files:\n"); print(s[a:s.find("\n\n", a)] if a>=0 else "")' "$P21")"
 for f in $EXFILES; do grep -qx "$f" <<< "$relf" && ok "example: exemplar file $f is in Relevant files" || bad "example: exemplar file $f missing from Relevant files"; done
-REPO="$T/repo-example-off"; LESSONS="$REPO/.loki/memory/semantic/pr-lessons.json"
+REPO="$T/repo-example-off"
 run_engine 22 "$TASK_S" LOKI_WORKED_EXAMPLE=0
 B22="$(impl_bytes)"
 grep -q "Worked example from run" "$PROMPTS.implement0" 2>/dev/null && bad "example: LOKI_WORKED_EXAMPLE=0 still injected a worked example" || ok "example: LOKI_WORKED_EXAMPLE=0 injects none"
 echo "    example: similar task implement brief $B21 bytes with the worked example, $B22 bytes without (same repo and history)"
-REPO="$T/repo-example-default"; LESSONS="$REPO/.loki/memory/semantic/pr-lessons.json"
-nles0="$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["lessons"]))' "$LESSONS" 2>/dev/null)"
+REPO="$T/repo-example-default"
+nles0="$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["lessons"]))' "$(lessons_file)" 2>/dev/null)"
 UNSET=(-u LOKI_PR_LESSONS -u LOKI_WORKED_EXAMPLE); run_engine 23 "$TASK_S"; UNSET=()
 grep -q "Worked example from run" "$PROMPTS.implement0" 2>/dev/null && bad "default: a worked example was injected with nothing opted in" || ok "default: no worked example in the brief by default"
 grep -q "untrusted-run-lessons\|untrusted-worked-example" "$PROMPTS.implement0" 2>/dev/null && bad "default: a lessons block was injected with nothing opted in" || ok "default: no lessons block in the brief by default"
-nles1="$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["lessons"]))' "$LESSONS" 2>/dev/null)"
+nles1="$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["lessons"]))' "$(lessons_file)" 2>/dev/null)"
 [ -n "$nles0" ] && [ -n "$nles1" ] && [ "$nles1" -gt "$nles0" ] && ok "default: the run still recorded its lesson ($nles0 -> $nles1)" || bad "default: lessons before $nles0, after $nles1 (recording must stay on)"
-REPO="$T/repo-example"; LESSONS="$REPO/.loki/memory/semantic/pr-lessons.json"
+REPO="$T/repo-example"
 for tk in "add a divide(a, b) function to calc.ts" "document the install steps in README.md" "add multiply(a, b) to calc.ts returning the product of two numbers, with overflow checks, logging, metrics and validation of inputs"; do
     br="$(cd "$REPO" && LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" memory brief --task "$tk" 2>&1)"
     case "$br" in *"Worked example from run"*) bad "example: '$tk' (not a near-duplicate) got a worked example" ;; *) ok "example: '$tk' (not a near-duplicate) gets none" ;; esac
@@ -476,7 +477,7 @@ cpids=""; for i in 1 2 3 4; do (lk "$ORGCALC" memory brief --task "store cents i
 wait $cpids
 ccbad=0; for i in 1 2 3 4; do [ "$(cat "$T/cc.$i" 2>/dev/null)" = "0" ] || ccbad=$((ccbad+1)); done
 [ "$ccbad" = "0" ] && ok "org: four briefs at once all exit 0" || bad "org: $ccbad briefs failed"
-REPO="$ORGCALC"; LESSONS="$REPO/.loki/memory/semantic/pr-lessons.json"
+REPO="$ORGCALC"
 run_engine 31 "add a divide(a, b) function to calc.ts"
 O31="$(outcome)"; P31="$PROMPTS.implement0"
 grep -q "caller: web uses @acme/calc" "$P31" 2>/dev/null && ok "org-inject: the implement prompt carries the org block" || { bad "org-inject: no org block in the implement prompt"; dump; }
@@ -564,6 +565,7 @@ const comments = (n) => [
 const gh = async (args) => { const u = args[args.length - 1], n = Number(/pulls\/(\d+)/.exec(u)?.[1] ?? 0), j = (v) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
   return u.endsWith("/comments") ? j(comments(n)) : u.endsWith("/reviews") || u.endsWith("/commits") ? j([]) : j({ merged_at: "2026-11-01T00:00:00Z", html_url: `https://github.com/o/r/pull/${n}`, body: "" }); };
 delete process.env.LOKI_PR_LESSONS_APPROVAL; process.env.LOKI_PR_LESSONS = "1";
+process.env.LOKI_KNOWLEDGE = "0"; // these legs read what approval lets retrieve give; with knowledge on, an agreed note is said by runKnowledge instead (ONCE legs)
 const r = await L.learnFromPr(R, "o/r#7", gh);
 const lessons = () => L.loadLessons(R), by = (k, n = 7) => lessons().find((l) => l.source.comment_url === `https://github.com/o/r/pull/${n}#discussion_r${k}`);
 const l1 = by(1), l4 = by(4), l5 = by(5), p4 = l4.approval?.proposal;
@@ -624,6 +626,9 @@ print(json.dumps(d,sort_keys=True))' "$1" 2>/dev/null; }
 CID="$(aj ids.cli_approve | tr -d '"')"
 c_out="$(cd "$AP" && LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" lessons 2>&1)"
 case "$c_out" in *"proposed: later runs do not read it"*"approve: loki lessons approve"*) ok "approval-cli: loki lessons lists a proposed lesson with how to approve it" ;; *) bad "approval-cli: list was: ${c_out:0:400}" ;; esac
+# red when memory.ts drops the agentSeated test
+a_out="$(cd "$AP" && LOKI_AGENT_ROLE=builder LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" lessons approve "$CID" 2>&1)"; a_rc=$?
+[ "$a_rc" = 1 ] && case "$a_out" in *"only a person can approve a lesson"*) true ;; *) false ;; esac && ok "approval-cli: an agent's session cannot approve a lesson" || bad "approval-cli: an agent's approve rc=$a_rc ($a_out)"
 c_out="$(cd "$AP" && LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" lessons approve "$CID" 2>&1)"; c_rc=$?
 u_out="$(cd "$AP" && LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" lessons approve prl-ffffffffffff 2>&1)"; u_rc=$?
 [ "$c_rc" -eq 0 ] && [ "$u_rc" -eq 1 ] && case "$c_out" in *"Approved $CID"*) true ;; *) false ;; esac \
@@ -658,6 +663,46 @@ console.log([a.open.map((x) => x.id).join("+"), a.denied, b.open.filter((x) => x
 AW="$ROOT/autonomy/loki"
 ! grep -q 'LOKI_PR_REPAIR' "$AW" && ! grep -q 'git push origin "HEAD:refs/heads/\$branch"' "$AW" && grep -q "Loki no longer repairs a failing check here" "$AW" \
     && ok "merge watch: no repair session and no ungated push remain; a red check names loki address" || bad "merge watch still repairs or pushes without a verdict"
+
+# --- ONCE: a note a person agreed to is said once to every session (util/pr_lessons.ts learnedHere, e10ext/knowledge_facts.ts runKnowledge).
+# Each row and the one edit that turns it red:
+#   once-said      runKnowledge: drop the learnedHere call.
+#   once-proposed  learnedHere: drop the approved-or-on-base test.
+#   once-twice     retrieve: drop the `said` filter.
+#   once-gone      learnedHere: drop the inTree test.
+#   once-back      isDemoted: give every kind the run lesson's `verified === 0` condition.
+#   once-old       loadLessons: drop the fallback to .loki/memory/semantic/pr-lessons.json.
+#   once-committed loadLessons: drop the oldIsCommitted test (a pull request that adds the file would bring its own approvals).
+mkdir -p "$T/once/repo" "$T/once/home"
+git -C "$T/once/repo" init -q -b main
+printf 'export const a = 1;\n' > "$T/once/repo/calc.ts"
+git -C "$T/once/repo" add calc.ts
+git -C "$T/once/repo" -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m base
+cat > "$T/once/legs.ts" <<'LEGS'
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, R] = process.argv.slice(2) as [string, string];
+const L = await import(`${root}/loki-ts/src/util/pr_lessons.ts`), K = await import(`${root}/loki-ts/src/e10ext/knowledge_facts.ts`);
+const git = (...a: string[]): string => Bun.spawnSync(["git", "-C", R, ...a]).stdout.toString().trim();
+const note = (id: string, text: string, state: string, path: string, uses: unknown[] = []) => ({ id, text, source: { pr: "o/r#1", pr_url: "", comment_url: id, kind: "review_comment", author: "c", path }, learned_at: "2026-10-01T00:00:00Z", uses, approval: { state, text_sha256: L.textSha(text) } });
+const back = [1, 2].map((n) => ({ run_id: `r${n}`, verdict: "VERIFIED", at: "2026-10-01T00:00:00Z", recurred: true }));
+mkdirSync(join(R, ".loki/memory/semantic"), { recursive: true });
+writeFileSync(join(R, ".loki/memory/semantic/pr-lessons.json"), JSON.stringify({ version: 2, lessons: [
+  note("prl-000000000001", "Guard the divide input", "approved", "calc.ts"), note("prl-000000000002", "Proposed words only", "proposed", "calc.ts"),
+  note("prl-000000000003", "About a removed file", "approved", "gone.ts"), note("prl-000000000004", "Sent back twice", "approved", "calc.ts", back) ] }));
+delete process.env.LOKI_NO_PR_LESSONS; delete process.env.LOKI_KNOWLEDGE;
+const sha = git("rev-parse", "HEAD"), old = L.loadLessons(R).length, text = K.runKnowledge(R, sha, process.env)?.text ?? "";
+process.env.LOKI_PR_LESSONS = "1";
+const again = L.retrieveLessons(R, "guard the divide input", 20, [], sha).map((l: { id: string }) => l.id);
+console.log(JSON.stringify({ said: text.includes("Guard the divide input (calc.ts)"), proposed: text.includes("Proposed words"), gone: text.includes("removed file"), back: text.includes("Sent back twice"), twice: again.includes("prl-000000000001"), old }));
+LEGS
+once="$(HOME="$T/once/home" bun "$T/once/legs.ts" "$ROOT" "$T/once/repo" 2>&1)"
+[ "$once" = '{"said":true,"proposed":false,"gone":false,"back":false,"twice":false,"old":4}' ] \
+    && ok "once: an agreed note is said with no switch, once; a proposed, a gone-file and a twice-returned note are not; the old file is read" \
+    || bad "once: $(printf '%s' "$once" | tail -n 3 | cut -c1-400)"
+git -C "$T/once/repo" add -f .loki/memory/semantic/pr-lessons.json
+once="$(HOME="$T/once/home" bun -e 'const L = await import(process.argv[1]); process.stdout.write(String(L.loadLessons(process.argv[2]).length))' "$ROOT/loki-ts/src/util/pr_lessons.ts" "$T/once/repo" 2>&1)"
+[ "$once" = 0 ] && ok "once-committed: notes that came with the repository's own commits are not read" || bad "once-committed: $(printf '%s' "$once" | cut -c1-300)"
 
 # --- LOOP: loki improve loop (metrics/improve_loop.ts). Real stub runs first (every run above used this HOME with no loop started), then the
 # driver in a HOME of its own. The ledger lives in the repository record (~/.loki/repos/<key>/improve/loop.json, storeDir in util/repo_record.ts)

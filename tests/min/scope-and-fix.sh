@@ -7316,4 +7316,18 @@ console.log(["2 findings raised, 1 closed, 1 declined, 1 round undone", "1 file 
 ' 2>&1 | tail -1)"
 [ "$r" = 'true [1,1,null] true false true null true' ] && ok "rounds record: a finding that went back twice counts once by its last read, an undone round closes nothing, a round that changed no file is not called undone, a turn waits for the next read, and a file someone else wrote puts no words on the receipt" || bad "rounds totals gave: $r"
 
+# FLICKER (implement.ts T2c): a check that says two things on one tree is named; the builder hears only lines that failed both times; the second run never replaces a worse first record.
+r="$(cd "$ROOT/loki-ts" && env HOME="$T/flicker-home" bun -e '
+const m = await import("./src/engine10/stages/implement.ts");
+const f = [{ item: "1", what: "a", ok: false }], p = [{ item: "1", what: "a", ok: true }];
+console.log([m.flickerChecks(f, p).join(), m.flickerChecks(p, f).join(), m.flickerChecks(f, f).length, m.flickerChecks(p, p).length, m.linesNotShown([], ["l"], true) === "", m.linesNotShown(f, ["l"], true).includes("failed both times"), m.linesNotShown(f, ["l"]).includes("failed both times")].join("|"));
+' 2>&1 | tail -1)"
+[ "$r" = '1: a|1: a|0|0|true|true|false' ] && ok "flicker: a check that fails then passes is named, a steady one is not, and only a line that failed twice is told as such" || bad "flicker gave: $r"
+grep -q 'if (!worse && keptWas !== null) writeFileSync(kept, keptWas' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && ok "flicker: a second run that is no worse leaves the first run as the tree's kept result" || bad "flicker: thinProof no longer writes the first run's kept record back"
+# No lucky run counts: a first run that was cut is not run twice (it has no kept result to put back), an undone turn puts the tree's result back, and an unchanged script is not run a third time.
+IMP="$ROOT/loki-ts/src/engine10/stages/implement.ts"
+grep -q '&& cachedRerun(ctx.repoDir, ctx.runDir) ? await worktreeTree' "$IMP" && ok "flicker: only a first run that finished is measured again" || bad "flicker: a first run that was cut can be replaced by a second run that passed"
+[ "$(grep -c '} putBack(); ' "$IMP")" = 2 ] && ok "flicker: both undone turns put back the result of the tree that was run twice" || bad "flicker: an undone turn leaves seal to run a flickering proof a third time"
+grep -q 'if (flicker.size && cachedRerun(ctx.repoDir, ctx.runDir)) ctx.emit("proof.kept"' "$IMP" && ok "flicker: a script the prover left as it was is not run a third time" || bad "flicker: an unchanged flickering script is run until it passes"
+
 finish

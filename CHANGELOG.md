@@ -5,6 +5,101 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.46.0 - Loki remembers what you agreed to, and goes on after a restart or a lost connection
+
+### New
+- **A note you agreed to is told to every run:** when you say "Yes, later runs may read it" to a note from a review, every later run in that repository is told it once, at its start, in a few short lines. Before, a run read such a note only with `LOKI_PR_LESSONS=1` set.
+- **Notes belong to the repository, not to a folder:** what Loki learned from reviews and from its own runs is kept once for a repository on this machine. Work the Hub starts, which runs in its own copy of the repository, now reads the same notes as work you start in your folder.
+- **Go on after a restart:** a new switch, "Go on after a restart", under Settings, Connections, "How work starts". It is off until you turn it on. With it, work that was cut off when this computer restarted goes on by itself from where it was. Steps that were finished are kept and not paid again. Loki asks first whether the person who started the work may still start work there, and whether anything is stopped.
+- **A lost connection is a wait:** when the model provider cannot be reached, a run with no limit of yours waits, tries again, and goes on in the same session. Before, the session ended as failed. A try that reached the provider, cost something and changed nothing ends the run as before, so Loki does not pay for the same thing again and again.
+- **Why a run waits, in one sentence:** the Hub says "Waiting for your AI provider's usage limit. It goes on by itself in about 2 hours." or "Your AI provider cannot be reached. Loki tries again in about 4 minutes and goes on by itself." Before, such a run only read as running.
+- **How long a command took:** where Loki measured a repository's test or build command in its own run, the next session is told how long it took.
+
+### Changed: please read
+- A note you agreed to is now read by every run of that repository on this machine, with nothing to set. To stop that, drop the note in the Hub, or set `LOKI_NO_PR_LESSONS=1`. `LOKI_PR_LESSONS=1` still adds the notes that fit the task and the lessons of earlier runs.
+- A note is no longer told once reviewers sent the same thing back twice after runs that were told it. It is kept, and you can drop it.
+- Notes that were kept in a folder's `.loki/memory` are carried over the first time Loki reads them from that folder. Other copies of the same repository see them after that.
+- Only a person can agree to a note: `loki lessons approve` refuses an agent. A notes file that came with the commits of a repository is not read.
+- "Go on after a restart" does not start work that a person paused or stopped, work of a run marked not trusted, or work whose record was changed.
+- With "Go on after a restart" on, Loki starts once for each time a restart cuts a run. When it went on and stopped again before it finished a step, it waits for you.
+- A run you ended yourself, and a run that stopped while the computer stayed up, is never started again by itself.
+- A run with a time or cost limit you set does not wait for a lost connection. It ends as before.
+- A script that waited for the event `session.waiting` should read its `reason`: it is now "usage_limit" or "provider_away".
+- Labels are given by the same rules as before. Nothing Loki remembers is read when a label is given, and nothing in this version lets Loki merge or deploy more by itself.
+
+### Replaced
+- `LOKI_PR_LESSONS=1` as the only way a note you agreed to reaches a run.
+- The notes file inside the folder a run worked in.
+- The press on "Start it again" after a restart, where the switch is on.
+- "Running" with nothing more for a run that waits.
+- The failed session at the first lost connection.
+
+### Not in this version
+- A long goal that a restart cut off goes on when you start it again. Its finished parts are kept.
+- Lessons from Loki's own earlier runs ("this check failed last time") still reach a run only on the full route, or with `LOKI_PR_LESSONS=1`.
+- The time a command took is kept on this machine. It is not written into the card you can commit.
+- The result line of a run that a restart cut off still says it was stopped. The card in Needs you says what happened.
+
+## v13.45.0 - Answer Loki in the thread, a Hub that stays quick with many repositories, and teams kept in one place
+
+### New
+- **Answer in the thread:** when Loki has a question about work that was started from team chat, answer it right there. Mention Loki and write "answer", then your words. The run goes on with that answer. Only a chat user who is matched to a person on the Hub, and who may answer questions there, is heard. The link to the Hub stays in the question for everyone else.
+- **Teams and repositories on the People page:** a person's panel has a new part, "Teams and repositories". An admin holds a person to teams and to single repositories there, and gives the whole organisation back by clearing both.
+
+### Better
+- **A Hub with hundreds of repositories keeps answering:** the Hub no longer asks git about every folder each minute. A folder is asked again only when its git settings changed.
+- **Delivery keeps its minute:** while the Hub reads the pull requests of many repositories, the delivery steps of each repository still run every minute.
+- **A part in another repository says what to do:** in a goal started with remote parts, such a part still does not run. It now says so at once and names the two ways on: start the goal again without remote parts, or give that repository its own goal.
+
+### Changed: please read
+- **A team your identity provider keeps is the one place for that team.** A person who is held to such a team has its repositories only while the provider lists them in it. Someone the provider takes out loses them at once; someone held to teams who is put into another one gets its repositories at once. If you held a person to a provider's team they are not a member of, they lose those repositories with this version: add them to the group, or hold them to the repositories by name.
+- **A team made by hand has one list.** Holding a person to such a team also makes them a member of it, for budgets and for what they may search; ending the hold ends the membership.
+- A reply in a thread that starts with "answer", while a question of Loki's waits there, is an answer and no longer a question to Ask. It counts only for the question asked in that thread; when the run already waits on another one, the thread gives the link and keeps nothing.
+- If two people answer differently, the thread says so and the run waits until one answer is chosen on the Hub. The thread never repeats what the other person wrote.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge or deploy more by itself.
+
+### Fixed
+- "Merged in 30 days" on the page of a repository opened a page that said something went wrong. It opens the merged work of that repository.
+
+### Replaced
+- "Answer it here" with a link as the only way to answer from chat.
+- Two git processes for every look at a repository that did not change.
+- The second list of who is in a team, which rights never read.
+
+### Not in this version
+- "Let Loki decide", and choosing between two answers, from the thread: both stay on the Hub.
+- A reply without a mention is not read.
+- `loki runner listen` keeps its own list of people for now.
+- Parts of a goal in another repository do not run on a runner yet. A goal still needs a folder of every repository it changes on the machine that drives it.
+
+## v13.44.0 - A run that waits is not a run that stalled, and a repair is told what Loki knows
+
+### Better
+- **A command that runs is not a stall:** while a session waits on a command that is working, Loki no longer calls the session idle or stalled, in the terminal, in the event log and in the Hub. The two stops for a session that is really silent keep their clocks.
+- **A check that gives two results goes to the session that can read it:** when a check of Loki's own proof fails, Loki runs the proof once more on the same code. A check that failed once and passed once is handed to the session that wrote it, to make it say the same thing every time. The session that built the change is asked only about lines that failed both times, and is told so.
+- **The failed run counts:** when two runs of a proof on the same code differ, the worse one is that code's result. A second run never makes a line met.
+- **Told which check failed:** where the building session wrote the proof itself, a failed run now names each failed check with its last lines, before the end of the output.
+- **What fails before any change is kept:** tests that failed, or gave two different results, on the base commit in Loki's own run are kept for the repository and said once to the sessions of the next run, with the commit they were measured on. They are never written into the card you can commit.
+- **The cost lines say when waiting cost the context again:** the report names a stage whose answers paid for the whole context again, with the tokens and the longest wait, beside the setting that fits, `LOKI_E10_CACHE_TTL=1h`.
+
+### Changed: please read
+- A run whose proof has a failing check takes one more run of the proof script on your machine before anyone is asked to fix it. No model is called for it.
+- The event `session.stalled` is no longer written while a command works. A reader that waited for it to notice a long command should read the `running` field of the heartbeat, which now also carries a short id of the code the command ran on.
+- `session.started` of a Claude session says which cache lifetime the session runs with.
+
+### Fixed
+- **The chart exercise ends its port-forward:** `deploy/helm/exercise.sh` left `kubectl port-forward` running after it stopped.
+
+### Replaced
+- The rule that only some kinds of session counted a running command as activity.
+- The sentence that guessed why a proof failed, where Loki can name the check.
+- The cache hint that came only from the middle gap between calls, for a stage with a measured answer that paid again.
+
+### Not in this version
+- Loki does not choose the one hour cache by itself yet. It now records what that choice needs.
+- A session can still run the same suite twice on the same code. Loki now records the code each command ran on.
+- What an independent proof runs stays hidden from the session that built the change.
+
 ## v13.43.0 - Less code, same product
 
 Nothing new to learn in this version. It removes what nothing used, and one check that was written five times is written once.

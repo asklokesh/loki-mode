@@ -91,6 +91,17 @@ await leg("no Hub statement holds a SQLite JSON function that toPg leaves in: re
     sqlite.close();
   }
 });
+// red when wentOn orders by rowid again, or reconcileDeadRuns asks SQLite how many rows it changed
+await leg("going on after a restart is read on both stores: its rows are ordered by a column Postgres has, and no Hub statement asks SQLite's changes()", async () => {
+  const { wentOn } = await import(join(CP, "server/reconcile.ts"));
+  eq(/\bchanges\(\)/.test(readFileSync(join(CP, "server/reconcile.ts"), "utf8")), false, "a function Postgres does not have");
+  for (const store of [":memory:", database()]) {
+    const { sqlite, db } = openDb(store);
+    for (const result of ["intent", "ok"]) sqlite.query("insert into actions (ts, actor, kind, target, result, detail) values ('2026-12-01T00:00:00Z', 'test', 'run.went_on', 's/r', ?, 'settled 1')").run(result);
+    eq(wentOn(db, "s", "r")?.result, "ok", `the newest row on ${storeLabel(store).slice(0, 12)}`);
+    sqlite.close();
+  }
+});
 await leg("a damaged date reads as no date on both stores, in a store of an older version too, and a clock set back does not hide a newly damaged record", () => {
   const url = database(), first = openDb(url).sqlite;
   first.exec("create or replace function to_timestamptz_loki(t text) returns timestamptz language sql stable as $$ select t::timestamptz $$"); first.close(); // as an older version made it
