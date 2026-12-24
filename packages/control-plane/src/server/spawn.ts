@@ -1,4 +1,5 @@
 // Start-a-run planning and spawning for the UI (CPE-07). A run is started by spawning the same `loki start` path an operator would type (argv array, no shell).
+import { commandFailed } from "./error_words.ts";
 import { initEmptyRepo } from "../../../../loki-ts/src/util/first_run_repo.ts";
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -325,7 +326,7 @@ export interface StartRequest {
   exit?: number | null; signal?: string | null; ended_ms?: number; log: string | null; runs: FoundRun[]; opts: RunOpts | null;
   note?: { text: string; status: "pending" | "delivered" | "not_delivered"; reason: string | null; run_id?: string };
 }
-export interface StartView { id: string; kind: string; state: StartState; run_id: string | null; source_id: string | null; runs: { run_id: string; source_id: string }[]; reason: string | null; exit: number | null; pid: number; command: string; created_at: string; ended_at: string | null; tail: string[]; note: { status: string; reason: string | null } | null }
+export interface StartView { id: string; kind: string; state: StartState; run_id: string | null; source_id: string | null; runs: { run_id: string; source_id: string }[]; reason: string | null; /** what the command printed, when reason is not all of it */ command_said?: string; exit: number | null; pid: number; command: string; created_at: string; ended_at: string | null; tail: string[]; note: { status: string; reason: string | null } | null }
 export const START_WATCH_MS = 4000, START_FIND_MS = 15 * 60_000, START_KEEP = 200;
 export const ISSUE_OF = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 
@@ -455,8 +456,8 @@ export class StartRequests {
     const state: StartState = r.runs.length > 0 ? (alive ? "running" : "exited") : alive ? "starting" : failed ? "refused" : "exited";
     const reason = state === "refused" ? (cliReason(tail) ?? (r.signal ? `loki stopped on ${r.signal} before its run began` : `loki exited with code ${r.exit} before its run began`))
       : state === "exited" && r.runs.length === 0 ? cliReason(tail) : null;
-    const first = r.runs[0];
-    return { id: r.id, kind: r.kind, state, run_id: first?.run_id ?? null, source_id: first?.source_id ?? null, runs: r.runs.map((x) => ({ run_id: x.run_id, source_id: x.source_id })), reason, exit: alive ? null : r.exit ?? null, pid: r.pid, command: r.command, created_at: new Date(r.created_ms).toISOString(), ended_at: r.ended_ms ? new Date(r.ended_ms).toISOString() : null, tail: r.log ? tail : ["this start's output was not kept: the Hub could not write its requests folder"], note: r.note ? { status: r.note.status, reason: r.note.reason } : null };
+    const first = r.runs[0], told = reason === null ? null : commandFailed(tail.join("\n"), START_FAILED, reason);
+    return { id: r.id, kind: r.kind, state, run_id: first?.run_id ?? null, source_id: first?.source_id ?? null, runs: r.runs.map((x) => ({ run_id: x.run_id, source_id: x.source_id })), reason: told?.error ?? null, ...(told?.command_said ? { command_said: told.command_said } : {}), exit: alive ? null : r.exit ?? null, pid: r.pid, command: r.command, created_at: new Date(r.created_ms).toISOString(), ended_at: r.ended_ms ? new Date(r.ended_ms).toISOString() : null, tail: r.log ? tail : ["this start's output was not kept: the Hub could not write its requests folder"], note: r.note ? { status: r.note.status, reason: r.note.reason } : null };
   }
   /** Keeps the newest START_KEEP log files. */
   private prune(): void {
@@ -500,10 +501,12 @@ export async function spawnWatched(d: { requests: StartRequests; spawnImpl: type
   await d.requests.settle(r, d.watchMs);
   return { view: d.requests.view(r) };
 }
+/** What a page says of a start that ended before its run began, when the command's own line is not one a person reads. */
+const START_FAILED = "Loki could not start this, and nothing is running for it. Read what the command said, then start it again.";
 /** The click's answer: refused (409, the CLI's own sentence, code cli_refused) when the process already ended non-zero with no run begun, else ok
  *  with the state so far and where to poll. pid and command stay for the older page. */
 export function startAnswer(v: StartView, extra: Record<string, unknown> = {}): { status: 200 | 409; body: Record<string, unknown> } {
   const common = { request_id: v.id, state: v.state, run_id: v.run_id, source_id: v.source_id, runs: v.runs, pid: v.pid, command: v.command, poll: `/v1/start-requests/${v.id}`, ...extra };
-  if (v.state === "refused") return { status: 409, body: { ok: false, error: v.reason ?? "loki stopped before its run began", code: "cli_refused", exit: v.exit, tail: v.tail, ...common } };
+  if (v.state === "refused") return { status: 409, body: { ok: false, error: v.reason ?? START_FAILED, ...(v.command_said ? { command_said: v.command_said } : {}), code: "cli_refused", exit: v.exit, tail: v.tail, ...common } };
   return { status: 200, body: { ok: true, ...common } };
 }

@@ -8,7 +8,7 @@ import { useTalk } from "./Talk";
 import { useTouch } from "../lib/touch";
 import { usePhone } from "./Table";
 import { Icon } from "./Icon";
-import { Empty } from "./Status";
+import { Empty, Note } from "./Status";
 import { getRepos, getWorkCaps, previewContract, sendJson, startContract, type ContractView, type StartAck, type WorkCaps } from "../api";
 import { canDo, startQueueLine } from "../lib/model";
 import { choiceFor, readGoals, startChoices, type RepoChoice } from "../lib/data";
@@ -161,7 +161,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   if (contract) return framed(
     <div className="lk-startbox" data-testid="startbox">
       <ContractCard c={contract} busy={busy} onStart={() => void startFromPromise()} onChange={() => { setContract(null); setErr(null); }} startOff={can.ok ? null : can.why} queueLine={queueLine} />
-      {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
+      {err ? <Note tone="bad">{err}</Note> : null}
     </div>
   );
   const acts = (
@@ -217,7 +217,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         {inFoot ? null : acts}
         {waits ? <p className="lk-note" role="status">{waits}</p> : null}
         {!can.ok ? <p className="lk-note" role="status">{can.why}</p> : queueLine ? <p className="lk-note">{queueLine}</p> : null}
-        {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
+        {err ? <Note tone="bad">{err}</Note> : null}
         <StartedLine onFollow={onFollow} />
       </div>
     </form>

@@ -64,6 +64,17 @@ function byStatus(status: number): Words {
 /** The text with every secret masked: the shapes redactSecrets knows, and this Hub's own API tokens (lkt_), which it does not. */
 export const masked = (text: string): string => redactSecrets(text).replace(/lk[tr]_[A-Za-z0-9._-]{12,}/g, "[hidden]");
 
+/** What only a machine or a terminal reads: a flag, a run id, an exit code, a path, a stack, the tags git and the command put before their lines. */
+const MACHINE = /(^|\s)--?[a-z]|`|\be10-|\bexit(ed)?( with)?( code)? \d|\brc=|(^|[\s("'])~?\/[\w.-]+\/|[{}[\]<>|]|\b[0-9a-f]{16,}\b|\b(stderr|stdout|error|fatal|publish|warning|hint|resume):|\bE[A-Z]{4,}\b|^\s*at \S+ \(|\bcould not run\b/;
+/** THE one reading of a loki command this Hub ran and that failed, for every action. error: the command's own words as far as a person can read them as they are (own), else `say`, which
+ *  tells what did not happen and what to do. command_said: everything it printed, secrets masked, for the fold "What the command said"; absent when error is all of it. */
+export function commandFailed(printed: string, say: string, own: string | null = null): { error: string; command_said?: string } {
+  const text = masked(printed.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "")).trim().slice(-4000), words = (own ?? "").replace(/^\s*loki(?: [a-z]+)?:\s*/, "").trim();
+  // its first sentences up to the one that speaks of the terminal: "... is open already; not starting a second one" stays, "start over with loki start x --fresh" goes to the fold
+  const parts = words.split(/(?<=[.;])\s+/), at = parts.findIndex((p) => MACHINE.test(p)), kept = (at < 0 ? parts : parts.slice(0, at)).join(" ").replace(/;$/, "."), error = kept && kept.length <= 400 ? kept : say;
+  return { error, ...(text && text !== error ? { command_said: text } : {}) };
+}
+
 /** The four parts for one failed answer. raw is the route's own sentence, secrets masked and cut; with none, the status. */
 export function errorWords(status: number, code: string | undefined, raw: string | undefined): ErrorWords {
   const [plain, who_fixes, action] = (code ? BY_CODE[code] : undefined) ?? byStatus(status);
@@ -79,7 +90,8 @@ export function errorBody(status: number, body: unknown): Record<string, unknown
   if (typeof b.plain === "string") return null;
   const raw = typeof b.error === "string" ? b.error : undefined, code = typeof b.code === "string" ? b.code : undefined;
   if (raw === undefined && code === undefined) return null;
-  return { ...b, ...errorWords(status, code, raw) };
+  const out = typeof b.command_said === "string" ? b.command_said : null; // a command that failed: its route has said it in plain words already
+  return { ...b, ...errorWords(status, code, out ?? raw), ...(out && raw ? { plain: raw } : {}) };
 }
 
 /** The kind of failure of an error the database or the disk raised, as a code of BY_CODE; null for any other. */

@@ -5,6 +5,17 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.69.1 - Finished work says it is finished
+
+### Fixed
+- **Work that is already merged ends at once.** When a merged pull request did everything you asked and only a check could not run, `loki start` answers in seconds, without a model, and names that check and its command. It used to build again and could end NOT PROVEN with nothing changed.
+- **What an earlier pull request left unrun is no longer counted as something you asked for.** Your own lines decide.
+- **A run that changes nothing is not asked for a fresh install,** and it says why there is no pull request.
+- **One story for each piece of work in the Hub.** The page shows the pull request that was merged, what a later look found, and at most one next step. A button is there only when it can work.
+- **Refusals are plain sentences.** What the command printed is folded under them.
+- Side by side in a change shows both columns at the normal size.
+- The incident card says its cause as one plain sentence.
+
 ## v13.69.0 - Roads that stopped halfway are finished
 
 ### New

@@ -1262,8 +1262,8 @@ await leg("O3 a signal names the build that was live and one change only when th
   const later = new Date(liveAt(third) + 14 * 60_000).toISOString();
   const rec = (change: string, merge_commit: string, extra: Record<string, unknown> = {}) => ({ ...newRecord({ repo: "o/n", change, pr_url: `https://example.test/pull/${change}`, branch: "loki/x", base: "main", title: "A change", head: null, run_id: null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, targets: ["web"], now: new Date() }), merge_commit, ...extra });
   const one = ship.causeOf(dir, record, [rec("1", second)], later);
-  eq([one.say, one.named_by, one.build], ["Most likely pull request A change.", "time", third], "one change");
-  eq(one.evidence, ["It went live 14 minutes before the first signal.", "It is the only change that build was the first to carry."], "evidence");
+  eq([one.say, one.named_by, one.build], ['Most likely cause: "A change".', "time", third], "one change");
+  eq(one.evidence, ["It went live 14 minutes before the first signal.", "Nothing else was new in that build."], "evidence");
   const two = ship.causeOf(dir, record, [rec("1", second), rec("2", third)], later);
   eq([two.say, two.say.includes("Most likely")], ["One of these 2 changes; Loki cannot tell which.", false], "several");
   const early = ship.causeOf(dir, record, [rec("1", second)], new Date(liveAt(first) - 60_000).toISOString());

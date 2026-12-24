@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getTalk, getThreads, sayLine, sayYes, type TalkAnswer } from "../lib/talk";
 import { href } from "../lib/router";
 import { Button, TextField } from "./Controls";
-import { Loading, Time } from "./Status";
+import { Loading, Note, Time } from "./Status";
 
 const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** How often a thread with a question still open is read again, and how often one with work still open. */
@@ -64,7 +64,7 @@ export function useTalk(active: boolean, onFollow: () => void, onWork: (text: st
           <div className="lk-block"><Button disabled={busy} onClick={() => setA({ thread: null, title: "", lines: [], work: null, say: "", can: a.can })}>New thread</Button></div>
         </>
       ) : !read && !a ? <Loading what="Reading your talk with Loki" /> : <p className="lk-f2">Ask a question, or say start and then what to do.</p>}
-      {err ? <p className="lk-note lk-bad" role="alert">{err}</p> : null}
+      {err ? <Note tone="bad">{err}</Note> : null}
       <div ref={end} />
     </div>
   );

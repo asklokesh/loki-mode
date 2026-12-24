@@ -35,8 +35,9 @@ import type { Db } from "../../db/migrate.ts";
 import { isLoopbackHost, runInOrg } from "../auth.ts";
 import { defaultGh, managedWorktree, notLocalSentence, runBaseOf, runFileOf, runFolderOf, type GhRunner } from "../repos.ts";
 import { readRunJson } from "../diffstat.ts";
-import { noNewStart } from "../result_lines.ts";
+import { mergedNoOpen, noNewStart, resultLines } from "../result_lines.ts";
 import { stoppedFor } from "../stopper.ts";
+import { commandFailed } from "../error_words.ts";
 import { changeAt } from "../../../../../loki-ts/src/integrations/host_names.ts";
 import { otherHostFor } from "../../../../../loki-ts/src/integrations/other_hosts.ts";
 import { holdingItems, loadEvents, runDetail, type HoldingItem, displayFactsFor } from "../runs.ts";
@@ -44,6 +45,7 @@ import { PUBLISH_ARGV, runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
 import { runHold } from "./stations.ts";
+import { pieceFor } from "./work.ts";
 
 export { headCovered, sealedHeadOf };
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -106,8 +108,15 @@ export function prUrlIn(text: string): string | null {
   const last = all.length ? all[all.length - 1]! : null;
   return last && PR_URL.test(last) ? last : null;
 }
-/** The last few non-empty lines of a command's output, cleaned: git's and the command's own words for why it failed. */
-export const tailWords = (text: string, lines = 4): string => clean(text.split("\n").map((l) => l.trim()).filter(Boolean).slice(-lines).join(" / "), 600);
+/** Why the pull request was not opened, and what to do, in one plain sentence: by the class the push step gave its failure, never its own words. */
+export function publishFailedSay(printed: string, exit: number | null): string {
+  const cls = /\[class: ([a-z-]+)\]/.exec(printed)?.[1], not = "so the pull request was not opened";
+  if (exit === null) return `Loki did not finish, ${not}. Try again in a few minutes.`;
+  if (cls === "auth") return `The code host did not accept the sign-in of the computer that runs this Hub, ${not}. Sign in there, then press again.`;
+  if (cls === "network" || cls === "rate-limit") return `The code host did not answer, ${not}. Try again in a few minutes.`;
+  if (cls === "policy") return `A rule of the repository or its code host refused the change, ${not}. Ask the person who keeps that rule.`;
+  return "The pull request was not opened, and the work is still on its branch. Read what the command said, then press again.";
+}
 
 /** Caller text cleaned: control characters (newlines too) become one space, trimmed, capped. */
 export const clean = (s: string, max: number): string => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
@@ -337,6 +346,10 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const already = runDetail(db, k.source, k.run)?.delivery.published?.url ?? null;
     if (already) return done(200, "unchanged", { ok: true, existing: true, pr_url: already, command: PUBLISH_ARGV("loki", k.run).slice(1).join(" ") }, `already published ${already}`);
     if (!PUBLISHABLE.includes(String(v.label ?? ""))) return done(409, "refused", { error: `only a run labelled VERIFIED, ${DISPLAY_READY} or NOT PROVEN is published; this one reads ${v.label?.replace(/_/g, " ") ?? "no label"}`, code: "not_publishable", display_label: v.label });
+    // the page and this route ask the same answer (result_lines.ts): the work is merged already, or the run changed nothing, was refused, or never tried
+    const piece = pieceFor(db, k.run, undefined), merged = piece?.pr?.state === "merged" && piece.runs.some((x) => x.source_id === k.source && x.run_id === k.run) ? piece.pr.url : null;
+    const no = merged ? mergedNoOpen(merged) : resultLines(db, k.source, k.run)?.no_open ?? null;
+    if (no) return done(409, "refused", { error: no.say, code: no.code, ...(merged ? { pr_url: merged } : {}) });
     if (stopCovers(sql, k.source, k.run)) return done(409, "refused", STOPPED);
     let repo = runFolderOf(db, k.source, k.run) ?? ""; // local_repos, else the record index (a run in a Loki-managed worktree)
     const base = repo ? null : runBaseOf(db, k.source, k.run);
@@ -354,7 +367,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
       if (managedWorktree(repo) && !hasRunFolder(repo, k.source, k.run)) return gone();
       const argv = PUBLISH_ARGV(deps.bin ?? ctx.startBin ?? "loki", k.run), shown = argv.slice(1).join(" ");
       const r = await (deps.publish ?? ((a, cwd) => runCollect(a, cwd)))(argv, repo);
-      if (r.exit !== 0) return done(502, "error", { error: `loki ${shown} did not open the pull request${r.exit === null ? "" : ` (exit ${r.exit})`}: ${tailWords(`${r.stdout}\n${r.stderr}`) || "it printed nothing"}`, code: "publish_failed", exit: r.exit }, `exit ${r.exit}`);
+      if (r.exit !== 0) return done(502, "error", { ...commandFailed(`${r.stdout}\n${r.stderr}`, publishFailedSay(`${r.stdout}\n${r.stderr}`, r.exit)), code: "publish_failed", exit: r.exit }, `exit ${r.exit}`);
       // loki start --resume prints "published run <id>: PR <url>" (or "PR reused <url>") on a new pull request and "publish: run <id> already opened its
       // pull request: <url>" when one exists; both exit 0 and both are success. Read both streams: the line goes to stdout today.
       const printed = otherHostFor(readOriginUrl(repo) ?? "") ? null : prUrlIn(`${r.stdout}\n${r.stderr}`);
@@ -364,7 +377,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
         const rec = readRunJson(join(repo, ".loki", "runs", k.run), "published-pr.json"), link = rec?.["url"];
         return rec?.["run_id"] === k.run && typeof link === "string" && changeAt(readOriginUrl(repo) ?? "", link) !== null ? link : null;
       })();
-      if (!url || (printed && v.originRepo && repoOf !== v.originRepo.toLowerCase())) return done(502, "error", { error: `loki ${shown} finished but printed no pull request link for ${v.originRepo ?? "this repository"}, so the Hub cannot confirm one was opened`, code: "publish_unconfirmed" });
+      if (!url || (printed && v.originRepo && repoOf !== v.originRepo.toLowerCase())) return done(502, "error", { ...commandFailed(`${r.stdout}\n${r.stderr}`, `Loki finished, but named no pull request of ${v.originRepo ?? "this repository"}, so the Hub cannot confirm that one was opened. Look at the repository's pull requests before you press again.`), code: "publish_unconfirmed" });
       return done(200, "ok", { ok: true, pr_url: url, command: shown }, `${shown} opened ${url}`);
     } finally { busy.delete(key); }
   });
