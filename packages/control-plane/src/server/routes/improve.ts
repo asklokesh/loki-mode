@@ -24,7 +24,7 @@ import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { allowAlone, aloneState, takeBackAlone } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
 import { caseOf, type EvalCase } from "../../../../../loki-ts/src/commands/review_eval.ts";
-import { repoRecord, writeAtomic } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { recordDir, repoId, writeAtomic } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { approvalOn, approvedOnBase, approveLesson, learnFromPr, loadLessons, removeLesson, textSha, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
 import { stoppedFor } from "../stopper.ts";
 import type { RouteCtx } from "./index.ts";
@@ -124,7 +124,8 @@ export interface ScoreRow { arm: string; model: string | null; runs: number; fou
 export interface ReviewerScores { at: string; cases: number; rows: ScoreRow[] }
 export interface LearningRead { changes: number; notes_waiting: number; last_at: string | null; say: string }
 
-const evalDir = (dir: string): string => join(repoRecord(dir).dir, "review-eval");
+/** Where the record is, without making one: reading a page writes nothing and asks no other machine. */
+const evalDir = (dir: string): string => join(recordDir(repoId(dir)), "review-eval");
 const readJson = (path: string): unknown => { try { return JSON.parse(readFileSync(path, "utf8")) as unknown; } catch { return null; } };
 const caseShown = (c: EvalCase): string => createHash("sha256").update(`${c.bug ?? ""}\n${c.base}\n${c.head}`).digest("hex");
 

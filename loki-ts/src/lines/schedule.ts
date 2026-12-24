@@ -82,7 +82,7 @@ export function cronOf(words: string): string | null {
   return `${Number(at[3])} ${Number(at[2])} * * ${at[1] === "day" ? "*" : at[1] === "weekday" ? "1-5" : day}`;
 }
 
-/** The schedule a sentence says, and the sentence without those words. null when it says none or two, or names a clock time: nothing is guessed. */
+/** The schedule a sentence says, and the sentence without those words. null when it says none or two, or names a clock time or another day: nothing is guessed. */
 export function whenOf(sentence: string): { cron: string; say: string; rest: string } | null {
   const days = DAYS.join("|"), found = [...sentence.matchAll(new RegExp(`(?<![\\w-])(?:every\\s+(day|weekday|week|hour|${days})|(daily|weekly|hourly))(?![\\w-])`, "gi"))];
   if (!found.length) return null;
@@ -99,9 +99,10 @@ export function whenOf(sentence: string): { cron: string; say: string; rest: str
   let rest = sentence;
   for (const m of [...found].reverse()) {
     const after = rest.slice(m.index + m[0].length);
-    if (new RegExp(`^\\s*(?:at\\s+\\d|(?:,|and|or)\\s*(?:${days})(?![\\w-]))`, "i").test(after)) return null;
+    if (/^\s*,?\s*at\s+\d/i.test(after)) return null;
     rest = rest.slice(0, m.index) + after;
   }
+  if (new RegExp(`\\b(?:${days})s?\\b|\\b(?:noon|midnight|weekends?)\\b|\\b\\d{1,2}(?::\\d{2}|\\s?[ap]m)\\b|\\bat\\s+\\d{1,2}\\s*(?:$|[,.;!?])`, "i").test(rest)) return null;
   rest = rest.replace(/[ \t]{2,}/g, " ").replace(/\s*,\s*(?=[.!?]|$)/g, "").replace(/\s+(?=[.!?](?:\s|$))/g, "").replace(/^[\s,:;.]+/, "").trim();
   return { ...all[0]!, rest };
 }

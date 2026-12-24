@@ -453,6 +453,8 @@ say("L23 off turns it off, and the read says so", lookOffR.body.on === false && 
   say("L25 the sentence gives the schedule, and the made job is off and waits", made.status === 201 && made.body.job?.waits === "new" && spec?.when.cron === "0 9 * * 1" && spec?.what === "delete code that nothing uses" && spawned.length === startsBefore, [made.status, made.body, spec]);
   const none = await post({ name: "no-when", what: "delete code that nothing uses" });
   say("L25 a sentence with no schedule writes no file", none.status === 400 && none.body.code === "no_when" && !existsSync(join(repo, "loki/jobs/no-when.json")), none);
+  const vague = await Promise.all(["tidy every week on Friday", "tidy every day except Sunday", "tidy every Monday at noon", "tidy at 5pm every day"].map((what, i) => post({ name: `vague-${i}`, what })));
+  say("L25 a sentence that names another day or a clock time is not guessed at", vague.every((r, i) => r.status === 400 && r.body.code === "no_when" && !existsSync(join(repo, `loki/jobs/vague-${i}.json`))), vague);
   const agent = await post({ name: "by-agent", what: "tidy every day" }, svc);
   say("L25 a service or an agent makes no job", agent.status === 403 && !existsSync(join(repo, "loki/jobs/by-agent.json")), agent);
   const offers = async (): Promise<any[]> => (await call("GET", "/v1/jobs", "owner-token")).body.offers;

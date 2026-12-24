@@ -6,9 +6,11 @@
 //   E3 a rolled back note with no revert gives no case and the sentence
 //   E4 scores.json counts a confirmed case and not an unconfirmed one
 //   E5 confirm as an agent is refused and the file is unchanged; a person's confirm sets the sentence
+//   E6 a case first reviewed in a later results folder is judged by its own runs, and that folder adds no false spread
+//   E7 build writes over no confirmed case, and no file holds the token of the remote's address
 // Usage: HOME=<throwaway> bun review-eval.ts <repo root> <temp dir>
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [ROOT, TMP] = process.argv.slice(2) as [string, string];
@@ -57,3 +59,17 @@ await cli(["confirm", id, "--bug", "b was upper case"]);
 await cli(["report"]);
 const after = scores();
 say("E4 the score counts a confirmed case only", before.cases === 0 && before.rows.length === 0 && after.cases === 1 && after.rows[0]?.found === 1 && after.rows[0]?.of === 1 && after.rows[0]?.model === "m" && JSON.parse(readFileSync(file, "utf8")).bug === "b was upper case", [before, after]);
+
+const newer = { ...c, id: "newer", confirmed: true }, rec = (k: string, run: number) => ({ ...recs[0], case: k, run });
+const row = ev.armReport([{ ...c, confirmed: true }, newer], [rec(id, 1), rec(id, 2), rec(id, 3), rec("newer", 4), rec("newer", 5), rec("newer", 6)], "A", "m");
+say("E6 a newer case is judged by its own runs", row.caught.length === 2 && row.recall_spread === null, row);
+
+git("remote", "add", "origin", "https://user:not-a-real-token@example.invalid/o/r.git");
+commit("a\nX\nc\nd\n", "Change b again");
+commit("a\nb\nc\nd\n", "fix b being wrong");
+await cli(["build"]);
+const dir = join(ev.evalHome(REPO), "cases"), mined = readdirSync(dir).find((f) => f.startsWith("bug-"))!;
+await cli(["confirm", mined.replace(/\.json$/, ""), "--bug", "read by a person"]);
+await cli(["build"]);
+const text = readFileSync(join(dir, mined), "utf8");
+say("E7 build keeps a confirmed case, and the token is in no file", JSON.parse(text).confirmed === true && JSON.parse(text).bug === "read by a person" && JSON.parse(text).repository === "https://example.invalid/o/r.git" && !readdirSync(dir).some((f) => readFileSync(join(dir, f), "utf8").includes("not-a-real-token")), text);

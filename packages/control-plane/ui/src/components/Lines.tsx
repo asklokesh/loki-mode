@@ -155,11 +155,11 @@ function AddJob({ me, offers, start, made, onClose }: { me?: string | null; offe
     setBusy(true);
     doAction({ id: "start_again", label: "Make the job", primary: true, method: "POST", path: "/v1/jobs", body, ask: [], confirm: null, instead: null }, {}).then((t) => { toast({ text: t }); made(); onClose(); }, (e) => {
       setBusy(false);
-      const other = e instanceof HttpError && (e.code === "not_here" || e.code === "repo_not_local" || e.status === 404 || e.status === 405);
+      const other = e instanceof HttpError && (e.code === "not_here" || e.code === "scope_missing" /* a person signed in from elsewhere */ || e.code === "repo_not_local" || e.status === 404 || e.status === 405);
       if (!other) { setBad(said(e)); return; }
       const who = me || "owner", does = read?.rest ?? what.trim(), id = slug(name) || slug(does.split(" ").slice(0, 5).join(" "));
       const spec = { version: 1, name: id, when: { kind: "schedule", cron: cron || read!.cron, zone: "local" }, what: does, where: ".", leave: { actions: opens ? ["pr.open"] : [] }, owner: who, stand_in: who };
-      setFile({ name: id, text: JSON.stringify(spec, null, 2), why: said(e) });
+      setFile({ name: id, text: JSON.stringify(spec, null, 2), why: e.code === "scope_missing" ? "The Hub writes this file only for the person it belongs to, on its own machine." : said(e) });
     });
   };
   if (file) {

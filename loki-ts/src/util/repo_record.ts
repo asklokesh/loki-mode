@@ -64,7 +64,7 @@ export function parseRemote(url: string): RepoId | null {
 }
 
 /** The remote with any userinfo (a user name, a password, a token) removed, so record.json never holds a credential. */
-function stripUserinfo(url: string): string {
+export function stripUserinfo(url: string): string {
   const u = url.trim();
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(u) ? u.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1") : u.replace(/^[^/:]*@/, "");
 }
