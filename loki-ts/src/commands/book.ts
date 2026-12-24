@@ -1,51 +1,158 @@
 // loki control book: the product book of one repository on the Hub. New file: no command owns the book.
-import { readFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import type { BookSection } from "../knowledge/book.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { hubOf, repoNameOf } from "./holes.ts";
 
 export const BOOK_USAGE = `Usage: loki control book <command> [--repo owner/name]
-  make                  Make the book from the wiki, the confirmed journeys and the knowledge facts, and keep it on the Hub
-  show [--json]         The paragraphs with their sources, and the proposed edits
-  edit <section> <file> Propose the text of the file as the new paragraph (a person only)
-  start ID [--yes]      Show the expected cost of a proposed edit; with --yes, start it (a person only)
-  drop ID               Drop a proposed edit; nothing is started
+  make [--yes] [--go-on]  Show what the book takes: the time and the expected cost. With --yes, write it. With --go-on, keep the chapters already written (a person only)
+  show [--json]           The chapters with their paragraphs and sources, and the proposed edits
+  save <file>             Write the book as one Markdown file
+  edit <paragraph> <file> Propose the text of the file as the new paragraph (a person only)
+  start ID [--yes]        Show the expected cost of a proposed edit; with --yes, start it (a person only)
+  drop ID                 Drop a proposed edit; nothing is started
 `;
 
-interface Answer { say?: string; error?: string; brief?: string; sections?: { id: string; title: string; text: string; sources: { path: string; symbol: string }[]; made_at: string }[]; edits?: { id: string; section: string; state: string; text: string }[] }
+type Paragraph = Partial<BookSection>;
+interface Chapter { key?: string; title: string; sections: Paragraph[] }
+interface Answer {
+  say?: string; error?: string; brief?: string; chapters?: Chapter[]; sections?: Paragraph[]; made_at?: string | null;
+  edits?: { id: string; section: string; state: string; text: string }[];
+  job?: { state?: string; say?: string; go_on?: boolean } | null;
+  plan?: { say?: string };
+}
+
+/** Text from the Hub loses its control characters before it reaches a terminal or a file. */
+const clean = (s: unknown): string => String(s ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f\u009b]/g, "");
+const oneLine = (s: unknown): string => clean(s).replace(/\s+/g, " ").trim();
+
+/** The chapters of an answer. An older Hub sends only the flat paragraphs, which are grouped by title. */
+export function chaptersOf(b: Answer): Chapter[] {
+  if (Array.isArray(b.chapters) && b.chapters.length > 0) return b.chapters;
+  const byTitle = new Map<string, Paragraph[]>();
+  for (const s of b.sections ?? []) {
+    const title = s.title ?? "";
+    byTitle.set(title, [...(byTitle.get(title) ?? []), s]);
+  }
+  return [...byTitle].map(([title, sections]) => ({ title, sections }));
+}
+
+const sourcesOf = (c: Chapter): { path: string; symbol: string }[] => {
+  const seen = new Map<string, { path: string; symbol: string }>();
+  for (const s of c.sections) {
+    for (const x of s.sources ?? []) seen.set(`${x.path}\n${x.symbol}`, { path: oneLine(x.path), symbol: oneLine(x.symbol) });
+  }
+  return [...seen.values()];
+};
+
+/** What show prints: each chapter with its paragraphs, then one list of sources. */
+export function bookText(b: Answer): string {
+  return chaptersOf(b).map((c) => {
+    const title = oneLine(c.title);
+    const paragraphs = c.sections.map((s) => `[${oneLine(s.id)}] ${clean(s.text)}`).join("\n\n");
+    const sources = sourcesOf(c).map((x) => `  ${x.path}${x.symbol ? ` (${x.symbol})` : ""}`);
+    return `\n${title}\n${"=".repeat(title.length)}\n${paragraphs}\n${sources.length ? `\nSources:\n${sources.join("\n")}\n` : ""}`;
+  }).join("");
+}
+
+/** What save writes. Outside text cannot open a heading or a tag. */
+export function bookMarkdown(b: Answer, repo: string): string {
+  const chapters = chaptersOf(b);
+  const asText = (s: unknown): string => clean(s).replace(/</g, "&lt;").replace(/^([ \t]*)#/gm, "$1\\#");
+  const heading = (c: Chapter): string => oneLine(c.title).replace(/</g, "&lt;");
+  const anchor = (c: Chapter): string => oneLine(c.title).toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, "").replace(/ /g, "-");
+  const code = (s: string): string => `\`${s.replace(/`/g, "")}\``;
+  const lines = [`# The book of ${oneLine(repo)}`, ""];
+  if (b.made_at) lines.push(`Written ${oneLine(b.made_at).slice(0, 10)}.`, "");
+  lines.push("## Contents", "", ...chapters.map((c) => `- [${heading(c)}](#${anchor(c)})`), "");
+  for (const c of chapters) {
+    lines.push(`## ${heading(c)}`, "");
+    for (const s of c.sections) lines.push(asText(s.text), "");
+    const sources = sourcesOf(c);
+    if (sources.length === 0) continue;
+    lines.push("<details><summary>Sources</summary>", "");
+    lines.push(...sources.map((x) => `- ${code(x.path)}${x.symbol ? ` (${x.symbol.replace(/</g, "&lt;")})` : ""}`));
+    lines.push("", "</details>", "");
+  }
+  return lines.join("\n");
+}
 
 export async function bookCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o: { url: string }): Promise<number> {
   const out = (s: string): void => void process.stdout.write(s), err = (s: string): void => void process.stderr.write(s);
   const pos: string[] = [];
-  let repo = "", yes = false, asJson = false;
+  let repo = "", yes = false, asJson = false, goOn = false;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
     if (a === "--repo") repo = rest[++i] ?? "";
     else if (a.startsWith("--repo=")) repo = a.slice(7);
     else if (a === "--yes") yes = true;
     else if (a === "--json") asJson = true;
+    else if (a === "--go-on") goOn = true;
     else if (a === "--help" || a === "-h" || a === "help") { out(BOOK_USAGE); return 0; }
     else if (a.startsWith("-")) { err(`loki control book: unexpected ${a}\n${BOOK_USAGE}`); return 2; }
     else pos.push(a);
   }
   const [act, first, second] = pos;
-  const wants: Record<string, number> = { make: 1, show: 1, edit: 3, start: 2, drop: 2 };
+  const wants: Record<string, number> = { make: 1, show: 1, save: 2, edit: 3, start: 2, drop: 2 };
   if (!act) { out(BOOK_USAGE); return 0; }
   if (wants[act] !== pos.length) { err(BOOK_USAGE); return 2; }
-  if (act !== "show" && agentSeated(env)) { err("loki control book: this is a person's act; an agent's session cannot do it\n"); return 1; }
+  if (act !== "show" && act !== "save" && agentSeated(env)) { err("loki control book: this is a person's act; an agent's session cannot do it\n"); return 1; }
   const hub = hubOf(o.url, env);
   const name = repo || repoNameOf(process.cwd(), env);
-  const failed = (r: { status: number; body: Record<string, unknown> }): number => { err(`loki control book: ${r.status === 0 ? `nothing answered at ${o.url}` : String((r.body as Answer).error ?? `HTTP ${r.status}`)}\n`); return 1; };
-  const said = (r: { status: number; body: Record<string, unknown> }): number => { if (r.status !== 200) return failed(r); out(`${(r.body as Answer).say ?? ""}\n`); return 0; };
+  const failed = (r: { status: number; body: Record<string, unknown> }): number => { err(`loki control book: ${r.status === 0 ? `nothing answered at ${o.url}` : clean((r.body as Answer).error ?? `HTTP ${r.status}`)}\n`); return 1; };
+  const said = (r: { status: number; body: Record<string, unknown> }): number => { if (r.status !== 200) return failed(r); out(`${clean((r.body as Answer).say)}\n`); return 0; };
+  const read = () => hub.call("GET", `/v1/book?repo=${encodeURIComponent(name)}`);
 
-  if (act === "make") return said(await hub.call("POST", "/v1/book/make", { repo: name }));
+  if (act === "make") {
+    const r = await hub.call("POST", "/v1/book/make", { repo: name, ...(yes ? { yes: true, ...(goOn ? { go_on: true } : {}) } : {}) });
+    if (r.status === 0) {
+      err("No answer came from the Hub. To see whether a write is running: loki control book show\n");
+      return 1;
+    }
+    if (r.status !== 200) return failed(r);
+    const b = r.body as Answer;
+    if (yes) {
+      out(`${clean(b.job?.say ?? b.say)}\nYou can close this window; nothing is lost. To follow it: loki control book show\n`);
+    } else if (b.plan) {
+      out(`${clean(b.plan.say)}\nNothing started. ${goOn ? "To go on: loki control book make --go-on --yes" : "To write it: loki control book make --yes"}\n`);
+    } else {
+      out(`${clean(b.say)}\n`);
+    }
+    return 0;
+  }
   if (act === "show") {
-    const r = await hub.call("GET", `/v1/book?repo=${encodeURIComponent(name)}`);
+    const r = await read();
     if (r.status !== 200) return failed(r);
     const b = r.body as Answer;
     if (asJson) { out(`${JSON.stringify(b)}\n`); return 0; }
-    out(`${b.say ?? ""}\n`);
-    for (const s of b.sections ?? []) out(`\n[${s.id}] ${s.title}\n${s.text}\nFrom ${s.sources.map((x) => `${x.path} (${x.symbol})`).join(", ")}, ${s.made_at.slice(0, 10)}\n`);
-    for (const e of b.edits ?? []) out(`\nEdit ${e.id} of ${e.section}: ${e.state}\n${e.text}\n`);
+    out(`${clean(b.say)}\n`);
+    if (b.job?.state === "running") out(`${clean(b.job.say)}\n`);
+    if ((b.job?.state === "stopped" || b.job?.state === "failed") && b.job.go_on) out(`${clean(b.job.say)}\nTo go on from the chapters that are kept: loki control book make --go-on --yes\n`);
+    out(bookText(b));
+    for (const e of b.edits ?? []) out(`\nEdit ${clean(e.id)} of ${clean(e.section)}: ${clean(e.state)}\n${clean(e.text)}\n`);
+    return 0;
+  }
+  if (act === "save") {
+    const r = await read();
+    if (r.status !== 200) return failed(r);
+    const b = r.body as Answer;
+    const count = chaptersOf(b).length;
+    if (count === 0) {
+      err("There is no book yet. To see what it takes: loki control book make\n");
+      return 1;
+    }
+    const tmp = `${first!}.tmp-${process.pid}`;
+    try {
+      writeFileSync(tmp, bookMarkdown(b, name), { flag: "wx" });
+      renameSync(tmp, first!);
+    } catch (e) {
+      // A temp name that was already taken is not ours to remove.
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") rmSync(tmp, { force: true });
+      err(`loki control book save: cannot write ${first}\n`);
+      return 1;
+    }
+    out(`Wrote ${count} ${count === 1 ? "chapter" : "chapters"} to ${first}.\n`);
+    if (b.job?.state === "running") out("The book is still being written; this file holds the chapters done so far.\n");
     return 0;
   }
   if (act === "edit") {
@@ -58,6 +165,6 @@ export async function bookCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o
   const r = await hub.call("POST", path, { act: "start" });
   if (r.status !== 200) return failed(r);
   const check = await hub.call("GET", `/v1/expected?repo=${encodeURIComponent(name)}&text=${encodeURIComponent((r.body as Answer).brief ?? "")}`);
-  out(`${String((check.body as { say?: string; error?: string }).say ?? (check.body as { error?: string }).error ?? `HTTP ${check.status}`)}\nNothing started. To start: loki control book start ${first} --yes\n`);
+  out(`${clean((check.body as { say?: string; error?: string }).say ?? (check.body as { error?: string }).error ?? `HTTP ${check.status}`)}\nNothing started. To start: loki control book start ${first} --yes\n`);
   return 0;
 }
