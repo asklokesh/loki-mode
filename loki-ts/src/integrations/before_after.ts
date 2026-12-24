@@ -161,7 +161,7 @@ export function beforeAfterSection(r: BeforeAfterResult | null): string {
   const byName = new Map(r.after.map((s) => [name(s.path), s]));
   const vid = (vs: EvidenceScreen[] | undefined, png: string): string => { const v = (vs ?? []).find((x) => name(x.path) === name(png).replace(/\.png$/, ".webm")); return v ? `<br>video: ${v.path} (sha256:${v.sha256})` : ""; }; // no video: the cell bytes are unchanged
   const rows = r.before.map((b) => { const a = byName.get(name(b.path)); return `| ${name(b.path).replace(/\.png$/, "")} | ${b.path} (sha256:${b.sha256})${vid(r.beforeVideos, b.path)} | ${a ? `${a.path} (sha256:${a.sha256})${vid(r.afterVideos, a.path)}` : "not captured"} |`; });
-  const routes = r.routes.map((x) => `\`${maskOutbound(x).replace(/`/g, "")}\``).join(", ");
+  const routes = r.routes.map((x) => `\`${maskOutbound(x).replace(/[`\u0000-\u001f]/g, "")}\``).join(", ");
   const steps = `\nSteps Loki took:\n1. Started the change and the version before it.\n2. Opened ${routes} in both.\n3. Took a picture of each.\n\nA picture shows the change. It is not what the label rests on.\n`;
   return `\n## Before / After\n| Route | Before | After |\n| --- | --- | --- |\n${rows.join("\n")}\n${steps}`;
 }

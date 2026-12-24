@@ -139,6 +139,9 @@ export function routeOf(method, url) {
   return method + " " + path.split("/").map((p) => (changing.test(p) ? ":id" : p)).join("/");
 }
 
+// The browser gets what a program needs to start, never Loki's keys and tokens.
+export const browserEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|LC_\w+|XDG_\w+|FONTCONFIG_\w+|LD_LIBRARY_PATH|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k)));
+
 export async function open(browserPath, appUrl, o = {}) {
   if (o.signal && o.signal.aborted) throw new Error("aborted");
   const host = new URL(appUrl).hostname.replace(/^\[|\]$/g, "");
@@ -148,7 +151,7 @@ export async function open(browserPath, appUrl, o = {}) {
     "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--hide-scrollbars",
     "--window-size=1280,800", "--password-store=basic", "--use-mock-keychain", "--no-proxy-server",
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE " + host, "about:blank",
-  ], { detached: true, stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+  ], { detached: true, env: browserEnv(process.env), stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   child.on("error", () => undefined);
   if (!child.pid) {
     rmSync(profile, { recursive: true, force: true });
@@ -351,6 +354,7 @@ export async function open(browserPath, appUrl, o = {}) {
     return { ok: out.ok, said: [out.said, ...hosts.map((h) => "refused " + h)].join("; ") };
   };
   try {
+    await quiet("Browser.setDownloadBehavior", { behavior: "deny" }); // a page writes no file on this computer
     const { targetId } = await send("Target.createTarget", { url: "about:blank" });
     mainFrame = targetId;
     session = (await send("Target.attachToTarget", { targetId, flatten: true })).sessionId;

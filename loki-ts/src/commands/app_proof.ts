@@ -86,6 +86,11 @@ export async function startFresh(repoDir: string, head: string, runDir: string, 
   return { url: ok ? probe.url : null, command, result, database, dir, pid: probe.pid, stop: () => stopApp(dir, { ownProject }) };
 }
 
+/** Why the version before the change is not started: an older version on the database the change is using now could change what the lines find there. */
+const sharedDatabase = (dir: string): string | null => {
+  const at = databaseHostsOf(dir)[0];
+  return at ? `${at.file} points it at the database on ${at.host}, which the change may be using` : null;
+};
 const freePort = (): Promise<number> => new Promise((ok, no) => {
   const s = createServer();
   s.once("error", no);
@@ -222,13 +227,13 @@ export async function runAppProof(args: readonly string[], d: Inject = {}): Prom
     const call = d.call ?? consultCallFor(model, lokiRoot, process.env, 180_000, { maxTokens: 12_000, thinking: "off", role: "test" });
     const at = url, here = spawnSync("git", ["-C", cwd, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 10_000 }).stdout?.trim();
     const code = app && head !== "HEAD" && here !== head ? { dir: app.dir, envDir: cwd } : { dir: cwd, ...(app ? { builtDir: app.dir } : {}) }; // the run may have worked elsewhere: its own code is then read, with this folder's environment files
-    const baseSha = typeof receipt?.["base_sha"] === "string" ? receipt["base_sha"] : null;
+    const baseSha = typeof receipt?.["base_sha"] === "string" && /^[0-9a-f]{7,64}$/i.test(receipt["base_sha"]) ? receipt["base_sha"] : null;
     let baseUrl: string | null = null;
     if (!app) out("the base was not run: the address was given, so Loki started no version itself\n");
     else if (!baseSha) out("the base was not run: the receipt names no base commit\n");
     else {
       try {
-        baseApp = await (d.start ?? startFresh)(cwd, baseSha, runDir, baseLoki, { LOKI_APP_PORT: String(await freePort()) }, { folder: "checkout-base" });
+        baseApp = await (d.start ?? startFresh)(cwd, baseSha, runDir, baseLoki, { LOKI_APP_PORT: String(await freePort()) }, { folder: "checkout-base", refuse: sharedDatabase });
         // The head's own address answering for the base (one fixed port) would read the change as the version before it.
         if (baseApp.url && new URL(baseApp.url).port !== new URL(at).port) baseUrl = baseApp.url;
         else out(`the base was not run: the version before the change did not start (${baseApp.url ? "it answered on the address of the change" : baseApp.result})\n`);

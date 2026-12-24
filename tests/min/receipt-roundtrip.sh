@@ -797,6 +797,7 @@ const vis = await Bun.file("./src/features/visual_evidence.ts").text(), shotCall
 console.log("SIGHT-3", [vis.includes("playwright not resolvable"), vis.includes(shotCall), vis.includes("ensureBrowser"), foreign.length].join(","));
 const env4 = { HOME: join(D, "home") }, f4 = b.driverFile(env4), drv = await import(f4), app4 = "http://127.0.0.1:1";
 console.log("SIGHT-4", [drv.sameOrigin(app4 + "/a", app4), drv.sameOrigin("http://127.0.0.1:2/a", app4), drv.sameOrigin("http://localhost:1/a", app4), drv.routeOf("GET", "/orders/123?x=1") === "GET /orders/:id", b.driverFile(env4) === f4].join(","));
+console.log("SIGHT-5", [Object.keys(drv.browserEnv({ PATH: "/b", HOME: "/h", GH_TOKEN: "x", DATABASE_URL: "y", LOKI_CONTROL_TOKEN: "z" })).join("+"), b.DRIVER_SOURCE.includes("env: browserEnv(process.env)"), b.DRIVER_SOURCE.includes("Browser.setDownloadBehavior")].join(","));
 ' 2>&1)"
 has "R2-1 LOKI_VISUAL_VIDEO: on when unset, empty or 1; 0 turns it off" "$R2OUT" "R2-1 true,false,true,true"
 has "R2-2 the e2e spec is one test per page from a JSON-encoded [route, video path] list, saves each page video, and parses" "$R2OUT" "R2-2 pairs,encoded,per-route,saves,parses"
@@ -814,6 +815,7 @@ has "SIGHT-1 the named browser comes first, then an installed one, then Loki's o
 has "SIGHT-2 a download needs the exact 1 of a person and no airgap" "$R2OUT" "SIGHT-2 false,false,true,false"
 has "SIGHT-3 a run's picture calls no tool of the repository and no download, and the driver imports node builtins only" "$R2OUT" "SIGHT-3 false,false,false,0"
 has "SIGHT-4 the driver counts another port and another host as foreign, writes a changing part as :id, and is written once" "$R2OUT" "SIGHT-4 true,false,false,true,true"
+has "SIGHT-5 the browser is started without Loki's keys and tokens and may save no file" "$R2OUT" "SIGHT-5 PATH+HOME,true,true"
 has "R2-7 Before / After cells carry each side video; with no video the table bytes are unchanged" "$R2OUT" "R2-7 with-video unchanged"
 
 # ---- C1: attestation bundle (LOKI_ATTEST=1 at seal, loki proof bundle --attest after the fact) ----

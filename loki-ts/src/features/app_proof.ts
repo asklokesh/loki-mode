@@ -273,12 +273,14 @@ async function browserOf(o: ProveOptions): Promise<BrowserAnswer> {
   return { browser, say: browser.from === "kept" ? `Loki uses its own browser in ${browserHome()}.` : `Loki uses the browser at ${browser.path}.` };
 }
 const lookEnv = (browser: OwnBrowser): Record<string, string> => ({ LOOK_BROWSER: browser.path, LOOK_DRIVER: driverFile() });
-const STATIC_FILE = /\.(m?js|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|otf|eot)$/i;
-/** The routes to stub out for a looked line: what the page asked for, without the pages the steps opened and without static files; all of it when that leaves none. */
-function stubRoutes(routes: readonly string[], opened: readonly string[]): string[] {
+/** The page's own code and files, as a build or a development server hands them out: without them nothing is drawn, and any script fails. */
+const STATIC_FILE = /\.([mc]?[jt]sx?|vue|svelte|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|otf|eot)$|^\/@(vite|id|fs|react-refresh)(\/|$)/i;
+const MISSED = "the look did not see what this line says when it asked for it, and the kept steps saw it only after the look had used the app";
+/** The routes to stub out for a looked line: what the page asked for, without the pages that were opened (the app's address first) and without static files; all of it when that leaves none. */
+export function stubRoutes(routes: readonly string[], opened: readonly string[]): string[] {
   const kept = routes.filter((r) => {
     const { method, path } = routeParts(r);
-    return !STATIC_FILE.test(path) && !(method === "GET" && opened.some((w) => under(path, w) && segments(path).length === segments(w).length));
+    return method !== "GET" || !(STATIC_FILE.test(path) || opened.some((w) => under(path, w) && segments(path).length === segments(w).length));
   });
   return kept.length ? kept : [...routes];
 }
@@ -301,7 +303,7 @@ export async function proveLines(o: ProveOptions): Promise<AppProof> {
   let scripts: LineScript[];
   try { const r = await call(CHECKER_SYSTEM, maskForModel(checkerPrompt(o.brief, o.lines, o.url)), "app-proof"); scripts = parseScripts(r.text, o.lines); } catch { scripts = parseScripts(null, o.lines); }
   const own = scripts.some((s) => s.kind === "browser") ? await browserOf(o) : null;
-  const unlooked = new Map<number, string>(), steps = new Map<number, string[]>();
+  const unlooked = new Map<number, string>(), missed = new Set<number>(), steps = new Map<number, string[]>();
   let looked = false;
   for (const s of scripts) {
     if (s.kind !== "browser") continue;
@@ -314,7 +316,8 @@ export async function proveLines(o: ProveOptions): Promise<AppProof> {
       looked = true;
       const r = await lookLine({ page, n: s.n, line: s.line, brief: o.brief, call, dir, ...(o.signal ? { signal: o.signal } : {}) });
       s.script = r.script;
-      s.routes = stubRoutes(r.routes, r.steps.flatMap((x) => (x.do === "goto" ? [x.path.split(/[?#]/)[0]!] : [])));
+      if (r.missed) missed.add(s.n);
+      s.routes = stubRoutes(r.routes, [new URL(o.url).pathname, ...r.steps.flatMap((x) => (x.do === "goto" ? [x.path.split(/[?#]/)[0]!] : []))]);
       steps.set(s.n, stepWords(r.steps).map((x) => maskOutbound(x)));
       if (r.ended !== "done") unlooked.set(s.n, r.trouble ? maskOutbound(`the page could not be looked at: ${r.trouble}`).slice(0, 300) : UNLOOKED[r.ended]);
     } catch (e) {
@@ -333,6 +336,7 @@ export async function proveLines(o: ProveOptions): Promise<AppProof> {
       writeFileSync(scriptFile(dir, s.n), s.script);
       const ro: RunOptions = { dir, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}), ...(seen && own?.browser ? { env: lookEnv(own.browser) } : {}) };
       local = await runScript(scriptFile(dir, s.n), o.url, "local", s.n, ro);
+      if (local.state === "shown" && missed.has(s.n)) local = { ...local, state: "not_shown", reason: MISSED }; // what the look left in the app made the steps pass
       if (local.state === "shown") {
         if (s.routes.length === 0) stub = { result: "not_run", reason: seen ? "the page asked the app for nothing, so no route could be stubbed out and the script was never seen to fail" : "the checker named no route for this line, so it could not be stubbed out and the script was never seen to fail" };
         else {
