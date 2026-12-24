@@ -5,6 +5,35 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.47.0 - One Loki, not two
+
+### Changed: please read
+- **`loki state` is removed.** It read a store that nothing has written since 13.0. It now prints one line that names `loki status` and exits 2.
+- **`loki completions install` writes a completion file** where your shell already loads completions, for bash, zsh and fish. It no longer adds a line to your rc file. A line an older version added keeps working. `loki completions` with no shell prints one usage line and exits 2; before, it printed a help page and exited 1.
+- **An npm install with no bun on your PATH** now runs the same command line as every other install, on the bun that npm brought. Before, `loki status`, `loki doctor`, `loki control` and 38 other commands fell back to older bash copies there. `loki runner start` and `loki runner listen` still need bun on your PATH, and now say so in one line.
+- **On a machine with no working bun**, `loki status`, `loki control`, `loki estimate` and `loki wiki show` print one line that says so and exit 1. The older status page is gone: it read files of the removed loop and said "No active session found" for every run of today's engine.
+- **`LOKI_LEGACY_BASH=1`** no longer moves a command that TypeScript answers. It still applies to the commands only bash answers.
+- **`loki completions install` always writes the file when you ask for it,** also when an update already wrote it once.
+- `loki dashboard stop` and `loki api stop` say so when they cannot look for a running Hub because bun is missing.
+- Labels are given by the same rules as before. No command that stops, pauses or cancels a run changed.
+
+### Faster
+- `loki doctor` starts once. Before, the launcher started the whole command line a first time to see whether it would start.
+- A start with a task looks for bun once, not twice.
+
+### Removed or replaced
+- Two hand-written completion files (1,044 lines). Completions are generated from the command list, the same list help is printed from.
+- The bash copies of `status`, `control`, `estimate` and `wiki show`, and a terminal drawing file only the old status page used.
+- Ten files nothing could start: the voice script (its command left earlier), an issue parser, the agents of the first migration road, two hooks, the adapter and the skill page of the `--openspec` flag that `loki start` refuses, and an event bus in Python and TypeScript that nothing read.
+- The Python reader of the state store, with its command.
+
+### Diet
+- Diet ledger: shipped lines 150295 (python 26285, bash 42110, typescript 33318, javascript 4051, other 44531); net change since v13.46.0: -6466 (python -1681, bash -3535, typescript -480); lines added 139, removed 6605.
+
+### Not in this version
+- `loki stop`, `loki config` and `loki chat` are still answered by bash.
+- `loki heal` and `loki migrate` stay as they are.
+
 ## v13.46.0 - Loki remembers what you agreed to, and goes on after a restart or a lost connection
 
 ### New
