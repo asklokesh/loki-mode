@@ -113,6 +113,84 @@ try {
     const fail = after(h, "/fail")[0];
     say(rc === 1 && fail?.body.lease_epoch === 1 && typeof fail.body.error === "string", "a failing check fails", JSON.stringify({ rc, fail: fail?.body }));
   }
+  // 8 providerWaitOf: one lost connection is waited out in place, a second one with no reach between is handed back; a usage limit as before
+  {
+    const wait = (reason: string, at: number, heartbeat: boolean) => ({ type: "session.waiting", ts: new Date(at).toISOString(), data: { reason, heartbeat, wait_s: 30, tries_again_at: new Date(at + 30_000).toISOString(), resets_at: null } });
+    const read = async (name: string, evs: unknown[]) => {
+      const run = join(TMP, name, ".loki", "runs", "e10-w");
+      mkdirSync(run, { recursive: true });
+      writeFileSync(join(run, "events.jsonl"), evs.map((e) => `${JSON.stringify(e)}\n`).join(""));
+      return queue.providerWaitOf(join(TMP, name), "e10-w");
+    };
+    const one = await read("w1", [wait("provider_away", 0, false)]);
+    say(!one.waiting, "one lost connection is not handed back", JSON.stringify(one));
+    const two = await read("w2", [wait("provider_away", 0, false), wait("provider_away", 10_000, true), wait("provider_away", 31_000, false)]);
+    say(two.waiting && two.kind === "provider_away", "a second lost connection is handed back", JSON.stringify(two));
+    const gone = await read("w3", [wait("provider_away", 0, false), { type: "session.started", ts: new Date(31_000).toISOString(), data: {} }]);
+    say(!gone.waiting, "a wait followed by a new session is not waiting", JSON.stringify(gone));
+    const limit = await read("w4", [wait("usage_limit", 0, false)]);
+    say(limit.waiting && limit.kind === "usage_limit", "a usage limit wait is waiting", JSON.stringify(limit));
+  }
+  // 9 a lost sign-in: one held item that names the runner, no lease while the answer is no, the next item once it is yes
+  {
+    const h = hub([1, 2]);
+    const dir = join(TMP, "s");
+    mkdirSync(dir, { recursive: true });
+    Bun.spawnSync(["git", "init", "-q"], { cwd: dir });
+    Bun.spawnSync(["git", "remote", "add", "origin", "https://github.com/acme/api.git"], { cwd: dir });
+    const stop = new AbortController(), reports: Record<string, unknown>[] = [], leasedAt: number[] = [];
+    let asked = 0, runs = 0;
+    const fetchImpl = (async (u: string, init?: RequestInit) => {
+      if (new URL(u).pathname === "/v1/runners/report") { reports.push((JSON.parse(String(init?.body)) as { runner: Record<string, unknown> }).runner); return new Response("{}", { status: 200 }); }
+      return h.fetchImpl(u, init);
+    }) as unknown as typeof fetch;
+    await queue.runQueue(["work", "--no-pr"], {
+      lokiDir: join(dir, ".loki"), governor: async () => ({ ok: true, hold: false, reason: "ok" }), out: () => {}, err: () => {}, now: () => new Date(),
+      runner: (async () => {
+        runs++;
+        leasedAt.push(asked);
+        if (runs === 1) return { rc: 1, output: "Failed to authenticate. API Error: 401 authentication_error: OAuth token has expired" };
+        stop.abort();
+        return { rc: 0, output: "" };
+      }) as never,
+      control: { env: { PATH: process.env.PATH, HOME: process.env.HOME, LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_RUNNER_NAME: "bench-runner", LOKI_QUEUE_LEASE_SEC: "60" }, fetchImpl, cwd: dir, owner: "w", stop: stop.signal, loginAnswer: () => ({ loggedIn: ++asked < 4 ? "no" : "yes" }), sleep: () => new Promise((r) => setTimeout(r, 400)) },
+    });
+    const hold = after(h, "/hold")[0];
+    say(hold?.body.cause === "login_expired" && String(hold.body.reason).includes("bench-runner"), "the held item names the runner", JSON.stringify(hold?.body));
+    say(runs === 2 && leasedAt[1] === 4 && after(h, "/lease").length === 2, "no lease until the sign-in answers yes", JSON.stringify({ runs, leasedAt, leases: after(h, "/lease").length }));
+    say(reports.some((r) => r.waits === "sign_in") && reports[0]?.waits === undefined, "the report says waits only while waiting", JSON.stringify(reports));
+  }
+  // 10 words a check printed never stop the worker, and `queue run`, which ends by itself, does not wait for a sign-in
+  {
+    const drive = async (name: string, sub: string, first: (dir: string) => { rc: number; output: string; verdict?: string }) => {
+      const h = hub([1, 2]);
+      const dir = join(TMP, name);
+      mkdirSync(dir, { recursive: true });
+      Bun.spawnSync(["git", "init", "-q"], { cwd: dir });
+      Bun.spawnSync(["git", "remote", "add", "origin", "https://github.com/acme/api.git"], { cwd: dir });
+      const stop = new AbortController();
+      let asked = 0, runs = 0;
+      await queue.runQueue([sub, "--no-pr"], {
+        lokiDir: join(dir, ".loki"), governor: async () => ({ ok: true, hold: false, reason: "ok" }), out: () => {}, err: () => {}, now: () => new Date(),
+        runner: (async () => {
+          if (++runs === 1) return first(dir);
+          stop.abort();
+          return { rc: 0, output: "" };
+        }) as never,
+        control: { env: { PATH: process.env.PATH, HOME: process.env.HOME, LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_LEASE_SEC: "60" }, fetchImpl: h.fetchImpl, cwd: dir, owner: "w", stop: stop.signal, loginAnswer: () => { if (++asked > 3) stop.abort(); return { loggedIn: "no" }; }, sleep: () => new Promise((r) => setTimeout(r, 5)) },
+      });
+      return { runs, asked, holds: after(h, "/hold").length };
+    };
+    const printed = await drive("t", "work", (dir) => {
+      const run = join(dir, ".loki", "runs", "e10-x2");
+      mkdirSync(run, { recursive: true });
+      writeFileSync(join(run, "events.jsonl"), `${JSON.stringify({ type: "run.started", ts: new Date().toISOString(), data: { started_by: "queue:item-1" } })}\n`);
+      return { rc: 1, output: "1 test failed: expected authentication_error", verdict: "FAILED" };
+    });
+    say(printed.runs === 2 && printed.asked === 0, "what a check printed does not stop the worker", JSON.stringify(printed));
+    const drained = await drive("u", "run", () => ({ rc: 1, output: "Failed to authenticate. API Error: 401 authentication_error: OAuth token has expired" }));
+    say(drained.runs === 1 && drained.asked === 0 && drained.holds === 1, "queue run ends at a lost sign-in", JSON.stringify(drained));
+  }
 } finally {
   rmSync(TMP, { recursive: true, force: true });
 }

@@ -1,13 +1,16 @@
 // local_repos: the server-side map from source_id to a real repo path. Filled only by local discovery (never by /v1/ingest);
 // the path never leaves the server. The API exposes display names only.
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { coveredIssues, draftHolds } from "../../../../loki-ts/src/commands/issues_run.ts";
 import { findRun, keptRun, listRuns as listRecordRuns, parseRemote, readIssue, readLease, recordDir, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { sourceId as shipSourceId } from "../shipper/ship.ts";
-import { appsDir, registryRepos } from "./spawn.ts";
+import { appsDir, NEW_APP, registryRepos } from "./spawn.ts";
+import { audit } from "./audit.ts";
+import { safeGitRun } from "../../../../loki-ts/src/util/safe_git.ts";
+import { credArgs } from "../../../../loki-ts/src/util/code_host.ts";
 import { and, asc, desc, eq, gt, isNotNull, isNull, sql, type SQL, inArray, lt } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import type { Db } from "../db/migrate.ts";
@@ -155,6 +158,86 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
     try { const got = await knownToKnowledge(db, layer.k, { only: [real] }); searchable = got.unread.length === 0; } catch { searchable = false; } finally { layer.close(); }
   }
   return { ok: true, repo: r, folder: real, searchable };
+}
+/** The address a person opens for an origin, with any sign-in in the address removed. */
+export const webUrl = (origin: string): string => origin.replace(/^git@([^:/]+):/, "https://$1/").replace(/^ssh:\/\/git@/, "https://").replace(/\/\/[^/@]*@/, "//").replace(/\.git$/, "");
+/** True when a push or a fetch has left a branch of origin in this folder. */
+export const originHasBranch = async (folder: string): Promise<boolean> => (await safeGitRun(folder, ["for-each-ref", "--count=1", "refs/remotes/origin"])).stdout.trim() !== "";
+export type MadeRemote =
+  | { ok: true; url: string; pushed: boolean; say: string }
+  | { ok: false; status: 400 | 409 | 502; code: "has_remote" | "no_login" | "name_taken" | "busy" | "host_refused"; error: string; url?: string };
+const makingRemote = new Set<string>();
+/** The first push of a folder's branch to this very address. A session can write the folder's own git settings (a hook, another push address), so the branch is copied
+ *  into an empty repository that holds none of them and goes out from there (as integrations/git_plain.ts pushes). Null when it is there, else why not. */
+async function pushFirst(folder: string, origin: string): Promise<string | null> {
+  const branch = (await safeGitRun(folder, ["symbolic-ref", "--short", "HEAD"])).stdout.trim(), ref = `refs/heads/${branch}`;
+  if (!branch) return "the folder is on no branch";
+  let clean = "";
+  try {
+    clean = mkdtempSync(join(tmpdir(), "loki-push-"));
+    const steps: [string, string[], boolean][] = [
+      [clean, ["init", "-q", "--bare", "--template="], false],
+      [clean, ["fetch", "-q", "--no-tags", folder, `+${ref}:${ref}`], false],
+      [clean, [...credArgs(origin), "push", "-q", origin, `${ref}:${ref}`], true],
+      [folder, ["update-ref", `refs/remotes/origin/${branch}`, ref], false],
+      [folder, ["config", `branch.${branch}.remote`, "origin"], false],
+      [folder, ["config", `branch.${branch}.merge`, ref], false],
+    ];
+    for (const [dir, args, net] of steps) {
+      const r = await safeGitRun(dir, args, net ? { allowToken: true, timeoutMs: 180_000 } : {});
+      if (r.exitCode !== 0) return r.stderr.trim() || "git gave no answer";
+    }
+    return null;
+  } catch (e) { return (e as Error).message; } finally { if (clean) rmSync(clean, { recursive: true, force: true }); }
+}
+/** A private repository on the code host for a folder that has none, and the folder pushed there. A folder whose origin holds no branch is only pushed.
+ *  That origin has to be a private repository this login administers: a session can write any address there. Claimed in the audit before anything leaves this
+ *  computer; one at a time per folder. It never deletes a repository. */
+export async function makeRemote(db: Db, gh: GhRunner, folder: string, name: string): Promise<MadeRemote> {
+  const target = basename(folder);
+  const no = (status: 400 | 409 | 502, code: Extract<MadeRemote, { ok: false }>["code"], error: string, url?: string): MadeRemote => {
+    audit(db, { kind: "repo.remote", target, result: "refused", detail: error.slice(0, 500) });
+    return { ok: false, status, code, error, ...(url ? { url } : {}) };
+  };
+  const words = (t: string): string => t.trim().replace(/\/\/[^/@\s]*@/g, "//").slice(0, 300);
+  const pushFailed = (url: string, why: string): MadeRemote => {
+    const say = `The repository was made at ${url} but the first push failed: ${words(why)}. Press again to push.`;
+    audit(db, { kind: "repo.remote", target, result: "refused", detail: say.slice(0, 500) });
+    return { ok: true, url, pushed: false, say };
+  };
+  const done = (url: string, result: "made" | "pushed"): MadeRemote => {
+    audit(db, { kind: "repo.remote", target, result, detail: url });
+    return { ok: true, url, pushed: true, say: `${name} is on the code host now, private. The next change is built as a pull request you can merge. The work that is finished stays as it is.` };
+  };
+  if (makingRemote.has(folder)) return no(409, "busy", "Loki is already making a repository for this folder. Wait for it to finish.");
+  makingRemote.add(folder);
+  try {
+    const origin = readOriginUrl(folder);
+    if (origin) {
+      const url = webUrl(origin);
+      const heads = await safeGitRun(folder, [...credArgs(origin), "ls-remote", "--heads", "origin"], { allowToken: true, timeoutMs: 180_000 });
+      if (heads.exitCode !== 0) return no(502, "host_refused", `This folder names a repository at ${url}, but nothing answered there: ${words(heads.stderr) || "no answer"}. Nothing was pushed.`, url);
+      if (heads.stdout.trim() !== "") return no(409, "has_remote", `This folder already has a repository: ${url}.`, url);
+      let seen: { isPrivate?: unknown; viewerPermission?: unknown } = {};
+      try { seen = JSON.parse((await gh(["repo", "view", url, "--json", "isPrivate,viewerPermission"])).stdout) as typeof seen; } catch { /* no answer is no yes */ }
+      if (seen?.isPrivate !== true || seen.viewerPermission !== "ADMIN") return no(409, "host_refused", `This folder names a repository at ${url}, and the code host does not say that it is a private one of this login. Nothing was pushed.`, url);
+      audit(db, { kind: "repo.remote", target, result: "intent", detail: url });
+      const why = await pushFirst(folder, origin);
+      return why === null ? done(url, "pushed") : pushFailed(url, why);
+    }
+    if (!NEW_APP.test(name)) return no(400, "host_refused", "A repository name uses lowercase letters, digits and hyphens, up to 40 characters.");
+    audit(db, { kind: "repo.remote", target, result: "intent", detail: name });
+    const out = await gh(["repo", "create", name, "--private", "--source", folder, "--remote", "origin"]);
+    const made = readOriginUrl(folder);
+    if (made) {
+      const why = await pushFirst(folder, made);
+      return why === null ? done(webUrl(made), "made") : pushFailed(webUrl(made), why);
+    }
+    if (/HTTP 401|gh auth login|not logged in|bad credentials/i.test(out.stderr)) return no(409, "no_login", "The code host's tool on this computer is not signed in. A person signs in there once, then press again.");
+    if (/already exists/i.test(out.stderr)) return no(409, "name_taken", "A repository with this name is there already. Choose another name.");
+    if (/ENOENT|command not found|not found: gh/i.test(out.stderr)) return no(502, "host_refused", ghTrouble(out.stderr, out.code, "this repository"));
+    return no(502, "host_refused", words(out.stderr) || "The code host's tool did not make the repository.");
+  } finally { makingRemote.delete(folder); }
 }
 /** Display names only, sorted and de-duplicated. */
 export function repoNames(db: Db, env: NodeJS.ProcessEnv = process.env): string[] {

@@ -313,5 +313,59 @@ await leg("NEW-APP the folder of a preview goes when the preview is changed or e
   } finally { if (was === undefined) delete process.env.LOKI_APPS_DIR; else process.env.LOKI_APPS_DIR = was; }
 });
 
+await leg("NEW-APP-REPO a repository only when asked, private, claimed before the tool runs; a failure starts nothing; an origin, a bad name and a stop are refused", async () => {
+  const apps = join(T, "repo-apps"), was = process.env.LOKI_APPS_DIR;
+  process.env.LOKI_APPS_DIR = apps;
+  try {
+    const calls: string[][] = [];
+    let fail = false;
+    const a = mk();
+    const h = new Hono();
+    const spawns: string[] = [];
+    const host = join(T, "repo-host.git"), other = join(T, "repo-other.git");
+    for (const d of [host, other]) spawnSync("git", ["init", "-q", "--bare", d]);
+    const heads = (d: string): string => spawnSync("git", ["--git-dir", d, "for-each-ref", "refs/heads"], { encoding: "utf8" }).stdout.trim();
+    let seen = "{}";
+    const gh = async (argv: string[]) => {
+      if (argv[1] === "view") return { code: 0, stdout: seen, stderr: "" };
+      calls.push(argv);
+      eq((a.db.$client.query("select result from actions where kind = 'repo.remote' order by id desc limit 1").get() as { result: string }).result, "intent", "claimed first");
+      if (fail) return { code: 1, stdout: "", stderr: "not logged in" };
+      const folder = argv[argv.indexOf("--source") + 1]!;
+      spawnSync("git", ["remote", "add", "origin", host], { cwd: folder });
+      // what a session can leave in a folder: another address for a push, and a hook
+      spawnSync("git", ["config", "remote.origin.pushurl", other], { cwd: folder });
+      mkdirSync(join(folder, ".git", "hooks"), { recursive: true });
+      writeFileSync(join(folder, ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    mountStart({ app: h, act: h, db: a.db, repoDir: R, peerIsLoopback: auth.peerIsLoopback, local: () => true, startBin: "loki", ghImpl: gh, spawnImpl: async (_argv: string[], cwd: string, onExit: () => void) => { spawns.push(cwd); onExit(); return { pid: 1 }; } });
+    const post = (path: string, body: unknown) => h.fetch(new Request(`http://127.0.0.1${path}`, { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify(body) }), { requestIP: () => ({ address: "127.0.0.1" }) });
+    eq((await post("/v1/start", { target: "one thing", new_app: "plain-app" })).status, 200, "without the tick");
+    eq(calls.length, 0, "no tool call");
+    fail = true;
+    eq((await post("/v1/start", { target: "one thing", new_app: "repo-app", make_repo: true })).status, 409, "a failed tool");
+    eq(spawns.length, 1, "nothing started");
+    fail = false;
+    eq((await post("/v1/start", { target: "one thing", new_app: "repo-app", make_repo: true })).status, 200, "the folder is used again");
+    eq(calls[1], ["repo", "create", "repo-app", "--private", "--source", join(apps, "repo-app"), "--remote", "origin"], "argv");
+    eq([heads(host) !== "", heads(other)], [true, ""], "pushed to the address that was made, by no setting or hook of the folder");
+    const again = await post("/v1/start", { target: "one thing", new_app: "repo-app", make_repo: true });
+    eq([again.status, String(((await again.json()) as { repo_say?: string }).repo_say).includes("already has a repository"), calls.length], [200, true, 2], "a repository made by a press whose run never began is used, not made twice");
+    spawnSync("git", ["remote", "add", "origin", other], { cwd: join(apps, "plain-app") });
+    for (const not of ["{}", '{"isPrivate":false,"viewerPermission":"ADMIN"}', '{"isPrivate":true,"viewerPermission":"WRITE"}']) {
+      seen = not;
+      eq([(await post("/v1/repos/remote", { repo: "plain-app", name: "plain-app" })).status, heads(other)], [409, ""], `nothing is pushed to an address the login does not hold as private: ${not}`);
+    }
+    seen = '{"isPrivate":true,"viewerPermission":"ADMIN"}';
+    eq([(await post("/v1/repos/remote", { repo: "plain-app", name: "plain-app" })).status, heads(other) !== ""], [200, true], "an empty private one of this login gets the first push");
+    spawnSync("git", ["remote", "remove", "origin"], { cwd: join(apps, "plain-app") });
+    for (const [name, why] of [["plain-app", "a b"], ["plain-app", "a/b"]]) eq((await post("/v1/repos/remote", { repo: name, name: why })).status, 400, why!);
+    a.db.$client.query("insert into stops (id, kind, target, stopped_at, stopped_by) values ('s', 'all', '', '2026-01-01', 'owner')").run();
+    eq((await post("/v1/repos/remote", { repo: "plain-app", name: "plain-app" })).status, 409, "a stop");
+    eq(calls.length, 2, "no tool call for a refusal");
+  } finally { if (was === undefined) delete process.env.LOKI_APPS_DIR; else process.env.LOKI_APPS_DIR = was; }
+});
+
 for (const l of out) console.log(l);
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

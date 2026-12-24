@@ -1,10 +1,13 @@
 // The branch part of a piece of work: whether the branch merges into its target (the run's merge field) and the pull request's state (GET /v1/pr-state, which
 // records only open, merged or closed). Also the delivery part (the pull request, or why none was opened) and the live previews. Each draws nothing it was not told.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Delivery, MergeState, Preview, PrStateEntry } from "../api";
 import { ago, hostOf, notOpenedPlain, PUSH_FAILED, safeHttpsHref } from "../lib/model";
 import { prNumber, shortSha } from "../lib/detail";
-import { Button, CopyButton } from "./Controls";
+import { Button, CopyButton, TextField } from "./Controls";
+import { sendJson } from "../api";
+import { hubGet } from "../lib/pages";
+import { withQuery } from "../lib/router";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { Note } from "./Status";
 import { UpdateOnMain } from "./UpdateOnMain";
@@ -104,5 +107,50 @@ export function PreviewCard({ previews }: { previews: readonly Preview[] }) {
         );
       })}
     </section>
+  );
+}
+
+type RemoteState = { has?: boolean; url?: string | null; can?: boolean; why_not?: string | null };
+
+/** The end of the road of a finished new app: whether it has a repository on a code host, one press that makes a private one, and what to do next. */
+export function AppHome({ app, source, run, recordHref }: { app: { name: string }; source: string; run: string; recordHref: string }) {
+  const [state, setState] = useState<RemoteState | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [name, setName] = useState(app.name);
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
+  const read = (): Promise<void> => hubGet<RemoteState>(`/v1/repos/remote?source=${encodeURIComponent(source)}&run=${encodeURIComponent(run)}`).then((s) => { setState(s); setErr(null); }).catch((e: unknown) => { setState(null); setErr((e as Error).message); });
+  useEffect(() => { setState(null); setErr(null); setSaid(null); void read(); }, [source, run]); // eslint-disable-line react-hooks/exhaustive-deps
+  const make = async (): Promise<void> => {
+    setBusy(true);
+    setSaid(null);
+    try {
+      const r = await sendJson<{ pushed?: boolean; say?: string }>("POST", "/v1/repos/remote", { source, run, name: name.trim() });
+      setSaid({ t: r.say ?? "", bad: r.pushed === false });
+      await read();
+    } catch (e) {
+      setSaid({ t: (e as Error).message, bad: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const url = state?.has ? safeHttpsHref(state.url ?? null) : null;
+  return (
+    <div className="lk-sect">
+      <p className="lk-f2">This is {app.name}, an app that lives in a folder on the machine that runs this Hub. <a className="lk-link" href={recordHref}>Its proof is in Record.</a></p>
+      {!state ? <p className="lk-note" role="status">{err === null ? "Reading whether it has a repository on a code host." : `Whether it has a repository on a code host could not be read here: ${err}`}</p> : null}
+      {state && !state.has ? <p className="lk-note">This app has no repository on a code host, so it has no pull request and nothing to merge.</p> : null}
+      {state && !state.has && state.can ? (
+        <>
+          <TextField label="Repository name" kind="code" value={name} onChange={(e) => setName(e.target.value.toLowerCase())} />
+          <div className="lk-acts"><Button busy={busy} disabled={!name.trim()} onClick={() => void make()}>Make a private repository</Button></div>
+        </>
+      ) : null}
+      {state && !state.has && state.why_not ? <p className="lk-note">{state.why_not}</p> : null}
+      {state?.has ? <p className="lk-note">{url ? <a className="lk-link lk-long" href={url} target="_blank" rel="noopener noreferrer">{url}</a> : state.url}. The next change is built as a pull request you can merge.</p> : null}
+      {said?.t ? <p className={said.bad ? "lk-note lk-bad" : "lk-note"} role="status">{said.t}</p> : null}
+      <p className="lk-note"><a className="lk-link" href={withQuery("#deploys", { repo: app.name })}>Open it on this computer</a></p>
+      <p className="lk-note">To change it, press New work and choose {app.name} under Where.</p>
+    </div>
   );
 }

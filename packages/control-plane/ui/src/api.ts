@@ -198,7 +198,7 @@ export const getHealth = (): Promise<Health> => get<Health>("/health");
 
 /** #743: the service itself, for Settings. restarts are the wrapper's recent restarts (requested ones flagged), newest last. */
 export interface ServiceRestart { at: string; exit: number | null; signal: string | null; requested?: boolean }
-export interface ServiceInfo { pid: number; keeper_pid: number | null; supervised: boolean; version: string; installed_version: string; latest_version?: string | null; started_at: string | null; restarts: ServiceRestart[]; stopped: null; failed: { at: string; reason: string } | null }
+export interface ServiceInfo { pid: number; keeper_pid: number | null; supervised: boolean; version: string; installed_version: string; latest_version?: string | null; started_at: string | null; restarts: ServiceRestart[]; stopped: null; failed: { at: string; reason: string } | null; /** what starts the Hub after a restart of the computer; absent on an older server */ at_login?: "service" | "helper" | null }
 export const getService = (): Promise<ServiceInfo> => get<ServiceInfo>("/v1/service");
 /** Ask the service to restart itself (its wrapper starts a new server on the same port; runs keep going). Resolves with the pid that is leaving. */
 export const restartService = (): Promise<{ ok: true; pid: number }> => postJson("/v1/service/restart", {});
@@ -347,10 +347,12 @@ export const getPrState = (): Promise<PrStates> => get<PrStates>("/v1/pr-state")
 export const stopRun = (source: string, run: string): Promise<{ ok?: boolean }> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/stop`, {});
 /** #687: continue a run's open draft. The retry route starts `loki start <issue>` again, which continues that issue's open Loki draft on its branch and pull request. */
 export const continueRun = (source: string, run: string): Promise<StartAck> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/retry`, {});
+/** The same retry with a person's words, which the new run reads as a direction. */
+export const remarkRun = (source: string, run: string, note: string): Promise<StartAck> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/retry`, { note });
 
 /** What every Hub start click answers once the CLI has had a moment (HUB-ACTIONS): starting or running with the new run, or exited. A refusal is a
  *  409 (code cli_refused) and throws HttpError with the CLI's own sentence, so it never reads as started. poll: GET it for the state later. */
-export interface StartAck { ok?: boolean; request_id?: string; state?: "starting" | "running" | "exited" | "refused" | "queued"; run_id?: string | null; source_id?: string | null; pid?: number; command?: string; poll?: string; change_id?: string; queued?: boolean; item_id?: string; folder?: string; app?: string; code?: string; retry_after_s?: number; /** which runner a queued start waits for */ waits?: string; /** a retry that makes fewer tries than the first start asked for says so */ tries_note?: string; /** started on the computer of the Hub from another device: say is the sentence, and there is no poll address */ here?: boolean; say?: string }
+export interface StartAck { ok?: boolean; request_id?: string; state?: "starting" | "running" | "exited" | "refused" | "queued"; run_id?: string | null; source_id?: string | null; pid?: number; command?: string; poll?: string; change_id?: string; queued?: boolean; item_id?: string; folder?: string; app?: string; code?: string; retry_after_s?: number; /** which runner a queued start waits for */ waits?: string; /** a retry that makes fewer tries than the first start asked for says so */ tries_note?: string; /** started on the computer of the Hub from another device: say is the sentence, and there is no poll address */ here?: boolean; say?: string; /** the private repository that was made for a new app, and what is said about it */ repo_url?: string | null; repo_say?: string | null }
 /** GET /v1/start-requests/:id: one start's state now. reason: why it was refused or exited, in the CLI's words when it said one. */
 export interface StartRequestState { id: string; kind: string; state: "starting" | "running" | "refused" | "exited"; run_id: string | null; source_id: string | null; reason: string | null; exit: number | null; tail: string[] }
 /** Reads a start's state from the poll path the click answered with (only a /v1/start-requests/ path is read). */
@@ -721,6 +723,8 @@ export interface Runner {
   /** reported: live reports; recorded: from its runs' run.started only; local: this Hub's own machine; none: no identity reported (RELEASE C). */
   identity: "reported" | "recorded" | "local" | "none";
   where?: string | null; pool?: string | null; repos?: string[]; runs_total?: number; last_run_at?: string | null; // RELEASE C; absent on an older server
+  /** what a runner that takes no work waits for, and since when; absent on an older server */
+  waits?: "sign_in" | null; waits_since?: string | null;
 }
 export interface RunnersResponse { runners: Runner[]; thresholds: { live_s: number; gone_s: number }; hidden_gone?: number }
 /** GET /v1/runners, with the RELEASE C filters (state, repo, kind, where, pool, version, q, include_gone=1); an older server ignores them. */
@@ -766,9 +770,9 @@ export async function sendBack(retry: RetryRequest): Promise<{ ok?: boolean; com
 /** The CLI's own cap (server STEER_TEXT_MAX), counted in characters as the server counts them (code points). */
 export const STEER_MAX = 2000;
 export const steerLength = (s: string): number => [...s].length;
-export interface SteerFeedItem { kind: "direction" | "stop_after_step"; id?: string; at: string; actor: string; status: string; line: string; why?: string; applied_at?: string; stage?: string | null; rev?: number; chars?: number; preview?: string; still_in_inbox?: boolean }
+export interface SteerFeedItem { kind: "direction" | "stop_after_step"; id?: string; at: string; actor: string; status: string; line: string; why?: string; applied_at?: string; stage?: string | null; rev?: number; chars?: number; preview?: string; still_in_inbox?: boolean; /** a kept remark: status is kept, started or dropped; whether this caller may start it now, and the work it became */ can_start?: boolean; work?: string | null }
 /** GET /v1/runs/:source/:run/steer. why_not: run_not_running, too_late, wall_frozen, direction_pending or read_only. */
-export interface SteerState { feed: SteerFeedItem[]; can_steer: boolean; why_not: string | null; can_stop_after_step: boolean }
+export interface SteerState { feed: SteerFeedItem[]; can_steer: boolean; why_not: string | null; can_stop_after_step: boolean; /** a remark sent now is kept for after this run */ can_keep?: boolean }
 export const getSteer = (source: string, run: string): Promise<SteerState> => get<SteerState>(runPath(source, run, "steer"));
 export interface SteerResult { ok: true; id: string; rev: number; status: string; deduped?: boolean; chars?: number; applies?: string; feed: string }
 /** POST /v1/runs/:source/:run/steer { text, request_id? }: 202 received; one direction may wait at a time (409 direction_pending). */
@@ -906,11 +910,14 @@ export interface RunSafety {
   network: { reached: { host: string; count: number; bytes: number }[]; refused: { host: string; count: number }[]; commands: number; denied: number; sessions: number; log_sha256: string | null; source: "proxy" | "none" };
   watch: { at: string; kind: "counts" | "noted" | "paused"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
   trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null };
+  /** the run's repository as "owner/name", for a host allowance; null when the run recorded none */ repo: string | null;
+  paused: boolean;
+  /** ended, and this Hub may start it again */ again: boolean;
 }
 export const getRunSafety = (source: string, run: string): Promise<RunSafety> => get<RunSafety>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/safety`);
 /** The facts a run made are withdrawn, and the runs that used them are named. withdrawn and used_by are empty when the run's repository is not on this machine. */
 export const distrustRun = (source: string, run: string, why: string): Promise<{ ok?: boolean; withdrawn?: string[]; used_by?: string[] }> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/distrust`, { why });
-export interface Grant { id: string; org_id: string | null; goal: string; /** the goal in its own words, for the owner on this machine */ goal_words?: string | null; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd: number | null; used: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null }
+export interface Grant { id: string; org_id: string | null; goal: string; /** the goal in its own words, for the owner on this machine */ goal_words?: string | null; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd: number | null; used: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null; /** a host row: the reason the person gave, null when it was not kept */ why?: string | null }
 export interface GrantBody { goal: string; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd?: number | null }
 export const listGrants = async (goal?: string): Promise<Grant[]> => { const r = await get<Grant[] | { grants: Grant[] }>(`/v1/grants${goal ? `?goal=${encodeURIComponent(goal)}` : ""}`); return Array.isArray(r) ? r : r.grants ?? []; };
 export const giveGrant = (body: GrantBody): Promise<Grant> => postJson("/v1/grants", body);
@@ -948,12 +955,14 @@ export interface ShipProgram {
 }
 /** One target's door (server routes/ship.ts): the best address, and the moves the record says may be asked. */
 export interface AppDoor { target: string; open: { environment: string; url: string } | null; actions: NeedAction[] }
-export interface ShipRepo { repo: string; environments: Standing[]; history: ShipLine[]; /** absent on a Hub from before the delivery release */ programs?: ShipProgram[]; /** absent on a Hub from before 13.13 */ door?: AppDoor[] }
+export interface ShipRepo { repo: string; /** the folder of a repository that has no code host */ name?: string; environments: Standing[]; history: ShipLine[]; /** absent on a Hub from before the delivery release */ programs?: ShipProgram[]; /** absent on a Hub from before 13.13 */ door?: AppDoor[] }
 /** The plan of a move and how its provider was tried (GET /v1/ship/plan). */
 export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; ok: boolean; changes: string[]; note: string; unsupported?: true; /** what is missing before this build can go there */ blocked?: string[]; /** the step a person can take now */ next?: "preview" | "staging" | "yes" | null; /** this build runs there now */ there?: true; tried: { adapter: string; mark: PartMark; words: string; against: string | null; checked_at: string | null } }
 export interface ShipPlanAnswer { plans: PlanView[]; digest: string; can_decide: boolean }
 export const getShipPlan = (repo: string, target: string, environment: string): Promise<ShipPlanAnswer> => get<ShipPlanAnswer>(`/v1/ship/plan${filterQs({}, { repo, target, environment })}`);
-export const getShipHistory = (): Promise<{ repos: ShipRepo[]; /** this viewer may accept, roll back and move a change here; the server decides it, as caps.act */ can_decide?: boolean }> => get("/v1/ship/history");
+/** An app of the Hub's computer whose policy file names no place to run it. */
+export interface NoPlace { repo: string; name?: string; kind: string }
+export const getShipHistory = (): Promise<{ repos: ShipRepo[]; /** this viewer may accept, roll back and move a change here; the server decides it, as caps.act */ can_decide?: boolean; no_place?: NoPlace[] }> => get("/v1/ship/history");
 /** One step of a program move, as `loki deploy program --json` prints it. repo_dir is a path on the machine and is never drawn. */
 export interface ProgramStepMove { step: string; repo_dir: string; commit: string; ship_id: string | null; end: "accepted" | "held" | "failed" | "rolled back" | "refused" | "not reached" | string; say: string[] }
 export interface ProgramMove { ok: boolean; program: string; target: string; environment: ShipEnvironment; order: string[]; moved: ProgramStepMove[]; rolled_back: ProgramStepMove[]; refused: string[]; rehearsal: boolean; waits?: string | null }

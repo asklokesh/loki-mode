@@ -7,7 +7,11 @@ export interface StageSpan { run: string; stage: string; seconds: number }
 /** runs: "<source_id>/<run_id>" of every try. */
 export interface PieceTimes { id: string; asked_at: string | null; started_at: string | null; ended_at: string | null; merged_at: string | null; live_at: string | null; runs: string[] }
 export interface StageRow { key: StageKey; name: string; whose: "Loki" | "people"; median_ms: number | null; slow_ms: number | null; n: number; share_pct: number | null; text: string; longest: boolean; do: { say: string; href: string } | null; note: string | null; usd: number | null; usd_share_pct: number | null; parts: BuildPart[] | null }
-export interface StagesAnswer { rows: StageRow[]; say: string; pieces: number; full_suite_ms: number | null; usd_total: number | null; usd_not_delivered: number | null; tries: number | null; own_agents: { sessions: number; usd: number; other_sessions: number; other_usd: number } | null; later_runs: LaterRuns | null; money_say: string; /** Only the Hub sends it: the looks before a yes of the period. */ looks?: Looks }
+export interface StagesAnswer { rows: StageRow[]; say: string; pieces: number; full_suite_ms: number | null; usd_total: number | null; usd_not_delivered: number | null; tries: number | null; own_agents: { sessions: number; usd: number; other_sessions: number; other_usd: number } | null; later_runs: LaterRuns | null; money_say: string; rounds: RoundsFigure | null; rounds_say: string; /** Only the Hub sends it: the looks before a yes of the period. */ looks?: Looks }
+/** One run's record of rounds: back is how often its work went back to the builder inside the run. */
+export interface RunRounds { run: string; back: number }
+/** changes: delivered pieces. median and most are over those that went back; null when none did. no_record: pieces none of whose runs has a record. */
+export interface RoundsFigure { changes: number; went_back: number; median: number | null; most: number | null; no_record: number }
 /** n: looks that ended. usd: the sum of those with a price, null when none has one. unpriced: those without. */
 export interface Looks { n: number; usd: number | null; unpriced: number }
 export const looksSay = (l: Looks): string => {
@@ -128,7 +132,7 @@ const between = (from: string | null, to: string | null): number | null => {
   return Number.isFinite(ms) && ms >= 0 ? ms : null;
 };
 
-export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSpan[], fullSuite: readonly { run: string; seconds: number }[], costs: readonly StageCost[] = [], notDelivered: readonly { run: string; usd: number | null }[] = [], steps?: readonly RunStep[]): StagesAnswer {
+export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSpan[], fullSuite: readonly { run: string; seconds: number }[], costs: readonly StageCost[] = [], notDelivered: readonly { run: string; usd: number | null }[] = [], steps?: readonly RunStep[], rounds?: readonly RunRounds[]): StagesAnswer {
   const byRun = new Map<string, StageSpan[]>();
   for (const s of spans) {
     const have = byRun.get(s.run);
@@ -188,7 +192,7 @@ export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSp
       ? "No piece of work was delivered in this period, so there is nothing to split."
       : "The time of the delivered work was not measured, so there is nothing to split.";
   const later_runs = laterRuns(pieces, steps);
-  return { rows, say, pieces: pieces.length, full_suite_ms, later_runs, ...money(rows, pieces, costs, notDelivered, later_runs) };
+  return { rows, say, pieces: pieces.length, full_suite_ms, later_runs, ...money(rows, pieces, costs, notDelivered), ...wentBack(pieces, rounds, later_runs) };
 }
 
 /** How the later runs of the delivered pieces began; null when the steps were not read or no piece has a later run. */
@@ -203,6 +207,25 @@ function laterRuns(pieces: readonly PieceTimes[], steps: readonly RunStep[] | un
   const found: LaterRuns = { went_on: 0, started_over: 0, unknown: 0 };
   for (const run of later) found[kind.get(run) ?? "unknown"]++;
   return found;
+}
+/** One definition of going back: the rounds inside every run of a delivered piece, plus its later runs. Nothing is said when the rounds were not read. */
+function wentBack(pieces: readonly PieceTimes[], rounds: readonly RunRounds[] | undefined, later: LaterRuns | null): Pick<StagesAnswer, "rounds" | "rounds_say"> {
+  if (rounds === undefined || pieces.length === 0) return { rounds: null, rounds_say: "" };
+  const back = new Map(rounds.map((r) => [r.run, r.back]));
+  let no_record = 0;
+  const times: number[] = [];
+  for (const p of pieces) {
+    if (!p.runs.some((run) => back.has(run))) no_record++;
+    const n = p.runs.reduce((sum, run) => sum + (back.get(run) ?? 0), 0) + Math.max(0, p.runs.length - 1);
+    if (n > 0) times.push(n);
+  }
+  const figure: RoundsFigure = { changes: pieces.length, went_back: times.length, median: median(times), most: times.length ? Math.max(...times) : null, no_record };
+  const plural = (n: number): string => `${n} ${n === 1 ? "time" : "times"}`;
+  let say = `Of ${figure.changes} delivered ${figure.changes === 1 ? "change" : "changes"}, ${figure.went_back || "none"} went back to the builder at least once, inside a run after a review or to close open items, or as a later run`;
+  say += figure.most === null ? "." : `: ${plural(figure.median!)} in the middle, ${figure.most} at most.`;
+  if (no_record) say += ` ${no_record} ${no_record === 1 ? "has" : "have"} no record of rounds inside ${no_record === 1 ? "its runs, so only its" : "their runs, so only their"} later runs are counted.`;
+  if (later) say += laterSay(later);
+  return { rounds: figure, rounds_say: say };
 }
 const laterSay = (l: LaterRuns): string => {
   const n = l.went_on + l.started_over + l.unknown;
@@ -242,7 +265,7 @@ function toTheCent(parts: BuildPart[], row: number | null, rawOf: (key: BuildPar
 }
 
 /** Fills the dollar fields of the rows, summed over the runs of the delivered pieces only, and answers the dollar fields of the whole. */
-function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly StageCost[], notDelivered: readonly { run: string; usd: number | null }[], later: LaterRuns | null): Pick<StagesAnswer, "usd_total" | "usd_not_delivered" | "tries" | "own_agents" | "money_say"> {
+function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly StageCost[], notDelivered: readonly { run: string; usd: number | null }[]): Pick<StagesAnswer, "usd_total" | "usd_not_delivered" | "tries" | "own_agents" | "money_say"> {
   const delivered = new Set(pieces.flatMap((p) => p.runs));
   const own = costs.filter((c) => delivered.has(c.run));
   const sum = totalOf(own.map((c) => c.usd));
@@ -282,7 +305,6 @@ function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly 
     money_say = `$${usd_total.toFixed(2)} went to work that was delivered, ${top.usd_share_pct ?? 0} percent of it to ${top.name}.`;
     if (usd_not_delivered !== null && usd_not_delivered > 0) money_say += ` $${usd_not_delivered.toFixed(2)} more went to runs of work that is not merged.`;
     if (tries !== null && tries > 1.5) money_say += ` A delivered piece took ${tries} runs.`;
-    if (later) money_say += laterSay(later);
     if (own_agents) money_say += ` ${own_agents.sessions} first ${own_agents.sessions === 1 ? "build started its" : "builds started their"} own agents and cost $${own_agents.usd.toFixed(2)}; the other ${own_agents.other_sessions} cost $${own_agents.other_usd.toFixed(2)}.`;
   }
   return { usd_total, usd_not_delivered, tries, own_agents, money_say };

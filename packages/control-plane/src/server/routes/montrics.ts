@@ -154,10 +154,11 @@ function stagesOf(db: Db, a: Asked) {
   const spans: StageSpan[] = [], fullSuite: { run: string; seconds: number }[] = [];
   const spent: (Omit<StageCost, "own_agents">)[] = [], ownAgents = new Set<string>(), steps: RunStep[] = [];
   const reads = new Map<string, Parameters<typeof readerReads>[1][number][]>();
+  const back = new Map<string, { seq: number; back: number }>(); // the newest seal of a run that carries a story
   for (let i = 0; i < ids.length; i += 500) {
     const found = db.select({ s: events.sourceId, r: events.runId, type: events.type, stage: events.stage, seq: events.seq, d: events.data }).from(events).where(and(inArray(events.type, ["stage.completed", "stage.failed", "cost", "session.started", "work.step", "judge", "review.early", "review.cost", "review.discarded"]), inArray(events.runId, ids.slice(i, i + 500)))).all();
     for (const e of found) {
-      const run = `${e.s}/${e.r}`, d = e.d as { duration_s?: unknown; checks?: unknown; session_id?: unknown; usd?: unknown; duration_ms?: unknown; source?: unknown; ultracode?: unknown; input_tokens?: unknown; cache_read_tokens?: unknown; cache_creation_tokens?: unknown; output_tokens?: unknown; step?: unknown; key?: unknown; level?: unknown };
+      const run = `${e.s}/${e.r}`, d = e.d as { duration_s?: unknown; checks?: unknown; session_id?: unknown; usd?: unknown; duration_ms?: unknown; source?: unknown; ultracode?: unknown; input_tokens?: unknown; cache_read_tokens?: unknown; cache_creation_tokens?: unknown; output_tokens?: unknown; step?: unknown; key?: unknown; level?: unknown; story?: { rounds?: { totals?: { rounds?: unknown } } } };
       if (!want.has(run)) continue;
       if (e.type === "work.step") {
         if (typeof d.step === "string") steps.push({ run, step: d.step });
@@ -189,6 +190,11 @@ function stagesOf(db: Db, a: Asked) {
         continue;
       }
       if (e.stage === null) continue;
+      // a seal with no story is not told from one of an older Loki, so it is no record rather than zero rounds
+      if (e.type === "stage.completed" && e.stage === "seal" && d.story && e.seq >= (back.get(run)?.seq ?? e.seq)) {
+        const n = d.story.rounds === undefined ? 0 : d.story.rounds.totals?.rounds;
+        if (typeof n === "number" && Number.isSafeInteger(n) && n >= 0) back.set(run, { seq: e.seq, back: n });
+      }
       if (typeof d.duration_s === "number") spans.push({ run, stage: e.stage, seconds: d.duration_s });
       if ((e.stage !== "verify" && e.stage !== "deep") || !Array.isArray(d.checks)) continue;
       for (const c of d.checks as { name?: unknown; duration_s?: unknown; reused?: unknown }[]) if (typeof c?.name === "string" && c.name.startsWith("full suite") && !c.reused && typeof c.duration_s === "number") fullSuite.push({ run, seconds: c.duration_s });
@@ -199,7 +205,7 @@ function stagesOf(db: Db, a: Asked) {
   const usdOf = new Map<string, number>();
   for (const x of costs) if (x.usd !== null) usdOf.set(x.run, (usdOf.get(x.run) ?? 0) + x.usd);
   const notDelivered = [...new Set(open)].map((run) => ({ run, usd: usdOf.get(run) ?? null }));
-  return { ...stageRows(pieces, spans, fullSuite, costs, notDelivered, steps), period: a.p, scope: a.scope, read_at: a.f.read_at, ...looksOf(db, a) };
+  return { ...stageRows(pieces, spans, fullSuite, costs, notDelivered, steps, [...back].map(([run, x]) => ({ run, back: x.back }))), period: a.p, scope: a.scope, read_at: a.f.read_at, ...looksOf(db, a) };
 }
 
 /** The looks asked for in the period. A look belongs to no run, so under a filter only a run has, none are given. */

@@ -30,14 +30,14 @@ import { sameOrigin } from "./session_control.ts";
 import { canStart, originOk } from "./start.ts";
 import { repoDirsOf } from "./workspace.ts";
 import { ownerHere } from "./work.ts";
-import { digest } from "../../../../../loki-ts/src/ship/providers.ts";
+import { detectType, digest } from "../../../../../loki-ts/src/ship/providers.ts";
 import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts";
 import type { NeedAction } from "./needs.ts";
 import { alive, deployEnds, ENVIRONMENTS as PLACES, readShip, settled, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { goesBackTo } from "../../../../../loki-ts/src/ship/environments.ts";
-import { productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
+import { addTarget, FIRST_PLACE, firstPlace, productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { listRuns, readOutcomes, recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
@@ -106,6 +106,18 @@ export function environmentsIn(dir: string): (target: string) => readonly Enviro
   let targets: ReturnType<typeof productionPolicy>["targets"] = [];
   try { targets = productionPolicy(dir).targets; } catch { /* no policy that can be read */ }
   return (target) => targets.find((x) => x.name === target)?.environments ?? null;
+}
+/** The targets of one repository that run on this computer. A policy that cannot be read names none. */
+function localIn(dir: string): string[] {
+  try { return productionPolicy(dir).targets.filter((x) => x.provider === "local").map((x) => x.name); } catch { return []; }
+}
+/** The ports the places of this computer have, whichever repository names them: one port runs one build. */
+const portsHere = (repoDir: string): number[] => repositories(repoDir, null).flatMap(({ dir }) => {
+  try { return productionPolicy(dir).targets.map((t) => (t as { local?: { port?: number } }).local?.port).filter((p): p is number => typeof p === "number"); } catch { return []; }
+});
+/** The kind of app a folder holds when its policy file names no target; null when it holds none, has one, or cannot be read. */
+function noPlaceKind(dir: string): string | null {
+  try { return (productionPolicy(dir).targets.length ? "" : detectType(dir)) || null; } catch { return null; }
 }
 const PROGRAM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const NAME = /^[^\s-][^\u0000-\u001f\u007f]{0,99}$/;
@@ -183,18 +195,22 @@ const viewOf = (rows: PlanRow[]): PlanView[] => {
 const THIS_MACHINE = "The person who runs this Hub does this from their own machine.";
 const PLACE: Record<string, string> = { preview: "preview", staging: "staging", production: "live" };
 /** The address to open and the moves the record says can be asked, for each target of the standings. backTo: the build a rollback there goes back to, null for none. */
-export function doorsOf(repo: string, standing: ReturnType<typeof standings>, may: boolean, backTo: (target: string, environment: Environment) => string | null, o: { environmentsOf?: (target: string) => readonly Environment[] | null; head?: string | null; /** delivery is on: the one batch card asks, so no button puts a build forward here */ delivers?: boolean } = {}): AppDoor[] {
+export function doorsOf(repo: string, standing: ReturnType<typeof standings>, may: boolean, backTo: (target: string, environment: Environment) => string | null, o: { environmentsOf?: (target: string) => readonly Environment[] | null; head?: string | null; /** delivery is on: the one batch card asks, so no button puts a build forward here */ delivers?: boolean; /** the targets that run on the Hub's computer: one has its door before its first build, or nothing could be put there */ local?: readonly string[] } = {}): AppDoor[] {
   const environmentsOf = o.environmentsOf ?? (() => null), head = o.head ?? null;
   /** "Put it live" is never offered where that very build is live already */
   const liveAtHead = (s: Standing | undefined): boolean => !!head && s?.state === "live" && !!s.commit && (s.commit === head || head.startsWith(s.commit));
   const instead = may ? null : THIS_MACHINE;
-  return [...new Set(standing.map((x) => x.target))].map((target) => {
+  return [...new Set([...standing.map((x) => x.target), ...(o.local ?? [])])].map((target): AppDoor => {
     const at = (e: string) => standing.find((x) => x.target === target && x.environment === e);
-    const best = (["production", "staging", "preview"] as const).map((e) => ({ e, s: at(e) })).find((x) => x.s?.url && /^https:\/\//i.test(x.s.url));
+    // an address on the Hub's computer is a link only for a viewer who may act here: to anyone else it would be their own computer
+    const opens = (url: string): boolean => /^https:\/\//i.test(url) || (may && /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}(\/|$)/i.test(url));
+    const best = (["production", "staging", "preview"] as const).map((e) => ({ e, s: at(e) })).find((x) => x.s?.url && opens(x.s.url));
     const post = (id: NeedAction["id"], label: string, path: string, environment: string, ask: NeedAction["ask"], confirm: string | null): NeedAction => ({ id, label, primary: false, method: "POST", path, body: { repo, target, environment }, ask, confirm, instead });
     const actions: NeedAction[] = [];
     // a place the target does not have is not offered: its plan would be empty and say nothing
     const has = (e: Environment): boolean => environmentsOf(target)?.includes(e) ?? true;
+    // a place on this computer whose one environment is preview: the same move, asked for preview
+    if (!o.delivers && o.local?.includes(target) && !has("staging") && has("preview") && at("preview")?.state !== "held" && !liveAtHead(at("preview"))) actions.push(post("put_staging", "Start it on this computer", "/v1/ship/to", "preview", [], null));
     if (!o.delivers && has("staging") && at("staging")?.state !== "held" && !liveAtHead(at("staging"))) actions.push(post("put_staging", "Put it in staging", "/v1/ship/to", "staging", [], null));
     if (!o.delivers && has("production") && at("staging")?.state === "live" && at("production")?.state !== "held" && !liveAtHead(at("production"))) actions.push(post("put_live", "Put it live", "/v1/ship/to", "production", [{ name: "confirm", label: "Type production to confirm", required: true }], null));
     // one button for each place that has an earlier build to go back to, each saying which place it is about
@@ -603,6 +619,7 @@ export function mount(ctx: RouteCtx): void {
       if (!exact && named.length > 1) return refuse(409, { error: `More than one repository on this machine is called ${repo}. Name it in full: ${named.map((r) => r.key).join(", ")}.`, code: "repo_ambiguous" }, "more than one repository", name);
       const folder = (exact ?? named[0])?.dir;
       if (!folder) return refuse(404, { error: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", code: "repo_not_local" }, "repo not local", name);
+      if (kind === "to" && stoppedFor(ctx.sqlite ?? ctx.db.$client, { org: orgOfKey(ctx, (exact ?? named[0])!.key) })) return refuse(409, { error: "Everything on this Hub is stopped, so no build is put anywhere until a person lifts the stop.", code: "stopped" }, "stopped", name);
       const actor = actorLabel(), who = kind === "yes" ? by : personOf(actor).startsWith("error:") ? userInfo().username : actor;
       const base = [ctx.startBin ?? "loki", "deploy"];
       let build = ""; // of the plan the yes was said to: a commit that lands meanwhile is another build
@@ -681,11 +698,13 @@ export function mount(ctx: RouteCtx): void {
       // running: its process is still there (a start without one was cut off); now: what the places of the newest move of each place hold today
       const programs = changes.map((l) => ({ ...l, goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key)), who: whoOf(l), took_s: tookOf(lines, l), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
       const here = standings(lines);
-      const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir), delivers: deliverState(dir).on });
-      return { repo: key, environments: here, matrix: matrixOf(lines, here, door, envsOf), door, history: all.filter((l) => l.kind !== "program").map((l) => ({ ...l, who: whoOf(l), took_s: tookOf(lines, l) })), programs };
+      const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir), delivers: deliverState(dir).on, local: localIn(dir) });
+      // a repository with no code host is known by a hash, so a person is told the name of its folder
+      return { repo: key, ...(key.startsWith("local/") ? { name: basename(dir) } : {}), environments: here, matrix: matrixOf(lines, here, door, envsOf), door, history: all.filter((l) => l.kind !== "program").map((l) => ({ ...l, who: whoOf(l), took_s: tookOf(lines, l) })), programs };
     });
     // can_decide: this viewer may accept, roll back and move a change here, by the one rule every button of the Hub goes by (work.ts ownerHere)
-    return c.json({ repos: repos.filter((r) => r.history.length + r.programs.length > 0), can_decide: ownerHere(ctx, c), reading: { at_machine: at, say: at ? null : "Read from another machine: this is what the Hub's own machine recorded, and acts that need that machine are not offered here." } });
+    const no_place = theirs.flatMap(({ key, dir }) => { const kind = noPlaceKind(dir); return kind ? [{ repo: key, ...(key.startsWith("local/") ? { name: basename(dir) } : {}), kind }] : []; });
+    return c.json({ repos: repos.filter((r) => r.history.length + r.programs.length + r.door.length > 0), no_place, can_decide: ownerHere(ctx, c), reading: { at_machine: at, say: at ? null : "Read from another machine: this is what the Hub's own machine recorded, and acts that need that machine are not offered here." } });
   });
   ctx.act.get("/v1/ship/plan", async (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
@@ -779,6 +798,56 @@ export function mount(ctx: RouteCtx): void {
       : `Not looking after ${target}. Turn it on to have Loki read its alerts and propose a fix for each problem as a draft pull request. That writes ${LINES_DIR}/${name}.json into this repository's folder.`;
     return { target, on, waits, job: line?.id ?? null, address, sender, sender_at: line ? keptAt(sender) : null, say, mark: part?.mark ?? "not run", can: { switch: ownerHere(ctx, c) }, shown, problems };
   };
+  // THE FIRST PLACE OF AN APP: one local target, written into the policy file after a yes to the exact lines. Nothing is started by it.
+  const NOT_OWNER = "Only the person this Hub belongs to sets up a place, on the Hub's own computer.";
+  const HAS_PLACE = `This repository has a place named ${FIRST_PLACE} already.`;
+  const unreadable = (why: string): string => `The policy file of this repository cannot be read: ${why.slice(0, 300)}. Mend it first.`;
+  const stopOn = (key: string): boolean => queueSettings(sqlite).halted || !!stoppedFor(sqlite, { org: orgOfKey(ctx, key) });
+  const STOPPED = "Everything on this Hub is stopped, so no place is set up until a person lifts the stop.";
+  ctx.act.get("/v1/ship/place", (c) => {
+    if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
+    const where = folderFor(c, FIRST_PLACE, asked(c));
+    if (where instanceof Response) return where;
+    let has = false, broken: string | null = null;
+    try { has = productionPolicy(where.dir).targets.length > 0; } catch (e) { broken = unreadable((e as Error).message); }
+    const why_not = broken ?? (has ? "This repository has a place already." : !ownerHere(ctx, c) ? NOT_OWNER : stopOn(where.key) ? STOPPED : null);
+    const p = has || broken ? null : firstPlace(where.dir, undefined, portsHere(ctx.repoDir));
+    const proposal = p && { target: FIRST_PLACE, environment: "preview", start: p.start, start_from: p.found ? "the app proof" : "not found", port: p.port, lines: p.lines, sha256: p.sha256 };
+    return c.json({ has, can: why_not === null, why_not, proposal });
+  });
+  ctx.act.post("/v1/ship/place", async (c) => {
+    let name = FIRST_PLACE;
+    const refuse = (status: 400 | 403 | 404 | 409, code: string, error: string): Response => { audit(ctx.db, { kind: "ship.place", target: name, result: "refused", detail: code }); return c.json({ error, code }, status); };
+    if (!ctx.local(c)) return c.json({ error: "loopback JSON requests only" }, 403);
+    if (!originOk(c.req.header("origin"))) return c.json({ error: "origin not allowed" }, 403);
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
+    const who = currentActor();
+    if (who && (isAgentActor(who) || who.kind === "service")) return refuse(403, "agent_refused", "An agent or a service cannot do this for a person.");
+    if (!ownerHere(ctx, c)) return refuse(403, "not_owner", NOT_OWNER);
+    let b: Record<string, unknown> | null = null;
+    try { b = JSON.parse(await c.req.text()) as Record<string, unknown> | null; } catch { return c.json({ error: "invalid JSON" }, 400); }
+    const repo = typeof b?.["repo"] === "string" ? b["repo"] : "", start = b?.["start"], port = b?.["port"];
+    if (!repo) return c.json({ error: "Name the repository." }, 400);
+    const where = folderFor(c, FIRST_PLACE, repo);
+    if (where instanceof Response) return where;
+    name = `${where.key} ${FIRST_PLACE}`;
+    if (stopOn(where.key)) return refuse(409, "stopped", STOPPED);
+    if (typeof start !== "string" || !start.trim() || start.length > 300 || /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/.test(start)) return refuse(400, "bad_start", "The start command is one line of 1 to 300 characters, with no hidden ones.");
+    if (typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535) return refuse(400, "bad_port", "The port is a whole number from 1024 to 65535.");
+    const place = firstPlace(where.dir, { start, port });
+    if (b?.["shown"] !== place.sha256) return refuse(409, "changed", "The lines changed since you read them. Read them again.");
+    try { if (productionPolicy(where.dir).targets.length) return refuse(409, "has_target", "This repository has a place already."); } catch (e) { return refuse(409, "policy_unreadable", unreadable((e as Error).message)); }
+    audit(ctx.db, { kind: "ship.place", target: name, result: "intent", detail: place.sha256 });
+    const got = addTarget(where.dir, place.spec);
+    if (!got.ok) {
+      if (got.code === "has_target") return refuse(409, got.code, HAS_PLACE);
+      if (got.code === "policy_not_json") return refuse(409, got.code, `The policy file of this repository is not JSON, so Loki does not rewrite it. Add these lines to it:\n${got.error}`);
+      if (got.code === "agent_refused") return refuse(403, got.code, "An agent cannot do this for a person.");
+      return refuse(409, "policy_unreadable", unreadable(got.error));
+    }
+    audit(ctx.db, { kind: "ship.place", target: name, result: "ok", detail: place.sha256 });
+    return c.json({ ok: true, target: FIRST_PLACE, environment: "preview", say: `The place is set up: ${FIRST_PLACE}, preview, on port ${port}. Nothing was started. Press Start it on this computer to start the app here. To change or remove the place, edit .loki/policies.json in the folder of the app.` });
+  });
   ctx.act.get("/v1/ship/look-after", async (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
     const target = c.req.query("target") ?? "", where = folderFor(c, target, asked(c));

@@ -433,6 +433,26 @@ await leg("RN-S8 the list says how many runners are live, quiet and gone whateve
   a.close();
 });
 
+await leg("RN-W a runner that says it waits for a sign-in: the row and one audit row; only the fixed word counts; a run report under a worker changes nothing; a gone runner waits for nothing", async () => {
+  const a = mk(), wid = `${ID}.queue`;
+  const rep = async (extra: Record<string, unknown>, more: Record<string, unknown> = { capacity: 1, holding: 0 }) => eq((await call(a, "POST", "/v1/runners/report", { body: { runner: ident({ id: wid, kind: "queue", ...more, ...extra }) } })).status, 200, "report");
+  const n = () => (sq(a).query("select count(*) n from actions where kind = 'runner.waits'").get() as { n: number }).n;
+  const waits = async () => (await list(a))[0]!.waits;
+  await rep({ waits: "<script>" });
+  eq([await waits(), n()], [null, 0], "another word is as if absent");
+  await rep({ waits: "sign_in" }); await rep({ waits: "sign_in" });
+  eq([await waits(), n()], ["sign_in", 1], "one row for one change");
+  ok(typeof (await list(a))[0]!.waits_since === "string", "waits_since");
+  await rep({}, {});
+  eq([await waits(), n()], ["sign_in", 1], "a run under the worker keeps it");
+  await rep({});
+  eq([await waits(), n()], [null, 2], "signed in again");
+  await rep({ waits: "sign_in" });
+  sq(a).query("update runners set last_heard_at = ?").run(new Date(Date.now() - R.GONE_MS - 1000).toISOString());
+  eq(await waits(), null, "gone");
+  a.close();
+});
+
 // Last on purpose: the far-future clock moves the module's ten-minute prune mark.
 await leg("RN27 gone pods are forgotten by themselves: not a machine, a quiet pod or a gone pod with a trusted or revoked key; a full store of gone pods takes a new runner, a full store of live ones answers 429", async () => {
   const a = mk(), rid = (c: string) => `rn_${c.repeat(22)}`, ago = (ms: number) => new Date(Date.now() - ms).toISOString();

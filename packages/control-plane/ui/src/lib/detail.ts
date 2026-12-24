@@ -14,7 +14,7 @@ export interface RunEvent { seq: number; ts: string; type: string; stage: string
 /** The event a run sends while it works: an event type, not words for a page. */
 export const BEAT = "heartbeat";
 /** Only the event types the detail reads are kept, so a long run's heartbeats and check results do not fill memory. */
-const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "proof.kept", "receipt.sealed", "pr.opened", "issue.preflight", BEAT, "cost", "spend.now", "blocked", "fix.round", "next.decided", "route.escalated", "wall.sealed"]);
+const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "proof.kept", "receipt.sealed", "pr.opened", "issue.preflight", BEAT, "cost", "spend.now", "blocked", "fix.round", "next.decided", "route.escalated", "wall.sealed", "judge"]);
 /** A wait for a model provider that could not be reached, once per wait: its beats say nothing new. */
 const providerAway = (e: Pick<RunEvent, "type" | "data">): boolean => e.type === "session.waiting" && e.data?.reason === "provider_away" && e.data.heartbeat !== true;
 export const keepEvent = (e: RunEvent): boolean => KEEP.has(e.type) || providerAway(e);
