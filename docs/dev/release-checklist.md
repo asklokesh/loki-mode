@@ -93,7 +93,6 @@ plugins/loki-mode/.claude-plugin/plugin.json  # "version": "X.Y.Z" (marketplace.
 packages/loki-seal/.claude-plugin/plugin.json   # "version": "X.Y.Z" (the publish-plugin job fails the release when it is not the release version)
 server.json                              # "version" AND packages[loki-mode].version (MCP registry manifest; enforced by tests/test-server-json-current.sh and tests/min/version-consistency.sh)
 CLAUDE.md                                # Version pointer, if present
-dashboard/__init__.py                    # __version__ = "X.Y.Z"
 CHANGELOG.md                             # Add new version entry at top
 docs/INSTALLATION.md                     # Version header
 wiki/Home.md, wiki/_Sidebar.md, wiki/API-Reference.md
@@ -134,7 +133,7 @@ A leftover `web-app/` folder with no tracked file (an old build or local copy) m
 
 ```bash
 bash -n autonomy/loki
-python3 -c "import ast, os; [ast.parse(open(f'dashboard/{f}').read()) for f in os.listdir('dashboard') if f.endswith('.py')]"
+python3 -c "import ast, os; [ast.parse(open(f'autonomy/lib/{f}').read()) for f in os.listdir('autonomy/lib') if f.endswith('.py')]"
 python3 -c "import json; json.load(open('package.json')); print('JSON OK')"
 ```
 
@@ -198,8 +197,8 @@ Wait for the Release workflow publish-npm job to land (seconds after the push). 
 
 | Channel | Dashboard API | Control Plane | Skills/References |
 |---------|--------------------------|------------------------------|-------------------|
-| npm     | `dashboard/*.py`         | `packages/control-plane/ui/dist/index.html` | `skills/`, `references/` |
-| Docker  | `COPY dashboard/`        | `deploy/hub/Dockerfile` (Hub image; not published by release.yml) | `skills/`, `references/` |
+| npm     | `autonomy/lib/project_registry.py` | `packages/control-plane/ui/dist/index.html` | `skills/`, `references/` |
+| Docker  | `COPY autonomy/`         | `deploy/hub/Dockerfile` (Hub image; not published by release.yml) | `skills/`, `references/` |
 | Homebrew| Full tarball             | Full tarball                 | Full tarball |
 | VSCode  | DEPRECATED v7.2.0 -- no longer published | -- | -- |
 | Release | Skill-only zip           | N/A                          | `references/` |
@@ -273,7 +272,7 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `memory/` | 15,667 | deleted (done, slimming release) | Knowledge | plan 6: replaced by knowledge/ after the MCP port |
 | `learning/` | 3,254 | deleted (done, slimming release) | Knowledge | plan 6: replaced by knowledge/ after the MCP port |
 | `tools/` | 6,413 | index and search ported; the rest deleted if uncalled | Knowledge | plan 6 and 8.2: the old index tools go in Knowledge |
-| `dashboard/` | 1,352 | deleted | Company | plan 6; proposed target: the Company release's admin and audit pages replace it |
+| `dashboard/` | 1,352 | deleted | Company | deleted (done: registry and the audit check moved to autonomy/lib/) |
 | `magic/` | 3,316 | kept until the bash CLI goes | Scale | `loki magic` and three MCP tools run on it (`docs/dev/diet-ledger.md`) |
 | `agents/custom_agents.py` | 280 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
 | `agents/hub_install.py` | 665 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |

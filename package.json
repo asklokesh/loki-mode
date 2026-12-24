@@ -99,7 +99,6 @@
     "events/",
     "magic/",
     "templates/",
-    "dashboard/*.py",
     "integrations/",
     "src/",
     "tests/detect-mock-problems.sh",
