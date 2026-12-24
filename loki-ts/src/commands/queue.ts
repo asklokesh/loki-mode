@@ -27,10 +27,11 @@ import { suggestWord } from "../cli/registry.ts";
 import { partialCostText } from "../engine10/output.ts";
 import { armTimer } from "../engine10/types.ts";
 import { printForecast, readingFromGovernorJson, recordWindowDelta, type UsageReading } from "../contrib/forecast.ts";
-import { runnerReportsOn, startWorkerReports } from "../e10ext/runner_report.ts";
+import { runnerIdentity, runnerReportsOn, startWorkerReports } from "../e10ext/runner_report.ts";
 import * as work from "../util/runner_work.ts";
 import { toolDoorFor } from "../mcp/door_proxy.ts";
-import { ENDING_PLAIN, endingOf } from "../runner/endings.ts";
+import { ENDING_PLAIN, endingOf, spreadMs } from "../runner/endings.ts";
+import { providerCause, sdkAuthCause } from "../runner/retry_class.ts";
 import { openIntents } from "../engine10/publisher.ts";
 import { deliverNote, isNote } from "../util/steer_inbox.ts";
 import { RUN_CONTROL_ENV, STOP_HEAR_S, STOP_STEP_S, stopOrderOf, stopWords, writeControlFile, type StopOrder } from "../util/run_control.ts";
@@ -620,6 +621,7 @@ export interface ControlInject {
   stopStepMs?: number; // tests: how long a stopped run may take to reach the end of its step (STOP_STEP_S)
   stop?: AbortSignal; // tests: stands in for SIGINT and SIGTERM
   owner?: string;
+  loginAnswer?: () => { loggedIn: string; method?: string; expiresAt?: string }; // tests: stands in for the provider command line's own sign-in answer
 }
 type CpItem = { id: string; kind: string; repo: string | null; ref: string; change_id: string | null; trace_id?: string | null; state: string; created_at: string; lease_expires_at: string | null; request: ({ pr?: boolean } & Record<string, unknown>) | null; attempts: number; held_reason?: string | null; not_before?: string | null; ending?: string | null };
 
@@ -1004,12 +1006,20 @@ export async function preparePart(item: { id: string; ref: string; request: Reco
   const partEnv = { ...partRunEnv(bc.groupEnv({ ...idn.env }, limit === null ? 0 : Math.min(limit, ownLimit ?? limit)), { progId: `prog-${m[1]}`, key: m[1]!, provider: rq.provider }), [ir.PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file };
   return { wt, runId, fetched, slice: rq.slice, logName: `program-${m[1]}-${m[2]}-${m[3]}`, env: partEnv, origin, names, ident: ["-c", `user.name=${idn.name}`, "-c", `user.email=${idn.email}`], record: mb.record, git: mb.git };
 }
-/** Fleet lane 5: whether a part's run is waiting out a provider usage limit right now (its newest event is session.waiting with reason usage_limit), and
- *  the reset time the provider gave, read from the run's own event log. */
-export async function providerWaitOf(wt: string, runId: string): Promise<{ waiting: boolean; resetsAt: string | null }> {
+/** Fleet lane 5: whether a part's run is waiting on its provider so that the part should be handed back, read from the run's own event log: it waits
+ *  out a usage limit now (with the reset time the provider gave), or it lost the provider and the try after the wait did not reach it either (one short
+ *  loss is waited out in place, in the same session). The try is measured as machine.ts does: one longer than the wait before it reached the provider. */
+export async function providerWaitOf(wt: string, runId: string): Promise<{ waiting: boolean; resetsAt: string | null; kind: "usage_limit" | "provider_away" }> {
   const evs = (await import("../engine10/events.ts")).readEvents(join(wt, ".loki", "runs", runId, "events.jsonl"));
-  const w = evs.findLast((e) => (e.type as string) === "session.waiting" && e.data?.["reason"] === "usage_limit"), at = w?.data?.["resets_at"];
-  return { waiting: !!w && evs.at(-1) === w, resetsAt: typeof at === "string" && !Number.isNaN(Date.parse(at)) ? at : null };
+  const isWait = (e: (typeof evs)[number] | undefined, reason: string): boolean => (e?.type as string) === "session.waiting" && e?.data?.["reason"] === reason;
+  const real = evs.filter((e) => !(isWait(e, "provider_away") && e.data?.["heartbeat"] === true)), now = real.at(-1);
+  if (isWait(now, "provider_away")) {
+    const before = real.slice(0, -1).findLast((e) => (e.type as string) === "session.waiting");
+    const tried = Date.parse(String(now?.ts)) - Date.parse(String(before?.data?.["tries_again_at"]));
+    return { waiting: isWait(before, "provider_away") && !(tried > Number(before?.data?.["wait_s"]) * 1000), resetsAt: null, kind: "provider_away" };
+  }
+  const w = evs.findLast((e) => isWait(e, "usage_limit")), at = w?.data?.["resets_at"];
+  return { waiting: !!w && evs.at(-1) === w, resetsAt: typeof at === "string" && !Number.isNaN(Date.parse(at)) ? at : null, kind: "usage_limit" };
 }
 /** Fleet lane 5: after a part's run on this worker: its run folder as an evidence commit on the work, both pushed by compare-and-swap (at least once,
  *  safe to repeat), and the copy of the run kept in this worker's record. The worker never merges into the program branch and never labels the program:
@@ -1132,7 +1142,16 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   let lastHolder: string | null = null, taskLoki: string | null = null;
   // Runner registry: with LOKI_CONTROL_URL set, or a discovered Hub on a loopback address (RELEASE C), the worker reports itself (capacity 1, the item it holds) on its own timer, idle included; else nothing
   const discovered = runnerReportsOn(o.env) ? null : await import("../../../packages/control-plane/src/shipper/discover.ts").then((m) => m.discoverControlUrl(o.env)).catch(() => null);
-  const reportsOn = !!runnerReportsOn(o.env, discovered), stopReports = reportsOn ? startWorkerReports({ env: o.env, holding: () => (held ? 1 : 0), discovered, fetchImpl: o.ci.fetchImpl }) : null;
+  // A lost sign-in to the model provider: while set, the worker leases nothing and asks the provider's command line at every poll. `cleared` is the
+  // answer that ended the last wait; a try that fails the same way on it, with nothing closed between, is not believed a second time (no circle).
+  let signIn: { since: string } | null = null, cleared: string | null = null, distrusted: string | null = null;
+  const lostSignIn = (): void => {
+    distrusted = cleared;
+    signIn = { since: d.now().toISOString() };
+    d.err("loki queue work: this runner lost its sign-in to the model provider; it takes no work until it is signed in again (it asks every poll)\n");
+  };
+  const askable = (provider: unknown): boolean => String(provider || o.env.LOKI_PROVIDER || "claude") === "claude"; // the one command line that can say whether it is signed in
+  const reportsOn = !!runnerReportsOn(o.env, discovered), stopReports = reportsOn ? startWorkerReports({ env: o.env, holding: () => (held ? 1 : 0), waits: () => (signIn ? "sign_in" : null), discovered, fetchImpl: o.ci.fetchImpl }) : null;
   let endBeat: (() => void) | null = null; // stops the beat of the item in hand: its timer, its stop-step timer and its abort listener
   const free = (): void => { // this item is not ours any more: finished, handed back or lost
     endBeat?.();
@@ -1147,6 +1166,17 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   if (!o.task) await ship();
   try {
     while (!stop.signal.aborted) {
+      if (signIn) {
+        const a = o.ci.loginAnswer ? o.ci.loginAnswer() : (await import("./doctor.ts")).claudeAuthStatusAnswer("claude", work.runEnvOf(o.ci.env ?? process.env, authEnv));
+        const mark = `${a.loggedIn} ${a.method ?? ""} ${a.expiresAt ?? ""}`;
+        if (a.loggedIn !== "yes") distrusted = null;
+        if (a.loggedIn !== "yes" || mark === distrusted) {
+          await Promise.race([sleep(pollMs), new Promise((r) => stop.signal.addEventListener("abort", r, { once: true }))]);
+          continue;
+        }
+        signIn = null; cleared = mark;
+        d.err("loki queue work: signed in again; taking work\n");
+      }
       const again = back.shift() ?? null; // #955: an item this runner held before it was restarted, its lease still ours
       if (cap !== null && spent >= cap) { end = `total cost cap $${cap.toFixed(2)} reached (spent $${spent.toFixed(2)})`; break; }
       // Ask the store whether anything of this repository waits before asking the usage governor, so an idle worker never reads usage.
@@ -1228,7 +1258,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       };
       let itemLoki = d.lokiDir, part: PartPrep | null = null, runFolder: string | null = null;
       let notesDone: { id: string; why?: string }[] = []; // #1030: the directions of the last heartbeat that are where the run reads them, said with the next one
-      let waitSeen: string | null = null; // fleet lane 5: a part run that is waiting out a provider usage limit is stopped and handed back (A0.6), never held here
+      let waitSeen = null as Awaited<ReturnType<typeof providerWaitOf>> | null; // fleet lane 5: a part run that is waiting on its provider is stopped and handed back (A0.6), never held here
       // section 4: the commit of the last checkpoint row of the run's folder, when there is one (plain JSON lines; nothing imported from runner/ckpt)
       const checkpointOf = async (): Promise<{ checkpoint?: string }> => {
         try {
@@ -1245,7 +1275,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       const beat = async (): Promise<void> => {
         refreshCheckoutLock(itemLoki, lockId);
         if (!o.task) work.touchHeld(d.lokiDir, item.id);
-        if (part && !waitSeen) { const w = await providerWaitOf(part.wt, part.runId); if (w.waiting) { waitSeen = w.resetsAt ?? ""; runAbort.abort(); return; } }
+        if (part && !waitSeen) { const w = await providerWaitOf(part.wt, part.runId); if (w.waiting) { waitSeen = w; runAbort.abort(); return; } }
         let okBeat = false;
         try {
           const h = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/heartbeat`, leased(token, epoch, { lease_seconds: leaseSec, ...(part ? { stage: "running" } : {}), ...(notesDone.length ? { notes_done: notesDone } : {}), ...(await checkpointOf()) }));
@@ -1451,15 +1481,18 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         const pe = o.ci.env ?? process.env, verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
         // A usage limit or an expired login is not a result: the lease goes back as a non-counting event with the reset time (A0.6), so the item, and
         // other tenants' work, is not pinned to this worker while it waits; the driver keeps waiting on the item and counts nothing as failed.
-        const ps = waitSeen !== null ? { kind: "wait" as const, held: false, line: "the provider usage limit was reached during the run" } : await (await import("../plan/driver.ts")).partStop(part.wt, res, t0);
+        const away = waitSeen?.kind === "provider_away";
+        const ps = waitSeen !== null ? { kind: "wait" as const, held: false, line: away ? "The runner could not reach the model provider. Another runner can go on with it." : "the provider usage limit was reached during the run" } : await (await import("../plan/driver.ts")).partStop(part.wt, res, t0);
         if (ps?.kind === "wait") {
-          const resetsAt = waitSeen || (await providerWaitOf(part.wt, part.runId)).resetsAt;
+          const resetsAt = away ? new Date(d.now().getTime() + spreadMs(item.attempts)).toISOString() : waitSeen?.resetsAt || (await providerWaitOf(part.wt, part.runId)).resetsAt;
           try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/release`, leased(token, epoch, { provider_wait: true, ending: "not_now", reason: ps.line, ...(resetsAt ? { not_before: resetsAt } : {}) })); } catch { /* the lease expires */ }
-          d.err(`loki queue ${name}: ${item.id}: ${ps.line}; handed back to the queue${resetsAt ? ` until ${resetsAt}` : ""}, not counted as an attempt\n`);
+          d.err(`loki queue ${name}: ${item.id}: ${away ? "the model provider could not be reached from this runner; handed back to the queue" : `${ps.line}; handed back to the queue${resetsAt ? ` until ${resetsAt}` : ""}`}, not counted as an attempt\n`);
           free();
-          if (ps.held) { end = `${ps.line} (this worker stops leasing)`; if (once) last = 75; break; } // a login or credit wait needs a person: this worker takes nothing more
+          const login = ps.held && ps.line.startsWith("waiting for login"); // partStop's own line
+          if (ps.held && !login) { end = `${ps.line} (this worker stops leasing)`; if (once) last = 75; break; } // spent credit needs a person: this worker takes nothing more
           if (once) { last = 75; break; }
-          const ms = resetsAt ? Math.max(pollMs, Date.parse(resetsAt) - Date.now()) : pollMs * 6;
+          if (login && askable(item.request?.provider)) { lostSignIn(); continue; }
+          const ms = resetsAt && !login ? Math.max(pollMs, Date.parse(resetsAt) - Date.now()) : pollMs * 6;
           await Promise.race([sleep(ms), new Promise((r) => stop.signal.addEventListener("abort", r, { once: true }))]);
           continue;
         }
@@ -1475,6 +1508,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         const result = { rc: res.rc, verdict, cost_usd: typeof res.costUsd === "number" ? res.costUsd : null, run_id: part.runId, head: pushed.head, evidence: pushed.evidence, branch: part.names.branch };
         let fin = { status: 0, body: {} as Record<string, unknown> };
         for (let k = 0; k < 3 && fin.status !== 200 && fin.status !== 409; k++) { try { fin = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/complete`, leased(token, epoch, { result })); } catch { await sleep(1000); } }
+        cleared = null; distrusted = null;
         d.err(`loki queue ${name}: ${item.id}: part ${verdict}, pushed ${part.names.branch} at ${pushed.head.slice(0, 12)}${fin.status === 200 ? "" : fin.status === 409 ? "; the lease was lost before the completion, so the driver does not take it from this worker" : "; the completion was not recorded, its lease will expire"}\n`);
         const rmw = Bun.spawnSync(["git", "-C", part.git, "worktree", "remove", part.wt], { stdout: "pipe", stderr: "pipe" }); // never --force: a worktree git calls unclean stays for a look
         if (rmw.exitCode !== 0) d.err(`loki queue ${name}: ${item.id}: its worktree stays at ${part.wt}\n`);
@@ -1493,6 +1527,12 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       // could not go on for now is handed back with a time, one a person must look at is held. Only a failed one counts against the three tries.
       const tail = res.output.replace(ANSI_RE, "").trim().split("\n").slice(-12).join("\n").slice(-2000);
       const dec = endingOf({ rc: res.rc, verdict: res.verdict ?? null, text: tail, openIntents: endRunDir ? openIntents(endRunDir).filter((i) => i.kind !== "repeat_safe").length : 0 }, d.now(), item.attempts);
+      // only the model provider's own sign-in stops the worker: a refused code host login is that item's question, which the command line cannot answer
+      if (dec.cause === "login_expired" && askable(item.request?.provider) && (sdkAuthCause(tail) !== null || providerCause(tail)?.startsWith("auth:"))) {
+        if (!once) lostSignIn();
+        const runner = runnerIdentity(o.env, "queue", {}, undefined, cp.url)?.name;
+        if (runner) dec.reason = `${dec.reason} It happened on the runner ${runner}.${once || distrusted ? " Sign in there." : " Sign in there; the runner takes work again by itself."}`;
+      } else if (dec.ending === "done" || dec.ending === "failed") { cleared = null; distrusted = null; }
       const how = dec.ending === "done" ? "complete" : dec.ending === "failed" ? "fail" : dec.ending === "not_now" ? "release" : "hold";
       const ending = how === "complete" ? leased(token, epoch, { result })
         : how === "fail" ? leased(token, epoch, { result, error: res.verdict ? verdict : `${verdict}: ${why}` })
