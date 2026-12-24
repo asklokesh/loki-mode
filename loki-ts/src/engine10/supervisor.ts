@@ -38,7 +38,7 @@ import { cleanTreeId, failedCheckNames, recordFingerprints } from "../util/failu
 import { modelDowngrades } from "../runner/model_downgrades.ts";
 import { runIdentity } from "../util/run_identity.ts";
 import type { PrContext } from "./stages/pr.ts";
-import { LABEL_DEFINITION_VERSION, type EventEnvelope, type PushEnv, type PushRefusal, type StageName, type Verdict, type WorkStepData, backstopS, BACKSTOP_GRACE_S, budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, hangSilenceS, issueRunBrief, proveByRunningOn, SESSION_MODE_ENV, STAGE_BUDGETS, WORK_ROAD_ENV } from "./types.ts";
+import { LABEL_DEFINITION_VERSION, PR_STAGE_EVENTS, type EventEnvelope, type PushEnv, type PushRefusal, type StageName, type Verdict, type WorkStepData, backstopS, BACKSTOP_GRACE_S, budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, hangSilenceS, issueRunBrief, proveByRunningOn, SESSION_MODE_ENV, STAGE_BUDGETS, WORK_ROAD_ENV } from "./types.ts";
 import { baseLine, finishRunBranch, prBasePlan, worktreeCommand } from "../util/base_guard.ts";
 import { identityLine, noticeOf, outcomeData, policyGate, prGate, ranUnder, resultFrom, resultOfRun, runBaseOverride, settleResult, summaryCache, summaryTokens, type PolicyGate } from "../util/run_outputs.ts";
 
@@ -139,7 +139,7 @@ export interface PrOutcome { url: string | null; draft: boolean; existing: boole
 export type PrStep = (p: {
   env: NodeJS.ProcessEnv; // the supervisor's own credentialed env (read-only by contract)
   pushEnv: PushEnv; // origin pin from memory, never from the log
-  recordAct?: (type: "act.intent" | "act.result", data: Record<string, unknown>) => void; // the publisher's act events, written by the supervisor
+  recordAct?: (type: string, data: Record<string, unknown>) => void; // the events of the pull request stage (PR_STAGE_EVENTS), written by the supervisor
   recordScan?: (check: Record<string, unknown>) => void; // PUSH-SCAN: the pr stage hands over the security scan it ran on the pushed commit, recorded as a test.result of stage pr
   runId: string; repoDir: string; verdict: Verdict;
   notProven: string[]; // accumulated so far (backstop/tamper included): the only place the PR body learns why when a killed worker never sealed a receipt
@@ -988,7 +988,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
         runId, repoDir, runDir, branch: `loki/${runId}`, pinnedOrigin: pushEnv._LOKI_PINNED_ORIGIN, provider, model,
         outputs: () => ({ ...loadRunOutputs(runDir, events), seal: { ...sealed, verdict, receipt_path: sealed.path } }), // L7: the PR body reads recorded intake, plan and verify data, not only seal
         capHit: () => events.some((e) => e.type === "cap.hit"), draft: gate.draft,
-        emit: (t: string, _s: unknown, d: Record<string, unknown>) => { if (t === "test.result") recordScan?.(d); else if (t === "act.intent" || t === "act.result") recordAct?.(t, d); }, // the scan before the push and the publisher's act lines before the push; pr.opened is appended by runSupervisor from the outcome
+        emit: (t: string, _s: unknown, d: Record<string, unknown>) => { if (t === "test.result") recordScan?.(d); else if (PR_STAGE_EVENTS.has(t)) recordAct?.(t, d); }, // the scan before the push, the publisher's act lines, and what the Hub draws of the change; pr.opened is appended by runSupervisor from the outcome
       } as unknown as PrContext, new AbortController().signal);
       const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null; not_proven?: string[] };
       const refused = (r.data as { push_refused?: PushRefusal }).push_refused; if (refused) return { url: null, draft: false, existing: null, notProven: [String(r.reason)], refused, ...policy };

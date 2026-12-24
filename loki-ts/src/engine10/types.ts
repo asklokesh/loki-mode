@@ -113,6 +113,8 @@ export const EVENT_TYPES = [
   "receipt.unsigned", // pr stage: the receipt comment carries no signed envelope; data.reason says why
   "work.step", "item.settled", "spend.now", "outcome", "model.call", "act.intent", "act.result", // WorkEventDataOf below
 ] as const;
+/** What the pull request stage says for the run's log beside its scan. It runs in the supervisor, which appends these; pr.opened comes from the outcome, never from here. */
+export const PR_STAGE_EVENTS: ReadonlySet<string> = new Set(["act.intent", "act.result", "judge", "reading.order", "pr.findings"]);
 export type EventType = (typeof EVENT_TYPES)[number];
 /* THE WORK EVENTS. The supervisor writes work.step and outcome (a worker's copy is dropped); the worker writes item.settled and spend.now. All four go in
  * before the run's last log.sealed, and none carries a `verdict` key: after a seal, a verdict-bearing line marks the run as tampered. */

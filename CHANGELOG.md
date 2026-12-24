@@ -9,15 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### New
 - **The change explained:** the pull request has a new part, "How this change fits together". It holds up to eight sentences on how the parts fit and which decisions mattered. Each sentence names the file or the check it is about; what could not be pointed at is left out. Under them are the checks Loki ran with their results, and the order to read the files in.
-- **The same on the work page:** the Promises tab of a piece of work shows the explanation. Every sentence has "Remark on this part". What you write there goes on with the same pull request.
+- **The same on the work page:** the Promises tab of a piece of work shows the explanation. Every sentence has "Remark on this part". What you write there goes on with the same pull request while Loki has something left to do on it. When it has not, the page says to write it on the pull request.
 - **A later review reads only what moved:** when Loki goes on with a pull request that a model already passed, the next review reads what changed since the reviewed commit, together with the findings that are still open. The pull request and the work page say which commit that was.
 - **Findings nobody touched:** an open finding whose lines nobody edited since the last review is listed as such, in the pull request and on the work page.
 - **Rounds in Montrics:** under "Where does the time go?" one sentence says how many delivered changes went back to the builder, how often in the middle and at most.
 
 ### Changed: please read
-- Every run that opens a pull request makes one more small model call, for the explanation. It counts among the judge calls: `LOKI_JUDGE=0` and `LOKI_JUDGE_MAX` hold for it, and `LOKI_E10_EXPLAIN=0` turns it off alone.
+- Every run that opens a pull request makes one more model call, for the explanation. Its size follows the size of the diff. A run that reached a cap you set does not make it. It counts among the judge calls: `LOKI_JUDGE=0` and `LOKI_JUDGE_MAX` hold for it, and `LOKI_E10_EXPLAIN=0` turns it off alone.
 - The explanation is written by a model. It is not part of the proof, it is not in the signed record, and no label reads it.
-- The whole change is still reviewed again when the base moved, when the risk class went up, when a protected file changed, when the reviewed commit is no longer under the branch, and when the earlier review left findings. The pull request says which of these it was.
+- The whole change is still reviewed again when what is asked for changed, when another reviewer read it before, when the signature on the earlier record does not hold, when the base moved, when the risk class went up, when a protected file changed, when the reviewed commit is no longer under the branch, and when the earlier review left findings. The pull request says which of these it was.
 - Labels are given by the same rules as before. Nothing in this version lets Loki merge more by itself.
 - The sentence about money in Montrics no longer speaks of later runs. They are part of the new sentence about rounds. `loki stats stages` no longer says how later runs began.
 

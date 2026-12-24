@@ -34,6 +34,14 @@ export function remarkNote(part: ExplainPart, words: string): string {
   return said ? `About ${part.at}: "${part.says}"\n${said}` : "";
 }
 
+/** Why a remark cannot go on with this pull request, or null when it can. A start on a change with nothing left open ends without a run, and one on an ended pull
+ *  request is new work. Pure. */
+export function noRemarkWhy(a: { refused: string | null; prState: string | null | undefined; rerun: boolean }): string | null {
+  if (a.refused) return a.refused;
+  if (a.prState === "merged" || a.prState === "closed") return `The pull request is ${a.prState}, so a remark cannot go on with it.`;
+  return a.rerun ? null : "Loki would not go on with this change now, so a remark here would be lost. Write it on the pull request: Loki reads the comments there when it next starts on this work.";
+}
+
 /** What the page says after a send: the refusal's or the queue's own words, else that Loki goes on. */
 function answerOf(v: unknown): { text: string; sent: boolean } {
   const o = v && typeof v === "object" ? (v as { phase?: unknown; text?: unknown }) : null;

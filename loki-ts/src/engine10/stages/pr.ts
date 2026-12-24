@@ -555,7 +555,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const order = reading ? readingOrder(...reading) : null;
   const orderRows = reading ? readingRows(...reading) : [];
   if (orderRows.length) { ctx.emit("reading.order", "pr", { rows: orderRows.slice(0, 12), more: Math.max(0, orderRows.length - 12) }); } // display only: the same 12 and the same count as the pull request text
-  const explained = reading && baseOf ? await explainChange(
+  const explained = reading && baseOf && !capHit ? await explainChange( // past a cap a person set, nothing more is bought
     { runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: baseOf, head: ctx.headSha ?? "HEAD", emit: (t, st, d) => ctx.emit(t as "judge", st as "pr" | null, d) },
     { asks: labelAsks(ctx.provider, ctx.outputs().intake, ctx.outputs().plan, ctx.repoDir).asks, files: reading[0], checks: (Array.isArray(vo?.checks) ? vo.checks as { name?: unknown; result?: unknown }[] : []).map((c) => ({ name: String(c.name), result: String(c.result) })) },
   ) : null;

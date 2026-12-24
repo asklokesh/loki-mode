@@ -3,19 +3,26 @@
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { maskOutbound } from "../util/redact.ts";
+import { reviewProvider } from "../council/role_agents.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { classifyRisk, criticalRules, diffFilesFromPatch, globToRegExp, type RiskTier } from "../util/check_result.ts";
 import { protectedChanges } from "../features/runner_config.ts";
-import type { Defect } from "../util/label_gate.ts";
-import { checkedChange, realEdits, reviewOfChange, type CheckedChange, type CrossReview } from "./stages/xreview.ts";
+import { storedDefects, type Defect } from "../util/label_gate.ts";
+import { checkedChange, configuredReviewer, realEdits, reviewOfChange, type CheckedChange, type CrossReview } from "./stages/xreview.ts";
 import { readReceiptJson } from "./hold_labels.ts";
+import { labelAsks } from "./proof_rerun.ts";
 import { faultOf } from "./receipt_story.ts";
 import type { SealReview } from "./stages/seal.ts";
 import type { RunContext } from "./types.ts";
 
-export type WholeWhy = "no_earlier_review" | "base_moved" | "commit_gone" | "risk_up" | "protected_file" | "earlier_findings" | "not_readable";
+export type WholeWhy = "no_earlier_review" | "base_moved" | "commit_gone" | "risk_up" | "protected_file" | "earlier_findings" | "asks_changed" | "other_reviewer" | "not_readable";
 export interface MovedFacts {
   reviewed: { level: string; by_model: boolean } | null;
+  /** the signature on the earlier receipt holds: a build session of this run may have reached the file */
+  signed: boolean;
+  /** every line asked for now was asked for when that review read the change: a read of what moved is not given the lines */
+  same_asks: boolean;
+  same_reviewer: boolean;
   base_then: string;
   base_now: string;
   base_merged: boolean;
@@ -33,6 +40,9 @@ const NO_ANSWER = whole("not_readable", "the read of what moved gave no answer t
 /** Pure: whole on the first reason that holds, else only what moved. */
 export function movedRule(f: MovedFacts): MovedAnswer {
   if (!f.reviewed?.by_model) return whole("no_earlier_review", "no review by a model is on record for an earlier commit");
+  if (!f.signed) return whole("not_readable", "the signature on the record of the earlier review could not be checked");
+  if (!f.same_asks) return whole("asks_changed", "what is asked for changed since the earlier review");
+  if (!f.same_reviewer) return whole("other_reviewer", "another reviewer read the earlier commit");
   if (f.base_then !== f.base_now || f.base_merged) return whole("base_moved", "the base moved");
   if (f.under !== true) return whole("commit_gone", "the reviewed commit is no longer under this branch");
   if (f.risk_then === null || f.risk_now === null) return whole("not_readable", "the risk class of the change could not be read");
@@ -90,6 +100,16 @@ function untouchedOf(repoDir: string, defects: readonly Defect[], tree: string):
   });
 }
 
+/** Every line asked for now stands among the lines of the earlier receipt, and nobody edited the issue since. */
+function sameAsks(ctx: RunContext, receipt: Record<string, unknown> | null, holds: readonly string[]): boolean {
+  if (holds.some((h) => h.startsWith("the issue was edited"))) return false;
+  const flat = (t: string): string => t.replace(/\s+/g, " ").trim();
+  const rows = receipt?.["issue_acceptance"];
+  const then = new Set((Array.isArray(rows) ? (rows as ({ line?: unknown } | null)[]) : []).map((r) => flat(String(r?.line ?? ""))));
+  const o = ctx.outputs();
+  return labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks.every((a) => then.has(flat(a)));
+}
+
 const tell = (ctx: RunContext, m: Moved, answer: MovedAnswer): void => {
   const say = answer.read === "whole" ? answer.say : `This review read only what changed since commit ${m.from}, which a model reviewed in run ${m.change!.run_id}.`;
   try {
@@ -107,14 +127,21 @@ export async function movedFacts(ctx: RunContext, tree: string): Promise<Moved |
   if (!c) return null;
   const said = c.continues?.dir;
   const dir = said && existsSync(join(said, "receipt.json")) ? said : c.continues ? latestAttempt(ctx.repoDir, { runId: c.continues.run_id, branch: c.branch, headSha: c.head_sha }).dir : null;
-  const change = dir ? checkedChange(readReceiptJson(join(dir, "receipt.json"))) : null;
+  const file = dir ? join(dir, "receipt.json") : null;
+  const receipt = readReceiptJson(file);
+  const change = checkedChange(receipt);
   const reviewed = change?.review ? change : null;
   const from = reviewed?.head_sha ?? null;
   const head = gitOr(ctx.repoDir, ["rev-parse", "HEAD"])?.trim() ?? null;
   const under = from && head ? gitOr(ctx.repoDir, ["merge-base", "--is-ancestor", from, head]) !== null : null;
   const moved = from ? protectedMoved(ctx.repoDir, ctx.baseSha, from, tree) : null;
+  const defects = c.defects ? storedDefects(c.defects, c.head_sha) : [];
+  const reader = reviewProvider(ctx.repoDir, process.env, ctx.provider) ?? configuredReviewer(ctx.repoDir)?.provider ?? ctx.provider;
   const answer = movedRule({
     reviewed: reviewed ? { level: reviewed.review!.level, by_model: true } : null,
+    signed: !!reviewed && (await (await import("./verify_cmd.ts")).verifyReceipt(file!)).verdict === "VERIFIED",
+    same_asks: sameAsks(ctx, receipt, c.holds),
+    same_reviewer: reviewed?.review?.provider === reader,
     base_then: reviewed?.base_sha ?? "",
     base_now: ctx.baseSha,
     base_merged: !!c.base_merge,
@@ -123,7 +150,7 @@ export async function movedFacts(ctx: RunContext, tree: string): Promise<Moved |
     risk_now: moved === null ? null : riskOf(ctx.repoDir, ctx.baseSha, tree),
     protected: moved ?? [],
   });
-  const m: Moved = { answer, from: from?.slice(0, 12) ?? null, change: reviewed, defects: c.defects ?? [], untouched: untouchedOf(ctx.repoDir, c.defects ?? [], tree) };
+  const m: Moved = { answer, from: from?.slice(0, 12) ?? null, change: reviewed, defects, untouched: untouchedOf(ctx.repoDir, defects, tree) };
   kept.set(key, m);
   tell(ctx, m, answer);
   return m;
@@ -132,7 +159,7 @@ export async function movedFacts(ctx: RunContext, tree: string): Promise<Moved |
 /** The earlier review as the reading the seal goes on from (seal.ts evaluateSeal `since`); null: the whole change is read. */
 export async function reviewSince(ctx: RunContext): Promise<SealReview | null> {
   const tree = gitOr(ctx.repoDir, ["rev-parse", "HEAD^{tree}"])?.trim();
-  const m = tree ? await movedFacts(ctx, tree) : null;
+  const m = tree ? await movedFacts(ctx, tree).catch(() => null) : null;
   if (m?.answer.read !== "since") return null;
   return { head: m.change!.head_sha, xr: reviewOfChange(m.change!)!, depth: 0, costs: [], defects: m.defects.map((d) => ({ ...d })) };
 }
@@ -147,7 +174,7 @@ export type FollowRead = { from: string; earlier: string[]; n: number; defects: 
 
 /** The first review of a run: of what moved, merged onto the earlier pass, else of the whole change. `discarded` gets a read of what moved that did not stand, for its cost. */
 export async function firstRead(ctx: RunContext, tree: string, read: (follow?: FollowRead) => Promise<CrossReview | null>, discarded?: (xr: CrossReview) => void): Promise<CrossReview | null> {
-  const m = await movedFacts(ctx, tree);
+  const m = await movedFacts(ctx, tree).catch(() => null);
   if (m?.answer.read !== "since") return read();
   const from = m.change!.head_sha;
   const prev = reviewOfChange(m.change!)!;

@@ -30,7 +30,7 @@ import { Record, recordIds } from "./Record";
 import { AppProof } from "./AppProof";
 import { Rounds } from "./Rounds";
 import { ChatThread } from "./ChatDoor";
-import { Explained } from "./Explained";
+import { Explained, noRemarkWhy } from "./Explained";
 import { PreviewPoint } from "./PreviewPoint";
 import { SavePlaybook } from "./Playbooks";
 import { BuiltBy } from "./ModelLevels";
@@ -524,8 +524,8 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     : (promise?.lines ?? []).map((l, i) => ({ key: `p${i}`, text: l.line, state: "unchecked" as PState, evidence: PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified!, reason: null, checks: null, how: PROMISE_CHECK_WORD[l.check] ?? PROMISE_CHECK_WORD.unclassified! }));
   const promiseNote = acc.length ? `${acc.length} line${acc.length === 1 ? "" : "s"}${d?.acceptance_source === "issue" ? ", taken from the issue's own acceptance list" : d?.acceptance_source === "plan" ? ", from the plan Loki wrote" : ""}. ${contLine ?? `${promisedText(proven, acc.length)}.`}`
     : promise ? `${promise.lines.length} line${promise.lines.length === 1 ? "" : "s"}, ${promise.source === "plan" ? "from the plan Loki wrote" : "written by a model reading the task and the repository"}. ${PROMISE_NOT_PROVED}` : null;
-  // Why a remark cannot go on from here: an edited record starts nothing, a new start would not go on with this pull request, or this viewer cannot start one.
-  const noRemark = edited && odd ? odd.say : decisions?.no_send_back ?? (fc.ok ? null : fc.why);
+  // An edited record starts nothing, a new start would not go on with this pull request, or this viewer cannot start one.
+  const noRemark = noRemarkWhy({ refused: edited && odd ? odd.say : decisions?.no_send_back ?? (fc.ok ? null : fc.why), prState: r.pr_state?.state, rerun });
   const promisesTab = (
     <>
       <Explained events={events ?? []} order={order} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />

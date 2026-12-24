@@ -11,13 +11,16 @@ const out: string[] = [];
 const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
 const ok = (c: unknown, w: string): void => { if (!c) throw new Error(w); };
 
-const holds = { reviewed: { level: "pass", by_model: true }, base_then: "a", base_now: "a", base_merged: false, under: true, risk_then: "medium", risk_now: "medium", protected: [] };
+const holds = { reviewed: { level: "pass", by_model: true }, signed: true, same_asks: true, same_reviewer: true, base_then: "a", base_now: "a", base_merged: false, under: true, risk_then: "medium", risk_now: "medium", protected: [] };
 const why = (o: Record<string, unknown>): string => { const a = rs.movedRule({ ...holds, ...o }); return a.read === "since" ? "since" : a.why; };
 
 // Plant: movedRule answering "since" for a moved base turns W1 red.
 await leg("W1: each reason reads the whole change; only when none holds is the read of what moved", () => {
   ok(why({}) === "since", why({}));
   ok(why({ reviewed: null }) === "no_earlier_review", "no review");
+  ok(why({ signed: false }) === "not_readable", "a record whose signature does not hold");
+  ok(why({ same_asks: false }) === "asks_changed", "asks");
+  ok(why({ same_reviewer: false }) === "other_reviewer", "reviewer");
   ok(why({ base_now: "b" }) === "base_moved", "base");
   ok(why({ base_merged: true }) === "base_moved", "base merged");
   ok(why({ under: false }) === "commit_gone", "gone");

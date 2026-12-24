@@ -1,7 +1,7 @@
 // The change explained (loki-ts/src/engine10/explain.ts). No existing fixture reads a section of the pull request body.
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". Usage: HOME=<tmp>/home bun explain.ts <repo root> <tmp dir>
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [, , root, tmp] = process.argv;
@@ -46,3 +46,9 @@ leg("section_lines", fixed.every((l) => how.text.includes(l)) && !how.text.inclu
 leg("order_alone_when_nothing_explained", explainSection(null, order) === order);
 const body = resultBody({ runId: "r", verdict: "VERIFIED", result: runResultOf({ runId: "r", events: [], receipt: null }), receipt: null, outputs: {}, rest: [], assumed: "", lead: "", links: "", evidence: "", notes: [], sha: null, signed: null, route: null, template: null, marker: null, how, order } as never);
 leg("order_is_no_section_of_its_own", body.includes("How this change fits together") && !body.includes("<summary>Read in this order</summary>"), body);
+// Plant: a fixed list of types in either place that calls runPr, and the Hub never gets the explanation or the order.
+const { PR_STAGE_EVENTS } = await import(join(src, "engine10/types.ts"));
+const text = (p: string): string => readFileSync(join(src, p), "utf8");
+const sends = (p: string): number => text(p).split("PR_STAGE_EVENTS.has(t)").length - 1;
+leg("the_run_log_gets_the_explanation", ["judge", "reading.order", "pr.findings"].every((t) => PR_STAGE_EVENTS.has(t)) && sends("engine10/supervisor.ts") === 1 && sends("util/run_outputs.ts") === 2, `${sends("engine10/supervisor.ts")} ${sends("util/run_outputs.ts")}`);
+leg("no_call_past_a_cap", text("engine10/stages/pr.ts").includes("baseOf && !capHit ? await explainChange("));

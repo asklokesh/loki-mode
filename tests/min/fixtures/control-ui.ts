@@ -2828,6 +2828,8 @@ await leg("explained: the newest explanation is read, a remark carries the part 
   eq(E.explainedOf(events), { parts: [{ says: "New.", at: "a.ts" }], ran: [{ name: "test", result: "pass" }] }, "the newest");
   eq(E.explainedOf([judge(1, { key: "other", parts: [] })]), null, "another judge call");
   eq([E.remarkNote({ says: "S.", at: "a.ts" }, "   "), E.remarkNote({ says: "S.", at: "a.ts" }, " do x ")], ["", 'About a.ts: "S."\ndo x'], "the direction");
+  const why = (o: Record<string, unknown>): string | null => E.noRemarkWhy({ refused: null, prState: "open", rerun: true, ...o });
+  ok0(why({}) === null && why({ refused: "No." }) === "No." && /merged/.test(why({ prState: "merged" }) ?? "") && /closed/.test(why({ prState: "closed" }) ?? "") && /Write it on the pull request/.test(why({ rerun: false }) ?? ""), "why no remark");
   const h = renderToStaticMarkup(createElement(E.Explained, { events, order: null, instead: "Not from here.", send: async () => null }));
   ok0(h.includes("Not from here.") && !h.includes("<button") && !h.includes("<textarea"), h);
   eq(renderToStaticMarkup(createElement(E.Explained, { events: [], order: null, instead: null, send: async () => null })), "", "nothing to say");
