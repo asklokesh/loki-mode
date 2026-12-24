@@ -4144,12 +4144,16 @@ case "$res" in *PASS*) ;; *) bad "plan-wait driver printed no legs: $(head -3 <<
 
 # ---- A part in another repository with remote parts (plan/driver.ts): source rows, and remotePlace on a real checkout ----
 D="$ROOT/loki-ts/src/plan/driver.ts"
-# red when: the old refusal is put back in attempt()
-if grep -q 'remote parts run only in the home repository' "$D"; then bad "parts-there: the old refusal is back"; else ok "parts-there: the old refusal is gone"; fi
-# red when: the refusal stops saying what to do
-if grep -q 'start the goal again without remote parts (--fresh), or give ${x.repo} its own goal' "$D"; then ok "parts-there: a refused part says what to do"; else bad "parts-there: a refused part does not say what to do"; fi
-# red when: runRound asks ctxOf(x.repo) with a Hub too, while attempt() still refuses such a part: the goal would wait for a folder that cannot help, and Loki would make a branch there
-if grep -q 'if (x.repo && x.repo !== "." && !hub) { const cx = await ctxOf(x.repo);' "$D"; then ok "parts-there: no folder is asked for a part that remote parts cannot run"; else bad "parts-there: a refused part still asks for its folder"; fi
+# red when: the old refusal, or the one for this checkout only, is put back in attempt()
+if grep -qE 'remote parts run only in (the home repository|this checkout)' "$D"; then bad "parts-there: a part of another repository is refused again"; else ok "parts-there: a part of another repository is not refused"; fi
+# red when: runRound joins another repository only without a Hub (&& !hub returns)
+if grep -qF 'if (x.repo && x.repo !== ".") { const cx = await ctxOf(x.repo);' "$D"; then ok "parts-there: the part's repository is joined with a Hub too"; else bad "parts-there: the part's repository is not joined with a Hub"; fi
+# red when: settle measures a remote part in the home checkout (o.repoDir returns)
+if grep -qF 'g(wt ?? c.dir, ["diff"' "$D"; then ok "parts-there: a remote part is measured in its own checkout"; else bad "parts-there: a remote part is measured elsewhere"; fi
+# red when: the item is sent with the home repository's name (rm.repo returns)
+if grep -qF 'repo: place.repo' "$D"; then ok "parts-there: the item names the part's repository"; else bad "parts-there: the item names another repository"; fi
+# red when: repoAccount writes an address without the https test
+if grep -qF 'return /^https:\/\/\S+$/.test(url) ? `${line}; pull request ${url}` : line;' "$D"; then ok "parts-there: only an https address is written"; else bad "parts-there: an address is written without the https test"; fi
 mkdir -p "$T/parts-there"
 # red when: remotePlace names a repository by anything but the hash of its origin (a path origin) or its GitHub owner/repo
 res="$(cd "$T/parts-there" && git init -q a && git -C a remote add origin "$T/parts-there/a.git" && git init -q b && git -C b remote add origin https://github.com/Acme/Api.git && env HOME="$T/parts-there" bun --no-env-file --config=/dev/null -e 'const d = await import(process.argv[1]); const { createHash } = await import("node:crypto"); const a = await d.remotePlace(process.argv[2] + "/a"), b = await d.remotePlace(process.argv[2] + "/b"); console.log([a.origin === process.argv[2] + "/a.git" && a.repo === "origin.local/" + createHash("sha256").update(a.origin).digest("hex").slice(0, 16), b.repo].join(" "))' "$D" "$T/parts-there" 2>&1)"

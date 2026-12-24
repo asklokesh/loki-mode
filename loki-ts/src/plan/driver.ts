@@ -561,7 +561,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const given = Object.fromEntries(lines.map((l) => [l.id, l.text]));
       const want = lines.map((l) => lineTag(l.id, l.text)), got = issueAcceptance(`${title}\n\n${base}`);
       if (lines.length && JSON.stringify(got) !== JSON.stringify(want)) { rg.finishPart(o.repoDir, p!, x.id, { run_id: null, verdict: `NOT RUN (its ${want.length} goal lines would reach the run as ${got.length}${got.length < want.length ? ": intake cut the list" : ""})`, rc: 1, head_sha: null, receipt: null }, progRef); return null; } // B3: word for word, or the part does not run
-      if (hub) return x.repo && x.repo !== "." ? notRun(x, x.run_id ?? freshRunId(), `part ${x.id} changes ${x.repo}, and remote parts run only in this checkout; start the goal again without remote parts (--fresh), or give ${x.repo} its own goal`) : remoteAttempt(x, title, () => withPack(x, lines, title, base, home.intWt), given); // fleet lane 5: where the attempt runs changes; nothing after it does. Lane 10: never run here instead
+      if (hub) return remoteAttempt(x, title, () => withPack(x, lines, title, base, cOf(x).intWt), given); // fleet lane 5: where the attempt runs changes; nothing after it does
       const c = cOf(x), tip = c.tipOf(), runId = freshRunId(), wtPath = join(c.mb.record, "worktrees", runId);
       Object.assign(x, { attempt: (x.attempt ?? 0) + 1, branch: `loki/${runId}`, base_sha: tip, merge: null, touched: [], given });
       rg.startPart(p!, x.id, { run_id: runId, worktree: wtPath }); // before the spawn, so a kill finds the attempt again
@@ -587,7 +587,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       spend(x, r);
       d.out(`loki: program ${progId}: part ${x.id}: ${labelWords(r.verdict ?? `exit ${r.rc}`)}, cost ${typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "not measured"}\n`);
       if (r.verdict !== "VERIFIED" || !receipt || !/^[0-9a-f]{40,64}$/.test(head)) { rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: head || null, receipt }, c.ref); if (wt) keep(wt, runId, c.mb); return null; } // held; its worktree stays for a look
-      x.touched = g(wt ?? o.repoDir, ["diff", "--name-only", `${tip}..${head}`, "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
+      x.touched = g(wt ?? c.dir, ["diff", "--name-only", `${tip}..${head}`, "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
       const outside = (x.write_scope ?? []).length ? x.touched.filter((t) => !inScope(t, x.write_scope!)) : [];
       if (outside.length) { // the scope is a fence, not a promise: never merged; it runs again alone, behind the parts it could overlap
         x.merge = { state: "outside_scope", at: new Date().toISOString(), files: outside, why: `wrote outside its scope (${outside.slice(0, 5).join(", ")}${outside.length > 5 ? ", ..." : ""})` };
@@ -602,9 +602,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     // idempotent on it too) instead of sending the part twice. The worker's completion message is never read for the label: the driver fetches the work
     // and its run folder from origin, verifies the receipt, and hands it to settle above, the same road a local part takes.
     const hubWait = (x: R.ProgramPart, line: string): ProgramStopNote => { history(x, line); rg.writeProgram(p!.path, p!.rec); return { part: x.id, kind: "wait", held: false, line }; }; // the part stays started: the next start adopts the same attempt
-    const notRun = (x: R.ProgramPart, runId: string, why: string): null => { rg.finishPart(o.repoDir, p!, x.id, { run_id: runId, verdict: `NOT RUN (${why})`, rc: 1, head_sha: null, receipt: null }, progRef); history(x, `not run: ${why}`); return null; };
+    const notRun = (x: R.ProgramPart, runId: string, why: string): null => { const w = landWhere(x); rg.finishPart(w.repoDir, p!, x.id, { run_id: runId, verdict: `NOT RUN (${why})`, rc: 1, head_sha: null, receipt: null }, w.target); history(x, `not run: ${why}`); return null; };
     const remoteAttempt = async (x: R.ProgramPart, title: string, makeBody: () => Promise<string>, given: Record<string, string>): Promise<ProgramStopNote | null> => {
       const rm = p!.rec.remote!, call = hub!.call;
+      const c = cOf(x), place = c.name ? await remotePlace(c.dir) : { origin: rm.origin, repo: rm.repo }; // the part's own repository: everything below is read, pushed and fetched there
+      if ("error" in place) return notRun(x, x.run_id ?? freshRunId(), `repository ${c.name}: ${place.error}`);
       type Item = { id: string; state: string; last_error: string | null; result: { cost_usd?: unknown } | null };
       let item: Item | null = null, adopt = x.state === "started" && !!x.remote && x.remote.attempt === x.attempt && !!x.run_id && !!x.base_sha && !!x.branch;
       if (adopt) {
@@ -615,33 +617,34 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       }
       if (!adopt) {
         const n = (x.attempt ?? 0) + 1, nm = gi.attemptNames(key, x.id, n);
-        Object.assign(x, { attempt: n, branch: nm.branch, base_sha: tipOf(), merge: null, touched: [], remote: { key: nm.key, attempt: n, item: null, at: new Date().toISOString() } });
+        Object.assign(x, { attempt: n, branch: nm.branch, base_sha: c.tipOf(), merge: null, touched: [], remote: { key: nm.key, attempt: n, item: null, at: new Date().toISOString() } });
         rg.startPart(p!, x.id, { run_id: freshRunId(), worktree: null }); // intent on disk before anything is pushed or enqueued
       }
       const names = gi.attemptNames(key, x.id, x.attempt!), runId = x.run_id!, tip = x.base_sha!;
       if (!item) {
         const hs = await call("GET", "/v1/queue/settings").catch(() => ({ status: 0, body: {} as Record<string, unknown> })), halt = (hs.body.settings as { halted?: boolean; reason?: string | null } | undefined);
         if (hs.status === 200 && halt?.halted) return hubWait(x, `waiting: the Hub is halted${halt.reason ? ` (${halt.reason})` : ""}, so no part is sent to it; run loki start to continue after it resumes`);
-        if (!(await gi.remoteTip(o.repoDir, rm.origin, `refs/heads/${names.branch}`, env))) { // PUSH-SCAN: the tip can hold parts that ran on this machine and were never pushed. An attempt branch already on origin (the push by hand the line below asks for) sends nothing, so it is not scanned again
-          const pr = await import("../engine10/stages/pr.ts"), inTip = (from: string, to: string): boolean => { try { safeGit(o.repoDir, ["merge-base", "--is-ancestor", from, to]); return true; } catch { return false; } };
-          let from = ((): string => { try { return safeGit(o.repoDir, ["merge-base", `refs/heads/${baseOf(o.repoDir, p!.rec.base_branch)}`, tip]).trim(); } catch { return ""; } })();
-          for (const q of p!.rec.waves.flatMap((w) => Object.values(w.parts))) if (q !== x && q.remote?.item && q.base_sha && (!from || inTip(from, q.base_sha)) && inTip(q.base_sha, tip)) from = q.base_sha; // a part the Hub took was cut from a commit that is on origin: only what came after it is new
-          const scan = await pr.scanBeforePush({ repoDir: o.repoDir, base: from, ref: tip, branch: names.branch });
+        if (!(await gi.remoteTip(c.dir, place.origin, `refs/heads/${names.branch}`, env))) { // PUSH-SCAN: the tip can hold parts that ran on this machine and were never pushed. An attempt branch already on origin (the push by hand the line below asks for) sends nothing, so it is not scanned again
+          const pr = await import("../engine10/stages/pr.ts"), inTip = (from: string, to: string): boolean => { try { safeGit(c.dir, ["merge-base", "--is-ancestor", from, to]); return true; } catch { return false; } };
+          let from = ((): string => { try { return safeGit(c.dir, ["merge-base", `refs/heads/${baseOf(c.dir, c.st().base_branch)}`, tip]).trim(); } catch { return ""; } })();
+          for (const q of p!.rec.waves.flatMap((w) => Object.values(w.parts))) if (q !== x && (q.repo ?? ".") === (x.repo ?? ".") && q.remote?.item && q.base_sha && (!from || inTip(from, q.base_sha)) && inTip(q.base_sha, tip)) from = q.base_sha; // a part the Hub took was cut from a commit that is on origin: only what came after it is new
+          const scan = await pr.scanBeforePush({ repoDir: c.dir, base: from, ref: tip, branch: names.branch });
           if (scan.refusal) return hubWait(x, `waiting: ${(await import("../engine10/stages/seal.ts")).secretPushLine({ ...scan.refusal, command: `git push origin ${tip}:refs/heads/${names.branch}` })}; then run loki start to continue`);
           if (scan.note) process.stderr.write(pr.pushScanNoteLine(scan.note, names.branch));
         }
-        const pushed = await gi.pushAttemptBase(o.repoDir, rm.origin, tip, names.branch, env);
+        const pushed = await gi.pushAttemptBase(c.dir, place.origin, tip, names.branch, env);
         if (!pushed.ok) return hubWait(x, `waiting: ${pushed.why}; run loki start to continue`);
         x.given = given; // what this item carries, written before it is sent: an attempt taken up again keeps the words and the pack its worker got
         const body = await makeBody();
         rg.writeProgram(p!.path, p!.rec);
-        const e = await call("POST", "/v1/queue/items", { kind: "part", ref: names.key, dedupe_key: names.key, repo: rm.repo, request: { origin: rm.origin, branch: names.branch, base_sha: tip, run_id: runId, program: progId, part: x.id, attempt: x.attempt, change_id: `program-${key}`, provider: o.provider, slice: x.slice, issue: { title, body } } }).catch((er: unknown) => ({ status: 0, body: { error: er instanceof Error ? er.message : String(er) } as Record<string, unknown> }));
+        const e = await call("POST", "/v1/queue/items", { kind: "part", ref: names.key, dedupe_key: names.key, repo: place.repo, request: { origin: place.origin, branch: names.branch, base_sha: tip, run_id: runId, program: progId, part: x.id, attempt: x.attempt, change_id: `program-${key}`, provider: o.provider, slice: x.slice, issue: { title, body } } }).catch((er: unknown) => ({ status: 0, body: { error: er instanceof Error ? er.message : String(er) } as Record<string, unknown> }));
         if (e.status === 400 || e.status === 403 || e.status === 409) return notRun(x, runId, `the Hub refused the part (${String(e.body.error ?? `HTTP ${e.status}`)})`);
         if (e.status !== 200 && e.status !== 201) return hubWait(x, `waiting: the Hub did not take the part (${e.status === 0 ? String(e.body.error ?? "no answer") : `HTTP ${e.status}${e.body.error ? `: ${String(e.body.error)}` : ""}`}); run loki start to continue`);
         item = e.body.item as Item;
       }
       if (x.remote!.item !== item.id) { x.remote!.item = item.id; rg.writeProgram(p!.path, p!.rec); }
       d.out(`loki: program ${progId}: part ${x.id} (attempt ${x.attempt}) is on the Hub as ${item.id}, branch ${names.branch} from ${tip.slice(0, 12)}\n`);
+      if (c.name) { x.note = `part ${x.id} changes ${place.repo}: it is on the Hub for a runner that holds ${place.repo}`; d.out(`loki: program ${progId}: ${x.note}\n`); rg.writeProgram(p!.path, p!.rec); }
       remoteLive.set(x.id, item.id);
       try {
         while (item.state === "queued" || item.state === "leased") {
@@ -653,7 +656,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
       } finally { remoteLive.delete(x.id); }
       if (item.state !== "done") return notRun(x, runId, `the remote attempt ended ${item.state} on the Hub${item.last_error ? `: ${item.last_error}` : ""}`);
-      const fa = await gi.fetchAttempt(o.repoDir, rm.origin, names, runId, join(mb.record, "remote", runId), env, withheldKey(hubToken(env, hub!.url), runId));
+      if (c.name) x.note = null; // it came back, so "on the Hub" no longer describes it
+      const fa = await gi.fetchAttempt(c.dir, place.origin, names, runId, join(c.mb.record, "remote", runId), env, withheldKey(hubToken(env, hub!.url), runId));
       if ("why" in fa) return notRun(x, runId, fa.why);
       const receipt = join(fa.runDir, "receipt.json"), reg = await registeredKeys(), v = await verifyRemote(receipt, reg.keys ? { trustedKids: reg.keys } : {});
       let rj: Record<string, unknown> = {}; try { rj = JSON.parse(readFileSync(receipt, "utf8")) as Record<string, unknown>; } catch { /* no readable receipt: not VERIFIED below */ }
@@ -667,7 +671,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const verdict = v.verdict !== "VERIFIED" ? `${said} (receipt ${v.verdict}${v.reasons[0] ? `: ${v.reasons[0]}` : ""}; not counted)` : wrongRun ? `${said} (the receipt names run ${String(rj["run_id"])}, not ${runId}; not counted)` : said;
       const cost = typeof item.result?.cost_usd === "number" ? item.result.cost_usd : undefined; // the worker's measure of what it spent; never part of the label
       const rr: RunResult = { rc: verdict === "VERIFIED" ? 0 : 1, output: "", verdict, runId, ...(cost !== undefined ? { costUsd: cost } : {}) };
-      const st = await partStop(join(mb.record, "remote", runId), rr, 0);
+      const st = await partStop(join(c.mb.record, "remote", runId), rr, 0);
       if (st) { spend(x, rr); Object.assign(x, { state: "planned", started_at: null }); history(x, st.line); rg.writeProgram(p!.path, p!.rec); return { part: x.id, ...st }; }
       return settle(x, rr, { runId, receipt: existsSync(receipt) ? receipt : null, head: fa.head, tip, wt: null });
     };
@@ -684,7 +688,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           if (waits.length) continue; // a dependency is still running or planned
           if (live().some((y) => scopesOverlap(x.write_scope ?? [], y.write_scope ?? []))) continue; // overlapping scopes stay serial
           const bn = boundary(x.id); if (bn) { stopNote = bn; if (bn.kind === "cancel") await stopParts(); break; }
-          if (x.repo && x.repo !== "." && !hub) { const cx = await ctxOf(x.repo); if ("question" in cx) { history(x, `held: ${cx.question}`); rg.writeProgram(p!.path, p!.rec); stopNote = { part: x.id, kind: "wait", held: true, line: `held: ${cx.question}` }; break; } } // fleet lane 10
+          if (x.repo && x.repo !== ".") { const cx = await ctxOf(x.repo); if ("question" in cx) { history(x, `held: ${cx.question}`); rg.writeProgram(p!.path, p!.rec); stopNote = { part: x.id, kind: "wait", held: true, line: `held: ${cx.question}` }; break; } } // fleet lane 10
           running.set(x.id, attempt(x).finally(() => running.delete(x.id)));
           peak = Math.max(peak, running.size);
         }
@@ -1014,21 +1018,40 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   const inBody = joint ? ["### Composite statement", "", "One statement covers every pull request of this goal.", "", ...joint.lines.map((l) => `- ${l.trim()}`), "", "<details><summary>The signed statement</summary>", "", "```json", JSON.stringify(joint.statement, null, 2), "```", "", "</details>", ""].join("\n") : "";
   // Fleet lane 10: the program's one pull request (programPublish). With no origin pinned (none at the start, or --no-pr) nothing is pushed, as before.
   const target = baseOf(o.repoDir, rec.base_branch), commands = `git push -u origin ${shq(rec.branch ?? "<branch>")} && gh pr create --head ${shq(rec.branch ?? "<branch>")} --base ${shq(target)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, p.path.replace(/\.json$/, ".pr-body.md")))}`;
-  const body = programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target, baseNow, tipNow, ...(multi ? { multi: repoAccount(o.repoDir, rec, res.outcome, false).lines } : {}) });
-  try { writeFileSync(p.path.replace(/\.json$/, ".pr-body.md"), `${body}${inBody && `\n${inBody}`}`); } catch { /* the push below says it has no body file */ }
+  const writeHome = (): void => {
+    const body = programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target, baseNow, tipNow, ...(multi ? { multi: repoAccount(o.repoDir, rec, res.outcome, false).lines } : {}) });
+    try { writeFileSync(p.path.replace(/\.json$/, ".pr-body.md"), `${body}${inBody && `\n${inBody}`}`); } catch { /* the push below says it has no body file */ }
+  };
+  writeHome();
+  let openedNew = false; // a pull request opened by this call: the bodies written before it do not link it yet
+  const linked: { name: string; dir: string; st: () => { branch?: string | null; publish?: { origin: string; url?: string; draft?: boolean } }; bodyFile: string; write: () => void }[] = [{ name: ".", dir: o.repoDir, st: () => rec, bodyFile: p.path.replace(/\.json$/, ".pr-body.md"), write: writeHome }];
   if (rec.publish && !o.noPr) {
     const pub = await programPublish(o.repoDir, p, { target, tipNow, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile: p.path.replace(/\.json$/, ".pr-body.md") });
+    openedNew ||= pub.ok && pub.existing === false;
     L.push(pub.ok ? `Pull request: ${pub.url} (${pub.draft ? "draft" : "ready for review"}; ${pub.existing === true ? "the open pull request for this branch, its body updated" : pub.existing === false ? "opened" : "pushed"})${pub.note ? `; ${pub.note}` : ""}` : `Pull request: not opened: ${pub.why}; push the branch and open one yourself: ${commands}`);
   } else if (origin && !o.noPr) L.push(`Pull request: not opened: the checkout had no origin when the program started; push the branch and open one: ${commands}`);
   for (const [nm, rp] of others) { // each repository's own pull request, from its own program branch into its own target
     if (o.noPr) break;
     const gr = (x: string[]): string => { try { return safeGit(rp.path, x).trim(); } catch { return ""; } }, tgt = baseOf(rp.path, rp.base_branch), tip2 = rp.branch ? gr(["rev-parse", "--verify", "-q", `refs/heads/${rp.branch}`]) : "";
     const bodyFile = p.path.replace(/\.json$/, `.pr-body-${nm.replace(/[^A-Za-z0-9_.-]/g, "-")}.md`), base2 = rp.base_branch ? gr(["rev-parse", "--verify", "-q", `refs/heads/${rp.base_branch}^{commit}`]) : "";
-    try { writeFileSync(bodyFile, `${programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target: tgt, baseNow: base2, tipNow: tip2, multi: repoAccount(o.repoDir, rec, res.outcome, false).lines, repoName: co.contractOf(nm) === null ? nm : co.stepWords(nm, basename(o.repoDir)), st: rp })}\n${inBody}`); } catch { /* the push says it has no body file */ }
+    const write = (): void => { try { writeFileSync(bodyFile, `${programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target: tgt, baseNow: base2, tipNow: tip2, multi: repoAccount(o.repoDir, rec, res.outcome, false).lines, repoName: co.contractOf(nm) === null ? nm : co.stepWords(nm, basename(o.repoDir)), st: rp })}\n${inBody}`); } catch { /* the push says it has no body file */ } };
+    write();
+    linked.push({ name: nm, dir: rp.path, st: () => rp, bodyFile, write });
     const cmd2 = `git -C ${shq(rp.path)} push -u origin ${shq(rp.branch ?? "<branch>")} && gh pr create --head ${shq(rp.branch ?? "<branch>")} --base ${shq(tgt)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, bodyFile))}`;
     if (!rp.publish) { L.push(`Pull request (${nm}): not opened: that checkout had no origin when it joined the program; push the branch and open one: ${cmd2}`); continue; }
     const pub = await programPublish(rp.path, p, { target: tgt, tipNow: tip2, outcome: res.outcome, title: oneLineText(o.goal).slice(0, 70), bodyFile, st: rp, hold: co.contractOf(nm) !== null });
+    openedNew ||= pub.ok && pub.existing === false;
     L.push(pub.ok ? `Pull request (${nm}): ${pub.url} (${pub.draft ? "draft" : "ready for review"}; ${pub.existing === true ? "the open pull request for this branch, its body updated" : pub.existing === false ? "opened" : "pushed"})${pub.note ? `; ${pub.note}` : ""}` : `Pull request (${nm}): not opened: ${pub.why}; push the branch and open one yourself: ${cmd2}`);
+  }
+  if (others.length && openedNew) { // every address is known now: each body is written again with the others' links, never a second push
+    const pr = await import("../engine10/stages/pr.ts");
+    for (const l of linked) {
+      const st = l.st(), pub = st.publish;
+      if (!pub?.url) continue;
+      l.write();
+      const u = await pr.refreshPr({ repoDir: l.dir, branch: st.branch ?? "", bodyFile: l.bodyFile, url: pub.url, pinnedOrigin: pub.origin, keepDraft: pub.draft !== false, title: oneLineText(o.goal).slice(0, 70) });
+      if (!u.ok) L.push(`Pull request${l.name === "." ? "" : ` (${l.name})`}: its links to the other pull requests were not written: ${u.reason}`);
+    }
   }
   if (a.completing) { Object.assign(p.rec, { complete: true, finished_at: rg.nowIso(), wanted: "stopped", stop_reason: `complete: every goal line was ${goalLines(p.rec).some((l) => l.state === "dropped") ? "proven on the final tree, or dropped with a person's agreement" : "proven on the final tree"}` }); rg.writeProgram(p.path, p.rec); } // last: after every url above
   const text = `${L.join("\n")}\n`;
@@ -1051,7 +1074,9 @@ function repoAccount(repoDir: string, rec: R.ProgramRecord, overall: string, pat
   const lines = ["Repositories:", ...names.map((n) => {
     const r = n === "." ? { path: repoDir, branch: rec.branch ?? null, base_branch: rec.base_branch ?? null, label_on: rec.label_on ?? null } : rec.repos![n]!;
     const tip = (() => { try { return r.branch ? safeGit(r.path, ["rev-parse", "--verify", "-q", `refs/heads/${r.branch}`]).trim() : ""; } catch { return ""; } })(), lb = r.label_on;
-    return `  ${show(n)}: ${r.branch ?? "(no branch)"}${tip ? ` at ${tip.slice(0, 12)}` : ""}${n === "." || !paths ? "" : ` in ${r.path}`}; ${lb ? `label on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${r.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}` : "not labelled"}: ${labels[n] = label(n, !!lb && !!tip && lb.tree === tip)}`;
+    const line = `  ${show(n)}: ${r.branch ?? "(no branch)"}${tip ? ` at ${tip.slice(0, 12)}` : ""}${n === "." || !paths ? "" : ` in ${r.path}`}; ${lb ? `label on tree ${lb.tree.slice(0, 12)}${lb.base ? ` with ${r.base_branch} at ${lb.base.slice(0, 12)} merged in` : ""}` : "not labelled"}: ${labels[n] = label(n, !!lb && !!tip && lb.tree === tip)}`;
+    const url = (n === "." ? rec.publish : rec.repos![n]!.publish)?.url ?? "";
+    return /^https:\/\/\S+$/.test(url) ? `${line}; pull request ${url}` : line;
   }), `Merge order: ${order.map(show).join(", then ")} (no merge across repositories is atomic; merge and deploy each pull request only after the ones before it; roll back in the other direction)`,
     `Overall: ${labelWords(overall)}${overall === "VERIFIED" ? " (every repository's lines proven on its final tree, and every line that needs several repositories proven with them side by side)" : ""}`];
   return { lines, order, labels };
