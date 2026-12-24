@@ -556,6 +556,31 @@ await leg("every /v1 route this server registers declares a scope (ROUTE_SCOPES)
   eq([["POST", "/v1/sessions"], ["GET", "/v1/share"], ["PUT", "/v1/share"], ["POST", "/v1/share/link"], ["POST", "/v1/jobs"], ["GET", "/v1/open/asks"], ["POST", "/v1/open/asks/x"]].map(([m, p]) => auth.requiredScope(m, p)), Array(7).fill("machine"), "the owner's alone on a loopback Hub");
   eq([auth.requiredScope("GET", "/v1/open/asks", true), auth.requiredScope("POST", "/v1/open/asks/x", true), auth.requiredScope("PUT", "/v1/connections/a/b/key"), auth.requiredScope("DELETE", "/v1/connections/a/b/key")], ["org:read", "org:read", "org:admin", "org:admin"], "a person answers on a shared Hub; keys are an admin's");
 });
+await leg("what there is to see of a run: only a person who sees its repository, only the pictures the record names with their hash, and only a PNG under a plain name is taken", async () => {
+  const v = mk({ token: OWNER, tenancy: true }), home = join(T, `app-${n}`);
+  await seed(v, OWNER);
+  const k = tenants(v.db), base = "/v1/runs/srcA/ra1/seen", dir = "before_after/after/evidence/0123456789ab";
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("one")]), other = Buffer.concat([png, Buffer.from("two")]);
+  const hex = async (b: Buffer) => (await import("node:crypto")).createHash("sha256").update(b).digest("hex");
+  const put = async (name: string, b: Buffer) => (await v.app.fetch(new Request(`http://127.0.0.1${base}/${name}`, { method: "PUT", headers: { host: "127.0.0.1", authorization: `Bearer ${OWNER}`, "content-type": "image/png", "x-loki-sha256": await hex(b) }, body: b }), LOOP)).status;
+  eq([await put(`${dir}/pricing.png`, png), await put(`${dir}/extra.png`, other)], [200, 200], "two pictures sent");
+  eq([await put(`..%2F${dir}/pricing.png`, png), await put(`${dir}/text.png`, Buffer.from("not a picture"))], [400, 400], "a name with .. and bytes that are not a PNG");
+  const record = { schema: "loki.seen/1", run_id: "ra1", pictures: [{ route: "/pricing", before: null, after: { path: `${dir}/pricing.png`, sha256: await hex(png) } }], answers: [], why: null };
+  eq((await call(v, "PUT", base, { tok: OWNER, body: record })).status, 200, "the record sent");
+  const mine = await call(v, "GET", base, { tok: k.alice.token });
+  eq([mine.status, mine.json.say, mine.json.from], [200, "1 page changed.", "runner"], "a member who sees it");
+  eq((await call(v, "GET", `${base}/${dir}/pricing.png`, { tok: k.alice.token })).status, 200, "its picture");
+  eq((await call(v, "GET", `${base}/${dir}/extra.png`, { tok: k.alice.token })).status, 404, "a name the record does not hold, though the file exists");
+  for (const path of [base, `${base}/${dir}/pricing.png`]) eq((await call(v, "GET", path, { tok: k.bob.token })).status, 404, "another organisation");
+  ten.addProjectRepos(v.db, { orgId: "acme", repos: ["acme/other"] });
+  holdTo(v.db, { org: "acme", userId: "vic", teams: [], repos: ["acme/other"], by: "ada" });
+  for (const path of [base, `${base}/${dir}/pricing.png`]) eq((await call(v, "GET", path, { tok: k.vic.token })).status, 404, "a repository list without it");
+  writeFileSync(join(home, "seen", "srcA", "ra1", `${await hex(png)}.png`), other);
+  eq((await call(v, "GET", base, { tok: k.alice.token })).json.left, ["The picture of /pricing was changed after the run, so it is not shown."], "changed bytes are named");
+  eq((await call(v, "GET", `${base}/${dir}/pricing.png`, { tok: k.alice.token })).status, 404, "and not served");
+  eq(auth.requiredScope("GET", "/v1/runs/a/b/seen/x.png"), "runs:read", "a picture is read with runs:read");
+  v.close();
+});
 await leg("org routes: whoami names the actor, org, role and scopes; members for any role; tokens only for admin, without hashes", async () => {
   const w = await call(t, "GET", "/v1/whoami", { tok: tk.vic.token });
   eq([w.json.actor, w.json.org, w.json.role, w.json.scopes], ["user:vic@acme", "acme", "viewer", ["runs:read", "org:read"]], "whoami");
