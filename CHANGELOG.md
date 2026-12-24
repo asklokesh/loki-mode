@@ -5,6 +5,35 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.62.0 - The book costs less and keeps itself right
+
+### New
+- **Older chapters:** the book page and `loki control book show` name the chapters that are older than the code and the files that changed. On the page, press "Write the older chapters", see what it takes, then press "Write these chapters". `loki control book make --older` does the same. The expected cost shown is for those chapters only.
+- **Language of the book:** choose "The language of the documents" and the book is written in the language your repository's documents use. `loki control book make --language documents` does the same.
+- **The notice on your own screen is a part:** `loki doctor --parts` lists it, and `loki doctor --parts notices/desktop --off` removes it on this computer.
+
+### Changed: please read
+- The book is written by the model you set for development, not by one a step above it.
+- The chapters on what the product is, who it is for and its words read documents and what Loki already knows, not code, unless the repository has neither. The other chapters read code too.
+- With an API key, the part that several chapters share is sent through the prompt cache. The expected cost is worked out from what is really sent.
+- A repository too large for one call still gets its book: Loki takes the documents first, then one file of each folder in turn, and the plan says how many files it reads.
+- A note you drop now stays dropped: reading its pull request again does not bring it back, and it cannot be approved. No command takes a drop back. `loki memory learn` says how many notes stayed dropped.
+- A sandbox turns the desktop notice off with `LOKI_NOTIFY_DESKTOP=0`.
+- Labels are given by the same rules as before.
+
+### Fixed
+- A run in a worktree sandbox no longer shows a notice on your screen.
+- A receipt PDF did not say when it could not hold a text: letters outside Latin showed as question marks. It now says so on the page and names the picture of the card, which holds the full text. The euro sign, curly quotes and similar marks now print as they are.
+- A note you dropped came back when its pull request was read again.
+- A host whose allowance was taken back could still read "Allowed until". It shows the Allow button again.
+- The App link among the facts of a piece of work opened Deploys without the filter. It opens the app's rows.
+- `loki control book make --go-on` without `--yes` showed the plan of a different write from the one `--yes` would start. The plan now covers only the chapters left, on the command and in the Hub.
+- A follow-up review was told the author changed the code when nothing was touched.
+
+### Removed
+- Unused cost share lines that no command printed.
+- `LOKI_NOTIFICATIONS` in the sandbox files: nothing read it.
+
 ## v13.61.0 - A run on a runner or in a removed folder shows more in the Hub
 
 ### New
