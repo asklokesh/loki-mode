@@ -310,6 +310,7 @@ div.lk-spacer{height:var(--h)}
 .lk-files button{display:flex;gap:var(--s-2);align-items:center;width:100%;min-height:32px;padding:0 var(--s-2);border-radius:var(--r-2);font-size:var(--t-sm)}
 .lk-files button:hover{background:var(--bg-hover)}
 .lk-files [aria-current]{background:var(--bg-selected)}
+.lk-under{padding:0 var(--s-2) var(--s-2) 32px;border-bottom:1px solid var(--line)}
 .lk-dl{display:grid;grid-template-columns:40px 16px max-content;white-space:pre;min-width:max-content;padding-right:var(--s-3)}
 .lk-dl>:first-child{color:var(--fg-3);text-align:right;padding-right:var(--s-2)}
 .lk-dl.is-add{background:var(--ok-bg)} .lk-dl.is-del{background:var(--bad-bg)}
