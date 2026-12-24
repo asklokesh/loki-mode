@@ -56,3 +56,10 @@ export const stopRunning = (id: string): Promise<{ say?: string }> => sendJson("
 export const remark = (work: string, route: string, text: string): Promise<{ say?: string }> => sendJson("PUT", "/v1/preview/points", { work, route, text });
 export const makeChange = (id: string, seen: string | undefined): Promise<{ say: string }> => sendJson("POST", at(id), { yes: true, shown: seen });
 export const dropChange = (id: string): Promise<{ say: string }> => sendJson("POST", at(id), { drop: true });
+
+/** The check of a run in the running app (routes/proof_page.ts). `say` is the one line to show; `can` empty means no button. */
+export interface ProofRunView { can: ("start" | "stop")[]; state: "none" | "waiting" | "running" | "done" | "stopped" | "failed"; where: "here" | "runner" | null; say: string; cost: string | null; by: string | null; asked_at: string | null }
+const proofRunPath = (source: string, run: string): string => `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/app-proof/run`;
+export const getProofRun = (source: string, run: string): Promise<ProofRunView> => hubGet<ProofRunView>(proofRunPath(source, run));
+export const startProofRun = (source: string, run: string): Promise<ProofRunView> => sendJson("POST", proofRunPath(source, run), {});
+export const stopProofRun = (source: string, run: string): Promise<ProofRunView> => sendJson("DELETE", proofRunPath(source, run), {});
