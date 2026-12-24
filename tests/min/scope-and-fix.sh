@@ -909,7 +909,7 @@ PY
 )"
 case "$wm" in "ok "*) ok "wall defect: every plan, build, fix and referee session and call ran on haiku; only the Wall's author and the line mapping ran on the checker model the receipt names (${wm#ok })" ;; *) bad "wall defect: a session or call ran on the wrong model: ${wm:-no run folder}" ;; esac
 
-run_engine "$TASK" E2E_STUB_MODE=done LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10
+run_engine "$TASK" E2E_STUB_MODE=done LOKI_E10_PLAN=auto
 [ "$(ev 'next((e["data"].get("size") for e in E if e["type"]=="variant" and "size" in e["data"]), None)')" = "normal" ] && ok "lean normal: the task sized normal" || bad "lean normal: the task did not size normal"
 grep -q '^wall ' "$ITERS" && { bad "lean normal: a Wall session ran despite a relevant visible test"; dump; } || ok "lean normal: no Wall session"
 [ "$(outcome)" = "VERIFIED" ] && ok "lean normal: run is VERIFIED" || { bad "lean normal: outcome is '$(outcome)'"; dump; }
@@ -1003,19 +1003,19 @@ run_engine "fix the off-by-one in calc.ts add" E2E_STUB_MODE=done LOKI_E10_SELF_
 grep -q -- '-rv ' "$ITERS" && ! grep -q -- '-fin ' "$ITERS" && [ "$(finrec)" = "None False None" ] && ok "VF default (off): the review turn stays the -rv resume and the receipt records no finish" || { bad "VF default: record '$(finrec)'"; dump; }
 CTASK="add multiply(a, b), subtract(a, b) and negate(a) to calc.ts"
 covrec() { ev 'next((e["data"].get("coverage_resume") for e in E if e["type"]=="stage.completed" and e["stage"]=="implement"), None)'; }
-run_engine "$CTASK" E2E_STUB_MODE=coverage LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_COVERAGE_RESUME=0
+run_engine "$CTASK" E2E_STUB_MODE=coverage LOKI_E10_PLAN=auto LOKI_E10_COVERAGE_RESUME=0
 [ "$(grep -c -- '-c ' "$ITERS")" = "0" ] && grep -q 'export function subtract' "$REPO/calc.ts" && ! grep -q 'export function negate' "$REPO/calc.ts" && ok "coverage =0: no coverage turn and no folded line, the third named function is still missing" || { bad "coverage =0: a coverage turn ran or negate() landed"; dump; }
-run_engine "$CTASK" E2E_STUB_MODE=coverage LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10
+run_engine "$CTASK" E2E_STUB_MODE=coverage LOKI_E10_PLAN=auto
 [ "$(grep -c '^implement .*-c ' "$ITERS")" = "0" ] && [ "$(grep -c '^implement ' "$ITERS")" = "1" ] && ok "coverage default (unset, fold): one implement session and no -c turn" || { bad "coverage default: $(grep -c '^implement ' "$ITERS") implement sessions, $(grep -c '^implement .*-c ' "$ITERS") -c (want 1 and 0)"; dump; }
 grep -q 'export function negate' "$REPO/calc.ts" && grep -q 'export function subtract' "$REPO/calc.ts" && ok "coverage default: the folded brief line got all three named functions in the first session" || { bad "coverage default: negate() missing"; dump; }
 [ "$(covrec)" = "folded" ] && ok "coverage default: the implement stage records coverage_resume=folded" || bad "coverage default: coverage_resume is '$(covrec)'"
-run_engine "$CTASK" E2E_STUB_MODE=coverage LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_COVERAGE_RESUME=1
+run_engine "$CTASK" E2E_STUB_MODE=coverage LOKI_E10_PLAN=auto LOKI_E10_COVERAGE_RESUME=1
 [ "$(grep -c '^implement .*-c ' "$ITERS")" = "1" ] && ok "coverage =1 (opt-out of the fold): exactly one -c implement session" || { bad "coverage =1: $(grep -c '^implement .*-c ' "$ITERS") -c sessions (want 1)"; dump; }
 grep -q 'export function negate' "$REPO/calc.ts" && grep -q 'export function subtract' "$REPO/calc.ts" && ok "coverage =1: the resume wrote the third named function and kept the first two" || { bad "coverage =1: negate() missing"; dump; }
 [ "$(covrec)" = "resumed" ] && ok "coverage =1: the implement stage records coverage_resume=resumed" || bad "coverage =1: coverage_resume is '$(covrec)'"
 run_engine "$CTASK" E2E_STUB_MODE=coverage LOKI_E10_PLAN=1
 grep -q '^implement .*-c ' "$ITERS" && { bad "coverage on: a run with a plan got a coverage turn"; dump; } || ok "coverage on: a run with a plan stage gets no coverage turn (lean path only)"
-run_engine "$CTASK" E2E_STUB_MODE=already LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10
+run_engine "$CTASK" E2E_STUB_MODE=already LOKI_E10_PLAN=auto
 grep -q '^implement .*-c ' "$ITERS" && { bad "coverage on: an already-done first turn got a coverage turn"; dump; } || ok "coverage on: an already-done first turn gets no coverage turn"
 # ---------------------------------------------------------------- coverage resume claims and the coverage fold, unit level
 PP="$T/pp"; mkdir -p "$PP"
@@ -1761,7 +1761,29 @@ cat > "$T/spec-choice.ts" <<'TS'
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 const src = `${process.env.ROOT}/loki-ts/src/`;
-const { ambiguityGate, assumptionsBlock, choiceLine, emitChoiceLines, parsePrecedentVote, resolveChoices, siblingBodies, voteOpenChoices } = await import(src + "features/spec_ambiguity.ts");
+const sa = await import(src + "features/spec_ambiguity.ts");
+const { assumptionsBlock, choiceLine, emitChoiceLines, parsePrecedentVote, siblingBodies } = sa;
+// The choices a model read out of each text of this script (util/intent_card.ts TaskReading), found by the words the reading quotes: no word list finds a choice any more.
+type Read = { options: string[]; preferred?: number; fallback?: boolean; any?: true };
+const ACCEPT = "Any of the following outputs is acceptable:";
+const READ: [string, Read][] = [
+  ["Diff against the remote-tracking ref (origin/main) instead of the bare name (preferred)", { options: ["Diff against the remote-tracking ref (origin/main) instead of the bare name (preferred).", "Fall through to ls-tree when the diff fails (workaround)."], preferred: 0, fallback: true }],
+  ["Diff against the remote-tracking ref (origin/main) instead of the bare name .", { options: ["Diff against the remote-tracking ref (origin/main) instead of the bare name .", "Fall through to ls-tree when the diff fails ."] }],
+  ["Return an empty result in parse().", { options: ["Return an empty result in parse().", "Throw a ParseError from parse() (workaround for callers)."], preferred: 0, fallback: true }],
+  ["Ideally the total is computed once in cart.ts.", { options: ["Ideally the total is computed once in cart.ts.", "Alternatively, a workaround patches each caller."], preferred: 0, fallback: true }],
+  ["Should callbacks and Command.Generic receive the supplied cli.Value while Command.Value keeps returning its Get result, or should GenericFlag.Get consistently expose the supplied value object?", { options: ["callbacks and Command.Generic receive the supplied cli.Value while Command.Value keeps returning its Get result", "GenericFlag.Get consistently expose the supplied value object"] }],
+  ["Should it return `pageSize + 1` or `Math.min(pageSize, 10)`?", { options: ["it return `pageSize + 1`", "`Math.min(pageSize, 10)`"] }],
+  ["Should the import be faster or cheaper to run?", { options: ["the import be faster", "cheaper to run"] }],
+  ["Should `parseKey` return a string or should `parseKey` return a number?", { options: ["`parseKey` return a string", "`parseKey` return a number"] }],
+  ["Should DurationSetting.Value return the parsed time.Duration, or should Value keep returning the string and a new Duration() method return the parsed time.Duration?", { options: ["DurationSetting.Value return the parsed time.Duration", "Value keep returning the string and a new Duration() method return the parsed time.Duration"] }],
+  ["Should `GenericFlag.Get` return the supplied `cli.Value`, or should it return the stored payload?", { options: ["`GenericFlag.Get` return the supplied `cli.Value`", "it return the stored payload"] }],
+];
+const readOf = (task: string) => ({ choices: [
+  ...(task.includes(ACCEPT) ? [{ sentence: ACCEPT, options: [...task.matchAll(/^- (.+)$/gm)].map((m) => m[1]!), preferred: null, fallback: false, any: true as const, quote: ACCEPT }] : []),
+  ...READ.filter(([quote]) => task.includes(quote)).map(([quote, r]) => ({ sentence: quote, preferred: null, fallback: false, ...r, quote })),
+] });
+const resolveChoices = (task: string, ctx = {}) => sa.resolveChoices(task, { reading: readOf(task), ...ctx });
+const voteOpenChoices = (task: string, ctx = {}, call?: unknown) => (call ? sa.voteOpenChoices(task, { reading: readOf(task), ...ctx }, call) : sa.voteOpenChoices(task, { reading: readOf(task), ...ctx }));
 const { buildImplementBrief } = await import(src + "engine10/stages/implement.ts");
 const { FIXED_RULES } = await import(src + "e10ext/context.ts");
 const res = (name: string, pass: boolean) => console.log((pass ? "OK " : "NO ") + name);
@@ -1793,6 +1815,7 @@ res("choice 2: two plain options with no marker and no repo stay undecided", p3?
 const p4 = one(P, { comments: [mk("maint", "Please go with the ls-tree fallback when the diff fails.")] })!;
 res("priority: the maintainer outranks the task's own preferred option", p4.picked === 1 && p4.basis === "maintainer");
 res("a prose preferred-then-alternatively pair is found", one("Wrong total.\n\nIdeally the total is computed once in cart.ts. Alternatively, a workaround patches each caller.")?.picked === 0);
+res("no reading, no open choice, however the text offers its ways", sa.resolveChoices(Q).length === 0 && sa.resolveChoices(P).length === 0);
 res("no open choice in a plain bug report", resolveChoices("Fix the off-by-one in paginate().\n\nSteps:\n\n1. Call paginate(10)\n2. See 11 rows").length === 0);
 res("a list of alternatives considered is not an open choice", resolveChoices("Add dark mode.\n\nDescribe alternatives you've considered:\n\n- a browser extension\n- a user stylesheet").length === 0);
 // shape 3: several acceptable outputs where an existing test pins one
@@ -1818,7 +1841,7 @@ const bg2 = one("`getLimit(10)` currently returns `pageSize + 1`. Should it retu
 res("existing tests: a test pinning a value the issue calls current behavior is not evidence", bg2.basis === "none");
 const bg3 = one("Which limit should getLimit use? Should it return `pageSize + 1` or `Math.min(pageSize, 10)`?", { repoDir: BR })!;
 res("existing tests: with no bug or expectation stated, the pinned option still wins", bg3.basis === "existing_tests" && bg3.picked === 0);
-res("no line for a plain question nothing could inform (faster or cheaper)", ambiguityGate("Should the import be faster or cheaper to run?", {}).data.assumptions === undefined && emitChoiceLines(resolveChoices("Should the import be faster or cheaper to run?")).length === 0);
+res("no line for a plain question nothing could inform (faster or cheaper)", emitChoiceLines(resolveChoices("Should the import be faster or cheaper to run?")).length === 0);
 res("a none-basis acceptable-outputs list still emits its coexist line", emitChoiceLines([z0]).length === 1);
 const zl = one("Is `parseKey` right?\n\nShould `parseKey` return a string or should `parseKey` return a number?", { repoDir: R, issueNumber: 77 } as never)!;
 res("evidence: nothing is searched by issue number (a commit naming the issue is never read), history is the base commit's only", zl.basis === "none" && !zl.evidence.includes("#77") && !zl.evidence.includes("mentioning the issue"));
@@ -1950,16 +1973,11 @@ res("parsePrecedentVote: option, neither, out of range, garbage", parsePrecedent
   __setToolLessQueryForTests(null); if (keep.k !== undefined) process.env.ANTHROPIC_API_KEY = keep.k; if (keep.d === undefined) delete process.env.LOKI_DIR; else process.env.LOKI_DIR = keep.d;
 }
 res("acceptable-outputs list that can coexist: the line asks for one design producing every output", choiceLine(z0).includes("every one of them") && !choiceLine(one(Q)!).includes("every one of them"));
-// the gate and the brief
-// RELEASE A: the gate keeps only the evidence-settled choice lines and never stops a run; what a request leaves open is asked by the understand call (stages/plan.ts).
-// Rewritten: the two "interactive" rows pinned the regex score's stop (LOKI_E10_AMBIGUITY_THRESHOLD and LOKI_E10_INTAKE_ASK=1), which release A deletes.
-const g = ambiguityGate(P, {});
-res("gate: a lone choice records its line in assumptions and no ambiguity_score (triage is not fired)", (g.data.assumptions as string[]).length === 1 && !("ambiguity_score" in g.data));
-res("gate: a clear task still gives empty data", Object.keys(ambiguityGate("Fix the off-by-one in paginate().").data).length === 0);
-process.env.LOKI_E10_INTAKE_ASK = "1";
-res("gate: a choice settled by evidence gives its line and no stop, even with a person present", ((r) => r.stop === undefined && (r.data.assumptions as string[] | undefined)?.length === 1)(ambiguityGate(Q + tail, { comments: [mk("maint", "We should expose the supplied value object from GenericFlag.Get consistently.")] })));
-res("gate: an unsettled choice no longer stops the run (no regex score, no checkpoint file)", ambiguityGate(Q, {}).stop === undefined && !existsSync(`${process.env.T}/run/intake-questions.md`));
-delete process.env.LOKI_E10_INTAKE_ASK;
+// a person's answer and the evidence disagree: the answer stands alone (plan.ts hands the answered questions over), and an answer about something else changes nothing
+const told = [mk("maint", "We should expose the supplied value object from GenericFlag.Get consistently.")], linesWith = (answered: unknown[], comments = told): number => emitChoiceLines(resolveChoices(Q + tail, { comments }), answered).length;
+res("answered: a choice a person answered has no line of its own, matched by its options or by its sentence", linesWith([]) === 1 && linesWith([{ question: "What do callbacks get?", choices: ["callbacks receive the supplied cli.Value and Command.Value keeps returning its result", "GenericFlag.Get exposes the supplied value object"] }]) === 0 && linesWith([{ question: Q.split("\n\n")[1], choices: ["the first", "the second"] }]) === 0);
+res("answered: an answer to another question leaves the choice as the evidence settles it, and an open choice is dropped only for its own sentence", linesWith([{ question: "Which log level?", choices: ["debug", "info"] }]) === 1 && emitChoiceLines([z0], [{ question: "Which form?", choices: z0.options }]).length === 1);
+// the brief
 const line = choiceLine(m1);
 const brief = buildImplementBrief("the task text", null, [], "", null, [line, "\"fast\" taken literally: the smallest change"]);
 const plainBrief = buildImplementBrief("the task text", null, []);
@@ -2130,12 +2148,12 @@ f="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.ar
 [ "$f" = "FAILED True" ] && [ "$(outcome)" != "NOT_PROVEN" ] && ok "lint tsc: the type error survives the round: FAILED as today (outcome $(outcome)), never held at NOT PROVEN" || { bad "lint tsc: receipt '$f', outcome $(outcome)"; dump; }
 # ---- LINT-OWN end ----------------------------------------------------------------------------------------------------------------------------------------
 
-run_engine "$TASK" E2E_STUB_MODE=agentonly LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+run_engine "$TASK" E2E_STUB_MODE=agentonly LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
 notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 [ "$(outcome)" = "NOT_PROVEN" ] && ok "agent-only: an added public function only the session's own test calls caps the run at NOT PROVEN" || { bad "agent-only: outcome is '$(outcome)'"; dump; }
 has "agent-only: the receipt names the unexercised function" "$notes" "no agent-independent passing test calls these added public functions: square"
 case "$notes" in *"functions: multiply"*|*"functions: square, multiply"*) bad "agent-only: multiply (called by the visible test) was named too: $notes" ;; *) ok "agent-only: multiply, which the visible test calls, is not named" ;; esac
-run_engine "$TASK" E2E_STUB_MODE=agentonly LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10
+run_engine "$TASK" E2E_STUB_MODE=agentonly LOKI_E10_PLAN=auto
 notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("not_proven"), r.get("proof",{}).get("why"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 case "$notes" in *"added public functions"*) bad "agent-only: the default-off run was capped by the public-function rule: $notes" ;; *"square, which the change made up and the task does not name"*) ok "agent-only: the public-function cap is off by default; the session's own test of square(), a name it made up, shows nothing, so the run still reads $(outcome) and says why" ;; *) bad "agent-only: default-off run reads '$(outcome)': $notes"; dump ;; esac
 # Known gap (follow-up task): exercisedViaCallers takes span lines from the raw source but reads stripped text, so a multi-line docstring, JSDoc or template literal shifts them; with the cap on that can clear or cap wrongly. No leg here until the newline-preserving fix.
@@ -2143,7 +2161,7 @@ case "$notes" in *"added public functions"*) bad "agent-only: the default-off ru
 mkdir -p "$T/seed-caller"
 printf 'import * as calc from "./calc";\n\nexport function twice(a: number): number {\n  const c = calc as unknown as { scale?: (a: number, k: number) => number };\n  return c.scale ? c.scale(a, 2) : a + a;\n}\n' > "$T/seed-caller/ops.ts"
 { cat "$FIX/repo/calc.test.ts"; printf '\nimport { twice } from "./ops";\ntest("twice", () => {\n  expect(twice(3)).toBe(6);\n});\n'; } > "$T/seed-caller/calc.test.ts"
-SEED="$T/seed-caller" run_engine "$TASK" E2E_STUB_MODE=viacaller LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+SEED="$T/seed-caller" run_engine "$TASK" E2E_STUB_MODE=viacaller LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
 notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 case "$notes" in *"added public functions"*) bad "via caller: an added function an untouched caller of a tested function calls was capped: $notes" ;; *) ok "via caller: an added function reached through an untouched, tested caller is covered" ;; esac
 [ "$(outcome)" = "NOT_PROVEN" ] && ok "via caller: covered is not shown: every test of the repository passes without the change too, and the proof step names scale(), which the change made up, so the run reads NOT PROVEN" || { bad "via caller: outcome is '$(outcome)'"; dump; }
@@ -2152,7 +2170,7 @@ case "$notes" in *"added public functions"*) bad "via caller: an added function 
 mkdir -p "$T/seed-collide"
 cp "$T/seed-caller/ops.ts" "$T/seed-collide/ops.ts"
 { cat "$FIX/repo/calc.test.ts"; printf '\nconst twice = (a: number): number => a + a;\ntest("twice", () => {\n  expect(twice(3)).toBe(6);\n});\n'; } > "$T/seed-collide/calc.test.ts"
-SEED="$T/seed-collide" run_engine "$TASK" E2E_STUB_MODE=viacaller LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+SEED="$T/seed-collide" run_engine "$TASK" E2E_STUB_MODE=viacaller LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
 notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 [ "$(outcome)" = "NOT_PROVEN" ] && ok "collision: a test calling an unrelated same-named function does not clear an unexercised one" || { bad "collision: outcome is '$(outcome)'"; dump; }
 has "collision: the receipt names the unexercised function" "$notes" "added public functions: scale"
@@ -2201,14 +2219,14 @@ const o = [
 ];
 console.log(o.join(" "));' 2>&1)"
 [ "$P" = "pyclass=intersects pyif=compat pyprivcls=- pynested=retry pysig=- tsclass=allow tsprivcls=- tslist=foo dts=- tsconst=g govar=Parse goiface=New pbgo=- testutil=- helpers=- tsarrow=total tsalias=- gounnamed=Major gostack=Push+Is goheap=- rs=new+free strings=intersects untouched=- indirect=orphan" ] && ok "public unit: added public functions are read from the file at HEAD against the base, not from diff hunks" || bad "public unit gave: $P"
-run_engine "$TASK" E2E_STUB_MODE=alreadyfirst LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10
+run_engine "$TASK" E2E_STUB_MODE=alreadyfirst LOKI_E10_PLAN=auto
 grep -q -- '-a ' "$ITERS" && ok "already: the already-done claim got one challenge session" || { bad "already: no challenge session ran"; dump; }
 [ "$(outcome)" = "VERIFIED" ] && grep -q 'export function multiply' "$REPO/calc.ts" && ok "already: after the challenge the change was made and VERIFIED" || { bad "already: outcome '$(outcome)', multiply present: $(grep -c 'export function multiply' "$REPO/calc.ts")"; dump; }
 grep -q -- '-e ' "$ITERS" && bad "already: an empty-done correction followed the challenge (double spend)" || ok "already: no empty-done correction after the challenge"
-run_engine "$TASK" E2E_STUB_MODE=emptythenalready LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10
+run_engine "$TASK" E2E_STUB_MODE=emptythenalready LOKI_E10_PLAN=auto
 grep -q -- '-e ' "$ITERS" && grep -q -- '-e-a ' "$ITERS" && ok "already: a claim made in reply to the empty-done correction was challenged" || { bad "already: no challenge after the empty-done reply"; dump; }
 [ "$(outcome)" = "VERIFIED" ] && grep -q 'export function multiply' "$REPO/calc.ts" && ok "already: the change landed after that challenge" || { bad "already (empty-done path): outcome '$(outcome)'"; dump; }
-run_engine "$TASK" E2E_STUB_MODE=editalready LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10
+run_engine "$TASK" E2E_STUB_MODE=editalready LOKI_E10_PLAN=auto
 [ "$(outcome)" != "ALREADY_SATISFIED" ] && [ -n "$(outcome)" ] && ok "already: an already-done claim over edits never reads ALREADY_SATISFIED ($(outcome))" || { bad "already: edits plus a claim read '$(outcome)'"; dump; }
 grep -q 'export function multiply' "$REPO/calc.ts" && ok "already: the edit made before the claim is kept on the run branch" || { bad "already: the edit was discarded"; dump; }
 GM="$(cd "$ROOT/loki-ts" && bun -e '
@@ -2402,7 +2420,7 @@ done
 # pub cap on the REAL pytest (rule 22): an added public Python function no passing test names caps the run; the tested one does not.
 if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     MAKE_REPO=make_py_repo run_engine "add multiply(a, b) and square(a) functions to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
-        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n\n\ndef square(a):\n    return a * a\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n\n\ndef square(a):\n    return a * a\n' LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
     notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
     pc="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(" ".join(c["name"]+"="+c["result"] for c in json.load(open(sys.argv[1]))["checks"]))' "$RUNDIR/receipt.json" 2>/dev/null)"
     case "$pc" in *pytest*=pass*|*test_calc.py=pass*) ok "pytest pub cap: the real pytest ran and passed ($pc)" ;; *) bad "pytest pub cap: no passing pytest check: '$pc'" ;; esac
@@ -2410,7 +2428,7 @@ if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     has "pytest pub cap: the receipt names the untested function" "$notes" "added public functions: square"
     case "$notes" in *"functions: multiply"*|*"square, multiply"*|*"multiply, square"*) bad "pytest pub cap: the tested multiply was named: $notes" ;; *) ok "pytest pub cap: the tested multiply is not named" ;; esac
     MAKE_REPO=make_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
-        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
     [ "$(outcome)" = "VERIFIED" ] && ok "pytest pub cap: only the tested function added, the run is VERIFIED" || { bad "pytest pub cap: control outcome is '$(outcome)'"; dump; }
     # SAME-ENV-AS-BASE (realpr 10 on 11.200.0): a suite red on base with the same error was filed "introduced" because the base run had CI=1 (pytest prints
     # its short summary whole) and verify's head run did not ("FAILED <long id> - Mod..."), so the same error read as different. With CI unset in the
@@ -2420,10 +2438,10 @@ if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     printf 'import unittest\n\nimport calc\n\n\nclass RowsOfTheVenueCalendarThatAreRead(unittest.TestCase):\n    def test_an_all_day_event_covers_each_day_of_its_span(self):\n        import icalendar_missing_module_for_loki_test  # noqa: F401\n\n    def test_a_weekly_event_repeats_with_one_week_moved_forward(self):\n        import icalendar_missing_module_for_loki_test  # noqa: F401\n\n\ndef test_add_still_adds():\n    assert calc.add(1, 1) == 2\n' > "$SAME_SEED/test_venue_rows.py"
     CI_WAS="${CI-}"; unset CI
     SEED="$SAME_SEED" MAKE_REPO=make_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
-        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
     SAME1="$(outcome)"; SAMEFC="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1])).get("failure_classes") or {}; print(",".join(f.get("introduced") or []) or "-")' "$RUNDIR/receipt.json" 2>/dev/null)"
     SEED="$SAME_SEED" MAKE_REPO=make_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
-        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n\n\ndef add(a, b):\n    return a - b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n\n\ndef add(a, b):\n    return a - b\n' LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
     SAME2="$(outcome)"
     export CI="$CI_WAS"
     [ "$SAME1" = "VERIFIED" ] && [ "$SAMEFC" = "-" ] && ok "same env as base: with CI unset, a long-named test red on base by the same missing module is excused as pre-existing and the tested change is VERIFIED" || { bad "same env as base: outcome '$SAME1', introduced '$SAMEFC'"; dump; }
@@ -2435,12 +2453,12 @@ if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     UNS_SEED="$T/unstarted-seed"; mkdir -p "$UNS_SEED"
     printf 'import os\nimport sys\n\nimport pytest\n\nsys.stderr.write("run " + os.urandom(4).hex() + "\\n")  # each run prints other text, as a real suite does (timings)\n\n\n@pytest.fixture(autouse=True)\ndef database():\n    raise ConnectionError("connection to server at localhost, port 5432 failed: Connection refused")\n' > "$UNS_SEED/conftest.py"
     SEED="$UNS_SEED" MAKE_REPO=make_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
-        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
     UNS1="$(outcome)"; UNSR="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(" ".join(c["name"]+"="+c["result"] for c in r["checks"] if c["result"]!="pass"), sum("not run here: every test stopped before it ran" in n and "Connection refused" in n for n in r.get("not_proven") or []))' "$RUNDIR/receipt.json" 2>/dev/null)"
     UNS_BAD="$T/unstarted-bad"; mkdir -p "$UNS_BAD"
     printf 'import pytest\n\nimport calc\n\n\n@pytest.fixture(autouse=True)\ndef database():\n    if hasattr(calc, "multiply"):\n        raise ConnectionError("connection to server at localhost, port 5432 failed: Connection refused")\n' > "$UNS_BAD/conftest.py"
     SEED="$UNS_BAD" MAKE_REPO=make_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
-        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
     UNS2="$(outcome)"
     [ "$UNS1" = "NOT_PROVEN" ] && [ "$UNSR" = "pytest:test_calc.py=not_run full suite: pytest=not_run 2" ] && ok "unstarted: every test erroring at setup on the same refused connection on base and with the change is not run here, named on the receipt, and the run is NOT PROVEN ($UNSR)" || { bad "unstarted: outcome '$UNS1', checks '$UNSR'"; dump; }
     case "$UNS2" in FAILED|STALLED) ok "unstarted (opposite case): the same setup error caused by the change, on a base that passed, still fails ($UNS2)" ;; *) bad "unstarted (opposite case): outcome '$UNS2'"; dump ;; esac
@@ -2458,7 +2476,7 @@ for vt in 2 latest; do
     fi
     export VT_NM
     MAKE_REPO=make_vt_repo run_engine "add multiply(a, b) and square(a) functions to calc.ts" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts \
-        E2E_STUB_SNIPPET=$'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n\nexport function square(a: number): number {\n  return a * a;\n}\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+        E2E_STUB_SNIPPET=$'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n\nexport function square(a: number): number {\n  return a * a;\n}\n' LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
     notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
     pc="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(" ".join(c["name"]+"="+c["result"] for c in json.load(open(sys.argv[1]))["checks"]))' "$RUNDIR/receipt.json" 2>/dev/null)"
     case "$pc" in *=pass*) ok "vitest $vt pub cap: the real vitest ran and passed ($pc)" ;; *) bad "vitest $vt pub cap: no passing check: '$pc'" ;; esac
@@ -2466,11 +2484,11 @@ for vt in 2 latest; do
     has "vitest $vt pub cap: the receipt names the untested function" "$notes" "added public functions: square"
     case "$notes" in *"functions: multiply"*|*"square, multiply"*|*"multiply, square"*) bad "vitest $vt pub cap: the tested multiply was named: $notes" ;; *) ok "vitest $vt pub cap: the tested multiply is not named" ;; esac
     MAKE_REPO=make_vt_repo run_engine "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts \
-        E2E_STUB_SNIPPET=$'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1
+        E2E_STUB_SNIPPET=$'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n' LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
     [ "$(outcome)" = "VERIFIED" ] && ok "vitest $vt pub cap: only the tested function added, the run is VERIFIED" || { bad "vitest $vt pub cap: control outcome is '$(outcome)'"; dump; }
     # EXP-0001 on the real vitest: an added test block in the existing calc.test.ts is kept and not called weakened; a deleted assertion or an added hook is.
     VT_SNIP=$'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n'
-    vt_edit() { MAKE_REPO=make_vt_repo run_engine "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts E2E_STUB_SNIPPET="$VT_SNIP" LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=1 "$@"; notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"; pc="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(" ".join(c["name"]+"="+c["result"] for c in json.load(open(sys.argv[1]))["checks"]))' "$RUNDIR/receipt.json" 2>/dev/null)"; }
+    vt_edit() { MAKE_REPO=make_vt_repo run_engine "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts E2E_STUB_SNIPPET="$VT_SNIP" LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1 "$@"; notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"; pc="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(" ".join(c["name"]+"="+c["result"] for c in json.load(open(sys.argv[1]))["checks"]))' "$RUNDIR/receipt.json" 2>/dev/null)"; }
     vt_edit LOKI_E10_PUBLIC_GAP=0 E2E_STUB_TEST_APPEND=$'test("add again", () => {\n  expect(calc.add(1, 1)).toBe(2);\n});\n\ntest("multiply of 3 and 4", () => {\n  expect(calc.multiply(3, 4)).toBe(12);\n});'
     git -C "$REPO" show HEAD:calc.test.ts 2>/dev/null | grep -q 'add again' && ok "vitest $vt added case: the new it/test block is in the run's commit" || { bad "vitest $vt added case: the block did not reach the commit"; dump; }
     case "$pc" in *"calc.test.ts=pass"*) ok "vitest $vt added case: the real vitest ran the edited file and passed ($pc)" ;; *) bad "vitest $vt added case: no passing calc.test.ts check: '$pc'" ;; esac
@@ -2510,7 +2528,7 @@ make_wo_py_repo() {
 # wo_legs <label> <make_repo> <target> <test file> <fixed body> <broken body> <broken-line> <new failing test> <new passing test> <added skip marker> <broken fix + added triple> <test calling triple> <test importing triple, body passes> <test asserting only that triple exists>
 wo_legs() {
     local label="$1" mk="$2" tgt="$3" tf="$4" good="$5" bad_body="$6" buggy="$7" newfail="$8" newpass="$9" skip="${10}" brokentriple="${11}" calltriple="${12}" importtriple="${13}" existstriple="${14}" task="fix double(a) in $3 so it returns twice a"
-    wo() { MAKE_REPO="$mk" run_engine "$task" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET="$tgt" E2E_STUB_REPLACE="$buggy" E2E_STUB_TEST_FILE="$tf" LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 "$@"; notes="$(wo_receipt np)"; mp="$(wo_receipt mp)"; ck="$(wo_receipt ck)"; }
+    wo() { MAKE_REPO="$mk" run_engine "$task" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET="$tgt" E2E_STUB_REPLACE="$buggy" E2E_STUB_TEST_FILE="$tf" LOKI_E10_PLAN=auto "$@"; notes="$(wo_receipt np)"; mp="$(wo_receipt mp)"; ck="$(wo_receipt ck)"; }
     wo E2E_STUB_SNIPPET="$good" E2E_STUB_TEST_APPEND="$newfail"
     [ "$(outcome)" = "VERIFIED" ] && ok "$label fail-then-pass: a fix with a new test that fails on the base and passes on the change is VERIFIED" || { bad "$label fail-then-pass: outcome is '$(outcome)' ($notes)"; dump; }
     case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label fail-then-pass: the receipt carries the harness-run proof line ($mp)" ;; *) bad "$label fail-then-pass: no proof line naming $tf: '$mp'" ;; esac
@@ -2625,7 +2643,7 @@ make_tag_go_repo() {
 }
 if command -v go >/dev/null 2>&1; then
     MAKE_REPO=make_tag_go_repo run_engine "fix Double(a) in calc.go so it returns twice a" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn a + a + 1' E2E_STUB_SNIPPET=$'\treturn a * 2' E2E_STUB_TEST_FILE=calc_test.go \
-        E2E_STUB_TEST_APPEND=$'\nfunc TestDouble(t *testing.T) {\n\tif got := Double(3); got != 6 {\n\t\tt.Errorf("want 6 got %d", got)\n\t}\n}' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10
+        E2E_STUB_TEST_APPEND=$'\nfunc TestDouble(t *testing.T) {\n\tif got := Double(3); got != 6 {\n\t\tt.Errorf("want 6 got %d", got)\n\t}\n}' LOKI_E10_PLAN=auto
     notes="$(wo_receipt np)"
     [ "$(outcome)" = "VERIFIED" ] && ok "go build-tagged file: an untouched test file the default build leaves out does not cap a fail-then-pass fix: VERIFIED" || { bad "go build-tagged file: outcome is '$(outcome)' ($notes)"; dump; }
     case "$notes" in *"not run: go:tagged_test.go"*) bad "go build-tagged file: still listed as not run: $notes" ;; *"go:tagged_test.go"*) ok "go build-tagged file: disclosed as skipped by the repo, not as not run" ;; *) bad "go build-tagged file: the file is not disclosed at all: $notes" ;; esac
@@ -2636,7 +2654,7 @@ else
 fi
 # Wall off (the default): no tree snapshot is taken, so a snapshot that cannot be made (here a 1 ms copy budget, as on a huge pnpm tree) never reads as a failed Wall.
 if python3 -I -c 'import pytest' >/dev/null 2>&1; then
-    MAKE_REPO=make_wo_py_repo run_engine "fix double(a) in calc.py so it returns twice a" E2E_WALL= LOKI_E10_WALL=0 E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'    return a + a + 1' E2E_STUB_SNIPPET=$'    return a * 2' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_WALL_SNAPSHOT_TIMEOUT_S=0.001
+    MAKE_REPO=make_wo_py_repo run_engine "fix double(a) in calc.py so it returns twice a" E2E_WALL= LOKI_E10_WALL=0 E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'    return a + a + 1' E2E_STUB_SNIPPET=$'    return a * 2' LOKI_E10_PLAN=auto LOKI_E10_WALL_SNAPSHOT_TIMEOUT_S=0.001
     wf="$(ev "any(e['type']=='stage.failed' and e.get('stage')=='wall' for e in E)")"
     [ "$wf" = "False" ] && ok "wall off: a snapshot that cannot be made emits no wall failure ($wf)" || { bad "wall off: wall failure event present or no log ('$wf')"; dump; }
 fi
@@ -2686,7 +2704,7 @@ make_table_py_repo() {
 # side_leg <make_repo> <task> <env assignments...>: one Wall-off engine run; sets notes (not_proven) and mp (the mutation_proof line).
 side_leg() {
     local mk="$1" task="$2"; shift 2
-    MAKE_REPO="$mk" run_engine "$task" E2E_WALL= E2E_STUB_MODE=stack LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 "$@"; notes="$(wo_receipt np)"; mp="$(wo_receipt mp)"
+    MAKE_REPO="$mk" run_engine "$task" E2E_WALL= E2E_STUB_MODE=stack LOKI_E10_PLAN=auto "$@"; notes="$(wo_receipt np)"; mp="$(wo_receipt mp)"
 }
 if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     export LOKI_E10_PROOF_TEST_SIDE=1 # the cells of this section measure the rule with the knob on
@@ -3014,7 +3032,7 @@ MKPROJ='{"workspaceKind":"multi-root","workspaceCite":["go.mod"],"packages":[{"n
 MK_TEST=$'\nfunc TestDouble(t *testing.T) {\n\tif got := Double(3); got != 6 {\n\t\tt.Errorf("want 6 got %d", got)\n\t}\n}'
 mkrun() { local snip="${MK_SNIPPET-}"; [ -n "$snip" ] || snip=$'\treturn a * 2'
     MAKE_REPO=make_mk_go_repo run_engine "fix Double(a) in calc.go so it returns twice a" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn a + a + 1' E2E_STUB_SNIPPET="$snip" E2E_STUB_TEST_FILE=calc_test.go \
-    E2E_STUB_TEST_APPEND="$MK_TEST" E2E_STUB_PROJECT="${1:-$MKPROJ}" LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_RISK_TIER=medium; notes="$(wo_receipt np)"; ck="$(wo_receipt ck)"; }
+    E2E_STUB_TEST_APPEND="$MK_TEST" E2E_STUB_PROJECT="${1:-$MKPROJ}" LOKI_E10_PLAN=auto LOKI_RISK_TIER=medium; notes="$(wo_receipt np)"; ck="$(wo_receipt ck)"; }
 if command -v go >/dev/null 2>&1 && command -v make >/dev/null 2>&1; then
     MK_VARIANT=plain mkrun
     case "$ck" in *"full suite: repo=pass"*) ok "go make suite: make test runs with GOFLAGS=-json and the full suite passes ($ck)" ;; *) bad "go make suite: no passing full suite: repo check: '$ck' ($notes)"; dump ;; esac
@@ -3054,7 +3072,7 @@ make_pyw_go_repo() {
 PYWPROJ='{"workspaceKind":"multi-root","workspaceCite":["go.mod"],"packages":[{"name":"calc","root":".","runner":null,"commands":{"test":null,"lint":null,"build":null,"start":null},"ui":{"present":false,"boot":null,"cite":[]},"cite":["go.mod"]},{"name":"packaging/pypi","root":"packaging/pypi","runner":null,"commands":{"test":null,"lint":null,"build":null,"start":null},"ui":{"present":false,"boot":null,"cite":[]},"cite":["packaging/pypi/pyproject.toml"],"install":{"cmd":"./install.sh","cwd":"packaging/pypi","cite":["packaging/pypi/pyproject.toml"]}}],"fingerprintFiles":["go.mod","packaging/pypi/pyproject.toml"]}'
 if command -v go >/dev/null 2>&1; then
     MAKE_REPO=make_pyw_go_repo run_engine "fix Double(a) in calc.go so it returns twice a" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn a + a + 1' E2E_STUB_SNIPPET=$'\treturn a * 2' E2E_STUB_TEST_FILE=calc_test.go \
-        E2E_STUB_TEST_APPEND=$'\nfunc TestDouble(t *testing.T) {\n\tif got := Double(3); got != 6 {\n\t\tt.Errorf("want 6 got %d", got)\n\t}\n}' E2E_STUB_PROJECT="$PYWPROJ" LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10
+        E2E_STUB_TEST_APPEND=$'\nfunc TestDouble(t *testing.T) {\n\tif got := Double(3); got != 6 {\n\t\tt.Errorf("want 6 got %d", got)\n\t}\n}' E2E_STUB_PROJECT="$PYWPROJ" LOKI_E10_PLAN=auto
     notes="$(wo_receipt np)"; na="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_applicable"))' "$RUNDIR/receipt.json" 2>/dev/null)"
     ia="$(ev "[e['data'].get('result') for e in E if e['type']=='deps.install' and e['data'].get('name')=='install:packaging/pypi' and e['data'].get('when')!='started']")"
     [ "$ia" = "['not_run']" ] && ok "unused install: intake really tried the pypi wrapper install and it failed ($ia)" || bad "unused install: no failed install:packaging/pypi event ('$ia')"
@@ -3078,7 +3096,7 @@ make_rx_py_repo() {
     printf 'import calc\n\n\ndef test_add():\n    assert calc.add(2, 3) == 5\n' > "$1/test_calc.py"
     return 0
 }
-rx() { MAKE_REPO=make_rx_py_repo run_engine "$1" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'    raise RuntimeError("double is broken")' E2E_STUB_SNIPPET="$2" E2E_STUB_TEST_FILE=test_calc.py E2E_STUB_TEST_APPEND="$3" LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10; notes="$(wo_receipt np)"; mp="$(wo_receipt mp)"; }
+rx() { MAKE_REPO=make_rx_py_repo run_engine "$1" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'    raise RuntimeError("double is broken")' E2E_STUB_SNIPPET="$2" E2E_STUB_TEST_FILE=test_calc.py E2E_STUB_TEST_APPEND="$3" LOKI_E10_PLAN=auto; notes="$(wo_receipt np)"; mp="$(wo_receipt mp)"; }
 RX_ISSUE=$'fix double(a) in calc.py: every call fails with\n\n    RuntimeError: double is broken\n\nIt should return twice a.'
 if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     rx "$RX_ISSUE" $'    return a * 2' $'\n\ndef test_double():\n    assert calc.double(3) == 6\n'
@@ -3457,7 +3475,7 @@ FL_TASK=$'Add issue search to the frontend.\n\n- Add `searchIssues(q)` to `front
 fl_run() { MAKE_REPO=make_fl_repo run_engine "$FL_TASK" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=frontend/src/lib/api.ts \
     E2E_STUB_SNIPPET=$'export function searchIssues(q: string): string[] {\n  return listIssues().filter((i) => i.includes(q));\n}\n' \
     E2E_STUB_TEST_FILE=frontend/src/components/layout/__tests__/Sidebar.test.ts E2E_STUB_TEST_APPEND=$'\ntest("renders all main navigation items", () => {\n  expect(navItems().length).toBe(2);\n});' \
-    E2E_STUB_TEST_FILE2='frontend/src/app/(dashboard)/search/__tests__/page.test.ts' E2E_STUB_TEST_APPEND2=$'import { expect, test } from "vitest";\nimport * as api from "../../../../lib/api";\n\ntest("searchIssues filters the issue list", () => {\n  const search = (api as { searchIssues?: (q: string) => string[] }).searchIssues;\n  expect(search ? search("a").length : -1).toBe(1);\n});' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 "$@"; }
+    E2E_STUB_TEST_FILE2='frontend/src/app/(dashboard)/search/__tests__/page.test.ts' E2E_STUB_TEST_APPEND2=$'import { expect, test } from "vitest";\nimport * as api from "../../../../lib/api";\n\ntest("searchIssues filters the issue list", () => {\n  const search = (api as { searchIssues?: (q: string) => string[] }).searchIssues;\n  expect(search ? search("a").length : -1).toBe(1);\n});' LOKI_E10_PLAN=auto "$@"; }
 fl_sig() { printf '%s|%s|fix=%s|%s' "$(outcome)" "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(";".join(sorted(c["name"].split(":",1)[1].split("/")[-3]+"/"+c["name"].rsplit("/",1)[-1] for c in r["checks"] if c["result"]=="fail" and c["name"].startswith("vitest:"))))' "$RUNDIR/receipt.json" 2>/dev/null)" "$(fix_sessions)" "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print("quick" if any(n.startswith("quick re-verify only") for n in r["not_proven"]) else "complete")' "$RUNDIR/receipt.json" 2>/dev/null)"; }
 FL_VT_NM="$T/vt-fl/node_modules"
 if [ ! -x "$FL_VT_NM/.bin/vitest" ]; then mkdir -p "$T/vt-fl"; printf '{"name":"c","private":true,"type":"module"}\n' > "$T/vt-fl/package.json"; (cd "$T/vt-fl" && timeout 300 npm install --no-audit --no-fund --silent vitest@2 >/dev/null 2>&1); fi
@@ -3484,7 +3502,7 @@ if [ -x "$FL_VT_NM/.bin/vitest" ]; then
     done
     # A touched test file whose change newly fails a case is never excused: the added case fails, so the file is the change's own failure.
     MAKE_REPO=make_fl_repo run_engine "$FL_TASK" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=frontend/src/lib/api.ts E2E_STUB_SNIPPET=$'export function searchIssues(q: string): string[] {\n  return listIssues().filter((i) => i.includes(q));\n}\n' \
-        E2E_STUB_TEST_FILE=frontend/src/components/layout/__tests__/Sidebar.test.ts E2E_STUB_TEST_APPEND=$'\ntest("renders all main navigation items", () => {\n  expect(navItems().length).toBe(3);\n});' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10
+        E2E_STUB_TEST_FILE=frontend/src/components/layout/__tests__/Sidebar.test.ts E2E_STUB_TEST_APPEND=$'\ntest("renders all main navigation items", () => {\n  expect(navItems().length).toBe(3);\n});' LOKI_E10_PLAN=auto
     FL_NEW="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(";".join(c["name"].rsplit("/",1)[-1] for c in r["checks"] if c["result"]=="fail" and not c.get("pre_red")))' "$RUNDIR/receipt.json" 2>/dev/null)"
     case "$(outcome)" in VERIFIED|NOT_PROVEN) bad "fl24 monorepo: an edited test file whose added case fails was excused ($(outcome), blocking '$FL_NEW')"; dump ;; *) case ";$FL_NEW;" in *";Sidebar.test.ts;"*) ok "fl24 monorepo: an edited base-red test file whose added case fails stays blocking (with the full suite whose new id names it) and the run is not NOT PROVEN or VERIFIED ($(outcome), blocking $FL_NEW)" ;; *) false ;; esac || { bad "fl24 monorepo newly-failing case: outcome $(outcome), blocking '$FL_NEW'"; dump; } ;; esac
 else
@@ -3552,7 +3570,7 @@ PR_PING=$'import { expect, test } from "vitest";\nimport * as h from "./health";
 # makes Sidebar a blocking test, which the quick-reuse legs below do not want, so they keep the plain task and read NOT PROVEN or FAILED anyway.
 pr_run() { MAKE_REPO=make_prered_repo run_engine "${PR_RUN_TASK:-$PR_TASK}" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=backend/src/health.ts E2E_STUB_SNIPPET='export const ping = (): string => "pong";' \
     E2E_STUB_TEST_FILE=frontend/src/lib/nav.ts E2E_STUB_TEST_APPEND='export const homeLabel = (): string => "Home";' E2E_STUB_TEST_FILE2=backend/src/ping.test.ts E2E_STUB_TEST_APPEND2="$PR_PING" \
-    E2E_STUB_FIX=prered E2E_STUB_LOG= LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 "$@"; }
+    E2E_STUB_FIX=prered E2E_STUB_LOG= LOKI_E10_PLAN=auto "$@"; }
 # outcome|fix sessions|verify scopes|blocking names of the first verify|independent reds of the last verify|quick reuse marker
 pr_sig() { printf '%s|fix=%s|%s|block1=%s|indep=%s|reused=%s' "$(outcome)" "$(fix_sessions)" "$(ev '",".join(e["data"].get("verify_scope","") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify")')" \
     "$(ev '";".join(n.rsplit("/",1)[-1] for n in ([e["data"].get("blocking_checks",[]) for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"] or [[]])[0])')" \
@@ -3563,14 +3581,14 @@ pr_ids() { ev '";".join(str(len(c.get("ids") or [])) for e in E if e["type"]=="s
 # rerun batches it with Header, which then has full ids on base and is compared by error); no ping. $1 is the text replaced, $2 its replacement.
 pr_safe() { local from="$1" to="$2"; shift 2; MAKE_REPO=make_prered_repo run_engine "$PR_TASK" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=frontend/src/lib/auth.ts E2E_STUB_REPLACE="$from" E2E_STUB_SNIPPET="$to" \
     E2E_STUB_TEST_FILE=frontend/src/lib/nav.ts E2E_STUB_TEST_APPEND='export const homeLabel = (): string => "Home";' E2E_STUB_TEST_FILE2=frontend/src/lib/__tests__/greet.test.ts E2E_STUB_TEST_APPEND2=$'import { expect, test } from "vitest";\nimport * as a from "../auth";\n\ntest("greet", () => {\n  const g = (a as { greet?: () => string }).greet;\n  expect(g ? g() : "").toBe("hi");\n});' \
-    E2E_STUB_FIX=prered E2E_STUB_LOG= LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 "$@"; }
+    E2E_STUB_FIX=prered E2E_STUB_LOG= LOKI_E10_PLAN=auto "$@"; }
 # Second-pass leg: the change breaks backend/src/labels.ts, which Menu.test.ts (frontend, green on base) imports, so Menu blocks verify 1 and is batched with Header there
 # (Header measured, excused by COLLATERAL-RERUN, so not in keep). The fix round restores labels.ts (backend): the round verify runs Menu (it blocked and imports
 # the file changed since) and no rest, so Header runs alone and reads no id only in the full pass (PR_NO_FOOTER=1 leaves out Footer.test.ts and auth.test.ts, so no other
 # untouched frontend test runs beside it; after the fix labels.ts is back to base, so Menu is no longer selected).
 pr_menu() { PR_NO_FOOTER=1 MAKE_REPO=make_prered_repo run_engine "$PR_TASK" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=backend/src/labels.ts E2E_STUB_REPLACE='"Log out"' E2E_STUB_SNIPPET='"Sign out"' \
     E2E_STUB_TEST_FILE=backend/src/health.ts E2E_STUB_TEST_APPEND='export const ping = (): string => "pong";' E2E_STUB_TEST_FILE2=backend/src/ping.test.ts E2E_STUB_TEST_APPEND2="$PR_PING" \
-    E2E_STUB_FIX=replace E2E_STUB_FIX_FILE=backend/src/labels.ts E2E_STUB_FIX_FROM='"Sign out"' E2E_STUB_FIX_TO='"Log out"' E2E_STUB_LOG= LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 "$@"; }
+    E2E_STUB_FIX=replace E2E_STUB_FIX_FILE=backend/src/labels.ts E2E_STUB_FIX_FROM='"Sign out"' E2E_STUB_FIX_TO='"Log out"' E2E_STUB_LOG= LOKI_E10_PLAN=auto "$@"; }
 # Carry leg: the first fix round only edits backend/src/health.ts (E2E_STUB_FIX_MARK), so verify 2 is decided by Menu still failing and never runs Header; its
 # pre_red_measured must still hold Header, so verify 3 (after the second round restores labels.ts) reuses it.
 pr_menu2() { local mark; mark="$(mktemp -u "$T/fixmark.XXXXXX")"; pr_menu E2E_STUB_FIX_MARK="$mark" E2E_STUB_FIX_FIRST=backend/src/health.ts "$@"; }
@@ -3653,7 +3671,7 @@ if [ -x "$TSC_NM/.bin/tsc" ] && [ -x "$TSC_NM/.bin/vitest" ]; then
         printf 'const stale = 1;\nexport const keep = 2;\n' > "$1/legacy.ts"
     }
     TS_SNIP=$'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n'
-    tsc_run() { MAKE_REPO=make_tsc_repo run_engine "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=0 "$@"; }
+    tsc_run() { MAKE_REPO=make_tsc_repo run_engine "add a multiply(a, b) function to calc.ts" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=0 "$@"; }
     tsc_run E2E_STUB_SNIPPET="$TS_SNIP"
     tc="$(wo_receipt ck)"; case "$tc" in *"lint:tsc=fail"*) ok "tsc untouched: the real tsc failed on the unused local in legacy.ts ($tc)" ;; *) bad "tsc untouched: no failing lint:tsc check: '$tc'"; dump ;; esac
     [ "$(fix_sessions)" = "0" ] && ok "tsc untouched: an unused local in an untouched file starts no fix session" || { bad "tsc untouched: $(fix_sessions) fix sessions (want 0)"; dump; }
@@ -3661,7 +3679,7 @@ if [ -x "$TSC_NM/.bin/tsc" ] && [ -x "$TSC_NM/.bin/vitest" ]; then
     tsc_run E2E_STUB_SNIPPET=$'const leak = 1;\n'"$TS_SNIP"
     [ "$(fix_sessions)" -ge 1 ] && ok "tsc touched: an unused local in the file the change wrote is fix-round input ($(fix_sessions) fix sessions)" || { bad "tsc touched: no fix session"; dump; }
     TSC_CFG_EDIT=(E2E_STUB_SNIPPET="$TS_SNIP" E2E_STUB_TEST_APPEND=$'export const edited = 1;\n' E2E_STUB_TARGET=tsconfig.json E2E_STUB_REPLACE='"strict":true' E2E_STUB_SNIPPET='"strict":true,"allowJs":false')
-    MAKE_REPO=make_tsc_repo run_engine "add a multiply(a, b) function to calc.ts and set tsconfig allowJs to false" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 LOKI_E10_PUBLIC_GAP=0 "${TSC_CFG_EDIT[@]}" # the task names tsconfig, so the config write fence (on by default) lets the edit through
+    MAKE_REPO=make_tsc_repo run_engine "add a multiply(a, b) function to calc.ts and set tsconfig allowJs to false" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=0 "${TSC_CFG_EDIT[@]}" # the task names tsconfig, so the config write fence (on by default) lets the edit through
     [ "$(fix_sessions)" -ge 1 ] && ok "tsc config edit: a tsconfig edit keeps the untouched-file error blocking ($(fix_sessions) fix sessions)" || { bad "tsc config edit: no fix session"; dump; }
     tsc_run "${TSC_CFG_EDIT[@]}" # the task does not name tsconfig: the fence (on by default) restores the edit, so the untouched-file error never appears
     fnotes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
@@ -3889,7 +3907,7 @@ chmod +x "$G2BIN/py/uv"
 g2rec() { [ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); na=r.get("not_applicable") or []; print(r.get("verdict"), "held_by" in r, sum(sys.argv[2] in n for n in na))' "$RUNDIR/receipt.json" "$1" 2>/dev/null; }
 if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     MAKE_REPO=make_g2_py_repo run_engine "add a multiply(a, b) function to calc.py" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py \
-        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 PATH="$G2BIN/py:$FIX/bin:$PATH"
+        E2E_STUB_SNIPPET=$'def multiply(a, b):\n    return a * b\n' LOKI_E10_PLAN=auto PATH="$G2BIN/py:$FIX/bin:$PATH"
     g="$(g2rec "Loki's own command changed the environment: \`lint:ruff\` created .venv; moved .venv to .loki/runs/")"
     [ "$g" = "VERIFIED False 1" ] && [ ! -e "$REPO/.venv" ] && [ -f "$RUNDIR/env-moved/.venv/pyvenv.cfg" ] && grep -q "	moved	.venv	" "$RUNDIR/env-moved/LEDGER.txt" && [ "$(outcome)" = "VERIFIED" ] && ok "env guard lint: the .venv a Loki-chosen lint created is moved into the run folder with a ledger line, disclosed under N/A, no hold, VERIFIED ($g)" || { bad "env guard lint: receipt '$g', .venv $([ -e "$REPO/.venv" ] && echo present || echo absent), outcome $(outcome)"; dump; }
 else
@@ -4798,7 +4816,7 @@ make_pin_py_repo() {
 }
 if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     PT="double(3) should return 6 but currently returns 7"
-    pin() { MAKE_REPO=make_pin_py_repo run_engine "$PT" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'    return a + a + 1' E2E_STUB_SNIPPET=$'    return a * 2' LOKI_E10_PLAN=auto LOKI_E10_SMALL_MAX_CHARS=10 E2E_STUB_PROMPT_LOG="$T/pin-prompt.$RANDOM" "$@"; notes="$(wo_receipt np)"; }
+    pin() { MAKE_REPO=make_pin_py_repo run_engine "$PT" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'    return a + a + 1' E2E_STUB_SNIPPET=$'    return a * 2' LOKI_E10_PLAN=auto E2E_STUB_PROMPT_LOG="$T/pin-prompt.$RANDOM" "$@"; notes="$(wo_receipt np)"; }
     pin E2E_STUB_TEST_FILE=test_calc.py E2E_STUB_EDIT_FILE=test_calc.py E2E_STUB_EDIT_FROM='== 7' E2E_STUB_EDIT_TO='== 6'
     case "$(outcome)" in VERIFIED) bad "defect pin: the rewritten pinned assertion alone is VERIFIED ($notes)"; dump ;; *) ok "defect pin: a fix whose only test evidence is the rewritten pinned assertion is not VERIFIED ($(outcome))" ;; esac
     has "defect pin: the receipt lists the rewritten assertion as a defect-pin value change" "$notes" "value change (defect pin): test_calc.py:"
@@ -6297,6 +6315,11 @@ want='none,none,none,none,add,total,url+add | true,false,true,false | none,true 
 # hand-made file list with no text reads look; no tier is below the tier the paths alone gave.
 r="$(cd "$ROOT/loki-ts" && env HOME="$T/risk-home" ROOT="$ROOT" bun "$ROOT/tests/min/fixtures/risk-planted.ts" 2>&1 | tail -1)"
 case "$r" in ok*) ok "risk reader: the planted changes are raised or marked look, the plain ones stay routine ($r)" ;; *) bad "risk reader gave: $r" ;; esac
+
+# ONE READING OF THE TASK (util/intent_card.ts readingOf): a point counts only with a quote the task holds; the choices and the stray-function hold read it and nothing else lifts them.
+out="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/reading.ts" "$ROOT" 2>&1)"
+while IFS= read -r line; do case "$line" in "PASS "*) ok "reading: ${line#PASS }" ;; "FAIL "*) bad "reading: ${line#FAIL }" ;; esac; done <<< "$out"
+grep -q '^PASS R11' <<< "$out" || { bad "the reading fixture did not finish"; tail -8 <<< "$out" | sed 's/^/    | /'; }
 
 # ROUNDS RECORD (engine10/rounds_record.ts): one definition of size and of a round's facts. A new file's lines are counted; a path an earlier round touched is in again;
 # an undone round has kept false and the size from after the undo; roundsLine for one round and for none measured; the what-next question holds the size line only when growthFact gives one.

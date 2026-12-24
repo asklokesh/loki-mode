@@ -32,25 +32,20 @@ export const namedExactOn = (env: NodeJS.ProcessEnv = process.env): boolean => !
 
 /** P12-46: "large" = names more than LARGE_NAMED_FILES distinct non-test files (namedDistinct: "fix index.ts" in a monorepo of nine index.ts is one), or several independent deliverables by structure (features/decompose.ts deliverables); never lean, and an issue ref goes to the MASS-2 split (commands/issues_run.ts startIssueEpic). A large unit never runs in parallel. */
 export type TaskSize = "small" | "normal" | "large"; export const LARGE_NAMED_FILES = 8;
-/** C-F1 run4 knobs: LOKI_E10_SMALL_MAX_CHARS (positive number, default 600); a missing runner no longer forces normal (default); LOKI_E10_SMALL_NO_RUNNER=0 restores that disqualifier. */
 const noted = new Set<string>(); // one stderr note per name=value; a setting that was not honored must be visible, the returned number never changes
 const noteOnce = (name: string, raw: string | undefined, why: string): void => { if (raw === undefined || !raw.trim() || noted.has(name + raw)) return; noted.add(name + raw); process.stderr.write(`loki: ${name}="${raw}" ${why}\n`); };
-export const smallMaxChars = (env = process.env): number => { const n = Number(env.LOKI_E10_SMALL_MAX_CHARS); if (n > 0) return n; noteOnce("LOKI_E10_SMALL_MAX_CHARS", env.LOKI_E10_SMALL_MAX_CHARS, "is not a positive number; using 600"); return 600; };
 /** CONTINUE-FIX: the heading of the block a fix run's task ends with (commands/issues_run.ts continueTaskBlock). A fix run is sized by its findings, not by
  *  the issue text above them (a two-finding fix of an issue that names 19 files sized "large" and paid for a full plan). */
 export const FIX_RUN_HEAD = "Fix the open reviewer findings";
 export const fixRunScope = (task: string): string => { const i = task.lastIndexOf(`\n## ${FIX_RUN_HEAD}\n`); return i < 0 ? task : task.slice(i + 1); };
-export function sizeTask(task: string, map: RepoMap | null, tests: TestMap | null): { size: TaskSize; reasons: string[] } {
+/** The size when no model read one: large by structure, else normal. The length of the text says nothing about the work. */
+export function sizeTask(task: string, map: RepoMap | null): { size: TaskSize; reasons: string[] } {
   task = fixRunScope(task);
-  const named = namedFiles(task, map).length, distinct = namedDistinct(task, map);
-  if (distinct > LARGE_NAMED_FILES) return { size: "large", reasons: [`task names ${distinct} distinct files > ${LARGE_NAMED_FILES}: decompose`] }; const st = deliverables(task); if (st.large) return { size: "large", reasons: [`${st.reason}: decompose`] };
-  const why = [
-    !task.trim() && "no task text", task.length > smallMaxChars() && `task ${task.length} chars > ${smallMaxChars()}`,
-    !map && "no repo map", (map?.files.length ?? 0) > 3000 && `repo ${map?.files.length} files > 3000`,
-    map?.truncated && "repo map truncated at the file cap", // buildRepoMap caps files at 2000, so the >3000 rule alone never fires
-    (!tests || (!tests.runners.length && process.env.LOKI_E10_SMALL_NO_RUNNER === "0")) && "no test runner detected", named > 2 && `task names ${named} files > 2`,
-  ].filter((w): w is string => typeof w === "string");
-  return why.length ? { size: "normal", reasons: why } : { size: "small", reasons: [`task ${task.length} chars, names ${named} files`] };
+  const distinct = namedDistinct(task, map);
+  if (distinct > LARGE_NAMED_FILES) return { size: "large", reasons: [`task names ${distinct} distinct files > ${LARGE_NAMED_FILES}: decompose`] };
+  const st = deliverables(task);
+  if (st.large) return { size: "large", reasons: [`${st.reason}: decompose`] };
+  return { size: "normal", reasons: [`no model read its size; it names ${namedFiles(task, map).length} files`] };
 }
 
 /** The understand call's size (stages/plan.ts understandFor; plan_or_skip is "plan" only for large), in <runDir>/judged-size.json with the task_sha256 it was read from, so
@@ -100,7 +95,7 @@ export function readJudgedSize(runDir: string | undefined): JudgedSize | null {
   try { return judgedSizeOf(JSON.parse(readFileSync(join(runDir, JUDGED_SIZE_FILE), "utf8"))); } catch { return null; }
 }
 /** sizeTask with the run's recorded judgment applied (effectiveSize): plan, wall and implement call this so the run has one size. */
-export const sizeFor = (runDir: string | undefined, task: string, map: RepoMap | null, tests: TestMap | null): { size: TaskSize; reasons: string[] } => effectiveSize(sizeTask(task, map, tests), readJudgedSize(runDir));
+export const sizeFor = (runDir: string | undefined, task: string, map: RepoMap | null): { size: TaskSize; reasons: string[] } => effectiveSize(sizeTask(task, map), readJudgedSize(runDir));
 
 /** #971: how a size compares with what the finished change turned out to be: the source files it changed, cut where the word rule cuts named files (2 and
  *  LARGE_NAMED_FILES). A run that sealed no file count says nothing. */
@@ -119,7 +114,7 @@ export function sizingAgreement(runDirs: readonly string[]): SizingAgreement {
     const task = intake?.["task"];
     if (!judged || typeof files !== "number" || files < 1 || typeof task !== "string") continue; // no counted file: only new files or tests changed, which the receipt does not count
     const map = loadRepoMap(join(dir, "repomap.json"));
-    const rule = sizeTask(task, map, { runners: ["unknown"], tests: [] } as unknown as TestMap).size; // a runner is assumed: its absence is about the repository, not the request
+    const rule = sizeTask(task, map).size;
     const outcome = sizeOfChange(files);
     out.rows.push({ run_id: basename(dir), model: judged.size, rule, files, outcome });
     out.runs++;

@@ -9329,6 +9329,9 @@ main() {
         completions)
             _loki_needs_bun completion "$@"
             ;;
+        practice)
+            _loki_needs_bun practice "$@"
+            ;;
         verify-pr)
             # Bun-only (loki-ts). bin/loki routes it to Bun when Bun is on PATH; this arm is the no-Bun path.
             echo "loki verify-pr needs the Bun runtime, and Bun was not found on PATH." >&2
