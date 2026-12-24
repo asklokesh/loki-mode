@@ -1,6 +1,7 @@
 // Integration of a goal (#967): what one landed order's checks are and in which folder each ran, who is at fault when an order that passed alone fails beside the
 // others, and the closing check of the whole goal on its final tree. New file: util/group_integrate.ts owns the merge itself (mergeOnePart, shared with the Hub
 // workers); this decides what is run after it. The merge, the reruns and what is green are code; whose fault a failure is is a model's judgment.
+import type { Workspace as WsConfig } from "../workspace/config.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { ProofRerun } from "../engine10/proof_rerun.ts";
@@ -63,6 +64,19 @@ export async function runCommand(tree: string, c: OrderCommand, run: RunCheck): 
 /** A red command as a person reads it. */
 export const redLine = (r: CommandRun): string => { const at = r.cwd === "." ? "" : ` in ${r.cwd}`; return r.silent ? `\`${r.cmd}\`${at} printed nothing for ${cmdSilenceS()}s and was stopped` : `\`${r.cmd}\`${at} exits ${r.exitCode}`; };
 
+// ---------- the workspace's own check ----------
+/** loki.yaml `integration.command`, run once over the final trees. `trees`: loki.yaml `repo` value to checkout, the home repository first (the command runs
+ *  there, and reaches each tree through LOKI_WS_DIR_<KEY>). Null when the workspace names no command. */
+export async function runWorkspaceCheck(ws: WsConfig, trees: Record<string, string>, run: RunCheck): Promise<CommandRun | null> {
+  const cmd = ws.integration?.command;
+  if (!cmd) return null;
+  const home = Object.values(trees)[0];
+  if (!home) return null;
+  const exports = Object.entries(trees).map(([repo, tree]) => `export LOKI_WS_DIR_${repo.replace(/[^A-Za-z0-9]/g, "_").toUpperCase()}='${tree.replace(/'/g, `'\\''`)}';`).join(" ");
+  const r = await runCommand(home, { cmd: `${exports} ${cmd}`, cwd: "." }, run);
+  return { ...r, cmd };
+}
+
 // ---------- whose fault a failed integration is ----------
 export type FaultCause = "order" | "other" | "together" | "environment";
 export interface Fault { cause: FaultCause; order: string | null; reason: string; by: "model" | "rule" }
@@ -99,7 +113,7 @@ const relPath = (repoDir: string, p: string): string => { const r = relative(rep
  *  has a passing check and no failing one there, and is then bound to that tree; any other line reopens. No session runs. The result is written beside the
  *  record (<record>.close-<n>.json) and is the closing part's receipt; it reads VERIFIED only when every goal line that is not dropped is green. */
 export async function closeOnFinal(repoDir: string, treeDir: string, p: R.Program, n: number, d: CloseDeps,
-  multi?: { treeOf: (x: R.ProgramPart) => string; nameOf: (x: R.ProgramPart) => string; trees: Record<string, string> }): Promise<R.RecordWave> {
+  multi?: { treeOf: (x: R.ProgramPart) => string; nameOf: (x: R.ProgramPart) => string; trees: Record<string, string> }, wsRun?: CommandRun | null): Promise<R.RecordWave> {
   // Fleet lane 10: with several repositories each line is re-proved on the final tree of the repository its proving part changed; a line that needs
   // several repositories (needs) only in a workspace that holds each of their final trees side by side, under its checkout folder name, with the proving
   // part's repository as the working folder. A repository the line needs that has no final tree here leaves it open: proven in one is not proven.
@@ -159,6 +173,7 @@ export async function closeOnFinal(repoDir: string, treeDir: string, p: R.Progra
     for (const l of p.rec.acceptance) if (l.state === "proven" && l.proven_by?.part === x.id) Object.assign(l, { state: "open", proven_by: null, proven_on: null, ...(multi ? { proven_across: null } : {}) });
     for (const row of rows) if (row["part"] === x.id) Object.assign(row, { green: false, why });
   }
+  if (wsRun) commands.push({ order: "workspace", cmd: wsRun.cmd, cwd: wsRun.cwd, exit: wsRun.silent && wsRun.exitCode === 0 ? 1 : wsRun.exitCode }); // it can only take the label down
   const all = rows.length > 0 && rows.every((r) => r["green"] === true) && commands.every((c) => c.exit === 0), facts = { children: [...parts.values()] }, verdict = label(all ? "VERIFIED" : "NOT_PROVEN", facts), id = `close-${n}`, file = p.path.replace(/\.json$/, `.${id}.json`);
   try { writeFileSync(file, JSON.stringify({ program: p.rec.spec_sha256.slice(0, 16), head, tree, at: new Date().toISOString(), verdict, proof: proofBlock(facts), lines: rows, commands, ...(multi ? { repos: Object.fromEntries(Object.entries(multi.trees).map(([k, v]) => [k, { head: sha(v, "HEAD"), tree: sha(v, "HEAD^{tree}") }])) } : {}) }, null, 2) + "\n"); } catch (e) { throw new rg.ProgramWriteError(`the closing check could not be written (${(e as Error).message})`); }
   const wave = rg.addProgramWave(p, [{ id, title: "Re-prove every goal line on the final tree", slice: "Loki re-ran each proving part's kept proof script on the final tree." }]);

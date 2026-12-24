@@ -4,11 +4,49 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { prLines, splitCost, splitCostText, type SliceResult } from "../commands/issues_epic.ts";
 import { exitCodeOf, labelCol, labelWords } from "../engine10/output.ts";
 import { readJudgments } from "../features/opus_consult.ts";
 import { label, notCounted, type ProofBlock, type Verified } from "../util/label_gate.ts";
 import { acceptDrop, addAcceptance, judgeDir, lineOf, nowIso, writeProgram, type AcceptanceLine, type GoalAsk, type OrderInput, type Program, type ProgramRecord } from "./record.ts";
+
+// ---------- the rows of a split or a goal, their cost and their PR lines ----------
+export interface SliceResult {
+  id: string;
+  title: string;
+  parent: string | null;
+  outcome: string;
+  pr: string | null;
+  cost: string;
+  branch?: string | null;
+  rc?: number; // the slice run's exit code
+  usd?: number | null; // the slice run's own unrounded cost; null when it reported none
+  reason?: string; // the slice run's own Reason line (a SPEC_CONFLICT's question), when it printed one
+  partial?: { usd: number; measured: number; total: number } | null; // usd is null but some sessions priced: the known dollars (splitCost adds them, the slice still counts unmeasured)
+  budget?: boolean; // the slice hit its budget (exit 3, or an Outcome: BUDGET_STOP line when LOKI_DURABLE_STATE maps every failure to 20)
+  proof?: ProofBlock | null; // the last rule's record in the slice run's receipt (util/label_gate.ts); a VERIFIED slice without one is not counted
+  runId?: string; // ONE-PR (issues_combine.ts): the slice run's id (its receipt is kept under <receipts dir>/receipts/<id>), its worktree and task text
+  worktree?: string;
+  task?: string;
+}
+/** The one cost sum of a split: slices that ran (a SKIPPED slice never did) plus the planning sessions, from unrounded figures. `parts` counts
+ *  every figure that should exist, `measured` those that do; a slice priced for some sessions only adds its known dollars to usd but stays unmeasured; usd is null when none does, never $0.00 for an unknown. */
+export function splitCost(rows: readonly SliceResult[], planUsd: readonly (number | null)[] = []): { usd: number | null; measured: number; parts: number; slices: number; planning: number } {
+  const ran = rows.filter((r) => r.cost !== "-"), figures = [...ran.map((r) => (typeof r.usd === "number" ? r.usd : null)), ...planUsd];
+  const known = figures.filter((u): u is number => u !== null);
+  const part = ran.filter((r) => typeof r.usd !== "number" && r.partial).reduce((a, r) => a + (r.partial?.usd ?? 0), 0), any = known.length > 0 || ran.some((r) => typeof r.usd !== "number" && r.partial);
+  return { usd: any ? known.reduce((a, u) => a + u, 0) + part : null, measured: known.length, parts: figures.length, slices: ran.length, planning: planUsd.length };
+}
+/** The cost text shared by the epic tree footer and the Cost line. */
+export function splitCostText(c: ReturnType<typeof splitCost>): string {
+  const what = `${c.slices} slice run${c.slices === 1 ? "" : "s"}${c.planning ? ` + ${c.planning} planning session${c.planning === 1 ? "" : "s"}` : ""}`;
+  return c.usd === null ? `not measured (${what})` : c.measured < c.parts ? `partial: $${c.usd.toFixed(2)} for ${c.measured} of ${c.parts} (${what})` : `$${c.usd.toFixed(2)} (${what})`;
+}
+/** D48: at most `room` PR lines (the default output stays within 8 lines); past it the last line counts the rest, which the epic tree above lists. The first line is always a URL, so `loki backlog` still reads it. */
+export function prLines(urls: readonly string[], room: number): string[] {
+  const r = Math.max(1, room);
+  if (urls.length <= r) return urls.map((u) => `${labelCol("PR")}${u}`);
+  return [...urls.slice(0, r - 1).map((u) => `${labelCol("PR")}${u}`), `${labelCol("PR")}(+${urls.length - r + 1} more, one per slice; listed in the epic tree above)`];
+}
 
 const oneLine = (s: string): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
 

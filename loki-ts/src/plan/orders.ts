@@ -4,12 +4,88 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { extractJson, graphOrder, NO_JSON_REASON, oneLine, readSlice, strList, type Slice } from "../commands/issues_epic.ts";
 import { isPhase, PHASES, type Phase } from "../knowledge/change_order.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { workspaceRootOk } from "../util/knowledge.ts";
 import { lokiYamlTexts } from "../util/yaml_key.ts";
 import type { OrderInput, ProductPlan, TechnicalPlan } from "./record.ts";
+
+// ---------- one slice of a split, or the shared fields of a work order (commands/issues_epic.ts splits one issue with these too) ----------
+export interface Slice {
+  id: string;
+  title: string;
+  acceptance: string[];
+  depends_on: string[];
+  files: string[];
+  /** Paths the model listed that were dropped (past the 50-path cap, or too long to be a path); the slice task says how many. */
+  files_dropped?: number;
+}
+export const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+export const oneLine = (s: string): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
+
+/** The JSON object in the reply: the whole text, else each fenced block from the last one back (a reply log can repeat the split, fl24), else first "{" to last "}". */
+export function extractJson(text: string): unknown {
+  const tries = [text.trim()];
+  const fences = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)];
+  for (const f of fences.reverse()) tries.push(f[1]!.trim());
+  const a = text.indexOf("{"), b = text.lastIndexOf("}");
+  if (a >= 0 && b > a) tries.push(text.slice(a, b + 1));
+  for (const t of tries) {
+    try {
+      return JSON.parse(t) as unknown;
+    } catch {
+      /* next candidate */
+    }
+  }
+  return undefined;
+}
+
+const PATH_MAX = 500;
+/** A list of strings, repaired instead of refused (FireLater#24: one 520-character criterion threw the whole split away). Each entry goes on one
+ *  line; empty, non-string and duplicate entries are dropped. With `merge` (criteria) nothing the model wrote is lost: no entry is shortened, and
+ *  entries past `max` are joined into the last one kept. Without it (paths, ids) an entry over PATH_MAX characters cannot be a path and is dropped,
+ *  as are entries past `max`. Null only for a non-list. */
+export const strList = (v: unknown, max: number, merge = false): string[] | null => {
+  if (!Array.isArray(v)) return null;
+  const items = [...new Set(v.filter((x): x is string => typeof x === "string").map(oneLine).filter((x) => x !== "" && (merge || x.length <= PATH_MAX)))];
+  if (merge && items.length > max) items.splice(max - 1, items.length, items.slice(max - 1).join("; "));
+  return items.slice(0, max);
+};
+
+export const NO_JSON_REASON = "no JSON object in the reply";
+/** One slice, or one work order's shared fields (plan/orders.ts): the checked object, or why it is refused. */
+export function readSlice(r: unknown, at: string, seen: Set<string>): Slice | string {
+  if (!r || typeof r !== "object" || Array.isArray(r)) return `${at} is not an object`;
+  const o = r as Record<string, unknown>;
+  if (typeof o.id !== "string" || !ID_RE.test(o.id)) return `${at}: id must match ${ID_RE.source}`;
+  if (seen.has(o.id)) return `duplicate slice id ${o.id}`;
+  seen.add(o.id);
+  if (typeof o.title !== "string" || !o.title.trim() || o.title.length > 200) return `${o.id}: title must be a non-empty string of at most 200 characters`;
+  const acceptance = strList(o.acceptance, 20, true);
+  if (!acceptance || acceptance.length === 0) return `${o.id}: acceptance must be a list holding at least one non-empty string`;
+  const deps = o.depends_on === undefined ? [] : strList(o.depends_on, Infinity); // every id is checked by the caller: an unknown one is refused, never dropped
+  if (!deps) return `${o.id}: depends_on must be a list of slice ids`;
+  const files = o.files === undefined ? [] : strList(o.files, 50);
+  if (!files) return `${o.id}: files must be a list of paths`;
+  const listed = Array.isArray(o.files) ? new Set(o.files.filter((x): x is string => typeof x === "string").map(oneLine).filter((x) => x !== "")).size : 0;
+  const dropped = listed - files.length;
+  return { id: o.id, title: oneLine(o.title), acceptance, depends_on: [...new Set(deps)], files, ...(dropped > 0 ? { files_dropped: dropped } : {}) };
+}
+/** The dependency order that keeps the model's own order wherever it is valid: each step takes the first item whose dependencies are done, so a stack runs
+ *  bottom to top before the next root. Whatever is left is on a cycle. Pure. */
+export function graphOrder<T extends { id: string; depends_on: readonly string[] }>(items: readonly T[]): { ok: true; order: T[] } | { ok: false; cycle: string[] } {
+  const order: T[] = [];
+  const done = new Set<string>();
+  let rest = [...items];
+  while (rest.length) {
+    const next = rest.find((s) => s.depends_on.every((d) => done.has(d)));
+    if (!next) return { ok: false, cycle: rest.map((s) => s.id) };
+    order.push(next);
+    done.add(next.id);
+    rest = rest.filter((s) => s !== next);
+  }
+  return { ok: true, order };
+}
 
 /** One work order as the planner writes it. `repo` absent: the goal's home repository, named ".". */
 export interface WorkOrder extends Slice {
@@ -211,7 +287,7 @@ const real = (p: string): string => { try { return realpathSync(p); } catch { re
  *  and what each comes after. Null: no workspace names this checkout, or two do (then --repo says which). Members with no checkout here are left out, and so is
  *  one whose folder is outside this repository's parent folder and ~/.loki/repos: loki.yaml is committed, so whoever wrote the repository would choose what else
  *  on this machine a goal reads and changes. The person names such a folder themselves, with --repo. */
-export interface Workspace { name: string; after: string[]; repos: WorkspaceRepo[]; missing: string[]; outside: string[] }
+export interface Workspace { name: string; /** The loki.yaml `repo` value of this checkout. */ home: string; after: string[]; repos: WorkspaceRepo[]; missing: string[]; outside: string[] }
 export function workspaceOf(repoDir: string, env: NodeJS.ProcessEnv = process.env): Workspace | null {
   const here = real(repoDir);
   const slug = /[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(readOriginUrl(repoDir) ?? "")?.[1]?.toLowerCase() ?? "";
@@ -235,7 +311,7 @@ export function workspaceOf(repoDir: string, env: NodeJS.ProcessEnv = process.en
       const others = entries.filter((e) => e !== home);
       const here0 = others.filter((e) => existsSync(join(e.dir, ".git")));
       const inside = here0.filter((e) => workspaceRootOk(repoDir, e.dir, env));
-      found.push({ name, after: home.after.map(nameOf), outside: here0.filter((e) => !inside.includes(e)).map((e) => `${e.repo} (${e.dir})`), repos: inside.map((e) => ({ name: nameOf(e.repo), dir: e.dir, after: e.after.map(nameOf) })), missing: others.filter((e) => !existsSync(join(e.dir, ".git"))).map((e) => e.repo) });
+      found.push({ name, home: home.repo, after: home.after.map(nameOf), outside: here0.filter((e) => !inside.includes(e)).map((e) => `${e.repo} (${e.dir})`), repos: inside.map((e) => ({ name: nameOf(e.repo), dir: e.dir, after: e.after.map(nameOf) })), missing: others.filter((e) => !existsSync(join(e.dir, ".git"))).map((e) => e.repo) });
     }
   }
   return found.length === 1 ? found[0]! : null;

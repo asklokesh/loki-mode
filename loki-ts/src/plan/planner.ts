@@ -1,15 +1,86 @@
 // What a goal means and how it is cut (#964, #965): the reading of its lines, how deep to plan, the product plan and the technical plan, and each round of work
-// orders. New file: it was the program planner of commands/issues_epic.ts, which stays with splitting one issue into stacked pull requests. Every judgment here is
+// orders. New file: it was the program planner of commands/issues_epic.ts, which stays with splitting one issue into stacked pull requests and uses the planning session below. Every judgment here is
 // a model's, checked by code (orders.ts parseRound); a planner that cannot answer now never turns the goal into one run.
-import { BLOCKED_KINDS, invalidSplitNote, oneLine, PLAN_RULES, planSession } from "../commands/issues_epic.ts";
+import { existsSync, readFileSync } from "node:fs";
 import type { GhIssue } from "../commands/issues_run.ts";
 import { understandAtStart } from "../engine10/stages/plan.ts";
-import type { SessionRunner } from "../engine10/types.ts";
+import { defaultBudgetsOn, noProgressRounds, type SessionRunner } from "../engine10/types.ts";
 import { judge, judgeOff } from "../features/opus_consult.ts";
-import type { WaitClock } from "../runner/retry_class.ts";
+import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait, type WaitClock } from "../runner/retry_class.ts";
 import { assumptionLines, issueAcceptance } from "../util/intent_card.ts";
-import { parseRound, type DroppedLine, type RoundContext, type RoundExtras, type WorkOrder } from "./orders.ts";
+import { oneLine, parseRound, type DroppedLine, type RoundContext, type RoundExtras, type WorkOrder } from "./orders.ts";
 import type { GoalReading, PlanDepth } from "./record.ts";
+
+// ---------- one planning session (commands/issues_epic.ts splits one issue through it too) ----------
+/** The re-ask sent once for any other refused split: the exact validation error, so the model corrects that one thing. */
+export const invalidSplitNote = (reason: string): string =>
+  `Your previous split was refused: ${oneLine(reason)}. Fix that and write the corrected JSON object to the file, in the same form.`;
+
+export const PLAN_RULES = [
+  "When a criterion changes behavior an existing test asserts (for example replacing ILIKE search with full-text search), search the repository's tests for it, put that test file in the slice's files, and say in the criterion that the test is updated to the new behavior. Never write \"existing tests still pass\" for behavior the slice replaces: the implementer treats an unnamed existing test as read-only and stops on the contradiction.",
+  "Never write a criterion that requires a whole test suite, lint or build to pass (for example \"npm run test passes\"): the repository may already have failures the slice did not cause. Write the slice's own checks (named test files, typecheck of its files) and \"no new failures\", because the harness excuses failures already present on the base commit.",
+  "Do not edit, create or delete any repository file. You may read the repository to judge scope.",
+];
+/** fl24 (FireLater#24 on v11.139.0): where one decompose session's reply came from. "file": the JSON file the brief names. "log": no file, so the
+ *  session's whole iteration log (the 4096-character summary tail had cut an 11 KB split in two, which read as "no JSON object in the reply").
+ *  "summary": only that tail. "none": no file and no text at all (a transport failure, or a denied write with nothing printed). */
+export type DecomposeSource = "file" | "log" | "summary" | "none";
+export interface DecomposeOutcome { source: DecomposeSource; exit: number | null; killed: boolean; bytes: number; usd: number | null; kind?: string | null }
+/** The reply text of one decompose session: the output file when it holds text, else the full iteration log, else the summary tail. */
+export function decomposeReply(outPath: string, logPath: string, summary: string | undefined): { text: string; source: DecomposeSource } {
+  const read = (p: string): string => { try { return existsSync(p) ? readFileSync(p, "utf8") : ""; } catch { return ""; } };
+  const file = read(outPath); if (file.trim()) return { text: file, source: "file" };
+  const log = read(logPath); if (log.trim()) return { text: log, source: "log" };
+  return summary?.trim() ? { text: summary, source: "summary" } : { text: "", source: "none" };
+}
+/** The raw outcome of the last decompose session, recorded beside its output file as <out>.outcome.json; splitWithReask reads it through `lastOutcome`. */
+let lastDecompose: DecomposeOutcome | null = null;
+export const lastOutcome = (): DecomposeOutcome | null => lastDecompose;
+export const clearOutcome = (): void => { lastDecompose = null; };
+
+/** A planning session that could not answer for a reason outside the plan: a usage limit, exhausted credit or a failed login. */
+export const BLOCKED_KINDS = new Set(["usage_limit", "quota_exhausted", "auth"]);
+export interface PlanAsk { repoDir: string; lokiDir: string; provider: string; issue: GhIssue; brief: (outPath: string) => string; signal: AbortSignal; untilMs: number; env: NodeJS.ProcessEnv; onCost?: ((usd: number | null) => void) | undefined; sessions?: SessionRunner | undefined; clock?: WaitClock | undefined; onWait?: ((line: string) => void) | undefined }
+/** One Opus planning session through the engine's own session runner and the engine's own quota wait (rerunOnQuota, the same call machine.ts
+ *  makes for every session): exhausted credit is waited out up to `untilMs`, and the session's failure class is kept, so a caller can tell
+ *  "the planner could not answer now" from "the planner answered badly". The session has no time limit unless budgets are on
+ *  (defaultBudgetsOn restores the old 600 s). */
+export async function planSession(a: PlanAsk): Promise<{ text: string; kind: string | null; limit: { line: string; resets: string | null } | null }> {
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { envOverride } = await import("../runner/router/policy.ts");
+  const dir = join(a.lokiDir, "issues-run", "decompose");
+  mkdirSync(dir, { recursive: true });
+  const stamp = Date.now(), outPath = join(dir, `issue-${a.issue.number}-${stamp}.json`), iterationId = `issues-decompose-${a.issue.number}-${stamp}`;
+  let usd: number | null = null;
+  const runner = a.sessions ?? (await import("../engine10/session.ts")).createSessionRunner({ provider: a.provider, lokiRoot: a.lokiDir, emit: (type, _stage, data) => { if (type === "cost" && typeof data.usd === "number") usd = (usd ?? 0) + data.usd; } });
+  const opts = {
+    stage: "plan" as const,
+    brief: a.brief(outPath),
+    tier: "planning" as const,
+    iterationId,
+    limitS: defaultBudgetsOn(a.env) ? 600 : Infinity,
+    signal: a.signal,
+    cwd: a.repoDir,
+    // fl24: the brief names this one file under .loki/; unnamed, the engine10 .loki/ run-state deny (v11.137.0) refused the Write and every split since fell back to the reply.
+    outputs: [outPath],
+    // Opus decides the split (claude only, never over the user's own model override), like the routed plan stage.
+    ...(a.provider === "claude" && envOverride(a.env) === null ? { model: "opus" } : {}),
+  };
+  // With no deadline a plan usage limit is waited out too, as an uncapped run does (engine10/machine.ts usageWait): the planner asks again after the reset.
+  const usage: UsageWait<Awaited<ReturnType<typeof runner.run>>> = {
+    limitOf: (x) => usageLimitOf(x), resetAtMs: (x, now) => usageResetAtMs(x, now), rerun: () => runner.run(opts), beatMs: 300_000, pastResetLimit: noProgressRounds(a.env),
+    onWait: (w) => a.onWait?.(`the provider's usage limit was reached (${w.line}); planning goes on by itself ${w.resetAtMs === null ? "once it answers again" : `after ${new Date(w.resetAtMs).toISOString()}`}`),
+  };
+  const r = await rerunOnQuota(() => runner.run(opts), sessionKind, a.clock ?? { now: () => Date.now() }, a.signal, a.untilMs, undefined, Number.isFinite(a.untilMs) ? undefined : usage);
+  a.onCost?.(usd);
+  const kind = r.exit === 0 ? null : sessionKind(r);
+  const got = decomposeReply(outPath, join(a.repoDir, ".loki", `iteration-${iterationId}.log`), r.summary); // session.ts writes the log under its cwd's .loki/
+  lastDecompose = { source: got.source, exit: r.exit, killed: r.killed === true, bytes: got.text.length, usd, kind };
+  try { writeFileSync(`${outPath}.outcome.json`, JSON.stringify(lastDecompose) + "\n"); } catch { /* evidence only */ }
+  return { text: got.text, kind, limit: kind === "usage_limit" ? usageLimitOf(r) : null };
+}
+
 
 // ---------- the goal's lines ----------
 export interface GoalRead { lines: string[]; reading: Omit<GoalReading, "at">; questions: { question: string; choices: string[]; default: string }[] }
