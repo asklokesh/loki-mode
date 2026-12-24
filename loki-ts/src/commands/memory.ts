@@ -11,7 +11,7 @@ import { agentSeated } from "../util/agent_identity.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { cleanQuoted, redactSecrets } from "../util/redact.ts";
 import { orgKnowledgeBlock } from "../knowledge/knowledge.ts";
-import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, restoreLesson, loadDropped, loadDroppedNotes, approvalOn, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel, lessonsPath } from "../util/pr_lessons.ts";
+import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, restoreLesson, loadDropped, loadDroppedNotes, approvalOn, retrieveLessons, approvedOnBase, markedOnBase, readGuideMerges, approveLesson, applyProposal, readForRuns, approvalLabel, lessonsPath } from "../util/pr_lessons.ts";
 import { exportRepoCard, mergedCard, renderCardText } from "../e10ext/repomemory.ts";
 import { LAYER_COMMANDS, LAYER_USAGE, runLayer } from "./knowledge.ts";
 import { compactKnowledge, KNOW_DIR, KNOW_INDEX, knowledgeShow, renderKnowledgeShow, setKnowledgeWrite } from "../e10ext/knowledge_facts.ts";
@@ -303,11 +303,11 @@ export function searchMemory(root: string, text: string, unread: string[] = []):
 }
 
 // verified_ratio is VERIFIED uses over uses with a settled verdict; null while none has settled.
-function lessonJson(l: Lesson, onBase: () => Set<string>): Record<string, unknown> {
+function lessonJson(l: Lesson, onBase: () => Set<string>, marked: () => Set<string>): Record<string, unknown> {
   const settled = l.uses.filter((u) => u.verdict !== null);
   const verified = settled.filter((u) => u.verdict === "VERIFIED").length;
   return { id: l.id, text: l.text, source: l.source, uses: l.uses.length, verified_ratio: settled.length ? verified / settled.length : null, ...(l.kind === "run" ? { kind: l.kind, category: l.category, seen: l.seen, subs: l.subs, files: l.files } : {}),
-    ...(l.approval ? { approval: { ...l.approval, read_by_runs: readForRuns(l, onBase), status: approvalLabel(l, onBase) } } : {}) }; // R3: where a learned lesson stands
+    ...(l.approval ? { approval: { ...l.approval, read_by_runs: readForRuns(l, onBase), status: approvalLabel(l, onBase, marked) } } : {}) }; // R3: where a learned lesson stands
 }
 /** R3: the lesson ids this checkout's HEAD guidance approves, read once and only when a proposed lesson asks (util/pr_lessons.ts approvedOnBase). */
 function headApprovals(): () => Set<string> {
@@ -406,12 +406,13 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
       }
       if (act !== undefined && !act.startsWith("-")) { process.stderr.write(`Error: unknown subcommand '${act}' for 'lessons'\n${LESSONS_USAGE}\n`); return 2; }
       if (unknownFlag("lessons", argv.slice(1), ["--json"], LESSONS_USAGE)) return 2;
-      const lessons = loadLessons(process.cwd()), onBase = headApprovals();
+      await readGuideMerges(process.cwd()).catch(() => 0);
+      const lessons = loadLessons(process.cwd()), onBase = headApprovals(), marked = (): Set<string> => markedOnBase(process.cwd());
       if (argv.slice(1).includes("--json")) {
-        process.stdout.write(`${JSON.stringify(lessons.map((l) => lessonJson(l, onBase)), null, 2)}\n`);
+        process.stdout.write(`${JSON.stringify(lessons.map((l) => lessonJson(l, onBase, marked)), null, 2)}\n`);
         return 0;
       }
-      process.stdout.write(formatLessonList(lessons, onBase));
+      process.stdout.write(formatLessonList(lessons, onBase, marked));
       return 0;
     }
     case "brief": {
@@ -497,7 +498,10 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
           const rows = await learnRecent(process.cwd(), repo, n);
           for (const r of rows) process.stdout.write(`${r.pr}: ${r.error ? `error: ${r.error}` : `${r.added} added, ${r.duplicates} already known, ${r.skipped} skipped${r.reason ? ` (${r.reason})` : ""}`}\n`);
           const t = rows.reduce((a, r) => a + r.added, 0), pr = rows.reduce((a, r) => a + (r.proposed ?? 0), 0);
-          process.stdout.write(`Learned from ${rows.length} merged PR(s): ${t} added${pr ? `, ${pr} proposed (${PROPOSED_NOTE})` : ""}\n`);
+          const k = rows.filter((r) => !r.error && !r.unread).length, rounds = rows.filter((r) => (r.rounds ?? 0) > 0).length;
+          await readGuideMerges(process.cwd()).catch(() => 0);
+          process.stdout.write(`Learned from ${k} reviewed PR(s), ${rounds} with a review round: ${t} added${pr ? `, ${pr} proposed (${PROPOSED_NOTE})` : ""}\n`);
+          if (rows.unread) process.stdout.write(`${rows.unread} merged without review, not read for lessons.\n`);
           process.stdout.write(droppedSay(rows.reduce((a, r) => a + (r.dropped_before ?? 0), 0)));
           return 0;
         } catch (e) {
@@ -509,6 +513,8 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
       try {
         const r = await learnFromPr(process.cwd(), argv[1]);
         if (r.reason) process.stdout.write(`${r.reason}\n`);
+        if (r.unread) return 0;
+        await readGuideMerges(process.cwd()).catch(() => 0);
         process.stdout.write(`Learned from ${argv[1]}: ${r.added} added, ${r.duplicates} already known, ${r.skipped - (r.dropped_before ?? 0)} skipped (empty)${r.proposed ? `; ${r.proposed} proposed (${PROPOSED_NOTE})` : ""}\n`);
         process.stdout.write(droppedSay(r.dropped_before ?? 0));
         return 0;
