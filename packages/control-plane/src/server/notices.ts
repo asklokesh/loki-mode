@@ -97,7 +97,8 @@ function repairSaid(db: Db, org: string, target: string): string {
   return "No repair was started.";
 }
 
-/** Tells the chosen channels, once per change, that it was taken back from production. Loki's own sentences only: the title of the change is outside text and is not sent.
+/** Tells the chosen channels, once per change, that it was taken back from production, whether Loki or a person took it back. The step sentence can hold what a
+ *  deploy part answered, so every line is cleaned of secrets and cut at 500 characters; the title of the change is outside text and is not sent.
  *  A stop does not hold it back: telling spends nothing and changes nothing live. */
 export async function tellDelivery(db: Db, org: string, step: TakenStep, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (step.state !== "taken_back") return;

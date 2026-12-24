@@ -1,10 +1,10 @@
 // A recurring job is one file, loki/jobs/<name>.json, tracked in the repository. This reads, checks, writes and moves them. People read "job"; the code calls
 // it a line.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteText } from "../util/atomic.ts";
-import { repoId } from "../util/repo_record.ts";
+import { createExclusive, repoId } from "../util/repo_record.ts";
 import { cronProblem } from "./schedule.ts";
 
 export const LINES_DIR = "loki/jobs";
@@ -122,6 +122,16 @@ export function writeLine(repoDir: string, line: LineSpec): string {
   mkdirSync(dir, { recursive: true });
   const path = join(dir, `${line.name}.json`);
   atomicWriteText(path, `${JSON.stringify(line, null, 2)}\n`);
+  return path;
+}
+
+/** Makes the job file only when no file has its name: the whole text appears at once or not at all. Null when the name is taken. */
+export function writeLineNew(repoDir: string, line: LineSpec): string | null {
+  const dir = join(repoDir, LINES_DIR);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${line.name}.json`);
+  if (!createExclusive(path, `${JSON.stringify(line, null, 2)}\n`)) return null;
+  chmodSync(path, 0o666 & ~process.umask()); // a file of the repository, read by whoever reads the others; createExclusive makes private ones
   return path;
 }
 

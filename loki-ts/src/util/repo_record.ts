@@ -75,11 +75,13 @@ const git = (repoDir: string, args: string[]): string | null => { try { return s
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 const realOr = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
 
-/** The remote that names the repository: origin, else the first other remote by name that is not "upstream". */
-function remoteUrl(repoDir: string): string | null {
-  const names = (git(repoDir, ["remote"]) ?? "").split("\n").map((s) => s.trim()).filter(Boolean);
+/** The remote that names the repository: origin, else the first other remote by name that is not "upstream". null: there is none. undefined: git did not answer. */
+function remoteUrl(repoDir: string): string | null | undefined {
+  const list = git(repoDir, ["remote"]);
+  if (list === null) return undefined;
+  const names = list.split("\n").map((s) => s.trim()).filter(Boolean);
   const pick = names.includes("origin") ? "origin" : names.filter((n) => n !== "upstream").sort()[0];
-  return pick ? git(repoDir, ["config", "--get", `remote.${pick}.url`]) || null : null;
+  return pick ? git(repoDir, ["config", "--get", `remote.${pick}.url`]) || undefined : null;
 }
 const pathHash = (repoDir: string): string => sha256(`${hostname()}:${realOr(repoDir)}`).slice(0, 24);
 
@@ -95,12 +97,72 @@ function noRepository(at: string): boolean {
   }
 }
 
+/** The git folders of a checkout, found without a git process (a worktree has its own HEAD and index and shares the rest). null when the files there
+ *  are not the whole truth: git pointed elsewhere by the environment, no readable .git here, or refs kept as reftable. */
+export function gitDirs(at: string): { own: string; common: string } | null {
+  if (["GIT_DIR", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG"].some((k) => process.env[k])) return null;
+  try {
+    let own = join(at, ".git");
+    if (statSync(own).isFile()) {
+      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(own, "utf8"));
+      if (!m) return null;
+      own = resolve(at, m[1]!.trim());
+    } else statSync(join(own, "HEAD"));
+    const link = join(own, "commondir"), common = existsSync(link) ? resolve(own, readFileSync(link, "utf8").trim()) : own;
+    return existsSync(join(common, "reftable")) ? null : { own, common };
+  } catch { return null; }
+}
+
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** A file's identity as it is now; "none" when it is not there. Throws on any other failure. */
+function fileStamp(p: string): string {
+  const st = statSync(p, { throwIfNoEntry: false });
+  return st ? `${st.ino}:${st.mtimeMs}:${st.size}` : "none";
+}
+/** What HEAD names, read from its files. sha null: an unborn branch. null: a shape not read here, so git is asked. */
+export function headFacts(d: { own: string; common: string }): { stamp: string; sha: string | null } | null {
+  try {
+    const head = readFileSync(join(d.own, "HEAD"), "utf8").trim();
+    if (SHA.test(head)) return { stamp: head, sha: head };
+    const ref = /^ref: (refs\/heads\/[^\0\s]+)$/.exec(head)?.[1];
+    if (!ref || ref.includes("..") || !resolve(d.common, ref).startsWith(resolve(d.common) + sep)) return null;
+    const loose = join(d.common, ref);
+    if (existsSync(loose)) {
+      const text = readFileSync(loose, "utf8").trim();
+      return SHA.test(text) ? { stamp: `${head}|${text}`, sha: text } : null;
+    }
+    const packed = join(d.common, "packed-refs"), stamp = fileStamp(packed);
+    const line = stamp === "none" ? undefined : readFileSync(packed, "utf8").split("\n").find((l) => l.endsWith(` ${ref}`) && l.indexOf(" ") === l.length - ref.length - 1);
+    if (line === undefined) return { stamp: `${head}|none`, sha: null };
+    const sha = line.slice(0, line.indexOf(" "));
+    return SHA.test(sha) ? { stamp: `${head}|packed:${stamp}`, sha } : null;
+  } catch { return null; }
+}
+
+/** The stamp a local/ id is kept under: the checkout's config, HEAD and its ref, and the user's own git config (a remote added there counts).
+ *  null when those files do not decide it: an include, a worktree config, a shallow clone, replace refs, or a shape headFacts does not read. */
+function localStamp(at: string, now: { file: string; stamp: string } | null): string | null {
+  const d = now ? gitDirs(at) : null, head = d ? headFacts(d) : null;
+  if (!now || !d || !head) return null;
+  try {
+    if (existsSync(join(d.common, "shallow")) || existsSync(join(d.common, "refs", "replace"))) return null;
+    const home = process.env["HOME"] || homedir(), own = process.env["GIT_CONFIG_GLOBAL"];
+    const users = own ? [own] : [join(home, ".gitconfig"), join(process.env["XDG_CONFIG_HOME"] || join(home, ".config"), "git", "config")];
+    for (const f of [now.file, ...users]) if (existsSync(f) && /\[\s*include|worktreeconfig/i.test(readFileSync(f, "utf8"))) return null;
+    return [now.stamp, head.stamp, ...users.map(fileStamp)].join("|");
+  } catch { return null; }
+}
+
 /** Remote first; else local/<smallest root commit> so every clone of one history unifies; else local/path-<hash of host and path> (no commit yet).
- *  An id that came from a remote is kept in memory for the checkout and answered with no git process until the git config file changes; then it is
- *  read again. A local/ id is read every time (a first commit changes it and no config file moves), and so is one whose config does not decide it. */
+ *  An id is kept in memory for the checkout and answered with no git process until a file that decides it changes: the git config file for an id that
+ *  came from a remote, and for a local/ root commit id also HEAD, its ref or packed-refs, and the user's git config. A local/path- id, and one that no
+ *  such file decides, is read every time. */
 export function repoId(repoDir: string): RepoId {
   const at = realOr(repoDir), now = configStamp(at), kept = keptIds.get(at);
-  if (now && kept?.stamp === now.stamp) return copyId(kept.id);
+  if (now && kept && !kept.id.local && kept.stamp === now.stamp) return copyId(kept.id);
+  const whole = localStamp(at, now); // taken before git is asked, so a change made meanwhile is seen on the next call
+  if (whole && kept?.id.local && kept.stamp === whole) return copyId(kept.id);
+  keptIds.delete(at);
   if (!now && noRepository(at)) return { key: `local/path-${pathHash(repoDir)}`, host: "local", segments: [`path-${pathHash(repoDir)}`], local: true };
   const url = remoteUrl(repoDir), p = url ? parseRemote(url) : null;
   if (p) {
@@ -109,7 +171,9 @@ export function repoId(repoDir: string): RepoId {
   }
   const roots = (git(repoDir, ["rev-list", "--max-parents=0", "HEAD"]) ?? "").split("\n").map((s) => s.trim()).filter((s) => LOCAL_SEG.test(s) && !s.startsWith("path-")).sort();
   const seg = roots[0] ?? `path-${pathHash(repoDir)}`;
-  return { key: `local/${seg}`, host: "local", segments: [seg], local: true };
+  const id: RepoId = { key: `local/${seg}`, host: "local", segments: [seg], local: true };
+  if (whole && url !== undefined && roots[0]) keptIds.set(at, { stamp: whole, id: copyId(id) });
+  return id;
 }
 
 function keyOk(key: string): boolean {
@@ -263,7 +327,8 @@ export function registeredCheckouts(env: NodeJS.ProcessEnv = process.env): strin
 
 export function registerCheckout(dir: string, repoDir: string, kind: "user" | "managed"): void {
   const path = realOr(repoDir), sid = shipSourceId(repoDir);
-  const body = { path, source_id: sid, kind, head: git(repoDir, ["rev-parse", "HEAD"]), last_seen: new Date().toISOString() };
+  const dirs = gitDirs(path), head = (dirs ? headFacts(dirs)?.sha : null) ?? git(repoDir, ["rev-parse", "HEAD"]);
+  const body = { path, source_id: sid, kind, head, last_seen: new Date().toISOString() };
   writeAtomic(join(ensureSub(dir, "checkouts"), `${sid}.json`), JSON.stringify(body) + "\n");
 }
 

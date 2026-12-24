@@ -9,7 +9,6 @@ import { audit } from "../audit.ts";
 import { readResult, type Lowered } from "../integrity.ts";
 import { stoppedFor } from "../stopper.ts";
 import { costedRuns, firingsOf, getLine, lineId, listLines, newestDue, runOfFiring, startsOf, turnOff, turnOn, undecided, usdOf, webhookSeen, type FiringRow, type LineRow } from "../../db/lines.ts";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { dropFresh, noteAlert, setFiring, type ProblemRow } from "../../db/problems.ts";
 import { fireNow, folderOf, gateOf, orgOfKey, outsideOrg, runsHere, specOf, startKeeper, type Keeper } from "../lines_keeper.ts";
@@ -17,7 +16,7 @@ import type { Need, NeedAction, NeedJob } from "./needs.ts";
 import { outcomeClass } from "./stats.ts";
 import type { RouteCtx } from "./index.ts";
 import { secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
-import { leaveEnded, LINES_DIR, mayOpenReady, oldRead, parseLine, readLine, slug, writeLine, type LineSpec } from "../../../../../loki-ts/src/lines/line_file.ts";
+import { leaveEnded, LINES_DIR, mayOpenReady, oldRead, parseLine, readLine, slug, writeLineNew, type LineSpec } from "../../../../../loki-ts/src/lines/line_file.ts";
 import { trigger, type Trigger } from "../../../../../loki-ts/src/lines/trigger.ts";
 import { periodMs, lastDue, whenOf } from "../../../../../loki-ts/src/lines/schedule.ts";
 import { unsteadyOf } from "../../../../../loki-ts/src/e10ext/repomemory.ts";
@@ -246,8 +245,7 @@ export function mount(ctx: RouteCtx): void {
     // the file's own reader judges it, so a job made here is one the keeper reads as written
     const read = parseLine(JSON.stringify(spec), `${name}.json`);
     if (!read.ok) return c.json({ ok: false, error: `The job is not valid: ${read.why}.`, code: "bad_job" }, 400);
-    if (existsSync(join(dir, LINES_DIR, `${name}.json`))) return c.json({ ok: false, error: `${LINES_DIR}/${name}.json is there already. Choose another name.`, code: "job_exists" }, 409);
-    writeLine(dir, read.line);
+    if (writeLineNew(dir, read.line) === null) return c.json({ ok: false, error: `${LINES_DIR}/${name}.json is there already. Choose another name.`, code: "job_exists" }, 409);
     await actorStore.exit(() => keeper.tick());
     const line = lineOf(lineId(repo, name));
     audit(ctx.db, { kind: "job.made", target: lineId(repo, name), result: "ok", org: orgOfKey(ctx, repo), detail: detail(`Job ${name} was made by ${by}. It is off until somebody turns it on.`) });
