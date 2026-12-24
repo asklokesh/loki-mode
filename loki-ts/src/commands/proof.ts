@@ -11,7 +11,7 @@
 
 import { readRecord } from "../util/atomic.ts";
 import { receiptUsd } from "../providers/provider_cost.ts";
-import { cpSync, existsSync, mkdirSync, readdirSync, statSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, statSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -28,7 +28,9 @@ import { currentLabel, type EventEnvelope } from "../engine10/types.ts";
 import { outcomeOf, runIdGuard } from "../features/receipt_dsse.ts";
 import { buildAuditBundle, buildPassport, buildReceiptBundle, commitsInRange, receiptsInRange } from "../util/receipt_bundle.ts";
 import { runSecureScan } from "../util/secure_scan.ts";
-import { buildProofFolder } from "../util/receipt_surface.ts";
+import { buildProofFolder, cardFacts } from "../util/receipt_surface.ts";
+import { CARD_SHOW_DEFAULT, cardOf, cardPlain, cardSvg, cardText, type CardCheck, type CardShow, type ReceiptCard } from "../util/receipt_card.ts";
+import { cardPdf } from "../util/receipt_card_pdf.ts";
 
 const HELP = `${BOLD}loki receipt${NC} (also loki proof) - the signed proof of a run
 
@@ -60,7 +62,10 @@ Subcommands:
                        on the branch; --out copies the folder to a new or empty one (a CI workflow
                        uploads it as an artifact)
   md <run-id>          Paste-able Markdown summary for a PR comment or Slack
-  badge <run-id>       Print a copy-paste markdown badge with the receipt's label
+  card <run-id> [--out <dir>] [--no-repo] [--no-ask] [--no-cost]
+                       Print the run's receipt card and write it as card.svg, card-tall.svg,
+                       card.pdf and card.md, to share where you like; each --no- option leaves a
+                       part out. Nothing is uploaded (default folder ./loki-card-<run-id>)
   bundle <run-id>      Write a portable receipt bundle for offline verification
                        [--out <dir>] (default ./loki-bundle-<run-id>)
   bundle --audit <from>..<to>
@@ -73,9 +78,6 @@ Subcommands:
                        [--attest] (either form) adds attestation.dsse.json and the AI-BOM it
                        references per run: one signed evidence bundle over the sealed log; with
                        --audit, verify.sh then requires one for every run it lists
-
-badge and md print a badge only when the signature verifies and the receipt
-verdict is VERIFIED or ALREADY_SATISFIED.
 
 Options for 'share':
   --yes                Skip the confirmation prompt
@@ -220,35 +222,6 @@ function confirm(question: string): Promise<boolean> {
   });
 }
 
-// renderProofBadge: the shareable badge of a receipt, copy-paste markdown.
-//
-// Pure and display only. It reads the headline runBadgeMd worked out from the receipt and its signature check, and says the label and nothing more. Green is
-// reached ONLY from "VERIFIED"; "ALREADY SATISFIED" is blue; any other value (another label, empty, unknown) gives no badge at all.
-//
-// The badge uses a shields.io static-badge image URL (no infra, no dependency).
-// Note: shields.io is an EXTERNAL image host; rendering the badge fetches from
-// img.shields.io. The badge image links to linkUrl (the shared gist/hosted URL)
-// when one is supplied, so a click shows the receipt; with no link the badge is
-// image-only.
-const BADGES: Readonly<Record<string, readonly [message: string, color: string]>> = { VERIFIED: ["VERIFIED", "brightgreen"], "ALREADY SATISFIED": ["ALREADY DONE", "blue"] };
-export function renderProofBadge(
-  headline: string | undefined | null,
-  linkUrl?: string,
-): string | null {
-  const h = (headline ?? "").trim();
-  if (!Object.hasOwn(BADGES, h)) return null;
-  const [message, color] = BADGES[h]!;
-  // shields.io static badge: /badge/<label>-<message>-<color>. The color segment
-  // comes from the table above only. URL-encode the label/message so spaces render
-  // (%20); encode literal dashes as `--` per the shields path grammar.
-  const enc = (s: string): string => encodeURIComponent(s.replace(/-/g, "--"));
-  const label = "Loki";
-  const badgeUrl = `https://img.shields.io/badge/${enc(label)}-${enc(message)}-${color}`;
-  const alt = `Loki: ${message}`;
-  const img = `![${alt}](${badgeUrl})`;
-  return linkUrl ? `[${img}](${linkUrl})` : img;
-}
-
 /**
  * `loki receipt md <run id>`: a short Markdown summary for a PR comment or Slack,
  * read from the receipt itself. The signature is checked first: a receipt that
@@ -281,17 +254,8 @@ async function mdProof(id: string | undefined): Promise<number> {
   if (notProven.length) out.push(`- Not proven: ${notProven.join("; ")}`);
   out.push(usd === null ? "- Cost: not recorded" : `- Cost: $${usd.toFixed(2)}`);
   out.push(`- Check it yourself: \`loki verify ${runId}\``);
-  const { md: badge } = await runBadgeMd(rp);
-  if (badge) out.push("", badge);
   process.stdout.write(`${out.join("\n")}\n`);
   return 0;
-}
-
-/** `loki receipt badge <run id>`: the shareable badge markdown only; nothing is published. */
-async function badgeProof(id: string | undefined): Promise<number> {
-  const rp = receiptOr(id, 2, 1);
-  if (typeof rp === "number") return rp;
-  return printRunBadge(rp);
 }
 
 // A run keeps its sealed receipt at .loki/runs/<id>/receipt.json.
@@ -302,34 +266,62 @@ function runReceiptPath(id: string): string | null {
   return existsSync(p) ? p : null;
 }
 
-// Badge text for a run receipt. Green needs BOTH the signature check (verifyReceipt) and the word the
-// label rule reads in the receipt today (outcomeOf, as the Hub and loki verify read it); nothing else earns a badge.
-async function runBadgeMd(receiptPath: string, linkUrl?: string): Promise<{ md: string | null; why: string }> {
-  const bound = runIdGuard(receiptPath, basename(dirname(receiptPath))); // same run-id binding as loki verify: a copied receipt earns no badge
-  if (bound) return { md: null, why: `TAMPERED (${bound})` };
-  const v = await verifyReceipt(receiptPath);
-  let verdict = "";
+/** The check of a receipt file as a card reads it, in the order loki verify has: the run id first, then the signature, then the word the label rule reads in it today. */
+async function cardCheck(rp: string): Promise<CardCheck> {
+  const check: CardCheck = { integrity: "UNCHECKED", outcome: "UNREADABLE", receipt_sha256: null, kid: null };
   try {
-    verdict = outcomeOf(JSON.parse(readFileSync(receiptPath, "utf8")) as Record<string, unknown>);
+    check.integrity = runIdGuard(rp, basename(dirname(rp))) ? "TAMPERED" : (await verifyReceipt(rp)).verdict;
+    const r = readRecord(rp);
+    if (r) {
+      check.outcome = outcomeOf(r);
+      check.receipt_sha256 = typeof r["receipt_sha256"] === "string" ? r["receipt_sha256"] : null;
+    }
   } catch {
-    /* unreadable receipt: verifyReceipt already reports it */
+    check.integrity = "UNCHECKED";
   }
-  const headline =
-    v.verdict === "VERIFIED" && verdict === "VERIFIED" ? "VERIFIED"
-    : v.verdict === "VERIFIED" && verdict === "ALREADY_SATISFIED" ? "ALREADY SATISFIED"
-    : "";
-  const md = headline ? renderProofBadge(headline, linkUrl) : null;
-  return { md, why: `signature check ${v.verdict}${v.reasons.length ? ` (${v.reasons.join("; ")})` : ""}, receipt reads ${verdict || "unknown"}` };
+  return check;
 }
 
-async function printRunBadge(receiptPath: string): Promise<number> {
-  const { md, why } = await runBadgeMd(receiptPath);
-  if (!md) {
-    process.stderr.write(`${RED}No badge:${NC} ${why}\n`);
+/** The card of a run. A receipt that is not whole gives its label only: none of its numbers is repeated. */
+async function runCard(rp: string, show: Partial<CardShow> = {}): Promise<{ card: ReceiptCard; check: CardCheck }> {
+  const check = await cardCheck(rp);
+  const whole = check.integrity === "VERIFIED" || check.integrity === "UNSIGNED";
+  return { card: cardOf(cardFacts(dirname(rp), basename(dirname(rp)), whole ? readRecord(rp) : null), check, show), check };
+}
+
+const CARD_USAGE = "Usage: loki receipt card <run-id> [--out <dir>] [--no-repo] [--no-ask] [--no-cost]\n";
+/** `loki receipt card <run-id>`: prints what is on the card, then writes it as files. Nothing is uploaded. */
+async function cardProof(argv: readonly string[]): Promise<number> {
+  const show: CardShow = { ...CARD_SHOW_DEFAULT };
+  const ids: string[] = [];
+  let out: string | null = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--help" || a === "-h") return (process.stdout.write(CARD_USAGE), 0);
+    if (a === "--no-repo") show.repo = false;
+    else if (a === "--no-ask") show.ask = false;
+    else if (a === "--no-cost") show.cost = false;
+    else if (a === "--out") {
+      out = argv[++i] ?? "";
+      if (!out || out.startsWith("-")) return (process.stderr.write(CARD_USAGE), 64);
+    } else if (a.startsWith("-")) return (process.stderr.write(CARD_USAGE), 64);
+    else ids.push(a);
+  }
+  if (ids.length !== 1) return (process.stderr.write(CARD_USAGE), 64);
+  const rp = receiptOr(ids[0], 64, 66);
+  if (typeof rp === "number") return rp;
+  const to = resolve(out ?? `loki-card-${ids[0]}`);
+  if (existsSync(to) && (!statSync(to).isDirectory() || readdirSync(to).length > 0)) {
+    process.stderr.write(`${RED}No card:${NC} ${to} already exists and is not an empty folder; refusing to mix files in\n`);
     return 1;
   }
-  process.stdout.write(`\n${BOLD}Shareable badge${NC} (copy-paste markdown):\n${md}\n`);
-  return 0;
+  const { card, check } = await runCard(rp, show);
+  process.stdout.write(`${cardPlain(card)}\n`);
+  const files: [name: string, body: string | Uint8Array][] = [["card.svg", cardSvg(card, "wide")], ["card-tall.svg", cardSvg(card, "tall")], ["card.pdf", cardPdf(card, check.receipt_sha256)], ["card.md", cardText(card)]];
+  mkdirSync(to, { recursive: true });
+  for (const [name, body] of files) writeFileSync(join(to, name), body);
+  process.stdout.write(`Written to ${to}: ${files.map(([name]) => name).join(", ")}. Nothing was uploaded.\nFor a PNG open this run's Record tab on the Hub and press Download image.\n`);
+  return check.integrity === "TAMPERED" ? 1 : 0;
 }
 
 // `loki receipt files <run-id> [--out <dir>]`: the proof folder of a sealed run (receipt_surface.ts buildProofFolder).
@@ -356,7 +348,7 @@ async function filesProof(argv: readonly string[]): Promise<number> {
     return 1;
   }
   const receipt = readRecord(rp); // null: the folder says there is no record
-  const folder = buildProofFolder(runDir, receipt, await buildPassport(runDir, process.env, { anyVerdict: true }));
+  const folder = buildProofFolder(runDir, receipt, await buildPassport(runDir, process.env, { anyVerdict: true }), undefined, receipt ? await cardCheck(rp) : null);
   if (folder.files.length === 0) {
     process.stderr.write(`${RED}No proof files:${NC} ${folder.left.join("; ") || "the run has no sealed record"}\n`);
     return 1;
@@ -502,8 +494,7 @@ async function shareRun(id: string, receiptPath: string, skipConfirm: boolean, v
     }
     const url = res.stdout.trim();
     process.stdout.write(`${GREEN}Shared: ${url}${NC}\n`);
-    const { md } = await runBadgeMd(receiptPath, url);
-    if (md) process.stdout.write(`\n${BOLD}Shareable badge${NC} (copy-paste markdown):\n${md}\n`);
+    process.stdout.write(`\n${BOLD}Text to post with it${NC}:\n${cardPlain((await runCard(receiptPath)).card)}`);
     return 0;
   } finally {
     try {
@@ -594,8 +585,11 @@ export async function runProof(argv: readonly string[]): Promise<number> {
       }
       return (await import("../engine10/keys_cmd.ts")).main(["export", ...rest]);
     }
+    case "card":
+      return cardProof(rest);
     case "badge":
-      return badgeProof(rest[0]);
+      process.stderr.write("loki receipt badge is removed: its picture came from an outside image host. Use: loki receipt card <run-id>\n");
+      return 64;
     case "bundle":
       return bundleProof(rest);
     case "md":

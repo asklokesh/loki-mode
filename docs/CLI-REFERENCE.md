@@ -15,7 +15,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki receipt show` | Show a receipt |
 | `loki receipt open` | Open a receipt |
 | `loki receipt share` | Share a receipt |
-| `loki receipt badge` | Print a badge with the receipt's label |
+| `loki receipt card` | Write the receipt as a card to share: SVG, PDF and text |
 | `loki receipt md` | Print a Markdown summary of a receipt |
 | `loki receipt files` | Write the proof as files: the readable page, the signed statement and the pictures |
 | `loki receipt bundle` | Write a self-verifying receipt bundle |
@@ -63,7 +63,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki control playbooks` | Saved ways of doing a piece of work: list, save from a run, write, run, remove, restore |
 | `loki control tools` | The company tools runs may call: list, add, allow or refuse, test, call, past calls, remove |
 | `loki control signals` | Signals from other systems and the proposals made from them |
-| `loki control book` | The book of a repository: make, show, edit a section, start or drop an edit |
+| `loki control book` | The book of a repository: make (the cost first, then --yes), show, save, edit a paragraph, start or drop an edit |
 | `loki control a2a` | Work other agents ask this Hub for: the card, the tasks, cancel one, and the services that may start work inside a limit |
 | `loki control env` | Saved set-up environments: save, list, open, forget; keep on or off sets the Environments switch |
 | `loki control train` | Work waiting behind other work that touches the same files |

@@ -69,6 +69,19 @@ await leg("stage table folds unknown stages into the one before", () => {
   eq(model.stageIndex("something_new", 3), 3, "unknown");
   eq(model.stageNow([{ stage: "intake" }, { stage: "plan" }, { stage: "mystery" }], null), 1, "furthest");
 });
+await leg("the receipt card: an answer that lacks a part is an error the page says, not a broken tab", async () => {
+  const lib = await import(join(ui, "lib/card.ts")), real = globalThis.fetch, show = { repo: true, ask: true, cost: true };
+  const whole = { card: { label: "VERIFIED", rows: [] }, svg: { wide: "<svg/>", tall: "<svg/>" }, text: "", plain: "", show };
+  const read = async (body: unknown): Promise<string> => {
+    globalThis.fetch = (async () => Response.json(body)) as never;
+    return lib.getCard("s", "e10-1", show).then(() => "read", () => "error");
+  };
+  try {
+    const got: string[] = [];
+    for (const body of [whole, { ...whole, svg: undefined }, { ...whole, card: { label: "VERIFIED" } }, {}, null]) got.push(await read(body));
+    eq(got, ["read", "error", "error", "error", "error"], "what the page gets");
+  } finally { globalThis.fetch = real; }
+});
 await leg("a cost nobody measured reads not measured, never $0", () => {
   eq(model.money({ cost_usd: null, partial_usd: null }), "not measured", "null");
   eq(model.money({ cost_usd: null, partial_usd: 1.5 }), "$1.50 so far, not all measured", "partial");
@@ -2836,6 +2849,23 @@ await leg("explained: the newest explanation is read, a remark carries the part 
   ok0(det.keepEvent(judge(1, {})), "judge is not kept by the page");
   const moved = reviewSinceView([{ type: "review.moved", data: { say: "Read whole.", untouched: ["a finding", 1] } }]);
   eq([moved?.read, moved?.untouched, reviewSinceView([])], ["Read whole.", ["a finding"], null], "review.moved alone is shown");
+});
+
+await leg("book reads, never writes by itself", async () => {
+  const page = readFileSync(join(ui, "components/Book.tsx"), "utf8");
+  const lib = readFileSync(join(ui, "lib/book.ts"), "utf8");
+  const css = readFileSync(join(ui, "styles/parts.css"), "utf8");
+  ok0(!/makeBook|Make again|dangerouslySetInnerHTML/.test(page), "Book.tsx holds the old make or raw markup");
+  eq(page.match(/writeBook\(repo[^)]*\)/g), ["writeBook(repo)", "writeBook(repo, true)"], "the calls that spend");
+  ok0(/const writeTheBook = [^\n]*writeBook\(repo\)/.test(page) && /const goOnWriting = [^\n]*writeBook\(repo, true\)/.test(page), "a write outside the two presses");
+  ok0(!/makeBook/.test(lib) && /export const planBook = [^\n]*"\/v1\/book\/make", \{ repo \}\);/.test(lib), "planBook may start a write");
+  const rules = css.slice(css.lastIndexOf("@media print{")).split("\n}")[0]!.split("\n").slice(1);
+  ok0(rules.length > 0 && rules.every((r) => r.split("{")[0]!.split(/,(?![^()]*\))/).every((s) => s.includes(".lk-book"))), "a print rule reaches another page");
+  const { bookHtml, chaptersOf } = await import(join(ui, "lib/book.ts"));
+  const old = { id: "wiki-architecture-1", title: "Architecture", text: "Old words.", sources: [], made_at: "" };
+  eq(chaptersOf({ repo: "o/r", chapters: [], sections: [old], edits: [], say: "", can: { make: false, edit: false, start: false } }).length, 1, "a book made before chapters");
+  const h = bookHtml({ repo: "o/r", sections: [{ id: "what-1", title: "What it is", text: "<script>x</script>", sources: [], made_at: "" }], edits: [], say: "", can: { make: false, edit: false, start: false } });
+  ok0(h.includes("&lt;script&gt;") && !h.includes("<script"), "the saved file holds a script");
 });
 
 console.log(out.join("\n"));

@@ -15,6 +15,11 @@ shown to work, and the terms Loki read before it named another company's agent.
 `loki start` uses `claude` unless you name another one. Loki never picks `codex`,
 `gemini` or `loki` by itself.
 
+When the agent says it is done, Loki runs the repository's checks for the task. A
+failed check goes back into the same session to be fixed, two rounds at most. This
+holds for every agent that can go on with a session. `LOKI_E10_STOP_CHECKS=0` turns
+it off.
+
 ## Loki's own loop
 
 For a model you reach through an API, with no agent program installed:
@@ -38,7 +43,8 @@ A server of your own that speaks the OpenAI-style chat API:
 - **Key.** It stays with a proxy outside the session, which adds it on the way to
   the model. The session holds a stand-in, and nothing else of yours.
 - **What it can do.** Run shell commands, read, write and edit files, and search.
-  It starts no child sessions.
+  It starts no child sessions. An edit whose text differs from the file only in
+  spaces, quotes or Unicode forms is made when it matches one place.
 - **Tool servers.** The MCP servers in `.mcp.json` of the default branch that are
   started as a command run inside the container. The work branch's own copy is not
   read. A server that needs a login of yours has none there.
@@ -106,7 +112,7 @@ result of every pinned version is a file in `providers/conformance/`.
 | Agent | Pinned version | Listed | What is missing |
 |---|---|---|---|
 | Codex | codex-acp 2.16.1, driving Codex 0.178.0 | limited | No case has been run on Codex itself yet. Also: tokens reported in part, no structured output. |
-| Loki's own loop | 1.0.0, part of Loki | not listed | No case has been run yet. No structured output. |
+| Loki's own loop | 1.1.0, part of Loki | not listed | No case has been run yet. No structured output. |
 | Gemini CLI | 0.74.1 | limited | No case has been run on Gemini CLI itself yet. Also: tokens reported in part, no structured output. |
 
 The client Loki drives Codex and Gemini CLI with passes the suite's cases on a stub agent. That

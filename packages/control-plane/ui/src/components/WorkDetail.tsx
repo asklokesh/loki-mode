@@ -28,6 +28,7 @@ import { ChangeView, LogView, StageLine, TraceTimeline, type ChangeFile, type Di
 import { Icon, type IconId } from "./Icon";
 import { Record, recordIds } from "./Record";
 import { AppProof } from "./AppProof";
+import { ReceiptCard } from "./ReceiptCard";
 import { Rounds } from "./Rounds";
 import { ChatThread } from "./ChatDoor";
 import { Explained, noRemarkWhy } from "./Explained";
@@ -843,7 +844,8 @@ function ReceiptSection({ r, d }: { r: RunRow; d: RunDetail | null }) {
         {p ? <FactList items={[["Passed", `${p.proved} passed, ${p.failed} failed`], ["Time", `${durText(p.seconds)}, round ${p.round}`], ["Fix rounds", typeof fix === "number" ? (fix === 0 ? "none needed" : `${fix} to make the checks pass`) : "not recorded"]]} />
           : <p className="lk-f2">No proof result was recorded for this run.</p>}
       </Section>
-      <Section title="Signed receipt">
+      {rc ? <Section title="Receipt card"><ReceiptCard source={r.source_id} run={r.run_id} /></Section> : null}
+      <Section title="For agents and auditors">
         {rc ? (
           <>
             <p>{signedV ? <>The receipt says <b>{signedV.replace(/_/g, " ")}</b>, and that is what is {rc.signed ? "signed" : "recorded"}. </> : null}

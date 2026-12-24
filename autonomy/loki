@@ -16815,7 +16815,8 @@ cmd_proof() {
             echo "  share <run-id>       Publish the receipt bundle as a GitHub Gist after a secret scan"
             echo "                       (--yes, --public, --private, --dry-run)"
             echo "  md <run-id>          Paste-able Markdown summary for a PR comment or Slack"
-            echo "  badge <run-id>       Print a copy-paste markdown badge with the receipt's label"
+            echo "  card <run-id>        Write the receipt as a card to share: card.svg, card-tall.svg, card.pdf and"
+            echo "                       card.md (--out <dir>, --no-repo, --no-ask, --no-cost)"
             echo "  bundle <run-id>      Write a portable receipt bundle for offline verification"
             echo "  files <run-id>       Write the proof as files: the readable page, the signed statement and"
             echo "                       the pictures (--out <dir> copies them to a new or empty folder)"
@@ -16886,7 +16887,7 @@ for r in rows:
 PYREL
             return $?
             ;;
-        list|show|md|verify|open|share|badge|bundle|files)
+        list|show|md|verify|open|share|card|badge|bundle|files)
             # A receipt is named by its run id (.loki/runs/<run id>/receipt.json); the Bun CLI
             # (loki-ts/src/commands/proof.ts) is the one implementation of these.
             local _rc_rc=0

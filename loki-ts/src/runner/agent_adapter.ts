@@ -1,6 +1,7 @@
 // The session mechanics every agent adapter shares: the event queue, the turn's end, resume, stop, and the file changes read from git.
 // New file: providers.ts and provider_opencode.ts each own one vendor's turn, and no existing file owns what is the same for all of them.
 import { spawnSync } from "node:child_process";
+import type { UsageEvent } from "../providers/provider_cost.ts";
 import { usageLimitOf } from "./retry_class.ts";
 import { MAX_TURNS_EXIT } from "./worker_proc.ts";
 import type { AdapterCapabilities, AdapterEndCause, AdapterEvent, AdapterSandbox, AdapterSession, AdapterTurn, AdapterTurnResult, AgentAdapter, ModelPolicy, ProviderName } from "./types.ts";
@@ -133,6 +134,15 @@ export function questionOf(output: string): string | null {
   return QUESTION_LINE.exec(last)?.[1]?.trim() ?? null;
 }
 
+/** The dollar limit a person set has nothing left for this session (engine10/session.ts childEnv writes what is left). Usage with no known price never counts, as in budget_cap.ts. */
+async function limitSpent(provider: ProviderName, used: readonly UsageEvent[]): Promise<boolean> {
+  const left = Number(process.env["LOKI_BUDGET_LIMIT"]);
+  if (!(left > 0) || used.length === 0) return false;
+  const { reportedUsd } = await import("../providers/provider_cost.ts");
+  const { resolveModel } = await import("../engine10/session.ts");
+  return (reportedUsd(resolveModel(provider), used) ?? 0) >= left;
+}
+
 export function createAdapter(def: AdapterDefinition): AgentAdapter {
   const known = (s: AdapterSession): Session => {
     if (!(s instanceof Session) || s.provider !== def.provider) throw new Error(`${def.name}: not a session of this adapter`);
@@ -141,17 +151,43 @@ export function createAdapter(def: AdapterDefinition): AgentAdapter {
   const runTurn = async (s: Session, prompt: string, resumeId: string | undefined, abort: AbortController): Promise<void> => {
     const before = treeState(s.workdir);
     let r: AdapterTurnResult, limitSaid = false;
+    const used: UsageEvent[] = [];
+    const asked = { n: 0 };
+    let did = 0; // what the agent has said, done or used in this turn
     const emit = (e: AdapterEvent): void => {
       if (e.type === "limit_hit") limitSaid = true;
+      else did++;
+      if (e.type === "usage") used.push(e);
       s.push(e);
     };
+    const one = async (text: string, id: string | undefined): Promise<AdapterTurnResult> => {
+      try {
+        return await def.turn({ ...s.policy, provider: def.provider, prompt: text, cwd: s.workdir, sandbox: s.sandbox, signal: abort.signal, emit, asked, ...(id ? { resumeId: id } : {}) });
+      } catch (e) {
+        return { exitCode: 1, output: `${def.name} could not run: ${e instanceof Error ? e.message : String(e)}\n` };
+      }
+    };
+    // Checks before done. claude has them as its Stop hook (providers.ts). Loaded lazily: stop_checks.ts pulls the project model and engine10.
+    let gate: ((signal?: AbortSignal) => Promise<string | null>) | null = null;
     try {
-      r = await def.turn({ ...s.policy, provider: def.provider, prompt, cwd: s.workdir, sandbox: s.sandbox, signal: abort.signal, emit, ...(resumeId ? { resumeId } : {}) });
-    } catch (e) {
-      r = { exitCode: 1, output: `${def.name} could not run: ${e instanceof Error ? e.message : String(e)}\n` };
+      if (def.provider !== "claude") gate = (await import("./stop_checks.ts")).stopGate();
+    } catch { /* no gate: the turn ends on its first reply */ }
+    r = await one(prompt, resumeId);
+    let last = r.output;
+    while (gate && r.exitCode === 0 && !abort.signal.aborted && def.capabilities().resume && r.sessionId) {
+      let reason: string | null = null;
+      try {
+        reason = (await limitSpent(def.provider, used)) ? null : await gate(abort.signal);
+      } catch { /* a gate that cannot run never holds a turn */ }
+      if (!reason || abort.signal.aborted) break;
+      const didBefore = did;
+      const next: AdapterTurnResult = await one(reason, r.sessionId);
+      if (next.exitCode !== 0 && did === didBefore && !abort.signal.aborted) break; // the session could not be gone on with: the finished turn stands, and Verify still judges it
+      last = next.output;
+      r = { ...next, output: `${r.output}\n${next.output}`, sessionId: next.sessionId ?? r.sessionId };
     }
     if (r.sessionId) s.id = r.sessionId;
-    const limit = r.exitCode !== 0 ? usageLimitOf({ exit: r.exitCode, stderrTail: `${r.stderr ?? ""}\n${r.output}` }) : null;
+    const limit = r.exitCode !== 0 ? usageLimitOf({ exit: r.exitCode, stderrTail: `${r.stderr ?? ""}\n${last}` }) : null;
     const waitS = r.rateLimitWaitSeconds;
     if (!limitSaid && (limit || waitS !== undefined)) emit({ type: "limit_hit", text: limit?.line ?? "the provider named a limit", ...(waitS !== undefined ? { reset_s: waitS } : {}) });
     const question = questionOf(r.output);

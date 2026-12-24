@@ -1,0 +1,111 @@
+// Guard rows of the receipt card (loki-ts/src/util/receipt_card.ts). New file: no fixture owns a card.
+// Hermetic: pure functions, no network, no model. Prints "PASS <row>" or "FAIL <row>: expected .. got ..".
+// Usage: bun receipt-card.ts <repo root>
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { PROOF } from "./proof.ts";
+
+const [ROOT] = process.argv.slice(2) as [string];
+const src = join(ROOT, "loki-ts/src");
+const card = await import(join(src, "util/receipt_card.ts"));
+const { outcomeOf } = await import(join(src, "features/receipt_dsse.ts"));
+const pdf = await import(join(src, "util/receipt_card_pdf.ts"));
+const surface = await import(join(src, "util/receipt_surface.ts"));
+
+let failed = false;
+function row(name: string, want: unknown, got: unknown): void {
+  const ok = JSON.stringify(want) === JSON.stringify(got);
+  if (!ok) failed = true;
+  console.log(ok ? `PASS ${name}` : `FAIL ${name}: expected ${JSON.stringify(want)} got ${JSON.stringify(got)}`);
+}
+
+const facts = { run_id: "e10-card", repo: "git@example.test:acme/widgets.git", ask: "Add a sum function", promises: { met: 4, total: 5 }, checks: { passed: 12, total: 12 }, files_changed: 7, seconds: 370, cost_usd: 1.24, cost_known: true, ended_at: "2026-12-23T10:00:00Z", shown_as: null, loki_version: "1.2.3" };
+const check = { integrity: "VERIFIED", outcome: "VERIFIED", receipt_sha256: "a".repeat(64), kid: null };
+const outputs = (c: unknown): string[] => [card.cardSvg(c, "wide"), card.cardSvg(c, "tall"), card.cardText(c), card.cardPlain(c)];
+
+// row 1
+const wrong: string[] = [], pdfWrong: string[] = [];
+for (const integrity of ["VERIFIED", "UNSIGNED", "TAMPERED", "UNCHECKED", ""]) {
+  for (const outcome of ["VERIFIED", "ALREADY_SATISFIED", "NOT_PROVEN", "FAILED", "UNREADABLE", ""]) {
+    const c = card.cardOf(facts, { ...check, integrity, outcome });
+    const signed = integrity === "VERIFIED" || integrity === "UNSIGNED";
+    const want = outcome === "VERIFIED" && signed;
+    const [wide, tallSvg, text, plain] = outputs(c) as [string, string, string, string];
+    const got = [wide.includes(">VERIFIED</text>"), tallSvg.includes(">VERIFIED</text>"), text.includes("Loki receipt: VERIFIED**"), plain.split("\n").includes("Loki receipt: VERIFIED"), c.label === "VERIFIED"];
+    const toneOk = c.tone === "ok" === (integrity === "VERIFIED" && (outcome === "VERIFIED" || outcome === "ALREADY_SATISFIED"));
+    if (got.some((g) => g !== want) || !toneOk) wrong.push(`${integrity}/${outcome}`);
+    if (Buffer.from(pdf.cardPdf(c)).toString("latin1").includes("(VERIFIED)") !== want) pdfWrong.push(`${integrity}/${outcome}`);
+  }
+}
+row("card: VERIFIED is the label only when the check and the outcome say so", [], wrong);
+row("card: the PDF writes the same label", [], pdfWrong);
+
+// a stored word that only looks like an outcome is never the label
+const lookalikes = ["VERIFIED_", "VERIFIED ", "VERIFIED_BY_ALL", "verified", "Verified", "VERIFIED\u200b", "PASSED <b>"].map((w) => card.cardOf(facts, { ...check, outcome: w })).map((c) => `${c.label}/${c.tone}`);
+row("card: a word that only looks like VERIFIED reads UNREADABLE", ["UNREADABLE/bad"], [...new Set(lookalikes)]);
+
+// what came after the seal can take the result back, and never raise it
+const later = (outcome: string, shown_as: string | null): string => { const c = card.cardOf({ ...facts, shown_as }, { ...check, outcome }); return `${c.label}/${c.tone}`; };
+row("card: a result taken back after the seal is the big word", ["NOT PROVEN/warn", "FAILED/bad", "UNREADABLE/warn", "VERIFIED/ok", "VERIFIED/ok", "NOT PROVEN/warn"],
+  [later("VERIFIED", "NOT_PROVEN"), later("VERIFIED", "FAILED"), later("VERIFIED", "VERIFIED_BY_ALL"), later("VERIFIED", null), later("VERIFIED", "VERIFIED"), later("NOT_PROVEN", "VERIFIED")]);
+
+// red before the change is counted by itself, and an older label that reads lower today is said
+const older = card.cardOf({ ...facts, checks: { passed: 76, total: 76, before: 23 }, signed_as: "VERIFIED" }, { ...check, outcome: "NOT_PROVEN" });
+row("card: checks that failed before the change stand by themselves, and the older label is explained", [["Checks passed", "76 of 76"], ["Already failing", "23"], "It was signed as verified. By the rules Loki has today it reads not proven."], [older.rows[1], older.rows[2], older.under]);
+
+// row 2
+const open = { id: "D-000000000001", text: "sum drops the last item", kind: "DEFECT", by: "reviewer", tree: "", place: null, expect: null, handed: false, closed: null };
+const outcome = outcomeOf({ schema: "loki.v10.receipt/1", run_id: "e10-card", verdict: "VERIFIED", proof: { ...PROOF, defects: [open] } });
+row("card: an open reviewer finding reads NOT PROVEN", ["NOT_PROVEN", "NOT PROVEN"], [outcome, card.cardOf(facts, { ...check, outcome }).label]);
+
+// row 3
+const hidden = outputs(card.cardOf(facts, check, { cost: false, repo: false, ask: false })).join("\n");
+row("card: a part switched off is in no output", [false, false, false, false], ["$", "Cost", "acme/widgets", "Add a sum function"].map((t) => hidden.includes(t)));
+
+// row 4
+const unmeasured = outputs(card.cardOf({ ...facts, cost_usd: 0, cost_known: false }, check));
+row("card: a cost that was not measured is never $0", [true, false], [unmeasured.every((o) => o.includes("not measured")), unmeasured.some((o) => o.includes("$0"))]);
+
+// row 5
+const token = `ghp_${"a1B2c3D4e5F6".repeat(3)}`;
+const leaky = outputs(card.cardOf({ ...facts, ask: `${homedir()}/secret/app.ts ${token}` }, check)).join("\n");
+row("card: a home folder path and a token are not on the card", [false, false], [leaky.includes(homedir()), leaky.includes(token)]);
+
+// row 6
+const linked = card.cardOf({ ...facts, ask: "see https://example.test/x <script> a & b" }, check);
+const bare = [card.cardSvg(linked, "wide"), card.cardSvg(linked, "tall")].join("\n").replaceAll(' xmlns="http://www.w3.org/2000/svg"', "");
+row("card: the SVG holds no outside reference (the one xmlns name set aside)", [], ["href", "http", "<image", "<script", "foreignObject"].filter((t) => bare.includes(t)));
+
+// row 7 (a person whose receipt file differs gets no card) is in control-tenancy.ts, row 8 (the removed badge command) in receipt-roundtrip.sh
+
+// the PDF: its table points at every object, and outside text cannot end a string
+const odd = Buffer.from(pdf.cardPdf(card.cardOf({ ...facts, ask: "a ) Tj ET (x \\ \u4e2d" }, check))).toString("latin1");
+const table = Number(/startxref\n(\d+)\n%%EOF\n$/.exec(odd)?.[1]);
+const offsets = [...odd.slice(table).matchAll(/^(\d{10}) 00000 n $/gm)].map((m) => Number(m[1]));
+row("card: the PDF's table points at each of its nine objects", [true, true, 9, true], [odd.startsWith("%PDF-1.4\n"), odd.startsWith("xref\n", table), offsets.length, offsets.every((o, i) => odd.startsWith(`${i + 1} 0 obj\n`, o))]);
+row("card: outside text is escaped in the PDF", [true, false], [odd.includes("(a \\) Tj ET \\(x \\\\ ?)"), odd.includes("(a ) Tj")]);
+
+const forged = Buffer.from(pdf.cardPdf(card.cardOf(facts, { ...check, integrity: "TAMPERED", receipt_sha256: "checked by nobody" }), "checked by nobody")).toString("latin1");
+row("card: a hash that is not a hash is not printed in the PDF", false, forged.includes("checked by nobody"));
+
+// the proof folder
+const T = mkdtempSync(join(tmpdir(), "loki-card-")), runDir = join(T, "e10-card");
+mkdirSync(runDir);
+try {
+  const held = { envelope: "{}", jwk: "{}", kid: "k1", head: "h".repeat(40) };
+  const receipt = { schema: "loki.v10.receipt/1", run_id: "e10-card", verdict: "VERIFIED", receipt_sha256: "a".repeat(64), cost: { usd: 1.24 }, proof: { ...PROOF, defects: [open] } };
+  const none = surface.buildProofFolder(runDir, receipt, { missing: "no key here" });
+  row("card: a receipt that was not checked gives no card, and the folder says so", [false, true], [none.files.includes("card.svg"), none.left.includes("no card: the receipt was not checked here")]);
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify(receipt));
+  const note = (surface.proofFilesNote(surface.buildProofFolder(runDir, receipt, held), "e10-card", {}) as string[]).join("\n");
+  row("card: the comment's card reads NOT PROVEN with a finding open, and holds no cost and no marker", [true, false, false, false], [note.includes("Loki receipt: NOT PROVEN"), note.includes("$"), note.includes("Cost"), note.includes("loki-card -->")]);
+  const copied = { ...receipt, run_id: "e10-other" };
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify(copied));
+  const other = readFileSync(join(surface.buildProofFolder(runDir, copied, held).dir, "card.svg"), "utf8");
+  row("card: a receipt copied from another run reads TAMPERED", [true, false], [other.includes(">TAMPERED</text>"), other.includes(">VERIFIED</text>")]);
+} finally {
+  rmSync(T, { recursive: true, force: true });
+}
+
+process.exit(failed ? 1 : 0);

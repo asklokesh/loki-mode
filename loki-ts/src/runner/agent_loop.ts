@@ -27,7 +27,7 @@ import { LOOP_PROVIDER, loopTarget, type AdapterEvent, type AdapterTurn, type Ad
 import { MAX_TURNS_EXIT } from "./worker_proc.ts";
 
 /** The loop's own version: agent_pins names it, and its conformance result is kept under it. Raise it when what the model is told, a tool or the loop changes. */
-export const LOOP_VERSION = "1.0.0";
+export const LOOP_VERSION = "1.1.0";
 
 // ---- which model, and what its session is given ----------------------------------------------------------------------------------
 /** What a session needs to reach its model, written by the run for the container it starts and never by a person. */
@@ -85,16 +85,16 @@ async function connect(m: SessionModel): Promise<LanguageModelV4> {
 /** Used when neither the catalog nor the server says how much the model can read at once. */
 const WINDOW_NOT_KNOWN = 128_000;
 /** The model's context window: the catalog's, else what the server's own model list says. */
-async function contextWindow(m: SessionModel): Promise<number> {
+async function contextWindow(m: SessionModel): Promise<number | null> {
   if (m.window) return m.window;
-  if (m.wire !== "chat") return WINDOW_NOT_KNOWN;
+  if (m.wire !== "chat") return null;
   try {
     const r = await fetch(`${m.url}/models`, { headers: m.key ? { authorization: `Bearer ${m.key}` } : {}, signal: AbortSignal.timeout(5000) });
     const listed = ((await r.json()) as { data?: Record<string, unknown>[] }).data?.find((x) => x["id"] === m.model);
     const said = listed?.["max_model_len"] ?? listed?.["context_length"] ?? listed?.["context_window"];
-    return typeof said === "number" && said > 0 ? said : WINDOW_NOT_KNOWN;
+    return typeof said === "number" && said > 0 ? said : null;
   } catch {
-    return WINDOW_NOT_KNOWN;
+    return null;
   }
 }
 
@@ -311,6 +311,45 @@ function writeFileTool(input: Input, cwd: string): string {
   writeFileSync(path, text(input, "content"));
   return `Wrote ${path}.`;
 }
+/** A text with what drifts between a model and a file made alike (Unicode NFKC, typographic quotes, runs of spaces and tabs, spaces before a line end, CRLF),
+ *  and for each character of it where its own characters start and end in `s`. */
+function alike(s: string): { text: string; start: number[]; end: number[] } {
+  const out: string[] = [];
+  const start: number[] = [];
+  const end: number[] = [];
+  for (const m of s.matchAll(/\r\n|[\s\S]\p{M}*/gu)) {
+    const from = m.index;
+    const to = from + m[0].length;
+    const same = m[0] === "\r\n" ? "\n" : m[0].normalize("NFKC").replace(/[\u2018-\u201B]/g, "'").replace(/[\u201C-\u201F]/g, '"');
+    for (const c of same.split("")) {
+      const space = c === " " || c === "\t";
+      if (space && out.at(-1) === " ") {
+        end[end.length - 1] = to;
+        continue;
+      }
+      if (c === "\n" && out.at(-1) === " ") {
+        out.pop();
+        start.pop();
+        end.pop();
+      }
+      out.push(space ? " " : c);
+      start.push(from);
+      end.push(to);
+    }
+  }
+  return { text: out.join(""), start, end };
+}
+/** Where in `body` the one text that is alike to `old` begins and ends; null for none, several, or a match that would split a character. */
+function onlyAlike(body: string, old: string): [number, number] | null {
+  const needle = alike(old).text;
+  if (needle === "") return null;
+  const hay = alike(body);
+  const i = hay.text.indexOf(needle);
+  if (i < 0 || hay.text.indexOf(needle, i + 1) >= 0) return null;
+  const j = i + needle.length - 1;
+  if (hay.start[i] === hay.start[i - 1] || hay.end[j] === hay.end[j + 1]) return null;
+  return [hay.start[i]!, hay.end[j]!];
+}
 function editFileTool(input: Input, cwd: string): string {
   const path = resolve(cwd, text(input, "filePath"));
   const body = readFileSync(path, "utf8");
@@ -322,7 +361,13 @@ function editFileTool(input: Input, cwd: string): string {
     to = to.replace(/\r?\n/g, "\r\n");
   }
   const found = body.split(from).length - 1;
-  if (found === 0) throw new Error("oldString is not in the file; read the file and copy the text exactly");
+  if (found === 0) {
+    // Not for a file that is not clean UTF-8: writing it back would change bytes outside the match.
+    const at = input["replaceAll"] !== true && readFileSync(path).equals(Buffer.from(body)) ? onlyAlike(body, from) : null;
+    if (!at) throw new Error("oldString is not in the file; read the file and copy the text exactly");
+    writeFileSync(path, `${body.slice(0, at[0])}${to}${body.slice(at[1])}`);
+    return `Changed ${path} in 1 place. oldString was not there exactly; it matched once after spaces, quotes and Unicode forms were made alike. The rest of the file is untouched.`;
+  }
   if (found > 1 && input["replaceAll"] !== true) throw new Error(`oldString is in the file ${found} times; give more of the text around it, or set replaceAll`);
   writeFileSync(path, body.split(from).join(to));
   return `Changed ${path} in ${found} place${found === 1 ? "" : "s"}.`;
@@ -353,7 +398,7 @@ const TOOLS: readonly Tool[] = [
   tool("write", "Write a whole file, new or in place of what is there.",
     { filePath: PATH_INPUT, content: { type: "string" } }, ["filePath", "content"],
     async (input, cwd) => writeFileTool(input, cwd)),
-  tool("edit", "Replace an exact text in a file with another. The text must be in the file once, unless replaceAll is true.",
+  tool("edit", "Replace a text in a file with another. The text must be in the file once, unless replaceAll is true. Copy it exactly; a difference only in spaces, quotes or Unicode forms is accepted when it matches one place.",
     { filePath: PATH_INPUT, oldString: { type: "string" }, newString: { type: "string" }, replaceAll: { type: "boolean" } }, ["filePath", "oldString", "newString"],
     async (input, cwd) => editFileTool(input, cwd)),
   tool("search", "Find the lines that match an extended regular expression in the repository's files, ignored ones left out.",
@@ -367,14 +412,15 @@ const ownTools = (): Tool[] => {
 
 /** The tool servers of the default branch's .mcp.json, started inside the session. The work branch's own copy is never read, as with its instruction files:
  *  a pull request must not choose what runs. Only servers that are started as a command; one that does not answer is left out, and the session says so. */
-async function toolServers(cwd: string): Promise<{ tools: Tool[]; missing: string[]; close(): Promise<void> }> {
+async function toolServers(cwd: string): Promise<{ tools: Tool[]; missing: string[]; answered: number; close(): Promise<void> }> {
   const tools: Tool[] = [];
+  let answered = 0;
   const missing: string[] = [];
   const closers: (() => Promise<void>)[] = [];
   const close = async (): Promise<void> => { await Promise.all(closers.map((c) => c().catch(() => { /* it is gone */ }))); };
   const ref = instructionRef(cwd);
   const file = ref ? filesAtRef(cwd, ref, [".mcp.json"])[0] : undefined;
-  if (!file) return { tools, missing, close };
+  if (!file) return { tools, missing, answered, close };
   let listed: Record<string, { command?: string; args?: string[]; env?: Record<string, string> }> = {};
   try {
     listed = (JSON.parse(file.text) as { mcpServers?: typeof listed }).mcpServers ?? {};
@@ -406,12 +452,13 @@ async function toolServers(cwd: string): Promise<{ tools: Tool[]; missing: strin
           },
         });
       }
+      answered++;
     } catch (e) {
       missing.push(`${name} did not start: ${redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     }
   }));
   tools.sort((a, b) => a.spec.name.localeCompare(b.spec.name)); // the same order every turn, so what the endpoint kept is read again
-  return { tools, missing, close };
+  return { tools, missing, answered, close };
 }
 
 // ---- the conversation ------------------------------------------------------------------------------------------------------------------
@@ -519,17 +566,29 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
     const [system, brief] = talk.messages;
     talk.replace([system!, brief!, { role: "assistant", content: [{ type: "text", text: notes || "No notes." }] }, fromUser(from === undefined ? GO_ON : `${GO_ON}\n\nThe message you are working on:\n${call.prompt}`)]);
   };
-  const servers = call.textOnly ? { tools: [], missing: [], close: async () => { /* none was started */ } } : await toolServers(call.cwd);
+  const servers = call.textOnly ? { tools: [], missing: [], answered: 0, close: async () => { /* none was started */ } } : await toolServers(call.cwd);
   try {
     const tools = call.textOnly ? [] : [...ownTools(), ...servers.tools];
     const specs = tools.map((t) => t.spec);
     for (const why of servers.missing) process.stderr.write(`tool server left out: ${why}\n`);
-    const window = await contextWindow(m);
+    const known = await contextWindow(m);
+    const window = known ?? WINDOW_NOT_KNOWN;
+    if (servers.tools.length > 0) {
+      const t = Math.round(JSON.stringify(servers.tools.map((x) => x.spec)).length / 4);
+      const share = known === null ? 0 : (t / known) * 100;
+      const of = known === null ? "; the model's window is not known" : `, ${share < 0.1 ? "under 0.1" : share.toFixed(1)}% of the model's window of ${known} tokens`;
+      process.stderr.write(`tool descriptions: ${servers.tools.length} tools from ${servers.answered} tool servers, about ${t} tokens${of}\n`);
+    }
     const most = Number(process.env["LOKI_E10_MAX_TURNS"]) || Infinity;
     let again = 0;
     let wasTooLong = false;
-    for (let step = 1; ; step++) {
-      if (step > most) return { exitCode: MAX_TURNS_EXIT, output: `${output}\nstopped at the limit of ${most} model calls you set`, sessionId: talk.id };
+    let lastFailed = "";
+    let sameFailed = 0;
+    const failed = (name: string, value: string): boolean => value.startsWith("Error: ") || value.startsWith("The tool failed.\n") || (name === "bash" && !value.startsWith("exit code 0\n"));
+    const asked = call.asked ?? { n: 0 };
+    for (;;) {
+      if (asked.n >= most) return { exitCode: MAX_TURNS_EXIT, output: `${output}\nstopped at the limit of ${most} model calls you set`, sessionId: talk.id };
+      asked.n++;
       let r: ModelReply;
       try {
         r = await ask(talk.messages, specs);
@@ -560,12 +619,17 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
         let value: string;
         try {
           if (!t) throw new Error(`there is no tool ${part.toolName}; there are ${tools.map((x) => x.spec.name).join(", ")}`);
-          if (badInput) throw new Error("the input is not valid JSON");
+          if (badInput) throw new Error(r.finish === "length" ? "your reply was cut at its length limit, so this call's input is not complete and nothing was run. Send it again in smaller parts; write a large file in several steps." : "the input is not valid JSON");
           value = await t.run(part.input as Input, call.cwd, call.signal);
         } catch (e) {
           value = `Error: ${e instanceof Error ? e.message : String(e)}`;
         }
         if (call.signal?.aborted) return { exitCode: 143, output, sessionId: talk.id };
+        // A note and nothing else: the third failure in a row of one call with one answer says so, once.
+        const key = failed(part.toolName, value) ? `${part.toolName}\n${JSON.stringify(part.input)}\n${value}` : "";
+        sameFailed = key === "" ? 0 : key === lastFailed ? sameFailed + 1 : 1;
+        lastFailed = key;
+        if (sameFailed === 3) value += "\nNote: this same call has now failed the same way 3 times. It will fail again; try another way.";
         results.push(resultOf(part, value));
         process.stdout.write("\n");
       }
