@@ -24,7 +24,7 @@ import { itemView, queueSettings } from "./queue.ts";
 import { headCovered, sealedHeadOf } from "../../../../../loki-ts/src/util/sealed_head.ts";
 import { runCollect, spawnStart, StartRequests, type StartRequest } from "../spawn.ts";
 import { runView } from "./decisions.ts";
-import { runFolderOf } from "../repos.ts";
+import { resolveRepo, runFolderOf } from "../repos.ts";
 import { syncWork } from "../work_index.ts";
 import { sameOrigin } from "./session_control.ts";
 import { canStart, originOk } from "./start.ts";
@@ -84,6 +84,39 @@ export function repositories(repoDir: string, want: string | null): { key: strin
     }
   }
   return [...out].map(([key, dir]) => ({ key, dir })).filter((r) => want === null || r.key === want || r.key.endsWith(`/${want}`)).sort((a, b) => a.key.localeCompare(b.key));
+}
+
+const NO_COPY = "This Hub has no copy of this repository, so there is no delivery to show.";
+type Found = { key: string; dir: string };
+/** The one way these routes find a repository's folder: a checkout this machine has a record of, else a folder the Hub knows, else the record's own mirror.git.
+ *  keep: which repositories the caller may reach. A folder found past the first step counts only when its key is the repository that was asked for. */
+function folderOf(ctx: RouteCtx, repo: string | null, keep: (key: string) => boolean = () => true): Found | "ambiguous" | null {
+  const named = repositories(ctx.repoDir, repo).filter((r) => keep(r.key)), exact = named.find((r) => r.key === repo);
+  if (!exact && named.length > 1) return "ambiguous";
+  const first = exact ?? named[0];
+  if (first || !repo) return first ?? null;
+  const slug = repo.replace(/^github\.com\//, "");
+  const asked = (dir: string): Found | null => {
+    try {
+      const key = keyOf(dir);
+      return !key.startsWith("local/") && key.toLowerCase().endsWith(`/${slug.toLowerCase()}`) && keep(key) ? { key, dir } : null;
+    } catch {
+      return null; // not a repository
+    }
+  };
+  for (const used of repoDirsOf(ctx.db, slug, ctx.repoDir)) {
+    const hit = asked(used);
+    if (hit) return hit;
+  }
+  const record = resolveRepo(ctx.db, slug)?.dir;
+  const mirror = record ? join(record, "mirror.git") : null;
+  return mirror && statSync(mirror, { throwIfNoEntry: false })?.isDirectory() ? asked(mirror) : null;
+}
+/** The folder for an owner/name. Where two hosts have that name, github.com's is meant, as everywhere else an owner/name is read. */
+function slugDir(ctx: RouteCtx, repo: string): string | null {
+  let found = folderOf(ctx, repo);
+  if (found === "ambiguous") found = folderOf(ctx, `github.com/${repo}`);
+  return found && found !== "ambiguous" ? found.dir : null;
 }
 
 /** What the ship records of this machine say was put where, for the counts of Montrics. A repository nothing was ever put anywhere from has no record; one
@@ -408,8 +441,8 @@ export function mergeDoor(ctx: RouteCtx): MergeDoor {
         return { ok: false, ...h };
       };
       if (!REPO_NAME.test(repo) || !held(repo, org)) return no(NOT_READY);
-      const dir = repoDirsOf(ctx.db, repo)[0];
-      if (!dir) return no({ code: "repo_not_local", say: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it." });
+      const dir = slugDir(ctx, repo);
+      if (!dir) return no({ code: "repo_not_local", say: NO_COPY });
       const may = await mayMerge(ctx, ask.change, repo, org, ask.head);
       if ("code" in may) return no(may);
       const number = numberOf(ctx, ask.change, repo, org);
@@ -449,8 +482,8 @@ function mountDelivery(ctx: RouteCtx): void {
       const repo = c.req.query("repo") ?? "";
       if (!REPO_NAME.test(repo)) return c.json({ error: "name the repository as owner/name", code: "repo_required" }, 400);
       if (!inOrg(repo)) return c.json({ error: "repository not found", code: "repo_not_found" }, 404);
-      const dir = repoDirsOf(ctx.db, repo)[0];
-      if (!dir) return c.json({ error: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", code: "repo_not_local" }, 409);
+      const dir = slugDir(ctx, repo);
+      if (!dir) return c.json({ error: NO_COPY, code: "repo_not_local" }, 409);
       try {
         return c.json((await of(dir, repo)) as object);
       } catch (e) {
@@ -463,7 +496,7 @@ function mountDelivery(ctx: RouteCtx): void {
 
   /** commands: the loki commands to run one after another for this body, or the sentence that says what is wrong with it.
    *  gate: a reason this body may not be acted on now; with a gate the act leaves an intent row before it and an ok or failed row after it. */
-  const post = (path: string, kind: string, need: Need3, commands: (b: Body, by: string, org: string | null) => string[][] | string, gate?: (b: Body, repo: string, org: string | null) => Promise<Held | null>, own?: (b: Body, repo: string, org: string | null, by: string) => Promise<Acted>): void => {
+  const post = (path: string, kind: string, need: Need3, commands: (b: Body, by: string, org: string | null) => string[][] | string, gate?: (b: Body, repo: string, org: string | null) => Promise<Held | null>, own?: (b: Body, repo: string, org: string | null, by: string, dir: string) => Promise<Acted>): void => {
     ctx.app.post(path, async (c) => {
       let b: Body = {};
       try {
@@ -484,8 +517,8 @@ function mountDelivery(ctx: RouteCtx): void {
       if (!may[need]) return no(403, "role_missing", need === "admin" ? ADMIN_SAY : "A person who may start work on this Hub can do this.");
       if (!repo) return no(400, "repo_required", "name the repository as owner/name");
       if (!inOrg(repo)) return no(404, "repo_not_found", "repository not found");
-      const org = tenantOf(ctx.db, repo), dir = repoDirsOf(ctx.db, repo)[0];
-      if (!dir) return no(409, "repo_not_local", "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", org);
+      const org = tenantOf(ctx.db, repo), dir = slugDir(ctx, repo);
+      if (!dir) return no(409, "repo_not_local", NO_COPY, org);
       const by = signsAs();
       if (by === null) return no(409, "name_unusable", "Your sign-in name cannot be written in the signed record, so nothing was done. Ask an administrator for a name of letters, digits, spaces and . _ @ + -", org);
       const list = commands(b, by, org);
@@ -495,7 +528,7 @@ function mountDelivery(ctx: RouteCtx): void {
         if (held) return no(409, held.code, held.say, org);
         row("intent", "", org);
       }
-      const done = own ? await own(b, repo, org, by) : await runActs(ctx, row, list, dir, repo, org, !!gate);
+      const done = own ? await own(b, repo, org, by, dir) : await runActs(ctx, row, list, dir, repo, org, !!gate);
       return done.ok ? c.json({ ok: true, say: done.say, ...done.more }) : c.json({ ok: false, say: done.say, error: done.say, code: done.code, ...done.more }, 409);
     });
   };
@@ -553,9 +586,9 @@ function mountDelivery(ctx: RouteCtx): void {
   });
   post("/v1/ship/delivery/wrong-call", "delivery.wrong_call", "act", (b, by) => (CHANGE.test(text(b, "change")) ? [signed("deliver", by, "wrong-call", text(b, "change"))] : "Name the change."));
   // the person's press for the repair of a taken back change: it needs no switch, and one change gets one repair, whoever starts it
-  post("/v1/ship/delivery/repair", "delivery.repair_asked", "act", (b) => (CHANGE.test(text(b, "change")) ? [] : "Name the change."), undefined, async (b, repo, org, by) => {
+  post("/v1/ship/delivery/repair", "delivery.repair_asked", "act", (b) => (CHANGE.test(text(b, "change")) ? [] : "Name the change."), undefined, async (b, repo, org, by, dir) => {
     if (!canStart(ctx.db.$client, !!ctx.queue)) return { ok: false, code: "no_queue", say: "The queue of this Hub is off, so work cannot start from here." };
-    const done = startRepair(ctx.db, { dir: repoDirsOf(ctx.db, repo)[0]!, org: org ?? tenantOf(ctx.db, null) ?? "", repo, change: text(b, "change"), by: { key: personKey(currentActor()), label: by }, env: process.env, queue: !!ctx.queue });
+    const done = startRepair(ctx.db, { dir, org: org ?? tenantOf(ctx.db, null) ?? "", repo, change: text(b, "change"), by: { key: personKey(currentActor()), label: by }, env: process.env, queue: !!ctx.queue });
     const { ok, say } = (await done.begun) ?? done;
     return { ok, say, code: ok ? undefined : "no_repair" };
   });
@@ -604,22 +637,23 @@ export function mount(ctx: RouteCtx): void {
         if (!NAME.test(by) || !NAME.test(via)) return refuse(400, { error: "Say who says yes (by) and where it was said (via)." }, "bad by or via", name);
         if (commit && !/^[0-9a-f]{7,40}$/i.test(commit)) return refuse(400, { error: "The commit is 7 to 40 hex characters." }, "bad commit", name);
       }
-      const caller = currentActor(), named = repositories(ctx.repoDir, repo);
+      const caller = currentActor();
+      let theirs = (_key: string): boolean => true;
       if (kind === "yes") {
         // Only the owner's own credential, which the entry from chat holds, may pass on another person's yes (as routes/decisions.ts does). Anyone else who
         // signed in says yes as themselves, for a repository of their own organisation; a service says it for nobody.
         if (caller && caller.kind !== "owner") {
           if (caller.kind !== "user" || !caller.userId) return refuse(403, { error: "A service cannot say yes for a person.", code: "agent_refused" }, "service credential", name);
           if (by !== caller.userId) return refuse(403, { error: `You are signed in as ${caller.userId}, so you can say yes only under that name.`, code: "not_you" }, "another person's name", name);
-          for (let i = named.length - 1; i >= 0; i--) if (tenantOf(ctx.db, named[i]!.key.split("/").slice(1).join("/")) !== caller.orgId) named.splice(i, 1);
+          theirs = (key) => tenantOf(ctx.db, key.split("/").slice(1).join("/")) === caller.orgId;
         }
       }
       // the whole name, or a shorter one that only one repository here has: a deploy is never decided for a repository somebody did not mean
-      const exact = named.find((r) => r.key === repo);
-      if (!exact && named.length > 1) return refuse(409, { error: `More than one repository on this machine is called ${repo}. Name it in full: ${named.map((r) => r.key).join(", ")}.`, code: "repo_ambiguous" }, "more than one repository", name);
-      const folder = (exact ?? named[0])?.dir;
-      if (!folder) return refuse(404, { error: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", code: "repo_not_local" }, "repo not local", name);
-      if (kind === "to" && stoppedFor(ctx.sqlite ?? ctx.db.$client, { org: orgOfKey(ctx, (exact ?? named[0])!.key) })) return refuse(409, { error: "Everything on this Hub is stopped, so no build is put anywhere until a person lifts the stop.", code: "stopped" }, "stopped", name);
+      const found = folderOf(ctx, repo, theirs);
+      if (found === "ambiguous") return refuse(409, { error: `More than one repository on this machine is called ${repo}. Name it in full: ${repositories(ctx.repoDir, repo).filter((r) => theirs(r.key)).map((r) => r.key).join(", ")}.`, code: "repo_ambiguous" }, "more than one repository", name);
+      if (!found) return refuse(404, { error: NO_COPY, code: "repo_not_local" }, "repo not local", name);
+      const folder = found.dir;
+      if (kind === "to" && stoppedFor(ctx.sqlite ?? ctx.db.$client, { org: orgOfKey(ctx, found.key) })) return refuse(409, { error: "Everything on this Hub is stopped, so no build is put anywhere until a person lifts the stop.", code: "stopped" }, "stopped", name);
       const actor = actorLabel(), who = kind === "yes" ? by : personOf(actor).startsWith("error:") ? userInfo().username : actor;
       const base = [ctx.startBin ?? "loki", "deploy"];
       let build = ""; // of the plan the yes was said to: a commit that lands meanwhile is another build
@@ -708,12 +742,12 @@ export function mount(ctx: RouteCtx): void {
   });
   ctx.act.get("/v1/ship/plan", async (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
-    const target = c.req.query("target") ?? "", environment = c.req.query("environment") ?? "", named = repositories(ctx.repoDir, asked(c));
+    const target = c.req.query("target") ?? "", environment = c.req.query("environment") ?? "";
     if (!TARGET.test(target) || !(ENVIRONMENTS as readonly string[]).includes(environment)) return c.json({ error: "Name the target and the environment." }, 400);
-    const exact = named.find((r) => r.key === asked(c));
-    if (!exact && named.length > 1) return c.json({ error: "More than one repository on this machine has that name. Name it in full.", code: "repo_ambiguous" }, 409);
-    const folder = (exact ?? named[0])?.dir;
-    if (!folder) return c.json({ error: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", code: "repo_not_local" }, 404);
+    const found = folderOf(ctx, asked(c));
+    if (found === "ambiguous") return c.json({ error: "More than one repository on this machine has that name. Name it in full.", code: "repo_ambiguous" }, 409);
+    if (!found) return c.json({ error: NO_COPY, code: "repo_not_local" }, 404);
+    const folder = found.dir;
     const got = await planOf(ctx.startBin ?? "loki", folder, target, environment);
     if ("error" in got) return c.json({ error: got.error }, 502);
     return c.json({ plans: viewOf(got.rows), digest: digest(got.rows), can_decide: ownerHere(ctx, c) } satisfies ShipPlanAnswer);
@@ -725,10 +759,9 @@ export function mount(ctx: RouteCtx): void {
   const callerOrg = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
   const folderFor = (c: Context, target: string, repo: string | null): { key: string; dir: string } | Response => {
     if (!TARGET.test(target)) return c.json({ error: "Name the target." }, 400);
-    const named = repositories(ctx.repoDir, repo), exact = repo ? named.find((r) => r.key === repo) : undefined;
-    if (!exact && named.length > 1) return c.json({ error: "More than one repository on this machine has that name. Name it in full.", code: "repo_ambiguous" }, 409);
-    const got = exact ?? named[0];
-    return got ?? c.json({ error: "This repository is not on this machine, so the Hub cannot reach it. Open the Hub on the machine that has it.", code: "repo_not_local" }, 404);
+    const got = folderOf(ctx, repo);
+    if (got === "ambiguous") return c.json({ error: "More than one repository on this machine has that name. Name it in full.", code: "repo_ambiguous" }, 409);
+    return got ?? c.json({ error: NO_COPY, code: "repo_not_local" }, 404);
   };
   const problemView = async (c: Context, where: { key: string; dir: string }, target: string, p: ProblemRow): Promise<ProblemView> => {
     const org = callerOrg(), now = new Date(), nowIso = now.toISOString();
