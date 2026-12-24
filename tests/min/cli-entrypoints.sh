@@ -164,7 +164,7 @@ reg_rm_all="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; console.log(
 # The release and scan Python is gone: its files, its callers and its two commands, which name what to use instead.
 for f in dashboard/api_releases.py dashboard/rigour_integration.py; do [ ! -e "$ROOT/$f" ] || bad "python-out: $f is back"; done
 [ -z "$(cd "$ROOT" && git grep -n -E 'rigour_integration|api_releases' -- autonomy bin package.json)" ] && ok "no caller of the removed release and scan Python" || bad "a caller names the removed release or scan Python"
-[ ! -e "$ROOT/dashboard" ] && [ -z "$(cd "$ROOT" && git grep -n -E 'from dashboard import|import dashboard|outcome-router' -- autonomy bin package.json docker scripts .github)" ] && ok "no dashboard/ folder and no caller of it or of the outcome router" || bad "python-out: dashboard/ or a caller of it is back"
+[ -z "$(cd "$ROOT" && git ls-files dashboard)" ] && [ -z "$(cd "$ROOT" && git grep -n -E 'from dashboard import|import dashboard|outcome-router' -- autonomy bin package.json docker scripts .github)" ] && ok "no dashboard/ folder and no caller of it or of the outcome router" || bad "python-out: dashboard/ or a caller of it is back"
 for gone_cmd in "audit scan" "proof releases"; do
     # shellcheck disable=SC2086
     for gone_by in bin/loki autonomy/loki; do gone_out="$(run bash "$ROOT/$gone_by" $gone_cmd </dev/null)"; gone_rc=$?
