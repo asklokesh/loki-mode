@@ -49,6 +49,7 @@ import { deliverState } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
 import { auditSteps, cliAnswer, repairHeld, startRepair } from "../follow.ts";
 import { personKey } from "../auth.ts";
+import { incidentLine } from "./signals.ts";
 import { getLine, lineId, runOfFiring, turnOff, turnOn, upsertLine } from "../../db/lines.ts";
 import { problemsOf, setClosing, type ProblemRow, type ProblemState } from "../../db/problems.ts";
 import { readResult } from "../integrity.ts";
@@ -533,7 +534,8 @@ function mountDelivery(ctx: RouteCtx): void {
         row("intent", "", org);
       }
       const done = own ? await own(b, repo, org, by, dir) : await runActs(ctx, row, list, dir, repo, org, !!gate);
-      return done.ok ? c.json({ ok: true, say: done.say, ...done.more }) : c.json({ ok: false, say: done.say, error: done.say, code: done.code, ...done.more }, 409);
+      const unwritten = done.ok && kind === "delivery.undo" ? await incidentLine(ctx, { org: org ?? "", repo, change: text(b, "change"), by, dir, origin: new URL(c.req.url).origin }) : null;
+      return done.ok ? c.json({ ok: true, say: unwritten ? `${done.say} ${unwritten}` : done.say, ...done.more }) : c.json({ ok: false, say: done.say, error: done.say, code: done.code, ...done.more }, 409);
     });
   };
   const text = (b: Body, k: string): string => (typeof b[k] === "string" ? (b[k] as string) : "");

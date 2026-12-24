@@ -13,7 +13,7 @@ export const SIGNALS_USAGE = `Usage: loki control signals <command>
   sources [--json]                  The senders, the address to paste into each, and whether a real delivery came
   source-add KIND NAME --secret ENV_NAME [--repo OWNER/NAME --label LABEL] [--rule "WORDS"]
                                     KIND otlp reads OpenTelemetry logs as JSON; KIND rule reads plain log lines and needs --rule, the words a line must hold. Both take the secret as a bearer token.
-                                    Add or change a sender (or paste its secret in the Hub: Settings, Connections, Signals); --repo and --label are for github
+                                    Add or change a sender (or paste its secret in the Hub: Settings, Connections, Signals); --repo is the repository its signals are about (an error becomes an incident only with one); --label is for github
   source-test ID                    The Hub posts its own sample (a stand-in pass, no real delivery)
   source-remove ID                  Its address refuses every post
 `;

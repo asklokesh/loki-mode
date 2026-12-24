@@ -1164,7 +1164,12 @@ export const signals = sqliteTable("signals", {
   proposalId: text("proposal_id").notNull(),
   standIn: integer("stand_in").notNull(),
   at: text("at").notNull(),
-}, (t) => [index("signals_proposal").on(t.proposalId)]);
+  kind: text("kind"),
+  key: text("key"),
+  release: text("release"),
+  state: text("state"),
+  measure: text("measure"),
+}, (t) => [index("signals_proposal").on(t.proposalId), index("signals_org_key").on(t.orgId, t.key)]);
 export const proposals = sqliteTable("proposals", {
   id: text("id").primaryKey(),
   orgId: text("org_id").notNull(),
@@ -1177,6 +1182,10 @@ export const proposals = sqliteTable("proposals", {
   itemId: text("item_id"),
   at: text("at").notNull(),
   updatedAt: text("updated_at").notNull(),
+  kind: text("kind"),
+  cause: text("cause"),
+  wellAt: text("well_at"),
+  wellSay: text("well_say"),
 }, (t) => [index("proposals_org_state").on(t.orgId, t.state)]);
 export const looks = sqliteTable("looks", {
   id: text("id").primaryKey(),
@@ -1273,6 +1282,8 @@ export const signalSources = sqliteTable("signal_sources", {
   by: text("by").notNull(),
   at: text("at").notNull(),
   removedAt: text("removed_at"),
+  rule: text("rule"),
+  lastAt: text("last_at"),
 }, (t) => [uniqueIndex("signal_sources_name").on(t.orgId, t.name)]);
 export const a2aCallers = sqliteTable("a2a_callers", {
   orgId: text("org_id").notNull(),

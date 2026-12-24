@@ -286,7 +286,7 @@ export function mount(ctx: RouteCtx): void {
           }
         }
         sqlite.query("insert into signals (id, org_id, source, customer, text, count, proposal_id, stand_in, at, kind, key, release, state, measure) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-          .run(id, org, source, s.customer ? short(s.customer, 120) : null, text, s.count, pid, standIn(source) ? 1 : 0, s.at, s.kind ?? null, key, s.release ? short(s.release, 80) : null, s.state ?? null, s.measure ? JSON.stringify({ ...s.measure, name: short(s.measure.name, 80) }) : null);
+          .run(id, org, source, s.customer ? short(s.customer, 120) : null, text, s.count, pid, standIn(source) ? 1 : 0, s.at, s.kind ?? null, key, s.release ? short(s.release, 80) : null, s.state ?? null, s.measure ? JSON.stringify({ ...s.measure, name: short(s.measure.name, 80), unit: s.measure.unit ? short(s.measure.unit, 40) : null }) : null);
         touched.add(pid);
         added++;
       }
@@ -342,7 +342,7 @@ export function mount(ctx: RouteCtx): void {
     const origin = new URL(c.req.url).origin, live = rows.filter((r) => !r.removed_at).length;
     return c.json({
       sources: rows.map((r) => ({
-        id: r.id, kind: r.kind, name: r.name, address: `${origin}/v1/signals/in/${r.kind}/${r.id}`, secret_ref: r.secret_ref, secret_from: keyKept((r.secret_ref ?? "").slice(4)) ? "kept here" : secretOf(r) !== null ? "from the environment" : "missing", repo: r.repo, label: r.label, rule: r.rule, last_test: r.last_test,
+        id: r.id, kind: r.kind, name: r.name, address: `${origin}/v1/signals/in/${r.kind}/${r.id}`, secret_ref: r.secret_ref, secret_from: keyKept((r.secret_ref ?? "").slice(4)) ? "kept here" : secretOf(r) !== null ? "from the environment" : "missing", repo: r.repo, label: r.label, rule: r.rule, last_at: r.last_at, last_test: r.last_test,
         mark: r.real_at ? `real, tested ${r.real_at.slice(0, 10)}` : "not connected yet", removed: r.removed_at !== null,
         check: SOURCES[r.kind]?.signed ? "signed by the sender" : "shared secret, the body is not signed",
       })),

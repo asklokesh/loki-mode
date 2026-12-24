@@ -279,6 +279,15 @@ await leg("a proposal starts only with the text the person was shown", async () 
   eq((await api(q, "POST", at, p, { act: "accept", repo: "acme/api", yes: true, seen: again.seen })).json.proposals[0].state, "accepted", "accepted");
   eq((await api(q, "GET", "/v1/proposals", p)).json.proposals[0].end, null, "work that has not ended says no end");
 });
+await leg("every open sender passes its own check, and a rule is words, never a pattern", async () => {
+  const S = await import(join(ROOT, "loki-ts/src/integrations/signal.ts"));
+  for (const k of ["plain", "otlp", "rule"]) eq((await S.conformance(S.SOURCES[k])).filter((c: { result: string }) => c.result !== "pass"), [], k);
+  const h = new Headers({ authorization: "Bearer s" });
+  eq(S.takePost(S.SOURCES.rule, h, "payment failed for order 7\nall fine", "s", "text/plain", ".* (a+)+$").error, "no line holds every word of the rule", "a pattern is only words");
+  eq(S.takePost(S.SOURCES.rule, h, "Payment FAILED for order 7\npayment failed for order 9", "s", "text/plain", "payment failed")[0].count, 2, "same line, digits folded");
+  const at = "2026-01-01T00:00:00.000Z";
+  eq(S.readSignals(JSON.stringify([{ id: "1", source: "d", text: "t", at, kind: "nonsense", state: "resolved", measure_name: "p95", measure_value: "x" }]), "application/json"), [{ id: "1", source: "d", customer: null, text: "t", count: 1, at, state: "resolved" }], "a bad value is dropped, the row stays");
+});
 // Plant: signals.ts decide starting a one-change incident through startBrief with via signal: (the second press then starts a second repair).
 await leg("signals of one cause are one incident with one start", async () => {
   const { newRecord, writeRecord } = await import(join(ROOT, "loki-ts/src/ship/deliver.ts")), { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));

@@ -741,6 +741,22 @@ await leg("PV previews (#915): the Hub lists the live previews of a run's build;
   t.close();
 });
 
+await leg("incident card: the server's choices, no path built in the page", async () => {
+  const ui = join(ROOT, "packages/control-plane/ui"), { renderToStaticMarkup } = await import(join(ui, "node_modules/react-dom/server.js")), { createElement } = await import(join(ui, "node_modules/react/index.js"));
+  const { IncidentCard } = await import(join(ui, "src/components/Proposals.tsx"));
+  const choice = (id: string, label: string, instead: string | null) => ({ id, label, does: "D", path: "/v1/x", body: {}, confirm: null, instead });
+  const incident = { kind: "error", first_at: "2026-12-23T00:00:00Z", story: "S<script>", cause: { build: null, live_at: null, target: null, named_by: null, changes: [{ change: "c", title: "T", pr_url: "", run_id: null, state: "live", live_at: null, undo_step: null }], evidence: [], say: "C" }, choices: [choice("take_back", "Take the change back", "I"), choice("repair", "Repair it", null)], well: { state: "not measured", say: "W" }, again: true };
+  const p = { id: "p-1", title: "t", why: "w", repo: "a/b", signals: 1, customers: 1, sources: [], state: "proposed", end: null, work: null, at: "2026-12-23T00:00:00Z", incident };
+  const html: string = renderToStaticMarkup(createElement(IncidentCard, { p, can: true, onChoice: () => {}, onReject: () => {} }));
+  for (const s of ["Most likely cause", "Came back", "Not measured", "W", "I", "S&lt;script&gt;"]) ok(html.includes(s), s);
+  const buttons = [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => m[1]!.replace(/<[^>]*>/g, ""));
+  eq(buttons.filter((b) => b === "Repair it").length, 1, "one Repair it button");
+  ok(!buttons.includes("Take the change back") && !buttons.includes("Accept") && !buttons.includes("Reject"), `buttons: ${buttons}`);
+  const src = readFileSync(join(ui, "src/components/Proposals.tsx"), "utf8");
+  ok(!src.includes("/v1/ship/") && !src.includes("/decide"), "paths come only from the choice or lib/signals.ts");
+  ok(src.includes(">Accept</Button>") && src.includes(">Reject</Button>"), "a plain proposal keeps Accept and Reject");
+});
+
 await leg("B3 work: grouping and the repo filter match Owner/Name and owner/name as one repository", async () => {
   const t = mkHub();
   await put(t, "s1", "w-case1", { repo: "Acme/API", issue: "Acme/API#21", title: "Case one" });
