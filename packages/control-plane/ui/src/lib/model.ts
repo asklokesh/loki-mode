@@ -311,6 +311,18 @@ export function notOpenedPlain(line: string | null | undefined): string {
   if (w.includes("gh ") || w.includes("auth")) return "Loki could not reach GitHub with this machine's login.";
   return "Loki could not open it.";
 }
+/** What to press when a run ended with a change and no pull request: one sentence, from the same receipt line notOpenedPlain reads. Empty: nothing can be pressed. */
+export function notOpenedDo(line: string | null | undefined, o: { canPublish: boolean; gone: boolean }): string {
+  const w = (line ?? "").toLowerCase();
+  if (o.gone) return "The branch is no longer on this computer, so start the work again from New work.";
+  if (w.includes("secret")) return o.canPublish ? "Take the secret out of the branch, then press Open the pull request." : "Take the secret out of the branch in a terminal on the machine that ran it.";
+  if (!o.canPublish) return "";
+  const pushed = w.includes("push refused or failed") || w.includes("push failed") || w.includes("rejected");
+  if (!pushed && (w.includes("gh ") || w.includes("auth"))) return "Sign in to GitHub on this machine with gh auth login, then press Open the pull request.";
+  return "Press Open the pull request.";
+}
+/** Whether a run's next step is the Hub's own sentence for a run it cannot start again (server work.ts goneNext). */
+export const isGoneNext = (next: string): boolean => next.startsWith("This Hub no longer knows the repository") || next.startsWith("This task ran in Loki's own copy");
 /** The single most useful next action for a finished run, in this order: open the pull request when none exists, have Loki fix the open reviewer
  *  findings, check the items, mark the pull request ready. Null when none applies. */
 export type NextAction = "publish" | "fix" | "check" | "ready" | null;

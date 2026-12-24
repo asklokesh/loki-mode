@@ -195,6 +195,18 @@ export function afterQueue(lines: ResultLines | null, q: QueueEnd | null): Resul
 export const afterMark = (lines: ResultLines | null, distrusted: boolean): ResultLines | null =>
   !lines || !distrusted || lines.who !== "you" || lines.command === SIGN_IN_COMMAND ? lines : { ...lines, next: DISTRUSTED_SAY.replace(/\.$/, ""), command: null };
 
+/** What can work when nobody can start the run again from this Hub (gone: cannotStartAgain), with no final full stop. Pure. */
+export const goneNext = (gone: string): string =>
+  gone.endsWith("from New work.") ? gone.slice(0, -1) : `${gone} Add the repository again under Repositories, or start the task from New work`;
+
+/** The run's own lines when nobody can start it again from this Hub: next says what can work instead, and no command stands. Pure. */
+export const afterGone = (lines: ResultLines | null, gone: string | null): ResultLines | null =>
+  !lines || !gone ? lines : { ...lines, next: goneNext(gone), command: null, can_rerun: false };
+
+/** waiting.why of a start_again that cannot start: the sentence that names what can work. Pure. */
+export const goneWaiting = (w: Waiting | null, gone: string | null): Waiting | null =>
+  w?.on === "start_again" && gone ? { on: "start_again", why: `${goneNext(gone)}.` } : w;
+
 /** The same rule once the queue's own ending is known. ended: what waitingOf said of a run that ended, null for one that has not. An item held for a person, or one nobody
  *  can tell about, waits on them unless its pull request is settled or the run itself asks something first; an item that is not now, or back in the queue, waits on nobody:
  *  Loki goes on with it, so it is neither lost nor to be started again. */
@@ -730,7 +742,14 @@ export function mount(ctx: RouteCtx): void {
     syncWork(db);
     // a part that holds a harm keeps its own card in Needs you, so it is counted beside its goal
     const harmParts = parts.size ? waitingRows(db, { view, repo: q.repo || undefined }).filter((x) => x.harm && parts.has(x.id)).length : 0;
-    return c.json({ checking, ...listWork(db, { heldDeploys: held, jobs, goals, harmParts, label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", view, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) }), ...(q.cursor ? {} : { facets: workFacets(db, view) }), caps: capsOf(c, null) });
+    const listed = listWork(db, { heldDeploys: held, jobs, goals, harmParts, label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", view, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) });
+    // only a row that says something about starting again is asked about; an issue starts from its number
+    const work = listed.work.map((w) => {
+      if (w.issue_ref || (w.waiting?.on !== "start_again" && !w.lines)) return w;
+      const gone = cannotStartAgain(ctx, w.latest);
+      return { ...w, lines: afterGone(w.lines, gone), waiting: goneWaiting(w.waiting, gone) };
+    });
+    return c.json({ checking, ...listed, work, ...(q.cursor ? {} : { facets: workFacets(db, view) }), caps: capsOf(c, null) });
   });
   // A person says "I have seen this" about a piece of work that waits on them. The server keeps who and when, so every browser agrees; the mark holds for the
   // attempt it was given on (the body names it, so a person never marks an attempt they have not seen), and a later attempt puts the work back in front of people. Only work that is waiting can be marked.
@@ -774,7 +793,8 @@ export function mount(ctx: RouteCtx): void {
     const w = pieceFor(db, id, asked.view);
     if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     const row = db.select().from(workIndex).where(eq(workIndex.id, w.id)).get(); // the page shows the state and the proof the lists show
-    return c.json({ work: row ? { ...w, ...indexed(row, sigOf(db, row.latestSource, row.latestRun), proofMissing(db, row)) } : w, checking: readPrs(c), caps: capsOf(c, w.latest) });
+    const gone = cannotStartAgain(ctx, w.latest), said = { ...w, lines: afterGone(w.lines, gone), waiting: goneWaiting(w.waiting, gone) };
+    return c.json({ work: row ? { ...said, ...indexed(row, sigOf(db, row.latestSource, row.latestRun), proofMissing(db, row)) } : said, checking: readPrs(c), caps: capsOf(c, w.latest) });
   });
   // The four lines of a finished run as the engine words them, whose turn it is, anything odd about it, and the buttons this viewer may press for it.
   app.get("/v1/runs/:source/:run/result", (c) => {
@@ -783,9 +803,10 @@ export function mount(ctx: RouteCtx): void {
     if (!runDetail(db, source, run)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const w = pieceFor(db, run, ownView());
     const mine = w && w.latest.run_id === run && w.latest.source_id === source ? w : null;
-    const lines = mine ? mine.lines : resultLines(db, source, run);
+    const gone = cannotStartAgain(ctx, { source_id: source, run_id: run });
+    const lines = afterGone(mine ? mine.lines : resultLines(db, source, run), gone);
     const odd = mine?.odd ?? null;
-    return c.json({ lines, odd, actions: actionsOf({ run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines: mine ? lines : null, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust(), distrusted: mine?.trust === "not_trusted", queue: mine?.queue ?? null, noQueue: noQueue(ctx), gone: cannotStartAgain(ctx, { source_id: source, run_id: run }) }) });
+    return c.json({ lines, odd, actions: actionsOf({ run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines: mine ? lines : null, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust(), distrusted: mine?.trust === "not_trusted", queue: mine?.queue ?? null, noQueue: noQueue(ctx), gone }) });
   });
   // DB reads plus, for a named changed file, a git diff in the run's discovered checkout. The diff is read only for the owner on a server where the
   // bearer token is the gate or the peer is loopback (probeAllowed, as the spawning reads); a scoped token gets the items with diff null.
