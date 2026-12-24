@@ -15,7 +15,7 @@
 //                                             whole: around the app itself, where nothing else is left to work.
 // UnreadableNote                              the Hub's own sentence when it holds records it cannot read; nothing when all read.
 // Bar {w?: "s"|"m"|"l"}       a grey bar where a fact is not read yet.
-// AsOf {at}                    "as of 2 minutes ago" beside a list shown from a kept copy; nothing when the list is live.
+// AsOf {at}                    "as of 20 minutes ago" beside a list shown from a kept copy; nothing when the list is live or the copy is under ten minutes old.
 // StillReading {what, on}      after 3 seconds of on: "Still reading the work list". A sentence, never a cut off.
 // Quiet {children, action?}    one muted sentence about the Hub's own state inside the part it concerns.
 // Pure helpers for tests and tables: ageText, exactText, durText, moneyText, countText.
@@ -41,8 +41,8 @@ export const proofWord = (label: string | null | undefined): ProofLabel | undefi
 const WORDS: ProofLabel[] = ["Verified", "Tested", "Not proven", "Failed", "Not checked yet", "Did not start"];
 /** The sentence after the word, when every promise is met and the word is still not a pass; "" otherwise. The server's export words it the same (work_index.ts). */
 export function metWords(label: ProofLabel | undefined, n: number, total: number, missing: string | null | undefined): string {
-  if (missing === undefined || (label !== "Not proven" && label !== "Failed") || total <= 0 || n < total) return "";
-  return `${total} of ${total} met, but ${missing ?? "the run does not say why. Open it to read the record"}.`;
+  if (!missing || (label !== "Not proven" && label !== "Failed") || total <= 0 || n < total) return "";
+  return `${total} of ${total} met, but ${missing}.`;
 }
 /** What stands beside a label word when the word alone would say too much or too little: why all lines met is still no pass, or a signature nobody checked here. "" when there is nothing to add. */
 export const proofSay = (p: WorkProof | null | undefined): string => (p ? metWords(proofWord(p.label), p.proven, p.total, p.missing) || (sigUnchecked(p) ? "signature not checked here" : "") : "");
@@ -139,8 +139,9 @@ export function Bar({ w = "m" }: { w?: "s" | "m" | "l" }) {
 export function AsOf({ at }: { at: number | null }) {
   if (at === null) return null;
   const m = Math.floor((Date.now() - at) / 60_000);
+  if (m < 10) return null; // the list is read again in a moment: its age is worth a line only when it is old
   const [n, unit] = m < 60 ? [m, "minute"] : m < 1440 ? [Math.floor(m / 60), "hour"] : [Math.floor(m / 1440), "day"];
-  return <span className="lk-asof">as of {n < 1 ? "just now" : `${n} ${unit}${n === 1 ? "" : "s"} ago`}</span>;
+  return <span className="lk-asof">as of {n} {unit}{n === 1 ? "" : "s"} ago</span>;
 }
 export function StillReading({ what, on }: { what: string; on: boolean }) {
   const [late, setLate] = useState(false);

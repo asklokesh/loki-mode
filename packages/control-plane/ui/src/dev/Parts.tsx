@@ -282,7 +282,7 @@ function All() {
       </S>
 
       <S id="late" title="Late facts" text="A grey bar for a fact not read yet, the age of a kept list, a slow read and a quiet line.">
-        <div className="box"><div className="lk-pad"><p><Bar w="s" /> <Bar /> <Bar w="l" /></p><p><AsOf at={Date.now() - 2 * MIN} /></p><StillReading what="the work list" on /><Quiet action={<a href="#x">Connect its folder</a>}>This cannot be read.</Quiet></div></div>
+        <div className="box"><div className="lk-pad"><p><Bar w="s" /> <Bar /> <Bar w="l" /></p><p><AsOf at={Date.now() - 20 * MIN} /></p><StillReading what="the work list" on /><Quiet action={<a href="#x">Connect its folder</a>}>This cannot be read.</Quiet></div></div>
       </S>
 
       <S id="frame" title="Frame parts" text="Top bar, page head and the phone bar. The side bar is in the frame view.">

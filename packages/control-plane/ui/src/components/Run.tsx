@@ -34,7 +34,7 @@ export function StageLine({ steps, onSelect, attempt }: { steps?: Step[]; onSele
           return (
             <button key={s.name} type="button" className={s.state === "idle" || s.state === "skipped" ? "lk-tap" : `lk-tap is-${s.state}`} aria-current={s.state === "now" ? "step" : undefined} onClick={() => onSelect?.(i)}>
               <span>{s.name}</span>
-              <span className="lk-took">{s.state === "broke" ? "Failed" : s.state === "now" && !s.seconds ? "Working" : ""}{s.state === "broke" && s.seconds ? ", " : ""}{s.seconds ? `${durText(s.seconds)}${s.state === "now" ? " so far" : ""}` : s.state === "skipped" ? "Skipped" : s.state === "idle" ? "Not reached" : ""}</span>
+              <span className="lk-took">{s.state === "broke" ? "Failed" : s.state === "now" && !s.seconds ? "Working" : ""}{s.state === "broke" && s.seconds ? ", " : ""}{s.seconds ? `${durText(s.seconds)}${s.state === "now" ? " so far" : ""}` : s.state === "skipped" ? "Skipped" : ""}</span>
             </button>
           );
         })}

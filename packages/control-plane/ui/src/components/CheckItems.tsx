@@ -17,15 +17,24 @@ function why(it: { kind: string; raw?: string; plain?: string }): string {
   if (k === "notrun") return "Nothing has proven what this check covers, so the work is not verified until it runs and passes.";
   if (kind.includes("weaken") || kind.includes("changed test")) return "Read the edit. If the test still checks what it used to, this is fine.";
   if (kind.includes("scope")) return "Read the edit and decide whether it belongs in this change.";
-  if (kind.includes("fail")) return "Read why it failed before sending the work back.";
-  return "Loki counts this as a reason the work is not verified.";
+  if (kind.includes("fail") && !kind.startsWith("no fail")) return "Read why it failed before sending the work back.";
+  return ""; // it is on the list because Loki counts it: the list says so once
+}
+const COUNTS = "Loki counts each of these as a reason the work is not verified.";
+/** The sentence that stands once above a list: the one every item of it would say, or, when only some have a sentence of their own, what the others are. */
+export function sharedStep(items: readonly CheckItem[]): string {
+  const said = items.map(nextStep);
+  if (items.length < 2) return "";
+  if (said.every((x) => x === said[0])) return said[0]!;
+  return said.some((x) => x === "") ? COUNTS : "";
 }
 
 /** The next step under an item: the model's advice when it gave one (items[].advice.next), else the fixed sentence by kind. */
 export const nextStep = (it: CheckItem): string => adviceOf(it)?.next ?? why(it);
 /** The line an item shows when the advice says another run cannot help it (its fix is not offered). */
-function NoRun({ it }: { it: CheckItem }) {
-  return noRunHelps(it) ? <p className="lk-text">{noRunLine(it)}</p> : null;
+function NoRun({ it, said }: { it: CheckItem; /** the list says above it that no run helps: only the reason stands here */ said: boolean }) {
+  const why = adviceOf(it)?.why ?? "", line = !noRunHelps(it) ? "" : said ? why && `${why.charAt(0).toUpperCase()}${why.slice(1).replace(/[.\s]+$/, "")}.` : noRunLine(it);
+  return line ? <p className="lk-text">{line}</p> : null;
 }
 
 /** Items that name the same file are one item: the server de-duplicates by file, and this keeps an older answer from showing a file twice. */
@@ -68,15 +77,15 @@ export function CopyCommand({ cmd, cwd = null, label = "Copy the command" }: { c
 
 /** What one item is, in plain words, by kind: a reviewer finding as readable text with its tag, a check that did not run with why and the command
  *  that runs it, anything else with its plain sentence and (full) its edit. */
-export function ItemReading({ it, full }: { it: CheckItem; full: boolean }) {
-  const k = holdKindOf(it).kind;
+export function ItemReading({ it, full, shared = "", noRun = false }: { it: CheckItem; full: boolean; /** the list says above it that another run cannot fix its items */ noRun?: boolean; /** already said above the list (sharedStep) */ shared?: string }) {
+  const k = holdKindOf(it).kind, step = nextStep(it) === shared ? "" : nextStep(it), line = (more: string) => (more || step ? <p className="lk-text">{[more, step].filter(Boolean).join(" ")}</p> : null);
   if (k === "finding") {
     const f = findingOf(it.raw ?? it.plain);
     return (
       <>
         <b>{f.tag ? <><Tag>{f.tag}</Tag> </> : null}{f.short}</b>
-        <p className="lk-text">{nextStep(it)}</p>
-        <NoRun it={it} />
+        {line("")}
+        <NoRun it={it} said={noRun} />
         {f.more || f.cut ? (
           <details><summary className="lk-tap">Read the whole finding</summary>
             <div className="lk-code lk-pad lk-mono">{f.text}</div>
@@ -91,8 +100,8 @@ export function ItemReading({ it, full }: { it: CheckItem; full: boolean }) {
     return (
       <>
         <b>A check did not run{it.file ? <>: <span className="lk-mono">{it.file}</span></> : null}</b>
-        <p className="lk-text">{w ? `${w} ` : ""}{nextStep(it)}</p>
-        <NoRun it={it} />
+        {line(w ?? "")}
+        <NoRun it={it} said={noRun} />
         {it.cmd ? <><CopyCommand cmd={it.cmd} cwd={it.cwd ?? null} />{it.cwd ? <p className="lk-f3 lk-sm">It runs from the <span className="lk-mono">{it.cwd}</span> folder: the check's name puts its file there.</p> : null}</> : <p className="lk-f3 lk-sm">The run did not record the command for this check.</p>}
       </>
     );
@@ -101,55 +110,36 @@ export function ItemReading({ it, full }: { it: CheckItem; full: boolean }) {
   return (
     <>
       <b>{it.file ? it.plain.replace(/[.\s]+$/, "") : it.plain}{it.file ? <>: <span className="lk-mono">{it.file}</span></> : null}</b>
-      <p className="lk-text">{reading ? `${reading} ` : ""}{nextStep(it)}</p>
-      <NoRun it={it} />
+      {line(reading ?? "")}
+      <NoRun it={it} said={noRun} />
       {full ? <Diff it={it} /> : null}
     </>
   );
 }
 
-/** Have Loki fix the open findings: one action for every open reviewer finding of the run, with whether the server would take it. */
-export interface FixAction { can: boolean; whyNot: string | null; busy: boolean; onFix: () => void; note: string }
+/** Have Loki fix the open findings: one action for every open reviewer finding of the run. The page makes one only when the server would take it. */
+export interface FixAction { busy: boolean; onFix: () => void; note: string }
 
-/** What holds the label, one numbered entry per item (the count the whole Hub shows), grouped by kind, each with its reading and its controls. full: the To check
- *  tab (edits, every finding whole, the decision buttons). Otherwise the short form for the Overview's lead card. */
-/** decideOff: the decisions route refuses this run (it takes decisions only on TESTED), so each item's decision buttons are drawn off with
- *  this reason. A run that takes decisions draws DecisionsView instead, whose buttons post. */
-export function HoldList({ items, full, fix = null, decideOff = null, primaryFix = false }: { items: readonly CheckItem[]; full: boolean; fix?: FixAction | null; decideOff?: string | null; primaryFix?: boolean }) {
+/** What holds the label, one entry per item (the count the whole Hub shows), grouped by kind, each with its reading. full: every edit and every finding whole.
+ *  A run that takes decisions draws DecisionsView instead, whose buttons post; one that does not shows no decision button. */
+export function HoldList({ items, full }: { items: readonly CheckItem[]; full: boolean }) {
   const groups: HoldKindGroup<CheckItem>[] = groupHolding(dedupeByFile(items));
-  let n = 0; // every item has its own number (the count the Hub shows); items of one kind stay together under the kind's title
+  const all = sharedStep(items), noRun = items.length > 1 && items.every(noRunHelps);
   return (
     <>
-      {full && decideOff ? <p className="lk-f3 lk-sm">{decideOff}</p> : null}
-      {groups.map((g) => (
+      {all ? <p className="lk-f2">{all}</p> : null}
+      {noRun ? <p className="lk-f2">Another run cannot fix these {items.length}. They need your decision.</p> : null}
+      {groups.map((g) => { const shared = all && all !== COUNTS ? all : sharedStep(g.items); return (
         <div key={g.key}>
           {g.items.length > 1 ? <h2 className="lk-h2">{g.title}</h2> : null}
+          {shared && shared !== all && shared !== COUNTS ? <p className="lk-f2">{shared}</p> : null}
           {g.items.map((it, i) => (
             <div className="lk-sect" key={`${it.id ?? it.raw ?? it.plain}-${i}`}>
-              <span className="lk-mono">{++n}</span>
-              <div>
-                <ItemReading it={it} full={full} />
-                {full && decideOff ? (
-                  <div className="lk-line">
-                    <Button disabled reason={decideOff}>{g.kind === "finding" ? "It is fair as it is" : "It is fair"}</Button>
-                    <Button disabled reason={decideOff}>Not fair</Button>
-                  </div>
-                ) : null}
-              </div>
+              <div><ItemReading it={it} full={full} shared={shared} noRun={noRun} /></div>
             </div>
           ))}
-          {g.kind === "finding" && fix && g.items.some((it) => !noRunHelps(it)) ? (
-            <div>
-              <div className="lk-line">
-                <Button kind={primaryFix ? "main" : "quiet"} busy={fix.busy} disabled={!fix.can} reason={fix.whyNot ?? undefined} onClick={fix.onFix}>
-                  {g.items.filter((it) => !noRunHelps(it)).length === 1 ? "Have Loki fix this" : `Have Loki fix these ${g.items.filter((it) => !noRunHelps(it)).length} findings`}
-                </Button>
-              </div>
-              <p className="lk-f3 lk-sm">{fix.can ? fix.note : fix.whyNot}</p>
-            </div>
-          ) : null}
         </div>
-      ))}
+      ); })}
     </>
   );
 }
@@ -157,8 +147,8 @@ export function HoldList({ items, full, fix = null, decideOff = null, primaryFix
 /** What holds the label in three groups (lib/model.ts itemGroups): "Loki can fix" (work, and checks that did not run) with the one fix button and
  *  its note worded from the pull request state; "Needs your decision" (decisions and review questions: the question and the decision buttons, never
  *  a fix button); "Notes" (disclosures: collapsed, the count only). start: the fix click's state on this screen (starting, running or the refusal). */
-export function ItemSections({ items, full, fix = null, decideOff = null, primaryFix = false, start = null }: {
-  items: readonly CheckItem[]; full: boolean; fix?: FixAction | null; decideOff?: string | null; primaryFix?: boolean; start?: { phase: StartPhase; text: string } | null;
+export function ItemSections({ items, full, fix = null, primaryFix = false, start = null }: {
+  items: readonly CheckItem[]; full: boolean; fix?: FixAction | null; primaryFix?: boolean; start?: { phase: StartPhase; text: string } | null;
 }) {
   const g = advisedGroups(dedupeByFile(items)); // an item another run cannot help is under "Needs your decision", with its reason
   return (
@@ -173,7 +163,7 @@ export function ItemSections({ items, full, fix = null, decideOff = null, primar
       {g.decide.length > 0 ? (
         <div className="lk-sect">
           <h2 className="lk-h2">Needs your decision <span className="lk-f3">{g.decide.length}</span></h2>
-          <HoldList items={g.decide} full={full} decideOff={decideOff} />
+          <HoldList items={g.decide} full={full} />
         </div>
       ) : null}
       {g.notes.length > 0 ? (
@@ -189,7 +179,7 @@ function FixButton({ n, fix, primaryFix, start }: { n: number; fix: FixAction | 
   return (
     <div>
       <div className="lk-line">
-        <Button kind={primaryFix ? "main" : "quiet"} busy={fix.busy} disabled={!fix.can} reason={fix.whyNot ?? undefined} onClick={fix.onFix}>
+        <Button kind={primaryFix ? "main" : "quiet"} busy={fix.busy} onClick={fix.onFix}>
           {n === 1 ? "Have Loki fix this" : `Have Loki fix these ${n}`}
         </Button>
       </div>
@@ -247,14 +237,13 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
     return { it, ci };
   });
   const g = advisedGroups(rows.map((r) => ({ ...r.ci, row: r })));
-  let n = 0;
+  const shared = sharedStep(rows.map((r) => r.ci));
   const one = ({ row: { it, ci } }: { row: { it: DecisionItem; ci: CheckItem } }) => {
     const line = decisionLine(it, dec.decisions);
     return (
       <div className="lk-sect" key={it.id}>
-        <span className="lk-mono">{++n}</span>
         <div>
-          <ItemReading it={ci} full />
+          <ItemReading it={ci} full shared={shared} />
           <p className={line.decided ? "lk-text" : "lk-f2 lk-text"}>{line.text}</p>
           {dec.decidable ? (
             <div className="lk-line">
@@ -272,6 +261,7 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
   const openNotes = g.notes.filter((x) => x.row.it.decision === null).length, undecided = dec.items.filter((i) => i.decision === null).length;
   return (
     <div data-testid="decisions">
+      {shared ? <p className="lk-f2">{shared}</p> : null}
       {dec.decidable && onAll && undecided > 1 ? <div className="lk-line"><Button disabled={busy} onClick={onAll}>{`Mark all ${undecided} fair`}</Button></div> : null}
       {g.fix.length > 0 ? (
         <div className="lk-sect">

@@ -218,10 +218,11 @@ function proofFor(n: Need): { label: NonNullable<ReturnType<typeof proofWord>>; 
   return label ? { label, ...(count?.total ? { proven: count.proven, total: count.total } : {}), more: metWords(label, count?.proven ?? 0, count?.total ?? 0, n.proof?.missing) || (sigUnchecked(p) ? "signature not checked here" : "") } : null;
 }
 const sealFor = (n: Need) => { const p = proofFor(n); return <Mark state="waiting" label={markLabel(p?.label)} proven={p?.proven} total={p?.total} say={p ? undefined : GROUP_WORDS[groupOf(n)]} />; };
-const wordFor = (n: Need) => { const p = proofFor(n); return p ? <LabelWord label={p.label} proven={p.proven} total={p.total} /> : null; };
+/** Several starts in one row have no one label. */
+const wordFor = (n: Need) => { const p = (n.repeats ?? 1) > 1 ? null : proofFor(n); return p ? <LabelWord label={p.label} proven={p.proven} total={p.total} /> : null; };
 
 /** The server's sentence on a card Loki takes itself. */
-const factsOf = (n: Need): string => [repoName(n.repo), n.by_itself ?? n.short ?? firstSentence(n.why, 60)].filter(Boolean).join(" \u00b7 ");
+const factsOf = (n: Need): string => [repoName(n.repo), (n.by_itself ?? n.short ?? firstSentence(n.why, 60)).replace(/^stopped, /, "")].filter(Boolean).join(" \u00b7 "); // its group or its title says that it stopped
 
 /** What a need is waiting for, drawn in the side panel: its question, its result and what to do now, its items, its promises, its reading and the buttons the server listed. */
 function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /** reads the list again: one of several things in the panel was done */ again: () => void; onClose: () => void }) {
@@ -245,7 +246,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
       </div>
       {asked ? <section className="lk-field"><h3 className="lk-label">The work is paused until you answer</h3><QuestionCard card={n.question!} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={finish} /></section> : (
         <>
-          {bare(result ?? "") === bare(titleOf(n)) ? null : <section className="lk-field"><h3 className="lk-label">Result</h3><p>{result}</p></section>}
+          {!result || bare(result) === bare(titleOf(n)) ? null : <section className="lk-field"><h3 className="lk-label">Result</h3><p>{result}</p></section>}
           {l?.next ? <section className="lk-field"><h3 className="lk-label">What to do now</h3><p>{l.next}</p></section> : null}
         </>
       )}
@@ -392,7 +393,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
   }).filter((g) => g.count > 0 || g.rows.length > 0);
   groups.unshift(...heads);
   const row = (n: Need) => {
-    const facts = [factsOf(n), n.goal ? "Long goal" : null, n.repeats && n.repeats > 1 ? `${n.repeats} times` : null].filter(Boolean).join(" \u00b7 ");
+    const facts = [factsOf(n), n.goal ? "Long goal" : null].filter(Boolean).join(" \u00b7 ");
     const right = <>{wordFor(n)}<Time at={n.at} ago={false} />{stale ? null : <Button small={!touch} onClick={() => look(n)}>{firstLabel(n)}</Button>}</>;
     return <ListRow key={keyOf(n)} href={stale ? n.link : undefined} mark={sealFor(n)} title={titleOf(n)} facts={facts} right={right} />;
   };

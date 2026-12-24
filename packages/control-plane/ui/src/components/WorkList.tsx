@@ -267,7 +267,6 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
       {recurring ? <Jobs jobs={jobs} openId={query["open"] ?? null} onOpen={(id) => put({ open: id }, true)} onClose={() => put({ open: null }, true)} canAdd={canStart} adding={adding} setAdding={setAdding} me={me} /> : (
         <>
           {two ? <SecondRead ask={{ ...ask, state: states[1]! }} tick={tick} onState={setSecond} /> : null}
-          <AsOf at={kept ? asOf : null} />
           {bar}
           <GoalsNotes g={goalsState} />
           <WideRows />
@@ -275,6 +274,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
           <StillReading what="the work list" on={loading && !complete} />
           {error}
           <div className="lk-scroll" tabIndex={0} aria-label="List of work" aria-busy={loading}>
+            {kept ? <div className="lk-rows"><AsOf at={asOf} /></div> : null}
             {reading && !failed ? <Loading what="the work list" rows={3} />
               : rows.length === 0 ? (failed ? null : empty)
                 : table ? <DataTable<Row> label="Work" columns={columns} rows={rows} rowId={(r) => r.id} sort={{ key: COL_OF[sort], dir }} onSort={sortBy} hrefOf={(r) => (r.goal ? href.goal(r.goal.program_id) : workHref(r.item!))}
