@@ -218,7 +218,20 @@ dm_ok() { # name label: the program was started, its text holds the mask and nev
 }
 dmr agent bash "$ROOT/autonomy/loki" agent run ops-security "look at $DTOK"; dm_ok agent "loki agent run"
 dmr grill bash "$ROOT/autonomy/grill.sh" prd.md; dm_ok grill "loki grill (its text goes in on standard input)"
-dmr docs bash "$ROOT/autonomy/loki" docs generate .; dm_ok docs "loki docs generate"
+# Removed commands (slim): each names what to use and exits 2. Planted defect (not yet seen red): drop docs from the removed case of main() in autonomy/loki.
+mkdir -p "$DM/gone"
+gone() { # gone "<words>" "<what to use>": through the launcher, then the bash CLI alone
+    local e rc
+    e="$(cd "$DM/repo" && env HOME="$DM/gone" LOKI_NO_COMPLETIONS=1 LOKI_TELEMETRY_DISABLED=1 bash "$ROOT/bin/loki" $1 2>&1 >/dev/null </dev/null)"; rc=$?
+    case "$rc:$e" in 2:*"loki: 'loki $1' was removed. $2."*) ok "removed: loki $1 names what to use" ;; *) bad "removed: loki $1 rc $rc: $e" ;; esac
+    e="$(cd "$DM/repo" && env HOME="$DM/gone" bash "$ROOT/autonomy/loki" $1 2>&1 >/dev/null </dev/null)"; rc=$?
+    case "$rc:$e" in 2:*"loki: 'loki $1' was removed."*) ok "removed: loki $1 is refused by the bash CLI too" ;; *) bad "removed (bash): loki $1 rc $rc: $e" ;; esac
+}
+gone migrate 'Use: loki modernize <repo> --to "<target>"'
+gone docs 'Use: loki wiki generate, or loki start "write the docs for <path>"'
+gone checkpoint 'Use: loki undo <run-id> --plan'
+gone cp 'Use: loki undo <run-id> --plan'
+gone "modernize migrate" 'Use: loki modernize <repo> --to "<target>"'
 dmr edit bash "$ROOT/autonomy/loki" edit "remove $DTOK"; dm_ok edit "loki edit"
 dmr classify bash -c '. "$1/autonomy/quickstart.sh"; _qs_classify_invoke "a page with $2"' _ "$ROOT" "$DTOK"; dm_ok classify "the quickstart question"
 dmr seam bash -c '. "$1/providers/claude.sh"; provider_invoke "one $2"; provider_invoke_argv fast "two $2"; "${_LOKI_INVOKE_ARGV[@]}"' _ "$ROOT" "$DTOK"; dm_ok seam "the provider functions (heal, plan, chat)"
