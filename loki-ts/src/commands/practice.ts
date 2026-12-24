@@ -216,7 +216,7 @@ function removeRecordedTmp(dir: string): void {
 }
 
 /** What would tell the Hub, a chat or a tracker about a practice build as if it were a delivered change, or write to the person's own data folder. */
-const REPORTS = /^LOKI_(?:CONTROL|WRITEBACK|SLACK|TEAMS|WEBHOOK|NOTIFY)(?:_|$)|^LOKI_(?:STARTED_BY|DATA_DIR)$/;
+const REPORTS = /^(?:LOKI_CONTROL|LOKI_WRITEBACK|LOKI_SLACK|LOKI_TEAMS|LOKI_NOTIFY)(?:_|$)|^LOKI_(?:WEBHOOK(?:_|$)|STARTED_BY$|DATA_DIR$)/;
 /** The environment of the build: no token, no login, no path back to the person's folders. Its HOME also moves the repository record. The person's own time cap stays. */
 function buildEnv(env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env };
