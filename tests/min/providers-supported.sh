@@ -102,7 +102,7 @@
 #      doctor.ts providerAuthPath without its loop branch (the record names a key the session never had);
 #      onlyAlike drops the second-match check (edit tolerant twice: old error false); the span ends at the next character's start (outside bytes equal
 #      false); sameFailed === 3 becomes sameFailed >= 3 (fourth true); the cut call throws the old sentence (cut sentence false); the measurement line is
-#      written without the tools check (without true).
+#      written without the tools check (without true); loopTurn starts its own count although call.asked is given (limit over fix rounds: 0 0 0).
 #  36. pins block: drop the skip.push for loki (the never-run loop record passes in silence: no SKIP line); put the loop's pin check back under the
 #      never-run continue (a pin that differs from LOOP_VERSION passes).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
@@ -460,6 +460,7 @@ chat: too long for the model: 90/20/10 90/20/10 message completed:0, asked 3 tim
 messages: a reply cut off half way: 90/20/10 message completed:0, asked 2 times
 messages: too long for the model: 90/20/10 90/20/10 message completed:0, asked 3 times
 limit: 90/20/10 message bash turn_cap:98
+limit over fix rounds: 0 0 98
 edit tolerant: once true, outside bytes equal true
 edit tolerant twice: old error true
 repeat: third has the note true, fourth false
@@ -765,7 +766,8 @@ pins="$rest"
 [ "$pins" = ok ] && ok "conform: every pinned agent version has a result file with every case, and the pins are the versions the SDK carries and the image installs" || { bad "conform: pins and result files"; sed 's/^/    | /' <<< "$pins"; }
 wf="$ROOT/.github/workflows/agent-pins.yml"
 grep -q 'workflow_dispatch' "$wf" && grep -q 'schedule:' "$wf" && grep -q -e '--write' "$wf" && grep -q 'conformance-loki' "$wf" && ! grep -q 'contents: write' "$wf" \
-    && ok "conform: agent-pins.yml runs each night and by hand, writes and uploads the loop's record, and cannot write to the repository" || bad "conform: agent-pins.yml does not make the loop's record, or may write to the repository"
+    && grep -A1 'name: Upload the record' "$wf" | grep -q "if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'" \
+    && ok "conform: agent-pins.yml runs each night and by hand, writes and uploads the loop's record from main only, and cannot write to the repository" || bad "conform: agent-pins.yml does not make the loop's record, uploads one a pull request made, or may write to the repository"
 # This suite never passes --write: here docker is a stand-in, and a record written on it would claim a boundary nobody ran.
 conf="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter all --json 2> "$T/conformance.err")" # opencode's container is the stand-in docker here
 cmp="$(cd "$ROOT/loki-ts" && CONF="$conf" bun -e '

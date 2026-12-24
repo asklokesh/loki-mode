@@ -35,18 +35,25 @@ export function buildProviderCost(provider: string, model: string, prompt: strin
 }
 
 export type UsageEvent = Extract<AdapterEvent, { type: "usage" }>;
+/** The dollars of these usage events: the agent's own figure when every step gave one, else the tokens at the price table's rate; null for a model with no known price. */
+export function reportedUsd(model: string, used: readonly UsageEvent[]): number | null {
+  if (used.every((u) => u.usd !== undefined)) return used.reduce((n, u) => n + u.usd!, 0);
+  if (!priceFor(model).matched) return null;
+  const sum = (of: (u: UsageEvent) => number): number => used.reduce((n, u) => n + of(u), 0);
+  return usdFor(model, sum((u) => u.input_tokens + u.cache_read_tokens + u.cache_creation_tokens), sum((u) => u.output_tokens), sum((u) => u.cache_read_tokens));
+}
 /** Writes result-cost-<iter>.json from the token counts an adapter reported (runner/types.ts usage events), unless the agent's own turn already wrote one.
- *  Dollars: the agent's own figure when every step gave one, else the tokens at the price table's rate (estimated), else unmeasured with the reason. */
+ *  Dollars: reportedUsd (estimated when the price table gave them), else unmeasured with the reason. */
 export function writeReportedCost(dest: string, provider: string, model: string, used: readonly UsageEvent[]): ProviderCostRecord | null {
   if (existsSync(dest)) return null;
   const sum = (k: "input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_creation_tokens"): number => used.reduce((n, u) => n + u[k], 0);
   const input = sum("input_tokens"), output = sum("output_tokens"), read = sum("cache_read_tokens"), written = sum("cache_creation_tokens");
   if (input + output + read + written === 0) return null;
   const tokens = { input_tokens: input, output_tokens: output, cache_read_tokens: read, cache_creation_tokens: written };
-  const dollars = used.every((u) => u.usd !== undefined) ? used.reduce((n, u) => n + u.usd!, 0) : null;
+  const dollars = reportedUsd(model, used);
+  const own = used.every((u) => u.usd !== undefined);
   let rec: ProviderCostRecord;
-  if (dollars !== null) rec = { total_cost_usd: dollars, ...tokens, model, estimated: false, cost_basis: "provider-dollars" };
-  else if (priceFor(model).matched) rec = { total_cost_usd: usdFor(model, input + read + written, output, read), ...tokens, model, estimated: true, cost_basis: "provider-tokens" };
+  if (dollars !== null) rec = { total_cost_usd: dollars, ...tokens, model, estimated: !own, cost_basis: own ? "provider-dollars" : "provider-tokens" };
   else rec = { ...unpriced(model, input, output, read, false), cache_creation_tokens: written };
   mkdirSync(dirname(dest), { recursive: true });
   writeFileSync(dest, JSON.stringify(rec));

@@ -585,8 +585,10 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
     let lastFailed = "";
     let sameFailed = 0;
     const failed = (name: string, value: string): boolean => value.startsWith("Error: ") || value.startsWith("The tool failed.\n") || (name === "bash" && !value.startsWith("exit code 0\n"));
-    for (let step = 1; ; step++) {
-      if (step > most) return { exitCode: MAX_TURNS_EXIT, output: `${output}\nstopped at the limit of ${most} model calls you set`, sessionId: talk.id };
+    const asked = call.asked ?? { n: 0 };
+    for (;;) {
+      if (asked.n >= most) return { exitCode: MAX_TURNS_EXIT, output: `${output}\nstopped at the limit of ${most} model calls you set`, sessionId: talk.id };
+      asked.n++;
       let r: ModelReply;
       try {
         r = await ask(talk.messages, specs);

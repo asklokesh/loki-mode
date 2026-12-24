@@ -69,7 +69,8 @@ jobs:
                   bad.append(f"{r['adapter']}: a case failed")
           raise SystemExit("; ".join(bad) if bad else 0)
           PY
-      - name: Upload the record of Loki's own loop (only from a green run)
+      - name: Upload the record of Loki's own loop (only from a green run, never one on a pull request's code)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: conformance-loki

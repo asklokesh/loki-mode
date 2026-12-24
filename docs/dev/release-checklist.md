@@ -47,7 +47,7 @@ Loki's own loop is part of Loki, so it always runs. Its version is `LOOP_VERSION
 `agent_pins.loki`: raise both when its prompt, its tools or its loop change. Its result file says no case has run until the
 nightly run of `.github/workflows/agent-pins.yml` (also startable by hand, `workflow_dispatch`) has run the 20 cases in real containers on the
 stand-in model, with no key and no paid call. That run uploads the record as the artifact `conformance-loki`; the workflow commits nothing.
-Download it from a green run (`gh run download <run id> -n conformance-loki -D providers/conformance`), check that `adapter` is `loki`,
+A run on a pull request uploads none. Download it from a green run on main (`gh run download <run id> -n conformance-loki -D providers/conformance`), check that `adapter` is `loki`,
 `agent_version` is the pin and `boundary` starts with `container`, and commit the file. Never write the loop's record from
 `tests/min/providers-supported.sh` or with the stand-in docker on PATH: it would claim a boundary nobody ran. Only after a committed run do
 the README and the formula name the loop.

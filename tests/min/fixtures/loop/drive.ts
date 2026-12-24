@@ -1,7 +1,7 @@
 // Loki's own loop (loki-ts/src/runner/agent_loop.ts) through the adapter contract, on an endpoint of its own that answers both wire formats and calls each
 // tool by name. Prints one line for each thing it shows; tests/min/providers-supported.sh compares them. LP_REPO: the repository; LP_WINDOW: the context
 // window the endpoint names. New file: the suite's stand-in model knows only what every agent has, not this loop's own tools, its notes or a busy endpoint.
-import { loopAdapter } from "../../../../loki-ts/src/runner/agent_loop.ts";
+import { loopAdapter, loopTurn } from "../../../../loki-ts/src/runner/agent_loop.ts";
 import type { AdapterEvent, AdapterSession } from "../../../../loki-ts/src/runner/types.ts";
 
 interface Call { name: string; input: object }
@@ -129,6 +129,11 @@ point("chat");
 process.env["LOKI_E10_MAX_TURNS"] = "1";
 script = [[{ name: "bash", input: { command: "true" } }]];
 print(`limit: ${await run(await start("x"))}\n`);
+process.env["LOKI_E10_MAX_TURNS"] = "2";
+const count = { n: 0 }; // one turn and the fix rounds agent_adapter.ts adds to it
+const exits: number[] = [];
+for (let i = 0; i < 3; i++) exits.push((await loopTurn({ provider: "loki", tier: "development", prompt: "x", cwd: repo, sandbox: "container", asked: count })).exitCode);
+print(`limit over fix rounds: ${exits.join(" ")}\n`);
 delete process.env["LOKI_E10_MAX_TURNS"];
 
 const edit = async (file: string, body: string): Promise<string> => {
