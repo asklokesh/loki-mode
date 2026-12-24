@@ -120,4 +120,33 @@ await leg("W6 GET shows waiting and until; POST with no change is 400, a change 
   eq((await call(t, "GET", `/v1/programs/${id}/plan`)).json.waiting, false, "no longer waiting"); eq((await seen()).slice(0, 2), [false, "running"], "and nothing waits any more");
 });
 
+// ---- organisations off ----
+// Plant: the answer command reading with one readAnswerFile(dir, id, own), which takes the first source's file.
+await leg("answer with organisations off prefers this checkout", async () => {
+  const R = repo(), dir = join(T, "answers-off"), run = "e10-off1", { sourceId } = await import(join(CP, "shipper/ship.ts"));
+  mkdirSync(join(R, ".loki", "runs", run), { recursive: true });
+  new ev.EventLog(join(R, ".loki", "runs", run, "events.jsonl"), run).append("run.completed", null, { verdict: "SPEC_CONFLICT" });
+  const hold = (src: string, text: string) => { mkdirSync(join(dir, src), { recursive: true }); writeFileSync(join(dir, src, `${run}.answer.txt`), `${text}\n`); };
+  const used = async (): Promise<string[]> => { const got: string[] = []; await ba.runAnswer([run], { repoDir: R, env: { LOKI_TENANCY: "0" }, answerDir: dir, resume: async (_id: string, a: string) => { got.push(a); return 2; }, out: () => {}, err: () => {} }); return got; };
+  hold("0000000000000000", "another source"); eq(await used(), ["another source"], "with none of its own it reads the first");
+  hold(sourceId(R), "this checkout"); eq(await used(), ["this checkout"], "its own wins");
+});
+// Plant: the tick reading issue answers only when the store has an owner organisation.
+await leg("standing take with organisations off goes on", async () => {
+  const fns: (() => void)[] = [], real = globalThis.setInterval, dir = join(T, "take-off"); mkdirSync(join(dir, "repo"), { recursive: true });
+  const gh = async (args: string[]) => (args.some((x) => x.includes("/comments?")) ? { code: 0, stdout: JSON.stringify([{ id: 5, bot: false, url: "https://github.com/acme/api/issues/1#issuecomment-5", body: "east", by: "MEMBER", login: "mia", at: "2026-12-02T00:00:00Z" }]), stderr: "" } : { code: 1, stdout: "", stderr: "stub" });
+  globalThis.setInterval = ((f: () => void, ms?: number) => { if (ms === 60_000) fns.push(f); return real(f, ms); }) as typeof setInterval;
+  let t: ReturnType<typeof mk>;
+  try { t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, tenancy: false, ghImpl: gh } as never); } finally { globalThis.setInterval = real; }
+  const at = "2026-12-01T00:00:00.000Z", e = (seq: number, type: string, data: unknown) => ({ v: 1, seq, ts: at, run: "w-ask", type, stage: null, data });
+  const put = await call(t, "POST", "/v1/ingest", { source: "s1", run_id: "w-ask", events: [e(0, "run.started", { provider: "claude", model: "haiku", task_source: "issue", origin_repo: "acme/api", issue_ref: "acme/api#1" }), e(1, "run.completed", { verdict: "SPEC_CONFLICT", not_proven: [] })] });
+  eq(put.status, 200, put.text.slice(0, 200));
+  const sql = t.db.$client;
+  sql.query("insert into org_switches (org_id, name, state, by, at) values ('', 'backlog', 'on', 'owner', ?)").run(at);
+  sql.query("insert into backlog_take (org_id, repo, per_day, groups, on_now, by, at, answer_comments) values ('', 'acme/api', 1, '[\"ready\"]', 1, 'owner', ?, 1)").run(at);
+  for (const f of fns) f(); await sleep(500);
+  eq(sql.query("select org_id, issue, by_login from issue_answers").all(), [{ org_id: "", issue: "acme/api#1", by_login: "mia" }], "the comment on the issue was read");
+  t.close();
+});
+
 process.stdout.write(`${out.join("\n")}\n`);

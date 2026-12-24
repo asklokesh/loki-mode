@@ -165,6 +165,9 @@ export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sqlite = db.$client;
   const gh = ctx.ghImpl ?? defaultGh;
+  /** The organisation that runs this Hub; "" on a store that never had organisations on. */
+  const hubOrg = (): string => ownerOrg(db) ?? "";
+  const tenant = (repo: string): string => tenantOf(db, repo) ?? "";
   const orgOfCaller = (): string => {
     const a = currentActor();
     if (a && a.kind !== "owner") return a.orgId;
@@ -172,7 +175,7 @@ export function mount(ctx: RouteCtx): void {
   };
   const mayDecide = (org: string): boolean => {
     const a = currentActor();
-    return org === (ownerOrg(db) ?? "") && (!a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("org:admin")));
+    return org === hubOrg() && (!a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("org:admin")));
   };
   /** The sentence a person agrees to, and its hash. */
   const offer = (org: string, repo: string, perDay: number, groups: readonly Group[], bits: number): { sentence: string; shown: string } => {
@@ -431,9 +434,9 @@ export function mount(ctx: RouteCtx): void {
       if (!t || !(t.answer_comments & (ON_WORDS | ON_ITSELF)) || !switchOn(sqlite, org, "backlog") || stoppedFor(sqlite, { org }) || lostRight(org, t.by, repo)) return null;
       return t.last_day === today() && t.taken_today >= t.per_day ? null : t;
     };
-    if (!may() || tenantOf(db, repo) !== org) return;
+    if (!may() || tenant(repo) !== org) return;
     syncWork(db);
-    const waiting = sqlite.query("select w.latest_source source, w.latest_run run, r.issue_ref issue, r.pr_url pr, r.provider provider from work_index w join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run where w.org_id = ? and w.state in ('waiting', 'ready') and coalesce(w.waiting_on, '') not in ('answer', 'paused') and w.harm is null and w.hidden = 0 and r.issue_ref is not null and r.pr_url is not null").all(org) as Ran[];
+    const waiting = sqlite.query("select w.latest_source source, w.latest_run run, r.issue_ref issue, r.pr_url pr, r.provider provider from work_index w join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run where coalesce(w.org_id, '') = ? and w.state in ('waiting', 'ready') and coalesce(w.waiting_on, '') not in ('answer', 'paused') and w.harm is null and w.hidden = 0 and r.issue_ref is not null and r.pr_url is not null").all(org) as Ran[];
     for (const w of waiting) {
       const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,9})$/.exec(w.pr);
       // only an issue of the pull request's own repository leads a start back to that pull request
@@ -523,10 +526,10 @@ export function mount(ctx: RouteCtx): void {
     if (!switchOn(sqlite, org, "backlog") || stoppedFor(sqlite, { org })) return;
     const since = (sqlite.query("select at from org_switches where org_id = ? and name = 'backlog'").get(org) as { at: string } | null)?.at ?? "";
     syncWork(db);
-    const waiting = sqlite.query("select w.latest_source source, w.latest_run run, w.issue_ref ref, w.origin_repo origin, r.ended_at asked from work_index w join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run where w.org_id = ? and w.waiting_on = 'answer' and w.issue_ref is not null and r.ended_at is not null").all(org) as Waiting[];
+    const waiting = sqlite.query("select w.latest_source source, w.latest_run run, w.issue_ref ref, w.origin_repo origin, r.ended_at asked from work_index w join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run where coalesce(w.org_id, '') = ? and w.waiting_on = 'answer' and w.issue_ref is not null and r.ended_at is not null").all(org) as Waiting[];
     for (const w of waiting) {
       const issue = canonicalIssueRef(w.ref, w.origin), m = issue ? /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(issue) : null;
-      if (!issue || !m || tenantOf(db, m[1]!) !== org || !resolveRepo(db, m[1]!)) continue;
+      if (!issue || !m || tenant(m[1]!) !== org || !resolveRepo(db, m[1]!)) continue;
       // a run goes on under its own name, so a row for an earlier question of it does not answer this one
       if (sqlite.query("select 1 from issue_answers where org_id = ? and source_id = ? and run_id = ? and asked_at = ?").get(org, w.source, w.run, w.asked)) continue;
       const key = `${org}\0${w.source}\0${w.run}`, pause = pauses.get(key);
@@ -576,8 +579,7 @@ export function mount(ctx: RouteCtx): void {
         await runTake(t);
         await goOn(t.org_id, t.repo);
       }
-      const org = ownerOrg(db);
-      if (org !== null && org !== undefined) await answerFromIssues(org);
+      await answerFromIssues(hubOrg());
     };
     const timer = setInterval(() => {
       if (busy) return;
@@ -594,7 +596,7 @@ export function mount(ctx: RouteCtx): void {
   /** A person of the organisation that runs this Hub; else the refusal. */
   const takeGate = (c: Context, org: string): Response | null => {
     if (!switchOn(sqlite, org, "backlog")) return c.json({ error: OFF, code: "off" }, 404);
-    if (org !== (ownerOrg(db) ?? "")) return c.json({ error: "Only the organisation that runs this Hub can set a standing take.", code: "owner_only" }, 403);
+    if (org !== hubOrg()) return c.json({ error: "Only the organisation that runs this Hub can set a standing take.", code: "owner_only" }, 403);
     if (currentActor()?.kind === "service" || !mayDecide(org)) return c.json({ error: "A person does this.", code: "person_only" }, 403);
     return null;
   };
@@ -637,7 +639,7 @@ export function mount(ctx: RouteCtx): void {
 
   app.get("/v1/backlog/answers", (c) => {
     const run = c.req.query("run") ?? "", org = orgOfCaller(), a = currentActor();
-    const work = sqlite.query("select latest_source source, issue_ref ref, origin_repo origin, waiting_on waiting from work_index where org_id = ? and latest_run = ?").get(org, run) as { source: string; ref: string | null; origin: string | null; waiting: string | null } | null;
+    const work = sqlite.query("select latest_source source, issue_ref ref, origin_repo origin, waiting_on waiting from work_index where coalesce(org_id, '') = ? and latest_run = ?").get(org, run) as { source: string; ref: string | null; origin: string | null; waiting: string | null } | null;
     const kept = sqlite.query("select source_id source, issue, comment_url url, by_login, at, used, asked_at asked from issue_answers where org_id = ? and run_id = ?").get(org, run) as Answered | null;
     // the run may wait on a later question than the one that was answered
     const asked = work?.waiting === "answer" ? (sqlite.query("select ended_at e from runs where source_id = ? and run_id = ?").get(work.source, run) as { e: string | null } | null)?.e : null;
@@ -669,7 +671,7 @@ export function mount(ctx: RouteCtx): void {
   app.post("/v1/backlog/sort", async (c) => {
     const org = orgOfCaller();
     if (!switchOn(sqlite, org, "backlog")) return c.json({ error: "Sorting the backlog is off.", code: "off" }, 404);
-    if (org !== (ownerOrg(db) ?? "")) return c.json({ error: "Only the organisation that runs this Hub can sort a backlog.", code: "owner_only" }, 403);
+    if (org !== hubOrg()) return c.json({ error: "Only the organisation that runs this Hub can sort a backlog.", code: "owner_only" }, 403);
     if (currentActor()?.kind === "service") return c.json({ error: "A person does this.", code: "person_only" }, 403);
     if (stoppedFor(sqlite, { org })) return c.json({ error: "Everything is stopped.", code: "stopped" }, 409);
     const body = await c.req.json().catch(() => null) as { repo?: unknown } | null;
