@@ -1,12 +1,12 @@
-// Settings: a list of pages on the left in four groups (Organisation, Connections, Security, About) and the chosen page beside it; on a phone the same list is a row of tabs.
-// This Hub (version, Restart and Stop in a menu, on the network, browsers signed in, connect a computer, the providers on this machine, who steps in, where settings come from, sign out), People and limits, Connections, Runners, Access, the Audit log,
-// What is real today and Start here (the screen App passes in). Every old address keeps opening its page (#settings/access still opens Access; the audit list moved to
-// #settings/audit). Each repository's project knowledge is on its own page (Repo.tsx, Knowledge tab).
+// Settings: a list of five pages on the left and the chosen page beside it; on a phone the same list is a row of tabs. This Hub (version, Restart and Stop in a menu, on the
+// network, browsers signed in, connect a computer, the providers on this machine, who steps in, where settings come from, sign out), Connections (with Runners), People
+// (with Access), the Audit log and About (what is real today). #settings/runners and #settings/access open their page scrolled to that part. Each repository's project
+// knowledge is on its own page.
 import { byName } from "../lib/wide";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { dropToken, get, getHealth, getProviders, getService, restartService, sendJson, signOut, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
-import { href, setQuery, useRoute } from "../lib/router";
+import { href, setQuery, useRoute, type SettingsPart, type SettingsTab } from "../lib/router";
 import { Connect, ConnectNotAllowed } from "./Connect";
 import { Button, ConfirmDialog, Fold, MenuButton, PageHead, SidePanel, Switch, Tabs, TextField, type TabItem, CopyButton } from "./Controls";
 import { Empty, ErrorNote, FactList, Loading, NotAllowed, Note, Tag, Time, Unread } from "./Status";
@@ -17,8 +17,7 @@ import { Runners } from "./Runners";
 import { StandIns } from "./StandIns";
 import { DataTable, usePhone, type Column } from "./Table";
 import { useDo } from "./Admin";
-import { getSwitches, setSwitch, type SwitchView } from "../lib/switches";
-import { SetUpFor } from "./GetStarted";
+import { getSwitches, setSwitch, setUp, undoSetUp, type Profile, type SwitchesAnswer, type SwitchView } from "../lib/switches";
 import { PARTS } from "../lib/switches";
 import { ChatDoor } from "./ChatDoor";
 import { ModelLevels } from "./ModelLevels";
@@ -388,6 +387,86 @@ export function groupSentence(label: string, parts: readonly { name: string; on:
   return `${label}: ${names} on, the other ${off === 1 ? "one is" : `${COUNT[off] ?? off} are`} off`;
 }
 
+/** The hash of the lines a yes is for. With every part ticked it is the server's own, so a page without crypto.subtle (plain http) still works. */
+async function hashOf(p: Profile, lines: string[]): Promise<string> {
+  const text = lines.join("\n");
+  if (text === p.text) return p.shown;
+  if (!globalThis.crypto?.subtle) throw new Error("This browser cannot confirm a shorter list over this address. Tick every part, or open the Hub over https.");
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The guided set-up: three choices, a tick per part that is off, one yes, and a way back. compact is one line that opens the same in a sheet. */
+export function SetUpFor({ compact, onRead }: { compact?: boolean; onRead?: (a: SwitchesAnswer) => void }): ReactNode {
+  const read = useRead(getSwitches, []), { busy, run } = useDo();
+  const [key, setKey] = useState<Profile["key"]>("me"), [left, setLeft] = useState<string[]>([]), [said, setSaid] = useState<string | null>(null), [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (read.data) onRead?.(read.data);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [read.data]);
+  if (read.err) return <Unread what="The switches could not be read." details={read.err.message} retry={read.again} />;
+  const a = read.data;
+  if (!a) return <Loading what="Reading the switches" />;
+  if (!a.can.set) return <p className="lk-f2">Someone who may change this Hub's settings can turn its parts on.</p>;
+  const profile = a.profiles.find((p) => p.key === key) ?? a.profiles[0];
+  if (!profile) return null;
+  const part = (name: string) => a.switches.find((x) => x.name === name);
+  // profile.text holds one line per part that is off, in the order of turns_on
+  const texts = profile.text.split("\n");
+  const off = profile.turns_on.filter((n) => !part(n)?.on).map((name, i) => ({ name, line: texts[i] ?? "" }));
+  const picked = off.filter((o) => !left.includes(o.name));
+  const turnOn = (): void => void run(async () => {
+    const done = await setUp(profile.key, picked.map((o) => o.name), await hashOf(profile, picked.map((o) => o.line)));
+    read.set(done);
+    setSaid(done.say);
+    return done.say;
+  });
+  const putBack = (id: string): void => void run(async () => {
+    const done = await undoSetUp(id);
+    read.set(done);
+    setSaid(done.say);
+    return done.say;
+  });
+  const act = off.length ? <Button kind="main" className="lk-tap" busy={busy} disabled={picked.length === 0} onClick={turnOn}>Turn these on</Button> : null;
+  const last = a.last_setup;
+  const body = (
+    <>
+      <div role="radiogroup" aria-label="Who uses this Hub" className="lk-picks">
+        {a.profiles.map((p) => (
+          <label key={p.key} className="lk-check lk-tap">
+            <input type="radio" className="lk-box" name={compact ? "set-up-sheet" : "set-up"} checked={p.key === profile.key} onChange={() => { setKey(p.key); setLeft([]); setSaid(null); }} />
+            <span className="lk-grow"><b className="lk-name">{p.label}</b> <span className="lk-f2">{p.say}</span></span>
+          </label>
+        ))}
+      </div>
+      <ul aria-label="Parts this turns on" className="lk-picks">
+        {profile.turns_on.map((name) => {
+          const sw = part(name), line = off.find((o) => o.name === name)?.line;
+          if (line === undefined) return <li key={name} className="lk-check"><Icon id="check" tone="ok" /><span className="lk-grow"><b className="lk-name">{labelOf(name)}</b> <span className="lk-f3">Already on</span></span></li>;
+          return (
+            <li key={name}>
+              <label className="lk-check lk-tap">
+                <input type="checkbox" className="lk-box" checked={!left.includes(name)} onChange={(e) => setLeft(e.target.checked ? left.filter((n) => n !== name) : [...left, name])} />
+                <span className="lk-grow"><b className="lk-name">{line.split(": ")[0]}</b> <span className="lk-f2">{sw?.say}</span>{sw?.spends ? <span className="lk-f3"> {sw.spends}</span> : null}</span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+      {profile.offers.length ? <p className="lk-line"><span>Worth setting up next:</span>{profile.offers.map((n) => <a key={n} className="lk-tap" href={href.settings(`connections?part=${n}`)}>{labelOf(n)}</a>)}</p> : null}
+      {said ? <Note tone="ok" icon="check">{said}</Note> : null}
+      {last?.can_undo ? <div className="lk-acts"><Button className="lk-tap" busy={busy} onClick={() => putBack(last.id)}>Put it back</Button></div> : null}
+    </>
+  );
+  if (!compact) return <>{body}{act ? <div className="lk-acts">{act}</div> : null}</>;
+  return (
+    <>
+      <p className="lk-line"><span className="lk-f2">Parts are off until you turn them on.</span><Button small className="lk-tap" onClick={() => { read.again(); setOpen(true); }}>Set up for me</Button></p>
+      {open ? <SidePanel title="Set up for me" label="Set up for me" onClose={() => setOpen(false)} foot={act}>{body}</SidePanel> : null}
+    </>
+  );
+}
+
 /** The parts under an organisation switch, in the groups the server names, with a filter. A viewer who may not set reads one sentence per group. */
 function Parts() {
   const read = useRead(getSwitches, []), { busy, run } = useDo();
@@ -464,52 +543,68 @@ function Parts() {
   );
 }
 
-export type SettingsTab = "hub" | "people" | "connections" | "runners" | "access" | "audit" | "real" | "start";
-/** The groups of the list on the left, in order; every page of Settings is in one of them. */
-export const SETTINGS_GROUPS: readonly [string, readonly [SettingsTab, string][]][] = [
-  ["Organisation", [["hub", "This Hub"], ["people", "People and limits"]]],
-  ["Connections", [["connections", "Connections"], ["runners", "Runners"]]],
-  ["Security", [["access", "Access"], ["audit", "Audit log"]]],
-  ["About", [["real", "What is real today"], ["start", "Start here"]]],
-];
-export const SETTINGS_TABS: readonly [SettingsTab, string][] = SETTINGS_GROUPS.flatMap(([, l]) => l);
+export const SETTINGS_TABS: readonly [SettingsTab, string][] = [["hub", "This Hub"], ["connections", "Connections"], ["people", "People"], ["audit", "Audit log"], ["about", "About"]];
 /** The pages a viewer sees: the admin pages only with tenancy on and for an admin; Connections for an admin and for the owner, who on a Hub with no organisations is
  *  whoever opened it (the server names nobody there, so who is null). */
-export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" || k === "access" || k === "audit" ? tenancy && mayAdminister(who) : k === "connections" ? (!tenancy && who === null) || mayAdminister(who) : true)) as [SettingsTab, string][];
+export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" || k === "audit" ? tenancy && mayAdminister(who) : k === "connections" ? (!tenancy && who === null) || mayAdminister(who) : true)) as [SettingsTab, string][];
 
 /** tenancyState: whether the read of organisations has finished (cards-ui passes it from useTenancy); without it the answer is taken as read. error is its sentence, onRetry reads again. */
-export function Settings({ tab, tick = 0, who, tenancy, start, tenancyState = "ready", tenancyError = null, onRetry = () => location.reload() }: { tab: SettingsTab; repos?: string[]; tick?: number; who: WhoAmI | null; tenancy: boolean; start: ReactNode; tenancyState?: "loading" | "ready" | "error"; tenancyError?: string | null; onRetry?: () => void }) {
+export function Settings({ tab, part = null, tick = 0, who, tenancy, tenancyState = "ready", tenancyError = null, onRetry = () => location.reload() }: { tab: SettingsTab; part?: SettingsPart | null; tick?: number; who: WhoAmI | null; tenancy: boolean; tenancyState?: "loading" | "ready" | "error"; tenancyError?: string | null; onRetry?: () => void }) {
   const phone = usePhone();
   const tabs = settingsTabsOf(tenancy, who), seen = new Set(tabs.map(([k]) => k));
   const shown: SettingsTab = seen.has(tab) ? tab : "hub";
-  const away = tab !== shown && (tab === "people" || tab === "access" || tab === "audit");
+  const away = tab !== shown && (tab === "people" || tab === "audit");
   const noConnections = tab === "connections" && shown !== "connections";
+  // whoever may not see Connections still sees the runners, alone and with no entry marked current
+  const runnersAlone = noConnections && part === "runners";
+  const pad = useRef<HTMLDivElement>(null);
+  // Landing on a part: what stands above it loads later and pushes it down, so it is scrolled to again until the person moves or the address changes.
+  useEffect(() => {
+    const box = pad.current;
+    if (!part || !box) return;
+    let focused = false, watch: ResizeObserver | null = null;
+    const go = (): void => {
+      const el = document.getElementById(`set-${part}`);
+      if (!el) return;
+      el.scrollIntoView({ block: "start" });
+      if (!focused) el.focus({ preventScroll: true });
+      focused = true;
+    };
+    const moves = ["wheel", "touchmove", "keydown", "pointerdown", "hashchange"] as const;
+    const stop = (): void => {
+      watch?.disconnect();
+      for (const m of moves) window.removeEventListener(m, stop, true);
+    };
+    for (const m of moves) window.addEventListener(m, stop, true);
+    if (typeof ResizeObserver !== "undefined") {
+      watch = new ResizeObserver(go);
+      watch.observe(box);
+    }
+    go();
+    return stop;
+  }, [shown, part]);
   let body: ReactNode;
   if (away && tenancyState === "loading") body = <Loading what="Reading who may use this Hub" />;
   else if (away && tenancyState === "error") body = <ErrorNote what="Who may use this Hub could not be read." who={plainScope(tenancyError ?? "")} action={<Button onClick={onRetry}>Try again</Button>} />;
+  else if (runnersAlone) body = <Runners tick={tick} />;
   else if (noConnections) body = <ConnectNotAllowed />;
   else if (away) body = <Empty icon="lock" title="These pages are for admins" action={<Button href={href.settings("hub")}>Go to This Hub</Button>}>{tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."}</Empty>;
   else if (shown === "hub") body = <><Hub tick={tick} who={who} />{seen.has("connections") ? null : <Parts />}</>;
-  else if (shown === "connections") body = <><PageHead title="Connections" /><section className="lk-parts" aria-label="Parts of this Hub"><Parts /></section><Connect /></>;
-  else if (shown === "runners") body = <Runners tick={tick} />;
-  else if (shown === "people") body = <PeopleLimits who={who} tick={tick} />;
-  else if (shown === "access") body = <Access who={who} tick={tick} />;
+  else if (shown === "connections") body = <><PageHead title="Connections" /><section className="lk-parts" aria-label="Parts of this Hub"><Parts /></section><Connect /><section id="set-runners" tabIndex={-1} aria-label="Runners"><Runners tick={tick} /></section></>;
+  else if (shown === "people") body = <><PeopleLimits who={who} tick={tick} /><section id="set-access" tabIndex={-1} aria-label="Access"><div className="lk-read"><Access who={who} tick={tick} /></div></section></>;
   else if (shown === "audit") body = <AuditLog who={who} />;
-  else if (shown === "real") body = <Real />;
-  else body = <>{start}</>;
-  const narrow = away || noConnections || shown === "hub" || shown === "access" || shown === "start";
+  else body = <Real />;
+  const narrow = away || (noConnections && !runnersAlone) || (shown === "hub" && !runnersAlone);
+  const current = runnersAlone ? "" : shown;
   const items: TabItem[] = tabs.map(([k, label]) => ({ id: k, label, href: href.settings(k) }));
   return (
     <div className="lk-set" data-testid="settings">
       <nav className="lk-nav" aria-label="Settings">
-        {SETTINGS_GROUPS.map(([group, list]) => {
-          const mine = list.filter(([k]) => seen.has(k));
-          return mine.length ? <div key={group}><p className="lk-group">{group}</p>{mine.map(([k, label]) => <a key={k} className="lk-sub" href={href.settings(k)} aria-current={shown === k ? "page" : undefined}>{label}</a>)}</div> : null;
-        })}
+        {tabs.map(([k, label]) => <a key={k} className="lk-sub" href={href.settings(k)} aria-current={current === k ? "page" : undefined}>{label}</a>)}
       </nav>
       <div className="lk-view">
-        {phone ? <Tabs label="Settings" tabs={items} current={shown} /> : null}
-        <div className="lk-scroll"><div className="lk-pad"><div className={narrow ? "lk-read" : undefined}>{body}</div></div></div>
+        {phone ? <Tabs label="Settings" tabs={items} current={current} /> : null}
+        <div className="lk-scroll"><div className="lk-pad" ref={pad}><div className={narrow ? "lk-read" : undefined}>{body}</div></div></div>
       </div>
     </div>
   );
