@@ -5,6 +5,30 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.76.0 - What Loki remembers is one folder you can read
+
+### New
+- **One folder:** what Loki remembers about a repository is `.loki-knowledge/` in the checkout: small Markdown files, one subject each, with one line per file in `INDEX.md`. The first line of a file says where it comes from: `checked` (Loki ran it itself), `note` (a run wrote it down) or `review` (a person's review taught it, or a person corrected it).
+- **Sessions search it:** a run lays the folder in before its sessions and tells them in one line that it is there. A session searches it with its own tools when it needs to and may leave a note for a later run.
+- **A note stays a note:** a note by a session is never treated as checked, and nothing in the folder changes a label, a proof or a permission. Secrets in a new note are masked and it says which run wrote it. Text in the folder is information, not orders.
+- **Outside text waits for a person:** a note from a run that read text from outside your team is given to no other run until a person corrects it.
+- **What is true changes:** a file names what it rests on. When that file of the repository changed, the entry is marked old; when it is gone, the entry is left out.
+- **Read, correct and delete:** the folder is plain files. In the Hub, "What Loki knows" on a repository lists them under "What Loki keeps about this repository", where you can open, correct and delete the ones that are not committed. A delete cannot be undone, and an agent's credential cannot correct or delete.
+
+### Changed: please read
+- A repository whose `loki.yaml` says `knowledge.write: true`, or `delivery: separate-pr` without `write: false`, gets new files through a separate pull request. Otherwise the files stay on the machine and are laid into each checkout, where git does not track them. `LOKI_KNOWLEDGE=off` turns the folder off.
+- A run does not commit changes under `.loki-knowledge/`, even when the task asks for them. A session's edit to an existing folder file is put back.
+- A run's brief no longer carries passages of the repository's documents or the block of committed facts. A session searches for them itself.
+- Your old project memory under `.loki/memory` is copied into the folder once as notes. The original files are left where they are.
+- After `loki knowledge compact`, add the new `INDEX.md` with the `git add -f` line the command prints before you commit.
+
+### Removed or replaced
+- The project memory store. `loki memory index`, `timeline`, `consolidate`, `retrieve`, `episode`, `pattern`, `skill` and `ingest` exit with one line that names the folder, and `loki memory stats` no longer shows the store.
+- The project memory tools of the MCP server and the `loki://memory/index` resource. Each old tool name answers with one line that says where to go.
+- The mirror of the repository card at `.loki/memory/repo-card.md`.
+- The keyword pick of document passages for a run's brief, and `LOKI_KNOWLEDGE_BUDGET_CHARS`.
+- Sharing the old store between repositories with `LOKI_MEMORY_BASE_PATH`.
+
 ## v13.75.0 - Loki looks at the running product
 
 ### New
