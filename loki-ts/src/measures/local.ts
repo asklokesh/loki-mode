@@ -20,9 +20,10 @@ import { lastDays, type Deploy, type Facts, type Piece, type Pr, type Try } from
 
 /** The pull request a run opened, as the repository record last read it. */
 function prOf(url: string, o: RunOutcome | undefined, now: number): Pr {
-  if (!o || o.pr_url !== url) return { url, state: null, merged_at: null, reverted: null, stayed: null, edited: null, checked_at: null };
+  if (!o || o.pr_url !== url) return { url, state: null, merged_at: null, reverted: null, stayed: null, edited: null, grade: null, fixed: null, checked_at: null };
   const stayed = o.state === "merged" ? stayedOf(o, now) : null;
-  return { url, state: o.state === "draft" ? "open" : o.state, merged_at: o.merged_at, reverted: o.reverted === null ? null : o.reverted !== false, stayed, edited: settledOf(o, stayed).edited, checked_at: o.read_at };
+  const s = settledOf(o, stayed);
+  return { url, state: o.state === "draft" ? "open" : o.state, merged_at: o.merged_at, reverted: o.reverted === null ? null : o.reverted !== false, stayed, edited: s.edited, grade: s.grade, fixed: s.fixed, checked_at: o.read_at };
 }
 
 export function localFacts(repoDir: string, now: number = Date.now()): Facts {

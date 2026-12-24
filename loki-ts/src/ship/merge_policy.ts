@@ -2,7 +2,7 @@
 // one commit and can report that answer as a commit status. The code host does the merging, through a branch rule that requires the status: Loki never
 // merges by itself; with delivery on it asks the host to arm the host's own merge. A change in a hold class is never a yes until its named approver
 // answered. `loki merge pr` is a merge a person asked for, and where delivery is on it asks this same rule.
-// A kind is allowed only by a named person, on a record above EARN_BAR, and the first bad result takes it back (13.22.0).
+// A kind is allowed only by a named person, on a record of kept (reviewed or checked) changes above EARN_BAR, and the first bad result takes it back (13.22.0).
 // What "may this merge without a reviewer" asks, each judged:
 //   the policy file names the kind: keep (the half a reader of the repository sees; folding it into the signed line is named under later)
 //   the signed allow line: keep. The earn bar: keep. Never alone for data: keep.
@@ -14,8 +14,8 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
-import { recordDir as recordDirOf, repoId, writeAtomic, type RunOutcome } from "../util/repo_record.ts";
-import { isSettled, keptAsDelivered, settledOf, takenBack } from "../measures/kept.ts";
+import { readOutcomes, recordDir as recordDirOf, repoId, writeAtomic, type RunOutcome } from "../util/repo_record.ts";
+import { isSettled, kept, settledOf, takenBack } from "../measures/kept.ts";
 import type { CardRow } from "../metrics/scorecard.ts";
 import { actIds, appendShip, newShipId, personOf, readShip, sessionProblem, shipFile, shipRecordDir, type ActIds, type ReadLine } from "./ledger.ts";
 import { CATEGORIES, categoryOf, changeOf, type Category } from "./change.ts";
@@ -51,22 +51,24 @@ function earnRecord(category: Category, rows: readonly CardRow[]): EarnRecord {
     .filter(isSettled)
     .slice(0, EARN_BAR.window);
   const settled = newest.length;
-  const kept = newest.filter(keptAsDelivered).length;
+  const stood = newest.filter(kept).length;
   const back = newest.filter(takenBack).length;
-  const meets = settled >= EARN_BAR.window && kept >= EARN_BAR.kept && back <= EARN_BAR.taken_back;
-  const counts = `${kept} merged as delivered and stayed, ${back || "none"} taken back`;
+  const meets = settled >= EARN_BAR.window && stood >= EARN_BAR.kept && back <= EARN_BAR.taken_back;
+  const counts = `${stood} reviewed or checked and stood, ${back || "none"} taken back`;
   const say = settled < EARN_BAR.window
     ? `${category}: ${settled} of the ${EARN_BAR.window} settled changes that are needed; ${counts}. Not enough yet.`
-    : `${category}: ${kept} of the newest ${settled} merged as delivered and stayed, ${back || "none"} taken back.${meets ? "" : ` Under the bar: ${EARN_BAR.kept} are needed and none taken back.`}`;
-  return { category, settled, kept, taken_back: back, meets, say };
+    : `${category}: ${stood} of the newest ${settled} were reviewed or checked and stood, ${back || "none"} taken back.${meets ? "" : ` Under the bar: ${EARN_BAR.kept} are needed and none taken back.`}`;
+  return { category, settled, kept: stood, taken_back: back, meets, say };
 }
 
 /** The signed lines about one kind or all, in file order. A line whose signature does not hold is not here. */
 const aloneLines = (lines: readonly ReadLine[], category?: string): ReadLine[] => lines.filter((l) => l.kind === "alone" && l.trusted && (category === undefined || l.data["category"] === category));
 const newestAct = (lines: readonly ReadLine[], category: string): ReadLine | null => aloneLines(lines, category).at(-1) ?? null;
-/** Allowed now: the policy file names it and its newest signed line is an allow. */
+/** An allow signed before reviews were counted: no longer in force, and nothing is written about it. */
+const olderAllow = (line: ReadLine | null): boolean => line?.data["act"] === "allow" && line.data["rule"] !== 2;
+/** Allowed now: the policy file names it and its newest signed line is an allow by the present rule. */
 const allowedNow = (named: readonly string[], lines: readonly ReadLine[], category: string): boolean =>
-  !(NEVER_ALONE as readonly string[]).includes(category) && named.includes(category) && newestAct(lines, category)?.data["act"] === "allow";
+  !(NEVER_ALONE as readonly string[]).includes(category) && named.includes(category) && newestAct(lines, category)?.data["act"] === "allow" && !olderAllow(newestAct(lines, category));
 const namedIn = (repoDir: string): string[] => {
   try {
     return productionPolicy(repoDir).merge_without_review;
@@ -99,6 +101,8 @@ export async function aloneState(repoDir: string, env: NodeJS.ProcessEnv = proce
         ? record.meets
           ? `${category} may merge without a reviewer, allowed by ${last!.by} on ${last!.at.slice(0, 10)}. ${counts}`
           : `${category} needs a reviewer: allowed by ${last!.by}, but the record is under the bar now. ${counts}`
+        : olderAllow(last)
+          ? `${category}: allowed before reviews were counted. It must earn it again: ${record.kept} of the newest ${record.settled} were reviewed or checked and stood.`
         : back
           ? `${category} needs a reviewer: taken back on ${back.at.slice(0, 10)} (${back.why}). ${counts}`
           : named.includes(category)
@@ -111,7 +115,7 @@ export async function aloneState(repoDir: string, env: NodeJS.ProcessEnv = proce
   return { repo: repoId(repoDir).key, kinds, say: on.length ? `${on.join(", ")} changes may merge without a reviewer here when VERIFIED and not held.` : "Every change needs a reviewer here.", log };
 }
 
-const aloneLine = (repoDir: string, env: NodeJS.ProcessEnv, by: string | null, data: { act: AloneLine["act"]; category: string; why: string | null; pr_url: string | null; record: EarnRecord | null }): void => {
+const aloneLine = (repoDir: string, env: NodeJS.ProcessEnv, by: string | null, data: { act: AloneLine["act"]; category: string; why: string | null; pr_url: string | null; record: EarnRecord | null; rule?: 2 }): void => {
   appendShip(shipRecordDir(repoDir, env), { id: newShipId(new Date()), kind: "alone", at: new Date().toISOString(), target: null, environment: null, commit: null, by, data: { ...data, ids: actIds(env), trace_id: null } });
 };
 
@@ -128,7 +132,7 @@ export async function allowAlone(repoDir: string, category: string, by: string, 
   if (!record.meets) return no(record.say);
   try {
     setCategories(repoDir, [...productionPolicy(repoDir).merge_without_review, kind]);
-    aloneLine(repoDir, env, who, { act: "allow", category: kind, why: null, pr_url: null, record });
+    aloneLine(repoDir, env, who, { act: "allow", category: kind, why: null, pr_url: null, record, rule: 2 });
   } catch (e) {
     return no((e as Error).message);
   }
@@ -204,15 +208,29 @@ function guardedFile(repoDir: string, from: string, head: string, files: readonl
 }
 
 /** Whether this commit may merge without a reviewer under the team's own policy, with a sentence for each thing against it. */
-export async function mergeAnswer(p: Place, base: string, head: string): Promise<MergeAnswer> {
+export type HeadChecks = { red: string[]; running: string[] } | null;
+const UNNAMED = "its name was not read";
+/** What the last outcome read stored of the host's checks of this commit; it holds counts, so no names. null: nothing was read. */
+function storedChecks(p: Place, head: string): HeadChecks {
+  const c = [...readOutcomes(p.recordDir).values()].find((o) => o.checks?.sha === head)?.checks;
+  return c ? { red: c.failed ? [UNNAMED] : [], running: c.pending ? [UNNAMED] : [] } : null;
+}
+/** One sentence per red or running host check. Loki's own status is left out by name, or its no would keep itself red. A name is text of the host: one line. */
+function checkReasons(c: HeadChecks): string[] {
+  const names = (xs: readonly string[]): string[] => xs.filter((n) => n !== STATUS_NAME).map((n) => n.split(/[\r\n]/)[0]!);
+  return c ? [...names(c.red).map((n) => `A host check is red: ${n}.`), ...names(c.running).map((n) => `A host check is still running: ${n}.`)] : [];
+}
+
+export async function mergeAnswer(p: Place, base: string, head: string, checks?: HeadChecks): Promise<MergeAnswer> {
   const from = safeGit(p.repoDir, ["merge-base", base, head]).trim();
   const change = changeOf(p.repoDir, from, head);
   const category = categoryOf(change.files.map((f) => f.path));
-  const reasons: string[] = [];
+  const reasons: string[] = checkReasons(checks === undefined ? storedChecks(p, head) : checks);
   if (!change.files.length) reasons.push("the change is empty");
   const named = p.policy.merge_without_review;
   if (NEVER_ALONE.includes(category)) reasons.push(NEVER_SAY);
   else if (!named.includes(category)) reasons.push(`${category} changes need a reviewer: your policy lets ${named.filter((k) => allowedNow(named, p.lines, k)).join(", ") || "no kind of change"} merge without one`);
+  else if (olderAllow(newestAct(p.lines, category))) reasons.push(`${category} changes need a reviewer: allowed before reviews were counted. It must earn it again (loki merge policy allow ${category} --by NAME)`);
   else if (!allowedNow(named, p.lines, category)) reasons.push(`${category} changes need a reviewer: the policy file names them, but no person allowed them here (loki merge policy allow ${category} --by NAME)`);
   else {
     const record = earnRecord(category, await rowsOf(p.repoDir, p.env, p.now()));

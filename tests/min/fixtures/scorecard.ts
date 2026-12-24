@@ -94,6 +94,7 @@ const seed = (s: Seed): string => {
   rr.appendOutcome(record, {
     v: 1, run_id: s.id, pr_url: url, read_at: NOW.toISOString(), verdict: s.label, state, merged_at, delivered_head: sha, final_head: sha,
     edit: { kind: s.edit ?? "as-delivered", commits: s.edit === "edited" ? 1 : 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: state === "merged" ? (s.reverted ? { sha: "f".repeat(40) } : false) : null, checks: null,
+    review: { others: 1, approvals: 1, asked: 0, rounds: 0, own: 0, open_minutes: 60 }, later_fix: false,
     merge_sha: state === "merged" ? sha : null, merge_checks: state === "merged" ? { sha, passed: 1, failed: s.failedAfter ? 1 : 0, pending: 0, other: 0 } : null,
     after_deploy: s.after ? [{ kind: "rollback", at: "2026-11-20T00:00:00Z", id: "ship-x", environment: "production", commit: sha, link: null }] : [],
   });
@@ -131,13 +132,22 @@ await leg("SC4 a wrong hold is a held change people merged as delivered and that
 await leg("SC5 cost per change merged as delivered that stayed is the settled money over those, and is not measured when a settled change has no cost", () => {
   eq([line("code").cost_per_kept_usd, line("docs").cost_per_kept_usd, line("docs").unpriced], [5, null, 1], "cost");
 });
-// planted fault: PICKS.kept counts an edited change (keptAsDelivered drops `edited === false`): SC-K1 goes red
+// planted fault: PICKS.kept counts an edited change (kept drops `edited === false`): SC-K1 goes red
 await leg("SC-K1 kept and settled on the made-up history: the edited one and the taken back ones are settled and not kept, the young one is neither", () => {
   eq([line("all").kept, line("code").kept, line("docs").kept], [
     { n: 3, of: 7, text: "Not enough yet: 3 of 7 settled (10 are needed)" },
     { n: 2, of: 5, text: "Not enough yet: 2 of 5 settled (10 are needed)" },
     { n: 1, of: 2, text: "Not enough yet: 1 of 2 settled (10 are needed)" },
   ], "kept");
+});
+// planted fault: PICKS.kept drops the grade: SC-K2 goes red
+await leg("SC-K2 a card of merges whose reviews were not read keeps none, counts them apart and holds no wrong hold", () => {
+  const rows = [1, 2, 3].map((n) => ({ run_id: `u${n}`, pr_url: `https://github.com/acme/score/pull/${90 + n}`, label: "PARTIAL", category: "code", stayed: true, usd: 1, asks: 0, answer_minutes: [],
+    outcome: { v: 1, state: "merged", verdict: "PARTIAL", reverted: false, checks: null, edit: { kind: "as-delivered", commits: 0, base_merges: 0 } } }));
+  const l = sc.cardLine("code", rows as any, [], []);
+  eq([l.kept.n, l.reviews_not_read, l.unreviewed, l.wrong_holds.n], [0, 3, 0, 0], "unread");
+  const none = sc.cardLine("code", rows.map((r) => ({ ...r, outcome: { ...r.outcome, review: { others: 0 } } })) as any, [], []);
+  eq([none.kept.n, none.unreviewed], [0, 3], "not reviewed");
 });
 // planted fault: cardParts keeps `since` null with no row (people = []): SC-P1 goes red
 await leg("SC-P1 with no Loki row the card shows people's record of 180 days, marked as people's, and counts none of it as Loki's", async () => {
