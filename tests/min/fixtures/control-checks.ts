@@ -90,7 +90,7 @@ await leg("K2 the default list holds what needs a person, red first and then blo
   const dev = [pr("acme/web", 21, "Merge into dev", check("OTHER_BRANCH", 3)), WEB[1]!], side = (query: object): string => draw({ known: ["acme/web"], reads: { "acme/web": read(answer("acme/web", dev)) }, query });
   eq(rowsOf(side({ show: "verified" })).map((r) => r.key), ["acme/web#12"], "proven against another branch is not under Verified"); eq(rowsOf(side({ show: "branch" })).map((r) => `${r.key} ${r.chip}`), ["acme/web#21 Verified, other branch"], "it has its own chip and filter");
   const t = words(side({ show: "branch", pr: "acme/web#21" })); ok(t.includes("The proof is against the branch dev , not the default branch. Check who put the tests there") && !t.includes("needs nothing more"), `what to do: ${t.slice(0, 900)}`);
-  ok(!/lk-ok/.test(rowsOf(side({ show: "branch" }))[0]!.mark) && /lk-warn/.test(rowsOf(side({ show: "branch" }))[0]!.mark), "its mark is not green");
+  ok(!/lk-ok/.test(rowsOf(side({ show: "branch" }))[0]!.mark) && /lk-warn/.test(rowsOf(side({ show: "branch" }))[0]!.mark), `its mark is not green: ${rowsOf(side({ show: "branch" }))[0]!.mark}`);
 });
 
 await leg("K3 every state has its own sentence and a next step", () => {
@@ -207,7 +207,7 @@ try {
   browser = await launch();
   if (!browser) console.log(process.env["CI"] ? "FAIL K6 to K8: no Chrome on this machine, and this is CI" : "SKIP K6 to K8: no Chrome on this machine");
   else {
-    const built = await Bun.build({ entrypoints: [join(UI, "src/main.tsx")], outdir: dir, target: "browser", define: { "process.env.NODE_ENV": '"production"' } });
+    const built = await Bun.build({ entrypoints: [join(UI, "src/main.tsx")], outdir: dir, target: "browser", external: ["/fonts/*"], define: { "process.env.NODE_ENV": '"production"' } });
     ok(built.success, `the UI did not build: ${built.logs.join(" ").slice(0, 300)}`);
     writeFileSync(join(dir, "index.html"), '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Loki Hub</title><link rel="icon" href="data:,"><link rel="stylesheet" href="main.css"></head><body><div id="root"></div><script type="module" src="main.js"></script></body></html>');
     const asked: string[] = [], live = (a: object): object => { const shift = Date.now() - NOW; return JSON.parse(JSON.stringify(a), (_k, v) => (typeof v === "string" && /^\d{4}-\d\d-\d\dT/.test(v) ? new Date(Date.parse(v) + shift).toISOString() : v)); };

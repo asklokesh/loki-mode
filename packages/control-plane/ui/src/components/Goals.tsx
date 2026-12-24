@@ -701,7 +701,7 @@ const isDue = (d: Due | null, g: Pick<Goal, "goal" | "repo">): boolean => !!d &&
 const arrived = (d: Due, l: Read<GoalsAnswer>): boolean => l.at >= d.at && (l.data?.programs ?? []).some((g) => isDue(d, g) && !isStopped(g) && g.state !== "finished");
 
 export function Goals({ tick, id, back }: { tick: number; id: string; back: Back }) {
-  useSyncExternalStore(onChange, () => version);
+  useSyncExternalStore(onChange, () => version, () => version);
   const [, setNow] = useState(Date.now), [prs, setPrs] = useState<PrStates | null>(null);
   const repo = useRoute().query?.["repo"] ?? null, raw = (reads[LIST] ?? NEVER) as Read<GoalsAnswer>, all = raw.data ? { ...raw, data: { ...raw.data, programs: raw.data.programs.map(withAnswers) } } : raw, goals = all.data?.programs ?? [];
   const row = pick(goals, id, repo), shown = pathOf(id, repo ?? (row && twice(row, goals) ? row.repo : null));
