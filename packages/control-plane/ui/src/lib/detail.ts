@@ -134,11 +134,13 @@ export async function verifyReceipt(source: string, run: string): Promise<Verify
   await failIfNotOk(res);
   return (await res.json()) as VerifyResult;
 }
+/** What to do about a result that reads lower today. A merged change has no pull request left to fix it in. */
+export const todoOf = (l: { todo: string }, merged: boolean): string => (merged ? "The change is merged already. Start new work in this repository to fix or prove it" : l.todo);
 /** The verify answer in plain words, from integrity and outcome (verdict folds the two together: an intact NOT PROVEN receipt reads NOT_VERIFIED there). */
-export function verifySentence(v: Pick<VerifyResult, "integrity" | "outcome" | "signed" | "read_why" | "lowered" | "reasons">): { t: string; bad: boolean } {
+export function verifySentence(v: Pick<VerifyResult, "integrity" | "outcome" | "signed" | "read_why" | "lowered" | "reasons">, merged = false): { t: string; bad: boolean } {
   const word = (x: string): string => x.replace(/_/g, " ");
   const flat = (x: string): string => x.replace(/[.\s]+$/, "");
-  const outcome = v.lowered ? ` ${v.lowered.sentence} Why: ${flat(v.lowered.why)}. What to do: ${flat(v.lowered.todo)}.` : !v.outcome || v.outcome === "UNREADABLE" ? "" : v.signed && v.signed !== v.outcome
+  const outcome = v.lowered ? ` ${v.lowered.sentence} Why: ${flat(v.lowered.why)}. What to do: ${flat(todoOf(v.lowered, merged))}.` : !v.outcome || v.outcome === "UNREADABLE" ? "" : v.signed && v.signed !== v.outcome
     ? ` It was signed as ${word(v.signed)}. By the rules Loki has today it reads ${word(v.outcome)}${v.read_why ? `: ${flat(v.read_why)}` : ""}.`
     : ` It records the run as ${word(v.outcome)}.`;
   if (v.integrity === "VERIFIED") return { t: `The signature checks out: the receipt is exactly what Loki signed.${outcome}`, bad: false };

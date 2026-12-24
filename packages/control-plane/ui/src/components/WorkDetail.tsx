@@ -844,7 +844,7 @@ function ReceiptSection({ r, d }: { r: RunRow; d: RunDetail | null }) {
         {p ? <FactList items={[["Passed", `${p.proved} passed, ${p.failed} failed`], ["Time", `${durText(p.seconds)}, round ${p.round}`], ["Fix rounds", typeof fix === "number" ? (fix === 0 ? "none needed" : `${fix} to make the checks pass`) : "not recorded"]]} />
           : <p className="lk-f2">No proof result was recorded for this run.</p>}
       </Section>
-      {rc ? <Section title="Receipt card"><ReceiptCard source={r.source_id} run={r.run_id} /></Section> : null}
+      {rc ? <Section title="Receipt card"><ReceiptCard source={r.source_id} run={r.run_id} merged={r.pr_state?.state === "merged"} /></Section> : null}
       <Section title="For agents and auditors">
         {rc ? (
           <>
@@ -852,7 +852,7 @@ function ReceiptSection({ r, d }: { r: RunRow; d: RunDetail | null }) {
               {signedV && shownLabel && shownLabel.toUpperCase() !== signedV.toUpperCase() ? <>{shownLabel} is how the Hub reads it for you. </> : null}
               The label is a reading of the receipt; every gate reads the signed verdict, never the label.</p>
             <div className="lk-line">
-              <Button disabled={busy} onClick={() => void run(async () => verifySentence(await verifyReceipt(r.source_id, r.run_id)))}>Verify the signature</Button>
+              <Button disabled={busy} onClick={() => void run(async () => verifySentence(await verifyReceipt(r.source_id, r.run_id), r.pr_state?.state === "merged"))}>Verify the signature</Button>
               <Button disabled={busy} onClick={() => void run(async () => { await downloadReceipt(r.source_id, r.run_id); return null; })}>Download the receipt</Button>
             </div>
             <Say said={msg} />

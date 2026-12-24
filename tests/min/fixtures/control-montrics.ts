@@ -317,7 +317,7 @@ for (const [who, token] of askers) {
   sql.query("update runs set verdict = 'NOT_PROVEN', reread = 'sealed VERIFIED; its receipt says NOT_PROVEN: a reviewer finding is still open' where run_id = 'since-1'").run(); // as underReceipt leaves it
   sql.query("insert into work_meta (k, v) values ('receipts_lowered_since', '2026-12-24') on conflict(k) do update set v = excluded.v").run();
   const got = (await call(h, "GET", "/v1/stats", "owner-token")).body;
-  const want = `From 2026-12-24 (Loki ${got.rule?.by}) a run with an open reviewer finding, or without a check that stands, no longer counts as verified. 1 earlier run(s) read lower because of it.`;
+  const want = "A run with an open reviewer finding, or without a check that stands, no longer counts as verified, a rule since 2026-12-24. 1 earlier run reads lower because of it.";
   say("counts-since one word: a lowered run is in no VERIFIED count and is named with its day", !Object.keys(got.by_verdict).some((k) => k.startsWith("VERIFIED")) && got.rule?.lowered === 1 && got.rule?.since === "2026-12-24" && stats.ruleSay(got.rule) === want, [got.by_verdict, got.rule]);
   const text = (f: string): string => readFileSync(join(root, f), "utf8"), SERVER = "packages/control-plane/src/server";
   const sentence = (f: string): string => text(f).split("\n").filter((l) => /no longer counts as verified|const from = rule\.since/.test(l)).join("\n");

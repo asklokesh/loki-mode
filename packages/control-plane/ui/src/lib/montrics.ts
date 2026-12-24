@@ -17,6 +17,6 @@ export const removeTarget = (): Promise<unknown> => sendJson("DELETE", "/v1/mont
 
 /** The sentence beside a number that moved; server/routes/stats.ts holds the same text (that module cannot be loaded in a browser). */
 export function ruleSay(rule: LabelRule): string {
-  const from = rule.since ? `From ${rule.since} (Loki ${rule.by})` : `Under today's rule (Loki ${rule.by})`;
-  return `${from} a run with an open reviewer finding, or without a check that stands, no longer counts as verified. ${rule.lowered} earlier run(s) read lower because of it.`;
+  const from = rule.since ? `, a rule since ${rule.since}` : "";
+  return `A run with an open reviewer finding, or without a check that stands, no longer counts as verified${from}. ${rule.lowered === 1 ? "1 earlier run reads" : `${rule.lowered} earlier runs read`} lower because of it.`;
 }

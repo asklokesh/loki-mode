@@ -70,8 +70,8 @@ export function ruleOf(db: Db, rows: readonly (VerdictFields & { endedAt: string
 }
 /** The sentence beside a number that moved; ui/src/lib/montrics.ts holds the same text for the browser. */
 export function ruleSay(rule: Rule): string {
-  const from = rule.since ? `From ${rule.since} (Loki ${rule.by})` : `Under today's rule (Loki ${rule.by})`;
-  return `${from} a run with an open reviewer finding, or without a check that stands, no longer counts as verified. ${rule.lowered} earlier run(s) read lower because of it.`;
+  const from = rule.since ? `, a rule since ${rule.since}` : "";
+  return `A run with an open reviewer finding, or without a check that stands, no longer counts as verified${from}. ${rule.lowered === 1 ? "1 earlier run reads" : `${rule.lowered} earlier runs read`} lower because of it.`;
 }
 export type OutcomeClass = "verified" | "unchecked" | "satisfied" | "failed" | "other";
 /** The one outcome classifier: verified = plain VERIFIED (attested, signature-checked); unchecked = VERIFIED (signature not checked); satisfied = ALREADY_SATISFIED in either
