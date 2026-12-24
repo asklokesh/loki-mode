@@ -161,8 +161,16 @@ export function beforeAfterSection(r: BeforeAfterResult | null): string {
   const byName = new Map(r.after.map((s) => [name(s.path), s]));
   const vid = (vs: EvidenceScreen[] | undefined, png: string): string => { const v = (vs ?? []).find((x) => name(x.path) === name(png).replace(/\.png$/, ".webm")); return v ? `<br>video: ${v.path} (sha256:${v.sha256})` : ""; }; // no video: the cell bytes are unchanged
   const rows = r.before.map((b) => { const a = byName.get(name(b.path)); return `| ${name(b.path).replace(/\.png$/, "")} | ${b.path} (sha256:${b.sha256})${vid(r.beforeVideos, b.path)} | ${a ? `${a.path} (sha256:${a.sha256})${vid(r.afterVideos, a.path)}` : "not captured"} |`; });
-  const routes = r.routes.map((x) => `\`${maskOutbound(x).replace(/[`\u0000-\u001f]/g, "")}\``).join(", ");
-  const steps = `\nSteps Loki took:\n1. Started the change and the version before it.\n2. Opened ${routes} in both.\n3. Took a picture of each.\n\nA picture shows the change. It is not what the label rests on.\n`;
+  const after = new Set(r.after.map((x) => name(x.path))), before = new Set(r.before.map((x) => name(x.path)));
+  const taken = r.routes.map((x, i) => {
+    const route = `\`${maskOutbound(x).replace(/[`\u0000-\u001f\u007f]/g, "")}\``, png = `${screenName(x)}.png`;
+    const said = before.has(png) && after.has(png) ? `Opened ${route} in the change and in the version before it. Took a picture of each.`
+      : before.has(png) ? `Opened ${route} in the version before it and took a picture. No picture of the change was made.`
+      : after.has(png) ? `Opened ${route} in the change and took a picture. No picture of the version before it was made.`
+      : `No picture of ${route} was made.`;
+    return `${i + 1}. ${said}`;
+  });
+  const steps = `\nSteps Loki took:\n${taken.join("\n")}\n\nA picture shows the change. It is not what the label rests on.\n`;
   return `\n## Before / After\n| Route | Before | After |\n| --- | --- | --- |\n${rows.join("\n")}\n${steps}`;
 }
 /** PR hook: "" when opted out (byte-identical body), never throws. */

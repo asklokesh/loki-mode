@@ -105,6 +105,7 @@ function Changes({ workId, source, run, seen, canRemark, done }: { workId: strin
         <div key={l.n} className="lk-block">
           <p className="lk-name lk-long">{l.line}</p>
           <p className="lk-sm">{stateWord(l.state).replace(/^./, (c) => c.toUpperCase())}</p>
+          {l.reason ? <p className="lk-sm lk-long">{l.reason}</p> : null}
           {(l.steps ?? []).length > 0 ? <ol className="lk-sm lk-long">{(l.steps ?? []).map((s, i) => <li key={i}>{s}</li>)}</ol> : null}
           {l.before || l.after ? (
             <div className="lk-facts" style={PAIR}>
@@ -121,7 +122,8 @@ function Changes({ workId, source, run, seen, canRemark, done }: { workId: strin
   );
 }
 
-export function PreviewPoint({ workId }: { workId: string }) {
+/** onLines is told the run whose checked lines stand here, so the page draws them once. */
+export function PreviewPoint({ workId, onLines }: { workId: string; onLines?: (run: string | null) => void }) {
   const [data, setData] = useState<PreviewAnswer | null>(null), [err, setErr] = useState<string | null>(null), [said, setSaid] = useState<string | null>(null), [busy, setBusy] = useState(false);
   const [seen, setSeen] = useState<Seen | null>(null), [seenErr, setSeenErr] = useState<string | null>(null);
   const load = useCallback(() => {
@@ -156,6 +158,8 @@ export function PreviewPoint({ workId }: { workId: string }) {
   };
   // With no picture, no answer and no preview to open, the part is not drawn, and the page hides its heading with it.
   const words = data ? seeWords(data, seen) : null, shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) + (seen?.lines?.length ?? 0) > 0;
+  const lined = source && run && !words?.only && !seenErr && seen?.lines?.length ? `${source}/${run}` : null;
+  useEffect(() => { onLines?.(lined); }, [lined]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!data || !words || words.only || !(shown || said || data.running || data.starting || words.open || data.points.length)) return null;
   const running = data.running;
   return (

@@ -39,7 +39,7 @@ export const queueOn = (env: Record<string, string | undefined>): boolean => (en
 
 // HUB-QUEUE: "answer" is a BLOCKED answer saved on the Hub for a run that ran elsewhere; the worker of its repository runs `loki answer <run>`.
 // F5 (#828): "part" is one attempt of one part of a program whose driver runs on another machine (loki-ts/src/plan/driver.ts startProgram, remote).
-export const KINDS = ["start", "trigger.job", "task", "answer", "part", "scan", "look"] as const;
+export const KINDS = ["start", "trigger.job", "task", "answer", "part", "scan", "look", "proof"] as const;
 /** What a lease takes when it names no kinds: never a B2 campaign task, which only `loki queue campaign work` runs. */
 const DEFAULT_LEASE_KINDS = ["start", "trigger.job"] as const;
 /** B2: a campaign task item's ref, request and repository, as only the campaign pump writes them (enqueue with o.internal). */
@@ -49,6 +49,8 @@ export const ANSWER_REF_RE = /^answer:([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
 /** #955: a run handed from another machine to a runner: ref run:<run id>, request.resume says where its branch and record are on origin. The runner goes
  *  on with that same run, so its record stays one record. */
 export const RUN_REF_RE = /^run:(e10-[A-Za-z0-9-]{1,80})$/;
+/** An app check item's ref: proof:<source>/<run>. */
+const PROOF_REF_RE = /^proof:([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
 export function resumeProblem(ref: string, request: unknown, repo: string | null): string | null {
   const r = (request as { resume?: Record<string, unknown> } | null)?.resume;
   if (!r || typeof r !== "object") return "a handed over run needs request.resume";
@@ -205,7 +207,7 @@ function capRefusal(sqlite: Database, repo: string | null): QueueResult | null {
 function scopedRefusal(sqlite: Database, org: string, kind: string, ref: string, repo: string, rq: Record<string, unknown>): QueueResult | null {
   const no: QueueResult = { status: 403, body: { error: `this token may start work only for organisation ${org}'s repositories`, code: "repo_not_in_org" } }, db = dbOf(sqlite);
   const resume = kind === "start" && RUN_REF_RE.test(ref) ? rq.resume as { origin: string; run_id: string } | undefined : undefined;
-  const origin = kind === "part" ? rq.origin as string : resume?.origin, run = kind === "part" ? rq.run_id : kind === "answer" ? rq.run : resume?.run_id;
+  const origin = kind === "part" ? rq.origin as string : resume?.origin, run = kind === "part" ? rq.run_id : kind === "answer" || kind === "proof" ? rq.run : resume?.run_id;
   if (origin !== undefined && normRepo(githubRepoFromUrl(origin) ?? "") !== repo) return no;
   // by the run's id alone: that is how a runner finds the folder it goes on in
   if (typeof run === "string" && sqlite.query("select 1 x from runs where run_id = ? and coalesce(org_id, '') != ? limit 1").get(run, org)) return no;
@@ -227,7 +229,7 @@ const bad = (error: string, code = "bad_request"): QueueResult => ({ status: 400
  *  same key is a 409). Refused with 429 when the open items reach maxOpen. Finished items older than the retention are removed here, 100 at a time. */
 export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?: QueueLimits; internal?: { changeId: string }; /** a person's words for the run, from the Hub's own send back only */ note?: { text: string; by: string }; /** #860: the organisation of the token that asked; its repositories only */ org?: string | null } = {}): QueueResult {
   const lim = o.limits ?? queueLimits();
-  if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind) || ((b.kind === "task" || b.kind === "look") && !o.internal)) return bad(`kind must be one of ${DEFAULT_LEASE_KINDS.join(", ")}${b.kind === "task" ? " (a task item is queued only by its campaign)" : ""}`);
+  if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind) || ((b.kind === "task" || b.kind === "look" || b.kind === "proof") && !o.internal)) return bad(`kind must be one of ${DEFAULT_LEASE_KINDS.join(", ")}${b.kind === "task" ? " (a task item is queued only by its campaign)" : ""}`);
   if (typeof b.ref !== "string" || b.ref.trim() === "" || b.ref.length > 2000) return bad("ref must be a non-empty string of at most 2000 characters");
   const repo = b.repo === undefined || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : undefined;
   if (o.org && (!repo || tenantOf(dbOf(sqlite), repo) !== o.org || !(heldRepos()?.includes(repo) ?? true))) return { status: 403, body: { error: `this token may start work only for organisation ${o.org}'s repositories`, code: "repo_not_in_org" } };
@@ -305,6 +307,11 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   }
   if (kind === "look") { // one read-only look (routes/looks.ts, the only writer); only a runner that asks for kind look by name takes it
     if (repo === null || repo.startsWith("checkout.local/") || !/^look:look-[0-9a-f]{16}$/.test(ref) || typeof (request as { text?: unknown }).text !== "string") return bad("a look item needs its look's ref, repository and text", "bad_look");
+  }
+  if (kind === "proof") { // one check of a built run's app, asked for by a person (routes/proof_page.ts); only a runner that asks for kind proof takes it
+    const rq = request as { source?: unknown; run?: unknown; head?: unknown };
+    const m = PROOF_REF_RE.exec(ref);
+    if (!m || repo === null || repo.startsWith("checkout.local/") || rq.source !== m[1] || rq.run !== m[2] || typeof rq.head !== "string" || maxAttempts !== 1) return bad("a proof item needs its run's ref, repository and head", "bad_proof");
   }
   if (kind === "trigger.job") {
     const spec = (request as { spec?: unknown }).spec;
@@ -397,8 +404,8 @@ function sweepExpired(sqlite: Database, now: string, except: string | null = nul
   const expired = sqlite.query(`select id, kind, attempts, max_attempts, lease_owner, ref from queue_items where state = 'leased' and lease_expires_at <= ? and id is not ?`).all(now, except) as Pick<Row, "id" | "kind" | "attempts" | "max_attempts" | "lease_owner" | "ref">[];
   const endings = hasEndings(sqlite);
   for (const e of expired) {
-    // a look ends with its first lost lease (max_attempts 1): its reader may have been paid already, and a person asks again with one press
-    if (endings && e.kind !== "look") {
+    // a look or an app check ends with its first lost lease (max_attempts 1): it may have been paid already, and a person asks again with one press
+    if (endings && e.kind !== "look" && e.kind !== "proof") {
       // an expired lease is a loss, not an attempt: three losses with no new checkpoint in between hold the item for a person
       const losses = ((sqlite.query("select losses n from queue_items where id = ?").get(e.id) as { n: number } | null)?.n ?? 0) + 1, holds = losses >= LOSSES_TO_HOLD, stage = holds ? stageOf(sqlite, e.id) : null;
       const why = `Lost three times with no new checkpoint${stage ? `, at stage ${stage}` : ""}.`;
@@ -470,6 +477,20 @@ function sameFiles(sqlite: Database, full: readonly string[], kinds: readonly st
   return out;
 }
 
+/** When a runner last asked for kind proof, by the organisation and repository it asked for ("*": any). Empty after a restart until the next poll. */
+const proofHeard = new Map<string, number>();
+/** Whether a runner that can check a built run's app asked for work of this repository lately (the window of runnersHeard). */
+export function runnerTakesProof(org: string | null | undefined, repo: string, now: Date = new Date(), env: Record<string, string | undefined> = process.env): boolean {
+  const quietMs = int(env.LOKI_HUB_RUNNER_QUIET_MIN, 10, 1, 10_080) * 60_000;
+  const keys = [org ?? "*", "*"].flatMap((o) => [`${o} ${normRepo(repo)}`, `${o} *`]);
+  return keys.some((k) => now.getTime() - (proofHeard.get(k) ?? -Infinity) <= quietMs);
+}
+/** The newest app check queued for a run, or null. change_id is the claim it was queued for. */
+export function proofItem(sqlite: Database, source: string, run: string): { id: string; change_id: string | null; state: string; result: unknown; last_error: string | null } | null {
+  const r = sqlite.query("select id, change_id, state, result, last_error from queue_items where kind = 'proof' and ref = ? order by rowid desc limit 1").get(`proof:${source}/${run}`) as { id: string; change_id: string | null; state: string; result: string | null; last_error: string | null } | null;
+  return r ? { ...r, result: parseJson(r.result) } : null;
+}
+
 /** Lease the next item: highest priority, then oldest. One immediate transaction: expired leases are swept, the overall and per-repository caps are
  *  counted, and the item is taken, so no two callers can pass a cap together or take one item. `repo` present (a string or null) limits the lease
  *  to that repository's items (null: items with no repository); absent, any repository. Nothing to take is a 200 with item null and the reason. */
@@ -485,6 +506,7 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
   const secs = b.lease_seconds === undefined ? 300 : Number.isInteger(b.lease_seconds) && (b.lease_seconds as number) >= 1 && (b.lease_seconds as number) <= 3600 ? (b.lease_seconds as number) : NaN;
   if (Number.isNaN(secs)) return bad("lease_seconds must be an integer from 1 to 3600");
   const t = o.now ?? new Date(), now = t.toISOString(), owner = b.owner.trim();
+  if (kinds.includes("proof") && !(hasRepo && repo === null)) proofHeard.set(`${o.org ?? "*"} ${hasRepo ? repo : "*"}`, t.getTime());
   let out: QueueResult = { status: 200, body: { item: null, reason: "empty" } };
   sqlite.transaction(() => {
     sweepExpired(sqlite, now);
@@ -513,7 +535,7 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
       ...(notCapped ? [notCapped.replace(" and ", "")] : []),
       ...(notWide ? [notWide] : []),
       ...(o.org !== undefined ? ["org_id = ?"] : []),
-      ...(hasTable(sqlite, "stops") ? ["not exists (select 1 from stops s where s.lifted_at is null and (s.kind = 'all' or (s.kind = 'org' and s.target = queue_items.org_id) or (s.kind = 'goal' and substr(queue_items.ref, 1, length(s.target) + 6) = 'part:' || s.target || ':' and (s.org_id is null or s.org_id = queue_items.org_id)) or (s.kind = 'run' and queue_items.ref = 'run:' || s.target and (s.org_id is null or s.org_id = queue_items.org_id))))"] : []), // a stopped scope hands out nothing, also what is queued after the stop
+      ...(hasTable(sqlite, "stops") ? ["not exists (select 1 from stops s where s.lifted_at is null and (s.kind = 'all' or (s.kind = 'org' and s.target = queue_items.org_id) or (s.kind = 'goal' and substr(queue_items.ref, 1, length(s.target) + 6) = 'part:' || s.target || ':' and (s.org_id is null or s.org_id = queue_items.org_id)) or (s.kind = 'run' and (queue_items.ref = 'run:' || s.target or (queue_items.kind = 'proof' and json_extract(queue_items.request, '$.run') = s.target)) and (s.org_id is null or s.org_id = queue_items.org_id))))"] : []), // a stopped scope hands out nothing, also what is queued after the stop
       ...(hasEndings(sqlite) ? ["held_reason is null"] : []), // a held item waits for a person and is never leased
       ...(Array.isArray(b.can) && b.can.includes("tries") ? [] : [`(request is null or request not like '%"tries":%')`]), // an older runner would run it once
       ...(Array.isArray(b.can) && b.can.includes("split") ? [] : [`(request is null or request not like '%"split":%')`]), // an older runner would build it as one run
