@@ -6,7 +6,7 @@ labels: false-verified
 assignees: ''
 ---
 
-A maintainer answers a report of a false VERIFIED within 48 hours of the report, in the report thread. The cause is published here too. The steps are in [docs/INCIDENT-RUNBOOK.md](../../docs/INCIDENT-RUNBOOK.md).
+A maintainer answers a report like this here, and the cause is published here too. The steps are in [docs/INCIDENT-RUNBOOK.md](../../docs/INCIDENT-RUNBOOK.md).
 
 ## Which change
 

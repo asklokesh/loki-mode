@@ -10,7 +10,7 @@ Open an issue with the template "Reported false VERIFIED" (`.github/ISSUE_TEMPLA
 
 ## The steps
 
-They are done in this order, from the moment a maintainer reads the report. Every step is dated in the report thread. A maintainer answers a report of a false VERIFIED within 48 hours of the report, in the report thread. The 48 hours cover the first answer (step 1); the later steps are dated as they are done.
+They are done in this order, from the moment a maintainer reads the report. Every step is dated in the report thread. We promise the steps, not a time.
 
 | | Step | Who | Where it is written |
 | --- | --- | --- | --- |
