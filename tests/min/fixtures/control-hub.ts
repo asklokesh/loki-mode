@@ -2357,8 +2357,7 @@ await leg("going on after a restart is listed by its name under How work starts,
   t.close();
 });
 await leg("set-up: a yes to another list is refused, only what was off is turned on, and the way back leaves what changed since", async () => {
-  const t = mk(), org = ten.ownerOrg(t.db) ?? "", sql = t.db.$client;
-  onSwitch(t, "footprint");
+  const t = mk(), org = onSwitch(t, "footprint"), sql = t.db.$client;
   const me = (await call(t, "/v1/switches")).json.profiles.find((p: any) => p.key === "me"), names = ["backlog", "keep_up", "saved_env"];
   eq((await send(t, "POST", "/v1/switches/setup", { profile: "me", names: ["backlog"], yes: true, shown: me.shown })).json.code, "text_changed", "a shorter list than the text");
   eq((await send(t, "POST", "/v1/switches/setup", { profile: "me", names: [...names, "chat"], yes: true, shown: me.shown })).status, 400, "a part no profile turns on");
