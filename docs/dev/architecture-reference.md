@@ -460,7 +460,7 @@ Command shape: `bin/loki route start <input> --json`. The representative inputs 
 Other flag outcomes from the same probe: `--parallel` and `--legacy` are refused on the default engine with a message pointing to `loki queue run --parallel K`; `--engine legacy` is refused because the legacy engine was removed. `LOKI_LEGACY_BASH=1 loki route ...` answers `Unknown command: route` because that rollback flag forces every command through bash, which has no `route`. Every default-path input lands on engine10.
 
 ### Bash-dispatched command inventory
-Source: `REGISTRY` in `loki-ts/src/cli/registry.ts` loaded with bun (a throwaway script printing name and `where` for each entry). Totals from that listing: 135 top-level entries; `where` is bash for 103, both for 16, bun for 16. The table covers the 119 entries whose `where` is bash or both. The registry has no field named `impl`; `where` is the field that records the dispatch side. For `both`, Bun handles a subset of subcommands and bash keeps the rest.
+Source: `REGISTRY` in `loki-ts/src/cli/registry.ts` loaded with bun (a throwaway script printing name and `where` for each entry). Totals today: 149 top-level entries; `where` is bash for 98, both for 11, bun for 40. The table is from an earlier listing of 135 entries (119 of them bash or both), less the rows of `migrate`, `docs`, `checkpoint` and `keys`, which bash no longer answers; its counts were not taken again. The registry has no field named `impl`; `where` is the field that records the dispatch side. For `both`, Bun handles a subset of subcommands and bash keeps the rest.
 
 Caller columns count matching lines of the text `loki <name>` (followed by a character other than a letter, digit, underscore or hyphen, or end of line) in: `bin/loki` (bin), `loki-ts/src` excluding `registry.ts` (ts), `autonomy/` recursive (aut). Case is the number of `<name>)` dispatch labels in `autonomy/loki`. Literal commands per name N: bin: `grep -Eh "loki N([^a-zA-Z0-9_-]|$)" bin/loki | wc -l`; ts: `grep -rEh --exclude-dir=node_modules --exclude=registry.ts "loki N([^a-zA-Z0-9_-]|$)" loki-ts/src | wc -l`; aut: `grep -rEh "loki N([^a-zA-Z0-9_-]|$)" autonomy | wc -l`; case: `grep -cE "^[[:space:]]*([a-z|-]*\|)?N(\|[a-z|-]*)?\)" autonomy/loki`. Caveat: the aut column includes usage and help text inside `autonomy/loki` itself, so it is an upper bound on real invocations.
 
@@ -491,7 +491,6 @@ Caller columns count matching lines of the text `loki <name>` (followed by a cha
 | init | bash | 0 | 0 | 23 | 2 |
 | template | bash | 0 | 0 | 9 | 1 |
 | verify | bash | 1 | 50 | 52 | 6 |
-| keys | bash | 0 | 3 | 0 | 1 |
 | review | bash | 0 | 1 | 26 | 2 |
 | dashboard | bash | 0 | 5 | 41 | 5 |
 | config | bash | 0 | 2 | 27 | 2 |
@@ -535,7 +534,6 @@ Caller columns count matching lines of the text `loki <name>` (followed by a cha
 | telemetry | bash | 1 | 0 | 27 | 1 |
 | syslog | bash | 0 | 0 | 4 | 1 |
 | explain | bash | 0 | 0 | 11 | 3 |
-| docs | bash | 0 | 0 | 41 | 1 |
 | test | bash | 0 | 0 | 11 | 5 |
 | bench | bash | 0 | 0 | 4 | 1 |
 | voice | bash | 0 | 0 | 0 | 1 |
@@ -573,12 +571,10 @@ Caller columns count matching lines of the text `loki <name>` (followed by a cha
 | reset | bash | 0 | 0 | 5 | 1 |
 | merge | bash | 0 | 0 | 6 | 3 |
 | heal | bash | 1 | 1 | 23 | 2 |
-| migrate | bash | 0 | 0 | 27 | 6 |
 | dogfood | bash | 0 | 0 | 3 | 2 |
 | steer | bash | 0 | 4 | 14 | 2 |
 | outcomes | bash | 0 | 0 | 14 | 1 |
 | worktree | bash | 0 | 0 | 5 | 2 |
-| checkpoint | bash | 0 | 0 | 14 | 1 |
 | analyze | bash | 0 | 2 | 6 | 1 |
 | demo | bash | 0 | 2 | 12 | 2 |
 | run | bash | 0 | 1 | 41 | 8 |

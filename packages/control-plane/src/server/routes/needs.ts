@@ -47,7 +47,7 @@ import { policyFor } from "../../db/endpoints.ts";
 import { stoppedFor } from "../stopper.ts";
 import { closedNothing } from "./backlog.ts";
 import { wideNeeds } from "./wide.ts";
-import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
+import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, SIGN_IN_COMMAND, type AppRef, type Odd } from "./work.ts";
 import { and, eq, inArray } from "drizzle-orm";
 import { within } from "../../db/company.ts";
 import { prOutcomes, workAcks, workIndex } from "../../db/schema.ts";
@@ -572,14 +572,15 @@ export const markable = (r: IndexRow, now = Date.now()): boolean => (r.state ===
 
 /** The card of one piece of work that waits on a person, from its row of the list. What the sentence says, what state it is in and the first button are one decision: a change that holds a
  *  secret opens the change and offers nothing else (and says when it is not known whether it was pushed), and "review and merge" is said only when every promise is proven. */
-function needOfPiece(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][number] | undefined, row: IndexRow, o: { canAct: boolean; /** stop, retry and resume: canAct, or the owner's phone (control.ts actsFromAway) */ canRun: boolean; canDistrust: boolean }): Need | null {
-  if (!x) return null;
+function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][number] | undefined, row: IndexRow, o: { canAct: boolean; /** stop, retry and resume: canAct, or the owner's phone (control.ts actsFromAway) */ canRun: boolean; canDistrust: boolean }): Need | null {
+  if (!piece) return null;
+  const x = saidOf(ctx, piece); // the same words as its page
   const { db } = ctx, run = { source_id: x.latest.source_id, run_id: x.latest.run_id }, signIn = x.lines?.command === SIGN_IN_COMMAND;
   const base = { id: x.id, title: row.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.") : [], app: x.app, risk: null };
   const seen = { work: x.id, run_id: run.run_id };
   const asked: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct: o.canRun, link: base.link });
   const open: NeedAction[] = [...asked, seenAction(seen.work, seen.run_id)];
-  const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: x.lines, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canRun, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx), noStart: !!noNewStart(ctx.db, run.source_id, run.run_id, x.pr?.state ?? null), gone: cannotStartAgain(ctx, run) });
+  const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: piece.lines /* a start that cannot work stays as a button that is off, with its reason */, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canRun, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx), noStart: !!noNewStart(ctx.db, run.source_id, run.run_id, x.pr?.state ?? null), gone: cannotStartAgain(ctx, run) });
   // the button follows the proof: a change that is not proven is reviewed, and only one that is, is reviewed to be merged
   const worded = (as: NeedAction[]): NeedAction[] => as.map((a) => (a.id === "open_pr" ? { ...a, label: row.state === "ready" ? "Review and merge" : "Review the change" } : a));
   let n: Need;

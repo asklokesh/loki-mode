@@ -118,9 +118,8 @@ export function mount(ctx: RouteCtx): void {
     const rows = (sqlite().query("select id, title, text, sources, made_at from book_sections where org_id = ? and repo = ? and id not like '\\_%' escape '\\' order by rowid").all(org, repo) as SectionRow[]).map((s) => ({ ...s, sources: sourcesOf(s.sources) }));
     const num = (id: string): number => Number(id.slice(id.lastIndexOf("-") + 1));
     const chapters = CHAPTERS.map((c) => ({ key: c.key, title: c.title, sections: rows.filter((s) => s.id.startsWith(`${c.key}-`)).sort((a, b) => num(a.id) - num(b.id)) })).filter((c) => c.sections.length);
-    const placed = chapters.flatMap((c) => c.sections);
-    // rows of no chapter (a book made before chapters) stay readable and editable
-    const sections = [...placed, ...rows.filter((s) => !placed.includes(s))];
+    // rows of no chapter are the raw notes and scripts an older Loki stored as a book; they are not a book, so they are not shown, and the next write removes them
+    const sections = chapters.flatMap((c) => c.sections);
     const edits = (sqlite().query("select * from book_edits where org_id = ? and repo = ? order by at desc, id desc").all(org, repo) as EditRow[]).map((e) => ({ id: e.id, section: e.section, text: e.text, state: e.state, by: e.by, at: e.at, work: e.item_id }));
     const job = jobOf(org, repo);
     const older = staleOf(org, repo);
@@ -128,8 +127,8 @@ export function mount(ctx: RouteCtx): void {
     return {
       older, language: rowOf(org, repo)?.language ?? "english",
       repo, chapters, sections, edits, job,
-      made_at: rows.reduce<string | null>((m, s) => (m === null || s.made_at > m ? s.made_at : m), null),
-      say: say ?? (job?.state === "running" ? job.say : chapters.length ? `The book of ${repo} has ${chaptersSay(chapters.length)}.${olderSay}` : sections.length ? `The book of ${repo} was made before it had chapters. Write it again to get them.` : `No book has been written for ${repo} yet.`),
+      made_at: sections.reduce<string | null>((m, s) => (m === null || s.made_at > m ? s.made_at : m), null),
+      say: say ?? (job?.state === "running" ? job.say : chapters.length ? `The book of ${repo} has ${chaptersSay(chapters.length)}.${olderSay}` : `No book has been written for ${repo} yet.`),
       can: { make: mayStart(), edit: mayWrite(), start: mayStart() && canStart(sqlite(), !!ctx.queue) },
     };
   };

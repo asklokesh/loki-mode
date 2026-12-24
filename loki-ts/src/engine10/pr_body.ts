@@ -1,5 +1,9 @@
-// loki-ts/src/engine10/pr_body.ts -- AI marking and DRAFT helpers (ENGINE.md section 4 "Hard cap"). Pure, no I/O. prBody renders the pull request: the result block, then everything else folded, each fact once.
+// loki-ts/src/engine10/pr_body.ts -- AI marking and DRAFT helpers (ENGINE.md section 4 "Hard cap"). Pure but for readingInputs, which reads git. prBody renders the pull request: the result block, then everything else folded, each fact once.
 import type { Verdict } from "./types.ts";
+import { safeGit } from "../util/safe_git.ts";
+import { criticalRules, globToRegExp, isGeneratedSource } from "../util/check_result.ts";
+import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
+import { isTestFile } from "../util/test_file_text.ts";
 import { plainHold, namesAndMore, quoteSafe, resultBlock, type RunResult } from "./hold_labels.ts";
 import { applyPrTemplate, type ReceiptProof } from "../util/reviewer_brief.ts";
 import { proofCardOf } from "../util/receipt_surface.ts";
@@ -19,28 +23,69 @@ export function draftReason(verdict: Verdict, capHit: boolean): string | null {
 }
 // The PR body carries no model-tier line: the product reports Loki's own cost only, never a comparison with another model (the receipt keeps the model).
 export interface PrBodySection { name: string; text: string }
-export interface ReadRow { path: string; added: number; deleted: number; why: string }
-/** The reading order of a change of four files or more: what is not proven, what the repository protects, the other files largest first, then tests,
- *  then generated and lock files. Every file with its reason; empty under four files. */
-export function readingRows(files: readonly { path: string; added: number; deleted: number }[], facts: { not_proven: readonly string[]; protected: readonly string[]; tests: readonly string[]; generated: readonly string[] }): ReadRow[] {
-  if (files.length < 4) return [];
-  const named = (path: string): boolean => {
-    const whole = new RegExp(`(^|[^\\w./-])${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w/-]|\\.\\w)`);
-    return facts.not_proven.some((l) => whole.test(l));
+export type FileKind = "not_proven" | "protected" | "code" | "test" | "generated" | "moved";
+export interface ReadRow { path: string; added: number; deleted: number; why: string; kind: FileKind; from: string | null }
+type ReadFiles = readonly { path: string; added: number; deleted: number }[];
+export interface ReadFacts { not_proven: readonly string[]; protected: readonly string[]; tests: readonly string[]; generated: readonly string[]; moved?: readonly { path: string; from: string }[] }
+/** Whether a line names this path as a whole word. */
+export function namesPath(line: string, path: string): boolean {
+  return new RegExp(`(^|[^\\w./-])${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w/-]|\\.\\w)`).test(line);
+}
+/** The reading order of a change of `min` files or more: what is not proven, what the repository protects, the other files largest first, then tests, then
+ *  files only moved, then generated and lock files. Every file with its reason; empty under `min` files. */
+export function readingRows(files: ReadFiles, facts: ReadFacts, min = 4): ReadRow[] {
+  if (files.length < min) return [];
+  const kinds: FileKind[] = ["not_proven", "protected", "code", "test", "moved", "generated"];
+  const why = ["named as not proven", "the repository protects it", "by lines changed", "a test", "only moved from", "generated or lock file"];
+  const moved = new Map((facts.moved ?? []).map((m) => [m.path, m.from]));
+  const rank = (f: ReadFiles[number]): number => {
+    // a file moved into or out of a protected place is never folded away as only moved
+    const names = [f.path, ...(moved.has(f.path) ? [moved.get(f.path)!] : [])];
+    if (facts.not_proven.some((l) => names.some((n) => namesPath(l, n)))) return 0;
+    if (facts.protected.some((p) => names.some((n) => n === p || n.startsWith(`${p.replace(/\/$/, "")}/`)))) return 1;
+    if (moved.has(f.path) && f.added + f.deleted === 0) return 4;
+    if (facts.generated.includes(f.path)) return 5;
+    return facts.tests.includes(f.path) ? 3 : 2;
   };
-  const why = ["named as not proven", "the repository protects it", "by lines changed", "a test", "generated or lock file"];
-  const rank = (path: string): number => {
-    if (named(path)) return 0;
-    if (facts.protected.some((p) => path === p || path.startsWith(`${p.replace(/\/$/, "")}/`))) return 1;
-    if (facts.generated.includes(path)) return 4;
-    return facts.tests.includes(path) ? 3 : 2;
-  };
-  const all = files.map((f) => ({ ...f, rank: rank(f.path) }));
+  const all = files.map((f) => ({ ...f, rank: rank(f) }));
   all.sort((a, b) => a.rank - b.rank || b.added + b.deleted - (a.added + a.deleted) || a.path.localeCompare(b.path));
-  return all.map((f) => ({ path: f.path, added: f.added, deleted: f.deleted, why: why[f.rank]! }));
+  return all.map((f) => {
+    const from = moved.get(f.path) ?? null;
+    const said = f.rank === 4 ? `${why[4]} ${from}` : from === null ? why[f.rank]! : `${why[f.rank]}, moved from ${from}`;
+    return { path: f.path, added: f.added, deleted: f.deleted, why: said, kind: kinds[f.rank]!, from };
+  });
+}
+/** What the reading order is made from, for the pull request text, the run's event and the Hub alike: the diff against the run's base (a rename is one row) and
+ *  the rules the repository protects paths by; null when git cannot say. */
+export function readingInputs(repoDir: string, base: string, head: string, notProven: readonly string[]): [{ path: string; added: number; deleted: number }[], ReadFacts] | null {
+  try {
+    const out = safeGit(repoDir, ["-c", "core.quotePath=false", "diff", "-M", "--numstat", "-z", base, head, "--", ".", ":(exclude).loki"]);
+    const tokens = out.split("\0"), files: { path: string; added: number; deleted: number }[] = [], moved: { path: string; from: string }[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      if (!tokens[i]) continue;
+      const [added, deleted, ...rest] = tokens[i]!.split("\t");
+      let path = rest.join("\t");
+      if (!path) { // a rename: the old path and the new one follow
+        const from = tokens[++i]!;
+        path = tokens[++i]!;
+        if (added !== "-") moved.push({ path, from }); // a binary rename may differ in its bytes, so it is never called moved
+      }
+      files.push({ path, added: Number(added) || 0, deleted: Number(deleted) || 0 });
+    }
+    const rules = criticalRules(repoDir, base).map((r) => globToRegExp(r.glob)), paths = files.map((f) => f.path);
+    return [files, {
+      not_proven: notProven,
+      protected: [...paths, ...moved.map((m) => m.from)].filter((p) => rules.some((r) => r.test(p))),
+      tests: paths.filter((p) => isTestFile(p)),
+      generated: paths.filter((p) => LOCKFILE_RE.test(p) || isGeneratedSource(p)),
+      moved,
+    }];
+  } catch {
+    return null;
+  }
 }
 /** "Read in this order": the first 12 rows as text in the pull request; the receipt never holds it. */
-export function readingOrder(files: readonly { path: string; added: number; deleted: number }[], facts: { not_proven: readonly string[]; protected: readonly string[]; tests: readonly string[]; generated: readonly string[] }): PrBodySection | null {
+export function readingOrder(files: ReadFiles, facts: ReadFacts): PrBodySection | null {
   const rows = readingRows(files, facts);
   if (!rows.length) return null;
   const lines = rows.slice(0, 12).map((f, n) => `${n + 1}. ${quoteSafe(f.path)} (+${f.added} -${f.deleted}): ${f.why}`);

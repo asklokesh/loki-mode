@@ -20,8 +20,7 @@ Rules followed by this module:
     - SHA256 hash header is embedded in every artifact so callers can
       detect when spec/token inputs change and regenerate.
 
-The provider invocation pattern mirrors _docs_invoke_provider() in
-autonomy/loki (line 18487): honor LOKI_PROVIDER, prefer timeout or
+The provider invocation: honor LOKI_PROVIDER, prefer timeout or
 gtimeout when available, return an empty string on failure so the
 caller may fall back to a template.
 """
@@ -44,8 +43,7 @@ from typing import Dict, List, Optional
 # set is treated as claude to stay safe.
 _SUPPORTED_PROVIDERS = {"claude", "opencode"}
 
-# Default timeout in seconds for a single provider invocation. Matches
-# the 120s used by the shell _docs_invoke_provider helper.
+# Default timeout in seconds for a single provider invocation.
 _DEFAULT_TIMEOUT_SECONDS = 120
 
 
@@ -181,8 +179,7 @@ class ComponentGenerator:
     def _invoke_provider(self, prompt: str) -> str:
         """Call the selected provider CLI with the given prompt.
 
-        Mirrors the behavior of autonomy/loki _docs_invoke_provider():
-        honors LOKI_PROVIDER, uses timeout or gtimeout when available,
+        Honors LOKI_PROVIDER, uses timeout or gtimeout when available,
         and returns the empty string on any error so the caller can
         fall back to a template.
         """

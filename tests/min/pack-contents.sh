@@ -99,7 +99,9 @@ GONE = ["dashboard/failure_extractor.py", "dashboard/prompt_optimizer.py", "tool
         "autonomy/voice.sh", "autonomy/migration-agents.sh", "autonomy/issue-parser.sh", "autonomy/hooks/quality-gate.sh",
         "autonomy/hooks/track-metrics.sh", "autonomy/openspec-adapter.py", "skills/openspec-integration.md",
         "events/bus.py", "events/bus.ts", "events/__init__.py",
-        "completions/_loki", "completions/loki.bash", "state/sqlite_backend.py", "state/__init__.py", "autonomy/tui.sh"]
+        "completions/_loki", "completions/loki.bash", "state/sqlite_backend.py", "state/__init__.py", "autonomy/tui.sh",
+        "dashboard/migration_engine.py", "magic/core/prd_scanner.py", "tools/tool-index.py", "tools/regen-state-machine-refs.py",
+        "scripts/dogfood-stats.sh"]
 gone_packed = [e for e in entries if e.startswith(("memory/", "learning/")) or e in GONE]
 gone_listed = [f for f in pkg["files"] if f.startswith(("memory", "learning", "state", "completions")) or f in GONE]
 res("memory/, learning/ and the removed modules are not packed or listed (%d files packed)" % len(entries),

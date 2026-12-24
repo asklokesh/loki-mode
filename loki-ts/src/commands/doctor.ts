@@ -21,6 +21,7 @@ import { agentSdkHome, fetchAgentSdk, fetchedNodeModules, installedClaudeCode, n
 import { commandExists, run } from "../util/shell.ts";
 import { findPython3, runInline } from "../util/python.ts";
 import { BOLD, CYAN, DIM, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
+import { firstRunOpen } from "../util/first_label.ts";
 import { emitFunnel } from "../util/funnel.ts";
 import { readEvents } from "../engine10/events.ts";
 import { eventsRelPath } from "../util/engine_origin.ts";
@@ -2225,13 +2226,16 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
       process.stdout.write(`  - ${b}\n`);
     }
     process.stdout.write(`\n`);
-    process.stdout.write(`Then re-run: loki doctor\n`);
-    process.stdout.write(
-      `Meanwhile 'loki tour' works right now -- no provider, no key, no spend.\n`,
-    );
     emitFirstRunBlocked(tally.blockers.join("\n"));
-    // A-123: the LAST line is the one blocking reason, exactly.
-    process.stdout.write(`${tally.blockers[0]}\n`);
+    // On a first run cli.ts ends with the one next step, so the reason above is not said twice.
+    if (!firstRunOpen()) {
+      process.stdout.write(`Then re-run: loki doctor\n`);
+      process.stdout.write(
+        `Meanwhile 'loki tour' works right now -- no provider, no key, no spend.\n`,
+      );
+      // A-123: the LAST line is the one blocking reason, exactly.
+      process.stdout.write(`${tally.blockers[0]}\n`);
+    }
     return 1;
   }
   if (tally.warn > 0) {
@@ -2243,7 +2247,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
   // first build with a copy-paste command, so they never dead-end here. The
   // fail branch returns above, so a failing setup is never told to build.
   process.stdout.write(`\n`);
-  process.stdout.write(`Next: loki "<goal>"  (or: loki start ./prd.md, loki start owner/repo#123)\n`);
+  if (!firstRunOpen()) process.stdout.write(`Next: loki "<goal>"  (or: loki start ./prd.md, loki start owner/repo#123)\n`);
   // A-123: the last stdout line. The key state is read WITHOUT creating a key, by the
   // same node:crypto signer the engine seals receipts with (L050: no python3 needed).
   const id = process.env["LOKI_PROVIDER"] || readEffectiveProvider() || "claude";

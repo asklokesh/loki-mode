@@ -194,11 +194,11 @@ export function App() {
   let main;
   const showWork = (r: string): void => { location.hash = withQuery("#work", { repo: r }); };
   const firstRepo = repos.find((r) => r.includes("/")) ?? repos[0] ?? null;
-  // An empty Hub: the one box that starts work first (it draws the line of what was started itself), with Get started under it.
+  // An empty Hub: one road, step by step. The box that starts work stands in its own step, so nobody fills it in on a computer that cannot start work yet.
   const freshHub = (
     <div className="lk-scroll"><div className="lk-pad">
-      <div className="lk-read"><StartBox defaultRepo={null} origins={repos} onStarted={d.reload} autoFocus /><Lines quiet /></div>
-      <GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} />
+      <GetStarted onNew={() => setNewOpenRaw(true)} onSearch={() => setPalOpen(true)} tick={d.tick} firstRepo={firstRepo} startBox={<StartBox defaultRepo={null} origins={repos} onStarted={d.reload} />} />
+      <div className="lk-read"><Lines quiet /></div>
     </div></div>
   );
   const openNew = (): void => setNewOpen(true);

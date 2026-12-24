@@ -1,5 +1,5 @@
 // Loki 10 supervisor (P0, docs/v10/ENGINE.md sections 5, 6, 10): eval marker first, origin pinned once, worker spawned with withheld tokens; single writer of events.jsonl (seq, hash, tamper refusal) id; post-PR: detached deep verify, then Slack notify.
-import { firstLabelLine, firstRunStep, startFirstRunClock } from "../util/first_label.ts";
+import { firstLabelLine, firstRunStep, refusalText, startFirstRunClock } from "../util/first_label.ts";
 import { cleanupScratchRecord, cleanupStaleScratches, readExitCleanup } from "../runner/worker_proc.ts";
 import { spawnSync } from "node:child_process"; import { currentBranch, restoreBranch } from "../e10ext/stop_restore.ts";
 import { createHash, createPublicKey, sign, type Hash } from "node:crypto";
@@ -667,7 +667,7 @@ const heldPr = (pr: PrStep, rec: { holds(): boolean } | null): PrStep => async (
 /** What a person sees while a run works: the live console or line, the stage lines under --verbose, nothing under --json. Returns the stop. */
 function liveView(o: { repoDir: string; eventsPath: string; provider: string; json: boolean; verbose: boolean }): () => void {
   if (o.json) return () => {};
-  const first = firstRunStep("run started", "This run ends in a label.");
+  const first = firstRunStep("run started", "When it ends, Loki says what it did and what is left for you.");
   if (first) process.stdout.write(`${first}\n`);
   const t0 = Date.now(), from = existsSync(o.eventsPath) ? readEvents(o.eventsPath).length : 0; let stop = (): void => {}, tick: ReturnType<typeof setInterval> | null = null;
   const follow = (f: (e: EventEnvelope) => void): ReturnType<typeof setInterval> => setInterval(() => { if (existsSync(o.eventsPath)) { clearInterval(wait); stop = tail(o.eventsPath, (e) => { if (e.seq >= from) f(e); }, { intervalMs: 250 }); } }, 100);
@@ -996,7 +996,7 @@ export async function main(args: string[]): Promise<number> { // `loki "<task>"`
       if (r.status !== "completed") return { url: null, draft: false, existing: null, notProven: [notOpenedNote(r.reason, (r.data as { publish_class?: unknown }).publish_class)], ...policy };
       return { url: d.pr_url ?? null, draft: d.draft === true, existing: d.existing ?? null, notProven: d.not_proven, ...policy };
     }, recS),
-  }).catch((e) => { if (!(e instanceof PreflightError)) throw e; process.stderr.write(`${e.message}\n`); refusedAs = e.blocker; return null; });
+  }).catch((e) => { if (!(e instanceof PreflightError)) throw e; process.stderr.write(`${refusalText(e.message)}\n`); refusedAs = e.blocker; return null; });
   stopPlan();
   if (!res) { viewDone(); noteRefusal(refusedAs); recS?.end({ verdict: null, prUrl: null }); return 2; } // preflight refused: exit 2 with the fatal line, before any run state; the claim is released
   await new Promise((r) => setTimeout(r, 300)); // let the tail flush the last lines
