@@ -5,6 +5,31 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.60.0 - Loki builds as well with any model
+
+### New
+- **Checks before done, for more than Claude:** on Loki's own loop, on opencode and on a protocol agent that can go on with a session, a failed repo check now comes back in the same session before the work counts as done, and is fixed there. The checks, the number of fix rounds and the time they get are the ones a Claude session already had.
+- **An edit that forgives small drift:** when the text to replace is not in the file exactly, Loki's own loop compares again with spaces, quotes and Unicode forms made alike. It needs exactly one match and never guesses. Only the matched text changes, and the answer says the match was not exact. This does not apply to "replace all" or to a file that is not clean UTF-8.
+- **One note on a repeated failing call:** when the same call fails the same way three times in a row, the model is told once to try another way. Nothing is stopped and no limit is added.
+- **Size of tool descriptions:** when your `.mcp.json` tool servers give a session on Loki's own loop tools, the session says about how large their descriptions are and what share of the model's window that is. When the window is not known, it says so.
+
+### Changed: please read
+- A fix round is a further model call, so a session with a failing check can use more than before. Set `LOKI_E10_STOP_CHECKS=0` to turn the checks before done off. It now holds for every provider.
+- Your limits still hold. On Loki's own loop, `LOKI_E10_MAX_TURNS` is one count over the turn and its fix rounds. No new fix round starts once the reported usage has reached what is left of your dollar limit.
+- When a session cannot be taken up again for a fix round, the finished turn stands and is verified as usual. A fix round that starts and then fails ends the session as failed.
+- Loki's own loop is now version 1.1.0.
+- Labels are given by the same rules as before.
+
+### Fixed
+- A tool call that was cut at the model's length limit was answered with "the input is not valid JSON". The answer now says the reply was cut and to send it in smaller parts.
+
+### Removed or replaced
+- The rule that only a Claude session got its failed checks back in the same session.
+
+### Not in this version
+- Loading tool descriptions only when needed.
+- Checks before done for the Claude command line invoker and for a protocol agent that cannot go on with a session.
+
 ## v13.59.0 - The next release can start as soon as publishing has ended
 
 ### Changed: please read
