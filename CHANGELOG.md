@@ -5,6 +5,41 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.79.0 - What you see in the Hub you can do there
+
+### New
+- **Check it in the running app:** the See it part of a piece of work has a button that starts Loki's own look at the running product. Loki opens the app and tries each line of the acceptance list. It uses model calls, so it starts only when a person presses it. Beside the button is what earlier checks of the repository cost, or a line saying this is not measured yet. It needs a finished run with an acceptance list.
+- **Where the check runs:** on the Hub's computer when the run's folder is there, or else on a connected runner of this version, which keeps to your organisation's allowed model endpoints.
+- **Stop the check:** ends the check and stops the app it started. Stop everything, and a stop of an organisation, end these checks too.
+- **Stop on running work:** the owner of the Hub can stop a run from its row in the Work list, and a running piece of work has a Stop. It asks once and says what is kept.
+- **What a runner proved:** lines Loki checked on a runner now show in See it with their pictures, as they do for work built on the Hub's computer.
+- **Why a line was not shown:** See it gives the reason under the line.
+- **Steps in the pull request:** the Before / After part of a pull request lists the steps Loki took for that change.
+
+### Changed: please read
+- Stopping a single run does not end a check that is already running for it. Use "Stop the check" for that.
+- On a phone, the Table view of the Work list has no Stop. The List view has it.
+- A running piece of work opens on What was asked. What is left opens first once the run has ended.
+- A run with nothing checked or held no longer says how many things are left.
+- While a run works, its lines read "Not checked yet" and nothing is counted as missing.
+- The card "Shown by using the app" moved from History to See it.
+- The package is smaller: the Ask tools now run from the Hub's own server file. Asking in the Hub works as before. If a script of yours started `dist/ask-tools-server.js` by its path, start `dist/server.js --ask-tools` instead, and change a `LOKI_ASK_TOOLS_SERVER` setting that names the old file.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge or start spending by itself.
+
+### Fixed
+- Stopping `loki app-proof run`, with Ctrl-C for example, now also stops the app it started.
+- An error line and its button no longer both say "Try again".
+- Raw notes of the engine on the Work pages are folded under "What the engine wrote", inner codes are left out and long paths of your computer are shortened.
+
+### Removed or replaced
+- `packages/control-plane/dist/ask-tools-server.js`, nearly a second copy of the server in the download.
+- The sentence that sent you to a terminal to make an app proof.
+- The three fixed sentences under "Steps Loki took" in a pull request.
+
+### Not in this version
+- A check of the running app that starts by itself.
+- Videos from a runner in See it.
+
 ## v13.78.0 - A merge is no longer proof, and pull requests follow what reviewers ask
 
 ### New
