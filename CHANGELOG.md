@@ -5,6 +5,23 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.59.0 - The next release can start as soon as publishing has ended
+
+### Changed: please read
+- **The next release waits for publishing only.** The Release run has a new job, publishing-done, that ends once npm, the git tag and GitHub release, the Homebrew formula, the plugin, the SDKs and the images have finished. `scripts/release.sh --ship` waits for that job and no longer for the whole run. It is red when one of these failed, was cancelled or had nothing to publish. The next release may then start either way. SBOMs, the MCP registry entry and the remaining jobs finish later in the same run.
+- **The SDKs are published only when their own files changed.** loki-mode-sdk on npm and on PyPI is compared with the last version that registry has, so it does not get a new number with every release. The run says "not published: sdk/typescript unchanged since" (or sdk/python) with the version it compared against. If that version cannot be read, the SDK is published.
+- **Images reuse the day's layers.** Image builds keep a layer cache on Docker Hub under the day's date, so a later build on the same day can reuse it. Layers without a pinned version are rebuilt once a day.
+- **Older runs leave newer names alone.** The image tag latest and the Homebrew formula are not moved when a newer release tag exists, and the run says so. If the release tags cannot be read, latest stays where it is and the formula is still written.
+- **A new question for the release script.** `scripts/release.sh --is-newest VERSION` exits 0 when no newer release tag exists, 1 when one does, and 2 when the tags cannot be read or no version is given.
+
+### Removed or replaced
+- The wait for the whole Release run before the next release. It is replaced by the wait for publishing-done.
+- The image SBOM step inside the image job. The SBOM is now made and attached in the job that attaches the npm SBOM. Signature and provenance are unchanged.
+- The SDK publish on every release.
+
+### Not in this version
+- How much time the layer reuse saves has not been measured.
+
 ## v13.58.0 - A receipt you can share
 
 ### New
