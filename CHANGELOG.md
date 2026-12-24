@@ -5,6 +5,41 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.74.0 - A new Hub: one box, a short menu, the result first, and a look of its own
+
+### New
+- **Home:** the Hub opens on one box, "What should Loki build or fix?". Under it: what needs you, what is running, what just finished. An empty Hub shows the box and a few things to try; examples about a repository show once you have one, and choose it for you.
+- **A menu of three:** Home, Work and Repositories, a New work button, and your last pieces of work. If you may stop the Hub, Stop everything is at the foot of the menu. Montrics, Live and Settings are under More. On a phone the bar is Home, Work, New, More, with Repositories under More.
+- **The first second:** the frame and the lists your browser saw last are on screen at once, marked with their age. A fact that is still being read is a grey bar in its place. What the browser kept is removed when you sign out or lose access.
+- **A piece of work shows the result first:** what is left, then cards for the change and the running app. Three tabs: What is left, What was asked, History. Cost, time, model, branch and runner are under Details, with Undo beside them at the foot.
+- **Work in one line rows:** state, title, repository, label and age. Four filters: All, Needs you, Running, Done. On a wide screen the piece of work opens beside the list.
+- **A repository in three tabs:** Work, Issues and About, plus Move while an old system is being moved. About holds the Guide, Safety checks, Known holes, What Loki knows and Live, one line each.
+
+- **A look of its own:** ink on paper, one violet, and no red, green, orange or yellow for a state. Each piece of work carries a seal: one mark around the ring for each thing that was asked, filled when it is proven. A quick look down a list tells what is done and what is not. Light and dark, on a phone too.
+- **The six dots are the logo**, in the Hub, on its icons and on the receipt card. The square with the letter L is gone.
+- **One story on a page:** a piece of work says once what was reached and once what to do. Work whose lines passed but that Loki cannot call proven says exactly that. A part with nothing to show is not shown.
+
+### Changed: please read
+- Needs you is the first list on Home. `#needs` and the other older addresses open the place that now holds their content.
+- Deploys is named Live and is reached from More. Its address `#deploys` still works; `#live` is new.
+- The Book is the Guide, inside About. It shows only chapters written for a reader. Build commands and scripts are under What Loki knows.
+- The Assessment is step 1 of "Move an old system". "Make again" reads "Read it again".
+- Settings has five pages: This Hub, Connections (with Runners), People (with Access), Audit log, About.
+- Queued, Ready and Closed work are a State filter of Work. Recurring work, columns, cost and export are under Filter; ticking several rows is in Table view.
+- On Needs you, "Mark all as seen" on a group and each row's panel remain.
+- To start a proposed first piece of work, pressing it fills the box; you then press Start.
+- Labels are given by the same rules as before. On the pages they read Verified, Tested, Not proven and Failed.
+
+### Removed or replaced
+- The menu entries Needs you, Deploys, Montrics and Settings, the Views group and Recent repositories.
+- The other repository tabs and the four number tiles; the extra tabs of the repository list.
+- The table of repositories with its money and 30 day columns and its Start button on each row. Spend by repository is in Montrics.
+- On Needs you: the table, the search box, the repository and kind pickers, and ticking several rows. A link that filters by repository or kind still works.
+- The side panel of a row on Work, and the shipped views.
+- The right rail and the Record tab of a piece of work.
+- The Settings entries Runners, Access and Start here, and the page of first steps.
+- The words "Opening" on a loading screen.
+
 ## v13.73.0 - Roads that stopped halfway are finished
 
 ### New
