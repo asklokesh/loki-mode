@@ -578,19 +578,49 @@ await leg("after a restart: cut is told only for a run older than the computer's
       ok(String(mayGoOnCut(db, told[0])).includes("switched off"), "the switch is named");
       run(Date.parse("2000-01-01T00:00:00Z"));
       eq(told.length, 1, "a run that died while the computer stayed up is not cut");
+      // red when cutNow drops its look at the audit list: a row made again from its events would start old work
+      run(Date.parse("2029-01-01T00:00:00Z"));
+      eq(told.length, 1, "a run already ended here after its last event is not cut again");
+      // red when cutNow drops its look at received_at: a folder added after the restart would start its old runs
+      sqlite.query("delete from actions where kind = 'run.stopped'").run();
+      sqlite.query("update events set received_at = '2029-06-01T00:00:00.000Z'").run();
+      run(Date.parse("2029-01-01T00:00:00Z"));
+      eq(told.length, 1, "a run this Hub first heard of after the restart is not cut");
       const org = (sqlite.query("select id from orgs where owner = 1").get() as { id: string }).id;
       sqlite.query("insert into org_switches (org_id, name, state, by, at) values (?, 'after_restart', 'on', 'test', '2029-01-01T00:00:00Z')").run(org);
       eq(mayGoOnCut(db, told[0]), null, "on, and nothing covers it");
       sqlite.query("insert into stops (id, kind, target, stopped_by, stopped_at) values ('cut-stop', 'all', '', 'test', '2029-01-01T00:00:00Z')").run();
       eq(mayGoOnCut(db, told[0]), "a stop covers it", "an open stop");
       sqlite.query("delete from stops where id = 'cut-stop'").run();
+      // red when mayGoOnCut does not read the run's control file, or run_trust
+      const held = join(cwd, ".loki", "runs", told[0].runId);
+      mkdirSync(held, { recursive: true });
+      for (const action of ["pause", "cancel"]) {
+        writeFileSync(join(held, "control-request.json"), JSON.stringify({ action, ts: 1 }));
+        ok(String(mayGoOnCut(db, told[0])).includes("paused or told to stop"), `${action} asked for before the restart stands`);
+      }
+      rmSync(join(held, "control-request.json"));
+      sqlite.query("insert into run_trust (source_id, run_id, org_id, state, marked_by, marked_at) values (?, ?, ?, 'not_trusted', 'test', '2029-01-01T00:00:00Z')").run(told[0].sourceId, told[0].runId, org);
+      ok(String(mayGoOnCut(db, told[0])).includes("not trusted"), "a run a person does not trust");
+      sqlite.query("delete from run_trust").run();
       sqlite.query("insert into users (id, email, name, created_at) values ('u-in', null, 'In', '2029-01-01T00:00:00Z')").run();
       sqlite.query("insert into memberships (org_id, user_id, role, created_at) values (?, 'u-in', 'member', '2029-01-01T00:00:00Z')").run(org);
       sqlite.query("update work_index set asked_by = 'u-gone' where latest_run = ?").run(told[0].runId);
       ok(String(mayGoOnCut(db, told[0])).includes("may no longer start work"), "a person without the right");
       sqlite.query("update work_index set asked_by = null where latest_run = ?").run(told[0].runId);
+      // red when nobody on the row reads as the owner in an organisation with members
+      ok(String(mayGoOnCut(db, told[0])).includes("cannot be read"), "nobody asked for it and nobody turned the switch on");
+      sqlite.query("insert into actions (ts, actor, kind, target, result, detail, org_id) values ('2029-01-01T00:00:00Z', 'test', 'switch.after_restart_by', 'after_restart', 'ok', 'u-in', ?)").run(org);
+      eq(mayGoOnCut(db, told[0]), null, "nobody asked for it, and who turned the switch on may start work");
       sqlite.query("insert into actions (ts, actor, kind, target, result, detail, org_id) values ('2029-01-01T00:00:00Z', 'test', 'run.went_on', ?, 'ok', ?, ?)").run(`${told[0].sourceId}/${told[0].runId}`, `settled ${told[0].settled}`, org);
       eq(mayGoOnCut(db, told[0]), CUT_AGAIN, "a second cut with no new settled step");
+      // red when wentInCircle reads the rows of this run only: a start that made a new run would go on at every restart
+      const next = new Run(rid(32), 21).started({ origin_repo: "acme/api", change_id: "cut-1" }).cost(0.1);
+      await quiet(() => ingest(b.app, next.id, next.evs));
+      sqlite.query("update runs set verdict = 'STOPPED' where run_id = ?").run(told[0].runId);
+      sqlite.query("update work_index set latest_run = ? where latest_run = ?").run(next.id, told[0].runId);
+      eq(mayGoOnCut(db, { ...told[0], runId: next.id }), CUT_AGAIN, "a new run of the same change that settled no more");
+      eq(mayGoOnCut(db, { ...told[0], runId: next.id, settled: told[0].settled + 1 }), null, "one that settled a step goes on");
     } finally { sqlite.close(); }
   } finally { b.close(); }
 });

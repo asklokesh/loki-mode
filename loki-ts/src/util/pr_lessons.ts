@@ -89,10 +89,14 @@ export const defaultGh: GhClient = async (args) => {
   }
 };
 
+const OLD_STORE = ".loki/memory/semantic/pr-lessons.json"; // an older Loki's file, read until the next save
+/** The old file came with the repository's commits: anyone who can open a pull request could have written its approvals, so none of it is read. */
+function oldIsCommitted(repoDir: string): boolean {
+  try { return safeGit(repoDir, ["ls-files", "-z", "--", ".loki"]).split("\0").some((f) => f !== "" && `${OLD_STORE}/`.startsWith(`${f}/`)); } catch { return false; } // no git here: nothing is committed
+}
 export function loadLessons(repoDir: string): Lesson[] {
-  const kept = lessonsPath(repoDir);
-  const p = existsSync(kept) ? kept : join(repoDir, ".loki", "memory", "semantic", "pr-lessons.json"); // an older Loki's file, read until the next save
-  if (!existsSync(p)) return [];
+  const kept = lessonsPath(repoDir), p = existsSync(kept) ? kept : join(repoDir, OLD_STORE);
+  if (!existsSync(p) || (p !== kept && oldIsCommitted(repoDir))) return [];
   try {
     const j = JSON.parse(readFileSync(p, "utf-8")) as Partial<LessonFile>;
     return Array.isArray(j.lessons) ? j.lessons : [];

@@ -6,6 +6,7 @@ import { realpathSync } from "node:fs";
 import { uptime } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { and, desc, eq, isNull } from "drizzle-orm";
+import { readRunControl } from "../../../../loki-ts/src/util/run_control.ts";
 import { verifyRunPid } from "../../../../loki-ts/src/util/run_pid.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, localRepos, runs } from "../db/schema.ts";
@@ -13,6 +14,7 @@ import { startRight } from "../db/tenancy.ts";
 import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
 import { audit } from "./audit.ts";
 import { refoldSafely } from "./changes.ts";
+import { runFolderOf } from "./repos.ts";
 import { actHere } from "./routes/control.ts";
 import { itemOfRun, queueSettings } from "./routes/queue.ts";
 import { switchOn } from "./routes/switches.ts";
@@ -44,11 +46,10 @@ export function reconcileDeadRuns(db: Db, o: { now?: number; graceMs?: number; v
     // one that was continued and died before it ended again stands where its last ending left it: a question is asked again, a stop stays a stop
     const ending = db.select({ d: events.data }).from(events).where(and(eq(events.sourceId, r.sourceId), eq(events.runId, r.runId), eq(events.type, "run.completed"))).orderBy(desc(events.seq)).limit(1).get()?.d as { verdict?: unknown } | undefined;
     // a run with an ending of its own (a question, a stop a person made) is left as that ending says: a restart did not cut it
-    const cut = !r.verdict && !ending && bootAt > last;
-    db.update(runs).set({ endedAt: r.lastEventAt ?? new Date(last).toISOString(), verdict: r.verdict ?? (typeof ending?.verdict === "string" ? currentLabel(ending.verdict) : STOPPED_VERDICT) })
-      .where(and(eq(runs.sourceId, r.sourceId), eq(runs.runId, r.runId), isNull(runs.endedAt))).run();
+    const cut = !r.verdict && !ending && bootAt > last && cutNow(db, r.sourceId, r.runId, last, bootAt);
     // of two Hubs on one store, only the one whose update ended the row goes on with it
-    const ended = (db.$client.query("select changes() n").get() as { n: number }).n > 0;
+    const ended = db.update(runs).set({ endedAt: r.lastEventAt ?? new Date(last).toISOString(), verdict: r.verdict ?? (typeof ending?.verdict === "string" ? currentLabel(ending.verdict) : STOPPED_VERDICT) })
+      .where(and(eq(runs.sourceId, r.sourceId), eq(runs.runId, r.runId), isNull(runs.endedAt))).returning({ id: runs.runId }).all().length > 0;
     audit(db, { kind: "run.stopped", target: `${r.sourceId}/${r.runId}`, result: "ok", detail: cut ? CUT_REASON : STOPPED_REASON, org: r.orgId }); // no event says so, so the audit list does
     refoldSafely(db, r.changeId ?? r.runId); // A1: the Change of a stopped run stops showing as running
     n++;
@@ -57,30 +58,62 @@ export function reconcileDeadRuns(db: Db, o: { now?: number; graceMs?: number; v
   return n;
 }
 
+/** Whether this restart is what cut the run. A Hub that first heard of a run after the restart cannot tell when it died (a folder added later brings its old runs), and a run that was
+ *  ended here after its last event died before: its row was only made again from its events. */
+function cutNow(db: Db, source: string, run: string, last: number, bootAt: number): boolean {
+  const heard = (db.$client.query("select min(received_at) t from events where source_id = ? and run_id = ?").get(source, run) as { t: string | null } | null)?.t;
+  if (!heard || !(Date.parse(heard) < bootAt)) return false;
+  const before = db.$client.query("select ts from actions where kind = 'run.stopped' and target = ? order by id desc limit 1").get(`${source}/${run}`) as { ts: string } | null;
+  return !before || Date.parse(before.ts) <= last;
+}
+
 const settledOf = (db: Db, source: string, run: string): number =>
   (db.$client.query("select count(*) n from events where source_id = ? and run_id = ? and type = 'stage.completed'").get(source, run) as { n: number }).n;
 
 /** The newest row of the audit list about going on with this run after a restart. */
 export const wentOn = (db: Db, source: string, run: string): { ts: string; result: string; detail: string | null } | null =>
-  db.$client.query("select ts, result, detail from actions where kind = 'run.went_on' and target = ? order by rowid desc limit 1").get(`${source}/${run}`) as { ts: string; result: string; detail: string | null } | null;
+  db.$client.query("select ts, result, detail from actions where kind = 'run.went_on' and target = ? order by id desc limit 1").get(`${source}/${run}`) as { ts: string; result: string; detail: string | null } | null;
+
+const orgOfCut = (db: Db, r: CutRun): string => r.orgId || (db.$client.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id || "";
+
+/** Whose start it is and in which repository, or null when that cannot be read: the person who asked for the work, and where nobody is on its row the person who turned the switch on.
+ *  In an organisation with no members every start is the owner's own. */
+function starterOf(db: Db, r: CutRun): { person: string; repo: string } | null {
+  const sqlite = db.$client, org = orgOfCut(db, r);
+  const work = sqlite.query("select asked_by person, origin_repo repo from work_index where latest_source = ? and latest_run = ?").get(r.sourceId, r.runId) as { person: string | null; repo: string | null } | null;
+  const repo = work?.repo?.toLowerCase().replace(/^github\.com\//, "");
+  if (!work || !repo) return null;
+  if (!sqlite.query("select 1 from memberships where org_id = ? limit 1").get(org)) return { person: "owner", repo };
+  const person = work.person ?? (sqlite.query("select detail from actions where kind = 'switch.after_restart_by' and org_id = ? order by id desc limit 1").get(org) as { detail: string | null } | null)?.detail?.replace(/, away$/, "");
+  return person ? { person, repo } : null;
+}
+
+/** Whether Loki went on after a restart and nothing was settled since. A start that could not go on in the same run made a new one of the same change, so a cut run of that change counts too. */
+function wentInCircle(db: Db, r: CutRun): boolean {
+  const last = db.$client.query(`select a.result result, a.detail detail from actions a join runs x on a.target = x.source_id || '/' || x.run_id where a.kind = 'run.went_on'
+    and ((x.source_id = ? and x.run_id = ?) or (x.change_id = ? and coalesce(x.org_id, '') = ? and x.verdict = ?)) order by a.id desc limit 1`)
+    .get(r.sourceId, r.runId, r.changeId ?? "", r.orgId ?? "", STOPPED_VERDICT) as { result: string; detail: string | null } | null;
+  return !!last && last.result !== "failed" && !(r.settled > Number(/^settled (\d+)/.exec(last.detail ?? "")?.[1] ?? "NaN"));
+}
 
 /** Why nothing starts for a cut run, or null. Every fact is read now, and a fact that cannot be read starts nothing. */
 export function mayGoOnCut(db: Db, r: CutRun): string | null {
-  const sqlite = db.$client;
-  const org = r.orgId || (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id || "";
+  const sqlite = db.$client, org = orgOfCut(db, r);
   if (!switchOn(sqlite, org, "after_restart")) return "going on after a restart is switched off";
   if (stoppedFor(sqlite, { org, run: r.runId }) || queueSettings(sqlite).halted) return "a stop covers it";
-  const work = sqlite.query("select asked_by person, origin_repo repo from work_index where latest_source = ? and latest_run = ?").get(r.sourceId, r.runId) as { person: string | null; repo: string | null } | null;
-  const repo = work?.repo?.toLowerCase().replace(/^github\.com\//, "");
-  if (!work || !repo) return "who asked for it, or in which repository, cannot be read";
-  // no person on the row, or an organisation with no members: the owner's own start
-  const person = !work.person || !sqlite.query("select 1 from memberships where org_id = ? limit 1").get(org) ? "owner" : work.person;
-  if (startRight(db, org, person, [repo]) !== "ok") return "the person who asked for it may no longer start work in this repository";
+  const folder = runFolderOf(db, r.sourceId, r.runId);
+  if (!folder) return "its folder is not on this computer";
+  // a pause or a stop asked for before the restart stands until a person lifts it: a new start would clear it
+  const asked = readRunControl(join(folder, ".loki", "runs", r.runId), {});
+  if (asked === "pause" || asked === "cancel") return "it was paused or told to stop before the restart";
+  if (sqlite.query("select 1 x from run_trust where source_id = ? and run_id = ? and state = 'not_trusted'").get(r.sourceId, r.runId)) return "a person marked it as not trusted";
+  if (sqlite.query("select 1 x from runs where source_id = ? and run_id = ? and tampered <> 0").get(r.sourceId, r.runId)) return "its record was changed after it was written";
+  const start = starterOf(db, r);
+  if (!start) return "who asked for it, or in which repository, cannot be read";
+  if (startRight(db, org, start.person, [start.repo]) !== "ok") return "the person whose start it is may no longer start work in this repository";
   if (r.changeId?.startsWith("program-")) return "it is a part of a long goal, which starts its own parts";
   if (itemOfRun(sqlite, r.sourceId, r.runId, null, true)) return "a runner holds it";
-  const last = wentOn(db, r.sourceId, r.runId);
-  if (last && last.result !== "failed" && (last.detail === `settled ${r.settled}` || last.detail?.startsWith(`settled ${r.settled}:`))) return CUT_AGAIN;
-  return null;
+  return wentInCircle(db, r) ? CUT_AGAIN : null;
 }
 
 /** Goes on with a cut run through the one road of "Start it again", claimed in the audit list before the start. */
@@ -94,7 +127,9 @@ export async function goOnCut(db: Db, r: CutRun): Promise<void> {
   if (!row("intent", at)) return;
   let refused: string | null;
   try {
-    const res = await actHere(db.$client, "retry", r.sourceId, r.runId, "", null);
+    // the new start names the same person, so the next restart asks for that person's right again
+    const by = starterOf(db, r)?.person ?? "owner";
+    const res = await actHere(db.$client, "retry", r.sourceId, r.runId, by === "owner" ? "" : JSON.stringify({ by }), null);
     const body = res ? (await res.json()) as { ok?: unknown; error?: unknown } : null;
     refused = !res ? "this Hub cannot start it here" : res.ok && body?.ok !== false ? null : String(body?.error ?? "the start was refused");
   } catch (err) { refused = err instanceof Error ? err.message : String(err); }

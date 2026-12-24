@@ -7,6 +7,7 @@ import { readLines } from "../util/atomic.ts";
 import { LokiToolError } from "../mcp/contract.ts";
 import { REGISTRY, suggestWord } from "../cli/registry.ts";
 import { BOLD, GREEN, YELLOW, CYAN, NC } from "../util/colors.ts";
+import { agentSeated } from "../util/agent_identity.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { orgKnowledgeBlock } from "../knowledge/knowledge.ts";
@@ -389,6 +390,7 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
         const id = argv[2];
         if (!id || id.startsWith("-") || argv.length > 3) { process.stderr.write(`${LESSONS_USAGE}\n`); return 2; }
         if (act === "approve") {
+          if (agentSeated(process.env)) { process.stderr.write("only a person can approve a lesson; an agent's session cannot\n"); return 1; }
           const l = approveLesson(process.cwd(), id);
           if (!l) { process.stderr.write(`Error: no such lesson '${id}'\n`); return 1; }
           process.stdout.write(`Approved ${l.id}: every later run in this repository is told it once, on this machine. To share it with the team, run 'loki lessons apply ${l.id}' and merge the edit.\n`);

@@ -626,6 +626,9 @@ print(json.dumps(d,sort_keys=True))' "$1" 2>/dev/null; }
 CID="$(aj ids.cli_approve | tr -d '"')"
 c_out="$(cd "$AP" && LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" lessons 2>&1)"
 case "$c_out" in *"proposed: later runs do not read it"*"approve: loki lessons approve"*) ok "approval-cli: loki lessons lists a proposed lesson with how to approve it" ;; *) bad "approval-cli: list was: ${c_out:0:400}" ;; esac
+# red when memory.ts drops the agentSeated test
+a_out="$(cd "$AP" && LOKI_AGENT_ROLE=builder LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" lessons approve "$CID" 2>&1)"; a_rc=$?
+[ "$a_rc" = 1 ] && case "$a_out" in *"only a person can approve a lesson"*) true ;; *) false ;; esac && ok "approval-cli: an agent's session cannot approve a lesson" || bad "approval-cli: an agent's approve rc=$a_rc ($a_out)"
 c_out="$(cd "$AP" && LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" lessons approve "$CID" 2>&1)"; c_rc=$?
 u_out="$(cd "$AP" && LOKI_NO_COMPLETIONS=1 bash "$ROOT/bin/loki" lessons approve prl-ffffffffffff 2>&1)"; u_rc=$?
 [ "$c_rc" -eq 0 ] && [ "$u_rc" -eq 1 ] && case "$c_out" in *"Approved $CID"*) true ;; *) false ;; esac \
@@ -669,6 +672,7 @@ AW="$ROOT/autonomy/loki"
 #   once-gone      learnedHere: drop the inTree test.
 #   once-back      isDemoted: give every kind the run lesson's `verified === 0` condition.
 #   once-old       loadLessons: drop the fallback to .loki/memory/semantic/pr-lessons.json.
+#   once-committed loadLessons: drop the oldIsCommitted test (a pull request that adds the file would bring its own approvals).
 mkdir -p "$T/once/repo" "$T/once/home"
 git -C "$T/once/repo" init -q -b main
 printf 'export const a = 1;\n' > "$T/once/repo/calc.ts"
@@ -696,6 +700,9 @@ once="$(HOME="$T/once/home" bun "$T/once/legs.ts" "$ROOT" "$T/once/repo" 2>&1)"
 [ "$once" = '{"said":true,"proposed":false,"gone":false,"back":false,"twice":false,"old":4}' ] \
     && ok "once: an agreed note is said with no switch, once; a proposed, a gone-file and a twice-returned note are not; the old file is read" \
     || bad "once: $(printf '%s' "$once" | tail -n 3 | cut -c1-400)"
+git -C "$T/once/repo" add -f .loki/memory/semantic/pr-lessons.json
+once="$(HOME="$T/once/home" bun -e 'const L = await import(process.argv[1]); process.stdout.write(String(L.loadLessons(process.argv[2]).length))' "$ROOT/loki-ts/src/util/pr_lessons.ts" "$T/once/repo" 2>&1)"
+[ "$once" = 0 ] && ok "once-committed: notes that came with the repository's own commits are not read" || bad "once-committed: $(printf '%s' "$once" | cut -c1-300)"
 
 # --- LOOP: loki improve loop (metrics/improve_loop.ts). Real stub runs first (every run above used this HOME with no loop started), then the
 # driver in a HOME of its own. The ledger lives in the repository record (~/.loki/repos/<key>/improve/loop.json, storeDir in util/repo_record.ts)

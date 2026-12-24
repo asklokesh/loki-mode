@@ -549,6 +549,7 @@ function afterRestart(ctx: RouteCtx, slots: NeedSlot[]): void {
   for (const s of slots) {
     if (!s.row || s.repeats > 1 || s.row.waitingOn !== "start_again") continue;
     const last = wentOn(ctx.db, s.row.latestSource, s.row.latestRun);
+    if (last && Date.parse(last.ts) < Date.parse(s.row.updatedAt)) continue; // the run did something after it, so it says nothing about where the run stands now
     if (last?.result === "intent" && Date.parse(last.ts) >= up) s.self = CUT_GOES_ON;
     else if (last?.result === "waiting") s.cut = CUT_AGAIN;
     else if (last?.result === "failed") s.cut = cutFailed((last.detail ?? "").replace(/^settled \d+: /, ""));
