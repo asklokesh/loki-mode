@@ -1783,7 +1783,6 @@ const readOf = (task: string) => ({ choices: [
   ...READ.filter(([quote]) => task.includes(quote)).map(([quote, r]) => ({ sentence: quote, preferred: null, fallback: false, ...r, quote })),
 ] });
 const resolveChoices = (task: string, ctx = {}) => sa.resolveChoices(task, { reading: readOf(task), ...ctx });
-const ambiguityGate = (task: string, ctx = {}) => sa.ambiguityGate(task, { reading: readOf(task), ...ctx });
 const voteOpenChoices = (task: string, ctx = {}, call?: unknown) => (call ? sa.voteOpenChoices(task, { reading: readOf(task), ...ctx }, call) : sa.voteOpenChoices(task, { reading: readOf(task), ...ctx }));
 const { buildImplementBrief } = await import(src + "engine10/stages/implement.ts");
 const { FIXED_RULES } = await import(src + "e10ext/context.ts");
@@ -1842,7 +1841,7 @@ const bg2 = one("`getLimit(10)` currently returns `pageSize + 1`. Should it retu
 res("existing tests: a test pinning a value the issue calls current behavior is not evidence", bg2.basis === "none");
 const bg3 = one("Which limit should getLimit use? Should it return `pageSize + 1` or `Math.min(pageSize, 10)`?", { repoDir: BR })!;
 res("existing tests: with no bug or expectation stated, the pinned option still wins", bg3.basis === "existing_tests" && bg3.picked === 0);
-res("no line for a plain question nothing could inform (faster or cheaper)", ambiguityGate("Should the import be faster or cheaper to run?", {}).data.assumptions === undefined && emitChoiceLines(resolveChoices("Should the import be faster or cheaper to run?")).length === 0);
+res("no line for a plain question nothing could inform (faster or cheaper)", emitChoiceLines(resolveChoices("Should the import be faster or cheaper to run?")).length === 0);
 res("a none-basis acceptable-outputs list still emits its coexist line", emitChoiceLines([z0]).length === 1);
 const zl = one("Is `parseKey` right?\n\nShould `parseKey` return a string or should `parseKey` return a number?", { repoDir: R, issueNumber: 77 } as never)!;
 res("evidence: nothing is searched by issue number (a commit naming the issue is never read), history is the base commit's only", zl.basis === "none" && !zl.evidence.includes("#77") && !zl.evidence.includes("mentioning the issue"));
@@ -1974,16 +1973,11 @@ res("parsePrecedentVote: option, neither, out of range, garbage", parsePrecedent
   __setToolLessQueryForTests(null); if (keep.k !== undefined) process.env.ANTHROPIC_API_KEY = keep.k; if (keep.d === undefined) delete process.env.LOKI_DIR; else process.env.LOKI_DIR = keep.d;
 }
 res("acceptable-outputs list that can coexist: the line asks for one design producing every output", choiceLine(z0).includes("every one of them") && !choiceLine(one(Q)!).includes("every one of them"));
-// the gate and the brief
-// RELEASE A: the gate keeps only the evidence-settled choice lines and never stops a run; what a request leaves open is asked by the understand call (stages/plan.ts).
-// Rewritten: the two "interactive" rows pinned the regex score's stop (LOKI_E10_AMBIGUITY_THRESHOLD and LOKI_E10_INTAKE_ASK=1), which release A deletes.
-const g = ambiguityGate(P, {});
-res("gate: a lone choice records its line in assumptions and no ambiguity_score (triage is not fired)", (g.data.assumptions as string[]).length === 1 && !("ambiguity_score" in g.data));
-res("gate: a clear task still gives empty data", Object.keys(ambiguityGate("Fix the off-by-one in paginate().").data).length === 0);
-process.env.LOKI_E10_INTAKE_ASK = "1";
-res("gate: a choice settled by evidence gives its line and no stop, even with a person present", ((r) => r.stop === undefined && (r.data.assumptions as string[] | undefined)?.length === 1)(ambiguityGate(Q + tail, { comments: [mk("maint", "We should expose the supplied value object from GenericFlag.Get consistently.")] })));
-res("gate: an unsettled choice no longer stops the run (no regex score, no checkpoint file)", ambiguityGate(Q, {}).stop === undefined && !existsSync(`${process.env.T}/run/intake-questions.md`));
-delete process.env.LOKI_E10_INTAKE_ASK;
+// a person's answer and the evidence disagree: the answer stands alone (plan.ts hands the answered questions over), and an answer about something else changes nothing
+const told = [mk("maint", "We should expose the supplied value object from GenericFlag.Get consistently.")], linesWith = (answered: unknown[], comments = told): number => emitChoiceLines(resolveChoices(Q + tail, { comments }), answered).length;
+res("answered: a choice a person answered has no line of its own, matched by its options or by its sentence", linesWith([]) === 1 && linesWith([{ question: "What do callbacks get?", choices: ["callbacks receive the supplied cli.Value and Command.Value keeps returning its result", "GenericFlag.Get exposes the supplied value object"] }]) === 0 && linesWith([{ question: Q.split("\n\n")[1], choices: ["the first", "the second"] }]) === 0);
+res("answered: an answer to another question leaves the choice as the evidence settles it, and an open choice is dropped only for its own sentence", linesWith([{ question: "Which log level?", choices: ["debug", "info"] }]) === 1 && emitChoiceLines([z0], [{ question: "Which form?", choices: z0.options }]).length === 1);
+// the brief
 const line = choiceLine(m1);
 const brief = buildImplementBrief("the task text", null, [], "", null, [line, "\"fast\" taken literally: the smallest change"]);
 const plainBrief = buildImplementBrief("the task text", null, []);

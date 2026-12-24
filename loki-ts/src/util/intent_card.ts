@@ -370,7 +370,7 @@ export function confirmedBasis(reason: string, src: EvidenceSources, choice = ""
   } catch { return { basis: "none", evidence: "the evidence could not be checked" }; }
 }
 const oneLine = (t: string, n: number): string => { const c = Array.from(t.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim()); return c.length > n ? `${c.slice(0, n - 3).join("")}...` : c.join(""); };
-/** The assumptions line for one settled question, in the Open choice form intake's choice lines use (features/spec_ambiguity.ts CHOICE_PREFIX), so the
+/** The assumptions line for one settled question, in the Open choice form the settled choice lines use (features/spec_ambiguity.ts CHOICE_PREFIX), so the
  *  label reads it as today: a pick with basis none (or no pick) holds the label (seal.ts runPickedChoice); any confirmed basis does not. Pure. */
 export function decisionLine(q: Pick<UnderstandQuestion, "question" | "choices">, picked: number | null, basis: DecisionBasis, evidence: string, reason = ""): string {
   const head = `Open choice: "${oneLine(q.question, 160)}" -> `;
@@ -380,7 +380,7 @@ export function decisionLine(q: Pick<UnderstandQuestion, "question" | "choices">
 /** The plain assumptions lines (disclosed in the brief, the receipt and the pull request; they never hold the label, as the regex gate's lines did not). Pure. */
 export const assumptionLines = (u: Pick<Understanding, "assumptions">): string[] => u.assumptions.map((a) => `${oneLine(a.assumption, 300)} (evidence: ${oneLine(a.evidence || "none", 200)})`);
 /** The intake assumptions with the plan stage's understand lines joined (decisions first, then the plain assumptions), each once, or null when nothing is added.
- *  The receipt, the brief and the label (seal.ts openDecisionNotes reads intake.assumptions) read them where they read intake's own choice lines. The caller
+ *  The receipt, the brief and the label (seal.ts openDecisionNotes reads intake.assumptions) read them there. The caller
  *  assigns the list onto the intake record in place (machine.ts: a deferred already-done hit writes to that same object later). Pure. */
 export function understoodAssumptions(intake: Record<string, unknown> | undefined, plan: Record<string, unknown> | undefined): string[] | null {
   const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x !== "") : []);

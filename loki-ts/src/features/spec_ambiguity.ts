@@ -12,7 +12,9 @@ export const CHOICE_PREFIX = "Open choice";
 export type ChoiceBasis = "maintainer" | "task_preferred" | "existing_tests" | "precedent" | "none";
 export interface OpenChoice { sentence: string; options: string[]; preferred: number | null; fallback: boolean; any?: boolean /* an "acceptable outputs" list: the options may coexist */ }
 export interface ChoiceResolution extends OpenChoice { basis: ChoiceBasis; picked: number | null; evidence: string; precedent?: string; transplant?: Transplant }
-/** comments: the trusted comments intake read from issue.json (never parsed back out of the task text, which an issue author could forge). */
+/** A question a person answered before the build. */
+export type AnsweredQuestion = { question: string; choices: string[] };
+/** comments: the trusted comments of issue.json (never parsed back out of the task text, which an issue author could forge). */
 export interface ChoiceCtx { reading?: TaskReading; repoDir?: string; comments?: Pick<IssueComment, "author" | "association" | "body">[]; probe?: boolean /* voteOpenChoices only: attach the sibling listing even without a vote */; votes?: (number | null | undefined)[] /* per choice: option index the siblings follow, null = they disagree (NEITHER), undefined = no vote ran */ }
 const trunc = (s: string, n: number): string => { const cps = Array.from(s.replace(/\s+/g, " ").trim()); return cps.length > n ? `${cps.slice(0, n - 3).join("")}...` : cps.join(""); };
 const sentencesOf = (t: string): string[] => t.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
@@ -25,6 +27,13 @@ const tokens = (t: string): Set<string> => { const s = new Set<string>(); for (c
 const distinct = (sets: Set<string>[]): Set<string>[] => sets.map((s, i) => new Set([...s].filter((w) => sets.every((o, j) => j === i || !o.has(w)))));
 /** Tokens that came from a dotted identifier (a.b): every option and every comment about it repeats those, so an overlap on them says little about WHICH option a maintainer chose. */
 const symbolTokens = (t: string): Set<string> => { const s = new Set<string>(); for (const w of t.toLowerCase().match(/[a-z0-9_]+(?:\.[a-z0-9_]+)+/g) ?? []) for (const p of [w, ...w.split(".")]) s.add(p); return s; };
+/** True when a person answered this same choice: the question holds the choice's own sentence, or its answers stand for at least two of the options. The second is a
+ *  likeness only, so it drops a line the evidence settled and never one that is still open: that one holds the label (stages/seal.ts runPickedChoice). */
+function answeredByPerson(c: ChoiceResolution, answered: readonly AnsweredQuestion[]): boolean {
+  const d = distinct(c.options.map(tokens));
+  const optionOf = (text: string): number => { const t = tokens(text), n = d.map((x) => [...x].filter((w) => t.has(w)).length), best = Math.max(...n); return best > 0 && n.filter((v) => v === best).length === 1 ? n.indexOf(best) : -1; };
+  return answered.some((q) => quoteIn(q.question, c.sentence) || quoteIn(c.sentence, q.question) || (c.picked !== null && new Set(q.choices.map(optionOf).filter((k) => k >= 0)).size >= 2));
+}
 type Cmt = Pick<IssueComment, "author" | "association" | "body">;
 const DECISION = /\b(?:should|let'?s|we'?ll|we will|prefer|go with|better|makes? sense|agree|instead|the right|please|i'?d|i would|lgtm)\b/i, NEGATION = /\b(?:don'?t|do not|shouldn'?t|should not|not|never)\b/i;
 function byMaintainer(c: OpenChoice, comments: Cmt[]): { k: number; evidence: string } | null {
@@ -239,14 +248,9 @@ export const choiceLine = (c: ChoiceResolution): string => {
     ? `${CHOICE_PREFIX}: "${trunc(c.sentence, 110)}" -> no evidence picks one (${c.evidence}).${prec}${both} Keep every existing test and documented behavior true, satisfy both options where they do not conflict, and name the one you chose.`
     : `${CHOICE_PREFIX}: "${trunc(c.sentence, 110)}" -> implement option ${c.picked + 1}: "${trunc(c.options[c.picked]!, 130)}". Evidence (${c.basis}): ${c.evidence}.${c.fallback ? " A fallback may be added only on top of it." : ""}${c.basis === "precedent" || c.transplant ? ` The issue's own words and any maintainer comment outrank this line.${(c.precedent?.match(/sibling /g) ?? []).length >= 2 ? " If an existing test pins the other option of this one member and the issue does not ask to keep it, that test may be updated to this option; every other test stays true." : ""}` : ""}${prec}${both}${c.transplant ? (c.transplant.binding ? ` Binding sibling test: add it to the package as a new _test.go file and make it pass; do not edit it, and do not change the target to satisfy another test (${c.transplant.why}):\n${c.transplant.test}` : ` Advisory, the sibling tests also check for the target (${c.transplant.why}): ${c.transplant.statements.map((x) => trunc(x, 120)).join(" | ")}`) : ""}`;
 };
-/** The lines worth sending: a choice nothing decided and nothing could inform (no precedent, not an acceptable-outputs list) is just a question ("faster or cheaper?"), not a spec choice, so it emits nothing. */
-export const emitChoiceLines = (cs: ChoiceResolution[]): string[] => cs.filter((c) => c.basis !== "none" || c.precedent || c.any).map(choiceLine);
-/** Open-choice gate: an open choice of the reading is settled from evidence (resolveChoices) and its line joins the assumptions (copied into the receipt and
- *  the brief). Deterministic and never a stop: what a request leaves open is the understand call's to ask (engine10/stages/plan.ts). A task with no open choice yields `data: {}`. */
-export function ambiguityGate(task: string, ctx: ChoiceCtx = {}): { stop?: { failData: Record<string, unknown>; reason: string }; data: Record<string, unknown> } {
-  const lines = emitChoiceLines(resolveChoices(task, ctx));
-  return { data: lines.length ? { assumptions: lines } : {} };
-}
+/** The lines worth sending: a choice nothing decided and nothing could inform (no precedent, not an acceptable-outputs list) is just a question ("faster or cheaper?"), not a spec choice, so it emits nothing.
+ *  answered: the questions a person answered in this run. Their answer has a line of its own (util/intent_card.ts decisionLine), so the same choice gets none here. */
+export const emitChoiceLines = (cs: ChoiceResolution[], answered: readonly AnsweredQuestion[] = []): string[] => cs.filter((c) => !answeredByPerson(c, answered)).filter((c) => c.basis !== "none" || c.precedent || c.any).map(choiceLine);
 /** Per-run prompt lines (after the task, never in the cache-stable prefix) telling plan and implement to work on the recorded assumptions instead of guessing. Empty when none. A choice line (CHOICE_PREFIX) says it was settled from evidence, so it gets its own header. */
 export function assumptionsBlock(assumptions: unknown): string[] {
   const list = Array.isArray(assumptions) ? assumptions.filter((a): a is string => typeof a === "string" && a.length > 0) : [];

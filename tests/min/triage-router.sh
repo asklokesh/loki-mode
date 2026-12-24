@@ -40,7 +40,7 @@
 #      classifier, backlog run and direct human-goal receipt checks fail.
 #   2. loki-ts/src/features/triage.ts triageItem: return class "implement" instead of "spec" for the
 #      vague rule: issues 4 and 5 classify as implement and are launched.
-#   3. loki-ts/src/features/triage.ts triageGate: return a stop for a spec-class direct run (as an
+#   3. loki-ts/src/features/triage.ts triageOfTask, stages/intake.ts: stop a spec-class direct run (as an
 #      early draft of this feature did): the direct spec goal exits 1 and its run checks fail.
 #   4. loki-ts/src/features/triage.ts triageItem: put a triage-only size rule back beside deliverables
 #      (`size.large || (body.match(/^\s*[-*]\s+\[[ xX]\]/gm) ?? []).length > 3`): the one-large-rule

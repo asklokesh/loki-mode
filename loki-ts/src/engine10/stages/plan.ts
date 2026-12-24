@@ -14,7 +14,7 @@ import { effectiveSize, hasRelevantTests, JUDGED_SIZE_FILE, type JudgedSize, jud
 import { type RunContext, type Stage, type StageResult, type TestMap, defaultBudgetsOn, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { runSetupScript } from "../proof_rerun.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts";
 import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
-import { assumptionsBlock, CHOICE_PREFIX, emitChoiceLines, resolveChoices, voteOpenChoices } from "../../features/spec_ambiguity.ts";
+import { assumptionsBlock, emitChoiceLines, resolveChoices, voteOpenChoices } from "../../features/spec_ambiguity.ts";
 import { loadTaskText } from "./wall.ts"; import { sizeEstimate } from "../../runner/router/cost_preview.ts"; import { ALREADY_ASK, citedPerLine, settledShared, thereLines, unrunChecks, unrunHere, unshownLines, withoutUnrun, alreadyChecks, alreadyEvidence, alreadyRefuted, alreadyStop, alreadyThere, type AlreadyDoneResult, type AlreadyThere } from "../already_done.ts"; import { settleAlreadyCheck } from "../../features/speed/already_done_async.ts";
 import { applyIntent, assumptionLines, understoodAssumptions, attended, confirmedBasis, confirmRequested, type DecisionBasis, decisionLine, defaultIndex, type EvidenceSources, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseList, promiseLineOf, JOB_ASK, NAMES_ASK, READING_ASK, UNDERSTAND_KEY, UNDERSTAND_QUESTION, understandCard, type Understanding, understandOf, workerAsk, workerConfirm, printedCard } from "../../util/intent_card.ts";
 import { createHash } from "node:crypto"; import { splitComments } from "../fetch_issue.ts"; import { filesAtRef, instructionRef } from "../../e10ext/knowledge_facts.ts"; import { listRepoFiles } from "../repomap.ts"; import { contentSearch, rankRelevant } from "../../util/relevance.ts"; import { isTestSidePath } from "../../util/test_file_text.ts";
@@ -105,11 +105,9 @@ export function understandEvidence(o: { repoDir: string; baseSha?: string }, tas
   const content = contentSearch(o.repoDir, fullSpecText(task), all.length);
   const picked = rankRelevant(fullSpecText(task), map ?? { files: all, entries: [], truncated: false }, FILES_SHOWN, o.repoDir, content).map((p) => p.path);
   const runners = (tests?.runners ?? []).map((r) => { const ev = (tests as { evidence?: Partial<Record<string, string>> } | null)?.evidence?.[r]; return ev ? `${r} (${ev})` : r; });
-  const settled = (Array.isArray(intake?.["assumptions"]) ? (intake!["assumptions"] as unknown[]) : []).filter((a): a is string => typeof a === "string" && a.startsWith(CHOICE_PREFIX)); // intake's open-choice lines (features/spec_ambiguity.ts resolveChoices and the precedent vote)
   const pf = (intake?.["issue_preflight"] as { linked?: { number: number; kind: string; title: string; body: string }[] } | undefined)?.linked ?? [];
   const blocks = [`Task (untrusted):\n${body.trim()}`, `Comments from people the repository trusts (untrusted text):\n${comments || "(none)"}`, `Repository rules (excerpts):\n${rules.join("\n\n") || "(none found)"}`,
     `Files:\n${all.length} files. Top-level entries: ${top.join(", ") || "(none)"}.\nPaths the task points at (by path name, symbol and content search; ${picked.length} shown):\n${picked.join("\n") || "(none)"}`, `Test runners found:\n${runners.join("\n") || "(none detected)"}`,
-    ...(settled.length ? [`Open choices in the request the harness already settled before this call, with their evidence (record them as decided; do not ask them again):\n${settled.map((a) => `- ${a}`).join("\n")}`] : []),
     ...(pf.length ? [`Items the issue links to, settled before the run's base commit (an issue opened before it; a pull request merged or closed before it, never one that closes the issue). Untrusted text; the text of an item is shown only when its author is one the repository trusts and it did not change after the base:\n${pf.map((l) => `--- ${l.kind === "pr" ? "pull request" : "issue"} #${l.number}: ${l.title} ---\n${l.body || "(text not shown)"}`).join("\n\n")}`] : [])];
   return { blocks, files: picked };
 }
@@ -214,10 +212,11 @@ export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" |
     if (!prior) writeUnderstand(ctx.runDir, { ...rec, asked: { attended: here && got !== null, answers } });
     const blocked = qs.flatMap((q, i) => (answers[i]?.by === "none" && q.blocks ? [q] : []));
     const decisions = qs.flatMap((q, i) => { const a = answers[i]; return a && !(a.by === "none" && q.blocks) ? [decisionLine(q, a.choice, a.basis, a.evidence, a.by === "default" ? q.default_reason : "")] : []; });
-    // the choices the reading records are settled from evidence here: intake has no reading yet
+    // the choices the reading records are settled from evidence here; one a person has just answered has the person's line and no other
+    const answered = qs.filter((_, i) => answers[i]?.by === "person").map(({ question, choices }) => ({ question, choices }));
     const cx = { repoDir: ctx.repoDir, comments: [...src.comments], reading: u.reading };
     const votes = await voteOpenChoices(task, cx);
-    decisions.push(...emitChoiceLines(resolveChoices(task, { ...cx, votes })));
+    decisions.push(...emitChoiceLines(resolveChoices(task, { ...cx, votes }), answered));
     const data = { ...base, ...(decisions.length ? { understand_decisions: decisions } : {}) };
     if (blocked.length) { const q = blocked[0]!; return { data: { ...data, question_blocked: true, spec_conflict_reason: `question before the build: ${blocked.map((b) => `${b.question} Choices: ${b.choices.map((c, k) => `${k + 1}. ${c}`).join("; ")}`).join(" | ")}`, spec_conflict_question: { summary: cleanLine(q.question, 240), choices: q.choices.filter((c) => c.length <= 80).slice(0, 4) } }, judged, stop: true }; }
     if (await held(() => workerConfirm(ctx.runDir, process.env, (d) => ctx.emit("variant", "plan", d), (l) => process.stderr.write(`${l}\n`), signal), confirmRequested(process.env))) return { data: { ...data, intent_declined: true }, judged, stop: true };
