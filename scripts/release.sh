@@ -110,7 +110,7 @@ parse_args() {
                 ;;
             --is-newest)
                 # Exit 2, not 1: to the caller 1 means "a newer one exists".
-                if [[ $# -lt 2 ]]; then
+                if [[ $# -lt 2 || -z "$2" ]]; then
                     echo "--is-newest needs a VERSION" >&2
                     exit 2
                 fi

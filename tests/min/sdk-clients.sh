@@ -123,6 +123,6 @@ bash "$SM" --only nothing 9.8.7 >/dev/null 2>&1; rc=$?
 [ "$rc" = 2 ] && ok "channels: an unknown channel is a usage error" || bad "channels unknown channel gave rc $rc"
 gate="$(sed -n '/^  smoke-channels:/,$p' "$ROOT/.github/workflows/release.yml")"; lack=""
 for j in verify-npm-registry verify-sdk-registry publish-python-sdk docker update-homebrew publish-mcp-registry; do grep -qE "^    needs: \[.*\b$j\b" <<< "$gate" || lack="$lack $j"; done
-[ -z "$lack" ] && grep -q 'run: bash scripts/smoke-channels.sh$' <<< "$gate" && ! grep -qE 'secrets\.|: write|continue-on-error' <<< "$gate" && ok "channels: release.yml runs the check after every publish job, with no secret and no write token" || bad "channels: the release gate does not wait for:$lack, or holds more than it needs"
+[ -z "$lack" ] && grep -qF 'run: bash scripts/smoke-channels.sh --only "$CHANNELS"' <<< "$gate" && ! grep -qE 'secrets\.|: write|continue-on-error' <<< "$gate" && ok "channels: release.yml runs the check after every publish job, with no secret and no write token" || bad "channels: the release gate does not wait for:$lack, or holds more than it needs"
 
 finish

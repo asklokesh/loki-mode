@@ -85,6 +85,37 @@ print("missing:" + ",".join(miss) if miss else ("continue-on-error" if "continue
 PY
 )"
 [ "$pp" = ok ] && ok "release.yml publish-plugin: manifest check, tarball, marketplace install smoke, and it fails the release" || bad "release.yml publish-plugin: $pp"
+# The publishing part of release.yml ends at publishing-done, which lets the next release start: it waits for every job that publishes, no such job waits for
+# a check, and an older version never takes a moving name. Plants: drop docker from its needs; put -t latest back in the fixed tags; unpin an action.
+rp="$(python3 - <<'PY'
+import re
+y = open(".github/workflows/release.yml").read()
+jobs = dict(re.findall(r"\n  ([a-z][a-z0-9-]*):\n(.*?)(?=\n  [a-z][a-z0-9-]*:\n|\Z)", y.split("\njobs:", 1)[1], re.S))
+def needs(j):
+    m = re.search(r"^    needs: (.*)$", jobs.get(j, ""), re.M)
+    return set(re.findall(r"[a-z][a-z0-9-]*", m.group(1))) if m else set()
+ends = {"publish-npm", "release", "update-homebrew", "publish-plugin", "publish-ts-sdk", "publish-python-sdk", "docker"}
+after = {"verify-npm-registry", "verify-sdk-registry", "publish-mcp-registry", "attach-sbom", "smoke-channels", "notify-slack"}
+done, docker = jobs.get("publishing-done", ""), jobs.get("docker", "")
+bad = []
+def want(name, good):
+    if not good:
+        bad.append(name)
+want("publishing-done needs", needs("publishing-done") == ends)
+want("publishing-done always", "    if: ${{ always() }}\n" in done and "    permissions: {}\n" in done and "    name:" not in done.split("    steps:")[0])
+want("a job in no part", set(jobs) == ends | after | {"pack-npm", "docker-build", "publishing-done"})
+want("a publishing job waits for a check", not any(needs(j) & after for j in ends | {"pack-npm", "docker-build", "publishing-done"}))
+want("signature and provenance in docker", "- name: Sign the image digest" in docker and "- name: Attest build provenance for the image digest" in docker)
+want("image SBOM from the pushed digest", "image SBOM" not in docker and "digest: ${{ steps.build.outputs.digest }}" in docker and "needs.docker.outputs.digest" in jobs.get("attach-sbom", ""))
+want("latest only when newest", y.count("asklokesh/loki-mode:latest") == 1 and 0 < docker.find("--is-newest") < docker.find("asklokesh/loki-mode:latest"))
+want("formula only when newest", "--is-newest" in jobs.get("update-homebrew", ""))
+want("SDK published output", all("        id: new\n" in jobs.get(j, "") and "      published: " in jobs.get(j, "") for j in ("publish-ts-sdk", "publish-python-sdk")))
+want("day cache", re.findall(r"^ +cache-to: .*$", y, re.M) != [] and all("ignore-error=true" in c for c in re.findall(r"^ +cache-to: .*$", y, re.M)) and all("buildcache-${{ matrix.arch }}-" in c for c in re.findall(r"^ +cache-from: .*$", y, re.M)))
+want("an action not pinned to a commit", all(re.search(r"@[0-9a-f]{40}\b", u) for u in re.findall(r"^ +(?:- )?uses: .*$", y, re.M)))
+print("; ".join(bad) or "ok")
+PY
+)"
+[ "$rp" = ok ] && ok "release.yml: publishing-done waits for every publishing job and for no check, moving names go only to the newest version, every action is pinned" || bad "release.yml publishing part: $rp"
 bash tests/test-server-json-current.sh >"$T/sj.out" 2>&1 && ok "tests/test-server-json-current.sh" || bad "tests/test-server-json-current.sh: $(tail -3 "$T/sj.out" | tr '\n' ' ')"
 bash tests/test-plugin-json-current.sh >"$T/pj.out" 2>&1 && ok "tests/test-plugin-json-current.sh" || bad "tests/test-plugin-json-current.sh: $(tail -3 "$T/pj.out" | tr '\n' ' ')"
 
