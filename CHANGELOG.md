@@ -5,6 +5,14 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.85.5 - After a restart of a Mac, delivery goes on at once
+
+### Fixed
+- When a Mac was restarted while Loki answered a pull request, delivery of that repository stood still for up to six hours and the folders of that answer stayed for up to a day. Loki now sees that what held them ended with the restart, goes on at the next look, and deletes the folders once their work is kept.
+
+### Removed or replaced
+- On a Mac, a lock from before a restart is no longer judged by its age; whether its process still lives decides.
+
 ## v13.85.4 - Answers that do not finish stop after three tries, and their folders go
 
 ### Fixed
