@@ -20,13 +20,16 @@ export const labelText = (label: string | null | undefined): string => (/^VERIFI
 export const usd = (n: number): string => moneyText(n);
 
 /** The first-run steps' state from what the server knows. null: the server could not say (the step shows no tick and no claim). */
-export interface StepFacts { doctor: { fail: number; warn: number; pass: number } | null; runs: number | null; finished: number | null }
-export interface StepState { machine: boolean | null; repo: boolean | null; handedIn: boolean | null; decided: boolean | null }
+export interface StepFacts { doctor: { fail: number; warn: number; pass: number } | null; runs: number | null; finished: number | null; /** a build runs, or is held, in a place on this computer */ placed: boolean | null; /** a second piece of work finished */ changed: boolean | null }
+/** repo is no step of its own: a new app needs none. */
+export interface StepState { machine: boolean | null; repo: boolean | null; handedIn: boolean | null; decided: boolean | null; opened: boolean | null; changedIt: boolean | null }
 export function stepStates(f: StepFacts, firstRepo: string | null = null): StepState {
   return {
     machine: f.doctor ? f.doctor.fail === 0 : null,
     repo: firstRepo !== null ? true : null,
     handedIn: f.runs !== null ? f.runs > 0 : null,
     decided: f.finished !== null ? f.finished > 0 : null,
+    opened: f.placed,
+    changedIt: f.changed,
   };
 }

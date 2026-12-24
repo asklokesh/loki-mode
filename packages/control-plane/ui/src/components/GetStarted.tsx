@@ -1,8 +1,9 @@
-// Start here (Settings, #settings/start): four steps from nothing to a change you can merge, each ticked only when the server knows it is done (GET /v1/doctor for this
-// computer, the first repository the Hub knows, GET /v1/stats for a run and a finished run), a fifth that turns on the parts that fit (SetUpFor, GET /v1/switches), then the check on pull requests (it needs no model and no run of
-// Loki; VerifySetup.tsx has the steps). When all five are done the page says so and links to the docs.
+// Start here (Settings, #settings/start): the road of a person with an idea, each step ticked only when the server knows it is done (GET /v1/doctor for this
+// computer, GET /v1/stats for a run, a finished run and a second one, GET /v1/ship/history for a build in a place on this computer), a last step that turns on the parts
+// that fit (SetUpFor, GET /v1/switches), then the check on pull requests (it needs no model and no run of Loki; VerifySetup.tsx has the steps). A repository is a
+// choice, not a step. When all six are done the page says so and links to the docs.
 import { useEffect, useState, type ReactNode } from "react";
-import { getStats } from "../api";
+import { getShipHistory, getStats, type ShipRepo } from "../api";
 import { href } from "../lib/router";
 import { hubGet, stepStates, type DoctorCheck, type StepFacts } from "../lib/pages";
 import { getSwitches, setUp, undoSetUp, type Profile, type SwitchesAnswer } from "../lib/switches";
@@ -102,20 +103,22 @@ export interface StartData { facts: StepFacts; doctorErr: string | null; failing
 /** The page, pure in its props. firstRepo: the first repository the Hub knows; a name that is not owner/name is not on GitHub as far as Loki knows. */
 export function GetStartedView({ d, onNew, firstRepo = null, startBox = null, partsOn = null, setUpBox = null }: { d: StartData; onNew: () => void; onSearch?: () => void; firstRepo?: string | null; startBox?: ReactNode; partsOn?: boolean | null; setUpBox?: ReactNode }) {
   const st = stepStates(d.facts, firstRepo), doc = d.facts.doctor, first = ownerName(firstRepo ?? ""), [other, setOther] = useState(false);
-  const flags = [st.machine, st.repo, st.handedIn, st.decided, partsOn], n = flags.filter(Boolean).length;
+  const flags = [st.machine, st.handedIn, st.decided, st.opened, st.changedIt, partsOn], n = flags.filter(Boolean).length;
   const step = (on: boolean | null, title: string, say: ReactNode, extra?: ReactNode): ReactNode => (
     <li className="lk-sect"><p className="lk-line"><Icon id={on ? "check" : "dash"} tone={on ? "ok" : "f3"} /><b className="lk-name">{title}</b>{on ? <span className="lk-f3">Done</span> : null}</p><div className="lk-f2">{say}</div>{extra}</li>
   );
   return (
     <>
-      <PageHead title="Start here" facts={<span>{n === 5 ? "Set-up is done" : `Set up: ${n} of 5 done`}</span>} />
-      {n === 5 ? <Empty icon="done" title="Set-up is done" action={<Button href="https://github.com/asklokesh/loki-mode/tree/main/docs" target="_blank" rel="noreferrer">Open the docs</Button>}>All five steps are ticked. The check on pull requests is below.</Empty> : null}
+      <PageHead title="Start here" facts={<span>{n === 6 ? "Set-up is done" : `Set up: ${n} of 6 done`}</span>} />
+      {n === 6 ? <Empty icon="done" title="Set-up is done" action={<Button href="https://github.com/asklokesh/loki-mode/tree/main/docs" target="_blank" rel="noreferrer">Open the docs</Button>}>All six steps are ticked. The check on pull requests is below.</Empty> : null}
       <ol>
         {step(st.machine, "Check this computer", doc ? `${doc.pass} check${doc.pass === 1 ? "" : "s"} pass${doc.pass === 1 ? "es" : ""}, ${doc.warn} warn, ${doc.fail} fail on the machine that serves this page. Loki looks for a model login, git and the GitHub CLI.` : d.doctorErr ? `The check could not run here: ${d.doctorErr}` : "Checking the machine that serves this page...",
           d.failing.length ? <><Note tone="warn" icon="alert">{d.failing.map((c) => `${c.name}: ${c.detail}`).join(" ")} To fix what it can, run this in a terminal on that machine.</Note><pre className="lk-code">loki doctor --fix</pre><div><CopyButton small text="loki doctor --fix" what="the command" /></div></> : undefined)}
-        {step(st.repo, "Add a repository", "Loki works in a folder on this computer. Add one from GitHub, or start the Hub in the folder of your project.", <div className="lk-acts"><Button href={href.hub("repos")}>Repositories</Button></div>)}
-        {step(st.handedIn, "Say what to build or fix", "Write an idea, paste an issue link, or name a repository. Loki says what it read, then you press Start.", startBox ?? <div className="lk-acts"><Button kind="main" onClick={onNew}>Start</Button></div>)}
-        {step(st.decided, "Read the result and merge", "Every run ends with a label, what you should check, and a signed receipt. A change that is ready has Merge it when the rules pass on its card.", <div className="lk-acts"><Button href={href.view("needs")}>Needs you</Button></div>)}
+        {step(st.handedIn, "Say what to build or fix", "Write an idea and Loki makes a new app in its own folder. Or paste an issue link, or choose a repository you added. Loki says what it read, then you press Start.",
+          <>{startBox ?? <div className="lk-acts"><Button kind="main" onClick={onNew}>Start</Button></div>}<p className="lk-line"><a className="lk-tap" href={href.hub("repos")}>Add a repository from GitHub</a></p></>)}
+        {step(st.decided, "Read the result", "A run ends with a label and what you should check. Work in a repository on a code host ends as a pull request you can merge. A new app with no repository stays in its folder until you make one for it on its page.", <div className="lk-acts"><Button href={href.view("needs")}>Needs you</Button></div>)}
+        {step(st.opened, "Open it on this computer", "Give the app a place on this computer and put a build in it. It runs on this computer only, not on the internet.", <div className="lk-acts"><Button href={href.hub("deploys")}>Deploys</Button></div>)}
+        {step(st.changedIt, "Change it", "Say what should be different, in New work or while it builds. Loki builds it as the next piece of work.", <div className="lk-acts"><Button onClick={onNew}>New work</Button></div>)}
         {step(partsOn, "Turn on what fits", "Choose who uses this Hub. Each part says what it does and what it spends, and you can put it back.", setUpBox)}
       </ol>
       <p className="lk-line"><span className="lk-f2">More than one computer? A runner lets another machine do work for this Hub.</span><a className="lk-tap" href={href.settings("runners?open=add")}>How to add a runner</a></p>
@@ -129,8 +132,11 @@ export function GetStartedView({ d, onNew, firstRepo = null, startBox = null, pa
   );
 }
 
+/** A build of this Hub's own computer: live or held, not a rehearsal, at an address of this computer. A yes, a failed move or an outside host is none. */
+const runsHere = (repos: ShipRepo[]): boolean => repos.some((r) => r.environments.some((s) => (s.state === "live" || s.state === "held") && !s.rehearsal && /^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(s.url ?? "")));
+
 export function GetStarted({ onNew, onSearch, tick = 0, firstRepo = null, startBox = null }: { onNew: () => void; onSearch?: () => void; tick?: number; firstRepo?: string | null; startBox?: ReactNode }) {
-  const [d, setD] = useState<StartData>({ facts: { doctor: null, runs: null, finished: null }, doctorErr: null, failing: [] });
+  const [d, setD] = useState<StartData>({ facts: { doctor: null, runs: null, finished: null, placed: null, changed: null }, doctorErr: null, failing: [] });
   const [partsOn, setPartsOn] = useState<boolean | null>(null);
   useEffect(() => {
     let alive = true;
@@ -149,7 +155,12 @@ export function GetStarted({ onNew, onSearch, tick = 0, firstRepo = null, startB
   }, []);
   useEffect(() => {
     let alive = true;
-    getStats(null).then((s) => { if (alive) setD((o) => ({ ...o, facts: { ...o.facts, runs: s.runs_total, finished: s.runs_finished } })); }).catch(() => { /* no tick without an answer */ });
+    getStats(null).then((s) => { if (alive) setD((o) => ({ ...o, facts: { ...o.facts, runs: s.runs_total, finished: s.runs_finished, changed: s.runs_finished >= 2 } })); }).catch(() => { /* no tick without an answer */ });
+    return () => { alive = false; };
+  }, [tick]);
+  useEffect(() => {
+    let alive = true;
+    getShipHistory().then((a) => { if (alive) setD((o) => ({ ...o, facts: { ...o.facts, placed: runsHere(a.repos) } })); }).catch(() => { /* no tick without an answer */ });
     return () => { alive = false; };
   }, [tick]);
   return <GetStartedView d={d} onNew={onNew} onSearch={onSearch} firstRepo={firstRepo} startBox={startBox} partsOn={partsOn} setUpBox={<SetUpFor onRead={(a) => setPartsOn(a.switches.some((s) => s.on))} />} />;
