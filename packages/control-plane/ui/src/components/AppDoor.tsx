@@ -13,6 +13,18 @@ import { Say } from "./Shell";
 import { Note } from "./Status";
 
 const ENV_OF: Partial<Record<NeedAction["id"], string>> = { put_staging: "staging", put_live: "production" };
+/** An address of this computer alone: http on the loopback host with a port and at most a path. */
+export function onThisComputer(url: string | null | undefined): boolean {
+  if (!url) return false;
+  try { const u = new URL(url); return u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost") && u.port !== "" && !u.username && !u.password && !u.search && !u.hash; } catch { return false; }
+}
+/** The address a page may link: an https one, or one of this computer when the page itself is read on this computer, so nobody is sent to their own loopback. */
+export function appHref(url: string | null | undefined): string | null {
+  const at = safeHttpsHref(url);
+  if (at) return at;
+  return onThisComputer(url) && ["127.0.0.1", "localhost", "[::1]"].includes(globalThis.location?.hostname ?? "") ? url! : null;
+}
+export const localSay = (url: string): string => `It answers at ${url} on the computer that runs this Hub. Open the Hub there to open it.`;
 const PLAN_CHANGED = "The plan changed since you looked. Read it again.";
 
 /** The line beside a plan: how its provider was tried before. "not run" says so; it is never worded as a pass. */
@@ -134,12 +146,12 @@ export function DoorActions({ repo, door, onDone = () => undefined }: { repo: st
 }
 /** One target's door. open_app is the link; the rest come from door.actions. Pure in its props. */
 export function AppDoor({ repo, door, onDone = () => undefined, notThis = false }: { repo: string; door: DoorOf; onDone?: () => void; /** shown on the page of one run, whose change may not be in it */ notThis?: boolean }) {
-  const at = safeHttpsHref(door.open?.url);
+  const at = appHref(door.open?.url), url = door.open?.url;
   return (
     <section className="lk-sect" aria-label={`Your app: ${door.target}`}>
       <h2>Your app: {door.target}</h2>
       {notThis ? <p className="lk-f3 lk-sm">{NOT_THIS}</p> : null}
-      {at ? <Address at={at} /> : <p className="lk-f2">No running address was recorded for {door.target}.</p>}
+      {at ? <Address at={at} /> : <p className="lk-f2">{onThisComputer(url) ? localSay(url!) : `No running address was recorded for ${door.target}.`}</p>}
       <DoorActions repo={repo} door={door} onDone={onDone} />
       {notThis ? null : <LookAfter target={door.target} repo={repo} />}
     </section>
@@ -154,10 +166,10 @@ export function AppDoors({ repo, doors, notThis = false, onDone = () => undefine
       <h2>Your app</h2>
       {notThis ? <p className="lk-f3 lk-sm">{NOT_THIS}</p> : null}
       {doors.map((d) => {
-        const at = safeHttpsHref(d.open?.url);
+        const at = appHref(d.open?.url), url = d.open?.url;
         return (
           <div key={d.target} className="lk-field" data-testid="door-target">
-            <p><b>{d.target}</b>{at ? null : <span className="lk-f2"> No running address was recorded.</span>}</p>
+            <p><b>{d.target}</b>{at ? null : <span className="lk-f2"> {onThisComputer(url) ? localSay(url!) : "No running address was recorded."}</span>}</p>
             {at ? <Address at={at} label={`Open your app: ${d.target}`} /> : null}
             <DoorActions repo={repo} door={d} onDone={onDone} />
             {notThis ? null : <LookAfter target={d.target} repo={repo} />}
