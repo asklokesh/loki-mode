@@ -589,10 +589,11 @@ function moreLines(out: string, token: string): (string | undefined)[] {
   }
   return found;
 }
-/** For a failed step: what the runner of its one test file printed, when the whole file ran, the step exited non-zero and every test passed. */
+/** For a failed step: what the runner of its one test file printed, when the whole file ran, every test passed, and the step exited non-zero
+ *  with nothing after the test but a reading of its output. A step that also ran or read the product may have failed on the product: the builder hears of it. */
 function saysPassed(line: string | undefined, repoDir: string): { says_passed?: number } {
   const m = line ? RAN_RECORD.exec(line) : null, f = m && m[2] !== "0" ? ranTestFile(m, repoDir) : null;
-  return f?.whole && f.passed > 0 ? { says_passed: f.passed } : {};
+  return f?.whole && !f.other && f.passed > 0 ? { says_passed: f.passed } : {};
 }
 export const proofChecks = (out: string, token: string, repoDir?: string, fns?: ScriptFunctions, opts: { more?: boolean } = {}): ProofCheck[] => { const more = opts.more ? moreLines(out, token) : [], ran = repoDir ? ranCommands(out, token, repoDir) : []; return proofLines(out, token).map((c, i) => ({ ...(!c.ok && repoDir ? saysPassed(ran[i]?.line, repoDir) : {}), item: c.item, what: checkKey(c.text), ok: c.ok, ...(c.ok && repoDir && realStep(c.text, repoDir, fns) ? { real: true as const, cmd: checkCmd(c.text, fns) } : {}), ...(c.ok && repoDir ? { kind: stepKind(c.text, repoDir, fns) } : {}), ...(!c.ok && more[i] !== undefined ? { more: more[i] } : {}), ...(c.ok ? {} : { exit: Number(/ \| exit (\d+)(?: \||$)/.exec(c.text)?.[1] ?? NaN), out: c.text.split(" | cmd: ").slice(1).join(" | cmd: "), printed: (() => { const t = c.text.split(" | cmd: ").slice(1).join(" | cmd: "), i = t.indexOf("| "); return i < 0 ? "" : t.slice(i + 2).trim(); })() }) })); };
 const MAX_SCRIPT_BYTES = 200_000, TAIL_CHARS = 8000;
@@ -806,23 +807,31 @@ export function shellSegments(cmd: string): string[] {
   for (const ch of cmd) { if (q) { cur += ch; if (ch === q) q = ""; } else if (ch === "'" || ch === '"' || ch === "`") { q = ch; cur += ch; } else if (/[\n;|&]/.test(ch)) { segs.push(cur); cur = ""; } else cur += ch; }
   return [...segs, cur];
 }
+/** What may stand after the test in a step that only reads what its runner printed; with READERS. */
+const PASSES_ON = /^(?:echo|printf|tee|sed|awk|cut|tr|sort|uniq|exit|true|false|rm)$/, SHELL_WORD = /^(?:|!|\{|\}|\(|\)|if|then|else|fi|do|done|\d+)$/;
 /** The test file a RAN record ran: null unless the step's command names exactly one test file of the repository and does not only read it. `whole`: it ran
- *  the whole file. `passed`: the number of tests its runner printed as run with none failed and none left out, else 0. */
-function ranTestFile(m: RegExpExecArray, repoDir: string): (ProofTestRun & { whole: boolean; passed: number }) | null {
+ *  the whole file. `passed`: the number of tests its runner printed as run with none failed and none left out, else 0. `other`: after the test the step ran
+ *  or read something else than that output, so its exit code can be about the product. */
+function ranTestFile(m: RegExpExecArray, repoDir: string): (ProofTestRun & { whole: boolean; passed: number; other: boolean }) | null {
   const un = (x: string): string => maskCaptured(Buffer.from(x, "base64").toString("utf8")), bare = (w: string): string => w.replace(/^["']+|["']+$/g, "");
   let root: string; try { root = realpathSync(repoDir); } catch { return null; }
-  const words = un(m[4]!).split("\0").slice(0, -1), out = un(m[5]!), hits: (ProofTestRun & { whole: boolean })[] = []; let at = un(m[3]!).trim(), exported: Record<string, string> = {};
+  const words = un(m[4]!).split("\0").slice(0, -1), out = un(m[5]!), hits: (ProofTestRun & { whole: boolean })[] = []; let at = un(m[3]!).trim(), exported: Record<string, string> = {}, other = false;
   for (const seg of SHELLS.test(words[0] ?? "") && words[1] === "-c" ? shellSegments(words[2] ?? "") : [words.join(" ")]) {
     const set = { ...exported }; let rest = seg.trim().replace(/^(?:env|export)\s+(?:-u\s+\S+\s+)*/, "");
     for (let v = SET_VAR.exec(rest); v; v = SET_VAR.exec(rest)) { const value = bare(v[2]!); if (!/[$`]/.test(value) && redactSecrets(value) === value) set[v[1]!] = value; rest = rest.slice(v[0].length); }
     if (/^\s*export\s/.test(seg)) { exported = set; continue; }
     const w = rest.split(/\s+/).map(bare); if (w[0] === "cd" && w[1]) { at = resolve(at, w[1]); continue; }
+    if (hits.length > 0) {
+      const from = w.findIndex((x) => !SHELL_WORD.test(x)), head = w[from] ?? "", args = w.slice(from + 1).filter(Boolean);
+      const inRepo = (x: string): boolean => { if (!/[./]/.test(x)) return false; try { return !relative(root, realpathSync(resolve(at, x))).startsWith(".."); } catch { return false; } };
+      if (from >= 0 && ((!READERS.test(head) && !PASSES_ON.test(head)) || (/^(?:test|\[)$/.test(head) && args.some((x) => /^-[a-mo-y]$/i.test(x))) || args.some(inRepo))) other = true;
+    }
     const whole = w.every((x, i) => !x.startsWith("-") || WHOLE_FLAG.test(x) || (x === "-m" && /^(?:pytest|unittest)$/.test(w[i + 1] ?? "")));
     for (const x of w) { let rel = ""; try { rel = relative(root, realpathSync(resolve(at, x))); } catch { continue; } if (rel && !rel.startsWith("..") && isTestFile(rel) && statSync(join(root, rel)).isFile()) hits.push({ path: rel, cwd: relative(root, realpathSync(at)) || ".", command: seg.replace(/\s*\d?>+\s*$/, "").trim(), n: 0, vars: set, whole }); }
   }
-if (hits.length !== 1 || READERS.test(hits[0]!.command.split(/\s+/)[0]!)) return null;
+  if (hits.length !== 1 || READERS.test(hits[0]!.command.split(/\s+/)[0]!)) return null;
   const c = classifyCheck({ kind: "test", ok: true, cut: false, missing: false, out, path: hits[0]!.path });
-  return { ...hits[0]!, passed: c.result === "pass" && !failedCount(out) && !skipped(out) && !PARTLY_RUN.test(stripAnsi(out)) ? c.n ?? 0 : 0 };
+  return { ...hits[0]!, other, passed: c.result === "pass" && !failedCount(out) && !skipped(out) && !PARTLY_RUN.test(stripAnsi(out)) ? c.n ?? 0 : 0 };
 }
 /** The test files Loki's own run of the proof ran: a step whose command names exactly one test file of the repository. It is the file's result only when the
  *  step ran the whole file, exited 0, and its test runner printed at least one test run, none failed and none left out. */
@@ -830,7 +839,7 @@ export function proofTestRuns(results: string, token: string, repoDir: string): 
   return results.split("\n").flatMap((l) => {
     const m = RAN_RECORD.exec(l.trim()); if (!m || m[1] !== token) return [];
     const f = ranTestFile(m, repoDir); if (!f) return [];
-    const { whole, passed, ...one } = f;
+    const { whole, passed, other: _other, ...one } = f;
     return [{ ...one, n: whole && m[2] === "0" ? passed : 0 }];
   });
 }
@@ -871,13 +880,13 @@ function runServed(runDir: string, need: ReturnType<typeof serviceNames>, given:
 }
 /** How a test file's check got its result on this tree, for a run of the same file in a copy of the base commit (seal.ts failThenPass): with its own new services and
  *  the same variables. Null: the check needed none, so the plain run is the same. A service that does not start gives no exit code, which is no result. */
-export function servedLikeCheck(repoDir: string, runDir: string, env: NodeJS.ProcessEnv = process.env): (path: string) => ServedRun | null {
+export function servedLikeCheck(repoDir: string, runDir: string, env: NodeJS.ProcessEnv = process.env, signal?: AbortSignal): (path: string) => ServedRun | null {
   const tree = resultTree(repoDir), ran = tree ? readChecks(runDir).filter((r) => r.tree === tree && r.result !== "not_run" && r.vars.length > 0) : [];
   return (path) => {
     if (!ran.some((r) => r.name === path)) return null;
     let src = ""; try { src = readFileSync(join(repoDir, path), "utf8"); } catch { return null; }
     const need = serviceNames(src), given = proofVars(runDir, tree!, path);
-    return async (c) => { const r = await runServed(runDir, need, given, c, env, undefined, { extra: c.env, limitS: Math.max(1, Math.floor(c.ms / 1000)) }); return { status: !r?.ran || r.timedOut || r.exit === 97 || r.exit === 98 ? null : r.exit, output: r?.text ?? "" }; };
+    return async (c) => { const r = await runServed(runDir, need, given, c, env, signal, { extra: c.env, limitS: Math.max(1, Math.floor(c.ms / 1000)) }); return { status: !r?.ran || signal?.aborted || r.timedOut || r.exit === 97 || r.exit === 98 ? null : r.exit, output: r?.text ?? "" }; };
   };
 }
 /** One test file that ran no test by itself: the proof's result for it on this tree, else one run by Loki of the whole file, with the services it asks for and

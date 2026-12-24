@@ -7340,11 +7340,13 @@ const repoDir = process.env.BS, baseSha = Bun.spawnSync(["git", "-C", repoDir, "
 const ctx = { repoDir, baseSha, runDir: repoDir + "-run", emit() {}, outputs: () => ({}) }, t = { path: "a.test.mjs", runner: "node:test" }, sig = new AbortController().signal;
 const road = (env) => () => async (c) => { const p = Bun.spawnSync([c.cmd, ...c.args], { cwd: c.cwd, env: { ...process.env, ...env } }); return { status: p.exitCode, output: p.stdout.toString() + p.stderr.toString() }; };
 const run = async (served) => (await v.runOnTree(ctx, sig, { rev: baseSha, tests: [t], deps: "guarded", served }))[0].result;
-const ask = async (env) => { const c = { name: "node:test:a.test.mjs", result: "not_run", reason: "r" }; return [await v.baseOnServices(ctx, sig, c, t, "w", road(env)), c.result].join(":"); };
-console.log([await run(road({ NEEDED: "1" })), await run(undefined), await ask({ NEEDED: "1" }), await ask({ NEEDED: "" })].join("|"));
+const ask = async (env, by = road(env)) => { const c = { name: "node:test:a.test.mjs", result: "not_run", reason: "r" }; return [await v.baseOnServices(ctx, sig, c, t, "w", by), c.result].join(":"); };
+const mute = () => async () => ({ status: 1, output: "Error: it did not load\n" }), off = async () => { process.env.LOKI_E10_TOUCHED_BASE_RED = "0"; const x = await ask({ NEEDED: "" }); delete process.env.LOKI_E10_TOUCHED_BASE_RED; return x; };
+console.log([await run(road({ NEEDED: "1" })), await run(undefined), await ask({ NEEDED: "1" }), await ask({ NEEDED: "" }), await ask({}, mute), await off()].join("|"));
 ' 2>&1 | tail -1)"
-[ "$r" = 'pass|fail|fails:fail|same:fail' ] && ok "base with services: the base copy runs on the road the check took, a base pass fails the check and the same failure reads same" || bad "base with services gave: $r"
+[ "$r" = 'pass|fail|fails:fail|same:fail|:not_run|:not_run' ] && ok "base with services: the base copy runs on the road the check took, a base pass fails the check, the same failure reads same, and one with no parsed test, or with the rule off, stays open" || bad "base with services gave: $r"
 [ "$(grep -c 'prepare, served });\|deps: "guarded", served }) ?? ' "$ROOT/loki-ts/src/engine10/stages/verify.ts")" = 2 ] && ok "base with services: both runs of the base commit copy take the served road" || bad "base with services: a run of the base commit copy lost the served road"
+[ "$(grep -c 'servedLikeCheck(ctx.repoDir, ctx.runDir, process.env, signal)' "$ROOT/loki-ts/src/engine10/stages/verify.ts")" = 2 ] && ok "base with services: a stop ends the base copy's run too" || bad "base with services: a run of the base copy does not hear a stop"
 
 # MISREAD (implement.ts): a failed check whose own runner printed all passed goes to the prover, once, never to the builder.
 # Red when: `&& selfSaid(c) === null` leaves steadyChecks (the first field); `&& !handed.has(key)` leaves selfSaidText (the fifth).

@@ -1070,6 +1070,8 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const it = (id: string, kind: string, what: string, cause: string, question?: string) => ({ id, kind, what, cause, raw: what, ...(question ? { question } : {}) });
     const pair = hl.leftLines([it("1", "check not run", "a check did not run: full suite: web (count unmeasured)", "environment"), it("2", "harness-owned failure", "a failure of Loki's own (full suite: web)", "loki")]);
     eq([pair.length, pair[0].question, pair[0].what.includes("Loki's own limit")], [1, null, true], "one check, one line");
+    const whole = hl.leftLines([it("4", "check not run", "a check did not run: lint:tsc", "environment"), it("5", "harness-owned failure", "Loki stopped lint:tsc before it ended", "loki")]);
+    eq([whole.length, whole[0].what.includes("Loki stopped lint:tsc before it ended")], [1, true], "a folded note keeps its words"); // red when a note that is the item's whole text is dropped
     eq(hl.leftLines([it("3", "open note", "is it wanted", "person", "Is this right?")])[0].question, "Is this right?", "a person's item keeps its question");
   });
   await leg("RP1 the replay prints what a function returns, reaches no network and leaves the run folder as it was", () => {

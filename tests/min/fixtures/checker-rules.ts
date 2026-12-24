@@ -213,6 +213,10 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   expect("PO3 a failed step whose runner passed everything carries says_passed and stays failed", misread?.says_passed === 3 && misread.ok === false, misread);
   const partly = [await late("Tests  2 passed | 1 skipped (3)"), await late("Tests  1 failed | 2 passed (3)")];
   expect("PO4 a runner that skipped or failed a test gives no says_passed", partly.every((c) => !!c && c.says_passed === undefined), partly);
+  // Plant: saysPassed without its `!f.other` test; PO6 reads 3.
+  writeFileSync(join(r.dir, "test/calc.test.js"), 'console.log("Tests  3 passed (3)");\n');
+  const product = await proofRun([`loki_cmd 1 "the product after the test" bash -c 'node test/calc.test.js && node -e "process.exit(1)"'`, `loki_cmd 2 "the output is read" bash -c 'node test/calc.test.js 2>&1; echo "$?" | grep -q 4'`]);
+  expect("PO6 a step that failed on the product after its test stays the builder's; one that only read the output does not", product?.checks?.[0]?.ok === false && product.checks[0].says_passed === undefined && product.checks[1]?.says_passed === 3, product?.checks);
   if (force === undefined) delete process.env["FORCE_COLOR"];
   else process.env["FORCE_COLOR"] = force;
   // Plant: servedLikeCheck takes passed records only; PO5 reads null.

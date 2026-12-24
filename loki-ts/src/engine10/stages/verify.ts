@@ -19,12 +19,12 @@ import { defectPinEdits, weakenExcuse } from "../../util/test_guard.ts";
 import { changeNames, strayFunctions } from "../../util/proof_facts.ts";
  import { assertDeltaNotes } from "../../e10ext/assert_delta.ts"; import { failCount, failIds } from "../failures.ts";
 import { hangGuard, hangReason } from "../../runner/worker_proc.ts"; import { readEnvCardFile } from "../../util/stack_tools.ts"; import { affected, carriedChecks, reusedFrom, failedFirst, QUICK_ONLY_NOTE, QUICK_PRE_RED_LINE, quickPreRedReuse, roundScope, roundTests } from "../../e10ext/select.ts"; import { checkKey as verifyCheckKey, findCheck, saveCheck, type CheckRecord } from "../../util/check_result.ts"; import { dependentNotes, dependentTests } from "../../features/dependents.ts"; import { harnessLoad } from "../../runner/load_owner.ts";
-import { loadRepoMap, namedFiles } from "../sizing.ts"; import { avaTargets, guessRunner, isTestFile, mochaTargets } from "../testmap.ts"; import { coveredStem } from "../../util/test_file_text.ts"; import { unstartedSignature, comparableIds, errorsById, lineNamesChange, noiseOnlyErrors, changeLines, failedCount, sameFailures, SILENT_IDS_NOTE, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES } from "../failures.ts"; export { errorsById, sameErrors } from "../failures.ts";
+import { loadRepoMap, namedFiles } from "../sizing.ts"; import { avaTargets, guessRunner, isTestFile, mochaTargets } from "../testmap.ts"; import { coveredStem } from "../../util/test_file_text.ts"; import { unstartedSignature, comparableIds, errorsById, lineNamesChange, noiseOnlyErrors, changeLines, failedCount, sameErrors, sameFailures, SILENT_IDS_NOTE, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES } from "../failures.ts"; export { errorsById, sameErrors } from "../failures.ts";
 import { LINE_FALLBACK_COUNT, lineVerdict, UNMEASURED_REASON, failureLines, venvSkipNotes, goJsonStream, GO_JSON_KEEP, withoutStaleWall, failureExcerpt, EXCERPT_TOTAL_CAP, changedFiles, hiddenEdits, ignoreRuleChanges, classifyCheck, unmeasuredTail, corroboratePass, classifyRisk, mapPool, verifyJobs, diffFiles, markExecuted, recordRisk, plainTestEnv, stripAnsi, goRunner, hasExecutedProof, ran, skipped, summaryPassFailCount, SECURITY_SCAN, fileHashes, briefGroups, failureSignature } from "../../util/check_result.ts";
 import { WALL_COMPILE_REASON, wallOwnedFailure } from "../../util/wall_owned.ts"; import { isHoldoutCheck, recordHoldoutTriage, stageHoldout } from "../../util/holdout.ts";
 import { defaultBudgetsOn, cmdSilenceS, type ImplementExit, type RunContext, type RunnerName, type Stage, type StageResult, type TestRef, STAGE_BUDGETS } from "../types.ts";
 import type { ProjectApi } from "../../project_model/api.ts"; import { groupByPackage, loadProjectApi } from "../../project_model/resolve.ts";
-import { ranNoTest, servedLikeCheck, settleCheck, testFileResult } from "../proof_rerun.ts"; import { resultTree } from "../../util/safe_git.ts"; import { readReport, reportArgs, reportSource, structuredResultsMode } from "../../util/test_report.ts"; import { addedLines, firedItems, readChecklist, runChecklist, type ChecklistResult } from "../../features/checklist.ts"; import { safeGit } from "../../util/safe_git.ts"; import { journeyEdits, testFileWeakened } from "../../util/test_guard.ts"; import { baseDepsLinker, baseDepsView, depsListing, linkWorkspaceMembers, envChangedSince, depsGoneSince, manifestBlocksBaseLink, zeroGate, zeroOnBase, type ZeroGate, guardEnv, harnessCmdBegin } from "../../util/base_guard.ts"; import { fullSuiteSpecs, narrowRootSuite, type SuiteSpec } from "../../project_model/package_suite.ts"; import { asyncShellRunner, baseTscRecorded, recordBaseTsc, changedForLines, baseRedIds, headRerunOn, passedOnRerun, baseOnDemandOn, baselineSuiteOnDemand, writeBaselineRecord, TOUCHED_RED, collateralOnBaseline, collateralSameOnRerun, COLLATERAL_RERUN_LINE, touchedRedOnBase, attribute, attributeFullSuite, holdsPartial, exogenousHeldLine, couldNotRun, couldNotRunIfProved, missingTool, unrunnableCheckOn, unrunnableExternalOn, unrunnableSuites, exogenousRedOn, exogenousState, type ExogenousAttribution, baseRedById, baseUnstarted, staticPreExisting, whyFullSuiteNotExcused, type StaticTool } from "../../runner/repo_profile.ts"; import { lokiEnvNotes } from "../../util/check_result.ts"; import { lokiVenvNotes } from "../../project_model/install.ts";
+import { ranNoTest, servedLikeCheck, settleCheck, testFileResult } from "../proof_rerun.ts"; import { resultTree } from "../../util/safe_git.ts"; import { readReport, reportArgs, reportSource, structuredResultsMode } from "../../util/test_report.ts"; import { addedLines, firedItems, readChecklist, runChecklist, type ChecklistResult } from "../../features/checklist.ts"; import { safeGit } from "../../util/safe_git.ts"; import { journeyEdits, testFileWeakened } from "../../util/test_guard.ts"; import { baseDepsLinker, baseDepsView, depsListing, linkWorkspaceMembers, envChangedSince, depsGoneSince, manifestBlocksBaseLink, zeroGate, zeroOnBase, type ZeroGate, guardEnv, harnessCmdBegin } from "../../util/base_guard.ts"; import { fullSuiteSpecs, narrowRootSuite, type SuiteSpec } from "../../project_model/package_suite.ts"; import { asyncShellRunner, baseTscRecorded, recordBaseTsc, changedForLines, baseRedIds, headRerunOn, passedOnRerun, baseOnDemandOn, baselineSuiteOnDemand, writeBaselineRecord, TOUCHED_RED, collateralOnBaseline, collateralSameOnRerun, COLLATERAL_RERUN_LINE, touchedBaseRedOn, touchedRedOnBase, attribute, attributeFullSuite, holdsPartial, exogenousHeldLine, couldNotRun, couldNotRunIfProved, missingTool, unrunnableCheckOn, unrunnableExternalOn, unrunnableSuites, exogenousRedOn, exogenousState, type ExogenousAttribution, baseRedById, baseUnstarted, staticPreExisting, whyFullSuiteNotExcused, type StaticTool } from "../../runner/repo_profile.ts"; import { lokiEnvNotes } from "../../util/check_result.ts"; import { lokiVenvNotes } from "../../project_model/install.ts";
 export const timeoutCarryOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_TIMEOUT_CARRY"] ?? "").trim());
 export const TIMEOUT_CARRY_NOTE = "carried from an earlier verify of this run, not rerun (untouched file)";
 /** TIMEOUT-WAIT: after a check's timeout (or abort) fires, a process still alive this long later is SIGKILLed, so a test that ignores SIGTERM costs its limit, not minutes more. */
@@ -941,7 +941,8 @@ const BASE_SAME = "The base commit's copy fails the same way with the same servi
 const BASE_NONE = "Loki could not run the base commit's copy with the same services, so nothing shows whether it failed before.";
 /** A file older than the change that failed with its services (settleCheck leaves it open): the base commit's own copy runs with the same ones before a
  *  person is asked. Base passes: the check fails. Base fails: the change's copy runs once more on the same road, so both sides are read alike, and only the
- *  same failing tests with the same errors, none of them a test the change edited, read "same" (the caller marks it as TOUCHED-BASE-RED). Else it stays open. */
+ *  same failing tests with the same errors, none of them a test the change edited, read "same" (the caller marks it as TOUCHED-BASE-RED, under that rule's own
+ *  terms: its switch, and never a failure with no parsed test or no parsed error). Else it stays open. */
 export async function baseOnServices(ctx: RunContext, signal: AbortSignal, c: VerifyCheck, t: TestRef, why: string, served: (path: string) => ServedRun | null): Promise<"fails" | "same" | null> {
   if (c.result !== "not_run" || !served(t.path)) return null;
   try { safeGit(ctx.repoDir, ["cat-file", "-e", `${ctx.baseSha}:${t.path}`], { stdio: "ignore" }); } catch { return null; }
@@ -951,7 +952,9 @@ export async function baseOnServices(ctx: RunContext, signal: AbortSignal, c: Ve
   const tree = resultTree(ctx.repoDir), rev = tree ? looseCommit(ctx.repoDir, tree, [ctx.baseSha], "loki: the change, beside the base commit's copy") : null;
   const head = rev ? (await runOnTree(ctx, signal, { rev, tests: [t], deps: "checkout", served }))?.[0] : undefined;
   const edited = editedTestTitles(ctx.repoDir, ctx.baseSha, t.path);
-  if (head?.result !== "fail" || edited === null || head.why !== base.why || head.errs !== base.errs || [...head.ids].sort().join("\n") !== [...base.ids].sort().join("\n") || (head.ids.length === 0 && !head.why)) return null;
+  if (head?.result !== "fail" || edited === null || head.why !== base.why || head.errs !== base.errs || [...head.ids].sort().join("\n") !== [...base.ids].sort().join("\n")) return null;
+  const errs = new Map(JSON.parse(head.errs || "[]") as [string, string[]][]);
+  if (!touchedBaseRedOn() || !sameErrors(errs, errs, comparableIds(head.ids))) return null;
   if (head.ids.some((i) => edited.some((e) => e.length > 0 && (i === e || i.endsWith(` > ${e}`))))) return null;
   c.result = "fail"; c.first_error = maskOutbound(head.why); c.ids = head.ids; c.reason = `${why} ${BASE_SAME}`; delete c.n;
   return "same";
@@ -993,7 +996,7 @@ async function baseTestsOnChange(ctx: RunContext, signal: AbortSignal, o: { chan
       else rmSync(join(dir, f), { force: true });
     }
   };
-  const served = servedLikeCheck(ctx.repoDir, ctx.runDir); // a file that needed a database or a cache runs with it on both sides
+  const served = servedLikeCheck(ctx.repoDir, ctx.runDir, process.env, signal); // a file that needed a database or a cache runs with it on both sides
   const now = await runOnTree(ctx, signal, { rev, tests: run, deps: "checkout", prepare, served });
   const red = (now ?? []).filter((r) => r.result === "fail");
   const silent = run.filter((t) => o.changed.includes(t.path) && (now ?? []).find((r) => r.path === t.path && r.result !== "not_run") === undefined);
@@ -1217,7 +1220,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       const tc = commandFor(t, ctx.repoDir, api), r = await testFileResult(ctx.repoDir, ctx.runDir, tree, { path: t.path, cmd: tc.cmd, args: tc.args, cwd: tc.cwd }, signal);
       settleCheck(ctx, "verify", c, r);
       if (r.ran?.result === "fail") {
-        const said = await baseOnServices(ctx, signal, c, t, r.why, servedLikeCheck(ctx.repoDir, ctx.runDir));
+        const said = await baseOnServices(ctx, signal, c, t, r.why, servedLikeCheck(ctx.repoDir, ctx.runDir, process.env, signal));
         if (said) onServices.add(c);
         if (said === "same") { if (envAsIntake(t.path)) touchedRed.add(c.name); else { c.result = "not_run"; delete c.first_error; delete c.ids; } }
       }

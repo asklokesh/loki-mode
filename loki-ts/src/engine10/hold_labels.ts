@@ -719,7 +719,7 @@ export function leftLines(left: readonly LeftItem[]): { id: string; what: string
     if (!host) continue;
     folded.add(i);
     const why = i.raw.split(`(${checkOf(host)}`)[0]!.replace(/,? ?;? ?\bharness-owned\b/g, "").trim();
-    notes.set(host, [...(notes.get(host) ?? []), ...(why && why !== i.raw.trim() && !host.what.includes(why) ? [why] : [])]);
+    notes.set(host, [...(notes.get(host) ?? []), ...(why && !host.what.includes(why) ? [why] : [])]);
   }
   const groups = new Map<string, LeftItem[]>();
   for (const i of left) {
