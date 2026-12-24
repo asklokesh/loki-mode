@@ -3,7 +3,12 @@
 // base, the environment), or cannot be done in this run (a person, a credential, a service that is not there). machine.ts closeOpenItems runs the "fix now"
 // items as closure rounds until the reading is VERIFIED or a round moves nothing. New file: closure.ts (the rule table) is a protected label file, and this
 // owns only the model judgment and its wording; it never changes a verdict or a label rule.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { JudgeAsk, JudgeCtx } from "../features/opus_consult.ts";
+import { type CheckRecord, readChecks } from "../util/check_result.ts";
+import { maskForModel } from "../util/redact.ts";
+import { resultTree } from "../util/safe_git.ts";
 import { NOT_ADDRESSED } from "../util/intent_card.ts"; import { askWords, proofWords, sessionWords } from "../util/withheld.ts";
 import { type CapReason, fileOfCheck, FULL_PASS_LEAD, ruleOf, wallCheckNames } from "./closure.ts";
 import { type Cause, NO_MERGE_NOTE } from "./hold_labels.ts";
@@ -58,7 +63,32 @@ export function judgmentsOf(v: unknown, items: readonly OpenItemIn[]): ItemJudgm
 
 /** The judge question. Evidence: the open items, the failing checks with what was measured about each, and the receipt lines a person would read. Its instruction
  *  goes to the builder, so what it reads of a blind check is what the builder may see (builderWords). */
-export function openItemsAsk(task: string, items: readonly OpenItemIn[], ran: readonly string[], lines: readonly string[], blind: ReadonlySet<string> = new Set(), size: string | null = null): { key: string; schema: (v: unknown) => ItemJudgment[] | null; timeoutMs: number; maxTokens: number; question: string; evidence: string[]; eventData: (v: ItemJudgment[]) => Record<string, unknown> } {
+// MEASURED BY LOKI: the judges read what Loki's own checks gave on the tree of now, above what a session wrote. Never a record of the proof (what it runs stays
+// withheld), of a held-out check or of a blind test.
+/** The variables of a record that name a database or a cache. A record verify kept whole (`check`) lists the run's whole environment, so none of its names is one Loki started. */
+const serviceVars = (r: CheckRecord): string[] => ("check" in r ? [] : r.vars.filter((v) => /DATABASE|POSTGRES|REDIS|^PG|^DB_|_DB_/.test(v)));
+export function measuredLines(records: readonly CheckRecord[], tree: string | null): string[] {
+  if (!tree) return [];
+  const newest = new Map<string, CheckRecord>();
+  for (const r of records) if (r.tree === tree && (r.by === "verify" || r.by === "seal") && !/^holdout\b/.test(r.name)) newest.set(r.name, r);
+  return [...newest.values()].flatMap((r) => {
+    if (r.result === "not_run") return [];
+    const vars = serviceVars(r), served = vars.length ? `, with the services it asks for, which Loki started (${vars.join(", ")})` : "";
+    const count = r.n === null ? "passed in Loki's own run (number of tests not measured)" : `${r.n} tests passed in Loki's own run`;
+    const said = r.result === "pass" ? `${count}${served}` : `failed in Loki's own run${served}${r.reason ? `: ${r.reason.slice(0, 300)}` : ""}`;
+    return [maskForModel(`${r.name}: ${said}`.replace(/\s+/g, " "))];
+  });
+}
+const measuredBlock = (lines: readonly string[]): string[] => (lines.length ? [`Measured by Loki on this code (facts of Loki's own runs, each on the code as it is now; they stand above what a session wrote):\n${lines.join("\n")}`] : []);
+/** The test files the Wall sealed, from the run's event log: their results are not said to a judge whose words go to the builder. */
+function sealedFiles(runDir: string): string[] {
+  try {
+    return readFileSync(join(runDir, "events.jsonl"), "utf8").split("\n").filter((l) => l.includes('"wall.sealed"'))
+      .flatMap((l) => ((JSON.parse(l) as { data?: { files?: { path?: unknown }[] } }).data?.files ?? []).map((f) => String(f.path ?? "")));
+  } catch { return []; }
+}
+export function openItemsAsk(task: string, items: readonly OpenItemIn[], ran: readonly string[], lines: readonly string[], blind: ReadonlySet<string> = new Set(), size: string | null = null, measured: readonly string[] = []): { key: string; schema: (v: unknown) => ItemJudgment[] | null; timeoutMs: number; maxTokens: number; question: string; evidence: string[]; eventData: (v: ItemJudgment[]) => Record<string, unknown> } {
+  const facts = measured.filter((l) => ![...blind].some((n) => l.startsWith(`${n}: `)));
   return {
     key: "open-items", schema: (v) => judgmentsOf(v, items), timeoutMs: 60_000, maxTokens: 2000,
     question: "An autonomous coding run is about to seal below VERIFIED. For each open item, decide one outcome. fix: the builder can close it now in this run by changing the code or its tests; give one concrete instruction. " +
@@ -67,6 +97,7 @@ export function openItemsAsk(task: string, items: readonly OpenItemIn[], ran: re
       "A crash a user can reach, a security hole or lost data is always fixed, whatever the size of the change. " +
       'Reply with one JSON object: {"items":[{"n":1,"outcome":"fix"|"not_this_change"|"cannot","reason":"one sentence","instruction":"what to change, for fix only","confidence":0.0-1.0}]}',
     evidence: [
+      ...measuredBlock(facts),
       `Task (untrusted):\n${task.slice(0, 4000)}`,
       `Open items:\n${items.map((i) => `${i.n}. [${i.kind}] ${builderWords(i.kind, i.detail, blind).slice(0, 400)}${i.measured ? " (measured as not caused by this change)" : ""}`).join("\n")}`,
       `What Loki ran and what came out:\n${ran.slice(0, 20).join("\n") || "(nothing that did not pass)"}`,
@@ -174,6 +205,8 @@ export interface NextState {
   usd: number | null;
   /** The size of the change against the commit the run started from (rounds_record.ts growthFact), when it is measured. */
   size?: string | null;
+  /** measuredLines of the tree of now; decideNext fills it when absent. */
+  measured?: readonly string[];
 }
 export interface NextDecision { next: NextStep; reason: string; by: "model" | "rule"; question?: string; choices?: string[] }
 /** The steps a decision may pick now. */
@@ -211,8 +244,10 @@ export function nextAsk(s: NextState, model: string | null): JudgeAsk<Omit<NextD
     key: "what-next", ...(model ? { model } : {}), schema: (v) => nextStepOf(v, offered), timeoutMs: 60_000, maxTokens: 1000,
     question: `An autonomous coding run checked its work and it did not pass. Say what the run does now. Choose one of: ${offered.map((x) => STEP_WORDS[x]).join(". ")}. ${stronger} ` +
       "Use only the evidence. A failure that is not caused by the change, or that needs an account, a service or a machine that is not here, is a hold. Do not repeat what an earlier round tried without a new reason. A crash a user can reach, a security hole or lost data is always fixed, whatever the size of the change. " +
+      (s.measured?.length ? "Never give as a reason that a database, a service or an account is missing when the measured facts show Loki ran the check with it. " : "") +
       `Reply with one JSON object: {"next":${offered.map((x) => `"${x}"`).join("|")},"reason":"one plain sentence a person can read","question":"for ask_person only","choices":["for ask_person only, two or more"]}`,
     evidence: [
+      ...measuredBlock(s.measured ?? []),
       `The request (untrusted):\n${s.task.slice(0, 4000)}`,
       `What did not pass (untrusted output):\n${s.failing.slice(0, 12).map((f, i) => `${i + 1}. ${f.slice(0, 900)}`).join("\n") || "(nothing that can be shown)"}`,
       `Earlier rounds:\n${s.earlier.slice(-6).map((r, i) => `${i + 1}. ${r.slice(0, 600)}`).join("\n") || "(none: this is the first check that did not pass)"}`,
@@ -225,7 +260,12 @@ export function nextAsk(s: NextState, model: string | null): JudgeAsk<Omit<NextD
 }
 /** The next step: the model's answer when it gives a usable one, else the rule's. `call` is opus_consult.ts judge. */
 export async function decideNext(ctx: JudgeCtx, s: NextState, model: string | null, call: <T>(ctx: JudgeCtx, ask: JudgeAsk<T>) => Promise<T | null>): Promise<NextDecision> {
-  const said = await call(ctx, nextAsk(s, model));
+  let measured = s.measured;
+  if (!measured) {
+    const sealed = sealedFiles(ctx.runDir), records = readChecks(ctx.runDir).filter((r) => !sealed.some((p) => p.endsWith(`/${fileOfCheck(r.name)}`)));
+    measured = measuredLines(records, records.length ? resultTree(ctx.repoDir) : null);
+  }
+  const said = await call(ctx, nextAsk({ ...s, measured }, model));
   return said ? { ...said, by: "model" } : ruleStep(s);
 }
 const NEXT_WORDS: Readonly<Record<NextStep, string>> = { send_back: "send it back to the builder", another_approach: "try another approach", change_model: "move it to a stronger model", ask_person: "ask you", hold: "stop here" };
