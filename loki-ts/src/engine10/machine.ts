@@ -488,10 +488,10 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   const fullPass = async (): Promise<void> => {
     if (outputs.implement?.exit !== "done" || outputs.implement?.already_satisfied === true || outputs.commit === undefined || outputs.commit.failed === true) return;
     const v = outputs.verify, { editedBetween } = await import("./stages/xreview.ts"), delivered = ((): string[] | null => { try { return safeGit(ctx.repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", ctx.baseSha, "HEAD", "--", ".", ":(exclude).loki"]).split("\0").filter(Boolean); } catch { return null; } })();
-    if (v?.verify_scope === "complete" && v.stopped_at === undefined && typeof v.tree === "string" && delivered !== null && editedBetween(ctx.repoDir, v.tree, "HEAD", delivered, null)?.length === 0) return; // the files of the change, byte for byte: a file the commit left out is no part of what is delivered
+    if (v?.verify_scope === "complete" && v.full_suite_deferred !== true && v.stopped_at === undefined && typeof v.tree === "string" && delivered !== null && editedBetween(ctx.repoDir, v.tree, "HEAD", delivered, null)?.length === 0) return; // the files of the change, byte for byte: a file the commit left out is no part of what is delivered
     if (fatal || capHit || capReached()) { sealKept = null; return; }
-    const kept: Obj | undefined = outputs.fix, last = outputs.verify; if (typeof kept?.round === "number") outputs.fix = { full_pass_after: kept.round }; else delete outputs.fix; // the count only, never `round`: roundScope then reads no round and the verify stays complete
-    const ok = await remeasure(); if (kept) outputs.fix = kept;
+    const kept: Obj | undefined = outputs.fix, last = outputs.verify; outputs.fix = { full_pass_after: typeof kept?.round === "number" ? kept.round : 0 }; // the count only, never `round`: roundScope then reads no round and the verify stays complete; and no candidate follows this one, so it puts no full suite off
+    const ok = await remeasure(); if (kept) outputs.fix = kept; else delete outputs.fix;
     if (outputs.verify && outputs.verify !== last) outputs.verify = carriedToFullPass(last, outputs.verify);
     const k = sealKept; sealKept = null;
     if (ok && k) { const { evaluateSeal } = await import("./stages/seal.ts"), again = await evaluateSeal(sctx, capCtl.signal, k.review); if (!("failed" in again)) sealKept = again; }

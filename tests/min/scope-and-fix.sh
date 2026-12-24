@@ -706,13 +706,13 @@ run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_E10_OPUS_CON
 NPS="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')"
 [ "$(fix_sessions)" = 2 ] && [ "$NPS" = "['complete', 'round', 'round', 'complete']" ] && [ "$(outcome)" = "STALLED" ] \
     && ok "no progress, no budget: two fix rounds without progress, then fixing stops; STALLED" || { bad "no progress, no budget: $(fix_sessions) fix sessions, outcome '$(outcome)', verify scopes $NPS"; dump; }
-# RELEASE D2 (written, not run: suites deferred to the final pass): a fix round whose session changed no file ends the fix loop at once, with no re-verify of
-# the same tree, and its items are held with that reason (E2E_STUB_FIX=stepback changes nothing without a STEP BACK brief). Plant: machine.ts: drop the
-# one-no-op stop (verify runs 3 times, two fix sessions, and no hold line).
+# RELEASE D2 (written, not run: suites deferred to the final pass): a fix round whose session changed no file ends the fix loop at once, with no round verify of
+# the same tree (the one full pass at the end runs the full suite the first verify put off), and its items are held with that reason (E2E_STUB_FIX=stepback changes nothing without a STEP BACK brief). Plant: machine.ts: drop the
+# one-no-op stop (verify runs 4 times, two fix sessions, and no hold line).
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=stepback LOKI_E10_OPUS_CONSULT=0 LOKI_SESSION_MODEL=sonnet # one model allowed
 d2v="$(ev 'sum(1 for e in E if e["type"]=="stage.started" and e["stage"]=="verify")')"; d2h="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(any(str(l).startswith("fix round 1 changed nothing for") for l in r.get("not_proven", [])))' "$RUNDIR/receipt.json" 2>/dev/null)"
-[ "$(fix_sessions)" = 1 ] && [ "$d2v" = 1 ] && [ "$(outcome)" = "STALLED" ] && [ "$d2h" = True ] \
-    && ok "D2 no-op fix round: one fix session, no re-verify of the unchanged tree, STALLED, and the item is held as 'fix round 1 changed nothing for'" || { bad "D2 no-op fix round: $(fix_sessions) fix sessions, $d2v verifies, outcome '$(outcome)', hold '$d2h'"; dump; }
+[ "$(fix_sessions)" = 1 ] && [ "$d2v" = 2 ] && [ "$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')" = "['complete', 'complete']" ] && [ "$(outcome)" = "STALLED" ] && [ "$d2h" = True ] \
+    && ok "D2 no-op fix round: one fix session, no round verify of the unchanged tree, STALLED, and the item is held as 'fix round 1 changed nothing for'" || { bad "D2 no-op fix round: $(fix_sessions) fix sessions, $d2v verifies, outcome '$(outcome)', hold '$d2h'"; dump; }
 # WHAT NEXT (#931, #933; engine10/fix_in_run.ts, machine.ts nextStep): after each check that did not pass a model picks the next step; the stub answers from
 # E2E_STUB_NEXT_FILE, one line per question, and gives no opinion when the file is empty, so the rule decides. Each leg reads the next.decided and
 # route.escalated events and the receipt. Plants (written with the legs, not yet run): machine.ts nextStep: ignore the model's answer (ND1 to ND5 read rule);
@@ -1988,18 +1988,17 @@ ran="$(ev '[e["data"].get("result") for e in E if e["type"]=="test.result" and "
 has "jest Validation Error: verify ran the jest check" "$ran" "'not_run'"
 [ "$n" = "0" ] && ok "jest Validation Error: harness-owned, 0 fix sessions" || { bad "jest Validation Error: $n fix sessions (want 0)"; dump; }
 
-# twostep: round 1 fixes multiply() but adds a failing extra.test.ts, round 2 fixes that. Risk tier medium runs the full suite.
+# twostep: round 1 fixes multiply() but adds a failing extra.test.ts, round 2 fixes that. Risk tier medium runs the full suite,
+# since 13.30.0 only once no check of the change is red (LOKI_E10_FULL_SUITE_FINAL_ONLY_MEDIUM).
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=twostep LOKI_RISK_TIER=medium LOKI_E10_ONE_ROAD=0 # the plain road: on the work road the stub's kept proof script is the change's own proof
 scopes="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')"
 suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail") and e["data"].get("reused") is not True)')"
 [ "$scopes" = "['complete', 'round', 'round', 'complete']" ] && ok "round verify: each fix round is re-verified on the round scope, and the one full pass runs on the final commit" || { bad "round verify: verify scopes $scopes"; dump; }
-[ "$suites" = "2" ] && ok "round verify: the full suite ran 2 times in a 2-round run (was 3; the full pass reuses the round's suite result)" || bad "round verify: the full suite ran $suites times (want 2)"
+[ "$suites" = "1" ] && ok "round verify: the full suite ran once in a 2-round run, on the final candidate" || bad "round verify: the full suite ran $suites times (want 1)"
 # R2-5 (9186920aa): with the Wall off a code change whose own fail-then-pass trial said no is not VERIFIED.
 # Here the only test the run wrote (extra.test.ts, add) passes on the base and calc.test.ts passes there too, so the 2-round run is NOT PROVEN on that hold alone.
 qv_held="$(python3 -I -c 'import json,sys; print(";".join(h.get("kind","") for h in (json.load(open(sys.argv[1])).get("held_by") or [])))' "$RUNDIR/receipt.json" 2>/dev/null)"
 [ "$(outcome)" = "NOT_PROVEN" ] && [ "$qv_held" = "no fail-then-pass test" ] && ok "round verify: the 2-round run is NOT PROVEN held only by 'no fail-then-pass test' (its new test passes on the base)" || { bad "round verify: outcome is '$(outcome)', held by '$qv_held' (want NOT_PROVEN, held only by no fail-then-pass test)"; dump; }
-sig="$(ev '[g["signature"] for e in E if e["type"]=="fix.round" for g in e["data"]["groups"] if g["signature"].startswith("full suite")][0]')"
-case "$sig" in "full suite: bun "?*) ok "full suite signature carries its first failing line: $sig" ;; *) bad "full suite signature is only the check name: '$sig'" ;; esac
 
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_RISK_TIER=medium LOKI_E10_OPUS_CONSULT=0 LOKI_E10_DEFAULT_BUDGETS=1 LOKI_SESSION_MODEL=sonnet # the stall rule alone under budgets, as the no-progress leg
 last="$(ev '[e["data"] for e in E if e["type"]=="stage.completed" and e["stage"]=="verify" and e["data"].get("verify_scope")=="round"][-1]')"
@@ -2007,7 +2006,9 @@ has "round-only end: the stalled round's verify has scope round" "$last" "'verif
 has "round-only end: that verify lists the missing complete verify as NOT PROVEN" "$last" "quick re-verify only"
 suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail") and e["data"].get("reused") is not True)')"
 [ "$(fix_sessions)" = "1" ] && ok "round-only end: one fix round, then STALLED (the same targeted failure settles the stall with a suite rerun)" || { bad "round-only end: $(fix_sessions) fix sessions (want 1)"; dump; }
-[ "$suites" = "2" ] && ok "round-only end: the stall was settled by one harness suite rerun, not a model session" || bad "round-only end: full suite ran $suites times (want 2)"
+# Plant: verify.ts deferSuite without `!lastOne` (the suite the first verify put off never runs: 0 times, and the receipt says it "runs on the final candidate").
+[ "$suites" = "1" ] && ok "round-only end: the full suite the first verify put off ran once, on the tree the run ends with" || bad "round-only end: full suite ran $suites times (want 1)"
+case "$(rnp)" in *"full suite deferred"*) bad "round-only end: the receipt still says the full suite is to come: $(rnp)" ;; *) ok "round-only end: the receipt does not promise a full suite run that never came" ;; esac
 [ "$(outcome)" != "VERIFIED" ] && ok "round-only end: not VERIFIED (Outcome $(outcome))" || bad "round-only end: VERIFIED without a complete verify"
 
 # stale stall: verify 1 fails calc.test.ts (task-named, rerun by every quick verify) and the full suite (cfg.json, read by loader.test.ts, which
@@ -2016,20 +2017,22 @@ suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get
 mkdir -p "$T/seed-cfg"
 printf '{"ok": true}\n' > "$T/seed-cfg/cfg.json"
 printf 'import { expect, test } from "bun:test";\nimport { readFileSync } from "node:fs";\n\ntest("cfg", () => {\n  expect(JSON.parse(readFileSync(new URL("./cfg.json", import.meta.url), "utf8")).ok).toBe(true);\n});\n' > "$T/seed-cfg/loader.test.ts"
-SEED="$T/seed-cfg" run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_BREAK_CFG=1 E2E_STUB_FIX=cfgfirst LOKI_RISK_TIER=medium
+SEED="$T/seed-cfg" run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_BREAK_CFG=1 E2E_STUB_FIX=cfgfirst LOKI_RISK_TIER=medium LOKI_E10_FULL_SUITE_FINAL_ONLY_MEDIUM=0 # the suite beside a red check, as before 13.30.0: this leg is about its carried failure
 v1="$(ev '[g["signature"].split(" ")[0] + " " + g["signature"].split(" ")[1] for e in E if e["type"]=="stage.completed" and e["stage"]=="verify" for g in e["data"]["failures_grouped"]][:2]')"
 has "stale stall: verify 1 failed the full suite" "$v1" "full suite:"
+sig="$(ev '[g["signature"] for e in E if e["type"]=="fix.round" for g in e["data"]["groups"] if g["signature"].startswith("full suite")][0]')"
+case "$sig" in "full suite: bun "?*) ok "full suite signature carries its first failing line: $sig" ;; *) bad "full suite signature is only the check name: '$sig'" ;; esac
 [ "$(fix_sessions)" = "2" ] && ok "stale stall: round 2 ran (the suite rerun shows the suite fixed, so this is not a repeat)" || { bad "stale stall: $(fix_sessions) fix sessions (want 2)"; dump; }
 [ "$(outcome)" = "VERIFIED" ] && ok "stale stall: run is VERIFIED" || { bad "stale stall: outcome is '$(outcome)', not VERIFIED"; dump; }
 
 # lint twice: tool.sh fails bash -n after implement and again (a new error) after round 1 while the suite passes; round 2 fixes it.
-# The final verify after the last change runs the full suite again, so the run seals VERIFIED (a 2-run suite cap sealed it NOT PROVEN).
+# The first verify puts the full suite off (13.30.0); the final verify after the last change runs it again, so the run seals VERIFIED (a 2-run suite cap sealed it NOT PROVEN).
 mkdir -p "$T/fakelint"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$T/fakelint/shellcheck"; chmod +x "$T/fakelint/shellcheck"
 run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_LINTBAD=1 E2E_STUB_FIX=linttwice LOKI_RISK_TIER=medium PATH="$T/fakelint:$FIX/bin:$PATH"
 suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail"))')"
 [ "$(fix_sessions)" = "2" ] && ok "lint twice: two fix rounds" || { bad "lint twice: $(fix_sessions) fix sessions (want 2)"; dump; }
-[ "$suites" = "3" ] && ok "lint twice: the full suite ran in each complete verify (3)" || bad "lint twice: full suite ran $suites times (want 3)"
+[ "$suites" = "2" ] && ok "lint twice: the full suite ran in each complete verify after the first (2)" || bad "lint twice: full suite ran $suites times (want 2)"
 [ "$(outcome)" = "VERIFIED" ] && ok "lint twice: run is VERIFIED" || { bad "lint twice: outcome is '$(outcome)', not VERIFIED"; dump; }
 
 # acc-162 INDEP-GATE, revised 2026-11-18 (LINT-OWN, playwright#44124): a Haiku run still gets no fix round when no independent check failed, but a syntax error
@@ -6352,10 +6355,10 @@ BS="$T/base-served"; mkdir -p "$BS" && printf '{"name":"b","private":true,"type"
 r="$(cd "$ROOT/loki-ts" && BS="$BS" bun -e '
 const v = await import("./src/engine10/stages/verify.ts");
 const repoDir = process.env.BS, baseSha = Bun.spawnSync(["git", "-C", repoDir, "rev-parse", "HEAD"]).stdout.toString().trim();
-const ctx = { repoDir, baseSha, runDir: repoDir + "-run", emit() {}, outputs: () => ({}) }, t = { path: "a.test.mjs", runner: "node:test" }, sig = new AbortController().signal;
+const ctx = { repoDir, baseSha, runDir: repoDir + "-run", emit() {}, outputs: () => ({}) }, t = { path: "a.test.mjs", runner: "node" }, sig = new AbortController().signal;
 const road = (env) => () => async (c) => { const p = Bun.spawnSync([c.cmd, ...c.args], { cwd: c.cwd, env: { ...process.env, ...env } }); return { status: p.exitCode, output: p.stdout.toString() + p.stderr.toString() }; };
 const run = async (served) => (await v.runOnTree(ctx, sig, { rev: baseSha, tests: [t], deps: "guarded", served }))[0].result;
-const ask = async (env, by = road(env)) => { const c = { name: "node:test:a.test.mjs", result: "not_run", reason: "r" }; return [await v.baseOnServices(ctx, sig, c, t, "w", by), c.result].join(":"); };
+const ask = async (env, by = road(env)) => { const c = { name: "node:a.test.mjs", result: "not_run", reason: "r" }; return [await v.baseOnServices(ctx, sig, c, t, "w", by), c.result].join(":"); };
 const mute = () => async () => ({ status: 1, output: "Error: it did not load\n" }), off = async () => { process.env.LOKI_E10_TOUCHED_BASE_RED = "0"; const x = await ask({ NEEDED: "" }); delete process.env.LOKI_E10_TOUCHED_BASE_RED; return x; };
 console.log([await run(road({ NEEDED: "1" })), await run(undefined), await ask({ NEEDED: "1" }), await ask({ NEEDED: "" }), await ask({}, mute), await off()].join("|"));
 ' 2>&1 | tail -1)"
