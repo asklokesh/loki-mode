@@ -2,17 +2,29 @@
 // New file: no component owns the book.
 import { byName } from "../lib/wide";
 import { useCallback, useEffect, useState } from "react";
+import { sendJson } from "../api";
 import { getExpected } from "../lib/expected";
 import { bookHtml, chaptersOf, decideEdit, editSection, getBook, planBook, sourcesOf, writeBook, type BookAnswer, type BookChapter, type BookPlan } from "../lib/book";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
-import { Button, CopyButton, TextArea } from "./Controls";
+import { Button, CopyButton, Field, Select, TextArea } from "./Controls";
 import { ErrorNote, Loading, Money, Note, Time } from "./Status";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const POLL_MS = 3000;
 
+type Language = "english" | "documents";
+type Part = { only?: "older"; language?: "documents" };
+type Answer = BookAnswer & { older?: { key: string; title: string; changed: string[] }[]; language?: Language };
+/** Starts nothing: the plan of this part alone. */
+const planPart = (repo: string, part: Part): Promise<Answer> => sendJson<Answer>("POST", "/v1/book/make", { repo, ...part });
+/** Spends money: only the press on the main button of a plan calls it. */
+const writePart = (repo: string, part: Part): Promise<Answer> => sendJson<Answer>("POST", "/v1/book/make", { repo, ...part, yes: true });
+const changedSay = (changed: string[]): string => (changed.length ? `: ${changed.slice(0, 3).join(", ")}${changed.length > 3 ? ` and ${changed.length - 3} more` : ""} changed.` : ". Loki cannot tell which files changed since it was written.");
+
 export function Book({ repo }: { repo: string }) {
-  const [book, setBook] = useState<BookAnswer | null>(null);
+  const [book, setBook] = useState<Answer | null>(null);
+  const [lang, setLang] = useState<Language>("english");
+  const [planFor, setPlanFor] = useState<"all" | "older">("all");
   const [err, setErr] = useState<string | null>(null);
   const [pollErr, setPollErr] = useState<string | null>(null);
   const [plan, setPlan] = useState<BookPlan | null>(null);
@@ -25,8 +37,8 @@ export function Book({ repo }: { repo: string }) {
 
   useEffect(() => {
     let live = true;
-    setBook(null); setErr(null); setPollErr(null); setPlan(null); setEditMode(false); setDrafts({}); setAsked(null);
-    getBook(repo).then((b) => { if (live) setBook(b); }, (e: unknown) => { if (live) setErr(why(e)); });
+    setBook(null); setErr(null); setPollErr(null); setPlan(null); setEditMode(false); setDrafts({}); setAsked(null); setLang("english"); setPlanFor("all");
+    getBook(repo).then((b: Answer) => { if (live) { setBook(b); setLang(b.language ?? "english"); } }, (e: unknown) => { if (live) setErr(why(e)); });
     return () => { live = false; };
   }, [repo]);
 
@@ -53,15 +65,19 @@ export function Book({ repo }: { repo: string }) {
   }, []);
   const took = (b: BookAnswer): void => setBook(b);
 
-  const seeWhatItTakes = (): Promise<void> => run(async () => {
-    const b = await planBook(repo);
+  // null: the whole book in English, which the calls of lib/book say
+  const partOf = (which: "all" | "older" = planFor): Part | null => (which === "all" && lang === "english" ? null : { ...(which === "older" ? { only: "older" as const } : {}), ...(lang === "documents" ? { language: "documents" as const } : {}) });
+  const seeWhatItTakes = (which: "all" | "older"): Promise<void> => run(async () => {
+    setPlanFor(which);
+    const part = partOf(which);
+    const b = part ? await planPart(repo, part) : await planBook(repo);
     setBook(b); setPlan(b.plan ?? null);
   });
   // A refusal (another tab is writing, an open stop) is shown, and the book is read again so the page says where it stands.
   const pressed = (write: () => Promise<BookAnswer>): Promise<void> => run(async () => {
     try { took(await write()); setPlan(null); } catch (e) { await getBook(repo).then(took, () => undefined); throw e; }
   });
-  const writeTheBook = (): Promise<void> => pressed(() => writeBook(repo));
+  const writeTheBook = (): Promise<void> => pressed(() => (partOf() ? writePart(repo, partOf()!) : writeBook(repo)));
   const goOnWriting = (): Promise<void> => pressed(() => writeBook(repo, true));
 
   const ask = (id: string): Promise<void> => run(async () => {
@@ -76,6 +92,7 @@ export function Book({ repo }: { repo: string }) {
   const writing = job?.state === "running";
   const halted = job?.state === "stopped" || job?.state === "failed";
   const problem = err ?? pollErr;
+  const older = book.older ?? [];
   if (reading && chapters.length) return <Reading book={book} chapters={chapters} at={reading} repo={repo} problem={problem} />;
 
   const edit = (id: string, was: string): void => void run(async () => {
@@ -90,17 +107,24 @@ export function Book({ repo }: { repo: string }) {
       {writing ? <p role="status">{job.chapter ? `Writing chapter ${job.step} of ${job.of}: ${job.chapter}.` : job.say} You can close this page; nothing is lost.</p> : null}
       {halted ? <p role="status">{job.say}</p> : null}
       {chapters.length && !writing && !halted ? <p className="lk-f2" role="status">{book.say}</p> : null}
+      {writing ? null : older.map((o) => <p key={o.key} className="lk-f2 lk-long">{o.title} is older than the code{changedSay(o.changed)}</p>)}
       {job && !writing ? <p className="lk-f2">Cost of the last write: <Money usd={job.usd} missing="cost not measured" /></p> : null}
       {plan && !writing ? <p role="status">{plan.say}</p> : !chapters.length && !job && book.say ? <p className="lk-f2" role="status">{book.say}</p> : null}
+      {book.can.make ? <Field label="Language of the book">{(f) => <Select id={f.id} label="Language of the book" value={lang} disabled={writing} onChange={(v) => { setLang(v as Language); setPlan(null); }} options={[{ value: "english", label: "English" }, { value: "documents", label: "The language of the documents" }]} />}</Field> : null}
       <div className="lk-book-acts">
         {chapters.length ? <Button kind="main" onClick={() => setQuery({ read: "1" })}>Read the book</Button> : null}
         {halted && job.go_on && book.can.make ? <Button busy={busy} onClick={() => void goOnWriting()}>Go on</Button> : null}
         {!book.can.make || writing || (halted && job.go_on) ? null : plan ? (
           <>
-            <Button kind="main" busy={busy} onClick={() => void writeTheBook()}>Write the book</Button>
+            <Button kind="main" busy={busy} onClick={() => void writeTheBook()}>{planFor === "older" ? "Write these chapters" : "Write the book"}</Button>
             <Button onClick={() => setPlan(null)}>Not now</Button>
           </>
-        ) : <Button busy={busy} onClick={() => void seeWhatItTakes()}>{chapters.length ? "Write it again" : "See what it takes"}</Button>}
+        ) : (
+          <>
+            <Button busy={busy} onClick={() => void seeWhatItTakes("all")}>{chapters.length ? "Write it again" : "See what it takes"}</Button>
+            {older.length ? <Button busy={busy} onClick={() => void seeWhatItTakes("older")}>Write the older chapters</Button> : null}
+          </>
+        )}
         {book.can.edit && chapters.length ? <Button onClick={() => { setEditMode(!editMode); setDrafts({}); }}>{editMode ? "Done editing" : "Edit"}</Button> : null}
       </div>
       {editMode && book.can.edit ? chapters.map((c) => (

@@ -5,7 +5,7 @@ import { agentSeated } from "../util/agent_identity.ts";
 import { hubOf, repoNameOf } from "./holes.ts";
 
 export const BOOK_USAGE = `Usage: loki control book <command> [--repo owner/name]
-  make [--yes] [--go-on]  Show what the book takes: the time and the expected cost. With --yes, write it. With --go-on, keep the chapters already written (a person only)
+  make [--yes] [--go-on] [--older] [--language documents]  Show what the book takes: the time and the expected cost. With --yes, write it. With --older, only the chapters older than the code. With --go-on, keep the chapters already written (a person only)
   show [--json]           The chapters with their paragraphs and sources, and the proposed edits
   save <file>             Write the book as one Markdown file
   edit <paragraph> <file> Propose the text of the file as the new paragraph (a person only)
@@ -20,6 +20,7 @@ interface Answer {
   edits?: { id: string; section: string; state: string; text: string }[];
   job?: { state?: string; say?: string; go_on?: boolean } | null;
   plan?: { say?: string };
+  older?: { title: string; changed?: string[] }[];
 }
 
 /** Text from the Hub loses its control characters before it reaches a terminal or a file. */
@@ -47,7 +48,12 @@ const sourcesOf = (c: Chapter): { path: string; symbol: string }[] => {
 
 /** What show prints: each chapter with its paragraphs, then one list of sources. */
 export function bookText(b: Answer): string {
-  return chaptersOf(b).map((c) => {
+  const older = (b.older ?? []).map((o) => {
+    const changed = (o.changed ?? []).map(oneLine);
+    const paths = changed.length ? ` (${changed.slice(0, 3).join(", ")}${changed.length > 3 ? ` and ${changed.length - 3} more` : ""})` : "";
+    return `Older than the code: ${oneLine(o.title)}${paths}\n`;
+  }).join("");
+  return (older ? `${older}To write only these: loki control book make --older\n` : "") + chaptersOf(b).map((c) => {
     const title = oneLine(c.title);
     const paragraphs = c.sections.map((s) => `[${oneLine(s.id)}] ${clean(s.text)}`).join("\n\n");
     const sources = sourcesOf(c).map((x) => `  ${x.path}${x.symbol ? ` (${x.symbol})` : ""}`);
@@ -80,7 +86,8 @@ export function bookMarkdown(b: Answer, repo: string): string {
 export async function bookCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o: { url: string }): Promise<number> {
   const out = (s: string): void => void process.stdout.write(s), err = (s: string): void => void process.stderr.write(s);
   const pos: string[] = [];
-  let repo = "", yes = false, asJson = false, goOn = false;
+  let repo = "", yes = false, asJson = false, goOn = false, older = false;
+  let language: string | null = null;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
     if (a === "--repo") repo = rest[++i] ?? "";
@@ -88,10 +95,14 @@ export async function bookCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o
     else if (a === "--yes") yes = true;
     else if (a === "--json") asJson = true;
     else if (a === "--go-on") goOn = true;
+    else if (a === "--older") older = true;
+    else if (a === "--language") language = rest[++i] ?? "";
+    else if (a.startsWith("--language=")) language = a.slice(11);
     else if (a === "--help" || a === "-h" || a === "help") { out(BOOK_USAGE); return 0; }
     else if (a.startsWith("-")) { err(`loki control book: unexpected ${a}\n${BOOK_USAGE}`); return 2; }
     else pos.push(a);
   }
+  if (language !== null && language !== "documents" && language !== "english") { err(`loki control book: --language is documents or english\n${BOOK_USAGE}`); return 2; }
   const [act, first, second] = pos;
   const wants: Record<string, number> = { make: 1, show: 1, save: 2, edit: 3, start: 2, drop: 2 };
   if (!act) { out(BOOK_USAGE); return 0; }
@@ -104,7 +115,7 @@ export async function bookCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o
   const read = () => hub.call("GET", `/v1/book?repo=${encodeURIComponent(name)}`);
 
   if (act === "make") {
-    const r = await hub.call("POST", "/v1/book/make", { repo: name, ...(yes ? { yes: true, ...(goOn ? { go_on: true } : {}) } : {}) });
+    const r = await hub.call("POST", "/v1/book/make", { repo: name, ...(older ? { only: "older" } : {}), ...(language ? { language } : {}), ...(yes ? { yes: true, ...(goOn ? { go_on: true } : {}) } : {}) });
     if (r.status === 0) {
       err("No answer came from the Hub. To see whether a write is running: loki control book show\n");
       return 1;
@@ -112,9 +123,10 @@ export async function bookCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o
     if (r.status !== 200) return failed(r);
     const b = r.body as Answer;
     if (yes) {
-      out(`${clean(b.job?.say ?? b.say)}\nYou can close this window; nothing is lost. To follow it: loki control book show\n`);
+      out(b.job?.state === "running" ? `${clean(b.job.say)}\nYou can close this window; nothing is lost. To follow it: loki control book show\n` : `${clean(b.say)}\n`);
     } else if (b.plan) {
-      out(`${clean(b.plan.say)}\nNothing started. ${goOn ? "To go on: loki control book make --go-on --yes" : "To write it: loki control book make --yes"}\n`);
+      const flags = `${older ? " --older" : ""}${language ? ` --language ${language}` : ""}`;
+      out(`${clean(b.plan.say)}\nNothing started. ${goOn ? `To go on: loki control book make --go-on${flags} --yes` : `To write it: loki control book make${flags} --yes`}\n`);
     } else {
       out(`${clean(b.say)}\n`);
     }
