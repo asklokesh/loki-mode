@@ -1,4 +1,4 @@
-23
+25
 loki-ts/src/commands/doctor.ts
 loki-ts/src/commands/issues_run.ts
 loki-ts/src/commands/issues_watch.ts
@@ -14,11 +14,13 @@ loki-ts/src/engine10/stages/pr.ts
 loki-ts/src/features/issue_preflight.ts
 loki-ts/src/integrations/delivery.ts
 loki-ts/src/integrations/github.ts
+loki-ts/src/project_model/conventions.ts
 loki-ts/src/ship/cli.ts
 loki-ts/src/ship/pipeline.ts
 loki-ts/src/util/engine_origin.ts
 loki-ts/src/util/pr_lessons.ts
 loki-ts/src/util/receipt_record.ts
+loki-ts/src/util/receipt_surface.ts
 loki-ts/src/util/repo_record.ts
 loki-ts/src/workspace/index.ts
 packages/control-plane/src/server/repos.ts
