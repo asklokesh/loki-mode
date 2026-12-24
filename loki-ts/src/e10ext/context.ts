@@ -43,7 +43,7 @@ const DOC_RULE = DOC_RULE_UPDATE;
 /** What Loki runs after a session, so the session does not repeat it. Constants (cache-stable). LOKI_RUNS_AFTER_LINE and NO_REPEAT_LINE are whole on the
  *  thin route only: the separate proof session exists there, and the plain rules also reach fix sessions and non issue runs, where no reviewer is promised. */
 const RUNS_CHECKS = "After you stop, Loki itself runs on this checkout: the tests for the files you changed, each test you added on the base commit to see it fail there, the repository's suite with every failing test compared against the base commit, lint and type check, and a security scan.";
-const RUNS_PROOF_AND_REVIEW = "A separate session then proves each line of the request on a fresh install, and a reviewer reads the whole change while you work and again at the end.";
+const RUNS_PROOF_AND_REVIEW = "A separate session then proves each line of the request on a fresh install, and a reviewer reads the whole change.";
 const RUNS_DECIDE = "Loki's runs decide the label, not yours.";
 export const LOKI_RUNS_AFTER_LINE = `${RUNS_CHECKS} ${RUNS_PROOF_AND_REVIEW} ${RUNS_DECIDE}`;
 const REPEAT_ONLY = "So run a test to learn something you do not know yet. Do not run a whole suite a second time on a tree you have not changed since its last run";

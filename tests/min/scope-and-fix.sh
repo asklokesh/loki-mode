@@ -285,7 +285,7 @@
 # 118. exec_spec.ts execSpecBriefOf: drop the knob check (exec spec atoms read brief=B,B,B).
 #  75. edit_shape.ts precedenceSites: drop the remedy wording from the why text (the python and go widening legs read false).
 #  76. edit_shape.ts editShapeSites: drop the max slice (the cap leg reads 9).
-#  77. fix.ts buildFixBrief or session_resume.ts buildFixResumeBrief: ignore hints, or conflict_resume.ts resumeForCoverage: drop the hints append (the carries-the-hints and wiring legs read false).
+#  77. fix.ts buildFixBrief or session_resume.ts buildFixResumeBrief: ignore hints, or conflict_resume.ts resumeForCoverage: drop the hints append (the carries-the-hints and wiring legs read false); or fix.ts howToRerun: call a Loki-run check a command, or print a stored output path with no section; or drop FIX_RUNS_LINE from either brief.
 # 233. conflict_resume.ts coverageMode: unset returns "turn" (the coverage mode, fold and e2e default legs fail).
 # 234. implement.ts buildImplementBrief: drop coverageFoldLines (the fold brief and wiring legs fail).
 # 237. opus_consult.ts consultEnabled: back to on by default (the consult default unit leg and the unset consult-off engine leg fail).
@@ -1528,9 +1528,9 @@ const sealSrcG4 = readFileSync("$ROOT/loki-ts/src/engine10/stages/seal.ts", "utf
 res("G4 wiring: verdictOf labels a claim only through measuredConflictOf (no claimHeld), and the receipt names the claim and what refuted it", sealSrcG4.includes('if (exit === "spec_conflict" && (!measuredLabelsOn() || planStop(o) || measuredConflictOf(o) !== null)) return "SPEC_CONFLICT";') && !sealSrcG4.includes("claimHeld") && sealSrcG4.includes("notProven.add(" + String.fromCharCode(96) + String.fromCharCode(36) + "{CLAIM_NOT_MEASURED}") && sealSrcG4.includes("CLAIM_REFUTED}"));
 }
 
-res("L026 brief: no invitation to run the full suite", !FIXED_RULES.includes("including the package's full suite") && FIXED_RULES.includes("not the package's full suite") && FIXED_RULES.includes("medium or high"));
+res("L026 brief: no invitation to run the full suite", !FIXED_RULES.includes("including the package's full suite") && FIXED_RULES.includes("not the package's full suite") && FIXED_RULES.includes("Loki's runs decide the label, not yours.") && !FIXED_RULES.includes("harness re-runs"));
 const nb = buildImplementBrief("task", null, []);
-res("L026 brief: with no impacted tests it names targeted tests, not the full test command", !nb.includes("run the project's full test command") && nb.includes("medium or high"));
+res("L026 brief: with no impacted tests it names targeted tests, not the full test command", !nb.includes("run the project's full test command") && nb.includes("Loki runs the repository's suite after you stop") && !nb.includes("medium or high"));
 res("L026 parser: a full-suite command line counts", isSuiteRun("cd pkg && bun test", ["bun test"]) && isSuiteRun("CI=1 npx vitest run --reporter=dot 2>&1", ["npx vitest run"]));
 res("L026 parser: a targeted run does not count", !isSuiteRun("bun test calc.test.ts", ["bun test"]) && !isSuiteRun("npx vitest run src/a.test.ts", ["npx vitest run"]));
 process.env.LOKI_E10_SUITE_CMDS = JSON.stringify(["bun test"]);
@@ -5949,7 +5949,7 @@ import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 const root = process.argv[2]!;
 const { siteHints } = await import(root + "/loki-ts/src/util/conflict_resume.ts");
-const { buildFixBrief } = await import(root + "/loki-ts/src/engine10/stages/fix.ts");
+const { buildFixBrief, howToRerun, FIX_RUNS_LINE } = await import(root + "/loki-ts/src/engine10/stages/fix.ts");
 const { buildFixResumeBrief } = await import(root + "/loki-ts/src/runner/session_resume.ts");
 const res = (n: string, okk: boolean) => console.log((okk ? "OK " : "NO ") + n);
 const g = (d: string, ...a: string[]) => execFileSync("git", ["-C", d, ...a], { encoding: "utf8" });
@@ -5979,8 +5979,14 @@ const fb = buildFixBrief("task", [], null, undefined, 0, h), fb0 = buildFixBrief
 res("buildFixBrief carries the hints when given and is unchanged when not", fb.includes(h) && !fb0.includes(h) && fb.replace(`\n\n${h}`, "") === fb0);
 const rb = buildFixResumeBrief([], null, null, 0, [], h), rb0 = buildFixResumeBrief([], null, null, 0, []);
 res("buildFixResumeBrief carries the hints when given and is unchanged when not", rb.includes(h) && !rb0.includes(h) && rb.replace(`${h}\n\n`, "") === rb0);
+const own = [{ signature: "security scan", count: 1, sample: "secret-scan.sh + secure-scan.py" }], OUT = ".loki/runs/r/check-failures.txt";
+const ownHow = [howToRerun(own[0]!, { name: "security scan", cmd: "secret-scan.sh + secure-scan.py", reason: "1 secret", secret_matches: ["a.ts:3"] }, new Set(), null)], ownBrief = buildFixBrief("task", own, null, undefined, 0, null, ownHow);
+res("fix brief says a Loki-run check is a name, not a command", ownBrief.includes("not a command in this repository") && ownBrief.includes("a.ts:3") && !ownBrief.includes("command that reruns it"));
+res("fix briefs end the failure list with what Loki runs next", ownBrief.includes(FIX_RUNS_LINE) && ownBrief.indexOf(FIX_RUNS_LINE) > ownBrief.indexOf("sample:") && buildFixResumeBrief(own, null, null, 0, [], null, ownHow).includes(FIX_RUNS_LINE) && !buildFixBrief("task", [], null).includes(FIX_RUNS_LINE));
+res("a stored output path is given only when the section exists", howToRerun(own[0]!, { name: "lint", cmd: "x" }, new Set(["lint"]), OUT)?.includes("== lint ==") === true && howToRerun(own[0]!, { name: "lint", cmd: "x" }, new Set(), OUT) === null && howToRerun(own[0]!, { name: "lint", cmd: "x" }, new Set(["lint"]), null) === null);
+res("FIX_RUNS_LINE is the contract text", FIX_RUNS_LINE === "After this turn Loki runs the same checks again and compares every failing test with the base commit. Run only the failing check named above until it passes, not the whole suite, and never check out the base commit.");
 const cr = readFileSync(root + "/loki-ts/src/util/conflict_resume.ts", "utf8"), fx = readFileSync(root + "/loki-ts/src/engine10/stages/fix.ts", "utf8");
-res("wiring: resumeForCoverage appends siteHints to the coverage brief (claim or plain) and fix.ts passes siteHints to both briefs", /const hints = siteHints\(ctx\), base = claims \? COVERAGE_CLAIM_BRIEF : COVERAGE_BRIEF, r = await resumeWith\(ctx, capped, firstSession, hints \? `\$\{base\}/.test(cr) && /const hints = siteHints\(ctx\);/.test(fx) && /withheld, hintsPlus\)/.test(fx) && /\), hintsPlus\)\); \/\/ one session/.test(fx) && /const hintsPlus = \[hints, /.test(fx));
+res("wiring: resumeForCoverage appends siteHints to the coverage brief (claim or plain) and fix.ts passes siteHints to both briefs", /const hints = siteHints\(ctx\), base = claims \? COVERAGE_CLAIM_BRIEF : COVERAGE_BRIEF, r = await resumeWith\(ctx, capped, firstSession, hints \? `\$\{base\}/.test(cr) && /const hints = siteHints\(ctx\);/.test(fx) && /withheld, hintsPlus, how\)/.test(fx) && /\), hintsPlus, how\)\); \/\/ one session/.test(fx) && /const hintsPlus = \[hints, /.test(fx));
 const im = readFileSync(root + "/loki-ts/src/engine10/stages/implement.ts", "utf8");
 res("wiring: the plan-skipped implement brief adds coverageFoldLines right after FOLD_PLAN_INSTRUCTION, and fold mode runs only the claim check on the implement session (no -c turn)", /\.\.\.\(plan \? \[\] : \[FOLD_PLAN_INSTRUCTION, \.\.\.coverageFoldLines\(\)\]\)/.test(im) && /else if \(coverageMode\(\) === "fold" && !plan\) \{/.test(im) && /const r = await reaskFoldedClaims\(ctx, /.test(im) && /if \(coverageResumeEnabled\(\) && !plan\)/.test(im));
 const inF1 = readFileSync(root + "/loki-ts/src/engine10/stages/intake.ts", "utf8");
@@ -6704,7 +6710,7 @@ console.log([s.held.length, s.disclosed.length, s.disclosed.every((d) => d.endsW
 cat > "$T/e10-contract.ts" <<TS
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { contractBlock, thinImplementBrief, CONTRACT_LEAD, ISSUE_FINISH_LINE, PROVE_BY_RUNNING_BLOCK, THIN_AUTHOR_TESTS_LINE, THIN_AUTHOR_EVIDENCE_LINE, THIN_RUN_PRODUCT_LINE, THIN_CUT_COMMAND_LINE, TEXT_FINISH_LINE } from "$ROOT/loki-ts/src/e10ext/context.ts";
+import { contractBlock, thinImplementBrief, CONTRACT_LEAD, ISSUE_FINISH_LINE, PROVE_BY_RUNNING_BLOCK, THIN_AUTHOR_TESTS_LINE, THIN_AUTHOR_EVIDENCE_LINE, THIN_RUN_PRODUCT_LINE, LOKI_RUNS_AFTER_LINE, NO_REPEAT_LINE, THIN_CUT_COMMAND_LINE, TEXT_FINISH_LINE } from "$ROOT/loki-ts/src/e10ext/context.ts";
 import { buildImplementBrief } from "$ROOT/loki-ts/src/engine10/stages/implement.ts";
 import { testWeakening, weakeningHeldFiles, testWeakeningOn } from "$ROOT/loki-ts/src/util/test_guard.ts";
 import { driftOf, parseClosingTable } from "$ROOT/loki-ts/src/util/intent_card.ts";
@@ -6718,7 +6724,7 @@ res("contract: the lead says the lines are untrusted, and a planted token, ESC a
 res("contract: the lead asks for a failing-then-passing check per line, no weakening, the closing table and Decided on my own", ["fails before your change and passes after", "Never weaken, skip or delete an existing test", "table of line number, evidence", "Decided on my own"].every((k) => CONTRACT_LEAD.includes(k)));
 res("contract: LOKI_E10_CONTRACT=0 and no acceptance lines give an empty block", contractBlock(asks, { LOKI_E10_CONTRACT: "0" }) === "" && contractBlock([], {}) === "" && contractBlock(["  "], {}) === "");
 const q = "Task (untrusted, quoted verbatim):\n\n<<<TASK\n\nx\n\nTASK", card = "Server programs: none.";
-res("contract: the thin brief carries it after the task and before the tests, run-the-product and cut-command lines (RELEASE A, RUN-SPEED); empty adds the evidence line; the opt-out keeps the old bytes; a text goal ends with the task's finish line", thinImplementBrief(q, card, c, {}) === [q, c, THIN_AUTHOR_TESTS_LINE, THIN_RUN_PRODUCT_LINE, THIN_CUT_COMMAND_LINE, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, "", {}) === [q, THIN_AUTHOR_TESTS_LINE, THIN_RUN_PRODUCT_LINE, THIN_CUT_COMMAND_LINE, THIN_AUTHOR_EVIDENCE_LINE, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, c, { LOKI_E10_THIN_AUTHOR_PROVES: "1" }) === [q, c, PROVE_BY_RUNNING_BLOCK, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, "", { LOKI_E10_THIN_AUTHOR_PROVES: "1" }) === [q, PROVE_BY_RUNNING_BLOCK, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, c, {}, TEXT_FINISH_LINE).endsWith(TEXT_FINISH_LINE) && TEXT_FINISH_LINE !== ISSUE_FINISH_LINE);
+res("contract: the thin brief carries it after the task and before the tests, run-the-product and cut-command lines (RELEASE A, RUN-SPEED); empty adds the evidence line; the opt-out keeps the old bytes; a text goal ends with the task's finish line", thinImplementBrief(q, card, c, {}) === [q, c, THIN_AUTHOR_TESTS_LINE, THIN_RUN_PRODUCT_LINE, LOKI_RUNS_AFTER_LINE + " " + NO_REPEAT_LINE, THIN_CUT_COMMAND_LINE, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, "", {}) === [q, THIN_AUTHOR_TESTS_LINE, THIN_RUN_PRODUCT_LINE, LOKI_RUNS_AFTER_LINE + " " + NO_REPEAT_LINE, THIN_CUT_COMMAND_LINE, THIN_AUTHOR_EVIDENCE_LINE, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, c, { LOKI_E10_THIN_AUTHOR_PROVES: "1" }) === [q, c, PROVE_BY_RUNNING_BLOCK, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, "", { LOKI_E10_THIN_AUTHOR_PROVES: "1" }) === [q, PROVE_BY_RUNNING_BLOCK, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, c, {}, TEXT_FINISH_LINE).endsWith(TEXT_FINISH_LINE) && TEXT_FINISH_LINE !== ISSUE_FINISH_LINE);
 const full = buildImplementBrief("x", null, [], "", null, undefined, undefined, true, c), none = buildImplementBrief("x", null, [], "", null, undefined, undefined, true);
 res("contract: the full brief puts it right after the task block, never in the prefix, and adds only the block", full.includes("TASK\n\n" + c + "\n\n") && full.replace(c + "\n\n", "") === none && none === buildImplementBrief("x", null, [], "", null, undefined, undefined, true, ""));
 const sh = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@e.invalid", ...a], { encoding: "utf8" });
