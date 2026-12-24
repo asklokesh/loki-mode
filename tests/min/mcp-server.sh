@@ -85,5 +85,8 @@ gone="$(cd "$ROOT" && git ls-files tools/index-codebase.py tools/token-guard.py 
 [ -z "$gone" ] && ok "the six dropped scripts are not tracked" || bad "tracked again: $gone"
 ! grep -qiE 'chroma|python3|index-codebase|loki_code_search' "$ROOT/loki-ts/src/mcp/tools_code.ts" && ok "no code tool needs a container or Python" || bad "tools_code.ts names ChromaDB, python3 or a dropped tool"
 ! grep -q 'adapters/index' "$ROOT/loki-ts/src/ship/credentials.ts" && ok "credentials.ts reads the names from their owners" || bad "credentials.ts imports adapters/index.ts again (the import circle)"
+# The two files that could not be loaded first while that circle stood. Plant: credentials.ts with isAdapterCredential from ./adapters/index.ts.
+first_bad=""; for f in ship/pipeline.ts ship/adapters/host_cli.ts; do bun -e 'await import(process.argv[1])' "$ROOT/loki-ts/src/$f" >/dev/null 2>&1 </dev/null || first_bad="$first_bad $f"; done
+[ -z "$first_bad" ] && ok "the deploy pipeline and the host tools each load on their own" || bad "cannot be loaded first (an import circle):$first_bad"
 
 finish

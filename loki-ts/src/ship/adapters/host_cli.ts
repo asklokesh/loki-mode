@@ -3,6 +3,8 @@
 import { commandOnPath, detectType } from "../providers.ts";
 import type { DeployProvider, DeployRequest, DeployResult } from "../providers.ts";
 import type { DeployOpts } from "../deploy.ts";
+import { NEON_CREDENTIAL_NAMES } from "./neon.ts";
+import { POSTGRES_ADMIN_KEY } from "./postgres.ts";
 
 export interface DeployOption {
   provider: string;
@@ -150,13 +152,17 @@ export const HOST_HELP: Record<"preview" | "rollback" | "canary" | "staging" | "
   ],
 };
 
-export const HOST_CLI_CREDENTIAL_NAMES: readonly string[] = [
+const HOST_CLI_CREDENTIAL_NAMES: readonly string[] = [
   "VERCEL_TOKEN", "VERCEL_ORG_ID", "VERCEL_PROJECT_ID",
   "FLY_API_TOKEN", "FLY_ACCESS_TOKEN",
   "NETLIFY_AUTH_TOKEN", "NETLIFY_SITE_ID",
   "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY", "CLOUDFLARE_EMAIL", "CLOUDFLARE_ACCOUNT_ID", "CF_API_TOKEN", "CF_ACCOUNT_ID",
 ];
-export const HOST_CLI_CREDENTIAL_PATTERNS: readonly RegExp[] = [/^WRANGLER_[A-Z0-9_]*(TOKEN|KEY|SECRET)$/, /^LOKI_DEPLOY_[A-Z0-9_]*(TOKEN|KEY|SECRET)$/];
+const HOST_CLI_CREDENTIAL_PATTERNS: readonly RegExp[] = [/^WRANGLER_[A-Z0-9_]*(TOKEN|KEY|SECRET)$/, /^LOKI_DEPLOY_[A-Z0-9_]*(TOKEN|KEY|SECRET)$/];
+/** True for a name any adapter reads as its login. Here and not in index.ts, which loads every adapter and so must not be loaded by credentials.ts; a function, so the lists are read at the call. */
+export function isAdapterCredential(name: string): boolean {
+  return HOST_CLI_CREDENTIAL_NAMES.includes(name) || NEON_CREDENTIAL_NAMES.includes(name) || name === POSTGRES_ADMIN_KEY || HOST_CLI_CREDENTIAL_PATTERNS.some((p) => p.test(name));
+}
 
 /** A preview of a target on the allow list: the same preview as an unlisted host's, with the target's own login. */
 async function hostPreview(r: DeployRequest): Promise<DeployResult> {
