@@ -2831,7 +2831,9 @@ await leg("book reads, never writes by itself", async () => {
   ok0(!/makeBook/.test(lib) && /export const planBook = [^\n]*"\/v1\/book\/make", \{ repo \}\);/.test(lib), "planBook may start a write");
   const rules = css.slice(css.lastIndexOf("@media print{")).split("\n}")[0]!.split("\n").slice(1);
   ok0(rules.length > 0 && rules.every((r) => r.split("{")[0]!.split(/,(?![^()]*\))/).every((s) => s.includes(".lk-book"))), "a print rule reaches another page");
-  const { bookHtml } = await import(join(ui, "lib/book.ts"));
+  const { bookHtml, chaptersOf } = await import(join(ui, "lib/book.ts"));
+  const old = { id: "wiki-architecture-1", title: "Architecture", text: "Old words.", sources: [], made_at: "" };
+  eq(chaptersOf({ repo: "o/r", chapters: [], sections: [old], edits: [], say: "", can: { make: false, edit: false, start: false } }).length, 1, "a book made before chapters");
   const h = bookHtml({ repo: "o/r", sections: [{ id: "what-1", title: "What it is", text: "<script>x</script>", sources: [], made_at: "" }], edits: [], say: "", can: { make: false, edit: false, start: false } });
   ok0(h.includes("&lt;script&gt;") && !h.includes("<script"), "the saved file holds a script");
 });

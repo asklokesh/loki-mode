@@ -7,6 +7,7 @@ import { judgeModel, judgeOff, lastJsonObject } from "../features/opus_consult.t
 import { PRICING, pricedModel } from "../runner/budget.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
 import { journeysState } from "../ship/journeys.ts";
+import { maskForModel } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
 
 export interface BookSource { path: string; symbol: string }
@@ -56,7 +57,8 @@ const walk = (repoDir: string, dir: string, deep: boolean): string[] => {
 export function gatherBook(repoDir: string): BookMaterial {
   const excerpts: BookExcerpt[] = [];
   const add = (path: string, symbol: string, raw: string): void => {
-    const text = clip(raw);
+    // masked before the clip: a secret cut in half by the clip would no longer be known as one
+    const text = clip(maskForModel(stripInvisible(raw).slice(0, 2 * MAX_PARAGRAPH)));
     if (text) excerpts.push({ n: excerpts.length + 1, path: stripInvisible(path), symbol, text });
   };
   const addFile = (path: string): void => {

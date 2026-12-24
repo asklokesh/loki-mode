@@ -8,7 +8,7 @@ const ROOT = process.argv[2]!, T = process.argv[3]!, CP = join(ROOT, "packages/c
 delete process.env.LOKI_JUDGE;
 const { createApp } = await import(join(CP, "server/app.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
-const { __setBookAskForTests, bookIdle } = await import(join(CP, "server/routes/book.ts"));
+const { __setBookAskForTests, bookIdle, writerOf } = await import(join(CP, "server/routes/book.ts"));
 const { CHAPTERS } = await import(join(ROOT, "loki-ts/src/knowledge/book.ts"));
 const { bookMarkdown, bookText } = await import(join(ROOT, "loki-ts/src/commands/book.ts"));
 const WRITTEN = (CHAPTERS as { key: string; written: boolean }[]).filter((c) => c.written).map((c) => c.key);
@@ -29,6 +29,8 @@ ten.createOrg(app.db, { id: "acme" }); ten.addProjectRepos(app.db, { orgId: "acm
 ten.createUser(app.db, { id: "ada" }); ten.setMembership(app.db, { orgId: "acme", userId: "ada", role: "admin" });
 const A = ten.createToken(app.db, { orgId: "acme", name: "t-ada", userId: "ada" }).token as string;
 const service = ten.createToken(app.db, { orgId: "acme", name: "svc", role: "admin" }).token as string;
+ten.createUser(app.db, { id: "mel" }); ten.setMembership(app.db, { orgId: "acme", userId: "mel", role: "member" });
+const M = ten.createToken(app.db, { orgId: "acme", name: "t-mel", userId: "mel" }).token as string;
 const sql = app.db.$client;
 sql.query("insert or ignore into local_repos (source_id, realpath, name, discovered_at) values ('api', ?, 'api', ?)").run(repo, new Date().toISOString());
 
@@ -56,6 +58,9 @@ await leg("plan starts nothing", async () => {
   eq([r.status, !!r.json.plan, rows(), calls], [200, true, 0, 0], "plan");
 });
 await leg("agent cannot write", async () => { eq((await make({ yes: true }, service)).status, 403, "status"); });
+await leg("who may not start work cannot spend on a book", async () => {
+  eq([(await make({ yes: true }, M)).status, calls, (await api("GET", "/v1/book?repo=acme/api", M)).json.can.make], [403, 0, false], "member");
+});
 await leg("a stop refuses", async () => {
   sql.query("insert into stops (id, kind, target, org_id, stopped_by, stopped_at) values ('s1', 'org', 'acme', 'acme', 'ada', ?)").run(new Date().toISOString());
   const r = await make({ yes: true });
@@ -113,6 +118,40 @@ await leg("going on after a failed rewrite writes the old chapters anew", async 
   calls = 0; failAt = 0;
   await make({ yes: true, go_on: true }); await bookIdle();
   eq(calls, WRITTEN.length - 2, "asks");
+});
+/** Starts a write, does f while the first model call is open, then lets it end. */
+const during = async (f: () => Promise<void> | void) => {
+  let free = () => {};
+  hold = new Promise<void>((done) => { free = done; });
+  calls = 0;
+  await make({ yes: true }); await Bun.sleep(100);
+  try { await f(); await Bun.sleep(20); } finally { hold = null; free(); await bookIdle(); }
+};
+await leg("an edit proposed while its chapter is written anew is gone", async () => {
+  let e = "";
+  await during(async () => { e = (await api("PUT", "/v1/book/sections/what-1", A, { repo: "acme/api", text: "Words for the old one." })).json.edits[0].id; });
+  const r = await api("POST", `/v1/book/edits/${e}/decide`, A, { act: "start" });
+  eq([r.status, r.json.code], [409, "gone"], "decide");
+});
+await leg("a stop halfway ends the write, and the log names who started it", async () => {
+  await during(() => { sql.query("insert into stops (id, kind, target, org_id, stopped_by, stopped_at) values ('s2', 'org', 'acme', 'acme', 'ada', ?)").run(new Date().toISOString()); });
+  sql.query("delete from stops").run();
+  eq([calls, (await read()).job.state], [1, "stopped"], "job");
+  const log = sql.query("select actor, result from actions where kind = 'book.make' order by rowid desc limit 2").all() as { actor: string; result: string }[];
+  eq([log.map((x) => x.result), log.every((x) => x.actor !== "service:loki-hub")], [["stopped", "started"], true], "log");
+});
+await leg("a writer that lost its claim stores nothing", async () => {
+  const kept = () => sql.query("select id, made_at from book_sections where id <> '_job' order by id").all();
+  const before = kept();
+  await during(() => { sql.query("update book_sections set text = json_set(text, '$.start', 'another Hub') where id = '_job'").run(); });
+  eq([calls, kept()], [1, before], "store");
+});
+await leg("process 1 after a restart is another writer", async () => { eq(writerOf(1).start === writerOf(1).start, false, "start"); });
+await leg("a book made before chapters is not called missing", async () => {
+  wipe();
+  sql.query("insert into book_sections (org_id, repo, id, title, text, sources, commit_sha, made_at) values ('acme', 'acme/api', 'wiki-architecture-1', 'Architecture', 'Old words.', '[]', null, '2026-01-01T00:00:00Z')").run();
+  const b = await read();
+  eq([b.sections.length, b.say.startsWith("No book")], [1, false], "answer");
 });
 await leg("book-cli-old-hub", async () => {
   const t = bookText({ say: "x", sections: [{ id: "a", title: "T", text: "p", sources: [], made_at: "2026-01-01T00:00:00Z" }] });

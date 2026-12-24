@@ -87,7 +87,7 @@ export function Book({ repo }: { repo: string }) {
       <h2>The book of this product</h2>
       {problem ? <Note tone="bad">{problem}</Note> : null}
       {!chapters.length && !writing && !halted ? <p>The book explains this product in plain words: what it is, who uses it, what each kind of user can do, how its main flows go and the words it uses. How it is built comes last and is short. Loki reads the code and documents of this repository and a model writes the chapters. Every paragraph names what it was written from.</p> : null}
-      {writing ? <p role="status">Writing chapter {job.step} of {job.of}: {job.chapter}. You can close this page; nothing is lost.</p> : null}
+      {writing ? <p role="status">{job.chapter ? `Writing chapter ${job.step} of ${job.of}: ${job.chapter}.` : job.say} You can close this page; nothing is lost.</p> : null}
       {halted ? <p role="status">{job.say}</p> : null}
       {chapters.length && !writing && !halted ? <p className="lk-f2" role="status">{book.say}</p> : null}
       {job && !writing ? <p className="lk-f2">Cost of the last write: <Money usd={job.usd} missing="cost not measured" /></p> : null}

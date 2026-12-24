@@ -94,6 +94,13 @@ await leg("W8 no price is null, never 0", () => {
   const e = book.expectedBook(m, { LOKI_ROLE_ADVISOR: "claude-unpriced-9" });
   ok(e.usd_low === null && e.usd_high === null && e.calls === 6, JSON.stringify(e));
 });
+await leg("W10 a secret the clip would cut is masked first", () => {
+  const secret = "ghp" + "_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+  put("docs/long.md", `${"x ".repeat(1990)}${secret} end\n`);
+  git("add", "docs/long.md");
+  const e = book.gatherBook(repo).excerpts.find((x: { path: string }) => x.path === "docs/long.md");
+  ok(e && !e.text.includes(secret.slice(0, 12)), e ? e.text.slice(-60) : "no excerpt");
+});
 await leg("W9 the old maker is gone", () => {
   const text = readFileSync(source, "utf8");
   for (const gone of ["makeBook", "wikiParts", "not_read", "loki wiki generate"]) ok(!text.includes(gone), gone);

@@ -28,9 +28,9 @@ export const editSection = (repo: string, id: string, text: string): Promise<Boo
 /** Without yes nothing starts, and a start answers with the brief whose expected cost is shown first. */
 export const decideEdit = (id: string, act: "start" | "drop", yes = false): Promise<BookAnswer & { brief?: string }> => sendJson("POST", `/v1/book/edits/${encodeURIComponent(id)}/decide`, { act, ...(yes ? { yes: true } : {}) });
 
-/** The chapters of an answer; a Hub that sends none has its paragraphs grouped by title. */
+/** The chapters of an answer; a Hub that sends none, or a book made before chapters, has its paragraphs grouped by title. */
 export function chaptersOf(b: BookAnswer): BookChapter[] {
-  if (b.chapters) return b.chapters;
+  if (b.chapters?.length) return b.chapters;
   const by = new Map<string, BookSection[]>();
   for (const s of b.sections) by.set(s.title, [...(by.get(s.title) ?? []), s]);
   return [...by].map(([title, sections]) => ({ key: title as ChapterKey, title, sections }));

@@ -14,7 +14,6 @@ import { bookAsk, buildersPart, CHAPTERS, expectedBook, gatherBook, writeChapter
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
-import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
@@ -40,7 +39,9 @@ interface BookJob { state: "running" | "done" | "stopped" | "failed"; step: numb
 interface BookPlan { chapters: string[]; minutes_low: number; minutes_high: number; usd_low: number | null; usd_high: number | null; model: string | null; say: string }
 /** The job as it is stored: with the process that writes, and since when this book is being written (going on keeps the time). */
 type JobRow = BookJob & { pid: number; start: string | null; since: string };
-const ME = { pid: process.pid, start: processStartTime(process.pid) };
+/** This process as a writer. Process 1 of a container has no start time to read, so it gets a name of its own: after a restart its old row is not taken for a running one. */
+export const writerOf = (pid: number): { pid: number; start: string } => ({ pid, start: processStartTime(pid) ?? randomBytes(8).toString("hex") });
+const ME = writerOf(process.pid);
 const mine = (j: JobRow): boolean => j.pid === ME.pid && j.start === ME.start;
 const WRITTEN = CHAPTERS.filter((c) => c.written);
 const NO_MODEL = "No model answers on the computer that runs this Hub, so the book cannot be written here.";
@@ -109,8 +110,8 @@ export function mount(ctx: RouteCtx): void {
     return {
       repo, chapters, sections, edits, job,
       made_at: rows.reduce<string | null>((m, s) => (m === null || s.made_at > m ? s.made_at : m), null),
-      say: say ?? (job?.state === "running" ? job.say : chapters.length ? `The book of ${repo} has ${chapters.length} ${chapters.length === 1 ? "chapter" : "chapters"}.` : `No book has been written for ${repo} yet.`),
-      can: { make: mayWrite(), edit: mayWrite(), start: mayStart() && canStart(sqlite(), !!ctx.queue) },
+      say: say ?? (job?.state === "running" ? job.say : chapters.length ? `The book of ${repo} has ${chapters.length} ${chapters.length === 1 ? "chapter" : "chapters"}.` : sections.length ? `The book of ${repo} was made before it had chapters. Write it again to get them.` : `No book has been written for ${repo} yet.`),
+      can: { make: mayStart(), edit: mayWrite(), start: mayStart() && canStart(sqlite(), !!ctx.queue) },
     };
   };
   const planOf = (dir: string): BookPlan => {
@@ -129,6 +130,14 @@ export function mount(ctx: RouteCtx): void {
   /** Whether this write already has the chapter. An older book's chapter does not count, so going on after "write it again" writes it anew. */
   const hasChapter = (org: string, repo: string, key: ChapterKey, since: string): boolean => !!sqlite().query("select 1 x from book_sections where org_id = ? and repo = ? and id like ? and made_at >= ?").get(org, repo, `${key}-%`, since);
 
+  /** Does f while this process still holds the claim, in one transaction, so a second Hub that took the write over is never written over. False: the claim is gone. */
+  const asWriter = (org: string, repo: string, f: (job: JobRow) => void): boolean => sqlite().transaction((): boolean => {
+    const job = rowOf(org, repo);
+    if (!job || !mine(job)) return false;
+    f(job);
+    return true;
+  }).immediate();
+
   /** Writes the claimed book, one chapter after another. Only a person's press reaches this. prior is the cost of the job it goes on from. */
   const run = async (org: string, repo: string, dir: string, goOn: boolean, prior: number | null): Promise<void> => {
     await new Promise<void>((done) => setImmediate(done)); // the press is answered first
@@ -142,8 +151,6 @@ export function mount(ctx: RouteCtx): void {
     const sayFailed = (): string => (title ? `Loki could not write the chapter ${title}. The chapters before it are kept.` : UNREADABLE);
     try {
       const m = gatherBook(dir);
-      let commit: string | null = null;
-      try { commit = safeGit(dir, ["rev-parse", "HEAD"], { timeout: 5000 }).trim() || null; } catch { commit = null; }
       const since = rowOf(org, repo)?.since ?? "";
       if (goOn && WRITTEN.some((c) => hasChapter(org, repo, c.key, since))) {
         if (prior === null) unmeasured = true;
@@ -151,14 +158,15 @@ export function mount(ctx: RouteCtx): void {
       }
       for (const [i, c] of WRITTEN.entries()) {
         if (goOn && hasChapter(org, repo, c.key, since)) { last = c.title; continue; }
-        const job = rowOf(org, repo);
-        if (!job || !mine(job)) return; // the claim is gone, so this process writes nothing more
-        if (openStops(sqlite(), org).length) {
-          end(job, "stopped", last ? `Work was stopped, so the writing stopped after chapter ${last}. The chapters written are kept.` : "Work was stopped, so no chapter was written.");
-          return;
-        }
+        let halted = false;
+        const held = asWriter(org, repo, (job) => {
+          halted = openStops(sqlite(), org).length > 0;
+          if (halted) end(job, "stopped", last ? `Work was stopped, so the writing stopped after chapter ${last}. The chapters written are kept.` : "Work was stopped, so no chapter was written.");
+          else putJob(org, repo, { ...job, step: i + 1, chapter: c.title, usd: usd(), say: `Writing chapter ${i + 1} of ${WRITTEN.length}: ${c.title}.` });
+        });
+        if (halted) note("book.make", repo, "write the product book", null, org, "stopped", { dropped, usd: usd() });
+        if (!held || halted) return; // without the claim this process writes nothing more
         title = c.title;
-        putJob(org, repo, { ...job, step: i + 1, chapter: c.title, usd: usd(), say: `Writing chapter ${i + 1} of ${WRITTEN.length}: ${c.title}.` });
         const w = await writeChapter(m, c.key, testAsk ?? bookAsk, new Date());
         const now = rowOf(org, repo);
         if (!now || !mine(now)) return;
@@ -166,21 +174,21 @@ export function mount(ctx: RouteCtx): void {
         else { total += w.usd; measured = true; }
         dropped += w.dropped;
         if (w.failed || !w.sections.length) { failed(now, sayFailed(), w.failed ?? "no paragraph was kept"); return; }
-        sqlite().transaction(() => putChapter(org, repo, c.key, w.sections, commit))();
+        // stamped when it is stored: an edit proposed while the model wrote is of the paragraph before
+        const made_at = new Date().toISOString();
+        if (!asWriter(org, repo, () => putChapter(org, repo, c.key, w.sections.map((s) => ({ ...s, made_at })), m.commit))) return;
         last = c.title;
       }
-      const job = rowOf(org, repo);
-      if (!job || !mine(job)) return;
       title = null;
       const builders = buildersPart(dir, new Date());
-      sqlite().transaction(() => {
-        putChapter(org, repo, "builders", builders, commit);
+      const done = asWriter(org, repo, (job) => {
+        putChapter(org, repo, "builders", builders, m.commit);
         // paragraphs of no chapter are from a book made before chapters; the new book replaces them
         const keep = CHAPTERS.map((c) => `id not like '${c.key}-%'`).join(" and ");
         sqlite().query(`delete from book_sections where org_id = ? and repo = ? and id not like '\\_%' escape '\\' and ${keep}`).run(org, repo);
         end(job, "done", `The book of ${repo} is written: ${WRITTEN.length} chapters.${usd() === null ? " The cost was not measured." : ""}`);
-      })();
-      note("book.make", repo, "write the product book", null, org, "ok", { chapters: WRITTEN.length, dropped, usd: usd() });
+      });
+      if (done) note("book.make", repo, "write the product book", null, org, "ok", { chapters: WRITTEN.length, dropped, usd: usd() });
     } catch (e) {
       try {
         const job = rowOf(org, repo);
@@ -198,7 +206,7 @@ export function mount(ctx: RouteCtx): void {
 
   app.post("/v1/book/make", async (c) => {
     if (isAgent()) return bad(c, "A person writes the book. An agent cannot.", "person_only", 403);
-    if (!mayWrite()) return bad(c, "A viewer cannot write the book.", "role_cannot", 403);
+    if (!mayStart()) return bad(c, "Writing the book spends money, so a person who may start work on this Hub does it.", "role_cannot", 403);
     const b = await json(c), repo = repoOf(b.repo);
     if (!repo) return bad(c, "repo is owner/name", "bad_repo");
     const held = orgFor(c, repo);
@@ -222,6 +230,7 @@ export function mount(ctx: RouteCtx): void {
     }).immediate();
     if (claim === "stopped") return bad(c, "Work is stopped for this organisation, so the book was not started. Lift the stop, then press Write the book again.", "stopped", 409);
     if (claim === "writing") return bad(c, "The book is being written now. It can be read as the chapters arrive.", "writing", 409);
+    note("book.make", repo, "write the product book", null, held.org, "started", { go_on: goOn }); // names the person at the press, whatever happens after
     const started = answer(held.org, repo);
     const p: Promise<void> = run(held.org, repo, dir, goOn, claim.prior).finally(() => running.delete(p));
     running.add(p);
