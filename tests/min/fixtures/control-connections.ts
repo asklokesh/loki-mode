@@ -57,6 +57,7 @@ ${ids.map(([id]) => `      ${offVar(id)}=$(off ${id})`).join("\n")}
       --off) case "$id" in code-host/git) echo "{\\"id\\":\\"$id\\",\\"off\\":false,\\"ok\\":false,\\"note\\":\\"$id is the default and stays on\\"}" ;; *) touch "$S/$(echo "$id" | tr / _)"; echo "{\\"id\\":\\"$id\\",\\"off\\":true,\\"ok\\":true,\\"note\\":\\"$id was removed\\"}" ;; esac ;;
       --on) rm -f "$S/$(echo "$id" | tr / _)"; echo "{\\"id\\":\\"$id\\",\\"off\\":false,\\"ok\\":true,\\"note\\":\\"$id is back\\"}" ;;
     esac ;;
+  "deliver undo") echo '{"ok":true,"say":"ann took production back."}' ;;
   "control notify")
     if [ "$4" = "--channel" ]; then
       echo "{\\"results\\":[{\\"channel\\":\\"$5\\",\\"outcome\\":\\"delivered\\",\\"note\\":\\"sent to a local stand-in\\",\\"at\\":\\"2026-12-22T01:00:00.000Z\\",\\"stand_in\\":true}],\\"none_set\\":false}"
@@ -208,6 +209,37 @@ await tellDelivery(a.db, own, { ...step, title: "Outside title" } as typeof step
 await tellDelivery(a.db, own, { ...step, say: "Said another way." }, env);
 say("K10 a taken back change is told once", got.length === 1 && toldRows().filter((r) => r.outcome === "delivered").length === 1, [got, toldRows()]);
 say("K10 the notice links the Hub's page and holds no title", got[0]?.includes("http://127.0.0.1:1/#needs") && got[0].includes("No repair was started.") && !got[0].includes("Outside title"), got[0]);
+
+// K11 a take-back a person pressed is told too, and the press and the pass together tell it once
+const pressed = { repo: "red/api", change: "5", state: "taken_back", say: "ann took production back.", by: "ann" };
+await tellDelivery(a.db, own, pressed, env);
+say("K11 a person's take-back names the person", got.length === 2 && got[1]?.includes("ann") && got[1].includes("A change was taken back from production"), got);
+await tellDelivery(a.db, own, { ...pressed, say: "Said by the pass.", by: null }, env);
+say("K11 the pass after the press does not tell it again", got.length === 2 && a.db.$client.query("select 1 from notice_record where outcome = 'delivered' and question_key like 'delivery:taken:red/api:5:%'").all().length === 1, [got, toldRows()]);
+await Promise.all([tellDelivery(a.db, own, { ...pressed, change: "6" }, env), tellDelivery(a.db, own, { ...pressed, change: "6", by: null }, env)]);
+say("K11 two at once tell it once", got.length === 3, got);
+// the press itself, on a checkout of a repository of the Hub owner's organisation
+const checkout = join(scratch, "tool");
+mkdirSync(checkout, { recursive: true });
+for (const argv of [["init", "-q"], ["remote", "add", "origin", "https://github.com/me/tool.git"]]) Bun.spawnSync(["git", "-C", checkout, ...argv]);
+const { localRepos } = await import(`${cp}/db/schema.ts`);
+a.db.insert(localRepos).values({ sourceId: "src-me-tool", realpath: checkout, name: "tool", discoveredAt: "2026-12-01T00:00:00Z" }).run();
+const { shipRecordDir } = await import(`${root}/loki-ts/src/ship/ledger.ts`);
+const records = join(shipRecordDir(checkout, process.env), "deliver");
+mkdirSync(records, { recursive: true });
+const record = (change: string, state: string) => writeFileSync(join(records, `${change}.json`), JSON.stringify({ v: 1, change, state, targets: [], done: [], steps: [{ by: "ann", say: `ann took production back. Change ${change}.` }] }));
+record("7", "taken_back");
+record("8", "watching");
+Object.assign(process.env, env);
+const press = (change: string) => call("POST", "/v1/ship/delivery/undo", "owner-token", { repo: "me/tool", change, step: 0 });
+const first = await press("7");
+await wait(500);
+say("K11 the press of a take-back sends one notice", first.status === 200 && got.length === 4 && got[3]?.includes("Change 7."), [first, got.slice(3)]);
+await press("7");
+await press("8");
+await wait(500);
+say("K11 a second press, or an undo that left the change live, sends none", got.length === 4, got.slice(3));
+for (const k of Object.keys(env)) delete process.env[k];
 hook.stop(true);
 
 console.log(`DONE ${existsSync(bin) ? "stub ran" : "no stub"}`);
