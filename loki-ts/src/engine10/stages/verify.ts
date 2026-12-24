@@ -24,7 +24,7 @@ import { LINE_FALLBACK_COUNT, lineVerdict, UNMEASURED_REASON, failureLines, venv
 import { WALL_COMPILE_REASON, wallOwnedFailure } from "../../util/wall_owned.ts"; import { isHoldoutCheck, recordHoldoutTriage, stageHoldout } from "../../util/holdout.ts";
 import { defaultBudgetsOn, cmdSilenceS, type ImplementExit, type RunContext, type RunnerName, type Stage, type StageResult, type TestRef, STAGE_BUDGETS } from "../types.ts";
 import type { ProjectApi } from "../../project_model/api.ts"; import { groupByPackage, loadProjectApi } from "../../project_model/resolve.ts";
-import { ranNoTest, settleCheck, testFileResult } from "../proof_rerun.ts"; import { resultTree } from "../../util/safe_git.ts"; import { readReport, reportArgs, reportSource, structuredResultsMode } from "../../util/test_report.ts"; import { addedLines, firedItems, readChecklist, runChecklist, type ChecklistResult } from "../../features/checklist.ts"; import { safeGit } from "../../util/safe_git.ts"; import { journeyEdits, testFileWeakened } from "../../util/test_guard.ts"; import { baseDepsLinker, baseDepsView, depsListing, linkWorkspaceMembers, envChangedSince, depsGoneSince, manifestBlocksBaseLink, zeroGate, zeroOnBase, type ZeroGate, guardEnv, harnessCmdBegin } from "../../util/base_guard.ts"; import { fullSuiteSpecs, narrowRootSuite, type SuiteSpec } from "../../project_model/package_suite.ts"; import { asyncShellRunner, baseTscRecorded, recordBaseTsc, changedForLines, baseRedIds, headRerunOn, passedOnRerun, baseOnDemandOn, baselineSuiteOnDemand, writeBaselineRecord, TOUCHED_RED, collateralOnBaseline, collateralSameOnRerun, COLLATERAL_RERUN_LINE, touchedRedOnBase, attribute, attributeFullSuite, holdsPartial, exogenousHeldLine, couldNotRun, couldNotRunIfProved, missingTool, unrunnableCheckOn, unrunnableExternalOn, unrunnableSuites, exogenousRedOn, exogenousState, type ExogenousAttribution, baseRedById, baseUnstarted, staticPreExisting, whyFullSuiteNotExcused, type StaticTool } from "../../runner/repo_profile.ts"; import { lokiEnvNotes } from "../../util/check_result.ts"; import { lokiVenvNotes } from "../../project_model/install.ts";
+import { ranNoTest, servedLikeCheck, settleCheck, testFileResult } from "../proof_rerun.ts"; import { resultTree } from "../../util/safe_git.ts"; import { readReport, reportArgs, reportSource, structuredResultsMode } from "../../util/test_report.ts"; import { addedLines, firedItems, readChecklist, runChecklist, type ChecklistResult } from "../../features/checklist.ts"; import { safeGit } from "../../util/safe_git.ts"; import { journeyEdits, testFileWeakened } from "../../util/test_guard.ts"; import { baseDepsLinker, baseDepsView, depsListing, linkWorkspaceMembers, envChangedSince, depsGoneSince, manifestBlocksBaseLink, zeroGate, zeroOnBase, type ZeroGate, guardEnv, harnessCmdBegin } from "../../util/base_guard.ts"; import { fullSuiteSpecs, narrowRootSuite, type SuiteSpec } from "../../project_model/package_suite.ts"; import { asyncShellRunner, baseTscRecorded, recordBaseTsc, changedForLines, baseRedIds, headRerunOn, passedOnRerun, baseOnDemandOn, baselineSuiteOnDemand, writeBaselineRecord, TOUCHED_RED, collateralOnBaseline, collateralSameOnRerun, COLLATERAL_RERUN_LINE, touchedRedOnBase, attribute, attributeFullSuite, holdsPartial, exogenousHeldLine, couldNotRun, couldNotRunIfProved, missingTool, unrunnableCheckOn, unrunnableExternalOn, unrunnableSuites, exogenousRedOn, exogenousState, type ExogenousAttribution, baseRedById, baseUnstarted, staticPreExisting, whyFullSuiteNotExcused, type StaticTool } from "../../runner/repo_profile.ts"; import { lokiEnvNotes } from "../../util/check_result.ts"; import { lokiVenvNotes } from "../../project_model/install.ts";
 export const timeoutCarryOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_TIMEOUT_CARRY"] ?? "").trim());
 export const TIMEOUT_CARRY_NOTE = "carried from an earlier verify of this run, not rerun (untouched file)";
 /** TIMEOUT-WAIT: after a check's timeout (or abort) fires, a process still alive this long later is SIGKILLed, so a test that ignores SIGTERM costs its limit, not minutes more. */
@@ -105,7 +105,7 @@ export function externalUnrunCands(checks: readonly Pick<VerifyCheck, "name" | "
  *  unrunnableLifted removes from the capping notes only when it lifts the candidates. */
 export const externalCouldNotNotes = (cands: readonly { name: string; note: string }[], listed: readonly string[]): string[] => cands.filter((c) => listed.includes(c.name)).map((c) => c.note);
 export { runnerCmd, commandFor, firstError } from "../../util/check_result.ts"; // one owner: check_result.ts (test invocation resolver and failure-line normalizer)
-import type { DeepCheck } from "./deep.ts"; import { loadErrors, loadErrorModule, toolFallbacks, type SkipCode, changedSymbols, firstFileLineAnchor, commandFor, firstError, resolveTool, spawnFailedTool, NO_TESTS_REASON, NO_RUNNER_REASON, CODE_FILE_EXT as CODE_EXT } from "../../util/check_result.ts"; import { naNote, naText, wallRedOnBaseOf, wallProofOf } from "../../project_model/package_suite.ts";
+import type { DeepCheck } from "./deep.ts"; import type { ServedRun } from "../../util/mutation_proof.ts"; import { loadErrors, loadErrorModule, toolFallbacks, type SkipCode, changedSymbols, firstFileLineAnchor, commandFor, firstError, resolveTool, spawnFailedTool, NO_TESTS_REASON, NO_RUNNER_REASON, CODE_FILE_EXT as CODE_EXT } from "../../util/check_result.ts"; import { naNote, naText, wallRedOnBaseOf, wallProofOf } from "../../project_model/package_suite.ts";
 /** TEN-QUALITY-01: stage-local failure excerpts keyed by check object; never on VerifyCheck, never emitted, never set for a held-out check. */
 const excerpts = new WeakMap<object, string>();
 /** VERIFY-PLAN V5 (LOKI_E10_STRUCTURED_RESULTS): per check, the runner's own report counts beside the text parse. Never a VerifyCheck field. */
@@ -889,11 +889,12 @@ function baseTree(ctx: RunContext, rev: string = ctx.baseSha): BaseTree {
   };
 }
 /** One test file's result on a tree that is not the checkout. `ids`: the failing tests it printed; `why`: its first error line. */
-export interface TreeResult { name: string; path: string; result: "pass" | "fail" | "not_run"; ids: string[]; why: string }
+export interface TreeResult { name: string; path: string; result: "pass" | "fail" | "not_run"; ids: string[]; why: string; errs?: string }
 /** Runs test files on the commit `rev` in a worktree of its own: the base commit's tests on the change (#888), the change merged with its target (#889).
  *  `deps`: "checkout" links the checkout's dependencies as they are (the tree holds the checkout's own code), "guarded" links them only where nothing in
- *  them can lead back to the checkout (baseDepsLinker). `prepare` edits the worktree before the first run. Null when the worktree could not be made. */
-export async function runOnTree(ctx: RunContext, signal: AbortSignal, o: { rev: string; tests: readonly TestRef[]; suites?: readonly SuiteSpec[]; deps: "checkout" | "guarded"; changed?: readonly string[]; prepare?: (dir: string) => void }): Promise<TreeResult[] | null> {
+ *  them can lead back to the checkout (baseDepsLinker). `prepare` edits the worktree before the first run. `served` gives a file that needed a database or a
+ *  cache the road its own check took (servedLikeCheck). Null when the worktree could not be made. */
+export async function runOnTree(ctx: RunContext, signal: AbortSignal, o: { rev: string; tests: readonly TestRef[]; suites?: readonly SuiteSpec[]; deps: "checkout" | "guarded"; changed?: readonly string[]; prepare?: (dir: string) => void; served?: (path: string) => ServedRun | null }): Promise<TreeResult[] | null> {
   const tree = baseTree(ctx, o.rev);
   try {
     const dir = tree.get(o.changed ?? [], zeroGate(null));
@@ -909,11 +910,12 @@ export async function runOnTree(ctx: RunContext, signal: AbortSignal, o: { rev: 
         tree.link(commandFor(t, dir, api).cwd);
       }
       const c = commandFor(t, dir, api);
-      const r = await runOnce(c.cmd, c.args, c.cwd, signal, {});
+      const by = o.served?.(t.path);
+      const r = by ? await by({ cmd: c.cmd, args: c.args, cwd: c.cwd, env: {}, ms: checkTimeoutMs() }).then((x) => ({ ok: x.status === 0, cut: x.status === null, missing: false, out: x.output })) : await runOnce(c.cmd, c.args, c.cwd, signal, {});
       const read = classifyCheck({ kind: "test", ok: r.ok, cut: r.cut, missing: r.missing, out: r.out, ...goRunner(c.cmd, c.args) });
       const ranNothing = read.result === "not_run" && (r.cut || r.missing || (read.reason ?? "").startsWith(NO_TESTS_REASON));
       const result = ranNothing ? "not_run" : r.ok ? "pass" : "fail";
-      out.push({ name: testCheckName(t), path: t.path, result, ids: result === "fail" ? failIds(r.out) : [], why: result === "pass" ? "" : firstError(r.out) || (read.reason ?? "") });
+      out.push({ name: testCheckName(t), path: t.path, result, ids: result === "fail" ? failIds(r.out) : [], why: result === "pass" ? "" : firstError(r.out) || (read.reason ?? ""), errs: result === "fail" ? JSON.stringify([...errorsById(r.out.split(realpathSync(dir)).join(".").split(dir).join("."))].sort()) : "" });
     }
     for (const s of o.suites ?? []) {
       if (signal.aborted) break;
@@ -933,6 +935,26 @@ export function looseCommit(repoDir: string, tree: string, parents: readonly str
     const who = { GIT_AUTHOR_NAME: "loki", GIT_AUTHOR_EMAIL: "loki@localhost", GIT_COMMITTER_NAME: "loki", GIT_COMMITTER_EMAIL: "loki@localhost" };
     return safeGit(repoDir, ["commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-m", message], { env: { ...process.env, ...who } }).trim() || null;
   } catch { return null; }
+}
+const BASE_PASSES = "The base commit's copy passes with the same services, so this failure comes with the change.";
+const BASE_SAME = "The base commit's copy fails the same way with the same services (measured by Loki), so this is not from the change.";
+const BASE_NONE = "Loki could not run the base commit's copy with the same services, so nothing shows whether it failed before.";
+/** A file older than the change that failed with its services (settleCheck leaves it open): the base commit's own copy runs with the same ones before a
+ *  person is asked. Base passes: the check fails. Base fails: the change's copy runs once more on the same road, so both sides are read alike, and only the
+ *  same failing tests with the same errors, none of them a test the change edited, read "same" (the caller marks it as TOUCHED-BASE-RED). Else it stays open. */
+export async function baseOnServices(ctx: RunContext, signal: AbortSignal, c: VerifyCheck, t: TestRef, why: string, served: (path: string) => ServedRun | null): Promise<"fails" | "same" | null> {
+  if (c.result !== "not_run" || !served(t.path)) return null;
+  try { safeGit(ctx.repoDir, ["cat-file", "-e", `${ctx.baseSha}:${t.path}`], { stdio: "ignore" }); } catch { return null; }
+  const base = (await runOnTree(ctx, signal, { rev: ctx.baseSha, tests: [t], deps: "guarded", served }))?.[0];
+  if (!base || base.result === "not_run") { c.reason = `${c.reason} ${BASE_NONE}`; return null; }
+  if (base.result === "pass") { c.result = "fail"; c.first_error = why; c.reason = `${why} ${BASE_PASSES}`; delete c.n; return "fails"; }
+  const tree = resultTree(ctx.repoDir), rev = tree ? looseCommit(ctx.repoDir, tree, [ctx.baseSha], "loki: the change, beside the base commit's copy") : null;
+  const head = rev ? (await runOnTree(ctx, signal, { rev, tests: [t], deps: "checkout", served }))?.[0] : undefined;
+  const edited = editedTestTitles(ctx.repoDir, ctx.baseSha, t.path);
+  if (head?.result !== "fail" || edited === null || head.why !== base.why || head.errs !== base.errs || [...head.ids].sort().join("\n") !== [...base.ids].sort().join("\n") || (head.ids.length === 0 && !head.why)) return null;
+  if (head.ids.some((i) => edited.some((e) => e.length > 0 && (i === e || i.endsWith(` > ${e}`))))) return null;
+  c.result = "fail"; c.first_error = maskOutbound(head.why); c.ids = head.ids; c.reason = `${why} ${BASE_SAME}`; delete c.n;
+  return "same";
 }
 const VALUE = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|(?<![\w.])(-?\d+(?:\.\d+)?)(?![\w.])/g;
 /** Whether the task itself asks for what an edited base test now expects: it names the test, the edit only replaces the wrong value the issue reports, or
@@ -971,12 +993,13 @@ async function baseTestsOnChange(ctx: RunContext, signal: AbortSignal, o: { chan
       else rmSync(join(dir, f), { force: true });
     }
   };
-  const now = await runOnTree(ctx, signal, { rev, tests: run, deps: "checkout", prepare });
+  const served = servedLikeCheck(ctx.repoDir, ctx.runDir); // a file that needed a database or a cache runs with it on both sides
+  const now = await runOnTree(ctx, signal, { rev, tests: run, deps: "checkout", prepare, served });
   const red = (now ?? []).filter((r) => r.result === "fail");
   const silent = run.filter((t) => o.changed.includes(t.path) && (now ?? []).find((r) => r.path === t.path && r.result !== "not_run") === undefined);
   const notes = silent.length > 0 ? [`${INTENDED_CHANGE}: the base commit's copy of ${silent.map((t) => t.path).slice(0, 5).join(", ")} did not run on the change`] : [];
   if (red.length === 0) return notes;
-  const before = new Map((await runOnTree(ctx, signal, { rev: ctx.baseSha, tests: run.filter((t) => red.some((r) => r.path === t.path)), deps: "guarded" }) ?? []).map((r) => [r.path, r] as const));
+  const before = new Map((await runOnTree(ctx, signal, { rev: ctx.baseSha, tests: run.filter((t) => red.some((r) => r.path === t.path)), deps: "guarded", served }) ?? []).map((r) => [r.path, r] as const));
   for (const r of red) {
     const b = before.get(r.path);
     const fresh = b?.result === "fail" ? r.ids.filter((i) => !b.ids.includes(i)) : r.ids;
@@ -1188,10 +1211,17 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     // A TEST FILE'S OWN RESULT (proof_rerun.ts testFileResult): a file that ran no test because nobody gave it its database or cache. The proof's result for
     // it on this tree counts here; with none, Loki starts what the file asks for and runs it once, for the files the change itself touches.
     const unrun = checks.filter((c) => ranNoTest(c) && !wallNames0.has(c.name) && !isHold(c)), tree = unrun.length ? resultTree(ctx.repoDir) : null;
+    const onServices = new Set<VerifyCheck>(); // measured beside the base copy with its services: the plain base rerun below has nothing to add
     for (const c of unrun) {
       const t = tests.find((x) => testCheckName(x) === c.name); if (!t || !changed.includes(t.path) || signal.aborted) continue;
       const tc = commandFor(t, ctx.repoDir, api), r = await testFileResult(ctx.repoDir, ctx.runDir, tree, { path: t.path, cmd: tc.cmd, args: tc.args, cwd: tc.cwd }, signal);
-      settleCheck(ctx, "verify", c, r); if (c.result === "fail") excerpts.set(c, r.why);
+      settleCheck(ctx, "verify", c, r);
+      if (r.ran?.result === "fail") {
+        const said = await baseOnServices(ctx, signal, c, t, r.why, servedLikeCheck(ctx.repoDir, ctx.runDir));
+        if (said) onServices.add(c);
+        if (said === "same") { if (envAsIntake(t.path)) touchedRed.add(c.name); else { c.result = "not_run"; delete c.first_error; delete c.ids; } }
+      }
+      if (c.result === "fail") excerpts.set(c, c.reason ?? r.why);
     }
     vs?.lap("test files that asked for a service");
     const complete = !decisive; // L025: the full suite and the secret scan run in every verify that has no decisive failure; only a whole run (verify_scope "complete") counts for the label
@@ -1206,7 +1236,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     // FireLater#21: a relevant test that is not the task's own (collateral: it only imports or mocks a named file) gets the base comparison any untouched test gets (known red, same error).
     const collateral = new Set((ownByPathOn() ? relevant.filter((t) => !own.includes(t)) : collateralTests(relevant, named)).map(testCheckName)), ownRel = new Set([...relevant.map(testCheckName)].filter((n) => !collateral.has(n)));
     const read = diffSymbols(ctx, changed), symbols = read ?? []; // unread: no failure is compared with base below, so none is excused. fl24: a failure naming one of these is never excused on differing text. Read whether or not a check failed yet: the full suite below may be the first that does
-    const preRed = await subtractBase(ctx, api, read === null ? [] : checks, tests, changed, new Set(wallTests.map(testCheckName)), new Set(relevant.map(testCheckName)), signal, cfgChanged.length === 0, zeroGate((ctx.outputs().intake as { zero_baseline?: unknown } | undefined)?.zero_baseline), depNames, ownRel, symbols);
+    const preRed = await subtractBase(ctx, api, read === null ? [] : checks.filter((c) => !onServices.has(c)), tests, changed, new Set(wallTests.map(testCheckName)), new Set(relevant.map(testCheckName)), signal, cfgChanged.length === 0, zeroGate((ctx.outputs().intake as { zero_baseline?: unknown } | undefined)?.zero_baseline), depNames, ownRel, symbols);
     vs?.lap("base comparison of failing tests");
     // QUICK-PRE-RED-REUSE: what this verify's base rerun measured (untouched, red on base by every failing id, the same errors, not by noise alone), for a later verify of this run; a reused check carries its earlier count
     const preMeasured: Record<string, number> = {};
@@ -1333,7 +1363,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       for (const c of full) { const k: VerifyCheck = { name: c.name, cmd: c.cmd, result: c.result as VerifyCheck["result"], duration_s: c.duration_s, ...(c.reason ? { reason: c.reason, ...(c.reason.startsWith(DEPS_NOT_INSTALLED) ? { owner: "harness" as const } : {}) } : {}), ...(c.count ? { count: c.count } : {}), ...(c.result === "fail" ? { ...(c.ids ? { ids: c.ids } : {}), ...(c.first_error ? { first_error: c.first_error } : {}) } : {}),
         ...(c.load_external?.length && c.load_note ? { load_external: c.load_external, load_note: c.load_note } : {}), // UNRUNNABLE-EXTERNAL
         ...(c.reused ? { reused: true, ...(c.reused_key ? { reused_key: c.reused_key } : {}) } : {}), // FULL-SUITE-REUSE: on the check, never in not_proven
-      }; suites.add(k); checks.push(k); ctx.emit("test.result", "verify", { ...k }); if (c.excerpt) excerpts.set(k, c.excerpt); } // P12-01: full-suite checks leave the same test.result evidence per-file checks do
+      }; suites.add(k); checks.push(k); const tail = (c as { out_tail?: unknown }).out_tail; ctx.emit("test.result", "verify", { ...k, ...(typeof tail === "string" && tail ? { out_tail: maskOutbound(tail) } : {}) }); if (c.excerpt) excerpts.set(k, c.excerpt); } // P12-01: full-suite checks leave the same test.result evidence per-file checks do
       for (const c of full) if (c.errors) fullErr.set(c.name, c.errors);
       fullSeen.push(...full); // EXOGENOUS-RED reads them after every excuse is settled
       for (const c of full) { const spec = c.result === "fail" ? suiteSpecs.find((sp) => sp.name === c.name && sp.cmd === c.cmd) : undefined; if (spec) await ensureBase(spec); } // RW-01: only a suite red on head is measured on base
