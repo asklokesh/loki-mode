@@ -11,6 +11,7 @@ import { PROOF_HELPER, PROOF_HELPER_SH } from "../engine10/proof_rerun.ts";
 import { databaseHostsOf } from "../features/app_safety.ts";
 import type { CheckResult } from "../runner/box/conformance.ts";
 import { plainTestEnv } from "../util/check_result.ts";
+import { NO_PG, PG_NAMES } from "./database.ts";
 import { POINT_SCRIPT, readPoint, type Point } from "./point.ts";
 
 export interface PreviewHost { name: string; front(appAddress: string, port: number): Promise<{ address: string; stop(): Promise<void> }> }
@@ -177,7 +178,7 @@ export async function cleanStart(repo: string, commit: string, signal?: AbortSig
   // With Docker not running the app is started on this computer itself, so it needs services of its own like any other.
   const composed = boxFiles && spawnSync("docker", ["info"], { env: plainTestEnv(), stdio: "ignore" }).status === 0;
   const hasCompose = composed && COMPOSE.some((f) => spawnSync("git", ["-C", repo, "cat-file", "-e", `${commit}:./${f}`], { stdio: "ignore" }).status === 0);
-  const wantsPg = names("DATABASE_URL|POSTGRES|(^|[^A-Z0-9_])PG(HOST|PORT|USER|DATABASE|PASSWORD)");
+  const wantsPg = names(PG_NAMES);
   const given: Record<string, string> = {};
   // Secret-shaped names of the shell that asked for the preview reach the app empty. The code host's names keep the stand-ins plainTestEnv sets.
   for (const k of Object.keys(plainTestEnv())) if (/TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL/i.test(k) && !/^(GH|GITHUB|GIT)_/.test(k)) given[k] = "";
@@ -187,7 +188,7 @@ export async function cleanStart(repo: string, commit: string, signal?: AbortSig
     let ownPg = false;
     if (!composed && wantsPg) {
       const pg = service(folder, "loki_pg_start", ["LOKI_PG_DATA", "LOKI_PG_CTL", "PGHOST", "PGPORT", "PGUSER", "PGDATABASE", "DATABASE_URL"]);
-      if (!pg) return no("This app asks for a PostgreSQL database and none is installed on this computer, so no preview was started. Install PostgreSQL, or run the preview on a computer that has it.");
+      if (!pg) return no(NO_PG);
       Object.assign(started, pg);
       const { LOKI_PG_DATA: _data, LOKI_PG_CTL: _ctl, ...mine } = pg;
       Object.assign(given, mine, Object.fromEntries(OWN_PG.map((n) => [n, pg["DATABASE_URL"]!])));
