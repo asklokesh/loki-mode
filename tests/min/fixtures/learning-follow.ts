@@ -198,6 +198,10 @@ await leg("F9 the delivery pass steps only a repository whose delivery is on, an
   eq(await deliveryPass(h9.db, { run }), { repos: 1, steps: 0 }, "off but armed, under a stop");
   writeRecord(shipRecordDir(a), left);
   eq(await deliveryPass(h9.db, { run }), { repos: 0, steps: 0 }, "off and not armed");
+  // off with a deploy that was cut off: it is stepped, which only reads how that ended. plant: reposToStep without owesAnEnd
+  writeRecord(shipRecordDir(a), { ...left, intent: { key: "deploy_production:web:abc", act: "deploy_production", at: new Date().toISOString() } });
+  eq(await deliveryPass(h9.db, { run }), { repos: 1, steps: 0 }, "off with an act cut off");
+  writeRecord(shipRecordDir(a), left);
   // a merge a person armed is no delivery of Loki's: no pass steps it, and Stop everything reaches it. plant: stop only the repositories that deliver
   const { deliverLine } = await import(src("ship/merge_policy.ts"));
   const { reposToStop } = await import(cp("server/follow.ts"));

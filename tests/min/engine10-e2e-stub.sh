@@ -6493,11 +6493,39 @@ console.log("CUT", n, JSON.stringify(seen));
 // a run stopped inside a fix round goes on: the blind test it had taken out of the tree is back before verify looks
 const blindTest = join(R, "loki_wall_x.test.ts"), D3 = join(D, "m3"); let back = ""; mkdirSync(D3, { recursive: true }); stages.verify = st("verify", async () => { try { back = readFileSync(blindTest, "utf8"); } catch { back = "missing"; } return { status: "completed", data: { checks: [], failures_grouped: [], not_proven: [] } }; });
 await m.runMachine({ ...ctx, repoDir: R, runDir: D3, deep: false, capS: 2000, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now() } } as never, { load: async (x: string) => (stages[x] ?? null) as never, flow: ["verify"] as never, startedAtMs: Date.now(), restored: { implement: { exit: "done" }, wall: { files: [{ path: "loki_wall_x.test.ts" }], readOnlyFiles: [{ path: blindTest, content: "blind" }] } } as never });
-console.log("BACK", back); process.exit(0);
+console.log("BACK", back);
+// the fix loop, no cap: every round fails the same way; grow adds one more passing check a round, flat adds none. The stand-in gives up after 12 rounds.
+const { noProgressRounds } = await import(`${S}/engine10/types.ts`);
+for (const mode of ["grow", "flat"]) {
+  const L = join(D, `loop-${mode}`), LR = join(L, "repo"), LD = join(L, "run"); mkdirSync(LR, { recursive: true }); mkdirSync(LD, { recursive: true });
+  git(LR, "init", "-q", "-b", "main"); git(LR, "config", "user.name", "e2e"); git(LR, "config", "user.email", "e2e@example.invalid"); writeFileSync(join(LR, "a.ts"), "export const a = 1;\n"); git(LR, "add", "a.ts"); git(LR, "commit", "-q", "-m", "base");
+  let verifies = 0, fixes = 0;
+  const loop: Record<string, unknown> = {
+    implement: stages.implement, commit: st("commit", async () => ({ status: "completed", data: { committed: true } })), seal: st("seal", async () => ({ status: "completed", data: {} })),
+    verify: st("verify", async () => { verifies++; const up = fixes >= 12, more = Array.from({ length: mode === "grow" ? verifies : 1 }, (_, i) => ({ name: `tests:new${i}.test.ts`, result: "pass", n: 1 }));
+      return { status: "completed", data: { checks: [{ name: "tests:pay.test.ts", result: up ? "pass" : "fail", n: 1, ids: ["pay.test.ts::total"] }, ...more], failures_grouped: up ? [] : [{ signature: "tests:pay.test.ts [total]", checks: ["tests:pay.test.ts"] }], blocking_checks: up ? [] : ["tests:pay.test.ts"], not_proven: [] } }; }),
+    fix: st("fix", async () => { fixes++; writeFileSync(join(LR, "a.ts"), `export const a = ${fixes + 1};\n`); return { status: "completed", data: { round: fixes, exit: "done", diagnosis: `try ${fixes}`, changed: true, files_changed: ["a.ts"] } }; }),
+  };
+  const end = await m.runMachine({ ...ctx, repoDir: LR, runDir: LD, runId: `e10-loop-${mode}`, branch: "loki/loop", baseSha: git(LR, "rev-parse", "HEAD"), outputs: () => ({}), deep: false, capS: Infinity, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now() } } as never, { load: async (x: string) => (loop[x] ?? null) as never, flow: ["implement", "verify", "commit", "seal"] as never, startedAtMs: Date.now() });
+  console.log("LOOP", mode, end.stopped, fixes > 0 && fixes <= noProgressRounds() + 2);
+}
+// a person cancels while the run waits for provider credit
+const { writeRunControl } = await import(`${S}/util/run_control.ts`), QD = join(D, "quotacancel"), told: string[] = []; mkdirSync(QD, { recursive: true });
+let paid = 0;
+const spent = { run: async () => { paid++; writeRunControl(QD, "cancel"); return { exit: 1, markers: {}, durationS: 0, stderrTail: "Your credit balance is too low" }; } };
+const waits = { ...st("implement", async () => null), run: async (c: { sessions: { run: (x: unknown) => Promise<unknown> } }) => { await c.sessions.run({ stage: "implement", iterationId: "i1", brief: "b", limitS: 60, repoDir: R }); return { status: "failed", data: {}, reason: "session" }; } };
+const gone = await m.runMachine({ ...ctx, repoDir: R, runDir: QD, deep: false, capS: Infinity, emit: (t: string) => { told.push(t); }, outputs: () => ({}), sessions: spent, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now(), sleep: async () => {} } } as never, { load: async (x: string) => (x === "implement" ? waits : null) as never, flow: ["implement"] as never, startedAtMs: Date.now() });
+console.log("QUOTACANCEL", gone.stopped, paid, told.filter((t) => t === "cancel_effective").length);
+process.exit(0);
 TS
 HU="$(cd "$ROOT/loki-ts" && HU_SRC="$ROOT/loki-ts/src" HU_DIR="$T/hookunit" bun "$T/hookunit.ts" 2>&1)"
 has "commit hook H6: a file name is progress, a time, a line number or a random word is not" "$HU" "KEY true false true"
 has "commit hook H8: a part whose worktree is removed leaves its refused work under a ref, on no branch, and one command brings it back" "$HU" "PART failed no ticket main | export const a = 2;"
+# plant: drop "&& !same" in machine.ts fixRoundMoved (grow runs until the stand-in gives up)
+has "C9 a fix loop that repeats one failure ends as stalled, also when every round adds a passing check" "$HU" "LOOP grow stalled true"
+has "C9 the same with no added check" "$HU" "LOOP flat stalled true"
+# plant: drop the CANCELLED_STOP lines in machine.ts (the end reads fatal:quota_exhausted, which a runner takes for spent credit)
+has "C8 a cancel while waiting for provider credit ends the run as cancelled, after one session" "$HU" "QUOTACANCEL cancelled by request 1 1"
 has "blind tests: a run stopped inside a fix round has them back in the tree before its next check" "$HU" "BACK blind"
 # CUT 3 since 13.21.0: the cut verify after the rewrite, then the one full pass on the final commit, which is cut too
 has "commit hook H9: when the verify after the hook's rewrite does not end, the label says so" "$HU" 'CUT 3 ["the files changed around the commit (the repository'"'"'s commit hook) and Loki did not finish checking them again"]'

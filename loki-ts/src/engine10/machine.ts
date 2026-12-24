@@ -99,9 +99,11 @@ export function carriedToFullPass(last: Obj | undefined, now: Obj): Obj {
 /** G5: the fix loop's full-suite-only stop. From round 2 on, when only full suites are red, the loop stops only if the full suite's NEW failing ids did not shrink
  *  since the round before (suiteNow >= suitePrev); a suite whose new ids are still falling gets its next round. Round 1 is never stopped here (suiteSkip owns it). */
 /** G5 fix-loop progress: fewer NEW failing ids than the best so far, or more checks that ran than ever before (a round that makes a not_run check run, showing
- *  its real failing ids, unblocked it: summary-parse review D3). Both are bounded, so the loop always ends. */
+ *  its real failing ids, unblocked it: summary-parse review D3). The count of failing ids is bounded; the count of checks that ran is not (a round can add a test
+ *  file every time), so it counts as progress only when the failure changed (`same` false). */
 export const checksRan = (d: Obj | undefined): number => (Array.isArray(d?.checks) ? (d!.checks as Obj[]) : []).filter((c) => c?.result !== "not_run").length;
-export const fixRoundMoved = (newNow: number, ranNow: number, fewestNew: number, mostRan: number): boolean => newNow < fewestNew || ranNow > mostRan;
+export const fixRoundMoved = (newNow: number, ranNow: number, fewestNew: number, mostRan: number, same = false): boolean => newNow < fewestNew || (ranNow > mostRan && !same);
+const CANCELLED_STOP = "cancelled by request";
 export const suiteOnlyStop = (round: number, onlySuiteRed: boolean, suiteNow: number, suitePrev: number): boolean => round > 1 && onlySuiteRed && suiteNow >= suitePrev;
 export const onlyFullSuiteRed = (d: Obj | undefined): boolean => Array.isArray(d?.failures_grouped) && d.failures_grouped.length > 0 && (d.failures_grouped as { signature?: unknown; sample?: unknown }[]).every((g) => String(g.signature ?? "").startsWith("full suite") || environmentShaped([{ signature: String(g.signature ?? ""), sample: String(g.sample ?? "") }]));
 /** LOKI_E10_SUITE_FIX_SKIP (default on; =0/off/false opts out): no fix round at all when every blocking group is a full-suite or startup failure (onlyFullSuiteRed),
@@ -239,8 +241,12 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const left = implementStartMs === null ? Infinity : Math.max(1, implementBudgetS - (ctx.clock.now() - implementStartMs) / 1000), imp = o.stage === "implement" ? { ...o, limitS: Math.min(Math.max(o.limitS, implementBudgetS), left) } : o;
     const call = (x: SessionCall): SessionRun => ctx.sessions.run(x.stage === "implement" && typeof x.brief === "string" && x.limitS > 0 && Number.isFinite(x.limitS) && !issueRunBrief(ctx.provider, outputs.intake?.source) && timeNoteOn() ? { ...x, brief: withTimeNote(x.brief, x.limitS) } : x);
     const waitKind = (x: Awaited<SessionRun>): string | null => { const k = sessionKind(x); return k !== "usage_limit" && k !== "auth" && k !== "quota_exhausted" && awayOf(x) ? "provider_away" : k; }; // NET-WAIT: only the wait reads this; every other reader keeps sessionKind
-    const r = await rerunOnQuota(() => call(imp), waitKind, ctx.clock, imp.signal, Number.isFinite(capAtMs) ? capAtMs : ctx.clock.now() + hangSilenceS() * 1000, () => ctx.overCap?.() === true, userCapped() ? undefined : usageWait(imp, call)); // FC-21 (c): the time note goes after the byte-stable prefix and body; FC-21b A2: a resumed session gets only the budget left, and the note sits BEFORE the closing FINISH_LINE
+    const r = await rerunOnQuota(() => call(imp), waitKind, ctx.clock, imp.signal, Number.isFinite(capAtMs) ? capAtMs : ctx.clock.now() + hangSilenceS() * 1000, () => ctx.overCap?.() === true || readRunControl(ctx.runDir) === "cancel", userCapped() ? undefined : usageWait(imp, call)); // FC-21 (c): the time note goes after the byte-stable prefix and body; FC-21b A2: a resumed session gets only the budget left, and the note sits BEFORE the closing FINISH_LINE
     const k = r.exit === 0 ? null : sessionKind(r as { exit: number; stderrTail?: string }); // P12-09: quota waits and reruns inside rerunOnQuota; it is fatal only if no cap ended the wait
+    if (k === "quota_exhausted" && fatal === null && readRunControl(ctx.runDir) === "cancel") { // a person ended the wait: the run ends as their cancel, never as spent credit
+      fatal = CANCELLED_STOP;
+      void runControlBoundary(ctx.runDir, (t, d) => ctx.emit(t as EventType, null, d ?? {}));
+    }
     if (k === "auth" || (k === "quota_exhausted" && !capReached())) fatal ??= `fatal:${k}`; if (ctx.overCap?.() || (k === "quota_exhausted" && capReached())) capCtl.abort(); // D60-5: dollar cap reached, stop the running stage too
     const lim = k === "usage_limit" ? usageLimitOf(r as { exit: number | null; killed?: boolean; stderrTail?: string }) : null;
     if (lim && !limited) { limited = { stage: o.stage, ...lim }; limitCtl.abort(); } // USAGE-LIMIT: not a failure of the stage; the run stops here
@@ -721,7 +727,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (wallJob && (jumped || capReached())) abortWall();
       const isTail = todo.every((n) => TAIL.includes(n));
       if (jumped && !isTail) continue;
-      if (!isTail && !jumped && await runControlBoundary(ctx.runDir, (t, d) => ctx.emit(t as EventType, null, d ?? {}))) { jumped = true; stopped = "cancelled by request"; continue; } // P12-10: pause/cancel read at stage boundaries only
+      if (!isTail && !jumped && await runControlBoundary(ctx.runDir, (t, d) => ctx.emit(t as EventType, null, d ?? {}))) { jumped = true; stopped = CANCELLED_STOP; continue; } // P12-10: pause/cancel read at stage boundaries only
       await hostsNow(); // before each stage, tail stages too: what a person allows or takes back holds from here
       if (!isTail && capReached()) markCap(todo[0] as StageName);
       if (capHit && !isTail) { jumped = true; continue; }
@@ -845,12 +851,13 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
           }
           const v = await runStage("verify", true);
           sigs.push(sigOf(outputs.verify, v));
-          const now = newFailingIds(outputs.verify).size, ran = checksRan(outputs.verify), better = fixRoundMoved(now, ran, fewestNew, mostRan);
+          const same = hasFailures(outputs.verify) && sigs.length >= 2 && stallSame(sigs[sigs.length - 2]!, sigs[sigs.length - 1]!);
+          const now = newFailingIds(outputs.verify).size, ran = checksRan(outputs.verify), better = fixRoundMoved(now, ran, fewestNew, mostRan, same);
           suitePrev = suiteNow; suiteNow = newFailingIds(outputs.verify, true).size;
           if (better) { fewestNew = Math.min(now, fewestNew); mostRan = Math.max(ran, mostRan); stillRounds = 0; } else stillRounds++;
           if (mustJump("verify", v)) break;
           if (wallOnlyAfterFix(outputs, ctx.repoDir) && wallSignature(outputs, ctx.repoDir) === wallBefore) break; // only Loki's own Wall still fails, the same tests the same way, while the repo's own tests pass: the round made no progress on it, so delivery below decides; a round that moved the Wall gets the rounds left
-          const same = hasFailures(outputs.verify) && sigs.length >= 2 && stallSame(sigs[sigs.length - 2]!, sigs[sigs.length - 1]!), left = unbounded && stillRounds < noProgressRounds();
+          const left = unbounded && stillRounds < noProgressRounds();
           if (suiteOnlyStop(rounds + 1, onlyFullSuiteRed(outputs.verify), suiteNow, suitePrev)) settle("only the full test suite is still red, and this round did not lower its new failures", { stalled: false });
           else if (same) settle("the same checks fail the same way as before this round", { stalled: true, grace: left || (rounds === 1 && consultAvailable(ctx.runDir)) }); // LOKI_E10_OPUS_CONSULT: a red verify after the first fix round gets the one consult in round 2 before any stall stop
           else if (!better && unbounded && !left) settle(`${stillRounds} rounds in a row did not lower the number of failing checks`, { stalled: false });

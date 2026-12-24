@@ -216,6 +216,64 @@ await leg("Q7 expiry: an expired lease returns the item to queued with one more 
   eq([r.state, r.attempts, r.losses, r.held_cause], ["queued", 0, 3, "lost_three_times"], "held, not failed"); ok(r.last_error.includes("expired") && r.held_reason.startsWith("Lost three times with no new checkpoint"), `${r.last_error} / ${r.held_reason}`);
   eq(actions(db).filter((a) => a.kind === "queue.expire").map((a) => a.result), ["requeued", "requeued", "held"], "expire rows");
 });
+// steady repair 3 (C3, C4). lost(): one lease that reports the given checkpoints and is then left to expire
+const lost = (db: unknown, s: number, ...beats: Record<string, unknown>[]) => {
+  const l = Q.lease(db, { owner: "w", lease_seconds: 10 }, { now: at(s), limits: LIM });
+  for (const b of beats) eq(Q.heartbeat(db, l.body.item.id, { lease_token: l.body.lease_token, lease_seconds: 10, ...b }, { now: at(s + 1) }).status, 200, "beat");
+  return l;
+};
+const endOf = (db: { query: (s: string) => { get: () => unknown } }) => db.query("select state, losses, held_cause, not_now_since from queue_items").get() as { state: string; losses: number; held_cause: string | null; not_now_since: string | null };
+const A = "a".repeat(40), B = "b".repeat(40);
+await leg("G1 C3 an id seen before is not progress: A and B, then A, then B, each lease lost, is held at the third loss", () => {
+  const db = store(); add(db, "acme/api#1");
+  lost(db, 0, { checkpoint: A }, { checkpoint: B });
+  lost(db, 20, { checkpoint: A });
+  lost(db, 40, { checkpoint: B });
+  eq(Q.lease(db, { owner: "w" }, { now: at(60), limits: LIM }).body.item, null, "nobody is given it");
+  eq([endOf(db).state, endOf(db).losses, endOf(db).held_cause], ["queued", 3, "lost_three_times"], "held");
+  eq(actions(db).filter((a) => a.kind === "queue.checkpoint").length, 2, "one row for each new id");
+});
+await leg("G2 C3 a new id with the same count is not progress", () => {
+  const db = store(); add(db, "acme/api#1");
+  ["1", "2", "3"].forEach((c, i) => lost(db, i * 20, { checkpoint: c.repeat(40), checkpoint_n: 1 }));
+  Q.lease(db, { owner: "w" }, { now: at(60), limits: LIM });
+  eq([endOf(db).losses, endOf(db).held_cause], [3, "lost_three_times"], "held");
+});
+await leg("G3 C3 a higher count is progress: losses and the not-now stretch start again; a count that is no whole number is 400", () => {
+  const db = store(); add(db, "acme/api#1");
+  const first = Q.lease(db, { owner: "w" }, { now: at(0), limits: LIM });
+  Q.release(db, first.body.item.id, { lease_token: first.body.lease_token, provider_wait: true }, { now: at(1), limits: LIM });
+  lost(db, 2);
+  const l = lost(db, 20);
+  eq([endOf(db).losses, endOf(db).not_now_since], [1, at(1).toISOString()], "one loss");
+  for (const checkpoint_n of [-1, 1.5, "2"]) eq(Q.heartbeat(db, l.body.item.id, { lease_token: l.body.lease_token, checkpoint_n }, { now: at(21) }).status, 400, `checkpoint_n ${checkpoint_n}`);
+  Q.heartbeat(db, l.body.item.id, { lease_token: l.body.lease_token, lease_seconds: 10, checkpoint: A, checkpoint_n: 1 }, { now: at(21) });
+  eq([endOf(db).losses, endOf(db).not_now_since], [0, null], "count 1");
+  lost(db, 40, { checkpoint: B, checkpoint_n: 2 });
+  eq(endOf(db).losses, 0, "count 2");
+});
+await leg("G4 C4 Loki's own wait starts the not-now stretch again: a reset 26 hours ahead and one more not-now after it is not held", () => {
+  const db = store(); add(db, "acme/api#1");
+  const notNow = (s: number, nb?: number) => {
+    const l = Q.lease(db, { owner: "w" }, { now: at(s - 1), limits: LIM });
+    return Q.release(db, l.body.item.id, { lease_token: l.body.lease_token, provider_wait: true, ...(nb === undefined ? {} : { not_before: at(nb).toISOString() }) }, { now: at(s), limits: LIM });
+  };
+  notNow(2, 26 * 3600);
+  const r = notNow(26 * 3600 + 120);
+  eq([r.body.held, endOf(db).held_cause, endOf(db).not_now_since], [undefined, null, at(26 * 3600 + 120).toISOString()], "not held, a new stretch");
+});
+// plant: start the stretch again after any passed not_before
+await leg("G4b C4 the short pause between two tries does not start the stretch again: a provider that stays away for 24 hours holds the item", () => {
+  const db = store(); add(db, "acme/api#1");
+  for (let s = 10; s <= 25 * 3600 && endOf(db).held_cause === null; s += 1860) {
+    const l = Q.lease(db, { owner: "w" }, { now: at(s - 1), limits: LIM });
+    Q.release(db, l.body.item.id, { lease_token: l.body.lease_token, ending: "not_now", not_before: at(s + 1800).toISOString() }, { now: at(s), limits: LIM });
+  }
+  eq(endOf(db).held_cause, "not_now_24h", "held");
+});
+await leg("G5 C3 the comparison with the last checkpoint is gone", () => {
+  ok(!readFileSync(join(CP, "server/routes/queue.ts"), "utf8").includes("b.checkpoint !== r.last_checkpoint"), "one rule for progress");
+});
 await leg("R7 review 2 item 4: an hour after a 10 s lease ran out (no sweep in between), the holder renews it while nobody else took it (13.4.0), release is 409 and the item is queued with one loss; complete by that last holder is still taken; once another took it, the heartbeat is 409", () => {
   for (const how of ["heartbeat", "release", "complete"] as const) {
     const db = store(); add(db, "acme/api#1");
