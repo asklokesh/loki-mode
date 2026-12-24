@@ -2235,6 +2235,8 @@ await leg("restore: a copy comes back stopped, with nothing left beside it", asy
 // 13.33.0: ready means one thing, the chat thread hears the end of queued work, several merges on one press, the reading order on the card
 await leg("ready needs every counted line proven, and at least one", async () => {
   const { stateOf } = await import(join(CP, "server/work_index.ts"));
+  const waits = (item: string) => stateOf({ bucket: "running", doing: "WAITING", queue: { ending: "not_now", item } } as never, undefined, { label: "", proven: 0, total: 0 } as never, false).state;
+  eq([waits(""), waits("q1")], ["running", "queued"], "a run that waits for its provider is running, one whose item is back in the queue is queued");
   const of = (proven: number, total: number) => stateOf({ bucket: "needs", waiting: { on: "review" } } as never, undefined, { label: "verified", proven, total }, false).state;
   eq([of(0, 0), of(2, 2), of(1, 2)], ["waiting", "ready", "waiting"], "0 of 0, 2 of 2, 1 of 2");
 });

@@ -939,7 +939,7 @@ export function Seen({ work, newer = false, onChange }: { work: WorkItem; /** th
     setBusy(true); setBad(null);
     try { await f(); pulse(); onChange(false); } catch (e) { if (e instanceof HttpError && e.code === "newer_attempt") onChange(true); else setBad((e as Error).message); } finally { setBusy(false); }
   };
-  const later = work.queue?.ending === "not_now" ? work.queue.why : null;
+  const later = work.queue?.ending === "not_now" && work.queue.item !== "" ? work.queue.why : null;
   if (!newer && !work.ack && !later && work.bucket !== "needs") return null;
   return (
     <div className="lk-sect" data-testid="seen">

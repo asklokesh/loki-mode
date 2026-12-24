@@ -75,11 +75,12 @@ export function proofOf(verdict: string, ended: boolean, evs: readonly { type: s
 }
 
 /** The six words and, for a closed piece, why. One decision over what derive read: the bucket says who it waits on, the pull request says whether it was merged. */
-export function stateOf(it: Pick<Item, "bucket" | "waiting" | "ack" | "doing" | "latest" | "trust">, prState: string | undefined, proof: { label: ProofLabel; proven: number; total: number }, stopped: boolean): { state: WorkState; because: ClosedBecause | null } {
+export function stateOf(it: Pick<Item, "bucket" | "waiting" | "ack" | "doing" | "latest" | "trust"> & { queue?: Item["queue"] }, prState: string | undefined, proof: { label: ProofLabel; proven: number; total: number }, stopped: boolean): { state: WorkState; because: ClosedBecause | null } {
   switch (it.bucket) {
     case "delivered": return prState === "merged" ? { state: "merged", because: null } : { state: "closed", because: "done" };
     case "history": return { state: "closed", because: it.ack ? "seen" : prState === "closed" ? "pr_closed" : stopped ? "stopped" : "given_up" };
-    case "running": return { state: it.doing === "WAITING" ? "queued" : "running", because: null };
+    // a run that waits for its provider has no queue item (""): its process is alive, so it is running and its own sentence says what it waits for
+    case "running": return { state: it.doing === "WAITING" && it.queue?.item !== "" ? "queued" : "running", because: null };
     case "needs": return { state: it.waiting?.on === "review" && proof.label === "verified" && proof.total > 0 && proof.proven >= proof.total ? "ready" : "waiting", because: null };
   }
 }
