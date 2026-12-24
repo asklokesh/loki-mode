@@ -6,7 +6,7 @@
 //   issues/<n>.json | issues/<n>.lease | mirror.lock | batches/<id>.json | card/ and improve/ (one-time copies of the legacy stores) | import.done
 // Rules: every directory 0700 and every file 0600; every write is a temp file in the same directory then rename (runs.jsonl is the one exception:
 // one O_APPEND write per line); a corrupt or unreadable file reads as absent and never throws; nothing here deletes a directory; the only network
-// call is one optional `gh api` lookup when a record is first created (bounded, LOKI_RECORD_LOOKUP=0 turns it off), never on later calls.
+// call the record itself makes is one optional `gh api` lookup when a record is first created (bounded, LOKI_RECORD_LOOKUP=0 turns it off), never on later calls.
 // HOME comes from the env (process.env unless passed) so a test with a throwaway HOME never touches the real ~/.loki.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -273,13 +273,18 @@ function addAlias(dir: string, alias: string): void {
   writeAtomic(join(dir, "record.json"), recordText(r));
 }
 
+/** gh with a fixed argv and no shell, for modules that would otherwise start it themselves. No time limit unless one is given; stderr is the caller's to show. */
+export const ghSync = (args: readonly string[], o: { cwd?: string; env: NodeJS.ProcessEnv; timeout?: number }): { status: number | null; stdout: string; stderr: string } => {
+  const r = spawnSync("gh", [...args], { ...(o.cwd ? { cwd: o.cwd } : {}), env: o.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, ...(o.timeout ? { timeout: o.timeout, killSignal: "SIGKILL" as const } : {}) });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+};
 /** One optional `gh api repos/<o>/<n>` call, only when a github.com record is first created: node_id and the fork parent. Bounded; any failure is null. */
 function ghLookup(id: RepoId, env: NodeJS.ProcessEnv): { node_id: string | null; parent: string | null } {
   const none = { node_id: null, parent: null };
   if (id.local || id.host !== "github.com" || id.segments.length !== 2 || /^(0|off|false|no)$/i.test((env["LOKI_RECORD_LOOKUP"] ?? "").trim())) return none;
   try {
-    const r = spawnSync("gh", ["api", `repos/${id.segments.join("/")}`, "--jq", "[.node_id // \"\", .parent.full_name // \"\"] | @tsv"], { env, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
-    if (r.status !== 0 || typeof r.stdout !== "string") return none;
+    const r = ghSync(["api", `repos/${id.segments.join("/")}`, "--jq", "[.node_id // \"\", .parent.full_name // \"\"] | @tsv"], { env, timeout: 3000 });
+    if (r.status !== 0) return none;
     const [node, parent] = r.stdout.trim().split("\t");
     const pk = parent ? parseRemote(`https://github.com/${parent}`) : null;
     return { node_id: node && /^[A-Za-z0-9_=-]{1,100}$/.test(node) ? node : null, parent: pk ? pk.key : null };

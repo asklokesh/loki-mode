@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { pageRe } from "./code_host.ts";
+import { ghSync } from "./repo_record.ts";
 import { cardOf, cardSvg, cardText, type CardCheck, type CardFacts } from "./receipt_card.ts";
 import { cardPdf } from "./receipt_card_pdf.ts";
 import { maskOutbound } from "./redact.ts";
@@ -402,9 +403,9 @@ export async function publishProof(o: { repoDir: string; prUrl: string; headSha:
     const env = o.env ?? process.env;
     let stderr = "";
     const gh = o.gh ?? ((args: readonly string[]) => {
-      const r = spawnSync("gh", args as string[], { cwd: o.repoDir, env, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" });
-      stderr = r.stderr ?? "";
-      return { status: r.status, stdout: r.stdout ?? "" };
+      const r = ghSync(args, { cwd: o.repoDir, env, timeout: 60_000 });
+      stderr = r.stderr;
+      return r;
     });
     const m = pageRe("pull", true, env).exec(o.prUrl);
     if (!m) return no("Loki proof not published: this pull request is not on a host gh can write to.");

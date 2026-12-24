@@ -2,7 +2,7 @@
 // relative "extends"), by key and never by file name. null when the package declares nothing.
 import { isOff } from "../council/role_agents.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
-import { repoId, repoRecord, writeAtomic } from "../util/repo_record.ts";
+import { ghSync, repoId, repoRecord, writeAtomic } from "../util/repo_record.ts";
 import { isTestFile } from "../util/test_file_text.ts";
 import { symbolSpans } from "../util/context_pack.ts";
 import { loadProjectApi, siteFor } from "./resolve.ts";
@@ -866,7 +866,7 @@ interface GqlPr { title?: string; author?: { login?: string } | null; reviews?: 
 function closedForProfile(repoDir: string, env: NodeJS.ProcessEnv): ClosedPr[] | null {
   const id = repoId(repoDir);
   if (id.local || id.segments.length !== 2) return null;
-  const r = spawnSync("gh", ["api", "graphql", ...(id.host === "github.com" ? [] : ["--hostname", id.host]), "-f", `query=${CLOSED_QUERY}`, "-f", `o=${id.segments[0]}`, "-f", `n=${id.segments[1]}`], { cwd: repoDir, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const r = ghSync(["api", "graphql", ...(id.host === "github.com" ? [] : ["--hostname", id.host]), "-f", `query=${CLOSED_QUERY}`, "-f", `o=${id.segments[0]}`, "-f", `n=${id.segments[1]}`], { cwd: repoDir, env });
   if (r.status !== 0) return null;
   const nodes = (JSON.parse(r.stdout) as { data?: { repository?: { pullRequests?: { nodes?: GqlPr[] } } } }).data?.repository?.pullRequests?.nodes;
   return Array.isArray(nodes) ? nodes.map((p) => {
