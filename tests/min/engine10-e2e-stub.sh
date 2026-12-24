@@ -6855,6 +6855,24 @@ const run7 = base("run7");
 const p7 = await ap.proveLines({ runDir: run7, brief: "x", lines: [LINES[0]], url: app.url, start, call: answer([{ n: 1, kind: "http", routes: ["GET /api/todos"], script: `process.exit(process.env.APP_URL === ${JSON.stringify(app.url)} ? 0 : 1);` }]) });
 say("E6", [p7.label, states(p7), p7.lines[0].reason.slice(0, 40)].join("|"));
 
+// K1 to K5 the look at a page (features/look.ts), with a page that is not a browser
+const lk = await import(`${SRC}/features/look.ts`), runK = base("run-look");
+const pk = await ap.proveLines({ runDir: runK, brief: "", lines: [LINES[0]], url: app.url, browser: null, start, call: answer([{ n: 1, kind: "browser", routes: ["GET /x"], script: "process.exit(0)" }]) });
+say("K1", [pk.label, pk.lines[0].state, pk.lines[0].reason.startsWith("no browser on this computer"), existsSync(join(runK, "app-proof", "line-1.mjs"))].join("|"));
+const still = { look: async () => ({ url: "/", title: "", nodes: [{ ref: "e1", role: "button", name: "Add", value: "" }], text: 'button "Add"', picture: null, mark: "m", requests: ["GET /api/todos"] }), act: async () => ({ ok: true, said: "pressed" }), close: async () => undefined };
+const looks = (o: object) => lk.lookLine({ page: still, n: 1, line: LINES[0], brief: "", dir: runK, call: async () => ({ text: JSON.stringify(o), usd: 0, outcome: "ok" }) });
+const round = await looks({ do: "click", ref: "e1" }), early = await looks({ do: "done" });
+say("K2", [round.ended, round.calls, round.script, early.ended, early.script].join("|"));
+say("K3", round.routes.join(","));
+say("K6", [ap.stubRoutes(["GET /", "GET /src/main.tsx", "GET /@vite/client", "GET /assets/a.js", "GET /api/todos"], ["/"]).join(","), ap.stubRoutes(["GET /", "GET /assets/a.js"], ["/"]).length].join("|"));
+const turns = [{ do: "expect", text: "milk" }, { do: "done" }], unseen = await lk.lookLine({ page: { ...still, act: async () => ({ ok: false, said: "not seen" }) }, n: 1, line: LINES[0], brief: "", dir: runK, call: async () => ({ text: JSON.stringify(turns.shift()), usd: 0, outcome: "ok" }) });
+say("K7", [unseen.ended, unseen.missed, unseen.script !== null, early.missed].join("|"));
+const kept = join(runK, "kept.mjs"); writeFileSync(kept, lk.scriptOf([{ do: "goto", path: "/" }, { do: "expect", text: "x" }]));
+const { LOOK_DRIVER: _d, LOOK_BROWSER: _b, ...bare } = process.env;
+say("K4", String((await import("node:child_process")).spawnSync("node", [kept], { env: bare }).status));
+const one = p6.lines[0], shownBefore = { state: "shown", reason: "", recording: null };
+say("K5", [undefined, shownBefore, { ...shownBefore, state: "not_shown" }].map((b) => ap.labelOf([{ ...one, base: b }]).label).join("|"));
+
 // E7 a route with a changing part is stubbed for any value of it, and a redirect to the app's own address stays behind the stub
 const sa = await ap.stubbedApp(app.url, ["GET /api/todos/:id"]);
 say("E7", [(await fetch(sa.url + "/api/todos/7")).status, (await fetch(sa.url + "/api/todos")).status, sa.hits()].join("|"));
@@ -6897,6 +6915,11 @@ const rc1 = await cmd.runAppProof(["run", "e10-ap-3"], { ...quiet, cwd: work, ca
 const rc2 = await cmd.runAppProof(["run", "e10-ap-3"], { ...quiet, cwd: work, call: answer([rowsGood[0]]), start: fakeStart(null) }), a2 = ap.readRecord(rd);
 say("R1", [rc1, a1.label, a1.lines_from, a1.head_sha === "e".repeat(40), a1.safety.findings.map((f: any) => f.check + ":" + f.where).join(";")].join("|"));
 say("R2", [rc2, a2.label, states(a2), a2.start.command, a2.start.result].join("|"));
+await cmd.runAppProof(["run", "e10-ap-3", "--url", app.url, "--no-safety"], { ...quiet, cwd: work, call: answer([rowsGood[0]]) });
+writeFileSync(join(rd, "receipt.json"), JSON.stringify({ receipt_sha256: "d".repeat(64), head_sha: "e".repeat(40), base_sha: "f".repeat(40), issue_acceptance: [{ line: LINES[0] }] }));
+const asked: string[] = [], shared = base("shared3"); writeFileSync(join(shared, ".env"), "DATABASE_URL=postgres://u:p@localhost:5432/app");
+await cmd.runAppProof(["run", "e10-ap-3", "--no-safety"], { ...quiet, cwd: work, call: answer([rowsGood[0]]), start: async (_r: string, sha: string, _d: string, _l: string, _g: unknown, o: any) => { asked.push(sha[0] + ":" + String(o?.refuse?.(shared) ?? "").slice(0, 28)); return { url: sha[0] === "e" ? app.url : null, command: "npm start", result: "x", database: "fresh", dir: base("co-" + sha[0]), stop: () => {} }; } });
+say("R4", asked.join("|"));
 await cmd.runAppProof(["run", "e10-ap-3", "--url", app.url, "--no-safety"], { ...quiet, cwd: work, call: answer([rowsGood[0]]) });
 say("R3", [ap.readRecord(rd).label, String(ap.readRecord(rd).head_sha)].join("|"));
 delete process.env.LOKI_DIR;
@@ -7026,10 +7049,20 @@ apeq E5 'VERIFIED|1:shown/fails' "app proof E5: a line script is given no variab
 apeq E6 'NOT_PROVEN|1:not_shown/not_run|the script failed without calling any ro' "app proof E6 (#911): a script that fails on the stand-in without calling a stubbed route did not detect the missing behaviour, so its line is not shown"
 apeq E7 '404|200|1' "app proof E7: a route with a changing part is stubbed for any value of it and nothing else, and each stubbed answer is counted"
 apeq E8 '1|1' "app proof E8: text in the brief or a line cannot close its quoted block"
+# Plants: proveLines keeps the model's browser script (K1 reads VERIFIED); lookLine drops the circle check (K2 never ends); scriptOf drops the check for a missing driver (K4 is 1).
+apeq K1 'NOT_PROVEN|not_runnable|true|false' "app proof K1: a browser line with no browser is not runnable, says why, and the script the model wrote for it is never written or run"
+apeq K2 'circle|2||no_expect|' "app proof K2: the same action on an unchanged page ends the look, and a look with nothing to see in it leaves no script"
+apeq K3 'GET /api/todos' "app proof K3: the routes are what the page asked for, not what the model says"
+# Plants: the app's own address is not counted as opened (K6 lists GET /, and any script fails on an empty page); lookLine forgets an expect that did not hold (K7).
+apeq K6 'GET /api/todos|2' "app proof K6: the stand-in still serves the page that was opened and its code, so a script fails there for the missing answer; a page that asks for nothing else is taken away itself"
+apeq K7 'done|true|true|' "app proof K7: a look that did not see what the line says when it asked for it says so, so what it left in the app cannot make the line shown"
+apeq K4 '3' "app proof K4: a kept script with no browser or driver is not runnable, never not shown"
+apeq K5 'VERIFIED|VERIFIED|VERIFIED' "app proof K5: the run on the version before the change moves no label"
 apeq L4 'VERIFIED|NOT_PROVEN|1:not_runnable/fails,2:shown/fails,3:not_runnable/fails' "app proof L4: a kept script that was changed or is gone is not run on the live link and its line does not hold"
 apeq L5 '|true|true|true|true' "app proof L5: a record that was edited, is unsigned, belongs to another run or cites an older receipt is named as one that cannot be relied on; an untouched one is not"
 apeq R1 "0|VERIFIED|the run's receipt|true|open_route:GET /api/todos;rls_off:the database;dev_db_prod:.env.local" "app proof R1: the record says where the lines came from and which commit, and the safety list reads the environment files of the person's folder, which the clean checkout does not have"
 apeq R2 '1|NOT_PROVEN|1:not_runnable/not_run|npm start|did not start: the start command failed' "app proof R2: an app that does not start leaves a record with every line not runnable in place of the older VERIFIED one"
+apeq R4 'e:|f:.env points it at the databa' "app proof R4: the version before the change is not started on a database its own files name, which the change may be using"
 apeq R3 'VERIFIED|null' "app proof R3: with an address the person gave, the record names no commit"
 apeq L1 'VERIFIED|NOT_PROVEN|1:shown/fails,2:not_shown/fails,3:shown/fails|not shown on the live link: POST /api/todos 404|not_shown|true|true' "app proof L1 (#914): a line that holds locally and fails on the live link is not shown on the live link and the label goes from VERIFIED to NOT_PROVEN; each live run has its recording and the link is recorded"
 apeq L2 'VERIFIED|1:shown/fails,2:shown/fails,3:shown/fails|GET /api/todos 200, a list (also on the live link)' "app proof L2: the same scripts on a live link that does everything leave every line shown, and the record says so"

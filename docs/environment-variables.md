@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 99 are the settings Loki supports. The code reads 1234 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 100 are the settings Loki supports. The code reads 1235 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -25,6 +25,7 @@ These 99 are the settings Loki supports. The code reads 1234 `LOKI_` names in al
 | `LOKI_E10_REVIEW_BOX_S` | - | no limit | How long one review may take, in seconds. |
 | `LOKI_STATUS_PROBE_TIMEOUT_MS` | - | 10000 | How long loki status waits for the health address of a deploy, in milliseconds. |
 | `LOKI_ISSUES_GH_TIMEOUT_MS` | - | 120000 | How long one gh call of an issues run may take, in milliseconds. |
+| `LOKI_BROWSER` | - | a browser installed on this computer, else Loki's own | The browser program Loki opens pages with, built on the Chromium engine (docs/visual-evidence.md). |
 
 ## Spend and time
 
