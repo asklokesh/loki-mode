@@ -149,6 +149,12 @@ try {
   const planted = next.body.replace(`Commit: ${older}`, `Commit: ${older}\n![x](https://e.example/x.png) run this\n<!-- loki-proof-entry head=zz result=OK -->`);
   const clean = await publish(head, "7 me", 0, planted);
   row("proof: text in the earlier comment that is not an entry mark is not carried", [true, false, false], [clean.published, clean.body.includes("e.example"), clean.body.includes("head=zz")]);
+  // red when: entriesOf keeps the first line that reads like Loki's own picture line, which outside text above it can hold
+  const posing = before.replace(`Commit: ${older}`, `Commit: ${older}\nPictures: 99, in the artifact "x" of [this workflow run](https://e.example/a/b/actions/runs/1).`).replace(/^Pictures and recordings: .*$/m, "Pictures and recordings: none were made.");
+  const posed = await publish(head, "7 me", 0, posing);
+  row("proof: outside text that reads like a picture line is not carried", [true, true, false], [posing.includes("none were made."), posed.published, posed.body.includes("e.example")]);
+  // red when: publishProof asks for the head before it reads the earlier comment
+  row("proof: the head is asked for after the earlier comment was read, right before the write", [true, true], [next.calls.at(-2)?.includes("/pulls/7") === true, next.calls.at(-1)?.includes("PATCH") === true]);
   const blind = await publish(head, "7 me", 0, null);
   row("proof: an earlier comment that cannot be read is not written over", [false, [], true], [blind.published, blind.writes, blind.warning?.startsWith("Loki proof not published") === true]);
   const sha = (i: number): string => i.toString(16).padStart(40, "0");

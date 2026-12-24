@@ -386,10 +386,11 @@ function entriesOf(body: string): ProofEntry[] {
       if (!out.some((e) => e.head === head)) out.push(open);
       continue;
     }
-    if (!open || open.pictures !== null) continue;
+    if (!open) continue;
     const linked = /^Pictures: (\d+), in the artifact "([A-Za-z0-9._-]{1,80})" of \[this workflow run\]\((https:\/\/[A-Za-z0-9.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+)\)\.$/.exec(line);
     const loose = /^Pictures and recordings: (\d+) were made/.exec(line);
     if (linked) open.pictures = `Pictures: ${linked[1]}, in the artifact "${linked[2]}" of [this workflow run](${linked[3]}).`;
+    else if (line === "Pictures and recordings: none were made.") open.pictures = null; // the last match counts: Loki's own line stands below the outside text, which can hold one that reads like it
     else if (loose) open.pictures = `Pictures and recordings: ${loose[1]} were made and are not attached.`;
   }
   // a comment written before entries had marks holds one head, named on its first line
@@ -468,9 +469,6 @@ export async function publishProof(o: { repoDir: string; prUrl: string; headSha:
       return r.status === 0 ? r.stdout.trim() : null;
     };
     const unread = "Loki proof not published: the pull request could not be read with gh.";
-    const now = get(`repos/${repo}/pulls/${num}`, "--jq", ".head.sha");
-    if (!now) return no(unread);
-    if (now !== o.headSha) return no(`Loki proof not published: the pull request's head is now ${now.slice(0, 12)}, and this proof is of ${o.headSha.slice(0, 12)}.`);
     const me = get("user", "--jq", ".login");
     if (!me) return no("Loki proof not published: gh is not signed in as a person here (a workflow's own token is not one).");
     const listed = get(`repos/${repo}/issues/${num}/comments?per_page=100`, "--paginate", "--jq", `.[] | select((.body // "") | startswith("${PROOF_MARK}")) | "\\(.id) \\(.user.login)"`);
@@ -481,6 +479,10 @@ export async function publishProof(o: { repoDir: string; prUrl: string; headSha:
     const earlier = entriesOf(prior).filter((e) => e.head !== o.headSha);
     // the signed record holds the run's cost, so a repository that keeps the receipt comment off keeps the record off this one too
     const body = proofBody(o, env, (await import("./receipt_record.ts")).receiptCommentOn(o.repoDir, o.headSha), earlier);
+    // asked last, after the earlier comment was read: when a newer head was pushed and proved in between, this one writes nothing over it
+    const now = get(`repos/${repo}/pulls/${num}`, "--jq", ".head.sha");
+    if (!now) return no(unread);
+    if (now !== o.headSha) return no(`Loki proof not published: the pull request's head is now ${now.slice(0, 12)}, and this proof is of ${o.headSha.slice(0, 12)}.`);
     const file = join(o.runId ? dirname(o.folder.dir) : o.folder.dir, "proof-comment.json");
     writeFileSync(file, JSON.stringify({ body }), "utf8");
     let miss: string | null = null;
