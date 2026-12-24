@@ -862,7 +862,7 @@ RL="$(cd "$ROOT/loki-ts" && SRC="$ROOT/loki-ts/src" R="$T/reviewed" LOKI_PROMOTE
 const L = await import(process.env.SRC + "/util/pr_lessons.ts"), fs = await import("node:fs"), { execFileSync } = await import("node:child_process"), R = process.env.R;
 fs.mkdirSync(R, { recursive: true }); execFileSync("git", ["-C", R, "init", "-q"]); fs.writeFileSync(R + "/AGENTS.md", "x\n");
 const ask = { user: { login: "dana" }, state: "CHANGES_REQUESTED", submitted_at: "2026-01-02T00:00:00Z", html_url: "https://github.com/o/r/pull/1#r1", body: "Please validate the input before using it here" };
-const seen = [], reviews = { 1: [ask], 2: [ask], 3: [ask], 4: [ask], 5: [], 6: [ask], 11: [ask], 12: [{ ...ask, state: "APPROVED" }], 13: [] };
+const seen = [], reviews = { 1: [ask], 2: [ask], 3: [ask], 4: [ask], 5: [], 6: [{ ...ask, html_url: "https://github.com/o/r/pull/6#r1" }], 11: [ask], 12: [{ ...ask, state: "APPROVED" }], 13: [] };
 const closedBy = { 1: { login: "author" }, 2: { login: "dana" }, 3: { login: "x[bot]", type: "Bot" }, 4: { login: "dana" } };
 const gh = async (args) => { const u = args[args.length - 1], n = Number(/(?:pulls|issues)\/(\d+)/.exec(u)?.[1] ?? 0), j = (v) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" }); seen.push(u);
   if (u.includes("?state=closed")) return j([13, 12, 11].map((k) => ({ number: k, merged_at: `2026-02-${k}T00:00:00Z`, user: { login: "author" } })));
