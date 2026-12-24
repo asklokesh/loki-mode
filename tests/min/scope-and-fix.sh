@@ -7346,4 +7346,15 @@ console.log([await run(road({ NEEDED: "1" })), await run(undefined), await ask({
 [ "$r" = 'pass|fail|fails:fail|same:fail' ] && ok "base with services: the base copy runs on the road the check took, a base pass fails the check and the same failure reads same" || bad "base with services gave: $r"
 [ "$(grep -c 'prepare, served });\|deps: "guarded", served }) ?? ' "$ROOT/loki-ts/src/engine10/stages/verify.ts")" = 2 ] && ok "base with services: both runs of the base commit copy take the served road" || bad "base with services: a run of the base commit copy lost the served road"
 
+# MISREAD (implement.ts): a failed check whose own runner printed all passed goes to the prover, once, never to the builder.
+# Red when: `&& selfSaid(c) === null` leaves steadyChecks (the first field); `&& !handed.has(key)` leaves selfSaidText (the fifth).
+r="$(cd "$ROOT/loki-ts" && env HOME="$T/misread-home" bun -e '
+const m = await import("./src/engine10/stages/implement.ts");
+const said = [{ item: "1", what: "a", ok: false, says_passed: 3 }], plain = [{ item: "1", what: "a", ok: false }], h = new Set(), none = new Map();
+const builder = (c) => m.linesNotShown(m.steadyChecks(c, none), ["the line"]);
+const one = m.selfSaidText(said, none, h), two = m.selfSaidText(said, none, h);
+console.log([builder(said) === "", builder(plain).includes("item 1: the line"), one.includes("- item 1: a"), one.includes("by the exit code"), two === "", m.selfSaidText(plain, none, new Set()) === ""].join("|"));
+' 2>&1 | tail -1)"
+[ "$r" = 'true|true|true|true|true|true' ] && ok "misread check: the builder is not asked about it, the prover is told once, an ordinary failing check goes to the builder as before" || bad "misread check gave: $r"
+
 finish

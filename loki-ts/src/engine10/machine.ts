@@ -507,7 +507,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (capReached() || fatal || limited) break;
       const open = fir.openItemsOf(ev.reasons), kinds = open.map((i) => i.kind);
       let work: { kind: string; why: string; detail: string }[] = [], legacy: ReturnType<typeof closurePlan> | null = null;
-      const js = useJudge && open.length ? (open.every((i) => i.measured) ? fir.judgmentsOf({ items: [] }, open) : await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as EventType, st as StageName | null, d) }, fir.openItemsAsk(String(outputs.intake?.task ?? ""), open, fir.checkEvidence(outputs as Parameters<typeof fir.checkEvidence>[0], cachedRerun(ctx.repoDir, ctx.runDir)), ev.notProven, blindChecks(outputs as Parameters<typeof blindChecks>[0]), growthFact(ctx.runDir)))) : null;
+      const js = useJudge && open.length ? (open.every((i) => i.measured) ? fir.judgmentsOf({ items: [] }, open) : await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as EventType, st as StageName | null, d) }, fir.openItemsAsk(String(outputs.intake?.task ?? ""), open, fir.checkEvidence(outputs as Parameters<typeof fir.checkEvidence>[0], cachedRerun(ctx.repoDir, ctx.runDir)), ev.notProven, blindChecks(outputs as Parameters<typeof blindChecks>[0]), growthFact(ctx.runDir), fir.measuredNow(ctx.runDir, ctx.repoDir)))) : null;
       if (js) {
         for (const j of js) judged.set(`${j.kind}\n${j.detail}`, j);
         const blind = blindChecks(outputs as Parameters<typeof blindChecks>[0]);

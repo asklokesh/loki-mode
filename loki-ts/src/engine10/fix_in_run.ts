@@ -87,6 +87,12 @@ function sealedFiles(runDir: string): string[] {
       .flatMap((l) => ((JSON.parse(l) as { data?: { files?: { path?: unknown }[] } }).data?.files ?? []).map((f) => String(f.path ?? "")));
   } catch { return []; }
 }
+/** The measured lines of the tree as it is now, for either judge: never a result of a test file the Wall sealed. */
+export function measuredNow(runDir: string, repoDir: string): string[] {
+  const sealed = sealedFiles(runDir);
+  const records = readChecks(runDir).filter((r) => !sealed.some((p) => p.endsWith(`/${fileOfCheck(r.name)}`)));
+  return measuredLines(records, records.length ? resultTree(repoDir) : null);
+}
 export function openItemsAsk(task: string, items: readonly OpenItemIn[], ran: readonly string[], lines: readonly string[], blind: ReadonlySet<string> = new Set(), size: string | null = null, measured: readonly string[] = []): { key: string; schema: (v: unknown) => ItemJudgment[] | null; timeoutMs: number; maxTokens: number; question: string; evidence: string[]; eventData: (v: ItemJudgment[]) => Record<string, unknown> } {
   const facts = measured.filter((l) => ![...blind].some((n) => l.startsWith(`${n}: `)));
   return {
@@ -260,12 +266,7 @@ export function nextAsk(s: NextState, model: string | null): JudgeAsk<Omit<NextD
 }
 /** The next step: the model's answer when it gives a usable one, else the rule's. `call` is opus_consult.ts judge. */
 export async function decideNext(ctx: JudgeCtx, s: NextState, model: string | null, call: <T>(ctx: JudgeCtx, ask: JudgeAsk<T>) => Promise<T | null>): Promise<NextDecision> {
-  let measured = s.measured;
-  if (!measured) {
-    const sealed = sealedFiles(ctx.runDir), records = readChecks(ctx.runDir).filter((r) => !sealed.some((p) => p.endsWith(`/${fileOfCheck(r.name)}`)));
-    measured = measuredLines(records, records.length ? resultTree(ctx.repoDir) : null);
-  }
-  const said = await call(ctx, nextAsk({ ...s, measured }, model));
+  const said = await call(ctx, nextAsk({ ...s, measured: s.measured ?? measuredNow(ctx.runDir, ctx.repoDir) }, model));
   return said ? { ...said, by: "model" } : ruleStep(s);
 }
 const NEXT_WORDS: Readonly<Record<NextStep, string>> = { send_back: "send it back to the builder", another_approach: "try another approach", change_model: "move it to a stronger model", ask_person: "ask you", hold: "stop here" };

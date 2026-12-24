@@ -1693,6 +1693,20 @@ await leg("patch 13.23.1: a TESTED run reads Tested in the work list, its index 
   t.close();
 });
 
+// Plant: resultLines maps r.left to left_items one by one, as before leftLines (three lines, three questions).
+await leg("three files with the same question are one line of the Hub's list with one question, and the count still counts every item", async () => {
+  const t = mk(), { resultLines } = await import(join(CP, "server/result_lines.ts"));
+  const files = ["a.ts", "b.ts", "c.ts"], np = files.map((f) => `protected file changed: ${f} (runner config): a person must accept it`);
+  const list = [["run.started", null, { provider: "claude", model: "haiku", task_source: "issue", issue_ref: "acme/api#4102", origin_repo: "acme/api" }], ["stage.completed", "intake", { title: "Speed up the tests", task: "Speed up the tests" }],
+    ["receipt.sealed", null, { receipt_sha256: "a".repeat(64), verdict: "NOT_PROVEN", not_proven: np }], ["run.completed", null, { verdict: "NOT_PROVEN", not_proven: np }]] as const;
+  const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "s1", run_id: "w-once", events: list.map(([type, stage, data], seq) => ({ v: 1, seq, ts: "2026-12-10T00:00:00Z", run: "w-once", type, stage, data })) }) }), LOOP);
+  ok(r.status === 200, `ingest: ${r.status}`);
+  const lines = resultLines(t.db, "s1", "w-once"), one = lines?.left_items[0];
+  eq([lines?.left_items.length, one?.question, lines?.left_count], [1, "Is this right?", 3], "one line, one question, three items");
+  ok(files.every((f) => one?.what.includes(f)), `the files are named: ${one?.what}`);
+  t.close();
+});
+
 await leg("patch 13.23.1: one reading of the proof word, a step that took something back is no green tick, and allowing a kind says what it allows and how to take it back", async () => {
   const ui = join(ROOT, "packages/control-plane/ui/src/components");
   const { proofWord } = await import(join(ui, "Status.tsx")), { stepMark } = await import(join(ui, "WorkDetail.tsx")), { allowSay } = await import(join(ui, "Learning.tsx"));

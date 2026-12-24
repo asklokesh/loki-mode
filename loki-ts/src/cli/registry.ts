@@ -877,6 +877,12 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("A goal over several repositories read as one: every repository with its parts and pull request, the order to merge, and known folders as buttons", "the goal's page in the Hub; loki status --json merge_order", codeOnly("typecheck only; no chat system, no second repository and no sender was called")),
   feat("Talk takes a start without the repository, starts a named issue as the issue, and says a question and the end in the words of chat", "Talk in the Hub; POST /v1/talk", codeOnly("typecheck only; no chat system, no second repository and no sender was called")),
   feat("A proposal knows which repository it is about and says how its work ended", "Proposals in the Hub; GET /v1/proposals", codeOnly("typecheck only; no chat system, no second repository and no sender was called")),
+  feat("A proof step and Loki's own check read the same plain output of a test run, and a failed step whose runner passed every test is marked", "loki start, the proof re-run", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("A proof check that misreads its own test runner is repaired by the session that wrote it", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("A suite's count read from the stream that holds the runner's summary, and a suite that could not be counted kept with its reason", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("Before a person is asked about a test that needs a database or a cache, the base commit's copy is run with the same services", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("The judges of a run read the results of Loki's own checks on the code as it is now, above what a session wrote", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("The same question asked once with its files, and a limit of Loki's own said as a note", "the result block of a run and its pull request; Work in the Hub", codeOnly("guard rows only, not run yet; no real run has shown it")),
 ];
 
 /** The settings a person is supported in setting. Every other LOKI_ name in the code is internal and may change without notice. The page

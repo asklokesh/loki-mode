@@ -126,8 +126,8 @@ export function regressedChecks(before: ProofCheck[] | undefined, after: ProofCh
 export const flickerChecks = (a: ProofCheck[] | undefined, b: ProofCheck[] | undefined): string[] => [...new Set([...regressedChecks(a, b), ...regressedChecks(b, a)])];
 /** A failed check whose own test runner printed that every test passed (says_passed, the count it printed): the check reads its runner wrongly. It never makes a line met. Pure. */
 const selfSaid = (c: ProofCheck): number | null => {
-  const n = (c as { says_passed?: unknown }).says_passed;
-  return !c.ok && typeof n === "number" && n > 0 ? n : null;
+  const n = c.says_passed ?? 0;
+  return !c.ok && n > 0 ? n : null;
 };
 /** The checks whose failure the builder is asked about: not one that flickers, and not one that misreads its own test runner. Pure. */
 export const steadyChecks = (checks: ProofCheck[], flicker: { has(key: string): boolean }): ProofCheck[] => checks.filter((c) => !flicker.has(`${c.item}: ${c.what}`) && selfSaid(c) === null);
