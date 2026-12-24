@@ -209,7 +209,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   if (opts.pathAppend?.length) env["PATH"] = [...(env["PATH"] ?? "").split(":").filter(Boolean), ...opts.pathAppend].join(":"); // candidate 1 env card: append only
   const wait = opts.sessionEnv?.["LOKI_E10_CACHE_GAP_MS"]; // the wait this resume came back from (conflict_resume.ts); an inherited value never decides the cache
   if (!wait || !(Number(wait) >= 0 && Number.isFinite(Number(wait)))) delete env["LOKI_E10_CACHE_GAP_MS"];
-  env["LOKI_E10_TIER"] = opts.tier; if (cfg.provider === "claude" && opts.stopChecks?.checks.length) env["LOKI_E10_STOP_CHECKS"] = JSON.stringify(opts.stopChecks); else delete env["LOKI_E10_STOP_CHECKS"]; // in-session fix rounds: only the per-call option sets it
+  env["LOKI_E10_TIER"] = opts.tier; if (opts.stopChecks?.checks.length) env["LOKI_E10_STOP_CHECKS"] = JSON.stringify(opts.stopChecks); else delete env["LOKI_E10_STOP_CHECKS"]; // in-session fix rounds, every provider: only the per-call option sets it
   env["LOKI_E10_PROVIDER"] = cfg.provider;
   const deny = writerDenyList(opts.stage, opts.disallowedTools); if (deny) env["LOKI_E10_DISALLOWED_TOOLS"] = deny; else delete env["LOKI_E10_DISALLOWED_TOOLS"];
   if (opts.outputs?.length) env[HARNESS_OUTPUTS_ENV] = JSON.stringify(opts.outputs.map((p) => resolve(opts.cwd ?? process.cwd(), p))); else delete env[HARNESS_OUTPUTS_ENV]; // HARNESS-OUTPUTS: only the per-call option sets it

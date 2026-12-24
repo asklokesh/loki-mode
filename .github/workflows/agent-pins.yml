@@ -1,9 +1,10 @@
 name: Agent pins
 
 # A change of the agent an adapter runs on (its version, its checksum, the image it is installed in) runs the conformance suite on that agent before it
-# can merge: make this check required on main. New file: release.yml only publishes, and no other workflow of this repository runs on a pull request.
+# can merge: make this check required on main. It also runs each night on main and by hand, writes the result files and uploads Loki's own loop's record
+# as the artifact conformance-loki; it commits nothing. New file: release.yml only publishes, and no other workflow of this repository runs on a pull request.
 # The model is the suite's own stand-in, so there is no key and no paid call; the cases that need a real model are run by hand at release
-# (docs/dev/release-checklist.md). The sessions run in the image this change builds, in real containers.
+# (docs/dev/release-checklist.md). The sessions run in the image built from this checkout, in real containers.
 
 on:
   pull_request:
@@ -16,6 +17,9 @@ on:
       - 'loki-ts/scripts/conformance.ts'
       - 'loki-ts/src/runner/agent_loop.ts'
       - '.github/workflows/agent-pins.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '23 5 * * *' # 05:23 UTC, 00:23 at UTC-5
 
 permissions:
   contents: read
@@ -47,7 +51,7 @@ jobs:
       - name: Run every case on every adapter, in containers
         run: |
           set -euo pipefail
-          bun loki-ts/scripts/conformance.ts --adapter all --json | tee results.jsonl
+          bun loki-ts/scripts/conformance.ts --adapter all --json --write | tee results.jsonl
           python3 - <<'PY'
           import json
           rows = [json.loads(l) for l in open("results.jsonl") if l.startswith("{")]
@@ -57,9 +61,18 @@ jobs:
           for r in rows:
               if r["agent_version"] != want[r["adapter"]]:
                   bad.append(f"{r['adapter']} ran on {r['agent_version']}, not the pinned {want[r['adapter']]}")
+              if r["adapter"] == "loki" and r["model"] != "stand-in":
+                  bad.append(f"loki ran on a {r['model']} model, not the stand-in")
               if not r["boundary"].startswith("container"):
                   bad.append(f"{r['adapter']} ran at {r['boundary']}")
               if any(c["result"] == "failed" for c in r["cases"].values()):
                   bad.append(f"{r['adapter']}: a case failed")
           raise SystemExit("; ".join(bad) if bad else 0)
           PY
+      - name: Upload the record of Loki's own loop (only from a green run, never one on a pull request's code)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: conformance-loki
+          path: providers/conformance/loki-*.json
+          if-no-files-found: error

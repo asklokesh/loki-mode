@@ -1,20 +1,21 @@
 // Run artifacts read API (CPE-04): a run's events (paged), an allowlist of files from <repo>/.loki/runs/<run>/, and what there is to see of a
 // run (pictures and answers, before and after), from that folder or from what a runner sent.
+// A runner sends the pictures, their record and, by three fixed names, the run's receipt.json, events.jsonl and app-proof.json.
 // Events come from the store. Files are read from disk, so that route is loopback-only (on `act`) and every path is contained:
 // the run id must be a known ingested run, the name must match a fixed allowlist, and repos.ts runFileOf finds the file in the run's
 // folder or in the copy the repository's record keeps, contained in it. No path appears in a response. The receipt alone has a route of its own (verify.ts).
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { and, asc, eq, gt } from "drizzle-orm";
 import type { Context } from "hono";
-import { events, localRepos, runs } from "../../db/schema.ts";
+import { events, runs } from "../../db/schema.ts";
 import { listPreviews } from "../../../../../loki-ts/src/ship/adapters/hosted_preview.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { currentActor, runInOrg } from "../auth.ts";
 import { strayRun } from "../ingest.ts";
-import { runDirsOf, runFileOf } from "../repos.ts";
+import { runDirsOf, runFileOf, runFolderOf } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
 
 export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024;
@@ -79,8 +80,12 @@ const SHOT = /^(?:before_after\/(?:before|after)\/)?evidence\/[0-9a-f]{12}\/[A-Z
 const SHA = /^[0-9a-f]{64}$/;
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const RECORD = "before_after/seen.json";
+const KEPT = /^kept\/(receipt\.json|events\.jsonl|app-proof\.json)$/;
 const NONE_MADE = "No pictures were made for this run.";
-const NOT_SENT = "The pictures of this run are on the computer that ran it, and it has not sent them.";
+const NOT_SENT = "The runner that made this run has not sent its pictures yet.";
+const NOT_THIS_RUN = "This receipt is not the one this run was sealed with, so it is not kept.";
+const KEPT_DIFFERS = "This Hub already keeps this file of the run with other content, so the new one is not kept.";
+const LOG_DIFFERS = "The log kept for this run does not hold this receipt's seal, so the receipt is not kept.";
 
 const sha256 = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
 type Loose = Record<string, unknown>;
@@ -115,9 +120,12 @@ export function seenOf(ctx: RouteCtx, source: string, run: string): { seen: Seen
   // A source id is chosen by whoever sends events, so for everyone but the owner the run must name the repository of the folder.
   const a = currentActor();
   const named = ctx.db.select({ r: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.r?.toLowerCase() ?? null;
-  const mine = runDirsOf(ctx.db, source, run).filter((d) => !a || a.kind === "owner" || d.repo === named).map((d) => d.dir);
-  const runDir = mine.find((d) => inFolder(d, RECORD) ?? inFolder(d, "receipt.json")) ?? mine[0] ?? null;
   const sentDir = join(seenStore(ctx), source, run);
+  let sentReal = sentDir;
+  try { sentReal = realpathSync(sentDir); } catch { /* nothing was sent */ }
+  // what a runner sent is no run folder of this computer: its pictures are read below, under their hashes
+  const mine = runDirsOf(ctx.db, source, run).filter((d) => !a || a.kind === "owner" || d.repo === named).map((d) => d.dir).filter((d) => d !== sentReal && d !== sentDir);
+  const runDir = mine.find((d) => inFolder(d, RECORD) ?? inFolder(d, "receipt.json")) ?? mine[0] ?? null;
   let record = runDir ? readJson(inFolder(runDir, RECORD)) : null;
   let from: Seen["from"] = record ? "here" : null;
   if (!record) {
@@ -132,7 +140,8 @@ export function seenOf(ctx: RouteCtx, source: string, run: string): { seen: Seen
       from = "here";
     }
   }
-  if (!record) return { seen: { say: runDir ? NONE_MADE : NOT_SENT, pictures: [], answers: [], left, from: null }, shots };
+  // a runner sends its receipt after the pictures, so a kept receipt with no record means there were none
+  if (!record) return { seen: { say: runDir || existsSync(join(sentDir, "receipt.json")) ? NONE_MADE : NOT_SENT, pictures: [], answers: [], left, from: null }, shots };
 
   const take = (side: unknown, route: string): string | null => {
     const s = obj(side);
@@ -219,8 +228,8 @@ export function mount(ctx: RouteCtx): void {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403);
     const source = c.req.param("source"), run = c.req.param("run");
     if (!known(source, run)) return c.json({ error: "run not found" }, 404);
-    const repo = db.select({ p: localRepos.realpath }).from(localRepos).where(eq(localRepos.sourceId, source)).get();
-    const mine = repo ? listPreviews(repo.p).filter((p) => p.state.run_id === run) : [];
+    const folder = runFolderOf(db, source, run);
+    const mine = folder ? listPreviews(folder).filter((p) => p.state.run_id === run) : [];
     return c.json({
       previews: mine.map(({ state: s, signed }) => ({
         id: s.id, state: s.state, signed, label: signed ? s.label : null, proven: signed && s.proven, why: signed ? s.why : "", host: s.host, url: s.url,
@@ -269,13 +278,56 @@ export function mount(ctx: RouteCtx): void {
   });
 
   // What a runner sends. A run token is tied to its run as the events route ties it: a run of another organisation than its item's is refused.
-  const refused = (c: Context, source: string, run: string): Response | null => {
+  const refused = (c: Context, source: string, run: string, cap = true): Response | null => {
     if (!known(source, run)) return c.json(noRun, 404);
     const a = currentActor();
     if (a && a.kind !== "owner" && a.item && strayRun(db, a.item, { source, run_id: run })) return c.json({ error: "this run token is for another organisation's work", code: "run_not_in_org" }, 403);
-    if (Number(c.req.header("content-length") ?? 0) > MAX_ARTIFACT_BYTES) return c.json({ error: `over ${MAX_ARTIFACT_BYTES} bytes` }, 413);
+    if (cap && Number(c.req.header("content-length") ?? 0) > MAX_ARTIFACT_BYTES) return c.json({ error: `over ${MAX_ARTIFACT_BYTES} bytes` }, 413);
     return null;
   };
+  /** Whether a kept log holds the seal of the receipt with this hash. */
+  const logHolds = (path: string, hash: string): boolean => {
+    let raw = "";
+    try { raw = readFileSync(path, "utf8"); } catch { return false; }
+    return raw.split("\n").some((line) => {
+      try {
+        const e = obj(JSON.parse(line));
+        return e?.["type"] === "receipt.sealed" && obj(e["data"])?.["receipt_sha256"] === hash;
+      } catch { return false; }
+    });
+  };
+  // The receipt, its log and the app proof of a run made elsewhere. They are data: shown and checked, never run, and they change no label.
+  const keepSent = async (c: Context, source: string, run: string, name: string): Promise<Response> => {
+    const isLog = name === "events.jsonl";
+    const type = isLog ? "application/x-ndjson" : "application/json";
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith(type)) return c.json({ error: `content-type must be ${type}` }, 400);
+    const body = Buffer.from(await c.req.arrayBuffer());
+    // the log has no cap: the signature check reads all of it, and the events route already takes these lines
+    if (!isLog && body.length > MAX_ARTIFACT_BYTES) return c.json({ error: `over ${MAX_ARTIFACT_BYTES} bytes` }, 413);
+    const sha = c.req.header("x-loki-sha256") ?? "";
+    if (!SHA.test(sha) || sha256(body) !== sha) return c.json({ error: "x-loki-sha256 is not the hash of the bytes" }, 400);
+    const dir = join(seenStore(ctx), source, run);
+    const at = join(dir, name);
+    if (existsSync(at)) {
+      if (sha256(readFileSync(at)) === sha) return c.json({ ok: true });
+      // until a receipt is kept the pair is not complete, and a resumed run's longer log takes the old one's place
+      if (!isLog || existsSync(join(dir, "receipt.json"))) return c.json({ error: KEPT_DIFFERS, code: "kept_differs" }, 409);
+    }
+    if (!isLog) {
+      let doc: Loose | null = null;
+      try { doc = obj(JSON.parse(body.toString("utf8"))); } catch { /* refused below */ }
+      if (name === "receipt.json") {
+        const hash = doc?.["receipt_sha256"];
+        const sealed = db.select({ d: events.data }).from(events).where(and(eq(events.sourceId, source), eq(events.runId, run), eq(events.type, "receipt.sealed"))).all().map((e) => (e.d as { receipt_sha256?: unknown } | null)?.receipt_sha256);
+        if (doc?.["run_id"] !== run || typeof hash !== "string" || !sealed.includes(hash)) return c.json({ error: NOT_THIS_RUN, code: "not_this_run" }, 400);
+        // kept only beside a log that holds its seal, or the signature check would call it tampered
+        if (!logHolds(join(dir, "events.jsonl"), hash)) return c.json({ error: LOG_DIFFERS, code: "kept_differs" }, 409);
+      } else if (!doc) return c.json({ error: "not an app proof record" }, 400);
+    }
+    keep(dir, name, body);
+    return c.json({ ok: true });
+  };
+
   // the record route first: Hono's `seen/*` also matches `seen`
   app.put("/v1/runs/:source/:run/seen", async (c) => {
     const source = c.req.param("source"), run = c.req.param("run");
@@ -292,10 +344,13 @@ export function mount(ctx: RouteCtx): void {
   });
   app.put("/v1/runs/:source/:run/seen/*", async (c: Context) => {
     const source = c.req.param("source") ?? "", run = c.req.param("run") ?? "";
-    const no = refused(c, source, run);
+    const name = nameAfter(c, "/seen/") ?? "";
+    const no = refused(c, source, run, name !== "kept/events.jsonl");
     if (no) return no;
+    const kept = KEPT.exec(name)?.[1];
+    if (kept) return keepSent(c, source, run, kept);
     const sha = c.req.header("x-loki-sha256") ?? "";
-    if (!SHOT.test(nameAfter(c, "/seen/") ?? "")) return c.json({ error: "not the name of a picture" }, 400);
+    if (!SHOT.test(name)) return c.json({ error: "not the name of a picture" }, 400);
     if ((c.req.header("content-type") ?? "").toLowerCase() !== "image/png") return c.json({ error: "content-type must be image/png" }, 400);
     const body = Buffer.from(await c.req.arrayBuffer());
     if (body.length > MAX_ARTIFACT_BYTES) return c.json({ error: `over ${MAX_ARTIFACT_BYTES} bytes` }, 413);

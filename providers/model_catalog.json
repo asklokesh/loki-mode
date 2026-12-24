@@ -246,9 +246,9 @@
       "_comment": "Loki's own loop (loki-ts/src/runner/agent_loop.ts): it takes any model id, so this list is only what a run uses when it names none and OPENROUTER_API_KEY is set.",
       "agent_pins": {
         "_comment": "The loop's own version, LOOP_VERSION in agent_loop.ts: it is part of Loki, so there is no program to check. Raise both together, and run its conformance cases again.",
-        "loki": "1.0.0"
+        "loki": "1.1.0"
       },
-      "effort": {"flag": "reasoning", "levels": ["low", "medium", "high"], "default": "medium", "cli": "Loki's own loop 1.0.0", "_comment": "Passed as the provider package's reasoning setting; LOKI_EFFORT unset sends none."},
+      "effort": {"flag": "reasoning", "levels": ["low", "medium", "high"], "default": "medium", "cli": "Loki's own loop 1.1.0", "_comment": "Passed as the provider package's reasoning setting; LOKI_EFFORT unset sends none."},
       "latest_planning": "openrouter/deepseek/deepseek-v3.2",
       "latest_development": "openrouter/deepseek/deepseek-v3.2",
       "latest_fast": "openrouter/deepseek/deepseek-chat",

@@ -188,34 +188,61 @@ function pictureBytes(runDir: string, name: string, sha256: string): Uint8Array<
     return createHash("sha256").update(bytes).digest("hex") === sha256 ? bytes : null;
   } catch { return null; }
 }
-/** What there is to see of a run (before_after/seen.json): its pictures, then the record. True once the Hub has the record, or never will: no record, a
- *  refusal, or a Hub too old to have the route (404 to its owner, 403 to a scoped token). False leaves the run marked for the next pass. */
-async function shipSeen(runDir: string, base: string, token: string | undefined, f: typeof fetch): Promise<boolean> {
+/** A plain file inside the run folder, read once, with the hash of the bytes read; null when there is none. */
+function keptBytes(runDir: string, name: string): { bytes: Uint8Array<ArrayBuffer>; sha: string } | null {
+  try {
+    const path = join(runDir, name);
+    if (!lstatSync(path).isFile() || !realpathSync(path).startsWith(realpathSync(runDir) + sep)) return null;
+    const bytes = new Uint8Array(readFileSync(path));
+    return { bytes, sha: createHash("sha256").update(bytes).digest("hex") };
+  } catch { return null; }
+}
+/** The log goes before the receipt it seals, and as it lies on disk: the signature check reads the signed bytes. */
+const KEPT_FILES = ["events.jsonl", "app-proof.json", "receipt.json"];
+/** What there is to see of a run (before_after/seen.json: its pictures, then the record), then its log, app proof and receipt. True only when the Hub has
+ *  all it could send or never will: a refusal, or a Hub too old to have the route (404 to its owner, 403 to a scoped token). False leaves the run marked. */
+async function shipAll(runDir: string, base: string, token: string | undefined, f: typeof fetch): Promise<boolean> {
   type Shot = { path?: unknown; sha256?: unknown } | null;
   type Answer = { before?: { body?: unknown } | null; after?: { body?: unknown } | null };
-  let seen: { pictures?: { before?: Shot; after?: Shot }[]; answers?: Answer[] };
+  type Record_ = { pictures?: { before?: Shot; after?: Shot }[]; answers?: Answer[] };
+  let seen: Record_ | null = null;
   try {
-    seen = JSON.parse(readFileSync(join(runDir, "before_after", "seen.json"), "utf8"));
-    if (!seen || typeof seen !== "object") return true;
-  } catch { return true; }
+    const read = JSON.parse(readFileSync(join(runDir, "before_after", "seen.json"), "utf8")) as unknown;
+    if (read && typeof read === "object") seen = read as Record_;
+  } catch { /* no pictures were made */ }
   const auth: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
-  const shots = (Array.isArray(seen.pictures) ? seen.pictures : []).flatMap((p) => [p?.before, p?.after]);
-  for (const shot of shots) {
-    if (typeof shot?.path !== "string" || typeof shot.sha256 !== "string") continue;
-    const bytes = pictureBytes(runDir, shot.path, shot.sha256);
-    if (!bytes) continue;
-    const r = await f(`${base}/${shot.path}`, { method: "PUT", headers: { "content-type": "image/png", "x-loki-sha256": shot.sha256, ...auth }, body: bytes });
+  if (seen) {
+    const shots = (Array.isArray(seen.pictures) ? seen.pictures : []).flatMap((p) => [p?.before, p?.after]);
+    for (const shot of shots) {
+      if (typeof shot?.path !== "string" || typeof shot.sha256 !== "string") continue;
+      const bytes = pictureBytes(runDir, shot.path, shot.sha256);
+      if (!bytes) continue;
+      const r = await f(`${base}/${shot.path}`, { method: "PUT", headers: { "content-type": "image/png", "x-loki-sha256": shot.sha256, ...auth }, body: bytes });
+      if (r.status === 404 || r.status === 403) return true;
+      if (!r.ok && !REFUSED.includes(r.status)) return false;
+    }
+    for (const a of Array.isArray(seen.answers) ? seen.answers : []) {
+      for (const side of [a?.before, a?.after]) if (typeof side?.body === "string") side.body = redactSecrets(side.body);
+    }
+    const r = await f(base, { method: "PUT", headers: { "content-type": "application/json", ...auth }, body: JSON.stringify(seen) });
     if (r.status === 404 || r.status === 403) return true;
     if (!r.ok && !REFUSED.includes(r.status)) return false;
   }
-  for (const a of Array.isArray(seen.answers) ? seen.answers : []) {
-    for (const side of [a?.before, a?.after]) if (typeof side?.body === "string") side.body = redactSecrets(side.body);
+  let logRefused = false;
+  for (const name of KEPT_FILES) {
+    if (name === "receipt.json" && logRefused) continue;
+    const file = keptBytes(runDir, name);
+    if (!file) continue;
+    const type = name === "events.jsonl" ? "application/x-ndjson" : "application/json";
+    const r = await f(`${base}/kept/${name}`, { method: "PUT", headers: { "content-type": type, "x-loki-sha256": file.sha, ...auth }, body: file.bytes });
+    if (r.status === 404 || r.status === 403) return true;
+    if (!r.ok && !REFUSED.includes(r.status)) return false;
+    if (!r.ok && name === "events.jsonl") logRefused = true;
   }
-  const r = await f(base, { method: "PUT", headers: { "content-type": "application/json", ...auth }, body: JSON.stringify(seen) });
-  return r.ok || r.status === 404 || r.status === 403 || REFUSED.includes(r.status);
+  return true;
 }
 /** Sends what the Hub has not taken yet of every marked run. The run's own live shipping stops with its process, so its last events, and all of them while
- *  the Hub was away, go from here, and after them the run's pictures. Returns the runs still waiting. */
+ *  the Hub was away, go from here, and after them the run's pictures and kept files. Returns the runs still waiting. */
 export async function shipPending(lokiDir: string, url: string, token: string | undefined, fetchImpl?: typeof fetch): Promise<string[]> {
   let names: string[] = [];
   try { names = readdirSync(runnerDir(lokiDir)).filter((n) => n.endsWith(".ship.json")); } catch { return []; }
@@ -228,7 +255,7 @@ export async function shipPending(lokiDir: string, url: string, token: string | 
       const source = runSource(rec.run_dir, rec.repo_dir);
       const r = await shipRun({ runDir: rec.run_dir, url, source, token, fetchImpl });
       const base = `${url.replace(/\/+$/, "")}/v1/runs/${source}/${run}/seen`;
-      if (r.ok && (await shipSeen(rec.run_dir, base, token, fetchImpl ?? fetch))) rmSync(path, { force: true }); else left.push(run);
+      if (r.ok && (await shipAll(rec.run_dir, base, token, fetchImpl ?? fetch))) rmSync(path, { force: true }); else left.push(run);
     } catch { left.push(run); }
   }
   return left;

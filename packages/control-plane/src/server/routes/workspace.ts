@@ -16,7 +16,7 @@ import type { Db } from "../../db/migrate.ts";
 import { audit } from "../audit.ts";
 import { actorLabel, currentActor } from "../auth.ts";
 import { listMembers, listTokens, ownerOrg, repoAccessLost, repoConflicts, tokenExpired, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
-import { repoNames } from "../repos.ts";
+import { repoNames, startFolder } from "../repos.ts";
 import { originOk } from "./start.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { CARES_FILES } from "../../../../../loki-ts/src/util/reviewer_brief.ts";
@@ -99,13 +99,18 @@ export function recordedRepos(env: NodeJS.ProcessEnv = process.env): string[] {
 }
 
 /** The local directory of a registered repository (by display name), or null. Only directories Loki itself discovered are ever read or written. */
-export function repoDirsOf(db: Db, name: string): string[] {
+export function repoDirsOf(db: Db, name: string, repoDir = ""): string[] {
   // Runs name a repository "owner/repo" while discovery stores the folder name, so "owner/repo" also matches a
   // discovered folder named "repo" whose origin remote is that owner/repo (never a same-named folder of another owner).
   const slash = name.indexOf("/"), short = slash > 0 ? name.slice(slash + 1) : name;
   const all = db.select({ name: localRepos.name, realpath: localRepos.realpath }).from(localRepos).all();
   const rows = all.filter((r) => r.name === name || (slash > 0 && r.name === short && originSlug(r.realpath) === name.toLowerCase()));
-  return [...new Set(rows.map((r) => r.realpath))].filter((d) => { try { return statSync(d).isDirectory(); } catch { return false; /* moved or deleted */ } });
+  const isDir = (d: string): boolean => { try { return statSync(d).isDirectory(); } catch { return false; /* moved or deleted */ } };
+  const found = [...new Set(rows.map((r) => r.realpath))].filter(isDir);
+  if (found.length || slash <= 0) return found;
+  // nothing registered: the checkout a person last used Loki in. startFolder never gives one of Loki's own copies, so a writer never reaches a mirror.
+  const used = startFolder(db, repoDir, name);
+  return used && isDir(used) ? [used] : [];
 }
 /** "owner/repo" of a checkout's origin remote, lower case, read from its git config file (no git process), or null. */
 export function originSlug(dir: string): string | null {

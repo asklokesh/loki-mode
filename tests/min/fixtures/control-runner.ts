@@ -18,7 +18,7 @@
 //      LOKI_CONTROL_TOKEN in workerEnv: restart (a process of the runner shows the Hub's token or the run's).
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { noteToShip, shipPending } from "../../../loki-ts/src/util/runner_work.ts";
 
@@ -174,32 +174,38 @@ async function entry(w: { env: Record<string, string>; dir: string }): Promise<D
 }
 
 const legs: Record<string, () => Promise<void>> = {
-  // A marked run's pictures and record go to the Hub after its events, pictures first. A changed picture is not sent, and a Hub without the route (404)
-  // leaves no mark.
+  // A marked run's pictures and record go to the Hub after its events, pictures first, then its log, app proof and receipt. A changed picture is not
+  // sent, a refused log keeps the receipt back, and a Hub without the route (404) leaves no mark.
   async seen() {
     const loki = join(T, "seen", ".loki"), id = "e10-20261223T000000Z-seen", runDir = join(loki, "runs", id), shots = join(runDir, "evidence/0123456789ab");
     mkdirSync(shots, { recursive: true });
     mkdirSync(join(runDir, "before_after"), { recursive: true });
-    writeFileSync(join(runDir, "events.jsonl"), "");
+    writeFileSync(join(runDir, "events.jsonl"), "x\n"); // not an event, so no events call: the bytes still go as the kept log
+    writeFileSync(join(runDir, "receipt.json"), "{}");
+    writeFileSync(join(runDir, "app-proof.json"), "{}");
     const shot = (name: string, sha?: string): { path: string; sha256: string } => {
       writeFileSync(join(shots, name), name);
       return { path: `evidence/0123456789ab/${name}`, sha256: sha ?? createHash("sha256").update(name).digest("hex") };
     };
     const record = { schema: "loki.seen/1", run_id: id, pictures: [{ route: "/", before: shot("a.png"), after: shot("b.png") }, { route: "/x", before: null, after: shot("c.png", "0".repeat(64)) }], answers: [], why: null };
     writeFileSync(join(runDir, "before_after/seen.json"), JSON.stringify(record));
-    const pass = async (status: number): Promise<{ sent: string[]; left: string[] }> => {
+    const pass = async (status: number, logStatus = status): Promise<{ sent: string[]; left: string[] }> => {
       const sent: string[] = [];
       noteToShip(loki, id, runDir, T);
       const fake = (async (url: string) => {
         sent.push(url.split("/seen")[1] ?? url);
-        return new Response(null, { status });
+        return new Response(null, { status: url.endsWith("/kept/events.jsonl") ? logStatus : status });
       }) as unknown as typeof fetch;
       return { sent, left: await shipPending(loki, "http://hub.test", "t", fake) };
     };
-    eq(await pass(200), { sent: ["/evidence/0123456789ab/a.png", "/evidence/0123456789ab/b.png", ""], left: [] }, "two pictures, then the record");
+    const pictures = ["/evidence/0123456789ab/a.png", "/evidence/0123456789ab/b.png", ""], kept = ["/kept/events.jsonl", "/kept/app-proof.json", "/kept/receipt.json"];
+    eq(await pass(200), { sent: [...pictures, ...kept], left: [] }, "two pictures, the record, then the log, app proof and receipt");
+    eq(await pass(200, 413), { sent: [...pictures, "/kept/events.jsonl", "/kept/app-proof.json"], left: [] }, "no receipt without its log");
     eq((await pass(503)).left, [id], "a Hub that could not take it keeps the mark");
     eq(await pass(404), { sent: ["/evidence/0123456789ab/a.png"], left: [] }, "an older Hub");
     eq(existsSync(join(loki, "runner", `${id}.ship.json`)), false, "no mark left");
+    rmSync(join(runDir, "before_after/seen.json"));
+    eq(await pass(200), { sent: kept, left: [] }, "a run with no pictures still sends its kept files");
   },
   // A goal queued on the Hub is taken by a registered runner. Every process of the runner is killed while the build session works, as when its machine loses
   // power; started again it goes on with the same item and run, the file the session had written is the change, and the Hub ends with every event.

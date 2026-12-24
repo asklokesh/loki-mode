@@ -5,12 +5,13 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { distrustRun } from "../../../../../loki-ts/src/util/provenance.ts";
 import { and, eq } from "drizzle-orm";
-import { localRepos, runs } from "../../db/schema.ts";
+import { runs } from "../../db/schema.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { recordAction } from "../audit.ts";
 import { runInOrg } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
 import { repoDirsOf } from "./workspace.ts";
+import { runFolderOf } from "../repos.ts";
 import { sameOrigin } from "./session_control.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -63,7 +64,7 @@ export function mount(ctx: RouteCtx): void {
     recordAction(sql, { kind: "run.distrust", target: `${r.source}/${r.run}`, result: "ok", detail: why });
     let withdrawn: string[] = [], used_by: string[] = [], local = false;
     try {
-      const own = db.select({ p: localRepos.realpath }).from(localRepos).where(eq(localRepos.sourceId, r.source)).get()?.p;
+      const own = runFolderOf(db, r.source, r.run) ?? undefined;
       const dir = own ?? (row?.repo ? repoDirsOf(db, row.repo)[0] : undefined);
       if (dir) { ({ withdrawn, used_by } = distrustRun(dir, r.run, by, why)); local = true; }
     } catch { /* the Hub state is kept; the local withdrawal is reported as not done */ }

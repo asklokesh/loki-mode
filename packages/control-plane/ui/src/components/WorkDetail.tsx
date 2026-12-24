@@ -482,7 +482,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       {q && !edited && !running ? <QuestionCard card={q} source={r.source_id} run={r.run_id} /> : <Buttons actions={hereActions} onChanged={onChanged} openHref={to("overview")} sw={sw} onRetry={retry} mainOk={!headMain} />}
       {!q && !edited && !running && holding > 0 && !actions.some((a) => a.primary && !a.instead) ? <div className="lk-line"><Button kind={prFirst ? "quiet" : "main"} href={to("overview")}>{`See the ${holding === 1 ? "thing" : `${holding} things`} to check`}</Button></div> : null}
       {sw.view ? <Note tone={sw.view.phase === "refused" || sw.view.phase === "exited" ? "bad" : "ok"}>{sw.view.text}</Note> : null}
-      {!running && d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} primary={prFirst} changeId={r.change_id ?? d.change_id ?? null} /> : null}
+      {!running && d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} gone={caps?.repo_local === false} primary={prFirst} changeId={r.change_id ?? d.change_id ?? null} /> : null}
       {!running ? <PreviewCard previews={previews} /> : null}
       {!running && r.ended_at && r.origin_repo && !edited && !distrusted && !deliveryPending ? <RepoDoor repo={r.origin_repo} quiet notThis openOnly={!!takenBack} noBack={r.pr_state?.state !== "merged"} /> : null}
       {!running && !edited && !distrusted && !app ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
@@ -574,7 +574,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
         <p className="lk-f2">{files.length} file{files.length === 1 ? "" : "s"}, {r.diff_stat.added.toLocaleString("en-US")} lines added, {r.diff_stat.removed.toLocaleString("en-US")} removed, measured against <span className="lk-mono">{shortSha(r.diff_stat.base)}</span>.{files.length > FILE_ROWS ? ` The first ${FILE_ROWS} are listed.` : ""}</p>
         <ChangeView files={changeFiles} onOpenFile={openFile} pr={prSafe ? { href: `${prSafe.replace(/\/+$/, "")}/files`, label: "Open the pull request", short: "Pull request" } : undefined} />
       </Section>
-    : <Empty title="No change to show">{running ? "The change is not measured until the run finishes." : "No change was recorded for this run."}</Empty>;
+    : <Empty title="Change not measured">{running ? "The change is not measured until the run finishes." : "The files this run changed are not measured on this Hub."}</Empty>;
 
   const logGroups = useMemo(() => logOf(events, folded), [events, folded]);
   const activityTab = (
@@ -601,7 +601,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       {workPage && work && work.runs.length > 0 ? <Folded label="Attempts" count={work.attempts} open={at.details}><Attempts work={work} current={r} /></Folded> : null}
       <Folded label="What it reached and who acted"><Safety source={r.source_id} run={r.run_id} tick={r.last_seq} /></Folded>
       {edited || !lines || running ? null : caps?.act && caps.repo_local !== false ? <UndoThis source={r.source_id} run={r.run_id} />
-        : <Section title="Undo this change"><p className="lk-f2">Undoing is done on the machine that has this repository. There, run <code className="lk-mono">loki undo {r.run_id} --plan</code></p></Section>}
+        : <Section title="Undo this change"><p className="lk-f2">This Hub cannot undo this change from here. A merged pull request can be taken back on GitHub, with Revert on its page.</p></Section>}
     </>
   );
 

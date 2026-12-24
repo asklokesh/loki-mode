@@ -74,7 +74,8 @@
 #   9. pr_lessons.ts runScore: return the shared-word score without a file overlap (the other-file lesson is injected).
 #  10. pr_lessons.ts retrieveLessons: drop `l.kind !== "receipt"` (the receipt fact reaches the brief).
 #  11. pr_lessons.ts RUN_LESSON_CAP: 1200 (the 400-byte cap check fails).
-#  12. runner/stop_checks.ts createStopChecksHook: drop the recordStopBlock call (no stop lesson); drop its maskOutbound (told false).
+#  12. runner/stop_checks.ts createStopChecksHook: drop the recordStopBlock call (no stop lesson); drop its maskOutbound (told false);
+#      stopGate hands the same hook to every other provider (agent_adapter.ts runTurn).
 #  13. pr_lessons.ts workedExampleFor: drop the EXAMPLE_MIN_JACCARD test (the low-Jaccard task gets an example).
 #  14. pr_lessons.ts runScore: score a spec conflict on its fixed text plus its reasons (the boilerplate probe gets it).
 #  15. pr_lessons.ts takeStopBlocks: take every line, not only this run's (another run's line is consumed).

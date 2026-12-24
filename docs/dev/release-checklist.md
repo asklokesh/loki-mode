@@ -35,7 +35,7 @@ when a pin has no result file in `providers/conformance/`, or when that file was
 `agent_checksums` names. Bumping an agent means its version in `agent_pins`, its sha256 for each platform in
 `agent_checksums` (Claude Code: `manifest.json` in the pinned Agent SDK), and its version and package checksums in
 `docker/Dockerfile.sandbox` (`npm view <package>@<version> dist.integrity`). `.github/workflows/agent-pins.yml` then
-runs the suite on the new program in real containers on the pull request; make that check required on main. After a
+runs the suite on the new program in real containers on the pull request and each night on main; make that check required on main. After a
 bump, and once per release for the cases only a real model can show, run it and commit the result files:
 
 ```
@@ -44,8 +44,13 @@ bun loki-ts/scripts/conformance.ts --adapter all --real --write   # release only
 ```
 
 Loki's own loop is part of Loki, so it always runs. Its version is `LOOP_VERSION` in `loki-ts/src/runner/agent_loop.ts` and
-`agent_pins.loki`: raise both when its prompt, its tools or its loop change. Its result file says no case has run; the first run
-replaces it, and only then do the README and the formula name it.
+`agent_pins.loki`: raise both when its prompt, its tools or its loop change. Its result file says no case has run until the
+nightly run of `.github/workflows/agent-pins.yml` (also startable by hand, `workflow_dispatch`) has run the 20 cases in real containers on the
+stand-in model, with no key and no paid call. That run uploads the record as the artifact `conformance-loki`; the workflow commits nothing.
+A run on a pull request uploads none. Download it from a green run on main (`gh run download <run id> -n conformance-loki -D providers/conformance`), check that `adapter` is `loki`,
+`agent_version` is the pin and `boundary` starts with `container`, and commit the file. Never write the loop's record from
+`tests/min/providers-supported.sh` or with the stand-in docker on PATH: it would claim a boundary nobody ran. Only after a committed run do
+the README and the formula name the loop.
 
 Codex and Gemini CLI are skipped unless their programs are on PATH. Put the pinned ones there for the run, without
 installing anything for the machine; the first run replaces the result files that say no case has run:

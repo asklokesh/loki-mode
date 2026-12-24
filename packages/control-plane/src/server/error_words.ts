@@ -17,7 +17,8 @@ const HUB_OWNER: Words = ["This can only be done by the person who runs this Hub
 const GONE: Words = ["That is not here any more, or you cannot see it.", "you", "Go back to the list and open it again."];
 const NOT_UNDERSTOOD: Words = ["The Hub could not read what this page sent.", "loki", "Reload the page and try again."];
 const BUSY: Words = ["Something is already working on this.", "you", "Wait for it to finish, then try again."];
-const NOT_HERE: Words = ["This repository is not on the machine that runs the Hub.", "owner", "Open the Hub on the machine that has the repository."];
+const NOT_HERE: Words = ["This Hub has no copy of this repository, so there is no delivery to show.", "you", "Start work in this repository from this Hub first; its delivery shows here then."];
+const NO_REACH: Words = ["This Hub cannot reach that from here.", "you", "Reload to see where it stands."];
 
 /** By code: one row per kind of failure; several codes share a row. */
 const BY_CODE: Readonly<Record<string, Words>> = {
@@ -27,7 +28,7 @@ const BY_CODE: Readonly<Record<string, Words>> = {
   whole_organisation: ["You see only some of this organisation's repositories, and this covers all of them.", "admin", "Ask an admin to widen what you can see."],
   own_run_only: ["This credential reads its own run and nothing else.", "loki", "Use a person's sign-in for this."],
   owner_only: HUB_OWNER, loopback_only: HUB_OWNER, origin_not_allowed: ["The Hub refused a request that came from another site.", "you", "Reload the Hub from its own address and try again."],
-  repo_not_local: NOT_HERE, not_local: NOT_HERE, not_here: NOT_HERE, source_not_local: NOT_HERE, repo_unknown: ["Loki has not worked in this repository yet.", "you", "Start some work in it first."],
+  repo_not_local: NOT_HERE, source_not_local: NOT_HERE, not_local: NO_REACH, not_here: NO_REACH, repo_unknown: ["Loki has not worked in this repository yet.", "you", "Start some work in it first."],
   run_not_found: GONE, work_not_found: GONE, change_not_found: GONE, item_not_found: GONE, campaign_not_found: GONE, runner_not_found: GONE, request_not_found: GONE, org_not_found: GONE, no_company: GONE, view_not_found: GONE, invite_not_found: GONE, not_found: GONE, job_gone: GONE,
   invalid_json: NOT_UNDERSTOOD, bad_body: NOT_UNDERSTOOD, bad_request: NOT_UNDERSTOOD, bad_id: NOT_UNDERSTOOD, bad_work_id: NOT_UNDERSTOOD, invalid_run_id: NOT_UNDERSTOOD, bad_content_type: NOT_UNDERSTOOD, text_required: ["Write something first.", "you", "Fill in the empty field."], text_empty: ["Write something first.", "you", "Fill in the empty field."], why_required: ["Say why first.", "you", "Fill in the reason."],
   text_too_long: ["That text is too long.", "you", "Shorten it and send it again."], body_too_large: ["That is too much to send at once.", "you", "Send less."],
