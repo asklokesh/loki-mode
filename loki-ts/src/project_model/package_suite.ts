@@ -226,12 +226,14 @@ export function suiteCmdsOpt(repoDir: string, testmap: unknown): { suiteCmds?: s
 export function suiteEnv(path?: string, values?: Record<string, string>): Record<string, string> { return { ...(values ?? {}), ...plainTestEnv(), ...(path ? { PATH: path } : {}) }; }
 
 /** The run's test values for every run of a package suite: head, its rerun, base, the merge and the last check read the same, so none of them differs for want of a
- *  value. Undefined with no values, and in a repository with no package suites: its one suite gets none on any side. */
+ *  value. Undefined with no values. */
 export function suiteGiven(repoDir: string, values: Record<string, string>): Given | undefined {
   const names = Object.keys(values).sort();
-  if (!names.length || !packageSuiteSpecs(loadProjectApi(repoDir), repoDir)) return undefined;
+  if (!names.length) return undefined;
   return { names: names.join(","), values, mask: (s) => maskValues(s, values) };
 }
+/** The line that says which values the suites got, one wording for every side; null with no values. */
+export const valuesNote = (values: Record<string, string>): string | null => { const n = Object.keys(values).sort(); return n.length ? `${NA_PREFIX}test values: ${n.length} given to the test suites by name (${n.join(", ")}); their values are masked in everything kept` : null; };
 
 /** FC-SEAL-NA-AS-UNPROVEN: a note that is informational, not a gap, travels in the same Set with this prefix; consumers split it with naNote/naText. */
 export const NA_PREFIX = "n/a: ";
@@ -294,7 +296,7 @@ export async function runPackageSuites(
   for (const d of depSkipped) notProven.add(dependentSkipNote(d, d.why));
   notProven.add(sc && opts.changed ? `${scopeLine(all, sc.run, opts.changed, api.packages().map((p) => p.root))}${depSkipped.length ? `; dependents not run: ${depSkipped.length} (each line says why)` : ""}` : `${NA_PREFIX}verify scope: ${specs.length} of ${all.length} package suites checked; ${opts.ownedOnly ? "the packages that own the changed files" : everyPackage ? "the repository's loki.yaml says verify.scope: all" : "scoping off (LOKI_E10_BASE_ON_DEMAND=0, or no changed-file list)"}`); // RELEASE D3: say why
   const values = opts.values ?? {}, names = Object.keys(values).sort(), env = suiteEnv(opts.path, values), m = (s: string): string => (names.length ? maskValues(s, values) : s);
-  if (names.length) notProven.add(`${NA_PREFIX}test values: ${names.length} given to the package suites by name (${names.join(", ")}); their values are masked in everything kept`);
+  const vn = valuesNote(values); if (vn) notProven.add(vn);
   for (const spec of specs) {
     const { name, cmd, cwd, run: line, go } = spec, timeoutMs = typeof opts.timeoutMs === "function" ? opts.timeoutMs() : opts.timeoutMs;
     const reused = opts.reuse?.({ name, cmd, cwd }) ?? null;
