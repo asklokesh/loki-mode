@@ -7,6 +7,7 @@ import type { RepoMap } from "./repomap.ts";
 import { citationOf, evidenceLines, findEvidence, type EvidenceHit } from "../util/already_done_evidence.ts";
 import { type RunContext, taskBlock, type TestMap } from "./types.ts";
 import type { VerifyCheck } from "./stages/verify.ts";
+import { ownWords } from "../util/work_record.ts"; import { checkCommand } from "./hold_labels.ts";
 export { evidenceLines, findEvidence };
 export type { EvidenceHit };
 
@@ -62,9 +63,11 @@ export const ALREADY_ASK = `The evidence also holds what a reader found when it 
 "already":{"missing":"nothing"|"little"|"much","evidence":["file:line and what it already does, one entry for each line the request states, in the order of those lines; an empty entry for a line no code does yet; when one statement meets two lines, cite it for both and say for each what it does for that line"],"left":["one thing the request asks for that the code does not do yet"]}
 - nothing: every acceptance line you wrote is already met by code the evidence names. A pull request that says it does not close the request means something was left out, so find what; when you cannot name it, answer much.
 - little: most of it is there and you can name each thing that is left, one entry in left per thing. Only those things will be built, so leave none out.
+- A check of an earlier pull request that did not run is not something the request asks for: never put running it in left, unless the request itself asks for it.
 - much: anything else, and whenever you cannot tell.
 When already is nothing or little, size is the size of what is left, not of the whole request.`;
-export interface AlreadyThere { missing: "nothing" | "little" | "unknown"; evidence: string[]; left: string[]; shared?: { line: string; file: string }[] /* lines shown by a place that already shows another one, each for its own reason: only a passing test of the file settles them (sharedUnshown) */ }
+export interface AlreadyThere { missing: "nothing" | "little" | "unknown"; evidence: string[]; left: string[]; shared?: { line: string; file: string }[] /* lines shown by a place that already shows another one, each for its own reason: only a passing test of the file settles them (sharedUnshown) */;
+  unrun?: string[] /* checks an earlier pull request left unrun: named beside the result, never built */; cited?: { line: string; code: string; file: string; said: string }[] /* nothing is left: each stated line with the place that does it */ }
 /** The understand answer's "already" part. Fails safe: no evidence, or little without naming what is left, is unknown, and the whole request is built; what the
  *  reader itself found missing (`readerMissing`) is never answered away. Pure. */
 export function alreadyThere(u: unknown, readerMissing: readonly string[] = []): AlreadyThere {
@@ -73,6 +76,24 @@ export function alreadyThere(u: unknown, readerMissing: readonly string[] = []):
   if (!evidence.length || (m !== "nothing" && m !== "little") || (m === "little" && !left.length)) return { missing: "unknown", evidence: [], left: [] };
   return { missing: left.length ? "little" : "nothing", evidence, left };
 }
+/** The checks Loki or the tracker says an earlier pull request left unrun ("a check did not run: vitest:a/b.test.ts"), read only from what was added to the request. One
+ *  the person's own words name is part of the request, so it is not among them. Pure. */
+export function unrunChecks(task: string): string[] {
+  const own = ownWords(task), names = [...task.slice(own.length).matchAll(/\bcheck did not run: ([\w.-]+:[^\s(),;<>`]+)/g)].map((m) => m[1]!.replace(/\.$/, ""));
+  return [...new Set(names)].filter((n) => !own.includes(n.slice(n.indexOf(":") + 1).split("/").pop()!));
+}
+const ASKS_RUN = /\b(?:re-?run|run|runs|ran|unrun|execute[sd]?|pass|passes|passed)\b/i, ASKS_BUILD = /\b(?:add|write|create|implement|build|fix|change|cover|missing|new|support|update|rename|remove|extend|handle)\w*\b/i;
+/** Whether an entry of `left` only asks that one of those checks is run: every file it names is that check's, and it asks for no work. Anything else is built. */
+const onlyUnrun = (entry: string, unrun: readonly string[]): boolean => {
+  const files = entry.match(/[\w@.+/-]+\.[A-Za-z]\w*/g) ?? [], paths = unrun.map((n) => n.slice(n.indexOf(":") + 1));
+  return files.length > 0 && files.every((f) => paths.some((p) => p === f || p.endsWith(`/${f}`))) && ASKS_RUN.test(entry) && !ASKS_BUILD.test(files.reduce((t, f) => t.replace(f, " "), entry));
+};
+/** The answer without what an earlier pull request only left unrun. With no stated line there is nothing else to show the work by, so the answer stands. Pure. */
+export function withoutUnrun(there: AlreadyThere, lines: readonly string[], unrun: readonly string[]): AlreadyThere {
+  if (there.missing === "unknown" || !lines.length || !unrun.length) return there;
+  const left = there.left.filter((l) => lines.includes(l) || !onlyUnrun(l, unrun));
+  return { ...there, missing: left.length ? "little" : "nothing", left, unrun: [...unrun] };
+}
 /** What a citation says the code does, without the place it names. */
 const saidOf = (cited: string): string => cited.replace(/[\w@.+()[\]/-]*\.[A-Za-z]\w*(?::\d+(?:-\d+)?)?/g, " ").toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(" ") ?? "";
 /** Each line the request states needs a citation in the order of the lines: code that is in this tree. The place another line was already shown by counts again only when
@@ -80,10 +101,11 @@ const saidOf = (cited: string): string => cited.replace(/[\w@.+()[\]/-]*\.[A-Za-
  *  says of the whole, and is built. With none shown, nothing is. `lines` empty: the request states none, so the answer stands. */
 export function citedPerLine(there: AlreadyThere, said: unknown, lines: readonly string[], dir: string, files: readonly string[]): AlreadyThere {
   if (there.missing === "unknown" || !lines.length) return there;
-  const raw = (said as { already?: { evidence?: unknown } } | null)?.already?.evidence, cited = Array.isArray(raw) ? raw : [], used = new Map<string, Set<string>>(), shared: { line: string; file: string }[] = [];
+  const raw = (said as { already?: { evidence?: unknown } } | null)?.already?.evidence, cited = Array.isArray(raw) ? raw : [], used = new Map<string, Set<string>>(), shared: { line: string; file: string }[] = [], places: NonNullable<AlreadyThere["cited"]> = [];
   const open = lines.filter((line, i) => {
     const c = typeof cited[i] === "string" ? citationOf(cited[i], dir, files) : null, at = c?.ok ? c.code!.split("\n\n")[0]!.split("\n")[0]! : null;
     if (!c?.ok || !at) return true;
+    places.push({ line, code: at, file: c.files[0]!, said: cited[i].replace(/\s+/g, " ").trim().slice(0, 300) });
     const what = saidOf(cited[i]), before = used.get(at);
     if (!before) { used.set(at, new Set([what])); return false; }
     if (!what || before.has(what) || before.has("")) return true;
@@ -91,14 +113,30 @@ export function citedPerLine(there: AlreadyThere, said: unknown, lines: readonly
     return false;
   });
   if (open.length === lines.length) return { missing: "unknown", evidence: [], left: [] };
-  if (there.missing === "nothing" && !open.length) return shared.length ? { ...there, shared } : there;
-  return { ...there, missing: "little", left: [...new Set([...there.left, ...open, ...shared.map((x) => x.line)])] }; // something is built anyway, and no test runs first to settle a shared place, so its line is built too
+  if (there.missing === "nothing" && !open.length) return { ...there, cited: places, ...(shared.length ? { shared } : {}) };
+  const named = [...there.left, ...open], doubt = shared.filter((x) => !named.includes(x.line));
+  return { ...there, missing: "little", left: [...new Set([...named, ...doubt.map((x) => x.line)])], ...(doubt.length ? { shared: doubt } : {}) }; // a shared place's line is built too, unless a test run before the build settles it (settledShared)
 }
 /** The lines `shared` holds that no test settles: no test of the file ran and passed here. They are built, so one place never makes half a request look done. Pure. */
 export function sharedUnshown(there: AlreadyThere, ran: readonly VerifyCheck[], testsOf: (file: string) => readonly string[]): string[] {
   const pass = new Set(ran.filter((c) => c.result === "pass").map((c) => c.name.slice(c.name.indexOf(":") + 1)));
   return (there.shared ?? []).filter((s) => !testsOf(s.file).some((t) => pass.has(t))).map((s) => s.line);
 }
+/** `little` after the tests of the shared places ran: a line one of them settles is not built. What the answer itself named as left stays. Pure. */
+export function settledShared(there: AlreadyThere, unshown: readonly string[]): AlreadyThere {
+  const settled = new Set((there.shared ?? []).map((x) => x.line).filter((l) => !unshown.includes(l))), { shared: _s, ...rest } = there;
+  return { ...rest, left: there.left.filter((l) => !settled.has(l)) };
+}
+/** Each stated line with the place that does it and a test that ran and passed here: one the citation names, else one that uses the file. null when none did. Pure. */
+export interface ThereLine { line: string; code: string; said: string; test: string | null }
+export function thereLines(there: AlreadyThere, ran: readonly VerifyCheck[], testsOf: (file: string) => readonly string[]): ThereLine[] {
+  const pass = ran.filter((c) => c.result === "pass").map((c) => c.name.slice(c.name.indexOf(":") + 1));
+  return (there.cited ?? []).map((c) => ({ line: c.line, code: c.code, said: c.said, test: pass.find((t) => c.file === t || c.said.includes(t)) ?? testsOf(c.file).find((t) => pass.includes(t)) ?? null }));
+}
+/** The lines that keep a reading from ending the run once the tests ran: a shared place no test settles, and, when a leftover check was set aside, any line with no
+ *  passing test of its own, so that leaving the check out never makes the answer easier. Pure. */
+export const unshownLines = (there: AlreadyThere, ran: readonly VerifyCheck[], testsOf: (file: string) => readonly string[]): string[] =>
+  [...new Set([...sharedUnshown(there, ran, testsOf), ...(there.unrun?.length ? thereLines(there, ran, testsOf).filter((l) => l.test === null).map((l) => l.line) : [])])];
 type Merged = { number: number; merged_at: string | null };
 /** Merged pull requests that name the issue, newest first, from intake's preflight report (features/issue_preflight.ts). Pure. */
 export function mergedFor(preflight: unknown): (Merged & { closes: string; title: string })[] {
@@ -123,10 +161,17 @@ export async function alreadyChecks(ctx: RunContext, evidence: readonly string[]
 const checkNames = (cs: readonly VerifyCheck[]): string => `${cs.slice(0, 3).map((c) => c.name.slice(c.name.indexOf(":") + 1)).join(", ")}${cs.length > 3 ? ` and ${cs.length - 3} more` : ""}`;
 /** Why a run ends without building: what is there already, the pull request that did it when one is known, on what evidence, and whether its tests ran on
  *  this code. The plan stage records it, and every surface prints the result made from it (hold_labels.ts preflightStopText). Pure. */
-export interface AlreadyStop { kind: "already_there"; pr: number | null; reason: string; evidence: string[]; tested: boolean /* a test of it ran and passed on this code */; shown?: false /* a build session's claim that is not shown: no second reading agreed, or no test passed. It never carries the label "already done" */ }
-export function alreadyStop(there: AlreadyThere, cited: readonly string[], preflight: unknown, ran: readonly VerifyCheck[]): AlreadyStop {
-  const pr = mergedFor(preflight)[0], pass = ran.filter((c) => c.result === "pass"), evidence = [...there.evidence, ...cited.filter((c) => !there.evidence.some((e) => e.includes(c)))];
-  return { kind: "already_there", pr: pr?.number ?? null, evidence, tested: pass.length > 0, reason: `the code this run starts from does what was asked${pr ? ` (pull request #${pr.number} was merged for it${pr.merged_at ? ` on ${pr.merged_at.slice(0, 10)}` : ""})` : ""}; ${pass.length ? `its tests pass on this code: ${checkNames(pass)}` : "no test of it ran here, so this rests on reading the code"}` };
+export interface AlreadyStop { kind: "already_there"; pr: number | null; reason: string; evidence: string[]; tested: boolean /* a test of it ran and passed on this code */; lines?: ThereLine[]; unrun?: { check: string; command: string | null }[] /* checks an earlier pull request left unrun */; merged_on?: string /* the day `pr` was merged */; shown?: false /* a build session's claim that is not shown: no second reading agreed, or no test passed. It never carries the label "already done" */ }
+export function alreadyStop(there: AlreadyThere, cited: readonly string[], preflight: unknown, ran: readonly VerifyCheck[], o: { lines?: ThereLine[]; unrun?: AlreadyStop["unrun"] } = {}): AlreadyStop {
+  const about = mergedFor(preflight).filter((p) => p.closes !== "no link"), pr = about.find((p) => p.closes === "yes") ?? about[0], // one that only touches the same files did not do this request
+    pass = ran.filter((c) => c.result === "pass"), evidence = [...there.evidence, ...cited.filter((c) => !there.evidence.some((e) => e.includes(c)))];
+  return { kind: "already_there", pr: pr?.number ?? null, evidence, tested: pass.length > 0, ...(o.lines?.length ? { lines: o.lines } : {}), ...(o.unrun?.length ? { unrun: o.unrun } : {}), ...(pr?.merged_at ? { merged_on: pr.merged_at.slice(0, 10) } : {}), reason: `the code this run starts from does what was asked${pr ? ` (pull request #${pr.number} was merged for it${pr.merged_at ? ` on ${pr.merged_at.slice(0, 10)}` : ""})` : ""}; ${pass.length ? `its tests pass on this code: ${checkNames(pass)}` : "no test of it ran here, so this rests on reading the code"}` };
+}
+/** Each check an earlier pull request left unrun, with the command that runs it (null when this code has no such test). */
+export async function unrunHere(ctx: Pick<RunContext, "repoDir">, map: TestMap | null, names: readonly string[]): Promise<NonNullable<AlreadyStop["unrun"]>> {
+  if (!names.length) return [];
+  const { commandFor } = await import("./stages/verify.ts"), api = (await import("../project_model/resolve.ts")).loadProjectApi(ctx.repoDir);
+  return names.map((check) => { const t = map?.tests.find((x) => `${x.runner}:${x.path}` === check), c = t ? commandFor(t, ctx.repoDir, api) : null; return { check, command: c ? checkCommand(check, [c.cmd, ...c.args].join(" ")) : null }; });
 }
 /** Why the run builds after all: a test of what was read as already there fails. null when none does. Pure. */
 export const alreadyRefuted = (ran: readonly VerifyCheck[]): string | null => { const red = ran.filter((c) => c.result === "fail"); return red.length ? `${checkNames(red)} ${red.length === 1 ? "fails" : "fail"} on the code this run starts from` : null; };
@@ -142,9 +187,9 @@ export async function settleClaim(ctx: RunContext, o: { claim: string; map: Test
   const open = await o.open() ?? []; if (open.length && !o.last) return { missing: open };
   const there = cite.ok ? await o.read({ satisfied: true, evidence: [claim], missing: [], paths: cite.files, code: cite.code }) : null, agreed = there?.missing === "nothing"; if (!agreed && !o.last) return { missing: there?.left ?? [] };
   const ran = cite.ok ? await alreadyChecks(ctx, [...cite.files, ...(agreed ? there.evidence : [])], o.map, signal) : [], red = alreadyRefuted(ran); if (red && !o.last) return { missing: [red] };
-  const alike = agreed && there ? sharedUnshown(there, ran, (f) => (o.map ? ctx.tests.impacted(o.map, [f]).map((t) => t.path) : [])) : []; if (alike.length && !o.last) return { missing: alike };
+  const testsOf = (f: string): string[] => (o.map ? ctx.tests.impacted(o.map, [f]).map((t) => t.path) : []), alike = agreed && there ? unshownLines(there, ran, testsOf) : []; if (alike.length && !o.last) return { missing: alike };
   open.push(...alike);
-  const stop = alreadyStop(agreed ? there : { missing: "nothing", evidence: cite.ok ? cite.files : [], left: [] }, [], o.preflight, ran); if (agreed && !red && stop.tested && !open.length) return { stop, checks: ran };
+  const stop = alreadyStop(agreed ? there : { missing: "nothing", evidence: cite.ok ? cite.files : [], left: [] }, [], o.preflight, ran, agreed ? { lines: thereLines(there, ran, testsOf), unrun: await unrunHere(ctx, o.map, there.unrun ?? []) } : {}); if (agreed && !red && stop.tested && !open.length) return { stop, checks: ran };
   if (open.length) return { stop: { ...stop, shown: false, reason: notAllThere(open) }, checks: ran };
   const why = red ? `but ${red}` : !cite.ok ? "but named no line of code that shows it" : !stop.tested ? "; no test shows it" : "but a second reading did not confirm that all of it is there";
   return { stop: { ...stop, shown: false, reason: `Loki read this as already in the code${why.startsWith(";") ? "" : ", "}${why}${cite.ok ? `. It named ${cite.files.slice(0, 3).join(", ")}${cite.files.length > 3 ? ` and ${cite.files.length - 3} more` : ""}` : ""}` }, checks: ran };
