@@ -149,13 +149,21 @@ leg("M26 a machine with no runs and no Hub gives sentences", local.pieces.length
 (await import("node:fs")).rmSync(throwaway, { recursive: true, force: true });
 // ---- the one number (13.22.0): of the settled changes, how many were merged as delivered and stayed
 const K = await m("kept.ts");
-const outcome = (edit: Record<string, unknown> = {}, o: Record<string, unknown> = {}): any => ({ state: "merged", merged_at: "2026-11-01T00:00:00Z", read_at: NOW, reverted: false, edit: { kind: "as-delivered", commits: 0, base_merges: 0, ...edit }, ...o });
-const ruled = (o: any): boolean => K.keptAsDelivered(K.settledOf(o, K.stayedOf(o, at(NOW))));
+const outcome = (edit: Record<string, unknown> = {}, o: Record<string, unknown> = {}): any => ({ state: "merged", merged_at: "2026-11-01T00:00:00Z", read_at: NOW, reverted: false, edit: { kind: "as-delivered", commits: 0, base_merges: 0, ...edit }, verdict: "VERIFIED", review: { others: 1 }, later_fix: false, ...o });
+const ruled = (o: any): boolean => K.kept(K.settledOf(o, K.stayedOf(o, at(NOW))));
 leg("K1 kept counts only merged, not edited and stayed", JSON.stringify([ruled(outcome()), ruled(outcome({ kind: "edited", commits: 1 })), ruled(outcome({}, { reverted: { sha: "a" } })), ruled(outcome({}, { merged_at: "2026-12-20T00:00:00Z" })), ruled(outcome({}, { state: "open" }))]) === JSON.stringify([true, false, false, false, false]), null);
 leg("K2 a merge of the base after delivery is not an edit", ruled(outcome({ kind: "edited", commits: 1, base_merges: 1 })) && !ruled(outcome({ kind: "edited", commits: 2, base_merges: 1 })), null);
 const shut = K.settledOf(outcome({ kind: "unknown", commits: null }, { state: "closed", merged_at: null }), false);
-leg("K3 closed without a merge is settled and not kept", K.isSettled(shut) && !K.keptAsDelivered(shut), shut);
-const made = (n: number, extra: Record<string, unknown> = {}): any => ({ ...facts, deploys: [], pieces: Array.from({ length: n }, (_, i) => merged(`k${i}`, "acme/k", "2026-11-02T10:00:00Z", 4, 1, { stayed: true, edited: false, ...extra })) });
+leg("K3 closed without a merge is settled and not kept", K.isSettled(shut) && !K.kept(shut), shut);
+const green = { passed: 1, failed: 0, pending: 0 };
+const alone = (more: Record<string, unknown> = {}): boolean => ruled(outcome({}, { review: { others: 0 }, checks: green, ...more }));
+leg("K10 a team of one is kept only with green checks and VERIFIED", alone() && !alone({ checks: { ...green, failed: 1 } }) && !alone({ checks: { ...green, pending: 1 } }) && !alone({ checks: { ...green, passed: 0 } }) && !alone({ verdict: "NOT_PROVEN" }), null);
+const result = (more: Record<string, unknown> = {}, edit: Record<string, unknown> = {}): string => { const o = outcome(edit, more); return K.resultOf(K.settledOf(o, K.stayedOf(o, at(NOW)))); };
+leg("K11 a later fix reads repaired and an unread one is not kept", result({ later_fix: { sha: "a" } }) === "repaired" && !ruled(outcome({}, { later_fix: null })), null);
+leg("K12 a line with no review facts reads merged, not read", result({ review: undefined }) === "merged_not_read", null);
+const results = [result({ state: "open" }), result({ state: "closed", merged_at: null }), result({ reverted: { sha: "a" } }), result({ later_fix: { sha: "a" } }), result({ review: { others: 0 } }), result({ review: null }), result({ merged_at: "2026-12-20T00:00:00Z" }), result({}, { kind: "edited", commits: 1 }), result()];
+leg("K13 each of the nine results has its words", results.join() === "open,closed,taken_back,repaired,merged_unreviewed,merged_not_read,too_early,merged_edited,kept" && Object.keys(K.RESULT_SAY).length === 9, results);
+const made = (n: number, extra: Record<string, unknown> = {}): any => ({ ...facts, deploys: [], pieces: Array.from({ length: n }, (_, i) => merged(`k${i}`, "acme/k", "2026-11-02T10:00:00Z", 4, 1, { stayed: true, edited: false, grade: "reviewed", fixed: false, ...extra })) });
 leg("K4 under 10 settled the text says so", fig("kept", {}, P, made(3)).text === "Not enough yet: 3 of 3 settled (10 are needed)" && fig("kept", {}, P, made(0, {})).text === "Nothing recorded yet" && K.keptText(0, 0) === "Not enough yet: no change has settled" && C.costPerKeptText(made(3), {}, P) === "Not enough yet" && fig("kept", {}, P, made(10)).text === "10 of 10 (100%)", [fig("kept", {}, P, made(3)).text]);
 leg("K5 the figure's n equals its rows and of equals the settled rows", fig("kept").n === rows("kept").length && fig("kept").of === rows("settled").length && rows("settled").length > 0, [fig("kept"), rows("settled").length]);
 const long = C.weeks(made(3), {}, 13), sum = (key: string): number => long.reduce((n: number, w: any) => n + w[key], 0);
@@ -175,7 +183,7 @@ leg("K9 a piece whose edit is not known is settled, not kept, and named in the n
   }
   const rec = rr.recordDir(rr.repoId(dir));
   fsx.mkdirSync(rec, { recursive: true });
-  fsx.writeFileSync(join(rec, "outcomes.jsonl"), `${JSON.stringify({ v: 1, run_id: "read", pr_url: "https://github.com/a/b/pull/1", read_at: NOW, verdict: "VERIFIED", state: "merged", merged_at: "2026-11-02T00:00:00Z", delivered_head: null, final_head: null, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: false, checks: null })}\n`);
+  fsx.writeFileSync(join(rec, "outcomes.jsonl"), `${JSON.stringify({ v: 1, run_id: "read", pr_url: "https://github.com/a/b/pull/1", read_at: NOW, verdict: "VERIFIED", state: "merged", merged_at: "2026-11-02T00:00:00Z", delivered_head: null, final_head: null, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: false, checks: null, review: { others: 1, approvals: 1, asked: 0, rounds: 0, own: 0, open_minutes: 60 }, later_fix: false })}\n`);
   const lf = localFacts(dir, at(NOW));
   leg("K7 local facts read the record's outcomes and an unread pull request is never kept", C.rowsOf("kept", lf, {}, P).length === 1 && C.rowsOf("pr_not_read", lf, {}, P).length === 1, lf.pieces);
   process.env["HOME"] = was;
