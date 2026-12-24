@@ -797,4 +797,21 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const moved = run(trees(base, srcOnly), answer, { labelV2: true, current: () => ({ head: "c".repeat(40), target: "a".repeat(40) }) });
   expect("V2f a head that moved withdraws version 2's reading too", moved.res.label_v2?.label === "NOT PROVEN", JSON.stringify(moved.res.label_v2));
 }
+// ORDER AND CI SETUP. V2g planted fault: in verify_pr.ts later.baseTests, `shown.push(...steady)` in place of `shown.push(...held)`.
+{
+  const two = { ...BASE, "tests/calc.test.ts": 'import { double } from "../src/calc";\n', "tests/calc_more.test.ts": 'import { double } from "../src/calc";\n' };
+  const red = done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])), green = done(0, junit([{ name: "doubles" }]));
+  const answer = (s: string, cmd: string): SR => (isSuite(cmd) ? done(0) : s === "base" ? red : green);
+  let usual = "";
+  const order = (cmd: string): string => (cmd.match(/tests\/[\w.]+/g) ?? []).join(" ");
+  const g = run(trees(two, srcOnly), (s, cmd) => { if (s === "base" && !isSuite(cmd)) { usual ||= order(cmd); if (order(cmd) !== usual) return green; } return answer(s, cmd); }, { labelV2: true });
+  expect("V2g a base test that passes there in another file order does not count", g.res.label_v2?.label !== "VERIFIED" && /changed result when the order changed and do not count/.test(g.res.label_v2?.reasons.join(" ") ?? ""), JSON.stringify(g.res.label_v2));
+  const one = run(trees({ ...BASE, "tests/calc.test.ts": 'import { double } from "../src/calc";\n' }, srcOnly), answer, { labelV2: true });
+  expect("V2h with one test file there is no other order: three base runs, and the reading says so", one.calls.filter((c) => c.side === "base" && !isSuite(c.cmd)).length === 3 && one.res.label_v2?.order === "not measured" && /order not measured/.test(one.res.label_v2.reasons.join(" ")), JSON.stringify(one.res.label_v2));
+  const yml = "name: ci\non: push\nenv:\n  TOKEN: ${{ secrets.T }}\njobs:\n  t:\n    runs-on: x\n    services:\n      postgres:\n        image: p\n    steps:\n      - uses: actions/checkout@v4\n      - name: build\n        run: npm run build\n      - run: npm test\n";
+  const ci = vp.ciSetup(trees({ ...BASE, ".github/workflows/ci.yml": yml }, srcOnly).baseDir);
+  expect("V2i the CI file's steps before its tests are read; an action and a service are named, a secret is a stand-in; no workflow file, no setup", JSON.stringify(ci?.steps) === '["npm run build"]' && ci?.left_out.some((x: string) => x.includes("actions/checkout")) === true && ci?.services.join() === "postgres" && ci?.env.join() === "TOKEN=loki-stand-in" && vp.ciSetup(trees(BASE, srcOnly).baseDir) === null, JSON.stringify(ci));
+  const j = run(trees(BASE, headChange), (s, cmd) => ({ ...answer(s, cmd), setup: { failed: [], made: ["tests/conftest.py"] } }) as SR);
+  expect("V2j a setup step that wrote a test-side file makes the run not count", j.res.verdict === "NOT PROVEN" && j.res.reasons.join(" ").includes("a CI setup step wrote a file the tests load, so this run does not count: tests/conftest.py"), JSON.stringify(j.res));
+}
 console.log("VPR-DONE");
