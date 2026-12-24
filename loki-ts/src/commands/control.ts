@@ -100,7 +100,7 @@ Commands:
   signals send <file.json|file.csv> | list | accept ID --repo R --yes | reject ID | withdraw ID
   signals sources | source-add KIND NAME --secret ENV [--repo R --label L] | source-test ID | source-remove ID
                                  Signals from other systems and the proposals made from them
-  book make | show | edit <section> <file> | start ID --yes | drop ID   [--repo R]
+  book make [--yes] [--go-on] | show | save <file> | edit <paragraph> <file> | start ID --yes | drop ID   [--repo R]
                                  The book of a repository
   a2a card | tasks | cancel ID | callers | caller-add NAME USD | caller-remove NAME
                                  Work other agents ask this Hub for, and the services that may start work inside a limit

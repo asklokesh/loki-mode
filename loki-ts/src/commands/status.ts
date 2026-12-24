@@ -222,7 +222,7 @@ async function loadLastDeploy(dir: string): Promise<LastDeploy | null> {
 
 // loki status --badge: markdown shields badge for the newest deploy record. Green ONLY when the
 // signature verifies (verify path) AND the signed live_binding field is VERIFIED; red for TAMPERED
-// or FAILED_HEALTH; anything else omits the badge with a one-line reason. Colors match renderProofBadge.
+// or FAILED_HEALTH; anything else omits the badge with a one-line reason.
 async function runStatusBadge(): Promise<number> {
   const d = await loadLastDeploy(lokiDir());
   const omit = (why: string): number => {

@@ -457,3 +457,17 @@ input,select,textarea,.lk-in,.lk-pick{font-size:var(--t-in)}
 .lk-side,.lk-top,.lk-phone,.lk-acts,.lk-tabs,.lk-bar,dialog{display:none!important}
 .lk-scroll,.lk-view,.lk-page{overflow:visible;display:block}
 }
+.lk-book{max-width:66ch;overflow-wrap:anywhere}
+.lk-book p{font-size:var(--t-lg);line-height:1.7;margin:0 0 var(--s-4)}
+.lk-book h2{font-size:var(--t-xl);line-height:var(--l-xl);font-weight:var(--w-head);margin:var(--s-6) 0 var(--s-3)}
+.lk-book summary h2{display:inline-block}
+.lk-book-toc{border-block:1px solid var(--line);padding:var(--s-3) 0;margin:var(--s-4) 0} .lk-book-toc li{padding:var(--s-1) 0}
+.lk-book-acts{display:flex;flex-wrap:wrap;gap:var(--s-2)}
+.lk-book-src{color:var(--fg-2);margin-bottom:var(--s-4)}
+@media print{
+html:has(.lk-book),body:has(.lk-book),body:has(.lk-book) #root{height:auto;overflow:visible}
+body:has(.lk-book) :not(:has(.lk-book),.lk-book,.lk-book *){display:none!important}
+body:has(.lk-book) .lk-pad{padding:0}
+.lk-book{max-width:none}
+.lk-book .lk-book-acts,.lk-book .lk-book-src:not([open]){display:none}
+}

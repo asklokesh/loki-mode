@@ -1,8 +1,16 @@
 // The receipt comment: the signed record of a run on its pull request. The result itself is in the pull request body (engine10/pr_body.ts) and is not said again here.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { pageRe } from "./code_host.ts";
+import { cardOf, cardSvg, cardText, type CardCheck, type CardFacts } from "./receipt_card.ts";
+import { cardPdf } from "./receipt_card_pdf.ts";
+import { maskOutbound } from "./redact.ts";
+import { outcomeOf, runIdGuard } from "../features/receipt_dsse.ts";
+import { readEvents } from "../engine10/events.ts";
+import { resultOfRun } from "./run_outputs.ts";
+import { receiptUsd } from "../providers/provider_cost.ts";
+import { taskTitle } from "./term_width.ts";
 import type { Passport } from "./receipt_bundle.ts"; import { noLocalPaths, quoteSafe } from "../engine10/hold_labels.ts"; import { signedLine } from "../engine10/pr_body.ts";
 import { checkScreens, evidenceKind, sha256File, type EvidenceScreen } from "../features/visual_evidence.ts";
 
@@ -192,13 +200,13 @@ export async function postReceiptCommentLedgered(a: Parameters<typeof postReceip
 export const DEEP_COMMENT_LEAD = "## Loki deep verify: ";
 
 /** #849: the proof of a run as files a reviewer opens, never committed to the branch. A folder beside the receipt (PROOF_DIR): the readable page, the signed statement
- *  (the passport's two files), the pictures and videos the run sealed (the receipt's own hash-checked list), and the app proof's recordings, which no signature covers and the
+ *  (the passport's two files), the receipt card of a checked receipt (card.svg, card.pdf), the pictures and videos the run sealed (the receipt's own hash-checked list), and the app proof's recordings, which no signature covers and the
  *  page says so. A browser trace is never copied: it holds request headers and page contents in the clear, and masking does not reach inside it;
  *  a file that is a link, is outside the run, is over PROOF_FILE_MAX or would pass PROOF_TOTAL_MAX is left out and said so on the page. The page is masked like every
  *  other text of a run. Pixels are not masked: a picture is what the run sealed. How the folder reaches a reviewer: in CI the workflow's own upload step (proofFilesNote),
  *  anywhere else the files stay with the run, because a pull request takes no file from the token Loki holds. */
 export const PROOF_DIR = "proof", PROOF_PAGE = "loki-proof.md", PROOF_FILE_MAX = 10 * 1024 * 1024, PROOF_TOTAL_MAX = 60 * 1024 * 1024;
-export interface ProofFolder { dir: string; files: string[]; pictures: number; left: string[] }
+export interface ProofFolder { dir: string; files: string[]; pictures: number; left: string[]; card?: string }
 const linkOrMissing = (p: string): boolean => { try { return lstatSync(p).isSymbolicLink(); } catch { return true; } };
 /** A regular file at runDir/rel with no link in any part of the path. */
 const plainFile = (runDir: string, rel: string): boolean => {
@@ -237,8 +245,59 @@ export function renderProofPage(i: { runId: string; receipt: Record<string, unkn
   return noLocalPaths(text, i.repoDir);
 }
 
+/** The card's check when the caller gave none. A held passport exists only after buildPassport verified the signature; the run id is bound here. Else null: not checked. */
+function heldCheck(runDir: string, receipt: Record<string, unknown>, passport: Passport | null | undefined): CardCheck | null {
+  if (!passport || "missing" in passport || !plainFile(runDir, "receipt.json")) return null;
+  const bound = runIdGuard(join(runDir, "receipt.json"), basename(runDir)); // the folder's name, never the id the receipt gives itself
+  const sha = typeof receipt["receipt_sha256"] === "string" ? (receipt["receipt_sha256"] as string) : null;
+  return { integrity: bound ? "TAMPERED" : "VERIFIED", outcome: outcomeOf(receipt), receipt_sha256: sha, kid: passport.kid };
+}
+
+/** What a run's receipt and event log say for its card. A part that neither holds is null, and the card leaves its row out. A caller hands over a receipt only when its check found it whole. */
+export function cardFacts(runDir: string, runId: string, receipt: Record<string, unknown> | null, final?: string | null): CardFacts {
+  const r = receipt ?? {};
+  const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
+  const rows = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object") : []);
+  // A check that was red before the change, or that the repository itself skips, says nothing of this change: the first is counted by itself, the second not at all.
+  const all = rows(r["checks"]), before = all.filter((c) => c["result"] === "fail" && c["pre_red"] === true), checks = all.filter((c) => !before.includes(c) && !(c["result"] === "not_run" && c["repo_skipped"] === true)), lines = rows(r["issue_acceptance"]);
+  const wall = (r["time"] as { wall_s?: unknown } | undefined)?.wall_s, usd = receiptUsd(r["cost"]);
+  let ask: string | null = null, ended: string | null = null, now: string | null = final ?? null;
+  try {
+    const events = receipt ? readEvents(join(runDir, "events.jsonl")) : [];
+    const intake = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data as Record<string, unknown> | undefined;
+    const title = str(intake?.["title"]), task = str(intake?.["task"]);
+    ask = title ?? (task ? taskTitle(task) : null);
+    ended = events.findLast((e) => e.type === "run.completed")?.ts ?? null;
+    if (ended && !now) now = resultOfRun(runDir, runId)?.label ?? null;
+  } catch { /* a log that cannot be read leaves both rows out */ }
+  return {
+    run_id: runId, repo: str(r["repo"]), ask, files_changed: null, ended_at: ended, shown_as: now,
+    promises: lines.length ? { met: lines.filter((l) => l["status"] === "met").length, total: lines.length } : null,
+    checks: checks.length ? { passed: checks.filter((c) => c["result"] === "pass").length, total: checks.length, before: before.length } : null,
+    seconds: typeof wall === "number" && Number.isFinite(wall) ? wall : null,
+    cost_usd: usd, cost_known: usd !== null, signed_as: str(r["verdict"]), loki_version: str(r["loki_version"]),
+  };
+}
+
+/** card.svg and card.pdf in the folder. A card that cannot be made costs only the card, and is said in `left`. */
+function writeCard(out: ProofFolder, runDir: string, runId: string, receipt: Record<string, unknown> | null, check: CardCheck | null, repoDir?: string, final?: string | null): void {
+  if (!receipt || !check) return void out.left.push("no card: the receipt was not checked here");
+  const names = ["card.svg", "card.pdf"] as const;
+  try {
+    const whole = check.integrity === "VERIFIED" || check.integrity === "UNSIGNED";
+    const card = cardOf(cardFacts(runDir, runId, whole ? receipt : null, whole ? final : null), check, { cost: false }); // the folder does not know whether the repository is private
+    writeFileSync(join(out.dir, names[0]), cardSvg(card, "wide"));
+    writeFileSync(join(out.dir, names[1]), cardPdf(card, check.receipt_sha256));
+    out.card = noLocalPaths(maskOutbound(cardText(card)), repoDir);
+    out.files.unshift(...names);
+  } catch {
+    for (const name of names) rmSync(join(out.dir, name), { force: true });
+    out.left.push("no card: it could not be drawn");
+  }
+}
+
 /** Writes the folder for a sealed run. Never throws: a failure is one line in `left` and no folder. */
-export function buildProofFolder(runDir: string, receipt: Record<string, unknown> | null, passport: Passport | null | undefined, repoDir?: string): ProofFolder {
+export function buildProofFolder(runDir: string, receipt: Record<string, unknown> | null, passport: Passport | null | undefined, repoDir?: string, check?: CardCheck | null, final?: string | null): ProofFolder {
   const dir = join(runDir, PROOF_DIR), out: ProofFolder = { dir, files: [], pictures: 0, left: [] };
   try {
     rmSync(dir, { recursive: true, force: true });
@@ -276,6 +335,7 @@ export function buildProofFolder(runDir: string, receipt: Record<string, unknown
       out.files.push("receipt.dsse.json", "pubkey.jwk");
     }
     const runId = typeof receipt?.["run_id"] === "string" ? (receipt["run_id"] as string) : join(runDir).split("/").pop() ?? "";
+    writeCard(out, runDir, runId, receipt, check ?? (receipt ? heldCheck(runDir, receipt, passport) : null), repoDir, final);
     writeFileSync(join(dir, PROOF_PAGE), `${renderProofPage({ runId, receipt, passport, shown, left: out.left, ...(repoDir ? { repoDir } : {}) })}\n`);
     out.files.unshift(PROOF_PAGE);
     out.files.push(...shown.map((f) => f.rel));
@@ -291,10 +351,11 @@ export function buildProofFolder(runDir: string, receipt: Record<string, unknown
  *  runs with --no-pr, so it posts no such comment: its pull request body has the link. */
 export function proofFilesNote(f: ProofFolder, runId: string, env: NodeJS.ProcessEnv = process.env): string[] | null {
   if (f.files.length === 0) return f.left.length ? [`No proof files were made: ${f.left[0]}.`] : null;
-  const what = `the proof page, ${f.files.includes("receipt.dsse.json") ? "the signed statement" : "no signed statement"} and ${f.pictures} picture${f.pictures === 1 ? "" : "s or recordings"}`;
+  const what = `the proof page, ${f.files.includes("card.svg") ? "the receipt card (card.svg and card.pdf), " : ""}${f.files.includes("receipt.dsse.json") ? "the signed statement" : "no signed statement"} and ${f.pictures} picture${f.pictures === 1 ? "" : "s or recordings"}`;
   const art = (env["LOKI_PROOF_ARTIFACT"] ?? "").trim(), repo = env["GITHUB_REPOSITORY"] ?? "", id = env["GITHUB_RUN_ID"] ?? "", server = env["GITHUB_SERVER_URL"] ?? "";
   const lines = /^[A-Za-z0-9._-]{1,80}$/.test(art) && /^[\w.-]+\/[\w.-]+$/.test(repo) && /^\d+$/.test(id) && /^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(server)
     ? [`Files: ${what} are in the artifact "${art}" of [this workflow run](${server}/${repo}/actions/runs/${id}).`]
     : [`Files: ${what} were written by this run, but this pull request takes no file from the token the run used, so none is attached. \`loki receipt files ${runId}\` lists them on the machine that ran it.`];
-  return [...lines, ...f.left.slice(0, 5).map((l) => `Left out: ${pageText(l)}.`)];
+  const card = (f.card ?? "").split("\n").slice(1).filter((l) => l.trim()).map(pageText); // the first line is the card's own marker
+  return [...lines, ...card, ...f.left.slice(0, 5).map((l) => `Left out: ${pageText(l)}.`)];
 }

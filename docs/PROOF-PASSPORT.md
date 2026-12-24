@@ -112,7 +112,7 @@ What the passport does not cover:
 
 ## The proof as files
 
-`loki receipt files <run-id> [--out <dir>]` writes the proof of a run as files: a readable page (`loki-proof.md`), the signed statement and its public key when the run has them, the pictures the run sealed, and the recordings of its app proof. The folder stays in `.loki/runs/<run-id>/proof` and is never put on the branch. Text on the page is masked. What a picture or a recording shows is not, so look at them before you hand them on. A browser trace is left out, because it can hold request headers.
+`loki receipt files <run-id> [--out <dir>]` writes the proof of a run as files: a readable page (`loki-proof.md`), the receipt card (`card.svg`, `card.pdf`) when the receipt was checked, the signed statement and its public key when the run has them, the pictures the run sealed, and the recordings of its app proof. The folder stays in `.loki/runs/<run-id>/proof` and is never put on the branch. Text on the page is masked. What a picture or a recording shows is not, so look at them before you hand them on. A browser trace is left out, because it can hold request headers.
 
 A pull request takes no file from the token Loki uses, so the receipt comment says that nothing is attached. In your own GitHub Actions workflow that runs `loki start`, upload the folder with `actions/upload-artifact` and set `LOKI_PROOF_ARTIFACT` to the artifact's name on the `loki start` step: the comment then links that workflow run. Leave it unset when nothing is uploaded.
 
