@@ -125,7 +125,7 @@ await leg("W6 GET shows waiting and until; POST with no change is 400, a change 
 await leg("answer with organisations off prefers this checkout", async () => {
   const R = repo(), dir = join(T, "answers-off"), run = "e10-off1", { sourceId } = await import(join(CP, "shipper/ship.ts"));
   mkdirSync(join(R, ".loki", "runs", run), { recursive: true });
-  new ev.EventLog(join(R, ".loki", "runs", run, "events.jsonl"), run).append("run.completed", null, { verdict: "SPEC_CONFLICT" });
+  const log = new ev.EventLog(join(R, ".loki", "runs", run, "events.jsonl"), run); log.append("stage.completed", "intake", { task: "Add a page" }); log.append("run.completed", null, { verdict: "SPEC_CONFLICT" }); // a blocked run with no task cannot be answered
   const hold = (src: string, text: string) => { mkdirSync(join(dir, src), { recursive: true }); writeFileSync(join(dir, src, `${run}.answer.txt`), `${text}\n`); };
   const used = async (): Promise<string[]> => { const got: string[] = []; await ba.runAnswer([run], { repoDir: R, env: { LOKI_TENANCY: "0" }, answerDir: dir, resume: async (_id: string, a: string) => { got.push(a); return 2; }, out: () => {}, err: () => {} }); return got; };
   hold("0000000000000000", "another source"); eq(await used(), ["another source"], "with none of its own it reads the first");
