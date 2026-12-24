@@ -1094,7 +1094,7 @@ Per-command contracts: docs/exit-codes.md`,
 const rows = (cmds: readonly CmdSpec[]): string[] => cmds.map((c) => `  ${c.name.padEnd(10)} ${blurb(c.desc)}`);
 
 /** `loki help`, `loki help all`, `loki help renamed` and the topics, all from this registry. Null for a word that is none of them. */
-/** The first screen's two flows and free doors (#920). README.md, docs/QUICKSTART.md and docs/index.html carry these lines word for word (tests/min/newcomer-path.sh reads them from here). */
+/** The first screen's two flows and free doors (#920). docs/QUICKSTART.md and docs/index.html carry these lines word for word (tests/min/newcomer-path.sh reads them from here). */
 export const FIRST_SCREEN: readonly string[] = [
   "Two ways in:",
   "- An issue to a proven pull request: loki start owner/repo#123",

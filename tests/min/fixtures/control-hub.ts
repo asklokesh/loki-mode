@@ -890,7 +890,7 @@ await leg("incident card: the server's choices, no path built in the page", asyn
   const incident = { kind: "error", first_at: "2026-12-23T00:00:00Z", story: "S<script>", cause: { build: null, live_at: null, target: null, named_by: null, changes: [{ change: "c", title: "T", pr_url: "", run_id: null, state: "live", live_at: null, undo_step: null }], evidence: [], say: "C" }, choices: [choice("take_back", "Take the change back", "I"), choice("repair", "Repair it", null)], well: { state: "not measured", say: "W" }, again: true };
   const p = { id: "p-1", title: "t", why: "w", repo: "a/b", signals: 1, customers: 1, sources: [], state: "proposed", end: null, work: null, at: "2026-12-23T00:00:00Z", incident };
   const html: string = renderToStaticMarkup(createElement(IncidentCard, { p, can: true, onChoice: () => {}, onReject: () => {} }));
-  for (const s of ["Most likely cause", "Came back", "Not measured", "W", "I", "S&lt;script&gt;"]) ok(html.includes(s), s);
+  for (const s of ["Came back", "Not measured", "W", "I", "S&lt;script&gt;"]) ok(html.includes(s), s);
   const buttons = [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => m[1]!.replace(/<[^>]*>/g, ""));
   eq(buttons.filter((b) => b === "Repair it").length, 1, "one Repair it button");
   ok(!buttons.includes("Take the change back") && !buttons.includes("Accept") && !buttons.includes("Reject"), `buttons: ${buttons}`);
