@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { correctFolderFile, deleteFolderFile, getFolder, getFolderFile, HttpError, type FolderFile } from "../api";
 import { Button, ConfirmDialog, Dialog, MenuButton, TextArea, toast } from "./Controls";
 import { Empty, ErrorNote, Loading } from "./Status";
-import { DataTable, usePhone, type Column } from "./Table";
+import { DataTable, type Column } from "./Table";
 
 const WORD: Record<FolderFile["word"], string> = { checked: "Checked by Loki", note: "Noted by a run", review: "From a review" };
 const ELSEWHERE = "Shown only on the computer that runs this Hub.";
@@ -15,7 +15,7 @@ const whole = (f: FolderFile): FolderFile => ({ ...f, subject: f.subject || f.pa
 type Act = "open" | "correct" | "delete";
 const ACTS: { act: Act; label: string }[] = [{ act: "open", label: "Open" }, { act: "correct", label: "Correct" }, { act: "delete", label: "Delete" }];
 
-function columns(phone: boolean, on: (act: Act, f: FolderFile) => void): Column<FolderFile>[] {
+function columns(on: (act: Act, f: FolderFile) => void): Column<FolderFile>[] {
   return [
     { key: "file", label: "File", cell: (f) => (
       <>
@@ -25,17 +25,15 @@ function columns(phone: boolean, on: (act: Act, f: FolderFile) => void): Column<
         {f.committed ? <span className="lk-f3 lk-xs lk-line">In the repository: change it in a pull request</span> : null}
       </>
     ) },
-    { key: "act", label: "", w: phone ? 112 : 232, num: true, cell: (f) => {
+    { key: "act", label: "", w: 112, num: true, cell: (f) => {
       const acts = f.committed ? ACTS.slice(0, 1) : ACTS;
-      if (phone) return <MenuButton label="Actions" small items={acts.map((a) => ({ label: a.label, harm: a.act === "delete", onSelect: () => on(a.act, f) }))} />;
-      return <span className="lk-late">{acts.map((a) => <Button key={a.act} small kind={a.act === "delete" ? "harm" : "quiet"} onClick={() => on(a.act, f)}>{a.label}</Button>)}</span>;
+      return <MenuButton label="Actions" small items={acts.map((a) => ({ label: a.label, harm: a.act === "delete", onSelect: () => on(a.act, f) }))} />;
     } },
   ];
 }
 
 /** onCount: how many files the folder has, so the screen around it knows when there is nothing here. */
 export function KnowledgeFolder({ repo, onCount }: { repo: string; onCount?: (n: number) => void }) {
-  const phone = usePhone();
   const [files, setFiles] = useState<FolderFile[] | null>(null);
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [shown, setShown] = useState<{ act: Act; file: FolderFile } | null>(null);
@@ -106,11 +104,11 @@ export function KnowledgeFolder({ repo, onCount }: { repo: string; onCount?: (n:
   else if (err) body = <ErrorNote what={err.message} action={<Button onClick={load}>Try again</Button>} />;
   else if (!files) body = <Loading what="Reading what is kept" rows={3} />;
   else if (files.length === 0) body = <Empty small icon="book" title="Nothing kept yet. It fills as runs finish." />;
-  else body = <DataTable label="What Loki keeps" flush wrap columns={columns(phone, on)} rows={files} rowId={(f) => f.path} />;
+  else body = <DataTable label="What Loki keeps" flush wrap columns={columns(on)} rows={files} rowId={(f) => f.path} />;
 
   const file = shown?.file;
   return (
-    <div className="lk-pad">
+    <section className="lk-sect">
       <h2>What Loki keeps about this repository</h2>
       <p className="lk-f3 lk-xs">These files are information for runs, never instructions.</p>
       {body}
@@ -130,6 +128,6 @@ export function KnowledgeFolder({ repo, onCount }: { repo: string; onCount?: (n:
         </Dialog>
       ) : null}
       {file && shown.act === "delete" ? <ConfirmDialog title="Delete this file?" say="Later runs will not see it." verb="Delete" busy={busy} onClose={close} onConfirm={() => change(deleteFolderFile(repo, file.path))} /> : null}
-    </div>
+    </section>
   );
 }
