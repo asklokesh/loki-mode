@@ -5,6 +5,17 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.85.4 - Answers that do not finish stop after three tries, and their folders go
+
+### Fixed
+- When Loki answers a red check or a review comment on a pull request it delivers and the run does not finish, it tries three times while the pull request stays as it is, then says so and leaves it to a person. Before, it started again every minute without end.
+- What those runs cost is counted, so the money limit of delivery holds for them too.
+- The folders of such a run are deleted when it ends, also when it failed or its process died. Its log goes to the repository's record, and what it changed and did not push is kept as `changes.patch` next to it. A folder stays only while a check still runs in it, or when its work could not be saved yet; the next look tries again.
+
+### Removed or replaced
+- The message "clone kept at ..." and the whole clone it left behind are replaced by the saved patch.
+- The delete of an older clone without its worktrees, which left them behind for good, is gone.
+
 ## v13.85.3 - A failed test is told once, and never as no test at all
 
 ### Fixed
