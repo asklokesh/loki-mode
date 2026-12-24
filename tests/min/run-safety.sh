@@ -1955,8 +1955,8 @@ unit_rv() { # unit_rv <version> <case>
         || { bad "real vitest $ver delpkg: $(printf '%s\n' "$RVS" | tr '\n' ' ') (rc $RVRC)"; printf '%s\n' "$RVOUT" | tail -6 | sed 's/^/    | /'; }
     ;;
     fixdel0)
-    rv_fixture "$T/rv-$ver-fixdel0" 2 "$RVROOT/$ver" dep
-    LOKI_E10_COLLATERAL_RERUN=0 E2E_STUB_FIX=replace E2E_STUB_FIX_FILE=frontend/src/lib/api.ts E2E_STUB_FIX_FROM='`PUT ${p}`' E2E_STUB_FIX_TO='`GET ${p}`' RVRM=frontend/node_modules/dep-x \
+    rv_fixture "$T/rv-$ver-fixdel0" 2 "$RVROOT/$ver" dep # since 13.30.0 a red check puts the suite off at medium tier too; it is run at once here, so there is a failure to carry
+    LOKI_E10_FULL_SUITE_FINAL_ONLY_MEDIUM=0 LOKI_E10_COLLATERAL_RERUN=0 E2E_STUB_FIX=replace E2E_STUB_FIX_FILE=frontend/src/lib/api.ts E2E_STUB_FIX_FROM='`PUT ${p}`' E2E_STUB_FIX_TO='`GET ${p}`' RVRM=frontend/node_modules/dep-x \
         rv_run "$T/rv-$ver-fixdel0" '  get: (p: string): string => `GET ${p}`,' $'  get: (p: string): string => `PUT ${p}`,\n  del: (p: string): string => `DELETE ${p}`,'
     printf '%s\n' "$RVS" | sed "s/^/    real vitest $ver fixdel0: /"
     grep -qx 'q_cleared api.test.ts,p2,p3,p4' <<< "$RVS" && grep -qx 'q_suite fail carried' <<< "$RVS" && ! grep -qE '^verdict (NOT_PROVEN|VERIFIED)$' <<< "$RVS" && grep -qx 'suite_last fail' <<< "$RVS" \
