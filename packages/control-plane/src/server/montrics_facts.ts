@@ -19,8 +19,9 @@ import { changes, events, localRepos, orgs, runs, scorecards, teamRepos, teams }
 import { readResult } from "./integrity.ts";
 import { ruleOf, type Rule } from "./routes/stats.ts";
 import { titleOf } from "./runs.ts";
+import { shownOf } from "./result_lines.ts";
 import { goalOfChange, type GoalView } from "./routes/programs.ts";
-import { goalWaits, groupOf, hiddenRun, outcomeRows, pausedRuns, pausedSay, prReads, retriedRuns, standReader } from "./routes/work.ts";
+import { goalWaits, groupOf, hiddenRun, outcomeRows, pausedRuns, pausedSay, prReads, prRunOf, retriedRuns, standReader } from "./routes/work.ts";
 
 const DAY_MS = 86_400_000;
 export const FACTS_TTL_MS = 30_000;
@@ -118,7 +119,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   const outcomes = new Map<string, Record<string, unknown>>();
   for (const x of db.select({ s: events.sourceId, r: events.runId, d: events.data, q: events.seq }).from(events).where(eq(events.type, "outcome")).orderBy(events.seq).all()) if (wantKeys.has(`${x.s}/${x.r}`)) outcomes.set(`${x.s}/${x.r}`, x.d as Record<string, unknown>);
 
-  const prUrls = [...new Set([...groups.values()].map((l) => l.findLast((r) => !!r.prUrl)?.prUrl).filter((u): u is string => !!u))];
+  const prUrls = [...new Set([...groups.values()].flat().map((r) => r.prUrl).filter((u): u is string => !!u))];
   const prs = prReads(db, prUrls);
   const outcome = outcomesOf(db, view, prUrls);
 
@@ -130,7 +131,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   const pieces: Piece[] = [], asked = new Set<string>(); // asked: the paused runs a piece of work asks for
   for (const [id, list] of groups) {
     const latest = list[list.length - 1]!;
-    const prRun = list.findLast((r) => !!r.prUrl);
+    const prRun = prRunOf([...list].reverse(), (u) => prs.get(u)?.state);
     const url = prRun?.prUrl ?? null;
     const seen = url ? prs.get(url) : undefined, state = seen?.state ?? null;
     const pr: Pr | null = url ? {
@@ -152,6 +153,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     // what it waits for is the Hub's own answer (routes/work.ts standReader), the one Needs you, Work and the badge count
     const p = latest.endedAt ? undefined : paused.get(keyOf(latest));
     const s = standOf({ id, latest, verdict: verdict(latest), pr: pr?.state, hasPr: !!url, outcome: sayOutcome, paused: p ? pausedSay(p.why) : null });
+    const shown = shownOf({ latest, prRun: prRun ?? null, prState: pr?.state, bucket: s.bucket, distrust: s.distrusted });
     const later: Piece["later"] = s.later ? { since: s.later.since, why: s.later.why } : null;
     let waiting: Piece["waiting"] = s.waiting ? { on: s.waiting.on, since: p ? p.at : s.waiting.on === s.queue?.ending ? s.queue.since : latest.endedAt, why: s.waiting.why } : null;
     if (p) asked.add(keyOf(latest));
@@ -159,7 +161,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     else if ((later || waiting) && !latest.endedAt) tries[tries.length - 1]!.state = "waiting";
     const repo = repoOf(latest), org = latest.orgId, goal = goalBy.get(goalOfChange(latest.changeId) ?? "");
     if (goal && waiting?.on !== "paused") waiting = null; // the goal's row asks for all of its parts; a part the watch paused is asked for by itself, as in Needs you
-    const kind = kindOfRun(db.select({ d: events.data }).from(events).where(and(eq(events.sourceId, latest.sourceId), eq(events.runId, latest.runId), eq(events.stage, "verify"))).orderBy(events.seq).all().map((x) => x.d as Record<string, unknown>));
+    const kind = kindOfRun(db.select({ d: events.data }).from(events).where(and(eq(events.sourceId, shown.sourceId), eq(events.runId, shown.runId), eq(events.stage, "verify"))).orderBy(events.seq).all().map((x) => x.d as Record<string, unknown>));
     pieces.push({
       id, kind, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
       goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? wideOfChange(latest.changeId) ?? null, tries, pr, waiting, later, ...(goal?.open || s.answered ? { goes_on: true } : {}), ...(s.app ? { app: true } : {}), ...(s.distrusted && prRun === latest ? { distrusted: true } : {}),

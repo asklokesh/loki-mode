@@ -115,6 +115,11 @@ const prName = (url: string): string => { const n = /\/(\d+)\/?$/.exec(url)?.[1]
 /** Why a pull request cannot be opened for a run whose work has a merged one. */
 export const mergedNoOpen = (url: string): NoOpen => ({ code: "already_merged", say: `${prName(url)} of this work was merged, so there is nothing to open.` });
 
+/** The attempt a piece of work is told by, the one rule for the page, the list and Montrics. */
+export function shownOf<R extends { endedAt: string | null }>(o: { latest: R; prRun: R | null; prState: string | null | undefined; bucket: string; distrust: boolean }): R {
+  return o.prState === "merged" && o.prRun && o.prRun.endedAt && o.latest.endedAt && o.bucket === "delivered" && !o.distrust ? o.prRun : o.latest;
+}
+
 /** THE one story of a piece of work, all its attempts together. shown: the attempt the work is told by (the merged one once a pull request was merged, else the newest). later: the
  *  newest attempt when it is not that one: it is told in one sentence, and it neither lowers nor raises what the merged attempt recorded. Every part of the page reads this answer. */
 export function storyOf(db: Db, a: { shown: { source: string; run: string }; later?: { source: string; run: string; at: string | null; verdict: string } | null; pr: PrOfWork | null }): ResultLines | null {

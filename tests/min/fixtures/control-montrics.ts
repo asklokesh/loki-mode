@@ -400,3 +400,41 @@ for (const [who, token] of askers) {
   const all = oneWait(text, 23, false), some = oneWait(text, 23, true), none = oneWait("Nothing waits on people.", 2, false);
   say("patch 13.23.1: one number waits on people on Montrics", all.includes("23 wait on people; the oldest") && some.includes("17 wait on people in this choice") && none === "2 wait on people.", [all, some, none]);
 }
+
+// ---- ends one-story: the page, the list and Montrics tell a piece of work by the same run ----
+{
+  const rl = await import(`${cp}/server/result_lines.ts`), wi = await import(`${cp}/server/work_index.ts`), mf = await import(`${cp}/server/montrics_facts.ts`), comp = await import(`${root}/loki-ts/src/measures/compute.ts`), { readFileSync } = await import("node:fs");
+  const r = (id: string, endedAt: string | null = at(1)) => ({ id, endedAt }), pick = (o: Record<string, unknown>): string => rl.shownOf({ latest: r("latest"), prRun: r("pr"), prState: "merged", bucket: "delivered", distrust: false, ...o }).id;
+  say("ends one-story 1 the merged run is shown only when it and the newest ended, the piece is delivered and it is trusted", pick({}) === "pr" && [{ distrust: true }, { prRun: r("pr", null) }, { bucket: "needs" }, { prRun: null }].every((o) => pick(o) === "latest"));
+
+  const { a: h } = hub(), url = (n: number): string => `https://github.com/red/api/pull/${n}`;
+  const attempt = async (run: string, daysAgo: number, change: string, pull: number | null, state: "merged" | "closed", file: string): Promise<void> => {
+    const e: any[] = eventsOf(run, "red/api", "verified_no_pr", daysAgo, { change_id: change });
+    e.push(ev(run, e.length, at(daysAgo, 11), "stage.completed", { changed_files: [file] }, "verify"));
+    if (pull !== null) {
+      e.push(ev(run, e.length, at(daysAgo, 12), "pr.opened", { url: url(pull), draft: false }));
+      h.db.insert(schema.prState).values({ prUrl: url(pull), state, mergedAt: state === "merged" ? at(2) : null, checkedAt: new Date(NOW).toISOString() }).run();
+    }
+    await ingest(h, "src-one", run, e);
+  };
+  await attempt("one-a", 6, "one-a", 901, "merged", "README.md");
+  await attempt("one-b", 4, "one-a", null, "merged", "src/server/db.ts");
+  await attempt("two-a", 6, "two-a", 902, "merged", "README.md");
+  await attempt("two-b", 4, "two-a", 903, "closed", "README.md");
+  const work = (await call(h, "GET", "/v1/work", "owner-token")).body.work as any[], pieces = mf.factsOf(h.db, undefined, NOW).pieces as any[];
+  const of = (list: any[], run: string): any => list.find((x) => (x.runs ?? x.tries).some((t: any) => t.run_id === run));
+  const want = comp.kindOfRun([{ changed_files: ["README.md"] }]);
+  say("ends one-story 2 a merged piece tried again is shown and counted by the merged run", of(work, "one-a")?.shown.run_id === "one-a" && of(pieces, "one-a")?.kind === want, [of(work, "one-a")?.shown, of(pieces, "one-a")?.kind, want]);
+  say("ends one-story 3 a closed newest pull request does not take away an earlier merged one, on Montrics as in Work", of(pieces, "two-a")?.pr?.state === "merged" && of(work, "two-a")?.pr?.state === "merged", [of(pieces, "two-a")?.pr, of(work, "two-a")?.pr]);
+
+  const row = (source: string, run: string) => ({ proofLabel: "not_proven", proofProven: 1, proofTotal: 1, latestSource: source, latestRun: run }), told = (source: string, run: string): string => wi.proofSaid("not_proven", 1, 1, "checked", wi.proofMissing(h.db, row(source, run)));
+  const gone: any[] = eventsOf("gone-a", "red/api", "not_proven", 3);
+  gone.at(-1)!.data.not_proven = [];
+  await ingest(h, "src-gone", "gone-a", gone);
+  const end = h.db.select().from(schema.runs).all().find((x: any) => x.runId === "gone-a")!.endedAt!;
+  say("ends one-story 4 a run whose folder is gone says what the store still knows", told("src-gone", "gone-a") === `Not proven: 1 of 1 met, but the run's folder cannot be read any more. The store has: Not proven, ended ${end.slice(0, 16).replace("T", " ")} UTC, last step seal.`, told("src-gone", "gone-a"));
+  say("ends one-story 4 with nothing known it says so", told("src-gone", "no-such-run") === "Not proven: 1 of 1 met, but the run's folder cannot be read any more and the store holds nothing about how it ended.", told("src-gone", "no-such-run"));
+
+  const src = (f: string): string => readFileSync(`${cp}/server/${f}`, "utf8"), files = ["routes/work.ts", "montrics_facts.ts", "work_index.ts"];
+  say("ends one-story 5 one rule picks the run a piece is told by, and no sentence gives up", files.every((f) => src(f).includes("shownOf(") && !src(f).includes("does not say why")) && !src("routes/work.ts").includes("? prRun! : latest"));
+}
