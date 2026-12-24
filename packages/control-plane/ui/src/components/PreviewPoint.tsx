@@ -104,7 +104,7 @@ function Changes({ workId, source, run, seen, canRemark, done }: { workId: strin
       {(seen.lines ?? []).map((l) => (
         <div key={l.n} className="lk-block">
           <p className="lk-name lk-long">{l.line}</p>
-          <p className="lk-sm">{stateWord(l.state)}</p>
+          <p className="lk-sm">{stateWord(l.state).replace(/^./, (c) => c.toUpperCase())}</p>
           {(l.steps ?? []).length > 0 ? <ol className="lk-sm lk-long">{(l.steps ?? []).map((s, i) => <li key={i}>{s}</li>)}</ol> : null}
           {l.before || l.after ? (
             <div className="lk-facts" style={PAIR}>
@@ -116,7 +116,6 @@ function Changes({ workId, source, run, seen, canRemark, done }: { workId: strin
         </div>
       ))}
       {seen.cost ? <p className="lk-f3 lk-sm">{seen.cost}</p> : null}
-      {seen.browser ? <p className="lk-f3 lk-sm lk-long">{seen.browser}</p> : null}
       {(seen.left ?? []).map((line) => <p key={line} className="lk-f3 lk-sm lk-long">{line}</p>)}
     </>
   );

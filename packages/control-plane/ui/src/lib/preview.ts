@@ -36,7 +36,7 @@ export function seeWords(a: PreviewAnswer, seen: Seen | null): { only: string | 
   if (starting) lines.push("Starting the change on the Hub's computer.");
   if (!running && !starting && a.failed) lines.push(a.failed.why);
   if (!running && !starting && !open && a.open_say) lines.push(a.open_say);
-  const shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) > 0 || !!seen?.lines?.some((l) => l.before || l.after);
+  const shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) > 0 || (seen?.lines?.length ?? 0) > 0;
   return { only: null, lines, open, stop: !!running && !!a.can.stop, note: shown ? PICTURE_SAY : null, starting: starting && a.can.stop ? a.previews?.find((p) => p.state === "starting")?.id ?? null : null };
 }
 
