@@ -26,6 +26,7 @@ These 90 are the settings Loki supports. The code reads 1271 `LOKI_` names in al
 | `LOKI_RUN_DEADLINE_S` | `--max-time` | no limit | An outer wall-clock limit in seconds that the run finishes inside, sealing what is done with a draft pull request. |
 | `LOKI_COST_PROFILE` | `--cost` | off | lean is the opt-in cost profile; off is the default. One of: lean, off. |
 | `LOKI_ROUTER` | - | off: the build uses Sonnet | Set to auto to start the build on Haiku and move up to Sonnet, then Opus, when work stalls (--haiku and --cost lean set it). A value you set wins over those flags. |
+| `LOKI_REVIEW_CARES_WHOLE` | - | what fits beside the review rules in one review | Set to 1 to read long files about what the repository cares about whole, in more reviews of the same change. |
 
 ## Safety
 

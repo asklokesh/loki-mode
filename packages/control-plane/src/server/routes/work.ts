@@ -447,7 +447,7 @@ function startedSay(db: Db, r: Row): { self: boolean; say: string } | null {
   return say ? { self: false, say } : null;
 }
 const STARTED_FROM: Readonly<Record<string, string>> = {
-  signal: "Started from a proposal.", playbook: "Started from a playbook.", book: "Started from the book.", point: "Started from a point on a preview.",
+  signal: "Started from a proposal.", playbook: "Started from a playbook.", book: "Started from the book.", point: "Started from a point on a preview.", remark: "Started from a remark that came too late for its run.",
   a2a: "Handed over by another agent.", start: "Started from the Hub.", "start-issues": "Started from the Hub.", talk: "Started from the Hub.", chat: "Started from the Hub.", finding: "A fix of known holes, started from the Hub.",
 };
 

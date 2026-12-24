@@ -218,14 +218,14 @@ await leg("S10 a Hub direction is addressed to its run: another run's reader dis
   const stale = steerLib.staleAtSeal(z.repo, { runId: "e10-new-run", intentRevisions: [], timeline: [], emit: (t: string, st: string, d: unknown) => ev.push([t, st, d]) });
   eq([stale.length, existsSync(z.inbox), ev.map((e) => [e[0], e[1]])], [0, false, [["steer.discarded", "seal"]]], "Seal discards it and does not refuse");
 });
-await leg("S5 late runs are refused: implement started (409 too_late), a Wall that really runs (409 wall_frozen); a skipped Wall is not late", async () => {
+await leg("S5 late runs are refused: implement started (202 kept), a Wall that really runs (202 kept); a skipped Wall is not late", async () => {
   const a = await setup({ events: [["stage.started", "intake"], ["stage.started", "plan"], ["stage.started", "implement"]] });
-  eq((await call(a.app, "POST", a.path(), { body: { text: "x" } })).body.code, "too_late", "implement");
+  eq((await call(a.app, "POST", a.path(), { body: { text: "x" } })).body.status, "kept", "implement");
   const b = await setup({ events: [["stage.started", "plan"], ["stage.started", "wall"]] });
-  eq((await call(b.app, "POST", b.path(), { body: { text: "x" } })).body.code, "wall_frozen", "wall");
+  eq((await call(b.app, "POST", b.path(), { body: { text: "x" } })).body.status, "kept", "wall");
   const c = await setup({ events: [["stage.started", "plan"], ["stage.started", "wall"], ["stage.skipped", "wall", { reason: "off" }]] });
   eq((await call(c.app, "POST", c.path(), { body: { text: "x" } })).status, 202, "skipped wall");
-  ok(!existsSync(a.inbox) && !existsSync(b.inbox), "nothing written when refused");
+  ok(!existsSync(a.inbox) && !existsSync(b.inbox), "nothing written for a late one");
 });
 
 await leg("S6 guards: a remote peer, a cross-site origin and a form post are 403; no bearer is 401; a person of another organisation gets 404, and stopping stays the owner's; unknown source, unknown run and a traversal id are refused", async () => {
@@ -305,6 +305,31 @@ await leg("S9 the server never trusts run.pid alone: a run.pid naming another ru
   writeFileSync(join(s.runDir, "run.pid"), JSON.stringify({ pid, start: "Mon Jan  1 00:00:00 2001", argv: ["loki"], run_id: s.run }) + "\n");
   eq((await call(s.app, "POST", s.path(), { body: { text: "x" } })).body.code, "run_not_running", "start time differs");
   ok(!existsSync(s.inbox), "nothing written");
+});
+
+await leg("S11 a late remark is kept, not refused; it starts once, after the run ended, by a person; a dropped one never starts", async () => {
+  const s = await setup({ events: [["stage.started", "implement"]] });
+  const kept = await call(s.app, "POST", s.path(), { body: { text: "make the button blue" } });
+  eq([kept.status, kept.body.status, existsSync(s.inbox)], [202, "kept", false], "kept, nothing written for the run");
+  const live = (await call(s.app, "GET", s.path())).body as { can_keep: boolean; feed: Record<string, unknown>[] };
+  eq([live.can_keep, live.feed[0]!.status, live.feed[0]!.can_start], [true, "kept", false], "live feed");
+  const other = String((await call(s.app, "POST", s.path(), { body: { text: "and the title" } })).body.id);
+  eq((await call(s.app, "POST", s.path(`steer/${other}/drop`))).body.status, "dropped", "drop");
+  eq((await call(s.app, "POST", s.path(`steer/${kept.body.id}/start`))).body.code, "run_running", "no start while it runs");
+  s.appendEvent("run.completed", null, { verdict: "VERIFIED" });
+  eq((await call(s.app, "POST", s.path(`steer/${other}/start`))).body.code, "remark_dropped", "a dropped remark");
+  eq((await call(s.app, "POST", s.path(`steer/${kept.body.id}/start`), { origin: "http://evil.example" })).status, 403, "cross site");
+  eq(s.audits().filter((x) => x.kind === "run.remark_start" && x.result === "intent").length, 0, "no claim by a refused press");
+  const now = async () => ((await call(s.app, "GET", s.path())).body as { feed: Record<string, unknown>[] }).feed.find((f) => f.id === kept.body.id)!;
+  eq([(await now()).can_start, String((await now()).why).includes("no repository on a code host")], [false, true], "why it cannot start is said");
+  const claimed = (result: string) => s.db.insert(schema.actions).values({ ts: new Date().toISOString(), actor: "ana", kind: "run.remark_start", target: `src1/${s.run}`, result, detail: JSON.stringify({ id: kept.body.id, ...(result === "ok" ? { work: "w1" } : {}) }) }).run();
+  claimed("intent");
+  eq((await now()).status, "kept", "a claim that was cut off before any work was written gives the remark back");
+  claimed("ok");
+  eq([(await now()).status, (await now()).work], ["started", "w1"], "a start that began holds it");
+  // owed: one start with a stand-in starter, a second press making none, and the agent, service and open stop legs
+  const early = await setup();
+  eq((await call(early.app, "POST", early.path(), { body: { text: "x" } })).body.status, "received", "before the build session it is delivered");
 });
 
 for (const pid of children) { try { process.kill(pid, "SIGTERM"); } catch { /* gone */ } }

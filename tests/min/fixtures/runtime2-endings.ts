@@ -143,6 +143,14 @@ try {
     say(one.waits === 1 && one.calls === 2, "a lost connection gives one wait and one rerun");
     say((await drive([lost, clean], { usage: false })).calls === 1, "a capped run returns a lost connection at once");
     say(R.awayOf({ exit: 1, stderrTail: "test output: read ECONNRESET" }) === null, "a connection word in a line the engine did not write is not a lost connection");
+    const words = "[sdk-loop error: Connection error.]";
+    say(R.awayOf({ exit: 1, stderrTail: words }) !== null && R.awayOf({ exit: 1, stderrTail: "[sdk-loop error: API Error: Connection error.]" }) !== null, "a lost connection with no code, in the engine's own line, is a lost connection");
+    say(R.awayOf({ exit: 1, stderrTail: "test output: Connection error." }) === null && R.awayOf({ exit: 1, stderrTail: "[sdk-loop error: the tool said Connection error. and went on]" }) === null, "the same words elsewhere or inside a longer sentence are not");
+    const away = E.endingOf({ rc: 1, verdict: null, text: words }, t0, 0, mid);
+    say(away.ending === "not_now" && away.counts === false, "endingOf: a lost connection with no code is not now and counts no try");
+    say(E.endingOf({ rc: 1, verdict: "FAILED", text: words }, t0, 0, mid).ending === "failed", "endingOf: a judged run stays failed");
+    const F = await import(join(root, "loki-ts/src/runner/provider_failover.ts"));
+    say(F.classifyOutage(words, 1, false)?.reason === "outage", "classifyOutage: a lost connection with no code is an outage");
     say((await drive([lost, lost, clean], { same: true })).calls === 2, "a try that reached the provider and changed nothing ends the wait");
     const limit: S = { exit: 1, stderrTail: `[sdk-loop error: usage limit: resets ${new Date(3_600_000).toISOString()}]` };
     const lim = await drive([limit, clean]);

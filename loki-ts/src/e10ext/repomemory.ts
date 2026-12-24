@@ -174,6 +174,13 @@ function redFacts(repoDir: string, facts: CardFact[], stamp: Omit<CardFact, "kin
   }
   return out;
 }
+/** The tests that gave two results on the same commit, for each test command, as the card holds them. A read only, like the facts above. */
+export function unsteadyOf(repoDir: string): { command: string; tests: string[] }[] {
+  return mergedCard(repoDir).card.facts.filter((f) => f.kind === "red").flatMap((f) => {
+    const tests = f.text.split("\n").filter((l) => l.startsWith(RED_FLAKY)).map((l) => l.slice(RED_FLAKY.length));
+    return tests.length ? [{ command: f.key, tests }] : [];
+  });
+}
 /** The ids of one `red` fact as they go to a session: masked, the first RED_SHOWN and the count of the rest, and unable to close the data block. */
 const redLines = (text: string): string => { const all = stripInvisible(text).split("\n"), rest = all.length - RED_SHOWN; return maskOutbound([...all.slice(0, RED_SHOWN), ...(rest > 0 ? [`and ${rest} more`] : [])].map((l) => `  ${l}`).join("\n")).replace(/<\//g, "< /"); };
 

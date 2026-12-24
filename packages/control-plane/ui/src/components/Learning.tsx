@@ -2,13 +2,14 @@
 // Drawn on the Knowledge tab of one repository, and Delivery on its Delivery tab. The sentences, counts and buttons are the server's: a button shows only when `can` offers it and can_act is true.
 // Text that came from outside (note words, reasons, names) is drawn as text nodes, a link only when it is https.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { allowAlone, deliveryOff, deliveryOn, getDelivery, getLearning, HttpError, startRepair, takeBackAlone, takeBackLesson, tryLesson, approveReviewNote, dropReviewNote, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally } from "../api";
+import { allowAlone, deliveryOff, deliveryOn, getDelivery, getLearning, HttpError, startRepair, takeBackAlone, takeBackLesson, tryLesson, approveReviewNote, dropReviewNote, confirmReviewCase, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally } from "../api";
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
 import { href } from "../lib/router";
 import { Button, ConfirmDialog, Switch, TextField } from "./Controls";
 import { Icon } from "./Icon";
 import { Said } from "./Shell";
+import { DataTable, type Column } from "./Table";
 import { Empty, ErrorNote, Loading, Money, NotAllowed, Note } from "./Status";
 
 /** What a person allows, said before the Allow button. */
@@ -155,9 +156,35 @@ export function Delivery({ repo }: { repo: string }) {
 }
 
 /** What GET /v1/learning adds about the reviews it read by itself. */
-type Reviews = { read?: { say: string }; review_notes?: { id: string; text: string; pr_url: string; number: number; shown?: string; from?: "review" | "taken_back" | "closed" }[] };
+type NoteCase = { id: string; state: "proposed" | "confirmed"; bug: string; shown: string; since?: string | null };
+type ScoreRow = { arm: string; model: string | null; runs: number; found: number; of: number; extra: number | null; usd: number | null };
+type Scores = { at: string; cases: number; rows: ScoreRow[] };
+type Reviews = { read?: { say: string }; review_notes?: { id: string; text: string; pr_url: string; number: number; shown?: string; from?: "review" | "taken_back" | "closed"; case?: NoteCase | null }[]; reviewer_scores?: Scores | null };
 
-function ReviewNoteRow({ n, busy, onApprove, onDrop }: { n: NonNullable<Reviews["review_notes"]>[number]; busy: boolean; onApprove?: ((id: string, shown: string) => void) | undefined; onDrop?: ((id: string, shown: string) => void) | undefined }) {
+const shortDay = (iso: string): string => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? day(iso) : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }); };
+
+const SCORE_COLUMNS: Column<ScoreRow>[] = [
+  { key: "model", label: "Model", cell: (r) => `${r.model ?? "model not recorded"}${r.arm === "B" ? ", plain instruction" : ""}` },
+  { key: "found", label: "Found", w: 110, num: true, cell: (r) => (r.of ? `${r.found} of ${r.of}` : "not measured") },
+  { key: "extra", label: "Extra findings", w: 130, num: true, cell: (r) => (r.extra === null ? "not measured" : r.extra.toFixed(1)) },
+  { key: "usd", label: "Cost for each review", w: 170, num: true, cell: (r) => <Money usd={r.usd} /> },
+  { key: "runs", label: "Runs", w: 80, num: true, cell: (r) => r.runs },
+];
+
+/** What `loki review eval report` measured on the confirmed cases; the Hub calls no model. */
+function ReviewerScore({ scores }: { scores: Scores | null }) {
+  return (
+    <div className="lk-sect" data-testid="reviewer-score">
+      <p className="lk-name">How the reviewer does on this repository&apos;s own taken back changes</p>
+      {scores && scores.rows.length ? <>
+        <DataTable label="Reviewer scores" columns={SCORE_COLUMNS} rows={scores.rows} rowId={(r) => `${r.arm} ${r.model ?? ""}`} wrap />
+        <p className="lk-f2 lk-sm">{scores.cases} confirmed {scores.cases === 1 ? "case" : "cases"}, scored on {shortDay(scores.at)}.</p>
+      </> : <p className="lk-f2 lk-sm">Not measured yet. In this repository, run loki review eval run, then loki review eval report.</p>}
+    </div>
+  );
+}
+
+function ReviewNoteRow({ n, busy, onApprove, onDrop, onCase }: { onCase?: ((id: string, shown: string) => void) | undefined; n: NonNullable<Reviews["review_notes"]>[number]; busy: boolean; onApprove?: ((id: string, shown: string) => void) | undefined; onDrop?: ((id: string, shown: string) => void) | undefined }) {
   const [asked, setAsked] = useState(false);
   const h = safeHttpsHref(n.pr_url);
   const origin = n.from === "taken_back" ? `From #${n.number}, which was merged and then taken back` : `From the review of #${n.number}${n.from === "closed" ? ", which was closed without merging" : ""}`;
@@ -165,6 +192,12 @@ function ReviewNoteRow({ n, busy, onApprove, onDrop }: { n: NonNullable<Reviews[
     <div className="lk-sect lk-each" data-testid="review-note">
       <p>&ldquo;{n.text}&rdquo;</p>
       <p className="lk-f2 lk-sm">{h ? <a className="lk-link lk-tap" href={h} target="_blank" rel="noopener noreferrer">{origin}</a> : origin} · Proposed: no run reads it until a person approves it.</p>
+      {n.case?.state === "proposed" ? <>
+        <p className="lk-sm">Loki found this change and the lines its revert touched. As a test, it asks: does the reviewer find this bug?</p>
+        <p className="lk-f2 lk-sm">{n.case.bug}</p>
+        {onCase ? <p className="lk-line"><Button small busy={busy} onClick={() => onCase(n.case!.id, n.case!.shown)}>Use this as a test for the reviewer</Button></p> : null}
+      </> : null}
+      {n.case?.state === "confirmed" ? <p className="lk-f2 lk-sm">A test for the reviewer{n.case.since ? ` since ${shortDay(n.case.since)}` : ""}.</p> : null}
       {(onApprove || onDrop) && n.shown ? <p className="lk-line">
         {onApprove ? <Button small busy={busy} onClick={() => onApprove(n.id, n.shown!)}>Yes, later runs may read it</Button> : null}
         {onDrop ? <Button small busy={busy} onClick={() => setAsked(true)}>No, drop it</Button> : null}
@@ -175,14 +208,14 @@ function ReviewNoteRow({ n, busy, onApprove, onDrop }: { n: NonNullable<Reviews[
 }
 
 /** The three sections, pure in their props. */
-export function LearningView({ data, err, busy, said, onRetry, onAct, onApprove, onDrop, delivery = null }: { data: (Answer & Reviews) | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: LearningAct, id: string) => void; onApprove?: (id: string, shown: string) => void; onDrop?: (id: string, shown: string) => void; /** the way to the Delivery tab */ delivery?: ReactNode }) {
+export function LearningView({ data, err, busy, said, onRetry, onAct, onApprove, onDrop, onCase, delivery = null }: { data: (Answer & Reviews) | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: LearningAct, id: string) => void; onApprove?: (id: string, shown: string) => void; onDrop?: (id: string, shown: string) => void; onCase?: (id: string, shown: string) => void; /** the way to the Delivery tab */ delivery?: ReactNode }) {
   const wrap = (body: ReactNode): ReactNode => <section className="lk-pad" data-testid="learning">{body}</section>;
   if (err?.status === 403 || err?.status === 404) return wrap(<NotAllowed>You are not allowed to read what Loki learned here. Ask an admin of this Hub.</NotAllowed>);
   if (err && !data) return wrap(<ErrorNote title="What Loki learned could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} />);
   if (!data) return wrap(<Loading what="Reading what Loki learned here" rows={3} />);
   const readSay = data.read ? <p role="status">{data.read.say}</p> : null;
   const notes = data.review_notes ?? [];
-  const reviewRows = notes.map((n) => <ReviewNoteRow key={n.id} n={n} busy={busy} onApprove={data.local && data.can_act ? onApprove : undefined} onDrop={data.local && data.can_act ? onDrop : undefined} />);
+  const reviewRows = notes.map((n) => <ReviewNoteRow key={n.id} n={n} busy={busy} onApprove={data.local && data.can_act ? onApprove : undefined} onDrop={data.local && data.can_act ? onDrop : undefined} onCase={data.local && data.can_act ? onCase : undefined} />);
   if (!data.local) return wrap(<>{readSay}<p className="lk-f2">{data.say}</p></>);
   const { loop, alone, people, can_act: act } = data;
   const again = <Button onClick={onRetry}>Read again</Button>;
@@ -196,6 +229,7 @@ export function LearningView({ data, err, busy, said, onRetry, onAct, onApprove,
         <h2>What Loki learned here</h2>
         {readSay}
         {reviewRows}
+        <ReviewerScore scores={data.reviewer_scores ?? null} />
         {loop ? <>
           <p>{loop.say}</p>
           {loop.candidates.length ? loop.candidates.map((c) => <NoteRow key={c.id} c={c} act={act} busy={busy} onAct={onAct} />) : notes.length ? null : <Empty small icon="book" title="No note yet" action={again}>{loop.mode_say}</Empty>}
@@ -233,5 +267,5 @@ export function Learning({ repo }: { repo: string }) {
   }, [repo, again]);
   // useAct shows the server's sentence, calls pulse() and, on success, reads again
   const { busy, said, act } = useAct(retry);
-  return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can also take a change to live by itself. <a className="lk-link" href={href.repo(repo, "delivery")}>Open Delivery</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => (await CALL[a](repo, id)).say); }} onApprove={(id, shown) => { if (!busy) void act(async () => (await approveReviewNote(repo, id, shown)).say); }} onDrop={(id, shown) => { if (!busy) void act(async () => (await dropReviewNote(repo, id, shown)).say); }} />;
+  return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can also take a change to live by itself. <a className="lk-link" href={href.repo(repo, "delivery")}>Open Delivery</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => (await CALL[a](repo, id)).say); }} onApprove={(id, shown) => { if (!busy) void act(async () => (await approveReviewNote(repo, id, shown)).say); }} onDrop={(id, shown) => { if (!busy) void act(async () => (await dropReviewNote(repo, id, shown)).say); }} onCase={(id, shown) => { if (!busy) void act(async () => (await confirmReviewCase(repo, id, shown)).say); }} />;
 }

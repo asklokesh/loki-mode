@@ -124,7 +124,7 @@ The run gets a token that can only send its own events, never the Hub's token.
 
 What a process was started with stays readable to every process of the same user for as long as it runs (`/proc/<pid>/environ` on Linux, `ps -E` on macOS), and a build session is such a process. So the runner does not keep its secrets there:
 
-- `loki runner start` and `loki runner listen` start again at once with an environment that holds no secret, and read the secrets once from a pipe. The runs they start get theirs the same way.
+- `loki runner start` and `loki runner listen` start again at once with an environment that holds no secret, and read the secrets once from a pipe. The runs they start get theirs the same way, and so does the worker of a run whose sessions are in containers: it asks the Hub which hosts are allowed.
 - On Linux the runner, each run and its worker also close their own `/proc` entry to other processes of the same user.
 - In the container the first process, which Docker starts with every setting, belongs to root, and the sessions belong to `loki`.
 

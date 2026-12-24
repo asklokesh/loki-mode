@@ -113,20 +113,22 @@ await leg("U4 each state has its own sentence: reading, not signed in, not on th
   for (const l of ["12 files: vitest in web, pytest in api", "npm ci, install scripts off", FIT[0]!]) has(card(), l);
   for (const [t, want] of [["acme/api", "acme/api"], [" https://github.com/acme/.github/pull/3?x=1 ", "acme/.github"], ["github.com/a/b.git", "a/b"], ["control-plane", null], ["a/..", null], ["a/b c", null], ["https://evil.example/a/b", null]] as const) ok(vs.ownerName(t) === want, `ownerName(${t}) = ${vs.ownerName(t)}`);
 });
-const start = (firstRepo: string | null): string => html(createElement(gs.GetStartedView, { d: { facts: { doctor: null, runs: null, finished: null }, doctorErr: null, failing: [] }, onNew: noop, firstRepo }));
-await leg("U5 Get started offers the check under its five steps, links the Checks tab of the first repository, and asks for one when the Hub knows none on GitHub; the five steps stay", () => {
+const noFacts = { doctor: null, runs: null, finished: null, placed: null, changed: null };
+const start = (firstRepo: string | null, facts: Record<string, unknown> = {}): string => html(createElement(gs.GetStartedView, { d: { facts: { ...noFacts, ...facts }, doctorErr: null, failing: [] }, onNew: noop, firstRepo }));
+await leg("U5 Get started offers the check under its six steps, links the Checks tab of the first repository, and asks for one when the Hub knows none on GitHub; the six steps stay", () => {
   const h = start("acme/api"), none = start(null), folder = start("control-plane");
-  has(h, "A check on your pull requests One file of about ten lines. It uses no AI model, so there is no model bill.", "uses your Actions minutes, which GitHub may charge for on private repositories.", "Set it up on acme/api", "Say what to build or fix", "Check this computer", "Add a repository", "Read the result and merge", "More than one computer? A runner lets another machine do work for this Hub.", "How to add a runner");
+  has(h, "A check on your pull requests One file of about ten lines. It uses no AI model, so there is no model bill.", "uses your Actions minutes, which GitHub may charge for on private repositories.", "Set it up on acme/api", "Say what to build or fix", "Check this computer", "Add a repository from GitHub", "Read the result", "Open it on this computer", "Change it", "It runs on this computer only, not on the internet.", "More than one computer? A runner lets another machine do work for this Hub.", "How to add a runner");
   hasNot(h, "no cost", "your own GitHub runners"); ok(words(h).indexOf("Say what to build or fix") < words(h).indexOf("A check on your pull requests"), "the start box comes first (13.6.0)"); ok(hrefs(h).includes("#repo/acme%2Fapi/checks"), "no link to the tab that holds the card");
   for (const x of [none, folder]) { has(x, "Repository on GitHub, as owner/name"); hasNot(x, "Set it up on"); }
 });
-await leg("U5b the second step is ticked by a known repository alone, the runner line is not counted, and unknown facts tick nothing", () => {
-  const facts = { doctor: null, runs: null, finished: null }, st = stepStates(facts);
-  ok(st.machine === null && st.repo === null && st.handedIn === null && st.decided === null, "null facts ticked a step");
-  ok(stepStates(facts, "acme/api").repo === true, "a known repository did not tick the step");
-  has(start(null), "Set up: 0 of 5 done");
-  has(start("acme/api"), "Set up: 1 of 5 done");
-  hasNot(start(null), "Point it at the Hub");
+await leg("U5b no fact ticks nothing, a known repository is no step, a build on this computer ticks its own step only, and the page claims no merge and no internet", () => {
+  const st = stepStates(noFacts);
+  ok(Object.values(st).every((v) => v === null), "null facts ticked a step");
+  for (const r of [null, "acme/api"]) { const h = start(r); has(h, "Set up: 0 of 6 done", "Say what to build or fix", "Write an idea and Loki makes a new app in its own folder."); hasNot(h, "Done", "every run", "Merge it", "Point it at the Hub"); }
+  const placed = start(null, { placed: true });
+  has(placed, "Set up: 1 of 6 done", "Open it on this computer Done");
+  ok((words(placed).match(/\bDone\b/g) ?? []).length === 1, "placed ticked another step");
+  ok([...words(placed).matchAll(/on the internet/g)].every((m) => words(placed).slice(0, m.index).endsWith("not ")), "the internet is claimed");
 });
 await leg("U7 a repository's page draws the setup card on its Checks tab, above the checks, and only there", () => {
   const draw = (tab: string): string => html(createElement(rp.RepoView, { name: "acme/api", tab, checks: createElement("div", {}, "CHECKS LIST"), d: { work: [], workErr: null, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));

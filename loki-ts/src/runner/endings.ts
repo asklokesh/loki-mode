@@ -1,7 +1,7 @@
 // loki-ts/src/runner/endings.ts -- the five endings of a run or a queue item, decided by rule from facts the caller already holds.
 // It reads failure text through retry_class.ts (classifyFailure, usageLimitOf, sdkAuthCause, providerCause) and adds no classifier of its own beyond
 // the HTTP status of the code host and the model endpoint, which retry_class.ts does not name.
-import { classifyFailure, providerCause, sdkAuthCause, usageLimitOf } from "./retry_class.ts";
+import { awayOf, classifyFailure, providerCause, sdkAuthCause, usageLimitOf } from "./retry_class.ts";
 
 export type Ending = "done" | "failed" | "not_now" | "held" | "unknown";
 export type HoldCause = "access_refused" | "login_expired" | "lost_three_times" | "not_now_24h" | "unknown_act";
@@ -61,7 +61,7 @@ export function endingOf(f: EndFacts, now: Date, tries = 0, rand: () => number =
     const from = Number.isFinite(at) && at > now.getTime() ? at - now.getTime() : 0;
     return { ending: "not_now", reason: "The provider's usage limit was reached. It will try again after the reset.", cause: null, not_before: later(from + spreadMs(tries, rand)), counts: false };
   }
-  const away = status !== null && (status === 429 || status >= 500) || !judged && (HOST_AWAY.test(text) || classifyFailure(text).reason === "transient_marker");
+  const away = status !== null && (status === 429 || status >= 500) || !judged && (HOST_AWAY.test(text) || awayOf(exit) !== null || classifyFailure(text).reason === "transient_marker");
   if (away) return { ending: "not_now", reason: "The provider or the code host is not answering right now.", cause: null, not_before: later(spreadMs(tries, rand)), counts: false };
   if (f.boxLost) return { ending: "not_now", reason: "The box the work ran in was lost. It will start again.", cause: null, not_before: later(spreadMs(tries, rand)), counts: false };
   return { ending: "failed", reason: f.verdict ? "It ran and the checks said no." : "It ran and did not finish.", cause: null, not_before: null, counts: true };
