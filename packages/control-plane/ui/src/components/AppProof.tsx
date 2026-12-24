@@ -24,12 +24,13 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, check, 
   const open = a.page ? <Button href={`${origin}${a.page.path}`} target="_blank" rel="noopener noreferrer" icon="ext">Open the page</Button> : null;
   const result = msg ? <p ref={said} tabIndex={-1} className={msg.bad ? "lk-text" : "lk-f2 lk-text"} role="status">{msg.bad ? <Note tone="bad">{msg.t}</Note> : msg.t}</p> : null;
   const start = !!check?.can?.includes("start");
-  const checking = check ? (
+  // a check nobody can start here, and that never ran, is nothing to act on: no line for it
+  const checking = check && (check.state !== "none" || (check.can ?? []).length > 0) ? (
     <div className="lk-sect">
       <p className="lk-text" role="status">{check.say}</p>
       {start && (check.state === "stopped" || check.state === "failed") ? <p className="lk-text">Loki opens the running app and tries each line of the acceptance list. It uses model calls.</p> : null}
       {start && check.cost ? <p className="lk-f2 lk-text">{check.cost}</p> : null}
-      {start ? <div className="lk-line"><Button kind="main" busy={checkBusy} onClick={onCheck}>{check.state === "done" || p ? "Check it again" : "Check it in the running app"}</Button></div> : null}
+      {start ? <div className="lk-line"><Button busy={checkBusy} onClick={onCheck}>{check.state === "done" || p ? "Check it again" : "Check it in the running app"}</Button></div> : null}
       {check.can?.includes("stop") ? <div className="lk-line"><Button kind="harm" busy={checkBusy} onClick={onStop}>Stop the check</Button></div> : null}
       {checkMsg?.bad ? <Note tone="bad">{checkMsg.t}</Note> : null}
     </div>
