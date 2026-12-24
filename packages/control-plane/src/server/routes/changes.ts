@@ -348,7 +348,7 @@ export function mount(ctx: RouteCtx): void {
     const git = gitDirFor(ctx.db, at.source_id, at.run_id), inputs = git ? readingInputs(git, stat.base, stat.head, notProven) : null;
     const ordered = inputs ? readingRows(...inputs, 0) : [];
     const listed = new Set(ordered.flatMap((r) => (r.from === null ? [r.path] : [r.path, r.from])));
-    const rest = stat.files.filter((f) => !listed.has(f.path)).map((f) => ({ path: f.path, added: f.added ?? 0, deleted: f.removed ?? 0, why: "by lines changed", kind: "code" as const, from: null }));
+    const rest = stat.files.filter((f) => !listed.has(f.path)).map((f) => ({ path: f.path, added: f.added ?? 0, deleted: f.removed ?? 0, why: "changed code", kind: "code" as const, from: null }));
     rest.sort((a, b) => b.added + b.deleted - (a.added + a.deleted) || a.path.localeCompare(b.path));
     return [...ordered, ...rest].map((r) => ({ path: r.path, from: r.from, added: r.added, removed: r.deleted, kind: r.kind, why: r.why, promise: promiseOf(r.path) }));
   }

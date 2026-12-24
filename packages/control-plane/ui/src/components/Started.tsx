@@ -4,6 +4,7 @@ import { useState } from "react";
 import { clearStarted, useStarted } from "../lib/started";
 import { href } from "../lib/router";
 import { CopyButton, Fold, IconButton } from "./Controls";
+import { CommandSaid } from "./Status";
 
 export function StartedLine({ onFollow }: { onFollow?: () => void }) {
   const s = useStarted(), [more, setMore] = useState(false);
@@ -24,6 +25,7 @@ export function StartedLine({ onFollow }: { onFollow?: () => void }) {
         </p>
         <IconButton label="Close this line" icon="x" onClick={clearStarted} />
       </div>
+      {bad ? <CommandSaid of={s.said} /> : null}
       {s.folder || s.where ? <><Fold label="Details" open={more} onToggle={() => setMore(!more)} />{more ? <><pre className="lk-code">{s.folder ? `folder ${s.folder}` : `in ${s.where}`}</pre><div><CopyButton small text={(s.folder || s.where)!} what="the folder" /></div></> : null}</> : null}
     </div>
   );

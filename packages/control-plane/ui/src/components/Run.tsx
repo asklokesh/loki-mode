@@ -161,7 +161,7 @@ function Side({ lines, onLine, under }: { lines: DiffLine[] } & LineHooks) {
   }
   return <>{rows.map(([a, b], i) => (
     <Fragment key={i}>
-      <div className="lk-dl lk-pair">
+      <div className="lk-dl lk-sides">
         <div className={`lk-dl${a?.sign === "-" ? " is-del" : ""}`}><LineNo l={a} onLine={onLine} /><span>{a?.sign === "-" ? "-" : ""}</span><span>{a?.text ?? ""}</span></div>
         <div className={`lk-dl${b?.sign === "+" ? " is-add" : ""}`}><LineNo l={b} onLine={onLine} /><span>{b?.sign === "+" ? "+" : ""}</span><span>{b?.text ?? ""}</span></div>
       </div>

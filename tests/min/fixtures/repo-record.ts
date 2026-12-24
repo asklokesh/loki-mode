@@ -1044,9 +1044,13 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const done = work("w4d", [{ ...partial, held: [], end: { verdict: "VERIFIED", cost_usd: 1 } }], [became("e10-b", "open")]); eq(kind(done), "already_done", "nothing left"); eq(kind(done, { asked_sha256: "bb" }), "continue_pr", "the issue was edited");
   });
   await leg("W5 a merged pull request is done, or where the next start begins when it left items; a closed one is not continued", () => {
-    const s = wr.nextStep(work("w5", [partial], [became("e10-b", "merged")])); eq([s.kind, s.closes, s.items.length], ["start", null, 1], "merged with an item");
+    const m5 = (n: string, held: { kind: string; detail: string }[]) => work(n, [{ ...partial, held }], [became("e10-b", "merged")]), unrun = partial.held![0]!, code = { kind: "acceptance line not addressed", detail: "not addressed: page 0 is refused" }, choice = { kind: "open choice the issue does not decide", detail: "open choice: which page size" };
+    const s = wr.nextStep(m5("w5", [unrun])); eq([s.kind, s.pr.url, s.say], ["already_done", PR, `${PR} already merged this on 2026-12-03. Nothing is left to build; one check could not run: vitest:a.test.ts`], "merged with only a check that did not run");
+    eq(kind(m5("w5p", [unrun, choice])), "already_done", "and what a person decides"); eq(kind(m5("w5", [unrun]), { asked_sha256: wr.askedSha("another text") }), "start", "an edited request starts");
+    const c = wr.nextStep(m5("w5i", [unrun, code])); eq([c.kind, c.closes, c.items.length], ["start", null, 2], "merged with a code item"); eq(kind(m5("w5f", [{ kind: "check fails", detail: "vitest:a.test.ts" }])), "start", "a check that fails is not one that could not run");
+    const unsure = m5("w5u", [unrun]); unsure.items = [{ ...unsure.items[0], kind: "already there, not shown", cause: "person" }]; const u = wr.nextStep(unsure); eq([u.kind, u.items.length], ["start", 0], "a run that could not show the merged work is read again, with nothing added to the request");
     const d = wr.nextStep(work("w5d", [{ ...partial, held: [], end: { verdict: "VERIFIED" } }], [became("e10-b", "merged")])); eq([d.kind, d.say], ["already_done", `${PR} already merged this on 2026-12-03`], "merged clean"); eq(kind(work("w5c", [partial], [became("e10-b", "closed")])), "start", "closed");
-    eq(kind(work("w5o", [stopped, partial], [became("e10-b", "merged")])), "start", "a run stopped before the merge is not continued");
+    eq(kind(work("w5o", [stopped, partial], [became("e10-b", "merged")])), "already_done", "a run stopped before the merge is not continued");
   });
   await leg("W6 what only a person can settle waits for the person, and an answer goes on with the run that asked", () => {
     eq(kind(work("w6", [{ ...partial, held: [{ kind: "open choice the issue does not decide", detail: "open choice: which page size" }] }])), "wait", "a person's item");

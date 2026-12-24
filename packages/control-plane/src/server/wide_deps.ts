@@ -34,6 +34,7 @@ import { ingest } from "./ingest.ts";
 import { readResult } from "./integrity.ts";
 import { diffStatFor } from "./diffstat.ts";
 import { knownToKnowledge, listedRepos, prSoon, rememberRepo, runFolderOf } from "./repos.ts";
+import { commandFailed } from "./error_words.ts";
 import { resultLines } from "./result_lines.ts";
 import { pausedRuns, pausedSay } from "./routes/work.ts";
 import { startClash, startKeys } from "./routes/start.ts";
@@ -359,7 +360,7 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       if (!folder) return line("Nothing can be undone from this Hub.", false, "This run ran on another machine, or its folder is no longer on this one, so this Hub cannot reach it.");
       const on = process.env["LOKI_UNDO"] === "1";
       const plan = await runCollect([bin, "undo", t.run_id, "--plan", "--json"], folder);
-      const sayErr = (r: { stderr: string; stdout: string }): string => (r.stderr.split("\n").map((l) => l.trim()).filter(Boolean).join(" ").replace(/^loki undo:\s*/, "") || r.stdout.trim() || "The command did not finish.").slice(0, 600);
+      const sayErr = (r: { stderr: string; stdout: string }): string => commandFailed("", "Loki could not take this back from here. Run the command below in a terminal to see why.", r.stderr.split("\n").map((l) => l.trim()).filter(Boolean).join(" ").replace(/^loki undo:\s*/, "") || r.stdout.trim()).error;
       if (plan.exit !== 0) return line(sayErr(plan), false, sayErr(plan));
       let p: { actions?: unknown; warnings?: unknown };
       try { p = JSON.parse(plan.stdout) as typeof p; } catch { return line("The plan could not be read.", false, "The plan could not be read."); }

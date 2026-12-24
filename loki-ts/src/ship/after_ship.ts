@@ -106,10 +106,10 @@ export function causeOf(repoDir: string, recordDir: string, records: readonly De
       .sort((a, b) => (a.merged_at ?? "").localeCompare(b.merged_at ?? "") || a.change.localeCompare(b.change))
       .map((r) => ({ change: r.change, title: titleOf(r.title), pr_url: r.pr_url, run_id: r.run_id, state: r.state, live_at: r.live_at, undo_step: pressable(r) }));
     const count = cause.changes.length;
-    if (count === 1) evidence.push("It is the only change that build was the first to carry.");
-    if (count > 1) evidence.push(`That build was the first to carry ${count} changes.`);
+    if (count === 1) evidence.push("Nothing else was new in that build.");
+    if (count > 1) evidence.push(`${count} changes were new in that build.`);
     if (before === null) evidence.push("It is the first production build in the record.");
-    cause.say = count === 1 ? `Most likely pull request ${cause.changes[0]!.title}.` : count > 1 ? `One of these ${count} changes; Loki cannot tell which.` : `${CANNOT} the build that was live holds no change Loki delivered.`;
+    cause.say = count === 1 ? `Most likely cause: "${cause.changes[0]!.title}".` : count > 1 ? `One of these ${count} changes; Loki cannot tell which.` : `${CANNOT} the build that was live holds no change Loki delivered.`;
     return cause;
   } catch {
     return noCause();

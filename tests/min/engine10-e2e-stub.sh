@@ -6172,9 +6172,10 @@ at_run() { # at_run <name> <command a person types> [VAR=value...]: in a fresh c
     local n="$1" cmd="$2" d="$ATD/$1"; shift 2; cp -R "$FIX/repo" "$d"
     printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> "$d/calc.ts"
     printf 'import { expect, test } from "bun:test";\nimport { multiply } from "./calc";\n\ntest("multiply", () => { expect(multiply(3, 4)).toBe(12); });\n' > "$d/multiply.test.ts"
-    git -C "$d" init -q -b main; git -C "$d" config user.name e2e; git -C "$d" config user.email e2e@example.invalid; mkdir -p "$d/core"; printf 'export const product = (a: number, b: number): number => a * b;\n' > "$d/core/product.ts"; printf '# calc\n\nIt adds.\n' > "$d/README.md"; git -C "$d" add calc.ts calc.test.ts multiply.test.ts bunfig.toml core/product.ts README.md; git -C "$d" commit -q -m base
+    git -C "$d" init -q -b main; git -C "$d" config user.name e2e; git -C "$d" config user.email e2e@example.invalid; mkdir -p "$d/core"; printf 'export const product = (a: number, b: number): number => a * b;\n' > "$d/core/product.ts"; printf '# calc\n\nIt adds.\n' > "$d/README.md"; git -C "$d" add calc.ts calc.test.ts multiply.test.ts bunfig.toml core/product.ts README.md; case " $* " in *" AT_DB=1 "*) at_db "$d" ;; esac; git -C "$d" diff --cached --quiet || git -C "$d" commit -q -m base
+    case " $* " in *" AT_PR= "*) git init -q --bare -b main "$d.git"; git -C "$d" remote add origin "$d.git"; git -C "$d" push -q origin main ;; esac # a local origin: nothing leaves this machine
     (cd "$d" && loki() { bash "$ROOT/bin/loki" "$@"; }; export FIX LOKI_ISSUE_PREFLIGHT=0 LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$ATD/bin/claude" PATH="$ATD/bin:$FIX/bin:$PATH" E2E_STUB_PROMPT_LOG="$ATD/$n.prompt" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem"
-        unset LOKI_MODEL_OVERRIDE LOKI_RECEIPT_SIGNING_KEY; for v in "$@"; do export "${v?}"; done; eval "$cmd --no-pr") </dev/null > "$ATD/$n.out" 2>&1; echo $? > "$ATD/$n.rc"
+        unset LOKI_MODEL_OVERRIDE LOKI_RECEIPT_SIGNING_KEY; for v in "$@"; do export "${v?}"; done; eval "$cmd ${AT_PR- --no-pr}") </dev/null > "$ATD/$n.out" 2>&1; echo $? > "$ATD/$n.rc"
     python3 -I -c 'import glob,json,sys; print(" ".join(e.get("stage") or "" for f in glob.glob(sys.argv[1]+"/.loki/runs/*/events.jsonl") for e in map(json.loads, open(f)) if e["type"]=="session.started"))' "$d" > "$ATD/$n.stages" 2>&1
 }
 at_run little "loki start acme/calc#7" AT_LEFT="multiply() is not in the README" & at_run there "loki start acme/calc#7"; ATO="$(cat "$ATD/there.out")"; ATCMD="$(sed -n 's/^Next: .*start over: //p' "$ATD/there.out")"
@@ -6225,6 +6226,28 @@ ATX="$(at_is half)"; [ "$ATX" = "6 | intake implement implement | $AT2W" ] && gr
 ATX="$(at_is later)"; [ "$ATX" = "6 | intake implement | $AT2W" ] && ok "AT12 the seal's own run of those checks decides before the reading does" || bad "AT12 '$ATX'"
 ATP="$(cat "$ATD"/part.prompt.implement0 2>/dev/null)"; case "$(at_is part) $ATP" in "0 |"*ALREADY*) bad "AT13 half a request ended as already there" ;; *" implement"*"Build only what is missing"*"Missing:
 - divide(a, b) returns a over b"*) ok "AT13 a line the second reading cites nothing for is what the build session is asked for" ;; *) bad "AT13 '$(at_is part)' $(tail -c 500 <<< "$ATP" | tr '\n' '|')" ;; esac
+# FireLater#109, to the end of the run, in a repository with a database: the merged pull request left a check unrun, and the reading names only that as left.
+#   AT14 the plan stage ends it: each line with its place and its test, the check beside the result, why there is no pull request, and no fresh-install line on a run that changed nothing
+#        (plants: plan.ts passes no `unrun`; seal.ts thereRows returns null; seal.ts freshCan back to `rawDiff.length === 0 ||`; supervisor.ts drops the NOTHING_CHANGED note)
+#   AT15 the same when only the build session finds it, with the checks it left: one session, the same end (plant: implement.ts keeps FRESH_INSTALL_ASK in claimOpen's lines)
+AT14L="Run core/race.test.ts, which that pull request left unrun, and confirm it passes"; AT14B="## Acceptance criteria\\n\\n- [ ] multiply(a, b) returns a times b\\n\\n## What an earlier pull request left open\\nhttps://github.com/acme/calc/pull/5 was merged.\\n<untrusted-holds>\\n- a check did not run: bun:core/race.test.ts\\n</untrusted-holds>\\n"
+at_db() { printf '{"name":"calc","private":true,"dependencies":{"pg":"8.0.0"}}\n' > "$1/package.json"; printf 'services:\n  db:\n    image: postgres:16\n' > "$1/docker-compose.yml"; printf 'import { test } from "bun:test";\ntest.skip("race", () => {});\n' > "$1/core/race.test.ts"; git -C "$1" add package.json docker-compose.yml core/race.test.ts; }
+at_run unrun "loki start acme/calc#7" AT_DB=1 AT_BODY="$AT14B" AT_LEFT="$AT14L" & at_run unrunclaim "loki start acme/calc#7" AT_DB=1 AT_BODY="$AT14B" AT_LEFT="$AT14L" AT_CITE=none AT_CLAIM="calc.ts:5 exports multiply" AT_PROOF=1 & wait
+at_there() { python3 -I - "$ATD" "$1" <<'PY' 2>&1
+import glob, json, sys
+a, n = sys.argv[1:]; d = glob.glob(f"{a}/{n}/.loki/runs/*/")[0]; r = json.load(open(d + "receipt.json")); x = json.load(open(d + "result.json")); ev = [json.loads(l) for l in open(d + "events.jsonl")]
+last = lambda t, s=None: [e["data"] for e in ev if e["type"] == t and (s is None or e["stage"] == s)][-1]
+rows = last("stage.completed", "seal")["issue_acceptance"]; o = last("outcome")
+print(open(f"{a}/{n}.rc").read().strip(), open(f"{a}/{n}.stages").read().strip(), r["verdict"], x["label"], len(x["left"]), [(q["status"], q["checks"], q.get("code"), q.get("test")) for q in rows], [u["check"] for u in o["unrun"]], o["not_opened"], [l for l in last("run.completed")["not_proven"] if l.startswith("PR not opened")], sep=" | ")
+PY
+}
+AT14W="[('met', 1, 'calc.ts:5', 'multiply.test.ts')] | ['bun:core/race.test.ts'] | nothing changed, so there is nothing to open | ['PR not opened: nothing changed, so there is nothing to open']"
+ATX="$(at_there unrun)"; [ "$ATX" = "0 | intake | ALREADY_SATISFIED | ALREADY_SATISFIED | 0 | $AT14W" ] && grep -Eq '^Left: +nothing\. One earlier check could not run and is not part of this: bun:core/race\.test\.ts \(to run it: bun test .*core/race\.test\.ts\)$' "$ATD/unrun.out" && ok "AT14 a check an earlier pull request left unrun starts no build: each line has its place and its test, the check is named, and the record says why there is no pull request" || bad "AT14 '$ATX' $(grep '^Left' "$ATD/unrun.out")"
+ATX="$(at_there unrunclaim)"; case "$ATX" in "0 | intake implement | ALREADY_SATISFIED | ALREADY_SATISFIED | 0 | [('met', 1, "*"] | ['bun:core/race.test.ts'] | nothing changed, so there is nothing to open | "*) ok "AT15 the build session's claim ends the same way, and no fresh-install line judges a run that changed nothing" ;; *) bad "AT15 '$ATX'" ;; esac
+#   AT16 with pull requests on, the comment on the issue says the same (plant: supervisor.ts back to `outcome !== "ALREADY_SATISFIED"` alone)
+at_run unruncomment "loki start acme/calc#7" AT_PR= AT_DB=1 AT_BODY="$AT14B" AT_LEFT="$AT14L"; ATC="$(cat "$ATD"/unruncomment/.loki/runs/*/status-comment.md 2>/dev/null)"
+grep -q '"type":"issue.commented"' "$ATD"/unruncomment/.loki/runs/*/events.jsonl && grep -q 'ALREADY' <<< "$ATC" && grep -Eq 'Left:\*\* nothing\. One earlier check could not run and is not part of this: bun:core/race' <<< "$ATC" && grep -q 'Next:\*\* Nothing to do' <<< "$ATC" && ! grep -Eqi 'not proven|no test found|not opened' <<< "$ATC" \
+    && ok "AT16 the comment on the issue says it is there, what could not run, and that nothing is to be done" || bad "AT16 rc $(cat "$ATD/unruncomment.rc") '$ATC' $(tail -5 "$ATD/unruncomment.out")"
 # ---- LANE 2 legs (12.0.0) end ----
 
 # ---- LANE 3 legs (12.0.0) begin ----
