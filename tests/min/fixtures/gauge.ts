@@ -1,0 +1,54 @@
+// New file: the pure rows of util/gauge.ts need no repository (checker-rules.ts builds repositories). Run by tests/min/false-verified.sh: no model, no network.
+// Prints "PASS: <row>" or "FAIL: <row>: <why>", then "GAUGE-DONE". Usage: bun gauge.ts <repo root> <tmp dir>
+import { join } from "node:path";
+import type { Gauge, NumberAsk } from "../../../loki-ts/src/util/gauge.ts";
+
+const [, , ROOT] = process.argv;
+const src = (p: string) => import(join(ROOT!, "loki-ts/src", p));
+const g: typeof import("../../../loki-ts/src/util/gauge.ts") = await src("util/gauge.ts");
+const card = await src("util/intent_card.ts");
+const expect = (row: string, cond: boolean, why: unknown): void => console.log(cond ? `  PASS: ${row}` : `  FAIL: ${row}: ${typeof why === "string" ? why : JSON.stringify(why)}`);
+const one = (line: string): NumberAsk => g.numberAsks([line])[0]!;
+const is = (line: string, want: Partial<NumberAsk>): boolean => {
+  const a = one(line) as unknown as Record<string, unknown> | undefined;
+  return !!a && Object.entries(want).every(([k, v]) => a[k] === v);
+};
+
+const first = g.numberAsks(["the search page answers in under 500 ms"]);
+expect("gauge: a time ask is read", first.length === 1 && is("the search page answers in under 500 ms", { n: 1, sense: "at_most", strict: true, value: 500, unit: "ms", words: "under 500 ms", what: "the search page answers" }), first);
+const not = ["closes #500", "listens on port 8080", "returns status 404", "version 2.3", "above 2.3.1", "before 2026-01-05", "overflow 500 items", "not more than 5 retries"];
+expect("gauge: a number alone is no ask", g.numberAsks(not).length === 0, g.numberAsks(not));
+expect("gauge: units are canonical", is("at most 2 s", { value: 2000, unit: "ms", strict: false }) && is("up to 10 MB", { value: 10000000, unit: "B" }) && is("at least 1 MiB", { value: 1048576, unit: "B" }) && is("over 90%", { sense: "at_least", strict: true, unit: "%" }), g.numberAsks(["at most 2 s", "up to 10 MB", "at least 1 MiB", "over 90%"]));
+expect("gauge: no more than is a ceiling", is("no more than 5 errors", { sense: "at_most", value: 5 }), one("no more than 5 errors"));
+const mid = g.sideOf([400, 410, 445]);
+expect("gauge: fewer than three values are no side, NaN is dropped", g.sideOf([1, 2]) === null && g.sideOf([1, 2, NaN]) === null && mid?.mid === 410 && mid.spread === 45, mid);
+const side = (m: number, spread = 35) => ({ values: [m, m, m], mid: m, spread });
+const under = one("under 500 ms"), upTo = one("at most 500 ms"), least = one("over 500 rows"), atLeast = one("at least 500 rows");
+const v = (a: NumberAsk, m: number, u = a.unit) => g.gaugeVerdict(a, side(m), u);
+expect("gauge: a ceiling is met only beyond the spread", v(under, 480).verdict === "within_spread" && v(under, 410).verdict === "met" && v(under, 590).missing === "90 ms over" && v(upTo, 465).verdict === "met" && v(under, 465).verdict === "within_spread", [v(under, 480), v(under, 590)]);
+expect("gauge: a floor is met only beyond the spread", v(least, 520).verdict === "within_spread" && v(least, 590).verdict === "met" && v(least, 410).missing === "90 rows under" && v(atLeast, 535).verdict === "met" && v(least, 535).verdict === "within_spread", [v(least, 520), v(least, 410)]);
+const secs = g.gaugeVerdict(under, { values: [0.41, 0.41, 0.41], mid: 0.41, spread: 0.01 }, "s"), rows = g.gaugeVerdict(under, side(3), "rows");
+expect("gauge: units convert or are named", secs.verdict === "met" && rows.verdict === "not_measured" && rows.missing === "measured in rows, asked in ms", [secs, rows]);
+const gauge = (before: number | null, after: number | null, unit = "ms"): Gauge => {
+  const a = after === null ? null : side(after);
+  return { n: 1, name: "search", unit: "ms", command: "c", asked: under, before: before === null ? null : side(before), after: a, ...g.gaugeVerdict(under, a, unit) };
+};
+const said = [gauge(640, 410), gauge(640, 590), gauge(640, 480), gauge(null, null), gauge(640, 410, "rows")].map(g.gaugeLine);
+const want = [
+  "asked under 500 ms | before 640 ms | after 410 ms, moves by 35 ms by itself | met",
+  "asked under 500 ms | before 640 ms | after 590 ms, moves by 35 ms by itself | not met: 90 ms over",
+  "asked under 500 ms | before 640 ms | after 480 ms, moves by 35 ms by itself | not shown: 480 ms is inside the 35 ms it moves by itself",
+  "asked under 500 ms | before not measured | after not measured | not measured: it was not measured 3 times or more",
+  "asked under 500 ms | before 640 ms | after 410 ms, moves by 35 ms by itself | not measured: measured in rows, asked in ms",
+];
+expect("gauge: one sentence for every surface", JSON.stringify(said) === JSON.stringify(want), said);
+const understood = (lines: [string, string][]) => ({ title: "t", acceptance: lines.map(([source, line]) => ({ source, line, from: "x" })), assumptions: [{ assumption: "a", evidence: "" }] });
+const c: string[] = card.understandCard(understood([["stated", "the page answers in under 500 ms"], ["added", "keeps under 2 s"]]));
+const numbers = c.filter((l) => l.startsWith("Number:"));
+expect("gauge: the card names the numbers of the Acceptance lines only", numbers.length === 1 && numbers[0] === "Number: the page answers, asked under 500 ms. Loki measures it on the code before and after the change." && c.indexOf(numbers[0]!) === c.length - 2 && card.acceptanceLines({ intent_card: c }).length === 1, c);
+const runs = [undefined, "7", "2", "abc", "3.5"].map((x) => g.gaugeRuns({ LOKI_E10_GAUGE_RUNS: x }));
+expect("gauge: runs are 3 or more, else 5", JSON.stringify(runs) === "[5,7,5,5,5]", runs);
+expect("gauge: worse means beyond the larger spread", g.worseThan("at_most", side(400, 20), side(450, 30)) && !g.worseThan("at_most", side(400, 20), side(425, 30)) && g.worseThan("at_least", side(450, 20), side(400, 30)) && !g.worseThan("at_least", side(425, 20), side(400, 30)), "worseThan");
+const hostile: string[] = card.understandCard(understood([["stated", "page \x1b[31m loads under 2 s"]]));
+expect("gauge: a card line carries no control character", hostile.some((l) => l.startsWith("Number:")) && !hostile.some((l) => l.startsWith("Number:") && l.includes("\x1b")), hostile);
+console.log("GAUGE-DONE");
