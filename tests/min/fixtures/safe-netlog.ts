@@ -57,6 +57,34 @@ try {
   check("a cut tail no longer matches the summary head", cutLog.intact && cutLog.head !== ev?.data["log_sha256"]);
   appendFileSync(outsideLogPath(repo, run), "not json\n");
   check("a torn line breaks the chain", !readOutside(repo, run).intact);
+
+  // A host a person allowed in the Hub: reached until its end, gone when the Hub does not answer with it.
+  const net = await import(join(root, "loki-ts/src/runner/container_network.ts"));
+  const { runIsolation } = await import(join(root, "loki-ts/src/providers/claude_flags.ts"));
+  const access = { endpoint: "model.test:443" }, row = (host: string, until = "2999-01-01T00:00:00Z") => ({ host, by: "Ada", until, grant: "g1" });
+  const plan = (): string[] => net.egressPlan(access, checkout, {}).hosts;
+  await net.readAllowedHosts(checkout, { HOME: home, LOKI_CONTROL: "0" });
+  check("no Hub: the registries and the setting only", plan().join() === net.REGISTRY_HOSTS.join() && net.egressPlan(access, checkout, { LOKI_SANDBOX_ALLOW_HOSTS: "x.test" }).hosts.join() === [...net.REGISTRY_HOSTS, "x.test"].join(), plan().join());
+  let answer: () => Response | Promise<Response> = () => Response.json({ hosts: [row("api.example.com"), row("old.example.com", "2000-01-01T00:00:00Z"), row("a b"), row("*.x.com"), row("10.0.0.1:80")] });
+  const hub = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => answer() });
+  try {
+    const env = { HOME: home, LOKI_CONTROL_URL: `http://127.0.0.1:${hub.port}` };
+    const kept = await net.readAllowedHosts(checkout, env);
+    check("a row that is not a plain host name is dropped", kept.map((h: { host: string }) => h.host).join() === "api.example.com,old.example.com", JSON.stringify(kept));
+    check("an allowed host is in the plan, an ended one is not", plan().includes("api.example.com") && !plan().includes("old.example.com"), plan().join());
+    check("registryPlan never holds an allowed host", !net.registryPlan(net.REGISTRY_HOSTS).hosts.includes("api.example.com"));
+    const said = runIsolation({ LOKI_PROVIDER: "claude", LOKI_ISOLATION: "container" }).network;
+    check("the record names who and until, not the setting", said.includes("api.example.com (allowed in the Hub by Ada until 2999-01-01)") && !said.includes("LOKI_SANDBOX_ALLOW_HOSTS"), said);
+    for (const [name, bad500] of [["500", () => new Response("no", { status: 500 })], ["not JSON", () => new Response("not json")], ["no answer in time", () => new Promise<Response>(() => {})]] as const) {
+      answer = () => Response.json({ hosts: [row("api.example.com")] });
+      await net.readAllowedHosts(checkout, env);
+      answer = bad500;
+      await net.readAllowedHosts(checkout, env);
+      check(`${name}: nothing stays allowed`, !plan().includes("api.example.com"), plan().join());
+    }
+  } finally {
+    hub.stop(true);
+  }
 } finally {
   rmSync(home, { recursive: true, force: true });
 }
