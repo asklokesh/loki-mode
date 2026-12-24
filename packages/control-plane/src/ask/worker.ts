@@ -46,7 +46,7 @@ export async function runAskJob(db: Db, messageId: string, o: WorkerOpts): Promi
   let jobDir: string | undefined;
   try {
     const toolsServer = o.toolsServer ?? resolveToolsServer(import.meta.dir);
-    if (!toolsServer) return fail("Ask tools server not found (expected ask-tools-server.js in dist/ or src/ask/tools_server.ts); rebuild with bun run build:server");
+    if (!toolsServer) return fail("Ask tools were not found (expected dist/server.js or src/ask/tools_server.ts). Build them with: bun run build:server");
     jobDir = createJobDir();
     const mcpConfigPath = join(jobDir, "mcp.json");
     writeFileSync(mcpConfigPath, JSON.stringify(buildMcpConfig(toolsServer, o.dbPath)), { mode: 0o600 });

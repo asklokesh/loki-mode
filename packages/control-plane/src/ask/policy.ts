@@ -2,21 +2,33 @@
 // The provider never gets a shell, a file tool or the web; its only tools are the read-only TS tools server.
 import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, parse } from "node:path";
+import { basename, dirname, join, parse } from "node:path";
 import { isPgUrl } from "../db/migrate.ts";
 
-/** Name of the TS tools server (packages/control-plane/src/ask/tools_server.ts); its tools surface as mcp__<name>__*. */
+/** Name of the TS tools server (packages/control-plane/src/ask/tools_server.ts); its tools surface as mcp__<name>__*. A built install has it
+ *  inside dist/server.js, started with ASK_TOOLS_ARG. */
 export const MCP_SERVER_NAME = "loki-ask";
 export const MCP_SERVER_SCRIPT = "packages/control-plane/src/ask/tools_server.ts";
-export const MCP_SERVER_BUNDLE = "ask-tools-server.js";
+export const MCP_SERVER_BUNDLE = "server.js";
+export const ASK_TOOLS_ARG = "--ask-tools";
 
-/** Find the tools server by walking up from startDir. The dist bundle (deps inlined) wins over the TypeScript source of a dev checkout. */
+/** server.js is a common name: a bundle counts only when it has the Ask entry, so an older or foreign one is never run. */
+function holdsAskEntry(file: string): boolean {
+  try {
+    const text = readFileSync(file, "utf8");
+    return text.includes(ASK_TOOLS_ARG) && text.includes(`"${MCP_SERVER_NAME}"`);
+  } catch {
+    return false;
+  }
+}
+
+/** Find the tools server: the folder the bundle runs from, then each parent's dist. A bundle (deps inlined) wins over the TypeScript source of a dev checkout. */
 export function resolveToolsServer(startDir: string): string | null {
   const dirs: string[] = [];
   for (let d = startDir; ; d = dirname(d)) { dirs.push(d); if (d === parse(d).root) break; }
-  const bundles = dirs.flatMap((d) => [join(d, MCP_SERVER_BUNDLE), join(d, "dist", MCP_SERVER_BUNDLE), join(d, "packages/control-plane/dist", MCP_SERVER_BUNDLE)]);
+  const bundles = [join(startDir, MCP_SERVER_BUNDLE), ...dirs.flatMap((d) => [join(d, "dist", MCP_SERVER_BUNDLE), join(d, "packages/control-plane/dist", MCP_SERVER_BUNDLE)])];
   const sources = dirs.flatMap((d) => [join(d, "src/ask/tools_server.ts"), join(d, MCP_SERVER_SCRIPT)]);
-  return [...bundles, ...sources].find((f) => existsSync(f)) ?? null;
+  return bundles.find(holdsAskEntry) ?? sources.find((f) => existsSync(f)) ?? null;
 }
 
 export const ALLOWED_TOOLS = `mcp__${MCP_SERVER_NAME}__*`;
@@ -39,7 +51,8 @@ export const DENIED_TOOLS = [
  *  database server's address is in this file's env block and nowhere else: not in the prompt, the arguments or the provider's environment. */
 export function buildMcpConfig(serverScript: string, dbPath: string): Record<string, unknown> {
   const env: Record<string, string> = isPgUrl(dbPath) ? { LOKI_CONTROL_DB_URL: dbPath } : { LOKI_CONTROL_DB: dbPath };
-  return { mcpServers: { [MCP_SERVER_NAME]: { command: Bun.which("bun") ? "bun" : process.execPath, args: [serverScript], env } } };
+  const args = basename(serverScript) === MCP_SERVER_BUNDLE ? [serverScript, ASK_TOOLS_ARG] : [serverScript];
+  return { mcpServers: { [MCP_SERVER_NAME]: { command: Bun.which("bun") ? "bun" : process.execPath, args, env } } };
 }
 
 const PREFIX = "loki-ask.";
