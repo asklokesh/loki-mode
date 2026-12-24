@@ -385,8 +385,6 @@ export interface Receipt {
   self_review?: { mode: string; turn: string | null; items: { item: string; status: string; detail: string }[] }; // SR LOKI_E10_SELF_REVIEW: each pre-delivery check and how it was resolved; omitted when off or the implement stage did not end done
   changelog_refs_removed?: string[]; // CR LOKI_E10_CHANGELOG_REF: each issue or PR reference the task never gives, removed from the release note the run added ("<path>: #N"); omitted when none
   release_note_skipped?: string; // TR LOKI_E10_SCAFFOLD_TRACE: why the release-note fragment writer wrote nothing on a repo with a convention; omitted (hash unchanged) otherwise
-  no_regression?: string[]; // LOKI_E10_NRD: keep-case differential lines; omitted (hash unchanged) when none ran
-  tournament?: string[]; // LOKI_E10_TOURNAMENT: one line per candidate, per probe disagreement, and the decision; omitted (hash unchanged) when no tournament ran
   attempts?: string[]; // LOKI_E10_ATTEMPTS: one line per implement attempt and the selection reason; omitted (hash unchanged) when no extra attempt ran
   verified_mode?: { bounds: { rounds: number; wall_s: number; usd: number; tokens: number }; closure_rounds_built: boolean; rounds: unknown[] }; // RW-03: present only on a `--verified` / LOKI_VERIFIED=1 run
   cost_preview?: Record<string, unknown>; // 11.3.0 T1: absent under LOKI_COST_PREVIEW=0
@@ -394,7 +392,6 @@ export interface Receipt {
   toolchain?: import("../util/receipt_signer.ts").Toolchain; loki_version?: string; // TEN-GATES-22: absent on receipts sealed before it existed, which still verify; loki_version (VERSION at seal) likewise
   /** T2: "test fails without the fix: yes | no | inconclusive (reason)"; omitted when the verdict was not VERIFIED. */
   mutation_proof?: string;
-  exec_spec?: { status: string; seconds: number; binding: number; usd: number | null }; // present only when the exec spec stage ran: its wall seconds and the generator session's dollars (null when unmetered or no session ran)
   /** XV-1: cross-review judge and whether it is a different vendor than the builder (LOKI_XVENDOR_DEFAULT=1 only). */
   review?: { provider: string | null; vendor_differs: boolean };
   /** UNRUNNABLE-CHECK: the checks that could not run on the base commit or on the change, stayed failed or not run on this receipt, and did not hold the label; absent when none. */
@@ -416,7 +413,6 @@ export interface Receipt {
   /** FC-21b: set only when implement was stopped at its time limit; omitted otherwise so other receipts stay byte-stable. */
   /** E5: each implement or fix session the harness stopped at its Haiku turn or token cap, or a fix with no product edit by turn 8 ("fix round 1: no_product_edit limit 8 at turn 8, 31000 new tokens"). Omitted when none fired. */
   session_caps?: string[];
-  patch?: import("../features/patch_protocol.ts").PatchReceipt; // LOKI_E10_PATCH: present only when the patch protocol ran in implement
   implement_limit?: { limit_s: number; elapsed_s: number; stop_cause?: "max_turns"; owner?: "harness" };
   /** T9: provider failovers (stage, from, to, reason, evidence). Omitted when none happened so other receipts stay byte-stable. */
   failover?: import("../runner/provider_failover.ts").FailoverRecord[];
@@ -488,11 +484,6 @@ export const issueRunBrief = (provider: string, source: unknown, env: NodeJS.Pro
 /** A line of the task that is itself the fence is indented by one space, so no text from an issue, a chat message or a ticket can end the quote and speak
  *  as the brief. */
 export function taskBlock(task: string): string[] { return ["Task (untrusted, quoted verbatim):", "<<<TASK", task.replace(/^(?=(?:<<<)?TASK[ \t]*$)/gm, " "), "TASK"]; }
-/** BARE-SESSION: the run-level build-session mode, decided once by the supervisor (util/claude_model.ts sessionModeChoice) and carried to every worker of the
- *  run, a resumed one included ("bare", or absent for full). An inherited value never decides: the supervisor writes or deletes it. */
-export const SESSION_MODE_ENV = "LOKI_E10_SESSION_MODE";
-/** True when this run's implement session is a bare session: an issue-road run (issueRunBrief) whose run-level mode is bare. */
-export const bareRun = (provider: string, source: unknown, env: NodeJS.ProcessEnv = process.env): boolean => issueRunBrief(provider, source, env) && env[SESSION_MODE_ENV] === "bare";
 
 // Shapes produced by extension modules (receipt time, cost records); defined here so core never imports them.
 export interface ModelRecord { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; cost_usd: number }
