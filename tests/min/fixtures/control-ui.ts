@@ -2738,6 +2738,8 @@ await leg("learning U1 to U4 and U7: the kept number leads with its sentence and
   for (const [why, a] of [["can is empty", learnAnswer([])], ["can_act is false", learnAnswer(null, false)]] as const) ok0(!/>(Try it|Take it back|Allow|Take back)</.test(view(a)), `a button while ${why}`);
   const noted = view({ ...learnAnswer(), review_notes: [{ id: "tb-1", text: "Look again", pr_url: "https://github.com/acme/api/pull/405", number: 405, shown: "x", from: "taken_back" }] });
   ok0(noted.includes(">From #405, which was merged and then taken back</a>") && !noted.includes("From the review of #405"), "a note from a change that was taken back says so"); // plant: ReviewNoteRow ignores n.from
+  const back = (act: boolean): string => renderToStaticMarkup(createElement(L.LearningView, { data: { ...learnAnswer(null, act), dropped: [{ id: "d-1", text: "Use <b>tabs</b>", dropped_at: "2026-12-20T10:00:00Z" }] }, err: null, busy: false, said: null, onRetry() {}, onAct() {}, onBringBack() {} }));
+  ok0(back(true).includes("Dropped (1)") && back(true).includes("Use &lt;b&gt;tabs") && back(true).includes(">Bring back<") && !back(false).includes(">Bring back<") && !h.includes("Dropped ("), "a dropped note is listed as text, with Bring back only for a person who can act"); // plant: draw the button with no look at can_act
   ok0(view(null).includes('data-testid="loading"'), "loading");
   ok0(view(null, { status: 500, message: "The store is locked." }).includes("The store is locked.") && view(null, { status: 500, message: "x" }).includes(">Try again<"), "error with the retry button");
   ok0(view(null, { status: 403, message: "no" }).includes('data-testid="not-allowed"'), "not allowed here");
@@ -2902,6 +2904,7 @@ await leg("book reads, never writes by itself", async () => {
   ok0(!/makeBook|Make again|dangerouslySetInnerHTML/.test(page), "Book.tsx holds the old make or raw markup");
   eq(page.match(/writeBook\(repo[^)]*\)/g), ["writeBook(repo)", "writeBook(repo, true)"], "the calls that spend");
   ok0(/const writeTheBook = [^\n]*writeBook\(repo\)/.test(page) && /const goOnWriting = [^\n]*writeBook\(repo, true\)/.test(page), "a write outside the two presses");
+  eq(page.match(/takeOverBook\(repo[^)]*\)/g), ["takeOverBook(repo, false)", "takeOverBook(repo, true)"], "the first press of Take over the writing only asks what it takes");
   ok0(!/makeBook/.test(lib) && /export const planBook = [^\n]*"\/v1\/book\/make", \{ repo \}\);/.test(lib), "planBook may start a write");
   ok0(/const planPart = [^\n]*\{ repo, \.\.\.part \}\);/.test(page) && (page.match(/yes: true/g) ?? []).length === 1, "a third call that spends");
   const rules = css.slice(css.lastIndexOf("@media print{")).split("\n}")[0]!.split("\n").slice(1);

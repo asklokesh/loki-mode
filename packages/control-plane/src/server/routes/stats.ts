@@ -7,7 +7,8 @@ import { eq, isNotNull } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { WHY_UNREADABLE } from "../../db/unreadable.ts";
 import { changes, events, prOutcomes, prState, runs } from "../../db/schema.ts";
-import { readResult, pubkeysFromEnv } from "../integrity.ts";
+import { hubKeys } from "../changes.ts";
+import { readResult } from "../integrity.ts";
 import { hubVersion, prKeyOf } from "../repos.ts";
 import { actorLabel } from "../actor.ts";
 import { askedView } from "../auth.ts";
@@ -131,11 +132,12 @@ export function computeStats(db: Db, since: string | null, keep: (r: { sourceId:
     total++;
     if ((e.data as { signed?: unknown } | null)?.signed === true) signed++;
   }
+  const receiptKeys = hubKeys(db);
   return {
     since, runs_total: all.length, runs_finished: finished, runs_running: running, by_verdict: by, blocked_waiting: blocked,
     verified_rate: rateOf(versions[0]?.rows ?? []),
     ...(versions.length > 1 ? { verified_rate_by_label_version: Object.fromEntries(versions.map((g) => [String(g.version), { finished: g.rows.length, verified_rate: rateOf(g.rows) }])) } : {}),
-    breakdown: { verified, failed, already_satisfied: satisfied, other }, verified_unchecked: unchecked, keys_configured: pubkeysFromEnv().configured === true, ...(pubkeysFromEnv().reason ? { keys_reason: pubkeysFromEnv().reason } : {}),
+    breakdown: { verified, failed, already_satisfied: satisfied, other }, verified_unchecked: unchecked, keys_configured: receiptKeys.configured === true, ...(receiptKeys.reason ? { keys_reason: receiptKeys.reason } : {}),
     cost: {
       measured_usd: mRuns ? r6(mUsd) : null, measured_runs: mRuns, partial_usd: pRuns ? r6(pUsd) : null, partial_runs: pRuns,
       label: pRuns ? "partial" : mRuns ? "measured" : "not measured",

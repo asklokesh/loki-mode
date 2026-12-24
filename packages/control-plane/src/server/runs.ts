@@ -333,9 +333,9 @@ const RECOMPUTE_CHUNK = 200;
 /** Boot-time recompute. Rows are re-judged when their integrity was never evaluated (attested IS NULL) or was evaluated under a different key set (stored fingerprint differs).
  *  Chunked, one transaction per chunk. A row whose events are gone is marked unattested with a reason and the current fingerprint, so it is not retried on every boot. */
 export function recomputeLegacy(db: Db): number {
-  const fp = hubKeys(db).fingerprint ?? "";
   let n = 0;
   for (;;) {
+    const fp = hubKeys(db).fingerprint ?? ""; // read for each chunk: a key trusted or revoked by another process meanwhile changes what a rebuilt row is stamped with
     const rows = db.select({ s: runs.sourceId, r: runs.runId }).from(runs).where(sql`${runs.attested} is null or ${runs.integrityKeyFp} is not ${fp}`).limit(RECOMPUTE_CHUNK).all();
     if (rows.length === 0) return n;
     db.transaction((tx) => {
