@@ -1360,7 +1360,7 @@ cmd_stop() {
     case "$target_session" in
         e10-*)
             # the delegate execs bun on success, so what follows is reached only when bun is missing or broken
-            LOKI_DIR="$LOKI_DIR" _loki_bun_delegate internal stop-run "$target_session"
+            LOKI_DIR="$LOKI_DIR" _loki_bun_delegate internal stop-run "$target_session" || true
             echo "loki stop needs the Bun engine to stop a Loki 10 run: ${_LOKI_DELEGATE_WHY}" >&2
             exit 1
             ;;

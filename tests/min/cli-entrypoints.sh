@@ -298,12 +298,12 @@ EOF
 [ -z "$launch_bad" ] && ok "journeys, deliver, merge policy and keys reach bun with the arguments bash handed over" || bad "straight roads to bun:$launch_bad"
 # With no usable Bun entry the bash CLI says why (written, not run). Planted defect (not yet seen red): drop "|| true" after the hand over in main() of autonomy/loki.
 launch_bad=""
-for a in "journeys list" "deliver status" "merge policy"; do
+for a in "journeys list" "deliver status" "merge policy" "stop e10-20260101T000000Z-0000"; do
     # shellcheck disable=SC2086
     l_err="$(cd "$T/launch-dir" && env -u LOKI_PROVIDER HOME="$T/launch-home" LOKI_TELEMETRY_DISABLED=1 LOKI_TS_ENTRY="$T/no-such-entry" bash "$ROOT/autonomy/loki" $a 2>&1 >/dev/null </dev/null)"; l_rc=$?
-    case "$l_rc:$l_err" in 1:*"needs the Bun engine: "?*) ;; *) launch_bad="$launch_bad [$a rc $l_rc: $l_err]" ;; esac
+    case "$l_rc:$l_err" in 1:*"needs the Bun engine: "?*|1:*"needs the Bun engine to stop a Loki 10 run: "?*) ;; *) launch_bad="$launch_bad [$a rc $l_rc: $l_err]" ;; esac
 done
-[ -z "$launch_bad" ] && ok "journeys, deliver and merge policy with no Bun engine exit 1 and say why" || bad "no Bun engine, no reason printed:$launch_bad"
+[ -z "$launch_bad" ] && ok "journeys, deliver, merge policy and stop <run> with no Bun engine exit 1 and say why" || bad "no Bun engine, no reason printed:$launch_bad"
 [ ! -s "$T/launch-curl" ] && ok "with usage reports not turned on, no launcher command calls curl" || bad "the launcher called curl with reports off: $(head -1 "$T/launch-curl")"
 # loki review --ultra was removed: anywhere among the review arguments it exits 2 with one stderr line naming claude ultrareview, and calls nothing
 mkdir -p "$T/ultra-bin" "$T/ultra-empty"; printf '#!/bin/sh\necho called >> "%s"\n' "$T/ultra-called" > "$T/ultra-bin/claude"; chmod +x "$T/ultra-bin/claude"
