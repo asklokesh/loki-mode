@@ -3,7 +3,7 @@
 // Usage: bun receipt-card.ts <repo root>
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PROOF } from "./proof.ts";
 
 const [ROOT] = process.argv.slice(2) as [string];
@@ -139,6 +139,13 @@ try {
   row("proof: the next publish writes over its own comment and leaves a stranger's", [["PATCH repos/acme/widgets/issues/comments/7"], false], [two.writes, two.calls.some((c) => c.includes("comments/9"))]);
   const stale = await publish(moved, "7 me");
   row("proof: a moved head publishes nothing and says both commits", [false, [], true], [stale.published, stale.writes, [moved, head].every((s) => stale.warning?.includes(s.slice(0, 12)))]);
+  // red when: publishProof does not look at the stop marker. HOME is the row's own, so the person's is never read
+  const { stopMarkerPath } = await import(join(src, "commands/control.ts")), stopEnv = { HOME: join(T, "stop-home") };
+  mkdirSync(dirname(stopMarkerPath(stopEnv)), { recursive: true });
+  writeFileSync(stopMarkerPath(stopEnv), "{}");
+  let asked = 0;
+  const halted = await surface.publishProof({ repoDir: T, prUrl: "https://github.com/acme/widgets/pull/7", headSha: head, folder, runId: "e10-card", env: stopEnv, gh: () => { asked++; return { status: 0, stdout: "" }; } });
+  row("proof: while everything is stopped nothing is asked or written", [false, 0, true], [halted.published, asked, halted.warning?.includes("Stop everything") === true]);
   const broke = await publish(head, "", 1);
   row("proof: a failed write is a warning, not a throw", [false, true], [broke.published, broke.warning?.startsWith("Loki proof not published") === true]);
 } finally {

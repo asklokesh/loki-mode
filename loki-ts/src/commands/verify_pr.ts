@@ -23,7 +23,7 @@ import { isTestFile, REPORT_RUNNERS } from "../engine10/testmap.ts";
 import { shuffled } from "../engine10/label_v2.ts";
 import { coveredStem, isTestSidePath, referencedBasenames } from "../util/test_file_text.ts";
 import { failureClassOf, failureLines } from "../util/check_result.ts";
-import { ALWAYS_CONFIG, INTENDED_CHANGE, isProofSidePath, protectedChanges, type ProtectedChange, renamesBetween } from "../features/runner_config.ts";
+import { ALWAYS_CONFIG, INTENDED_CHANGE, isProofSidePath, protectedChanges, type ProtectedChange, renamesBetween, RUNNER_CONFIGS } from "../features/runner_config.ts";
 import { HITS_TOKEN } from "../util/runner_boot.ts";
 import { stubLanguage, stubsFor } from "../util/base_stubs.ts";
 import { type Candidate, type Defect, DEFECT_OPEN_LEAD, label, notCounted, partsOf, type ProofBlock, proofBlock, readProof, type Verified, whyNot } from "../util/label_gate.ts";
@@ -1266,7 +1266,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     const r: SetupResult = deps.sandbox(dir, cmd, setup ? { ...opts, setup } : opts);
     if (!r.setup) return r;
     if (setup && !told) { told = true; tellSetup(setup, r.setup.failed); }
-    const wrote = r.setup.made.find((p) => isProofSidePath(p) || isTestFile(p) || ALWAYS_CONFIG.test(p));
+    const wrote = r.setup.made.find((p) => isProofSidePath(p) || isTestFile(p) || ALWAYS_CONFIG.test(p) || RUNNER_CONFIGS.some((s) => !s.shared && s.re.test(p)));
     if (wrote === undefined) return r;
     later.spoiled = `a CI setup step wrote a file the tests load, so this run does not count: ${cleanLine(wrote)}`;
     return { status: "ERROR", exit_code: null, detail: later.spoiled };

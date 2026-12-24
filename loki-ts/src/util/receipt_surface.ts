@@ -1,6 +1,6 @@
 // The receipt comment: the signed record of a run on its pull request. The result itself is in the pull request body (engine10/pr_body.ts) and is not said again here.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { pageRe } from "./code_host.ts";
 import { cardOf, cardSvg, cardText, type CardCheck, type CardFacts } from "./receipt_card.ts";
@@ -408,6 +408,8 @@ export async function publishProof(o: { repoDir: string; prUrl: string; headSha:
     });
     const m = pageRe("pull", true, env).exec(o.prUrl);
     if (!m) return no("Loki proof not published: this pull request is not on a host gh can write to.");
+    const { stopMarkerPath } = await import("../commands/control.ts");
+    if (existsSync(stopMarkerPath(env))) return no("Loki proof not published: Stop everything is in force on this machine.");
     const [, repo, num] = m, host = new URL(o.prUrl).host;
     const get = (path: string, ...rest: string[]): string | null => {
       const r = gh(["api", "--method", "GET", "--hostname", host, path, ...rest]);
@@ -418,7 +420,7 @@ export async function publishProof(o: { repoDir: string; prUrl: string; headSha:
     if (!now) return no(unread);
     if (now !== o.headSha) return no(`Loki proof not published: the pull request's head is now ${now.slice(0, 12)}, and this proof is of ${o.headSha.slice(0, 12)}.`);
     const me = get("user", "--jq", ".login");
-    if (!me) return no(unread);
+    if (!me) return no("Loki proof not published: gh is not signed in as a person here (a workflow's own token is not one).");
     const listed = get(`repos/${repo}/issues/${num}/comments?per_page=100`, "--paginate", "--jq", `.[] | select((.body // "") | startswith("${PROOF_MARK}")) | "\\(.id) \\(.user.login)"`);
     if (listed === null) return no(unread);
     const own = listed.split("\n").map((l) => l.split(" ")).filter(([id, login]) => /^\d+$/.test(id ?? "") && login === me).map(([id]) => id!);

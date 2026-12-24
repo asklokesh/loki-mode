@@ -813,5 +813,8 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   expect("V2i the CI file's steps before its tests are read; an action and a service are named, a secret is a stand-in; no workflow file, no setup", JSON.stringify(ci?.steps) === '["npm run build"]' && ci?.left_out.some((x: string) => x.includes("actions/checkout")) === true && ci?.services.join() === "postgres" && ci?.env.join() === "TOKEN=loki-stand-in" && vp.ciSetup(trees(BASE, srcOnly).baseDir) === null, JSON.stringify(ci));
   const j = run(trees(BASE, headChange), (s, cmd) => ({ ...answer(s, cmd), setup: { failed: [], made: ["tests/conftest.py"] } }) as SR);
   expect("V2j a setup step that wrote a test-side file makes the run not count", j.res.verdict === "NOT PROVEN" && j.res.reasons.join(" ").includes("a CI setup step wrote a file the tests load, so this run does not count: tests/conftest.py"), JSON.stringify(j.res));
+  // plant: the RUNNER_CONFIGS test taken out of `wrote` in verify_pr.ts judgePrSteps
+  const k = run(trees(BASE, headChange), (s, cmd) => ({ ...answer(s, cmd), setup: { failed: [], made: ["dist/a.js", "vitest.config.mts"] } }) as SR);
+  expect("V2k a setup step that wrote a test runner's config makes the run not count", k.res.verdict === "NOT PROVEN" && k.res.reasons.join(" ").includes("so this run does not count: vitest.config.mts"), JSON.stringify(k.res));
 }
 console.log("VPR-DONE");

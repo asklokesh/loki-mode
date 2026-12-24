@@ -14,6 +14,7 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { verifyRunPid } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { runs } from "../../db/schema.ts";
+import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
 import { defaultGh, issueKey, liveLease, managedWorktree, notLocalSentence, recordOf, runBaseOf, runFolderOf, wordsFolder, type GhRunner } from "../repos.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { hubEnv, planMany, planStart, runFlags, spawnStart, spawnWatched, startAnswer, StartRequests, type FoundRun, type RunOpts, type StartRequest } from "../spawn.ts";
@@ -263,6 +264,8 @@ export function mount(ctx: RouteCtx): void {
       // only a pull request of the run's own issue's repository is read with this Hub's sign-in
       const pr = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,9})$/.exec(row.prUrl ?? "");
       if (!pr || !ref || pr[1]!.toLowerCase() !== ref[1]!.toLowerCase()) return done(409, "refused", { error: "This run has no pull request in its issue's repository, so there is no check to fix.", code: "no_pull_request" });
+      // what the check printed goes into this run's note, so the repository must be of the run's own organisation (work.ts checksFor holds the button to the same)
+      if (tenantOf(db, pr[1]!) !== (row.orgId || ownerOrg(db))) return done(409, "refused", { error: "This pull request's repository belongs to another organisation, so its check was not read and nothing was started.", code: "other_organisation" });
       const found = await redTail(ctx.ghImpl ?? defaultGh, pr[1]!, Number(pr[2]), redCheck);
       if (!found.red) return done(409, "refused", { error: `The check "${redCheck}" is not red any more, so nothing was started.`, code: "check_not_red" });
       const own = note;
