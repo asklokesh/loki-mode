@@ -5,6 +5,29 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.58.0 - A receipt you can share
+
+### New
+- **A receipt card:** a run with a receipt now has a small card: what was asked in one line, the result, promises met, checks passed, time, cost, the date, a short receipt id and how to check it. A fact Loki does not have is left off, and a cost that was not measured says so.
+- **Share from the Hub:** a run's Record tab shows the card first, with the number of files changed as well. You can copy it or download it as a picture (1200 by 630, or a taller 1080 by 1350), download it as a PDF, copy it as text for a pull request, and use Share where your phone or browser offers it. Copy image needs https or the Hub's own computer. Three switches, Repository name, What was asked and Cost, change the card before you share it, and nothing leaves the page until you press a button.
+- **From the command line:** `loki receipt card <run-id>` prints what is on the card and writes card.svg, card-tall.svg, card.pdf and card.md. `--no-repo`, `--no-ask` and `--no-cost` leave a part out. Nothing is uploaded.
+- **With the proof files:** a run's proof folder now holds card.svg and card.pdf, and the note about those files on the pull request carries the card as text. Cost is not on these.
+
+### Changed: please read
+- The card takes its result from the label rules. A run that was not proven or failed, or a receipt that was not signed or was changed, gets a card that looks different, with no check mark, and says why in words. A card for a changed or unchecked receipt repeats none of its numbers.
+- The big word on the card is the result the run has now. When a later check or a stop took back a result that was sealed as better, or today's rules read an older receipt lower, the card shows the lower result and says why. It never shows a better one.
+- Checks that were failing before the change are counted by themselves, as "Already failing".
+- The line saying what was asked is your own words, with secrets and file paths hidden. Read it before you share, or switch it off.
+- The whole signed JSON is still there, on the Record tab under "For agents and auditors", with Verify the signature and Download the receipt.
+
+### Removed or replaced
+- `loki receipt badge`. Its picture was fetched from an outside image host; `loki receipt card` makes the picture on your own computer. `loki receipt md` and `loki receipt share` no longer print the badge; after a share, the card's text is printed instead.
+- The heading "Signed receipt" on the Record tab is now "For agents and auditors".
+
+### Not in this version
+- A PNG from the command line: the picture is made in the Hub's page, the command line writes SVG, PDF and text.
+- A picture inside a pull request comment or a Slack message that Loki writes by itself. Paste the copied picture yourself where you want it.
+
 ## v13.57.0 - A product book a person can read
 
 ### New
