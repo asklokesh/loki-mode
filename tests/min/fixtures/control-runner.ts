@@ -23,6 +23,14 @@ import { createHash, createHmac } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { noteToShip, shipPending } from "../../../loki-ts/src/util/runner_work.ts";
+import { openDb } from "../../../packages/control-plane/src/db/migrate.ts";
+import { enqueue, lease, proofItem } from "../../../packages/control-plane/src/server/routes/queue.ts";
+
+//   RW12. (not run yet) util/runner_work.ts shipAll: send no line pictures: proof (the order of what is sent).
+//   RW13. (not run yet) routes/artifacts.ts seenOf: drop the sent branch: proof (no lines, from is not "runner"; other bytes give a picture).
+//   RW14. (not run yet) routes/queue.ts sweepExpired: let a proof item requeue: proof (it is not failed).
+//   RW15. (not run yet) commands/queue.ts ladder: never drop "proof": proof (no lease with "look").
+//   RW16. (not run yet) routes/queue.ts enqueue: take kind proof without internal or with max_attempts 2: proof.
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
 const TOKEN = "runner-suite-owner", FIX = join(ROOT, "tests/min/fixtures/e2e"), GOAL = "Add mult.ts exporting multiply(a, b)";
@@ -239,6 +247,40 @@ const legs: Record<string, () => Promise<void>> = {
   },
   // A marked run's pictures and record go to the Hub after its events, pictures first, then its log, app proof and receipt. A changed picture is not
   // sent, a refused log keeps the receipt back, and a Hub without the route (404) leaves no mark.
+  async proof() {
+    const w = await world("proof"), source = "0123456789abcdef", held = heldRun("acme/calc"), run = held.run;
+    const item = { kind: "proof", ref: `proof:${source}/${run}`, repo: "acme/calc", max_attempts: 1, request: { source, run, head: "" } };
+    eq((await w.h.api("POST", "/v1/queue/items", item)).status, 400, "a proof item from outside");
+    const { sqlite } = openDb(join(w.dir, "queue.db")), internal = { changeId: "c" };
+    eq(enqueue(sqlite, { ...item, max_attempts: 2 }, { internal }).status, 400, "a proof item that could be retried");
+    eq(enqueue(sqlite, item, { internal }).status, 201, "a proof item");
+    lease(sqlite, { owner: "a", kinds: ["proof"], lease_seconds: 1 });
+    lease(sqlite, { owner: "b", kinds: ["proof"] }, { now: new Date(Date.now() + 60_000) });
+    eq(proofItem(sqlite, source, run)?.state, "failed", "a lost proof item is not taken again");
+
+    // what a runner sends: pictures, the record, the line pictures, then the kept files; See it reads the lines from them
+    const runDir = join(w.dir, ".loki/runs", run), png = Buffer.from("89504e470d0a1a0a00", "hex"), line = "app-proof/line-1.local.png";
+    mkdirSync(join(runDir, "app-proof"), { recursive: true }); mkdirSync(join(runDir, "before_after"), { recursive: true });
+    writeFileSync(join(runDir, line), png);
+    writeFileSync(join(runDir, "before_after/seen.json"), JSON.stringify({ schema: "loki.seen/1", run_id: run, pictures: [], answers: [], why: null }));
+    writeFileSync(join(runDir, "app-proof.json"), JSON.stringify({ schema: "loki.app-proof/1", run_id: run, receipt_sha256: null, made_at: "2026-12-24T00:00:00.000Z", lines: [{ n: 1, line: "a line", state: "shown", steps: [], local: { picture: line } }] }));
+    eq((await w.h.api("POST", "/v1/ingest", held.body)).status, 200, "the run");
+    const sent: string[] = [], base = `${w.h.url}/v1/runs/${source}/${run}/seen`;
+    writeFileSync(join(runDir, "events.jsonl"), "x\n");
+    noteToShip(join(w.dir, ".loki"), run, runDir, w.dir);
+    await shipPending(join(w.dir, ".loki"), w.h.url, TOKEN, (async (u: any, init: any) => { sent.push(String(u)); return String(u).includes("/seen") ? fetch(String(u).replace(/runs\/[0-9a-f]{16}\//, `runs/${source}/`), init) : new Response(JSON.stringify({ ok: true, accepted: 0 }), { status: 200 }); }) as typeof fetch);
+    const order = sent.filter((u) => u.includes("/seen")).map((u) => u.slice(u.indexOf("/seen")));
+    eq(order.slice(0, 2), ["/seen", `/seen/${line}`], "the order of what is sent");
+    const seen = (await w.h.api("GET", `/v1/runs/${source}/${run}/seen`)).body;
+    eq([seen.from, seen.lines?.[0]?.after], ["runner", line], `lines of a runner's record (${base})`);
+
+    // a Hub that does not know kind proof still gets a lease with look
+    const asked: string[][] = [];
+    const old = Bun.serve({ port: 0, fetch: async (r) => { const b = await r.json().catch(() => ({})) as { kinds?: string[] }; if (!r.url.endsWith("/v1/queue/lease")) return Response.json({ items: [] }); asked.push(b.kinds ?? []); return b.kinds?.includes("proof") ? Response.json({ error: "kinds" }, { status: 400 }) : Response.json({ item: null, reason: "empty" }); } });
+    loki(["runner", "start", "--no-pr"], join(w.dir, "work"), { ...w.env, LOKI_CONTROL_URL: `http://127.0.0.1:${old.port}` }, w.log);
+    await until("a lease the old Hub takes", () => asked.some((k) => !k.includes("proof") && k.includes("look")));
+    old.stop(true);
+  },
   async seen() {
     const loki = join(T, "seen", ".loki"), id = "e10-20261223T000000Z-seen", runDir = join(loki, "runs", id), shots = join(runDir, "evidence/0123456789ab");
     mkdirSync(shots, { recursive: true });
