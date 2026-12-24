@@ -307,7 +307,7 @@ export const getRepos = (): Promise<ReposResponse> => get<ReposResponse>("/v1/re
  *  absent on an older server. */
 export interface Workspace { repos: string[]; folders?: Record<string, string>; recorded?: string[] }
 export const getWorkspace = (): Promise<Workspace> => get<Workspace>("/v1/workspace");
-export interface RepoKnowledge { repo: string; instructions: { path: string; bytes: number; truncated: boolean; text: string }[]; notes: { path: string; bytes: number; preview: string }[] }
+export interface RepoKnowledge { repo: string; instructions: { path: string; bytes: number; truncated: boolean; text: string }[]; notes: { path: string; bytes: number; preview: string }[]; /** the files about what the repository cares about; missing: an older Hub */ cares?: { path: string; found: boolean; bytes: number }[]; /** how many tests gave two results on one commit */ unsteady?: number }
 export const getKnowledge = (repo: string): Promise<RepoKnowledge> => get<RepoKnowledge>(`/v1/repo/knowledge?repo=${encodeURIComponent(repo)}`);
 
 // ---- What Loki learned in one repository and what it may do alone there (server routes/improve.ts, 13.22.0). The page draws the answer: the sentences, the counts
@@ -327,6 +327,8 @@ export interface LearningDone { ok: true; say: string }
 export const approveReviewNote = (repo: string, id: string, shown: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/approve`, { repo, shown });
 /** A person's no: the note is removed and no run reads it. */
 export const dropReviewNote = (repo: string, id: string, shown: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/drop`, { repo, shown });
+/** A person's yes to a taken back change as a test for the reviewer; shown is the hash of the case that was on the page. */
+export const confirmReviewCase = (repo: string, id: string, shown: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/case`, { repo, shown });
 export const tryLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/try`, { repo });
 export const takeBackLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/take-back`, { repo });
 export const allowAlone = (repo: string, kind: string): Promise<LearningDone> => postJson<LearningDone>("/v1/learning/alone/allow", { repo, kind });
@@ -906,11 +908,14 @@ export interface RunSafety {
   network: { reached: { host: string; count: number; bytes: number }[]; refused: { host: string; count: number }[]; commands: number; denied: number; sessions: number; log_sha256: string | null; source: "proxy" | "none" };
   watch: { at: string; kind: "counts" | "noted" | "paused"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
   trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null };
+  /** the run's repository as "owner/name", for a host allowance; null when the run recorded none */ repo: string | null;
+  paused: boolean;
+  /** ended, and this Hub may start it again */ again: boolean;
 }
 export const getRunSafety = (source: string, run: string): Promise<RunSafety> => get<RunSafety>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/safety`);
 /** The facts a run made are withdrawn, and the runs that used them are named. withdrawn and used_by are empty when the run's repository is not on this machine. */
 export const distrustRun = (source: string, run: string, why: string): Promise<{ ok?: boolean; withdrawn?: string[]; used_by?: string[] }> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/distrust`, { why });
-export interface Grant { id: string; org_id: string | null; goal: string; /** the goal in its own words, for the owner on this machine */ goal_words?: string | null; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd: number | null; used: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null }
+export interface Grant { id: string; org_id: string | null; goal: string; /** the goal in its own words, for the owner on this machine */ goal_words?: string | null; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd: number | null; used: number; used_usd: number; given_by: string; given_at: string; taken_back_at: string | null; taken_back_by: string | null; /** a host row: the reason the person gave, null when it was not kept */ why?: string | null }
 export interface GrantBody { goal: string; actions: string[]; repos: string[]; targets: string[]; until: string; limit: number; limit_usd?: number | null }
 export const listGrants = async (goal?: string): Promise<Grant[]> => { const r = await get<Grant[] | { grants: Grant[] }>(`/v1/grants${goal ? `?goal=${encodeURIComponent(goal)}` : ""}`); return Array.isArray(r) ? r : r.grants ?? []; };
 export const giveGrant = (body: GrantBody): Promise<Grant> => postJson("/v1/grants", body);
@@ -1068,7 +1073,9 @@ export interface LineView {
   lamp: "green" | "red" | "off" | "new" | "waits"; lamp_word: string; lamp_why: string; runs: LineRun[]; runs_total: number; usd_total: number | null; usd_runs: number; pace_usd_week: number | null; pace_say: string;
   /** where a sender posts to, for a job that starts from a web call */ call: string | null; moved_from: string | null; trace_id: string | null; actions: NeedAction[];
 }
-export interface LinesAnswer { jobs: LineView[]; bad: { repo: string; file: string; why: string }[]; read_at: string; keeper: { alive: boolean; last_tick_at: string | null } }
+/** A job the form can start from. */
+export interface JobOffer { key: string; name: string; what: string; when_say: string; repo?: string; tests?: string[] }
+export interface LinesAnswer { offers?: JobOffer[]; jobs: LineView[]; bad: { repo: string; file: string; why: string }[]; read_at: string; keeper: { alive: boolean; last_tick_at: string | null } }
 export const getLines = (): Promise<LinesAnswer> => get<LinesAnswer>("/v1/jobs");
 
 // ---- Where a person is told (server routes/connections.ts, notices.ts). ----

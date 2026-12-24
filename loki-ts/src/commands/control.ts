@@ -8,7 +8,7 @@ import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { homedir, hostname, uptime, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { discoveryRefusal, gitOrigin, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
+import { discoveryRefusal, gitOrigin, HUB_URL_ENV, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watch.ts";
 import { backfill } from "../../../packages/control-plane/src/shipper/backfill.ts";
 import { isPgUrl, openDb, openReadOnly, storeLabel, storeRefusal } from "../../../packages/control-plane/src/db/migrate.ts";
@@ -109,8 +109,8 @@ Commands:
   train list [--repo R]          Work waiting behind other work that touches the same files
   backlog sort <repo> | show <repo> | take <repo> --per-day N [--groups ready] | take off <repo>
                                  The open issues of a repository, sorted into groups, and how many ready ones Loki may start a day
-  preview up <dir> [--cmd C] [--work ID] | list | down <id>
-                                 A running preview of an app to look at and point at
+  preview up [<dir>] [--work ID] [--commit SHA] | list | down <id>
+                                 The change of a piece of work, running from a clean copy with its own data, to look at and point at
   estate scan <dir>... | show | rule add <key> <version> | rule remove <id> | start <rule id>
                                  What your repositories are built on, and the standing rules they are held to
   teams pools | pool set <team> <usd> --owner P | pool remove <team>
@@ -249,6 +249,9 @@ async function recordedUrl(file: string, o: StaleOpts): Promise<string | null> {
     return (await healthOf(u, 300, o.fetchImpl)) ? u : null;
   } catch { return null; }
 }
+
+/** The Hub of this computer that started this command: the address it gave, else the recorded one. A press on a phone gives none. */
+const startingHub = async (env: NodeJS.ProcessEnv): Promise<string | null> => env[HUB_URL_ENV] ?? (await recordedUrl(recordFile(env), {}));
 
 /** /health of a Control Plane, or null when nothing answers there as one. */
 async function healthOf(url: string, ms: number, f: typeof fetch = fetch): Promise<Health | null> {
@@ -1907,7 +1910,7 @@ function prune(args: string[], env: NodeJS.ProcessEnv): number {
   try {
     // a dry run is strictly read-only: no migrations, no WAL change, no audit row
     sqlite = dry ? openReadOnly(db) : openDb(db).sqlite;
-    const c = pruneRuns(sqlite, f, { dryRun: dry, actor: `cli:${hubOwner(env)}` });
+    const c = pruneRuns(sqlite, f, { dryRun: dry, actor: `cli:${hubOwner(env)}`, home: isPgUrl(db) ? join(env.HOME || homedir(), ".loki", "control") : dirname(resolve(db)) });
     process.stdout.write(`loki control: ${dry ? "would remove" : "removed"} ${c.runs} runs, ${c.events} events, ${c.sources} orphaned sources${dry ? " (dry run, nothing changed)" : ""}\n`);
     return 0;
   } catch (e) {
@@ -2246,7 +2249,7 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     case "env": return (await import("./env.ts")).envCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "train": return (await import("./train.ts")).trainCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "backlog": return (await import("./backlog.ts")).backlogCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
-    case "preview": return (await import("./preview.ts")).previewCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
+    case "preview": return (await import("./preview.ts")).previewCmd(rest, env, { url: (rest.includes("--id") ? await startingHub(env) : null) ?? namedHub(env) ?? baseUrl(env) });
     case "estate": return (await import("./estate.ts")).estateCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "teams": return (await import("./teams.ts")).teamsCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "numbers": return (await import("./numbers.ts")).numbersCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });

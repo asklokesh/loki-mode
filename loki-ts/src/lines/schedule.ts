@@ -1,7 +1,9 @@
 // The five-field cron matcher, ported from the old trigger-schedule.py: star, list, range, step. Minute, hour, day of month,
 // month, day of week (0 is Sunday); every field must match. Due times are kept in UTC; the fields read the local clock unless
 // the job says utc. next, lastDue and periodMs carry no cap of their own.
-import type { Trigger } from "./trigger.ts";
+
+// The part of trigger.ts's Trigger that a schedule fills. No import, so the Hub's page can read a sentence with whenOf.
+type Trigger = { readonly kind: string; describe(): string; next?(after: string): string | null };
 
 type Zone = "local" | "utc";
 interface Fields { minutes: number[]; hours: number[]; doms: Set<number>; months: Set<number>; dows: Set<number> }
@@ -78,6 +80,31 @@ export function cronOf(words: string): string | null {
   const at = /^every (day|weekday|[a-z]+day) at (\d{1,2}):(\d{2})$/.exec(t), day = DAYS.findIndex((d) => d.toLowerCase() === at?.[1]);
   if (!at || Number(at[2]) > 23 || Number(at[3]) > 59 || (day < 0 && at[1] !== "day" && at[1] !== "weekday")) return null;
   return `${Number(at[3])} ${Number(at[2])} * * ${at[1] === "day" ? "*" : at[1] === "weekday" ? "1-5" : day}`;
+}
+
+/** The schedule a sentence says, and the sentence without those words. null when it says none or two, or names a clock time or another day: nothing is guessed. */
+export function whenOf(sentence: string): { cron: string; say: string; rest: string } | null {
+  const days = DAYS.join("|"), found = [...sentence.matchAll(new RegExp(`(?<![\\w-])(?:every\\s+(day|weekday|week|hour|${days})|(daily|weekly|hourly))(?![\\w-])`, "gi"))];
+  if (!found.length) return null;
+  const read = (word: string): { cron: string; say: string } => {
+    const w = word.toLowerCase(), day = DAYS.findIndex((d) => d.toLowerCase() === w);
+    if (w === "day" || w === "daily") return { cron: "0 2 * * *", say: "Every day at 02:00" };
+    if (w === "weekday") return { cron: "0 9 * * 1-5", say: "Every weekday at 09:00" };
+    if (w === "hour" || w === "hourly") return { cron: "0 * * * *", say: "Every hour" };
+    const d = day < 0 ? 1 : day;
+    return { cron: `0 9 * * ${d}`, say: `Every ${DAYS[d]} at 09:00` };
+  };
+  const all = found.map((m) => read((m[1] ?? m[2])!));
+  if (all.some((x) => x.cron !== all[0]!.cron)) return null;
+  let rest = sentence;
+  for (const m of [...found].reverse()) {
+    const after = rest.slice(m.index + m[0].length);
+    if (/^\s*,?\s*at\s+\d/i.test(after)) return null;
+    rest = rest.slice(0, m.index) + after;
+  }
+  if (new RegExp(`\\b(?:${days})s?\\b|\\b(?:noon|midnight|weekends?)\\b|\\b\\d{1,2}(?::\\d{2}|\\s?[ap]m)\\b|\\bat\\s+\\d{1,2}\\s*(?:$|[,.;!?])`, "i").test(rest)) return null;
+  rest = rest.replace(/[ \t]{2,}/g, " ").replace(/\s*,\s*(?=[.!?]|$)/g, "").replace(/\s+(?=[.!?](?:\s|$))/g, "").replace(/^[\s,:;.]+/, "").trim();
+  return { ...all[0]!, rest };
 }
 
 export function scheduleTrigger(cron: string, zone: Zone): Trigger {

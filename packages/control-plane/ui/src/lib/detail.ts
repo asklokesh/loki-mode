@@ -127,25 +127,28 @@ export function mergeEvents(have: readonly RunEvent[], add: readonly RunEvent[])
   return capped(out);
 }
 
-/** POST .../verify (loopback only): the engine's own receipt check. */
-export interface VerifyResult { verdict: string; integrity: string; outcome: string; reasons: string[]; receipt_sha256: string | null; verified_at: string }
+/** POST .../verify: the engine's own receipt check. */
+export interface VerifyResult { verdict: string; integrity: string; outcome: string; /** the verdict that was signed, and why today's rules read it lower, when they do */ signed?: string | null; read_why?: string | null; reasons: string[]; receipt_sha256: string | null; verified_at: string }
 export async function verifyReceipt(source: string, run: string): Promise<VerifyResult> {
   const res = await fetch(`${base()}${runPath(source, run)}/verify`, { method: "POST", headers: headers({ "content-type": "application/json" }), body: "{}" });
   await failIfNotOk(res);
   return (await res.json()) as VerifyResult;
 }
 /** The verify answer in plain words, from integrity and outcome (verdict folds the two together: an intact NOT PROVEN receipt reads NOT_VERIFIED there). */
-export function verifySentence(v: Pick<VerifyResult, "integrity" | "outcome" | "reasons">): { t: string; bad: boolean } {
-  const outcome = v.outcome && v.outcome !== "UNREADABLE" ? ` It records the run as ${v.outcome.replace(/_/g, " ")}.` : "";
+export function verifySentence(v: Pick<VerifyResult, "integrity" | "outcome" | "signed" | "read_why" | "reasons">): { t: string; bad: boolean } {
+  const word = (x: string): string => x.replace(/_/g, " ");
+  const outcome = !v.outcome || v.outcome === "UNREADABLE" ? "" : v.signed && v.signed !== v.outcome
+    ? ` It was signed as ${word(v.signed)}. By the rules Loki has today it reads ${word(v.outcome)}${v.read_why ? `: ${v.read_why.replace(/[.\s]+$/, "")}` : ""}.`
+    : ` It records the run as ${word(v.outcome)}.`;
   if (v.integrity === "VERIFIED") return { t: `The signature checks out: the receipt is exactly what Loki signed.${outcome}`, bad: false };
   if (v.integrity === "UNSIGNED") return { t: `The receipt is intact, but it was not signed, so its origin cannot be proven.${outcome}`, bad: false };
   if (v.integrity === "TAMPERED") return { t: `The receipt does not match what was signed: ${v.reasons[0] ?? "it was changed after sealing"}.`, bad: true };
   return { t: `Loki could not check the receipt: ${v.reasons[0] ?? v.integrity}.`, bad: true };
 }
 
-/** GET .../artifact/receipt.json (loopback only) as a file the browser saves. A plain link would carry no bearer header, so it is fetched first. */
+/** GET .../receipt as a file the browser saves. A plain link would carry no bearer header, so it is fetched first. */
 export async function downloadReceipt(source: string, run: string): Promise<void> {
-  const res = await fetch(`${base()}${runPath(source, run)}/artifact/receipt.json`, { headers: headers() });
+  const res = await fetch(`${base()}${runPath(source, run)}/receipt`, { headers: headers() });
   await failIfNotOk(res);
   const url = URL.createObjectURL(await res.blob());
   try {
@@ -374,7 +377,7 @@ export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string |
     case "stage.skipped": { const r = str(d.reason); return `${stageWord(e.stage)} skipped${r ? `: ${clip(r)}` : ""}.`; }
     case "stage.failed": { const r = str(d.reason); return `${stageWord(e.stage)} stopped${r ? `: ${clip(r)}` : ""}.`; }
     case "contract.frozen": { const t = n(d.total) ?? n(d.lines); return t !== null ? `Contract frozen: ${t} acceptance line${t === 1 ? "" : "s"} to prove.` : "Contract frozen."; }
-    case "session.started": return `${e.stage === "prove" ? "Proof" : e.stage === "intake" ? "Reading the task" : stageWord(e.stage)} session started${str(d.model) ? ` on ${str(d.model)}` : ""}.`;
+    case "session.started": return `${e.stage === "prove" ? "Proof" : e.stage === "intake" ? "Reading the task" : stageWord(e.stage)} session started${str(d.model) ? ` on ${str(d.model)}` : ""}${str(d.cache_ttl_by) === "wait" && typeof d.resume_wait_s === "number" ? `, with the one hour cache after a wait of ${Math.max(1, Math.round(d.resume_wait_s / 60))} min` : ""}.`;
     case "session.waiting": return providerAway(e) ? "The model provider could not be reached. Loki waited and tried again." : null;
     case "session.stalled": return "The session has gone quiet. Loki is watching it.";
     case "proof.rerun": { const p = n(d.proved), f = n(d.failed); return p !== null ? `Proof ran: ${p} passed, ${f ?? 0} failed.` : "Proof ran."; }

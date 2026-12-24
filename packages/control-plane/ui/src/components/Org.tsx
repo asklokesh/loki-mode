@@ -140,10 +140,11 @@ export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs, o
           {cap ? <Button disabled={busy} onClick={() => void run(async () => { await acts.onCap(m.user_id, null); setUsd(""); return "Cap removed."; })}>Remove cap</Button> : null}
         </form>
       </section>
-      <section className="lk-sect"><h2>Leave given to goals</h2>
+      <section className="lk-sect"><h2>Leave given</h2>
         {leave.length === 0 ? <p className="lk-f2">None.</p> : leave.map((g) => {
-          const name = (g.goal_words ? goalTitle(g.goal_words) : `A goal in ${g.repos.join(", ") || "no repository"}`).replace(/\.$/, "");
-          return <p key={g.id} className="lk-line"><span className="lk-grow lk-cut">{name}, {g.used} of {g.limit} used</span><Button small disabled={busy} aria-label={`Take back leave for ${name}`} onClick={() => void run(async () => { await acts.onTakeBack(g.id); return "Taken back."; })}>Take back</Button></p>;
+          const host = g.actions.includes("host.reach") ? g.targets[0] : undefined; // a host allowed for a repository is for no goal and is never counted
+          const name = host ? `${host} for every run of ${g.repos.join(", ")}, until ${g.until.slice(0, 10)}` : (g.goal_words ? goalTitle(g.goal_words) : `A goal in ${g.repos.join(", ") || "no repository"}`).replace(/\.$/, "");
+          return <p key={g.id} className="lk-line"><span className="lk-grow lk-cut">{name}{host ? "" : `, ${g.used} of ${g.limit} used`}</span><Button small disabled={busy} aria-label={`Take back leave for ${name}`} onClick={() => void run(async () => { await acts.onTakeBack(g.id); return "Taken back."; })}>Take back</Button></p>;
         })}
       </section>
       <SignInsPart user={m.user_id} name={nameOf(m)} company={company} qs={qs} />
