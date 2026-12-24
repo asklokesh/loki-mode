@@ -11,7 +11,7 @@ import { statSync } from "node:fs";
 import { DISPLAY_READY } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts";
 import { readShip, shipFile, standings, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
-import { readRecords } from "../../../../../loki-ts/src/ship/deliver.ts";
+import { NOT_ALL_BACK, readRecords } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { deliveryAsks, personArms, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { canWrite, openPrItems, openReviewComments, seenOnThisMachine } from "../../../../../loki-ts/src/util/pr_lessons.ts";
@@ -245,7 +245,7 @@ export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"
     actions: [act({ id: "put_batch_live", label: b.changes.length === 1 ? "Put it live" : "Put them live", primary: true, path: "/v1/ship/delivery/yes", body: { repo, target: b.target, commit: b.commit }, ask: [{ name: "confirm", label: "Type production to confirm", required: true }], instead: notMine(b.approvers) })],
   }));
   const taken = v.taken_back.filter((t) => !t.answered).map((t): Need => ({
-    ...base, id: `delivery:taken:${repo}:${t.change}`, kind: "hold", title: `Taken back: ${named([t.change])}`, why: `A journey failed on the live app after this change. ${t.say}${t.repair ? ` ${t.repair.say}` : ""}`, at: t.at, pr_url: t.pr_url,
+    ...base, id: `delivery:taken:${repo}:${t.change}`, kind: "hold", title: `${t.say.startsWith(NOT_ALL_BACK) ? "Not taken back" : "Taken back"}: ${named([t.change])}`, why: `A journey failed on the live app after this change. ${t.say}${t.repair ? ` ${t.repair.say}` : ""}`, at: t.at, pr_url: t.pr_url,
     actions: [
       ...(t.can_repair === true ? [act({ id: "repair", label: "Start a repair", primary: !t.revert_url, path: "/v1/ship/delivery/repair", body: { repo, change: t.change }, confirm: "Loki starts one piece of work that looks for the cause and proposes a fix as a new pull request. It costs one run." })] : []),
       ...(t.revert_url ? [act({ id: "open_pr", label: "Open the revert", primary: true, method: "LINK", path: t.revert_url, body: null })] : []),

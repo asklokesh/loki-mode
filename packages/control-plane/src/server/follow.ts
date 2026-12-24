@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cardParts, hubParts, type CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
-import { mayBeArmed, readRecords, stateSay, type DeliverStep } from "../../../../loki-ts/src/ship/deliver.ts";
+import { mayBeArmed, owesAnEnd, readRecords, stateSay, type DeliverStep } from "../../../../loki-ts/src/ship/deliver.ts";
 import { personArms } from "../../../../loki-ts/src/ship/deliver_local.ts";
 import { shipRecordDir } from "../../../../loki-ts/src/ship/ledger.ts";
 import { deliverState } from "../../../../loki-ts/src/ship/merge_policy.ts";
@@ -95,8 +95,8 @@ interface Delivering { dir: string; repo: string; org: string | null; on: boolea
 export const deliveringRepos = (db: Db, env: NodeJS.ProcessEnv = process.env): Delivering[] => reposToStep(db, env).filter((r) => r.on);
 /** What a stop has to reach: those, and every repository where the code host may still merge a change by itself, whoever armed it. */
 export const reposToStop = (db: Db, env: NodeJS.ProcessEnv = process.env): Delivering[] => reposToStep(db, env, (record) => readRecords(record).some(mayBeArmed) || personArms(record).size > 0);
-/** Those whose delivery is on, and the ones that are off while the code host may still merge a change by itself: a step while off only disarms. */
-function reposToStep(db: Db, env: NodeJS.ProcessEnv, armed = (record: string): boolean => readRecords(record).some(mayBeArmed)): Delivering[] {
+/** Those whose delivery is on, and the ones that are off while the code host may still merge a change by itself or an act was cut off: a step while off only reads and disarms. */
+function reposToStep(db: Db, env: NodeJS.ProcessEnv, armed = (record: string): boolean => readRecords(record).some((x) => mayBeArmed(x) || owesAnEnd(x))): Delivering[] {
   const out = new Map<string, Delivering>();
   for (const r of listedRepos(db, env)) {
     try {

@@ -157,6 +157,8 @@ const pressSay = (r: DeliveryRecord): string => {
 };
 /** Begins the sentence of a take-back that a target or the code host refused for good. */
 export const NOT_ALL_BACK = "Loki could not take all of this change back, so a person looks:";
+/** The change was to be taken back and part of it could not be. */
+export const notAllBack = (x: { state: string; say: string | null }): boolean => x.state === "stopped" && x.say?.startsWith(NOT_ALL_BACK) === true;
 const notBack = (r: DeliveryRecord): string | null => {
   const failed = r.steps.filter((s) => !s.ok && (s.act === "take_back" || s.act === "revert")).map((s) => s.say);
   return failed.length ? `${NOT_ALL_BACK} ${failed.join(" ")}` : null;

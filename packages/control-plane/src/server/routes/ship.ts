@@ -476,7 +476,8 @@ export function withRepairs<V extends DeliveryAsks>(db: Db, v: V, repo: string, 
     return null;
   };
   const may = queue && deliveryRole().act;
-  const canRepair = (change: string): boolean => may && repairHeld(db, org, repo, change, v.changes.find((c) => c.change === change)?.run_id ?? null) === null;
+  // a change that could not be taken back whole is a person's, and startRepair refuses it
+  const canRepair = (change: string): boolean => may && v.changes.find((c) => c.change === change)?.state !== "stopped" && repairHeld(db, org, repo, change, v.changes.find((c) => c.change === change)?.run_id ?? null) === null;
   return { ...v, taken_back: v.taken_back.map((t) => ({ ...t, repair: repairOf(t.change), can_repair: canRepair(t.change) })) };
 }
 

@@ -1406,6 +1406,7 @@ const items = ((await import("$ROOT/loki-ts/src/engine10/fix_in_run.ts")) as { o
 res("HR-D3 the full pass still owed is no open item of a round, so a good fix is not undone for it", items(owed).length === 0 && ((r) => r.items.length === 0 && r.blocked === null)((clo["closurePlan"] as (r: unknown[]) => { items: unknown[]; blocked: string | null })(owed)));
 const pass = [{ name: "bun:a.test.ts", cmd: "bun test a.test.ts", result: "pass", duration_s: 0 }] as never;
 res("L025 a run whose last verify was a round-only verify never seals VERIFIED", verdictOf({ implement: { exit: "done" } }, pass, false, true, false, true) !== "VERIFIED" && verdictOf({ implement: { exit: "done" } }, pass, false, false, false, true) === "VERIFIED");
+res("C1 a killed build with a lean gap is never VERIFIED", verdictOf({ implement: { exit: "killed", limit_s: 60 } }, pass, false, false, false, true, true, [], ["sym"]) === "NOT_PROVEN" && verdictOf({ implement: { exit: "killed", limit_s: 60 } }, pass, false, false, false, true, true, [], []) === "VERIFIED");
 // ALREADY-DONE-SHOWN replay: the stored stage outputs of FireLater#24 on 11.162.0 (implement already_done, verify already_satisfied with 0 checks, nothing
 // committed), which sealed NOT PROVEN "no tests to run". With Loki's own passing re-run of the kept proof script it seals ALREADY_SATISFIED; with no re-run, a
 // failing one, one that proved nothing or a refused one it stays NOT PROVEN with the specific line; a failed commit or a verify that did not agree is no claim.
