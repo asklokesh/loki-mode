@@ -16,7 +16,7 @@ const ID = /^[\w-]{1,64}$/;
 type Row = { id: string; cases: number; same: number; differ: number; first_diff: string | null; old_address: string; new_address: string; at: string };
 
 export function mount(ctx: RouteCtx): void {
-  const { app, act, db } = ctx;
+  const { app, db } = ctx;
   const orgOfCaller = (sqlite: Database): string => {
     const a = currentActor();
     if (a && a.kind !== "owner") return a.orgId;
@@ -42,7 +42,7 @@ export function mount(ctx: RouteCtx): void {
     return h instanceof Response ? h : c.json(answer(sqlite, h.repo, h.org));
   });
 
-  act.put("/v1/edge", async (c) => {
+  app.put("/v1/edge", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return c.json({ error: "This Hub cannot keep replays.", code: "no_store" }, 503);
     const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;

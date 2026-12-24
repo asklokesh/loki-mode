@@ -12,7 +12,7 @@ import type { RouteCtx } from "./index.ts";
 const dollars = (micros: number): number => Math.round(micros / 10_000) / 100;
 
 export function mount(ctx: RouteCtx): void {
-  const { app, act, db } = ctx;
+  const { app, db } = ctx;
   const orgOfCaller = (sqlite: Database): string => {
     const a = currentActor();
     if (a && a.kind !== "owner") return a.orgId;
@@ -50,7 +50,7 @@ export function mount(ctx: RouteCtx): void {
 
   app.get("/v1/teams/pools", (c) => (ctx.sqlite ? c.json(answer(ctx.sqlite)) : bad(c, "This Hub cannot keep team budgets.", "no_store", 503)));
 
-  act.put("/v1/teams/pools", async (c) => {
+  app.put("/v1/teams/pools", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return bad(c, "This Hub cannot keep team budgets.", "no_store", 503);
     if (!person()) return bad(c, "A person sets a team's budget; an agent cannot.", "person_only", 403);
@@ -76,7 +76,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ ...answer(sqlite), say: `The team ${found.name} shares $${(micros / 1e6).toFixed(2)} a month, owned by ${owner.id}.` });
   });
 
-  act.delete("/v1/teams/pools", (c) => {
+  app.delete("/v1/teams/pools", (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return bad(c, "This Hub cannot keep team budgets.", "no_store", 503);
     if (!person()) return bad(c, "A person removes a team's budget; an agent cannot.", "person_only", 403);

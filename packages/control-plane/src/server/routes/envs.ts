@@ -22,7 +22,7 @@ const REPO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
 interface Stored { repo: string; commit_sha: string; store: string; state: string; size_bytes: number | null; at: string; last_start_ms: number | null; last_used_at: string | null; fell_back: number; note: string | null; kept_by: string | null }
 
 export function mount(ctx: RouteCtx): void {
-  const { app, act, db } = ctx;
+  const { app, db } = ctx;
   const orgOfCaller = (sqlite: Database): string => {
     const a = currentActor();
     if (a && a.kind !== "owner") return a.orgId;
@@ -75,7 +75,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ say: r.fell_back === 1 ? "The saved environment could not be restored, so this run installed again." : `Started from the saved environment in ${Math.round((r.last_start_ms ?? 0) / 1000)} s.` });
   });
 
-  act.put("/v1/envs", async (c) => {
+  app.put("/v1/envs", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return bad(c, "This Hub cannot keep saved environments.", "no_store", 503);
     const org = orgOfSaver(sqlite);
@@ -106,7 +106,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json(a && a.kind !== "owner" && typeof a.item === "string" ? { say: "The environment is in the list." } : answer(sqlite));
   });
 
-  act.put("/v1/envs/used", async (c) => {
+  app.put("/v1/envs/used", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return bad(c, "This Hub cannot keep saved environments.", "no_store", 503);
     const b = await json(c), repo = typeof b?.["repo"] === "string" && REPO.test(b["repo"]) ? b["repo"] : "";
@@ -119,7 +119,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json(answer(sqlite));
   });
 
-  act.delete("/v1/envs", async (c) => {
+  app.delete("/v1/envs", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return bad(c, "This Hub cannot keep saved environments.", "no_store", 503);
     if (currentActor()?.kind === "service") return bad(c, "A person forgets an environment, not a token.", "person_only", 403);

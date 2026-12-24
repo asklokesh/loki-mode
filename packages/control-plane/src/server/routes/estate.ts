@@ -185,7 +185,7 @@ function openByRule(ctx: RouteCtx, sqlite: Database): void {
 }
 
 export function mount(ctx: RouteCtx): void {
-  const { app, act, db } = ctx;
+  const { app, db } = ctx;
   if (ctx.sqlite) mounted.set(ctx.sqlite, { ctx, names: new Map(), tried: new Map(), said: new Set() });
   const orgOfCaller = (sqlite: Database): string => {
     const a = currentActor();
@@ -263,7 +263,7 @@ export function mount(ctx: RouteCtx): void {
 
   app.get("/v1/estate", (c) => (ctx.sqlite ? c.json(answer(ctx.sqlite)) : noStore(c)));
 
-  act.put("/v1/estate", async (c) => {
+  app.put("/v1/estate", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return noStore(c);
     const b = await json(c);
@@ -277,7 +277,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ ...answer(sqlite), say: kept === 0 ? `Nothing about versions was read in ${repo}.` : `${kept} facts kept for ${repo}.` });
   });
 
-  act.put("/v1/estate/rules", async (c) => {
+  app.put("/v1/estate/rules", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return noStore(c);
     if (!person()) return bad(c, "A person writes a rule; an agent cannot.", "person_only", 403);
@@ -318,7 +318,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ ...answer(sqlite), wide_id: wide, say: `The change is open for ${s.repos.length} ${s.repos.length === 1 ? "repository" : "repositories"}.` });
   });
 
-  act.delete("/v1/estate/rules/:id", (c) => {
+  app.delete("/v1/estate/rules/:id", (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return noStore(c);
     if (!person()) return bad(c, "A person removes a rule; an agent cannot.", "person_only", 403);

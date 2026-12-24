@@ -18,6 +18,7 @@ const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().t
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 const OWNER = "holes-suite-owner";
+process.env["LOKI_CONTROL_ALLOW_TMP"] = "1"; // the made checkouts live in the temp folder, which a Hub does not list
 
 let n = 0;
 const hub = (queue: boolean, gh?: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>) => {
@@ -68,7 +69,7 @@ const incidentStandIn = async () => ({
     const rec = ship.newRecord({ repo, change: "7", pr_url: `https://github.com/${repo}/pull/7`, branch: "loki/x", base: "main", title: "Paging", head: sha, run_id: null, ids, trace_id: null, targets: [], now: at });
     ship.writeRecord(records, { ...rec, state: "watching", merge_commit: sha });
     const { appendShip, newShipId } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
-    appendShip(records, { id: newShipId(at), kind: "deploy", at: at.toISOString(), target: "prod", environment: "production", commit: sha, by: "suite", data: { result: "live" } });
+    appendShip(records, { id: newShipId(at), kind: "deploy", at: at.toISOString(), target: "prod", environment: "production", commit: sha, by: "suite", data: { now: { commit: sha, state: "live", healthy: true, url: null } } });
     const schema = await import(join(CP, "db/schema.ts"));
     g.db.insert(schema.localRepos).values({ sourceId: "00000000000000a1", realpath: dir, name: "inc", discoveredAt: at.toISOString() }).run();
   },
@@ -321,7 +322,7 @@ await leg("every open sender passes its own check, and a rule is words, never a 
 });
 // Plant: signals.ts decide starting a one-change incident through startBrief with via signal: (the second press then starts a second repair).
 await leg("signals of one cause are one incident with one start", async () => {
-  const { newRecord, writeRecord } = await import(join(ROOT, "loki-ts/src/ship/deliver.ts")), { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { newRecord, writeRecord } = await import(join(ROOT, "loki-ts/src/ship/deliver.ts")), { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts")), schema = await import(join(CP, "db/schema.ts"));
   const { shipCauseStandIn } = await incidentStandIn();
   const g = hub(true), repo = "acme/inc", sql = g.db.$client;
   const { deliveryIo } = await import(join(CP, "server/routes/ship.ts")), run = deliveryIo.run;
@@ -358,7 +359,11 @@ await leg("signals of one cause are one incident with one start", async () => {
     eq((await read())[0].incident.well.state, "not yet", "one of three resolved is not well");
     eq((await api(g, "POST", "/v1/signals", p, resolved.slice(1))).status, 200, "resolved taken");
     eq([(await read())[0].incident.well.state, via("%")], ["well", items], "well, nothing started");
-    sql.query("update work_index set bucket = 'history' where change_id in (select change_id from queue_items)").run();
+    // the queue only holds the start here: its run, which ended and was closed, is written as the index would hold it
+    const w = sql.query("select change_id c, org_id o from queue_items").get() as { c: string; o: string }, ended = new Date().toISOString();
+    g.db.insert(schema.runs).values({ sourceId: "00000000000000a1", runId: "e10-paging", orgId: w.o, changeId: w.c, endedAt: ended, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 1, tampered: 0 }).run();
+    g.db.insert(schema.workIndex).values({ id: "w-paging", orgId: w.o, changeId: w.c, state: "closed", bucket: "history", proofLabel: "failed", title: "Paging", latestSource: "00000000000000a1", latestRun: "e10-paging", updatedAt: ended, stateSince: ended }).run();
+    await Bun.sleep(5); // the next signal is of a later moment
     await send("paging breaks");
     const back = (await read())[0];
     eq([back.state, back.incident.again], ["proposed", true], "came back");
@@ -598,6 +603,14 @@ await leg("a number watched for every change gets one new row for each later liv
     eq((await api(q, "POST", at, OWNER, { on: false })).status, 200, "a person stops it");
     live(third); eq(rows("each_time").length, 2, "the chain ended");
   } finally { src.stop(true); }
+});
+// A Hub that others reach has every address of a Hub on one computer, but for those that touch the computer itself: files, folders, processes, its sign-in. Plant: events.ts put on ctx.act.
+await leg("what only writes in the Hub's own store can be set on a Hub that others reach too", () => {
+  const HERE = /^(POST \/v1\/(import|start\/check|repos\/(add|remote)|checkpoints(\/:id\/rollback)?|focus|knowledge\/sync|control\/:action|service\/(restart|stop)|sessions|share\/link|backup)|PUT \/v1\/(config|workspace|repo\/instructions|share)|DELETE \/v1\/focus|(PUT|DELETE) \/v1\/knowledge\/folder\/file|DELETE \/v1\/runs\/:source\/:run|POST \/v1\/runs\/:source\/:run\/(resume|publish|ready|stop-after-step|undo)|POST \/v1\/(ship|contract|programs)(\/.*)?)$/;
+  const routes = (loopbackOnly: boolean): string[] => { const dir = join(T, `routes-${loopbackOnly}`); mkdirSync(join(dir, "repo"), { recursive: true }); const a = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly, token: OWNER, tenancy: true, queue: true, owner: "owner" }); try { return a.app.routes.map((r) => `${r.method} ${r.path}`).filter((r) => !/^(ALL|GET) /.test(r)); } finally { a.close(); } };
+  const far = new Set(routes(false)), near = routes(true);
+  ok(near.length > 100, `only ${near.length} changing routes read`);
+  eq([...new Set(near.filter((r) => !far.has(r) && !HERE.test(r)))], [], "answers 404 on a Hub that others reach");
 });
 await leg("what happened while events out was off is not sent when it comes on", async () => {
   const got: { type: string; subject: string }[] = [], to = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (r) => { got.push(await r.json() as never); return new Response(null, { status: 204 }); } });

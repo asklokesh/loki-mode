@@ -91,7 +91,7 @@ async function pump(ctx: RouteCtx, sqlite: Database): Promise<void> {
 }
 
 export function mount(ctx: RouteCtx): void {
-  const { app, act, db } = ctx;
+  const { app, db } = ctx;
   const orgOfCaller = (sqlite: Database): string => {
     const a = currentActor();
     if (a && a.kind !== "owner") return a.orgId;
@@ -120,7 +120,7 @@ export function mount(ctx: RouteCtx): void {
 
   app.get("/v1/events/out", (c) => (ctx.sqlite ? c.json(answer(ctx.sqlite)) : noStore(c)));
 
-  act.put("/v1/events/out", async (c) => {
+  app.put("/v1/events/out", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return noStore(c);
     if (!person()) return personOnly(c);
@@ -143,7 +143,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json(answer(sqlite));
   });
 
-  act.delete("/v1/events/out", (c) => {
+  app.delete("/v1/events/out", (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return noStore(c);
     if (!person()) return personOnly(c);
@@ -156,7 +156,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json(answer(sqlite));
   });
 
-  act.post("/v1/events/out/test", async (c) => {
+  app.post("/v1/events/out/test", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return noStore(c);
     const org = orgOfCaller(sqlite);
@@ -173,7 +173,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ ...answer(sqlite), say: r.ok ? "The test event was taken." : `The test event failed: ${r.note}.` });
   });
 
-  act.post("/v1/events/out/sent/:id", async (c) => {
+  app.post("/v1/events/out/sent/:id", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return noStore(c);
     const org = orgOfCaller(sqlite);

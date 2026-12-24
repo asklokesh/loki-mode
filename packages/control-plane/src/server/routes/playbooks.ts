@@ -32,7 +32,7 @@ function runCounts(sqlite: Database, org: string): Map<string, number> {
 }
 
 export function mount(ctx: RouteCtx): void {
-  const { app, act, db } = ctx;
+  const { app, db } = ctx;
   const orgOfCaller = (sqlite: Database): string => {
     const a = currentActor();
     if (a && a.kind !== "owner") return a.orgId;
@@ -84,7 +84,7 @@ export function mount(ctx: RouteCtx): void {
 
   app.get("/v1/playbooks", (c) => (ctx.sqlite ? c.json(answer(ctx.sqlite)) : bad(c, "This Hub cannot keep playbooks.", "no_store", 503)));
 
-  act.put("/v1/playbooks", async (c) => {
+  app.put("/v1/playbooks", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return bad(c, "This Hub cannot keep playbooks.", "no_store", 503);
     if (!person()) return bad(c, "A person writes a playbook; an agent cannot.", "person_only", 403);
@@ -117,10 +117,10 @@ export function mount(ctx: RouteCtx): void {
     note(removed ? "playbook.remove" : "playbook.restore", r.name, org, r.id);
     return c.json({ ...answer(sqlite), say: removed ? `The playbook ${r.name} is removed. Restore brings it back.` : `The playbook ${r.name} is back.` });
   };
-  act.delete("/v1/playbooks/:id", setRemoved(true));
-  act.post("/v1/playbooks/:id/restore", setRemoved(false));
+  app.delete("/v1/playbooks/:id", setRemoved(true));
+  app.post("/v1/playbooks/:id/restore", setRemoved(false));
 
-  act.post("/v1/playbooks/:id/run", async (c) => {
+  app.post("/v1/playbooks/:id/run", async (c) => {
     const sqlite = ctx.sqlite;
     if (!mayRun()) return bad(c, "A person who may start work on this Hub starts this.", "person_only", 403);
     if (!sqlite || !canStart(sqlite, !!ctx.queue)) return bad(c, "The queue of this Hub is off, so work cannot start from here.", "queue_off", 409);

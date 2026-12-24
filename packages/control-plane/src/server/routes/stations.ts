@@ -112,7 +112,7 @@ async function tick(ctx: RouteCtx, sqlite: Database, address: () => string, paus
 }
 
 export function mount(ctx: RouteCtx): void {
-  const { app, act } = ctx;
+  const { app } = ctx;
   // the address a station answers to: the public one, else the one this Hub was last opened on
   let seen = ctx.publicUrl ?? "";
   const orgOfCaller = (sqlite: Database): string => {
@@ -156,7 +156,7 @@ export function mount(ctx: RouteCtx): void {
 
   app.get("/v1/stations", (c) => (ctx.sqlite ? c.json(answer(ctx.sqlite, c)) : noStore(c)));
 
-  act.put("/v1/stations", async (c) => {
+  app.put("/v1/stations", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return noStore(c);
     const g = gate(c, sqlite);
@@ -187,7 +187,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json(answer(sqlite, c));
   });
 
-  act.delete("/v1/stations", async (c) => {
+  app.delete("/v1/stations", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return noStore(c);
     const g = gate(c, sqlite);
@@ -201,7 +201,7 @@ export function mount(ctx: RouteCtx): void {
     return c.json(answer(sqlite, c));
   });
 
-  act.post("/v1/stations/:id/test", async (c) => {
+  app.post("/v1/stations/:id/test", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return noStore(c);
     const org = orgOfCaller(sqlite);
