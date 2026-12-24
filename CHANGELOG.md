@@ -5,6 +5,41 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.46.0 - Loki remembers what you agreed to, and goes on after a restart or a lost connection
+
+### New
+- **A note you agreed to is told to every run:** when you say "Yes, later runs may read it" to a note from a review, every later run in that repository is told it once, at its start, in a few short lines. Before, a run read such a note only with `LOKI_PR_LESSONS=1` set.
+- **Notes belong to the repository, not to a folder:** what Loki learned from reviews and from its own runs is kept once for a repository on this machine. Work the Hub starts, which runs in its own copy of the repository, now reads the same notes as work you start in your folder.
+- **Go on after a restart:** a new switch, "Go on after a restart", under Settings, Connections, "How work starts". It is off until you turn it on. With it, work that was cut off when this computer restarted goes on by itself from where it was. Steps that were finished are kept and not paid again. Loki asks first whether the person who started the work may still start work there, and whether anything is stopped.
+- **A lost connection is a wait:** when the model provider cannot be reached, a run with no limit of yours waits, tries again, and goes on in the same session. Before, the session ended as failed. A try that reached the provider, cost something and changed nothing ends the run as before, so Loki does not pay for the same thing again and again.
+- **Why a run waits, in one sentence:** the Hub says "Waiting for your AI provider's usage limit. It goes on by itself in about 2 hours." or "Your AI provider cannot be reached. Loki tries again in about 4 minutes and goes on by itself." Before, such a run only read as running.
+- **How long a command took:** where Loki measured a repository's test or build command in its own run, the next session is told how long it took.
+
+### Changed: please read
+- A note you agreed to is now read by every run of that repository on this machine, with nothing to set. To stop that, drop the note in the Hub, or set `LOKI_NO_PR_LESSONS=1`. `LOKI_PR_LESSONS=1` still adds the notes that fit the task and the lessons of earlier runs.
+- A note is no longer told once reviewers sent the same thing back twice after runs that were told it. It is kept, and you can drop it.
+- Notes that were kept in a folder's `.loki/memory` are carried over the first time Loki reads them from that folder. Other copies of the same repository see them after that.
+- Only a person can agree to a note: `loki lessons approve` refuses an agent. A notes file that came with the commits of a repository is not read.
+- "Go on after a restart" does not start work that a person paused or stopped, work of a run marked not trusted, or work whose record was changed.
+- With "Go on after a restart" on, Loki starts once for each time a restart cuts a run. When it went on and stopped again before it finished a step, it waits for you.
+- A run you ended yourself, and a run that stopped while the computer stayed up, is never started again by itself.
+- A run with a time or cost limit you set does not wait for a lost connection. It ends as before.
+- A script that waited for the event `session.waiting` should read its `reason`: it is now "usage_limit" or "provider_away".
+- Labels are given by the same rules as before. Nothing Loki remembers is read when a label is given, and nothing in this version lets Loki merge or deploy more by itself.
+
+### Replaced
+- `LOKI_PR_LESSONS=1` as the only way a note you agreed to reaches a run.
+- The notes file inside the folder a run worked in.
+- The press on "Start it again" after a restart, where the switch is on.
+- "Running" with nothing more for a run that waits.
+- The failed session at the first lost connection.
+
+### Not in this version
+- A long goal that a restart cut off goes on when you start it again. Its finished parts are kept.
+- Lessons from Loki's own earlier runs ("this check failed last time") still reach a run only on the full route, or with `LOKI_PR_LESSONS=1`.
+- The time a command took is kept on this machine. It is not written into the card you can commit.
+- The result line of a run that a restart cut off still says it was stopped. The card in Needs you says what happened.
+
 ## v13.45.0 - Answer Loki in the thread, a Hub that stays quick with many repositories, and teams kept in one place
 
 ### New
