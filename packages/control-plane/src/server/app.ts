@@ -263,7 +263,9 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     // review 4 item 3: a scoped caller never replaces an answer nobody is written down for (the owner may, as before)
     if (scoped && unnamedAnswer(deps, at)) return c.json({ error: "this run already has an answer; it was not replaced", code: "answer_exists" }, 409);
     const given = typeof body?.choose === "number" ? { by: by.by, choose: body.choose } : { by: by.by, answer: typeof body?.answer === "string" ? body.answer : undefined, decide };
-    const { status, body: out } = await giveAnswer(deps, at, given, by, { origin: d.origin_repo ?? null, queue: !!opts.queue, goOn: (s, r) => continueHere(sqlite, s, r, actor, c.req.url) });
+    // an answer from team chat or from a phone has no resume of its own beside it, so a run whose folder is on this machine goes on at once; a service's is only kept
+    const goOn = by.from === "chat" || (far && actor?.kind !== "service") ? (s: string, r: string) => continueHere(sqlite, s, r, actor, c.req.url) : null;
+    const { status, body: out } = await giveAnswer(deps, at, given, by, { origin: d.origin_repo ?? null, queue: !!opts.queue, goOn });
     if (scoped && status === 200) {
       const { path: _path, ...rest } = out;
       return c.json(rest, 200);

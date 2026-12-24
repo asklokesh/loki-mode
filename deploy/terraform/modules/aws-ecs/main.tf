@@ -3,7 +3,6 @@
 // Persistence: the Control Plane SQLite database (LOKI_CONTROL_DB) lives in the
 // task filesystem and is LOST when the task restarts. Mount an EFS volume at
 // /home/loki/.loki/control for durability (not provisioned by this module).
-// LOKI_DASHBOARD_ALLOWED_HOSTS is ignored by the Control Plane.
 //
 // The container command, port and health path are taken from the Helm chart's
 // deployment-controlplane.yaml so the two deployment paths cannot drift:
@@ -182,8 +181,6 @@ resource "aws_ecs_task_definition" "controlplane" {
         { name = "LOKI_CONTROL_HOST", value = "0.0.0.0" },
         { name = "LOKI_CONTROL_PORT", value = tostring(local.control_port) },
         { name = "LOKI_CONTROL_DB", value = "/home/loki/.loki/control/control.db" },
-        { name = "LOKI_LOG_LEVEL", value = var.log_level },
-        { name = "LOKI_DASHBOARD_ALLOWED_HOSTS", value = var.dashboard_allowed_hosts },
       ]
 
       // Secrets arrive as secret references, never as plaintext environment

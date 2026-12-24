@@ -47,7 +47,6 @@ export interface RunResult {
   costUsd?: number | null;
   partial?: { usd: number; measured: number; total: number } | null; // receipt cost.usd is null but some sessions priced (E-69): the known dollars, never dropped
   didWork?: boolean | null; // the sealed receipt's head_sha differs from its base_sha: the run committed a change; null when no receipt says
-  stderr?: string; // B1 review 2 item 1: the run's stderr alone (the default runner sets it), so the queue worker can tell the shared-checkout guard's refusal from a run
   runId?: string | null; // the engine10 run id (.loki/runs/<id>), so `loki issues run` can stack on loki/<id> (MASS-2)
 }
 
@@ -602,7 +601,7 @@ export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_RO
       /* log is best effort */
     }
     const proof = newestRecord(runLoki, since);
-    return { rc, output, stderr: se, verdict: proof.verdict, costUsd: proof.costUsd, partial: proof.partial ?? null, runId: proof.runId ?? null, didWork: proof.didWork ?? null };
+    return { rc, output, verdict: proof.verdict, costUsd: proof.costUsd, partial: proof.partial ?? null, runId: proof.runId ?? null, didWork: proof.didWork ?? null };
   };
 }
 
@@ -1172,7 +1171,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       }
       // review S4: take this checkout's lock before leasing; while another worker holds it, wait (never lease, never fail an item)
       // GAP-PODS: an any-repository worker takes no checkout lock (pods sharing one /workspace would otherwise run one item at a time); its items run
-      // in folders of their own, and an item of this checkout still meets the run's own shared-checkout guard (handed back, below)
+      // in folders of their own
       const holder = o.task || anyRepo || again ? null : takeCheckoutLock(d.lokiDir, lockId, d.now());
       if (holder !== null) {
         if (holder !== lastHolder) { d.err(`loki queue ${name}: waiting: this checkout's queue lock is held by ${holder}\n`); lastHolder = holder; }
@@ -1444,15 +1443,6 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         continue;
       }
       if (lost) { d.err(cutOff ? `loki queue ${name}: no heartbeat for ${item.ref} (${item.id}) was answered for a whole lease; its run was stopped (the item returns to the queue when its lease expires)\n` : `loki queue ${name}: the lease on ${item.ref} (${item.id}) was lost (cancelled, or expired and taken); its run was stopped\n`); free(); continue; }
-      if (isGuardRefusal(res, runDirSince(itemLoki, t0))) {
-        // review S4: another run is active in this checkout (one this worker did not start): hand the item back and wait, with a growing pause
-        try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/release`, leased(token, epoch, { reason: "another loki run is active in this checkout" })); } catch { /* the lease expires */ }
-        free();
-        d.err(`loki queue ${name}: another loki run is active in this checkout; ${item.ref} (${item.id}) handed back to the queue\n`);
-        if (o.drain || once) { end = "another loki run is active in this checkout"; if (once) last = 75; break; }
-        await Promise.race([sleep(backoffMs(pollMs, ++busy)), new Promise((r) => stop.signal.addEventListener("abort", r, { once: true }))]);
-        continue;
-      }
       busy = 0;
       if (part) { // fleet lane 5: fence, push, complete; the completion carries a summary only, the driver labels from the pushed receipt
         const pe = o.ci.env ?? process.env, verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
@@ -1551,22 +1541,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   return once ? last : 0;
 }
 
-/** review S4 and review 2 item 1: the shared-checkout guard's refusal (autonomy/loki cmd_start, about line 3999): another loki run is active in this
- *  checkout. The guard has no exit code of its own (it exits 1, as any failed run may), so only its whole stderr block counts: the stderr of an
- *  exit-1 run that created no run directory ends with the guard's five lines, the first naming the active run and the last its override. A run
- *  that merely prints the sentence (a log line, a quoted error) is a run, and fails or passes as one. */
-export const ACTIVE_RUN_RE = /^Error: another loki run \(pid \d+\) is active in this checkout \(.*\)\.$/;
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
-export function isGuardRefusal(res: { rc: number; stderr?: string }, createdRun: boolean): boolean {
-  if (res.rc !== 1 || createdRun || typeof res.stderr !== "string") return false;
-  const lines = res.stderr.replace(ANSI_RE, "").split("\n").map((l) => l.trimEnd()).filter((l) => l !== "");
-  return lines.length >= 5 && ACTIVE_RUN_RE.test(lines[lines.length - 5]!) && lines[lines.length - 1]!.endsWith("Override with LOKI_ALLOW_SHARED_CHECKOUT=1.");
-}
-/** True when a run directory under <lokiDir>/runs was created or touched at or after t0 (a run started, so it was not a guard refusal). */
-function runDirSince(lokiDir: string, t0: number): boolean {
-  try { return readdirSync(join(lokiDir, "runs")).some((n) => { try { return statSync(join(lokiDir, "runs", n)).mtimeMs >= t0 - 1000; } catch { return false; } }); } catch { return false; }
-}
-
 /** review S4 and review 2 item 2: one queue worker runs an item in a checkout at a time, through <lokiDir>/queue-work.lock. The rules follow lane A3's
  *  spool lock, through its code (util/outbox.ts takeLockFile): the file is written whole (a temp file hard-linked into place, which fails when one exists) and holds
  *  the owner's pid, the pid's start time, the host and a per-worker id. A lock is taken over (stale) when it is: a symlink (never written here);

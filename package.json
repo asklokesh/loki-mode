@@ -1,7 +1,7 @@
 {
   "name": "loki-mode",
   "mcpName": "io.github.asklokesh/loki-mode",
-  "version": "13.41.0",
+  "version": "13.44.0",
   "description": "An autonomous software factory that knows what it is supposed to deliver, and proves it did.",
   "keywords": [
     "agent",
@@ -131,15 +131,7 @@
     "@oven/bun-linux-aarch64-musl": "1.4.2",
     "@oven/bun-linux-x64": "1.4.2",
     "@oven/bun-linux-x64-musl": "1.4.2",
-    "@oven/bun-windows-x64": "1.4.2",
-    "@opentelemetry/api": "^1.9.1",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.221.0",
-    "@opentelemetry/sdk-trace-base": "^2.10.0",
-    "@opentelemetry/sdk-trace-node": "^2.10.0"
-  },
-  "overrides": {
-    "protobufjs": ">=8.4.2",
-    "fast-uri": ">=3.1.6"
+    "@oven/bun-windows-x64": "1.4.2"
   },
   "devDependencies": {
     "@types/node": "^25.2.0",

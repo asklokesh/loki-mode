@@ -113,7 +113,7 @@ variable "provider_secret_arn" {
 }
 
 variable "log_level" {
-  description = "Engine log level."
+  description = "Ignored: no code reads it. Kept so that a module call that sets it still plans."
   type        = string
   default     = "info"
 }

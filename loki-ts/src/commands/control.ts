@@ -840,8 +840,7 @@ async function serve(argv: string[], envIn: NodeJS.ProcessEnv): Promise<number> 
   const serveLog = (line: string): void => { process.stderr.write(`${line}\n`); };
   const spawnOne = (): ChildHandle => {
     // a respawn reuses the port the last child bound, so an open browser tab finds it again
-    // a published port is fixed: a fallback to another free port would leave the published one answering nothing
-    const child = Bun.spawn(cmd, { env: { ...childEnv, PORT: bound ?? port, LOKI_CONTROL_DB: db, LOKI_CONTROL_VERSION: installedVersion(), LOKI_VERSION_FILE: join(REPO_ROOT, "VERSION"), LOKI_CONTROL_PORT_FALLBACK: explicit === undefined && !published ? "1" : "0", LOKI_CONTROL_KEEPER_PID: String(process.pid), LOKI_CONTROL_STATE_FILE: svc, ...(published ? {} : { LOKI_CONTROL_SHARE_FILE: env.LOKI_CONTROL_SHARE_FILE || hubShareFile(env) }) }, stdio: ["inherit", "pipe", "inherit"] });
+    const child = Bun.spawn(cmd, { env: { ...childEnv, PORT: bound ?? port, LOKI_CONTROL_DB: db, LOKI_CONTROL_VERSION: installedVersion(), LOKI_VERSION_FILE: join(REPO_ROOT, "VERSION"), LOKI_CONTROL_KEEPER_PID: String(process.pid), LOKI_CONTROL_STATE_FILE: svc, ...(published ? {} : { LOKI_CONTROL_SHARE_FILE: env.LOKI_CONTROL_SHARE_FILE || hubShareFile(env) }) }, stdio: ["inherit", "pipe", "inherit"] });
     // tee the child's stdout; its "listening on" line publishes ~/.loki/control/instance.json for run discovery (C2)
     const tee = (async () => {
       const dec = new TextDecoder();

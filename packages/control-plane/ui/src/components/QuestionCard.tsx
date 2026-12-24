@@ -34,7 +34,8 @@ export const hasMore = (c: Card): boolean => c.details.replace(/\s+/g, " ").trim
 /** The status line after a send, keyed on what the resume route answered (never a success line without a parsed ok). */
 export function sentLine(r: { ok: boolean; status: number }, runId: string, decide: boolean): { t: string; bad: boolean; /** the run did not start again: the words have to stay on screen */ stays?: boolean } {
   if (r.ok) return { t: decide ? "Loki is deciding. The run is starting again." : "Answer sent. The run is starting again.", bad: false };
-  return { t: `Answer saved. To continue, run: loki answer ${runId}`, bad: r.status === 0 || r.status >= 500, stays: true };
+  // 403 and 404: the resume was never tried on this computer, so a command to type would not help whoever reads this
+  return { t: r.status === 404 || r.status === 403 ? "Answer saved. Open it at the computer that runs this Hub." : `Answer saved. To continue, run: loki answer ${runId}`, bad: r.status === 0 || r.status >= 500, stays: true };
 }
 
 /** Who has answered already. Two different answers wait for a person to choose one; the run goes on with that one only. */
@@ -63,10 +64,12 @@ const ASK_AGAIN_MS = 5000;
 /** What is sent and what is said once it is: a run's question goes to the run, and the run starts again (the route chat answers on too). */
 type Send = (answer: string | { decide: true }) => Promise<{ t: string; bad: boolean; stays?: boolean }>;
 const answerRun = async (source: string, run: string, answer: string | { decide: true } | { choose: number }): ReturnType<Send> => {
-  const { queued } = await postAnswer(source, run, answer);
+  const { queued, resumed, resume_error } = await postAnswer(source, run, answer), decide = typeof answer !== "string" && "decide" in answer;
   if (queued === true) return { t: "Answer sent. The runner that has this work goes on with it.", bad: false };
   if (queued) throw new Error(`The answer was not taken: ${queued}`);
-  return sentLine(await resumeRun(source, run), run, typeof answer !== "string" && "decide" in answer); // the answer file is stored; a second send would leave a new one behind after the run read this one
+  if (resumed === true) return sentLine({ ok: true, status: 200 }, run, decide); // the Hub already let it go on
+  if (resumed === false) return { t: `Answer saved. The run did not go on: ${(resume_error ?? "no reason was given").replace(/\.+$/, "")}. Open it at the computer that runs this Hub.`, bad: false, stays: true };
+  return sentLine(await resumeRun(source, run), run, decide); // the answer file is stored; a second send would leave a new one behind after the run read this one
 };
 /** sendTo: where the answer goes when the question is not a run's own (a goal's, NeedsYou.tsx). onSent: it was taken. */
 export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card; source: string; run: string; sendTo?: Send; onSent?: () => void }) {

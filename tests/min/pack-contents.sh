@@ -140,6 +140,12 @@ for e in entries:
             callers.append(e)
 res("the old verifiers are gone: not in the checkout, not packed, and no shipped file names one", not packed and not callers and not any(os.path.exists(f) for f in old_verifiers), " ".join(packed + callers))
 
+# One workspace runner: the first one and what only it used are neither packed nor named by anything that ships.
+old_runner = ["autonomy/lib/%s.py" % n for n in ("workspace", "workspace_comment", "outcome_contract")]
+named_runner = re.compile(r"autonomy/lib/workspace\.py|(?<![\w-])(?:workspace_comment|outcome_contract)\b")
+found = [e for e in entries if e in old_runner or os.path.exists(e) and e.endswith((".sh", ".py", ".ts", ".js", ".json", ".yml")) and not e.startswith("loki-ts/dist/") and named_runner.search(open(e, encoding="utf-8", errors="replace").read())]
+res("the first workspace runner is gone: not in the checkout, not packed, and no shipped file names it", not found and not any(os.path.exists(f) for f in old_runner), " ".join(found))
+
 internal = [e for e in entries if e.startswith("internal/")
             or re.search(r"(ROADMAP|BACKLOG|STRATEGY|MOAT|COMPETITIVE|SCORECARD)[^/]*\.(md|html|txt|json)$", e.split("/")[-1], re.I)]
 res("no internal roadmap, moat, strategy or competitor doc is packed", not internal, " ".join(internal[:8]))

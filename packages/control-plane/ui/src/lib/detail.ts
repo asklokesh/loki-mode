@@ -14,7 +14,7 @@ export interface RunEvent { seq: number; ts: string; type: string; stage: string
 /** The event a run sends while it works: an event type, not words for a page. */
 export const BEAT = "heartbeat";
 /** Only the event types the detail reads are kept, so a long run's heartbeats and check results do not fill memory. */
-const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "receipt.sealed", "pr.opened", "issue.preflight", BEAT, "cost", "spend.now", "blocked", "fix.round", "next.decided", "route.escalated", "wall.sealed"]);
+const KEEP = new Set(["run.started", "run.resumed", "run.completed", "stage.started", "stage.completed", "stage.skipped", "stage.failed", "contract.frozen", "session.started", "session.stalled", "proof.rerun", "proof.kept", "receipt.sealed", "pr.opened", "issue.preflight", BEAT, "cost", "spend.now", "blocked", "fix.round", "next.decided", "route.escalated", "wall.sealed"]);
 export const keepEvent = (e: RunEvent): boolean => KEEP.has(e.type);
 const MAX_KEPT = 2000;
 /** The newest MAX_KEPT events, the oldest heartbeats dropped first: a run of many hours sends thousands, and its rounds and dollars are counted from the rest. */
@@ -375,6 +375,11 @@ export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string |
     case "session.started": return `${e.stage === "prove" ? "Proof" : e.stage === "intake" ? "Reading the task" : stageWord(e.stage)} session started${str(d.model) ? ` on ${str(d.model)}` : ""}.`;
     case "session.stalled": return "The session has gone quiet. Loki is watching it.";
     case "proof.rerun": { const p = n(d.proved), f = n(d.failed); return p !== null ? `Proof ran: ${p} passed, ${f ?? 0} failed.` : "Proof ran."; }
+    case "proof.kept": {
+      if (d.reason !== "worse of two runs") return null;
+      const f = n(d.flicker) ?? 0;
+      return `Loki ran the proof twice on the same code. ${f > 0 ? `${f} check${f === 1 ? "" : "s"} gave two different results; the failed run counts.` : "The failed run counts."}`;
+    }
     case "next.decided": { // the same words as loki status (loki-ts/src/engine10/fix_in_run.ts decisionLine)
       const step = NEXT_WORD[String(d.next)], r = str(d.reason);
       return step ? `${step}${r ? `: ${clip(r)}` : ""}${d.fallback === true ? ". The rule decided this" : ""}.` : null;
@@ -387,19 +392,6 @@ export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string |
     case BEAT: return "Still working.";
     default: return null;
   }
-}
-/** The feed: known events in plain words, oldest first, consecutive heartbeats collapsed to the latest, the last `max` lines. */
-export function feedOf(events: readonly RunEvent[], max = 12): { ts: string; text: string; quiet: boolean }[] {
-  const out: { ts: string; text: string; quiet: boolean }[] = [];
-  for (const e of events) {
-    if (e.type === "cost") continue;
-    const t = feedLine(e);
-    if (!t) continue;
-    const quiet = e.type === BEAT;
-    if (quiet && out.length && out[out.length - 1]!.quiet) { out[out.length - 1] = { ts: e.ts, text: t, quiet }; continue; }
-    out.push({ ts: e.ts, text: t, quiet });
-  }
-  return out.slice(-max);
 }
 export const clock = (iso: string): string => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleTimeString("en-GB", { hour12: false }) : ""; };
 

@@ -110,7 +110,7 @@ export function settle(d: Deps, a: Asked, g: Given | { by: string; choose: numbe
 type WentOn = { ok: true } | { ok: false; error: string; code: string } | null;
 /** One answer from the settling of it to what was done with it, the same for the Hub's page and for team chat. `goOn` comes from the caller, because
  *  routes/control.ts imports this file. */
-export async function giveAnswer(d: Deps, at: Asked, g: Given | { by: string; choose: number }, by: StopOrder, o: { /** the repository the run recorded */ origin: string | null; /** the work queue is on */ queue: boolean; goOn: (source: string, run: string) => Promise<WentOn> }): Promise<{ status: 200 | 400 | 404 | 409 | 413; body: Record<string, unknown> }> {
+export async function giveAnswer(d: Deps, at: Asked, g: Given | { by: string; choose: number }, by: StopOrder, o: { /** the repository the run recorded */ origin: string | null; /** the work queue is on */ queue: boolean; goOn: ((source: string, run: string) => Promise<WentOn>) | null }): Promise<{ status: 200 | 400 | 404 | 409 | 413; body: Record<string, unknown> }> {
   const { source, run } = at;
   // #1030: two people may answer one question; different answers wait until one is chosen
   const got = settle(d, at, g);
@@ -119,8 +119,8 @@ export async function giveAnswer(d: Deps, at: Asked, g: Given | { by: string; ch
   if (r.status !== 200) return { status: r.status, body: r.body };
   // HUB-QUEUE: a run whose folder is not here gets its answer as a queue item of kind answer: its repository's worker runs loki answer <run>
   const q = hubAnswerItem(d.sqlite, o.queue, { source, run, originRepo: o.origin, ...got.go, by: { ...by, by: got.go.by }, again: got.again });
-  // an answer from team chat has no resume button beside it, so a run whose folder is on this machine goes on at once
-  const on = q === null && by.from === "chat" ? await o.goOn(source, run) : null;
+  // the caller says whether the run goes on at once: it does where no resume button stands beside the answer (team chat, a phone)
+  const on = q === null && o.goOn ? await o.goOn(source, run) : null;
   const sent = q === null ? (on ? { resumed: on.ok, ...(on.ok ? {} : { resume_error: on.error }) } : {}) : "item_id" in q ? { queued: q } : { queued: null, queue_error: q.error, queue_code: q.code };
   return { status: 200, body: { ...r.body, ...sent } };
 }

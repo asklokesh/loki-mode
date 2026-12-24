@@ -103,6 +103,8 @@ export function createUser(db: Db, o: { id: string; email?: string; name?: strin
 export function setMembership(db: Db, o: { orgId: string; userId: string; role: string; at?: Date }): void {
   needOrg(db, o.orgId); needUser(db, o.userId);
   if (!isRole(o.role)) fail(`role must be one of ${ROLES.join(", ")}`);
+  // "owner" is the key of the Hub's own owner (personKey, startRight): nobody else gets it, or they would keep the owner's right after they left
+  if (o.userId === "owner" && !db.select({ u: memberships.userId }).from(memberships).where(and(eq(memberships.orgId, o.orgId), eq(memberships.userId, "owner"))).get()) fail("owner is the name of this Hub's own owner; use another user name");
   db.insert(memberships).values({ orgId: o.orgId, userId: o.userId, role: o.role, createdAt: now(o.at) })
     .onConflictDoUpdate({ target: [memberships.orgId, memberships.userId], set: { role: o.role } }).run();
 }
@@ -338,6 +340,15 @@ export function resolveToken(db: Db, presented: string, at: Date = new Date(), e
 export function standingNow(db: Db, orgId: string, userId: string | null): { repos: string[] | null; company: CompanyPlace | null } {
   const held = userId === null ? null : heldTo(db, orgId, userId);
   return { repos: held?.repos ?? null, company: userId === null || held !== null ? null : companyPlace(db, orgId, userId) };
+}
+/** May work still be started for a person who set a rule, a take or a switch? The Hub's owner always may; a caller that binds the owner to an organisation asks that itself. */
+export function startRight(db: Db, org: string, person: string, repos: readonly string[], roleMay: (role: Role) => boolean = (role) => ROLE_SCOPES[role].includes("work:start")): "ok" | "gone" | "no_right" {
+  if (person === "owner") return "ok";
+  const role = db.select({ role: memberships.role }).from(memberships).where(and(eq(memberships.orgId, org), eq(memberships.userId, person))).get()?.role;
+  if (!role) return "gone";
+  if (!isRole(role) || !roleMay(role)) return "no_right";
+  const held = standingNow(db, org, person).repos;
+  return held === null || repos.every((r) => held.includes(r.toLowerCase())) ? "ok" : "no_right";
 }
 /** What a token may read right now, for a request that outlives its check; null once it may read no run. */
 export function viewNow(db: Db, tokenId: string, at: Date = new Date()): View | null {

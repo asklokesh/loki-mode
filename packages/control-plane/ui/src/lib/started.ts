@@ -21,7 +21,7 @@ export function firstSentence(text: string): string {
 /** The phase and the words of a start's answer or its later state. */
 const read = (a: Partial<StartAck> & { reason?: string | null; tail?: string[] }): Pick<Started, "phase" | "run" | "said"> => {
   const v = startView(a);
-  return { phase: v.phase, run: v.run, said: v.phase === "refused" || v.phase === "exited" || v.phase === "queued" ? v.text : null };
+  return { phase: v.phase, run: v.run, said: v.phase === "refused" || v.phase === "exited" || v.phase === "queued" || a.here === true ? v.text : null };
 };
 
 function poll(my: number, address: string, from: number): void {

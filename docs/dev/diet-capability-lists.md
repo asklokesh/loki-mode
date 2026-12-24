@@ -265,3 +265,13 @@ The legs for all six: the registry REMOVED rows equal the `bin/loki` table, each
 | `loki-ts/src/commands/issues_epic.ts` | 401 | Split parsing, slice order, epic outcome | `plan/ledger.ts:7`, `plan/orders.ts:7`, `plan/planner.ts:4`, `issues_run.ts:22` | `tests/min/decompose-and-intake.sh` |
 | `loki-ts/src/engine10/integrate.ts` | 106 | Merges group branches | `run_group.ts:14`, `fix_units.ts:7` | `tests/min/scope-and-fix.sh` |
 | `loki-ts/src/util/group_integrate.ts` | 175 | Integration order, wall rerun, fetch attempt | `queue.ts:912` and `948`, `runner.ts:186`, `plan/driver.ts:191`, `runner_work.ts:220`, `issues_combine.ts:25` | `tests/min/decompose-and-intake.sh` |
+
+## 13.43: the first workspace runner
+
+| What `workspace.py` did | Where it is now |
+| --- | --- |
+| `list`, `show`, `infer`, `run`, `status`, the off switch and `loki.yaml` errors | `runWorkspaceCli` (`loki-ts/src/workspace/index.ts`) |
+| Order of repositories | `orderRepos` and `layersOf` (`loki-ts/src/workspace/select.ts`) |
+| Integration command, signed composite, plan file | `runIntegration`, `sealComposite`, `loadPlan` (`loki-ts/src/workspace/run.ts`) |
+| Pull request comment | `loki-ts/src/workspace/comment.ts` |
+| `affected <name> <goal>` | No command since 177a6758f: selection runs inside a run (`selectAffected`); ask `loki wide` which repositories a goal touches |

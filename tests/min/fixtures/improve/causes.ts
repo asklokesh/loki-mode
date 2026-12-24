@@ -1,8 +1,8 @@
-// Driver for the loki improve TRIAGE checks (B1 to B8), run by tests/min/outcome-metrics.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
+// Driver for the loki improve TRIAGE checks (B1 to B4, B6), run by tests/min/outcome-metrics.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: no driver owns the causes view (the CORE driver owns blame per run). No model, no network; every run folder is written under the temp
-// dir given, and the dashboard is an in-memory control plane in this process. Usage: bun causes.ts <temp dir>
+// dir given, and the control plane is in memory, in this process. Usage: bun causes.ts <temp dir>
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROOT, RunBuilder, fixtureRuns, receipt, runIdOf, writeRun, type Ev } from "./runs.ts";
 
@@ -12,9 +12,7 @@ const causes = await import(src("metrics/improve_causes.ts"));
 const imp = await import(src("metrics/improve.ts"));
 const cmd = await import(src("commands/improve.ts"));
 const { processStartTime } = await import(src("util/run_pid.ts"));
-const route = await import(join(ROOT, "packages/control-plane/src/server/routes/improve.ts"));
 const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
-const { localRepos } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
 
 const out: string[] = [];
 const leg = async (name: string, f: () => void | Promise<void>) => { try { await f(); out.push(`PASS ${name}`); } catch (e) { out.push(`FAIL ${name}: ${(e as Error).message}`); } };
@@ -41,7 +39,7 @@ const introduced = (name: string) => ({ introduced_checks: [name] });
 mk((b) => { b.started().intake(task(1)).cost(0.5).stage("implement").verify([failing(X)], introduced(X)).completed("FAILED"); return null; });
 mk((b) => { b.started().intake(task(2)).cost(0.25).stage("implement").verify([failing(X)], introduced(X)).completed("FAILED"); return null; });
 mk((b) => { b.started().intake(task(3)).stage("implement").verify([failing(X)], introduced(X)).completed("FAILED"); return null; });
-const A4 = mk((b, id) => { b.started().intake(task(1)).cost(0.25).stage("implement").completed("FAILED"); return receipt(id, { verdict: "FAILED", task: { source: "text", sha256: task(1) }, checks: [check(Y, "fail")], held_by: [{ kind: "check fails", detail: Y }], failure_classes: { introduced: [Y], pre_existing: [], unknown: [] } }); });
+mk((b, id) => { b.started().intake(task(1)).cost(0.25).stage("implement").completed("FAILED"); return receipt(id, { verdict: "FAILED", task: { source: "text", sha256: task(1) }, checks: [check(Y, "fail")], held_by: [{ kind: "check fails", detail: Y }], failure_classes: { introduced: [Y], pre_existing: [], unknown: [] } }); });
 // harness | verify reached its time limit: 2 runs on 1 task, $3.00 over 2
 mk((b) => { b.started().intake(task(4)).cost(2).stage("implement").failed("verify", "limit").completed("NOT_PROVEN"); return null; });
 mk((b) => { b.started().intake(task(4)).cost(1).stage("implement").failed("verify", "limit").completed("NOT_PROVEN"); return null; });
@@ -237,70 +235,9 @@ await leg("B6 improve_causes.ts makes no network call and starts no process", ()
   ok(!/fetch\(|\bspawn|child_process|Bun\.spawn|node:net|node:http/.test(text), "a network or process call");
 });
 
-// ---- B5 and B8: the dashboard route over the same runs
-process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1";
-const { app, db, close } = createApp({ dbPath: ":memory:" });
-const ingest = async (source: string, evs: Ev[]) => {
-  const r = await app.request("/v1/ingest", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ source, run_id: evs[0]!.run, events: evs }) });
-  if (r.status !== 200) throw new Error(`ingest ${evs[0]!.run}: ${r.status} ${await r.text()}`);
-};
-let ingestErr = "";
-try { for (const r of RUNS) if (r.events.length) await ingest("src-local", r.events); } catch (e) { ingestErr = (e as Error).message; }
-db.insert(localRepos).values({ sourceId: "src-local", realpath: REPO, name: "triage-repo", discoveredAt: "2026-12-02T00:00:00Z" }).run();
-// another machine's source: not in local_repos; one run's receipt.sealed names a planted receipt that would make it a task blame
-const PLANT_DIR = join(TMP, "planted"), PLANT = join(PLANT_DIR, "receipt.json");
-mkdirSync(PLANT_DIR, { recursive: true });
-const O1 = runIdOf(1, "ot00");
-const o1 = new RunBuilder(O1, { start: "2026-12-04T00:00:00.000Z", started: { origin_repo: "acme/other" } });
-o1.started().intake(task(20)).stage("implement");
-o1.add("receipt.sealed", null, { path: PLANT, receipt_sha256: "0".repeat(64), signed: false, kid: null, verdict: "NOT_PROVEN", not_proven: [] });
-o1.completed("NOT_PROVEN");
-writeFileSync(PLANT, JSON.stringify(receipt(O1, { verdict: "SPEC_CONFLICT", spec_conflict_reason: "planted: the route opened the path an event names" })));
-const O2 = runIdOf(2, "ot00");
-const o2 = new RunBuilder(O2, { start: "2026-12-04T01:00:00.000Z", started: { origin_repo: "acme/other" } });
-o2.started().intake(task(21)).stage("implement").verify([failing("bun:w.test.ts")], introduced("bun:w.test.ts")).completed("FAILED");
-try { await ingest("src-other", o1.events); await ingest("src-other", o2.events); } catch (e) { ingestErr ||= (e as Error).message; }
-const get = async (p: string) => { const r = await app.request(p); return { status: r.status, body: (await r.json()) as Report & { repo: string | null } }; };
-
-await leg("B5 every run with an event log was ingested", () => eq(ingestErr, "", "ingest"));
-const local = await get("/v1/improve/causes?repo=triage-repo");
-await leg("B5 GET /v1/improve/causes?repo= and loki improve --json give the same groups for the same runs (running and discarded runs included)", () => {
-  eq(local.status, 200, "status");
-  eq(local.body.groups, CLI.groups, "groups");
-  eq(local.body.window.skipped.running + local.body.window.skipped.discarded, 2, "the running and the discarded run are skipped by the route too");
-});
-await leg("B5 ?repo= narrows: no repo reads both sources, acme/other reads only its own", async () => {
-  const all = await get("/v1/improve/causes"), other = await get("/v1/improve/causes?repo=acme/other"), byName = await get("/v1/improve/causes?repo=other");
-  eq(all.body.window.blamed, local.body.window.blamed + 2, "all blamed");
-  eq(other.body.window.runs_read, 2, "acme/other runs"); eq(byName.body.window.runs_read, 2, "the name alone");
-  ok(other.body.groups.every((g) => g.runs.every((r) => r === O1 || r === O2)), "a local run under acme/other");
-  eq((await get("/v1/improve/causes?since=nonsense")).status, 400, "bad since");
-});
-await leg("B8 the route opens no path an event names: the injected reader never sees the planted file, and the answer is the same without it", async () => {
-  const opened: string[] = [];
-  const rec = { readFile: (p: string) => { opened.push(p); return route.defaultCausesIo.readFile(p); }, realpath: (p: string) => { opened.push(p); return route.defaultCausesIo.realpath(p); }, alive: route.defaultCausesIo.alive, discarded: route.defaultCausesIo.discarded };
-  const viaIo = route.causesFromDb(db, { repo: null, since: null }, rec, 2) as Report;
-  ok(!opened.some((p) => p.startsWith(PLANT_DIR) || p.startsWith(realpathSync(PLANT_DIR))), `opened the planted path: ${opened.filter((p) => p.includes("planted")).join(" ")}`);
-  const repoReal = realpathSync(REPO);
-  ok(opened.length > 0 && opened.every((p) => p === REPO || p.startsWith(repoReal) || p.startsWith(REPO)), `opened outside the local repository: ${opened.filter((p) => !p.startsWith(repoReal) && !p.startsWith(REPO)).slice(0, 3).join(" ")}`);
-  ok(!viaIo.groups.some((g) => g.layer === "task" && g.runs.includes(O1)), "the run of the other source took the planted receipt's blame");
-  const before = await get("/v1/improve/causes?repo=acme/other");
-  renameSync(PLANT, `${PLANT}.moved`);
-  const after = await get("/v1/improve/causes?repo=acme/other");
-  renameSync(`${PLANT}.moved`, PLANT);
-  eq(after.body.groups, before.body.groups, "answer with and without the planted file");
-});
-await leg("B8 a source that is not in local_repos is blamed from its events alone", () => {
-  const other = route.causesFromDb(db, { repo: "acme/other", since: null }, route.defaultCausesIo, 2) as Report;
-  const g = other.groups.find((x) => x.runs.includes(O2));
-  eq([g?.layer, g?.cause], ["model", "a check fails"], "the failing-check run");
-  ok(other.groups.find((x) => x.runs.includes(O1))?.layer === "unknown", "the run with only a receipt.sealed event is not blamed from a receipt");
-});
-await leg("B8 the receipt of a local run is read from the path the route builds (realpath and run id)", () => {
-  const g = local.body.groups.find((x) => x.runs.includes(A4));
-  eq(g?.key, "model|a check fails", "the run blamed from its receipt's held_by");
-  ok(existsSync(join(RUNS_DIR, A4, "receipt.json")), "the receipt file");
-});
+// ---- the dashboard no longer asks for causes on their own: its page is Montrics
+const { app, close } = createApp({ dbPath: ":memory:" });
+await leg("GET /v1/improve/causes answers 404", async () => eq((await app.request("/v1/improve/causes")).status, 404, "status"));
 close();
 
 console.log(out.join("\n"));

@@ -58,14 +58,24 @@ export function carriedOpts(hub: RunOpts | null, started: Record<string, unknown
 }
 
 type GoesOn = { ok: true } | { ok: false; error: string; code: string };
-/** Held by the app that spawns, as the starts of a conversation are (start.ts startsHere). */
-const GO_ON = new WeakMap<Database, (source: string, run: string, url?: string) => Promise<GoesOn | null>>();
+type Kind = "stop" | "retry" | "resume";
+/** Held by the app that spawns, as the starts of a conversation are (start.ts startsHere): stop, retry and resume for the other app of the process and for an answer given where there is no button. */
+const ACT_HERE = new WeakMap<Database, (kind: Kind, source: string, run: string, text: string, url?: string) => Promise<Response | null>>();
+/** One press of Stop it, Start it again or Let it go on, done by the app that spawns, under the caller's name. Retry and resume ask the stops first. Null: this Hub cannot do it here. */
+export const actHere = async (sqlite: Database, kind: Kind, source: string, run: string, text: string, actor: Actor | null, url?: string): Promise<Response | null> => {
+  const act = ACT_HERE.get(sqlite);
+  return !act ? null : actor ? actorStore.run(actor, () => act(kind, source, run, text, url)) : act(kind, source, run, text, url);
+};
+/** The signed-in owner's phone on a one computer Hub may press what the computer's own page presses; never a service, an agent or a scoped token. */
+export const actsFromAway = (ctx: RouteCtx): boolean => !!ctx.far && !ctx.queue && !!ctx.sqlite && ACT_HERE.has(ctx.sqlite) && currentActor()?.kind === "owner";
 /** An answered run goes on in its folder on this machine, through the checks of the Hub's own resume button, for an answer that was given where there is no such button (team chat, a
  *  comment on the issue). actor: the person or service it goes on for; null: the Hub itself. Null: not a run for this machine (its folder is not here, a runner has it, or this Hub
  *  starts nothing here). A second call while it goes on starts nothing. */
 export const continueHere = async (sqlite: Database, source: string, run: string, actor: Actor | null, url?: string): Promise<GoesOn | null> => {
-  const go = GO_ON.get(sqlite);
-  return !go ? null : actor ? actorStore.run(actor, () => go(source, run, url)) : go(source, run, url);
+  const r = await actHere(sqlite, "resume", source, run, "", actor, url);
+  if (!r) return null;
+  const b = (await r.json()) as { ok?: unknown; error?: unknown; code?: unknown };
+  return b.ok === true ? { ok: true } : { ok: false, error: String(b.error ?? "the run did not go on"), code: String(b.code ?? "refused") };
 };
 
 export function mount(ctx: RouteCtx): void {
@@ -75,7 +85,6 @@ export function mount(ctx: RouteCtx): void {
   const bin = ctx.startBin ?? "loki", answerDir = ctx.answerDir ?? defaultAnswerDir();
   const requests = ctx.requests ?? new StartRequests(null), watch = { requests, spawnImpl: ctx.spawnImpl ?? spawnStart, watchMs: ctx.startWatchMs ?? 0 };
   type Done = (status: 200 | 400 | 404 | 409 | 500 | 501, result: string, body: Record<string, unknown>, detail?: string) => Response;
-  type Kind = "stop" | "retry" | "resume";
 
   // A send-back note reaches the new run as a Hub direction once that run has begun; it keeps trying while the run is not live yet or another
   // direction waits, and gives up with the reason on anything else (too late, the inbox unusable), which the start request then shows.
@@ -122,9 +131,9 @@ export function mount(ctx: RouteCtx): void {
       return p instanceof Response ? p : handler({ ...p.at, c }, p.done);
     }));
 
-  guarded("stop", async (a, done) => {
+  const stopRun = async (a: At & { text: string }, done: Done): Promise<Response> => {
     let asked: unknown = null;
-    try { asked = JSON.parse(await a.c.req.text()); } catch { /* the Hub's own button sends no body: this request's actor is named */ }
+    try { asked = JSON.parse(a.text); } catch { /* the Hub's own button sends no body: this request's actor is named */ }
     const stop = stopOf(asked);
     // A run a runner works on is stopped through its queue item (routes/queue.ts hubCancelRun): the item ends cancelled with who stopped it, and the runner
     // ends the run. One whose process is on this machine is also ended here, at once.
@@ -134,7 +143,8 @@ export function mount(ctx: RouteCtx): void {
     const r = stopRunNow(a.runDir, a.run, stop);
     if (!r.ok) return item ? done(200, "cancelled", item.body) : done(409, "refused", { error: r.reason, code: "not_running" }, r.reason);
     return done(200, "ok", { ok: true, pid: r.pid, stop, ...(item ? item.body : {}) }, `SIGTERM pid ${r.pid}, by ${stop.by} from ${stop.from}`);
-  }, { folderOptional: true });
+  };
+  guarded("stop", async (a, done) => stopRun({ ...a, text: await a.c.req.text() }, done), { folderOptional: true });
 
   /** Spawns one watched start for a request, holding its in-flight keys until the process ends; answers the click with spawn.ts startAnswer. */
   const launch = async (r: StartRequest, argv: string[], cwd: string, done: Done, env: Record<string, string>, keys: string[], extra: Record<string, unknown> = {}): Promise<Response> => {
@@ -148,13 +158,13 @@ export function mount(ctx: RouteCtx): void {
   };
 
   // loki has no `retry` command: retry is a fresh `loki start` of the same issue ref (or the recorded task text), never the original argv.
-  guarded("retry", async (a, done) => {
+  const retryRun = async (a: At & { text: string; url: string | undefined }, done: Done): Promise<Response> => {
     if (a.repo && verifyRunPid(a.runDir, a.run).ok) return done(409, "refused", { error: "this run is still running; stop it first", code: "still_running" });
     // body: empty, or {note}: what the person wants the new run to do differently (send back), delivered as a Hub direction (routes/steer.ts)
     let note: string | null = null;
     let asked: unknown; // body {tries}: a retry makes one try unless it says more
     let by: string | null = null; // body {by}: the person this Hub starts it for; only the owner's token may name somebody else
-    const text = await a.c.req.text();
+    const text = a.text;
     if (text.length > 20_000) return done(400, "refused", { error: "body too large", code: "body_too_large" });
     if (text.trim() !== "") {
       let b: unknown;
@@ -188,7 +198,7 @@ export function mount(ctx: RouteCtx): void {
     const said = (n: number) => ({ tries: n, tries_before: before, ...(n === 1 && before > 1 ? { tries_note: `This start makes one try. The first start asked for ${before}.` } : {}) });
     const fl = runFlags({ provider: carry.opts.provider, model: carry.opts.model, roles: carry.opts.roles, tries: carry.opts.tries });
     const shownCarry = { from: carry.from, ...carry.opts };
-    const hub = { ...hubEnv(a.c.req.url), ...(by ? { LOKI_ACTOR: by } : {}) };
+    const hub = { ...hubEnv(a.url), ...(by ? { LOKI_ACTOR: by } : {}) };
     // HUB-QUEUE: the retry as a start item for a worker (routes/queue.ts): the same issue, the carried options, the change of the run it retries
     const viaQueue = (): Response => {
       const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : null;
@@ -233,7 +243,8 @@ export function mount(ctx: RouteCtx): void {
     if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
     const r = requests.open({ kind: "run.retry", target: null, cwd: plan.cwd, opts: carry.opts, note });
     return launch(r, plan.argv, plan.cwd, done, { ...plan.env, LOKI_CHANGE_ID: change, ...hub }, startKeys(brief, at), { where: "checkout", ...said(tries), carried: shownCarry, change_id: change, note_carried: note !== null, from_run: a.run });
-  }, { folderOptional: true });
+  };
+  guarded("retry", async (a, done) => retryRun({ ...a, text: await a.c.req.text(), url: a.c.req.url }, done), { folderOptional: true });
 
   // resume = `loki answer <run>`: the BLOCKED run resumes in place under the same run id (loki-ts/src/features/blocked_answer.ts). A run that is alive and
   // paused (by a person, or by the watch: util/drift_watch.ts) is told to go on.
@@ -253,16 +264,35 @@ export function mount(ctx: RouteCtx): void {
   guarded("resume", (a, done) => goOn({ ...a, url: a.c.req.url }, done));
   if (ctx.sqlite && ctx.act === ctx.app && !ctx.far) {
     const sqlite = ctx.sqlite;
-    GO_ON.set(sqlite, async (source, run, url) => {
-      if (!runFolderOf(db, source, run) || (ctx.queue && itemOfRun(sqlite, source, run, null))) return null;
+    ACT_HERE.set(sqlite, async (kind, source, run, text, url) => {
+      if (kind === "resume" && (!runFolderOf(db, source, run) || (ctx.queue && itemOfRun(sqlite, source, run, null)))) return null;
+      const p = placed(kind, source, run, kind !== "resume", (body, status) => Response.json(body, { status }));
+      if (p instanceof Response) return p;
+      if (kind === "stop") return stopRun({ ...p.at, text }, p.done);
       const org = (sqlite.query("select org_id from runs where source_id = ? and run_id = ?").get(source, run) as { org_id: string | null } | null)?.org_id ?? null;
-      const p = placed("resume", source, run, false, (body, status) => Response.json(body, { status }));
-      if (p instanceof Response) return { ok: false, error: "this run cannot be found in its folder", code: "repo_not_local" };
-      const r = stoppedFor(sqlite, { org, run }) || queueSettings(sqlite).halted
-        ? p.done(409, "refused", { error: "everything here is stopped, so the run goes on only after a person lifts the stop and answers it again in the Hub", code: "stopped" })
-        : await goOn({ ...p.at, url }, p.done);
-      const b = (await r.json()) as { ok?: unknown; error?: unknown; code?: unknown };
-      return b.ok === true ? { ok: true } : { ok: false, error: String(b.error ?? "the run did not go on"), code: String(b.code ?? "refused") };
+      if (stoppedFor(sqlite, { org, run }) || queueSettings(sqlite).halted) {
+        const error = kind === "resume" ? "everything here is stopped, so the run goes on only after a person lifts the stop and answers it again in the Hub" : "everything here is stopped, so nothing starts until a person lifts the stop";
+        return p.done(409, "refused", { error, code: "stopped" });
+      }
+      return kind === "retry" ? retryRun({ ...p.at, text, url }, p.done) : goOn({ ...p.at, url }, p.done);
     });
+  }
+
+  // A one computer Hub (no work queue): the app a phone reaches takes the same three presses from the signed-in owner and hands them to the app that spawns.
+  if (ctx.far && !ctx.queue && ctx.sqlite) {
+    const sqlite = ctx.sqlite;
+    for (const kind of ["stop", "retry", "resume"] as const) {
+      ctx.app.post(`/v1/runs/:source/:run/${kind}`, async (c) => {
+        const origin = c.req.header("origin");
+        let from: string | null = null;
+        try { from = origin === undefined ? null : new URL(origin).host.toLowerCase(); } catch { from = ""; }
+        if (from !== null && (!from || from !== (c.req.header("host") ?? "").toLowerCase())) return c.json({ error: "origin not allowed" }, 403);
+        if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "JSON requests only" }, 403);
+        if (!actsFromAway(ctx)) return c.json({ error: "only the signed-in owner of this Hub can do this here", code: "not_owner" }, 403);
+        const source = c.req.param("source"), run = c.req.param("run");
+        const r = await actHere(sqlite, kind, source, run, await c.req.text(), currentActor(), c.req.url);
+        return r ?? c.json({ error: notLocalSentence(kind, run), code: "repo_not_local" }, 404);
+      });
+    }
   }
 }

@@ -19,6 +19,7 @@ export function StartedLine({ onFollow }: { onFollow?: () => void }) {
         <p className={`lk-grow${bad ? " lk-bad" : ""}`}>
           {bad ? `${s.said ?? "The start did not go through."} Nothing is running for ${said}.`
             : s.phase === "queued" ? `${s.said ?? "Queued."} ${said}`
+            : s.said ? <>{s.said} {said}. <a href={link} onClick={() => onFollow?.()}>Follow it</a></>
             : <>Loki is {verb} {said}{s.where ? ` in ${s.where}` : ""}. {s.phase === "starting" ? "It is starting. " : ""}<a href={link} onClick={() => onFollow?.()}>Follow it</a></>}
         </p>
         <IconButton label="Close this line" icon="x" onClick={clearStarted} />

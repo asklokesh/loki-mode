@@ -47,9 +47,7 @@ All enterprise features are opt-in via environment variables in `.env`.
 The Control Plane is protected by the owner token (`LOKI_CONTROL_TOKEN`).
 Organisations, roles, sign-in through an identity provider and scoped API tokens
 are set with `loki enterprise` (see [docs/authentication.md](../../docs/authentication.md)).
-`LOKI_OIDC_ISSUER`, `LOKI_OIDC_CLIENT_ID` and `LOKI_ENTERPRISE_AUTH`
-in this file sign nobody in (on a Control Plane without a token they only make
-the legacy `/api/*` routes refuse every request).
+Sign-in is set with `loki enterprise sign-in`, not in this file.
 
 ### Slack Integration
 

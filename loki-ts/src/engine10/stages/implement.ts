@@ -32,7 +32,8 @@ import { appliedTests, buildPatchBrief, patchCallFor, patchEnabled, runPatchProt
 import { isTestFile } from "../../util/test_file_text.ts";
 import { type FinishRecord, guardReviewTurn, type ReviewItem, reviewTurnGuardOn, selfReviewBrief, verifiedFinishBrief, verifiedFinishMaxTurns, verifiedFinishOn, selfReviewChecks, selfReviewMaxTurns, selfReviewMode, selfReviewWanted, settleItems, stripInventedReleaseRefs, treeStaged, type TurnGuardRecord } from "../../features/self_review.ts";
 import { type DiffEntry, snapshotDiff } from "../../e10ext/treeswap.ts";
-import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import type { ProofBase, ProofCheck, ProofRerun } from "../proof_rerun.ts"; import { fallbackLines, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
+import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import type { ProofBase, ProofCheck, ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
+import { CHECK_RECORDS_FILE } from "../../util/check_result.ts";
 import { noteBuilt, reviewRounds, startRounds, type RoundFact } from "../rounds_record.ts"; import { readUnderstand } from "./plan.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 /** RELEASE A: the acceptance lines the thin route counts: the issue's own list, else the promise lines the understand call wrote from what the request states.
  *  A title stand-in (proof_rerun.ts fallbackLines source "title") is not a line, so a request with nothing stated keeps the full route. */
@@ -96,11 +97,11 @@ export const THIN_FIX_LINE = "Fix the product. Do not write a proof script; Loki
 const HANDBACK_PROOF_CLAUSE = ", add a check for it to $LOKI_SCRATCH/loki-proof.sh under the acceptance item it belongs to, and run the proof again until it passes";
 export function thinHandBack(found: string[], failing: string): string { const t = combinedHandBack(found, failing).replace(HANDBACK_PROOF_CLAUSE, ""); return t ? `${t}\n\n${THIN_FIX_LINE}` : ""; }
 /** What the author is told when an independent proof failed: the text of each line of the request that is not shown yet. Never what the proof runs, nor its output. */
-export function linesNotShown(checks: ProofCheck[], asks: readonly string[]): string {
+export function linesNotShown(checks: ProofCheck[], asks: readonly string[], twice = false): string {
   const items = [...new Set(checks.filter((c) => !c.ok).map((c) => Number(c.item)))].sort((a, b) => a - b);
   if (items.length === 0) return "";
   const text = (n: number): string => asks[n - 1] ?? "a part of the request with no line of its own";
-  return [`Loki ran an independent proof of the request by itself, in a new empty directory, and ${items.length === 1 ? "this line is" : "these lines are"} not shown yet:`, "", ...items.slice(0, 40).map((n) => `- item ${n}: ${text(n)}`), "", "What the proof runs is withheld. Use the product the way a person would for each of these lines, from a clean start, find what does not happen as the line says, and fix it. End with the same finish line as before."].join("\n");
+  return [`Loki ran an independent proof of the request by itself, in a new empty directory, and ${items.length === 1 ? "this line is" : "these lines are"} not shown yet:`, "", ...items.slice(0, 40).map((n) => `- item ${n}: ${text(n)}`), "", "What the proof runs is withheld. Use the product the way a person would for each of these lines, from a clean start, find what does not happen as the line says, and fix it. End with the same finish line as before.", ...(twice ? ["", "Loki ran the proof twice on this code and these lines failed both times, so this is not a check that flickers. Do not run whole suites to look for it, here or on the base commit: Loki runs them itself on the final code."] : [])].join("\n");
 }
 /** The failing checks of Loki's own run of the independent proof script, for the session that wrote it: item, what the check proves, the end of its output. */
 export function thinFailingText(checks: ProofCheck[]): string {
@@ -121,6 +122,8 @@ export function regressedChecks(before: ProofCheck[] | undefined, after: ProofCh
   for (const c of after ?? []) { if (c.ok) ok2.set(key(c), (ok2.get(key(c)) ?? 0) + 1); else bad2.add(key(c)); }
   return [...ok1.keys()].filter((k) => bad2.has(k) && (ok2.get(k) ?? 0) < ok1.get(k)!);
 }
+/** The checks that failed in one of two runs of one tree and passed in the other, keyed and counted like regressedChecks. Pure. */
+export const flickerChecks = (a: ProofCheck[] | undefined, b: ProofCheck[] | undefined): string[] => [...new Set([...regressedChecks(a, b), ...regressedChecks(b, a)])];
 /** The CHECK WRONG lines of an author reply (THIN_FIX_LINE asks for them), in order. */
 export const checkWrongLines = (reply: string): string[] => reply.split("\n").map((l) => l.trim()).filter((l) => /^CHECK WRONG \d+:/.test(l)).slice(0, 20);
 
@@ -328,13 +331,14 @@ export const sameTreeAsMeasured = (paths: readonly string[], before: string | nu
 export const passedWhole = (r: ProofRerun | null): boolean => !!r && r.exit === 0 && !r.refused && r.failed === 0 && !r.not_run && (r.checks ?? []).every((c) => c.ok);
 export const thinNotRun = (reason: string): ThinProofResult => ({ proof_author: { status: "not run", reason, iteration_ids: [], restored: [], created: [], rounds: 0 }, fix_turn: null, still_open: null });
 /** One run of Loki's own copy of the proof script on this tree, and on the base when it passes in full, with its events and its round on record. */
-async function measureProof(ctx: RunContext, signal: AbortSignal, rounds: ThinProofDeps["proofRounds"]): Promise<{ pr: ProofRerun | null; pb: ProofBase | null }> {
+async function measureProof(ctx: RunContext, signal: AbortSignal, rounds: ThinProofDeps["proofRounds"], over?: ProofRerun /* the first run of this tree: only a run with more failing checks is recorded */): Promise<{ pr: ProofRerun | null; pb: ProofBase | null }> {
   const o = ctx.outputs();
   const entryMark = (pr: ProofRerun): Record<string, unknown> => { // fire marker only: entry checks held, failing, and a declined line in the kept script
     const e = entryChecks(pr.checks ?? []); let none = false; try { none = /^\s*# ENTRY none:/m.test(readFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), "utf8")); } catch { /* no kept script */ }
     return { entry: e.n, entry_failed: e.failed, ...(none ? { entry_none: true } : {}) };
   };
   const round = rounds.length, pr = await rerunProof(ctx.repoDir, ctx.runDir, signal), unseen = (s: { reason?: string }): string => proofWords(s.reason ?? ""); if (!pr) return { pr: null, pb: null };
+  if (over && !(pr.failed > over.failed && !pr.not_run && !pr.refused && cachedRerun(ctx.repoDir, ctx.runDir)?.failed === pr.failed)) return { pr, pb: null }; // a run that was cut is not kept, so it is no result here either
   const pb = pr.exit === 0 && pr.failed === 0 ? await proofOnBase(ctx.repoDir, ctx.runDir, ctx.baseSha, pr, signal) : null;
   if (pb) ctx.emit("proof.base", "implement", { round: round + 1, available: pb.available, ...(pb.why ? { why: pb.why } : {}), seconds: pb.seconds, ...(pb.cached ? { cached: true } : {}), base_checks: pb.base_checks, base_proved: pb.base_proved, passing: pb.head_proved, also_pass_on_base: pb.same_total });
   rounds.push({ exit: pr.exit, failed: pr.failed, seconds: pr.seconds, ...(pb && !pb.cached ? { base_seconds: pb.seconds } : {}) }); { const la0 = labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir); ctx.emit("proof.rerun", "implement", { round: round + 1, exit: pr.exit, proved: pr.proved, failed: pr.failed, seconds: pr.seconds, ...(pr.not_run ? { not_run: pr.not_run, not_run_names: pr.not_run_names } : {}), ...(pr.restored?.length ? { restored: pr.restored } : {}), ...entryMark(pr), source: la0.source, statuses: ruleStatus(la0.asks, pr, proofBaseCapOn() ? pb : null).map((s, i) => ({ line: s.line, status: s.status, checks: pr.lines[String(i + 1)]?.proved ?? 0, ...(s.reason ? { reason: unseen(s) } : {}) })) }); }
@@ -366,9 +370,10 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   writeProofKit(sd.dir, labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks);
   for (const f of [SETUP_FILE, SETUP_FIX_FILE]) if (existsSync(join(d.scratch.dir, f))) copyFileSync(join(d.scratch.dir, f), join(sd.dir, f)); // what the repo card handed the author
   const measure = (): Promise<{ pr: ProofRerun | null; pb: ProofBase | null }> => measureProof(ctx, signal, d.proofRounds);
+  const twice = new Set<string>(), flicker = new Map<string, ProofCheck>(); // the trees run a second time (never a third), and each check that did not say the same thing both times
   const keptProof = async (paths: readonly string[], before: string | null, last: ProofRerun | null): Promise<boolean> => { // true: the earlier result of this same tree stands, and no second run is made
     const after = await worktreeTree(ctx.repoDir);
-    if (!sameTreeAsMeasured(paths, before, after) || !passedWhole(last)) return false;
+    if (!sameTreeAsMeasured(paths, before, after) || !last || !(passedWhole(last) || twice.has(after!))) return false;
     ctx.emit("proof.kept", "implement", { round: d.proofRounds.length, reason: "same tree", tree: after!.slice(0, 12) });
     return true;
   };
@@ -403,17 +408,47 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     pa1b = await runProofAuthor(ctx, { ...base, extra: notRunBrief(pr1), prior: { opts: pa1.opts, session: pa1.session }, suffix: "-rn" });
     if (pa1b.ran) { note(pa1b); rounds++; last1 = pa1b; if (!signal.aborted && keepProofScript(sd.dir, ctx.runDir)) ({ pr: pr1, pb: pb1 } = await measure()); }
   }
+  // T2c: a failed check is measured once more on the same tree, and the worse of the two runs is the tree's result
+  // cachedRerun: the first run finished and is this tree's kept result. A run that was cut has none to put back, and a second run that passes would stand alone.
+  const measured = pr1 && !pr1.refused && !pr1.not_run && !signal.aborted && (pr1.checks ?? []).some((c) => !c.ok) && cachedRerun(ctx.repoDir, ctx.runDir) ? await worktreeTree(ctx.repoDir) : null;
+  let bothRan = false, standing: string | null = null; // standing: the kept record of a tree that was run twice
+  const touched: string[] = [], putBack = (): void => { if (standing !== null) writeFileSync(withheldPath(ctx.runDir, "proof-rerun.json"), standing, { mode: 0o600 }); }; // an undone turn leaves the tree that was run twice: its result stands, seal makes no third run
+  if (pr1 && measured && !twice.has(measured)) {
+    twice.add(measured);
+    const kept = withheldPath(ctx.runDir, "proof-rerun.json"), records = join(ctx.runDir, CHECK_RECORDS_FILE);
+    const read = (f: string): string | null => existsSync(f) ? readFileSync(f, "utf8") : null;
+    const keptWas = read(kept), recordsWas = read(records);
+    const again = (await measureProof(ctx, signal, d.proofRounds, pr1)).pr;
+    const result = again && !again.refused && !again.not_run && !signal.aborted && read(kept) !== keptWas ? again : null; // kept: it finished
+    const worse = !!result && result.failed > pr1.failed;
+    const differ = new Set(result ? flickerChecks(pr1.checks, result.checks) : []);
+    for (const c of [...(pr1.checks ?? []), ...(result?.checks ?? [])]) if (!c.ok && differ.has(`${c.item}: ${c.what}`)) flicker.set(`${c.item}: ${c.what}`, c);
+    // the kept record is the first run again, with the variables its test files were given
+    if (!worse && keptWas !== null) writeFileSync(kept, keptWas, { mode: 0o600 });
+    // a test file one run passed and the other did not is no result: verify runs it itself
+    const stands = !result ? recordsWas : flicker.size ? (read(records) ?? "").split("\n").filter((l) => !l.includes('"by":"proof"')).join("\n") : null;
+    if (stands !== null) writeFileSync(records, stands, { mode: 0o600 });
+    else if (!result) rmSync(records, { force: true });
+    if (result) ctx.emit("proof.kept", "implement", { round: d.proofRounds.length, reason: "worse of two runs", flicker: flicker.size, items: [...new Set([...flicker.values()].map((c) => Number(c.item)))] });
+    touched.push(...(pr1.restored ?? []), ...(again?.restored ?? []));
+    const other = worse ? pr1 : result;
+    if (worse) pr1 = result!;
+    // "failed both times" is said only when it is true of every line the builder hears: a run that stopped early may not have reached one
+    bothRan = !!other && (pr1.checks ?? []).every((c) => c.ok || flicker.has(`${c.item}: ${c.what}`) || (other.checks ?? []).some((x) => !x.ok && x.item === c.item && x.what === c.what));
+    standing = read(kept);
+  }
+  const steady = (checks: ProofCheck[]): ProofCheck[] => checks.filter((c) => !flicker.has(`${c.item}: ${c.what}`));
   // T3: the first review, whether or not the proof passed. Beside the proof: the early read is recorded here, so review.early still follows proof.rerun round 1;
   // when the prover or Loki's run touched the repository, or the tree moved, it is thrown away (its cost kept) and the review runs again in today's order.
   const tree = await worktreeTree(ctx.repoDir); let found: string[];
   if (early) {
     const xr = await early;
-    if (!signal.aborted && earlyReadUsable({ tree0, tree, restored: [...(pa1?.restored ?? []), ...(pa1b?.restored ?? [])], created: [...(pa1?.created ?? []), ...(pa1b?.created ?? [])], runRestored: pr1?.restored ?? [] })) found = d.early!.use(xr, tree0!);
+    if (!signal.aborted && earlyReadUsable({ tree0, tree, restored: [...(pa1?.restored ?? []), ...(pa1b?.restored ?? [])], created: [...(pa1?.created ?? []), ...(pa1b?.created ?? [])], runRestored: [...(pr1?.restored ?? []), ...touched] })) found = d.early!.use(xr, tree0!);
     else { d.early!.discard(xr); discarded = 1; found = tree && !signal.aborted ? await d.review(tree, "-2") : []; }
   } else found = tree && !signal.aborted ? await d.review(tree) : [];
   // T4: what the author hears: the review findings (while they may be handed back) and the text of each line the proof does not show. A line with no check, and a line whose every
   // passing check also passes on base, go to the prover (T7), never to the author.
-  const handFound = d.mayHand() ? found : [], failing = pr1?.not_run ? "" : linesNotShown(pr1?.checks ?? [], labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks), text = d.author ? thinHandBack(handFound, failing) : "";
+  const handFound = d.mayHand() ? found : [], failing = pr1?.not_run ? "" : linesNotShown(steady(pr1?.checks ?? []), labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks, bothRan), text = d.author ? thinHandBack(handFound, failing) : "";
   // T5: the one author turn after the first session; T6: Loki's copy again, and the turn is undone when a check that passed before it fails after it
   let fix: ThinProofResult["fix_turn"] = null, stillOpen: string[] | null = null, pr2: ProofRerun | null = null, pb2: ProofBase | null = null, wrong: string[] = [];
   const revRounds: NonNullable<ThinProofResult["review_rounds"]> = []; // filled as each turn's facts are written; the last one after the closing read, which the stage runs when this has returned
@@ -423,8 +458,8 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     if (await toAuthor(handFound, failing, text)) {
       const paths = turnChangedPaths(pre, snapshotDiff(ctx.repoDir, ctx.baseSha)); wrong = checkWrongLines(d.reply());
       if (pr1 && !signal.aborted && existsSync(withheldFile(ctx.runDir, PROOF_SCRIPT)) && !(await keptProof(paths, tree, pr1))) { ({ pr: pr2, pb: pb2 } = await measure()); stale = !pr2; } // Loki's own copy, never one from a directory a session works in
-      const regressed = pr1 && pr2 ? regressedChecks(pr1.checks, pr2.checks) : [];
-      if (regressed.length) { try { restoreTurnPaths(ctx.repoDir, ctx.baseSha, pre, paths); } catch { /* the closing read then reads what is left */ } fix = { undone: true, regressed, paths }; stillOpen = handFound.map((f) => f.slice(0, 300)); }
+      const regressed = pr1 && pr2 ? regressedChecks(pr1.checks, pr2.checks).filter((k) => !flicker.has(k)) : [];
+      if (regressed.length) { try { restoreTurnPaths(ctx.repoDir, ctx.baseSha, pre, paths); } catch { /* the closing read then reads what is left */ } putBack(); fix = { undone: true, regressed, paths }; stillOpen = handFound.map((f) => f.slice(0, 300)); }
       else fix = { undone: false, paths };
       d.rounds?.turn({ raised: handFound, declined: declinedLines(d.reply()).size, paths, kept: !fix.undone });
     }
@@ -442,8 +477,8 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     const paths = turnChangedPaths(pre, snapshotDiff(ctx.repoDir, ctx.baseSha)); wrong = [...wrong, ...checkWrongLines(d.reply())];
     let prN: ProofRerun | null = null, pbN: ProofBase | null = null;
     if (before && !signal.aborted && existsSync(withheldFile(ctx.runDir, PROOF_SCRIPT)) && !(await keptProof(paths, t, stale ? null : before))) { ({ pr: prN, pb: pbN } = await measure()); stale = !prN; }
-    const regressed = before && prN ? regressedChecks(before.checks, prN.checks) : [];
-    if (regressed.length) { try { restoreTurnPaths(ctx.repoDir, ctx.baseSha, pre, paths); } catch { /* the closing read then reads what is left */ } d.rounds?.turn({ raised: again, declined: declinedLines(d.reply()).size, paths, kept: false, recorded: (f) => revRounds.push({ ...f, regressed }) }); stillOpen = again.map((f) => f.slice(0, 300)); break; }
+    const regressed = before && prN ? regressedChecks(before.checks, prN.checks).filter((k) => !flicker.has(k)) : [];
+    if (regressed.length) { try { restoreTurnPaths(ctx.repoDir, ctx.baseSha, pre, paths); } catch { /* the closing read then reads what is left */ } putBack(); d.rounds?.turn({ raised: again, declined: declinedLines(d.reply()).size, paths, kept: false, recorded: (f) => revRounds.push({ ...f, regressed }) }); stillOpen = again.map((f) => f.slice(0, 300)); break; }
     d.rounds?.turn({ raised: again, declined: declinedLines(d.reply()).size, paths, kept: true, recorded: (f) => revRounds.push(f) }); fix = { undone: false, paths: [...new Set([...fix.paths, ...paths])] };
     if (prN) { pr2 = prN; pb2 = pbN; }
   }
@@ -453,17 +488,26 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     const noCheck = asks.flatMap((l, i) => { const e = last.lines[String(i + 1)]; return optionalAsk(l) || (e && e.proved + e.failed + (e.not_run ?? 0) > 0 /* a step that could not run is a check of its line: the prover was told once already (T2b) */) ? [] : [i + 1]; });
     const facts = baseFacts(asks, last, lastBase), lastFailing = (last.checks ?? []).filter((c) => !c.ok);
     const fault = last.refused ? `Loki did not run your script: ${last.refused}.` : last.exit !== 0 && !lastFailing.length ? `Your script did not pass when Loki ran it (exit ${last.exit === null ? "none, it did not finish in time" : last.exit}) and no check failed. The end of its output:\n${last.tail.slice(-2000)}` : "";
-    if ((fix && (fix.paths.length > 0 || wrong.length > 0 || lastFailing.length > 0)) || noCheck.length || facts.length || fault) { // a turn that changed nothing and left nothing open gives the prover nothing new
+    if ((fix && (fix.paths.length > 0 || wrong.length > 0 || lastFailing.length > 0)) || noCheck.length || facts.length || fault || flicker.size) { // a turn that changed nothing and left nothing open gives the prover nothing new
       const extra = [
         fix && fix.paths.length ? `After your script ran, the author changed: ${fix.paths.slice(0, 30).join(", ")}.` : "",
         wrong.length ? `The author says these checks are wrong against the issue:\n${wrong.join("\n")}` : "",
-        lastFailing.length ? thinFailingText(lastFailing).replace(/\n\nEnd with the same finish line as before\.$/, "") : "",
+        steady(lastFailing).length ? thinFailingText(steady(lastFailing)).replace(/\n\nEnd with the same finish line as before\.$/, "") : "",
+        flicker.size ? `These checks failed in one of two runs Loki made of your script on the same code, so they do not say the same thing each time. Make each one say the same thing every time: check what its line asks and nothing wider. Do not add a retry and do not weaken what it checks.\n\n${thinFailingText([...flicker.values()]).replace(/\n\nEnd with the same finish line as before\.$/, "")}` : "",
         noCheck.length ? `These acceptance items have no check in your script: ${noCheck.join(", ")}. Give each at least one real check of the product.` : "",
         ...facts, fault,
       ].filter(Boolean).join("\n\n");
       try { copyFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), join(sd.dir, PROOF_SCRIPT)); } catch { /* the prover rewrites it */ } // Loki's own copy, for a script that was reused too
       const pa2 = await runProofAuthor(ctx, { ...base, extra, ...(last1 ? { prior: { opts: last1.opts, session: last1.session } } : {}) }); // a reused script has no prover session to resume: a new one, given what Loki found
-      if (pa2.ran) { note(pa2); rounds++; if (!signal.aborted && keepProofScript(sd.dir, ctx.runDir)) await measure(); }
+      if (pa2.ran) {
+        note(pa2);
+        rounds++;
+        if (!signal.aborted && keepProofScript(sd.dir, ctx.runDir)) {
+          // the same script on the same tree, with a check that gave two results: a third run could pass by luck, so the kept result stands
+          if (flicker.size && cachedRerun(ctx.repoDir, ctx.runDir)) ctx.emit("proof.kept", "implement", { round: d.proofRounds.length, reason: "same tree" });
+          else await measure();
+        }
+      }
     }
   }
   return { proof_author: { status: reused || pa1?.script ? "script" : "no script", ...(reused ? { reused_from: reused.from } : {}), ...(reuseFailed ? { reuse_failed: reuseFailed } : {}), iteration_ids: ids, restored: [...new Set(restored)], created: [...new Set(created)], rounds }, fix_turn: fix, still_open: stillOpen, review_rounds: revRounds, ...(discarded ? { review_discarded: discarded } : {}), scratch: cleanupSessionScratch(sd) };
@@ -826,7 +870,7 @@ export const implementStage: Stage = {
         continue;
       }
       proofStep(Math.max(1, pr.failed), Infinity); if (noBudget && proofStill >= noProgressRounds()) break; // the proof keeps failing the same number of checks
-      const r = await resumeForProofScript(ctx, { ...unchained(), iterationId: ids[ids.length - 1]! }, session, `Loki ran your proof script ($LOKI_SCRATCH/loki-proof.sh) by itself, in a new empty directory, and it did not pass: exit ${pr.exit === null ? "none (it did not finish in time)" : pr.exit}, ${pr.proved} PROVED and ${pr.failed} FAILED line(s). This is the real end of its output:\n\n${pr.tail.slice(-4000)}\n\nFind out why it fails when it starts from nothing. A script that passed for you and fails for Loki usually depends on something your earlier commands left behind (a database, a file, a running server, an environment variable). Fix the product if the product is wrong, or the script if the script is wrong, run it yourself with a new empty directory as its argument until it exits 0, leave it in place, and end with the same finish line.`);
+      const r = await resumeForProofScript(ctx, { ...unchained(), iterationId: ids[ids.length - 1]! }, session, `Loki ran your proof script ($LOKI_SCRATCH/loki-proof.sh) by itself, in a new empty directory, and it did not pass: exit ${pr.exit === null ? "none (it did not finish in time)" : pr.exit}, ${pr.proved} PROVED and ${pr.failed} FAILED line(s). ${(pr.checks ?? []).some((c) => !c.ok) ? `${thinFailingText(pr.checks ?? []).replace(/\n\nEnd with the same finish line as before\.$/, "")}\n\n` : ""}This is the real end of its output:\n\n${pr.tail.slice(-4000)}\n\nFind out why it fails when it starts from nothing.${!(pr.checks ?? []).some((c) => !c.ok) && pr.exit !== 0 ? " A script that passed for you and fails for Loki usually depends on something your earlier commands left behind (a database, a file, a running server, an environment variable)." : ""} Fix the product if the product is wrong, or the script if the script is wrong, run it yourself with a new empty directory as its argument until it exits 0, leave it in place, and end with the same finish line.`);
       if (r.iterationId !== ids[ids.length - 1]) ids.push(r.iterationId); else break; // no room left to resume
       proofFails++;
       if (r.session.summary) session = { ...session, summary: `${session.summary ?? ""}\n\n[after Loki's own run of the proof failed, round ${round + 1}]\n${r.session.summary}` };

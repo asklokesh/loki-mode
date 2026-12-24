@@ -220,7 +220,7 @@ export function keptLines(ev: readonly EventEnvelope[]): string[] {
   const at = currentAttempt(ev);
   const built = at.findLast((e) => e.type === "stage.completed" && e.stage === "implement")?.data;
   const from = (built?.["proof_author"] as { reused_from?: unknown } | undefined)?.reused_from;
-  const turns = at.filter((e) => e.type === "proof.kept").length;
+  const turns = at.filter((e) => e.type === "proof.kept" && e.data["reason"] !== "worse of two runs").length;
   const lines: string[] = [];
   if (typeof from === "string" && from !== "") lines.push(`Kept from run ${plainLine(from, 80)}: its proof ran again here and was not written again.`);
   if (built?.["checks_only"] === true) lines.push("No builder session ran: only the checks that were open were run.");

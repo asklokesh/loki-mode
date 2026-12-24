@@ -1,8 +1,8 @@
 // Start here (Settings, #settings/start): four steps from nothing to a change you can merge, each ticked only when the server knows it is done (GET /v1/doctor for this
-// machine, GET /v1/runners for a runner reporting here, GET /v1/stats for a run and a finished run), a fifth that turns on the parts that fit (SetUpFor, GET /v1/switches), then the check on pull requests (it needs no model and no run of
+// computer, the first repository the Hub knows, GET /v1/stats for a run and a finished run), a fifth that turns on the parts that fit (SetUpFor, GET /v1/switches), then the check on pull requests (it needs no model and no run of
 // Loki; VerifySetup.tsx has the steps). When all five are done the page says so and links to the docs.
 import { useEffect, useState, type ReactNode } from "react";
-import { getRunners, getStats } from "../api";
+import { getStats } from "../api";
 import { href } from "../lib/router";
 import { hubGet, stepStates, type DoctorCheck, type StepFacts } from "../lib/pages";
 import { getSwitches, setUp, undoSetUp, type Profile, type SwitchesAnswer } from "../lib/switches";
@@ -101,8 +101,8 @@ export interface StartData { facts: StepFacts; doctorErr: string | null; failing
 
 /** The page, pure in its props. firstRepo: the first repository the Hub knows; a name that is not owner/name is not on GitHub as far as Loki knows. */
 export function GetStartedView({ d, onNew, firstRepo = null, startBox = null, partsOn = null, setUpBox = null }: { d: StartData; onNew: () => void; onSearch?: () => void; firstRepo?: string | null; startBox?: ReactNode; partsOn?: boolean | null; setUpBox?: ReactNode }) {
-  const st = stepStates(d.facts), doc = d.facts.doctor, first = ownerName(firstRepo ?? ""), [other, setOther] = useState(false);
-  const flags = [st.handedIn, st.machine, st.connected, st.decided, partsOn], n = flags.filter(Boolean).length;
+  const st = stepStates(d.facts, firstRepo), doc = d.facts.doctor, first = ownerName(firstRepo ?? ""), [other, setOther] = useState(false);
+  const flags = [st.machine, st.repo, st.handedIn, st.decided, partsOn], n = flags.filter(Boolean).length;
   const step = (on: boolean | null, title: string, say: ReactNode, extra?: ReactNode): ReactNode => (
     <li className="lk-sect"><p className="lk-line"><Icon id={on ? "check" : "dash"} tone={on ? "ok" : "f3"} /><b className="lk-name">{title}</b>{on ? <span className="lk-f3">Done</span> : null}</p><div className="lk-f2">{say}</div>{extra}</li>
   );
@@ -111,13 +111,14 @@ export function GetStartedView({ d, onNew, firstRepo = null, startBox = null, pa
       <PageHead title="Start here" facts={<span>{n === 5 ? "Set-up is done" : `Set up: ${n} of 5 done`}</span>} />
       {n === 5 ? <Empty icon="done" title="Set-up is done" action={<Button href="https://github.com/asklokesh/loki-mode/tree/main/docs" target="_blank" rel="noreferrer">Open the docs</Button>}>All five steps are ticked. The check on pull requests is below.</Empty> : null}
       <ol>
-        {step(st.handedIn, "Say what to build or fix", "Write an idea, paste an issue link, or name a repository. Loki says what it read, then you press Start.", startBox ?? <div className="lk-acts"><Button kind="main" onClick={onNew}>Start</Button></div>)}
-        {step(st.machine, "Check this machine", doc ? `${doc.pass} check${doc.pass === 1 ? "" : "s"} pass${doc.pass === 1 ? "es" : ""}, ${doc.warn} warn, ${doc.fail} fail on the machine that serves this page. Loki looks for a model login, git and the GitHub CLI.` : d.doctorErr ? `The check could not run here: ${d.doctorErr}` : "Checking the machine that serves this page...",
+        {step(st.machine, "Check this computer", doc ? `${doc.pass} check${doc.pass === 1 ? "" : "s"} pass${doc.pass === 1 ? "es" : ""}, ${doc.warn} warn, ${doc.fail} fail on the machine that serves this page. Loki looks for a model login, git and the GitHub CLI.` : d.doctorErr ? `The check could not run here: ${d.doctorErr}` : "Checking the machine that serves this page...",
           d.failing.length ? <><Note tone="warn" icon="alert">{d.failing.map((c) => `${c.name}: ${c.detail}`).join(" ")} To fix what it can, run this in a terminal on that machine.</Note><pre className="lk-code">loki doctor --fix</pre><div><CopyButton small text="loki doctor --fix" what="the command" /></div></> : undefined)}
-        {step(st.connected, "Point it at the Hub", "So the people you work with can see what ran and what it cost. Each machine that runs Loki needs two settings.", <div className="lk-acts"><Button href={href.settings("runners?open=add")}>How to add a runner</Button></div>)}
-        {step(st.decided, "Read the result and decide", "Every run ends with a label, the things you need to check, and a signed receipt.", <div className="lk-acts"><Button href={href.view("needs")}>Needs you</Button></div>)}
+        {step(st.repo, "Add a repository", "Loki works in a folder on this computer. Add one from GitHub, or start the Hub in the folder of your project.", <div className="lk-acts"><Button href={href.hub("repos")}>Repositories</Button></div>)}
+        {step(st.handedIn, "Say what to build or fix", "Write an idea, paste an issue link, or name a repository. Loki says what it read, then you press Start.", startBox ?? <div className="lk-acts"><Button kind="main" onClick={onNew}>Start</Button></div>)}
+        {step(st.decided, "Read the result and merge", "Every run ends with a label, what you should check, and a signed receipt. A change that is ready has Merge it when the rules pass on its card.", <div className="lk-acts"><Button href={href.view("needs")}>Needs you</Button></div>)}
         {step(partsOn, "Turn on what fits", "Choose who uses this Hub. Each part says what it does and what it spends, and you can put it back.", setUpBox)}
       </ol>
+      <p className="lk-line"><span className="lk-f2">More than one computer? A runner lets another machine do work for this Hub.</span><a className="lk-tap" href={href.settings("runners?open=add")}>How to add a runner</a></p>
       <section className="lk-sect" aria-labelledby="gs-h">
         <h2 id="gs-h">A check on your pull requests</h2>
         <p className="lk-f2">One file of about ten lines. It uses no AI model, so there is no model bill. It runs on GitHub Actions and uses your Actions minutes, which GitHub may charge for on private repositories.</p>
@@ -129,7 +130,7 @@ export function GetStartedView({ d, onNew, firstRepo = null, startBox = null, pa
 }
 
 export function GetStarted({ onNew, onSearch, tick = 0, firstRepo = null, startBox = null }: { onNew: () => void; onSearch?: () => void; tick?: number; firstRepo?: string | null; startBox?: ReactNode }) {
-  const [d, setD] = useState<StartData>({ facts: { doctor: null, reporters: null, runs: null, finished: null }, doctorErr: null, failing: [] });
+  const [d, setD] = useState<StartData>({ facts: { doctor: null, runs: null, finished: null }, doctorErr: null, failing: [] });
   const [partsOn, setPartsOn] = useState<boolean | null>(null);
   useEffect(() => {
     let alive = true;
@@ -149,7 +150,6 @@ export function GetStarted({ onNew, onSearch, tick = 0, firstRepo = null, startB
   useEffect(() => {
     let alive = true;
     getStats(null).then((s) => { if (alive) setD((o) => ({ ...o, facts: { ...o.facts, runs: s.runs_total, finished: s.runs_finished } })); }).catch(() => { /* no tick without an answer */ });
-    getRunners().then((r) => { if (alive) setD((o) => ({ ...o, facts: { ...o.facts, reporters: r.runners.length } })); }).catch(() => { /* falls back to the run count */ });
     return () => { alive = false; };
   }, [tick]);
   return <GetStartedView d={d} onNew={onNew} onSearch={onSearch} firstRepo={firstRepo} startBox={startBox} partsOn={partsOn} setUpBox={<SetUpFor onRead={(a) => setPartsOn(a.switches.some((s) => s.on))} />} />;

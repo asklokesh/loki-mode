@@ -9,6 +9,7 @@
 //              held to a team or a repository sees that and nothing else, in every list, in one run, in the queue and in what is known.
 //   figures    #1029: the company's figures are the scorecard's and the work list's own counts over more rows, each figure's address lists exactly what it
 //              counts, and nobody sends a card for, or reads the figures of, an organisation that is not theirs.
+//   phone      the owner signed in on a phone answers, starts again and starts work on a Hub on one computer; nobody else does, and a stop holds.
 //   two people #1030: two different answers to one ask stop there, both see both, and the run gets the one that is chosen; two people direct one run, on this
 //              machine and on a runner, each under their own name.
 // Usage: bun control-scale.ts <repo root> <scratch dir>   Prints PASS or FAIL lines.
@@ -479,6 +480,59 @@ const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(
   await stopNow(a.db.$client, { kind: "all", target: "*", org: null, reason: null, by: "suite", driver: null });
   const held = await call(a, "POST", "/v1/runs/src-red-api/e10-held/answer", "owner-token", { answer: "Use tabs", ...chat }), gone = await continueHere(a.db.$client, "src-elsewhere", "e10-none", null);
   say("A6 a stopped Hub keeps the answer and does not go on, and a run of another machine is left alone", held.body.resumed === false && /stopped/.test(held.body.resume_error ?? "") && went.length === 1 && gone === null, [held, gone]);
+  delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES;
+  a.close();
+}
+// ---- the owner's phone, on a Hub on one computer ----
+// Plants, not yet planted: app.ts answer route without `far` -> H1; without the service test -> H1b; control.ts actsFromAway without the owner test -> H3; ACT_HERE without stoppedFor -> H6; queue.ts mountStartsHere without refused() -> H5.
+{
+  const { localRepos } = await import(`${cp}/db/schema.ts`);
+  const { phoneLink } = await import(`${cp}/server/auth.ts`);
+  const { stopNow } = await import(`${cp}/server/stopper.ts`);
+  const answers = join(scratch, "phone-answers"), checkout = join(scratch, "phone-checkout");
+  const went: { argv: string[]; exit: (code: number) => void }[] = [];
+  const { a, tokens } = hub({ answerDir: answers, loopbackOnly: true, startBin: "loki", spawnImpl: async (argv: string[], _cwd: string, exit: (code: number) => void) => { went.push({ argv, exit }); return { pid: 4_000_000 + went.length }; } });
+  const away = (queue: boolean): App => createApp({ dbPath: ":memory:", token: "owner-token", tenancy: true, owner: "me", answerDir: answers, loopbackOnly: false, queue, far: { names: ["hub.example.com"], public_url: null, secure: true, shared: { db: a.db, sqlite: a.db.$client } } });
+  const from = async (app: App, method: string, path: string, token: string | null, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> => {
+    const all = { host: "hub.example.com:47822", ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers };
+    const r: Response = await app.app.fetch(new Request(`https://hub.example.com:47822${path}`, { method, headers: all, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), { requestIP: () => ({ address: "10.1.2.3" }) });
+    const text = await r.text();
+    try { return { status: r.status, body: JSON.parse(text) }; } catch { return { status: r.status, body: text }; }
+  };
+  mkdirSync(checkout, { recursive: true });
+  git(checkout, "init", "-q");
+  git(checkout, "remote", "add", "origin", "https://github.com/red/api.git");
+  process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1";
+  a.db.insert(localRepos).values({ sourceId: "src-red-api", realpath: checkout, name: "api", discoveredAt: "2026-12-01T00:00:00Z" }).run();
+  const far = away(false), page = await from(far, "GET", new URL(phoneLink("https://hub.example.com:47822", "owner-token")).pathname, null);
+  const phone = /lkb_[0-9a-f]{12}\.[A-Za-z0-9_-]{43}/.exec(String(page.body))?.[0] ?? "";
+  const service = tn.createToken(a.db, { orgId: "red", name: "svc", role: "admin" }).token;
+  const at = "/v1/runs/src-red-api";
+  await blocked(a, "e10-p1", "red/api");
+  const told = await from(far, "POST", `${at}/e10-p1/answer`, phone, { answer: "Use tabs" });
+  const more = await from(far, "POST", `${at}/e10-p1/answer`, phone, { answer: "Use tabs" });
+  say("H1 an answer from the owner's phone lets the run go on, once", phone !== "" && told.body.resumed === true && went.length === 1 && went[0]!.argv.join(" ") === "loki answer e10-p1", [page.status, told, more, went]);
+  went[0]?.exit(0);
+  await blocked(a, "e10-p3", "red/api");
+  const kept = await from(far, "POST", `${at}/e10-p3/answer`, service, { answer: "Use tabs" });
+  say("H1b an answer from a service is kept and lets nothing go on", kept.body.resumed === undefined && went.length === 1, [kept, went]);
+  await shipRun(a, "e10-p2", "red/api", { verdict: "FAILED", issue: 7 });
+  const again = await from(far, "POST", `${at}/e10-p2/retry`, phone, {}), twice = await from(far, "POST", `${at}/e10-p2/retry`, phone, {});
+  say("H2 Start it again from the phone starts one run, and a second press while it starts is refused", again.status === 200 && twice.status === 409 && went.length === 2, [again, twice, went]);
+  went[1]?.exit(0);
+  const others = [await from(far, "POST", `${at}/e10-p2/retry`, service, {}), await from(far, "POST", `${at}/e10-p2/retry`, tokens.ann!, {}), await from(far, "POST", `${at}/e10-p2/stop`, service, {}), await from(far, "POST", `${at}/e10-p2/retry`, phone, {}, { origin: "https://elsewhere.example" })];
+  say("H3 a service, another person's token and a page of another site press nothing", others.every((r) => r.status === 403) && went.length === 2, others);
+  const items = (): number => (a.db.$client.query("select count(*) n from queue_items").get() as { n: number }).n;
+  const begun = await from(far, "POST", "/v1/start", phone, { target: "tidy the readme", repo: "red/api" });
+  say("H4 a start from the phone runs on the computer of the Hub, as one piece of work", begun.status === 200 && begun.body.here === true && begun.body.queued === false && went.length === 3 && items() === 1, [begun, items()]);
+  went[2]?.exit(0);
+  const no = [await from(far, "POST", "/v1/start", service, { target: "tidy the docs", repo: "red/api" }), await from(far, "POST", "/v1/start", phone, { target: "tidy the docs", repo: "red/api", program: true })];
+  say("H5 a service starts nothing here, and a long goal says where it starts", no[0]!.status === 403 && no[1]!.body.error === "A long goal or a new app starts at the computer that runs this Hub." && went.length === 3 && items() === 1, no);
+  const queued = await from(away(true), "POST", `${at}/e10-p1/resume`, phone, {});
+  say("H7 with the work queue on this road is not there", queued.status === 404 && went.length === 3, queued);
+  await stopNow(a.db.$client, { kind: "all", target: "*", org: null, reason: null, by: "suite", driver: null });
+  const held = [await from(far, "POST", `${at}/e10-p2/retry`, phone, {}), await from(far, "POST", "/v1/start", phone, { target: "tidy the docs", repo: "red/api" })];
+  say("H6 while everything is stopped the phone starts nothing", held[0]!.body.code === "stopped" && held[1]!.status === 409 && went.length === 3 && items() === 1, held);
   delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES;
   a.close();
 }
