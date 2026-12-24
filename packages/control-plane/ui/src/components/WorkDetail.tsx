@@ -834,7 +834,7 @@ function ReceiptSection({ r, d }: { r: RunRow; d: RunDetail | null }) {
         {p ? <FactList items={[["Passed", `${p.proved} passed, ${p.failed} failed`], ["Time", `${durText(p.seconds)}, round ${p.round}`], ["Fix rounds", typeof fix === "number" ? (fix === 0 ? "none needed" : `${fix} to make the checks pass`) : "not recorded"]]} />
           : <p className="lk-f2">No proof result was recorded for this run.</p>}
       </Section>
-      {rc ? <Section title="Receipt card"><ReceiptCard source={r.source_id} run={r.run_id} merged={r.pr_state?.state === "merged"} /></Section> : null}
+      {rc ? <Section title="Receipt card"><ReceiptCard source={r.source_id} run={r.run_id} merged={r.pr_state?.state === "merged"} signerSay={rc.signer_say} /></Section> : null}
       <Section title="For agents and auditors">
         {rc ? (
           <>
@@ -859,7 +859,7 @@ const Priced = ({ why, children }: { why: string | null | undefined; children: R
 /** Every id of the run with a Copy button, the raw reasons, and what built it. */
 function RecordIds({ r, d, work, lines, app, why }: { r: RunRow; d: RunDetail | null; work: WorkItem | null; lines: ResultLines | null; app: { name: string; folder: string } | null; why: { k: string; t: string }[] }) {
   const ro = ranOn(r), sha = d?.receipt?.sha256 ?? null, models = modelsLine(null);
-  const id = (t: string | null | undefined, what: string): ReactNode => (t ? <span className="lk-line"><span className="lk-mono lk-long lk-cut">{t}</span><Button kind="plain" small icon="copy" onClick={() => void copyText(t)} aria-label={`Copy the ${what}`}>Copy</Button></span> : null);
+  const id = (t: string | null | undefined, what: string): ReactNode => (t ? <span className="lk-line"><span className="lk-mono lk-long">{t}</span><Button kind="plain" small icon="copy" onClick={() => void copyText(t)} aria-label={`Copy the ${what}`}>Copy</Button></span> : null);
   void models;
   return (
     <>

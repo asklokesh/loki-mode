@@ -53,6 +53,34 @@ await leg("a clean store says Everything agrees", async () => {
   ok(r.compared >= 2, `compared ${r.compared}`);
 });
 
+await leg("a run sealed with a trusted runner's key agrees on a Hub that lists other keys", async () => { // plant: projectRun in drift/check.ts without hubKeys
+  const { createHash, createPublicKey, generateKeyPairSync, sign } = await import("node:crypto");
+  const { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+  const key = generateKeyPairSync("ed25519").privateKey, pub = createPublicKey(key), kid = kidOf(pub);
+  const jwk = pub.export({ format: "jwk" }), pem = join(T, "listed.pem"), was = process.env["LOKI_CP_RECEIPT_PUBKEYS"];
+  writeFileSync(pem, generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }));
+  process.env["LOKI_CP_RECEIPT_PUBKEYS"] = pem;
+  try {
+    const t = mk();
+    t.db.$client.query("insert into runners (org_id, id, name, kind, key_kid, key_jwk, key_state, first_seen, last_heard_at) values ('', 'k1', 'box', 'runner', ?, ?, 'trusted', ?, ?)").run(kid, JSON.stringify(jwk), "2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z");
+    const lines = eight("k1").slice(0, 6);
+    const sealed = () => {
+      const sum = createHash("sha256").update(lines.map((e) => `${JSON.stringify(e)}\n`).join("")).digest("hex");
+      lines.push(ev("k1", lines.length, "log.sealed", { kid, events_sha256: sum, tampered: false, sig: sign(null, Buffer.from(`${sum}:false`), key).toString("base64url") }));
+    };
+    lines.push(ev("k1", 6, "receipt.sealed", { verdict: "FAILED", signed: true, kid, receipt_sha256: "a".repeat(64), path: null, not_proven: [] }, "seal"));
+    sealed();
+    lines.push(ev("k1", 8, "run.completed", { verdict: "FAILED", not_proven: [], cost_usd: 3, pr_url: "https://github.com/acme/api/pull/1" }));
+    sealed();
+    await send(t, "aaaaaaaaaaaaaaaa", "k1", lines);
+    eq(t.db.$client.query("select tampered, sig_checked, cost_usd from runs where run_id = 'k1'").get(), { tampered: 0, sig_checked: 1, cost_usd: 3 }, "row");
+    eq(checkHub(t.db).say, "Everything agrees", "report");
+  } finally {
+    if (was === undefined) delete process.env["LOKI_CP_RECEIPT_PUBKEYS"];
+    else process.env["LOKI_CP_RECEIPT_PUBKEYS"] = was;
+  }
+});
+
 await leg("a runs row with a changed cost is named with both values and mended from its events", async () => {
   const t = mk();
   await send(t, "aaaaaaaaaaaaaaaa", "r1", eight("r1"));

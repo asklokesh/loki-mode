@@ -1,7 +1,7 @@
 // loki-ts/src/project_model/install.ts -- FC-22b: the install pre-step library, wired at intake by intakeDeps (FC-DEPS-NOT-INSTALLED).
 // Evidence-triggered: a package is installed only when a selected check in it came back as a harness-owned load error (FC-02),
 // or when absentDepRoots shows its dependencies were never installed (a fresh clone), before the baseline and the Wall base run.
-// Once per package per run (memo), recorded as check `install:<root>`. NO-DEFAULT-BUDGET: with LOKI_E10_DEFAULT_BUDGETS=1 an install gets min(300s, cap left);
+// Once per package per run (memo), recorded as check `install:<root>`. NO-DEFAULT-BUDGET: with LOKI_E10_DEFAULT_BUDGETS=1 each install gets by itself min(300s, the time given);
 // otherwise it has no time limit and stops only after cmdSilenceS() with no output byte (a slow install that keeps printing is never killed). A failed install is
 // not_run owned by the harness, never fail. No install command: nothing runs, NOT PROVEN names the package (never guess).
 // Opt-out: LOKI_E10_INSTALL=0 or loki.yaml `verify.install_deps: false`.
@@ -18,7 +18,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
 import { baselineCmdS, baselineSuites, rootManifestInstall, suiteBaselineBudgetS } from "../runner/repo_profile.ts";
-import { LOCK_RULES, has, inWorkspace, isYarnBerry, type LockRule } from "../util/lock_ecosystems.ts";
+import { LOCK_RULES, has, inWorkspace, isYarnBerry, text as fileText, type LockRule } from "../util/lock_ecosystems.ts";
 import { armTimer, cmdSilenceS, defaultBudgetsOn, type RunContext, type RunnerName } from "../engine10/types.ts";
 import { hangGuard, hangReason, watchEnv, type HungInfo } from "../runner/worker_proc.ts";
 import { projectApi, type ProjectApi } from "./api.ts";
@@ -50,7 +50,8 @@ export interface PrepareInput {
   model: ProjectApi | null | undefined;
   failed: FailedCheck[];
   signal: AbortSignal;
-  timeoutMs: number; // the cap left; the install gets min(installCapMs(), this): Infinity means no limit
+  timeoutMs: number; // the time each install gets by itself: min(installCapMs(), this); Infinity means no limit
+  onStart?: (c: { name: string; cmd: string; cwd: string }) => void; // called once per package, just before its install starts
   env?: Record<string, string | undefined> | undefined;
   opts: { runId: string };
   again?: boolean; // an install that has to run now, whatever this run installed before: the dependency files are other ones, or the last try failed
@@ -329,7 +330,38 @@ const excerpt = (tail: string): string => {
   return l.replace(/\s+/g, " ").slice(0, 160);
 };
 
-/** Install dependencies for each package whose selected check hit a harness-owned load error; see the file header. */
+const PLAIN_TOOL = /^(?:npm|pnpm|bun|uv|pip[\d.]*)$/;
+/** A manifest that names a path outside its own folder (a dependency linked from `../lib`, a script that runs `cd ..`): the install can write there. */
+const reachesOut = (cwd: string, words: readonly string[]): boolean =>
+  ["package.json", "pyproject.toml", "setup.py", ...words.filter((w) => /\.(?:txt|in)$/.test(w)).map((w) => w.replace(/^(?:-r|--requirement=)/, ""))].some((f) => /\.\.[/\\"'\s&;]/.test(fileText(cwd, f) ?? ""));
+/** The folders above `cwd`, inside the repository, that declare a workspace holding it: a member's install writes there, with a lockfile or without. */
+function workspaceDirs(top: string, cwd: string): string[] {
+  const out: string[] = [];
+  for (let d = cwd; d !== top && d !== dirname(d);) {
+    d = dirname(d);
+    if (LOCK_RULES.some((rule) => rule.ws !== undefined && inWorkspace(rule.ws(d), relative(d, cwd).split("\\").join("/")))) out.push(d);
+  }
+  return out;
+}
+/** The folders an install writes: its own and each workspace root above it. null when unsure (not one plain command of a tool that guards its own download
+ *  folder, a global or absolute target, a shared uv environment, a manifest that reaches outside its folder); such an install runs alone. */
+function placesOf(repoDir: string, cwd: string, modelCmd: string, env: Record<string, string>): string[] | null {
+  if (/[&;|\n`<>]|\$\(|\.\.|(?:^|\s)cd\s|(?:^|[\s=])[/~]|\s(?:-g|--global|--user)(?:\s|=|$)/.test(modelCmd) || env["UV_PROJECT_ENVIRONMENT"]) return null;
+  const w = modelCmd.trim().split(/\s+/), words = w.slice(Math.max(0, w.findIndex((x) => !/^[A-Za-z_]\w*=/.test(x))));
+  const tool = words[0] ?? "";
+  if (!PLAIN_TOOL.test(tool) && !(tool === "python" && words[1] === "-m" && words[2] === "pip")) return null;
+  if (tool === "uv" && words[1] === "pip") return null; // it installs into whatever environment is active
+  if (reachesOut(cwd, words)) return null;
+  try {
+    const top = realpathSync(repoDir), ws = uvWorkspaceRoot(top, cwd);
+    return [cwd, ...workspaceDirs(top, cwd), ...(ws ? [ws] : [])];
+  } catch { return null; }
+}
+/** Two installs clash when a folder of one is, holds or lies inside a folder of the other. */
+const clash = (a: readonly string[], b: readonly string[]): boolean => a.some((x) => b.some((y) => x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)));
+
+/** Install dependencies for each package whose selected check hit a harness-owned load error; see the file header.
+ *  Packages that write separate folders install side by side (a wave); the others one after the other. Lines keep the order of the roots. */
 export async function prepareDeps(input: PrepareInput): Promise<PrepareResult> {
   const res: PrepareResult = { checks: [], notProven: [], restored: [], unrestored: [], untracked: [], skipped: null, lokiVenv: [], lokiVenvMade: [] };
   const env = mergedEnv(input.env);
@@ -337,18 +369,40 @@ export async function prepareDeps(input: PrepareInput): Promise<PrepareResult> {
   if (roots.length === 0) return res;
   if (optedOut(input.repoDir, env)) { res.skipped = "opt-out"; res.notProven.push(`dependencies not installed for ${roots.join(", ")} (install disabled by LOKI_E10_INSTALL=0 or verify.install_deps: false)`); return res; }
   const runId = input.opts.runId;
-  let left = input.timeoutMs;
-  for (const root of roots) {
+  const slots = roots.map((): Pick<PrepareResult, "checks" | "notProven"> => ({ checks: [], notProven: [] }));
+  interface Job { places: string[] | null; slot: (typeof slots)[number]; name: string; start: { name: string; cmd: string; cwd: string }; abort: () => void; run: () => Promise<() => void> }
+  const wave: Job[] = [];
+  /** Starts every waiting install at once: one snapshot before, one tree guard after all of them ended, so no restore races a running install. */
+  const flush = async (): Promise<void> => {
+    const jobs = wave.splice(0);
+    if (jobs.length === 0) return;
+    if (input.signal.aborted) { for (const j of jobs) j.abort(); return; }
+    const before = snapshot(input.repoDir, env);
+    const ran = await Promise.allSettled(jobs.map((j) => {
+      try { input.onStart?.(j.start); } catch { /* a listener never stops an install */ }
+      return j.run();
+    }));
+    const guarded = guardTree(input.repoDir, env, before, res);
+    ran.forEach((o, k) => {
+      const j = jobs[k]!;
+      if (!guarded) j.slot.notProven.push(`${j.name} tree guard not run (git status failed)`);
+      if (o.status === "fulfilled") o.value();
+    });
+    const failed = ran.find((o) => o.status === "rejected");
+    if (failed) throw failed.reason;
+  };
+  for (const [index, root] of roots.entries()) {
+    const slot = slots[index]!;
     const key = `${runId}\0${root}`;
     if (!input.again && memo.has(key)) continue;
     memo.add(key);
     const mc = input.model?.installFor(root) ?? null;
-    if (!mc) { res.notProven.push(`NOT PROVEN: package ${root} has no known install command, its dependencies were not installed`); continue; }
+    if (!mc) { slot.notProven.push(`NOT PROVEN: package ${root} has no known install command, its dependencies were not installed`); continue; }
     const name = `install:${root}`;
     let li: LockedInstall = { cmd: mc.cmd, locked: false, rewritten: false };
     const mk = (result: InstallCheck["result"], duration_s: number, reason?: string): InstallCheck => ({ name, cmd: li.cmd, cwd: mc.cwd, result, locked: li.locked, ...(li.note ? { lock_note: li.note } : {}), ...(li.rewritten ? { model_cmd: mc.cmd } : {}), duration_s, ...(reason ? { reason } : {}), ...(result === "not_run" ? { owner: "harness" as const } : {}) });
-    const notRun = (reason: string): void => { res.checks.push(mk("not_run", 0, reason)); res.notProven.push(`${name} not run: ${reason}`); };
-    const budget = Math.min(installCapMs(env), left);
+    const notRun = (reason: string): void => { slot.checks.push(mk("not_run", 0, reason)); slot.notProven.push(`${name} not run: ${reason}`); };
+    const budget = Math.min(installCapMs(env), input.timeoutMs);
     if (budget <= 0 || input.signal.aborted) { notRun(input.signal.aborted ? "aborted" : "no budget left for install"); continue; }
     let cwd: string;
     try { // resolved at run time: a link swapped in since discovery must not move the install out of the repo
@@ -356,8 +410,12 @@ export async function prepareDeps(input: PrepareInput): Promise<PrepareResult> {
       const rel = relative(realpathSync(input.repoDir), cwd);
       if (isAbsolute(mc.cwd) || rel.startsWith("..") || isAbsolute(rel)) { notRun(`install cwd ${mc.cwd} resolves outside the repo`); continue; }
     } catch { notRun(`install cwd ${mc.cwd} does not exist`); continue; }
+    let places = placesOf(input.repoDir, cwd, mc.cmd, env);
+    // what follows reads the tree, so an install that writes the same place ends first
+    if (places === null || wave.some((j) => j.places === null || clash(j.places, places!))) await flush();
+    if (input.signal.aborted) { notRun("aborted"); continue; } // stopped while the installs before this one ran: nothing is made for this one, no .venv either
     li = lockedInstall(input.repoDir, cwd, mc.cmd);
-    const skip = (why: string): void => { res.checks.push(mk("not_run", 0, why)); res.notProven.push(`${why} (${name}; harness-owned)`); };
+    const skip = (why: string): void => { slot.checks.push(mk("not_run", 0, why)); slot.notProven.push(`${why} (${name}; harness-owned)`); };
     let decl: boolean | string = true;
     if (declaredInstallsOn(env) && !li.locked && PIP_INSTALL.test(mc.cmd)) { // G2 INTAKE-VENV (lead ruling 2026-11-20): an unlocked Python install lands in a .venv Loki makes in the checkout, or does not run
       const have = pythonEnvAt(input.repoDir, cwd, env);
@@ -371,26 +429,31 @@ export async function prepareDeps(input: PrepareInput): Promise<PrepareResult> {
       decl = installDeclared(input.repoDir, mc, li);
       if (!decl) { skip(undeclaredNote(cwd, mc.cmd)); continue; } // G2: never an install Loki invents
     }
-    const before = snapshot(input.repoDir, env);
-    const t0 = Date.now();
+    if (typeof decl !== "string" && /\bpip[\d.]*\s/.test(mc.cmd)) { places = null; await flush(); } // pip outside a venv of its own writes a shared environment
     if (typeof decl === "string") li = { ...li, cmd: pipInVenv(mc.cmd, decl)! }; // an unlocked pip install: through the checkout venv's own python -m pip, never a PATH lookup
     const runEnv = typeof decl === "string" ? { ...env, VIRTUAL_ENV: decl, PATH: `${join(decl, "bin")}:${env["PATH"] ?? ""}` } : env;
-    let r = await runDetached(li.cmd, cwd, runEnv, input.signal, budget);
-    const uvNeed = r.code !== 0 && !r.cut && uvRequiredOn() ? UV_REQUIRED.exec(r.tail) : null, uvCmd = uvNeed ? uvRequiredCmd(li.cmd, uvNeed[1]!) : null; // UVR: the repo's own required uv version, not the host's
-    if (uvCmd) { // a workspace member's sync runs at the workspace root, as the repo's CI does: a member-only sync of the shared .venv would drop the root's own test dependencies
-      const ws = uvWorkspaceRoot(realpathSync(input.repoDir), cwd), at = ws ?? cwd;
-      r = await runDetached(uvCmd, at, env, input.signal, Math.max(1, budget - (Date.now() - t0)));
-      li = { ...li, cmd: uvCmd, note: `${li.note ? `${li.note}; ` : ""}the repo requires uv ${uvNeed![1]} and the host has an older uv: ran it with uvx${ws && ws !== cwd ? ` at the uv workspace root (${relative(realpathSync(input.repoDir), ws) || "."})` : ""}` };
-    }
-    const dt = (Date.now() - t0) / 1000;
-    left -= Date.now() - t0;
-    if (!guardTree(input.repoDir, env, before, res)) res.notProven.push(`${name} tree guard not run (git status failed)`);
-    if (r.code === 0 && !r.cut) { res.checks.push(mk("pass", dt)); continue; }
-    const why = r.cut === "timeout" ? `install timed out after ${(budget / 1000).toFixed(1)}s` : r.cut === "silent" ? (r.hung ? `install ${hangReason(r.hung)}` : `install stopped after ${cmdSilenceS()}s with no output`) : r.cut === "abort" ? "aborted" : r.err ? `install could not start: ${r.err}` : `install exited ${r.code}`;
-    const ex = r.cut === "abort" ? "" : excerpt(r.tail), reason = ex ? `${why}: ${ex}` : why;
-    res.checks.push(mk("not_run", dt, reason));
-    res.notProven.push(`${reason} (${name}; harness-owned)`);
+    const run = async (): Promise<() => void> => {
+      const t0 = Date.now();
+      let r = await runDetached(li.cmd, cwd, runEnv, input.signal, budget);
+      const uvNeed = r.code !== 0 && !r.cut && uvRequiredOn() ? UV_REQUIRED.exec(r.tail) : null, uvCmd = uvNeed ? uvRequiredCmd(li.cmd, uvNeed[1]!) : null; // UVR: the repo's own required uv version, not the host's
+      if (uvCmd) { // a workspace member's sync runs at the workspace root, as the repo's CI does: a member-only sync of the shared .venv would drop the root's own test dependencies
+        const ws = uvWorkspaceRoot(realpathSync(input.repoDir), cwd), at = ws ?? cwd;
+        r = await runDetached(uvCmd, at, env, input.signal, Math.max(1, budget - (Date.now() - t0)));
+        li = { ...li, cmd: uvCmd, note: `${li.note ? `${li.note}; ` : ""}the repo requires uv ${uvNeed![1]} and the host has an older uv: ran it with uvx${ws && ws !== cwd ? ` at the uv workspace root (${relative(realpathSync(input.repoDir), ws) || "."})` : ""}` };
+      }
+      const dt = (Date.now() - t0) / 1000;
+      return (): void => {
+        if (r.code === 0 && !r.cut) { slot.checks.push(mk("pass", dt)); return; }
+        const why = r.cut === "timeout" ? `install timed out after ${(budget / 1000).toFixed(1)}s` : r.cut === "silent" ? (r.hung ? `install ${hangReason(r.hung)}` : `install stopped after ${cmdSilenceS()}s with no output`) : r.cut === "abort" ? "aborted" : r.err ? `install could not start: ${r.err}` : `install exited ${r.code}`;
+        const ex = r.cut === "abort" ? "" : excerpt(r.tail), reason = ex ? `${why}: ${ex}` : why;
+        slot.checks.push(mk("not_run", dt, reason));
+        slot.notProven.push(`${reason} (${name}; harness-owned)`);
+      };
+    };
+    wave.push({ places, slot, name, start: { name, cmd: li.cmd, cwd: mc.cwd }, abort: () => notRun("aborted"), run });
   }
+  await flush();
+  for (const slot of slots) { res.checks.push(...slot.checks); res.notProven.push(...slot.notProven); }
   return res;
 }
 
@@ -481,7 +544,7 @@ export type IntakeTiming = Partial<Record<"setup" | "repo_walk" | "exec_spec_pre
 export interface DepsTiming { install?: PhaseTiming; baseline_ms?: number }
 export async function intakeDeps(ctx: Pick<RunContext, "repoDir" | "runId" | "emit"> & { capS?: number; baselineLeftS?: number }, signal: AbortSignal, runners: RunnerName[], timing?: DepsTiming): Promise<Record<string, unknown>> {
   const model = installApi(ctx.repoDir, loadProjectApi(ctx.repoDir)), roots = absentDepRoots(ctx.repoDir, model), before = untrackedTops(ctx.repoDir), t0 = Date.now();
-  const r = await prepareDeps({ repoDir: ctx.repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: installCapMs(), opts: { runId: ctx.runId }, intake: true });
+  const r = await prepareDeps({ repoDir: ctx.repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: installCapMs(), opts: { runId: ctx.runId }, intake: true, onStart: (c) => ctx.emit("deps.install", "intake", { ...c, when: "started" }) });
   for (const c of r.checks) ctx.emit("deps.install", "intake", { ...c });
   const created = withLokiVenvs(r.checks.some((c) => c.result === "pass") ? installCreatedSince(ctx.repoDir, before) : null, r.lokiVenvMade); // a failed install records nothing, so nothing is hidden, except a .venv Loki itself made
   const installMs = Date.now() - t0, tb = Date.now();
@@ -521,7 +584,7 @@ const lastInstall = new Map<string, Map<string, LastInstall>>();
 const installsOf = (ctx: DepsCtx): Map<string, LastInstall> => { const k = `${ctx.runId}\0${ctx.repoDir}`; let m = lastInstall.get(k); if (!m) lastInstall.set(k, (m = new Map())); return m; };
 const cwdOf = (model: ProjectApi, root: string): string => model.installFor(root)?.cwd || ".";
 async function installRoots(ctx: DepsCtx, model: ProjectApi, roots: readonly string[], signal: AbortSignal): Promise<PrepareResult> {
-  const r = await prepareDeps({ repoDir: ctx.repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: installCapMs(), opts: { runId: ctx.runId }, again: true });
+  const r = await prepareDeps({ repoDir: ctx.repoDir, model, failed: roots.map((root) => ({ root, harnessOwned: true })), signal, timeoutMs: installCapMs(), opts: { runId: ctx.runId }, again: true, onStart: (c) => ctx.emit("deps.install", "implement", { ...c, when: "started", patch: true }) });
   for (const c of r.checks) ctx.emit("deps.install", "implement", { ...c, patch: true });
   for (const root of roots) {
     const c = r.checks.find((x) => x.name === `install:${root}`), ok = c?.result === "pass";

@@ -9,9 +9,9 @@ import { REGISTRY, suggestWord } from "../cli/registry.ts";
 import { BOLD, GREEN, YELLOW, CYAN, NC } from "../util/colors.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { homeLokiDir } from "../util/paths.ts";
-import { redactSecrets } from "../util/redact.ts";
+import { cleanQuoted, redactSecrets } from "../util/redact.ts";
 import { orgKnowledgeBlock } from "../knowledge/knowledge.ts";
-import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel, lessonsPath } from "../util/pr_lessons.ts";
+import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, restoreLesson, loadDropped, loadDroppedNotes, approvalOn, retrieveLessons, approvedOnBase, approveLesson, applyProposal, readForRuns, approvalLabel, lessonsPath } from "../util/pr_lessons.ts";
 import { exportRepoCard, mergedCard, renderCardText } from "../e10ext/repomemory.ts";
 import { LAYER_COMMANDS, LAYER_USAGE, runLayer } from "./knowledge.ts";
 import { compactKnowledge, KNOW_DIR, KNOW_INDEX, knowledgeShow, renderKnowledgeShow, setKnowledgeWrite } from "../e10ext/knowledge_facts.ts";
@@ -388,12 +388,34 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
       process.stdout.write(`Promoted ${got.id}: it can now appear in briefs for every repo. 'loki memory forget ${got.id}' withdraws it.\n${got.approval?.state === "proposed" ? `It is still proposed, so no run reads it anywhere until it is approved: loki lessons approve ${got.id}\n` : ""}`);
       return 0;
     }
-    case "forget": {
+    case "forget":
+    case "bring-back": {
       const id = argv[1];
-      if (!id) { process.stderr.write("Usage: loki memory forget <prl-id>\n"); return 2; }
-      const gone = removeLesson(process.cwd(), id);
-      if (!gone) { process.stderr.write(`Error: no such lesson '${id}'\n`); return 1; }
-      process.stdout.write(`Forgot ${gone.id}: ${gone.text}\n`);
+      if (!id) { process.stderr.write(`Usage: loki memory ${sub} <prl-id>\n`); return 2; }
+      if (agentSeated(process.env)) { process.stderr.write("only a person can bring back or forget a note; an agent's session cannot\n"); return 1; }
+      if (sub === "forget") {
+        const gone = removeLesson(process.cwd(), id);
+        if (!gone) { process.stderr.write(`Error: no such lesson '${id}'\n`); return 1; }
+        process.stdout.write(`Forgot ${gone.id}: ${cleanQuoted(gone.text, 4000)}\nTo bring it back: loki memory bring-back ${gone.id}\n`);
+        return 0;
+      }
+      if (!approvalOn()) { process.stderr.write("Not brought back: LOKI_PR_LESSONS_APPROVAL is off here, so a run would read the note before anyone said yes.\n"); return 1; }
+      const kept = loadDroppedNotes(process.cwd()).find((e) => e.note.id === id);
+      if (kept?.note.kind === "receipt") { process.stderr.write(`${id} is the record of a run, not a note, so it is not brought back. A later run writes it again.\n`); return 1; }
+      if (restoreLesson(process.cwd(), id)) { process.stdout.write(`Brought back ${id}. It waits for your yes before any run reads it: loki lessons approve ${id}\n`); return 0; }
+      process.stderr.write(!kept && loadDropped(process.cwd()).includes(id) ? "The words of this note were not kept when it was dropped, so it cannot be brought back.\n" : `Error: '${cleanQuoted(id, 80)}' is not among the dropped notes\n`);
+      return 1;
+    }
+    case "dropped": {
+      if (unknownFlag("dropped", argv.slice(1), ["--json"], "Usage: loki memory dropped [--json]")) return 2;
+      const notes = loadDroppedNotes(process.cwd()), withText = new Set(notes.map((e) => e.note.id));
+      const rows: { id: string; dropped_at: string | null; text: string | null }[] = [
+        ...notes.map((e) => ({ id: e.note.id, dropped_at: cleanQuoted(e.dropped_at, 40), text: cleanQuoted(e.note.text, 4000) })),
+        ...loadDropped(process.cwd()).filter((id) => !withText.has(id)).map((id) => ({ id, dropped_at: null, text: null })),
+      ];
+      if (argv.includes("--json")) process.stdout.write(`${JSON.stringify(rows, null, 2)}\n`);
+      else if (rows.length === 0) process.stdout.write("No dropped notes here.\n");
+      else for (const r of rows) process.stdout.write(r.text === null ? `${r.id}  text not kept\n` : `${r.id}  dropped ${r.dropped_at}  ${r.text.replace(/\s+/g, " ")}\n`);
       return 0;
     }
     case "list":

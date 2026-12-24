@@ -14,19 +14,22 @@ export function inferProvider(env: Record<string, string | undefined>, named: bo
   return p ? { provider: p, note: `provider: claude is not installed, using ${p} (the first supported CLI on PATH; pick another with --provider or LOKI_PROVIDER)` } : null;
 }
 export type LocalReason = "no_remote" | "gh_unauthenticated" | "host_not_ready";
+export type GhState = "missing" | "signed_out";
+const ghState = (env: Record<string, string | undefined> = process.env): GhState => (installed("gh", env) ? "signed_out" : "missing");
 /** Publish mode from what exists: a PR needs a remote and, for GitHub, a working gh login, for another code host a key that works there (`hostSay`,
  *  integrations/other_hosts.ts hostReady). Without them the run ends on a local branch instead of refusing. say: what that host said. */
-export async function publishPlan(origin: string | null, ghReady: () => Promise<boolean>, hostSay?: (origin: string) => Promise<{ stop: boolean; say: string } | null>): Promise<{ noPr: boolean; reason: LocalReason | null; say?: string }> {
+export async function publishPlan(origin: string | null, ghReady: () => Promise<boolean>, hostSay?: (origin: string) => Promise<{ stop: boolean; say: string } | null>, env: Record<string, string | undefined> = process.env): Promise<{ noPr: boolean; reason: LocalReason | null; say?: string; gh?: GhState }> {
   if (origin === null || origin === "") return { noPr: false, reason: "no_remote" }; // the PR stage already ends without a PR here; the run is unchanged, only the next command differs
-  if (githubRepoFromUrl(origin) !== null && !(await ghReady())) return { noPr: true, reason: "gh_unauthenticated" };
+  if (githubRepoFromUrl(origin) !== null && !(await ghReady())) return { noPr: true, reason: "gh_unauthenticated", gh: ghState(env) };
   const other = githubRepoFromUrl(origin) === null && hostSay ? await hostSay(origin).catch(() => null) : null;
   if (other) return { noPr: other.stop, reason: other.stop ? "host_not_ready" : null, say: other.say };
   return { noPr: false, reason: null };
 }
 /** The one line printed (stderr) when publish mode was inferred; "" when a PR will be opened. */
-export function publishNote(reason: LocalReason | null, say?: string): string {
+export function publishNote(reason: LocalReason | null, say?: string, gh?: GhState): string {
   if (say) return reason === "host_not_ready" ? `publish: ${say}, so no pull request will be opened; the result stays on a local branch (put that right and start again to get one)` : `publish: ${say}; Loki asks again when the work is done`;
-  return reason === "gh_unauthenticated" ? `publish: gh is not logged in, so no PR will be opened; the result stays on a local branch (run ${loginCommand(ghHost())} to get a PR next time)`
+  const run = loginCommand(ghHost()), local = "so no pull request will be opened; the result stays on a local branch.";
+  return reason === "gh_unauthenticated" ? ((gh ?? ghState()) === "missing" ? `publish: gh is not installed, ${local} Install it from https://cli.github.com, then run: ${run}` : `publish: gh is installed but signed out, ${local} Run: ${run}`)
     : reason === "no_remote" ? "publish: no git remote, so the result stays on a local branch (git remote add origin <url> to get a PR next time)" : "";
 }
 /** A quoted command ("status --help", "config path") is never a goal: prints that command's help and the goal hint, returns 2. Null for real goal text. */

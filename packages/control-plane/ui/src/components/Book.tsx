@@ -4,7 +4,7 @@ import { byName } from "../lib/wide";
 import { useCallback, useEffect, useState } from "react";
 import { sendJson } from "../api";
 import { getExpected } from "../lib/expected";
-import { bookHtml, chaptersOf, decideEdit, editSection, getBook, planBook, sourcesOf, writeBook, type BookAnswer, type BookChapter, type BookPlan } from "../lib/book";
+import { bookHtml, chaptersOf, decideEdit, editSection, getBook, planBook, sourcesOf, takeOverBook, writeBook, type BookAnswer, type BookChapter, type BookPlan } from "../lib/book";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { Button, CopyButton, Field, Select, TextArea } from "./Controls";
 import { ErrorNote, Loading, Money, Note, Time } from "./Status";
@@ -24,7 +24,7 @@ const changedSay = (changed: string[] = []): string => (changed.length ? `: ${ch
 export function Book({ repo }: { repo: string }) {
   const [book, setBook] = useState<Answer | null>(null);
   const [lang, setLang] = useState<Language>("english");
-  const [planFor, setPlanFor] = useState<"all" | "older">("all");
+  const [planFor, setPlanFor] = useState<"all" | "older" | "take_over">("all");
   const [err, setErr] = useState<string | null>(null);
   const [pollErr, setPollErr] = useState<string | null>(null);
   const [plan, setPlan] = useState<BookPlan | null>(null);
@@ -66,7 +66,7 @@ export function Book({ repo }: { repo: string }) {
   const took = (b: BookAnswer): void => setBook(b);
 
   // null: the whole book in English, which the calls of lib/book say
-  const partOf = (which: "all" | "older" = planFor): Part | null => (which === "all" && lang === "english" ? null : { ...(which === "older" ? { only: "older" as const } : {}), ...(lang === "documents" ? { language: "documents" as const } : {}) });
+  const partOf = (which: "all" | "older" | "take_over" = planFor): Part | null => (which === "all" && lang === "english" ? null : { ...(which === "older" ? { only: "older" as const } : {}), ...(lang === "documents" ? { language: "documents" as const } : {}) });
   const seeWhatItTakes = (which: "all" | "older"): Promise<void> => run(async () => {
     setPlanFor(which);
     const part = partOf(which);
@@ -78,6 +78,13 @@ export function Book({ repo }: { repo: string }) {
     try { took(await write()); setPlan(null); } catch (e) { await getBook(repo).then(took, () => undefined); throw e; }
   });
   const writeTheBook = (): Promise<void> => pressed(() => (partOf() ? writePart(repo, partOf()!) : writeBook(repo)));
+  const seeTakeOver = (): Promise<void> => run(async () => {
+    const b = await takeOverBook(repo, false);
+    setPlanFor("take_over");
+    setBook(b);
+    setPlan(b.plan ?? null);
+  });
+  const takeOver = (): Promise<void> => pressed(() => takeOverBook(repo, true));
   const goOnWriting = (): Promise<void> => pressed(() => writeBook(repo, true));
 
   const ask = (id: string): Promise<void> => run(async () => {
@@ -91,6 +98,9 @@ export function Book({ repo }: { repo: string }) {
   const job = book.job ?? null;
   const writing = job?.state === "running";
   const halted = job?.state === "stopped" || job?.state === "failed";
+  const elsewhere = job?.state === "writing_elsewhere";
+  // a plan is good only for the write it was made for
+  const planned = (planFor === "take_over") === elsewhere ? plan : null;
   const problem = err ?? pollErr;
   const older = book.older ?? [];
   if (reading && chapters.length) return <Reading book={book} chapters={chapters} at={reading} repo={repo} problem={problem} />;
@@ -103,18 +113,24 @@ export function Book({ repo }: { repo: string }) {
     <section className="lk-sect" aria-label="Product book">
       <h2>The book of {repo.split("/").pop()}</h2>
       {problem ? <Note tone="bad">{problem}</Note> : null}
-      {!chapters.length && !writing && !halted ? <p>The book explains this product in plain words: what it is, who uses it, what each kind of user can do, how its main flows go and the words it uses. How it is built comes last and is short. Loki reads the code and documents of this repository and a model writes the chapters. Every paragraph names what it was written from.</p> : null}
+      {!chapters.length && !writing && !halted && !elsewhere ? <p>The book explains this product in plain words: what it is, who uses it, what each kind of user can do, how its main flows go and the words it uses. How it is built comes last and is short. Loki reads the code and documents of this repository and a model writes the chapters. Every paragraph names what it was written from.</p> : null}
       {writing ? <p role="status">{job.chapter ? `Writing chapter ${job.step} of ${job.of}: ${job.chapter}.` : job.say} You can close this page; nothing is lost.</p> : null}
-      {halted ? <p role="status">{job.say}</p> : null}
-      {chapters.length && !writing && !halted ? <p className="lk-f2" role="status">{book.say}</p> : null}
-      {writing ? null : older.map((o) => <p key={o.key} className="lk-f2 lk-long">{o.title} is older than the code{changedSay(o.changed)}</p>)}
-      {job && !writing ? <p className="lk-f2">Cost of the last write: <Money usd={job.usd} missing="cost not measured" /></p> : null}
-      {plan && !writing ? <p role="status">{plan.say}</p> : !chapters.length && !job && book.say ? <p className="lk-f2" role="status">{book.say}</p> : null}
-      {book.can.make ? <Field label="Language of the book">{(f) => <Select id={f.id} label="Language of the book" value={lang} disabled={writing} onChange={(v) => { setLang(v as Language); setPlan(null); }} options={[{ value: "english", label: "English" }, { value: "documents", label: "The language of the documents" }]} />}</Field> : null}
+      {halted || elsewhere ? <p role="status">{job.say}</p> : null}
+      {chapters.length && !writing && !halted && !elsewhere ? <p className="lk-f2" role="status">{book.say}</p> : null}
+      {writing || elsewhere ? null : older.map((o) => <p key={o.key} className="lk-f2 lk-long">{o.title} is older than the code{changedSay(o.changed)}</p>)}
+      {job && !writing && !elsewhere ? <p className="lk-f2">Cost of the last write: <Money usd={job.usd} missing="cost not measured" /></p> : null}
+      {planned && !writing ? <p role="status">{planned.say}</p> : !chapters.length && !job && book.say ? <p className="lk-f2" role="status">{book.say}</p> : null}
+      {book.can.make ? <Field label="Language of the book">{(f) => <Select id={f.id} label="Language of the book" value={lang} disabled={writing || elsewhere} onChange={(v) => { setLang(v as Language); setPlan(null); }} options={[{ value: "english", label: "English" }, { value: "documents", label: "The language of the documents" }]} />}</Field> : null}
       <div className="lk-book-acts">
         {chapters.length ? <Button kind="main" onClick={() => setQuery({ read: "1" })}>Read the book</Button> : null}
         {halted && job.go_on && book.can.make ? <Button busy={busy} onClick={() => void goOnWriting()}>Go on</Button> : null}
-        {!book.can.make || writing || (halted && job.go_on) ? null : plan ? (
+        {elsewhere && book.can.make ? (
+          <>
+            <Button kind={planned ? "main" : undefined} busy={busy} onClick={() => void (planned ? takeOver() : seeTakeOver())}>Take over the writing</Button>
+            {planned ? <Button onClick={() => setPlan(null)}>Not now</Button> : null}
+          </>
+        ) : null}
+        {!book.can.make || writing || elsewhere || (halted && job.go_on) ? null : planned ? (
           <>
             <Button kind="main" busy={busy} onClick={() => void writeTheBook()}>{planFor === "older" ? "Write these chapters" : "Write the book"}</Button>
             <Button onClick={() => setPlan(null)}>Not now</Button>

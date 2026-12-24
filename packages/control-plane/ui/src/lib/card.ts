@@ -1,6 +1,6 @@
 // The receipt card of a run in the browser: read it, make its PNG, copy, save and share it. New file: lib/detail.ts holds the run's events and its receipt, no picture.
-import { failIfNotOk, type Lowered } from "../api";
-import { base, headers, runPath, saveBlob } from "./detail";
+import { base, failIfNotOk, type Lowered } from "../api";
+import { headers, runPath, saveBlob } from "./detail";
 
 export interface CardShow { repo: boolean; ask: boolean; cost: boolean }
 export type CardShape = "wide" | "tall";
@@ -50,9 +50,6 @@ export async function pngOf(svg: string): Promise<Blob> {
 }
 
 const pngFile = (png: Blob, run: string): File => new File([png], `loki-receipt-${run}.png`, { type: "image/png" });
-/** A browser offers the picture clipboard only on this computer's own address or over https. */
-export const canCopyImage = (): boolean => typeof ClipboardItem === "function" && typeof navigator.clipboard?.write === "function";
-export const copyImage = (png: Blob): Promise<void> => navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
 export const canShareImage = (png: Blob, run: string): boolean => typeof navigator.share === "function" && typeof navigator.canShare === "function" && navigator.canShare({ files: [pngFile(png, run)] });
 export const shareImage = (png: Blob, run: string): Promise<void> => navigator.share({ files: [pngFile(png, run)] });
 export const saveImage = (png: Blob, run: string): void => saveBlob(png, `loki-receipt-${run}.png`);

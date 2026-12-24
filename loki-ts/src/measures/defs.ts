@@ -36,7 +36,7 @@ export function isLost(t: Try, now: string): boolean {
 const mergedIn = (p: Piece, per: Period): boolean => p.pr?.state === "merged" && inPeriod(p.pr.merged_at, per);
 
 function workRow(p: Piece, result: string, when: string | null, ms: number | null = null): Row {
-  const last = newestTry(p);
+  const last = (p.shown && p.tries.find((t) => t.source_id === p.shown!.source_id && t.run_id === p.shown!.run_id)) ?? newestTry(p);
   let usd = 0, priced = true;
   for (const t of p.tries) { if (tampered(t)) continue; usd += t.usd ?? t.partial_usd; if (t.usd === null) priced = false; }
   return { kind: "work", id: p.id, piece_id: p.id, title: p.title, org: p.org, repo: p.repo, result, tries: p.tries.length, n: null, usd: p.tries.length ? micros(usd) / 1e6 : null, priced, at: when, source_id: last?.source_id ?? p.run?.source_id ?? null, run_id: last?.run_id ?? p.run?.run_id ?? null, trace_id: last?.trace_id ?? null, pr_url: p.pr?.url ?? null, ms };

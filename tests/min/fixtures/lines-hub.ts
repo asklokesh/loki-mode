@@ -48,7 +48,7 @@ const { openDb } = await import(`${cp}/db/migrate.ts`);
 const wk = await import(`${cp}/server/lines_keeper.ts`), { startKeeper } = wk;
 const tn = await import(`${cp}/db/tenancy.ts`);
 const { lineId } = await import(`${cp}/db/lines.ts`);
-const { cardDir } = await import(`${cp}/../../../../loki-ts/src/e10ext/repomemory.ts`);
+const { cardDir } = await import(`${cp}/../../../loki-ts/src/e10ext/repomemory.ts`);
 const { writeLineNew } = await import(`${root}/loki-ts/src/lines/line_file.ts`);
 
 const repo = join(scratch, "repo");

@@ -10,7 +10,7 @@ const { createApp } = await import(join(CP, "server/app.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
 const { __setBookAskForTests, bookIdle, writerOf } = await import(join(CP, "server/routes/book.ts"));
 const { CHAPTERS, CHAPTER_KINDS } = await import(join(ROOT, "loki-ts/src/knowledge/book.ts"));
-const { bookMarkdown, bookText } = await import(join(ROOT, "loki-ts/src/commands/book.ts"));
+const { bookMarkdown, bookText, BOOK_USAGE } = await import(join(ROOT, "loki-ts/src/commands/book.ts"));
 const WRITTEN = (CHAPTERS as { key: string; written: boolean }[]).filter((c) => c.written).map((c) => c.key);
 const ORDER = [...WRITTEN].sort((a, b) => (CHAPTER_KINDS as Record<string, string[]>)[a]!.length - (CHAPTER_KINDS as Record<string, string[]>)[b]!.length);
 const keyOf = (prompt: string): string | undefined => (CHAPTERS as { key: string; title: string }[]).find((c) => prompt.startsWith(`Chapter: ${c.title}\n`))?.key;
@@ -97,13 +97,48 @@ await leg("an edit of a removed paragraph is gone", async () => {
   const r = await api("POST", `/v1/book/edits/${e}/decide`, A, { act: "start" });
   eq([r.status, r.json.code], [409, "gone"], "decide");
 });
-await leg("a dead writer reads stopped", async () => {
-  const j = JSON.parse((sql.query("select text from book_sections where id = '_job'").get() as { text: string }).text);
-  sql.query("update book_sections set text = ? where id = '_job'").run(JSON.stringify({ ...j, state: "running", pid: 1 }));
-  calls = 0;
+const jobRow = () => JSON.parse((sql.query("select text from book_sections where id = '_job'").get() as { text: string }).text);
+const elsewhereRow = () => sql.query("update book_sections set text = ? where id = '_job'").run(JSON.stringify({ ...jobRow(), state: "running", pid: 1 }));
+const refused = async (more: object, code: string) => { const r = await make(more); eq([r.status, r.json.code, calls], [409, code, 0], "answer"); return r; };
+await leg("a write of another process reads writing elsewhere", async () => {
+  elsewhereRow(); calls = 0;
   const b = await read();
-  eq([b.job.state, b.job.go_on, calls], ["stopped", true, 0], "job");
+  eq([b.job.state, b.job.go_on, b.job.say.startsWith("Another Hub is writing this book since"), b.say === b.job.say, typeof b.job.beat_at, calls], ["writing_elsewhere", false, true, true, "string", 0], "job");
 });
+await leg("a press without take over is refused", async () => {
+  for (const more of [{ yes: true }, { yes: true, go_on: true }]) eq((await refused(more, "writing_elsewhere")).json.error.endsWith("press Take over the writing."), true, "say");
+});
+await leg("take over shows the plan first", async () => {
+  const r = await make({ take_over: true });
+  eq([r.status, !!r.json.plan, calls], [200, true, 0], "plan");
+});
+await leg("a stop refuses the take over", async () => {
+  sql.query("insert into stops (id, kind, target, org_id, stopped_by, stopped_at) values ('s3', 'org', 'acme', 'acme', 'ada', ?)").run(new Date().toISOString());
+  await refused({ yes: true, take_over: true }, "stopped");
+  sql.query("delete from stops").run();
+});
+await leg("who may not start cannot take over", async () => { eq([(await make({ yes: true, take_over: true }, M)).status, calls], [403, 0], "member"); });
+await leg("a third Hub that took the book over meanwhile is not taken over by the same press", async () => { // plant: drop the writer test in the claim
+  const real = sql.transaction, moved = sql.query("update book_sections set text = json_set(text, '$.start', ?) where id = '_job'");
+  let n = 0;
+  // every transaction finds another writer than the read before it did
+  (sql as any).transaction = (f: any) => { moved.run(`hub-${++n}`); return real.call(sql, f); };
+  try { await refused({ yes: true, take_over: true }, "writing_elsewhere"); } finally { (sql as any).transaction = real; }
+  eq([n > 0, (await read()).job.state], [true, "writing_elsewhere"], "job");
+});
+await leg("a writer of this computer that is gone is not called another Hub", async () => { // plant: writerGone returns false
+  sql.query("update book_sections set text = json_set(text, '$.pid', 99999999) where id = '_job'").run();
+  const b = await read();
+  eq([b.job.state, b.job.say.startsWith("The Hub on this computer that was writing this book stopped before it was done."), "host" in b.job], ["writing_elsewhere", true, false], "job");
+  elsewhereRow();
+});
+await leg("take over keeps the chapters", async () => {
+  sql.query("delete from book_sections where id like ?").run(`${ORDER.at(-1)}-%`);
+  await make({ yes: true, take_over: true }); await bookIdle();
+  eq([calls, (await read()).job.state], [1, "done"], "asks");
+});
+await leg("nothing to take over", async () => { calls = 0; await refused({ yes: true, take_over: true }, "not_elsewhere"); });
+await leg("book-cli-take-over", async () => { eq(BOOK_USAGE.includes("--take-over"), true, "usage"); });
 await leg("a failed chapter keeps the earlier ones", async () => {
   wipe(); failAt = 3;
   await make({ yes: true }); await bookIdle();
@@ -149,6 +184,7 @@ await leg("a writer that lost its claim stores nothing", async () => {
   const before = kept();
   await during(() => { sql.query("update book_sections set text = json_set(text, '$.start', 'another Hub') where id = '_job'").run(); });
   eq([calls, kept()], [1, before], "store");
+  eq((sql.query("select result from actions where kind = 'book.make' order by rowid desc limit 1").get() as { result: string }).result, "taken_over", "log");
 });
 await leg("process 1 after a restart is another writer", async () => { eq(writerOf(1).start === writerOf(1).start, false, "start"); });
 await leg("raw notes of an older Loki are not shown as a book", async () => {

@@ -487,7 +487,7 @@ await leg("a team is kept in one place: a hold follows the provider's group, and
   const members = () => (h.db.$client.query("select team_id t from team_members where user_id = 'al@acme.example' order by 1").all() as { t: string }[]).map((r) => r.t);
   const hold = (teams: string[]) => holdTo(h.db, { org: "acme", userId: "al@acme.example", teams, repos: [], by: "test" });
   person(h, "acme", "al@acme.example", "member"); person(h, "acme", "no@acme.example", "member");
-  h.db.$client.run("insert into identities (org_id, user_id, email, active, created_at, updated_at) values ('acme', 'al@acme.example', 'al@acme.example', 1, '2026-01-01', '2026-01-01'), ('acme', 'no@acme.example', 'no@acme.example', 1, '2026-01-01', '2026-01-01')");
+  h.db.$client.query("insert into identities (org_id, user_id, email, active, created_at, updated_at) values ('acme', 'al@acme.example', 'al@acme.example', 1, '2026-01-01', '2026-01-01'), ('acme', 'no@acme.example', 'no@acme.example', 1, '2026-01-01', '2026-01-01')").run();
   const a = people.putGroup(h.db, "acme", null, { name: "a", members: ["al@acme.example"] })!, b = people.putGroup(h.db, "acme", null, { name: "b", members: [] })!;
   ten.addTeamRepos(h.db, { orgId: "acme", teamId: a.id, repos: ["acme/api"] }); ten.addTeamRepos(h.db, { orgId: "acme", teamId: b.id, repos: ["acme/web"] });
   hold([a.id]);

@@ -173,7 +173,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const notAllowed = !!w.error && /not allowed|forbidden|403/i.test(w.error);
   const empty = filtered
     ? <Empty icon="search" title="No work matches these filters" action={<Button onClick={() => put({ repo: null, person: null, proof: null, age: null, q: null, hidden: null })}>Clear filters</Button>}>Take a filter away to see more.</Empty>
-    : <Empty icon={tab === "needs" ? "inbox" : "work"} title={EMPTY[tab as Exclude<Tab, "recurring">] ?? "No work yet"} action={canStart && onStart ? <Button onClick={onStart}>Start something</Button> : undefined}>{canStart ? "New work starts from the Start button." : "Work started by others shows up here."}</Empty>;
+    : <Empty icon={tab === "needs" ? "inbox" : "work"} title={EMPTY[tab as Exclude<Tab, "recurring">] ?? "No work yet"} action={canStart && onStart ? <Button onClick={onStart}>Start something</Button> : undefined}>{canStart ? "Press Start to begin." : "Work started by others shows up here."}</Empty>;
   const error = w.error && !w.data ? (notAllowed ? <NotAllowed>Your sign-in may not read the work of this Hub. Ask the person who runs it.</NotAllowed> : <ErrorNote what={`The list of work could not be read. ${w.error}`} action={<Button onClick={w.retry}>Try again</Button>} details={w.error} />) : undefined;
   const sentinel = useRef<HTMLDivElement>(null), more = useRef(w.more); more.current = w.more;
   useEffect(() => {

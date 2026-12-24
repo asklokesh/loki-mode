@@ -16,7 +16,7 @@ import { hubEnv } from "../spawn.ts";
 import { stoppedFor } from "../stopper.ts";
 import { syncWork } from "../work_index.ts";
 import { checkoutOf } from "./assess.ts";
-import { actHere } from "./control.ts";
+import { startAgain } from "./control.ts";
 import { mayAct } from "./decisions.ts";
 import { expectedFor } from "./expected.ts";
 import type { RouteCtx } from "./index.ts";
@@ -345,12 +345,7 @@ export function mount(ctx: RouteCtx): void {
     if (on) {
       const by = personKey(currentActor());
       const asked = JSON.stringify({ note: maskForModel(brief), ...(by === personKey(null) ? {} : { by }) });
-      // The app that spawns takes it, also for a phone's press; a Hub on a server hands it to its own queue route.
-      const res = await actHere(sqlite, "retry", on.source, on.run, asked, by === personKey(null) ? currentActor() : { kind: "owner", label: ctx.owner ?? "owner" }, c.req.url) ?? await app.request(`http://127.0.0.1/v1/runs/${encodeURIComponent(on.source)}/${encodeURIComponent(on.run)}/retry`, {
-        method: "POST",
-        headers: { "content-type": "application/json", host: "127.0.0.1", ...(ctx.token ? { authorization: `Bearer ${ctx.token}` } : {}) },
-        body: asked,
-      });
+      const res = await startAgain(ctx, sqlite, on.source, on.run, asked, by === personKey(null) ? currentActor() : { kind: "owner", label: ctx.owner ?? "owner" }, c.req.url);
       const got = (await res.json().catch(() => null)) as { error?: string; note_carried?: boolean; note_reason?: string; item?: { id?: unknown } } | null;
       // an item that was already open keeps its own request, so the remark would be lost
       if (!res.ok || got?.note_carried === false) {
