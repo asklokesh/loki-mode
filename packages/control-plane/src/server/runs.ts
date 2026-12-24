@@ -482,10 +482,11 @@ export function signerSay(kid: string | null, keys: readonly RunnerKey[]): strin
   if (trusted) return `Sealed on the runner ${name(trusted)}, whose key this Hub trusts.`;
   return "Sealed with a key this Hub does not know, so the Hub could not check it.";
 }
-/** signer_say for a run's receipt: nothing for a run sealed with no key, nor for a key only LOKI_CP_RECEIPT_PUBKEYS holds (no sentence is true of it). */
-function signerOf(db: Db, evs: readonly EventEnvelope[]): { signer_say?: string } {
+/** signer_say for a run's receipt: nothing for a run sealed with no key, nor for a key only LOKI_CP_RECEIPT_PUBKEYS holds (no sentence is true of it).
+ *  The kid is only what the log claims, so a key this Hub holds is named only when its signature was checked and held. */
+function signerOf(db: Db, evs: readonly EventEnvelope[], checked: boolean): { signer_say?: string } {
   const kid = str(evs.find((e) => e.type === "log.sealed")?.data["kid"]) ?? str(evs.find((e) => e.type === "receipt.sealed")?.data["kid"]);
-  if (kid === null) return {};
+  if (kid === null || (!checked && hubKeys(db)(kid))) return {};
   const keys = runnerKeyRows(db);
   if (hubKeyKind(kid) === "listed" && !keys.some((k) => k.kid === kid && k.state !== "claimed")) return {};
   return { signer_say: signerSay(kid, keys) };
@@ -533,7 +534,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     own_rules_block: stop.ownRules,
     stages,
     stages_completed: f.completed,
-    receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path), ...signerOf(db, evs) } : null,
+    receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path), ...signerOf(db, evs, r.sigChecked === 1) } : null,
     not_proven: notProven, not_proven_plain: textOnly ? textOnlyPlain(plainLines) : plainLines, // #746: one plain sentence per line, the raw line kept
     ...saidToPerson(db, sourceId, runId),
     ...(intakeAcc?.["source"] === "text" && typeof intakeAcc["task"] === "string" && intakeAcc["task"].trim() ? { asked: intakeAcc["task"].slice(0, 20_000) } : {}), // CLEAN-TITLE: a free-text run's whole request, shown under its title ("What was asked")

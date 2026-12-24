@@ -182,7 +182,8 @@ const legs: Record<string, () => Promise<void>> = {
     const { createPublicKey, generateKeyPairSync, sign } = await import("node:crypto");
     const { pubkeysFromEnv, verifyRunIntegrity } = await import(join(CP, "server/integrity.ts"));
     const { hubKeys } = await import(join(CP, "server/changes.ts"));
-    const { signerSay } = await import(join(CP, "server/runs.ts"));
+    const { rebuildRun, runDetail, signerSay } = await import(join(CP, "server/runs.ts"));
+    const { events } = await import(join(CP, "db/schema.ts"));
     const { openDb } = await import(join(CP, "db/migrate.ts"));
     const { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
     const signer = generateKeyPairSync("ed25519").privateKey, pub = createPublicKey(signer);
@@ -219,6 +220,13 @@ const legs: Record<string, () => Promise<void>> = {
     eq([judge(log, base), judge(log, hubKeys(db))], ["attested", "attested, signature checked"], "without and with the trusted key");
     const edited = log.map((e, i) => (i === 0 ? { ...e, data: { origin_repo: "acme/other" } } : e));
     eq(judge(edited, hubKeys(db)), "tampered", "an edited line");
+    // plant: signerOf without its look at the checked signature
+    const said = (source: string, evs: Line[]): string | undefined => {
+      for (const e of evs) db.insert(events).values({ sourceId: source, runId: e.run, seq: e.seq, ts: e.ts, type: e.type, stage: e.stage, data: e.data, lineSha256: sha(JSON.stringify(e)), receivedAt: e.ts }).run();
+      rebuildRun(db, source, "rt1");
+      return runDetail(db, source, "rt1").receipt.signer_say;
+    };
+    eq([said("good", log), said("forged", edited)], ["Sealed on the runner box, whose key this Hub trusts.", undefined], "a log that only claims the trusted key names no runner");
     state("revoked");
     eq(judge(log, hubKeys(db)), "attested", "revoked reads as without the key");
 

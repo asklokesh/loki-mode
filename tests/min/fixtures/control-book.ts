@@ -118,6 +118,20 @@ await leg("a stop refuses the take over", async () => {
   sql.query("delete from stops").run();
 });
 await leg("who may not start cannot take over", async () => { eq([(await make({ yes: true, take_over: true }, M)).status, calls], [403, 0], "member"); });
+await leg("a third Hub that took the book over meanwhile is not taken over by the same press", async () => { // plant: drop the writer test in the claim
+  const real = sql.transaction, moved = sql.query("update book_sections set text = json_set(text, '$.start', ?) where id = '_job'");
+  let n = 0;
+  // every transaction finds another writer than the read before it did
+  (sql as any).transaction = (f: any) => { moved.run(`hub-${++n}`); return real.call(sql, f); };
+  try { await refused({ yes: true, take_over: true }, "writing_elsewhere"); } finally { (sql as any).transaction = real; }
+  eq([n > 0, (await read()).job.state], [true, "writing_elsewhere"], "job");
+});
+await leg("a writer of this computer that is gone is not called another Hub", async () => { // plant: writerGone returns false
+  sql.query("update book_sections set text = json_set(text, '$.pid', 99999999) where id = '_job'").run();
+  const b = await read();
+  eq([b.job.state, b.job.say.startsWith("The Hub on this computer that was writing this book stopped before it was done."), "host" in b.job], ["writing_elsewhere", true, false], "job");
+  elsewhereRow();
+});
 await leg("take over keeps the chapters", async () => {
   sql.query("delete from book_sections where id like ?").run(`${ORDER.at(-1)}-%`);
   await make({ yes: true, take_over: true }); await bookIdle();

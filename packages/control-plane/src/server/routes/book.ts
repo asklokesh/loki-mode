@@ -9,6 +9,7 @@
 //   PUT  /v1/book/sections/:id          { repo, text }: stores a proposed edit
 //   POST /v1/book/edits/:id/decide      { act: "start" | "drop", yes? }: start needs yes after the expected cost was shown
 import { randomBytes } from "node:crypto";
+import { hostname } from "node:os";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { bookAsk, bookModel, bookOff, buildersPart, CHAPTER_KINDS, CHAPTERS, expectedBook, fitBook, gatherBook, staleChapters, writeChapter, type BookAsk, type BookLanguage, type BookSection, type ChapterKey } from "../../../../../loki-ts/src/knowledge/book.ts";
@@ -39,11 +40,17 @@ const mayStart = (): boolean => { const a = currentActor(); return !isAgent() &&
 interface BookJob { beat_at: string; state: "running" | "done" | "stopped" | "failed" | "writing_elsewhere"; step: number; of: number; chapter: string | null; started_at: string; ended_at: string | null; by: string; usd: number | null; say: string; go_on: boolean; language: BookLanguage; keys: ChapterKey[] }
 interface BookPlan { chapters: string[]; minutes_low: number; minutes_high: number; usd_low: number | null; usd_high: number | null; model: string | null; say: string; read_files: number; of_files: number }
 /** The job as it is stored: with the process that writes, and since when this book is being written (going on keeps the time). */
-type JobRow = BookJob & { pid: number; start: string | null; since: string };
+type JobRow = BookJob & { pid: number; start: string | null; host?: string; since: string };
 /** This process as a writer. Process 1 of a container has no start time to read, so it gets a name of its own: after a restart its old row is not taken for a running one. */
 export const writerOf = (pid: number): { pid: number; start: string } => ({ pid, start: processStartTime(pid) ?? randomBytes(8).toString("hex") });
-const ME = writerOf(process.pid);
+const ME = { ...writerOf(process.pid), host: hostname() };
 const mine = (j: JobRow): boolean => j.pid === ME.pid && j.start === ME.start;
+/** The writer was a process of this computer and is gone, so no other Hub is writing. False when that cannot be told. It changes the sentence only: a person still takes the book over. */
+const writerGone = (j: JobRow): boolean => {
+  if (j.host !== ME.host || mine(j)) return false;
+  if (j.pid === ME.pid) return true;
+  return j.pid > 1 && processStartTime(process.pid) !== null && processStartTime(j.pid) !== j.start;
+};
 const WRITTEN = CHAPTERS.filter((c) => c.written);
 /** The order of writing: chapters that read the same kinds of file follow one another. */
 const ORDER: ChapterKey[] = WRITTEN.map((c) => c.key).sort((a, b) => CHAPTER_KINDS[a as Exclude<ChapterKey, "builders">].length - CHAPTER_KINDS[b as Exclude<ChapterKey, "builders">].length);
@@ -111,7 +118,9 @@ export function mount(ctx: RouteCtx): void {
     const written = (sqlite().query("select id, made_at from book_sections where org_id = ? and repo = ? and made_at >= ?").all(org, repo, row.since) as { id: string; made_at: string }[])
       .filter((r) => row.keys.some((k) => r.id.startsWith(`${k}-`)));
     const n = row.keys.filter((k) => written.some((r) => r.id.startsWith(`${k}-`))).length;
-    const head = `Another Hub is writing this book since ${at(row.started_at)}, started by ${row.by}.`;
+    const head = writerGone(row)
+      ? `The Hub on this computer that was writing this book stopped before it was done. ${row.by} started it at ${at(row.started_at)}.`
+      : `Another Hub is writing this book since ${at(row.started_at)}, started by ${row.by}.`;
     if (!n) return `${head} It has written no chapter yet; its last sign was at ${at(row.beat_at)}.`;
     const last = written.reduce((m, r) => (r.made_at > m ? r.made_at : m), "");
     return `${head} It last wrote chapter ${n} of ${row.keys.length} at ${at(last)}.`;
@@ -121,7 +130,7 @@ export function mount(ctx: RouteCtx): void {
   const jobOf = (org: string, repo: string): BookJob | null => {
     const row = rowOf(org, repo);
     if (!row) return null;
-    const { pid: _pid, start: _start, since: _since, ...job } = row;
+    const { pid: _pid, start: _start, host: _host, since: _since, ...job } = row;
     return elsewhere(row) ? { ...job, state: "writing_elsewhere", go_on: false, say: elsewhereSay(org, repo, row) } : job;
   };
   const dirOf = (repo: string): string | undefined => repositories(ctx.repoDir, repo).find((x) => x.key === repo || x.key.endsWith(`/${repo}`))?.dir;
@@ -300,6 +309,8 @@ export function mount(ctx: RouteCtx): void {
       if (was?.state === "running" && mine(was)) return "writing";
       if (elsewhere(was) && !takeOver) return { elsewhere: elsewhereSay(held.org, repo, was) };
       if (takeOver && !elsewhere(was)) return "not_elsewhere";
+      // the yes was to take it from the writer that was shown: a third Hub that took it over meanwhile is not taken over by the same press
+      if (takeOver && was && (was.pid !== before?.pid || was.start !== before.start)) return { elsewhere: elsewhereSay(held.org, repo, was) };
       // the writer taken over may be paying for a chapter that is not stored: then the cost of the whole is not known
       const lost = takeOver && !!was && was.step > 0 && !hasChapter(held.org, repo, was.keys[was.step - 1]!, was.since);
       const now = new Date().toISOString();
