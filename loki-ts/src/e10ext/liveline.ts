@@ -43,7 +43,7 @@ export class Waits {
   }
   words(stage: string | null): string | null {
     const [first] = this.installs.values();
-    if (first !== undefined) return this.installs.size === 1 ? `installing what ${first} needs` : `installing what ${this.installs.size} packages need, side by side`;
+    if (first !== undefined) return this.installs.size === 1 ? `installing what ${first} needs` : `installing what ${this.installs.size} packages need`;
     const open = [...this.sessions];
     const session = open.find(([k]) => !k.endsWith("-already-done")) ?? open[0];
     if (session) return session[1];

@@ -929,6 +929,9 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("The reviewer's score for each model, and a yes to a taken back change as a test for the reviewer", "the Knowledge tab of a repository in the Hub", codeOnly("guard rows only, not run yet; no real run has shown it")),
   feat("A recurring job made from one sentence, with upkeep jobs offered by name, among them the cause of unsteady tests", "Work, Recurring in the Hub", codeOnly("guard rows only, not run yet; no real run has shown it")),
   feat("Files about the product, the design and what is protected reach every review and the builder, from the base branch", "loki start; docs/PRODUCT.md, docs/DESIGN.md, docs/SECURITY.md or Also read: in REVIEW.md", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("Packages in separate folders install side by side", "loki start on a repository with two or more packages", codeOnly("guard rows only, not run yet; no real repository was installed this way")),
+  feat("The session that writes Loki's proof starts from the list of files the change touches", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("The status line names what the run waits for: an install, the already-there read, the task being read, the proof session", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
 ];
 
 /** The settings a person is supported in setting. Every other LOKI_ name in the code is internal and may change without notice. The page
