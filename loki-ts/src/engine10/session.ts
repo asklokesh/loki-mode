@@ -11,7 +11,7 @@ import { cancelSessions, sessionsCancelled, trackSession } from "../util/run_pid
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { CLOSED_PATHS_ENV, closedBy, closedToSessions, OWN_FOLDER_ENV, setAside, transcriptsOf, withheldPath } from "../util/withheld.ts";
 import { dirname, join, resolve } from "node:path"; import { tmpdir } from "node:os"; import { createHash, randomUUID } from "node:crypto";
-import { archivePriorCosts, readProviderCost, writeProviderCost, writeReportedCost, stageMedianGapMs, type UsageEvent } from "../providers/provider_cost.ts";
+import { archivePriorCosts, readProviderCost, writeProviderCost, writeReportedCost, type UsageEvent } from "../providers/provider_cost.ts";
 import { MODEL_ROUTES, modelRouteModel, routeSpecFromEnv } from "../providers/model_routes.ts";
 import { ownedTempDir, providerAuthName, untrackedSecretFiles, withholdSessionSecrets, sessionSecretsOf, takeKeepHint, userKeepsName, secretShapedName } from "../util/credential_env.ts";
 import { claudeEffortLevels, noteRoleModel, PROVIDER_DEFAULT_MODEL, roleModel, stageRole } from "../util/claude_model.ts";
@@ -172,6 +172,14 @@ export const bareSession = (opts: Pick<SessionRunOptions, "stage" | "sessionEnv"
  *  tree change, so that maximum is added to the default; a set LOKI_E10_LOOP_KILL_S wins, and 0 (no loop kill) stays 0. */
 export const loopKillFor = (loopS: number, bare: boolean, limitS: number, env: NodeJS.ProcessEnv = process.env): number =>
   bare && loopS > 0 && (env["LOKI_E10_LOOP_KILL_S"] ?? "").trim() === "" ? loopS + bareBashMaxMs(limitS, env) / 1000 : loopS;
+/** What session.started says of the cache: the lifetime, why it is not the plain five minutes, and the wait a resume came back from. */
+function cacheStarted(env: NodeJS.ProcessEnv): { cache_ttl: "5m" | "1h"; cache_ttl_by?: "setting" | "wait"; resume_wait_s?: number } {
+  const ttl = { ...env, ...engine10CacheTtlEnv(env) }["FORCE_PROMPT_CACHING_5M"] ? "5m" : "1h";
+  const wait = env["LOKI_E10_CACHE_GAP_MS"];
+  const by = env["LOKI_E10_CACHE_TTL"] ? "setting" : wait && ttl === "1h" ? "wait" : null;
+  return { cache_ttl: ttl, ...(by ? { cache_ttl_by: by } : {}), ...(wait ? { resume_wait_s: Math.round(Number(wait) / 1000) } : {}) };
+}
+
 export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   const bare = bareSession(opts, cfg);
@@ -199,8 +207,8 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   let connWithheld = 0; // SESSION-KEEP: a connection setting the person listed (session.keep_env) is kept; a secret-shaped one removed here counts as withheld
   if (opts.sessionEnv?.["LOKI_SCRATCH"]) for (const k of Object.keys(env)) if (CONNECTION_ENV.test(k) && !userKeepsName(k)) { if (secretShapedName(k, env[k])) connWithheld++; delete env[k]; } // an issue run's implement session is told to start its own database and apply migrations: it must never inherit settings that point at the user's
   if (opts.pathAppend?.length) env["PATH"] = [...(env["PATH"] ?? "").split(":").filter(Boolean), ...opts.pathAppend].join(":"); // candidate 1 env card: append only
-  const gap = cfg.lokiRoot ? stageMedianGapMs(cfg.lokiRoot, opts.stage) : null; // #244: the persisted median call gap of this stage picks the cache TTL in engine10CacheTtlEnv
-  if (gap !== null) env["LOKI_E10_CACHE_GAP_MS"] = String(gap); else delete env["LOKI_E10_CACHE_GAP_MS"];
+  const wait = opts.sessionEnv?.["LOKI_E10_CACHE_GAP_MS"]; // the wait this resume came back from (conflict_resume.ts); an inherited value never decides the cache
+  if (!wait || !(Number(wait) >= 0 && Number.isFinite(Number(wait)))) delete env["LOKI_E10_CACHE_GAP_MS"];
   env["LOKI_E10_TIER"] = opts.tier; if (cfg.provider === "claude" && opts.stopChecks?.checks.length) env["LOKI_E10_STOP_CHECKS"] = JSON.stringify(opts.stopChecks); else delete env["LOKI_E10_STOP_CHECKS"]; // in-session fix rounds: only the per-call option sets it
   env["LOKI_E10_PROVIDER"] = cfg.provider;
   const deny = writerDenyList(opts.stage, opts.disallowedTools); if (deny) env["LOKI_E10_DISALLOWED_TOOLS"] = deny; else delete env["LOKI_E10_DISALLOWED_TOOLS"];
@@ -657,7 +665,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       };
       const uc = ultracodeDecision(opts, cfg), ultra = uc?.on === true; const ranNow: Parameters<typeof longestCommands>[0][number][] = []; // ULTRACODE: the decision childEnv made
       const startedRole = opts.role ?? stageRole(opts.stage); noteRoleModel(startedRole, startedModelOf(opts, cfg.provider)); // ROLE-MODELS: the receipt's models_by_role
-      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, agent_id: seat.agentId, role: seat.role, acts_for: seat.forPerson, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, ...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), secrets_kept_by_user: sessionSecretsOf(env)?.keptByUser ?? 0, ...(sessionSecretsOf(env)?.keptByUserNames.length ? { secrets_kept_by_user_names: sessionSecretsOf(env)!.keptByUserNames } : {}), ...((h) => (h ? { secrets_hint: h } : {}))(takeKeepHint(env)), ...(containerDropped.has(child) ? { env_not_in_container: containerDropped.get(child) } : {}), ...(opts.roleModel ? { model_role: startedRole } : {}), ...(cfg.provider === "claude" ? { cache_ttl: { ...env, ...engine10CacheTtlEnv(env) }["FORCE_PROMPT_CACHING_5M"] ? "5m" : "1h" } : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
+      cfg.emit?.("session.started", opts.stage, { session_id: sessionId, agent_id: seat.agentId, role: seat.role, acts_for: seat.forPerson, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, ...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), secrets_kept_by_user: sessionSecretsOf(env)?.keptByUser ?? 0, ...(sessionSecretsOf(env)?.keptByUserNames.length ? { secrets_kept_by_user_names: sessionSecretsOf(env)!.keptByUserNames } : {}), ...((h) => (h ? { secrets_hint: h } : {}))(takeKeepHint(env)), ...(containerDropped.has(child) ? { env_not_in_container: containerDropped.get(child) } : {}), ...(opts.roleModel ? { model_role: startedRole } : {}), ...(cfg.provider === "claude" ? cacheStarted(env) : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
       const onAbort = () => kill("aborted");
       const limitTimer = armTimer(() => kill("limit"), opts.limitS * 1000); // NO-DEFAULT-BUDGET: limitS Infinity (no time limit) arms nothing
       const capUsd = parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"]), effDir = cfg.lokiRoot ? join(cfg.lokiRoot, "metrics", "efficiency") : null, effBase = effDir !== null && capUsd !== null ? calculateCostFromRecords(readEfficiencyDir(effDir)) : 0; const stopBudgetWatch = isGuarded(cfg.provider) && capUsd !== null ? watchBudget(() => (cfg.remaining?.() ?? 1) <= 0 || (effDir !== null && calculateCostFromRecords(readEfficiencyDir(effDir)) - effBase >= capUsd), () => { cfg.emit?.("guard.budget_stop", opts.stage, { provider: cfg.provider }); kill("limit"); }) : () => {}; // PARITY-ENFORCE: live kill on the run cap (LOKI_E10_MAX_COST_USD), not the unset BUDGET_LIMIT
