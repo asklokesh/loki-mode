@@ -249,7 +249,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   }),
   cmd("backup", "REMOVED", "bash", "Back up dashboard state (audit log, checkpoint) with a sha256 manifest", "Removed", { migrate: "loki control backup <file>" }),
   cmd("restore", "REMOVED", "bash", "Restore dashboard state from a verified backup archive", "Removed", { migrate: "loki control restore <file>" }),
-  cmd("receipt", "KEEP", "both", "Inspect and share proof-of-run receipts", "The Evidence Receipt", {
+  cmd("receipt", "KEEP", "bun", "Inspect and share proof-of-run receipts", "The Evidence Receipt", {
     evidence: codeOnly("receipts are signed on real runs, but only receipt key has a suite leg; show, share, card and bundle have none"),
     aliases: ["proof"],
     subcommands: [
@@ -264,7 +264,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("bundle", "Write a self-verifying receipt bundle", { positionals: [runId] }),
     ],
   }),
-  cmd("wiki", "FOLD", "both", "Cited codebase wiki and Q&A", "Bun-native knowledge feature", { migrate: "loki chat",
+  cmd("wiki", "FOLD", "bun", "Cited codebase wiki and Q&A", "Bun-native knowledge feature", { migrate: "loki chat",
     subcommands: [
       sub("generate", "Generate the wiki"),
       sub("show", "Show a section", { positionals: [{ name: "section", type: "string" }] }),
@@ -381,7 +381,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("init", "REMOVED", "bash", "Scaffold from a template", "Templates predate v10", { migrate: "Use: loki \"<idea>\" in an empty folder", flags: [str("-t", "<template>", "Template name")] }),
   cmd("template", "REMOVED", "bash", "Manage PRD templates", "Engine-neutral", { migrate: "Use: loki start \"<one-line goal>\"" }),
   cmd("verify", "KEEP", "bun", "Deterministic PR verification", "One command: the change in this folder, or the signed receipt of a run", { flags: [bool("--fast", "PR-scoped fast verify"), json, dyn("--base", "branches", "Base branch"), str("--repo", "<owner/name>", "With a signed statement file: the repository you expect it to be about"), str("--branch", "<name>", "With a signed statement file: that repository's default branch"), str("--commit", "<sha>", "With a signed statement file: the commit you are about to trust"), { name: "--trusted-root", type: "path", desc: "With a signed statement file: the Sigstore keys to check it with, instead of the public ones" }, LABEL_VERSION_FLAG, { name: "--writers", type: "enum", values: ["1", "2"], desc: "With --label-version 2: how many blind test writers have to agree (default 1)" }], positionals: [{ name: "base", type: "dynamic", dynamic: "branches" }], evidence: suite("engine10-e2e-stub, on the code after 13.12.1: loki verify on the run receipt reads VERIFIED, rc 0") }),
-  cmd("keys", "FOLD", "bash", "Receipt-signing keys", "Receipt signing", { migrate: "loki receipt key", subcommands: [sub("export", "Print the public signing key (JWK)")] }),
+  cmd("keys", "FOLD", "bun", "Receipt-signing keys", "Receipt signing", { migrate: "loki receipt key", subcommands: [sub("export", "Print the public signing key (JWK)")] }),
   cmd("review", "HIDE", "bash", "Standalone code review with quality gates", "Gates are legacy-shaped", { subcommands: [sub("queue", "Open Loki PRs ranked by risk; low-risk passport-verified PRs marked ready", { flags: [json, str("--repo", "<owner/repo>", "Repository"), { name: "--pubkey", type: "path", desc: "Trusted receipt public key" }, bool("--mark", "Apply the loki-ready label")] }), sub("eval", "Measure a reviewer on changes whose outcome is known: build cases from fix commits, run an arm, report recall and noise", { subcommands: [sub("build", "Mine bug and healthy cases from the repository's fix commits", { flags: [str("--repo", "<dir>", "Repository"), str("--out", "<dir>", "Case folder"), str("--max", "<n>", "Commits to read"), str("--healthy", "<n>", "Healthy cases")] }), sub("run", "Review every case N times with one arm (calls the reviewer model)", { flags: [str("--cases", "<dir>", "Case folder"), str("--arm", "<A|B>", "A: Loki's reviewer prompt, B: a plain review prompt"), str("--runs", "<n>", "Runs per case"), str("--repo", "<dir>", "Repository"), str("--out", "<dir>", "Results folder"), str("--model", "<model>", "Reviewer model"), bool("--include-held", "Also review held-back cases")] }), sub("report", "Recall, noise, spread, cost and a grader sample from one or more results folders", { flags: [json, str("--results", "<dir>", "Results folder (repeatable)"), str("--out", "<dir>", "Report folder"), str("--repo", "<dir>", "Repository")] }), sub("propose", "One case for each change of Loki that was taken back (no model call)", { flags: [json, str("--repo", "<dir>", "Repository")] }), sub("confirm", "A person's yes to one case", { positionals: [{ name: "id", type: "string" }], flags: [str("--bug", "<sentence>", "The bug in one sentence"), str("--repo", "<dir>", "Repository"), str("--cases", "<dir>", "Case folder")] })] })] }),
   cmd("dashboard", "FOLD", "bash", "Operations UI server", "Overlaps Control Plane", { migrate: "loki control open", subcommands: [sub("start", "Start"), sub("stop", "Stop"), sub("status", "Status"), sub("url", "Print URL"), sub("open", "Open in browser"), sub("share", "Open this Hub to your network (a sign-in page at a second address), close it again, or show where it is open", { positionals: [{ name: "action", type: "enum", values: ["off", "status"] }], flags: [bool("--phone", "Over https, with a one-time link that signs your phone in as the owner"), str("--port", "<n>", "The network port (default 47822)"), str("--name", "<host>", "Another name people use for this computer; repeat for more"), { name: "--cert", type: "path", desc: "A certificate (PEM) so the connection is encrypted; give --key with it" }, { name: "--key", type: "path", desc: "The certificate's private key (PEM)" }, ...AWAY_FLAGS], evidence: codeOnly("new; shown against a stand-in Hub only, no second computer on a real network") }), sub("service", "Keep the Hub running all the time: install or remove a LaunchAgent (macOS) or a systemd user service (Linux), and print the set-up link", { positionals: [{ name: "action", type: "enum", values: ["install", "uninstall", "status"] }], flags: [bool("--share", "install: also open it to your network")], evidence: codeOnly("new; the unit text only, no unit installed on a real machine") }), sub("link", "Print a new one-time owner link for this computer's Hub, for set-up or when nothing else lets you in", { flags: [bool("--setup", "Land on the set-up page"), bool("--phone", "A link for your phone, once the Hub is open to it (share --phone)")], evidence: codeOnly("new; shown against a stand-in Hub only") }), sub("connect", "Make this computer use the Hub at an address as you (a code, then Connect in the Hub); connect off forgets it", { positionals: [{ name: "address", type: "string" }], evidence: codeOnly("new; shown against a stand-in Hub only") })] }),
   cmd("config", "KEEP", "bash", "Manage configuration", "Mixed legacy keys", { subcommands: [sub("show", "Show config"), sub("list", "List config (alias of show)"), sub("init", "Create config"), sub("edit", "Edit config"), sub("path", "Print config path"), sub("set", "Set a value"), sub("get", "Get a value")] }),
@@ -417,7 +417,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("github", "HIDE", "bash", "GitHub integration", "Integration"),
   cmd("issue", "REMOVED", "bash", "Work an issue", "Issue-mode", { migrate: "Use: loki start owner/repo#N", positionals: [{ name: "ref", type: "dynamic", dynamic: "issues" }] }),
   cmd("ci", "HIDE", "bash", "CI helpers", "Engine-neutral"),
-  cmd("modernize", "HIDE", "both", "Move an existing system to a new form in slices, each proven equal to what the old code did", "transform/cli.ts; heal and migrate stay bash commands", {
+  cmd("modernize", "HIDE", "both", "Move an existing system to a new form in slices, each proven equal to what the old code did", "transform/cli.ts; heal stays a bash command; migrate was removed", {
     evidence: codeOnly("tests/min/transform.sh: made-up systems and stand-in or stub builders; no real system has been moved with a real model yet"), example: 'loki modernize . --to "a Go service" --dry-run',
     flags: [str("--to", "<target>", "What the new code should be, in your words"), bool("--dry-run", "Read and cut the system; run and change nothing"), { name: "--cases", type: "path", desc: "Test inputs of your own, one JSON object per line" }, str("--budget", "<usd>", "Stop before the next step once this is spent"), str("--provider", "<name>", "The agent that writes the new code"), bool("--no-pr", "Open no pull request"), str("--resume", "<id>", "Go on with a transformation"), { ...bool("--assess", "Read the system and say what could move, in what order; change nothing"), evidence: codeOnly("stand-in only, not run") }, json],
     subcommands: [
@@ -454,7 +454,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("preview", "FOLD", "bash", "Preview the built app", "Delivery", { migrate: "loki deploy" }),
   cmd("telemetry", "HIDE", "bash", "Telemetry controls", "Privacy surface; no config key replaces it yet", { aliases: ["otel"] }),
   cmd("explain", "REMOVED", "bash", "Explain code", "Knowledge", { migrate: "Use: loki chat" }),
-  cmd("docs", "FOLD", "bash", "Open docs", "Core", { migrate: "loki help" }),
+  cmd("docs", "REMOVED", "bash", "Open docs", "Removed", { migrate: 'Use: loki wiki generate, or loki start "write the docs for <path>"' }),
   cmd("test", "REMOVED", "bash", "Run project tests", "Removed", { migrate: "It wrote test stubs for the removed legacy loop; use: loki start \"add tests for <path>\"" }),
   cmd("voice", "REMOVED", "bash", "Voice input", "Experimental", { migrate: "Use: loki start" }),
   cmd("own", "FOLD", "bash", "Hand off ownership", "Legacy handoff", { migrate: "loki chat", aliases: ["handoff"] }),
@@ -492,15 +492,15 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("trigger", "HIDE", "bash", "Event triggers", "Event automation server (FR03 extends it)"),
   cmd("failover", "REMOVED", "bash", "Provider failover", "Removed", { migrate: "It configured the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("reset", "REMOVED", "bash", "Reset legacy state", "Legacy engine", { migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
-  cmd("merge", "HIDE", "bash", "Gated PR merge queue (pr, watch, run); policy: which VERIFIED changes may merge without a reviewer; also merges parallel worktrees", "Control Plane merge list and run", { subcommands: [sub("policy", "Which VERIFIED changes may merge without a reviewer", { positionals: [{ name: "action", type: "enum", values: ["allow", "none", "take-back", "check", "rule", "log"] }] })] }),
-  cmd("journeys", "HIDE", "bash", "The journeys of this repository that a person confirmed: list, propose, confirm, remove, check", "What a change must keep working before it merges without a reviewer", { flags: [json], subcommands: [
+  cmd("merge", "HIDE", "bash", "Gated PR merge queue (pr, watch, run); policy: which VERIFIED changes may merge without a reviewer; also merges parallel worktrees", "Control Plane merge list and run; policy is answered by Bun", { subcommands: [sub("policy", "Which VERIFIED changes may merge without a reviewer", { positionals: [{ name: "action", type: "enum", values: ["allow", "none", "take-back", "check", "rule", "log"] }] })] }),
+  cmd("journeys", "HIDE", "bun", "The journeys of this repository that a person confirmed: list, propose, confirm, remove, check", "What a change must keep working before it merges without a reviewer", { flags: [json], subcommands: [
     sub("list", "Each journey, whether it is confirmed and what its check last showed"),
     sub("propose", "Not built yet: propose journeys for a person to confirm"),
     sub("confirm", "Confirm a journey (a person only)", { flags: [str("--by", "<name>", "Who confirms it")], positionals: [{ name: "id", type: "string" }] }),
     sub("remove", "Remove a journey (a person only)", { flags: [str("--by", "<name>", "Who removes it")], positionals: [{ name: "id", type: "string" }] }),
     sub("check", "Run the checks of the journeys", { flags: [str("--at", "<commit|live>", "The commit, or what is live"), str("--url", "<address>", "The running app to check")] }),
   ], evidence: codeOnly("stand-ins only; no real account, cluster or chat workspace") }),
-  cmd("deliver", "HIDE", "bash", "Carry this repository's changes from pull request to live: on, off, status, step, undo, wrong-call, arm, disarm", "Delivery under journeys a person confirmed", { flags: [json], subcommands: [
+  cmd("deliver", "HIDE", "bun", "Carry this repository's changes from pull request to live: on, off, status, step, undo, wrong-call, arm, disarm", "Delivery under journeys a person confirmed", { flags: [json], subcommands: [
     sub("on", "Turn delivery on (a person only)", { flags: [str("--by", "<name>", "Who turns it on"), str("--target", "<name>", "A deploy target from the policy file; repeat for more"), str("--until", "<date>", "When it ends"), str("--limit-usd", "<usd>", "The most it may spend (default: not set)")] }),
     sub("off", "Turn delivery off and disarm every armed merge", { flags: [str("--by", "<name>", "Who turns it off"), str("--why", "<text>", "Why")] }),
     sub("status", "Whether delivery is on and where each change is"),
@@ -512,12 +512,12 @@ export const REGISTRY: readonly CmdSpec[] = [
   ], evidence: codeOnly("stand-ins only; no real account, cluster or chat workspace") }),
   cmd("policy", "HIDE", "bash", "Policy decisions: check an action, approve a decision that requires approval, list approvals and decisions", "Enterprise policy engine (src/policies/check.js)"),
   cmd("heal", "HIDE", "bash", "Legacy healing", "Referenced by docs; no engine10 consumer verified"),
-  cmd("migrate", "FOLD", "bash", "Legacy migration", "Superseded by modernize", { migrate: "loki \"modernize <what> to <target>\"" }),
+  cmd("migrate", "REMOVED", "bash", "Legacy migration", "Superseded by modernize", { migrate: 'Use: loki modernize <repo> --to "<target>"' }),
   cmd("dogfood", "REMOVED", "bash", "Dogfood run", "Legacy engine", { migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
   cmd("steer", "FOLD", "bash", "Nudge a running build", "Session control", { migrate: "loki chat --attach" }),
   cmd("outcomes", "HIDE", "bash", "The Control Plane accuracy ledger (LOKI_OUTCOMES_SOURCE=control) and its owner corrections; canary {plan,record,evaluate,receipt,verify}", "The local ledger is replaced by report scorecard"),
   cmd("worktree", "REMOVED", "bash", "Worktree management", "Legacy parallel mode", { aliases: ["wt"], migrate: "It drove the removed legacy loop; use: loki start \"<goal>\"" }),
-  cmd("checkpoint", "FOLD", "bash", "Legacy checkpoints", "Legacy engine", { aliases: ["cp"], migrate: "loki undo" }),
+  cmd("checkpoint", "REMOVED", "bash", "Legacy checkpoints", "Legacy engine", { aliases: ["cp"], migrate: "Use: loki undo <run-id> --plan" }),
   cmd("analyze", "REMOVED", "bash", "Codebase analysis", "Legacy analyze flow", { migrate: "Use: loki start \"<goal>\"" }),
   cmd("demo", "FOLD", "bash", "Build the sample todo app", "Legacy engine demo", { migrate: "loki start outside a repo" }),
 

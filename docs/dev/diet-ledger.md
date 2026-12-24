@@ -41,7 +41,7 @@ Lines are `wc -l` at the base commit. The net line is filled from `python3 scrip
 | `dashboard/audit.py` | 456 | kept | Still checks old audit logs; `autonomy/lib/secure-scan.py:28` mirrors its shim. |
 | `dashboard/api_releases.py` | 242 | kept | `autonomy/loki` `loki proof releases` imports it (`from dashboard import api_releases`). |
 | `dashboard/rigour_integration.py` | 341 | kept | `autonomy/loki` imports `RigourIntegration` for the scan (lines 12687 and 12739). |
-| `dashboard/migration_engine.py` | 1,265 | kept | `autonomy/loki` `loki migrate` imports `list_migrations` and `MigrationPipeline` (lines 7667, 7713, 7768). |
+| `dashboard/migration_engine.py` | 1,265 | kept | Its last caller, `loki migrate`, is removed in this release; the file goes with the orphans part. |
 | `tools/index-codebase.py` | 786 | kept | `loki-ts/src/mcp/tools_code.ts` runs it for the code-search tools (lines 58 and 116). |
 | `autonomy/trigger-server.py` | 3,660 | kept | `autonomy/loki` `loki trigger` starts it (line 9647); TypeScript comments name it as the shared steering rule. |
 | `trigger-schedule.py` (in autonomy) | 374 | deleted | Replaced by recurring jobs (`loki-ts/src/lines/`); `loki trigger list`, `add`, `remove` and `daemon` now name `loki control jobs` and exit 2. |
@@ -83,3 +83,29 @@ TypeScript lines deleted 1,835 (`state/manager.ts`, `state/index.ts`), bash line
 | `completions/loki.bash` | 453 | deleted | `git grep -nE "loki\.bash" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
 | `state/sqlite_backend.py` | 188 | deleted | `git grep -nE "SqliteStateBackend" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
 | `state/__init__.py` | 3 | deleted | `git grep -nE "state\.sqlite_backend\|from state" -- . ':!graphify-out' ':!CHANGELOG.md'` finds no line that runs or imports it. |
+
+## slim
+
+Every command `autonomy/loki` carried, who answers it, and what happens to it. The registry holds 149 top level commands.
+
+| Group | Commands | TypeScript road | Stored runs or machine callers | Fate |
+|---|---|---|---|---|
+| Bun list of the launcher (`_loki_bun_command`) | version status stats metrics doctor provider memory lessons knowledge ask rollback internal estimate proof receipt wiki crash control contract slack queue runner outbox issues claim answer address app-proof undo runs verify verify-pr improve completion completions __complete onboard deploy workspace wide mcp acp | yes | the GitHub action and workflows call verify-pr and start | answered by Bun; the bash copies of receipt, proof and wiki are removed, the rest already say they need Bun |
+| Bun list, bash copy kept | version, doctor, provider | yes | `doctor --airgap` goes to bash; `provider set` stays in bash | kept: they tell a machine with no Bun what to do |
+| Hand over only | keys, journeys, deliver, merge policy | yes (`engine10 keys`, `internal journeys`, `internal deliver`, `internal merge-policy`) | none found | straight to Bun from `bin/loki` |
+| Removed in this release | migrate, docs, checkpoint, cp | migrate: modernize; docs: wiki; checkpoint: undo | none (`git grep`) | exit 2 with one line |
+| Already removed | analyze assets backup bench cleanup cluster cockpit code compound context council dogfood explain failover import init issue kpis legacy monitor next notify open optimize remote reset restore secure sentrux ship state syslog template test trust trust-metrics try ultracode voice watch watchdog web why worktree | none | none | answered by `_loki_removed_suffix` in `bin/loki` |
+| Run control | start, run, quick, stop, pause, resume, cancel, steer | start, pause, resume, cancel: both; stop hands Loki 10 runs to `internal stop-run` | the Hub and chat send steer | kept |
+| Kept, bash only, used most | chat, config, stop | no | not listed | kept |
+| Kept because something runs them | projects, plan, agent, agents, backlog | `plan --spec` only | `loki runs` names projects, the backlog runs plan, the Hub installs agents | kept |
+| First run | demo, wow, tour, welcome, quickstart, setup, setup-skill, factory | no | `tests/min/newcomer-path.sh` | not touched |
+| Integration, hidden | ci, github, trigger, docker, sandbox, review, merge, policy, audit, compliance, enterprise, secrets, telemetry, self-update, magic, outcomes, cost, report, heal | review queue and eval, report scorecard | the Helm chart starts `trigger-server.py`; the action reads `issue-providers.sh`; a workflow reads `engine10-push.sh` | kept |
+| Old Hub names | dashboard, api, serve, preview, logs, diff, models, export, share, own, spec, grill, intent, edit | `intent show` | not listed | kept; the registry names each replacement |
+
+Line counts. "Before" is at commit fed4afecf: `wc -l` for `autonomy/loki`, a count of the `package.json` "files" list against `git ls-files` for the other two. "After" is expected until the parts of this release are joined.
+
+| Files | Before | After (expected) |
+|---|---|---|
+| `autonomy/loki` | 17,185 | about 14,550 |
+| Shipped bash, 51 files | 42,111 | about 39,400 |
+| Shipped Python, 64 files | 26,285 | 23,157 |

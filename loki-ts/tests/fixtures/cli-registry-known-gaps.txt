@@ -30,10 +30,6 @@ cost metrics
 cost session
 cost share
 deploy help
-docs check
-docs generate
-docs status
-docs update
 enterprise status
 enterprise token
 explain code
@@ -105,7 +101,6 @@ metrics session
 metrics share
 modernize heal
 modernize help
-modernize migrate
 next help
 notify discord
 notify help
@@ -129,8 +124,6 @@ projects ls
 projects remove
 projects rm
 projects sync
-proof releases
-proof verify
 provider current
 provider help
 provider models
