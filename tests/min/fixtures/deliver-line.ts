@@ -107,6 +107,22 @@ function row(name: string, expected: unknown, got: unknown): void {
 }
 {
   const w = world();
+  w.look.checks = "red";
+  let tried = true;
+  w.deps.answer = async () => { w.acts.push("answer"); return ok({ head: null, usd: 1, left: 1, unfinished: { tried } }); };
+  let r = fresh();
+  for (let i = 0; i < 8; i++) r = await line.step(r, w.deps);
+  row("an answer that never finishes is tried three times, its cost counts and it says so twice", [3, 3, 3, 2, true], [w.acts.length, r.spent_usd, w.spent, new Set(w.told).size, /tried 3 times/.test(r.waits ?? "")]);
+  w.look.head = "ddd";
+  for (let i = 0; i < 6; i++) r = await line.step(r, w.deps);
+  row("a new head is answered again, three times at most", 6, w.acts.length);
+  w.look.head = "eee";
+  tried = false;
+  for (let i = 0; i < 5; i++) r = await line.step(r, w.deps);
+  row("a run that a person stopped, or that never started, is no failed try", [11, false], [w.acts.length, /tried 3 times/.test(r.waits ?? "")]);
+}
+{
+  const w = world();
   w.look.behind = true;
   const r = await walk(w, fresh(), "answered");
   row("a branch behind is updated before the answer", ["answered", ["answer", "updated", "post_answer"]], [r.state, w.acts]);

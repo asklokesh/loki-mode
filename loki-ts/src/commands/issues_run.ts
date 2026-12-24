@@ -24,7 +24,7 @@ import { estimateFor, startText, type EstimateResult } from "../runner/router/co
 import { clearOutcome, epicOutcome, epicTag, invalidSplitNote, lastOutcome, makeSessionDecompose, NO_JSON_REASON, splitCost, splitCostText, overCapNote, parseDecomposition, planComment, progressLine, renderEpicTree, runEpicSlices, sliceTask, stacksOn, type Decomposition, type Slice, type SliceResult } from "./issues_epic.ts";
 import { combineSlices, defaultCombineIo, onePrEnabled, type CombineIo, type CombineResult } from "./issues_combine.ts"; import { readOriginUrl } from "../util/engine_origin.ts";
 import { calculateRateLimitBackoff, isRateLimited, parseRetryAfter } from "../runner/budget.ts";
-import { safeGit } from "../util/safe_git.ts"; import { deepPid } from "../util/base_guard.ts"; import { envWithPwd, SAFE_BUN_FLAGS, spawnDetached } from "../runner/worker_proc.ts";
+import { safeGit, treeSnapshot } from "../util/safe_git.ts"; import { deepPid } from "../util/base_guard.ts"; import { envWithPwd, SAFE_BUN_FLAGS, spawnDetached } from "../runner/worker_proc.ts";
 import { resolveRunProvider } from "../runner/state.ts";
 import { deliverables } from "../features/decompose.ts"; import { FIX_RUN_HEAD, SPLIT_PART_ENV } from "../engine10/sizing.ts"; import { currentLabel, RETIRED_LABELS } from "../engine10/types.ts";
 import { providerSlots } from "../features/speed/route.ts";
@@ -1876,7 +1876,7 @@ export function recordEnd(record: string, runId: string, e: Omit<RunEnd, "ev" | 
     const host = rawHostId(), p = listRuns(record).find((x) => x.start.run_id === runId && x.start.host_id === host);
     if (!p) return;
     const at = [join(p.start.path, ".loki", "runs", runId), join(record, "runs", runId)].find((d) => existsSync(join(d, "events.jsonl"))), ev = at ? readEvents(join(at, "events.jsonl")) : [];
-    if (p.end && (ev.at(-1)?.ts ?? "") <= p.end.ended_at && p.end.pr_url === e.pr_url) return; // its log holds nothing newer than its end line
+    if (p.end && (ev.at(-1)?.ts ?? "") <= p.end.ended_at && p.end.pr_url === e.pr_url && p.end.worktree === e.worktree) return; // its log holds nothing newer than its end line
     appendRun(record, { ev: "end", run_id: runId, host_id: host, ended_at: new Date().toISOString(), ...e });
     const ref = workRefOfLog(ev); if (ref) saveWorkRecord(record, ref, (w) => w); // the work record, built again with this run in it
     const n = p.start.issue;
@@ -2262,13 +2262,48 @@ export function finishManaged(b: ManagedBase, wt: string, runId: string, o: { sp
     : { worktree: "kept", reason: c.reason, detail: c.detail, verdict, prUrl, copy, line: `Worktree: kept at ${wt} (branch ${branch}): ${KEPT_WORDS[c.reason]} (${c.reason}); look at the work there, then remove it with: git -C ${b.git} worktree remove ${wt}` };
 }
 
+const inRepos = (record: string): boolean => (realOr(record) + sep).startsWith(realOr(join(process.env["HOME"] || homedir(), ".loki", "repos")) + sep);
+/** The runs that worked in worktrees of `clone`, a clone Loki made to answer a pull request, end with it: such a run never opens a pull request, so the
+ *  cleanup checks above would keep its worktree for ever. Keep first, delete after: its log goes to the record and what it changed since `from` to
+ *  <side>/runs/<run id>/changes.patch, then the worktree goes. One whose work could not be kept, or whose deep verify still runs, stays. Returns how many stayed. */
+export function endRunsOf(clone: string, from: string, side: string): number {
+  if (!existsSync(join(clone, ".git"))) return 0; // a clone that was cut off: nothing ran from it
+  const listed = run1(clone, ["worktree", "list", "--porcelain"]);
+  if (listed.code !== 0) return 1;
+  let left = 0;
+  for (const wt of listed.out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length))) {
+    const id = basename(wt), record = dirname(dirname(wt));
+    if (realOr(wt) === realOr(clone) || !existsSync(wt)) continue;
+    if (!RUN_ID_RE.test(id) || !inRepos(record) || managedTargetRefusal(record, clone, wt) || deepPids(wt).length) { left++; continue; }
+    const runDir = join(wt, ".loki", "runs", id), kept = join(side, "runs", id), patch = join(kept, "changes.patch"), began = existsSync(join(runDir, "events.jsonl"));
+    try {
+      mkdirSync(kept, { recursive: true, mode: 0o700 });
+      const copy = began ? copyRun(record, runDir, id) : null, tree = treeSnapshot(wt);
+      if ((began && !copy) || !tree) { left++; continue; }
+      keepPatch(wt, from, tree, patch);
+      const { verdict, prUrl } = runEndFacts(runDir);
+      withMirrorLock(record, () => {
+        run1(clone, ["worktree", "remove", "--force", wt]);
+        if (existsSync(wt)) rmSync(wt, { recursive: true, force: true }); // git no longer calls it a worktree, or was too slow
+        run1(clone, ["worktree", "prune"]);
+      });
+      recordEnd(record, id, { verdict, pr_url: prUrl, pushed: null, worktree: "removed", kept_reason: null, copy });
+    } catch { left++; }
+  }
+  return left;
+}
+/** The change from a commit to a tree, as a patch `git apply` takes. Written by git itself, so no byte of a file is read as text. Throws when it could not be written. */
+export function keepPatch(dir: string, from: string, tree: string, file: string): void {
+  safeGit(dir, ["diff", "--binary", `--output=${file}`, from, tree, "--", ".", ":(exclude).loki"]);
+  if (statSync(file).size === 0) rmSync(file, { force: true });
+}
+
 /** `loki issues reap-managed <record> <base> <worktree> <run id> <pid...>` (hidden; spawned detached by finishManaged): waits for the deep verify
  *  pids, copies the run directory again (the deep addendum is written last), then the same cleanup and the run's one end line. Refuses a record
  *  outside ~/.loki/repos; the cleanup checks refuse everything else. */
 export async function reapManaged(args: readonly string[], o: { sleep?: (ms: number) => Promise<void>; alive?: (pid: number) => boolean } = {}): Promise<number> {
   const [record, base, wt, runId, ...pidArgs] = args;
-  const reposRoot = realOr(join(process.env["HOME"] || homedir(), ".loki", "repos")) + sep;
-  if (!record || !base || !wt || !runId || !RUN_ID_RE.test(runId) || !(realOr(record) + sep).startsWith(reposRoot) || !pidArgs.every((p) => /^\d+$/.test(p))) { process.stderr.write("loki issues reap-managed: refused (arguments)\n"); return 2; }
+  if (!record || !base || !wt || !runId || !RUN_ID_RE.test(runId) || !inRepos(record) || !pidArgs.every((p) => /^\d+$/.test(p))) { process.stderr.write("loki issues reap-managed: refused (arguments)\n"); return 2; }
   const alive = o.alive ?? ((pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } });
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   for (const p of pidArgs.map(Number)) while (alive(p)) await sleep(2000);

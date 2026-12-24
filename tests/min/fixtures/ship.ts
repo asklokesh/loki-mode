@@ -1546,6 +1546,31 @@ await leg("J5 a take-back never moves another build and never goes back to one t
   const mine = { host: rawHostId(), pid: process.pid, start: processStartTime(process.pid) ?? "", at: Date.now() };
   eq([held(""), held(JSON.stringify({ ...mine, start: "another start" })), held(JSON.stringify(mine))], [false, false, true], "empty, reused, held");
 });
+await leg("J5b the folders of an answer whose process died go once their work is kept; one still worked in stays", async () => { // plant: delete the clone without its worktrees; delete before the patch is written
+  const { endLeftClones } = await import(src("commands/issues_watch.ts"));
+  const { processStartTime } = await import(src("util/run_pid.ts"));
+  const { rawHostId } = await import(src("util/outbox.ts"));
+  const dir = mkRepo(), oid = head(dir), record = place(dir).recordDir, root = join(record, "deliver", "address");
+  const g = (cwd: string, ...a: string[]): void => { const r = spawnSync("git", a, { cwd, encoding: "utf8" }); if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); };
+  const answer = (name: string, id: string, pid: number, start: string): { clone: string; wt: string } => {
+    const clone = join(root, name), wt = join(record, "worktrees", id);
+    for (const d of [root, join(record, "worktrees"), join(record, "checkouts")]) mkdirSync(d, { recursive: true });
+    g(dir, "clone", "-q", dir, clone);
+    writeFileSync(join(record, "checkouts", `${name}.json`), JSON.stringify({ path: clone, kind: "user" }));
+    g(clone, "worktree", "add", "-q", "-b", `loki/${id}`, wt);
+    writeFileSync(join(wt, "half-done.txt"), "half done");
+    mkdirSync(join(wt, ".loki", "runs", id), { recursive: true });
+    writeFileSync(join(wt, ".loki", "runs", id, "events.jsonl"), "{}\n");
+    writeFileSync(`${clone}.json`, JSON.stringify({ host: rawHostId(), pid, start, at: Date.now(), oid }));
+    return { clone, wt };
+  };
+  const id = "e10-20260101T000000Z-aaaa";
+  const dead = answer("pr-7-0123abcd", id, process.pid, "another start"), live = answer("pr-8-0123abcd", "e10-20260101T000000Z-bbbb", process.pid, processStartTime(process.pid) ?? "");
+  eq(await endLeftClones(root), 1, "one is still worked in");
+  eq([dead.clone, `${dead.clone}.json`, dead.wt, live.clone, live.wt].map((p) => existsSync(p)), [false, false, false, true, true], "folders");
+  has([readFileSync(join(root, "kept", "pr-7-0123abcd", "runs", id, "changes.patch"), "utf8")], "half-done.txt", "its work is kept");
+  eq(existsSync(join(record, "runs", id, "events.jsonl")), true, "its log is kept");
+});
 await leg("J6 the first build of a target is not held by journeys on a production that is still empty; once a build is there the journeys count, and a change is asked about until a person answers", async () => { // plant: check the journeys whatever is there; keep the card after a wrong call
   const { deliveryAsks, localDeps } = await import(src("ship/deliver_local.ts"));
   const { newRecord, writeRecord } = await import(src("ship/deliver.ts"));

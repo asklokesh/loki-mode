@@ -17,7 +17,7 @@ export type DeliverUndo = "disarm" | "revert" | "take_back_preview" | "take_back
 export interface DeliverStep { n: number; at: string; state: DeliverStateName; act: DeliverAct | null; by: string | null; say: string; ok: boolean; undo: DeliverUndo | null; undone: boolean; ids: ActIds; trace_id: string | null }
 /** press: a person's own undo of step n, and the process that does it. Loki finishes it when that process died. */
 export interface DeliverIntent { key: string; act: DeliverAct; at: string; press?: { by: string; n: number; host: string; pid: number; start: string } }
-export interface DeliveryRecord { v: 1; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; done: string[]; spent_usd: number; answers: number; steps: DeliverStep[] }
+export interface DeliveryRecord { v: 1; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[] }
 type R<T = undefined> = AdapterResult<T>;
 /** How many minutes one look at the live app holds, and the least time between the two looks that blame a change. */
 export const JOURNEYS_EVERY = 10;
@@ -39,7 +39,8 @@ export interface DeliverDeps {
   newest(r: DeliveryRecord): boolean;
   look(r: DeliveryRecord): Promise<R<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit: string | null; merged_by: string | null; checks: "green" | "pending" | "red" | "none"; behind: boolean; open_remarks: number; armed: boolean; base?: string | null }>>;
   rules(r: DeliveryRecord): Promise<R<{ requires_status: boolean; auto_merge: boolean; say: string }>>;
-  answer(r: DeliveryRecord): Promise<R<{ head: string | null; usd: number | null; left: number }>>;
+  /** unfinished: the run ended without an answer. tried false when a person stopped it, or none was started: that is no failed try. */
+  answer(r: DeliveryRecord): Promise<R<{ head: string | null; usd: number | null; left: number; unfinished?: { tried: boolean } }>>;
   sealed(commit: string): Promise<R<{ verified: boolean; why: string | null }>>;
   /** first: asked before a production deploy, so a place that holds no build yet has nothing that could fail. */
   journeys(at: string, first?: boolean): Promise<R<JourneysAsked>>;
@@ -433,6 +434,10 @@ async function lookFirst(r: DeliveryRecord, deps: DeliverDeps, before: string): 
   return { over: await move(r, deps, before, "opened", armed ? { act: "disarm" } : {}) };
 }
 
+/** An answer that does not finish is tried this often for one state of a pull request, then a person looks. */
+export const ANSWER_TRIES = 3;
+const TRIES_AGAIN = `Loki's answer did not finish. Loki tries again, ${ANSWER_TRIES} times in all while this pull request stays as it is.`;
+const TRIED = `Loki tried ${ANSWER_TRIES} times to answer and did not finish, so it starts no new run until this pull request changes. A person looks at what is left.`;
 async function working(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const seen = await deps.look(r);
   if (!seen.ok) return hold(r, deps, before, seen.reason);
@@ -446,13 +451,20 @@ async function working(r: DeliveryRecord, deps: DeliverDeps, before: string): Pr
   if (st.limit_usd !== null && st.spent_usd >= st.limit_usd) return hold(r, deps, before, "The money limit you set is reached, so Loki starts no new run here.");
   if (st.limit_usd !== null && st.unmeasured) return hold(r, deps, before, "The cost of an earlier run could not be measured, so Loki cannot tell whether your money limit is reached and starts no new run here.");
   const key = `answer:${r.head}:${v.checks}:${v.open_remarks}:${v.behind}`;
-  if (r.done.includes(key)) return hold(r, deps, before, "Loki answered what it could. A person looks at what is left.");
+  if (r.done.includes(key)) return hold(r, deps, before, (r.tries?.[key] ?? 0) >= ANSWER_TRIES ? TRIED : "Loki answered what it could. A person looks at what is left.");
   const res = await outside(r, deps, "answer", key, () => deps.answer(r));
   if (!res) return r;
   if (!res.ok) return hold(r, deps, before, res.reason);
   const usd = res.value.usd;
   if (usd !== 0) deps.spent(usd, `answer on change ${r.change}`);
   r.spent_usd += usd ?? 0;
+  if (res.value.unfinished) {
+    const n = (r.tries?.[key] ?? 0) + (res.value.unfinished.tried ? 1 : 0);
+    r.tries = { ...Object.fromEntries(Object.entries(r.tries ?? {}).filter(([k]) => k.startsWith(`answer:${r.head}:`))), [key]: n };
+    if (n >= ANSWER_TRIES) return hold(r, deps, before, TRIED);
+    r.done = r.done.filter((k) => k !== key);
+    return hold(r, deps, before, TRIES_AGAIN);
+  }
   r.head = res.value.head ?? r.head;
   r.answers += 1;
   return move(r, deps, before, "answering", { act: "answer" });

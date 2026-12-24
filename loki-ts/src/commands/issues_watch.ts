@@ -7,14 +7,14 @@
 // Safe by default: the checkout lives in a directory this command created and marked, and only a marked directory is ever reset; credentials come from
 // the environment (GH_TOKEN, ANTHROPIC_API_KEY or a Claude sign-in) and are never placed in a command line; a failed pass is logged and the loop goes on.
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { credArgs } from "../util/code_host.ts";
-import { safeGit } from "../util/safe_git.ts";
+import { safeGit, treeSnapshot } from "../util/safe_git.ts"; import { rawHostId } from "../util/outbox.ts"; import { processStartTime } from "../util/run_pid.ts";
 import { addressRoot, followPr, isLokiPrBranch, type GhClient, seenFileIn, watchDir } from "../util/pr_lessons.ts";
-import { listRuns, recordDir, withMirrorLock } from "../util/repo_record.ts";
+import { holderLive, listRuns, recordDir, withMirrorLock } from "../util/repo_record.ts";
 import { readEvents } from "../engine10/events.ts"; import { EXIT } from "../engine10/output.ts";
 import { workRefOfRun } from "../util/work_record.ts";
 import { deliverState } from "../ship/merge_policy.ts";
@@ -162,20 +162,53 @@ export function addressArgv(a: Pick<WatchArgs, "slug">, n: number, seenFile: str
 /** The exit code `loki address` gives when nothing failed but a comment could not be judged this time (commands/verify_pr.ts runAddress). */
 export const ADDRESS_AGAIN = 75;
 /** Keep first, delete after: the address replies, every run directory and a bundle of every run branch with commits past the pull request head are
- *  copied beside the clones before a clone goes. True only when every piece was kept. Nothing is ever overwritten (the clone name is random). */
-export function keepAddressRecord(clone: string, startOid: string, side: string): boolean {
+ *  copied beside the clones before a clone goes. True only when every piece was kept. A second try for one clone writes the same files again (the clone name
+ *  is random). whole: not everything in the clone was pushed, so what it holds beyond the pull request head is kept as changes.patch too. */
+export async function keepAddressRecord(clone: string, startOid: string, side: string, whole = false): Promise<boolean> {
   let ok = true;
   try {
     mkdirSync(side, { recursive: true, mode: 0o700 });
-    if (existsSync(join(clone, ".loki", "address"))) cpSync(join(clone, ".loki", "address"), join(side, "address"), { recursive: true, errorOnExist: true, force: false });
+    if (existsSync(join(clone, ".loki", "address"))) cpSync(join(clone, ".loki", "address"), join(side, "address"), { recursive: true, force: true });
     const runs = join(clone, ".loki", "runs");
     for (const d of existsSync(runs) ? readdirSync(runs, { withFileTypes: true }) : []) {
       if (!d.isDirectory() || !/^e10-[A-Za-z0-9-]+$/.test(d.name)) continue;
-      cpSync(join(runs, d.name), join(side, "runs", d.name), { recursive: true, errorOnExist: true, force: false });
+      cpSync(join(runs, d.name), join(side, "runs", d.name), { recursive: true, force: true });
       try { if (safeGit(clone, ["rev-list", "--count", `${startOid}..refs/heads/loki/${d.name}`]).trim() !== "0") safeGit(clone, ["bundle", "create", join(side, "runs", d.name, "branch.bundle"), `${startOid}..refs/heads/loki/${d.name}`]); } catch { /* no such branch, or nothing past the head: nothing to bundle */ }
+    }
+    if (whole) {
+      const tree = treeSnapshot(clone);
+      if (!tree) return false;
+      (await import("./issues_run.ts")).keepPatch(clone, startOid, tree, join(side, "changes.patch"));
     }
   } catch { ok = false; }
   return ok;
+}
+/** Who works in a clone and the head it began at, beside the clone: the next pass tells a clone in use from one whose process died. */
+type CloneMark = { host: string; pid: number; start: string; at: number; oid: string };
+const markOf = (clone: string): string => `${clone}.json`;
+const readMark = (clone: string): CloneMark | null => { try { return JSON.parse(readFileSync(markOf(clone), "utf8")) as CloneMark; } catch { return null; } };
+/** A clone and the worktrees of its runs go, once what they hold is kept. False: something could not be kept, or a check still runs there; the next pass tries again. */
+async function endClone(clone: string, oid: string, whole: boolean): Promise<boolean> {
+  const side = join(dirname(clone), "kept", basename(clone));
+  const left = (await import("./issues_run.ts")).endRunsOf(clone, oid, side);
+  if (existsSync(join(clone, ".git")) && !(await keepAddressRecord(clone, oid, side, whole))) return false;
+  if (left > 0) return false;
+  rmSync(clone, { recursive: true, force: true }); rmSync(markOf(clone), { force: true });
+  return true;
+}
+/** Ends the clones under `root` (of one pull request, or all) that nobody works in any more. Returns how many are still worked in. */
+export async function endLeftClones(root: string, number?: number): Promise<number> {
+  let live = 0;
+  for (const d of existsSync(root) ? readdirSync(root) : []) {
+    const n = /^pr-(\d+)-[0-9a-f]{8}$/.exec(d)?.[1], clone = join(root, d);
+    if (n === undefined || (number !== undefined && Number(n) !== number)) continue;
+    const m = readMark(clone);
+    if (m && holderLive(m.host, m.pid, m.start, Date.now() - m.at > 86_400_000)) { live++; continue; }
+    if (!m) try { if (Date.now() - statSync(clone).mtimeMs < 86_400_000) continue; } catch { continue; } // no mark: an older Loki, or a pass, may still work in it, so it waits a day
+    let oid = m?.oid ?? "HEAD"; if (!m) try { oid = safeGit(clone, ["rev-parse", "@{upstream}"]).trim(); } catch { /* its own HEAD, then */ }
+    try { await endClone(clone, oid, true); } catch { /* the next pass tries again */ }
+  }
+  return live;
 }
 
 /** Whenever the watch looks at a pull request, what became of it goes into the work record of the issue it answers (state, head, outcome, what is open on
@@ -202,7 +235,7 @@ export async function noteEnded(slug: string, answered: Map<number, string>, ope
 /** FOLLOW-UP pass: one `loki address` per pull request in `work` whose state changed since it was last answered, each in a fresh clone at the
  *  pull request head (never the user's checkout). Shared by the repository service (`loki issues watch`, posting) and the one-PR watch
  *  (`loki address <ref> --watch`, posting only with --post). `lastPrint` and `tries` live with the caller, so a print is answered once. */
-export interface FollowState { lastPrint: Map<number, string>; tries: Map<number, number>; say: (s: string) => void; ctl: { stopping: boolean; child: ReturnType<typeof spawn> | null; wake?: (() => void) | undefined }; out?: 1 | 2 /* where the address run prints (default stdout) */; follows?: boolean /* the start goes on with the check of the whole pull request */; update?: boolean /* only bring the branch up to date with its target */ }
+export interface FollowState { lastPrint: Map<number, string>; tries: Map<number, number>; say: (s: string) => void; ctl: { stopping: boolean; child: ReturnType<typeof spawn> | null; wake?: (() => void) | undefined }; out?: 1 | 2 /* where the address run prints (default stdout) */; follows?: boolean /* the start goes on with the check of the whole pull request */; update?: boolean /* only bring the branch up to date with its target */; ran?: boolean /* set by the pass: an address run was started */ }
 /** Stops an address run now, with the Loki run it waits for: it leads a process group of its own, so nothing of it goes on working (and spending) alone. */
 export const stopPass = (c: ReturnType<typeof spawn> | null): void => { if (!c?.pid) return; try { process.kill(-c.pid, "SIGTERM"); } catch { c.kill("SIGTERM"); } };
 /** cli.ts ends the process at once on a signal unless the command says that it ends itself; returns what was set before. */
@@ -213,24 +246,27 @@ export async function followUpPass(a: Pick<WatchArgs, "slug" | "dir">, work: rea
   let worst: number | null = null; // the first non-zero address exit of the pass (a clone that could not be made counts as 1), 0 when all answered, null when none ran
   for (const p of work) {
     if (ctl.stopping) break;
+    if (await endLeftClones(root, p.number)) { say(`follow-up #${p.number} skipped: an earlier answer to it is still being worked on`); continue; }
     if (lastPrint.get(p.number) === p.print) continue; // nothing changed since Loki last looked
     await noteFate(a.slug, p.number);
     mkdirSync(root, { recursive: true, mode: 0o700 });
-    for (const d of readdirSync(root)) if (new RegExp(`^pr-${p.number}-[0-9a-f]{8}$`).test(d)) rmSync(join(root, d), { recursive: true, force: true }); // at most one clone per pull request: an earlier kept one goes (its record is under kept/) before a new one is made
     const clone = join(root, `pr-${p.number}-${randomBytes(4).toString("hex")}`);
     const c = sh("gh", ["repo", "clone", a.slug, clone, "--", "--quiet", "--depth", "50", "--single-branch", "--branch", p.head]);
     let at = ""; try { at = c.code === 0 ? safeGit(clone, ["rev-parse", "HEAD"]).trim() : ""; } catch { at = ""; }
     if (at !== p.oid) { say(`follow-up #${p.number} skipped: ${c.code !== 0 ? `could not clone ${p.head}: ${c.out.slice(-200)}` : "the pull request head moved"}`); rmSync(clone, { recursive: true, force: true }); worst ||= 1; continue; }
     const code = await new Promise<number>((done) => {
       const child = ctl.child = spawn(process.argv[0]!, [...SAFE_BUN_FLAGS, process.argv[1]!, ...addressArgv(a, p.number, seenFileIn(root, p.number), post, st.update), ...(st.follows ? ["--check-follows"] : [])], { cwd: clone, detached: true, stdio: ["ignore", st.out ?? 1, 2], env: { ...process.env, LOKI_NONINTERACTIVE: "1" } });
+      st.ran = true;
+      if (child.pid) try { writeFileSync(markOf(clone), JSON.stringify({ host: rawHostId(), pid: child.pid, start: processStartTime(child.pid) ?? "", at: Date.now(), oid: p.oid } satisfies CloneMark), { mode: 0o600 }); } catch { /* the clone then counts as left */ }
       child.on("error", () => done(1)); child.on("exit", (x) => { const end = (): void => done(x ?? 1); if (ctl.stopping && child.pid) void groupGone(child.pid).then(end); else end(); });
     });
     ctl.child = null;
     let dirty = true; try { dirty = safeGit(clone, ["status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).loki"]).trim() !== ""; } catch { dirty = true; }
-    const side = join(root, "kept", basename(clone)), kept = keepAddressRecord(clone, p.oid, side);
+    const side = join(root, "kept", basename(clone));
     const again = code === ADDRESS_AGAIN, failed = code !== 0 && !again, n = (failed || again ? (tries.get(p.number) ?? 0) + 1 : 0);
-    if (kept && !failed && !dirty) rmSync(clone, { recursive: true, force: true });
-    else say(`follow-up #${p.number}: clone kept at ${clone} (exit ${code}${dirty ? ", uncommitted work" : ""}): its run branches and receipts are there`);
+    let kept = false; try { kept = await endClone(clone, p.oid, failed || dirty); } catch { /* said below */ }
+    if (!kept) say(`follow-up #${p.number}: ${clone} stays for now: what it holds could not be kept elsewhere yet, or a check still runs there; the next pass tries again`);
+    else if (failed || dirty) say(`follow-up #${p.number}: what was not pushed is kept under ${side}`);
     if (n === 0 || n >= maxAttempts()) { lastPrint.set(p.number, p.print); tries.delete(p.number); } // answered, or tried as often as an issue is: not looked at again until its state changes
     else tries.set(p.number, n);
     worst ||= code;

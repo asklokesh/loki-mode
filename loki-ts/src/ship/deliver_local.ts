@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
+import { endLeftClones, followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
 import { applyUndo } from "../commands/undo_apply.ts";
 import { readEvents } from "../engine10/events.ts";
 import { STATUS_NAME, allowedKinds, answeredFor, deliverLine, deliverOff, deliverSay, deliverState, mergeAnswer, takeBackAlone, type DeliverState, type HeadChecks } from "./merge_policy.ts";
@@ -246,15 +246,17 @@ const revertUrl = (record: string, change: string): string | null => {
   }
 };
 
-/** What the address runs that were kept under `root` since `before` cost; null when one of them has no measured cost. */
-function addressCost(root: string, before: ReadonlySet<string>): number | null {
+/** What the address runs that were kept under `root` since `before` cost; null when one of them has no measured cost. A run in a worktree of its own has its log in the record. */
+function addressCost(record: string, root: string, before: ReadonlySet<string>): number | null {
   const kept = join(root, "kept");
   let usd = 0;
   for (const clone of existsSync(kept) ? readdirSync(kept) : []) {
     const runs = join(kept, clone, "runs");
     if (before.has(clone) || !existsSync(runs)) continue;
     for (const id of readdirSync(runs)) {
-      const one = runCost(readEvents(join(runs, id, "events.jsonl")) as Parameters<typeof runCost>[0]).usd;
+      const log = [join(runs, id, "events.jsonl"), join(record, "runs", id, "events.jsonl")].find((f) => existsSync(f));
+      if (!log) continue; // it stopped before it began
+      const one = runCost(readEvents(log) as Parameters<typeof runCost>[0]).usd;
       if (one === null) return null;
       usd += one;
     }
@@ -483,7 +485,6 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
       const root = join(ensureSub(record, "deliver"), "address");
       const before = new Set(existsSync(join(root, "kept")) ? readdirSync(join(root, "kept")) : []);
       const number = Number(r.change);
-      let heard = "";
       const ctl: FollowState["ctl"] = { stopping: false, child: null };
       // delivery off and Stop everything end the run they find, not only the next one
       let told: FollowState["ctl"]["child"] = null;
@@ -494,11 +495,14 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
         told = ctl.child;
         stopPass(told);
       }, 2000);
-      const code = await followUpPass({ slug, dir: root }, [{ number, head: r.branch, oid: r.head, print: `${r.head} ${Date.now()}` }], { lastPrint: new Map(), tries: new Map(), say: (s) => void (heard = s), ctl, out: 2, update: now.value.behind /* an update answers nothing else, so remarks and checks are the next run */ }, true, root).finally(() => clearInterval(still));
+      const st: FollowState = { lastPrint: new Map(), tries: new Map(), say: (s) => void process.stderr.write(`${redactSecrets(s)}\n`), ctl, out: 2, update: now.value.behind /* an update answers nothing else, so remarks and checks are the next run */ };
+      const code = await followUpPass({ slug, dir: root }, [{ number, head: r.branch, oid: r.head, print: `${r.head} ${Date.now()}` }], st, true, root).finally(() => clearInterval(still));
       const after = await look(r);
-      if (!after.ok) return yes({ head: null, usd: addressCost(root, before), left: 1 }); // the run is over and its cost counts; the next step looks again
-      if (code !== null && code !== 0 && after.value.head === r.head && addressCost(root, before) === 0) return no(`the address run did not finish: ${redactSecrets(heard).slice(0, 200)}`);
-      return yes({ head: after.value.head, usd: addressCost(root, before), left: after.value.open_remarks + (after.value.behind ? 1 : 0) + (after.value.checks === "red" ? 1 : 0) });
+      const usd = addressCost(record, root, before); // the run is over and its cost counts, however it ended
+      const moved = after.ok && after.value.head !== r.head;
+      if (code !== 0 && !moved) return yes({ head: null, usd, left: 1, unfinished: { tried: st.ran === true && !ctl.stopping } });
+      if (!after.ok) return yes({ head: null, usd, left: 1 }); // the next step looks again
+      return yes({ head: after.value.head, usd, left: after.value.open_remarks + (after.value.behind ? 1 : 0) + (after.value.checks === "red" ? 1 : 0) });
     },
     sealed: async (commit) => {
       try {
@@ -847,6 +851,7 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
   const steps: PassStep[] = [];
   const failed: string[] = [];
   try {
+    await endLeftClones(join(record, "deliver", "address")); // of a pass whose process died
     const real = localDeps(repoDir, env);
     const deps: DeliverDeps = { ...real, journeys: liveNowAndThen(repoDir, env, record, real.journeys) };
     if (deps.state().on) {
