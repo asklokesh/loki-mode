@@ -223,7 +223,7 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 
 | File | Lines | Fate | Target release | Basis |
 | --- | ---: | --- | --- | --- |
-| `autonomy/loki` (bash, no extension) | 24,494 | ported, then deleted with the bash CLI | Scale | plan 6 |
+| `autonomy/loki` (bash, no extension) | 17,980 | ported, then deleted with the bash CLI | Scale | plan 6 |
 | `autonomy/app-runner.sh` | 1,944 | ported | 12.1 Base | proposed: plan 6 names deploy and workspace paths in bash for 12.1; this file is read as a deploy path |
 | `autonomy/crash.sh` | 106 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/docker-run.sh` | 464 | ported | 12.1 Base | proposed: plan 6 names deploy and workspace paths in bash for 12.1; this file is read as a deploy path |
@@ -231,12 +231,9 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/grill.sh` | 451 | ported | Plan and goals | proposed: the spec grill belongs to plan/ |
 | `autonomy/hooks/child-cap.sh` | 9 | kept | none | a CLI hook has to be a command; it holds the cap a person set on child sessions |
 | `autonomy/hooks/migration-hooks.sh` | 473 | deleted | Transform | plan 8.2: old modernize code deleted when transform/ ships |
-| `autonomy/hooks/quality-gate.sh` | 51 | ported | Scale | proposed: rest of the bash CLI |
 | `store-episode.sh` (in autonomy/hooks) | 54 | deleted (done, slimming release) | Knowledge | plan 6: memory is replaced by knowledge/ |
-| `autonomy/hooks/track-metrics.sh` | 18 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/hooks/validate-bash.sh` | 1,641 | ported | 13.0 Core | proposed: the command guard is containment |
 | `autonomy/intent.sh` | 414 | ported | Plan and goals | proposed: the intent ledger belongs to plan/ |
-| `autonomy/issue-parser.sh` | 772 | ported | Runner and entry | proposed: tracker entry |
 | `autonomy/issue-providers.sh` | 674 | ported | Runner and entry | proposed: tracker entry |
 | `autonomy/lib/browser-open.sh` | 51 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/lib/chat.sh` | 571 | ported | Runner and entry | proposed: chat entry moves with the runner |
@@ -250,7 +247,6 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/lib/run-summary.sh` | 105 | ported | Scale | proposed: rest of the bash CLI (a TypeScript twin exists) |
 | `autonomy/lib/secret-scan.sh` | 186 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/lib/skill-link-heal.sh` | 189 | ported | Scale | proposed: rest of the bash CLI |
-| `autonomy/migration-agents.sh` | 500 | deleted | Transform | plan 8.2: old modernize code deleted when transform/ ships |
 | `autonomy/mobile-verify.sh` | 66 | ported | 13.0 Core | proposed: with the bash verify path |
 | `autonomy/provider-offer.sh` | 594 | ported | 13.0 Core | proposed: adapter contract |
 | `autonomy/quickstart.sh` | 1,772 | deleted | 12.2 Launch | proposed: loki quickstart is folded in the registry; 12.2 deletes folded commands with no stored run |
@@ -259,8 +255,6 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/setup-wizard.sh` | 175 | deleted | 12.2 Launch | proposed: loki setup is folded in the registry; 12.2 deletes folded commands with no stored run |
 | `autonomy/spec.sh` | 859 | ported | Plan and goals | proposed: the living spec belongs to plan/ |
 | `autonomy/telemetry.sh` | 510 | ported | Scale | proposed: rest of the bash CLI |
-| `autonomy/tui.sh` | 382 | deleted | 12.2 Launch | proposed: the terminal UI is a folded path |
-| `autonomy/voice.sh` | 501 | deleted | 12.2 Launch | proposed: voice dictation is a hidden or folded path with no stored run |
 
 ### Shipped Python
 
@@ -274,12 +268,9 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `tools/` | 6,413 | index and search ported; the rest deleted if uncalled | Knowledge | plan 6 and 8.2: the old index tools go in Knowledge |
 | `dashboard/` | 3,735 | deleted | Company | plan 6; proposed target: the Company release's admin and audit pages replace it |
 | `magic/` | 3,316 | kept until the bash CLI goes | Scale | `loki magic` and three MCP tools run on it (`docs/dev/diet-ledger.md`) |
-| `state/` | 191 | kept until the bash CLI goes | Scale | `loki state query` imports `state/sqlite_backend.py` (`docs/dev/diet-ledger.md`) |
 | `agents/custom_agents.py` | 280 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
 | `agents/hub_install.py` | 665 | ported | Plan and goals | proposed: with the MCP and managed-agent tools |
 | `managed_registry.py` (in agents) | 247 | deleted (done, slimming release) | Plan and goals | nothing called it; row in diet-ledger.md |
-| `events/__init__.py` | 25 | deleted | Company | proposed: the audit rewrite in the Company release replaces the Python event bus |
-| `events/bus.py` | 621 | deleted | Company | proposed: the audit rewrite in the Company release replaces the Python event bus |
 | `integrations/openclaw/bridge/__init__.py` | 1 | ported | Scale | proposed: rest of the Python |
 | `integrations/openclaw/bridge/__main__.py` | 88 | ported | Scale | proposed: rest of the Python |
 | `integrations/openclaw/bridge/schema_map.py` | 181 | ported | Scale | proposed: rest of the Python |
