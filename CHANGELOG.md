@@ -5,6 +5,37 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.78.0 - A merge is no longer proof, and pull requests follow what reviewers ask
+
+### New
+- **One graded outcome for a merged pull request:** reviewed by somebody other than the author, checked, merged without a review, repaired later on the same lines, or taken back. Montrics, `loki metrics`, the scorecard and the merge rule read the same grade.
+- **Merged, not reviewed:** a new measure beside the kept number, so a merge nobody read is counted as what it is.
+- **A red or running check is said first:** in the Hub, "A check is red: <name>. Do not merge yet." or "A check is still running: <name>. Wait for it.", and `loki merge policy check --pr N` answers no. On work that came from an issue, one press, "Fix the red check", starts another run on it.
+- **How this repository reviews:** Loki reads the repository's reviewed pull requests and its written rules. Where the history shows a title form, the pull request takes it. Where a sign-off line is asked for and missing, the pull request says so first and gives the command; Loki does not sign for you. The self review flags a missing docs entry or unused test helpers where the repository asks for them.
+- **Older pull requests of the same issue:** once a newer VERIFIED one is open (not a draft), an older one of Loki's that would close the issue is closed with a sentence that names the newer. One that somebody else reviewed or committed to, or that cannot be read, stays open and is named.
+- **Many issues at once:** an issue with a reviewed open pull request by somebody else is listed and skipped. An issue you name yourself is always built.
+
+### Changed: please read
+- **"Kept" has a harder meaning.** It was: merged as delivered and not taken back after 14 days. It now also needs a review by somebody other than the author, or, without one, the label VERIFIED and every host check green at the merge. No later repair of its lines may be found. Your kept number will fall if changes were merged without a review. Changes read before this version show "merged, reviews not read" until they are read again.
+- **A kind of change that merges without a reviewer today must earn it again.** The record that earned it counted merges nobody read. It reads "must earn it again" until 9 of its newest 10 settled changes were reviewed or checked and stood, and you allow it again (Hub, "What Loki may do alone here", or `loki merge policy`). Until then those changes wait for a person.
+- The history replay of `loki verify-pr --history` judges only merges that somebody other than the author reviewed, and prints how many it did not judge. Its wrong-hold rate can change.
+- Lessons come from reviews by somebody else, and a change a reviewer asked for and the author made is marked as met. A pull request closed by its own author or by a bot, or replaced by another, is no longer read as rejected. A guide line counts as approved only when the merge that brought it was reviewed.
+- The repository's own rule check in the self review is always on.
+- Where the repository has a learned title form, the label is no longer put in front of the pull request title; it is the first line of the body.
+
+### Removed or replaced
+- The old meaning of kept, and the measure name "Merged as delivered and still standing".
+- The rule of the history replay that every merged pull request was accepted by people.
+- Learning from merged pull requests whether or not anybody else reviewed them.
+- The setting `LOKI_E10_REPO_CONVENTIONS`.
+- "Review and merge" on a change whose host check is red or still running.
+
+### Not in this version
+- A repository with no host check at all can reach kept only through a review by somebody else.
+- A later repair is found only where the checkout holds the merge commit and is not behind the host.
+- Reviews are read on the code host Loki reads outcomes from today.
+- An older pull request of Loki's that was not VERIFIED stays open and is not named.
+
 ## v13.77.0 - Less machinery
 
 Loki does the same job with fewer parts. Several optional and rarely reached routes are gone, the engine ships in parts that load when needed, and an upgrade no longer pulls those parts from under a worker that is running.
