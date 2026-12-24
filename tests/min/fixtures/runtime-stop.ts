@@ -106,9 +106,9 @@ try {
   // who cannot lift: an agent credential and a service token; and who cannot stop all
   const agent = mintAgentToken(SHA, { v: 1, run: "r1", session: "it1", role: "builder", for: "ann", exp: Math.floor(Date.now() / 1000) + 600 });
   const byAgent = await req(`/v1/stop/${allBody.stop.id}/lift`, { method: "POST", bearer: agent });
-  say(byAgent.status === 403, "an agent credential cannot lift", `status ${byAgent.status}`);
+  say(byAgent.status === 401, "a stop of everything ends an agent's credential, so it cannot lift", `status ${byAgent.status}`); // since 13.83.0 (agent_actor.ts agentRevoked); before, it was read and refused with 403
   const stopByAgent = await req("/v1/stop", { method: "POST", bearer: agent, body: { scope: "all" } });
-  say(stopByAgent.status === 403, "an agent credential cannot stop", `status ${stopByAgent.status}`);
+  say(stopByAgent.status === 401, "nor stop while it is ended", `status ${stopByAgent.status}`);
   const bySvc = await req(`/v1/stop/${allBody.stop.id}/lift`, { method: "POST", bearer: svcAcme });
   const svcJson = await bySvc.json() as { code?: string };
   say(bySvc.status === 403 && svcJson.code === "person_only", "a service token cannot lift", `status ${bySvc.status} ${JSON.stringify(svcJson)}`);
@@ -123,6 +123,8 @@ try {
   const lift = await req(`/v1/stop/${allBody.stop.id}/lift`, { method: "POST" });
   const liftBody = await lift.json() as { stop: { lifted_at: string | null; lifted_by: string | null } };
   say(lift.status === 200 && !!liftBody.stop.lifted_at && !!liftBody.stop.lifted_by, "the owner lifts and it records who and when", `status ${lift.status} ${JSON.stringify(liftBody)}`);
+  const agentAfter = [await req(`/v1/stop/${allBody.stop.id}/lift`, { method: "POST", bearer: agent }), await req("/v1/stop", { method: "POST", bearer: agent, body: { scope: "all" } })].map((r) => r.status);
+  say(agentAfter.join() === "403,403", "with no stop in force an agent's credential is read again and still may neither lift nor stop", agentAfter.join());
   const again = await lease();
   say(again.item?.id === waiting, "leasing works again after the lift", JSON.stringify(again));
   const lifts = sqlite.query("select count(*) n from actions where kind = 'stop.lift'").get() as { n: number };
