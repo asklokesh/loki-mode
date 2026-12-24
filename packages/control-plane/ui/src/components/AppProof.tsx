@@ -12,9 +12,9 @@ import { ListRow, ListRows } from "./Table";
 const WORD: Record<LineState, string> = { shown: "Shown", not_shown: "Not shown", not_runnable: "Could not be checked" };
 const WEIGHT: Record<LineState, Weight> = { shown: undefined, not_shown: "look", not_runnable: "quiet" };
 
-export interface AppProofCardProps { a: AppProofAnswer; busy: boolean; msg: { t: string; bad: boolean } | null; origin: string; onShare: (videos: boolean) => void; onUnshare: () => void; check?: ProofRunView | null; checkBusy?: boolean; checkMsg?: { t: string; bad: boolean } | null; onCheck?: () => void; onStop?: () => void }
+export interface AppProofCardProps { a: AppProofAnswer; busy: boolean; msg: { t: string; bad: boolean } | null; origin: string; onShare: (videos: boolean) => void; onUnshare: () => void; check?: ProofRunView | null; checkBusy?: boolean; checkMsg?: { t: string; bad: boolean } | null; onCheck?: () => void; onStop?: () => void; /** See it already draws this run's lines above */ listed?: boolean }
 /** The card, pure in its props. The page is a person's own act: nothing is public before the button, and what the button does is said above it. */
-export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, check, checkBusy, checkMsg, onCheck, onStop }: AppProofCardProps) {
+export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, check, checkBusy, checkMsg, onCheck, onStop, listed }: AppProofCardProps) {
   const [videos, setVideos] = useState(!!a.page?.videos && a.page.current); // the videos somebody watched are the ones on the page, not newer ones
   const said = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (msg) said.current?.focus(); }, [msg]);
@@ -47,9 +47,9 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, check, 
     <div className="lk-sect">
       <div className="lk-line"><h2>Shown by using the app</h2><LabelWord label={p.label} /></div>
       <p className="lk-text">{shown} of {p.lines.length} {p.lines.length === 1 ? "line" : "lines"} shown. {p.unproven ?? "Every line works in the running app."}</p>
-      <ListRows label="Lines shown by using the app">
+      {listed ? null : <ListRows label="Lines shown by using the app">
         {p.lines.map((l) => <ListRow key={l.n} title={l.line} facts={l.reason ?? undefined} right={<StateWord word={WORD[l.state]} weight={WEIGHT[l.state]} />} />)}
-      </ListRows>
+      </ListRows>}
       {p.safety ? (
         <div className="lk-sect">
           <h2>The safety list</h2>
@@ -83,12 +83,21 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, check, 
 const NONE: AppProofAnswer = { proof: null, problem: null, videos: 0, page: null, reach: "network" };
 
 /** Loads the run's app proof and the check of it. With neither an answer about a check nor a proof or page to show, nothing is drawn. */
-export function AppProof({ source, run }: { source: string; run: string }) {
+export function AppProof({ source, run, listed, onEnded }: { source: string; run: string; listed?: boolean; onEnded?: () => void }) {
   const [a, setA] = useState<AppProofAnswer | null>(null);
   const [check, setCheck] = useState<ProofRunView | null>(null);
   const { busy, said, act } = useAct();
   const checking = useAct();
-  const running = check?.state === "running";
+  const running = check?.state === "running" || check?.state === "waiting";
+  const ran = useRef<string | null>(null);
+  useEffect(() => {
+    const key = `${source}/${run}`;
+    if (running) ran.current = key;
+    else if (check && ran.current === key) {
+      ran.current = null;
+      onEnded?.();
+    }
+  }, [source, run, check, running]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     let live = true;
     setA(null);
@@ -118,7 +127,7 @@ export function AppProof({ source, run }: { source: string; run: string }) {
     setCheck(await f());
     return "";
   });
-  return <AppProofCard a={a ?? NONE} busy={busy} msg={said} origin={base()} check={check} checkBusy={checking.busy} checkMsg={checking.said}
+  return <AppProofCard a={a ?? NONE} busy={busy} msg={said} origin={base()} check={check} checkBusy={checking.busy} checkMsg={checking.said} listed={listed}
     onCheck={() => press(() => startProofRun(source, run))} onStop={() => press(() => stopProofRun(source, run))}
     onShare={(videos) => change(() => shareAppProof(source, run, videos), "The page is made.")} onUnshare={() => change(() => unshareAppProof(source, run), "The page is taken down.")} />;
 }

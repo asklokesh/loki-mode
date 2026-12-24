@@ -112,7 +112,7 @@ const seenStore = (ctx: RouteCtx): string => join(seenHome(ctx.requestsDir), "se
 
 interface Shot { file: string; sha: string }
 interface Side { status: number | null; body: string }
-export interface SeenLine { n: number; line: string; state: "shown" | "not_shown" | "not_runnable"; steps: string[]; before: string | null; after: string | null; base: string | null }
+export interface SeenLine { n: number; line: string; state: "shown" | "not_shown" | "not_runnable"; reason: string | null; steps: string[]; before: string | null; after: string | null; base: string | null }
 export interface Seen {
   /** "" when there is nothing to see and nothing on its way */ say: string;
   pictures: { route: string; before: string | null; after: string | null }[];
@@ -170,6 +170,7 @@ function linesOf(runDir: string, run: string, shots: Map<string, Shot>, left: st
       n,
       line: clean(l["line"]),
       state,
+      reason: typeof l["reason"] === "string" && l["reason"] ? clean(l["reason"]) : null,
       steps: list(l["steps"]).filter((s) => typeof s === "string").map(clean),
       before: pic(base?.["picture"], n),
       after: pic(obj(l["local"])?.["picture"], n),

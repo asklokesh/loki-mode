@@ -310,6 +310,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const sw = useStartWatch();
   const [pub, setPub] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null; url: string | null }>({ busy: false, msg: null, url: null });
   const [stopOpen, setStopOpen] = useState(false);
+  const [linedRun, setLinedRun] = useState<string | null>(null), [checksEnded, setChecksEnded] = useState(0);
   const [ask, setAsk] = useState<"delete" | null>(null), [asked, setAsked] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null }>({ busy: false, msg: null });
   useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null, url: null }); setStopOpen(false); setAsk(null); setAsked({ busy: false, msg: null }); setUndo(false); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const stages = d?.stages ?? [];
@@ -571,8 +572,8 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       <section className="lk-rcard" data-testid="card-see">
         <h2 className="lk-rcard-h">See it</h2>
         <PreviewCard previews={previews.filter((p) => p.state !== "removed")} />
-        {work ? <PreviewPoint workId={work.id} /> : null}
-        <AppProof source={r.source_id} run={r.run_id} />
+        {work ? <PreviewPoint key={checksEnded} workId={work.id} onLines={setLinedRun} /> : null}
+        <AppProof source={r.source_id} run={r.run_id} listed={!!work && linedRun === `${r.source_id}/${r.run_id}`} onEnded={() => setChecksEnded((n) => n + 1)} />
         {app ? <AppHome app={app} source={r.source_id} run={r.run_id} recordHref={to("proof")} /> : null}
         {r.ended_at && r.origin_repo && !edited && !distrusted && !deliveryPending ? <RepoDoor repo={r.origin_repo} quiet notThis openOnly={!!takenBack} noBack={prRead?.state !== "merged"} /> : null}
       </section>

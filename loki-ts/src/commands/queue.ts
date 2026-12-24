@@ -1312,7 +1312,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         else await beat(); // a stop or a lost lease is heard before anything is paid for
         if (why === null && place !== null && !lost && !runAbort.signal.aborted) {
           const child = spawn(resolve(REPO_ROOT, "bin", "loki"), ["app-proof", "run", run], { cwd: place, env: { ...work.runEnvOf(env, authEnv), LOKI_DIR: join(place, ".loki") }, shell: false, detached: true, stdio: "ignore" });
-          const kill = (): void => { if (child.pid && child.pid > 1) { try { process.kill(-child.pid, "SIGTERM"); } catch { /* already gone */ } } };
+          const kill = (): void => { if (child.pid && child.pid > 1) { try { process.kill(-child.pid, "SIGINT"); /* the signal app-proof answers by stopping the app it started */ } catch { /* already gone */ } } };
           runAbort.signal.addEventListener("abort", kill, { once: true });
           const code = await new Promise<number | null>((done) => { child.once("error", () => done(null)); child.once("exit", (c) => done(c)); });
           runAbort.signal.removeEventListener("abort", kill);

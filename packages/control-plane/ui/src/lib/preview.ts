@@ -21,7 +21,7 @@ export interface PreviewAnswer {
 export interface SeenPicture { route: string; before?: string | null; after?: string | null }
 export interface Reply { status?: number | null; body?: unknown }
 export interface SeenAnswer { request: string; before?: Reply | null; after?: Reply | null; changed?: boolean }
-export interface SeenLine { n: number; line: string; state: "shown" | "not_shown" | "not_runnable"; steps?: string[]; before?: string | null; after?: string | null; base?: string | null }
+export interface SeenLine { n: number; line: string; state: "shown" | "not_shown" | "not_runnable"; reason?: string | null; steps?: string[]; before?: string | null; after?: string | null; base?: string | null }
 export interface Seen { say?: string; pictures?: SeenPicture[]; answers?: SeenAnswer[]; left?: string[]; lines?: SeenLine[]; cost?: string; browser?: string }
 export const stateWord = (s: SeenLine["state"]): string => (s === "shown" ? "shown" : s === "not_shown" ? "not shown" : "could not be run");
 

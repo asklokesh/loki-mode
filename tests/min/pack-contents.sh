@@ -41,7 +41,6 @@ os.chdir(root)
 # present on disk and in the tarball here (a missing build fails the required-entry check below).
 BUILT_AT_PUBLISH = {
     "packages/control-plane/dist/server.js",
-    "packages/control-plane/dist/ask-tools-server.js",
     "packages/control-plane/dist/pg-worker.js",
     "packages/control-plane/ui/dist/",
 }
@@ -169,9 +168,31 @@ res("the fetch pin is packed, and every platform package in it has a version and
     "loki-ts/data/agent-sdk/package-lock.json" in have and "loki-ts/data/agent-sdk/package.json" in have and len(pins) >= 6
     and all(str(pin_lock[k].get("integrity", "")).startswith("sha512-") and pin_lock[k].get("version") for k in pins), " ".join(pins))
 
+res("no ask-tools-server.js in the tarball", not any(e.endswith("ask-tools-server.js") for e in entries))
+res("build:server bundles the server once", "ask-tools-server" not in open("packages/control-plane/package.json").read() and "ask-tools-server" not in open("package.json").read())
+if os.path.exists("packages/control-plane/dist/server.js"):
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        db = os.path.join(d, "control.db")
+        open(db, "w").close()
+        env = {k: v for k, v in os.environ.items() if k not in ("PORT", "LOKI_CONTROL_DB_URL")}
+        env.update(LOKI_CONTROL_DB=db, HOME=d)
+        p = subprocess.Popen(["bun", os.path.abspath("packages/control-plane/dist/server.js"), "--ask-tools"], cwd=d, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        init = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "guard", "version": "0"}}}) + "\n"
+        try:
+            out, err = p.communicate(init, timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, err = p.communicate()
+        try:
+            name = json.loads(out.split("\n")[0])["result"]["serverInfo"]["name"]
+        except Exception:
+            name = None
+        res("dist/server.js --ask-tools answers initialize and starts no Hub", name == "loki-ask" and "loki-control listening" not in out and p.returncode == 0, (err or out)[:200])
+
 size = json.load(open(pack))[0]["size"]
-# 14 MB since 13.0: company sign-in, the signer and the protocol client are bundled into the Hub server and the engine (12.96 MB measured 2026-12-21)
-res("tarball is under 14 MB (%d bytes)" % size, size < 14 * 1024 * 1024)
+# 12 MB since the Ask tools start from the Hub server file: company sign-in, the signer and the protocol client are bundled into the Hub server and the engine (11086809 bytes measured 2026-12-24)
+res("tarball is under 12 MB (%d bytes)" % size, size < 12 * 1024 * 1024)
 PY
 )"
 printf '%s\n' "$out" | while IFS= read -r l; do

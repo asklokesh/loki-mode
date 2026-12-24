@@ -1028,8 +1028,8 @@ await leg("hub fix pages: a new app has a folder and no pull request, a pause na
   const work = { id: "run:s/e10-w", change_id: "e10-w", bucket: "delivered", waiting: null, ack: null, attempts: 1, runs: [], latest: { source_id: "s", run_id: "e10-w" }, lines, odd: null, app: null, trust: null };
   const page = (o: Record<string, unknown>, r: Record<string, unknown> = {}): string => draw(RunPage, { r: { ...d, ...r }, d: { ...d, ...r }, err: null, section: "overview", back: null, onGone: () => undefined, events: [], work: { ...work, ...o } });
   const todo = { app: { name: "todo-app", folder: "/apps/todo-app" } }, app = text(page(todo));
-  ok(!text(page(todo, { ended_at: null, status: "running", verdict: null })).includes("Its proof is under History"), "a proof is offered while the app is still being built");
-  for (const w of ["todo-app", "lives in a folder on the machine that runs this Hub", "Its proof is under History."]) ok(app.includes(w), `missing: ${w}`);
+  ok(!text(page(todo, { ended_at: null, status: "running", verdict: null })).includes("Its signed record is under History"), "a proof is offered while the app is still being built");
+  for (const w of ["todo-app", "lives in a folder on the machine that runs this Hub", "Its signed record is under History."]) ok(app.includes(w), `missing: ${w}`);
   const record = text(draw(RunPage, { r: d, d, err: null, section: "record", back: null, onGone: () => undefined, events: [], work: { ...work, ...todo } }));
   ok(record.includes("Folder /apps/todo-app"), `the folder of the app, under History: ${record.slice(-600)}`);
   for (const w of ["No pull request was opened", "Open the pull request"]) ok(!app.includes(w), `said of an app: ${w}`);
@@ -1125,6 +1125,9 @@ await leg("hands check view: no button where the start would be refused, one lin
   no({ who: "Your role does not start work." }, "Your role does not start work.");
   eq(proofRunView(null, checkFacts()).can, ["start"], "offered");
   eq(proofRunView({ state: "running", where_at: "here", by: "sam", asked_at: "2026-12-24T00:00:00Z", note: null }, checkFacts()).can, ["stop"], "running");
+  const queued = proofRunView({ state: "waiting", where_at: "runner", by: "sam", asked_at: "2026-12-24T00:00:00Z", note: "q-1" }, checkFacts({ folder: false, runner: true }));
+  eq([queued.can, queued.say, queued.where], [["stop"], "Waiting for a runner to take it.", "runner"], "waiting for a runner");
+  eq(proofRunView(null, checkFacts({ folder: false, runner: true })).can, ["start"], "a runner can check it");
 });
 await leg("hands check claim: one open check per run, and a done one allows the next", () => {
   const { Database } = require("bun:sqlite");
