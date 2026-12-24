@@ -39,8 +39,8 @@ Lines are `wc -l` at the base commit. The net line is filled from `python3 scrip
 | `OPEN-CORE-BOUNDARY.md` (in docs) | 59 | deleted | It described the allow-all seam in `tier.ts` and `loki_tier_gate`, both deleted. |
 | `dashboard/registry.py` | 880 | kept | `loki stop`, `loki projects` and `loki docker` write `~/.loki/dashboard/projects.json` through it, the Hub reads that file, and no TypeScript writer exists. |
 | `dashboard/audit.py` | 456 | kept | Nothing imports it; `docs/audit-logging.md` tells people to run it on old audit logs, and it is not a `loki` command that could name a replacement. |
-| `dashboard/api_releases.py` | 242 | deleted | Only `loki proof releases` imported it; that command now exits 2 and names `git tag --sort=-v:refname`. |
-| `dashboard/rigour_integration.py` | 341 | deleted | Only `loki audit scan` imported it; that command now exits 2 and names `loki verify`. |
+| `api_releases.py` (in dashboard) | 242 | deleted | Only `loki proof releases` imported it; that command now exits 2 and names `git tag --sort=-v:refname`. |
+| `rigour_integration.py` (in dashboard) | 341 | deleted | Only `loki audit scan` imported it; that command now exits 2 and names `loki verify`. |
 | `migration_engine.py` (in dashboard) | 1,265 | deleted | `loki migrate` was removed; `git grep -n migration_engine -- autonomy bin loki-ts/src` finds no caller. |
 | `index-codebase.py` (in tools) | 786 | deleted | Only the two code-search MCP tools ran it; both were removed. |
 | `autonomy/trigger-server.py` | 3,660 | kept | `autonomy/loki` `loki trigger` starts it (line 9281); TypeScript comments name it as the shared steering rule. |
