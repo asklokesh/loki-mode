@@ -98,6 +98,7 @@ export function Practice({ repo }: { repo: string }) {
         </>
       ) : null}
       {note ? <p className="lk-text" role="status">{note}</p> : null}
+      {note && !summary?.running ? <p className="lk-line"><Button onClick={() => void read()}>Look again</Button></p> : null}
       {error ? <p className="lk-text" role="alert">{error}</p> : null}
     </Section>
   );
