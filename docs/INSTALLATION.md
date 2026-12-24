@@ -236,6 +236,8 @@ loki completions install          # detects bash or zsh
 loki completions bash > ~/.loki-completion.bash   # or print the script
 ```
 
+`install` writes the completion file where your shell loads it. It no longer adds a line to your rc file; a line an older version added keeps working.
+
 ---
 
 ## Update and uninstall
