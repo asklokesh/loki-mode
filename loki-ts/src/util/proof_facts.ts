@@ -422,9 +422,14 @@ function throughCaller(reader: Reader, near: string, name: string, c: ChangeName
   const used = new Set(src.code.slice(at[0] - 1, at[1]).join("\n").match(WORD) ?? []);
   return c.kept.filter((k) => used.has(lastPart(k)) && [...src.bound].some(([local, b]) => c.files.some((f) => sharesModule(f, b.module)) && (local === lastPart(k) || b.name === null)));
 }
+/** Whether a check asks `name` through one caller: a text of a passing check holds the name of a function of `caller`, a file the change left alone, whose body uses it. One step (throughCaller). */
+export function askedThroughCaller(texts: readonly string[], caller: string, name: string, c: ChangeNames, read: TestFiles["read"]): boolean {
+  const reader = new Reader("", { read, isTestSide: () => false });
+  return [...new Set(texts.join("\n").match(WORD) ?? [])].some((w) => throughCaller(reader, caller, w, c).some((k) => lastPart(k) === name));
+}
 /** A task that speaks of more than the function it names. */
 const ASKS_ALL = /\b(?:all|every|each|both|others?|rest|any|whole|everywhere|elsewhere|throughout|across|similar|same|consisten\w*|refactor\w*|clean\w*|tid(?:y|ies)|renam\w*|format\w*|lint\w*|typ(?:e|es|ing|ed)|functions|methods|helpers)\b/i;
-/** The functions of one changed file that the change edits beside the one the task names, and that nothing ties to it (verify.ts unrelatedEdits asks the rest of the repository).
+/** The functions of one changed file that the change edits beside the one the task names, and that nothing ties to it (verify.ts unrelatedEdits then holds one unless a passing check asks it).
  *  Empty when anything may tie one: a use by other code of the file, a changed name or import, a name of the file both use, or the same word new in both or gone from both. */
 export function strayFunctions(c: ChangeNames, f: ChangedFile): string[] {
   if (f.base === null || f.head === null || c.asked.length === 0 || ASKS_ALL.test(c.task)) return [];

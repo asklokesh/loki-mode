@@ -16,7 +16,7 @@ import { readPlanScope } from "../../util/run_cap.ts";
 import { pointerEdit } from "../../e10ext/knowledge_facts.ts";
 import { issueAcceptanceOf } from "../../util/intent_card.ts";
 import { defectPinEdits, weakenExcuse } from "../../util/test_guard.ts";
-import { changeNames, strayFunctions } from "../../util/proof_facts.ts";
+import { askedThroughCaller, changeNames, strayFunctions } from "../../util/proof_facts.ts";
  import { assertDeltaNotes } from "../../e10ext/assert_delta.ts"; import { failCount, failIds } from "../failures.ts";
 import { hangGuard, hangReason } from "../../runner/worker_proc.ts"; import { readEnvCardFile } from "../../util/stack_tools.ts"; import { affected, carriedChecks, reusedFrom, failedFirst, QUICK_ONLY_NOTE, QUICK_PRE_RED_LINE, quickPreRedReuse, roundScope, roundTests } from "../../e10ext/select.ts"; import { checkKey as verifyCheckKey, findCheck, saveCheck, type CheckRecord } from "../../util/check_result.ts"; import { dependentNotes, dependentTests } from "../../features/dependents.ts"; import { harnessLoad } from "../../runner/load_owner.ts";
 import { loadRepoMap, namedFiles } from "../sizing.ts"; import { avaTargets, guessRunner, isTestFile, mochaTargets } from "../testmap.ts"; import { coveredStem } from "../../util/test_file_text.ts"; import { unstartedSignature, comparableIds, errorsById, lineNamesChange, noiseOnlyErrors, changeLines, failedCount, sameErrors, sameFailures, SILENT_IDS_NOTE, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES } from "../failures.ts"; export { errorsById, sameErrors } from "../failures.ts";
@@ -1017,9 +1017,9 @@ async function baseTestsOnChange(ctx: RunContext, signal: AbortSignal, o: { chan
 /** UNRELATED EDIT (#859, the gap G3): code files the change edits that have nothing to do with the rest of it: no passing check runs one (`uncovered`), the task
  *  names neither the file nor a symbol changed in it, and no file of the repository, changed or not, mentions both it and another changed file. The scope note
  *  alone never held the label, so a wrong edit beside a right one could be sealed VERIFIED. A change of one code file has no other file to be unrelated to.
- *  Inside a file the same is asked of its functions, as "<file>: <function>" (strayFunctions), and only of one that no other file but a text names: a caller elsewhere may be
- *  what a test runs, so an edit of a function something else calls stays a gap. */
-export function unrelatedEdits(repoDir: string, baseSha: string, changed: readonly string[], uncovered: readonly string[], task: string, planned: readonly string[]): string[] {
+ *  Inside a file the same is asked of its functions, as "<file>: <function>" (strayFunctions). One another file names is held too, unless a passing check asks it: `checkTexts`
+ *  (the test files and commands of the passing checks) holds its name, or the name of a function of an unchanged file that uses it. A text that could not be read (null) frees it. */
+export function unrelatedEdits(repoDir: string, baseSha: string, changed: readonly string[], uncovered: readonly string[], task: string, planned: readonly string[], checkTexts: readonly (string | null)[]): string[] {
   const code = changed.filter((f) => CODE_EXT.test(f) && !isTestFile(f));
   const stemOf = (f: string): string => basename(f).replace(/\.[^.]+$/, "");
   const word = (w: string): RegExp => new RegExp(`(?<![\\w$])${escapeRegex(w)}(?![\\w$])`);
@@ -1045,7 +1045,12 @@ export function unrelatedEdits(repoDir: string, baseSha: string, changed: readon
   const names = changeNames(changedSymbols(diff, textOf), files, task);
   return [...alone, ...files.filter((f) => !alone.includes(f.path)).flatMap((f) => strayFunctions(names, f).filter((n) => {
     const users = git(["grep", "-l", "-z", "-w", "-F", "--untracked", "-e", n, "--", "."]).split("\0").filter((u) => u !== "" && !/\.(?:md|mdx|rst|txt)$/i.test(u));
-    return users.includes(f.path) && users.every((u) => u === f.path || u.startsWith(".loki/")); // the file itself is missing when git could not read
+    if (!users.includes(f.path)) return false; // the file itself is missing when git could not read
+    const others = users.filter((u) => u !== f.path && !u.startsWith(".loki/"));
+    if (others.length === 0) return true;
+    const texts = checkTexts.filter((t): t is string => t !== null);
+    if (texts.length < checkTexts.length || texts.some((t) => word(n).test(t))) return false;
+    return !others.some((u) => askedThroughCaller(texts, u, n, names, (p) => textOf(p) || null));
   }).map((n) => `${f.path}: ${n}`))];
 }
 export const UNRELATED_LEAD = "unrelated edit: ";
@@ -1493,7 +1498,12 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     const copyNotes = greenSoFar && depsNow.blocked.every((b) => b.declined) ? await baseTestsOnChange(ctx, signal, { changed, guarded, tests, task: intake?.task ?? "", accept: issueAcceptanceOf(ctx.outputs().intake) }) : [];
     vs?.lap("base commit's tests on the change");
     const planned = ((ctx.outputs().plan?.relevant_files ?? []) as unknown[]).map(String).concat(ctx.runDir ? readPlanScope(ctx.runDir) : []);
-    const unrelated = unrelatedEdits(ctx.repoDir, ctx.baseSha, changed.filter((f) => !wallPaths.has(f)), uncoveredChanged, intake?.task ?? "", planned).map((f) => `${UNRELATED_LEAD}${f} (the task does not name it, nothing connects it to the rest of the change, and ${changed.includes(f) ? "no passing check runs it" : "no test names it"})`);
+    // What the passing checks ask: the text of each passing test file and each passing command. A passing full suite ran every test file of the tree.
+    const passed = pub.filter((c) => hasExecutedProof([c])), passedNames = new Set(passed.map((c) => c.name));
+    const suiteTests = (): string[] => { try { return safeGit(ctx.repoDir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { maxBuffer: 64 << 20 }).split("\0").filter((p) => p !== "" && isTestFile(p)); } catch { return [""]; } }; // "" reads as null: not known
+    const askedFiles = new Set([...[...tests, ...wallTests].filter((t) => passedNames.has(testCheckName(t))).map((t) => t.path), ...(passed.some((c) => c.name.startsWith("full suite")) ? suiteTests() : [])]);
+    const checkTexts = [...[...askedFiles].map((p): string | null => { try { return readFileSync(join(ctx.repoDir, p), "utf8"); } catch { return null; } }), ...passed.map((c) => String(c.cmd ?? ""))];
+    const unrelated = unrelatedEdits(ctx.repoDir, ctx.baseSha, changed.filter((f) => !wallPaths.has(f)), uncoveredChanged, intake?.task ?? "", planned, checkTexts).map((f) => `${UNRELATED_LEAD}${f} (the task does not name it, nothing connects it to the rest of the change, and ${changed.includes(f) ? "no passing check runs it" : "no passing check asks it or a function that calls it"})`);
     const weakened = [...unrelated, ...modifiedRel, ...cfgChanged.map((f) => `test configuration changed: ${f}`), ...guardedNotes, ...copyNotes.filter((n) => n.startsWith(INTENDED_CHANGE)), ...preRed.weak.map((n) => `skipped or fewer tests than base: ${n}`), ...collateralRed.map((n) => `${COLLATERAL_RED}: ${n}`), ...preRed.quiet.filter((n) => preRed.names.includes(n)).map((n) => `${QUIET_RED}: ${n}`)];
     const fullChecks = checks.filter((c) => c.name.startsWith("full suite")), fullSuiteRan = fullChecks.length > 0 && fullChecks.every((c) => c.result === "pass" || c.result === "fail") && ![...fullNotProven].some((n) => n.includes(" not run: no changed file is in this package")); // the importers of a changed file that the 20-file cap left out still ran when the whole suite ran: its failures are compared with base per id, so the dropped-files note no longer caps the label (a Haiku run with every acceptance line met was NOT PROVEN on it alone)
     const depsNotes0 = withGuideNotes(unusedInstallNotes([...(intake?.deps_not_proven ?? []), ...depsNow.blocked.filter((b) => b.declined).map(declinedInstallLine)], api, changed, checks.map((c) => c.name), ctx.repoDir, checks), ctx.repoDir); // an install failure no check or changed file depends on is disclosed (n/a), never a cap
