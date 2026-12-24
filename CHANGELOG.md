@@ -5,6 +5,27 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.71.1 - A Hub on PostgreSQL works again, and small roads are repaired
+
+### Hub on PostgreSQL
+- A Hub on PostgreSQL starts again when its queue is off. Versions 13.39.1 to 13.71.0 stopped at the start with a database error.
+- Runners report again to a Hub on PostgreSQL, and the Runners page opens. From 13.54.0 on it answered that the store was not available.
+
+### Work that goes on by itself
+- Work you let Loki take on by itself goes on with its own pull request again: it reads words left on it, repairs red checks and takes its turn. From 13.36.0 on the Hub refused its own request.
+- A direction you sent in time but that the run never read is shown on the ended run again, under "Not in this run".
+- In a chat thread, a second person who answers a question differently now hears that the answers differ and where to choose one. Before, they were told that only the owner may ask questions.
+
+### Command line
+- `loki backup` and `loki restore` name the commands that do the job today: `loki control backup <file>` and `loki control restore <file>`.
+
+### Smaller things
+- Long ids are no longer cut off on a phone.
+- The GitHub card names the button that is really there.
+
+### Removed
+- Four copies of the Hub's address in the pages, and the second copy of the request that starts work again.
+
 ## v13.71.0 - A goal that names a number is measured
 
 ### New
