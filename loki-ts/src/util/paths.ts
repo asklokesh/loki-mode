@@ -27,6 +27,8 @@ function findRepoRoot(): string {
 }
 
 export const REPO_ROOT = findRepoRoot();
+/** Where the session image holds its own Loki (docker/Dockerfile.sandbox). */
+export const IMAGE_ROOT = "/opt/loki-mode";
 
 /** Left in a kept copy of the package that a run works from (util/engine_copy.ts). */
 export const KEPT_COPY_MARK = ".loki-kept-copy";
