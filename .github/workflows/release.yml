@@ -119,8 +119,8 @@ jobs:
             echo "FATAL: packed package.json version != VERSION ${want}"; exit 1; }
           mkdir -p "$RUNNER_TEMP/npm-tarball" "$RUNNER_TEMP/unpack"
           cp "$tgz" "$RUNNER_TEMP/npm-tarball/"
-          tar -xzf "$tgz" -C "$RUNNER_TEMP/unpack" package/loki-ts/dist/loki.js
-          grep -q "\"${want}\"" "$RUNNER_TEMP/unpack/package/loki-ts/dist/loki.js" || {
+          tar -xzf "$tgz" -C "$RUNNER_TEMP/unpack" package/loki-ts/dist
+          grep -rqF --include='*.js' "\"${want}\"" "$RUNNER_TEMP/unpack/package/loki-ts/dist" || {
             echo "FATAL: packed dist does not embed VERSION ${want}"; exit 1; }
           echo "OK: packed dist embeds ${want}, gitHead ${PACKED_HEAD}"
 
@@ -504,6 +504,7 @@ jobs:
           # List to a file first: `tar | grep -q` under pipefail fails when grep exits early and tar gets SIGPIPE.
           tar -tzf "release/loki-mode-${V}.tar.gz" > "$RUNNER_TEMP/brew.list"
           grep -qxF "loki-mode-${V}/loki-ts/dist/loki.js" "$RUNNER_TEMP/brew.list" || { echo "ERROR: brew asset has no loki-ts/dist/loki.js"; exit 1; }
+          grep -q "loki-mode-${V}/loki-ts/dist/loki-.*\.js$" "$RUNNER_TEMP/brew.list" || { echo "ERROR: brew asset has no chunks"; exit 1; }
           file "release/loki-mode-${V}.tar.gz" | grep -q 'gzip compressed' || { echo "ERROR: brew asset is not gzip"; exit 1; }
           # The Helm chart as a package, under the release's own version (helm is on the runner image).
           helm package deploy/helm/autonomi --version "${V}" --app-version "${V}" --destination release
