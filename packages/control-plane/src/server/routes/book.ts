@@ -253,7 +253,9 @@ export function mount(ctx: RouteCtx): void {
       return c.json(answer(held.org, repo, NONE_OLDER));
     }
     let plan: BookPlan;
-    try { plan = planOf(dir, keys, language); } catch { return bad(c, UNREADABLE, "unreadable", 409); }
+    // the plan of going on is of the chapters still to write
+    const left = from ? keys.filter((k) => !hasChapter(held.org, repo, k, from.since)) : keys;
+    try { plan = planOf(dir, left, language); } catch { return bad(c, UNREADABLE, "unreadable", 409); }
     if (!plan.model) return bad(c, NO_MODEL, "no_model", 409);
     if (b.yes !== true) return c.json({ ...answer(held.org, repo), plan });
     // the stop check, the running check and the claim are one transaction, so two presses start one write

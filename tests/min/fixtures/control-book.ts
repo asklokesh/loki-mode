@@ -206,6 +206,7 @@ await leg("going on keeps the part and the language", async () => {
   oldOne("who", "words"); failAt = 1;
   await make({ only: "older", language: "documents", yes: true }); await bookIdle();
   calls = 0; failAt = 0; systems = [];
+  eq([(await make({ go_on: true })).json.plan.chapters, calls], [[TITLE("who"), TITLE("words")], 0], "the plan of going on");
   await make({ yes: true, go_on: true }); await bookIdle();
   const job = (await read()).job;
   eq([calls, job.language, job.keys, systems[0] === english], [2, "documents", ["who", "words"], false], "go on");

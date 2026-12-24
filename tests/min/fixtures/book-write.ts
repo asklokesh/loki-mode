@@ -143,9 +143,22 @@ await leg("W14 a repository larger than the model takes", () => {
   }
 });
 await leg("W15 priced as it is sent", () => {
-  const e = book.expectedBook(m, { LOKI_ROLE_DEV: "sonnet" });
+  delete process.env.ANTHROPIC_API_KEY;
+  const e = book.expectedBook(m, { LOKI_ROLE_DEV: "sonnet", ANTHROPIC_API_KEY: "stand-in" });
   ok(e.cached === true && e.usd_high !== null && e.read_files === e.of_files, JSON.stringify(e));
+  ok(book.expectedBook(m, { LOKI_ROLE_DEV: "sonnet" }).cached === false, "with no key no call reads a cache, so none is priced as read");
   ok(book.expectedBook(m, { LOKI_ROLE_DEV: "sonnet" }, ["what"]).calls === 1, "one chapter");
+});
+await leg("W18 with no key a call writes no cache that no later call can read", async () => { // plant: bookAsk without noCache
+  delete process.env.ANTHROPIC_API_KEY;
+  const { __setToolLessQueryForTests } = await import(join(ROOT, "loki-ts/src/runner/sdk_invoker.ts"));
+  let caching: string | undefined = "not called";
+  __setToolLessQueryForTests(async function* (a: { options: { env?: Record<string, string> } }) {
+    caching = a.options.env?.DISABLE_PROMPT_CACHING;
+    yield { type: "result", subtype: "success", result: "{}" };
+  });
+  try { await book.bookAsk("system", "question", "excerpts"); } finally { __setToolLessQueryForTests(null); }
+  ok(caching === "1", String(caching));
 });
 await leg("W16 older than the code", () => {
   const sha = git("rev-parse", "HEAD").trim();

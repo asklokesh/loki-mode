@@ -137,7 +137,7 @@ try {
   const over = await allow();
   say(!over.paused && over.again === (resultLines(db, SRC, RUN)?.can_rerun === true) && over.again, "safety of an ended run that can be started again: again", JSON.stringify(over));
   const ui = join(ROOT, "packages/control-plane/ui/src/components/Safety.tsx");
-  const { pressAllow, SafetyView, AllowedRows, hostShows } = await import(ui);
+  const { pressAllow, SafetyView, AllowedRows, hostShows, readSince } = await import(ui);
   const sent: [string, unknown][] = [], press = { source: SRC, run: RUN, repo: "acme/app", host: "api.example.com", until: "2027-01-06T00:00:00.000Z", why: "tests" };
   const ok = async (_m: string, path: string, body: unknown): Promise<unknown> => { sent.push([path, body]); return {}; };
   await pressAllow(ok, { ...press, then: null });
@@ -158,6 +158,8 @@ try {
   const shown = (pressed: boolean, readAgain: boolean, live: boolean): string => Object.entries(hostShows(pressed, readAgain, live)).filter(([, on]) => on).map(([k]) => k).join(" ");
   const seen = [shown(true, true, false), shown(true, false, false), shown(true, true, true), shown(false, false, true)];
   say(JSON.stringify(seen) === JSON.stringify(["button", "sentence", "sentence row", "row"]), "a host taken back shows the button again", JSON.stringify(seen));
+  const rows: never[] = [], since = [readSince(rows, null), readSince(rows, rows), readSince(rows, []), readSince(null, [])];
+  say(JSON.stringify(since) === "[false,false,true,false]", "a read of the allowed hosts that failed does not bring the button back after a press", JSON.stringify(since));
   // with organisations on, an agent's credential names none: its own run answers, no other run and no list does
   const tenant = new Hono();
   tenant.use("/v1/*", apiGuard({ db, token: OWNER, owner: "owner", tenancy: true }));

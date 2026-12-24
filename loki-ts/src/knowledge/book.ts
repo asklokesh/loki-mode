@@ -176,7 +176,8 @@ export function fitBook(m: BookMaterial, model: string | null): { material: Book
   return { material: { ...m, excerpts, files, chars: excerpts.reduce((n, e) => n + e.text.length, 0) }, read: files, of: m.files };
 }
 
-/** What a write is expected to take, priced as it is sent: per group of equal excerpts the first call writes the prompt cache and the later ones read it.
+/** What a write is expected to take, priced as it is sent. API route: per group of equal excerpts the first call writes the prompt cache and the later ones read it.
+ *  Agent SDK route: plain input for every call, as bookAsk sends it.
  *  An expectation, not measured: half to one minute a call, 500 to 1500 output tokens a chapter. It sets no limit. */
 export function expectedBook(m: BookMaterial, env: NodeJS.ProcessEnv = process.env, keys: readonly ChapterKey[] = ASK_ORDER, language: BookLanguage = "english"): BookExpected {
   const model = bookOff(env) ? null : bookModel(env);
@@ -184,9 +185,8 @@ export function expectedBook(m: BookMaterial, env: NodeJS.ProcessEnv = process.e
   const chapters = ASK_ORDER.filter((k) => keys.includes(k));
   const id = (model ?? "").toLowerCase();
   const price = pricedModel(model) ? (PRICING[id] ?? PRICING[id.replace(/-20\d{6}$/, "")]) : undefined;
-  // The API route writes the five minute cache; the Agent SDK route writes the one hour tier.
   const api = sdkJudgeAvailable() || (env["ANTHROPIC_API_KEY"] ?? "").trim() !== "";
-  const write = api ? (price?.cache_write_5m ?? price?.cache_write) : price?.cache_write_1h;
+  const write = api ? (price?.cache_write_5m ?? price?.cache_write) : undefined;
   const read = price?.cache_read;
   const cached = write !== undefined && read !== undefined;
   const seen = new Set<string>();
@@ -204,14 +204,15 @@ export function expectedBook(m: BookMaterial, env: NodeJS.ProcessEnv = process.e
   return { calls, input_tokens, model, usd_low: usd(500), usd_high: usd(1500), minutes_low: calls / 2, minutes_high: calls, chapters, read_files: fit.read, of_files: fit.of, cached };
 }
 
-/** One call with no tools, as askModel of wide/local_deps.ts. toolLessCall masks what it sends. Never throws, no retry of its own. */
+/** One call with no tools, as askModel of wide/local_deps.ts. toolLessCall masks what it sends. Never throws, no retry of its own.
+ *  noCache is for the Agent SDK route: there the excerpts and the question are one text, so no later call could read the cache a call paid to write. */
 export const bookAsk: BookAsk = async (system, prompt, shared) => {
   const none = (why: string, usd: number | null = null) => ({ text: null, usd, why });
   try {
     if (bookOff()) return none(SAY_OFF);
     const model = bookModel();
     if (!model) return none(SAY_NO_MODEL);
-    const r = await toolLessCall({ model, system, prompt, ...(shared ? { shared } : {}), maxTokens: 4096, thinking: "low" });
+    const r = await toolLessCall({ model, system, prompt, ...(shared ? { shared } : {}), maxTokens: 4096, thinking: "low", noCache: true });
     if (r.outcome.kind === "ok" && r.outcome.value.trim() !== "") return { text: r.outcome.value, usd: r.usd, why: null };
     if (r.outcome.kind === "budget") return none(SAY_BUDGET, r.usd);
     if (r.outcome.kind === "unsupported") return none(SAY_NO_MODEL, r.usd);

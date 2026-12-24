@@ -14,12 +14,12 @@ const POLL_MS = 3000;
 
 type Language = "english" | "documents";
 type Part = { only?: "older"; language?: "documents" };
-type Answer = BookAnswer & { older?: { key: string; title: string; changed: string[] }[]; language?: Language };
+type Answer = BookAnswer & { older?: { key: string; title: string; changed?: string[] }[]; language?: Language };
 /** Starts nothing: the plan of this part alone. */
 const planPart = (repo: string, part: Part): Promise<Answer> => sendJson<Answer>("POST", "/v1/book/make", { repo, ...part });
 /** Spends money: only the press on the main button of a plan calls it. */
 const writePart = (repo: string, part: Part): Promise<Answer> => sendJson<Answer>("POST", "/v1/book/make", { repo, ...part, yes: true });
-const changedSay = (changed: string[]): string => (changed.length ? `: ${changed.slice(0, 3).join(", ")}${changed.length > 3 ? ` and ${changed.length - 3} more` : ""} changed.` : ". Loki cannot tell which files changed since it was written.");
+const changedSay = (changed: string[] = []): string => (changed.length ? `: ${changed.slice(0, 3).join(", ")}${changed.length > 3 ? ` and ${changed.length - 3} more` : ""} changed.` : ". Loki cannot tell which files changed since it was written.");
 
 export function Book({ repo }: { repo: string }) {
   const [book, setBook] = useState<Answer | null>(null);

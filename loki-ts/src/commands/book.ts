@@ -115,7 +115,7 @@ export async function bookCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o
   const read = () => hub.call("GET", `/v1/book?repo=${encodeURIComponent(name)}`);
 
   if (act === "make") {
-    const r = await hub.call("POST", "/v1/book/make", { repo: name, ...(older ? { only: "older" } : {}), ...(language ? { language } : {}), ...(yes ? { yes: true, ...(goOn ? { go_on: true } : {}) } : {}) });
+    const r = await hub.call("POST", "/v1/book/make", { repo: name, ...(older ? { only: "older" } : {}), ...(language ? { language } : {}), ...(goOn ? { go_on: true } : {}), ...(yes ? { yes: true } : {}) });
     if (r.status === 0) {
       err("No answer came from the Hub. To see whether a write is running: loki control book show\n");
       return 1;

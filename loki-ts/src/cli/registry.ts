@@ -587,7 +587,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("A book of a repository kept from its code", "loki control book", codeOnly("stand-in only, not run")),
   feat("The chapters of the book that are older than the code are named, and one press writes only those", "Write the older chapters, on the book page in the Hub; loki control book make --older", codeOnly("stand-in only, not run")),
   feat("The book written in the language of the documents", "Language of the book, on the book page in the Hub; loki control book make --language documents", codeOnly("stand-in only, not run")),
-  feat("The book costs less: the builder's model writes it, each chapter reads its own kinds of files, and the shared part is sent through the prompt cache", "automatic when a book is written", codeOnly("the expected cost is calculated; no real model has written a book this way")),
+  feat("The book costs less: the builder's model writes it, each chapter reads its own kinds of files, and with an API key the shared part is sent through the prompt cache", "automatic when a book is written", codeOnly("the expected cost is calculated; no real model has written a book this way")),
   feat("Work asked for by another agent over A2A", "loki control a2a; POST /v1/a2a", codeOnly("stand-in only, not run")),
   feat("A set-up environment saved and started again", "loki control env", codeOnly("stand-in only, not run")),
   feat("Work that would collide waits its turn", "loki control train list", codeOnly("stand-in only, not run")),
