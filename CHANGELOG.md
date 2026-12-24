@@ -5,6 +5,22 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.51.1 - Every run's receipt can be downloaded and checked from the Hub
+
+### Fixed
+- **Download the receipt** and **Verify the signature** work for every run whose receipt Loki still has. Loki works in a folder of its own and removes that folder when a run is over. The Hub looked for the receipt only there, so both buttons answered "artifact not available". It now also reads the copy that Loki keeps for the repository.
+- Both buttons work from a phone and from another computer, for everybody who may read the run. Before, they worked only in a browser on the Hub's own computer.
+- When the receipt file is gone, the Hub says so and why. It no longer tells you to restart the Hub.
+- When a receipt was signed with one verdict and Loki's rules read it differently today, the answer names both and gives the reason.
+
+### Changed: please read
+- A person or an API token with the right to read runs can now read a run's receipt. A receipt names files, checks, cost and the folder the run worked in.
+- They get only the file whose hash is the one the run was sealed with. The owner of the Hub also gets a file that was changed since, so that the check can say so.
+- The other files of a run stay with the owner, on the Hub's own computer.
+
+### Not in this version
+- The receipt of a run made on another computer is not copied to the Hub.
+
 ## v13.51.0 - A taken back change tests the reviewer, upkeep from one sentence, and what your repository cares about reaches every review
 
 ### New
