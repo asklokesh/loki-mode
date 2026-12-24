@@ -4,7 +4,7 @@
 // server does not serve leaves its part out.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, tabOf, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, nextAction, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, type RunTab, resultSay, sigUnchecked } from "../lib/model";
+import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, tabOf, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, holdingLine, isLiveWord, builtBy, modelsLine, isGoneNext, isRunning, labelOf, labelWord, nextAction, notOpenedDo, notOpenedPlain, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, type RunTab, resultSay, sigUnchecked } from "../lib/model";
 import { href, withQuery } from "../lib/router";
 import { copyText } from "../lib/touch";
 import { applyUndo, planUndo } from "../lib/ship";
@@ -355,7 +355,9 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const fc = canDo("fix", caps, { running, issue: !!r.issue_ref });
   const rerun = fc.ok && lines?.can_rerun !== false; // another run helps only when the engine says it does
   // Off, the button says what comes first, in the run's own next step: "Loki can fix 3" with no button and no reason is a dead end. An edited record starts nothing.
-  const fixWhyNot = rerun ? null : fc.ok ? `Not now. ${(lines?.next ?? "").replace(/[.\s]+$/, "")}.` : fc.why;
+  const said = (lines?.next ?? "").replace(/[.\s]+$/, "");
+  const fixWhyNot = rerun ? null : fc.ok ? (isGoneNext(said) ? `${said}.` : `Not now. ${said}.`) : fc.why;
+  const openDo = notOpenedDo(d?.delivery?.not_opened, { canPublish: publish.can, gone: caps?.repo_local === false });
   const fix: FixAction | null = edited || fixItems === 0 ? null : {
     can: rerun, whyNot: fixWhyNot, busy: sw.busy, onFix: retry,
     note: fixNote({ can: rerun, whyNot: fixWhyNot, prUrl: prNow, prDraft: r.pr_draft ?? null, prState: r.pr_state?.state ?? null, issue: !!r.issue_ref, n: fixItems }),
@@ -482,6 +484,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       {q && !edited && !running ? <QuestionCard card={q} source={r.source_id} run={r.run_id} /> : <Buttons actions={hereActions} onChanged={onChanged} openHref={to("overview")} sw={sw} onRetry={retry} mainOk={!headMain} />}
       {!q && !edited && !running && holding > 0 && !actions.some((a) => a.primary && !a.instead) ? <div className="lk-line"><Button kind={prFirst ? "quiet" : "main"} href={to("overview")}>{`See the ${holding === 1 ? "thing" : `${holding} things`} to check`}</Button></div> : null}
       {sw.view ? <Note tone={sw.view.phase === "refused" || sw.view.phase === "exited" ? "bad" : "ok"}>{sw.view.text}</Note> : null}
+      {!running && d && !edited && !distrusted && !app && !prNow && openDo ? <p>{notOpenedPlain(d.delivery?.not_opened)} {openDo}</p> : null}
       {!running && d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} gone={caps?.repo_local === false} primary={prFirst} changeId={r.change_id ?? d.change_id ?? null} /> : null}
       {!running ? <PreviewCard previews={previews} /> : null}
       {!running && r.ended_at && r.origin_repo && !edited && !distrusted && !deliveryPending ? <RepoDoor repo={r.origin_repo} quiet notThis openOnly={!!takenBack} noBack={r.pr_state?.state !== "merged"} /> : null}
