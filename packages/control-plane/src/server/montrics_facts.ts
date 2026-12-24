@@ -124,6 +124,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   const prUrls = [...new Set([...groups.values()].flat().map((r) => r.prUrl).filter((u): u is string => !!u))];
   const prs = prReads(db, prUrls);
   const outcome = outcomesOf(db, view, prUrls);
+  const verified = db.$client.query("select data from events where source_id = ? and run_id = ? and stage = 'verify' order by seq"); // one statement for all: it is asked once per piece
 
   const teamsOf = new Map<string, string[]>();
   for (const t of db.select().from(teamRepos).all()) { const k = `${t.orgId}/${t.repo.toLowerCase()}`; const l = teamsOf.get(k); if (l) l.push(t.teamId); else teamsOf.set(k, [t.teamId]); }
@@ -163,7 +164,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     else if ((later || waiting) && !latest.endedAt) tries[tries.length - 1]!.state = "waiting";
     const repo = repoOf(latest), org = latest.orgId, goal = goalBy.get(goalOfChange(latest.changeId) ?? "");
     if (goal && waiting?.on !== "paused") waiting = null; // the goal's row asks for all of its parts; a part the watch paused is asked for by itself, as in Needs you
-    const kind = kindOfRun(db.select({ d: events.data }).from(events).where(and(eq(events.sourceId, shown.sourceId), eq(events.runId, shown.runId), eq(events.stage, "verify"))).orderBy(events.seq).all().map((x) => x.d as Record<string, unknown>));
+    const kind = kindOfRun((verified.all(shown.sourceId, shown.runId) as { data: string }[]).map((x) => JSON.parse(x.data) as Record<string, unknown>));
     pieces.push({
       id, kind, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
       goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? wideOfChange(latest.changeId) ?? null, tries, ...(shown !== latest ? { shown: { source_id: shown.sourceId, run_id: shown.runId } } : {}), pr, waiting, later, ...(goal?.open || s.answered ? { goes_on: true } : {}), ...(s.app ? { app: true } : {}), ...(s.distrusted && prRun === latest ? { distrusted: true } : {}),

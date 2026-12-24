@@ -50,7 +50,7 @@ const DEFAULT_ON = ["repo", "proof", "by", "cost"];
 const workState = (i: WorkItem): PieceState => i.state ?? (i.bucket === "needs" ? "waiting" : i.bucket === "running" ? "running" : i.bucket === "delivered" ? "merged" : "closed");
 const shortRepo = (r: string | null | undefined): string => (r ?? "").replace(/^github\.com\//, "");
 /** What was asked; when the request could not be read, a plain sentence with the repository and the time, never a run id. */
-export const titleOf = (i: WorkItem): string => (untitled(i) ? `Untitled start in ${shortRepo(i.origin_repo) || "a repository"}${i.started_at ? `, ${ageText(i.started_at, Date.now(), false)}` : ""}` : i.title || i.issue_ref || "Untitled start");
+export const titleOf = (i: WorkItem): string => (untitled(i) ? `Untitled start in ${shortRepo(i.origin_repo ?? i.folder) || "a repository"}${i.started_at ? `, ${ageText(i.started_at, Date.now(), false)}` : ""}` : i.title || i.issue_ref || "Untitled start");
 const issueNo = (i: WorkItem): string => { const m = /#(\d+)$/.exec(i.issue_ref ?? ""); return m ? `#${m[1]}` : ""; };
 const CLOSED_WORD: Record<string, string> = { stopped: "stopped", given_up: "gave up", pr_closed: "pull request closed", seen: "marked as seen" };
 
@@ -189,7 +189,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
       const i = r.item!, t = titleOf(i), why = i.closed_because ? CLOSED_WORD[i.closed_because] : "", n = issueNo(i);
       return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={workHref(i)}>{t}</a>{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{i.latest.started?.self ? <Tag>Started by Loki</Tag> : null}{n ? <span className="lk-f3">{n}</span> : null}{why ? <span className="lk-f3 lk-cut">{why}</span> : null}</span>;
     } },
-    ...(show("repo") ? [{ key: "repo", label: "Repository", w: 148, from: from(1280), cell: (r: Row) => <RepoName repo={r.goal ? r.goal.origin ?? r.goal.repo : r.item!.origin_repo} /> }] : []),
+    ...(show("repo") ? [{ key: "repo", label: "Repository", w: 148, from: from(1280), cell: (r: Row) => <RepoName repo={r.goal ? r.goal.origin ?? r.goal.repo : r.item!.origin_repo ?? r.item!.folder ?? null} /> }] : []),
     ...(show("proof") ? [{ key: "proof", label: "Proof", w: 160, from: from(1280), cell: (r: Row) => (r.item ? <span title={proofSay(r.item.proof) || undefined}>{labelOf(r.item)}</span> : null) }] : []),
     ...(show("by") ? [{ key: "by", label: "Asked by", w: 100, from: from(1400), cell: (r: Row) => (r.item?.asked_by ? <Person name={r.item.asked_by} /> : null) }] : []),
     { key: "updated", label: "Updated", w: 104, num: true, sortable: true, cell: (r) => (r.item ? <Time at={r.item.updated_at ?? r.item.latest.started_at} /> : null) },
@@ -248,7 +248,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const rowOf = (r: Row) => {
     if (r.goal) return { ...goalSummary(r.goal), facts: shortRepo(r.goal.origin ?? r.goal.repo), right: <Tag>Long goal</Tag> as ReactNode };
     const i = r.item!, s = workState(i), unread = s === "running" || s === "queued", more = proofSay(i.proof);
-    return { mark: sealOf(i), title: titleOf(i), facts: [shortRepo(i.origin_repo), unread ? "" : more].filter(Boolean).join(" \u00b7 "), href: workHref(i), right: <>{i.latest.job ? <Tag>Recurring</Tag> : null}{!i.proof ? <Bar w="s" /> : unread ? <StateWord word={STATE_WORD[s]} weight="quiet" /> : labelOf(i)}<Time at={i.updated_at ?? i.latest.started_at} ago={false} /></> as ReactNode };
+    return { mark: sealOf(i), title: titleOf(i), facts: [shortRepo(i.origin_repo ?? i.folder), unread ? "" : more].filter(Boolean).join(" \u00b7 "), href: workHref(i), right: <>{i.latest.job ? <Tag>Recurring</Tag> : null}{!i.proof ? <Bar w="s" /> : unread ? <StateWord word={STATE_WORD[s]} weight="quiet" /> : labelOf(i)}<Time at={i.updated_at ?? i.latest.started_at} ago={false} /></> as ReactNode };
   };
   const isOpen = (r: Row): boolean => !!r.item && (route.work?.id === r.item.id || (!!route.run && route.run.source === r.item.latest.source_id && route.run.run === r.item.latest.run_id));
 

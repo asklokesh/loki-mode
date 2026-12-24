@@ -103,7 +103,7 @@ export function VerifySetupView({ repo, st, noAction, onNoAction, onRefresh, onO
         {d && !on ? <Button small className="lk-tap" onClick={() => setPanel(true)}>Turn on</Button> : null}
         {d && on ? <Button small className="lk-tap" onClick={() => setPanel(true)}>{newer ? "Update the file" : "Replace the file"}</Button> : null}
       </p>
-      <p className="lk-text lk-f2" role="status">{sentence}</p>
+      <p className="lk-text lk-f2 lk-long" role="status">{sentence}</p>
       {!slug ? <PickRepo /> : null}
       {d && st.err ? <p className="lk-text lk-f2">This is from the last time GitHub answered. {st.err}</p> : null}
       {none ? <Note tone="warn">{none.trim()}</Note> : null}

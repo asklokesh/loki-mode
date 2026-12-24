@@ -521,7 +521,7 @@ function byItself(ctx: RouteCtx, slots: readonly NeedSlot[]): Map<string, string
   // a row that stands for several says nothing about any one of them
   const rows = slots.flatMap((s) => (s.row && s.repeats === 1 && s.row.waitingOn === "start_again" && !s.row.harm && s.row.originRepo ? [s.row] : []));
   const mine = rows.flatMap((row) => {
-    const repo = row.originRepo!.toLowerCase().replace(/^github\.com\//, ""), t = takes.get(`${row.orgId}\0${repo}`);
+    const repo = row.originRepo!.toLowerCase().replace(/^github\.com\//, ""), t = takes.get(`${row.orgId ?? ""}\0${repo}`); // no organisation is "" in a take (routes/backlog.ts tenant)
     return t ? [{ row, repo, t }] : [];
   });
   if (!mine.length) return out;
@@ -531,7 +531,7 @@ function byItself(ctx: RouteCtx, slots: readonly NeedSlot[]): Map<string, string
   for (const { row, repo, t } of mine) {
     const x = read.get(row.id), org = t.org_id;
     if (!x || x.queue || x.trust === "not_trusted" || !x.lines?.can_rerun || x.lines.who !== "loki") continue;
-    if (!switchOn(sqlite, org, "backlog") || stoppedFor(sqlite, { org, run: row.latestRun }) || lostRight(org, t.by, repo) || tenantOf(db, repo) !== org) continue;
+    if (!switchOn(sqlite, org, "backlog") || stoppedFor(sqlite, { org, run: row.latestRun }) || lostRight(org, t.by, repo) || (tenantOf(db, repo) ?? "") !== org) continue;
     const run = sqlite.query("select issue_ref issue, pr_url pr, provider from runs where source_id = ? and run_id = ?").get(row.latestSource, row.latestRun) as { issue: string | null; pr: string | null; provider: string | null } | null;
     const pr = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,9})$/.exec(run?.pr ?? "");
     if (!pr || pr[1]!.toLowerCase() !== repo || run!.issue?.trim().replace(/#[1-9]\d*$/, "").toLowerCase() !== repo) continue;

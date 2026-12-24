@@ -124,7 +124,13 @@ export function App() {
       if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open]")) return;
       if (e.key === "n") { e.preventDefault(); setNewOpen(true); return; }
       if (e.key === "?") { e.preventDefault(); setKeysOpen(true); return; }
-      // j and k step through the rows of the table on screen (Table.tsx owns them); a digit opens that section of the open run; Escape goes back to the list.
+      // j and k step through the rows on screen: a table takes its own first (Table.tsx), a list of one-line rows is stepped here, by each row's link or button
+      if ((e.key === "j" || e.key === "k") && !e.defaultPrevented && !(e.target as HTMLElement).closest("[role=menu],[role=listbox]")) {
+        const rows = [...document.querySelectorAll<HTMLElement>("main [data-testid=list-row]")].flatMap((r) => (r.checkVisibility() ? (r.matches("a,button") ? r : r.querySelector<HTMLElement>("a,button")) ?? [] : [])), i = rows.indexOf(document.activeElement as HTMLElement);
+        rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === "j" ? 1 : -1)))]?.focus();
+        return;
+      }
+      // a digit opens that section of the open run; Escape goes back to the list.
       const at = parse(location.hash), cur = at.run ?? at.work ?? at.goal ?? (at.view === "org" ? at.org : null);
       if (cur && /^[1-9]$/.test(e.key)) {
         // beside its list the piece has tabs of its own, and the digits are theirs
@@ -201,7 +207,7 @@ export function App() {
   else if (hub === "repo" && !repoKnown) main = <div className="lk-view"><RepoUnknown limited={limited} onHandIn={() => handIn(limited ? "" : route.repo ?? "")}>{!limited && route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
   else if (hub === "repo") main = <div className="lk-view"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as RepoTab} part={(route.part ?? null) as AboutPart | null} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
   else if (hub === "repos") main = <div className="lk-view"><Repos repos={repos} folders={d.folders} tick={d.tick} onHandIn={handIn} loading={d.loading} error={d.error} onRetry={d.reload} /></div>;
-  else if (hub === "home") main = <div className="lk-view"><Home tick={tick} repos={repos} canStart={canStart} me={me?.name ?? null} onStarted={d.reload} onMore={openNew} /></div>;
+  else if (hub === "home") main = <div className="lk-view"><Home tick={tick} repos={repos} folders={d.folders} canStart={canStart} me={me?.name ?? null} onStarted={d.reload} onMore={openNew} /></div>;
   else if (hub === "connect" && route.code) main = <div className="lk-view"><ConnectComputer code={route.code} asks={asks.asks} ready={asks.ready} denied={asks.denied} onAnswer={asks.answer} /></div>;
   else if (hub === "setup") main = <div className="lk-view">{door.door ? <Setup door={door.door} /> : <div className="lk-scroll"><div className="lk-pad"><Loading what="Reading set-up" /></div></div>}</div>;
   else if (hub === "knowledge") main = <div className="lk-view"><Knowledge /></div>;

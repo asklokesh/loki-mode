@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { getMe, getQuestionState, HttpError, type QuestionState, type WorkItem } from "../api";
 import { getBacklog } from "../lib/backlog";
-import { useKept, useNeeds, useWorkIndex } from "../lib/data";
+import { inFolder, useKept, useNeeds, useWorkIndex } from "../lib/data";
 import { hubGet, missingFrom, type DoctorCheck, type FirstWork, type Missing } from "../lib/pages";
 import { href, questionOf, useRoute } from "../lib/router";
 import { Button, CopyButton } from "./Controls";
@@ -90,7 +90,7 @@ export function HomeView({ needs, running, done, total, canStart, repos, repo = 
   );
 }
 
-export function Home({ tick, repos, canStart, me, onStarted, onMore }: { tick: string; repos: string[]; canStart: boolean; me: string | null; onStarted: () => void; onMore: () => void }) {
+export function Home({ tick, repos, folders, canStart, me, onStarted, onMore }: { tick: string; repos: string[]; folders: Readonly<Record<string, string>>; canStart: boolean; me: string | null; onStarted: () => void; onMore: () => void }) {
   const route = useRoute(), repo = route.query?.["repo"] ?? null, person = route.query?.["person"] ?? null, filtered = !!(repo || person);
   const n = useNeeds(tick, { repo, person });
   const run = useWorkIndex({ state: "running", limit: 5 }, tick), fin = useWorkIndex({ state: "merged", limit: 5 }, tick);
@@ -124,10 +124,11 @@ export function Home({ tick, repos, canStart, me, onStarted, onMore }: { tick: s
     getBacklog(firstRepo).then((r) => { if (live) setFirst(r.first?.first ?? null); }).catch(() => { /* no proposal without an answer */ });
     return () => { live = false; };
   }, [firstRepo]);
+  const named = (rows: WorkItem[] | null): WorkItem[] | null => rows && rows.map((w) => inFolder(w, w.latest.source_id, folders));
   return <HomeView
     needs={{ a: needs.shown, error: n.error, loading: n.loading, onRetry: n.retry, onDone: n.retry, onMore: n.more, told, me: me ?? name, stale: needs.asOf !== null, top: <AsOf at={needs.asOf} /> }}
-    running={{ rows: keptRun.shown, asOf: keptRun.asOf, error: run.error, onRetry: run.retry }}
-    done={{ rows: keptFin.shown, asOf: keptFin.asOf, error: fin.error, onRetry: fin.retry }}
+    running={{ rows: named(keptRun.shown), asOf: keptRun.asOf, error: run.error, onRetry: run.retry }}
+    done={{ rows: named(keptFin.shown), asOf: keptFin.asOf, error: fin.error, onRetry: fin.retry }}
     total={total} canStart={canStart} repos={repos} repo={repo} onStarted={onStarted} onMore={onMore} first={first}
     missing={missing} checkFailed={checkFailed} onCheck={() => setAgain((k) => k + 1)} />;
 }

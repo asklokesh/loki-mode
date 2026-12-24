@@ -427,7 +427,7 @@ export async function probeWhoami(): Promise<{ status: number; body: unknown }> 
   } catch { return { status: 0, body: null }; }
 }
 /** The reads only the Hub's owner may make (server/auth.ts "machine"). A person of an organisation is told so here, as the server would tell them, and nothing is sent. */
-const OWNER_ONLY = /^\/v1\/(doctor|programs|providers|repo\/knowledge|knowledge\/folder|repos|repos\/issues|service|share|ship\/history|workspace)([/?]|$)/;
+const OWNER_ONLY = /^\/v1\/(backup|config|doctor|programs|providers(?!\/stand-ins)|repo\/knowledge|knowledge\/folder|repos|service|share|ship\/(history|look-after|place|plan)|transforms|verify-pr\/(checks|setup)|workspace)([/?]|$)/;
 let signedAs: { token: string; owner: Promise<boolean> } | null = null;
 /** Whether this sign-in is the Hub's owner's (or the Hub has no organisations), asked of /v1/whoami once per token; no clear answer counts as yes and is asked again. */
 export function ownsHub(): Promise<boolean> {
