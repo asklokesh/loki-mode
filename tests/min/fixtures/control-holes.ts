@@ -19,9 +19,9 @@ const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 const OWNER = "holes-suite-owner";
 
 let n = 0;
-const hub = (queue: boolean) => {
+const hub = (queue: boolean, gh?: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>) => {
   const dir = join(T, `hub-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
-  const app = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly: false, token: OWNER, tenancy: true, queue, owner: "owner" });
+  const app = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly: false, token: OWNER, tenancy: true, queue, owner: "owner", ...(gh ? { ghImpl: gh } : {}) });
   const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.app.fetch });
   ten.createOrg(app.db, { id: "acme" }); ten.addProjectRepos(app.db, { orgId: "acme", repos: ["acme/api", "acme/web"] });
   ten.createOrg(app.db, { id: "beta" }); ten.addProjectRepos(app.db, { orgId: "beta", repos: ["beta/app"] });
@@ -525,6 +525,39 @@ await leg("with the queue off a yes to another agent's task starts it on this ma
     ok(said.status.message.parts[0].text.startsWith("The start of this work was cut off."), "a claim a crash left behind does not ask for a yes");
     eq([items().length, begun, (await rpc("CancelTask", { id: cut.id })).result.status.state], [1, 1, "TASK_STATE_CANCELED"], "it starts nothing and can be cancelled");
   } finally { l.stop(); }
+});
+await leg("one press opens a change once: not with the switch off, for a token or under a stop, and the preview ends with its work", async () => {
+  const pr = "https://github.com/main/site/pull/41";
+  const h = hub(true, async () => ({ code: 0, stdout: JSON.stringify([{ number: 41, headRefName: "loki/issue-3", body: "Closes #3", url: pr, isDraft: false, headRepositoryOwner: { login: "main" } }]), stderr: "" }));
+  try {
+    const sql = h.db.$client, org = (sql.query("select id from orgs where owner = 1").get() as { id: string }).id, S = svc(h, org, "s-agent");
+    const { syncWork } = await import(join(CP, "server/work_index.ts"));
+    sql.query("insert into runs (source_id, run_id, pr_url, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values ('s', 'r', ?, 0, 0, 0, 0, 0, 0, 0)").run(pr);
+    syncWork(h.db);
+    sql.query("insert or replace into work_index (id, org_id, origin_repo, state, bucket, proof_label, title, latest_source, latest_run, updated_at, state_since) values ('w-open', ?, 'main/site', 'ready', 'needs', 'not_checked', 't', 's', 'r', ?, ?)").run(org, new Date().toISOString(), new Date().toISOString());
+    const rows = () => sql.query("select state, why from previews order by rowid").all() as { state: string; why: string | null }[];
+    const wanted = (tok: string) => api(h, "PUT", "/v1/preview", tok, { state: "wanted", work: "w-open" });
+    eq((await wanted(OWNER)).json.code, "off", "the switch is off");
+    eq((await api(h, "PUT", "/v1/switches/preview", OWNER, { on: true })).status, 200, "on");
+    eq((await wanted(S)).json.code, "person_only", "a service token");
+    const no = await wanted(OWNER);
+    eq([no.status, /has no copy of main\/site/.test(no.json.error), rows().length], [409, true, 0], "no copy here starts nothing");
+    sql.query("insert into previews (id, org_id, work, repo, address, state, by, at) values ('prv-s', ?, 'w-open', 'main/site', '', 'starting', 'owner', ?)").run(org, new Date().toISOString());
+    eq([(await wanted(OWNER)).json.id, rows().length], ["prv-s", 1], "a second press meets the row");
+    await api(h, "PUT", "/v1/preview", OWNER, { state: "up", id: "prv-s", repo: "main/site", address: "http://127.0.0.1:4100" });
+    eq(rows().map((r) => r.state), ["up"], "one row");
+    const kept = await api(h, "PUT", "/v1/preview/points", OWNER, { work: "w-open", route: "/", text: "make it shorter" });
+    const point = (await api(h, "GET", "/v1/preview?work=w-open", OWNER)).json.points[0];
+    const yes = await api(h, "POST", `/v1/preview/points/${kept.json.id}/decide`, OWNER, { yes: true, shown: point.seen });
+    eq([yes.status, /only for what is open on it/.test(yes.json.error)], [409, true], "a ready pull request gets no second one");
+    eq([(sql.query("select count(*) n from queue_items").get() as { n: number }).n, (await api(h, "GET", "/v1/preview?work=w-open", OWNER)).json.points[0].state], [0, "said"], "nothing started, the point waits");
+    eq((await api(h, "PUT", "/v1/preview/points", svc(h, "beta", "b-agent"), { work: "w-open", route: "/", text: "x" })).status, 404, "another organisation");
+    sql.query("update work_index set bucket = 'delivered', change_id = 'c-open' where id = 'w-open'").run();
+    await api(h, "GET", "/v1/preview?work=w-open", OWNER);
+    eq(rows()[0], { state: "down", why: "It ended with the work." }, "over");
+    const { stopNow } = await import(join(CP, "server/stopper.ts")); await stopNow(sql, { kind: "all", target: "all", org: null, reason: null, by: "suite", driver: null });
+    eq([(await wanted(OWNER)).status, rows().filter((r) => r.state === "starting").length], [409, 0], "a stop starts nothing");
+  } finally { h.stop(); }
 });
 q.stop();
 console.log(out.join("\n"));
