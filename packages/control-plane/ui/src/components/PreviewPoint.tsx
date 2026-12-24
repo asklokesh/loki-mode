@@ -142,11 +142,10 @@ export function PreviewPoint({ workId }: { workId: string }) {
   if (err) return <Unread what="The preview could not be read." details={err} retry={load} />;
   if (!data) return <Loading what="Reading the preview" />;
   const words = seeWords(data, seen);
-  if (words.only) return <section className="lk-sect"><h2>See it</h2><p>{words.only}</p></section>;
+  if (words.only) return <section className="lk-sect"><p>{words.only}</p></section>;
   const running = data.running;
   return (
     <section className="lk-sect">
-      <h2>See it</h2>
       {!data.of ? <p>{data.say}</p>
         : seenErr ? <Unread what="What there is to see could not be read." details={seenErr} retry={loadSeen} />
         : seen ? <p>{seen.say}</p>

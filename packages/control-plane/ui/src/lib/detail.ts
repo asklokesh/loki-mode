@@ -2,7 +2,7 @@
 // (the stage bar, the running sentence, cost per stage, the plain feed). New file: api.ts belongs to the Foundation lane and has no client for the
 // events, run stream, verify or artifact routes; these use its exported authToken and failIfNotOk so every call is authorised and worded the same way.
 import { authToken, failIfNotOk, type Lowered, type RunDetail, type RunRow, type TimelineStage } from "../api";
-import { STAGES, STAGE_MAP, duration, moneyText, stageIndex } from "./model";
+import { STAGES, STAGE_MAP, duration, moneyText, stageIndex, type RunSection } from "./model";
 
 export const base = (): string => (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
 export const headers = (extra: Record<string, string> = {}): Record<string, string> => { const t = authToken(); return t ? { ...extra, authorization: `Bearer ${t}` } : extra; };
@@ -405,6 +405,17 @@ export function feedLine(e: Pick<RunEvent, "type" | "stage" | "data">): string |
     case BEAT: return "Still working.";
     default: return null;
   }
+}
+/** The three tabs of a piece of work, and the fold an old address opens. Every section address ever drawn lands on one. */
+export type PieceTab = "left" | "asked" | "history";
+export function pieceTab(s: RunSection): { tab: PieceTab; fold: "change" | "rounds" | "attempts" | "details" | null } {
+  if (s === "change") return { tab: "left", fold: "change" };
+  if (s === "cost") return { tab: "left", fold: "details" };
+  if (s === "promised") return { tab: "asked", fold: null };
+  if (s === "rounds") return { tab: "history", fold: "rounds" };
+  if (s === "history") return { tab: "history", fold: "attempts" };
+  if (s === "activity" || s === "proof" || s === "record") return { tab: "history", fold: null };
+  return { tab: "left", fold: null };
 }
 export const clock = (iso: string): string => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleTimeString("en-GB", { hour12: false }) : ""; };
 
