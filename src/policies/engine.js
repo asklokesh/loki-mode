@@ -1937,6 +1937,44 @@ class PolicyEngine {
   }
 
   /**
+   * Write one deploy target under production.targets of the main checkout's .loki/policies.json: the first place set up from the Hub.
+   * Judged by the same rules as a hand-written one before anything is written, under the same lock as a yes, every other key kept.
+   * approvers, merge_without_review and deploy_targets are not touched. A YAML policy file is never rewritten: the error carries the lines.
+   */
+  addTarget(target) {
+    const no = function (code, error) { return { ok: false, code: code, error: error }; };
+    if (process.env[SESSION_MARKER]) return no('agent_refused', 'refused: this shell is inside a Loki build session (' + SESSION_MARKER + ' is set); a build session must not set up a deploy target');
+    if (this.hasLoadErrors() || this._structuralErrors.length) return no('policy_unreadable', this._validationErrors.concat(this._structuralErrors).join('; '));
+    const bad = targetErrors(target, 'production.targets[new]');
+    if (bad.length) return no('bad_target', bad.join('; '));
+    const dir = path.join(this._projectDir, '.loki');
+    if (fs.existsSync(path.join(dir, 'policies.yaml'))) return no('policy_not_json', JSON.stringify({ production: { targets: [target] } }, null, 2));
+    const file = path.join(dir, 'policies.json');
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const ignore = path.join(dir, '.gitignore');
+      if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, '*\n'); // as for a yes: the tree the deploy gate reads stays unchanged
+      let refused = null;
+      withLock(file + '.lock', function () {
+        const root = fs.existsSync(file) ? readPolicyFile(file).parsed : {};
+        const holder = root.policies || root;
+        const had = holder.production === undefined ? {} : holder.production;
+        const problems = productionErrors(had);
+        if (problems.length) { refused = no('policy_unreadable', problems.join('; ')); return; }
+        const targets = had.targets || [];
+        if (targets.some(function (t) { return t.name === target.name; })) { refused = no('has_target', 'a target named ' + target.name + ' is there already'); return; }
+        had.targets = targets.concat([target]);
+        holder.production = had;
+        const tmp = file + '.' + process.pid + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(root, null, 2) + '\n');
+        fs.renameSync(tmp, file);
+      });
+      if (refused) return refused;
+    } catch (e) { return no('policy_unreadable', 'the target was not written: ' + e.message); }
+    return { ok: true };
+  }
+
+  /**
    * Record that a gate refused an action because the policy file could not be evaluated (it does not load, or the check
    * timed out): a policy.decided deny with rule policy-file. Works on a file that does not parse; the revision is the
    * sha256 of its bytes when they can be read.

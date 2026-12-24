@@ -1911,6 +1911,54 @@ await leg("J12 a revert branch left empty by a process that died is made again w
   eq(git(dir, "diff", "--name-status", `${sha}..loki/undo-deliver-7`), "D\tmore.txt", JSON.stringify(got));
 });
 
+const appDir = (policy?: string, file = "policies.json"): string => {
+  const dir = join(T, `ship-${++n}`);
+  mkdirSync(join(dir, ".loki"), { recursive: true });
+  git(dir, "init", "-q");
+  writeFileSync(join(dir, "package.json"), '{"scripts":{"start":"node server.js"}}\n');
+  git(dir, "add", "package.json");
+  git(dir, "commit", "-qm", "first");
+  if (policy !== undefined) writeFileSync(join(dir, ".loki", file), policy);
+  return dir;
+};
+await leg("P1 the first place is written once as one local target with one environment; other keys stay; a YAML policy and two environments are refused", async () => {
+  const targets = await import(src("ship/targets.ts"));
+  const dir = appDir(), spec = targets.firstPlace(dir, { start: "node server.js", port: 4300 }).spec, path = join(dir, ".loki", "policies.json");
+  eq(targets.addTarget(dir, spec), { ok: true }, "written");
+  eq(targets.productionPolicy(dir).targets.map((t: any) => [t.name, t.provider, t.environments]), [["this-computer", "local", ["preview"]]], "read back");
+  const before = readFileSync(path, "utf8");
+  eq(targets.addTarget(dir, spec).code, "has_target", "second");
+  eq(readFileSync(path, "utf8"), before, "unchanged");
+  const kept = appDir('{"approval_ttl_hours":5}');
+  targets.addTarget(kept, spec);
+  eq(JSON.parse(readFileSync(join(kept, ".loki", "policies.json"), "utf8")).approval_ttl_hours, 5, "kept");
+  const yaml = appDir("approval_ttl_hours: 5\n", "policies.yaml");
+  eq(targets.addTarget(yaml, spec).code, "policy_not_json", "yaml");
+  yes(!existsSync(join(yaml, ".loki", "policies.json")), "nothing beside the yaml");
+  const two = appDir();
+  eq(targets.addTarget(two, { ...spec, environments: ["preview", "staging"] }).code, "bad_target", "two environments");
+  yes(!existsSync(join(two, ".loki", "policies.json")), "nothing written");
+});
+await leg("P2 the Hub sets up a place only for the owner and a yes to the lines read, and lists the apps with none", async () => {
+  const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
+  const { repositories, doorsOf } = await import(join(ROOT, "packages/control-plane/src/server/routes/ship.ts"));
+  const dir = appDir(), path = join(dir, ".loki", "policies.json"), key = repositories(dir, null)[0]!.key;
+  const hub = createApp({ dbPath: join(T, "place.db"), loopbackOnly: true, repoDir: dir });
+  const listed = async (): Promise<boolean> => ((await (await hub.app.request("/v1/ship/history")).json()) as any).no_place.some((x: any) => x.repo === key);
+  const post = async (body: Record<string, unknown>): Promise<[number, unknown]> => { const r = await hub.app.request("/v1/ship/place", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); return [r.status, ((await r.json()) as any).code]; };
+  eq(await listed(), true, "listed with no place");
+  const got = (await (await hub.app.request(`/v1/ship/place?repo=${encodeURIComponent(key)}`)).json()) as any;
+  eq([got.has, got.proposal.start_from, got.proposal.port], [false, "not found", 4300], "proposal");
+  eq(await post({ repo: key, start: "node server.js", port: 4300, shown: got.proposal.sha256 }), [409, "changed"], "the yes is to the lines");
+  yes(!existsSync(path), "nothing written");
+  const targets = await import(src("ship/targets.ts"));
+  eq((await post({ repo: key, start: "node server.js", port: 4300, shown: targets.firstPlace(dir, { start: "node server.js", port: 4300 }).sha256 }))[0], 200, "set up");
+  eq(await listed(), false, "not listed with a place");
+  const stand = [{ target: "this-computer", environment: "preview", commit: "a".repeat(40), state: "live", url: "http://127.0.0.1:4300" }] as any;
+  const door = (may: boolean) => doorsOf("r", stand, may, () => null)[0]!.open?.url ?? null;
+  eq([door(true), door(false)], ["http://127.0.0.1:4300", null], "this computer");
+});
+
 server.stop(true);
 __setJudgeCallForTests(null);
 console.log(lines.join("\n"));
