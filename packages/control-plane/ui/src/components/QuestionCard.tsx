@@ -6,7 +6,6 @@ import { getIssueAnswer, type IssueAnswer } from "../lib/backlog";
 import { pulse } from "../lib/pulse";
 import { useLive, useTouch } from "../lib/touch";
 import { Button, TextArea } from "./Controls";
-import { Icon } from "./Icon";
 import { Tag } from "./Status";
 
 /** The first sentence of a line, cut at a word (never mid-word). Mirrors loki-ts/src/util/term_width.ts firstSentence for a server that sends no card. */
@@ -50,7 +49,6 @@ export function Answers({ said, off, onChoose }: { said: RunAnswers; off: boolea
       <ul className="lk-left">
         {shown.map((a) => (
           <li key={a.id}>
-            <Icon id="user" tone="f3" />
             <span><b>{a.yours ? "You" : a.by}</b>: {words(a)}{a.state === "chosen" ? <> <Tag>Chosen by {a.decided_by}</Tag></> : null}{a.state === "set_aside" ? <> <Tag>Not used</Tag></> : null}</span>
             {said.conflict ? <Button small={!touch} disabled={off} onClick={() => onChoose(a)} aria-label={`Use ${a.yours ? "your answer" : `the answer of ${a.by}`}: ${words(a)}`}>Use this answer</Button> : <span />}
           </li>
@@ -131,7 +129,7 @@ export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card
         </>
       ) : <div><Button kind="plain" disabled={off} onClick={() => setOwn(true)}>Write your own answer</Button></div>}
       {hasMore(card) ? <details><summary>Details</summary><pre className="lk-code">{card.details}</pre></details> : null}
-      {msg ? <p ref={status} tabIndex={-1} className={`lk-note${msg.bad ? " lk-bad" : " lk-ok"}`} role="status">{msg.t}</p> : null}
+      {msg ? <p ref={status} tabIndex={-1} className={`lk-note${msg.bad ? " lk-bad" : ""}`} role="status">{msg.t}</p> : null}
     </div>
   );
 }
@@ -142,8 +140,7 @@ export function HoldLine({ h, bare = false }: { h: PlainHold; bare?: boolean }) 
   const tag = bare ? null : TAG[h.holds]; // bare: the line sits in a group that already says whether it holds the label
   return (
     <div className="lk-line" data-testid="hold-line">
-      <Icon id="half" tone="warn" />
-      <span className="lk-grow">{h.plain}{tag ? <> <Tag icon={h.holds === "yes" ? "alert" : undefined} tone={h.holds === "yes" ? "warn" : undefined}>{tag}</Tag></> : null}
+      <span className="lk-grow">{h.plain}{tag ? <> <Tag>{tag}</Tag></> : null}
         {h.raw.trim() !== h.plain.trim() ? <details><summary>Details</summary><pre className="lk-code">{h.raw}</pre></details> : null}
       </span>
       {bare ? null : <span className="lk-f3 lk-sm">Not proven</span>}

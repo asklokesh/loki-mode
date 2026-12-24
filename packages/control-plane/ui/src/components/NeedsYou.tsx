@@ -11,8 +11,9 @@ import { questionOf, setQuery, useRoute } from "../lib/router";
 import { ListGroup, ListRow, ListRows, type Group } from "./Table";
 import { Field, Button, Dialog, MenuButton, SidePanel, Chip, TextArea, TextField, toast, Select } from "./Controls";
 import { useTouch } from "../lib/touch";
-import { Icon, type IconId, type Tone } from "./Icon";
-import { Bar, FactList, Note, Person, Proof, Quiet, StillReading, Tag, Time, proofWord } from "./Status";
+import { LabelWord } from "./LabelWord";
+import { Mark } from "./Mark";
+import { Bar, FactList, LineBar, markLabel, metWords, Note, Person, Quiet, StillReading, Tag, Time, proofWord } from "./Status";
 import { PromiseList } from "./Run";
 import { PausedPlaces } from "./PausedPlaces";
 import { firstSentence, QuestionCard } from "./QuestionCard";
@@ -45,7 +46,7 @@ function Items({ n, onDone }: { n: Need; onDone: () => void }) {
       <ul className="lk-left">
         {n.items.map((i) => (
           <li key={i.id}>
-            <Icon id={given.has(i.id) ? "check" : "half"} tone={given.has(i.id) ? "ok" : "warn"} />
+            <LineBar state={given.has(i.id) ? "proven" : "not"} />
             <div>{i.plain}{i.file && !i.plain.includes(i.file) ? <span className="lk-f3 lk-sm lk-long"> {i.file}</span> : null}{touch ? <div className="lk-line">{approve(i)}</div> : null}</div>
             {touch ? <span /> : approve(i)}
           </li>
@@ -111,7 +112,7 @@ export function ActionButtons({ actions, onDone, main = false }: { actions: read
     <div className="lk-field" data-testid="actions">
       <div className="lk-door">
         {actions.map((a, i) => {
-          if (a.instead) return actions.findIndex((x) => x.instead === a.instead) === i ? <Note key={a.id} icon="lock">{a.instead}</Note> : null; // said once for all it stands for
+          if (a.instead) return actions.findIndex((x) => x.instead === a.instead) === i ? <Note key={a.id}>{a.instead}</Note> : null; // said once for all it stands for
           const kind = main && a.primary ? "main" : "quiet";
           if (a.method === "LINK") {
             const ext = /^https?:/i.test(a.path), h = ext ? safeHttpsHref(a.path) : a.path;
@@ -147,7 +148,7 @@ function Jobs({ n, onDone }: { n: Need; onDone: () => void }) {
           <ActionButtons actions={jobs.length > 1 ? j.actions.map((a) => ({ ...a, primary: false })) : j.actions} onDone={onDone} />
         </section>
       )) : null}
-      {left.length > 0 ? <section className="lk-field"><h3 className="lk-label">Left out</h3><ul className="lk-left">{left.map((x, i) => <li key={`${x.repo} ${x.name} ${i}`}><Icon id="dash" tone="f3" /><span><b>{x.name}</b>: {x.why}.</span><span /></li>)}</ul></section> : null}
+      {left.length > 0 ? <section className="lk-field"><h3 className="lk-label">Left out</h3><ul className="lk-left">{left.map((x, i) => <li key={`${x.repo} ${x.name} ${i}`}><span><b>{x.name}</b>: {x.why}.</span><span /></li>)}</ul></section> : null}
     </>
   );
 }
@@ -163,7 +164,7 @@ const TIER_WORD: Record<RiskView["tier"], string> = { high: "High risk", medium:
 function WrongCall({ a, mine, onDone }: { a: NeedAction; mine: RiskView["mine"]; onDone: () => void }) {
   const [open, setOpen] = useState(false), [said, setSaid] = useState<"too_high" | "too_low" | "">(""), [note, setNote] = useState("");
   const { busy, said: msg, act } = useAct(onDone);
-  if (a.instead) return <Note icon="lock">{a.instead}</Note>;
+  if (a.instead) return <Note>{a.instead}</Note>;
   return (
     <div className="lk-field">
       {mine ? <p className="lk-f2">{SAID_WORD[mine]}</p> : null}
@@ -187,22 +188,21 @@ function Reading({ r, onDone }: { r: RiskView; onDone: () => void }) {
     <section className="lk-field" data-testid="reading">
       <h3 className="lk-label">How closely to read it</h3>
       <p>{r.reading === "routine" ? "Loki read this as a routine change." : "Loki thinks this change is worth reading closely."}</p>
-      {r.reasons.length > 0 ? <ul className="lk-left">{r.reasons.map((x, i) => <li key={i}><Icon id="dash" tone="f3" /><span>{x}</span><span /></li>)}</ul> : null}
+      {r.reasons.length > 0 ? <ul className="lk-left">{r.reasons.map((x, i) => <li key={i}><span>{x}</span><span /></li>)}</ul> : null}
       {r.look.length > 0 ? (
         <>
           <h3 className="lk-label">Look here first</h3>
-          <ul className="lk-left">{r.look.slice(0, 3).map((l, i) => { const at = `${l.path}${l.line ? `:${l.line}` : ""}`, h = safeHttpsHref(l.href); return <li key={i}><Icon id="file" tone="f3" /><span>{h ? <a href={h} target="_blank" rel="noopener noreferrer">{at}</a> : at} {l.why}</span><span /></li>; })}</ul>
+          <ul className="lk-left">{r.look.slice(0, 3).map((l, i) => { const at = `${l.path}${l.line ? `:${l.line}` : ""}`, h = safeHttpsHref(l.href); return <li key={i}><span>{h ? <a href={h} target="_blank" rel="noopener noreferrer">{at}</a> : at} {l.why}</span><span /></li>; })}</ul>
         </>
       ) : null}
       <h3 className="lk-label">Not looked at</h3>
-      {r.not_checked.length > 0 ? <ul className="lk-left">{r.not_checked.map((x, i) => <li key={i}><Icon id="dash" tone="f3" /><span>{x}</span><span /></li>)}</ul> : <p className="lk-f2">{NOTHING_LEFT_OUT}</p>}
+      {r.not_checked.length > 0 ? <ul className="lk-left">{r.not_checked.map((x, i) => <li key={i}><span>{x}</span><span /></li>)}</ul> : <p className="lk-f2">{NOTHING_LEFT_OUT}</p>}
       <details><summary>Details</summary><div className="lk-field"><p>{recordSay(r.record)}</p><WrongCall a={r.wrong_call} mine={r.mine} onDone={onDone} />{r.protect ? <p className="lk-text">{r.protect.text}</p> : null}</div></details>
     </section>
   );
 }
 
 // ---- The rows ----
-const GROUP_MARK: Record<NeedGroup, [IconId, Tone]> = { harm: ["alert", "bad"], questions: ["ask", "warn"], yes: ["clock", "warn"], review: ["pr", "f2"], stopped: ["stop", "f2"], old: ["stop", "f3"] };
 /** The group an older server leaves out: what the need is, the way the server's own order reads it. */
 const groupOf = (n: Need): NeedGroup => n.group ?? (n.odd ? "harm" : n.kind === "question" ? "questions" : n.kind === "hold" ? "yes" : "review");
 const titleOf = (n: Need): string => firstSentence(n.id.startsWith("deploy:") ? `Deploy: ${n.title}` : n.about ?? n.title, 160);
@@ -210,13 +210,15 @@ const seenIds = (n: Need): string[] => (n.members && n.members.length > 0 ? n.me
 const canSee = (n: Need): boolean => (groupOf(n) === "stopped" || groupOf(n) === "old") && !!n.actions?.some((a) => a.id === "seen");
 const firstLabel = (n: Need): string => n.actions?.find((a) => !a.instead)?.label ?? (n.kind === "question" ? "Answer" : "Open");
 
-/** The proof mark of a card: the word, the count and the signature note the list of work shows (server proof). A record that was changed reads from the run's own lines. */
-function proofMark(n: Need) {
+/** The label and the count of a card, as the list of work shows them (server proof). A record that was changed reads from the run's own lines. */
+function proofFor(n: Need): { label: NonNullable<ReturnType<typeof proofWord>>; proven?: number; total?: number; more: string } | null {
   if (!n.lines) return null;
   const p = n.lines.label === "TAMPERED" ? undefined : n.proof;
   const label = proofWord(p ? p.label : labelText(n.lines.label)), count = p ?? n.promises;
-  return label ? <Proof label={label} {...(count?.total ? { n: count.proven, total: count.total } : {})} unchecked={sigUnchecked(p)} missing={n.proof?.missing} /> : null;
+  return label ? { label, ...(count?.total ? { proven: count.proven, total: count.total } : {}), more: metWords(label, count?.proven ?? 0, count?.total ?? 0, n.proof?.missing) || (sigUnchecked(p) ? "signature not checked here" : "") } : null;
 }
+const sealFor = (n: Need) => { const p = proofFor(n); return <Mark state="waiting" label={markLabel(p?.label)} proven={p?.proven} total={p?.total} say={p ? undefined : GROUP_WORDS[groupOf(n)]} />; };
+const wordFor = (n: Need) => { const p = proofFor(n); return p ? <LabelWord label={p.label} proven={p.proven} total={p.total} /> : null; };
 
 /** The server's sentence on a card Loki takes itself. */
 const factsOf = (n: Need): string => [repoName(n.repo), n.by_itself ?? n.short ?? firstSentence(n.why, 60)].filter(Boolean).join(" \u00b7 ");
@@ -224,7 +226,7 @@ const factsOf = (n: Need): string => [repoName(n.repo), n.by_itself ?? n.short ?
 /** What a need is waiting for, drawn in the side panel: its question, its result and what to do now, its items, its promises, its reading and the buttons the server listed. */
 function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /** reads the list again: one of several things in the panel was done */ again: () => void; onClose: () => void }) {
   // words from the pull request (routes/needs.ts withWritten): drawn as text only
-  const g = groupOf(n), [icon, tone] = GROUP_MARK[g], goal = n.goal, actions = n.actions ?? [], l = n.lines ?? null;
+  const g = groupOf(n), more = proofFor(n)?.more, goal = n.goal, actions = n.actions ?? [], l = n.lines ?? null;
   // a goal's own question goes into the goal's record, as an answer in chat or `loki answer` does; its run is never started again by hand
   const sendTo = goal ? async (answer: string | { decide: true }) => {
     const body = goal.run_id ? { run_id: goal.run_id, ...(typeof answer === "string" ? { text: answer } : answer) } : { text: typeof answer === "string" ? answer : "You decide." };
@@ -235,11 +237,11 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
   const result = l ? resultSay(l) : n.why;
   const rec = n.odd?.record ? (n.odd.record === "edited" ? "Edited record" : "Not signed") : null;
   return (
-    <SidePanel held title={<span className="lk-mark"><Icon id={icon} tone={tone} /><span>{GROUP_WORDS[g]}</span></span>} full={n.link} onClose={onClose}>
+    <SidePanel held title={GROUP_WORDS[g]} full={n.link} onClose={onClose}>
       <div>
         <h3 className="lk-say lk-long">{titleOf(n)}</h3>
         {n.by_itself ? <p className="lk-sm lk-long">{n.by_itself}</p> : null}
-        <p className="lk-facts">{proofMark(n)}{n.risk ? <Tag icon={n.risk.tier === "high" ? "alert" : undefined} tone={n.risk.tier === "high" ? "bad" : undefined}>{TIER_WORD[n.risk.tier]}</Tag> : null}{rec ? <Tag icon="alert" tone="warn">{rec}</Tag> : null}{n.repo ? <span>{repoName(n.repo)}</span> : null}{n.at ? <Time at={n.at} /> : null}</p>
+        <p className="lk-facts">{sealFor(n)}{wordFor(n)}{more ? <span>{more}</span> : null}{n.risk ? <span>{n.risk.tier === "high" ? <b>{TIER_WORD.high}</b> : TIER_WORD[n.risk.tier]}</span> : null}{rec ? <b>{rec}</b> : null}{n.repo ? <span>{repoName(n.repo)}</span> : null}{n.at ? <Time at={n.at} /> : null}</p>
       </div>
       {asked ? <section className="lk-field"><h3 className="lk-label">The work is paused until you answer</h3><QuestionCard card={n.question!} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={finish} /></section> : (
         <>
@@ -254,7 +256,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
       {n.app ? <p><b>{n.app.name}</b> {n.app.folder ? <span className="lk-f3">{n.app.folder}</span> : null}</p> : null}
       {n.odd?.kind === "paused" && n.run ? <PausedPlaces source={n.run.source_id} run={n.run.run_id} places={n.odd.places} /> : null}
       {n.steps && n.steps.length > 0 ? <ol className="lk-left">{n.steps.map((t, i) => <li key={i}><span className="lk-f3">{i + 1}</span><span>{t}</span><span /></li>)}</ol> : null}
-      {n.members && n.members.length > 1 ? <section className="lk-field"><h3 className="lk-label">The {n.members.length} that stand here</h3><ul className="lk-left">{n.members.map((m) => <li key={m.id}><Icon id="stop" tone="f3" /><span>{firstSentence(m.title, 120)}</span>{m.at ? <Time at={m.at} /> : <span />}</li>)}</ul></section> : null}
+      {n.members && n.members.length > 1 ? <section className="lk-field"><h3 className="lk-label">The {n.members.length} that stand here</h3><ul className="lk-left">{n.members.map((m) => <li key={m.id}><span>{firstSentence(m.title, 120)}</span>{m.at ? <Time at={m.at} /> : <span />}</li>)}</ul></section> : null}
       {goal && goal.lines.length > 0 ? <Drop n={n} onDone={finish} /> : null}
       {n.wrote ? <section className="lk-field"><h3 className="lk-label">{n.wrote.say}</h3><p className="lk-text">{n.wrote.text}</p></section> : null}
       {actions.length > 0 ? <ActionButtons actions={actions} onDone={finish} main /> : null}
@@ -281,7 +283,6 @@ function AcceptGroup({ rows, onDone }: { rows: Alike[]; onDone: () => void }) {
           <ul className="lk-left">
             {list.map((n) => (
               <li key={n.id}>
-                <Icon id="half" tone="warn" />
                 <div><span className="lk-long">{n.title}</span><div className="lk-f3 lk-sm">{n.items.map((i) => i.plain).join(" ")}</div></div>
                 <span />
               </li>
@@ -338,7 +339,6 @@ function MergeGroup({ cards, onDone }: { cards: MergeCard[]; onDone: () => void 
           <ul className="lk-left">
             {list.map((c) => (
               <li key={c.key}>
-                <Icon id={left[c.key] ? "stop" : "pr"} tone={left[c.key] ? "bad" : "f2"} />
                 <div><span className="lk-long">{c.title}</span><div className="lk-f3 lk-sm lk-long">{repoName(c.repo)} {c.head.slice(0, 7)}</div>{left[c.key] ? <div className="lk-sm lk-long">{left[c.key]}</div> : null}</div>
                 <span />
               </li>
@@ -392,10 +392,9 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
   }).filter((g) => g.count > 0 || g.rows.length > 0);
   groups.unshift(...heads);
   const row = (n: Need) => {
-    const [icon] = GROUP_MARK[groupOf(n)];
     const facts = [factsOf(n), n.goal ? "Long goal" : null, n.repeats && n.repeats > 1 ? `${n.repeats} times` : null].filter(Boolean).join(" \u00b7 ");
-    const right = <span className="lk-line">{proofMark(n)}<Time at={n.at} ago={false} />{stale ? null : <Button small={!touch} onClick={() => look(n)}>{firstLabel(n)}</Button>}</span>;
-    return <ListRow key={keyOf(n)} href={stale ? n.link : undefined} icon={icon} tone="f2" title={titleOf(n)} facts={facts} right={right} />;
+    const right = <>{wordFor(n)}<Time at={n.at} ago={false} />{stale ? null : <Button small={!touch} onClick={() => look(n)}>{firstLabel(n)}</Button>}</>;
+    return <ListRow key={keyOf(n)} href={stale ? n.link : undefined} mark={sealFor(n)} title={titleOf(n)} facts={facts} right={right} />;
   };
   const list = !!a && rows.length > 0, filtered = !!(person || repo || kind);
   const elsewhere = a && !a.can.answer && a.others > 0 ? ` ${a.others} thing${s(a.others)} wait${a.others === 1 ? "s" : ""} on other people.` : "";

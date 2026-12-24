@@ -162,7 +162,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     try { await sendJson("POST", "/v1/repos/add", { repo: read.repo }); await loadChoices(); } catch (e) { fail(e); } finally { setAdding(false); }
   };
 
-  if (caps && caps.start === false) return framed(<Empty icon="lock" title="You cannot start here">{caps.start_who ?? "You cannot start from this page."}</Empty>);
+  if (caps && caps.start === false) return framed(<Empty title="You cannot start here">{caps.start_who ?? "You cannot start from this page."}</Empty>);
   if (contract) return framed(
     <div className="lk-startbox" data-testid="startbox">
       <ContractCard c={contract} busy={busy} onStart={() => void startFromPromise()} onChange={() => { setContract(null); setErr(null); }} startOff={can.ok ? null : can.why} queueLine={queueLine} />
@@ -186,6 +186,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   );
   const form = (
     <form className="lk-startbox" data-testid="startbox" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <div className={chips ? "lk-askbox" : "lk-startbox"}>
       <TextArea label="What should Loki build or fix" kind="text" enterKeyHint="enter" value={text} autoFocus={autoFocus} onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !touch && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
         placeholder={hint ?? (chips ? "Write an idea, or paste an issue link" : "Write an idea, paste an issue link, or say owner/name#123")} help={text.trim() ? line : undefined} />
@@ -201,10 +202,11 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
             <Button kind="plain" onClick={() => { keepDraft(text); setText(""); onMore?.(); }}>More options</Button>
             <Button kind="main" type="submit" busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : "Start"}</Button>
           </div>
-          {where ? <div className="lk-sect">{whereField}</div> : null}
-          <div className="lk-sect">{notes}</div>
+          {where ? whereField : null}
         </>
-      ) : (
+      ) : null}
+      </div>
+      {chips ? notes : (
         <>
       <div className="lk-sect">
         {wide ? null : whereField}

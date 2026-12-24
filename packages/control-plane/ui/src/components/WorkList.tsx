@@ -4,7 +4,9 @@
 // GET /v1/work takes one state, so Needs you is two reads (waiting, then ready), joined in that order.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ackWork, getViews, getWorkCsv, saveView, type PieceState, type ProofLabel, type SavedView, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkSort } from "../api";
-import { ageText, AsOf, Bar, countText, durText, Empty, Loading, Money, Note, NotAllowed, Person, Proof, proofWord, Quiet, RepoName, StateMark, stateIcon, STATE_WORD, StillReading, Tag, Time, type WorkState } from "./Status";
+import { ageText, AsOf, Bar, countText, durText, Empty, Loading, Money, Note, NotAllowed, Person, proofSay, proofWord, Quiet, RepoName, STATE_WORD, StillReading, Tag, Time } from "./Status";
+import { LabelWord, StateWord } from "./LabelWord";
+import { Mark } from "./Mark";
 import { BulkBar, ColumnsMenu, DataTable, FilterBar, ListRow, ListRows, ViewMenu, type Column, type FilterDef } from "./Table";
 import { Button, Checkbox, Dialog, Tabs, TextField, toast, type TabItem } from "./Controls";
 import { copyText } from "../lib/touch";
@@ -12,7 +14,7 @@ import { Jobs, useJobs } from "./Lines";
 import { NOT_HERE } from "./Goals";
 import { WideRows } from "./Wide";
 import { Waiting } from "./Waiting";
-import { goalLine, goalTitle, untitled, workHref, type GoalRow, sigUnchecked } from "../lib/model";
+import { goalLine, goalTitle, untitled, workHref, type GoalRow } from "../lib/model";
 import { inFolder, readGoals, useKept, useWorkIndex, type GoalsState } from "../lib/data";
 import { viewLink } from "../lib/nav";
 import { pulse } from "../lib/pulse";
@@ -43,7 +45,6 @@ const DEFAULT_ON = ["repo", "proof", "by", "cost"];
 
 const workState = (i: WorkItem): PieceState => i.state ?? (i.bucket === "needs" ? "waiting" : i.bucket === "running" ? "running" : i.bucket === "delivered" ? "merged" : "closed");
 const shortRepo = (r: string | null | undefined): string => (r ?? "").replace(/^github\.com\//, "");
-const piece = (s: PieceState): WorkState => s;
 /** What was asked; when the request could not be read, a plain sentence with the repository and the time, never a run id. */
 export const titleOf = (i: WorkItem): string => (untitled(i) ? `Untitled start in ${shortRepo(i.origin_repo) || "a repository"}${i.started_at ? `, ${ageText(i.started_at, Date.now(), false)}` : ""}` : i.title || i.issue_ref || "Untitled start");
 const issueNo = (i: WorkItem): string => { const m = /#(\d+)$/.exec(i.issue_ref ?? ""); return m ? `#${m[1]}` : ""; };
@@ -56,9 +57,9 @@ export const goalsOn = (programs: readonly GoalRow[], state: PieceState | "all",
   return programs.filter((g) => (state === "all" || GOAL_STATE[g.bucket] === state) && (!repo || g.repo === repo || g.origin === repo) && (!w || `${g.goal} ${g.origin ?? ""} ${g.repo ?? ""}`.toLowerCase().includes(w)));
 };
 /** A goal as a phone's row says it. */
-export const goalSummary = (g: GoalRow) => ({ ...stateIcon(piece(GOAL_STATE[g.bucket])), title: goalTitle(g.goal), facts: `Long goal · ${shortRepo(g.origin ?? g.repo)} · ${goalLine(g)}`, href: href.goal(g.program_id) });
-const proofOf = (i: WorkItem, over: boolean) => (i.proof && (i.proof.total > 0 || i.proof.label !== "not_checked")
-  ? <Proof label={proofWord(i.proof.label)!} n={i.proof.proven} total={i.proof.total} over={over} unchecked={sigUnchecked(i.proof)} missing={i.proof.missing} row /> : <Proof label="Not checked yet" compact />);
+export const goalSummary = (g: GoalRow) => ({ state: GOAL_STATE[g.bucket], mark: <Mark state={g.bucket === "delivered" ? "ready" : GOAL_STATE[g.bucket]} say={goalLine(g)} />, title: goalTitle(g.goal), facts: `Long goal · ${shortRepo(g.origin ?? g.repo)} · ${goalLine(g)}`, href: href.goal(g.program_id) });
+const sealOf = (i: WorkItem) => <Mark state={workState(i)} label={i.proof?.label} proven={i.proof?.proven} total={i.proof?.total} />;
+const labelOf = (i: WorkItem) => <LabelWord label={i.proof?.label} proven={i.proof?.proven} total={i.proof?.total} />;
 
 /** One file of every row of the list. Two states are two reads: the file is made only when both answered, under one header line. */
 async function saveCsv(q: WorkIndexQuery, states: readonly (PieceState | "all")[]): Promise<void> {
@@ -79,8 +80,8 @@ export function GoalsNotes({ g }: { g: GoalsState | undefined }) {
   if (!g.here) return <Note>{NOT_HERE}</Note>;
   return (
     <>
-      {g.error ? <Note tone="bad" icon="alert">Could not read the long goals: {g.error} <Button small onClick={() => readGoals(true)}>Try again</Button></Note> : null}
-      {(g.data?.skipped ?? []).map((k) => <Note key={k.repo} icon="alert">Could not read the goals in {k.repo}. {k.why}</Note>)}
+      {g.error ? <Note tone="bad">Could not read the long goals: {g.error} <Button small onClick={() => readGoals(true)}>Try again</Button></Note> : null}
+      {(g.data?.skipped ?? []).map((k) => <Note key={k.repo}>Could not read the goals in {k.repo}. {k.why}</Note>)}
     </>
   );
 }
@@ -175,14 +176,14 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const choose = (k: string): void => { const on = new Set(colsOn ?? DEFAULT_ON); if (on.has(k)) on.delete(k); else on.add(k); put({ cols: [...on].join(",") || "none" }, true); };
   const from = (n: 1280 | 1400): 1280 | 1400 | undefined => (colsOn ? undefined : n);
   const columns: Column<Row>[] = [
-    { key: "state", label: "State", w: 154, sortable: true, cell: (r) => <StateMark state={piece(r.goal ? GOAL_STATE[r.goal.bucket] : workState(r.item!))} /> },
+    { key: "state", label: "State", w: 154, sortable: true, cell: (r) => <span className="lk-line" data-testid="state-mark">{r.goal ? goalSummary(r.goal).mark : sealOf(r.item!)}{STATE_WORD[r.goal ? GOAL_STATE[r.goal.bucket] : workState(r.item!)]}</span> },
     { key: "title", label: "Title", cell: (r) => {
       if (r.goal) { const g = r.goal; return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={href.goal(g.program_id)}>{goalTitle(g.goal)}</a><Tag>Long goal</Tag></span>; }
       const i = r.item!, t = titleOf(i), why = i.closed_because ? CLOSED_WORD[i.closed_because] : "", n = issueNo(i);
       return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={workHref(i)}>{t}</a>{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{i.latest.started?.self ? <Tag>Started by Loki</Tag> : null}{n ? <span className="lk-f3">{n}</span> : null}{why ? <span className="lk-f3 lk-cut">{why}</span> : null}</span>;
     } },
     ...(show("repo") ? [{ key: "repo", label: "Repository", w: 148, from: from(1280), cell: (r: Row) => <RepoName repo={r.goal ? r.goal.origin ?? r.goal.repo : r.item!.origin_repo} /> }] : []),
-    ...(show("proof") ? [{ key: "proof", label: "Proof", w: rows.some((r) => sigUnchecked(r.item?.proof) || r.item?.proof?.missing !== undefined) ? 336 : 200, from: from(1280), cell: (r: Row) => (r.item ? proofOf(r.item, ["merged", "closed"].includes(workState(r.item))) : null) }] : []),
+    ...(show("proof") ? [{ key: "proof", label: "Proof", w: 160, from: from(1280), cell: (r: Row) => (r.item ? <span title={proofSay(r.item.proof) || undefined}>{labelOf(r.item)}</span> : null) }] : []),
     ...(show("by") ? [{ key: "by", label: "Asked by", w: 100, from: from(1400), cell: (r: Row) => (r.item?.asked_by ? <Person name={r.item.asked_by} /> : null) }] : []),
     { key: "updated", label: "Updated", w: 104, num: true, sortable: true, cell: (r) => (r.item ? <Time at={r.item.updated_at ?? r.item.latest.started_at} /> : null) },
     ...(show("cost") ? [{ key: "cost", label: "Cost", w: 96, num: true, sortable: true, from: from(1400), cell: (r: Row) => (r.item ? <Money usd={r.item.cost_usd_total} /> : null) }] : []),
@@ -238,16 +239,16 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   /** One row as a line: the list draws it at every width, and Table view draws it on a phone. */
   const rowOf = (r: Row) => {
     if (r.goal) return { ...goalSummary(r.goal), facts: shortRepo(r.goal.origin ?? r.goal.repo), right: <Tag>Long goal</Tag> as ReactNode };
-    const i = r.item!, s = workState(i), unread = (s === "running" || s === "queued") && i.proof?.label === "not_checked";
-    return { ...stateIcon(piece(s)), title: titleOf(i), facts: shortRepo(i.origin_repo), href: workHref(i), right: <>{!i.proof ? <Bar w="s" /> : unread ? null : proofOf(i, s === "merged" || s === "closed")}<Time at={i.updated_at ?? i.latest.started_at} /></> as ReactNode };
+    const i = r.item!, s = workState(i), unread = s === "running" || s === "queued", more = proofSay(i.proof);
+    return { mark: sealOf(i), title: titleOf(i), facts: [shortRepo(i.origin_repo), unread ? "" : more].filter(Boolean).join(" \u00b7 "), href: workHref(i), right: <>{!i.proof ? <Bar w="s" /> : unread ? <StateWord word={STATE_WORD[s]} weight="quiet" /> : labelOf(i)}<Time at={i.updated_at ?? i.latest.started_at} ago={false} /></> as ReactNode };
   };
   const isOpen = (r: Row): boolean => !!r.item && (route.work?.id === r.item.id || (!!route.run && route.run.source === r.item.latest.source_id && route.run.run === r.item.latest.run_id));
 
   const notAllowed = !!failed && /not allowed|forbidden|403/i.test(failed);
   const reading = !complete && !kept && list.length === 0;
   const empty = filtered
-    ? <Empty icon="search" title="Nothing matches." action={<Button onClick={() => put({ repo: null, person: null, proof: null, age: null, q: null, hidden: null, state: null })}>Clear filters</Button>} />
-    : <Empty icon={tab === "needs" ? "inbox" : "work"} title={EMPTY[tab]} action={tab === "all" && canStart && onStart ? <Button onClick={onStart}>New work</Button> : undefined} />;
+    ? <Empty title="Nothing matches." action={<Button onClick={() => put({ repo: null, person: null, proof: null, age: null, q: null, hidden: null, state: null })}>Clear filters</Button>} />
+    : <Empty title={EMPTY[tab]} action={tab === "all" && canStart && onStart ? <Button onClick={onStart}>New work</Button> : undefined} />;
   const error = !failed ? null : notAllowed && list.length === 0
     ? <div className="lk-pad"><NotAllowed>Your sign-in may not read the work of this Hub. Ask the person who runs it.</NotAllowed></div>
     : <div className="lk-pad"><Quiet action={<Button small onClick={retry}>Try again</Button>}>{list.length ? "Could not refresh the work list." : "The work list could not be read."}</Quiet></div>;
@@ -278,7 +279,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
               : rows.length === 0 ? (failed ? null : empty)
                 : table ? <DataTable<Row> label="Work" columns={columns} rows={rows} rowId={(r) => r.id} sort={{ key: COL_OF[sort], dir }} onSort={sortBy} hrefOf={(r) => (r.goal ? href.goal(r.goal.program_id) : workHref(r.item!))}
                     select={{ ids: sel, onChange: setSel, column: true, canSelect: (r) => !!r.item }} summary={rowOf} onNeedMore={() => { if (hasMore && !loading) nextPage?.(); }} />
-                  : <ListRows label="Work">{rows.map((r) => { const s = rowOf(r); return <ListRow key={r.id} href={s.href} icon={s.icon} tone={s.tone} spin={s.spin} title={s.title} facts={s.facts} right={s.right} current={isOpen(r)} />; })}</ListRows>}
+                  : <ListRows label="Work">{rows.map((r) => { const s = rowOf(r); return <ListRow key={r.id} href={s.href} mark={s.mark} title={s.title} facts={s.facts} right={s.right} current={isOpen(r)} />; })}</ListRows>}
             {hasMore ? <div ref={sentinel} aria-hidden="true" data-testid="more-sentinel" /> : null}
             {!hasMore && total > 0 ? <p className="lk-pad lk-f3 lk-sm">{countText(total)} in all</p> : null}
           </div>

@@ -9,7 +9,8 @@ import { goalIdOf, SERVICE_DOWN } from "../lib/model";
 import type { Density, Said as SaidOf, Theme } from "../lib/data";
 import { Button, Frame, PhoneBar, SideBar, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
 import { MEDIA, useTouch } from "../lib/touch";
-import { Icon, Sprite, type IconId, type Tone } from "./Icon";
+import { Sprite } from "./Icon";
+import type { MarkState } from "./Mark";
 import { Empty, ErrorBoundary, Note, UnreadableNote } from "./Status";
 
 export { Loading } from "./Status";
@@ -55,12 +56,12 @@ export function useFrame({ title = null, repo = null, ownMain = false }: FrameSa
 }
 
 /** One of the last pieces of work, as the side bar draws it. */
-export interface RecentWork { id: string; title: string; href: string; icon: IconId; tone?: Tone; spin?: boolean }
+export interface RecentWork { id: string; title: string; href: string }
 
-export function Shell({ menu, down = false, needs = 0, harm = false, canStart = true, open, onStart, theme, onTheme, onSearch, title, place, name = "Local owner", role = "", release = null, org = null, recent = [], onStop, stopped = false, runners = null, density = "comfortable", onDensity, onKeys, onSignOut, children }: {
+export function Shell({ menu, down = false, needs = 0, canStart = true, open, onStart, theme, onTheme, onSearch, title, place, name = "Local owner", role = "", release = null, org = null, recent = [], onStop, stopped = false, runners = null, density = "comfortable", onDensity, onKeys, onSignOut, children }: {
   /** the entry the address is marked under (lib/nav.ts menuOf) */ menu: MenuId | "more"; down?: boolean;
   /** how many things wait on a person: the one badge in the menu */ needs?: number;
-  /** the queue holds an item that could cause harm: the badge turns red, and only then */ harm?: boolean;
+  /** the menu draws one count, so nothing here reads it */ harm?: boolean;
   /** this viewer may put work in from here (WorkCaps.start); false draws no New work button */ canStart?: boolean;
   /** a run, piece of work or goal is open beside its list (phone: the detail shows alone) */ open: boolean;
   onStart: () => void; theme: Theme; onTheme?: (t: Theme) => void;
@@ -89,7 +90,7 @@ export function Shell({ menu, down = false, needs = 0, harm = false, canStart = 
     addEventListener("keydown", on);
     return () => removeEventListener("keydown", on);
   }, [onSearch]);
-  const entry = (id: MenuId): NavEntry => ({ ...entryOf(id), ...(id === "home" ? { count: needs, hot: harm } : {}) });
+  const entry = (id: MenuId): NavEntry => ({ ...entryOf(id), ...(id === "home" ? { count: needs } : {}) });
   const themes: MenuItem[] = onTheme ? [{ group: "Theme" }, ...([["System", null], ["Light", "light"], ["Dark", "dark"]] as const).map(([label, t]): MenuItem => ({ label, checked: theme === t, onSelect: () => onTheme(t) }))] : [];
   const density_: MenuItem[] = onDensity ? [{ group: "Density" }, { label: "Comfortable", checked: density !== "compact", onSelect: () => onDensity("comfortable") }, { label: "Compact", checked: density === "compact", onSelect: () => onDensity("compact") }] : [];
   const out: MenuItem[] = onSignOut ? [{ label: "Sign out", onSelect: onSignOut }] : [];
@@ -113,12 +114,12 @@ export function Shell({ menu, down = false, needs = 0, harm = false, canStart = 
   return (
     <Frame folded={folded} open={open}
       side={<SideBar entries={MENU.map((m) => entry(m.id))} current={menu} onFold={() => setFolded(true)} org={org ?? { name: "Loki Hub" }}
-        onNew={onNew} recent={recent} onStop={onStop} stopped={stopped} more={[...links, ...find]}
+        onNew={onNew} quietNew={!!told.ownMain || (menu === "home" && canStart)} recent={recent} onStop={onStop} stopped={stopped} more={[...links, ...find]}
         note={release ? { text: `${release}.`, href: href.settings("hub") } : undefined} person={{ name, role: role && role[0]!.toUpperCase() + role.slice(1), menu: person }} />}
-      top={<TopBar crumbs={crumbsOf(route, { title: told.title ?? place?.title, repo: told.repo ?? place?.repo }) ?? [{ label: title }]} onSearch={onSearch} unfold={folded && !narrow ? () => setFolded(false) : undefined} />}
+      top={<TopBar crumbs={crumbsOf(route, { title: told.title ?? place?.title, repo: told.repo ?? place?.repo }) ?? [{ label: title }]} titled={!!told.title || (route.hub === "home" && canStart)} onSearch={onSearch} unfold={folded && !narrow ? () => setFolded(false) : undefined} />}
       phone={<PhoneBar entries={PHONE.map(entry)} current={menu} onNew={onNew} more={{ current: menu === "more" || menu === "repos", groups: groups.filter((g) => g.items.length > 0) }} />}>
       <Sprite />
-      {down ? <p className="lk-note lk-bad lk-down" role="status"><Icon id="alert" tone="bad" /><span><Say text={SERVICE_DOWN} /></span></p> : null}
+      {down ? <p className="lk-note lk-bad lk-down" role="status"><span><Say text={SERVICE_DOWN} /></span></p> : null}
       <ErrorBoundary at={hash}><FrameTold value={setTold}>{children}</FrameTold></ErrorBoundary>
       <ToastHost><UnreadableNote /></ToastHost>
     </Frame>

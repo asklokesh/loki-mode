@@ -314,9 +314,9 @@ await leg("proof sentence: a row with every promise met and no pass says what is
   const csv = (await h.ask("GET", "/v1/work?format=csv")).text;
   ok(proof("e10-all").missing && csv.includes(`Not proven: 17 of 17 met, but ${String(proof("e10-all").missing).replace(/"/g, '""')}.`), `the sentence names it: ${csv}`);
   ok(csv.includes('"Not proven 3 of 17"') && csv.includes('"Verified 17 of 17"'), "the other rows read as before");
-  const { Proof } = await view("Status.tsx");
-  ok(text(draw(Proof, { label: "Not proven", n: 17, total: 17, missing: null })).includes("17 of 17 met, but the run does not say why. Open it to read the record."), "nothing named");
-  ok(text(draw(Proof, { label: "Failed", n: 9, total: 9, missing: "the record was changed after it was sealed" })).includes("Failed: 9 of 9 met, but the record was changed after it was sealed."), "a changed record");
+  const { metWords } = await view("Status.tsx");
+  ok(metWords("Not proven", 17, 17, null) === "17 of 17 met, but the run does not say why. Open it to read the record.", "nothing named");
+  ok(metWords("Failed", 9, 9, "the record was changed after it was sealed") === "9 of 9 met, but the record was changed after it was sealed.", "a changed record");
   h.close();
 });
 await leg("959 role: a viewer is shown no question to answer and told how much waits for others; a member of another organisation sees none of it", async () => {

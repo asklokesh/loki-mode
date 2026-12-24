@@ -15,14 +15,13 @@ import { safeHttpsHref } from "../lib/model";
 import { getRemarks, getRoad, getRoadPatch, markRead, patchLines, type DiffLine, type Remark, type Remarks, type Road, type RoadFile, type RoadFold } from "../lib/review";
 import { Button, Checkbox, CopyButton, IconButton, MenuButton, Segmented, Switch, vars, type MenuItem } from "./Controls";
 import { RemarkBox, RemarkThread, ReviewEnd } from "./Explained";
-import { Icon, type IconId, type Tone } from "./Icon";
+import { Icon } from "./Icon";
 import { usePhone } from "./Table";
-import { Empty, ErrorNote, Loading, durText } from "./Status";
+import { Empty, ErrorNote, LineBar, Loading, durText, type LineState } from "./Status";
 
 export const STEP_NAMES = ["Read the task", "Plan", "Build", "Check", "Hand over"] as const;
 export type StepState = "done" | "now" | "broke" | "idle" | "skipped";
 export interface Step { name: string; state: StepState; seconds?: number | null }
-const STEP_ICON: Record<StepState, [IconId, Tone, boolean]> = { done: ["check", "f2", false], now: ["running", "ac", true], broke: ["x", "bad", false], idle: ["queued", "f3", false], skipped: ["dash", "f3", false] };
 
 export function StageLine({ steps, onSelect, attempt }: { steps?: Step[]; onSelect?: (i: number) => void; attempt?: { n: number; of: number; items?: MenuItem[] } }) {
   const list: Step[] = steps ?? STEP_NAMES.map((name) => ({ name, state: "idle" as StepState }));
@@ -32,11 +31,10 @@ export function StageLine({ steps, onSelect, attempt }: { steps?: Step[]; onSele
     <div data-testid="stage-line" ref={road}>
       <div className="lk-steps" role="group" aria-label="Steps">
         {list.map((s, i) => {
-          const [icon, tone, spin] = STEP_ICON[s.state];
           return (
             <button key={s.name} type="button" className={s.state === "idle" || s.state === "skipped" ? "lk-tap" : `lk-tap is-${s.state}`} aria-current={s.state === "now" ? "step" : undefined} onClick={() => onSelect?.(i)}>
-              <Icon id={icon} tone={tone} spin={spin} /><span>{s.name}</span>
-              <span className="lk-took">{s.seconds ? `${durText(s.seconds)}${s.state === "now" ? " so far" : ""}` : s.state === "skipped" ? "Skipped" : "Not reached"}</span>
+              <span>{s.name}</span>
+              <span className="lk-took">{s.state === "broke" ? "Failed" : s.state === "now" && !s.seconds ? "Working" : ""}{s.state === "broke" && s.seconds ? ", " : ""}{s.seconds ? `${durText(s.seconds)}${s.state === "now" ? " so far" : ""}` : s.state === "skipped" ? "Skipped" : s.state === "idle" ? "Not reached" : ""}</span>
             </button>
           );
         })}
@@ -46,13 +44,13 @@ export function StageLine({ steps, onSelect, attempt }: { steps?: Step[]; onSele
   );
 }
 
-export type PromiseState = "proven" | "not" | "failed" | "unchecked";
-const PROMISE: Record<PromiseState, [IconId, Tone, string]> = { proven: ["check", "ok", "Proven"], not: ["half", "warn", "Not proven"], failed: ["x", "bad", "Failed"], unchecked: ["dash", "f3", ""] };
+export type PromiseState = LineState;
+const PROMISE: Record<PromiseState, string> = { proven: "Proven", not: "Not proven", failed: "Failed", unchecked: "" };
 export function PromiseList({ items }: { items: { text: string; state: PromiseState }[] }) {
   const rank: Record<PromiseState, number> = { failed: 0, not: 1, unchecked: 2, proven: 3 };
   return (
     <ul className="lk-left" data-testid="promise-list">
-      {[...items].sort((a, b) => rank[a.state] - rank[b.state]).map((p, i) => <li key={i}><Icon id={PROMISE[p.state][0]} tone={PROMISE[p.state][1]} /><span>{p.text}</span><span className="lk-f3 lk-sm">{PROMISE[p.state][2]}</span></li>)}
+      {[...items].sort((a, b) => rank[a.state] - rank[b.state]).map((p, i) => <li key={i}><LineBar state={p.state} /><span>{p.text}</span><span className="lk-f3 lk-sm">{PROMISE[p.state]}</span></li>)}
     </ul>
   );
 }
@@ -82,7 +80,7 @@ export function LogView({ groups, running = false, name = "Log" }: { groups: Log
     const base = n, isOpen = open(g) || !!lc;
     parts.push(
       <button key={`h${g.id}`} type="button" className="lk-fold lk-tap" aria-expanded={isOpen} onClick={() => setShut({ ...shut, [g.id]: isOpen })}>
-        <Icon id={isOpen ? "down" : "right"} /><span>{g.step}</span>{g.state === "broke" ? <Icon id="x" tone="bad" /> : null}<span className="lk-f3">{durText(g.seconds)}</span></button>,
+        <Icon id={isOpen ? "down" : "right"} /><span>{g.step}</span>{g.state === "broke" ? <span>Failed</span> : null}<span className="lk-f3">{durText(g.seconds)}</span></button>,
     );
     y += HEAD_H;
     if (isOpen) {
@@ -90,7 +88,7 @@ export function LogView({ groups, running = false, name = "Log" }: { groups: Log
       if (big && from > 0) parts.push(<div key={`a${g.id}`} className="lk-spacer" style={vars({ "--h": `${from * LINE_H}px` })} />);
       for (let i = Math.max(0, from); i < to; i++) {
         const l = lines[i]!;
-        parts.push(<div key={`${g.id}${i}`} className={`lk-log${wrap ? "" : " is-nowrap"}`}><span>{base + i + 1}</span><span>{l.time ?? ""}</span><span className={l.tone ? `lk-${l.tone}` : undefined}>{l.text}</span></div>);
+        parts.push(<div key={`${g.id}${i}`} className={`lk-log${wrap ? "" : " is-nowrap"}`}><span>{base + i + 1}</span><span>{l.time ?? ""}</span><span className={l.tone === "bad" ? "lk-name" : undefined}>{l.text}</span></div>);
       }
       if (big && to < lines.length) parts.push(<div key={`z${g.id}`} className="lk-spacer" style={vars({ "--h": `${(lines.length - to) * LINE_H}px` })} />);
       y += lines.length * LINE_H;
@@ -187,7 +185,7 @@ function numbered(raw: readonly string[]): DiffLine[] {
 }
 const sideOf = (l: DiffLine): "+" | "-" => (l.sign === "-" ? "-" : "+");
 const sentence = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-const counted = (n: number | null | undefined, mark: "+" | "-"): ReactNode => (typeof n === "number" ? <span className={mark === "+" ? "lk-ok" : "lk-bad"}>{mark}{n}</span> : <span className="lk-f3">{mark} not measured</span>);
+const counted = (n: number | null | undefined, mark: "+" | "-"): ReactNode => (typeof n === "number" ? <span className="lk-mono">{mark}{n}</span> : <span className="lk-f3">{mark} not measured</span>);
 
 interface Opened { id: number; lines: string[]; more: number; next: number; page: number; loaded: boolean; busy: boolean; say: string | null }
 type Pick = { path: string; side: "+" | "-"; from: number; to: number };
@@ -251,7 +249,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
   if (!workId) return <div data-testid="change-view"><p className="lk-f2">The change of this work is not on this Hub.</p>{link}</div>;
   const retry = <><Button small onClick={reload}>Try again</Button>{link}</>;
   if (!road) return <div data-testid="change-view">{err ? <ErrorNote what={err} action={retry} /> : <Loading what="Reading the change" rows={4} />}</div>;
-  if (!road.files.length) return <div data-testid="change-view">{road.say ? <p className="lk-f2">{road.say}</p> : <Empty icon="file" title="No files changed">Nothing in this change touches a file.</Empty>}{link}</div>;
+  if (!road.files.length) return <div data-testid="change-view">{road.say ? <p className="lk-f2">{road.say}</p> : <Empty title="No files changed">Nothing in this change touches a file.</Empty>}{link}</div>;
 
   const folds: RoadFold[] = road.folds ?? [];
   const since = road.since ?? null;
@@ -337,7 +335,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
           {road.can_mark !== undefined ? <Checkbox label="Read" checked={f.read === "read"} disabled={road.can_mark !== true} onChange={(v) => mark(f.path, { file: f.path, read: v }, [f.path])} /> : null}
           {f.read === "changed" ? <span className="lk-sm">Changed since you read it.</span> : null}
         </div>
-        {rowErr[f.path] ? <p className="lk-sm lk-bad" role="alert">{rowErr[f.path]}</p> : null}
+        {rowErr[f.path] ? <p className="lk-sm lk-name" role="alert">{rowErr[f.path]}</p> : null}
         {mine.filter((m) => !drawn.has(m.id)).map(thread)}
         {o ? (
           <div className="lk-code" tabIndex={0} role="region" aria-label={f.path}>
@@ -375,7 +373,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
                 <Button small aria-expanded={showFold[x.kind]} onClick={() => setShowFold((s) => ({ ...s, [x.kind]: !s[x.kind] }))}>{showFold[x.kind] ? "Hide these files" : "Show these files"}</Button>
                 {road.can_mark !== undefined ? <Button small disabled={road.can_mark !== true} onClick={() => mark(x.kind, { all: x.kind, read: true }, road.files.filter((f) => f.kind === x.kind).map((f) => f.path))}>Mark all as read</Button> : null}
               </div>
-              {rowErr[x.kind] ? <p className="lk-sm lk-bad" role="alert">{rowErr[x.kind]}</p> : null}
+              {rowErr[x.kind] ? <p className="lk-sm lk-name" role="alert">{rowErr[x.kind]}</p> : null}
             </li>
             {showFold[x.kind] ? road.files.filter((f) => f.kind === x.kind).map(row) : null}
           </Fragment>))}
