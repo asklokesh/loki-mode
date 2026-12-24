@@ -237,6 +237,53 @@ export function namesOf(v: unknown): NamesRead | undefined {
 }
 /** The names answer the run holds: joined onto the intake record by joinUnderstood, never read from a file the building session could write; undefined when there is none. */
 export const runNames = (intake: Record<string, unknown> | undefined): NamesRead | undefined => namesOf(intake?.["line_names"]);
+/** quote: the person's own words for this point, copied from the task. The harness looks for it in the task text (case and spaces folded); a point whose quote is not there is dropped. */
+export interface ReadPoint<T> { value: T; quote: string }
+export interface ReadChoice { sentence: string; options: string[]; preferred: number | null; fallback: boolean; any?: true; quote: string }
+export interface TaskReading { changelog?: ReadPoint<"wanted" | "not_wanted">; every_place?: ReadPoint<boolean>; formatting?: ReadPoint<boolean>; lint?: ReadPoint<boolean>; choices?: ReadChoice[] }
+/** How the task is meant, asked with the understand question, so every step and retry reads one record and none guesses by word lists. */
+export const READING_ASK = `Add one more key to the same JSON object, "reading": how the request is meant. Each point has "quote": the person's own words for it, copied from the request exactly, never from a comment or the repository. A point the request does not speak of is left out.
+- changelog: whether a changelog or release note line is wanted.
+- every_place: true when every place with the same problem is meant, not only the one named; false when only the named place is.
+- formatting: whether formatting changes are asked for.
+- lint: whether lint changes are asked for.
+- choices: each open choice the request offers between ways to do it. sentence is where it is offered, options the ways, preferred the index from 0 of the way the request prefers or null, fallback true when the other way is offered only as a fallback, any true when the ways may all be met together.
+In this shape: "reading":{"changelog":{"value":"wanted"|"not_wanted","quote":"..."},"every_place":{"value":true|false,"quote":"..."},"formatting":{"value":true|false,"quote":"..."},"lint":{"value":true|false,"quote":"..."},"choices":[{"sentence":"...","options":["...","..."],"preferred":0,"fallback":false,"any":false,"quote":"..."}]}`;
+/** Whether the task holds the quote, case and spaces folded. Under 8 characters is no quote: a single word such as "all" sits in most tasks. */
+export const quoteIn = (task: string, quote: string): boolean => { const q = flat(quote).toLowerCase(); return q.length >= 8 && flat(task).toLowerCase().includes(q); };
+/** The checked reading, or undefined when no point is left. Accepts its own output. Pure. */
+export function readingOf(v: unknown, task: string): TaskReading | undefined {
+  const o = v as Record<string, unknown> | null | undefined;
+  if (!o || typeof o !== "object" || Array.isArray(o)) return undefined;
+  const obj = (x: unknown): Record<string, unknown> => (x && typeof x === "object" ? (x as Record<string, unknown>) : {}), text = (x: unknown): string => (typeof x === "string" ? oneLine(x, Infinity) : "");
+  const quoted = (p: Record<string, unknown>): string | null => { const q = S(p["quote"]); return quoteIn(task, q) ? q : null; };
+  const out: TaskReading = {}, log = obj(o["changelog"]), logQuote = quoted(log), want = log["value"];
+  if (logQuote && (want === "wanted" || want === "not_wanted")) out.changelog = { value: want, quote: logQuote };
+  for (const k of ["every_place", "formatting", "lint"] as const) { const p = obj(o[k]), quote = quoted(p), value = p["value"]; if (quote && typeof value === "boolean") out[k] = { value, quote }; }
+  const choices = (Array.isArray(o["choices"]) ? (o["choices"] as unknown[]) : []).flatMap((x): ReadChoice[] => {
+    const c = obj(x), quote = quoted(c), sentence = text(c["sentence"]), options = Array.isArray(c["options"]) ? (c["options"] as unknown[]).map(text).filter(Boolean) : [], p = c["preferred"];
+    const preferred = typeof p === "number" && Number.isInteger(p) && p >= 0 && p < options.length ? p : null;
+    return quote && sentence && options.length >= 2 ? [{ sentence, options, preferred, fallback: c["fallback"] === true, ...(c["any"] === true ? { any: true as const } : {}), quote }] : [];
+  });
+  if (choices.length) out.choices = choices;
+  return Object.keys(out).length ? out : undefined;
+}
+/** The reading the run holds, checked again against the task it was joined to; undefined when there is none. */
+export const runReading = (intake: Record<string, unknown> | undefined): TaskReading | undefined => readingOf(intake?.["task_reading"], String(intake?.["task"] ?? ""));
+export const READING_NONE = "Loki got no reading of this task from the model, so each step kept to its careful side.";
+/** The reading in plain words, one line per point, for the receipt and the Hub. Pure. */
+export function readingLines(r: TaskReading | undefined): string[] {
+  if (!r) return [READING_NONE];
+  const safe = (t: string): string => oneLine(redactSecrets(t), 160), line = (p: ReadPoint<unknown> | undefined, yes: boolean, a: string, b: string): string[] => (p ? [`${yes ? a : b} ("${safe(p.quote)}").`] : []);
+  return [
+    ...line(r.changelog, r.changelog?.value === "wanted", "A changelog line: wanted", "A changelog line: not wanted"),
+    ...line(r.every_place, r.every_place?.value === true, "Every place is meant, not only the one named", "Only the place named is meant"),
+    ...line(r.formatting, r.formatting?.value === true, "Formatting changes were asked for", "Formatting changes were not asked for"),
+    ...line(r.lint, r.lint?.value === true, "Lint changes were asked for", "Lint changes were not asked for"),
+    ...(r.choices ?? []).map((c) => `The issue offers ${c.options.length} ways and ${c.preferred !== null ? `prefers: ${safe(c.options[c.preferred]!)}` : c.any ? "accepts any of them" : "prefers none"}.`),
+  ];
+}
+export const readingReceiptBlock = (intake: Record<string, unknown> | undefined): { reading?: string[] } => (intake ? { reading: readingLines(runReading(intake)) } : {});
 /** The size word the stages read, from the job's size. XL is large too: what is different about it is that one run is not the way to build it. */
 export const sizeOfJob = (s: JobSize): "small" | "normal" | "large" => (s === "S" ? "small" : s === "M" ? "normal" : "large");
 export type AcceptanceSource = "stated" | "implied" | "added";
@@ -253,10 +300,12 @@ export interface Understanding {
   job?: JobRead;
   /** NAME-READING: absent when the answer had none, or one that does not check. */
   names?: NamesRead;
+  /** How the task is meant: absent when no point of the answer checks against the task, or the task was not given. */
+  reading?: TaskReading;
 }
 const S = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 /** The checked answer, or null (unjudged). A wrong core field is null; a malformed list item is dropped; questions past three are dropped. Pure. */
-export function understandOf(v: unknown): Understanding | null {
+export function understandOf(v: unknown, task?: string): Understanding | null {
   const o = v as Record<string, unknown> | null;
   if (!o || typeof o !== "object" || Array.isArray(o)) return null;
   const size = o["size"]; if ((size !== "small" && size !== "normal" && size !== "large") || !S(o["title"])) return null;
@@ -273,8 +322,8 @@ export function understandOf(v: unknown): Understanding | null {
   }).slice(0, 3);
   const nh = o["not_here"] as Record<string, unknown> | null | undefined;
   const not_here = nh && typeof nh === "object" && !Array.isArray(nh) && S(nh["reason"]) ? { reason: S(nh["reason"]), evidence: S(nh["evidence"]) } : null;
-  const job = jobOf(o["job"]), names = namesOf(o["names"]);
-  return { size: job ? sizeOfJob(job.size) : size, title: S(o["title"]).slice(0, 70), acceptance, assumptions, contradictions, questions, not_here, ...(job ? { job } : {}), ...(names ? { names } : {}) };
+  const job = jobOf(o["job"]), names = namesOf(o["names"]), reading = task === undefined ? undefined : readingOf(o["reading"], task);
+  return { size: job ? sizeOfJob(job.size) : size, title: S(o["title"]).slice(0, 70), acceptance, assumptions, contradictions, questions, not_here, ...(job ? { job } : {}), ...(names ? { names } : {}), ...(reading ? { reading } : {}) };
 }
 /** The index of a question's default among its choices (exact, then case-insensitive, then a choice that starts with it), or null when it names none. Pure. */
 export function defaultIndex(q: Pick<UnderstandQuestion, "choices" | "default">): number | null {
@@ -343,6 +392,11 @@ export function joinUnderstood(intake: Record<string, unknown> | undefined, plan
   const a = understoodAssumptions(intake, plan), names = namesOf((plan?.["understand"] as { names?: unknown } | undefined)?.names);
   if (a) intake["assumptions"] = a;
   if (names) intake["line_names"] = names;
+  const reading = readingOf((plan?.["understand"] as { reading?: unknown } | undefined)?.reading, String(intake["task"] ?? ""));
+  if (!reading) return;
+  intake["task_reading"] = reading;
+  const only = reading.choices?.length === 1 ? reading.choices[0]! : null;
+  if (only && only.preferred !== null && typeof intake["ranked_remedy"] === "string") intake["ranked_remedy"] = oneLine(redactSecrets(only.options[only.preferred]!), 300); // the brief carries one first choice, not two that disagree
 }
 /** The intent card the understand answer prints before the build (the plan session's card, moved here): the title, the issue's own lines and the stated lines
  *  as "Acceptance:" lines (the only ones acceptanceLines and the label read), then the implied and added lines as "Also (...)" lines, then one "Number:" line

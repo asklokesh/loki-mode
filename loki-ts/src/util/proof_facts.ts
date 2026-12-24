@@ -136,6 +136,7 @@ export interface ChangeNames {
   task: string;
   /** The names of the changed code, as the base commit has them, that the task writes as code names: what it asks about. */
   asked: string[];
+  everyPlace?: true; // the reading of the task says every place is meant: no function is stray
   /** For each thing a changed file declares, the names its text uses. */
   uses: ReadonlyMap<string, ReadonlySet<string>>;
   /** The asked functions the task writes with their parameters (writtenCalls). */
@@ -258,7 +259,7 @@ function calledOtherwise(w: Written | undefined, name: string, read: readonly { 
 }
 /** The change's symbols split by what a check may rest on. kept: a changed file of the base commit declares it (a name that moved between them included), or the
  *  task writes it as a code name. invented: the rest. */
-export function changeNames(declared: readonly string[], files: readonly ChangedFile[], said: string): ChangeNames {
+export function changeNames(declared: readonly string[], files: readonly ChangedFile[], said: string, reading?: import("./intent_card.ts").TaskReading): ChangeNames {
   const symbols = [...new Set([...declared, ...files.flatMap(changedValues)])], task = taskText(said, files);
   const has = (s: string, side: "base" | "head"): boolean => files.some((f) => f[side] !== null && declaresName(f.path, f[side]!, lastPart(s)));
   const modified = symbols.filter((s) => has(s, "base") || (!has(s, "head") && files.some((f) => f.base !== null && new RegExp(`(?<![\\w$])${escapeRegex(lastPart(s))}(?![\\w$])`).test(codeText(f.base, f.path))))); // a form no reader knows as a declaration, on neither commit: the base commit using the name is what is left
@@ -266,7 +267,7 @@ export function changeNames(declared: readonly string[], files: readonly Changed
   const uses = new Map<string, Set<string>>();
   for (const f of files) if (f.head !== null) { const lines = codeText(f.head, f.path).split("\n"); for (const x of symbolSpans(f.path, f.head)) { const n = lastPart(x.name), at = uses.get(n) ?? new Set<string>(); for (const w of lines.slice(x.start - 1, x.end).join("\n").match(WORD) ?? []) if (w !== n) at.add(w); uses.set(n, at); } }
   const asked = [...new Set(files.flatMap((f) => (f.base === null ? [] : [...declaredNames(f.path, f.base)])))].filter((n) => taskNames(task, n));
-  return { files, kept, invented: symbols.filter((s) => !kept.includes(s)), modified, task, asked, uses, written: writtenCalls(asked, files, said, task) };
+  return { files, kept, invented: symbols.filter((s) => !kept.includes(s)), modified, task, asked, uses, written: writtenCalls(asked, files, said, task), ...(reading?.every_place?.value === true ? { everyPlace: true as const } : {}) };
 }
 /** Whether a name a test reads out of a changed module is one the change made up: that file did not have it before, and the task does not name it. */
 const newIn = (c: ChangeNames, f: ChangedFile, name: string): boolean =>
@@ -428,12 +429,10 @@ export function askedThroughCaller(asked: ReadonlySet<string>, caller: string, n
   const reader = new Reader("", { read, isTestSide: () => false }), others = { ...c, files: c.files.filter((f) => f.path !== caller) };
   return [...new Set(read(caller)?.match(WORD) ?? [])].some((w) => asked.has(w) && throughCaller(reader, caller, w, others).some((k) => lastPart(k) === name));
 }
-/** A task that speaks of more than the function it names. */
-const ASKS_ALL = /\b(?:all|every|each|both|others?|rest|any|whole|everywhere|elsewhere|throughout|across|similar|same|consisten\w*|refactor\w*|clean\w*|tid(?:y|ies)|renam\w*|format\w*|lint\w*|typ(?:e|es|ing|ed)|functions|methods|helpers)\b/i;
 /** The functions of one changed file that the change edits beside the one the task names, and that nothing ties to it (verify.ts unrelatedEdits then holds one unless a passing check asks it).
  *  Empty when anything may tie one: a use by other code of the file, a changed name or import, a name of the file both use, or the same word new in both or gone from both. */
 export function strayFunctions(c: ChangeNames, f: ChangedFile): string[] {
-  if (f.base === null || f.head === null || c.asked.length === 0 || ASKS_ALL.test(c.task)) return [];
+  if (f.base === null || f.head === null || c.asked.length === 0 || c.everyPlace) return [];
   const words = (t: string): Set<string> => new Set((t.match(/[A-Za-z_$][\w$]*|\d[\w.]*/g) ?? []).filter((w) => !NO_NAMES.has(w))), shares = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => [...a].some((x) => b.has(x));
   const read = (src: string): { of: Map<string, string>; top: Set<string>; outer: string[] } => {
     const lines = blankComments(src, f.path).split("\n"), of = new Map<string, string>(), top = new Set<string>(), held = new Set<number>();

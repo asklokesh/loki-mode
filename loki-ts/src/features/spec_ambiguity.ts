@@ -2,9 +2,10 @@ import { noteRoleModel, resolveClaudeModel, roleModel } from "../util/claude_mod
 import { readFileSync, statSync } from "node:fs"; import { join } from "node:path";
 import { symbolSpans } from "../util/context_pack.ts"; import { safeGit } from "../util/safe_git.ts"; import { ISSUE_CONTEXT_HEAD, type IssueComment } from "../engine10/fetch_issue.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
-// Open choices for Intake (no LLM), kept outside the size-capped engine10 core. RELEASE A: the regex ambiguity score, its threshold and its never-reached ask path
+import { quoteIn, type TaskReading } from "../util/intent_card.ts";
+// Open choices, kept outside the size-capped engine10 core. RELEASE A: the regex ambiguity score, its threshold and its never-reached ask path
 // are gone; the understand call (engine10/stages/plan.ts) names what a request leaves out and asks once.
-// ---- Open choices: an explicit either/or in the task is settled from evidence (no model call), not left for the model to guess. ----
+// ---- Open choices: a choice the recorded reading of the task holds is settled from evidence, not left for the building model to guess. ----
 /** Sibling test transplant (Go): the siblings' visible tests, generalized with TYPE and RET slots and filled with the target. */
 export interface Transplant { binding: boolean; why: string; statements: string[]; test: string }
 export const CHOICE_PREFIX = "Open choice";
@@ -12,55 +13,12 @@ export type ChoiceBasis = "maintainer" | "task_preferred" | "existing_tests" | "
 export interface OpenChoice { sentence: string; options: string[]; preferred: number | null; fallback: boolean; any?: boolean /* an "acceptable outputs" list: the options may coexist */ }
 export interface ChoiceResolution extends OpenChoice { basis: ChoiceBasis; picked: number | null; evidence: string; precedent?: string; transplant?: Transplant }
 /** comments: the trusted comments intake read from issue.json (never parsed back out of the task text, which an issue author could forge). */
-export interface ChoiceCtx { repoDir?: string; comments?: Pick<IssueComment, "author" | "association" | "body">[]; probe?: boolean /* voteOpenChoices only: attach the sibling listing even without a vote */; votes?: (number | null | undefined)[] /* per choice: option index the siblings follow, null = they disagree (NEITHER), undefined = no vote ran */ }
+export interface ChoiceCtx { reading?: TaskReading; repoDir?: string; comments?: Pick<IssueComment, "author" | "association" | "body">[]; probe?: boolean /* voteOpenChoices only: attach the sibling listing even without a vote */; votes?: (number | null | undefined)[] /* per choice: option index the siblings follow, null = they disagree (NEITHER), undefined = no vote ran */ }
 const trunc = (s: string, n: number): string => { const cps = Array.from(s.replace(/\s+/g, " ").trim()); return cps.length > n ? `${cps.slice(0, n - 3).join("")}...` : cps.join(""); };
-const AUX = "should|would|does|do|is|are|can|will|must";
-const LIST_ITEM = /^\s*(?:(?:[-*+]|\d+[.)]|\(\d+\)|[A-Da-d][.)])\s+|(?:#+\s*)?(?:\*\*)?(?:option|solution|approach|alternative|proposal)\s*#?\(?(\d+|[A-Da-d])\)?(?:\*\*)?\s*[:.)-]\s*)(.+)$/i;
-const LIST_HEAD = /\b(?:(?:possible|proposed|suggested|potential)\s+(?:solutions?|fix(?:es)?|approach(?:es)?|resolutions?)|options|alternatives|acceptable|any of the following|one of the following|either of)\b/i;
-const PREF = /\b(?:prefer(?:red|ably)?|recommended|ideal(?:ly)?|best|first choice|my preference)\b/i, FALLBACK = /\b(?:workaround|fall ?back|alternatively|as a last resort|less ideal|second choice|stop-?gap|temporary|hack)\b/i;
-const PREF_NAMED = [/\b(?:prefer(?:red)?|recommend(?:ed)?|go with|best)\b[^.\n]{0,30}?\b(?:option|solution|approach|fix|choice|alternative)\s*#?\(?(\d+|[A-Da-d])\)?/i, /\b(?:option|solution|approach|fix|choice|alternative)\s*#?\(?(\d+|[A-Da-d])\)?\s+(?:is|would be|seems)\s+(?:the\s+)?(?:preferred|recommended|best|ideal|better|right)/i];
 const sentencesOf = (t: string): string[] => t.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
-const cleanOpt = (s: string): string => s.replace(new RegExp(`^(?:so,?\\s+|and\\s+)?(?:${AUX})\\s+`, "i"), "").replace(/[?.\s]+$/, "").trim();
-/** The two sides of one either/or sentence, or null. Splits at "or <aux>", ", or" or a single " or"; a sentence with several bare "or"s is not split (which "or" is meant is unknowable). */
-function eitherOr(sent: string): string[] | null {
-  const q = new RegExp(`^(?:so,?\\s+|and\\s+)?(?:${AUX})\\b`, "i").test(sent) && /\?$/.test(sent), w = sent.match(/\bwhether\b(.+)$/i), e = sent.match(/\beither\b\s+(.+)$/i);
-  const body = q ? sent : w ? w[1]! : e ? e[1]! : null;
-  if (!body) return null;
-  let parts = body.split(new RegExp(`,?\\s+or\\s+(?=(?:${AUX})\\b)`, "i"));
-  if (parts.length < 2) parts = body.split(/,\s+or\s+/i);
-  if (parts.length < 2) { const bare = body.split(/\s+or\s+/i); if (bare.length === 2) parts = bare; }
-  const opts = parts.map(cleanOpt).filter((x) => x.split(/\s+/).length >= 2);
-  return parts.length === 2 && opts.length === 2 ? opts : null;
-}
-/** Explicit open choices in the issue part of a task: an either/or sentence, an option list (Possible solution, Options, "Option 1:"), or a "preferred ... alternatively" pair. At most 3. */
-export function detectOpenChoices(issue: string): OpenChoice[] {
-  const out: OpenChoice[] = [], lines = issue.split("\n"), labelPref = (items: { label: string; text: string }[]): number | null => {
-    for (const re of PREF_NAMED) { const m = issue.match(re); if (m) { const k = items.findIndex((it, i) => it.label.toLowerCase() === m[1]!.toLowerCase() || String(i + 1) === m[1]); if (k >= 0) return k; } }
-    return null;
-  };
-  for (let i = 0; i < lines.length; i++) { // option lists
-    if (!LIST_ITEM.test(lines[i]!)) continue;
-    const items: { label: string; text: string }[] = []; let j = i, labeled = false;
-    for (; j < lines.length; j++) {
-      const m = lines[j]!.match(LIST_ITEM);
-      if (m) { labeled ||= m[1] !== undefined; items.push({ label: m[1] ?? String(items.length + 1), text: m[2]!.trim() }); } else if (/^\s{2,}\S/.test(lines[j]!) && items.length) items[items.length - 1]!.text += ` ${lines[j]!.trim()}`; else if (lines[j]!.trim() !== "") break;
-    }
-    let k = i - 1; while (k >= 0 && lines[k]!.trim() === "") k--;
-    const intro = k >= 0 ? lines[k]! : "";
-    if (items.length >= 2 && items.length <= 6 && (labeled || (LIST_HEAD.test(intro) && !/considered/i.test(intro)))) {
-      const fb = items.map((it) => FALLBACK.test(it.text)), pf = items.findIndex((it, n) => PREF.test(it.text) && !fb[n]), keep = items.map((_, n) => n).filter((n) => !fb[n]);
-      const preferred = pf >= 0 ? pf : fb.some(Boolean) && keep.length === 1 ? keep[0]! : labelPref(items);
-      out.push({ sentence: trunc(intro.replace(/^[#\s*]+/, "").trim() || items.map((x) => x.text).join(" / "), 100), options: items.map((it) => it.text), preferred, fallback: fb.some(Boolean), any: /acceptable|any of the following|one of the following|either of/i.test(intro) });
-    }
-    i = j - 1;
-  }
-  const sents = sentencesOf(issue);
-  for (const s of sents) { const o = eitherOr(s); if (o) out.push({ sentence: s, options: o, preferred: null, fallback: false }); }
-  if (!out.length) { // prose pair: a preferred sentence, then an alternative or workaround sentence
-    const p = sents.findIndex((s) => PREF.test(s) && !/\?$/.test(s)), q = p >= 0 ? sents.findIndex((s, n) => n > p && FALLBACK.test(s)) : -1;
-    if (p >= 0 && q >= 0) out.push({ sentence: sents[p]!, options: [sents[p]!, sents[q]!], preferred: 0, fallback: true });
-  }
-  return out.slice(0, 3);
+/** The open choices of the issue: those the recorded reading (util/intent_card.ts) quotes from this text. No reading, none assumed. */
+export function detectOpenChoices(issue: string, reading?: TaskReading): OpenChoice[] {
+  return (reading?.choices ?? []).filter((c) => quoteIn(issue, c.quote)).map(({ quote: _quote, ...c }) => c);
 }
 const STOP = new Set("the and for are not but with that this from should would could can will does has have its their then than into when what which also only just any all one two out use used using".split(" "));
 const tokens = (t: string): Set<string> => { const s = new Set<string>(); for (const w of t.toLowerCase().match(/[a-z0-9_]+(?:\.[a-z0-9_]+)*/g) ?? []) { for (const p of [w, ...w.split(".")]) if (p.length >= 3 && !STOP.has(p)) s.add(p); } return s; };
@@ -250,12 +208,12 @@ export async function voteOpenChoices(task: string, ctx: ChoiceCtx = {}, call: P
     }));
   } catch { return []; }
 }
-/** Settles each open choice in the task, in this order: the latest maintainer comment, the option the task names as preferred, the option existing tests and docs already pin, else none (the line then says to keep every existing test true and satisfy both where compatible). Deterministic, no model call, never throws. */
+/** Settles each open choice of the reading, in this order: the latest maintainer comment, the option the task names as preferred, the option existing tests and docs already pin, else none (the line then says to keep every existing test true and satisfy both where compatible). Deterministic, no model call, never throws. */
 const prec0 = (c: OpenChoice, repoDir: string | undefined): string => (repoDir ? precedentFor(c, repoDir) : "");
 export function resolveChoices(task: string, ctx: ChoiceCtx = {}): ChoiceResolution[] {
   try {
     const comments = (ctx.comments ?? []).filter((c) => typeof c?.author === "string" && typeof c.association === "string" && typeof c.body === "string"), at = comments.length ? task.lastIndexOf(ISSUE_CONTEXT_HEAD) : -1, issue = at < 0 ? task : task.slice(0, at); // the appended comment section is not the issue's own question
-    return detectOpenChoices(issue).map((c, i): ChoiceResolution => {
+    return detectOpenChoices(issue, ctx.reading).map((c, i): ChoiceResolution => {
       const r = settle(c, comments, ctx, issue), vote = ctx.votes?.[i];
       if (c.any || !ctx.repoDir || !precedentOn() || (r.basis === "none" && ((typeof vote !== "number" && !ctx.probe) || siblingsDisagree(prec0(c, ctx.repoDir), ctx.repoDir!) || siblingsSplitOnTarget(c, prec0(c, ctx.repoDir), ctx.repoDir!) || (typeof vote === "number" && commentMentionsOption(c, comments))))) return r; // the issue's own list of acceptable outputs beats the siblings; siblings that disagree (vote null) emit nothing
       const prec = precedentFor(c, ctx.repoDir);
@@ -283,7 +241,7 @@ export const choiceLine = (c: ChoiceResolution): string => {
 };
 /** The lines worth sending: a choice nothing decided and nothing could inform (no precedent, not an acceptable-outputs list) is just a question ("faster or cheaper?"), not a spec choice, so it emits nothing. */
 export const emitChoiceLines = (cs: ChoiceResolution[]): string[] => cs.filter((c) => c.basis !== "none" || c.precedent || c.any).map(choiceLine);
-/** Open-choice gate: an explicit either/or in the task is settled from evidence (resolveChoices) and its line joins the assumptions (copied into the receipt and
+/** Open-choice gate: an open choice of the reading is settled from evidence (resolveChoices) and its line joins the assumptions (copied into the receipt and
  *  the brief). Deterministic and never a stop: what a request leaves open is the understand call's to ask (engine10/stages/plan.ts). A task with no open choice yields `data: {}`. */
 export function ambiguityGate(task: string, ctx: ChoiceCtx = {}): { stop?: { failData: Record<string, unknown>; reason: string }; data: Record<string, unknown> } {
   const lines = emitChoiceLines(resolveChoices(task, ctx));
@@ -305,7 +263,7 @@ export function assumptionsBlock(assumptions: unknown): string[] {
 export const rankedRemedyEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_RANKED_REMEDY"] ?? "").trim());
 const REMEDY_HEAD = /\b(?:possible|proposed|suggested|potential)\s+(?:solutions?|fix(?:es)?|approach(?:es)?|resolutions?|remed(?:y|ies))\b|\bin order of preference\b|\bpreferred\b/i;
 /** The issue's first-ranked remedy: a numbered list of at least two items starting at 1 whose intro (up to 3 lines above) or nearest heading (up to 12 lines above) names a
- *  remedy list or a preference order. The item the text marks as preferred (and not as a fallback) wins over item 1. Deterministic; null when there is no ranked list. */
+ *  remedy list or a preference order. Item 1 is the first choice (a stated preference arrives with the reading, util/intent_card.ts joinUnderstood). Deterministic; null when there is no ranked list. */
 export function rankedRemedy(issue: string): { first: string; count: number } | null {
   const lines = issue.replace(/```[\s\S]*?```/g, (m) => m.replace(/[^\n]/g, " ")).split("\n");
   for (let i = 0; i < lines.length; i++) {
@@ -317,7 +275,7 @@ export function rankedRemedy(issue: string): { first: string; count: number } | 
     }
     const intro = lines.slice(Math.max(0, i - 3), i).join(" "), head = lines.slice(Math.max(0, i - 12), i).reverse().find((l) => /^\s*#{1,6}\s/.test(l)) ?? "";
     if (items.length >= 2 && (REMEDY_HEAD.test(intro) || REMEDY_HEAD.test(head))) {
-      const pf = items.findIndex((t) => PREF.test(t) && !FALLBACK.test(t)), pick = items[pf >= 0 ? pf : 0]!;
+      const pick = items[0]!;
       return { first: trunc(pick.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1"), 300), count: items.length };
     }
     i = j - 1;
