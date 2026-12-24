@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { getBacklog, offerTake, putTake, sortBacklog, stopTake, type BacklogAnswer, type BacklogRow } from "../lib/backlog";
 import { Button, CopyButton, Fold, TextField } from "./Controls";
-import { ErrorNote, Loading, Unread } from "./Status";
+import { ErrorNote, Loading, Quiet } from "./Status";
 import { DataTable, usePhone, type Column } from "./Table";
 
 const said = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -52,7 +52,7 @@ function StandingTake({ a, onDone }: { a: BacklogAnswer; onDone: (next: BacklogA
 
 export function BacklogGroups({ repo }: { repo: string }) {
   const [a, setA] = useState<BacklogAnswer | null>(null), [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
-  const [shut, setShut] = useState<Record<string, boolean>>({});
+  const [shut, setShut] = useState<Record<string, boolean>>({}), [again, setAgain] = useState(0);
   const phone = usePhone();
   useEffect(() => {
     let live = true;
@@ -60,13 +60,13 @@ export function BacklogGroups({ repo }: { repo: string }) {
     setError(null);
     getBacklog(repo).then((r) => { if (live) setA(r); }).catch((e: unknown) => { if (live) setError(said(e)); });
     return () => { live = false; };
-  }, [repo]);
+  }, [repo, again]);
   const sort = (): void => {
     setBusy(true);
     setError(null);
     sortBacklog(repo).then(setA).catch((e: unknown) => setError(said(e))).finally(() => setBusy(false));
   };
-  if (error && !a) return <div className="lk-pad"><Unread what="The sorted backlog could not be read." details={error} /></div>;
+  if (error && !a) return <div className="lk-pad"><Quiet action={<Button small onClick={() => setAgain((n) => n + 1)}>Try again</Button>}>The sorted backlog could not be read.</Quiet></div>;
   if (!a) return <Loading what="Reading the sorted backlog" />;
   return (
     <div className="lk-pad"><section className="lk-sect" data-testid="backlog-groups">

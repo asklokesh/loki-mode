@@ -13,8 +13,8 @@
 //   The naming column (the first with no w, else the first) keeps a readable width: when the table's own box is too narrow the other columns give way (squeeze), and past that the table scrolls inside its box.
 //   Keys: j and k move (also with no row focused, unless a field, menu or dialog is in use: they step into the first table), Enter opens, x selects, Shift x selects a range, o opens in the panel. Arrow keys only scroll.
 // Under 620 px a row that select can choose keeps a box beside it, so choosing in bulk works on a phone.
-// ListRows / ListRow {href?, onClick?, icon, tone?, spin?, title, facts?, right?}: 60 px on a phone, two lines of name at most, one line of facts split by " · ". ListGroup {label, count?, action?, fold?} heads a group.
-// FilterBar {lead?, filters, search?, right?, compact?}: lead (the view menu) is not drawn on a phone; filters: {key, label, options: {value, label}[], value: string[], onChange(values), total?}[] (total above the options says "Showing 200 of 340"); search: {value, onChange, placeholder?}.
+// ListRows / ListRow {href?, onClick?, icon, tone?, spin?, title, facts?, right?, current?}: one line (lk-row1); facts is the muted part, right the label and age or one button.
+// FilterBar {lead?, filters, search?, right?, compact?}: in the one-button form (compact, or a phone) lead and right are drawn in its sheet, under the filters; filters: {key, label, options: {value, label}[], value: string[], onChange(values), total?}[] (total above the options says "Showing 200 of 340"); search: {value, onChange, placeholder?}.
 // ViewMenu {label, views: {id, label, href, current?}[], onSave?, onCopy?}: the saved views menu. BulkBar {count, children, onClear, note?}: replaces the toolbar while rows are selected.
 // ColumnsMenu {columns: {key, label, on}[], onToggle(key)}. usePhone(): true under 620 px.
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, isValidElement, type ReactNode } from "react";
@@ -210,15 +210,18 @@ export function ListRows({ label, children }: { label: string; children: ReactNo
   return <div className="lk-rows" data-testid="list-rows" data-label={label}>{children}</div>;
 }
 export const ListGroup = ({ label, count, action, fold }: { label: string; count?: number; action?: ReactNode; fold?: Group<unknown>["fold"] }) => {
-  const head = <h2 className={action ? "lk-grow lk-long" : undefined}>{fold ? <Fold label={label} count={count} open={fold.open} onToggle={fold.onToggle} /> : <>{label}{count !== undefined ? <> <span className="lk-f3">{count}</span></> : null}</>}</h2>;
+  const head = <h2 className={action ? "lk-list-head lk-grow lk-long" : "lk-list-head"}>{fold ? <Fold label={label} count={count} open={fold.open} onToggle={fold.onToggle} /> : <>{label}{count !== undefined ? <> <span className="lk-f3">{count}</span></> : null}</>}</h2>;
   // the action sits beside the heading, not inside it, so what it opens does not take the heading's type
   return action ? <div className="lk-line">{head}{action}</div> : head;
 };
-export function ListRow({ href, onClick, icon, tone, spin, title, facts, right }: { href?: string; onClick?: () => void; icon: IconId; tone?: Tone; spin?: boolean; title: string; facts?: string; right?: ReactNode }) {
-  const body = <><Icon id={icon} tone={tone} spin={spin} /><span className="lk-grow"><span className="lk-name lk-two2">{title}</span>{facts ? <span className="lk-xs lk-f3">{facts}</span> : null}</span>{right ?? (href || onClick ? <Icon id="right" /> : null)}</>;
-  if (href) return <a className="lk-row" href={href} data-testid="list-row">{body}</a>;
-  if (onClick) return <button type="button" className="lk-row" onClick={onClick} data-testid="list-row">{body}</button>;
-  return <div className="lk-row" data-testid="list-row">{body}</div>;
+/** One row in one line: the state dot, the title (cut), the muted part, then what stands at the right. current: the row whose piece is open beside the list. */
+export function ListRow({ href, onClick, icon, tone, spin, title, facts, right, current }: { href?: string; onClick?: () => void; icon: IconId; tone?: Tone; spin?: boolean; title: string; facts?: string; right?: ReactNode; current?: boolean }) {
+  const end = right ?? (href || onClick ? <Icon id="right" /> : null);
+  const body = <><Icon id={icon} tone={tone} spin={spin} /><span className="lk-row1-t" title={title}>{title}</span>{facts ? <span className="lk-row1-m" title={facts}>{facts}</span> : null}{end ? <span className="lk-row1-r">{end}</span> : null}</>;
+  const mark = { className: "lk-row1", "data-testid": "list-row", "aria-current": current ? ("true" as const) : undefined };
+  if (href) return <a {...mark} href={href}>{body}</a>;
+  if (onClick) return <button type="button" {...mark} onClick={onClick}>{body}</button>;
+  return <div {...mark}>{body}</div>;
 }
 
 /* ---------- toolbar ---------- */
@@ -232,8 +235,8 @@ export function FilterBar({ lead, filters, search, right, compact }: { lead?: Re
   ) : null;
   return (
     <div className={`lk-bar${small ? " lk-even" : ""}`} data-testid="filter-bar">
-      {phone ? null : lead}
-      {small ? <Button icon="filter" onClick={() => setDlg(true)}>Filters{on.length ? <Count n={on.length} /> : null}</Button>
+      {small ? null : lead}
+      {small ? <Button icon="filter" onClick={() => setDlg(true)}>Filter{on.length ? <Count n={on.length} /> : null}</Button>
         : filters.map((f) => (f.value.length
           ? <span key={f.key} className="lk-token">{f.label}: {nameOf(f)}<button type="button" aria-label={`Remove the filter ${f.label}`} onClick={() => f.onChange([])}><Icon id="x" /></button></span>
           : <MenuButton key={f.key} label={f.label} kind="plain" items={[...(f.total && f.total > f.options.length ? [{ group: `Showing ${f.options.length} of ${f.total}. Search to find the rest.` }] : []), ...f.options.map((o) => ({ label: o.label, checked: false, onSelect: () => f.onChange([o.value]) }))]} />))}
@@ -242,6 +245,7 @@ export function FilterBar({ lead, filters, search, right, compact }: { lead?: Re
       {dlg ? (
         <Dialog title="Filters" slim onClose={() => setDlg(false)} foot={<><Button onClick={() => { filters.forEach((f) => f.onChange([])); setDlg(false); }}>Clear filters</Button><Button kind="main" onClick={() => setDlg(false)}>Show</Button></>}>
           {filters.map((f) => <div key={f.key} className="lk-field"><span className="lk-label">{f.label}</span><Select label={f.label} value={f.value[0] ?? null} placeholder="Any" options={f.options} onChange={(v) => f.onChange([v])} /></div>)}
+          {small && (lead || right) ? <div className="lk-bar">{lead}{right}</div> : null}
         </Dialog>) : null}
     </div>
   );
