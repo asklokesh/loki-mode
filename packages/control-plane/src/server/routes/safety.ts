@@ -11,9 +11,10 @@ import { runTrust, runs } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { runInOrg } from "../auth.ts";
+import { resultLines } from "../result_lines.ts";
 import { loadEvents } from "../runs.ts";
 import type { RouteCtx } from "./index.ts";
-import { groupOf, retriedRuns, type IsRun } from "./work.ts";
+import { groupOf, pausedRuns, retriedRuns, type IsRun } from "./work.ts";
 
 export interface RunSafety {
   trace: { id: string | null; link: string | null };
@@ -21,6 +22,9 @@ export interface RunSafety {
   network: NetworkSummary & { sessions: number; log_sha256: string | null; source: "proxy" | "none" };
   watch: { at: string; kind: "counts" | "noted" | "paused"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
   trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null };
+  /** the run's repository as "owner/name" (origin_repo), for a host allowance; null when the run recorded none */ repo: string | null;
+  /** paused by the watch and alive: after an allowance it is let go on */ paused: boolean;
+  /** ended, and this Hub may start it again */ again: boolean;
 }
 export interface TrustRow { state: string; why: string | null; markedBy: string; markedAt: string }
 
@@ -32,7 +36,7 @@ const TOP = 20;
 const WATCH_KIND: Record<string, "counts" | "noted" | "paused"> = { "watch.counts": "counts", "watch.noted": "noted", "watch.paused": "paused" };
 
 /** The one fold: a run's events (and its trust row) into RunSafety. Pure, so the page and a test read the same answer. */
-export function safetyOf(events: readonly EventEnvelope[], trust: TrustRow | null | undefined, env: NodeJS.ProcessEnv = process.env): RunSafety {
+export function safetyOf(events: readonly EventEnvelope[], trust: TrustRow | null | undefined, env: NodeJS.ProcessEnv = process.env): Omit<RunSafety, "repo" | "paused" | "again"> {
   const traceId = str(events.find((e) => e.type === "run.started")?.data["trace_id"]);
   const agents = new Map<string, RunSafety["agents"][number]>();
   const reached = new Map<string, { count: number; bytes: number }>(), refused = new Map<string, number>();
@@ -134,7 +138,11 @@ export function mount(ctx: RouteCtx): void {
     const events = loadEvents(db, source, run);
     if (events.length === 0) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     const row = db.select().from(runTrust).where(and(eq(runTrust.sourceId, source), eq(runTrust.runId, run))).get();
-    return c.json(safetyOf(events, row ? { state: row.state, why: row.why, markedBy: row.markedBy, markedAt: row.markedAt } : null));
+    const safety = safetyOf(events, row ? { state: row.state, why: row.why, markedBy: row.markedBy, markedAt: row.markedAt } : null);
+    const repo = db.select({ originRepo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.originRepo ?? null;
+    const paused = pausedRuns(db, actor).some((p) => p.source_id === source && p.run_id === run);
+    const again = resultLines(db, source, run)?.can_rerun === true;
+    return c.json({ ...safety, repo, paused, again } satisfies RunSafety);
   });
   app.get("/v1/runs/:source/:run/trace", (c) => {
     const source = c.req.param("source"), run = c.req.param("run"), actor = currentActor();

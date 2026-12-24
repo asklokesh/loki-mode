@@ -123,6 +123,33 @@ try {
     }
   }
   say(answered >= 5 && told.length === 0, "no route an agent's credential can read gives what the independent check ran or printed", `${answered} answered, told by ${told.join(" ")}`);
+  // 13.53.0: the safety answer says what a host allowance needs, and the press sends the allowance first
+  type Allow = { repo: string | null; paused: boolean; again: boolean };
+  const allow = async (): Promise<Allow> => (await (await req(`/v1/runs/${SRC}/${RUN}/safety`)).json()) as Allow;
+  sqlite.query("update runs set ended_at = null, origin_repo = null where source_id = ? and run_id = ?").run(SRC, RUN);
+  put("watch.paused", { session_id: "it2", agent_id: `${RUN}/it2`, why: "Allow", counts, decided_by: "model" });
+  const held2 = await allow();
+  say(held2.paused && !held2.again && held2.repo === null, "safety of a paused run: paused, not to start again, no repository", JSON.stringify(held2));
+  sqlite.query("update runs set origin_repo = ? where source_id = ? and run_id = ?").run("acme/app", SRC, RUN);
+  say((await allow()).repo === "acme/app", "safety names the run's repository", "not acme/app");
+  put("run.completed", { verdict: "NOT_PROVEN", not_proven: ["not proved: a"] });
+  sqlite.query("update runs set ended_at = ?, verdict = 'NOT_PROVEN' where source_id = ? and run_id = ?").run("2026-12-21T13:00:00.000Z", SRC, RUN);
+  const over = await allow();
+  say(!over.paused && over.again === (resultLines(db, SRC, RUN)?.can_rerun === true) && over.again, "safety of an ended run that can be started again: again", JSON.stringify(over));
+  const ui = join(ROOT, "packages/control-plane/ui/src/components/Safety.tsx");
+  const { pressAllow, SafetyView, AllowedRows } = await import(ui);
+  const sent: [string, unknown][] = [], press = { source: SRC, run: RUN, repo: "acme/app", host: "api.example.com", until: "2027-01-06T00:00:00.000Z", why: "tests" };
+  const ok = async (_m: string, path: string, body: unknown): Promise<unknown> => { sent.push([path, body]); return {}; };
+  await pressAllow(ok, { ...press, then: null });
+  say(sent.length === 1 && JSON.stringify(sent[0]) === JSON.stringify(["/v1/grants", { actions: ["host.reach"], repos: ["acme/app"], targets: ["api.example.com"], until: press.until, why: "tests" }]), "the press sends the five fields and no second call", JSON.stringify(sent));
+  const refused = await pressAllow(async (_m: string, path: string): Promise<unknown> => { if (path.endsWith("/resume")) throw new Error("Everything is stopped."); return {}; }, { ...press, then: "go_on" });
+  say(refused === "Allowed until 2027-01-06. It was not started: Everything is stopped.", "a refused second call leaves the allowance and says both", refused);
+  const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+  const view = (source: string, repo: string | null): string => renderToStaticMarkup(createElement(SafetyView, { error: null, source: SRC, run: RUN, onChanged: () => {}, x: { trace: { id: null, link: null }, agents: [], watch: [], trust: { state: "trusted", why: null, by: null, at: null }, network: { reached: [], refused: [{ host: "bad.example.net", count: 1 }], commands: 0, denied: 0, sessions: 1, log_sha256: null, source }, repo, paused: true, again: false } }));
+  say(view("proxy", "acme/app").includes(">Allow</button>") && !view("none", "acme/app").includes(">Allow</button>") && !view("proxy", null).includes(">Allow</button>"), "a button only with a recorded network and a repository", view("proxy", null));
+  const ended = renderToStaticMarkup(createElement(AllowedRows, { onDone: () => {}, rows: [{ id: "g1", targets: ["api.example.com"], until: "2020-01-01T00:00:00.000Z", given_by: "ada", taken_back_at: null, why: "old" }] }));
+  say(ended.includes("api.example.com") && !ended.includes("Take back"), "an ended row has no Take back", ended);
   // with organisations on, an agent's credential names none: its own run answers, no other run and no list does
   const tenant = new Hono();
   tenant.use("/v1/*", apiGuard({ db, token: OWNER, owner: "owner", tenancy: true }));
