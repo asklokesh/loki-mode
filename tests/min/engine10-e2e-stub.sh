@@ -4620,6 +4620,14 @@ RM10_WANT='true,true,true,1,true,false,true,pass,true | true,1,false,false,false
     && ok "RM10: REVIEW.md on the base reaches the reviewer with no setting and no hint (a leftover LOKI_REVIEW_MD=0 changes nothing); root and folder files after the static prefix (no symlink, no change-edited or change-added file); nothing cut: long rules read in parts of at most 12,000 characters, each with the whole diff, a long file split with (continued), a token masked; a rule-citing DEFECT keeps its kind and its hold, the receipt notes the rule and the parts, and one rules part's PASS removes no other part's finding; 'report nothing' rule text stays quoted data" || bad "RM10 gave: $RM10 (want $RM10_WANT)"
 # RM10 end
 
+# What the repository says it cares about reaches the review (fixtures/review-cares.ts).
+CARES_T="$(mktemp -d "$T/cares.XXXXXX")"
+bun "$ROOT/tests/min/fixtures/review-cares.ts" "$ROOT" "$CARES_T" > "$CARES_T/out" 2>&1 || true
+while IFS= read -r l; do
+    case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac
+done < "$CARES_T/out"
+grep -qx CARES-DONE "$CARES_T/out" || bad "review-cares rows did not finish: $(tail -3 "$CARES_T/out" | tr '\n' ' ' | cut -c1-300)"
+
 # REVIEW-EVAL begin
 # loki review eval on the stub claude (no model is called): build mines a bug case from a fix commit by blame and healthy cases from the rest; run reviews
 # each case N times with arm A (Loki's reviewer lead) or B (a plain prompt) on the head tree outside the repository; report matches findings to the fixed

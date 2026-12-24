@@ -2,9 +2,15 @@
 // back; allow a kind of change or take that back). The loop, the policy and their sentences are loki-ts's (metrics/improve_loop.ts, ship/merge_policy.ts,
 // metrics/scorecard.ts); here they are held to the caller's organisation, an act is for a person only, and each act leaves one audit row.
 //
+// The reviewer's score on the repository's own taken back changes is served with it, and a person confirms one of its cases here; the files are the ones
+// `loki review eval` reads and writes in the repository's record on this machine.
+//
 // And it reads reviews by itself (13.29.0): once a change's pull request is merged or closed (closed without merging too), what the reviewers wrote is stored as proposed notes
 // (loki-ts util/pr_lessons.ts learnFromPr, which starts no model call; a proposed note reaches no run until a person approves it).
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
+import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import type { Db } from "../../db/migrate.ts";
@@ -17,6 +23,8 @@ import { cardParts, peopleRecord, type CardParts } from "../../../../../loki-ts/
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { allowAlone, aloneState, takeBackAlone } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
+import { caseOf, type EvalCase } from "../../../../../loki-ts/src/commands/review_eval.ts";
+import { recordDir, repoId, writeAtomic } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { approvalOn, approvedOnBase, approveLesson, learnFromPr, loadLessons, removeLesson, textSha, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
 import { stoppedFor } from "../stopper.ts";
 import type { RouteCtx } from "./index.ts";
@@ -110,8 +118,44 @@ export async function readReviews(db: Db, sqlite: Database, started = STARTED): 
 }
 
 /** A note from a review that no run reads yet. The words are the reviewer's: data, shown as text. */
-export interface ReviewNote { id: string; text: string; pr_url: string; number: number; /** the hash of the words shown: a yes counts only for them */ shown: string; /** where the note came from */ from: "review" | "taken_back" | "closed"; /** when it came to wait */ at: string }
+export interface ReviewNote { id: string; text: string; pr_url: string; number: number; /** the hash of the words shown: a yes counts only for them */ shown: string; /** where the note came from */ from: "review" | "taken_back" | "closed"; /** when it came to wait */ at: string; /** the reviewer test made from a taken back change; null when none was proposed */ case?: NoteCase | null }
+export interface NoteCase { id: string; state: "proposed" | "confirmed"; bug: string; /** the hash of what a yes is for */ shown: string; since: string | null }
+export interface ScoreRow { arm: string; model: string | null; runs: number; found: number; of: number; extra: number | null; usd: number | null }
+export interface ReviewerScores { at: string; cases: number; rows: ScoreRow[] }
 export interface LearningRead { changes: number; notes_waiting: number; last_at: string | null; say: string }
+
+/** Where the record is, without making one: reading a page writes nothing and asks no other machine. */
+const evalDir = (dir: string): string => join(recordDir(repoId(dir)), "review-eval");
+const readJson = (path: string): unknown => { try { return JSON.parse(readFileSync(path, "utf8")) as unknown; } catch { return null; } };
+const caseShown = (c: EvalCase): string => createHash("sha256").update(`${c.bug ?? ""}\n${c.base}\n${c.head}`).digest("hex");
+
+/** The case file of one taken back note, or null when there is none that holds the format. Only a note's id names a file. */
+function caseFile(dir: string, id: string): { path: string; raw: Record<string, unknown>; c: EvalCase } | null {
+  if (!/^tb-[0-9a-f]{12}$/.test(id)) return null;
+  const path = join(evalDir(dir), "cases", `${id}.json`), raw = readJson(path), c = caseOf(raw);
+  return typeof c === "string" || c.id !== id ? null : { path, raw: raw as Record<string, unknown>, c };
+}
+
+function noteCase(dir: string, id: string): NoteCase | null {
+  const f = caseFile(dir, id);
+  if (!f) return null;
+  const since = f.raw["confirmed_at"];
+  return { id, state: f.c.confirmed ? "confirmed" : "proposed", bug: cleanQuoted(f.c.bug ?? "", 600), shown: caseShown(f.c), since: typeof since === "string" ? since : null };
+}
+
+const isCount = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v) && v >= 0;
+const isMeasure = (v: unknown): boolean => v === null || isCount(v);
+
+/** scores.json of `loki review eval report`; null for a missing file or any other format. */
+export function scoresOf(v: unknown): ReviewerScores | null {
+  if (!isObj(v) || v["format"] !== "loki-review-eval-scores/1" || typeof v["at"] !== "string" || !isCount(v["cases"]) || !Array.isArray(v["rows"])) return null;
+  const rows: ScoreRow[] = [];
+  for (const r of v["rows"] as unknown[]) {
+    if (!isObj(r) || typeof r["arm"] !== "string" || !(r["model"] === null || typeof r["model"] === "string") || ![r["runs"], r["found"], r["of"]].every(isCount) || !isMeasure(r["extra"]) || !isMeasure(r["usd"])) return null;
+    rows.push({ arm: cleanQuoted(r["arm"], 20), model: r["model"] === null ? null : cleanQuoted(r["model"] as string, 100), runs: r["runs"] as number, found: r["found"] as number, of: r["of"] as number, extra: r["extra"] as number | null, usd: r["usd"] as number | null });
+  }
+  return { at: v["at"], cases: v["cases"] as number, rows };
+}
 
 /** The notes in one checkout that no run reads until a person says yes, of every repository or of one. */
 function waitingIn(dir: string, repo: string | null): (ReviewNote & { repo: string })[] {
@@ -137,7 +181,7 @@ export function notesWaiting(db: Db): { org: string; repo: string; notes: Review
 }
 
 /** What GET /v1/learning says about the reviews of one repository. */
-function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | null): { read: LearningRead; review_notes: ReviewNote[] } {
+function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | null): { read: LearningRead; review_notes: ReviewNote[]; reviewer_scores: ReviewerScores | null } {
   let changes = 0, closed = 0, last_at: string | null = null;
   try {
     // a closed pull request that is not Loki's was skipped, not read: it counts in neither number
@@ -146,12 +190,13 @@ function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | nu
     closed = Number(got?.closed ?? 0);
     last_at = got?.last_at ?? null;
   } catch { /* a store without the table has read nothing */ }
-  const review_notes = dir ? waitingIn(dir, repo).map(({ repo: _, ...note }) => note) : [];
+  const review_notes = dir ? waitingIn(dir, repo).map(({ repo: _, ...note }) => (note.from === "taken_back" ? { ...note, case: noteCase(dir, note.id) } : note)) : [];
+  const reviewer_scores = dir ? scoresOf(readJson(join(evalDir(dir), "scores.json"))) : null;
   const n = review_notes.length;
   const waits = `${n} ${n === 1 ? "note waits" : "notes wait"} for you.`;
   const counted = changes ? `Read ${changes} pull ${changes === 1 ? "request" : "requests"}: ${changes - closed} merged, ${closed} closed without merging. ${waits}` : n ? waits : "Loki has read no review yet.";
   const say = approvalOn() ? counted : "Loki does not read reviews by itself here: LOKI_PR_LESSONS_APPROVAL is off, so a run would read a note nobody approved.";
-  return { read: { changes, notes_waiting: n, last_at, say }, review_notes };
+  return { read: { changes, notes_waiting: n, last_at, say }, review_notes, reviewer_scores };
 }
 
 /** The /v1/learning routes. */
@@ -251,6 +296,19 @@ function mountLearning(ctx: RouteCtx): void {
   const gone = { ok: false, say: "This note is not here any more. Read the page again." };
   ctx.app.post("/v1/learning/reviews/:id/approve", (c) => onNote(c, "learning.review.approve", (dir, id) => (approveLesson(dir, id) ? { ok: true, say: "Approved. Later runs here are told this once, at their start." } : gone)));
   ctx.app.post("/v1/learning/reviews/:id/drop", (c) => onNote(c, "learning.review.drop", (dir, id) => (removeLesson(dir, id) ? { ok: true, say: "Dropped. Runs never read this note." } : gone)));
+  // a taken back change becomes a test for the reviewer: a person's yes to the case as shown (act() refuses a run, an agent and a service)
+  ctx.app.post("/v1/learning/reviews/:id/case", (c) => {
+    let shown = "";
+    return act(c, "learning.review.case", (body) => { shown = typeof body["shown"] === "string" ? body["shown"] : ""; return c.req.param("id") ?? ""; }, async (dir, id) => {
+      const f = caseFile(dir, id);
+      if (!f) return { ok: false, say: "This case is not here any more. Read the page again." };
+      const kept = { ok: true, say: "Kept as a test for the reviewer. It counts the next time the reviewer is scored." };
+      if (f.c.confirmed) return kept;
+      if (shown !== caseShown(f.c)) return { ok: false, say: "This case changed since you read it. Read it again." };
+      writeAtomic(f.path, `${JSON.stringify({ ...f.raw, confirmed: true, confirmed_at: new Date().toISOString() }, null, 2)}\n`);
+      return kept;
+    });
+  });
   ctx.app.post("/v1/learning/alone/allow", (c) => act(c, "learning.alone.allow", kindOf, (dir, kind, by) => learningIo.allowAlone(dir, kind, by)));
   ctx.app.post("/v1/learning/alone/take-back", (c) => act(c, "learning.alone.take_back", kindOf, (dir, kind, by) => learningIo.takeBackAlone(dir, kind, { by, why: "in the Hub" })));
 }

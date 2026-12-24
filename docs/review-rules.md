@@ -25,6 +25,26 @@ Rules may not remove a check, change how the reviewer replies, or change Loki's 
 
 Nothing in your rules is cut. When the applicable rules run past about 12,000 characters, Loki reviews in parts: it splits the rules by file (and a very long file at line ends), and each part gets its own read of the same change. The worst result of the reads is the review's result, so a PASS in one part never cancels a finding from another, a read that did not run never counts as a pass, and the receipt says how many parts there were. Each extra part is one more reviewer call, so a long `REVIEW.md` costs more per review.
 
+## What the repository cares about
+
+Loki's reviewer and builder also read the files that say what the product is for, how it is designed and what it protects:
+
+- in the `docs` folder: `PRODUCT.md`, `DESIGN.md`, `SECURITY.md`, `THREAT-MODEL.md`
+- at the root: `PRODUCT.md`, `DESIGN.md`, `THREAT-MODEL.md`
+
+A root `SECURITY.md` is not in the list, because by custom it says how to report a hole and not what is protected. To have it, or another Markdown file, read, name it in the root `REVIEW.md`, one line for each, up to eight:
+
+```markdown
+Also read: SECURITY.md
+Also read: design/boundaries.md
+```
+
+The path is inside the repository, has no `..` and ends in `.md`. These files are read the way `REVIEW.md` is: from the base commit, regular files only, with secret-looking text masked, and quoted as data.
+
+Such a file can add weight or scope to what the reviewer checks. It cannot remove a check or change a verdict. When it calls something trusted or out of scope and the reviewer finds a problem there, the finding is still reported and its reason ends with `(outside the stated scope)`.
+
+These files never add a review by themselves. They go into the room the review rules leave in one review, about 12,000 characters in all, and the reviewer is told how far a longer file was read. To have long files read whole, set `LOKI_REVIEW_CARES_WHOLE=1`: they are then cut into parts like long rules, and each extra part is one more reviewer call.
+
 ## Examples
 
 A root file that adds checks:

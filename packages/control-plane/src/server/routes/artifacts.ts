@@ -1,8 +1,8 @@
 // Run artifacts read API (CPE-04): a run's events (paged), an allowlist of files from <repo>/.loki/runs/<run>/, and what there is to see of a
 // run (pictures and answers, before and after), from that folder or from what a runner sent.
 // Events come from the store. Files are read from disk, so that route is loopback-only (on `act`) and every path is contained:
-// the run id must be a known ingested run with a discovered local repo, the name must match a fixed allowlist, and the
-// realpath of the file must stay under the realpath of <repo>/.loki/runs/<run>. The repo path never appears in a response.
+// the run id must be a known ingested run, the name must match a fixed allowlist, and repos.ts runFileOf finds the file in the run's
+// folder or in the copy the repository's record keeps, contained in it. No path appears in a response. The receipt alone has a route of its own (verify.ts).
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -14,8 +14,8 @@ import { listPreviews } from "../../../../../loki-ts/src/ship/adapters/hosted_pr
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { currentActor, runInOrg } from "../auth.ts";
 import { strayRun } from "../ingest.ts";
+import { runDirsOf, runFileOf } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
-import { originSlug } from "./workspace.ts";
 
 export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024;
 export const EVENTS_DEFAULT = 500;
@@ -52,15 +52,6 @@ export function readCapped(path: string): { status: 200; body: Buffer } | { stat
     }
     return { status: 200, body: buf.subarray(0, off) };
   } finally { closeSync(fd); }
-}
-
-/** The realpath of <repo>/.loki/runs/<run>, only when that folder is itself no link. */
-function runFolderIn(repo: string, run: string): string | null {
-  try {
-    const runsRoot = realpathSync(join(repo, ".loki", "runs"));
-    const runDir = realpathSync(join(runsRoot, run));
-    return runDir === join(runsRoot, run) ? runDir : null;
-  } catch { return null; }
 }
 
 /** The realpath of a file of a run folder, only when it stays under that folder. */
@@ -121,12 +112,11 @@ export interface Seen {
 export function seenOf(ctx: RouteCtx, source: string, run: string): { seen: Seen; shots: Map<string, Shot> } {
   const shots = new Map<string, Shot>();
   const left: string[] = [];
-  const repo = ctx.db.select({ p: localRepos.realpath }).from(localRepos).where(eq(localRepos.sourceId, source)).get();
   // A source id is chosen by whoever sends events, so for everyone but the owner the run must name the repository of the folder.
   const a = currentActor();
   const named = ctx.db.select({ r: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.r?.toLowerCase() ?? null;
-  const ours = !!repo && (!a || a.kind === "owner" || (originSlug(repo.p)?.toLowerCase() ?? null) === named);
-  const runDir = repo && ours ? runFolderIn(repo.p, run) : null;
+  const mine = runDirsOf(ctx.db, source, run).filter((d) => !a || a.kind === "owner" || d.repo === named).map((d) => d.dir);
+  const runDir = mine.find((d) => inFolder(d, RECORD) ?? inFolder(d, "receipt.json")) ?? mine[0] ?? null;
   const sentDir = join(seenStore(ctx), source, run);
   let record = runDir ? readJson(inFolder(runDir, RECORD)) : null;
   let from: Seen["from"] = record ? "here" : null;
@@ -248,11 +238,8 @@ export function mount(ctx: RouteCtx): void {
     // Traversal, absolute names, backslashes, NUL and anything off the allowlist all fail this one exact match.
     if (!NAME.test(name)) return c.json({ error: "artifact not on the allowlist" }, 404);
     if (!known(source, run)) return c.json({ error: "run not found" }, 404);
-    const repo = db.select({ p: localRepos.realpath }).from(localRepos).where(eq(localRepos.sourceId, source)).get();
-    if (!repo) return c.json({ error: "artifact not available" }, 404);
-    const runDir = runFolderIn(repo.p, run);
-    const file = runDir && inFolder(runDir, name);
-    if (!file) return c.json({ error: "artifact not found" }, 404);
+    const file = runFileOf(db, source, run, name);
+    if (!file) return c.json({ error: "This Hub's computer does not have this file of the run.", code: "file_not_here" }, 404);
     const r = readCapped(file);
     if (r.status === 413) return c.json({ error: `artifact over ${MAX_ARTIFACT_BYTES} bytes` }, 413);
     if (r.status !== 200) return c.json({ error: "artifact not found" }, 404);

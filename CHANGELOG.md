@@ -5,6 +5,38 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.51.0 - A taken back change tests the reviewer, upkeep from one sentence, and what your repository cares about reaches every review
+
+### New
+- **A taken back change becomes a test for the reviewer:** when a merged change of Loki was reverted, Loki proposes it as a case: the change, and the lines its revert touched. You confirm it with one press on the Knowledge tab of the repository, or with `loki review eval confirm <id>`. Only a person can confirm.
+- **The reviewer's score, for each model:** after `loki review eval run` and `loki review eval report`, the Knowledge tab says for each model how many of the repository's own known bugs the reviewer found, how many extra findings it made on clean changes, and what a review cost. Only confirmed cases count.
+- **Upkeep from one sentence:** in Work, Recurring, write what Loki should keep doing and how often, for example "delete code that nothing uses, every Monday". The Hub reads the schedule from the sentence and writes the job. Six upkeep jobs are offered by name: delete dead code, find crashes, remove finished experiments, make CI quicker, make what ships smaller, keep the docs true.
+- **A job for unsteady tests:** when Loki's own runs of the base commit saw a test give two results, the form offers "Fix the cause of unsteady tests" for that repository, with the tests named.
+- **What your repository cares about:** Loki's reviewer and builder now read docs/PRODUCT.md, docs/DESIGN.md, docs/SECURITY.md and docs/THREAT-MODEL.md from the base branch when they exist. The root REVIEW.md can name more with a line "Also read: <path>". The repository's page lists the files that were found.
+
+### Changed: please read
+- A job made in the Hub is written into the repository's folder on the Hub's machine as `loki/jobs/<name>.json`. It is off until you turn it on, as before. Commit the file to keep it.
+- `loki review eval build`, `run` and `report` now keep cases and results in the repository's own record on this computer when you name no folder. A folder you name still wins.
+- `loki review eval report` prints one row for each model as well as for each arm.
+- A file about what the repository cares about can add weight to a finding. It cannot remove a check or change a result. A finding about something the file calls trusted is still reported, and its reason ends with "(outside the stated scope)".
+- A long file of that kind is quoted as far as it fits beside the review rules, and the review says how far. Set `LOKI_REVIEW_CARES_WHOLE=1` to have it read whole; the change is then reviewed more than once, as with long review rules.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge, deploy or spend more by itself.
+
+### Replaced
+- The last step of "Add a recurring job" that only showed a file to copy. It stays for a repository that is not on the Hub's machine.
+- A schedule picked from four lines as the only way to say when.
+- A hand edit of a case file to confirm it.
+- A terminal as the only place to read a reviewer's score.
+- REVIEW.md as the only file a reviewer is told.
+
+### Not in this version
+- A scoring run is started from a terminal, not from the Hub or on a clock.
+- The score is on the Knowledge tab, not yet in Montrics.
+- A change that was rolled back with no revert commit proposes no case.
+- The form says which tests were unsteady in the newest measurement, not how often over time.
+- A host that Loki refused in a run can still be allowed only with `LOKI_SANDBOX_ALLOW_HOSTS`.
+- A goal that names a number is not yet a measured line.
+
 ## v13.50.0 - A long wait no longer makes a session pay for its whole context again and again
 
 ### Better
