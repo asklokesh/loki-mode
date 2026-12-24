@@ -217,13 +217,18 @@ export function mount(ctx: RouteCtx): void {
     return { plan, target, body };
   };
   type Refusal = { status: 403 | 409; code: "agent_refused" | "not_local" | "stopped"; error: string };
+  /** Why nothing of this repository starts here now: a stop of everything or of its organisation, or a halted queue. Every start in this file asks this. */
+  const stopHere = (repo: string | null): Refusal | null => {
+    const sqlite = ctx.sqlite ?? (db as unknown as { $client: Database }).$client;
+    if (!stoppedFor(sqlite, { org: tenantOf(db, repo) }) && !queueSettings(sqlite).halted) return null;
+    return { status: 409, code: "stopped", error: "Everything on this Hub is stopped, so nothing starts until a person lifts the stop." };
+  };
   /** Why this caller may not make a repository for the folder of this name now; null when they may. */
   const mayMake = (name: string): Refusal | null => {
-    const a = currentActor(), org = ownerOrg(db), sqlite = ctx.sqlite ?? (db as unknown as { $client: Database }).$client;
+    const a = currentActor(), org = ownerOrg(db);
     if (a && (isAgentActor(a) || a.kind === "service")) return { status: 403, code: "agent_refused", error: "An agent cannot do this for a person." };
     if (tenantOf(db, name) !== org || (a && a.kind !== "owner" && (a.orgId !== org || (a.repos !== null && !a.repos.includes(name.toLowerCase()))))) return { status: 403, code: "not_local", error: "You may not start work in this repository." };
-    if (stoppedFor(sqlite, { org }) || queueSettings(sqlite).halted) return { status: 409, code: "stopped", error: "Everything on this Hub is stopped, so nothing starts until a person lifts the stop." };
-    return null;
+    return stopHere(name);
   };
   /** One start on this machine, from its plan to the first true answer: the registry of starts in flight, the folder of a new app, the request and its log, the spawn and the audit row.
    *  POST /v1/start and a yes in a conversation both come through here. kept: the start is written down before its process exists, so a restart of this Hub finds it. */
@@ -269,6 +274,12 @@ export function mount(ctx: RouteCtx): void {
     if (q) return q;
     const p = await prepare(c, "run.start");
     if (p instanceof Response) return p;
+    const named = (p.body as { repo?: unknown } | null)?.repo;
+    const stop = stopHere(ISSUE_TARGET.exec(p.target?.trim() ?? "")?.[1] ?? (typeof named === "string" ? named : null));
+    if (stop) {
+      audit(db, { kind: "run.start", target: p.target, result: "refused", detail: stop.error });
+      return c.json({ error: stop.error, code: stop.code }, stop.status);
+    }
     const r = await begin(p, c.req.url);
     return c.json(r.body, r.status);
   };
@@ -282,7 +293,8 @@ export function mount(ctx: RouteCtx): void {
     const why = (repo: string): string | null => {
       const org = ownerOrg(db), a = currentActor();
       if (tenantOf(db, repo) !== org || (a && a.kind !== "owner" && (a.orgId !== org || (a.repos !== null && !a.repos.includes(repo.toLowerCase()))))) return "With its queue off this Hub starts work only in the repositories of its own organisation, and this is not one of those you may start work in.";
-      if (stoppedFor(sqlite, { org }) || queueSettings(sqlite).halted) return "Everything on this Hub is stopped, so nothing starts until a person lifts the stop.";
+      const stop = stopHere(repo);
+      if (stop) return stop.error;
       // the run asks again before it spends, under the same person, and may then spend no more than what is left
       const cap = checkCaps(db, { person: a?.kind === "user" ? a.userId : null, repo }).stop;
       if (cap) return `${cap}.`;
@@ -415,6 +427,11 @@ export function mount(ctx: RouteCtx): void {
     if (!many.ok) return refuse(400, many.error, target);
     const covered = await openLokiPrs(ctx.ghImpl ?? defaultGh, known.ownerName);
     if (!covered) return refuse(502, "could not list the open pull requests with gh, so a start could open a duplicate; nothing was started", target);
+    const stop = stopHere(target); // asked after the code host answered: a stop may have come meanwhile
+    if (stop) {
+      audit(db, { kind, target, result: "refused", detail: stop.error });
+      return c.json({ error: stop.error, code: stop.code }, stop.status);
+    }
     const answers: IssueAnswer[] = [], go: number[] = [];
     for (const n of m.b.numbers) {
       const lease = liveLease(known.dir, n), pr = covered.get(n);

@@ -484,7 +484,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       {q && !edited && !running ? <QuestionCard card={q} source={r.source_id} run={r.run_id} /> : <Buttons actions={hereActions} onChanged={onChanged} openHref={to("overview")} sw={sw} onRetry={retry} mainOk={!headMain} />}
       {!q && !edited && !running && holding > 0 && !actions.some((a) => a.primary && !a.instead) ? <div className="lk-line"><Button kind={prFirst ? "quiet" : "main"} href={to("overview")}>{`See the ${holding === 1 ? "thing" : `${holding} things`} to check`}</Button></div> : null}
       {sw.view ? <Note tone={sw.view.phase === "refused" || sw.view.phase === "exited" ? "bad" : "ok"}>{sw.view.text}</Note> : null}
-      {!running && d && !edited && !distrusted && !app && !prNow && openDo ? <p>{notOpenedPlain(d.delivery?.not_opened)} {openDo}</p> : null}
+      {!running && d && !edited && !distrusted && !app && !prNow && openDo && (!r.diff_stat || files.length > 0) ? <p>{notOpenedPlain(d.delivery?.not_opened)} {openDo}</p> : null}
       {!running && d && !edited && !distrusted && !app ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={r.pr_state ?? null} checking={checking} delivery={d.delivery} head={r.diff_stat?.head ?? null} publish={publish} gone={caps?.repo_local === false} primary={prFirst} changeId={r.change_id ?? d.change_id ?? null} /> : null}
       {!running ? <PreviewCard previews={previews} /> : null}
       {!running && r.ended_at && r.origin_repo && !edited && !distrusted && !deliveryPending ? <RepoDoor repo={r.origin_repo} quiet notThis openOnly={!!takenBack} noBack={r.pr_state?.state !== "merged"} /> : null}

@@ -314,7 +314,7 @@ export function notOpenedPlain(line: string | null | undefined): string {
 /** What to press when a run ended with a change and no pull request: one sentence, from the same receipt line notOpenedPlain reads. Empty: nothing can be pressed. */
 export function notOpenedDo(line: string | null | undefined, o: { canPublish: boolean; gone: boolean }): string {
   const w = (line ?? "").toLowerCase();
-  if (o.gone) return "The branch is no longer on this computer, so start the work again from New work.";
+  if (o.gone) return "The branch is not on this computer, so start the work again from New work.";
   if (w.includes("secret")) return o.canPublish ? "Take the secret out of the branch, then press Open the pull request." : "Take the secret out of the branch in a terminal on the machine that ran it.";
   if (!o.canPublish) return "";
   const pushed = w.includes("push refused or failed") || w.includes("push failed") || w.includes("rejected");

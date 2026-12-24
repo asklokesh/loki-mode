@@ -149,6 +149,10 @@ await leg("U5c what is missing is one sentence, and a proposal has one Start onl
   ok((words(no).match(/Only this is missing\./g) ?? []).length === 1 && !starts(no), "a Start stands where it cannot work");
   has(yes, "It is small.", "Time: about 12 minutes. Cost: not measured.", "Something else");
   ok(starts(yes) && yes.includes("&lt;img") && !yes.includes("<img src=x") && !hrefs(yes).some((h: string) => h.includes("onerror")), "outside text was not kept as text");
+  // Plant: GetStarted.tsx Proposal without the link: a known hole is proposed with nothing to press.
+  const hole = { ...w, kind: "hole", ref: "left-pad 1.0.0 to 1.0.1", title: "Update left-pad 1.0.0 to 1.0.1", start: { repo: "acme/api", issue: null, words: null } };
+  const h = html(createElement(gs.GetStartedView, { d: { facts: { ...noFacts, doctor: { pass: 3, warn: 0, fail: 0 } }, doctorErr: null, missing: null, hostOk: true, first: { first: hole, none: null } }, onNew: noop, firstRepo: "acme/api" }));
+  ok(!starts(h) && hrefs(h).includes("#repo/acme%2Fapi/holes"), "a known hole has a Start, or no way to its page");
 });
 await leg("U7 a repository's page draws the setup card on its Checks tab, above the checks, and only there", () => {
   const draw = (tab: string): string => html(createElement(rp.RepoView, { name: "acme/api", tab, checks: createElement("div", {}, "CHECKS LIST"), d: { work: [], workErr: null, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));

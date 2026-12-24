@@ -123,7 +123,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
           model = li === "no" ? "no" : li === "" ? "unknown" : "ok";
         }
         const remote = spawnSync("git", ["config", "--get", "remote.origin.url"], { encoding: "utf8" });
-        const host = slugOnHost(remote.stdout) === null ? "none" : Bun.which("gh") === null ? "no" : "ok";
+        const host = slugOnHost(remote.stdout ?? "") === null ? "none" : Bun.which("gh") === null ? "no" : "ok";
         const n = first.roadNext({ git: Bun.which("git") !== null, model, host, inRepo: remote.status === 0, hub: null });
         next = rc !== 0 && n.run === "loki dashboard" ? failed : `${n.say} ${n.run}`;
       } catch { /* the fallback sentence stands */ }

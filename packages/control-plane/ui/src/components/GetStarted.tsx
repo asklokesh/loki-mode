@@ -5,6 +5,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getShipHistory, getStats, startIssues, type ShipRepo } from "../api";
 import { getBacklog } from "../lib/backlog";
+import { outcomeText } from "../lib/issues";
 import { href } from "../lib/router";
 import { hubGet, missingFrom, openStep, stepStates, type DoctorCheck, type FirstAnswer, type FirstWork, type Missing, type StepFacts } from "../lib/pages";
 import { getSwitches, setUp, undoSetUp, type Profile, type SwitchesAnswer } from "../lib/switches";
@@ -107,7 +108,7 @@ function Proposal({ w, ready, blocked }: { w: FirstWork; ready: boolean; blocked
   const number = Number(w.start.issue?.split("#").pop());
   const start = (): void => void run(async () => {
     const r = await startIssues({ repo: w.start.repo, numbers: [number], where: "managed", parallel: 1 });
-    const text = r.ok ? "Started. It is under Work now." : r.issues[0]?.reason ?? r.error;
+    const text = r.ok ? outcomeText(true, r.issues) : r.issues[0]?.reason ?? r.error;
     setStarted(r.ok);
     setSaid(text);
     if (!r.ok) throw new Error(text);
@@ -118,7 +119,7 @@ function Proposal({ w, ready, blocked }: { w: FirstWork; ready: boolean; blocked
       <p className="lk-text"><b className="lk-name">A first piece of work: {w.title}</b></p>
       <p className="lk-text">{w.why}</p>
       <p className="lk-text">Time: {w.time}. Cost: {w.cost}.{w.from_runs > 0 ? ` From ${w.from_runs} finished run${w.from_runs === 1 ? "" : "s"} on this Hub.` : ""}</p>
-      {w.kind === "hole" && w.start.words ? <><p className="lk-text">{w.start.words}</p><div><CopyButton small text={w.start.words} what="the words" /></div></> : null}
+      {w.kind === "hole" ? <div className="lk-acts"><Button className="lk-tap" href={href.repo(w.start.repo, "holes")}>Open its known holes</Button></div> : null}
       {said ? <p className="lk-text">{said}</p> : null}
       {w.kind !== "issue" || started ? null : blocked ? <p className="lk-text">{blocked}</p> : ready && number > 0 ? <div className="lk-acts"><Button kind="main" className="lk-tap" busy={busy} onClick={start}>Start</Button></div> : null}
     </>

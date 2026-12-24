@@ -518,6 +518,18 @@ await leg("B3 start-issues: a leased issue is refused (409 when nothing starts),
   t.close();
 });
 
+// Plant: start.ts start-issues or /v1/start without stopHere: the press on Start here starts a paid run while everything is stopped.
+await leg("a stop of everything holds each Start press: neither start route spawns, and both start again once a person lifts it", async () => {
+  const t = mkHub(), s0 = spawned.length, sql = t.db.$client;
+  const press = async () => [await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [13], where: "managed", parallel: 1 } }), await post(t, "/v1/start", { body: { target: "fix the login bug", repo: "repo" } })];
+  sql.query("insert into stops(id, kind, target, org_id, stopped_by, stopped_at) values('st-press', 'all', 'all', null, 'test', '2026-12-01T00:00:00Z')").run();
+  eq([(await press()).map((r) => [r.status, r.json.code]), spawned.length - s0], [[[409, "stopped"], [409, "stopped"]], 0], "stopped");
+  sql.query("update stops set lifted_at = '2026-12-01T01:00:00Z', lifted_by = 'test' where id = 'st-press'").run();
+  eq([(await press()).map((r) => r.status), spawned.length - s0], [[200, 200], 2], "lifted");
+  for (const s of spawned.slice(s0)) s.exit();
+  t.close();
+});
+
 await leg("B3 in flight: an issue starting from this Hub is a 409 by repository and number (either route); start-issues does not block another issue; /v1/start blocks its own repository in one folder, never another repository; free text keeps its folder lock", async () => {
   const t = mkHub(), s0 = spawned.length;
   const first = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [13], per_run_usd: 2 } });
@@ -2098,6 +2110,14 @@ await leg("a first piece of work: the oldest ready issue nobody queued, from sto
   eq((await first()).first.ref, "acme/api#7", "an issue a take queued is not proposed");
   sql.query("update queue_items set org_id = 'another'").run();
   eq((await first()).first.ref, "acme/api#3", "the queue of another organisation is not read");
+  // Plant: backlog.ts firstFor reads takenOf in place of begunOf: an issue a person started by hand is proposed, and paid for, a second time.
+  sql.query("update runs set issue_ref = 'https://github.com/acme/api/issues/3' where run_id = 'w-first'").run();
+  eq((await first()).first.ref, "acme/api#7", "an issue that already has a run is not proposed");
+  sql.query("update runs set issue_ref = null where run_id = 'w-first'").run();
+  // Plant: backlog.ts GET /v1/backlog without the try: one broken stored cell takes the whole answer away.
+  sql.query("insert into assessments (org_id, repo, commit_sha, body, by, at) values (?, 'acme/api', 'c1', '{broken', 'mia', ?)").run(org, ts());
+  const broken = await call(t, "/v1/backlog?repo=acme%2Fapi");
+  eq([broken.status, broken.json.first, broken.json.groups.length], [200, { first: null, none: null }, 1], "the sorted backlog stands without a proposal");
   const now = { usd: [0.6, 1.1], minutes: [8, 14], basis: "runs here", runs: 4, assumptions: [], rough: false, text: "" };
   const said = firstOf("acme/api", [{ issue: "3", title: "t", reason: "r", expected: null }], new Set(), now, null, { sorted: 1, on: true, canSort: true }).first;
   eq([said.cost, said.time, said.from_runs], ["about $0.60 to $1.10", "about 8 to 14 minutes", 4], "the figures of finished runs");

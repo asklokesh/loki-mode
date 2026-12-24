@@ -103,12 +103,13 @@ export function firstOf(repo: string, ready: readonly ReadyRow[], taken: Readonl
   // smallest stored range first, a missing figure last, then the oldest
   const order = (a: number, b: number): number => (a === b ? 0 : a < b ? -1 : 1);
   const top = (range: [number, number] | null | undefined): number => range?.[1] ?? Infinity;
-  const pick = open.filter((r) => !taken.has(r.issue)).sort((a, b) =>
+  const left = open.filter((r) => !taken.has(r.issue));
+  const pick = left.sort((a, b) =>
     order(top(a.expected?.minutes), top(b.expected?.minutes)) || order(top(a.expected?.usd), top(b.expected?.usd)) || Number(a.issue) - Number(b.issue))[0];
   if (pick) {
     const ref = `${repo}#${pick.issue}`;
     const sized = !!pick.expected?.minutes || !!pick.expected?.usd;
-    const why = open.length === 1 ? "It is the only ready issue." : sized ? "It is the oldest ready issue with the smallest expected run." : "It is the oldest ready issue.";
+    const why = left.length === 1 ? "It is the only ready issue not started yet." : sized ? "Of the ready issues not started yet, it is the oldest with the smallest expected run." : "It is the oldest ready issue not started yet.";
     return { first: { kind: "issue", ref, title: pick.title, why: `Loki sorted this issue as ready: ${pick.reason.replace(/\.+$/, "")}. ${why}`, ...figures, start: { repo, issue: ref, words: null } }, none: null };
   }
   const step = hole?.steps[0];
@@ -120,7 +121,7 @@ export function firstOf(repo: string, ready: readonly ReadyRow[], taken: Readonl
   }
   const none = !o.on ? SORT_OFF
     : o.sorted === 0 ? `Loki has not read the open issues of this repository yet. ${o.canSort ? "Press Sort." : "An administrator sorts them on the repository page."}`
-    : open.length > 0 ? `Every ready issue is already queued.${o.canSort ? " Press Sort again after new issues arrive." : ""}`
+    : open.length > 0 ? `Every ready issue is already queued or was started before.${o.canSort ? " Press Sort again after new issues arrive." : ""}`
     : `None of the ${o.sorted} sorted issues is ready for a run yet. Open the repository page to answer one.`;
   return { first: null, none };
 }
@@ -239,9 +240,21 @@ export function mount(ctx: RouteCtx): void {
     return out;
   };
 
+  /** The issues of this repository this organisation already gave to Loki, by any road: a take, a press, the command line. Each has its own page, so none is proposed as new. */
+  const begunOf = (org: string, repo: string): Set<string> => {
+    const out = takenOf(repo, org), prefix = `${repo.toLowerCase()}#`;
+    const had = sqlite.query(`select ref i, null o from queue_items where repo = ? and kind = 'start' and state in ('queued', 'leased') and coalesce(org_id, ?) = ?
+      union select issue_ref i, origin_repo o from runs where issue_ref is not null and coalesce(org_id, ?) = ?`).all(repo, org, org, org, org) as { i: string; o: string | null }[];
+    for (const r of had) {
+      const ref = canonicalIssueRef(r.i, r.o);
+      if (ref?.startsWith(prefix)) out.add(ref.slice(prefix.length));
+    }
+    return out;
+  };
+
   /** The first piece of work to propose for a repository: reads only; starts nothing. A known hole is read only when no ready issue is left. */
   const firstFor = (org: string, repo: string, made: ReturnType<typeof answer>): FirstAnswer => {
-    const ready = made.groups.find((g) => g.grp === "ready")?.rows ?? [], taken = takenOf(repo, org);
+    const ready = made.groups.find((g) => g.grp === "ready")?.rows ?? [], taken = begunOf(org, repo);
     let hole: FixGroup | null = null;
     if (!ready.some((r) => !taken.has(r.issue) && !r.reason.startsWith(OUTSIDE_PREFIX))) {
       try {
@@ -651,7 +664,9 @@ export function mount(ctx: RouteCtx): void {
     if (a && a.kind !== "owner" && a.repos !== null && !a.repos.includes(repo)) return c.json({ error: "There is no such repository.", code: "not_found" }, 404);
     const org = orgOfCaller(), per = Number(c.req.query("per_day") ?? "");
     const made = answer(org, repo), groups = groupsOf((c.req.query("groups") ?? "ready").split(","));
-    const body = { ...made, first: firstFor(org, repo, made) };
+    let first: FirstAnswer = { first: null, none: null };
+    try { first = firstFor(org, repo, made); } catch (e) { background("the first piece of work", e); } // a proposal that cannot be read never takes the sorted backlog away
+    const body = { ...made, first };
     return c.json(made.can.take && groups && Number.isInteger(per) && per > 0 ? { ...body, take_offer: offer(org, repo, per, groups, (c.req.query("comments") === "1" ? ON_WORDS : 0) | (c.req.query("itself") === "1" ? ON_ITSELF : 0)) } : body);
   });
 
