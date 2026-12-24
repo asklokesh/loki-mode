@@ -145,6 +145,7 @@ await leg("ready is refused until every holding item is decided fair (409 not_al
 await leg("a change that waits for a company's own station takes no fair (409 held_by_station) and nothing is stored", async () => {
   const sql = t.db.$client, before = rows(), at = "2026-12-23T00:00:00Z";
   const org = (sql.query("select id from orgs where owner = 1").get() as { id: string }).id;
+  await call(t.app, "GET", "/v1/work", { tok: OWNER }); // the index is brought up to date when it is read
   const w = sql.query("select id, change_id, latest_run from work_index where latest_source = 'srcH' and latest_run in ('hub-r1', 'hub-r4', 'hub-r2') limit 1").get() as { id: string; change_id: string; latest_run: string };
   sql.query("update work_index set latest_run = 'hub-r1' where id = ?").run(w.id);
   sql.query("insert into org_switches (org_id, name, state, by, at) values (?, 'stations', 'on', 'owner', ?)").run(org, at);
@@ -263,6 +264,7 @@ await leg("several merges on one press: the ready one is asked for at its commit
   const { deliveryIo } = await import(join(CP, "server/routes/ship.ts")), { syncWork } = await import(join(CP, "server/work_index.ts"));
   const sql = t.db.$client, run = deliveryIo.run, asked: string[][] = [];
   sql.query("update local_repos set name = 'o/r' where realpath = ?").run(REPO);
+  git("remote", "add", "origin", "https://github.com/o/r.git"); // a folder is found by its origin
   sql.query("insert into pr_outcomes(pr_url, repo, state, head_sha, checked_at) values(?, 'o/r', 'open', ?, '2026-12-09T17:00:00Z') on conflict(pr_url) do update set head_sha = excluded.head_sha").run(PR, HEAD);
   syncWork(t.db);
   const was = sql.query("select w.id id, w.state state, w.harm harm, w.proof_proven proven, w.proof_total total, w.latest_run run, w.change_id change from work_index w join changes c on c.change_id = w.change_id where c.pr_url = ? limit 1").get(PR) as { id: string; state: string; harm: string | null; proven: number; total: number; run: string; change: string };
@@ -284,6 +286,7 @@ await leg("several merges on one press: the ready one is asked for at its commit
     put(was.state, was.harm, was.proven, was.total, was.run);
     sql.query("delete from pr_outcomes where pr_url = ?").run(PR);
     sql.query("update local_repos set name = 'r' where realpath = ?").run(REPO);
+    git("remote", "remove", "origin");
   }
 });
 await leg("ready: marks the draft ready through the push script (pr-ready, pinned origin), comments who accepted which item, sets loki/receipt pending, never success", async () => {

@@ -99,7 +99,7 @@ const sz = (re: RegExp): { lines: number; bytes: number } => sheets.filter((f) =
 const tp = sz(/(tokens|parts)\.css$/);
 check("style guard: stylesheets (the frame is drawn by the shared parts, so it has none of its own)", sheets.length, 3, sheets.map(rel).join(" "));
 check("style guard: lines of tokens.css and parts.css (the end state is 520)", tp.lines, 520, "");
-check("style guard: bytes of tokens.css and parts.css (the end state is 44,000)", tp.bytes, 44000, "");
+check("style guard: bytes of tokens.css and parts.css (44,000, and 1,000 for the page and the print of the book, v13.57.0)", tp.bytes, 45000, "");
 const units = hits(/(?<![\w.])[0-9.]+vh\b/g).concat(hits(/\(\s*hover\s*:\s*none\s*\)/g));
 check("style guard: a vh unit or (hover:none) in a sheet (dvh, and the touch block)", units.length, 0, show(units));
 const mine = code.filter((f) => rel(f) !== "lib/touch.ts").flatMap((f) => [...strip(readFileSync(f, "utf8")).matchAll(/navigator\.clipboard|setInterval\([^\n]*\b(?:read|load|fetch|refresh|poll)\w*/gi)].map((m) => `${rel(f)}: ${m[0].slice(0, 50)}`));
