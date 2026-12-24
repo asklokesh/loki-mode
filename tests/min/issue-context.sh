@@ -408,9 +408,9 @@ const lateGh = (args) => args[2] === "1" ? j({ ...fine, reviews: [by("bo")] }) :
 const late = await closeOlder({ ctx: { run: "e10-l", runDir: rd }, repoDir: process.env.OWN, numbers: [1, 2, 3], newer: "https://github.com/acme/calc/pull/16", env: process.env, gh: lateGh, sh: (args) => { lateShut.push(args); return { status: 0, stdout: "closed\n", stderr: "" }; } });
 console.log("older_late", lateShut.length === 0 && late.length === 2 && late[0].startsWith("#1 is still open (a person") && late[1].startsWith("#3 is still open (it could not be read)"));
 const halted = process.env.OWN + "/halted"; fs.mkdirSync(halted + "/.loki/control", { recursive: true }); fs.writeFileSync(halted + "/.loki/control/STOP", "{}");
-const kept = await closeOlder({ ctx: { run: "e10-s", runDir: rd }, repoDir: process.env.OWN, numbers: [1], newer: "https://github.com/acme/calc/pull/16", env: { ...process.env, HOME: halted }, gh: ghOwn, sh: (args) => { lateShut.push(args); return { status: 0, stdout: "closed\n", stderr: "" }; } });
-console.log("older_stopped", lateShut.length === 0 && kept.join().includes("Stop everything is in force"));
-console.log("older_proven", fs.readFileSync(process.env.ROOT + "/loki-ts/src/engine10/stages/pr.ts", "utf8").includes("replaces: result.label === \"VERIFIED\" && !draft"));
+const halted_said = await closeOlder({ ctx: { run: "e10-s", runDir: rd }, repoDir: process.env.OWN, numbers: [1], newer: "https://github.com/acme/calc/pull/16", env: { ...process.env, HOME: halted }, gh: ghOwn, sh: (args) => { lateShut.push(args); return { status: 0, stdout: "closed\n", stderr: "" }; } });
+console.log("older_stopped", lateShut.length === 0 && halted_said.join().includes("Stop everything is in force"));
+console.log("older_proven", fs.readFileSync(process.env.ROOT + "/loki-ts/src/engine10/stages/pr.ts", "utf8").includes("replaces: !!im?.closeOlderOn(process.env) && result.label === \"VERIFIED\" && !draft"));
 // many issues at once: a bot is told by its account type, because its login has no suffix everywhere. Plant: read the reviews without the type.
 const listed = [31, 32, 33].map((n) => ({ number: n, headRefName: "fix-" + n, body: "Fixes #" + (n - 30), author: { login: "ana" } }));
 const revs = { 31: [{ user: { login: "review-helper", type: "Bot" }, body: "" }], 32: [{ user: { login: "bo", type: "User" }, body: "" }] };
@@ -429,7 +429,7 @@ pfu older_own "an older one of Loki's is replaced only when nobody else reviewed
 pfu older_closed "it is closed with one sentence that names the newer one, and never one that is newer"
 pfu older_late "it is read again right before: one a person reviewed meanwhile, or that cannot be read, stays open and is named"
 pfu older_stopped "nothing is closed while Stop everything is in force"
-pfu older_proven "only a VERIFIED pull request that is no draft replaces an older one"
+pfu older_proven "only with its switch on, and only a VERIFIED pull request that is no draft, replaces an older one"
 pfu others_bot "an issue is skipped for a pull request a person reviewed, not for one only a bot reviewed or that cannot be read"
 pfu found_by_error_string "a pull request is found by the issue's error string while the Development sidebar is empty"
 grep -qx 'pr_fields CHANGES_REQUESTED,failing,CONFLICTING' <<< "$PFU" && ok "preflight: review, CI and mergeable come from gh pr view fields" || bad "preflight: pull request fields wrong: $(grep '^pr_fields' <<< "$PFU")"
