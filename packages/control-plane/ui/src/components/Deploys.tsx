@@ -3,12 +3,13 @@
 // GET /v1/ship/history, which reads the signed ship record (loki-ts/src/ship/ledger.ts). A held build is accepted or taken back from its place, by the person the Hub
 // belongs to, through the same command the terminal runs (lib/ship.ts); anyone else reads who decides and the command. How delivered work stood is on Montrics.
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { getShipHistory, HttpError, type DeployChecks, type ShipEnvironment, type ShipLine, type ShipRepo, type Standing } from "../api";
+import { getShipHistory, HttpError, sendJson, type DeployChecks, type ShipEnvironment, type ShipLine, type ShipRepo, type Standing } from "../api";
 import { useAct } from "../lib/data";
 import { ago, day, safeHttpsHref } from "../lib/model";
+import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
-import { DoorActions, Told } from "./AppDoor";
+import { appHref, DoorActions, localSay, onThisComputer, Told } from "./AppDoor";
 import { Button, CopyButton, MenuButton, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
 import { DataTable, FilterBar, usePhone, type Column, type Group } from "./Table";
 import { Icon, type IconId, type Tone } from "./Icon";
@@ -171,7 +172,7 @@ const rank: Record<Mark, number> = { Failed: 0, Held: 1, Moving: 2, "Taken back"
 /** The acts a cell's menu offers: only what can be done next here. Each opens the app's panel at the place, where the plan and the yes are. */
 function cellMenu(a: App, env: ShipEnvironment, c: Cell, canDecide: boolean, open: (at: ShipEnvironment) => void): MenuItem[] {
   const acts = new Set((a.repo.door ?? []).find((d) => d.target === a.name)?.actions.filter((x) => !x.instead).map((x) => x.id));
-  const url = safeHttpsHref(c.url), items: MenuItem[] = [];
+  const url = appHref(c.url), items: MenuItem[] = [];
   if (url) items.push({ label: "Open the app", icon: "ext", href: url });
   if (c.mark === "Held" && canDecide) items.push({ label: "Accept this build", icon: "check", onSelect: () => open(env) });
   if (c.mark !== "Live" && c.mark !== "Held" && c.mark !== "Moving") {
@@ -200,13 +201,14 @@ function CellView({ a, env, canDecide, open }: { a: App; env: ShipEnvironment; c
 /* ---------- the panel ---------- */
 function Place({ a, env, canDecide, onDecided, first }: { a: App; env: ShipEnvironment; canDecide: boolean; onDecided: () => void; first: boolean }) {
   const [all, setAll] = useState(false), phone = usePhone();
-  const c = a.cells[env], lines = [...placeLines(a.repo, a.name, env)].reverse(), url = safeHttpsHref(c.url);
+  const c = a.cells[env], lines = [...placeLines(a.repo, a.name, env)].reverse(), url = appHref(c.url);
   const SHOWN = 5;
   return (
     <section className="lk-sect" aria-label={`${cap(env)} of ${a.name}`} data-testid="place" data-first={first || undefined}>
       <div className="lk-line"><h2>{cap(env)}</h2><MarkOf word={c.mark} />{c.commit ? <span className="lk-mono lk-f3">{short(c.commit)}</span> : null}</div>
       {c.now ? <p className="lk-f2">{standingLine(c.now)}{c.now.commit && (c.now.state === "live" || c.now.state === "held") ? ` Build ${short(c.now.commit)}, ${c.now.verified ? "shipped with a VERIFIED receipt" : "not proven when it shipped"}, there since ${day(c.now.at)}.` : ""}{c.now.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}</p> : <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The record has lines for this place and no standing."}</p>}
       {c.mark === "Held" ? (canDecide ? <Decide repo={a.repo.repo} target={a.name} environment={env} onDone={onDecided} /> : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm"><Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${a.name} --environment ${env}\``} /></p></details>) : null}
+      {!url && onThisComputer(c.url) ? <p className="lk-f2 lk-sm">{localSay(c.url!)}</p> : null}
       {url && phone ? <div className="lk-line"><span className="lk-long lk-sm">{url}</span><CopyButton text={url} small what="the app address" /></div> : null}
       {url ? <div className={phone ? "lk-field" : "lk-line"}><Button small={!phone} full={phone} className="lk-tap" icon="ext" href={url} target="_blank" rel="noopener noreferrer">Open it</Button></div> : null}
       {lines.length ? (
@@ -247,13 +249,88 @@ function pastOf(repos: readonly ShipRepo[]): Past[] {
 
 /* ---------- the page ---------- */
 type SortKey = "when" | "app" | "result";
+/* ---------- a first place on this computer ---------- */
+export interface NoPlace { repo: string; kind: string }
+interface Proposal { target: string; environment: string; start: string; start_from: string; port: number; lines: string; sha256: string }
+interface PlaceAnswer { has?: boolean; can?: boolean; why_not?: string | null; proposal?: Proposal | null }
+
+/** The proposed lines with the two fields a person may change, written as the server wrote them: the same keys, order and indent. */
+export function placeLinesFor(lines: string, start: string, port: number): string {
+  const swap = (v: unknown): unknown => (Array.isArray(v) ? v.map(swap) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "start" ? ["sh", "-c", start] : k === "port" ? port : swap(x)])) : v);
+  return `${JSON.stringify(swap(JSON.parse(lines)), null, /\n([ \t]+)/.exec(lines)?.[1])}${lines.endsWith("\n") ? "\n" : ""}`;
+}
+async function hashText(text: string): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The lines a yes is for, the two fields that make them, and the yes. Pure in its props. */
+export function PlacePanel({ repo, start, port, lines, found, fixed, busy, ready, onStart, onPort, onYes, onClose }: { repo: string; start: string; port: string; lines: string; /** Loki found a start command */ found: boolean; /** this page cannot confirm changed lines */ fixed: boolean; busy: boolean; ready: boolean; onStart: (v: string) => void; onPort: (v: string) => void; onYes: () => void; onClose: () => void }) {
+  return (
+    <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (ready) onYes(); }}>
+      <p>Loki will write these lines into .loki/policies.json of {repoName(repo)}. Nothing is started by this. The app then runs on this computer only, not on the internet.</p>
+      {fixed ? <Note>This browser cannot confirm a changed line over this address, so the fields are read only. Open the Hub over https or on its own computer to change them.</Note> : null}
+      <TextField label="Start command" kind="code" value={start} readOnly={fixed} onChange={(e) => onStart(e.target.value)} autoComplete="off" help={found ? undefined : "Loki found no start command for this app. Write the command that starts it and reads the port from PORT."} />
+      <TextField label="Port" kind="code" value={port} readOnly={fixed} onChange={(e) => onPort(e.target.value)} autoComplete="off" help="The app answers on this port of this computer." />
+      <pre className="lk-code">{lines}</pre>
+      <div className="lk-line"><Button type="submit" kind="main" busy={busy} disabled={!ready}>Set it up</Button><Button onClick={onClose}>Cancel</Button></div>
+    </form>
+  );
+}
+
+/** One first place: the press reads the proposal, the yes sends the hash of the lines shown, and lines that changed meanwhile are read again. */
+export function SetUpPlace({ repo, onDone }: { repo: string; onDone: (say: string) => void }) {
+  const [p, setP] = useState<Proposal | null>(null), [start, setStart] = useState(""), [port, setPort] = useState(""), [made, setMade] = useState<{ lines: string; sha256: string } | null>(null);
+  const read = useAct(), send = useAct(), phone = usePhone(), fixed = !globalThis.crypto?.subtle;
+  const fill = async (): Promise<void> => {
+    const a = await hubGet<PlaceAnswer>(`/v1/ship/place?repo=${encodeURIComponent(repo)}`);
+    if (a.has) return onDone(`${repoName(repo)} has a place already.`);
+    if (!a.can || !a.proposal) throw new Error(a.why_not ?? "A place cannot be set up for this app from here.");
+    setP(a.proposal); setStart(a.proposal.start); setPort(String(a.proposal.port)); setMade(a.proposal);
+  };
+  const same = !!p && start.trim() === p.start && port === String(p.port), good = start.trim() !== "" && /^\d+$/.test(port);
+  useEffect(() => {
+    if (!p) return;
+    if (same) { setMade(p); return; }
+    let live = true;
+    setMade(null);
+    if (!good || fixed) return;
+    const lines = placeLinesFor(p.lines, start.trim(), Number(port));
+    void hashText(lines).then((sha256) => { if (live) setMade({ lines, sha256 }); });
+    return () => { live = false; };
+  }, [p, start, port, same, good, fixed]);
+  const yes = (): void => {
+    if (!made) return;
+    void send.act(async () => {
+      try {
+        const r = await sendJson<{ say: string }>("POST", "/v1/ship/place", { repo, start: start.trim(), port: Number(port), shown: made.sha256 });
+        setP(null); onDone(r.say);
+        return "";
+      } catch (e) {
+        if (e instanceof HttpError && e.code === "changed") await fill();
+        throw e;
+      }
+    });
+  };
+  return (
+    <div data-testid="set-up-place">
+      <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} busy={read.busy} aria-expanded={!!p} onClick={() => (p ? setP(null) : void read.act(async () => { await fill(); return ""; }))}>Set up a place on this computer</Button></div>
+      {p ? <PlacePanel repo={repo} start={start} port={port} lines={made?.lines ?? (good ? p.lines : "")} found={p.start !== ""} fixed={fixed} busy={send.busy} ready={good && !!made} onStart={setStart} onPort={setPort} onYes={yes} onClose={() => setP(null)} /> : null}
+      <Told said={read.said?.bad ? read.said : null} />
+      <Told said={send.said?.bad ? send.said : null} />
+    </div>
+  );
+}
+
 export interface DeploysViewProps {
+  /** apps of this computer that name no place to run */ noPlace?: readonly NoPlace[];
   repos: readonly ShipRepo[] | null; err: { status: number; message: string } | null; onRetry: () => void;
   /** this viewer may accept and take back here (the Hub's owner, on its own machine) */ canDecide?: boolean; onDecided?: () => void;
   /** drawn under the deploys */ after?: ReactNode; tab?: "now" | "history"; open?: string | null; at?: string | null; onOpen?: (id: string | null, at?: ShipEnvironment | null) => void;
 }
 /** The page, pure in its props. */
-export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided = () => undefined, after = null, tab = "now", open = null, at = null, onOpen = () => undefined }: DeploysViewProps) {
+export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided = () => undefined, after = null, tab = "now", open = null, at = null, onOpen = () => undefined, noPlace = [] }: DeploysViewProps) {
+  const [placed, setPlaced] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "when", dir: "desc" });
   const [q, setQ] = useState(""), [result, setResult] = useState<string[]>([]), [env, setEnv] = useState<string[]>([]);
   const apps = useMemo(() => (repos ? appsOf(repos) : []), [repos]);
@@ -269,7 +346,19 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
   if (err && (err.status === 403 || err.status === 404)) return <><div className="lk-scroll"><Empty icon="lock" title="Deploys are read on the computer that runs this Hub" action={<Button href={href.state("all")}>See all work</Button>} center>The person this Hub belongs to sees what is live. Open the Hub there.</Empty></div></>;
   if (err) return <div className="lk-scroll"><ErrorNote what={err.message} who="Reading what was deployed failed." action={<Button onClick={onRetry}>Try again</Button>} /></div>;
   if (!repos) return <><div className="lk-scroll lk-pad"><Loading what="Reading what was deployed" rows={5} /></div></>;
-  if (nothing || (apps.length === 0 && past.length === 0 && changes.length === 0)) return <div className="lk-scroll"><Empty icon="ship" title="Nothing has been deployed through this Hub yet." action={deployButton} center>When a piece of work with an app is merged, you put it live from here.</Empty>{after}</div>;
+  const places = noPlace.length || placed ? (
+    <section className="lk-sect lk-pad" aria-label="Apps with no place yet" data-testid="no-place">
+      {noPlace.length ? <h2>Apps with no place yet</h2> : null}
+      {placed ? <Note tone="ok">{placed}</Note> : null}
+      {noPlace.map((n) => (
+        <div key={n.repo} className="lk-field">
+          <p>{repoName(n.repo)} has an app and no place to run it.</p>
+          {canDecide ? <SetUpPlace repo={n.repo} onDone={(say) => { setPlaced(say); onDecided(); }} /> : null}
+        </div>
+      ))}
+    </section>
+  ) : null;
+  if (nothing || (apps.length === 0 && past.length === 0 && changes.length === 0)) return <div className="lk-scroll">{places}<Empty icon="ship" title="Nothing has been deployed through this Hub yet." action={deployButton} center>An app gets a place first, then you put a build in it.</Empty>{after}</div>;
 
   const held = apps.flatMap((a) => ENVS.filter((e) => a.cells[e].mark === "Held").map((e) => ({ id: `${a.id}|${e}`, a, env: e }))), waiting = changes.filter(({ c }) => standingOf(c.latest) === "waiting");
   const heldGroups: Group<{ id: string; a?: App; env?: ShipEnvironment; change?: Change }>[] = held.length + waiting.length ? [{ id: "held", label: "Held", count: held.length + waiting.length, rows: [...held.map((h) => ({ id: h.id, a: h.a, env: h.env })), ...waiting.map(({ c }) => ({ id: `change:${c.program}`, change: c }))] }] : [];
@@ -334,9 +423,10 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
       {tabs}
       <div className="lk-bar lk-even"><span className="lk-f2 lk-sm lk-cut">{apps.length} app{s(apps.length)}{only(repos)}</span><span className="lk-grow" />{deployButton}</div>
       <div className="lk-scroll" tabIndex={0}>
+        {places}
         {heldGroups.length ? <DataTable label="Held for a yes" columns={heldCols} rows={[]} groups={heldGroups} rowId={(h) => h.id} summary={(h) => ({ icon: "needs", tone: "warn", title: h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest), facts: "held, waiting for a yes" })} onPeek={(h) => (h.a ? openCell(h.a.id, h.env!) : onOpen(h.id))} /> : null}
         <DataTable<App> label="What is live where" columns={matrixCols} rows={apps} rowId={(a) => a.id} openId={openApp?.id ?? null} panel={!!panel} onPeek={(a) => onOpen(a.id)} summary={sumry}
-          empty={<Empty icon="ship" title="No app has a place yet" center>An app appears here after its first deploy.</Empty>} />
+          empty={<Empty icon="ship" title="No app has a place yet." center />} />
         {changes.length ? <DataTable<{ repo: string; c: Change }> label="Changes across repositories" columns={changeCols} rows={changes} rowId={({ c }) => `change:${c.program}`} openId={openChange ? `change:${openChange.c.program}` : null} panel={!!panel} onPeek={({ c }) => onOpen(`change:${c.program}`)} summary={({ c }) => ({ icon: "move", tone: "f2", title: changeName(c.latest), facts: `${cap(c.latest.environment)} of ${c.latest.target}, ${ago(c.latest.at)}` })} /> : null}
         {after}
       </div>
@@ -349,20 +439,20 @@ const only = (repos: readonly ShipRepo[]): string => (repos.length === 1 ? `, ${
 export function Deploys() {
   const route = useRoute();
   const [repos, setRepos] = useState<ShipRepo[] | null>(null), [canDecide, setCanDecide] = useState(false);
-  const [err, setErr] = useState<DeploysViewProps["err"]>(null);
+  const [err, setErr] = useState<DeploysViewProps["err"]>(null), [noPlace, setNoPlace] = useState<readonly NoPlace[]>([]);
   const [again, setAgain] = useState(0);
   const filter = route.query?.["repo"];
   useFrame({ title: "Deploys", repo: filter ?? null });
   useEffect(() => {
     let live = true;
     setErr(null);
-    getShipHistory().then((x) => { if (live) { setRepos(x.repos); setCanDecide(x.can_decide === true); } }).catch((e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
+    getShipHistory().then((x) => { if (live) { setRepos(x.repos); setCanDecide(x.can_decide === true); setNoPlace((x as { no_place?: NoPlace[] }).no_place ?? []); } }).catch((e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
     return () => { live = false; };
   }, [again]);
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   // the held count is part of Needs you: the rest of the page reads it again
   const decided = useCallback((): void => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }, []);
   const onOpen = useCallback((id: string | null, at?: ShipEnvironment | null): void => setQuery({ open: id, at: id ? at ?? null : null }), []);
-  return <DeploysView repos={repos && filter ? repos.filter((r) => repoName(r.repo) === repoName(filter)) /* a link names it with the host or without */ : repos} err={err} onRetry={retry} canDecide={canDecide} onDecided={decided} after={<Moved repo={filter ? repoName(filter) : undefined} />}
+  return <DeploysView repos={repos && filter ? repos.filter((r) => repoName(r.repo) === repoName(filter)) /* a link names it with the host or without */ : repos} err={err} onRetry={retry} noPlace={filter ? noPlace.filter((n) => repoName(n.repo) === repoName(filter)) : noPlace} canDecide={canDecide} onDecided={decided} after={<Moved repo={filter ? repoName(filter) : undefined} />}
     tab={route.tab === "history" ? "history" : "now"} open={route.query?.["open"] ?? null} at={route.query?.["at"] ?? null} onOpen={onOpen} />;
 }
