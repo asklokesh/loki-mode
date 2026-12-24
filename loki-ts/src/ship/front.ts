@@ -1,8 +1,8 @@
 // The front end of `loki start --workspace NAME` and `loki start --deploy ...`: a workspace run, and a deploy as its own step after the build.
 // The build (and every check session under it) is started with an environment that holds no deploy credential: they are taken out of the
 // process environment first (credentials.ts) and come back only inside the provider commands the deploy step spawns. Ported from the
-// front-end block of cmd_start in autonomy/loki. --workspace and --deploy can now be combined: after a workspace run that ended 0, each
-// repo that has a deployable project is deployed from its own worktree, on its own receipt.
+// front-end block of cmd_start in autonomy/loki. --workspace and --deploy can be combined: the change of a finished workspace goal is deployed by the
+// road of a finished program (`loki deploy program`, program_deploy.ts), or by `loki deploy to` when it changed one repository.
 
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
@@ -10,8 +10,8 @@ import { REPO_ROOT } from "../util/paths.ts";
 import { holdDeployCredentials, withoutDeployCredentials } from "./credentials.ts";
 import { parseDeployArgs, runDeploy, runPreview } from "./deploy.ts";
 import { builtCommit } from "./gate.ts";
-import { detectType } from "./providers.ts";
 import type { PreviewResult } from "./adapters/hosted_preview.ts";
+import type { WorkspaceGoal } from "../workspace/index.ts";
 import { NC, RED } from "./record.ts";
 
 export interface FrontArgs {
@@ -21,10 +21,11 @@ export interface FrontArgs {
 export interface FrontDeps {
   /** The start without the front flags. Gets the environment the build and its check sessions run in. */
   build(rest: string[], env: NodeJS.ProcessEnv): Promise<number>;
-  workspace(name: string, brief: string): Promise<{ rc: number; worktrees: Record<string, string>; ordered: string[] }>;
+  workspace(name: string, brief: string): Promise<{ rc: number; goal: WorkspaceGoal | null }>;
   deploy(args: string[]): Promise<number>;
-  /** The live preview step. Its `url` is the live address: what proves the app's lines again on the live link takes it from here. */
-  preview(args: string[], sinceMs: number): Promise<Pick<PreviewResult, "rc" | "url">>;
+  /** The live preview step. Its `url` is the live address: what proves the app's lines again on the live link takes it from here.
+   *  `build`: the commit to show, or when the build began (its newest run then names the commit). */
+  preview(args: string[], build: string | number): Promise<Pick<PreviewResult, "rc" | "url">>;
   publish(): Promise<number>;
 }
 
@@ -119,15 +120,15 @@ function deployArgs(f: FrontArgs): string[] {
  *  other code (usage, a contradictory request, cancelled) there is no build, so no preview either. */
 const LOOKABLE = new Set([0, 1, 3, 5, 6]);
 
-/** `sinceMs`: when the build began. The preview is of the commit that build left, never of the checkout, which is back on the code from before it. */
-async function previewStep(args: string[], sinceMs: number): Promise<Pick<PreviewResult, "rc" | "url">> {
+/** `build`: the commit, or when the build began. The preview is of the commit that build left, never of the checkout, which is back on the code from before it. */
+async function previewStep(args: string[], build: string | number): Promise<Pick<PreviewResult, "rc" | "url">> {
   const o = parseDeployArgs(args);
   if ("done" in o) return { rc: o.done, url: "" };
   if ("error" in o) {
     process.stderr.write(`${o.error}\n`);
     return { rc: o.code, url: "" };
   }
-  const commit = builtCommit(o.dir, sinceMs);
+  const commit = typeof build === "string" ? build : builtCommit(o.dir, build);
   if (commit) return runPreview(o, process.env, commit);
   process.stderr.write(`${RED}No live preview was made: this start left no commit in ${resolve(o.dir)}.${NC} If it worked in another folder, run this there, on the commit you want to see: loki deploy --execute --destination preview\n`);
   return { rc: 1, url: "" };
@@ -145,8 +146,7 @@ export function productionDeps(): FrontDeps {
     build: (rest, env) => spawnInherit(join(REPO_ROOT, "bin", "loki"), ["start", ...rest], env),
     workspace: async (name, brief) => {
       const { runWorkspaceStart } = await import("../workspace/index.ts");
-      const r = await runWorkspaceStart(name, brief);
-      return { rc: r.rc, worktrees: r.worktrees, ordered: r.ordered };
+      return await runWorkspaceStart(name, brief);
     },
     deploy: (args) => runDeploy(args),
     preview: previewStep,
@@ -154,22 +154,52 @@ export function productionDeps(): FrontDeps {
   };
 }
 
+/** Why the change of a workspace goal could never be deployed with these flags, known before the goal is started; null when it can be. */
+function workspaceDeployRefusal(f: FrontArgs): string | null {
+  const one = ([["--health-url", f.healthUrl], ["--health-match", f.healthMatch], ["--auto-rollback", f.autoRollback], ["--canary", f.canary], ["--env-file", f.envFile], ["--domain", f.domain]] as const).filter(([, v]) => v).map(([k]) => k);
+  if (f.target && one.length) return `${one.join(", ")} ${one.length === 1 ? "is" : "are"} for the deploy of one repository; for a workspace set the address and the health path of each target in .loki/policies.json and its secrets with loki deploy secrets, and start again without ${one.length === 1 ? "it" : "them"}`;
+  if (!f.target && f.destination !== "preview") return `--deploy of a workspace to ${f.destination || "production"} needs --target NAME, a target listed in .loki/policies.json of each repository it changes; add it, or use --destination preview`;
+  return null;
+}
+
+/** Deploys the change of a finished workspace goal. With a target: every gate, yes and hold of `loki deploy`, in the order of the goal. With none: a live preview
+ *  of each repository that a host can run. */
+async function deployGoal(f: FrontArgs, goal: WorkspaceGoal, deps: FrontDeps): Promise<number> {
+  const environment = f.destination || "production";
+  if (f.target) {
+    const args = goal.program ? ["program", goal.program, "--target", f.target, "--environment", environment, "--dir", goal.home] : ["to", environment, "--target", f.target, "--commit", goal.builds[0]!.commit, "--dir", goal.home];
+    const rc = await deps.deploy(args);
+    if (rc !== 0) process.stderr.write(`${RED}The goal of workspace ${f.workspace} is done, but its deploy to ${environment} of ${f.target} did not finish, for the reasons above.${NC} When they are settled, run: loki deploy ${args.map((a) => (/^[\w./:@=-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`)).join(" ")}\n`);
+    return rc;
+  }
+  const { typeAt } = await import("./adapters/hosted_preview.ts");
+  const shown = goal.builds.filter((b) => typeAt(b.dir, b.commit) !== "");
+  if (!shown.length) { process.stderr.write(`${RED}--deploy found no repository this goal changed in workspace ${f.workspace} with a deployable project; nothing was deployed${NC}\n`); return 1; }
+  for (const b of shown) {
+    process.stdout.write(`Making a preview of ${b.repo} at ${b.commit.slice(0, 12)}\n`);
+    const made = await deps.preview([...deployArgs(f), "--dir", b.dir], b.commit);
+    if (made.rc !== 0) { process.stderr.write(`${RED}the preview of ${b.repo} exited ${made.rc}; the repositories after it got none${NC}\n`); return made.rc; }
+  }
+  return 0;
+}
+
 /** `loki start` with --workspace and/or --deploy. Returns the exit code. */
 export async function runFront(args: readonly string[], deps: FrontDeps = productionDeps(), env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const f = parseFront(args);
   if ("error" in f) { process.stderr.write(f.error); return f.code; }
+  const never = f.workspace && f.deploy ? workspaceDeployRefusal(f) : null;
+  if (never) { process.stderr.write(`${RED}loki start --workspace ${f.workspace}: ${never}. Nothing was started.${NC}\n`); return 2; }
   // Before any build or check session starts: the deploy credentials leave this environment and wait for the deploy step.
   if (f.deploy) holdDeployCredentials(env);
   const preview = f.deploy && f.destination === "preview";
   let rc = 0;
-  let worktrees: Record<string, string> = {};
-  let ordered: string[] = [];
+  let goal: WorkspaceGoal | null = null;
   if (f.workspace) {
     const brief = workspaceBrief(f.rest);
     if (!Array.isArray(brief)) { process.stderr.write(brief.error); return brief.code; }
     if (brief.length === 0) { process.stderr.write(`${RED}loki start --workspace ${f.workspace} needs a brief or an issue ref${NC}\n`); return 2; }
     const w = await deps.workspace(f.workspace, brief.join(" "));
-    rc = w.rc; worktrees = w.worktrees; ordered = w.ordered;
+    rc = w.rc; goal = w.goal;
     if (!f.deploy) return rc;
     if (rc !== 0) { process.stderr.write(`${RED}workspace exited ${rc}: not deploying${NC}\n`); return rc; }
   } else {
@@ -186,13 +216,9 @@ export async function runFront(args: readonly string[], deps: FrontDeps = produc
   }
   let drc = 0;
   if (f.workspace) {
-    const targets = ordered.filter((r) => worktrees[r] && detectType(worktrees[r]!));
-    if (!targets.length) { process.stderr.write(`${RED}--deploy found no repo of workspace ${f.workspace} with a deployable project; nothing was deployed${NC}\n`); return 1; }
-    for (const r of targets) {
-      process.stdout.write(`Deploying ${r} from ${worktrees[r]}\n`);
-      drc = await deps.deploy([...deployArgs(f), "--dir", worktrees[r]!]);
-      if (drc !== 0) { process.stderr.write(`${RED}deploy of ${r} exited ${drc}; the repos after it were not deployed${NC}\n`); return drc; }
-    }
+    if (!goal) { process.stderr.write(`${RED}The record of the goal of workspace ${f.workspace} does not say it is finished, so nothing was deployed; see it with loki status${NC}\n`); return 1; }
+    drc = await deployGoal(f, goal, deps);
+    if (drc !== 0) return drc;
   } else {
     drc = await deps.deploy(deployArgs(f));
     if (drc !== 0) return drc;

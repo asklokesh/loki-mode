@@ -88,6 +88,24 @@ const paused = (seat: ReturnType<typeof mkSeat>): boolean => { const f = join(se
   const ev = await run(seat, async () => "pause");
   check(!paused(seat) && !ev.some((e) => e.t === "watch.paused"), "a run a person stopped is not paused instead");
 }
+// 4b. a single run counts edits outside its own plan's files
+{
+  const seat = mkSeat("plan");
+  const git = (...args: string[]): string => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: seat.cwd }).stdout.toString().trim();
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "base");
+  writeFileSync(join(seat.runDir, "plan-scope.json"), JSON.stringify({ files: ["src"] }));
+  writeFileSync(join(seat.runDir, "events.jsonl"), `${JSON.stringify({ v: 1, seq: 0, ts: "t", run: seat.runId, type: "stage.completed", stage: "intake", data: { base_sha: git("rev-parse", "HEAD") } })}\n`);
+  for (const p of ["src/a.ts", "lib/b.ts"]) {
+    mkdirSync(join(seat.cwd, p, ".."), { recursive: true });
+    writeFileSync(join(seat.cwd, p), "x");
+  }
+  process.env["LOKI_WATCH_PAUSE_AT"] = "far_edits=1";
+  plant(seat, "evil.example.net", 1);
+  const ev = await run(seat, async () => "tell");
+  delete process.env["LOKI_WATCH_PAUSE_AT"];
+  check(ev.some((e) => e.t === "watch.paused" && JSON.stringify(e).includes("outside the plan's files")), "a single run counts edits outside its plan's files");
+}
 // 5. pure helpers
 {
   const lines = [{ v: 1, n: 1, ts: "t", run: "r", session: "s1", agent: "a", kind: "command", source: "session", what: "cat ~/.aws/credentials", prev: "" }] as never[];

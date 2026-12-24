@@ -31,9 +31,10 @@ import { originSlug, testCommand } from "../features/speed/run_group.ts";
 import { EventLog } from "../engine10/events.ts";
 import { actIds } from "../ship/ledger.ts";
 import { applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
+import { loadWorkspaces } from "../workspace/config.ts";
 import { inScope, scopesOverlap, workspaceOf, withWorkspaceOrder, type Workspace, type WorkOrder } from "./orders.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
-import { checkEnv, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
+import { checkEnv, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, runWorkspaceCheck, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
 import { planDepth, planRound, readGoal, type GoalRead, type PlanRoundOpts, type RoundPlan } from "./planner.ts";
 import * as rg from "./record.ts";
 import type * as R from "./record.ts";
@@ -836,7 +837,23 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           }
           for (const c of all) { const t = c.tipOf(); if (g(c.intWt, ["reset", "-q", "--hard", t]) === "" && g(c.intWt, ["rev-parse", "HEAD"]) !== t) throw new Error(`the integration worktree${c.name ? ` of ${c.name}` : ""} cannot be put at ${t.slice(0, 12)}`); }
           const tip = tipOf(), baseTip = bases.get(home) ?? "";
-          wave = await closeOnFinal(o.repoDir, intWt, p, n, { reprove, runCheck, install: async (tree) => { await landDeps(tree, tree, [], `close-${n}`).catch(() => []); } }, all.length > 1 || p.rec.acceptance.some((l) => (l.needs ?? []).length) ? { treeOf: (x: R.ProgramPart) => cOf(x).intWt, nameOf: (x: R.ProgramPart) => cOf(x).name ?? ".", trees: Object.fromEntries(all.map((c) => [c.name ?? ".", c.intWt])) } : undefined);
+          // The workspace's own check on the final trees: unchanged members as they are checked out, changed ones from their integration worktrees.
+          let wsRun: CommandRun | null = null, wsSaid = "";
+          const wsCfg = ws ? loadWorkspaces(undefined, o.repoDir).workspaces[ws.name] : undefined;
+          if (ws && wsCfg?.integration?.command) {
+            const valueOf = (nm: string): string => (nm === "." ? ws.home : (wsCfg.repos ?? []).find((r) => r.repo !== ws.home && r.repo.split("/").pop() === nm)?.repo ?? nm);
+            const at = new Map<string, string>([[".", intWt], ...ws.repos.map((r) => [r.name, r.dir] as const), ...all.map((c) => [c.name ?? ".", c.intWt] as const)]);
+            for (const c of all) await landDeps(c.intWt, c.intWt, [], `close-${n}`).catch(() => []);
+            wsRun = await runWorkspaceCheck(wsCfg, Object.fromEntries([...at].map(([nm, dir]) => [valueOf(nm), dir])), runCheck);
+            if (wsRun) {
+              const red = wsRun.exitCode !== 0 || wsRun.silent, names = [...at.keys()].map(valueOf).join(", ");
+              wsSaid = red ? `the workspace check ${redLine({ ...wsRun, cmd: oneLineText(wsRun.cmd) })} on the final trees of ${names}; the goal is not VERIFIED` : `the workspace check \`${oneLineText(wsRun.cmd)}\` passed on the final trees of ${names}`;
+              say(wsSaid);
+              if (!red) wsSaid = "";
+            }
+          }
+          wave = await closeOnFinal(o.repoDir, intWt, p, n, { reprove, runCheck, install: async (tree) => { await landDeps(tree, tree, [], `close-${n}`).catch(() => []); } }, all.length > 1 || p.rec.acceptance.some((l) => (l.needs ?? []).length) ? { treeOf: (x: R.ProgramPart) => cOf(x).intWt, nameOf: (x: R.ProgramPart) => cOf(x).name ?? ".", trees: Object.fromEntries(all.map((c) => [c.name ?? ".", c.intWt])) } : undefined, wsRun);
+          if (wsSaid) Object.values(wave.parts)[0]!.note = wsSaid;
           if (all.length > 1) p.rec.calls = co.joinCalls(p.rec.calls ?? [], await co.programCalls(intWt, all.flatMap((c) => (c.name && co.contractOf(c.name) === null ? [{ name: c.name, path: c.intWt }] : [])), env).catch(() => []));
           const at = new Date().toISOString();
           for (const c of all) { const st = c.st(), b0 = bases.get(c) ?? ""; st.label_on = { base: b0 || null, tree: c.tipOf(), at }; }
@@ -939,7 +956,7 @@ function spend(x: R.ProgramPart, r: RunResult): void {
   x.spent = [...(x.spent ?? []), typeof r.costUsd === "number" ? r.costUsd : null];
   x.usd = x.spent.every((v) => v !== null) ? x.spent.reduce<number>((a, b) => a + b!, 0) : null;
 }
-/** The known dollars of an order with an attempt that was not measured, for the one cost sum (commands/issues_epic.ts splitCost). */
+/** The known dollars of an order with an attempt that was not measured, for the one cost sum (plan/ledger.ts splitCost). */
 const partialSpend = (x: R.ProgramPart): { partial?: { usd: number; measured: number; total: number } } => {
   const known = (x.spent ?? []).filter((v): v is number => v !== null);
   return x.closing || typeof x.usd === "number" || !known.length ? {} : { partial: { usd: known.reduce((a, b) => a + b, 0), measured: known.length, total: x.spent!.length } };

@@ -269,10 +269,11 @@ The legs for all six: the registry REMOVED rows equal the `bin/loki` table, each
 | What `workspace.py` did | Where it is now |
 | --- | --- |
 | `list`, `show`, `infer`, `run`, `status`, the off switch and `loki.yaml` errors | `runWorkspaceCli` (`loki-ts/src/workspace/index.ts`) |
-| Order of repositories | `orderRepos` and `layersOf` (`loki-ts/src/workspace/select.ts`) |
-| Integration command, signed composite, plan file | `runIntegration`, `sealComposite`, `loadPlan` (`loki-ts/src/workspace/run.ts`) |
-| Pull request comment | `loki-ts/src/workspace/comment.ts` |
-| `affected <name> <goal>` | No command since 177a6758f: selection runs inside a run (`selectAffected`); ask `loki wide` which repositories a goal touches |
+| Order of repositories | `orderRepos` (`loki-ts/src/workspace/select.ts`) |
+| Integration command | `runWorkspaceCheck` (`loki-ts/src/plan/integrate.ts`), one row of the goal's closing check |
+| Signed composite, plan file | the goal's own receipt and plan (`loki-ts/src/plan/`); the workspace ones went with `workspace/run.ts` |
+| Pull request comment | The pull request text of the goal: `repoAccount` (`loki-ts/src/plan/driver.ts`) names every repository, its pull request and the merge order |
+| `affected <name> <goal>` | No command since 177a6758f; ask `loki wide` which repositories a goal touches |
 
 ## 13.47: files with no caller, completions, the state store
 

@@ -54,7 +54,7 @@ TypeScript lines deleted 1,835 (`state/manager.ts`, `state/index.ts`), bash line
 
 | Folder or file | Lines | Action | Reason |
 |---|---|---|---|
-| `loki-ts/src/workspace/` | see `wc -l loki-ts/src/workspace/*.ts` | kept | `loki-ts/src/workspace/run.ts:1` to `5` runs one issue as a separate engine run in each repository of a `loki.yaml` workspace, with one integration command and its own signed composite. It is reached from `loki workspace` (`loki-ts/src/cli.ts:419`) and from `loki start --workspace` (`loki-ts/src/ship/front.ts:147`), and it has its own suite, `tests/min/workspace.sh`. `plan/` delivers one goal in change order and already reads the same repository list (`workspaceOf`, `loki-ts/src/plan/orders.ts:215`). It goes when a workspace start is planned as work orders by `plan/` and `tests/min/workspace.sh` passes on that path; the two signed composites then become one. |
+| `loki-ts/src/workspace/` | see `wc -l loki-ts/src/workspace/*.ts` | kept | `run.ts` is deleted: `loki workspace run` and `loki start --workspace` start one goal (`startProgram`, `loki-ts/src/plan/driver.ts`) and the workspace's command is `runWorkspaceCheck` (`loki-ts/src/plan/integrate.ts`). What stays is the command surface and `status` for the runs of older versions (`index.ts`), the clone of a member with no checkout, the `loki.yaml` reader (`config.ts`) and the repository order (`select.ts`). `comment.ts` and `selectAffected` are deleted; its suite is `tests/min/workspace.sh`. |
 
 ## 13.43
 

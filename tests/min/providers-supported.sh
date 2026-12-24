@@ -1099,7 +1099,7 @@ MKTOK="gh""p_""Zq8Wv7Ut6Sr5Qp4On3Ml2Kj1Ih0Gf9Ed8Cb7"; MKTASK="gh""p_""Yq8Wv7Ut6S
 mkdir -p "$T/mask/bin"
 cat > "$T/mask/leave" <<EOF
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ]; then
-    printf '%s\n' '#!/bin/bash' '. "\$LOKI_SCRATCH/loki-check.sh"' "loki_cmd 1 'multiply works' bun -e 'import * as c from \"./calc\"; console.log(\"login used $MKTOK\"); process.exit(c.multiply(2, 3) === 7 ? 0 : 1)'" > "\$LOKI_SCRATCH/loki-proof.sh"
+    printf '%s\n' '#!/bin/bash' '. "\$LOKI_SCRATCH/loki-check.sh"' "loki_cmd 1 'multiply works' bun -e 'import * as c from \"./calc\"; console.log(\"login used \" + [\"${MKTOK%"${MKTOK#????}"}\", \"${MKTOK#????}\"].join(\"\")); process.exit(c.multiply(2, 3) === 7 ? 0 : 1)'" > "\$LOKI_SCRATCH/loki-proof.sh"
 fi
 EOF
 printf '#!/bin/bash\n. "%s"\nexec "%s" "$@"\n' "$T/mask/leave" "$FIX/bin/claude" > "$T/mask/bin/claude"
@@ -1117,9 +1117,9 @@ for route in claude opencode; do
     ENGINE_TEST="$MKTEST" ENGINE_TASK="$T/mask/task.md" run_engine "mask-$route" PATH="$T/mask/bin:$OCBIN:$FIX/bin:$PATH" LOKI_CLAUDE_CLI="$T/mask/bin/claude" OPENROUTER_API_KEY=sk-or-test-not-a-key LOKI_E10_THIN_WRAP=0 LOKI_E10_DEFAULT_BUDGETS=1 \
         E2E_STUB_PROOF=0 E2E_STUB_PROMPT_LOG="$T/mask-$route/prompt" ${MKENV[@]+"${MKENV[@]}"} -- ${extra[@]+"${extra[@]}"}
     MKN="$(ls "$T/mask-$route"/prompt.* 2>/dev/null | wc -l | tr -d ' ')"
-    grep -rqF "$MKTOK" "$HOME/.loki/blind" "$REPO/calc.test.ts" 2>/dev/null && MKRAW=yes || MKRAW=no # the script the session wrote (or the test that prints it) holds it, so the plant is real
-    MKBLIND="$(grep -rlF "$MKTOK" "$HOME/.loki/blind" 2>/dev/null | grep -v '/loki-proof\.sh$' | sed 's|.*/||' | sort -u | tr '\n' ' ')" # no other raw record keeps what a proof step printed
-    [ -z "$MKBLIND" ] && grep -rqF "[REDACTED:GITHUB_TOKEN]" "$HOME/.loki/blind" 2>/dev/null && ok "mask ($route route): the stored proof records hold the token masked; only the proof script keeps it as written" || bad "mask ($route route): files under ~/.loki/blind that hold the printed token: ${MKBLIND:-none, and no masked marker either}"
+    grep -rqF "${MKTOK#????}" "$HOME/.loki/blind" "$REPO/calc.test.ts" 2>/dev/null && MKRAW=yes || MKRAW=no # the kept script puts it together from two halves (a whole one has been masked in the kept copy since 13.23.4, so it would never be printed), or the test prints it: the plant is real
+    MKBLIND="$(grep -rlF "$MKTOK" "$HOME/.loki/blind" 2>/dev/null | sed 's|.*/||' | sort -u | tr '\n' ' ')" # no kept record holds what a proof step printed
+    [ -z "$MKBLIND" ] && grep -rqF "[REDACTED:GITHUB_TOKEN]" "$HOME/.loki/blind" 2>/dev/null && ok "mask ($route route): the stored proof records hold the token masked, and no kept file holds it whole" || bad "mask ($route route): files under ~/.loki/blind that hold the printed token: ${MKBLIND:-none, and no masked marker either}"
     MKSEEN="$(cat "$T/mask-$route"/prompt.* 2>/dev/null | grep -c "login used")"
     MKKEPT="$(grep -rlF -e "$MKTOK" -e "$MKTASK" "$REPO/.loki" 2>/dev/null | sed "s|^$REPO/||" | tr '\n' ' ')" # no file of the repository's .loki folder (run folder, saved brief) keeps either token
     [ "$MKN" -ge 2 ] && [ "$MKRAW" = yes ] && [ "$MKSEEN" -ge 1 ] && [ -z "$MKKEPT" ] && grep -qF "The old build logged in with [REDACTED:GITHUB_TOKEN]" "$T/mask-$route"/prompt.implement* && ! grep -qF -e "$MKTOK" -e "$MKTASK" "$T/mask-$route"/prompt.* \

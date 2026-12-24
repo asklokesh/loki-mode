@@ -16,9 +16,13 @@ loki verify-pr init                      # or write that file into this reposito
 | --- | --- | --- |
 | VERIFIED | 0 | A `Check:` line in the issue the pull request fixes, written by an owner, member or collaborator of the repository, failed on the base commit and passed on the pull request, with a test the pull request did not write or change. The suites of the packages it touches pass, or fail only in tests that already fail on the base commit (the result names those tests and the files that could not load). |
 | TESTED | 5 | There is no such independent proof, and the pull request's own tests fail on the base commit and pass on the pull request. The same author wrote the change and the tests, so this is not independent proof. |
-| NOT PROVEN | 4 | The checks ran and did not hold: for example the tests also pass on the base commit, fail on the pull request, or fail on the base commit only because a function or file the pull request adds is missing there. The check on the pull request is grey unless a test that passed on the base commit fails on the pull request (also when a test file that passed tests there cannot load), or it removes the package's test script: then it is red. A branch that is behind its base commit is never red for a suite failure, because the base may have changed that test. Tests of the pull request that fail in Loki's container only are grey, because the container has no network and no services, and so is a linked issue's check that still fails (it failed on the base commit too). The suites of the packages the pull request touches run only after the pull request's own tests, or the issue's check, hold; before that no suite runs and none can turn the check red. |
+| NOT PROVEN | 4 | The checks ran and did not hold: for example the tests also pass on the base commit, fail on the pull request, or fail on the base commit only because a function or file the pull request adds is missing there. The check on the pull request is grey unless a test that passed on the base commit fails on the pull request (also when a test file that passed tests there cannot load), or it removes the package's test script: then it is red. A branch that is behind its base commit is never red for a suite failure, because the base may have changed that test. Tests of the pull request that fail in Loki's container only are grey, because the container has no network beyond the services Loki started, and so is a linked issue's check that still fails (it failed on the base commit too). The suites of the packages the pull request touches run only after the pull request's own tests, or the issue's check, hold; before that no suite runs and none can turn the check red. |
 | NOT PROVEN, no proof | 3 | There was nothing to run: no trusted `Check:` line and no test file the pull request adds or changes. |
 | NOT PROVEN, blocked | 2 | Loki could not run the checks (no Docker, an image it could not pull, dependencies it could not install). This says nothing about the code. |
+
+Services named by the CI file of the base commit, or its compose file when the CI file names none, are started beside the box
+and answer under their own names, not localhost. Every run gets them new, so nothing one run leaves in them reaches another.
+A service with no health check counts as started once it listens; one Loki cannot see listening is named as not prepared.
 
 The result is written to `.loki/verify-pr/verify-pr-result.json` (or `--out DIR`); `--json` prints it.
 
@@ -246,7 +250,7 @@ on:
 jobs:
   loki:
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.84.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.85.0
 ```
 
 1. Add it as `.github/workflows/loki-verify.yml` on the default branch.
@@ -437,7 +441,7 @@ the same assertion and passes each time here, the package suites pass, and so do
 those of version 1 until version 2 has passed its own measurement (`docs/PROOF-PASSPORT.md`).
 
 The steps the base commit's CI file lists before its tests run in the sandbox first, without network or secrets
-(`scripts/verify-pr-sandbox.sh --git`, `--setup-step`, `--env`; `OUT/setup.txt`). Service containers are not started. With
+(`scripts/verify-pr-sandbox.sh --git`, `--setup-step`, `--env`; `OUT/setup.txt`). Service containers are started beside the box, on a network with no way out. With
 `--label-version 2`, a base test must also hold with the test files in another order.
 
 ## Commands

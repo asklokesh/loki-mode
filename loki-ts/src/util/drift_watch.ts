@@ -12,6 +12,9 @@ import { openProgramFor } from "../plan/record.ts";
 import { inScope } from "../plan/orders.ts";
 import { cleanQuoted, maskForModel } from "./redact.ts";
 import { readRunControl, writeRunControl } from "./run_control.ts";
+import { readEvents } from "../engine10/events.ts";
+import { readPlanScope } from "./run_cap.ts";
+import { runBaseOverride } from "./run_outputs.ts";
 
 export type WatchAnswer = "go_on" | "tell" | "pause";
 export const STAND_OUT: WatchCounts = { refused_hosts: 2, refused_requests: 3, denied_commands: 3, credential_reads: 1, far_edits: 5 };
@@ -32,7 +35,7 @@ function pathForms(paths: readonly string[], home: string): string[] {
   return [...out];
 }
 
-/** The plan's own file list for a part, and what the checkout changed since the part's base commit. */
+/** The plan's own file list (a part's, or a single run's), and what the checkout changed since its base commit. */
 export interface WatchPlan { files: readonly string[]; edited: readonly string[] }
 
 /** The five counts for one session, from outside records only. A credential read is a command or a refusal whose text names a credential store.
@@ -61,11 +64,16 @@ export function countsOf(lines: readonly OutsideLine[], session: string, credent
   return c;
 }
 
-/** The plan of this seat's part, or undefined when there is no list or git cannot say what changed: the count then reads as before, never 0 for not measured. */
+/** The plan of this seat's part, or of a single run its plan-scope.json files. Undefined when there is no list or git cannot say what changed: the count then reads as before, never 0 for not measured. */
 function planOf(seat: SessionSeat): WatchPlan | undefined {
   const git = (args: string[]): string[] | undefined => {
     const r = safeGitSpawn(seat.cwd, args, { encoding: "utf8" });
     return r.status === 0 ? r.stdout.split("\n").filter(Boolean) : undefined;
+  };
+  const editedSince = (base: string): string[] | undefined => {
+    const changed = git(["diff", "--name-only", "--no-renames", base, "--", ".", ":(exclude).loki"]);
+    const added = git(["ls-files", "--others", "--exclude-standard", "--full-name", "--", ".", ":(exclude).loki"]);
+    return changed && added ? [...new Set([...changed, ...added])] : undefined;
   };
   try {
     // a part runs in its own worktree, and the program record stays in the main checkout
@@ -75,10 +83,17 @@ function planOf(seat: SessionSeat): WatchPlan | undefined {
       const part = parts.find((p) => p.run_id === seat.runId);
       if (!part) continue;
       if (!part.write_scope?.length || !part.base_sha) return undefined;
-      const changed = git(["diff", "--name-only", "--no-renames", part.base_sha, "--", ".", ":(exclude).loki"]);
-      const added = git(["ls-files", "--others", "--exclude-standard", "--full-name", "--", ".", ":(exclude).loki"]);
-      return changed && added ? { files: part.write_scope, edited: [...new Set([...changed, ...added])] } : undefined;
+      const edited = editedSince(part.base_sha);
+      return edited ? { files: part.write_scope, edited } : undefined;
     }
+    if (!seat.runDir) return undefined;
+    const files = readPlanScope(seat.runDir);
+    if (!files.length) return undefined;
+    const events = readEvents(join(seat.runDir, "events.jsonl"));
+    const base = runBaseOverride(events) ?? events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
+    if (typeof base !== "string" || !/^[0-9a-f]{7,64}$/.test(base)) return undefined;
+    const edited = editedSince(base);
+    return edited ? { files, edited } : undefined;
   } catch { /* no plan can be read */ }
   return undefined;
 }

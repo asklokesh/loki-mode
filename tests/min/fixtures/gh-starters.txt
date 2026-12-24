@@ -1,4 +1,4 @@
-24
+23
 loki-ts/src/commands/doctor.ts
 loki-ts/src/commands/issues_run.ts
 loki-ts/src/commands/issues_watch.ts
@@ -20,6 +20,5 @@ loki-ts/src/util/engine_origin.ts
 loki-ts/src/util/pr_lessons.ts
 loki-ts/src/util/receipt_record.ts
 loki-ts/src/util/repo_record.ts
-loki-ts/src/workspace/comment.ts
-loki-ts/src/workspace/select.ts
+loki-ts/src/workspace/index.ts
 packages/control-plane/src/server/repos.ts

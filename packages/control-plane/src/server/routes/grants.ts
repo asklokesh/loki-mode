@@ -168,7 +168,7 @@ export function mount(ctx: RouteCtx): void {
       if (!GRANT_ACTION_RE.test(x)) return bad(`the action ${x.slice(0, 60)} is not one a grant can cover`);
       const n = neverGranted({ action: x }); if (n) return bad(n);
     }
-    for (const t of targets) { const n = neverGranted({ action: "pr.open", environment: t }); if (n) return bad(`target ${t.slice(0, 60)}: ${n}`); }
+    for (const t of actions.every((x) => x === "package.add") ? [] : targets) { const n = neverGranted({ action: "pr.open", environment: t }); if (n) return bad(`target ${t.slice(0, 60)}: ${n}`); }
     const now = Date.now();
     if (!Number.isFinite(until) || until <= now) return bad("until must be a time in the future");
     if (until > now + 90 * DAY) return bad("until must be within 90 days");
@@ -189,7 +189,7 @@ export function mount(ctx: RouteCtx): void {
     const act: Act = { goal: str("goal"), action: str("action"), repo: str("repo"), target: str("target") || null, environment: str("environment") || null, usd: typeof b["usd"] === "number" && Number.isFinite(b["usd"]) && b["usd"] > 0 ? b["usd"] : 0, run: str("run") || undefined, agent: str("agent") || undefined };
     const refuse = (why: string): Response => c.json({ allowed: false, why, ask: askWords({ ...act, repo: "" }, why) } satisfies GrantAnswer);
     if (!act.goal || !act.action || !act.repo) return refuse("the request did not name a goal, an action and a repository");
-    const never = neverGranted({ action: act.action, environment: `${act.environment ?? ""} ${act.target ?? ""}` }); if (never) return refuse(never); // a target may be the one that says production
+    const never = neverGranted({ action: act.action, environment: `${act.environment ?? ""} ${act.action === "package.add" ? "" : act.target ?? ""}` }); if (never) return refuse(never); // a target may be the one that says production; a package name (npm:jsonwebtoken) is no place
     const org = orgOf(act.repo), now = new Date();
     const detail = `${act.action}${act.target ? ` ${act.target}` : ""}; ${act.repo}; run ${act.run ?? "-"}; agent ${act.agent ?? "-"}`;
     // one immediate transaction: the use is counted and the audit row written together, so two runs cannot both take the last use

@@ -49,6 +49,14 @@ try {
   const all = readOutside(repo, "e10-seven"), kept = all.lines.filter((l: { kind: string }) => l.kind === "command");
   check("every command is a line with its seconds, masked", all.intact && kept.length === 7 && kept.every((l: { seconds?: number }, i: number) => l.seconds === i + 1) && networkSummary(all.lines).commands === 7 && !readFileSync(outsideLogPath(repo, "e10-seven"), "utf8").includes("sk-ant-api03-abcdefghijklmnopqrstuvwxyz"), JSON.stringify(kept));
 
+  const same = { tool: "Bash", what: "true", elapsed_s: 0, timed: false };
+  recordSession({ ...seat, runId: "e10-untimed" } as never, { exit: "ok", requests: [], commands: [same, same], denied: [] }, emit as never);
+  const untimed = readOutside(repo, "e10-untimed").lines;
+  check("an untimed command is a line with no seconds, and two equal calls are two lines", untimed.length === 2 && untimed.every((l: object) => !("seconds" in l)) && networkSummary(untimed).commands === 2, JSON.stringify(untimed));
+  const { longestCommands } = await import(join(root, "loki-ts/src/engine10/session.ts"));
+  const calls = longestCommands([], [{ tool: "Bash", seconds: 2, what: "a" }, { tool: "Bash", seconds: 2, what: "a" }, { tool: "Bash", seconds: 0, what: "a", timed: false }], Infinity);
+  check("each recorded call is its own row, the untimed one last", calls.length === 3 && calls[2].timed === false, JSON.stringify(calls));
+
   recordSession({ ...seat, runId: "e10-process", box: "process" } as never, { exit: "ok", requests: [], commands: [], denied: [] }, emit as never);
   check("process tier says source none", events[events.length - 1]!.data["source"] === "none", JSON.stringify(events[events.length - 1]));
 

@@ -10,7 +10,7 @@ export type AgentRole = (typeof AGENT_ROLES)[number];
 export interface SessionSeat { runId: string; sessionId: string; stage: string; provider: string; role: AgentRole; agentId: string /* "<runId>/<sessionId>" */; forPerson: string; repoDir: string; runDir: string | null; cwd: string; box: "process" | "container" }
 export interface EgressLine { ts: string; host: string; port: number; method: string; allowed: boolean; bytes: number; why?: string }
 /** What the outer process holds when a session is over. commands are what the session's own stream reported (not from outside the box). denied: what Loki's guards refused (config fence, guard violations, command bounds). */
-export interface SessionEnd { exit: string; requests: EgressLine[]; commands: { tool: string; what: string; elapsed_s: number }[]; denied: { what: string; why: string }[] }
+export interface SessionEnd { exit: string; requests: EgressLine[]; commands: { tool: string; what: string; elapsed_s: number; timed?: false }[]; denied: { what: string; why: string }[] }
 export type SeatEmit = (type: string, data: Record<string, unknown>) => void;
 export interface OuterHooks {
   sessionEnv: Array<(seat: SessionSeat, env: NodeJS.ProcessEnv) => Record<string, string>>;

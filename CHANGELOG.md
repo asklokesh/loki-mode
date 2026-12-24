@@ -5,6 +5,41 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.85.0 - Services for a pull request's tests, npm packages by name, and one road for a workspace
+
+### New
+- **Services beside the box:** `loki verify-pr` starts the services and databases that the base commit's CI file names, or its compose file when the CI file names none, on a network with no way out. Every run gets them new, and they answer under their own names, not localhost. A service Loki cannot see listening is named as not prepared.
+- **npm packages by name:** in a container session of a goal, in a GitHub repository with an npm lock, a package the lock does not hold needs the leave you gave the goal, and so does each new package it brings with it. Outside a container, without a goal or without an npm lock, nothing closes.
+- **Unsteady tests are remembered:** with `--label-version 2`, `loki verify-pr` keeps the tests whose result changed on the same code and names them the next time. Jest test files are run in a second order too.
+- **A workspace runs as one goal:** `loki workspace run` and `loki start --workspace` use the same work orders, ledger and questions as a goal. The workspace's own integration command runs on the final trees and can only lower the label. A member that names no path and has no checkout is still cloned into `~/.loki/repos`; when one cannot be cloned, nothing starts and one sentence says why.
+- **An agent's name on a runner's work:** a session started from the queue or with a run token carries its own read-only agent token.
+
+### Changed: please read
+- `loki start --workspace NAME --deploy` now deploys the finished change through a target: add `--target NAME`, listed in the `.loki/policies.json` of each repository it changes. They move in the order of the goal, and the ones that moved are taken back when a later one fails. Production still needs a named person's yes for each build, and the build on staging first; a repository that several work orders changed cannot reach production this way, because no single run sealed its final files. Without a target only `--destination preview` works; anything else is refused before the goal starts.
+- With a target, a workspace start refuses `--health-url`, `--health-match`, `--auto-rollback`, `--canary`, `--env-file` and `--domain`. A target of provider `cli` takes only previews of a workspace change.
+- A workspace run no longer selects only the affected repositories, and no longer writes its own integration record. The signed statement of the goal takes the place of the workspace's signed composite.
+- The pull requests of a workspace run name each other, the merge order and the signed statement in their text, no longer in a comment.
+- The `loki.yaml` of the checkout a workspace run works from must name the workspace. One kept only in `~/.loki/loki.yaml` or in a folder that is not a member is not enough.
+- These `loki.yaml` workspace keys no longer affect a run, and it names the ones you still have once at its start: `concurrency`, `plan`, `affected`, `setup`, `integration_files`, `integration.timeout_s` and `integration.per_stage`. The variables `LOKI_WORKSPACE_CONCURRENCY`, `_AFFECTED`, `_PLAN`, `_COMMENT`, `_LAUNCHER` and `_VERIFY` no longer do either.
+- `loki workspace status` lists only runs made by older versions. See a new run with `loki status`.
+- A goal started in a repository that belongs to a workspace runs the workspace's integration command too.
+- A workspace goal keeps the cost limit you set.
+- In a goal's container session with the npm gate, `npm audit` is refused.
+- A repository with one test suite at its root now gets your stored test values on the change, the base and the merge, masked in everything kept. Before, only package suites got them.
+- An ordinary run counts edits outside its own plan's files, as the parts of a goal already do.
+- The command log of a run holds every command, also one with no timing ("not timed"), and counts a repeated command each time.
+- A package name such as one containing "token" can now be asked for and allowed by name.
+- Labels are given by the same rules as before. A test with a history, or a red workspace check, can only take a label away.
+
+### Removed or replaced
+- The sentence "Service containers are not started".
+- The old workspace runner, its pull request comment and its choice of affected repositories; a workspace run is a goal now, and `loki wide` says which repositories a change touches.
+- The reason "Jest picks the order of the test files".
+
+### Not in this version
+- A session on the Kubernetes box driver: a cluster box has no gate of its own, so a session there would carry the model key.
+- The batch landing code for groups stays, because the group road still uses it.
+
 ## v13.84.0 - The Hub says when a run used something withdrawn, and the proof comment keeps its history
 
 ### New

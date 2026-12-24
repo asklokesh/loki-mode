@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 const [, , ROOT, TMP] = process.argv;
 const vp = await import(join(ROOT!, "loki-ts/src/commands/verify_pr.ts"));
 const f2p = await import(join(ROOT!, "loki-ts/src/contrib/verify_pr_f2p.ts"));
+const vs = await import(join(ROOT!, "loki-ts/src/commands/verify_pr_services.ts"));
 const rcfg = await import(join(ROOT!, "loki-ts/src/features/runner_config.ts"));
 type SR = import("../../../loki-ts/src/contrib/verify_pr_f2p.ts").SandboxResult;
 type Deps = import("../../../loki-ts/src/commands/verify_pr.ts").VerifyPrDeps;
@@ -38,14 +39,14 @@ const BASE = { "package.json": PKG, "package-lock.json": "{}", "src/calc.ts": "e
 const wrote = (text: string, author = "o", at = "2026-01-01T00:00:00Z", bot = false) => ({ at, author, bot, text });
 /** judgePr with a fake sandbox: `answer(dir, cmd, opts)` decides each run; image and install are stubs unless given. Records every sandbox call. */
 function run(t: ReturnType<typeof trees>, answer: (side: string, cmd: string, dir: string, deps?: string) => SR, over: Partial<Deps> & { issueRefs?: string[]; issueBody?: string; assoc?: string; files?: string[]; author?: string; sideBase?: string | null } = {}) {
-  const calls: { side: string; cmd: string; deps?: string }[] = [];
+  const calls: { side: string; cmd: string; deps?: string; network?: string }[] = [];
   const side = (dir: string): string => (dir === t.headDir ? "head" : dir === t.baseDir ? "base" : basename(dir));
   const deps: Deps = {
     prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: over.issueRefs ?? [], files: "files" in over ? over.files : t.changed, author: over.author, sideBase: over.sideBase, change: { logins: [over.author ?? "dev"], firstCommitAt: "2026-01-02T00:00:00Z" } }),
     issue: (r: string) => ({ body: over.issueBody ?? "", versions: [wrote(over.issueBody ?? "")], repo: r.split("#")[0], author: "o", authorAssociation: over.assoc ?? "OWNER" }),
     checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed, merge: { state: "same" as const } }),
     current: () => ({ head: "b".repeat(40), target: "a".repeat(40) }),
-    sandbox: (dir: string, cmd: string, opts?: { deps?: string }) => { calls.push({ side: side(dir), cmd, deps: opts?.deps }); return answer(side(dir), cmd, dir, opts?.deps); },
+    sandbox: (dir: string, cmd: string, opts?: { deps?: string; network?: string }) => { calls.push({ side: side(dir), cmd, deps: opts?.deps, network: opts?.network }); return answer(side(dir), cmd, dir, opts?.deps); },
     packageSuites: vp.defaultPackageSuites,
     image: () => ({ image: "img", kind: "node" as const }),
     install: (_d: string, s: "base" | "head") => ({ deps: `/deps-${s}`, note: `installed ${s}` }),
@@ -137,7 +138,7 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   const r2 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1) : done(0, junit([{ name: "doubles" }]))));
   expect("T5b base red with no runner report: NOT PROVEN", r2.res.verdict === "NOT PROVEN" && /without a readable runner report/.test(r2.res.reasons.join(" ")), JSON.stringify(r2.res.reasons));
   const r3 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "x" }]))));
-  expect("T5c own tests red on head: NOT PROVEN", r3.res.verdict === "NOT PROVEN" && /fail in Loki's container \(exit 1\).*no network and no services/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res.reasons));
+  expect("T5c own tests red on head: NOT PROVEN", r3.res.verdict === "NOT PROVEN" && /fail in Loki's container \(exit 1\).*no network beyond the services Loki started/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res.reasons));
 }
 // T6: suites. Red on head with every failing test already failing on base: TESTED with a note. A new failure, or no report, is NOT PROVEN.
 {
@@ -614,7 +615,7 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const r2 = run(trees(BASE, { "src/calc.ts": "export function double(x: number) { return x * 2 }\nexport function triple(x: number) { return x * 3 }\n", "tests/calc.test.ts": "new test\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "triples", fail: "TypeError: (0 , __vi_import_0__.triple) is not a function" }])) : done(0, junit([{ name: "triples" }]))));
   expect("F2 tests fail on base only for a name the PR adds: neutral, not failed", r2.res.verdict === "NOT PROVEN" && r2.res.failed === undefined && conc(r2) === "neutral", JSON.stringify(r2.res));
   const r3 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "x" }]))));
-  expect("F3 own tests fail on head: neutral with the container reason, not failed", r3.res.failed === undefined && conc(r3) === "neutral" && /fail in Loki's container \(exit 1\), which has no network and no services, so Loki cannot tell whether the change or the container is the cause/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res));
+  expect("F3 own tests fail on head: neutral with the container reason, not failed", r3.res.failed === undefined && conc(r3) === "neutral" && /fail in Loki's container \(exit 1\), which has no network beyond the services Loki started, so Loki cannot tell whether the change or the container is the cause/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res));
   const was = junit([{ name: "db", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }]);
   const r4 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "now broken", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }])) : done(1, was)) : own(s)));
   expect("F4 a suite test that passed on base fails on head: failed, a failure check, still exit 4", r4.res.verdict === "NOT PROVEN" && r4.res.failed === true && r4.code === 4 && conc(r4) === "failure" && vp.checkRunFor(r4.res).output.title === "Not proven: a test fails on this pull request", JSON.stringify(r4.res));
@@ -816,5 +817,36 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   // plant: the RUNNER_CONFIGS test taken out of `wrote` in verify_pr.ts judgePrSteps
   const k = run(trees(BASE, headChange), (s, cmd) => ({ ...answer(s, cmd), setup: { failed: [], made: ["dist/a.js", "vitest.config.mts"] } }) as SR);
   expect("V2k a setup step that wrote a test runner's config makes the run not count", k.res.verdict === "NOT PROVEN" && k.res.reasons.join(" ").includes("so this run does not count: vitest.config.mts"), JSON.stringify(k.res));
+}
+// SERVICES (#870). V2o planted fault: in verify_pr_services.ts stopServices, remove by `--filter name=loki-vpr` in place of the recorded ids.
+{
+  const yml = "name: ci\non: push\njobs:\n  t:\n    runs-on: x\n    services:\n      postgres:\n        image: postgres:16@sha256:abc\n        env:\n          POSTGRES_PASSWORD: ${{ secrets.P }}\n    steps:\n      - run: sudo apt-get install -y libpq-dev pkg-config\n      - run: npm test\n";
+  const compose = "services:\n  web:\n    build: .\n  redis:\n    image: redis:7\n";
+  const base = trees({ ...BASE, ".github/workflows/ci.yml": yml, "compose.yml": compose }, srcOnly).baseDir, ci = vp.ciSetup(base);
+  const named = vs.servicesOf(base, ci), composed = vs.servicesOf(trees({ ...BASE, "compose.yml": compose }, srcOnly).baseDir, null);
+  expect("V2l the CI file's service keeps its image text and gets a stand-in secret, and compose is not read beside it; a compose service that only builds is named", JSON.stringify(named.specs) === JSON.stringify([{ name: "postgres", image: "postgres:16@sha256:abc", env: ["POSTGRES_PASSWORD=loki-stand-in"], from: ".github/workflows/ci.yml" }]) && named.left_out.length === 0 && composed.specs.map((s: { name: string }) => s.name).join() === "redis" && composed.left_out.join() === "web (compose.yml builds it and names no image)", JSON.stringify([named, composed]));
+  expect("V2m system packages come from the CI file's install step only", vs.systemPackagesOf(ci).join() === "libpq-dev,pkg-config" && vs.systemPackagesOf(vp.ciSetup(trees({ ...BASE, Dockerfile: "RUN apt-get install -y curl\n" }, srcOnly).baseDir)).length === 0, JSON.stringify(vs.systemPackagesOf(ci)));
+  const net = "loki-vpr-net-0123456789abcdef";
+  let starts = 0;
+  const stops: string[] = [];
+  const services = { start: () => { starts++; return { network: net, ids: ["i1"], started: ["postgres"], failed: [] }; }, stop: (s: { network: string | null; ids: string[] }) => { stops.push(`${s.network} ${s.ids.join()}`); } };
+  const files = { ...BASE, ".github/workflows/ci.yml": yml };
+  const r = run(trees(files, headChange), () => done(0, junit([{ name: "doubles" }])), { services });
+  const notes = r.res.notes.join(" ");
+  expect("V2n the services are started new for every run, each set is stopped, every run joins their network, and the notes say what started and what did not", starts === r.calls.length && stops.length === starts && r.calls.length > 1 && r.calls.every((c) => c.network === net) && notes.includes("Services started beside the box: postgres (postgres:16@sha256:abc)") && notes.includes("Could not be prepared: system packages libpq-dev, pkg-config") && !notes.includes("Service containers are not started"), JSON.stringify([starts, stops, r.calls, r.res.notes]));
+  let n = 0;
+  const lost = run(trees(files, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(0, junit([{ name: "doubles" }]))), { services: { ...services, start: () => (n++ === 0 ? services.start() : { network: null, ids: [], started: [], failed: [] }) } });
+  expect("V2n3 services that do not start again make the run not count, never a label", lost.res.verdict === "NOT PROVEN" && lost.calls.length === 1, JSON.stringify([lost.res.verdict, lost.res.reasons, lost.calls]));
+  stops.length = 0;
+  try { run(trees(files, headChange), () => { throw new Error("boom"); }, { services }); } catch { /* the stop is what is measured */ }
+  expect("V2n2 services are stopped when the sandbox throws", stops.join() === `${net} i1`, JSON.stringify(stops));
+  const fake = join(TMP!, "fake-docker"), log = join(TMP!, "fake-docker.log"), id = "a".repeat(64);
+  writeFileSync(fake, `#!/bin/sh\necho "$@" >> '${log}'\ncase "$1" in create) echo ${id} ;; inspect) echo "true " ;; exec) echo "0: 0100007F:1538 00000000:0000 0A"; [ -e '${log}.up' ] && echo "1: 00000000:1538 00000000:0000 0A"; touch '${log}.up' ;; esac\n`);
+  chmodSync(fake, 0o755);
+  const env = { PATH: process.env["PATH"], HOME: TMP!, LOKI_VPR_DOCKER: fake };
+  const got = vs.startServices(named.specs, env);
+  vs.stopServices(got, env);
+  const argv = readFileSync(log, "utf8").trim().split("\n");
+  expect("V2o a service that listens on its own loopback only is not started yet, what is made carries the labels, the network is internal, no container gets a mount, a port or privilege, and only the recorded id and network are removed", got.started.join() === "postgres" && argv[0]!.startsWith("network create --internal --label loki.install=") && argv[0]!.endsWith(` ${got.network}`) && argv.filter((l) => l.startsWith("exec ")).length === 2 && argv.filter((l) => l.startsWith("create ")).every((l) => l.includes("--label loki.role=check")) && argv.filter((l) => l.startsWith("create ")).every((l) => !/ (-v|-p|--privileged|--volume|--publish|--mount) /.test(l)) && argv.slice(-2).join("\n") === `rm -f -v ${id}\nnetwork rm ${got.network}`, JSON.stringify([got, argv]));
 }
 console.log("VPR-DONE");
