@@ -1,18 +1,18 @@
-// Needs you, the one page for everything that waits on a person (#needs). What waits is the server's answer (GET /v1/needs): its order, its six groups, its count and its
-// buttons. Nothing here is counted, ordered or worded by the browser. One grouped table; a row opens in place in the side panel (the question card with its answers, or the
-// result, what to do now, the promises, how closely to read a change, and the buttons the server said exist for this viewer, run through doAction).
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { actOnGoal, doAction, sendJson, getMe, getQuestionState, HttpError, markSeen, NEED_GROUPS, GROUP_WORDS, postDecision, undoSeen, type Need, type NeedAction, type NeedGroup, type NeedsAnswer, type QuestionState, type RiskView } from "../api";
-import { useAct, useNeeds } from "../lib/data";
+// What waits on a person, the first list of Home. It is the server's answer (GET /v1/needs): its order, its six groups, its count and its buttons. Nothing here is counted,
+// ordered or worded by the browser. A row's button opens it in the side panel (the question card with its answers, or the result, what to do now, the promises, how
+// closely to read a change, and the buttons the server said exist for this viewer, run through doAction).
+import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { actOnGoal, doAction, sendJson, HttpError, markSeen, NEED_GROUPS, GROUP_WORDS, postDecision, undoSeen, type Need, type NeedAction, type NeedGroup, type NeedsAnswer, type QuestionState, type RiskView } from "../api";
+import { useAct } from "../lib/data";
 import { pulse } from "../lib/pulse";
 import { safeHttpsHref, resultSay, sigUnchecked } from "../lib/model";
 import { labelText } from "../lib/pages";
-import { href, questionOf, setQuery, useRoute, withQuery } from "../lib/router";
-import { BulkBar, DataTable, FilterBar, type Column, type Group } from "./Table";
-import { Field, Button, Dialog, MenuButton, SidePanel, Tabs, TextArea, TextField, toast, Select, Tip } from "./Controls";
+import { questionOf, setQuery, useRoute } from "../lib/router";
+import { ListGroup, ListRow, ListRows, type Group } from "./Table";
+import { Field, Button, Dialog, MenuButton, SidePanel, Chip, TextArea, TextField, toast, Select } from "./Controls";
 import { useTouch } from "../lib/touch";
 import { Icon, type IconId, type Tone } from "./Icon";
-import { FactList, Empty, ErrorNote, Note, Person, Proof, RepoName, Tag, Time, proofWord } from "./Status";
+import { Bar, FactList, Note, Person, Proof, Quiet, StillReading, Tag, Time, proofWord } from "./Status";
 import { PromiseList } from "./Run";
 import { PausedPlaces } from "./PausedPlaces";
 import { firstSentence, QuestionCard } from "./QuestionCard";
@@ -218,12 +218,6 @@ function proofMark(n: Need) {
   return label ? <Proof label={label} {...(count?.total ? { n: count.proven, total: count.total } : {})} unchecked={sigUnchecked(p)} missing={n.proof?.missing} /> : null;
 }
 
-function Why({ n }: { n: Need }) {
-  const mark = proofMark(n);
-  if (groupOf(n) === "review" && mark) return <span className="lk-line">{mark}{n.risk?.tier === "high" ? <Tag icon="alert" tone="bad">High risk</Tag> : null}</span>;
-  const said = n.short ?? firstSentence(n.why, 90), line = <span className="lk-cut">{said}</span>;
-  return !n.short && said !== n.why ? <Tip text={n.why}>{line}</Tip> : line;
-}
 /** The server's sentence on a card Loki takes itself. */
 const factsOf = (n: Need): string => [repoName(n.repo), n.by_itself ?? n.short ?? firstSentence(n.why, 60)].filter(Boolean).join(" \u00b7 ");
 
@@ -357,29 +351,28 @@ function MergeGroup({ cards, onDone }: { cards: MergeCard[]; onDone: () => void 
   );
 }
 
-export interface NeedsViewProps { a: NeedsAnswer | null; error: string | null; loading: boolean; onRetry: () => void; onDone: () => void; onMore?: () => void; /** what an old address to a question says now: answered or gone */ told?: QuestionState | null; /** drawn above the page: the line of a start that was just made */ top?: ReactNode; /** the person's own name, for the Mine tab; null: the tab is not drawn */ me?: string | null }
+export interface NeedsViewProps { a: NeedsAnswer | null; error: string | null; loading: boolean; onRetry: () => void; onDone: () => void; onMore?: () => void; /** what an old address to a question says now: answered or gone */ told?: QuestionState | null; /** drawn in the list's head: the age of a kept answer */ top?: ReactNode; /** the person's own name, for the Mine chip; null: the chip is not drawn */ me?: string | null; /** rows from this browser's memory: they open their page and carry no button */ stale?: boolean }
 
-/** The page, pure in its props. The count is a.count, else a.total: the server's. */
-export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = null, top = null, me = null }: NeedsViewProps) {
+/** The first list of Home, pure in its props. The count is a.count, else a.total: the server's. */
+export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = null, top = null, me = null, stale = false }: NeedsViewProps) {
   const route = useRoute(), q = route.query ?? {}, openKey = q["open"] ?? null, person = q["person"] ?? null, repo = q["repo"] ?? null, kind = q["kind"] ?? null;
-  const [oldOpen, setOldOpen] = useState(false), [find, setFind] = useState(""), [picked, setPicked] = useState<Set<string>>(new Set());
+  const [oldOpen, setOldOpen] = useState(false);
   const rows: Need[] = a ? (a.queue ?? [...a.items, ...(a.changes ?? []).filter((c) => !a.items.some((i) => i.id === c.id)), ...(a.odd ?? []).filter((c) => !a.items.some((i) => i.id === c.id))]) : [];
   const byKey = new Map(rows.map((n) => [keyOf(n), n]));
   const asked = questionOf(route), named = asked ? rows.find((n) => n.run?.source_id === asked.source && n.run?.run_id === asked.run) : undefined;
-  const open = byKey.get(openKey ?? "") ?? named ?? null, openId = open ? keyOf(open) : null;
+  const open = stale ? null : byKey.get(openKey ?? "") ?? named ?? null;
   useFrame({ ownMain: !!open });
   const shut = (): void => setQuery({ open: null });
   const touch = useTouch();
   const look = (n: Need): void => setQuery({ open: keyOf(n) });
-  const text = find.trim().toLowerCase();
-  const shown = rows.filter((n) => (!kind || groupOf(n) === kind) && (!text || `${titleOf(n)} ${n.repo ?? ""} ${n.why}`.toLowerCase().includes(text)));
+  const shown = rows.filter((n) => !kind || groupOf(n) === kind);
   const counts = a?.groups;
   const seen = (ids: string[]): void => {
     if (ids.length === 0) return;
     markSeen(ids).then((r) => {
       const n = r.marked.length;
       toast({ text: n > 0 ? `Marked ${n} as seen.${r.skipped.length ? ` ${r.skipped.length} could not be marked: ${r.skipped[0]!.why}` : ""}` : `Nothing was marked: ${r.skipped[0]?.why ?? "none of them could be"}.`, error: n === 0, ...(n > 0 ? { undo: () => void undoSeen(r.marked.map((m) => m.id)).then(() => { pulse(); onDone(); }, (e: Error) => toast({ text: e.message, error: true })) } : {}) });
-      setPicked(new Set()); pulse(); onDone();
+      pulse(); onDone();
     }, (e: Error) => toast({ text: e.message, error: true }));
   };
   // alike changes stand under one head of their own; a row there still opens and is decided alone
@@ -387,74 +380,47 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
   for (const n of shown as Alike[]) if (n.alike) alike.set(n.alike.key, [...(alike.get(n.alike.key) ?? []), n]);
   for (const [k, v] of alike) if (v.length < 2) alike.delete(k);
   const together = new Set<Need>([...alike.values()].flat());
-  const heads: Group<Need>[] = [...alike].map(([k, v]) => ({ id: `alike:${k}`, label: v.length === v[0]!.alike!.size ? v[0]!.alike!.label : `${v.length} of ${v[0]!.alike!.label}`, count: v.length, rows: v, action: <AcceptGroup rows={v} onDone={onDone} /> }));
+  const heads: Group<Need>[] = [...alike].map(([k, v]) => ({ id: `alike:${k}`, label: v.length === v[0]!.alike!.size ? v[0]!.alike!.label : `${v.length} of ${v[0]!.alike!.label}`, count: v.length, rows: v, ...(stale ? {} : { action: <AcceptGroup rows={v} onDone={onDone} /> }) }));
   const groups: Group<Need>[] = NEED_GROUPS.map((g) => {
-    const mine = shown.filter((n) => groupOf(n) === g && !together.has(n)), count = !text && !kind && counts ? counts[g] - [...together].filter((n) => groupOf(n) === g).length : mine.length;
+    const mine = shown.filter((n) => groupOf(n) === g && !together.has(n)), count = !kind && counts ? counts[g] - [...together].filter((n) => groupOf(n) === g).length : mine.length;
     const clear = mine.filter(canSee);
     return {
-      id: g, label: GROUP_WORDS[g], count, rows: g === "old" && !oldOpen ? [] : mine, note: g === "questions" ? "The work is paused until you answer" : undefined,
-      ...(g === "old" ? { fold: { open: oldOpen, onToggle: () => setOldOpen(!oldOpen) } } : {}),
-      ...(clear.length > 1 && (g === "stopped" || oldOpen) ? { action: <Button small={!touch} kind="plain" onClick={() => seen(clear.flatMap(seenIds))}>Mark all {clear.length} as seen</Button> } : {}),
+      id: g, label: GROUP_WORDS[g], count, rows: g === "old" && !oldOpen ? [] : mine,
+      ...(g === "old" && !stale ? { fold: { open: oldOpen, onToggle: () => setOldOpen(!oldOpen) } } : {}),
+      ...(!stale && clear.length > 1 && (g === "stopped" || oldOpen) ? { action: <Button small={!touch} kind="plain" onClick={() => seen(clear.flatMap(seenIds))}>Mark all {clear.length} as seen</Button> } : {}),
     };
   }).filter((g) => g.count > 0 || g.rows.length > 0);
   groups.unshift(...heads);
-  const columns: Column<Need>[] = [
-    { key: "what", label: "What", cell: (n, ctx) => { const [i, t] = GROUP_MARK[groupOf(n)], row = <span className="lk-line">{ctx.slot(<Icon id={i} tone={t} />)}<a className="lk-name lk-cut lk-long" href={n.link}>{titleOf(n)}</a>{n.goal ? <Tag>Long goal</Tag> : null}{n.repeats && n.repeats > 1 ? <Tag>{n.repeats} times</Tag> : null}</span>; return n.by_itself ? <div>{row}<div className="lk-f3 lk-sm lk-long">{n.by_itself}</div></div> : row; } },
-    { key: "why", label: "Why", w: 264, from: 1280, cell: (n) => <Why n={n} /> },
-    { key: "repo", label: "Repository", w: 148, from: 1280, cell: (n) => <RepoName repo={n.repo} /> },
-    { key: "by", label: "Asked by", w: 112, from: 1400, cell: (n) => (n.asked_by ? <Person name={n.asked_by} /> : "") },
-    { key: "at", label: "Waiting", w: 80, num: true, cell: (n) => <Time at={n.at} ago={false} /> },
-    { key: "act", label: "", w: 204, num: true, cell: (n) => <Button small={!touch} onClick={() => look(n)}>{firstLabel(n)}</Button> },
-  ];
-  const repos = [...new Set(rows.map((n) => repoName(n.repo)).filter(Boolean))].sort();
-  const total = a?.count ?? a?.total ?? 0;
-  const here = (o: Record<string, string | null>): string => withQuery("#needs", { repo, ...o });
-  let body: ReactNode = null;
-  if (!a) body = error ? <ErrorNote what="What waits on you could not be read." who="Try again; if it keeps failing, the person who runs this Hub can read the details." details={error} action={<Button kind="quiet" onClick={onRetry}>Try again</Button>} /> : null;
-  else if (!a.can.answer) body = <Empty icon="lock" title="Nothing here waits on you" action={<Button href="#work">See the work</Button>}>{`${a.others} thing${s(a.others)} wait${a.others === 1 ? "s" : ""} on other people.`}</Empty>;
-  else if (rows.length === 0) body = told && told.state !== "waiting" ? <Empty title={told.say} action={<Button href="#work">See the work</Button>} /> : <Empty title="Nothing waits on you." action={<Button href="#work/running">See running work</Button>}>{a.can.start === false ? "Work that other people started shows on the Work page." : "Start something with the button above, or look at work that is running."}</Empty>;
-  const list = a?.can.answer && rows.length > 0;
+  const row = (n: Need) => {
+    const [icon] = GROUP_MARK[groupOf(n)];
+    const facts = [factsOf(n), n.goal ? "Long goal" : null, n.repeats && n.repeats > 1 ? `${n.repeats} times` : null].filter(Boolean).join(" \u00b7 ");
+    const right = <span className="lk-line">{proofMark(n)}<Time at={n.at} ago={false} />{stale ? null : <Button small={!touch} onClick={() => look(n)}>{firstLabel(n)}</Button>}</span>;
+    return <ListRow key={keyOf(n)} href={stale ? n.link : undefined} icon={icon} tone="f2" title={titleOf(n)} facts={facts} right={right} />;
+  };
+  const list = !!a && rows.length > 0, filtered = !!(person || repo || kind);
+  const elsewhere = a && !a.can.answer && a.others > 0 ? ` ${a.others} thing${s(a.others)} wait${a.others === 1 ? "s" : ""} on other people.` : "";
+  const gone = told && told.state !== "waiting" ? told.say : null;
   return (
     <>
-      {top}
-      <Tabs label="Whose" current={person ? "mine" : "all"} tabs={[{ id: "all", label: "Everyone", href: here({}), ...(!person && a?.can.answer ? { count: total } : {}) }, ...(me ? [{ id: "mine", label: "Mine", href: here({ person: me }), ...(person && a?.can.answer ? { count: total } : {}) }] : [])]} />
-      {a && error ? <Note tone="bad">Could not refresh: {error} <Button small kind="plain" onClick={onRetry}>Try again</Button></Note> : null}
-      {told && told.state !== "waiting" && list ? <Note icon="check">{told.say}</Note> : null}
-      {list && picked.size > 0 ? <BulkBar count={picked.size} onClear={() => setPicked(new Set())}><Button small onClick={() => seen([...picked].flatMap((k) => (byKey.get(k) ? seenIds(byKey.get(k)!) : [])))}>Mark as seen</Button></BulkBar> : null}
-      {list && picked.size === 0 ? <FilterBar compact={!!open}
-        filters={[
-          { key: "repo", label: "Repository", options: repos.map((r) => ({ value: r, label: r })), value: repo ? [repo] : [], onChange: (v) => setQuery({ repo: v[0] ?? null, open: null }) },
-          { key: "kind", label: "Kind", options: NEED_GROUPS.map((g) => ({ value: g, label: GROUP_WORDS[g] })), value: kind ? [kind] : [], onChange: (v) => setQuery({ kind: v[0] ?? null }) },
-        ]}
-        search={{ value: find, onChange: setFind }} right={<span className="lk-f3 lk-sm">{total} wait{total === 1 ? "s" : ""} on {person ? "you" : "people"}</span>} /> : null}
-      <div className="lk-scroll" tabIndex={0} aria-label="What waits">
-        <MergeGroup cards={mergeCards(shown)} onDone={onDone} />
-        {list || (!a && !error) ? (
-          <DataTable label="Needs you" columns={columns} rows={[]} rowId={keyOf} groups={groups} loading={!a && !error} loadingSay="Reading what waits on you" openId={openId} onPeek={look} onOpen={look}
-            select={{ ids: picked, onChange: setPicked, canSelect: canSee }}
-            empty={shown.length === 0 ? <Empty icon="filter" title="Nothing matches" action={<Button onClick={() => { setFind(""); setQuery({ kind: null, repo: null }); }}>Clear filters</Button>}>No row of what waits on you has these words.</Empty> : undefined}
-            summary={(n) => ({ icon: GROUP_MARK[groupOf(n)][0], tone: GROUP_MARK[groupOf(n)][1], title: titleOf(n), facts: `${factsOf(n)}${n.at ? ` \u00b7 ` : ""}`.replace(/ \u00b7 $/, "") }) } />
-        ) : body}
-        {list && a?.next_cursor && onMore ? <div className="lk-pad"><Button disabled={loading} busy={loading} onClick={onMore}>Show more</Button></div> : null}
-        <Proposals />
-      </div>
+      <section className="lk-list" aria-label="Needs you">
+        {!a || list || filtered ? (
+          <div className="lk-list-head">
+            <h2>Needs you{list ? <> <span className="lk-f3">{a.count ?? a.total}</span></> : null}</h2>
+            {top}
+            {me && !stale ? <Chip label="Mine" on={!!person} onClick={() => setQuery({ person: person ? null : me, open: null })} /> : null}
+            {(repo || kind) && !stale ? <Button small kind="plain" onClick={() => setQuery({ repo: null, kind: null, open: null })}>Clear filters</Button> : null}
+          </div>
+        ) : null}
+        {error ? <Quiet action={<Button small kind="plain" onClick={onRetry}>Try again</Button>}>Could not refresh: {error}</Quiet> : null}
+        {!a && !error ? <><Bar w="l" /><Bar w="l" /><Bar w="l" /><StillReading what="the work list" on /></> : null}
+        {gone ? <p className="lk-f2">{gone}</p> : null}
+        {a && shown.length === 0 ? <p className="lk-f2">Nothing needs you.{elsewhere}</p> : null}
+        {a && !stale ? <MergeGroup cards={mergeCards(shown)} onDone={onDone} /> : null}
+        {shown.length > 0 ? <ListRows label="Needs you">{groups.map((g) => <Fragment key={g.id}><ListGroup label={g.label} count={g.count} action={g.action} fold={g.fold} />{g.rows.map(row)}</Fragment>)}</ListRows> : null}
+        {list && !stale && a.next_cursor && onMore ? <div className="lk-pad"><Button disabled={loading} busy={loading} onClick={onMore}>Show more</Button></div> : null}
+      </section>
+      <Proposals />
       {open ? <Panel key={keyOf(open)} n={open} finish={() => { onDone(); }} again={onDone} onClose={shut} /> : null}
     </>
   );
-}
-
-/** Loads the queue, and again whenever a run changes or a button was pressed anywhere (tick). */
-export function NeedsYou({ tick, top = null }: { tick: string; top?: ReactNode }) {
-  const route = useRoute(), repo = route.query?.["repo"] ?? null, person = route.query?.["person"] ?? null;
-  const { a, error, loading, retry, more } = useNeeds(tick, { repo, person });
-  const q = questionOf(route), key = q ? `${q.source}/${q.run}` : "", [told, setTold] = useState<QuestionState | null>(null), [me, setMe] = useState<string | null>(null);
-  useEffect(() => { let live = true; getMe().then((v) => { if (live && v.kind !== "service") setMe(v.name); }, () => undefined); return () => { live = false; }; }, []);
-  useEffect(() => {
-    setTold(null);
-    if (!q) return;
-    let live = true;
-    getQuestionState(q.source, q.run).then((x) => { if (live) setTold(x); }).catch(() => undefined);
-    return () => { live = false; };
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
-  return <NeedsView a={a} error={error} loading={loading} onRetry={retry} onDone={retry} onMore={more} told={told} top={top} me={me} />;
 }
