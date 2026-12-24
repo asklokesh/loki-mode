@@ -14,3 +14,7 @@ export function LabelWord({ label, proven, total }: { label: string | null | und
     </span>
   );
 }
+
+/** The state of a thing that is no piece of work (a runner, a deploy, a source): only its word. look: a person should look at it. quiet: there is nothing to see. */
+export type Weight = "look" | "quiet" | undefined;
+export const StateWord = ({ word, weight, ...data }: { word: string; weight?: Weight; "data-testid"?: string }) => <span className={`lk-lw${weight ? ` is-${weight}` : ""}`} data-testid="state-word" data-state={word} {...data}><b>{word}</b></span>;

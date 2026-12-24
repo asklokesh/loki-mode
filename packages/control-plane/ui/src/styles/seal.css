@@ -22,4 +22,7 @@
 .lk-lw.is-open b{text-decoration:underline dashed 1px;text-underline-offset:4px}
 .lk-lw.is-failed b{background:var(--fg);color:var(--bg);padding:0 var(--s-1);font-weight:600}
 .lk-lw.is-none b{color:var(--fg-3);font-weight:var(--w-text)}
+/* a thing that is no piece of work: heavy when a person should look, grey when there is nothing to see */
+.lk-lw.is-look b{font-weight:700}
+.lk-lw.is-quiet b{color:var(--fg-3);font-weight:var(--w-text)}
 .lk-fig{font-family:var(--mono);font-size:var(--t-xs);font-variant-numeric:tabular-nums;color:var(--fg-3)}
