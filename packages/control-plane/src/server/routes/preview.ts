@@ -44,12 +44,19 @@ const alive = (pid: number): boolean => {
     return true;
   } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
 };
+/** The commands this process started and that still run. Each leads its own process group, and no other number is ever signalled. */
+const own = new Set<number>();
 /** The command of a preview gets what is passed here and no other name of the Hub's environment. */
 const startClean = (argv: string[], cwd: string, env: Record<string, string>): Promise<{ pid: number } | { error: string }> => new Promise((done) => {
   try {
     const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: "ignore", shell: false });
     child.once("error", (e) => done({ error: `could not start loki: ${e.message}` }));
-    child.once("spawn", () => { child.unref(); done({ pid: child.pid ?? 0 }); });
+    child.once("spawn", () => {
+      child.unref();
+      if (child.pid) own.add(child.pid);
+      done({ pid: child.pid ?? 0 });
+    });
+    child.once("exit", () => { if (child.pid) own.delete(child.pid); });
   } catch (e) { done({ error: `could not start loki: ${(e as Error).message}` }); }
 });
 
@@ -102,7 +109,10 @@ export function mount(ctx: RouteCtx): void {
     return (found?.data.head_sha as string | undefined) ?? null;
   };
   const end = (sqlite: Database, p: Preview, state: "down" | "failed", why: string | null): void => {
-    sqlite.query("update previews set state = ?, why = ?, ended_at = ? where id = ? and org_id = ?").run(state, why, new Date().toISOString(), p.id, p.org_id);
+    const ended = sqlite.query(`update previews set state = ?, why = ?, ended_at = ? where id = ? and org_id = ? and ${LIVE}`).run(state, why, new Date().toISOString(), p.id, p.org_id);
+    // An install or a start holds the command, so it cannot read "down" yet: its group is told once.
+    if (state !== "down" || ended.changes !== 1 || !p.pid || !own.delete(p.pid)) return;
+    try { process.kill(-p.pid, "SIGTERM"); } catch { /* it ended by itself */ }
   };
   /** A preview does not outlive a stop, its work or the command that the Hub started for it. The command reads "down" and takes the app away. */
   const settle = (sqlite: Database, org: string): void => {
@@ -195,15 +205,18 @@ export function mount(ctx: RouteCtx): void {
       if (stop) return bad(c, stop, "not_started", 409);
       const repo = normRepo(w.repo!), dir = checkoutOf(db, repo)!, commit = commitOf(w)!;
       const id = `prv-${randomBytes(8).toString("hex")}`, trace = traceOfAct(null, `preview.start:${id}`);
-      // The row is written before the start, so a second press meets it.
-      sqlite.query("insert into previews (id, org_id, work, repo, address, state, by, at, commit_sha) values (?, ?, ?, ?, '', 'starting', ?, ?, ?)").run(id, org, work, repo, actorLabel(), new Date().toISOString(), commit);
+      // The row is written before the start, so a second press meets it, also one on another Hub of this store. Until the command runs it holds this
+      // Hub's own process, so a Hub that stopped halfway leaves no preview that starts for ever.
+      const row = sqlite.query(`insert into previews (id, org_id, work, repo, address, state, by, at, commit_sha, pid) select ?, ?, ?, ?, '', 'starting', ?, ?, ?, ? where not exists (select 1 from previews where org_id = ? and work = ? and ${LIVE})`)
+        .run(id, org, work, repo, actorLabel(), new Date().toISOString(), commit, process.pid, org, work);
+      if (row.changes !== 1) return bad(c, "This change is already starting.", "starting", 409);
       note("preview.start", repo, org, work, trace, "intent");
       const argv = [ctx.startBin ?? "loki", "control", "preview", "up", "--work", work, "--commit", commit, "--id", id];
       const env = { ...hubEnv(c.req.url), PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "" };
       const res = ctx.spawnImpl ? await ctx.spawnImpl(argv, dir, () => {}, env) : await startClean(argv, dir, env);
       if ("error" in res) {
         const why = redactSecrets(res.error).slice(0, 300);
-        sqlite.query("update previews set state = 'failed', why = ?, ended_at = ? where id = ? and org_id = ?").run(why, new Date().toISOString(), id, org);
+        sqlite.query(`update previews set state = 'failed', why = ?, ended_at = ? where id = ? and org_id = ? and ${LIVE}`).run(why, new Date().toISOString(), id, org);
         note("preview.start", repo, org, work, trace, "failed");
         return bad(c, why, "not_started", 409);
       }
@@ -320,6 +333,7 @@ export function mount(ctx: RouteCtx): void {
       if (!covered) return bad(c, `Not started: GitHub could not be read, so Loki cannot tell what is open on pull request ${number}.`, "not_started", 409);
       // The rule of a start: only a draft that lists something open is gone on with.
       if (![...covered.values()].some((x) => x.url === on.pr && x.cover === "continue")) return bad(c, `Not started: Loki goes on with a pull request only for what is open on it. Write this on pull request ${number} and Loki goes on from there.`, "not_started", 409);
+      if (stoppedFor(sqlite, { org })) return bad(c, "Everything is stopped, so nothing starts.", "stopped", 409); // GitHub may have answered late
     }
     // Claimed before the start, so two yeses start it once.
     if (sqlite.query(`update preview_points set state = 'started' where id = ? and org_id = ? and ${WAITS}`).run(id, org).changes !== 1) return bad(c, "That change was already decided.", "decided", 409);

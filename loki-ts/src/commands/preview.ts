@@ -68,8 +68,8 @@ export async function previewCmd(rest: readonly string[], env: NodeJS.ProcessEnv
   // Ends on Ctrl-C, when the preview is taken down on the Hub, or when the app ends.
   const ended = new AbortController();
   const end = (): void => ended.abort();
-  process.once("SIGINT", end);
-  process.once("SIGTERM", end);
+  // Kept for the whole command: a second signal must not cut the clean-up short.
+  for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(s, end);
   let id = given ?? "", pid: number | null = null;
   const poll = setInterval(() => {
     if (pid) {
@@ -108,5 +108,6 @@ export async function previewCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     clearInterval(poll);
     await running?.stop();
     app.stop();
+    for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.off(s, end);
   }
 }

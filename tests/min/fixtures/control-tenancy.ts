@@ -20,7 +20,7 @@
 // Review 3 (lead decision): scoped ingest was removed, so P9, P19, P20 and the review-2 source-claim plants targeted code that no longer
 //   exists. Planted (run 2026-12-09, all red): P25 auth.ts: POST /v1/ingest back to runs:write; P26 db/tenancy.ts: ingest back in SCOPES;
 //   P27 app.ts: the answer guard without the local-repository check.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!;
@@ -579,6 +579,20 @@ await leg("what there is to see of a run: only a person who sees its repository,
   eq((await call(v, "GET", base, { tok: k.alice.token })).json.left, ["The picture of /pricing was changed after the run, so it is not shown."], "changed bytes are named");
   eq((await call(v, "GET", `${base}/${dir}/pricing.png`, { tok: k.alice.token })).status, 404, "and not served");
   eq(auth.requiredScope("GET", "/v1/runs/a/b/seen/x.png"), "runs:read", "a picture is read with runs:read");
+  // A source id is chosen by who sends events: a run that names acme's repository under the id of a folder of another repository reads nothing of that folder.
+  const folder = join(T, "seen-folder"), told = { schema: "loki.seen/1", run_id: "rf1", pictures: [], answers: [{ method: "GET", path: "/a", before: null, after: { status: 200, body: "private" } }], why: null };
+  mkdirSync(join(folder, ".loki/runs/rf1/before_after"), { recursive: true });
+  mkdirSync(join(folder, ".git"), { recursive: true });
+  writeFileSync(join(folder, ".loki/runs/rf1/before_after/seen.json"), JSON.stringify(told));
+  eq((await call(v, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcF", run_id: "rf1", events: [started("rf1", "acme/api")] } })).status, 200, "a run under a folder's id");
+  v.db.insert(schema.localRepos).values({ sourceId: "srcF", realpath: realpathSync(folder), name: "x", discoveredAt: "2026-12-01T00:00:00Z" }).run();
+  const reads = async (origin: string) => {
+    writeFileSync(join(folder, ".git/config"), `[remote "origin"]\n\turl = https://github.com/${origin}.git\n`);
+    return (await call(v, "GET", "/v1/runs/srcF/rf1/seen", { tok: k.alice.token })).json.answers.length;
+  };
+  eq([await reads("main/secret"), await reads("acme/api")], [0, 1], "only the folder of the run's own repository");
+  eq((await call(v, "DELETE", "/v1/runs/srcA/ra1", { tok: OWNER, body: {} })).status, 200, "the run is removed");
+  eq(existsSync(join(home, "seen", "srcA", "ra1")), false, "and its pictures with it");
   v.close();
 });
 await leg("org routes: whoami names the actor, org, role and scopes; members for any role; tokens only for admin, without hashes", async () => {

@@ -15,6 +15,7 @@ import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { currentActor, runInOrg } from "../auth.ts";
 import { strayRun } from "../ingest.ts";
 import type { RouteCtx } from "./index.ts";
+import { originSlug } from "./workspace.ts";
 
 export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024;
 export const EVENTS_DEFAULT = 500;
@@ -103,7 +104,8 @@ function readJson(path: string | null): Loose | null {
 }
 
 /** Where the Hub keeps what runners sent, beside the folder of the start requests. */
-const seenStore = (ctx: RouteCtx): string => (ctx.requestsDir ? join(dirname(ctx.requestsDir), "seen") : join(process.env.HOME || homedir(), ".loki", "control", "seen"));
+export const seenHome = (requestsDir: string | null | undefined): string => (requestsDir ? dirname(requestsDir) : join(process.env.HOME || homedir(), ".loki", "control"));
+const seenStore = (ctx: RouteCtx): string => join(seenHome(ctx.requestsDir), "seen");
 
 interface Shot { file: string; sha: string }
 interface Side { status: number | null; body: string }
@@ -120,7 +122,11 @@ export function seenOf(ctx: RouteCtx, source: string, run: string): { seen: Seen
   const shots = new Map<string, Shot>();
   const left: string[] = [];
   const repo = ctx.db.select({ p: localRepos.realpath }).from(localRepos).where(eq(localRepos.sourceId, source)).get();
-  const runDir = repo ? runFolderIn(repo.p, run) : null;
+  // A source id is chosen by whoever sends events, so for everyone but the owner the run must name the repository of the folder.
+  const a = currentActor();
+  const named = ctx.db.select({ r: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.r?.toLowerCase() ?? null;
+  const ours = !!repo && (!a || a.kind === "owner" || (originSlug(repo.p)?.toLowerCase() ?? null) === named);
+  const runDir = repo && ours ? runFolderIn(repo.p, run) : null;
   const sentDir = join(seenStore(ctx), source, run);
   let record = runDir ? readJson(inFolder(runDir, RECORD)) : null;
   let from: Seen["from"] = record ? "here" : null;

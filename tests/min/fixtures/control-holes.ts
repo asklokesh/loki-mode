@@ -5,6 +5,7 @@
 // Plants (each alone, its leg red, then restored): holes.ts listing without the view (the other organisation's rows appear); the scan route without orgFor (a token sends a scan
 // for another organisation's repository); the decide route without mayAct (a service token decides); startFixes without the go check (a breaking group starts); the report
 // cell without the formula guard; queue.ts without the scan ref check; queue.ts DEFAULT_LEASE_KINDS gaining scan (an older worker takes a scan item).
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -546,6 +547,15 @@ await leg("one press opens a change once: not with the switch off, for a token o
     eq([(await wanted(OWNER)).json.id, rows().length], ["prv-s", 1], "a second press meets the row");
     await api(h, "PUT", "/v1/preview", OWNER, { state: "up", id: "prv-s", repo: "main/site", address: "http://127.0.0.1:4100" });
     eq(rows().map((r) => r.state), ["up"], "one row");
+    // Plants: the insert without its pid; the condition LIVE dropped from the end of a preview.
+    const gone = spawnSync("true").pid;
+    sql.query("insert into previews (id, org_id, work, repo, address, state, by, at, pid) values ('prv-half', ?, 'w-half', 'main/site', '', 'starting', 'owner', ?, ?)").run(org, new Date().toISOString(), gone);
+    await api(h, "GET", "/v1/preview", OWNER);
+    const half = () => sql.query("select state, why from previews where id = 'prv-half'").get();
+    eq(half(), { state: "down", why: "The preview ended by itself." }, "a Hub that stopped before the command ran leaves no start for ever");
+    await api(h, "PUT", "/v1/preview", OWNER, { state: "down", id: "prv-half" });
+    eq(half(), { state: "down", why: "The preview ended by itself." }, "a second end keeps the first reason");
+    sql.query("delete from previews where id = 'prv-half'").run();
     const kept = await api(h, "PUT", "/v1/preview/points", OWNER, { work: "w-open", route: "/", text: "make it shorter" });
     const point = (await api(h, "GET", "/v1/preview?work=w-open", OWNER)).json.points[0];
     const yes = await api(h, "POST", `/v1/preview/points/${kept.json.id}/decide`, OWNER, { yes: true, shown: point.seen });
@@ -562,7 +572,7 @@ await leg("one press opens a change once: not with the switch off, for a token o
 await leg("a preview is the commit itself: no secret, a loopback address, no database on another host, and nothing left after its stop", async () => {
   const { conformance, localHost } = await import(join(ROOT, "loki-ts/src/ship/preview_host.ts"));
   const rows = (await conformance(localHost(async () => ({ ok: true, say: "" })))) as { id: number; name: string; result: string; why: string }[];
-  eq([rows.map((r) => r.id).sort(), rows.filter((r) => r.result !== "pass").map((r) => `${r.name}: ${r.why}`)], [[1, 2, 3, 4, 5, 6], []], "every check");
+  eq([rows.map((r) => r.id).sort(), rows.filter((r) => r.result !== "pass").map((r) => `${r.name}: ${r.why}`)], [[1, 2, 3, 4, 5, 6, 7], []], "every check");
 });
 q.stop();
 console.log(out.join("\n"));

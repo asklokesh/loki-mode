@@ -123,12 +123,13 @@ const OWN_PG = ["DATABASE_URL", "POSTGRES_URL", "POSTGRES_PRISMA_URL", "DB_URL"]
 const COMPOSE = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"];
 const read = (p: string): string => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
 
-/** Why this checkout gets no preview: a tracked environment file points it at a database that is not on this computer and not one Loki replaces. */
-function elsewhere(dir: string, ownPg: boolean): string | null {
+/** Why this checkout gets no preview: a tracked environment file points it at a database Loki does not replace, on another host or a person's own on this one. */
+function elsewhere(dir: string, ownPg: boolean, contained: boolean): string | null {
   const compose = COMPOSE.map((f) => read(join(dir, f))).join("\n");
   for (const { file, host } of databaseHostsOf(dir)) {
     const name = host.replace(/:\d+$/, "");
-    if (/^(127\.0\.0\.1|localhost|\[::1\])$/.test(name)) continue;
+    // Inside a container of this start, this computer is the container.
+    if (contained && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(name)) continue;
     // A service of the repository's own compose file is a container of this start.
     if (compose.split("\n").some((l) => l.trimEnd() === `  ${name}:`)) continue;
     const names = read(join(dir, file)).split("\n").filter((l) => l.toLowerCase().includes(host)).map((l) => /^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=/.exec(l)?.[1]).filter((n): n is string => !!n);
@@ -172,7 +173,9 @@ export async function cleanStart(repo: string, commit: string, signal?: AbortSig
   };
   const no = (why: string): CleanStart => { stop(); return { why }; };
   const names = (pattern: string): boolean => spawnSync("git", ["-C", repo, "grep", "-q", "-E", pattern, commit, "--", ".", ":(exclude)*.md", ":(exclude)*lock*"], { stdio: "ignore" }).status === 0;
-  const composed = spawnSync("git", ["-C", repo, "ls-tree", "--name-only", commit, "--", ...COMPOSE, "Dockerfile"], { encoding: "utf8" }).stdout?.trim() !== "";
+  const boxFiles = spawnSync("git", ["-C", repo, "ls-tree", "--name-only", commit, "--", ...COMPOSE, "Dockerfile"], { encoding: "utf8" }).stdout?.trim() !== "";
+  // With Docker not running the app is started on this computer itself, so it needs services of its own like any other.
+  const composed = boxFiles && spawnSync("docker", ["info"], { env: plainTestEnv(), stdio: "ignore" }).status === 0;
   const hasCompose = composed && COMPOSE.some((f) => spawnSync("git", ["-C", repo, "cat-file", "-e", `${commit}:./${f}`], { stdio: "ignore" }).status === 0);
   const wantsPg = names("DATABASE_URL|POSTGRES|(^|[^A-Z0-9_])PG(HOST|PORT|USER|DATABASE|PASSWORD)");
   const given: Record<string, string> = {};
@@ -198,8 +201,9 @@ export async function cleanStart(repo: string, commit: string, signal?: AbortSig
       Object.assign(given, mine);
     }
     if (!composed) given["LOKI_APP_PORT"] = String(await freePort()); // never another app that already holds the usual port
+    if (signal?.aborted) return no("the preview was stopped before the app started");
     let refused: string | null = null;
-    app = await startFresh(repo, commit, folder, join(folder, ".loki"), given, { limitMs: null, signal, refuse: (dir) => (refused = elsewhere(dir, ownPg)) });
+    app = await startFresh(repo, commit, folder, join(folder, ".loki"), given, { limitMs: null, signal, refuse: (dir) => (refused = elsewhere(dir, ownPg, composed)) });
     if (refused) return no(refused);
     if (!app.url) return no(`Loki found no documented way to start this app: ${app.result}`);
     const data = ownPg ? seeded(app.dir, given) : wantsPg && hasCompose ? "Its database is new and empty." : wantsPg ? "Loki made no database for it: it runs in its own container." : started["LOKI_REDIS_PID"] ? "Its database is new and empty." : "This app asked for no database.";
@@ -249,6 +253,11 @@ export async function conformance(h: PreviewHost): Promise<CheckResult[]> {
     const away = await cleanStart(dir, "HEAD");
     if (!("why" in away)) away.stop();
     check(5, "a database on another host starts nothing", "why" in away && away.why.includes("Loki starts no preview that could reach it."), "why" in away ? away.why : "the app started");
+    writeFileSync(join(dir, ".env"), "SUPABASE_URL=http://localhost:54321\n");
+    git("commit", "-q", "-a", "-m", "points at this computer");
+    const near = await cleanStart(dir, "HEAD");
+    if (!("why" in near)) near.stop();
+    check(7, "a person's own database on this computer starts nothing", "why" in near && near.why.includes("Loki starts no preview that could reach it."), "why" in near ? near.why : "the app started");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

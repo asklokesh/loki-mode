@@ -8,6 +8,7 @@ export interface PreviewRow { id: string; address: string; state: string; by: st
 export interface PointRow { id: string; route: string; element: string; text: string; by: string; state: string; work: string | null; /** where a yes starts the work */ repo?: string; shown: string; /** the mark of the text shown, sent back with the yes */ seen?: string; expected: Expected | null; at: string }
 export interface Running { id: string; address: string; by: string; at: string; data?: string | null; commit?: string | null }
 export interface PreviewAnswer {
+  previews?: PreviewRow[];
   points: PointRow[];
   say: string;
   can: { decide: boolean; open?: boolean; stop?: boolean; remark?: boolean };
@@ -25,8 +26,8 @@ export interface Seen { say?: string; pictures?: SeenPicture[]; answers?: SeenAn
 export const PICTURE_SAY = "A picture shows what a page looked like. It is not what the label was given for.";
 
 /** What the part says and which presses it offers. Pure, so it can be checked from fixed answers. */
-export function seeWords(a: PreviewAnswer, seen: Seen | null): { only: string | null; lines: string[]; open: boolean; stop: boolean; note: string | null } {
-  if (a.of === null) return { only: "Nothing to see yet: the work has no finished run.", lines: [], open: false, stop: false, note: null };
+export function seeWords(a: PreviewAnswer, seen: Seen | null): { only: string | null; lines: string[]; open: boolean; stop: boolean; note: string | null; starting: string | null } {
+  if (a.of === null) return { only: "Nothing to see yet: the work has no finished run.", lines: [], open: false, stop: false, note: null, starting: null };
   const running = a.running ?? null, starting = !running && !!a.starting;
   const open = !running && !starting && !!a.can.open;
   const lines: string[] = [];
@@ -34,7 +35,7 @@ export function seeWords(a: PreviewAnswer, seen: Seen | null): { only: string | 
   if (!running && !starting && a.failed) lines.push(a.failed.why);
   if (!running && !starting && !open && a.open_say) lines.push(a.open_say);
   const shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) > 0;
-  return { only: null, lines, open, stop: !!running && !!a.can.stop, note: shown ? PICTURE_SAY : null };
+  return { only: null, lines, open, stop: !!running && !!a.can.stop, note: shown ? PICTURE_SAY : null, starting: starting && a.can.stop ? a.previews?.find((p) => p.state === "starting")?.id ?? null : null };
 }
 
 const at = (id: string): string => `/v1/preview/points/${encodeURIComponent(id)}/decide`;

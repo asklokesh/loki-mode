@@ -159,11 +159,12 @@ export function PreviewPoint({ workId }: { workId: string }) {
           <p className="lk-long">{/^https?:\/\//i.test(running.address) ? <a href={running.address} target="_blank" rel="noreferrer">{running.address}</a> : running.address}, started by {byName(running.by)}, <Time at={running.at} /></p>
           <CopyButton text={running.address} label="Copy the address" small />
           <p>It runs on the Hub's computer. Open the address on that computer.</p>
-          <p className="lk-long">It has its own new database and no key of yours. Loki does not cut its network.{running.data ? ` ${running.data}` : ""}</p>
+          <p className="lk-long">It has no key of yours. Loki does not cut its network.{running.data ? ` ${running.data}` : ""}</p>
           {words.stop ? <Button small busy={busy} onClick={() => act(stopRunning(running.id))}>Stop it</Button> : null}
         </div>
       ) : null}
       {words.lines.map((line) => <p key={line} className="lk-long">{line}</p>)}
+      {words.starting ? <Button small busy={busy} onClick={() => act(stopRunning(words.starting!))}>Stop it</Button> : null}
       {words.open ? <div className="lk-block"><Button small kind="main" busy={busy} onClick={() => act(openRunning(workId))}>Open it running</Button></div> : null}
       {data.points.map((p) => (
         <div key={p.id} className="lk-block">

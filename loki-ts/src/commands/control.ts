@@ -1868,7 +1868,7 @@ function prune(args: string[], env: NodeJS.ProcessEnv): number {
   try {
     // a dry run is strictly read-only: no migrations, no WAL change, no audit row
     sqlite = dry ? openReadOnly(db) : openDb(db).sqlite;
-    const c = pruneRuns(sqlite, f, { dryRun: dry, actor: `cli:${hubOwner(env)}` });
+    const c = pruneRuns(sqlite, f, { dryRun: dry, actor: `cli:${hubOwner(env)}`, home: isPgUrl(db) ? join(env.HOME || homedir(), ".loki", "control") : dirname(resolve(db)) });
     process.stdout.write(`loki control: ${dry ? "would remove" : "removed"} ${c.runs} runs, ${c.events} events, ${c.sources} orphaned sources${dry ? " (dry run, nothing changed)" : ""}\n`);
     return 0;
   } catch (e) {
