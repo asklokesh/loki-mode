@@ -1,13 +1,56 @@
-// The preview calls and their shape. New file: the calls of routes/preview.ts have no other owner.
-import { sendJson } from "../api";
+// The preview calls, what there is to see of a run, and their shapes. New file: the calls of routes/preview.ts have no other owner.
+// Every field a newer Hub adds is optional: an answer without it draws the sentence and the remarks.
+import { authToken, failIfNotOk, sendJson } from "../api";
 import type { Expected } from "./expected";
 import { hubGet } from "./pages";
 
 export interface PreviewRow { id: string; address: string; state: string; by: string; at: string }
 export interface PointRow { id: string; route: string; element: string; text: string; by: string; state: string; work: string | null; /** where a yes starts the work */ repo?: string; shown: string; /** the mark of the text shown, sent back with the yes */ seen?: string; expected: Expected | null; at: string }
-export interface PreviewAnswer { previews: PreviewRow[]; points: PointRow[]; say: string; can: { decide: boolean } }
+export interface Running { id: string; address: string; by: string; at: string; data?: string | null; commit?: string | null }
+export interface PreviewAnswer {
+  points: PointRow[];
+  say: string;
+  can: { decide: boolean; open?: boolean; stop?: boolean; remark?: boolean };
+  of?: { source: string; run: string; pr?: string | null } | null;
+  running?: Running | null;
+  starting?: boolean;
+  failed?: { why: string } | null;
+  open_say?: string | null;
+}
+export interface SeenPicture { route: string; before?: string | null; after?: string | null }
+export interface Reply { status?: number | null; body?: unknown }
+export interface SeenAnswer { request: string; before?: Reply | null; after?: Reply | null; changed?: boolean }
+export interface Seen { say?: string; pictures?: SeenPicture[]; answers?: SeenAnswer[]; left?: string[] }
+
+export const PICTURE_SAY = "A picture shows what a page looked like. It is not what the label was given for.";
+
+/** What the part says and which presses it offers. Pure, so it can be checked from fixed answers. */
+export function seeWords(a: PreviewAnswer, seen: Seen | null): { only: string | null; lines: string[]; open: boolean; stop: boolean; note: string | null } {
+  if (a.of === null) return { only: "Nothing to see yet: the work has no finished run.", lines: [], open: false, stop: false, note: null };
+  const running = a.running ?? null, starting = !running && !!a.starting;
+  const open = !running && !starting && !!a.can.open;
+  const lines: string[] = [];
+  if (starting) lines.push("Starting the change on the Hub's computer.");
+  if (!running && !starting && a.failed) lines.push(a.failed.why);
+  if (!running && !starting && !open && a.open_say) lines.push(a.open_say);
+  const shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) > 0;
+  return { only: null, lines, open, stop: !!running && !!a.can.stop, note: shown ? PICTURE_SAY : null };
+}
 
 const at = (id: string): string => `/v1/preview/points/${encodeURIComponent(id)}/decide`;
+const seenPath = (source: string, run: string): string => `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/seen`;
 export const getPreview = (work: string): Promise<PreviewAnswer> => hubGet<PreviewAnswer>(`/v1/preview?work=${encodeURIComponent(work)}`);
+export const getSeen = (source: string, run: string): Promise<Seen> => hubGet<Seen>(seenPath(source, run));
+/** A picture's bytes, fetched with the sign-in, as an object address. The caller gives it back with URL.revokeObjectURL. */
+export async function pictureOf(source: string, run: string, name: string): Promise<string> {
+  const t = authToken();
+  const base = (globalThis as { LOKI_CONTROL_BASE?: string }).LOKI_CONTROL_BASE ?? "";
+  const res = await fetch(`${base}${seenPath(source, run)}/${name.split("/").map(encodeURIComponent).join("/")}`, { headers: t ? { authorization: `Bearer ${t}` } : {} });
+  await failIfNotOk(res);
+  return URL.createObjectURL(await res.blob());
+}
+export const openRunning = (work: string): Promise<{ say?: string }> => sendJson("PUT", "/v1/preview", { state: "wanted", work });
+export const stopRunning = (id: string): Promise<{ say?: string }> => sendJson("PUT", "/v1/preview", { state: "down", id });
+export const remark = (work: string, route: string, text: string): Promise<{ say?: string }> => sendJson("PUT", "/v1/preview/points", { work, route, text });
 export const makeChange = (id: string, seen: string | undefined): Promise<{ say: string }> => sendJson("POST", at(id), { yes: true, shown: seen });
 export const dropChange = (id: string): Promise<{ say: string }> => sendJson("POST", at(id), { drop: true });
