@@ -82,6 +82,17 @@ export function splitNoteData(runDir: string | undefined): { split_note?: string
   if (!runDir) return {};
   try { const n = (JSON.parse(readFileSync(join(runDir, SPLIT_NOTE_FILE), "utf8")) as { note?: unknown }).note; return typeof n === "string" && n.trim() ? { split_note: n.slice(0, 300) } : {}; } catch { return {}; }
 }
+/** The parts a split run built, kept in the run directory so the pull request groups its read order by them. */
+export const CONCERNS_FILE = "concerns.json";
+export type Concern = { name: string; files: string[] };
+export const concernsData = (list: readonly Concern[]): { concerns: Concern[] } => ({ concerns: list.map((c) => ({ name: c.name, files: [...c.files] })) });
+export function readConcerns(runDir: string | undefined): Concern[] {
+  if (!runDir) return [];
+  try {
+    const list = (JSON.parse(readFileSync(join(runDir, CONCERNS_FILE), "utf8")) as { concerns?: unknown }).concerns;
+    return Array.isArray(list) ? (list as Concern[]).filter((c) => typeof c?.name === "string" && Array.isArray(c.files)) : [];
+  } catch { return []; }
+}
 /** The size a run uses: the model's, read from the request and the code; the rule's when there is none. Pure. */
 export const effectiveSize = (rule: { size: TaskSize; reasons: string[] }, judged: JudgedSize | null): { size: TaskSize; reasons: string[] } => (judged ? { size: judged.size, reasons: [judged.reason] } : rule);
 export function readJudgedSize(runDir: string | undefined): JudgedSize | null {

@@ -61,7 +61,8 @@
 #  26. self_review.ts precommitFlags: `continue;` in place of the fail-hook push (RC); rc_hooks reads 0.
 #  27. self_review.ts banFlags: drop the base-usage exemption (RC); rc_bans flags DataKey<any>.
 #  28. self_review.ts banFlags: drop the exceptions loop (RC); rc_bans flags `as const`.
-#  29. self_review.ts selfReviewChecks: `if (false && repoConventionsOn(env)` (RC); rc_item reads no conventions item.
+#  29. self_review.ts selfReviewChecks: gate (i) again on an env switch (RC); rc_item reads no item.
+#  30. conventions.ts learnProfile: use history under PROFILE_MIN (RP); rp_form reads history for 5.
 #  LARGE-REPO plants (#842): safe_git.ts safeGit: `maxBuffer` without the `?? SAFE_GIT_MAX_BUFFER` default (lg_default and lg_overflow fail); the same in safeGitSpawn (lg_overflow fails);
 #      noteOverflow's write removed (lg_overflow fails); repomap.ts listRepoFiles: `ls-files` without `-z` (lg_default fails on the newline and quote names); buildRepoMap: the `if (failed) throw` line
 #      removed (lg_broken fails: an empty map is built and cached); insideWorkTree always true (lg_outside fails: a quiet non-repository becomes a failure).
@@ -450,12 +451,29 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
     const base = (f: string) => (f === "src/B.tsx" ? "type K = DataKey<any>;\n" : "");
     const flag = (lines: string[]) => sr.banFlags(bans, added({ "src/B.tsx": lines }), base).map((x: string) => x.split(":")[0]!.slice(19, 24)).join(",") || "-";
     out.rc_bans = [bans.map((b: { token: string }) => b.token).join(","), flag(["const v = get(item as any, k);"]), flag(["const c = [1, 2] as const;"]), flag(["import * as path from \"node:path\";"]), flag(["dataKey: DataKey<any> | undefined,"]), flag(["// we never cast as anything here", "const s = \"as any\";"]), flag(["let v: any = 1;"])].join(" | ");
-    out.rc_knob = [sr.repoConventionsOn({}), sr.repoConventionsOn({ LOKI_E10_REPO_CONVENTIONS: "1" })].join(",");
+    out.rc_always = String(typeof sr.repoConventionsOn);
     const rc = repo("rc-item", { "CONTRIBUTING.md": "- Do not use `as` type assertions, ever.\n", "src/B.ts": "export const b = 1;\n" });
     writeFileSync(join(rc.d, "src/B.ts"), "const b = (1 as number);\nexport { b };\n");
-    const rcOn = sr.selfReviewChecks(rc.d, rc.base, sr.treeStaged(rc.d, rc.base), "Fix b", plan, { LOKI_E10_REPO_CONVENTIONS: "1" }), rcOff = sr.selfReviewChecks(rc.d, rc.base, sr.treeStaged(rc.d, rc.base), "Fix b", plan, {});
+    const rcOn = sr.selfReviewChecks(rc.d, rc.base, sr.treeStaged(rc.d, rc.base), "Fix b", plan, {});
     const rcBrief = sr.selfReviewBrief(rc.d, rcOn);
-    out.rc_item = [rcOn.find((i: { item: string }) => i.item === "conventions")?.status, rcOff.some((i: { item: string }) => i.item === "conventions"), rcBrief.includes("(i) repo conventions:"), rcBrief.includes("|i>"), JSON.stringify([...sr.parseReviewLines("REVIEW i: fixed: renamed").entries()])].join(" | "); }
+    writeFileSync(join(rc.d, "src/B.ts"), "export const b = 2;\n");
+    const rcClean = sr.selfReviewChecks(rc.d, rc.base, sr.treeStaged(rc.d, rc.base), "Fix b", plan, {}), rcCleanBrief = sr.selfReviewBrief(rc.d, rcClean);
+    out.rc_item = [rcOn.find((i: { item: string }) => i.item === "conventions")?.status, rcBrief.includes("(i) repo conventions:"), rcClean.some((i: { item: string }) => i.item === "conventions"), rcCleanBrief.includes("(i)") || rcCleanBrief.includes("|i"), JSON.stringify([...sr.parseReviewLines("REVIEW i: fixed: renamed").entries()])].join(" | "); }
+  // RP review profile: the form a repository accepts, one line per broken rule, the read order by part
+  { const cv = await import(join(SRC, "project_model/conventions.ts")), pb = await import(join(SRC, "engine10/pr_body.ts"));
+    const row = { title: "area: what", merged: true, reviewed: true, signed: false, merge_commits: true };
+    const none = { guide: "", release_note: false, test_helpers: [] as string[] }, guide = { ...none, guide: "Please update the docs." }, now = new Date();
+    const hist = cv.learnProfile(Array(40).fill(row), none, now), thin = cv.learnProfile(Array(5).fill(row), guide, now), gen = cv.learnProfile(Array(5).fill(row), none, now);
+    out.rp_form = [hist.from, hist.title_form, thin.from, thin.title_form, gen.from, gen.title_form].join(",");
+    const broken = cv.profileProblems(thin, { title: "", commits: [], files: ["src/a.ts"] }), kept = cv.profileProblems(thin, { title: "", commits: [], files: ["src/a.ts", "docs/a.md"] });
+    const rules = ["a title like type(scope): what", "a sign-off line on every commit", "a release note", "a docs entry", "a rebased branch", "its own test helpers"];
+    out.rp_line = [broken.length, broken[0]?.say === cv.PROFILE_LINE("a docs entry"), rules.every((r) => cv.PROFILE_LINE(r).split(/\s+/).length <= 25), kept.length].join(",");
+    const rp = repo("rp-names", { "CONTRIBUTING.md": "Please update the docs.\n" });
+    out.rp_names = Object.keys(cv.reviewProfile(rp.d, {})).sort().join(",");
+    const files = ["a/1.ts", "a/2.ts", "b/1.ts", "b/2.ts"].map((path) => ({ path, added: 1, deleted: 0 })), facts = { not_proven: [], protected: [], tests: [], generated: [] };
+    const two = [{ name: "first", files: ["a/1.ts", "a/2.ts"] }, { name: "second", files: ["b/1.ts", "b/2.ts"] }];
+    const today = pb.readingOrder(files, facts)!.text;
+    out.rp_order = [pb.readingOrder(files, facts, two)!.text.startsWith("This change has 2 parts."), pb.readingOrder(files, facts, [two[0]!])!.text === today, pb.readingOrder(files, facts, [two[0]!, { name: "x", files: ["a/1.ts", "b/1.ts", "b/2.ts"] }])!.text === today].join(",");
   // TG LOKI_E10_REVIEW_TURN_GUARD: the turn's edits are taken back only when a test that passes without them fails with them; the implement diff stays.
   { const ts = await import(join(SRC, "e10ext/treeswap.ts")), rd = (d: string, f: string) => { try { return rf(join(d, f), "utf8"); } catch { return "<gone>"; } };
     const runT = (d: string) => (t: { path: string }) => (rd(d, t.path).includes("bad") ? "fail" : "pass") as "pass" | "fail";
@@ -840,8 +858,12 @@ eqv sr_mode "on,off,always,0,4,0" "SR knob: on by default, =0 off, always; no re
 eqv sr_receipt '[{"self_review":{"mode":"on","turn":null,"items":[]}},{},{}]' "SR the receipt carries self_review only when the stage recorded it"
 eqv rc_hooks '[1,1,true]' "RC pre-commit: a local fail hook rejects a changelog file its verbose exclude does not allow (a numbered one passes), a pygrep hook finds its regex in an added Python line, a hook that needs an environment is skipped"
 eqv rc_bans 'any,as | Never,Do no | - | - | - | - | Never' "RC guide bans: never/do not use \`X\` become bans; \`item as any\` is flagged; \`as const\` (the stated exception), an import alias, the repo's own DataKey<any>, comments and strings are not; \`let v: any\` is"
-eqv rc_knob "false,true" "RC knob: off by default until measured, LOKI_E10_REPO_CONVENTIONS=1 on"
-eqv rc_item 'flagged | false | true | true | [["conventions",{"verdict":"fixed","reason":"renamed"}]]' "RC item (i): with the knob on a guide ban the change breaks flags the conventions item, the review brief names it and its REVIEW i line parses; off adds no item"
+eqv rc_always "undefined" "RC the repository's own checks have no switch"
+eqv rc_item 'flagged | true | false | false | [["conventions",{"verdict":"fixed","reason":"renamed"}]]' "RC item (i): with no switch a guide ban the change breaks flags the conventions item and the brief names it; a clean change has no item and no (i) line or reply letter"
+eqv rp_form "history,area: what,rules,,general," "RP 40 reviewed merges titled area: what give that form; 5 give the written rules, or the general rules without a guide, and no form"
+eqv rp_line "1,true,true,0" "RP a broken rule gives one line of at most 25 words, an unbroken one none"
+eqv rp_names "branch,docs,from,read_at,release_note,reviewed_merges,sign_off,test_helpers,title_form,v" "RP the profile holds only the contract's keys, no title or name"
+eqv rp_order "true,true,true" "RP two parts group the read order; one part, or a code file in two, gives the order by file"
 eqv tg_revert "true|tests/t_a.txt|other.txt,tests/t_a.txt,tests/t_new.txt|2|ok|<gone>|o" "TG a review turn that breaks a test passing without it is taken back on its own paths only (edit restored, added file removed, deleted file back); the implement edit stays"
 eqv tg_both "false|bad after" "TG a test that also fails without the turn keeps the turn"
 eqv tg_none null "TG a turn that changed nothing runs no test"
