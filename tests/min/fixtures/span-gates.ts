@@ -14,7 +14,7 @@ const RUNNER = "createSessionRunner";
 const NO_RUN_LOG: Record<string, string> = {
   "loki-ts/src/commands/issues_run.ts makeSessionTriage": "issues triage: it runs before any run exists, so there is no events file to hand",
   "loki-ts/src/commands/issues_combine.ts defaultCombineIo": "combine: its emit counts the cost only, no run exists",
-  "loki-ts/src/commands/issues_epic.ts planSession": "the epic planner: it runs before any run, so there is no events file",
+  "loki-ts/src/plan/planner.ts planSession": "the epic planner: it runs before any run, so there is no events file",
   "loki-ts/src/contrib/plan_cmd.ts main": "the plan command: a planning call outside a run, its emit is a meter",
   "loki-ts/src/engine10/label_v2.ts labelV2Cmd": "label measurement: reported after the run ended and its log was sealed",
   "loki-ts/src/transform/propose.ts sessionPropose": "the proposal call of loki transform: no run log",
