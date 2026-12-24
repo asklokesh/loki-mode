@@ -5,6 +5,36 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.52.0 - You see the change work before you merge it
+
+### New
+- **See it:** a finished piece of work has a part "See it" on its first tab, on a computer and on a phone. It shows each page the change touched, before and after, as pictures. For a change with no page it shows each web answer that changed, before and after, as the request with its answer.
+- **Open it running:** one press starts the change itself on the Hub's computer, from a clean copy of its commit. "Stop it" takes it away again. It also ends when the work is merged or closed, and when everything is stopped.
+- **Its own data:** the running change gets a new, empty database of its own and no key of yours. When the repository has its own command that fills a database, Loki runs it and says that the data is made up and which command made it.
+- **Say what should change:** under each picture and each answer you can write what should change. After a yes from a person who may start work, Loki goes on with the same pull request. It does not open a second one.
+- **Work built on a runner:** the runner sends the pictures and answers to its Hub with the run.
+
+### Changed: please read
+- `loki control preview up` now starts the commit, not the folder as it lies there. Edits that are not committed are not in the preview, and files that are not tracked are not read. It can be called with `--work` and no folder.
+- A yes on a remark about work that has an open draft pull request with something left to do goes on with that pull request. Before, it started new work. When Loki cannot go on with it, the page says so and the remark keeps waiting.
+- When there is nothing to see, the page says why in one sentence, and what to do. The pull request says it for a change that touched a page. The line "before/after: NOT CAPTURED" is gone.
+- A picture shows what a page looked like. It is never what a label is given for. Labels are given by the same rules as before, and nothing in this version merges or deploys more by itself.
+- In a repository that describes its web answers in an OpenAPI file, a run whose change has no page starts the app twice and sends read requests to it. No model is called for this.
+- A preview does not start when a tracked environment file names a database that Loki does not replace, on another host or on this computer, or when the app needs PostgreSQL or Redis and it is not installed. The page says which.
+- The pictures and answers a runner sent go away with their run.
+- Preview stays off until you turn on the switch "Preview pointing", in the group "How Loki builds".
+
+### Removed or replaced
+- The flag `--cmd` of `loki control preview up`. Loki starts the app the way the repository documents it.
+- A preview that started a working folder with that folder's own environment files and data.
+- The advice on the work page to run a command in a terminal.
+
+### Not in this version
+- A running preview opens on the computer that runs it. From a phone or another computer you see the pictures and the answers, start and stop the preview, and write what should change.
+- A preview does not start on a runner. When the Hub's computer has no copy of the repository, the page says so and names the command to run on a computer that has one.
+- Loki gives the running change no key, and does not cut its network.
+- Recordings stay on the Record tab.
+
 ## v13.51.1 - Every run's receipt can be downloaded and checked from the Hub
 
 ### Fixed
