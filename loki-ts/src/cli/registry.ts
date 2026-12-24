@@ -891,6 +891,11 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Before a person is asked about a test that needs a database or a cache, the base commit's copy is run with the same services", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
   feat("The judges of a run read the results of Loki's own checks on the code as it is now, above what a session wrote", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
   feat("The same question asked once with its files, and a limit of Loki's own said as a note", "the result block of a run and its pull request; Work in the Hub", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("A lost connection to the model provider that comes with no code is waited out like the others", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("A part of a goal is handed back to the queue when its runner cannot reach the model provider", "loki queue work", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("A runner that lost its sign-in to the model provider takes no work until it is signed in again, and says so", "loki queue work; Runners in the Hub", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("A run that stopped while the Hub was off is asked about once, not started again as cut by the restart", "Go on after a restart in Settings; Needs you in the Hub", codeOnly("guard rows only, not run yet; no computer was restarted")),
+  feat("The Hub comes back after a restart where the login helper is installed, unless a person stopped it", "loki control unattended install; Settings says what starts the Hub", codeOnly("stub legs only, not run yet; no computer was restarted")),
 ];
 
 /** The settings a person is supported in setting. Every other LOKI_ name in the code is internal and may change without notice. The page

@@ -198,7 +198,7 @@ export const getHealth = (): Promise<Health> => get<Health>("/health");
 
 /** #743: the service itself, for Settings. restarts are the wrapper's recent restarts (requested ones flagged), newest last. */
 export interface ServiceRestart { at: string; exit: number | null; signal: string | null; requested?: boolean }
-export interface ServiceInfo { pid: number; keeper_pid: number | null; supervised: boolean; version: string; installed_version: string; latest_version?: string | null; started_at: string | null; restarts: ServiceRestart[]; stopped: null; failed: { at: string; reason: string } | null }
+export interface ServiceInfo { pid: number; keeper_pid: number | null; supervised: boolean; version: string; installed_version: string; latest_version?: string | null; started_at: string | null; restarts: ServiceRestart[]; stopped: null; failed: { at: string; reason: string } | null; /** what starts the Hub after a restart of the computer; absent on an older server */ at_login?: "service" | "helper" | null }
 export const getService = (): Promise<ServiceInfo> => get<ServiceInfo>("/v1/service");
 /** Ask the service to restart itself (its wrapper starts a new server on the same port; runs keep going). Resolves with the pid that is leaving. */
 export const restartService = (): Promise<{ ok: true; pid: number }> => postJson("/v1/service/restart", {});
@@ -719,6 +719,8 @@ export interface Runner {
   /** reported: live reports; recorded: from its runs' run.started only; local: this Hub's own machine; none: no identity reported (RELEASE C). */
   identity: "reported" | "recorded" | "local" | "none";
   where?: string | null; pool?: string | null; repos?: string[]; runs_total?: number; last_run_at?: string | null; // RELEASE C; absent on an older server
+  /** what a runner that takes no work waits for, and since when; absent on an older server */
+  waits?: "sign_in" | null; waits_since?: string | null;
 }
 export interface RunnersResponse { runners: Runner[]; thresholds: { live_s: number; gone_s: number }; hidden_gone?: number }
 /** GET /v1/runners, with the RELEASE C filters (state, repo, kind, where, pool, version, q, include_gone=1); an older server ignores them. */

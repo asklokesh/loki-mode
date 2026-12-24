@@ -40,9 +40,7 @@ export function groupRunners(rows: readonly Runner[], by: RunnerGroup): { key: s
   return [...m].sort(([a], [b]) => a.localeCompare(b)).map(([key, rs]) => ({ key, rows: rs, live: rs.filter((r) => r.state === "live").length, quiet: rs.filter((r) => r.state === "quiet").length, gone: rs.filter((r) => r.state === "gone").length }));
 }
 const STATE_MARK: Record<Runner["state"], [IconId, Tone, string]> = { live: ["check", "ok", "Live"], quiet: ["clock", "f3", "Quiet"], gone: ["closed", "f3", "Gone"] };
-/** What the server adds to a row for a runner that says it waits. */
-type Waiting = Runner & { waits?: "sign_in" | null };
-const waiting = (r: Waiting): boolean => r.state !== "gone" && r.waits === "sign_in";
+const waiting = (r: Runner): boolean => r.state !== "gone" && r.waits === "sign_in";
 const markOf = (r: Runner): [IconId, Tone, string] => (waiting(r) ? ["clock", "warn", "Waits for a sign-in"] : STATE_MARK[r.state]);
 const mins = (s: number): string => (s % 3600 === 0 ? `${s / 3600} hour${s === 3600 ? "" : "s"}` : `${Math.round(s / 60)} minutes`);
 /** Only a reported runner that is gone can be forgotten, and only by the owner: the button is not drawn otherwise. */

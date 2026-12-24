@@ -213,6 +213,20 @@ await leg("GET /v1/service names the newest release from the injected source, an
   u.close();
 });
 
+// Red if atLogin() names a starter where no unit file stands (Settings would then promise a Hub that does not come back).
+await leg("at_login is null in a home with no unit file, and names the login helper where its file is", async () => {
+  const { atLogin } = await import(join(CP, "server/routes/service.ts"));
+  const { unattendedFiles } = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+  const home = join(T, `login-${++n}`);
+  mkdirSync(home, { recursive: true });
+  const env = { HOME: home };
+  eq(atLogin(env, "darwin"), null, "no unit file: nothing starts the Hub");
+  const file = unattendedFiles(env, "darwin", "unattended")[0];
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, "x");
+  eq(atLogin(env, "darwin"), "helper", "the helper's file");
+});
+
 // E4: PUT /v1/config stores a realistic sentence (long, double quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines) in a
 // text field and reads it back unchanged. Red if the config route gains a character allowlist on string values (they are YAML data, never run).
 await leg("PUT /v1/config takes a realistic sentence in a text field and reads it back unchanged", async () => {

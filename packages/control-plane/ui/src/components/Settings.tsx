@@ -30,9 +30,8 @@ import { EventsOut, OwnSteps } from "./EventsOut";
 import { Notices } from "./Notices";
 import { Backup } from "./Backup";
 
-/** GET /v1/service also says what starts the Hub after a restart of the computer; an older Hub sends nothing and nothing is said. */
-type AtLoginInfo = ServiceInfo & { at_login?: "service" | "helper" | null };
-export function atLoginLine(at: AtLoginInfo["at_login"]): ReactNode {
+/** What starts the Hub after a restart of the computer; an older Hub sends nothing and nothing is said. */
+export function atLoginLine(at: ServiceInfo["at_login"]): ReactNode {
   if (at === undefined) return null;
   if (at === "service") return "Starts with this computer and starts again when it stops.";
   if (at === "helper") return "Starts again after you sign in to this computer.";
@@ -41,7 +40,7 @@ export function atLoginLine(at: AtLoginInfo["at_login"]): ReactNode {
 
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
 export function ServiceFacts({ info }: { info: ServiceInfo }) {
-  const line = restartsLine(info.restarts), newer = releaseLine(info), atLogin = atLoginLine((info as AtLoginInfo).at_login);
+  const line = restartsLine(info.restarts), newer = releaseLine(info), atLogin = atLoginLine(info.at_login);
   return (
     <>
       {newer ? <Note tone="warn" icon="alert">{newer}. To update, run <code>npm i -g loki-mode</code> (or <code>bun install -g loki-mode</code>), then restart this Hub.</Note> : null}
@@ -392,7 +391,7 @@ export function groupSentence(label: string, parts: readonly { name: string; on:
 /** The parts under an organisation switch, in the groups the server names, with a filter. A viewer who may not set reads one sentence per group. */
 function Parts() {
   const read = useRead(getSwitches, []), { busy, run } = useDo();
-  const service = useRead(getService, []), atLogin = (service.data as AtLoginInfo | null)?.at_login;
+  const service = useRead(getService, []), atLogin = service.data?.at_login;
   const want = useRoute().query?.["part"] ?? null;
   const [find, setFind] = useState(""), [opened, setOpened] = useState<Record<string, boolean>>({});
   const sought = useRef<string | null>(null), loaded = !!read.data;
