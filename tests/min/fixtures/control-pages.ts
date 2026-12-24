@@ -666,6 +666,9 @@ await leg("1003 pages: each admin page draws what it changes in plain words; an 
   has(text(mia), ["Mia", "mia@example.com", "Remove Mia"]);
   ok(/<button[^>]*aria-label="Role of Mia"[^>]*><span[^>]*>Member[:<]/.test(mia), `a role to choose, the one the person has chosen: ${mia.slice(0, 1500)}`);
   has(text(person({ user_id: "ana", role: "owner", name: null, email: null })), ["ana", "owner. A role like this is kept on the command line"]);
+  // a hold that gives nothing says so, also from a Hub that sends no `waiting`; emptying a hold gives the whole organisation, so it is asked first (red: the form saves at once)
+  ok(text(person({ held_to: { teams: ["gone"], named: [], repos: [] } })).includes("so Mia sees no repository.") && !text(mia).includes("sees no repository"), "a hold that gives nothing");
+  ok(/if \(widens\) setWiden\(true\);\s+else save\(\);/.test(readFileSync(join(ROOT, "packages/control-plane/ui/src/components/Org.tsx"), "utf8")), "an emptied hold is asked about before it is saved");
   // leave is named by the goal's words, a stop by one sentence with the time a person reads
   const grant = (o: Record<string, unknown>) => ({ id: "g1", goal: "0123456789abcdef", kinds: ["merge"], repos: ["acme/shop"], until: "2027-01-31T23:59:59Z", limit: 3, used: 1, limit_usd: null, given_by: "ana", given_at: "2026-12-20T00:00:00Z", taken_back_at: null, ...o });
   const byWords = person({}, [grant({ goal_words: "Let teams share one account. Owners invite people." })]), byRepo = person({}, [grant({ goal_words: null })]);

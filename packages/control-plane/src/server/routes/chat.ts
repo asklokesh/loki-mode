@@ -24,12 +24,17 @@ import { runAskJob } from "../../ask/worker.ts";
 import { policyFor } from "../../db/endpoints.ts";
 import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf, type ScopedActor } from "../../db/tenancy.ts";
 import { actorLabel, actorStore, type Actor } from "../actor.ts";
+import { badAnswer, defaultAnswerDir } from "../answer.ts";
+import { askedOf, giveAnswer, unnamedAnswer } from "../answers.ts";
 import { audit } from "../audit.ts";
-import { currentActor } from "../auth.ts";
+import { currentActor, runInOrg } from "../auth.ts";
 import { background } from "../error_words.ts";
 import { questionLink } from "../notices.ts";
 import { listedRepos } from "../repos.ts";
+import { runDetail } from "../runs.ts";
+import { stoppedFor } from "../stopper.ts";
 import { askMs, askStore, NO_STORE_ADDRESS, sweepAsk } from "./ask.ts";
+import { continueHere } from "./control.ts";
 import { mayAct } from "./decisions.ts";
 import { hubAddress, onlyNear } from "./door.ts";
 import { expectedFor } from "./expected.ts";
@@ -49,11 +54,14 @@ const SECRETS = [["signing_ref", CHAT_SECRET_ENV], ["token_ref", CHAT_TOKEN_ENV]
 /** How often the listening connection is matched to the switch and the door row; and how long after a failed opening before the next. */
 const SYNC_MS = 5000, RETRY_MS = 60_000;
 interface Door { adapter: string; mode: "socket" | "signed"; signing_ref: string | null; token_ref: string | null; app_token_ref: string | null; bot_name: string | null; bot_id: string | null; last_test: string | null; real_at: string | null; by: string; at: string }
-const RULE = "Loki answers only in public channels and only a matched person, and starts work only when that person may start work here and then replies yes in the thread. It merges only a change that is VERIFIED with every line shown, for the commit it checked, when that person replies yes.";
+const RULE = "Loki answers only in public channels and only a matched person, and starts work only when that person may start work here and then replies yes in the thread. It merges only a change that is VERIFIED with every line shown, for the commit it checked, when that person replies yes. It takes an answer to its own question in a thread only from a matched person who may answer on this Hub.";
 const CLIP = 4000;
 export const MERGE = /^merge\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)\s*$/i;
 const KEPT_MERGE = /^merge (\S+)#(\d+) @([0-9a-f]{40})$/;
 const NO_PULL = "The Hub knows no pull request of this change in this repository.";
+/** A person's answer to the question Loki asked in a thread. */
+export const ANSWER = /^answer\b[:,]?\s+([\s\S]+)$/i;
+const HALTED = "Everything on this Hub is stopped, so I do not answer until a person lifts the stop.";
 export const START = /^start\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(#\d+)?(?:\s+([\s\S]+))?$/i;
 /** The goal a start names: the words, the issue, or the issue and then the words. */
 export const goalOf = (m: RegExpExecArray): string => {
@@ -120,7 +128,7 @@ const askLoki = async (hub: MentionHub, m: { id: string; trace: string; text: st
   // the switch of the chat door is the leave to ask here
   const store = askStore(db);
   if (!store && !(db.$client instanceof Database)) { await say(NO_STORE_ADDRESS); return; }
-  if (queueSettings(sqlite).halted) { await say("Everything on this Hub is stopped, so I do not answer until a person lifts the stop.", "refused"); return; }
+  if (queueSettings(sqlite).halted) { await say(HALTED, "refused"); return; }
   const held = { ...process.env };
   setPolicy(held, policyFor(db, ownerOrg(db)));
   const refused = endpointRefusal(modelEndpoint("claude", held), held);
@@ -146,8 +154,10 @@ const askLoki = async (hub: MentionHub, m: { id: string; trace: string; text: st
 
 /** One mention of a matched person, from any door: a yes, a start or a question. From here on every check, cap and audit row is that person's.
  *  A door without `start` only brings questions. */
-export async function takeMention(hub: MentionHub, m: { id: string; trace: string; text: string }, who: Actor, reply: Reply, start?: { yes: () => Promise<void>; plan: (match: RegExpExecArray) => Promise<void>; merge?: (match: RegExpExecArray) => Promise<void>; yesMerges?: () => boolean; /** a start that names no repository, given the words after "start" */ where?: (goal: string) => Promise<void> }): Promise<void> {
+export async function takeMention(hub: MentionHub, m: { id: string; trace: string; text: string }, who: Actor, reply: Reply, start?: { yes: () => Promise<void>; plan: (match: RegExpExecArray) => Promise<void>; merge?: (match: RegExpExecArray) => Promise<void>; yesMerges?: () => boolean; /** a start that names no repository, given the words after "start" */ where?: (goal: string) => Promise<void>; /** the words of an answer; false: no question waits here, and the mention goes on as any other */ answer?: (words: string) => Promise<boolean> }): Promise<void> {
   await actorStore.run(who, async () => {
+    const answer = start?.answer ? ANSWER.exec(m.text) : null;
+    if (answer && await start!.answer!(answer[1]!)) return;
     const merge = start?.merge ? MERGE.exec(m.text) : null;
     // a merge and its yes are checked by the handler itself, with the test the Hub's merge route applies
     if (merge) { await start!.merge!(merge); return; }
@@ -370,13 +380,14 @@ export function mount(ctx: RouteCtx): void {
     }
     tries.set(key, { n: n + 1, next: Date.now() + 30_000 * 2 ** n });
   };
+  const askKey = (asks: NonNullable<WorkEnd["asks"]>): string => `:ask:${createHash("sha256").update(`${asks.source}/${asks.run}\n${asks.question}`).digest("hex").slice(0, 12)}`;
   /** A question the work is stopped on is said once in its thread; the line stays open, so the true end is told later. The key is taken before the post and given back only when the post failed. */
   const tellAsk = async (a: ChatAdapter, l: Line, asks: NonNullable<WorkEnd["asks"]>): Promise<void> => {
-    const key = `${l.id}:ask:${createHash("sha256").update(`${asks.source}/${asks.run}\n${asks.question}`).digest("hex").slice(0, 12)}`;
+    const key = `${l.id}${askKey(asks)}`;
     if (!on() || !due(key) || !fresh(a.name, key)) return;
     const base = ctx.publicUrl?.replace(/\/+$/, "");
     const where = base ? questionLink(`${base}/#needs/answer`, asks.source, asks.run) : "the Needs you page of the Hub";
-    if (await say(a, l, key, `${askSay(asks)} Answer it here: ${where}`)) {
+    if (await say(a, l, key, `${askSay(asks)} To answer here, mention me and write: answer, then your words. Or on the Hub: ${where}`)) {
       tries.delete(key);
       tie(a, l, l.id, l.work!, l.item_id!);
       return;
@@ -424,6 +435,58 @@ export function mount(ctx: RouteCtx): void {
     } finally { ending = false; }
   };
 
+  /** An answer in the thread of the work that is stopped on a question. The person's right is read now, and nobody else's words are ever said here. */
+  const answerHere = async (a: ChatAdapter, m: ChatMention, id: string, userId: string, words: string): Promise<boolean> => {
+    const lines = sql().query("select distinct work from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and kind = 'start' and work is not null").all(org(), a.name, m.channel, m.thread) as { work: string }[];
+    if (!lines.length) return false;
+    syncWork(db);
+    const waiting = new Map<string, NonNullable<WorkEnd["asks"]> & { work: string }>();
+    for (const { work } of lines) {
+      const asks = workEndSay(sql(), org(), work)?.asks;
+      if (asks) waiting.set(`${asks.source}/${asks.run}`, { ...asks, work });
+    }
+    const [asks, second] = [...waiting.values()];
+    if (!asks) return false;
+    const base = ctx.publicUrl?.replace(/\/+$/, "");
+    const linkTo = (source: string, run: string): string => (base ? questionLink(`${base}/#needs/answer`, source, run) : "the Needs you page of the Hub");
+    if (second) { await say(a, m, id, `More than one question waits in this thread. Answer on the Hub: ${base ? `${base}/#needs/answer` : "the Needs you page of the Hub"}`); return true; }
+    const { source, run, work } = asks, trace = traceOfAct(null, id);
+    const refuse = async (code: string, text: string): Promise<true> => {
+      act("refused", id, code, trace, work);
+      await say(a, m, id, text, "refused");
+      return true;
+    };
+    const who = actorOf(userId);
+    if (!who || !mayAct(who, "answer").ok || !who.scopes.includes("runs:write") || !runInOrg(db, source, run, who, true)) return refuse("may_not_answer", "You may not answer Loki's questions on this Hub, so nothing was answered.");
+    if (queueSettings(sql()).halted) return refuse("halted", HALTED);
+    if (stoppedFor(sql(), { org: org(), run })) return refuse("stopped", "This work is stopped, so nothing was answered. Answer again after a person lifts the stop.");
+    // the run may have gone on and stopped on another question since the person read this thread: an answer counts only for a question said here
+    const said = sql().query("select 1 from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and kind = 'say' and id like ? limit 1").get(org(), a.name, m.channel, m.thread, `%${askKey(asks)}:say`);
+    if (!said) return refuse("not_asked_here", `The question Loki waits on now was not asked in this thread, so nothing was answered. Read it and answer on the Hub: ${linkTo(source, run)}`);
+    const bad = badAnswer(source, run, words, false);
+    if (bad) return refuse("bad_answer", `Your answer was not kept: ${bad.body.error}.`);
+    if (!ctx.queue && !sql().query("select 1 from local_repos where source_id = ?").get(source)) return refuse("source_not_local", `This run is not on the computer that runs this Hub, so nothing was answered. Answer it where it runs.`);
+    const deps = { db, sqlite: sql(), answerDir: ctx.answerDir ?? defaultAnswerDir() };
+    const at = askedOf(db, source, run) ?? { source, run, question: asks.question };
+    const TOO_LATE = "The run has taken an answer already. Yours came too late.";
+    if (unnamedAnswer(deps, at)) return refuse("answer_exists", TOO_LATE);
+    const by = { by: who.label, from: "chat" as const };
+    const { status, body } = await giveAnswer(deps, at, { by: who.label, answer: words, decide: false }, by, {
+      origin: runDetail(db, source, run)?.origin_repo ?? null, queue: !!ctx.queue, goOn: (s, r) => continueHere(sql(), s, r, who),
+    });
+    act("answer", id, String(status), trace, work);
+    audit(db, { kind: "run.answer", target: `${source}/${run}`.slice(0, 300), result: String(status), detail: `by ${by.by} from ${by.from}`, org: org() });
+    // the Hub's error text of a conflict holds the other person's words, so a thread hears a sentence chosen by its code
+    const code = body.code, stopped = body.resume_error ?? body.queue_error;
+    const heard = code === "answers_conflict" || code === "answer_chosen" ? `Somebody else answered differently. The run waits until one answer is chosen on the Hub: ${linkTo(source, run)}`
+      : code === "answer_taken" ? TOO_LATE
+        : status !== 200 ? `Your answer was not kept: ${String(body.error)}.`
+          : body.resumed === true || body.queued ? "Thank you. Loki goes on with that answer."
+            : `Your answer is kept, but the run did not go on: ${typeof stopped === "string" ? stopped : "this Hub cannot start it here. Resume it where it runs"}`;
+    await say(a, m, id, heard);
+    return true;
+  };
+
   const handle = async (a: ChatAdapter, m: ChatMention): Promise<void> => {
     // the bot's own words never come back in as a question
     if (doorOf(a.name)?.bot_id === m.chatUser) return;
@@ -449,7 +512,7 @@ export function mount(ctx: RouteCtx): void {
     }
     // from here on every check, cap and audit row is that person's
     const hub: MentionHub = { db, sqlite: sql(), act: (kind, target, result, traceId) => act(kind, target, result, traceId), unanswered: (why) => { noAnswer = why; }, from: "chat", readAt: " The Hub shows the reason in Settings, Connections, Chat." };
-    await takeMention(hub, { id, trace, text: m.text }, who, (text, kind) => say(a, m, id, text, kind), { yes: () => startPlanned(a, m, id), plan: (match) => planFor(a, m, id, match), merge: (match) => offerMerge(a, m, id, match), yesMerges: () => newestOf(a, m)?.kind === "merge", where: (words) => planWhere(a, m, id, words) });
+    await takeMention(hub, { id, trace, text: m.text }, who, (text, kind) => say(a, m, id, text, kind), { yes: () => startPlanned(a, m, id), plan: (match) => planFor(a, m, id, match), merge: (match) => offerMerge(a, m, id, match), yesMerges: () => newestOf(a, m)?.kind === "merge", where: (words) => planWhere(a, m, id, words), answer: (words) => answerHere(a, m, id, who.userId!, words) });
   };
   /** Records an event before anything is done with it; false for one already seen, however it came in. */
   const fresh = (adapter: string, eventId: string): boolean =>

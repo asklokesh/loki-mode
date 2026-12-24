@@ -194,6 +194,13 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   const userSessionLimit = (stage: string): boolean => stage === "wall" && Number(process.env["LOKI_E10_WALL_LIMIT_S"]) > 0;
   type SessionCall = Parameters<typeof ctx.sessions.run>[0]; type SessionRun = ReturnType<typeof ctx.sessions.run>;
   const withDiskNote = (brief: string): string => brief.includes(INTERRUPTED_BRIEF) ? brief : brief.endsWith(FINISH_LINE) ? `${brief.slice(0, -FINISH_LINE.length)}${INTERRUPTED_BRIEF}\n\n${FINISH_LINE}` : `${brief}\n\n${INTERRUPTED_BRIEF}`;
+  /** True only when the session's own record was read and holds no token; an unreadable record is not proof. */
+  const noTokens = (id: string): boolean => {
+    try {
+      const c = ctx.cost.read(ctx.repoDir, [id]);
+      return !c.tokensMeasured && c.inputTokens + c.outputTokens + c.cacheReadTokens + (c.cacheCreationTokens ?? 0) === 0;
+    } catch { return false; }
+  };
   const usageWait = (imp: SessionCall, call: (x: SessionCall) => SessionRun): UsageWait<Awaited<SessionRun>> => {
     let waitedMs = 0, triedMs = 0, treeBefore: string | null = null; // NET-WAIT: the facts of the last try after a lost connection
     const goOn = async (): Promise<Awaited<SessionRun>> => {
@@ -216,8 +223,9 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       triedMs = ctx.clock.now() - at;
       return s;
     },
-    // NET-WAIT: a try that lasted longer than the wait before it reached the provider; with the same tree after it, another try would pay for the same again.
-    sameAsBefore: () => triedMs > waitedMs && treeBefore !== null && treeFingerprint(ctx.repoDir, ctx.baseSha) === treeBefore,
+    // NET-WAIT: a try whose record says no token was used never reached the provider: it paid nothing, so it is waited out however long the provider's own retries took.
+    // Else a try that lasted longer than the wait before it reached the provider; with the same tree after it, another try would pay for the same again.
+    sameAsBefore: () => !noTokens(imp.iterationId) && triedMs > waitedMs && treeBefore !== null && treeFingerprint(ctx.repoDir, ctx.baseSha) === treeBefore,
     beatMs: Math.min(300_000, hangSilenceS() * 500), // under half the supervisor's hang window (worker_proc.ts hang guard), never more than 5 minutes
     pastResetLimit: noProgressRounds(),
     cancelled: () => readRunControl(ctx.runDir) === "cancel",

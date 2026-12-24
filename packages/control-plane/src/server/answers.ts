@@ -9,13 +9,14 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
+import type { StopOrder } from "../../../../loki-ts/src/util/run_control.ts";
 import { verifyRunPid } from "../../../../loki-ts/src/util/run_pid.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, runAnswers, runs } from "../db/schema.ts";
-import { blockedCard, removeAnswer } from "./answer.ts";
+import { blockedCard, removeAnswer, writeAnswer } from "./answer.ts";
 import { runFolderOf } from "./repos.ts";
 import { loadEvents } from "./runs.ts";
-import { answerOnItsWay, runnerHasAnswer, withdrawAnswerItems } from "./routes/queue.ts";
+import { answerOnItsWay, hubAnswerItem, runnerHasAnswer, withdrawAnswerItems } from "./routes/queue.ts";
 
 type Row = typeof runAnswers.$inferSelect;
 /** open: given; chosen: a person picked it; set_aside: another one was; replaced: its author said something else; taken: the run is starting with it. */
@@ -105,6 +106,23 @@ export function settle(d: Deps, a: Asked, g: Given | { by: string; choose: numbe
   const back = rows.some((r) => !same(r, mine));
   if (back) withdraw(d, a);
   return { go: { ...(g.decide ? {} : { answer: g.answer }), decide: g.decide, by: g.by }, ...(back ? { again: at } : {}) };
+}
+type WentOn = { ok: true } | { ok: false; error: string; code: string } | null;
+/** One answer from the settling of it to what was done with it, the same for the Hub's page and for team chat. `goOn` comes from the caller, because
+ *  routes/control.ts imports this file. */
+export async function giveAnswer(d: Deps, at: Asked, g: Given | { by: string; choose: number }, by: StopOrder, o: { /** the repository the run recorded */ origin: string | null; /** the work queue is on */ queue: boolean; goOn: ((source: string, run: string) => Promise<WentOn>) | null }): Promise<{ status: 200 | 400 | 404 | 409 | 413; body: Record<string, unknown> }> {
+  const { source, run } = at;
+  // #1030: two people may answer one question; different answers wait until one is chosen
+  const got = settle(d, at, g);
+  if ("status" in got) return { status: got.status, body: got.body };
+  const r = writeAnswer(d.answerDir, source, run, got.go.answer, got.go.decide);
+  if (r.status !== 200) return { status: r.status, body: r.body };
+  // HUB-QUEUE: a run whose folder is not here gets its answer as a queue item of kind answer: its repository's worker runs loki answer <run>
+  const q = hubAnswerItem(d.sqlite, o.queue, { source, run, originRepo: o.origin, ...got.go, by: { ...by, by: got.go.by }, again: got.again });
+  // the caller says whether the run goes on at once: it does where no resume button stands beside the answer (team chat, a phone)
+  const on = q === null && o.goOn ? await o.goOn(source, run) : null;
+  const sent = q === null ? (on ? { resumed: on.ok, ...(on.ok ? {} : { resume_error: on.error }) } : {}) : "item_id" in q ? { queued: q } : { queued: null, queue_error: q.error, queue_code: q.code };
+  return { status: 200, body: { ...r.body, ...sent } };
 }
 function withdraw(d: Deps, a: Asked): void {
   withdrawAnswerItems(d.sqlite, a.source, a.run);

@@ -481,6 +481,27 @@ await leg("a damaged cell of the sign-in settings: no 500, no more access than b
   eq([saved.status, saved.json.unreadable, saved.json.draft, saved.json.provider.group_roles], [200, null, null, { devs: "operator" }], "saving again mends it");
   h.stop();
 });
+await leg("a team is kept in one place: a hold follows the provider's group, and a hold to a team made by hand is the membership", async () => {
+  const { heldTo, holdTo } = await import(join(CP, "db/company.ts"));
+  const h = hub(); ORG(h); ten.addProjectRepos(h.db, { orgId: "acme", repos: ["acme/web"] });
+  const members = () => (h.db.$client.query("select team_id t from team_members where user_id = 'al@acme.example' order by 1").all() as { t: string }[]).map((r) => r.t);
+  const hold = (teams: string[]) => holdTo(h.db, { org: "acme", userId: "al@acme.example", teams, repos: [], by: "test" });
+  person(h, "acme", "al@acme.example", "member"); person(h, "acme", "no@acme.example", "member");
+  h.db.$client.run("insert into identities (org_id, user_id, email, active, created_at, updated_at) values ('acme', 'al@acme.example', 'al@acme.example', 1, '2026-01-01', '2026-01-01'), ('acme', 'no@acme.example', 'no@acme.example', 1, '2026-01-01', '2026-01-01')");
+  const a = people.putGroup(h.db, "acme", null, { name: "a", members: ["al@acme.example"] })!, b = people.putGroup(h.db, "acme", null, { name: "b", members: [] })!;
+  ten.addTeamRepos(h.db, { orgId: "acme", teamId: a.id, repos: ["acme/api"] }); ten.addTeamRepos(h.db, { orgId: "acme", teamId: b.id, repos: ["acme/web"] });
+  hold([a.id]);
+  eq(heldTo(h.db, "acme", "al@acme.example").repos, ["acme/api"], "held and in the group");
+  people.putGroup(h.db, "acme", a.id, { name: "a", members: [] });
+  eq([heldTo(h.db, "acme", "al@acme.example").repos, heldTo(h.db, "acme", "al@acme.example").waiting], [[], [a.id]], "taken out of the group");
+  people.putGroup(h.db, "acme", a.id, { name: "a", members: ["al@acme.example", "no@acme.example"] }); people.putGroup(h.db, "acme", b.id, { name: "b", members: ["al@acme.example"] });
+  eq(heldTo(h.db, "acme", "al@acme.example").repos, ["acme/api", "acme/web"], "a held person added to a second team has both");
+  eq(heldTo(h.db, "acme", "no@acme.example"), null, "a person with no hold keeps the whole organisation");
+  ten.createTeam(h.db, { orgId: "acme", id: "hand" });
+  hold(["hand"]); ok(members().includes("hand"), "the hold writes the membership");
+  hold([]); ok(!members().includes("hand"), "the next hold without it deletes the membership");
+  h.stop();
+});
 idpServer.stop(true);
 for (const l of out) console.log(l);
 process.exit(0);

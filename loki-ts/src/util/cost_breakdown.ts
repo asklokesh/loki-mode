@@ -180,18 +180,30 @@ export const cacheTtlFor = (medianIdleGapMs: number): "5m" | "1h" => (medianIdle
 export const median = (g: number[]): number => { const a = [...g].sort((x, y) => x - y); return a[Math.floor(a.length / 2)]!; };
 /** Measured idle gap per stage (median of idleGapMs over consecutive same-stage cost events; events without duration_ms are skipped). A stage whose
  *  median idle gap is between the 5 minute and 1 hour cache TTLs (cacheTtlFor) cannot hit a 5m cache, so the line names it and the opt-in that fits: "cache ttl: a (median gap 7m); LOKI_E10_CACHE_TTL=1h". The 5m
- *  default stays in engine10CacheTtlEnv (runner/providers.ts), the one TTL switch, which reads the persisted per-stage gaps (provider_cost.stageMedianGapMs). null when no stage has two timed calls over the TTL. */
+ *  default stays in engine10CacheTtlEnv (runner/providers.ts), the one TTL switch, which reads the persisted per-stage gaps (provider_cost.stageMedianGapMs). null when no stage has a cold turn or two timed calls over the TTL. */
 function cacheTtlText(events: { type: string; stage: string | null; ts?: string; data: Record<string, unknown> }[]): string | null {
   const last = new Map<string, number>(), gaps = new Map<string, number[]>(), order: string[] = [];
+  const cold = new Map<string, { turns: number; tokens: number; wait: number }>(); // a measured cold turn names the stage with what was measured: the gap between calls cannot see a wait inside a session
+  const n = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
   for (const e of events) {
+    const turns = e.type === "cost" ? n(e.data["cold_turns"]) : 0;
+    if (turns > 0) {
+      const stage = e.stage || UNATTRIBUTED, had = cold.get(stage) ?? { turns: 0, tokens: 0, wait: 0 };
+      cold.set(stage, { turns: had.turns + turns, tokens: had.tokens + n(e.data["cold_tokens"]), wait: Math.max(had.wait, n(e.data["longest_wait_s"])) });
+    }
     const t = e.type === "cost" && e.ts ? Date.parse(e.ts) : NaN;
     if (!Number.isFinite(t)) continue;
     const stage = e.stage || UNATTRIBUTED, dur = e.data["duration_ms"];
     if (last.has(stage) && typeof dur === "number" && Number.isFinite(dur)) { if (!gaps.has(stage)) { gaps.set(stage, []); order.push(stage); } gaps.get(stage)!.push(idleGapMs(t, dur, last.get(stage)!)); }
     last.set(stage, t);
   }
-  const slow = order.filter((s) => cacheTtlFor(median(gaps.get(s)!)) === "1h");
-  return slow.length > 0 ? `cache ttl: ${slow.map((s) => `${s} (median gap ${Math.round(median(gaps.get(s)!) / 60_000)}m)`).join(", ")}; LOKI_E10_CACHE_TTL=1h` : null;
+  const slow = order.filter((s) => !cold.has(s) && cacheTtlFor(median(gaps.get(s)!)) === "1h");
+  const tok = (t: number): string => (t >= 1_000_000 ? `${(t / 1_000_000).toFixed(1)}M` : t >= 1000 ? `${Math.round(t / 1000)}k` : `${t}`);
+  const named = [
+    ...[...cold].map(([s, c]) => `${s} (${c.turns} ${c.turns === 1 ? "answer" : "answers"} paid for the whole context again, ${tok(c.tokens)} tokens${c.wait > 0 ? `, longest wait ${c.wait} s` : ""})`),
+    ...slow.map((s) => `${s} (median gap ${Math.round(median(gaps.get(s)!) / 60_000)}m)`),
+  ];
+  return named.length > 0 ? `cache ttl: ${named.join(", ")}; LOKI_E10_CACHE_TTL=1h` : null;
 }
 
 /** IMPLEMENT-COST: the implement stage's cost split by phase, from each session's own record (<lokiRoot>/metrics/result-cost-<id>.json) and the stage's

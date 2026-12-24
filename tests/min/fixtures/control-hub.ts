@@ -2273,6 +2273,80 @@ await leg("work asked for in chat that went through the queue says its end once,
     for (const k of ["LOKI_CHAT_ADAPTER", "LOKI_CHAT_SLACK_SIGNING_SECRET", "LOKI_CHAT_STAND_IN_URL"]) if (env[k] === "undefined") delete env[k];
   }
 });
+// Plants, each alone in routes/chat.ts: the answer handler taken out of the takeMention call; answerHere without the mayAct and the runs:write test; answerHere answering true when
+// nothing waits; the sentence of answers_conflict made from body.error; a settle( of its own beside giveAnswer; answerHere without the look for the question in this thread; answerHere
+// without stoppedFor.
+await leg("a question asked in a chat thread is answered there by a matched person who may answer, once, and nobody else's words are said", async () => {
+  const env = process.env, names = ["LOKI_CHAT_ADAPTER", "LOKI_CHAT_SLACK_SIGNING_SECRET", "LOKI_CHAT_STAND_IN_URL"], kept = names.map((k) => env[k]);
+  const { startStandInChat } = await import(join(ROOT, "loki-ts/src/integrations/chat_stand_in.ts"));
+  env.LOKI_CHAT_ADAPTER = "stand-in";
+  env.LOKI_CHAT_SLACK_SIGNING_SECRET = "made-up-for-this-suite";
+  const chat = startStandInChat(env);
+  env.LOKI_CHAT_STAND_IN_URL = chat.url;
+  const dir = join(T, "chat-answer");
+  mkdirSync(join(dir, "repo"), { recursive: true });
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, token: OWNER, tenancy: true, queue: true, ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never });
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: t.app.fetch }), url = `http://127.0.0.1:${s.port}`;
+  const said = async (thread: string, like: RegExp): Promise<string> => {
+    for (let i = 0; i < 500; i++) {
+      const got = chat.posts.find((p: { thread: string; text: string }) => p.thread === thread && like.test(p.text));
+      if (got) return got.text;
+      await Bun.sleep(20);
+    }
+    throw new Error(`thread ${thread} never heard ${like}: ${JSON.stringify(chat.posts)}`);
+  };
+  try {
+    eq((await send(t, "PUT", "/v1/switches/chat", { on: true }, OWNER)).status, 200, "chat on");
+    const sql = t.db.$client, org = ten.ownerOrg(t.db) ?? "";
+    ten.createOrg(t.db, { id: "other" }); // with a second organisation only the owner may ask from chat, so no leg here reaches a model
+    for (const [user, id, role] of [["U1", "ann", "admin"], ["U2", "bob", "admin"], ["U3", "vic", "viewer"]] as const) {
+      ten.createUser(t.db, { id });
+      ten.setMembership(t.db, { orgId: org, userId: id, role });
+      eq((await send(t, "PUT", "/v1/chat/people", { chat_user: user, person: id }, OWNER)).status, 200, `${id} is matched`);
+    }
+    const asks = async (run: string, change: string): Promise<void> => {
+      const now = new Date().toISOString();
+      const events = runEvents(run, { repo: "main/site", verdict: "SPEC_CONFLICT", task: "fix the form", started: { change_id: change } }).map((e, seq) => ({ ...e, seq, ts: now }));
+      eq((await send(t, "POST", "/v1/ingest", { source: "srcAns", run_id: run, events }, OWNER)).status, 200, `ingest ${run}`);
+    };
+    await asks("chat-q", "chg-chat-q");
+    sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_q', ?, 'stand-in', 'C0PUBLIC', '1.1', 'U1', 'ann', 'start', 'start main/site fix the form', 'chg-chat-q', 'qi-q', 't', ?)").run(org, new Date(Date.now() - 60_000).toISOString());
+    const actors = () => (sql.query("select actor from run_answers order by id").all() as { actor: string }[]).map((r) => r.actor);
+    // the question itself is said in the thread first; an answer to one that was not said there is not taken
+    await said("1.1", /^Loki has a question before it can go on: /);
+    await asks("chat-late", "chg-chat-late");
+    sql.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values('chl_late', ?, 'stand-in', 'C0PUBLIC', '4.4', 'U1', 'ann', 'start', 'start main/site fix the form', 'chg-chat-late', 'qi-late', 't', ?)").run(org, new Date(Date.now() + 3_600_000).toISOString());
+    await chat.mention(url, { user: "U1", text: "answer use the first key", thread: "4.4" });
+    await said("4.4", /was not asked in this thread, so nothing was answered/);
+    eq(actors(), [], "words meant for another question are not kept");
+    await chat.mention(url, { user: "U3", text: "answer use the third key", thread: "1.1" });
+    await said("1.1", /may not answer/);
+    eq(actors(), [], "a viewer's words are not kept");
+    // nothing waits in this thread, so the mention goes on as any other question: this person may not ask
+    await chat.mention(url, { user: "U3", text: "answer use the third key", thread: "8.8" });
+    await said("8.8", /^Only the owner of this Hub may ask/);
+    sql.query("insert into stops(id, kind, target, org_id, stopped_by, stopped_at) values('st-ans', 'org', ?, ?, 'test', '2026-12-01T00:00:00Z')").run(org, org);
+    await chat.mention(url, { user: "U1", text: "answer use the second key", thread: "1.1" });
+    await said("1.1", /^This work is stopped, so nothing was answered/);
+    eq(actors(), [], "a stop of the organisation holds an answer too");
+    sql.query("update stops set lifted_at = '2026-12-02T00:00:00Z' where id = 'st-ans'").run();
+    await chat.mention(url, { user: "U1", text: "answer use the second key", thread: "1.1" });
+    await said("1.1", /Loki goes on/);
+    eq(actors(), ["ann"], "one answer, under the person who gave it");
+    await chat.mention(url, { user: "U2", text: "answer use the first key", thread: "1.1" });
+    ok(!/second key/.test(await said("1.1", /answered differently/)), "the other person's words are not said");
+    const source = readFileSync(join(CP, "server/routes/chat.ts"), "utf8"), hub = readFileSync(join(CP, "server/app.ts"), "utf8");
+    eq([source.split("giveAnswer(").length - 1, hub.split("giveAnswer(").length - 1, /\b(settle|writeAnswer|hubAnswerItem)\(/.test(source + hub)], [1, 1, false], "the steps of an answer are in one place");
+  } finally {
+    chat.stop();
+    s.stop(true);
+    t.close();
+    names.forEach((k, i) => {
+      if (kept[i] === undefined) delete env[k];
+      else env[k] = kept[i];
+    });
+  }
+});
 await leg("several merges on one press: each refusal is named and the others go on; an agent credential is refused", async () => {
   const { mintAgentToken } = await import(join(ROOT, "loki-ts/src/util/agent_identity.ts"));
   const t = mk({ token: OWNER, tenancy: true });

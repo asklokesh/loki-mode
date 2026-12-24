@@ -78,7 +78,7 @@ api() { # api METHOD PATH [JSON]: the Hub, through a forwarded port; the token s
 }
 connect() { # a new port-forward: the old one ends with the pod it was tied to
     [ -z "$forward" ] || kill "$forward" 2>/dev/null
-    K port-forward "svc/$name-controlplane" "$port:47821" >/dev/null 2>&1 &
+    kubectl --context "$context" --namespace "$ns" port-forward "svc/$name-controlplane" "$port:47821" >/dev/null 2>&1 & # not through K: $! would be a shell and the forward would outlive the kill
     forward=$!
     local i
     for i in $(seq 1 30); do

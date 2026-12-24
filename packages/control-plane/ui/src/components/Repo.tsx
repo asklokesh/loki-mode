@@ -97,7 +97,7 @@ export function RepoView({ name, d, onShowWork, onHandIn, issues, tab = "work", 
       <Tiles>
         <Tile label="Needs you" state={work ? "value" : d.workErr ? "error" : "loading"} value={waiting} href={withQuery("#work/needs", { repo: name })} />
         <Tile label="Running" state={work ? "value" : d.workErr ? "error" : "loading"} value={running} href={withQuery("#work/running", { repo: name })} />
-        <Tile label="Merged in 30 days" state={work ? "value" : d.workErr ? "error" : "loading"} value={merged} href={withQuery("#work/merged", { repo: name })} />
+        <Tile label="Merged in 30 days" state={work ? "value" : d.workErr ? "error" : "loading"} value={merged} href={withQuery(href.state("delivered"), { repo: name })} />
         <Tile label="Spent in 30 days" state={work ? (priced.length ? "value" : "missing") : d.workErr ? "error" : "loading"} value={<Money usd={spent} tile />} sample={work && priced.length ? `${priced.length} priced` : undefined} />
       </Tiles>
       <Tabs label="Repository" current={tab} tabs={REPO_TABS.map(([k, label]) => ({ id: k, label, href: href.repo(name, k) }))} />

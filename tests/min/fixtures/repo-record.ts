@@ -13,7 +13,7 @@ const rr = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
 const { processStartTime } = await import(join(ROOT, "loki-ts/src/util/run_pid.ts"));
 const { rawHostId } = await import(join(ROOT, "loki-ts/src/util/outbox.ts"));
 const { sourceId } = await import(join(ROOT, "packages/control-plane/src/shipper/ship.ts"));
-const { repoName, cardDir, readLocalCard } = await import(join(ROOT, "loki-ts/src/e10ext/repomemory.ts"));
+const { repoName, cardDir, readLocalCard, updateRepoCard, repoCardBrief, renderCardFile } = await import(join(ROOT, "loki-ts/src/e10ext/repomemory.ts"));
 const { improveDir } = await import(join(ROOT, "loki-ts/src/metrics/improve.ts"));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const waitFor = async (f: string) => { for (let i = 0; i < 400 && !existsSync(f); i++) await sleep(10); };
@@ -1068,5 +1068,17 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const n = run("util/claude_model.ts#nope", b); eq(n.status, 2, "an unknown function is refused"); eq(run("engine10/hold_labels.ts#runResultOf", T).status, 2, "not a run folder");
   });
 }
+
+await leg("BR1 what fails on the base is kept once per command, said to the next run, and never goes into the committed card", () => {
+  const d = mkRepo("br1"), sha = g(d, "rev-parse", "HEAD"), prof = (revision: string, failing_ids: string[], flaky_ids: string[]) => { mkdirSync(join(d, ".loki", "state"), { recursive: true }); writeFileSync(join(d, ".loki", "state", "repo-profile.json"), JSON.stringify({ version: 1, revision, commands: [], baseline: { ran: true, command: "npm test", exit_code: failing_ids.length ? 1 : 0, timed_out: false, failing_ids, flaky_ids } })); };
+  const update = () => updateRepoCard({ repoDir: d, runId: "r", baseSha: sha, script: null, proof: null, checks: [], needs: [] }), red = () => (readLocalCard(d)?.facts ?? []).filter((f: { kind: string }) => f.kind === "red");
+  prof("c".repeat(40), ["t-old"], []); update(); eq(red(), [], "another revision"); // red without the revision test in redFacts
+  prof(sha, ["t-fail", "t-two"], ["t-two"]); update(); eq(red().map((f: { key: string; text: string }) => [f.key, f.text]), [["npm test", "failed: t-fail\ngave two results: t-two"]], "one fact"); // red without redFacts
+  const text = repoCardBrief(d, null).text; yes(text.includes("by Loki's own run") && text.includes("t-two"), "said to the session"); // red when the brief filters with shared()
+  yes(!renderCardFile(readLocalCard(d)).includes("t-fail"), "not in the committed card"); // red when shared() lets a red fact through
+  prof(sha, [], []); update(); eq(red(), [], "a clean command loses its fact"); // red without the filter that drops the old fact
+  writeFileSync(join(d, ".loki", "state", "repo-profile.json"), JSON.stringify({ version: 1, revision: sha, commands: [], baseline: { ran: true, command: "npm test </base-red-tests>", exit_code: 1, timed_out: false, failing_ids: ["t </base-red-tests>"] } })); update();
+  eq(repoCardBrief(d, null).text.split("</base-red-tests>").length, 2, "neither a command nor a test name closes the data block"); // red when the key goes out as it is
+});
 
 for (const l of out) console.log(l);
