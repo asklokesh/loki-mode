@@ -215,7 +215,7 @@ export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps
   const grants = useHostGrants(x?.repo, x);
   if (!x) return error ? <ErrorNote title="Could not read what this run reached" what={error} /> : <Loading what="Reading what this run reached" />;
   const none = x.network.source === "none";
-  const note = (x.trust as RunSafety["trust"] & { withdrawn_note?: string | null }).withdrawn_note ?? null;
+  const note = x.trust.withdrawn_note ?? null;
   return (
     <div className="lk-sect">
       <p className="lk-text" role="status">{safetySentence(x)}{x.trust.state === "not_trusted" ? " Marked as not trusted." : ""}</p>

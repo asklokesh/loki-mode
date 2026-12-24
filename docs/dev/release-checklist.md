@@ -41,6 +41,7 @@ bump, and once per release for the cases only a real model can show, run it and 
 ```
 bun loki-ts/scripts/conformance.ts --adapter all --write          # stand-in model, no spend
 bun loki-ts/scripts/conformance.ts --adapter all --real --write   # release only: spends a few dollars a model
+bun loki-ts/scripts/conformance.ts --adapter all --runner         # what a runner's worker gets: time bound and canaries, no spend
 ```
 
 Loki's own loop is part of Loki, so it always runs. Its version is `LOOP_VERSION` in `loki-ts/src/runner/agent_loop.ts` and

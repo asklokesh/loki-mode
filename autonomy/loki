@@ -2294,8 +2294,7 @@ cmd_provider_models() {
 
 # One dashboard backend: the Control Plane (packages/control-plane, `loki control`).
 # The classic Python server (dashboard/server.py, port 57374) was removed (#677);
-# dashboard/ keeps only library modules the CLI imports (registry,
-# releases, migration, optimizer, quality, audit). The machine-global
+# the CLI's registry and audit check live in autonomy/lib/. The machine-global
 # ~/.loki/dashboard/dashboard.pid is read only to stop a classic server an older
 # install started before the upgrade; nothing here starts one.
 DASHBOARD_PID_DIR="${HOME}/.loki/dashboard"
