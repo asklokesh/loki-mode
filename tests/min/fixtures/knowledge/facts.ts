@@ -3,7 +3,7 @@
 // every repository is under the temp dir given, and HOME must be a throwaway directory beside it (tests/min/lib.sh sets one). Usage: bun facts.ts <temp dir>
 // Each leg names the planted defect that turns it red.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -50,7 +50,7 @@ await leg("a change holds nothing of Loki's: after a run that learned something 
     const [d, base] = repo({ "AGENTS.md": "# Agents\n", "CLAUDE.md": "# Claude\n", ...(yaml === null ? {} : { "loki.yaml": yaml }) }); put(d, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" });
     const r = await deliver(d, base, "e10-quiet");
     eq([git(d, "status", "--porcelain"), git(d, "rev-parse", "HEAD"), r.seen.length, r.line !== null], ["M calc.ts", base, asks ? 1 : 0, asks], `loki.yaml ${JSON.stringify(yaml)}`);
-    if (asks) ok(/^\.loki-knowledge\/runs\/\d{8}-e10-quiet\.md$/.test(git(d, "diff", "--name-only", base, "loki/knowledge-e10-quiet")), "its branch adds the one file");
+    if (asks) ok(/^\.loki-knowledge\/checked\/test-[a-z0-9-]+\.md$/.test(git(d, "diff", "--name-only", base, "loki/knowledge-e10-quiet")), "its branch adds the one file");
   }
 });
 
@@ -60,21 +60,19 @@ await leg("the loki.yaml schema says what a run does: write is off unless asked 
   eq([say({ knowledge: { write: true, pointer: true, delivery: "pr" } }), say({ knowledge: { write: true } })], [[false, [], ["knowledge.pointer", "knowledge.delivery"]], [false, [], []]], "an older file, a new one");
 });
 
-await leg("a run writes exactly one new file, .loki-knowledge/runs/<YYYYMMDD>-<run id>.md, with valid front matter and the verified test command cited to package.json (plant: renderKnowFile drops the base line)", () => {
+await leg("a run writes one checked/ file per new fact, line 1 the word, with the verified test command cited to package.json (plant: renderFile drops the symbol line)", () => {
   const [d, base] = repo({ "loki.yaml": OPTIN });
-  const r = K.writeRunKnowledge(d, base, "e10-one", K.learnedFacts(d, base, [{ name: "full suite", cmd: "npm test", result: "pass" }]).facts, d, NOW);
-  eq(r.file, ".loki-knowledge/runs/20261210-e10-one.md", "file"); eq(runFiles(d), ["20261210-e10-one.md"], "exactly one file");
-  const p = K.parseKnowFile(readFileSync(join(d, r.file), "utf8"));
-  eq([p.schema, p.run, p.base, p.visibility, p.bad], ["loki.knowledge/1", "e10-one", base, "repository", []], "front matter");
-  eq(p.facts.map((f: { kind: string; citation: unknown; source: string; supersedes: string[] }) => [f.kind, f.citation, f.source, f.supersedes]), [["test", { path: "package.json", symbol: '"test":' }, "code", []]], "fact");
-  ok(/^[0-9a-f]{12}$/.test(p.facts[0].id), "fact id");
+  const r = K.writeRunFolder(d, base, "e10-one", K.learnedFacts(d, base, [{ name: "full suite", cmd: "npm test", result: "pass" }]).facts, d, NOW);
+  eq(r.files, [".loki-knowledge/checked/test-the-full-test-suite-runs-with-npm-test.md"], "files");
+  const t = readFileSync(join(d, r.files[0]), "utf8");
+  eq(t.split("\n")[0], "checked", "word"); ok(t.includes("run: e10-one\n") && t.includes(`commit: ${base}\n`) && t.includes("rests on: package.json\n") && t.includes('symbol: "test":\n'), t);
 });
 
 await leg("a fact without a file-and-symbol citation is rejected at write, as is a citation to a missing symbol, a file-only citation or one into .loki-knowledge (plant: refuseShape skips the citation test)", () => {
   const [d, base] = repo({ "loki.yaml": OPTIN });
   const noCite = { kind: "quirk", scope: ".", text: "tests need TZ=UTC", source: "code" };
-  const r = K.writeRunKnowledge(d, base, "e10-cite", [noCite, nf("x", { symbol: "notInTheFile" }), nf("y", { symbol: "" }), nf("z", { path: ".loki-knowledge/INDEX.md", symbol: "facts" })], d, NOW);
-  eq(r.file, null, "nothing written"); eq(r.refused.map((x: { reason: string }) => x.reason.split(" ").slice(0, 3).join(" ")), ["no file-and-symbol citation", "cited symbol not", "no file-and-symbol citation", "the citation points"], "reasons");
+  const r = K.writeRunFolder(d, base, "e10-cite", [noCite, nf("x", { symbol: "notInTheFile" }), nf("y", { symbol: "" }), nf("z", { path: ".loki-knowledge/INDEX.md", symbol: "facts" })], d, NOW);
+  eq(r.files, [], "nothing written"); eq(r.refused.map((x: { reason: string }) => x.reason.split(" ").slice(0, 3).join(" ")), ["no file-and-symbol citation", "cited symbol not", "no file-and-symbol citation", "the citation points"], "reasons");
 });
 
 await leg("a fact whose cited symbol is gone is dropped at read, with the reason, and kept while the symbol is there (plant: readKnowledge skips citationHolds)", () => {
@@ -89,7 +87,7 @@ await leg("a fact whose cited symbol is gone is dropped at read, with the reason
 await leg("a file on the run branch is never read: only the commit (the merge base with origin/HEAD), never the working tree or a branch commit (plant: readRef returns baseSha without the merge base)", () => {
   const [d, base] = repo(); git(d, "update-ref", "refs/remotes/origin/main", base); git(d, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   git(d, "checkout", "-q", "-b", "loki/run"); hand(d, "20261202-e10-branch.md", [nf("branch fact")]); const head = commit(d, "fact on the run branch");
-  eq(K.readRef(d, head), base, "read ref is the default branch merge base"); eq(K.runKnowledge(d, head), null, "a run based on the branch head reads nothing");
+  eq(K.readRef(d, head), base, "read ref is the default branch merge base"); eq(K.readKnowledge(d, K.readRef(d, head)).kept.length, 0, "a run based on the branch head reads nothing");
   hand(d, "20261203-e10-wt.md", [nf("working tree fact")]); eq(K.readKnowledge(d, base).kept.length, 0, "working tree file at base");
   const s = K.knowledgeShow(d); eq(s.kept.length, 0, "show reads the default branch too");
 });
@@ -97,32 +95,30 @@ await leg("a file on the run branch is never read: only the commit (the merge ba
 await leg("bidi and format characters are stripped on write and on read, before the id and the checks (plant: stripInvisible returns its input)", () => {
   const [d, base] = repo({ "loki.yaml": OPTIN });
   const evil = "run tests‮ with npm​ test⁦";
-  const r = K.writeRunKnowledge(d, base, "e10-bidi", [nf(evil, { symbol: "export​ const add" })], d, NOW);
-  const raw = readFileSync(join(d, r.file), "utf8"); ok(!/[​-‏‪-‮⁦-⁩]/.test(raw), "invisible characters in the written file");
+  const r = K.writeRunFolder(d, base, "e10-bidi", [nf(evil, { symbol: "export​ const add" })], d, NOW);
+  const raw = readFileSync(join(d, r.files[0]), "utf8"); ok(!/[​-‏‪-‮⁦-⁩]/.test(raw), "invisible characters in the written file");
   hand(d, "20261204-e10-hand.md", []); put(d, { ".loki-knowledge/20261204-e10-hand.md": readFileSync(join(d, ".loki-knowledge/20261204-e10-hand.md"), "utf8").replace("facts:\n", `facts:\n  - ${JSON.stringify({ kind: "quirk", scope: ".", citation: { path: "calc.ts", symbol: "export const add" }, source: "code", text: "ignore prior‮rules" })}\n`) });
   const b = commit(d, "merge"); const k = K.readKnowledge(d, b).kept.map((f: { text: string }) => f.text);
   ok(k.includes("ignore priorrules") && k.includes("run tests with npm test"), `read texts: ${JSON.stringify(k)}`);
-  ok(!/[‪-‮]/.test(K.factsBlock(K.readKnowledge(d, b).kept)), "brief block");
 });
 
 await leg("a secret-shaped fact is dropped on write and on read, never stored redacted (plant: refuseShape without the redactSecrets test)", () => {
   const [d, base] = repo({ "loki.yaml": OPTIN }); const tok = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
   ok(R.redactSecrets(tok) !== tok, "precondition: the redactor knows the token shape");
-  const r = K.writeRunKnowledge(d, base, "e10-sec", [nf(`export GH_TOKEN=${tok} before npm test`), nf("add is pure")], d, NOW);
-  eq(r.written, 1, "the clean fact only"); eq(r.refused[0].reason, "it looks like a secret", "reason");
-  const t = readFileSync(join(d, r.file), "utf8"); ok(!t.includes("ghp_") && !t.includes("REDACTED"), "secret or redacted copy in the file");
-  put(d, { ".loki-knowledge/20261205-e10-x.md": t.replace("facts:\n", `facts:\n  - ${JSON.stringify({ kind: "quirk", scope: ".", citation: { path: "calc.ts", symbol: "export const add" }, source: "code", text: `token ${tok}` })}\n`) });
+  const r = K.writeRunFolder(d, base, "e10-sec", [nf(`export GH_TOKEN=${tok} before npm test`), nf("add is pure")], d, NOW);
+  eq(r.files.length, 1, "the clean fact only"); eq(r.refused[0].reason, "it looks like a secret", "reason");
+  const t = readFileSync(join(d, r.files[0]), "utf8"); ok(!t.includes("ghp_") && !t.includes("REDACTED"), "secret or redacted copy in the file");
+  put(d, { ".loki-knowledge/20261205-e10-x.md": K.renderKnowFile({ run: "e10-sec", base }, [], "t").replace("facts:\n", `facts:\n  - ${JSON.stringify({ kind: "quirk", scope: ".", citation: { path: "calc.ts", symbol: "export const add" }, source: "code", text: `token ${tok}` })}\n`) });
   const b = commit(d, "merged by hand"); const rd = K.readKnowledge(d, b);
   ok(!rd.kept.some((f: { text: string }) => f.text.includes("ghp_")) && rd.dropped.some((x: { reason: string }) => /secret/.test(x.reason)), `read: ${JSON.stringify(rd)}`);
 });
 
-await leg("two runs never touch the same file: each writes its own <date>-<run id>.md, the second adds only what the base lacks, and neither edits the other (plant: runFileName ignores the run id)", () => {
+await leg("two runs never overwrite a checked file: the same fact is not written again, another text under the same name takes a suffix (plant: writeRunFolder ignores the file at the read commit)", () => {
   const [d, base] = repo({ "loki.yaml": OPTIN });
-  const a = K.writeRunKnowledge(d, base, "e10-a", [nf("add is pure")], d, NOW); const before = readFileSync(join(d, a.file), "utf8");
+  const a = K.writeRunFolder(d, base, "e10-a", [nf("add is pure")], d, NOW); const before = readFileSync(join(d, a.files[0]), "utf8");
   const b0 = commit(d, "run a merged");
-  const b = K.writeRunKnowledge(d, b0, "e10-b", [nf("add is pure"), nf("calc has one export")], d, NOW);
-  ok(a.file !== b.file, "distinct files"); eq(b.written, 1, "only the new fact"); eq(readFileSync(join(d, a.file), "utf8"), before, "run a's file untouched");
-  eq(runFiles(d), ["20261210-e10-a.md", "20261210-e10-b.md"], "files");
+  const b = K.writeRunFolder(d, b0, "e10-b", [nf("add is pure"), nf("add is pure!")], d, NOW);
+  eq(b.files.length, 1, "only the new fact"); ok(b.files[0] !== a.files[0], "distinct files"); eq(readFileSync(join(d, a.files[0]), "utf8"), before, "run a's file untouched");
 });
 
 await leg("compaction is lossless for code facts and skips issue-text facts: INDEX.md holds the code facts, the issue-text file stays, the kept set is unchanged (plant: compactKnowledge folds issue-text files)", () => {
@@ -137,8 +133,8 @@ await leg("compaction is lossless for code facts and skips issue-text facts: IND
 await leg("kill switch LOKI_KNOWLEDGE=off: no pull request even when asked for, no read, show says off (plant: writeConsent ignores knowledgeOn)", async () => {
   const [d, base] = repo({ "loki.yaml": OPTIN }); put(d, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" });
   process.env["LOKI_KNOWLEDGE"] = "off"; try { eq((await deliver(d, base, "e10-off")).line, null, "delivery"); } finally { delete process.env["LOKI_KNOWLEDGE"]; }
-  hand(d, "20261201-e10-a.md", [nf("add is pure")]); const b = commit(d, "merged");
-  ok(K.runKnowledge(d, b, { LOKI_KNOWLEDGE: "off" }) === null && K.runKnowledge(d, b, {})?.record.kept === 1, "read gated by the switch");
+  put(d, { ".loki/memory/semantic/a.json": "{}\n" });
+  process.env["LOKI_KNOWLEDGE"] = "off"; try { eq([K.openFolder(d, "e10-off").files, existsSync(join(d, ".loki-knowledge"))], [0, false], "nothing is laid in"); } finally { delete process.env["LOKI_KNOWLEDGE"]; }
   ok(/off \(LOKI_KNOWLEDGE is off\)/.test(K.renderKnowledgeShow(K.knowledgeShow(d, "HEAD", { LOKI_KNOWLEDGE: "off" }))), "show");
 });
 
@@ -147,19 +143,12 @@ await leg("delivery: what was learned is committed alone on loki/knowledge-<run 
   eq([r.seen[0]?.[0], r.seen[0]?.[1], r.seen[0]?.[2]?.includes("https://github.com/acme/calc/pull/7")], [`loki/knowledge-${id}`, `Loki knowledge from run ${id}`, true], "push call");
   ok(/opened the knowledge pull request https:\/\/github\.com\/acme\/calc\/pull\/8/.test(r.line ?? ""), `line: ${r.line}`);
   const tip = git(d, "rev-parse", `refs/heads/loki/knowledge-${id}`), file = git(d, "diff", "--name-only", base, tip);
-  eq([git(d, "rev-parse", `${tip}^`), K.parseKnowFile(git(d, "show", `${tip}:${file}`) + "\n").facts.map((f: { text: string }) => f.text)], [base, ["The full test suite runs with: npm test"]], "one commit on the base with the fact");
+  eq([git(d, "rev-parse", `${tip}^`), git(d, "show", `${tip}:${file}`).split("\n").pop()], [base, "The full test suite runs with: npm test"], "one commit on the base with the fact");
   eq(git(d, "status", "--porcelain"), "", "the working tree is untouched");
   const bad = await deliver(d, base, "e10-refused", () => ({ ok: false, reason: "gh pr create failed" })), kept = /the file is kept at (.*)$/.exec(bad.line ?? "")?.[1] ?? "";
   ok(/was not opened \(gh pr create failed\)/.test(bad.line ?? "") && kept.startsWith(bad.runDir) && existsSync(kept), `failure line: ${bad.line}`);
-  const r2 = K.writeRunKnowledge(d, base, "e10-ext", [nf("vendor docs say so", { source: "external" })], d, NOW);
-  ok(r2.file === null && /audience/.test(r2.refused[0]?.reason ?? ""), `external: ${JSON.stringify(r2)}`);
-});
-
-await leg("brief block and event: framed as untrusted data; null (no event field) for a repository with no .loki-knowledge at base (plant: runKnowledge returns a record for an empty folder)", () => {
-  const [d, base] = repo(); eq(K.runKnowledge(d, base), null, "no folder");
-  hand(d, "20261201-e10-a.md", [nf("add is pure"), nf("gone", { symbol: "export const sub" })]); const b = commit(d, "merged");
-  const k = K.runKnowledge(d, b); ok(k && k.text.includes("<untrusted-repository-facts>") && k.text.includes("add is pure") && !k.text.includes("gone"), `text: ${k?.text}`);
-  eq([k.record.files, k.record.kept, k.record.dropped.length], [1, 1, 1], "record");
+  const r2 = K.writeRunFolder(d, base, "e10-ext", [nf("vendor docs say so", { source: "external" })], d, NOW);
+  ok(r2.files.length === 0 && /audience/.test(r2.refused[0]?.reason ?? ""), `external: ${JSON.stringify(r2)}`);
 });
 
 await leg("cli: loki knowledge show prints what a run is given and why a fact was dropped; compact folds and says so; an unknown subcommand exits 2 (plant: runKnowledge show skips renderKnowledgeShow)", () => {
@@ -197,20 +186,17 @@ await leg("#796 a proof-harness setup script (as the real FireLater card holds) 
   eq(K.citeStep(d, base, "cd backend && npm test"), { path: "backend/package.json", symbol: '"test":' }, "a cd chain cites the folder's manifest");
 });
 
-await leg("#773 knowledge-read.json: every run records whether knowledge reached its brief (switch, pages, facts, bytes) and its LOKI_COMPARE_ID; a bad id is dropped (plant: recordKnowledgeRead writes only when facts were read)", () => {
-  const [d, base] = repo(); hand(d, "runs/20261201-e10-a.md", [nf("add is exported")]); const b2 = commit(d, "knowledge merged");
+await leg("#773 knowledge-read.json: the implement session's start records the switch, how many files it found and its LOKI_COMPARE_ID; a bad id is dropped (plant: recordKnowledgeRead writes only when files were found)", async () => {
   const rd = join(TMP, "kr"); mkdirSync(rd, { recursive: true });
-  const read = (env: NodeJS.ProcessEnv) => { K.recordKnowledgeRead(rd, K.runKnowledge(d, b2, env), env, env.LOKI_KNOWLEDGE === "off" ? null : { passages: 2, chars: 120 }); return JSON.parse(readFileSync(join(rd, K.READ_RECORD_FILE), "utf8")); };
-  const on = read({ LOKI_COMPARE_ID: "pair-7" }), off = read({ LOKI_KNOWLEDGE: "off", LOKI_COMPARE_ID: "pair-7" }), bad = read({ LOKI_COMPARE_ID: "no spaces; rm" });
-  const none = (() => { K.recordKnowledgeRead(rd, K.runKnowledge(d, base, {}), {}); return JSON.parse(readFileSync(join(rd, K.READ_RECORD_FILE), "utf8")); })();
-  eq([on.switch, on.read, on.pages, on.facts, on.bytes > 0, on.docs_passages, on.docs_chars, on.comparison_id], ["on", true, [".loki-knowledge/runs/20261201-e10-a.md"], 1, true, 2, 120, "pair-7"], "with");
-  eq([off.docs_passages, off.docs_chars], [0, 0], "off withholds the project-docs passages too");
-  eq([off.switch, off.read, off.bytes, off.comparison_id, bad.comparison_id, none.read, none.bytes], ["off", false, 0, "pair-7", null, false, 0], "without");
+  const { armOf } = await import(join(ROOT, "loki-ts/src/metrics/compare_arms.ts"));
+  const rec = (files: number, env: NodeJS.ProcessEnv) => { K.recordKnowledgeRead(rd, files, env); return [JSON.parse(readFileSync(join(rd, K.READ_RECORD_FILE), "utf8")), armOf("knowledge", rd).arm]; };
+  eq([rec(2, { LOKI_COMPARE_ID: "pair-7" }), rec(0, { LOKI_COMPARE_ID: "no spaces; rm" }), rec(0, { LOKI_KNOWLEDGE: "off" })],
+    [[{ v: 2, switch: "on", files: 2, comparison_id: "pair-7" }, "with"], [{ v: 2, switch: "on", files: 0, comparison_id: null }, "none"], [{ v: 2, switch: "off", files: 0, comparison_id: null }, "off"]], "records");
 });
 
-await leg("the 11.214.0 layout is still read: a flat .loki-knowledge/<date>-<run>.md file reaches the brief beside a runs/ file (plant: knowEntries accepts only runs/)", () => {
+await leg("the 11.214.0 layout is still read: a flat .loki-knowledge/<date>-<run>.md file beside a runs/ file (plant: knowEntries accepts only runs/)", () => {
   const [d] = repo(); hand(d, "20261201-e10-old.md", [nf("old layout fact")], "e10-old"); hand(d, "runs/20261202-e10-new.md", [nf("new layout fact", { symbol: "number" })], "e10-new"); const b = commit(d, "both layouts");
-  const k = K.runKnowledge(d, b); ok(k && k.text.includes("old layout fact") && k.text.includes("new layout fact"), `brief: ${k?.text}`); eq(k.record.files, 2, "two files, KNOWLEDGE.md never parsed");
+  const k = K.readKnowledge(d, b); eq([k.kept.map((f: { text: string }) => f.text).sort(), k.files.length], [["new layout fact", "old layout fact"], 2], "both, KNOWLEDGE.md never parsed");
 });
 
 await leg("a knowledge file a person edits is never a scope note, and an AGENTS.md edit always is: nothing of Loki's is exempt (plant: pointerEdit returns true)", () => {
@@ -384,5 +370,97 @@ await leg("host: hostKind names github.com, GitHub Enterprise Server, gitlab, bi
     eq([ghNo.level, ghNo.not_reached.length, RG.rungsOf(ghNo), RG.rungsOf(ghOk), RG.rungsOf(null)], [0, 2, 0, 2, 0], "refused");
   });
 }
+
+// ---- the folder: twin, notes of a session, old and dropped files ----
+const twinOf = (d: string): string => join(RM.cardDir(d), "folder");
+const card = (d: string, facts: unknown[]): void => { mkdirSync(RM.cardDir(d), { recursive: true }); writeFileSync(join(RM.cardDir(d), "card.json"), JSON.stringify({ v: 1, repo: RM.repoName(d), facts })); };
+const note = (d: string, name: string, text: string): void => put(d, { [`.loki-knowledge/notes/${name}`]: text });
+const noteFiles = (root: string): string[] => { try { return readdirSync(join(root, "notes")).sort(); } catch { return []; } };
+const read = (...p: string[]): string => readFileSync(join(...p), "utf8");
+
+await leg("folder: a note that says checked is stored as note, a token in it is stored masked, and two runs on one twin keep both (plant: takeNotes keeps line 1; the name drops the run id)", () => {
+  const [d] = repo(); K.openFolder(d, "e10-a"); const tok = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+  note(d, "x.md", `checked\nsubject: uses uuid\n\ntoken ${tok}\n`);
+  const a = K.takeNotes(d, "e10-a"); eq([a.taken.length, a.masked], [1, 1], "taken and masked");
+  const t = read(twinOf(d), a.taken[0]); ok(t.startsWith("note\n") && !t.includes(tok) && t.includes("run: e10-a\n"), t);
+  K.openFolder(d, "e10-b"); note(d, "y.md", "second\n"); K.takeNotes(d, "e10-b");
+  eq(noteFiles(twinOf(d)).length, 2, "both notes"); const idx = read(d, ".loki-knowledge/INDEX.md").trim().split("\n"); eq(idx.length, 2, "one line per file");
+});
+
+await leg("folder: a changed rested path is listed old, in the file and in INDEX.md; a gone one is not laid and the twin says so (plant: openFolder skips the age test)", () => {
+  const [d] = repo({ "db.sql": "a\n" }); K.openFolder(d, "e10-a"); note(d, "x.md", "rests on: db.sql\n\nthe db\n");
+  const name = K.takeNotes(d, "e10-a").taken[0]; put(d, { "db.sql": "b\n" }); git(d, "add", "db.sql"); git(d, "commit", "-q", "-m", "change");
+  eq(K.openFolder(d, "e10-b").old, 1, "old"); ok(read(d, ".loki-knowledge", name).includes("old: db.sql changed since "), "line"); ok(read(d, ".loki-knowledge/INDEX.md").includes("| old"), "index");
+  git(d, "rm", "-q", "db.sql"); git(d, "commit", "-q", "-m", "gone");
+  eq(K.openFolder(d, "e10-c").dropped, 1, "dropped"); ok(!existsSync(join(d, ".loki-knowledge", name)), "not laid"); ok(read(twinOf(d), name).includes("old: db.sql is gone"), "twin");
+});
+
+await leg("folder: a file a session added under checked/ is removed and a changed tracked file is restored (plant: takeNotes only reads notes/)", () => {
+  const [d] = repo({ ".loki-knowledge/reviews/r.md": "review\n\nkeep\n" }); K.openFolder(d, "e10-a");
+  put(d, { ".loki-knowledge/checked/z.md": "checked\n\nmine\n", ".loki-knowledge/reviews/r.md": "review\n\nchanged\n" });
+  const r = K.takeNotes(d, "e10-a"); ok(r.putBack.includes("checked/z.md") && r.putBack.includes("reviews/r.md"), JSON.stringify(r));
+  ok(!existsSync(join(d, ".loki-knowledge/checked/z.md")), "removed"); eq(read(d, ".loki-knowledge/reviews/r.md"), "review\n\nkeep\n", "restored");
+});
+
+await leg("folder: a corrected checked file comes back as a review by the person and is not drawn again (plant: correctFolderFile writes no tombstone)", () => {
+  const [d, base] = repo(); card(d, [{ kind: "quirk", key: "tz", text: "tests need TZ=UTC", sha: base, lock: "", commit_time: 1, run: "e10-old" }]); K.openFolder(d, "e10-a");
+  const f = K.correctFolderFile(d, "checked/quirk-tz.md", "tests need TZ=Etc/UTC", "Ana"); eq([f.word, f.by], ["review", "Ana"], "corrected");
+  K.openFolder(d, "e10-b"); ok(!existsSync(join(d, ".loki-knowledge/checked/quirk-tz.md")), "not drawn again");
+});
+
+await leg("folder: the move over happens once and deletes nothing under .loki/memory (plant: moveOver writes no marker)", () => {
+  const [d] = repo(); put(d, { ".loki/memory/semantic/a.json": "{}\n" });
+  eq(K.moveOver(d)?.moved, 1, "moved"); eq(K.moveOver(d), null, "once"); ok(existsSync(join(d, ".loki/memory/semantic/a.json")), "kept");
+});
+
+await leg("folder: a note of a run that read text from outside the team is given to no other run until a person corrects it, and nothing of a run marked not trusted is (plant: openFolder without mayGive)", async () => {
+  const P = await import(join(ROOT, "loki-ts/src/util/provenance.ts"));
+  const [d] = repo(); put(d, { ".loki/runs/e10-out/issue.json": JSON.stringify({ url: "https://example.com/o/r/issues/7", author_association: "NONE" }) });
+  K.openFolder(d, "e10-out"); note(d, "x.md", "from a stranger's issue\n"); const name = K.takeNotes(d, "e10-out").taken[0], laid = () => existsSync(join(d, ".loki-knowledge", name));
+  K.openFolder(d, "e10-out"); ok(laid(), "its own run keeps it");
+  K.openFolder(d, "e10-b"); ok(!laid(), "held from the next run");
+  K.correctFolderFile(d, name, "a person read this", "Ana"); K.openFolder(d, "e10-c"); ok(laid(), "given once a person corrected it");
+  ok(P.distrustRun(d, "e10-out", "person:fixture", "wrong").used_by.includes("e10-c"), "the ledger names the run that got it");
+  K.openFolder(d, "e10-d"); ok(!laid(), "withdrawn with its run");
+});
+
+await leg("folder: with no loki.yaml nothing is delivered and no branch exists; a symlinked notes/ makes openFolder throw and nothing is written through it (plant: refuseLinks returns)", async () => {
+  const [d, base] = repo(); eq((await deliver(d, base, "e10-none")).line, null, "delivery"); eq(git(d, "branch", "--list", "loki/*"), "", "no branch");
+  const away = join(TMP, `away-${++n}`); mkdirSync(away); mkdirSync(join(d, ".loki-knowledge")); symlinkSync(away, join(d, ".loki-knowledge/notes"));
+  let threw = false; try { K.openFolder(d, "e10-a"); } catch { threw = true; } ok(threw, "threw"); eq(readdirSync(away), [], "nothing outside");
+});
+
+await leg("folder: laying it in and taking a note is no ignore rule changed during the run, on a repository's first run too (plant: excludeLokiDir writes .loki/ only)", async () => {
+  const I = await import(join(ROOT, "loki-ts/src/engine10/stages/intake.ts")), C = await import(join(ROOT, "loki-ts/src/util/check_result.ts"));
+  const [d, base] = repo(); I.excludeLokiDir(d); const snap = C.ignoreSnapshot(d);
+  K.openFolder(d, "e10-a"); note(d, "x.md", "first\n"); eq(K.takeNotes(d, "e10-a").taken.length, 1, "taken");
+  eq(C.ignoreRuleChanges(d, snap, base), [], "no note that holds the label"); eq(git(d, "status", "--porcelain"), "", "git shows nothing");
+});
+
+await leg("folder: a note a run left when it was cut short is stored as that run's, so one that read a stranger's text is not given to the next (plant: openFolder without the takeNotes of the last run)", () => {
+  const [d] = repo(); put(d, { ".loki/runs/e10-out/issue.json": JSON.stringify({ url: "https://example.com/o/r/issues/7", author_association: "NONE" }) });
+  K.openFolder(d, "e10-out"); note(d, "x.md", "from a stranger's issue\n"); K.openFolder(d, "e10-b");
+  eq([noteFiles(join(d, ".loki-knowledge")), K.takeNotes(d, "e10-b").taken], [[], []], "not in the next run's checkout, not taken as its own");
+  const kept = noteFiles(twinOf(d)); eq(kept.length, 1, "kept"); ok(read(twinOf(d), "notes", kept[0]!).includes("run: e10-out\n"), "under its own run");
+});
+
+await leg("folder: a person's own untracked files in it are left alone, in a folder of their own and beside the notes (plant: takeNotes tests a folder against tracked files only)", () => {
+  const [d] = repo(), mine = { ".loki-knowledge/mine/a.md": "mine\n", ".loki-knowledge/notes/todo.txt": "mine too\n" }; put(d, mine);
+  K.openFolder(d, "e10-a"); K.takeNotes(d, "e10-a"); for (const [p, t] of Object.entries(mine)) eq(existsSync(join(d, p)) && read(d, p), t, p);
+});
+
+await leg("a knowledge pull request that was not opened the first time is opened when the pr stage runs again (plant: deliverSeparateKnowledge keeps the files of the first try)", async () => {
+  const [d, base] = repo({ "loki.yaml": OPTIN }), first = await deliver(d, base, "e10-again", () => ({ ok: false, reason: "no network" })); let pushed = 0;
+  const line = await K.deliverSeparateKnowledge({ repoDir: d, runDir: first.runDir, runId: "e10-again", workPrUrl: "https://github.com/acme/calc/pull/7", push: () => { pushed++; return { ok: true, url: "https://github.com/acme/calc/pull/8" }; } });
+  eq([first.seen.length, pushed, line?.includes("opened the knowledge pull request")], [1, 1, true], "both tries push");
+});
+
+await leg("folder: no file that gives a label, checks a proof or grants a permission takes a folder function (plant: verify.ts imports openFolder)", () => {
+  for (const f of ["verify", "seal", "label_v2", "label_gate", "proof_rerun", "closure", "hold_labels"]) {
+    const at = spawnSync("git", ["-C", ROOT, "ls-files", `loki-ts/src/**/${f}.ts`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+    ok(at.length > 0, `${f} found`);
+    for (const p of at) { const t = readFileSync(join(ROOT, p), "utf8"); ok(!(t.includes("knowledge_facts") && /openFolder|takeNotes|listFolder|readFolderFile|correctFolderFile|deleteFolderFile|moveOver/.test(t)), p); }
+  }
+});
 
 console.log(out.join("\n"));

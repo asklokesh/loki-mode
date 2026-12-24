@@ -14,7 +14,7 @@ Counts are `wc -l` of the files named, taken from the commit before the change.
 | `state/manager.ts`, `state/index.ts` | 1,835 | deleted | The TypeScript twin of the same manager; nothing in `loki-ts/src`, `packages` or `autonomy` imports it. |
 | `state/sqlite_backend.py` (188) and `state/__init__.py` (3) | 191 | deleted | 13.47. `loki state`, their one reader, was removed; nothing writes the store. `__init__.py` no longer imported the manager. |
 | `magic/` | 3,316 | kept | `loki magic generate`, `update` and `debate` (bash, class HIDE, `autonomy/loki` `cmd_magic`) run on it, and the MCP tools `loki_magic_generate`, `loki_magic_update` and `loki_magic_debate` call that command (`docs/dev/mcp-capabilities.md`). The four other `loki_magic_*` tools are TypeScript. If the lead removes the legacy UI generator, the command, these three tools and `magic/` go together. |
-| `memory/` (Python 15,667) and `learning/` (Python 3,254, bash 1,061, `signals.ts` 759) | 20,741 | deleted | The slimming release. `loki-ts/src/mcp/memory_store.ts` reads and writes the same files, and `loki memory` runs on it. Run `git grep -nE "import memory|from memory|memory/|learning/" -- autonomy loki-ts/src packages bin` to see what still names the folders. |
+| `memory/` (Python 15,667) and `learning/` (Python 3,254, bash 1,061, `signals.ts` 759) | 20,741 | deleted | The slimming release. A TypeScript store in the MCP server took over the same files until the folder `.loki-knowledge/` replaced it. Run `git grep -nE "import memory|from memory|memory/|learning/" -- autonomy loki-ts/src packages bin` to see what still names the folders. |
 | `verify.sh` (in autonomy, 3,271), `proof-verify.py` (1,794) and `fast_verify.py` (488), both in autonomy/lib | 5,553 | deleted | 13.1. Every form of `loki verify` runs in `loki-ts/src/verify/`, and so do the MCP tool `loki_verify_fast` and `loki edit --verify`. The list of what they did is in `docs/dev/diet-capability-lists.md`; `tests/min/pack-contents.sh` asserts none is packed or called. They stay runnable from the v13.0.1 tag. |
 | `no_mock_scan.py` (813), `tree_digest.py` (266) and `workspace_diff.py` (265), in autonomy/lib | 1,344 | deleted | 13.1. Only the three files above used them. |
 
@@ -24,7 +24,7 @@ Lines are `wc -l` at the base commit. The net line is filled from `python3 scrip
 
 | Folder or file | Lines | Action | Reason |
 |---|---|---|---|
-| `memory/` (Python) | 15,667 | deleted | `git grep -nE "(import|from) memory" -- '*.py' '*.sh' autonomy bin` finds only the folder itself, the deleted twin and `memory_bridge.py` (in magic/core) (deleted with it); `loki memory` and the MCP tools run on `loki-ts/src/mcp/memory_store.ts`. |
+| `memory/` (Python) | 15,667 | deleted | `git grep -nE "(import|from) memory" -- '*.py' '*.sh' autonomy bin` finds only the folder itself, the deleted twin and `memory_bridge.py` (in magic/core) (deleted with it); `loki memory` and the MCP tools moved to a TypeScript store, later replaced by the folder `.loki-knowledge/`. |
 | `learning/` (Python 3,254, bash 1,061, `signals.ts` 759) | 5,074 | deleted | `loki improve` and `loki memory lessons` replace it; the only caller was `emit_learning_signal` in `autonomy/loki`, removed with it. |
 | `store-episode.sh` (in autonomy/hooks) | 54 | deleted | `git grep -n store-episode -- autonomy bin loki-ts/src` finds no caller after `cmd_memory` goes. |
 | `managed.py` (in providers) | 940 | deleted | `git grep -n "providers.managed" -- autonomy bin loki-ts/src` finds nothing outside the files deleted with it. |

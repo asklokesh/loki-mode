@@ -32,7 +32,8 @@ export function armOf(input: Input, runCopy: string, events: readonly EventEnvel
   }
   const comparison = typeof j["comparison_id"] === "string" && COMPARE_ID_RE.test(j["comparison_id"]) ? j["comparison_id"] : null;
   if (j["off"] === true || j["switch"] === "off") return { arm: "off", comparison };
-  return { arm: (typeof j["bytes"] === "number" && j["bytes"] > 0) ? "with" : "none", comparison };
+  const some = (k: string): boolean => typeof j[k] === "number" && (j[k] as number) > 0;
+  return { arm: some("bytes") || some("files") ? "with" : "none", comparison }; // files: what of the folder was in the checkout; bytes: an older run, and the outcomes brief
 }
 const FINISHED = new Set(["VERIFIED", "ALREADY_SATISFIED"]);
 /** One run's measures from its copied events: label (the record's end line first), cost and wall time of run.completed (null cost when run.completed

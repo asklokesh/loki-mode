@@ -13,7 +13,7 @@ import { snapshotContract } from "../../features/contract.ts";
 import { intakeBaseMerge, intakePrBase, lazyZeroBaseline, stackedOnLokiRun, startFromRefusal, unmergedEvidence, unmergedEvidenceNote } from "../../util/base_guard.ts";
 import { ignoreSnapshot } from "../../util/check_result.ts"; import { intakeProjectModel } from "../../project_model/discover.ts"; import { INSTALL_CAP_MS, intakeDeps, type DepsTiming, type IntakeTiming } from "../../project_model/install.ts"; import { sha256 } from "./seal.ts"; import { splitDirty, untrackedAtIntake, snapshotUntracked } from "../../e10ext/preexisting_dirty.ts";
 import { issueAcceptance } from "../../util/intent_card.ts"; import { fullSpecText } from "../../util/spec_file.ts"; import { safeGit } from "../../util/safe_git.ts"; import { hiddenRunnerConfigs } from "../../features/runner_config.ts"; import { baseOnDemandOn, multiPackageRepo, baselineCmdS, BASELINE_CMD_TIMEOUT_S, ensureProfile, intakeBudgetNote, intakeCapS, readinessNotice, writeBaselineRecord, repoReadiness, SUITE_BASELINE_BUDGET_S } from "../../runner/repo_profile.ts";
-import { GUIDE_FILES, snapshotGuides } from "../../project_model/guides.ts"; import { filesAtRef, instructionRef } from "../../e10ext/knowledge_facts.ts"; import { verifyCommandRows } from "../../project_model/package_suite.ts"; import { untestableReason } from "../testmap.ts";
+import { GUIDE_FILES, snapshotGuides } from "../../project_model/guides.ts"; import { filesAtRef, instructionRef, KNOW_DIR } from "../../e10ext/knowledge_facts.ts"; import { verifyCommandRows } from "../../project_model/package_suite.ts"; import { untestableReason } from "../testmap.ts";
 import { ambiguityGate, voteOpenChoices, type ChoiceCtx } from "../../features/spec_ambiguity.ts"; import { triageGate } from "../../features/triage.ts";
 import { confirmPreflightStop, preflightOverturnLine, readPreflight, type PreflightReport } from "../../features/issue_preflight.ts";
 export interface IntakeOptions { taskText?: string; issueJsonPath?: string; }
@@ -29,14 +29,16 @@ function ensureBranch(repoDir: string, branch: string, from?: string): void {
     safeGit(repoDir, ["checkout", branch], { repoDrivers: true });
   }
 }
-/** Appends ".loki/" to .git/info/exclude, once. Not .gitignore, so it adds no diff. */
+/** Appends ".loki/" and ".loki-knowledge/" (the folder laid in for sessions) to .git/info/exclude, once and before the ignore rules are recorded. Not .gitignore, so it adds no diff. */
 export function excludeLokiDir(repoDir: string): void {
   // A linked worktree has a .git FILE; ask git where info/exclude lives (the common dir).
   let path = join(repoDir, ".git", "info", "exclude");
   try { path = resolve(repoDir, git(repoDir, ["rev-parse", "--git-path", "info/exclude"])); } catch { /* keep the plain-checkout path */ }
-  const existing = existsSync(path) ? readFileSync(path, "utf8") : ""; if (existing.split("\n").some((l) => l.trim() === ".loki/")) return;
+  const existing = existsSync(path) ? readFileSync(path, "utf8") : "", have = existing.split("\n").map((l) => l.trim());
+  const add = [".loki/", `${KNOW_DIR}/`].filter((l) => !have.includes(l));
+  if (!add.length) return;
   mkdirSync(dirname(path), { recursive: true }); const sep = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-  appendFileSync(path, `${sep}.loki/\n`);
+  appendFileSync(path, `${sep}${add.join("\n")}\n`);
 }
 function loadIssue(path: string): IssueFields {
   const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;

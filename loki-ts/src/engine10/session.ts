@@ -32,6 +32,7 @@ import { cmpVersion, sessionBinaryVersion } from "../commands/doctor.ts"; import
 import { maskOutbound } from "../util/redact.ts";
 import { allowFor, appendFence, conflictNamed, createdOf, markCreated, fenceEnabled, fenceTask, HARNESS_OUTPUTS_ENV, healRecord, mergeDenials, restoreFenced, snapshotFenced } from "../util/config_fence.ts"; // E1: config and lockfile write fence
 import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/provider_guard.ts"; // PARITY-ENFORCE: non-Claude guardrails
+import { openFolder, recordKnowledgeRead, takeNotes } from "../e10ext/knowledge_facts.ts";
 import { recordStashBaseline, recoverRunWork } from "../util/base_guard.ts"; // WORK-RECOVERY: a session's set-aside work goes back on the tree when it ends
 import { calculateCostFromRecords, partialStreamCost, partialUsagePath, readEfficiencyDir, recordPartialStreamCost } from "../runner/budget.ts"; import { childBudgetLimit, parseCapUsd } from "../e10ext/budget_cap.ts";
 const STDERR_TAIL_BYTES = 64 * 1024; // E-61: kept for stage.failed diagnostics, tail only
@@ -519,6 +520,7 @@ export function recordCost(cfg: SessionRunnerConfig, opts: SessionRunOptions, st
 const boundarySaid = new Set<string>(); // the refusals this process has already printed
 const liveInRepo = new Map<string, number>(); // WORK-RECOVERY: sessions running in a run's repository right now; work is restored only when none is (a live session may be between its own stash and pop)
 const physical = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
+const folderFault = (e: unknown): string => maskOutbound(e instanceof Error ? e.message : String(e)).slice(0, 200);
 /** WORK-RECOVERY: the run whose repository this session works in (its cwd is the run's repository, not a Wall or attempt directory), or null. */
 export function workRunOf(cfg: SessionRunnerConfig, cwd: string, env: NodeJS.ProcessEnv = process.env): { repoDir: string; runDir: string; branch: string } | null {
   const runId = env["LOKI_E10_RUN_ID"];
@@ -622,6 +624,15 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       archivePriorCosts(cfg.lokiRoot, opts.cwd, opts.iterationId);
       const workRun = workRunOf(cfg, fenceCwd); // WORK-RECOVERY: the stash list at run start is recorded once; what an earlier, killed process of this run left set aside is restored before this session reads the tree
       if (workRun) { recordStashBaseline(workRun.repoDir, workRun.runDir); recoverSessionWork(cfg, workRun, opts.stage, opts.iterationId, "start"); liveInRepo.set(workRun.runDir, (liveInRepo.get(workRun.runDir) ?? 0) + 1); }
+      if (seatRunId) { // KNOWLEDGE FOLDER: laid into the run's checkout before the session reads it; a failure here never fails a session
+        let laid = 0;
+        try {
+          laid = openFolder(seatRepo, seatRunId).files;
+        } catch (e) {
+          cfg.emit?.("knowledge.folder", opts.stage, { session_id: opts.iterationId, step: "open", reason: folderFault(e) });
+        }
+        if (opts.stage === "implement" && seat.runDir) recordKnowledgeRead(seat.runDir, laid);
+      }
       const [cmd, args] = cfg.childCommand ?? [
         process.execPath,
         // Through the cli `engine10 session` route: a chunk sits beside dist/loki.js in a bundle, session.ts runs from source.
@@ -693,6 +704,13 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
           clearInterval(heartbeatTimer); treeOn = false; stopTree(); liveUsage.delete(sessionId);
           stopBudgetWatch();
           if (workRun) { liveInRepo.set(workRun.runDir, Math.max(0, (liveInRepo.get(workRun.runDir) ?? 1) - 1)); recoverSessionWork(cfg, workRun, opts.stage, sessionId, "end"); } // WORK-RECOVERY: every way a session ends (its own exit, a stop rule, the stage limit, the run cap, the watchdog, a cancel) passes here; before the guard and the fence judge the tree
+          if (seatRunId && WRITER_STAGES.has(opts.stage)) { // KNOWLEDGE FOLDER: the notes it left are kept, however it ended
+            try {
+              takeNotes(seatRepo, seatRunId);
+            } catch (e) {
+              cfg.emit?.("knowledge.folder", opts.stage, { session_id: sessionId, step: "take", reason: folderFault(e) });
+            }
+          }
           const guard = finishGuard(guardSnap); // PARITY-ENFORCE: revert destructive changes, fail the iteration
           if (!guard.ok) cfg.emit?.("guard.violation", opts.stage, { provider: cfg.provider, violations: guard.violations, reverted: guard.reverted });
           opts.signal.removeEventListener("abort", onAbort);

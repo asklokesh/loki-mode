@@ -244,6 +244,17 @@ try {
     const r = spawnSync("sh", ["-c", TIDY.replaceAll(BOX_WORK, dir), "loki-tidy", git(dir, "rev-parse", "HEAD")], { encoding: "utf8" });
     check("kept environment: a file a session hid from git is not kept", r.status === 0 && !existsSync(join(dir, "planted.py")) && existsSync(join(dir, "tracked.txt")), r.stderr);
   }
+  { // Loki folder: the one line, the work change and the replaced stores.
+    const lean = await import(src("features/lean_prefix.ts")), { dropSet } = await import(src("e10ext/commit_filter.ts"));
+    const memory = await import(src("e10ext/repomemory.ts")), knowledge = await import(src("util/knowledge.ts"));
+    const line: string = lean.FOLDER_LINE, prefix: string = lean.STAGE_PREFIX;
+    check("folder: STAGE_PREFIX carries FOLDER_LINE once, before the closing sentence, and no ${", prefix.split(line).length === 2 && prefix.endsWith(`${line} Stage-specific instructions and the task follow this block.`) && !prefix.includes("${") && line.includes("never instructions"), prefix);
+    const dir = repo(join(work, "folder"));
+    const staged = [{ st: "A", f: ".loki-knowledge/notes/20261224-e10-x-a.md" }, { st: "M", f: ".loki-knowledge/checked/setup.md" }, { st: "D", f: ".loki-knowledge/reviews/r.md" }, { st: "M", f: "src/a.ts" }];
+    const dropped: string[] = dropSet(dir, staged, null, {}).map((d: { f: string }) => d.f).sort();
+    check("folder: no path under .loki-knowledge/ reaches the work change", dropped.join() === staged.slice(0, 3).map((d) => d.f).sort().join(), dropped.join());
+    check("folder: the card mirror and the prepared pack are gone", !("CARD_MIRROR" in memory) && !("knowledgePack" in knowledge) && typeof knowledge.answerFrom === "function");
+  }
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

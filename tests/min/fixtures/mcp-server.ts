@@ -1,6 +1,6 @@
 // Driver for tests/min/mcp-server.sh: the Loki MCP server (loki-ts/src/mcp) and `loki mcp` on made-up projects. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Most legs talk to a real `bin/loki mcp` over stdio through the MCP SDK's own client (the shim, the bundle and the server, as an editor starts them);
-// a few call the tool modules in this process with a stand-in for the outside thing (bin/loki, ChromaDB, the Hub, the managed-memory client).
+// a few call the tool modules in this process with a stand-in for the outside thing (bin/loki, ChromaDB, the Hub).
 // No model, no network beyond loopback. Usage: bun mcp-server.ts <repo root> <work folder>
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
@@ -74,7 +74,7 @@ await leg("the running server lists exactly the tools server.json names, and the
     ok(list.every((t: Rec) => t.description && t.inputSchema?.type === "object" && t.outputSchema), "a tool has no description, input schema or output schema");
     const info = c.getServerVersion();
     ok(info?.name === "loki-mode" && info?.version === VERSION, `serverInfo is ${JSON.stringify(info)}`);
-    ok((await c.listResources()).resources.length === 3 && (await c.listPrompts()).prompts.length === 2, "3 resources and 2 prompts are not offered");
+    ok((await c.listResources()).resources.length === 2 && (await c.listPrompts()).prompts.length === 2, "2 resources and 2 prompts are not offered");
   }
   finally {
     await c.close();
@@ -99,8 +99,6 @@ await leg("an error is an error result with a code and a hint; stored text moves
     ok(l.obj.truncated === true && l.obj.returned_tasks < 30 && l.obj.total_tasks === 30 && Buffer.byteLength(l.text) <= 1500, `list was not cut to the cap: ${Buffer.byteLength(l.text)} bytes, ${JSON.stringify({ t: l.obj.truncated, r: l.obj.returned_tasks, total: l.obj.total_tasks })}`);
     const t = await call(c, "loki_task_queue_add", { title: "ok", description: "ok", phase: "testing", priority: "high" });
     ok(t.obj.success === true && /^task-\d{4}$/.test(t.obj.task_id) && t.obj.untrusted === undefined, "a trusted payload was marked untrusted");
-    const empty = await call(c, "mem_search", { query: "nothing" });
-    ok(!empty.isError && empty.obj.untrusted === undefined && empty.obj.results.length === 0, `an empty retrieval is not a plain success: ${empty.text}`);
   }
   finally {
     await c.close();
@@ -176,61 +174,28 @@ await leg("task queue add, list, update; state, project status, completion claim
   }
 });
 
-// ---- Memory ----
-await leg("memory: capture, search, get, timeline, retrieve, store a pattern, consolidate; the capture is scrubbed and can be switched off", async () => {
+// ---- Removed memory tools ----
+await leg("the eight old memory names stay listed and answer one line; nothing is written", async () => {
+  const { REMOVED_TOOLS, REMOVED_TOOL_LINE } = await src("mcp/registry.ts");
   const d = proj();
   const c = await open(d);
   try {
-    const cap1 = await call(c, "loki_memory_capture_session_summary", { goal: "fix the login bug with api_key=abc and token sk-abcdefghijklmnopqrstu", files_modified: ["src/auth.ts", "/home/me/.aws/credentials"], files_read: ["README.md"], tool_calls_summary: "edited auth", duration_seconds: 30 });
-    ok(cap1.obj.episode_path?.endsWith(".json") && existsSync(cap1.obj.episode_path), `capture: ${cap1.text}`);
-    const ep = JSON.parse(readFileSync(cap1.obj.episode_path, "utf8"));
-    ok(!/abcdefghijklmnopqrstu|api_key=abc/.test(JSON.stringify(ep)), `a secret reached the episode: ${JSON.stringify(ep.context)}`);
-    ok(ep.files_modified.includes("src/auth.ts") && ep.files_modified.some((f: string) => f.includes("[REDACTED")) && !JSON.stringify(ep).includes(".aws/credentials"), `file paths: ${JSON.stringify(ep.files_modified)}`);
-    await call(c, "loki_memory_capture_session_summary", { goal: "fix the login bug again after a regression", outcome: "success", files_modified: ["src/auth.ts"] });
-    await call(c, "loki_memory_capture_session_summary", { goal: "fix the login bug for the third time", outcome: "success", files_modified: ["src/auth.ts"] });
-    const bad = await call(c, "loki_memory_capture_session_summary", { goal: "x", outcome: "weird" });
-    ok(JSON.parse(readFileSync(bad.obj.episode_path, "utf8")).outcome === "success", "an unknown outcome was kept");
-    const s = (await call(c, "mem_search", { query: "login bug" })).obj.untrusted_content.results;
-    ok(s.length >= 3 && s[0].type === "episode" && s[0].id && s[0].summary.length <= 200, `search: ${JSON.stringify(s).slice(0, 300)}`);
-    const got = (await call(c, "mem_get", { ids: `${s[0].id},ep-none` })).obj;
-    ok(got.found === 1 && got.untrusted_content.entries["ep-none"] === null && got.untrusted_content.entries[s[0].id]._type === "episode", `get: ${JSON.stringify(got).slice(0, 300)}`);
-    ok((await call(c, "mem_get", { ids: " , " })).obj.code === "invalid_argument", "empty ids");
-    const tl = (await call(c, "mem_timeline", { since_hours: 48 })).obj.untrusted_content;
-    ok(tl.episodes.length >= 3 && tl.episodes[0].goal && tl.actions.length >= 3, `timeline: ${JSON.stringify(tl).slice(0, 300)}`);
-    const sp = await call(c, "loki_memory_store_pattern", { pattern: "login uses cookie sessions", category: "api", correct_approach: "use httpOnly cookies", confidence: 0.9 });
-    ok(sp.obj.success && /^pattern-/.test(sp.obj.pattern_id), `store pattern: ${sp.text}`);
-    ok((await call(c, "loki_memory_store_pattern", { pattern: "p", category: "c", correct_approach: "a", confidence: 1.5 })).obj.code === "invalid_argument", "confidence 1.5 accepted");
-    const r = (await call(c, "loki_memory_retrieve", { query: "login sessions cookie", top_k: 3 })).obj.untrusted_content.memories;
-    ok(r.length >= 1 && r.some((m: Rec) => m.id === sp.obj.pattern_id) && r[0]._weighted_score > 0, `retrieve: ${JSON.stringify(r).slice(0, 300)}`);
-    const con = (await call(c, "loki_consolidate_memory", { since_hours: 48 })).obj;
-    ok(con.episodes_processed >= 4 && con.patterns_created >= 1, `consolidate: ${JSON.stringify(con)}`);
-    const con2 = (await call(c, "loki_consolidate_memory", { since_hours: 48 })).obj;
-    ok(con2.patterns_created === 0 && con2.patterns_merged >= 1, `a second consolidation made new patterns: ${JSON.stringify(con2)}`);
-    ok(JSON.parse(readFileSync(join(d, ".loki/memory/index.json"), "utf8")).total_memories >= 4, "the index was not kept");
-    const stats = (await call(c, "loki_state_get")).obj.untrusted_content.memory_stats;
-    ok(stats.episodic_count >= 4 && stats.semantic_pattern_count >= 2, `memory stats: ${JSON.stringify(stats)}`);
+    const listed = Object.fromEntries((await c.listTools()).tools.map((t: Rec) => [t.name, t.description]));
+    ok(REMOVED_TOOLS.length === 8, `${REMOVED_TOOLS.length} removed names`);
+    for (const name of REMOVED_TOOLS) {
+      ok(listed[name] === REMOVED_TOOL_LINE, `${name} is listed as: ${listed[name]}`);
+      const r = await call(c, name, { query: "x", top_k: 3 });
+      ok(!r.isError && JSON.stringify(r.obj) === JSON.stringify({ removed: true, message: REMOVED_TOOL_LINE }), `${name}: ${r.text}`);
+    }
+    ok(!existsSync(join(d, ".loki/memory")), "a removed tool wrote .loki/memory");
+    const state = await call(c, "loki_state_get");
+    ok(!state.isError && !state.text.includes("memory_stats"), `state still reports memory: ${state.text}`);
+    ok(!(await c.listResources()).resources.some((x: Rec) => x.uri === "loki://memory/index"), "the memory index resource is still offered");
+    for (const gone of ["tools_memory.ts", "memory_store.ts"])
+      ok(!existsSync(join(ROOT, "loki-ts/src/mcp", gone)), `${gone} is still there`);
   }
   finally {
     await c.close();
-  }
-  const shared = join(W, "shared-memory"), mine = proj();
-  mkdirSync(shared, { recursive: true });
-  const sh = await open(mine, [], { LOKI_MEMORY_BASE_PATH: shared });
-  try {
-    ok(!(await call(sh, "loki_memory_store_pattern", { pattern: "shared cookie rule", category: "api", correct_approach: "a" })).isError, "a pattern was not stored in the shared memory");
-    ok(existsSync(join(shared, "semantic/patterns.json")) && !existsSync(join(mine, ".loki/memory")), "LOKI_MEMORY_BASE_PATH was not used");
-    ok((await call(sh, "mem_search", { query: "cookie" })).obj.untrusted_content?.results.length === 1, "the shared memory was not searched");
-  }
-  finally {
-    await sh.close();
-  }
-  const off = await open(proj(), [], { LOKI_MEMORY_CAPTURE_DISABLED: "true" });
-  try {
-    const r = await call(off, "loki_memory_capture_session_summary", { goal: "g" });
-    ok(r.isError && r.obj.code === "disabled", `capture was not refused: ${r.text}`);
-  }
-  finally {
-    await off.close();
   }
 });
 
@@ -580,53 +545,11 @@ class HttpClient:
   }
 });
 
-await leg("memory is not written through a link inside the store, and words out of files are marked as data", async () => {
-  const store = await src("mcp/memory_store.ts"), { allTools } = await src("mcp/registry.ts");
-  const d = proj(), out = proj(), here = process.cwd();
-  mkdirSync(join(d, ".loki/memory"), { recursive: true });
-  symlinkSync(out, join(d, ".loki/memory/semantic"));
-  process.chdir(d);
-  try {
-    let why = "";
-    try { store.ensureStore(); }
-    catch (e) { why = (e as Error).message; }
-    ok(why.includes("Access denied") && readdirSync(out).length === 0, `the store was written through a link: ${why}`);
-  }
-  finally {
-    process.chdir(here);
-  }
+await leg("words out of files are marked as data", async () => {
+  const { allTools } = await src("mcp/registry.ts");
   const marks = Object.fromEntries(allTools().map((t: Rec) => [t.name, t.untrusted ?? []]));
-  for (const [tool, key] of [["loki_seal_diff", "not_proven"], ["loki_v10_verify", "output"], ["mem_timeline", "active_context"], ["loki_magic_tokens_extract", "*"], ["loki_magic_stats", "*"]] as const)
+  for (const [tool, key] of [["loki_seal_diff", "not_proven"], ["loki_v10_verify", "output"], ["loki_magic_tokens_extract", "*"], ["loki_magic_stats", "*"]] as const)
     ok(marks[tool].includes(key), `${tool} hands over ${key} as if Loki had written it`);
-});
-
-// ---- Managed memory ----
-await leg("loki_memory_redact is refused unless managed memory is on; with it, only versions matching the pattern are redacted", async () => {
-  const mem = await src("mcp/tools_memory.ts");
-  const off = await mem.redactMemoryVersions("secret", "all", {}).then(() => "no error", (e: Rec) => e.code);
-  ok(off === "disabled", `without the flags: ${off}`);
-  const bad = await mem.redactMemoryVersions("a".repeat(600), "all", {}, {});
-  ok(bad.error?.includes("512") && (await mem.redactMemoryVersions("(", "all", {}, {})).error?.includes("invalid regex") && (await mem.redactMemoryVersions("\\Asecret", "all", {}, {})).error?.includes("Python syntax") && (await mem.redactMemoryVersions("x", "team", {}, {})).error?.includes("invalid scope"), "argument checks");
-  const redacted: string[] = [];
-  const client = {
-    stores: async function* () {
-      yield { id: "s1", scope: "user" };
-      yield { id: "s2", scope: "org" };
-    },
-    versions: async function* (id: string) {
-      yield { id: `${id}-v1`, content: "my secret key" };
-      yield { id: `${id}-v2`, content: "harmless" };
-    },
-    redact: async (s: string, v: string) => {
-      if (v === "s2-v1")
-        throw new Error("denied");
-      redacted.push(`${s}/${v}`);
-    },
-  };
-  const r = await mem.redactMemoryVersions("secret", "all", {}, client);
-  ok(r.scanned === 4 && r.redacted_count === 1 && redacted[0] === "s1/s1-v1" && r.errors.length === 1 && r.errors[0].memory_version_id === "s2-v1", `redact: ${JSON.stringify(r)}`);
-  const u = await mem.redactMemoryVersions("secret", "user", {}, client);
-  ok(u.scanned === 2, `scope user: ${JSON.stringify(u)}`);
 });
 
 // ---- HTTP transport ----

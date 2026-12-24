@@ -427,7 +427,7 @@ export async function probeWhoami(): Promise<{ status: number; body: unknown }> 
   } catch { return { status: 0, body: null }; }
 }
 /** The reads only the Hub's owner may make (server/auth.ts "machine"). A person of an organisation is told so here, as the server would tell them, and nothing is sent. */
-const OWNER_ONLY = /^\/v1\/(doctor|programs|providers|repo\/knowledge|repos|repos\/issues|service|share|ship\/history|workspace)([/?]|$)/;
+const OWNER_ONLY = /^\/v1\/(doctor|programs|providers|repo\/knowledge|knowledge\/folder|repos|repos\/issues|service|share|ship\/history|workspace)([/?]|$)/;
 let signedAs: { token: string; owner: Promise<boolean> } | null = null;
 /** Whether this sign-in is the Hub's owner's (or the Hub has no organisations), asked of /v1/whoami once per token; no clear answer counts as yes and is asked again. */
 export function ownsHub(): Promise<boolean> {
@@ -952,6 +952,13 @@ export interface KnownFact { id: string; source: string; kind: string; title: st
 export interface FactsAnswer { facts: KnownFact[]; total: number; next_cursor: string | null; measured: { at: string; stale: { cases: number; served: number }; leaks: { cases: number; served: number } } | null }
 export const getKnownSources = (): Promise<{ sources: KnownSource[] }> => get("/v1/knowledge");
 export const getFacts = (f: { source?: string; state?: string; q?: string }, cursor: string | null = null): Promise<FactsAnswer> => get(`/v1/knowledge/facts${filterQs({}, { ...f, cursor })}`);
+/** What Loki keeps about one repository: the files of its .loki-knowledge/ folder. text is empty in the list. */
+export interface FolderFile { path: string; word: "checked" | "note" | "review"; subject: string; run: string | null; commit: string | null; restsOn: string[]; old: string | null; by: string | null; committed: boolean; text: string }
+export const getFolder = (repo: string): Promise<{ notice: string; files: FolderFile[] }> => get(`/v1/knowledge/folder?repo=${encodeURIComponent(repo)}`);
+const folderFile = (repo: string, path: string): string => `/v1/knowledge/folder/file?repo=${encodeURIComponent(repo)}&path=${encodeURIComponent(path)}`;
+export const getFolderFile = (repo: string, path: string): Promise<FolderFile> => get(folderFile(repo, path));
+export const correctFolderFile = (repo: string, path: string, text: string): Promise<FolderFile> => sendJson("PUT", folderFile(repo, path), { text });
+export const deleteFolderFile = (repo: string, path: string): Promise<{ deleted: true }> => sendJson("DELETE", folderFile(repo, path), {});
 /** Reads one source again, or every one; resolves when it is done, which can take minutes. */
 export const syncKnowledge = (source: string | null): Promise<{ results: unknown }> => postJson("/v1/knowledge/sync", source ? { source } : {});
 

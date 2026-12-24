@@ -1778,6 +1778,7 @@ console.log([names, r.checks.every((c) => c.carried === CARRIED_FROM_COMPLETE), 
 unit_envchg() {
 # ---- 6b: envChangedSince on a real directory tree: a runner adding its cache is no change, a deleted or renamed package is -------------------------
 ENVR="$T/envchg"; mkdir -p "$ENVR/pkg/node_modules/dep-a" "$ENVR/pkg/node_modules/@sc/dep-b"; printf 'node_modules\n' > "$ENVR/.gitignore"; git -C "$ENVR" init -q -b main
+mkdir -p "$ENVR/.loki-knowledge"; printf 'x\n' | tee "$ENVR/.loki-knowledge/a.md" > "$ENVR/.loki-knowledge/INDEX.md"; git -C "$ENVR" add .loki-knowledge/a.md; printf '.loki-knowledge/\n' >> "$ENVR/.git/info/exclude"
 printf 'x\n' > "$ENVR/pkg/node_modules/dep-a/index.js"; printf 'y\n' > "$ENVR/pkg/node_modules/@sc/dep-b/index.js"
 cat > "$T/envchg.ts" <<'TS'
 import { mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
@@ -1790,6 +1791,7 @@ const probe = async (label: string, mutate: () => void): Promise<void> => {
 await probe("cache", () => { mkdirSync(nm + "/.vitest-cache", { recursive: true }); writeFileSync(nm + "/.vitest-cache/r.json", "{}"); mkdirSync(nm + "/dep-a/__pycache__", { recursive: true }); });
 await probe("delete", () => rmSync(nm + "/@sc/dep-b", { recursive: true }));
 await probe("rename", () => renameSync(nm + "/dep-a", nm + "/dep-z"));
+await probe("folder", () => rmSync(e + "/.loki-knowledge/INDEX.md")); // Loki's own folder, beside a tracked file, so git lists its files one by one
 if (process.env.VENV) {
   const vp = process.env.VENV + "/pkg"; process.chdir(vp);
   const vz = await (async () => { await Bun.sleep(1100); const z = lazyZeroBaseline(process.env.VENV!); await Bun.sleep(1100); return z; })();
@@ -1801,7 +1803,7 @@ TS
 VENVR="$T/venvchg"; mkdir -p "$VENVR/pkg"; printf '.venv\n' > "$VENVR/.gitignore"; git -C "$VENVR" init -q -b main
 VENVWANT=""; if (cd "$VENVR/pkg" && python3 -m venv .venv >/dev/null 2>&1) && [ -d "$VENVR/pkg/.venv" ]; then VENVWANT=" venvlist recorded venvclean false"; else printf '  SKIP: .venv leg: python3 -m venv failed\n'; fi
 ENVOUT="$(env ROOT="$ROOT" E="$ENVR" ${VENVWANT:+VENV="$VENVR"} bun --no-env-file --config=/dev/null "$T/envchg.ts" 2>&1)"
-[ "$ENVOUT" = "cache false delete true rename true$VENVWANT" ] && ok "envChangedSince: a runner cache entry is no change; a deleted scoped package and a renamed package are${VENVWANT:+; a real python3 -m venv is listed (no Lib/site-packages ENOENT on a case-insensitive volume) and unchanged is false}" || bad "envChangedSince gave: $ENVOUT (want: cache false delete true rename true$VENVWANT)"
+[ "$ENVOUT" = "cache false delete true rename true folder false$VENVWANT" ] && ok "envChangedSince: a runner cache entry is no change; a deleted scoped package and a renamed package are${VENVWANT:+; a real python3 -m venv is listed (no Lib/site-packages ENOENT on a case-insensitive volume) and unchanged is false}" || bad "envChangedSince gave: $ENVOUT (want: cache false delete true rename true folder false$VENVWANT)"
 
 }
 
