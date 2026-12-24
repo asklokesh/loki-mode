@@ -16,6 +16,7 @@ const { pruneRuns } = await import(join(ROOT, "packages/control-plane/src/db/pru
 const { reconcileDeadRuns, mayGoOnCut, goOnCut, CUT_AGAIN, CUT_REASON, OFF_REASON, OFF_WHY } = await import(join(ROOT, "packages/control-plane/src/server/reconcile.ts"));
 const { pubkeysFromEnv } = await import(join(ROOT, "packages/control-plane/src/server/integrity.ts"));
 const { localRepos } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
+const { ensureOwnerTenant } = await import(join(ROOT, "packages/control-plane/src/db/tenancy.ts"));
 const { drizzle } = await import("drizzle-orm/bun-sqlite");
 const { migrate } = await import("drizzle-orm/bun-sqlite/migrator");
 
@@ -569,6 +570,7 @@ await leg("after a restart: cut is told only for a run older than the computer's
     const r = new Run(rid(31), 20).started({ origin_repo: "acme/api", change_id: "cut-1" }).cost(0.1);
     await quiet(() => ingest(b.app, r.id, r.evs));
     const { sqlite, db } = openDb(path);
+    ensureOwnerTenant(db, "owner"); // a Hub that serves gives its owner an organisation at its start
     try {
       db.insert(localRepos).values({ sourceId: "cg-src", realpath: cwd, name: "cg", discoveredAt: "2026-11-20T10:00:00.000Z" }).run();
       const told: any[] = [];
@@ -587,7 +589,12 @@ await leg("after a restart: cut is told only for a run older than the computer's
       run(Date.parse("2029-01-01T00:00:00Z"));
       eq(told.length, 1, "a run this Hub first heard of after the restart is not cut");
       const org = (sqlite.query("select id from orgs where owner = 1").get() as { id: string }).id;
+      sqlite.query("delete from memberships").run(); // first an organisation with no members, where every start is the owner's own
       sqlite.query("insert into org_switches (org_id, name, state, by, at) values (?, 'after_restart', 'on', 'test', '2029-01-01T00:00:00Z')").run(org);
+      // red when goOnCut reads the work list as it stands: nobody opened a page since the run began, so its work is not in the list yet (this store has no Hub, so the start itself is refused)
+      await goOnCut(db, told[0]);
+      eq(sqlite.query("select result, detail from actions where kind = 'run.went_on' order by id").all().map((x: any) => x.result), ["intent", "failed"], "it was tried");
+      sqlite.query("delete from actions where kind = 'run.went_on'").run();
       eq(mayGoOnCut(db, told[0]), null, "on, and nothing covers it");
       sqlite.query("insert into stops (id, kind, target, stopped_by, stopped_at) values ('cut-stop', 'all', '', 'test', '2029-01-01T00:00:00Z')").run();
       eq(mayGoOnCut(db, told[0]), "a stop covers it", "an open stop");
@@ -604,7 +611,7 @@ await leg("after a restart: cut is told only for a run older than the computer's
       ok(String(mayGoOnCut(db, told[0])).includes("not trusted"), "a run a person does not trust");
       sqlite.query("delete from run_trust").run();
       sqlite.query("insert into users (id, email, name, created_at) values ('u-in', null, 'In', '2029-01-01T00:00:00Z')").run();
-      sqlite.query("insert into memberships (org_id, user_id, role, created_at) values (?, 'u-in', 'member', '2029-01-01T00:00:00Z')").run(org);
+      sqlite.query("insert into memberships (org_id, user_id, role, created_at) values (?, 'u-in', 'operator', '2029-01-01T00:00:00Z')").run(org);
       sqlite.query("update work_index set asked_by = 'u-gone' where latest_run = ?").run(told[0].runId);
       ok(String(mayGoOnCut(db, told[0])).includes("may no longer start work"), "a person without the right");
       sqlite.query("update work_index set asked_by = null where latest_run = ?").run(told[0].runId);
@@ -633,6 +640,7 @@ await leg("after a restart: a run that died while the Hub was off asks a person 
     const r = new Run(rid(33), 22).started({ origin_repo: "acme/api", change_id: "off-1" }).cost(0.1);
     await quiet(() => ingest(b.app, r.id, r.evs));
     const { sqlite, db } = openDb(path);
+    ensureOwnerTenant(db, "owner"); // a Hub that serves gives its owner an organisation at its start
     try {
       db.insert(localRepos).values({ sourceId: "cg-src", realpath: cwd, name: "cg", discoveredAt: "2025-01-01T00:00:00.000Z" }).run();
       // in the past, because a sign of life from the future is refused

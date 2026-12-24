@@ -20,6 +20,7 @@ import { actHere } from "./routes/control.ts";
 import { itemOfRun, queueSettings } from "./routes/queue.ts";
 import { switchOn } from "./routes/switches.ts";
 import { stoppedFor } from "./stopper.ts";
+import { syncWork } from "./work_index.ts";
 
 export const STOPPED_VERDICT = "STOPPED";
 export const STOPPED_REASON = "stopped (no longer running)";
@@ -136,6 +137,7 @@ export function mayGoOnCut(db: Db, r: CutRun): string | null {
 export async function goOnCut(db: Db, r: CutRun): Promise<void> {
   // the Hub reconciles while it is still being put together: the road to a start is there one turn later
   await new Promise<void>((done) => setImmediate(done));
+  syncWork(db); // who asked for it and where stand in the work list, which holds a run only once somebody read a page since the run began
   const why = mayGoOnCut(db, r), at = `settled ${r.settled}`;
   const row = (result: string, detail: string): boolean => audit(db, { kind: "run.went_on", target: `${r.sourceId}/${r.runId}`, result, detail, org: r.orgId });
   if (why === CUT_AGAIN && wentOn(db, r.sourceId, r.runId)?.result !== "waiting") row("waiting", `${at}: ${CUT_AGAIN}`);
