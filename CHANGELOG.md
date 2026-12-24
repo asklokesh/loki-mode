@@ -5,6 +5,31 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.61.0 - A run on a runner or in a removed folder shows more in the Hub
+
+### New
+- **A run on a runner sends its receipt:** after the pictures, the runner sends the signed receipt, the event log and the app proof. The Hub checks each file against its hash, and the receipt against the run's sealed event, before it keeps it.
+- **Publish and Mark ready after a folder is removed:** for a run Loki made in a folder of its own, the Hub works from its record of the repository, as long as the run's branch is still there.
+- **Start again and Go on reach further:** a task written in words can be started again through the work queue, and an answer a runner already holds goes on there.
+- **Delivery shows for more repositories:** where no folder is registered, the Delivery tab reads the checkout Loki was last used in, or Loki's own copy.
+
+### Changed: please read
+- With only Loki's own copy of a repository, delivery is shown but not acted on, because that copy does not hold the rules a person set. Turning delivery off and taking back a merge still work.
+- A short repository name that two repositories share is refused and both are named. A named host must match exactly.
+- While Stop everything is on, Publish and Mark ready are refused.
+- A change that was not measured now says so instead of showing 0, and the file diff answer gives null for added and removed lines.
+- The change in numbers, the file diff, the result lines, the proof page and the open changes list now look further: Loki's own folders, the record's copy of a run, and what a runner sent. Line counts need the run's commits on the Hub's computer.
+- A file a runner sends never raises a label. The Hub now rechecks receipts for runs outside registered folders too, so a label can be lowered.
+- A task in words whose repository this Hub no longer knows says so in place of the Start it again button. Before, the button was there and pressing it was refused.
+- Where the receipt file of a run is gone, the receipt card shows one sentence and no switches or download buttons.
+- Starting a task again with a new limit or model while it is already queued is refused, so the change is not dropped without a word.
+
+### Removed or replaced
+- The messages that sent you to another machine, or to a command in a folder there, when a run's action, its delivery, its undo or the update of its pull request was out of reach. One plain sentence replaces them.
+
+### Not in this version
+- A change across many repositories still reads a run only from its folder.
+
 ## v13.60.0 - Loki builds as well with any model
 
 ### New
