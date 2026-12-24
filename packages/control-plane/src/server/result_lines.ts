@@ -23,6 +23,9 @@ export interface ResultLines {
 
 const CACHE_MAX = 500;
 const cache = new Map<string, ResultLines>();
+// lines made without the run's files are used this long only, so a copy that arrives later shows
+const NO_FILES_TTL_MS = 60_000;
+const madeWithout = new Map<string, number>();
 
 /** The four lines of a run that has ended; null for a run that has not (or one this Hub does not know). Cached per run, end time and what the Hub found out about its record.
  *  pr: the state of the pull request of the piece of work when the caller read it; without it, the state of the run's own. */
@@ -34,15 +37,16 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
   const verdict = String(readResult({ verdict: row.verdict, tampered, attested, sig_checked: checked }).word ?? "");
   const key = `${source}/${run}/${row.endedAt}/${row.tampered}${row.attested}${row.sigChecked}${row.reread ?? "?"}`, hit = cache.get(key);
   const shown = (l: ResultLines): ResultLines => { const x = afterPr(l, verdict, state); return x.can_rerun && noNewStart(db, source, run, state) ? { ...x, can_rerun: false } : x; }; // never offered where it would open a second pull request
-  if (hit) return shown(hit);
-  let lines: ResultLines;
+  if (hit && Date.now() - (madeWithout.get(key) ?? Date.now()) < NO_FILES_TTL_MS) return shown(hit);
+  let lines: ResultLines, noFiles = false;
   try {
     const dir = runDirFor(db, source, run);
+    noFiles = !dir;
     const receipt = dir ? readRunJson(dir.runDir, "receipt.json") : null;
     const mergeState = dir ? readRunJson(dir.runDir, "merge-state.json") : null;
     // the engine knows a changed log by its own event; the Hub found the change by reading the log, so it says so the same way
     const events = [...loadEvents(db, source, run), ...(tampered ? [{ type: "tamper.detected", data: {} }] : [])];
-    const r = runResultOf({ runId: run, events: events as never, receipt, mergeState, ...(row.reread && !receipt ? { facts: loweredFacts(row.reread) } : {}), ...(dir ? { repoDir: dir.repoReal } : {}) });
+    const r = runResultOf({ runId: run, events: events as never, receipt, mergeState, ...(row.reread && !receipt ? { facts: loweredFacts(row.reread) } : {}), ...(dir?.repoReal ? { repoDir: dir.repoReal } : {}) });
     const four = new Map(fourLines(r)), command = r.next.command;
     // a run a person stopped goes on when it is started again, though the engine says the turn is theirs; one stopped by a limit needs a new limit first
     const goesOn = r.ended === "stopped" && !!command && command.startsWith("loki start") && !command.includes("<");
@@ -58,8 +62,9 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
   if (tampered) lines = { ...lines, label: "TAMPERED", who: "you" };
   else if (verdict === "UNVERIFIED") lines = { ...lines, label: "UNVERIFIED", done: "the run says it is done, but its record is not signed", left: "a signed record of the run", left_raw: null, who: "you", next: "Do not merge it on this record alone: check the change yourself, or start the work again", command: null, can_rerun: false };
   else if (/^(VERIFIED|ALREADY_SATISFIED) \(/.test(verdict)) lines = { ...lines, done: `${lines.done}; this Hub holds no key to check the signature` };
-  if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
+  if (cache.size >= CACHE_MAX) { const oldest = cache.keys().next().value as string; cache.delete(oldest); madeWithout.delete(oldest); }
   cache.set(key, lines);
+  if (noFiles) madeWithout.set(key, Date.now()); else madeWithout.delete(key);
   return shown(lines);
 }
 

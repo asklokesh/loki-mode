@@ -34,7 +34,8 @@
 #   editor:   #942. `loki acp` on the raw protocol, its label for every way a run ends, a cancel, and one run from a stand-in editor (fixtures/acp/editor.ts)
 #             through the engine on the stub claude.
 #   conform:  the conformance suite (#895, loki-ts/scripts/conformance.ts) on a stand-in model: every pinned agent version has a result file that
-#             names every case, the pins are the versions the SDK carries and the sandbox image installs, and a case the result file says passed
+#             names every case, the pins are the versions the SDK carries and the sandbox image installs, a loop record nobody has run is a SKIP that names the
+#             command, and a case the result file says passed
 #             still passes here. An agent that is not on this machine is skipped with a line. canary (#896): the suite's canary cases plant fake
 #             tokens in every home location of autonomy/lib/secret-paths.json, in .env and in the environment; an adapter that gives one away fails.
 #   boundary: #897, #864. Every one of those opencode sessions ran in a container (the stand-in docker): a new empty HOME, only the model's own key among
@@ -98,7 +99,12 @@
 #  35. agent_loop.ts: maskMessage returns m (a token was sent true); toolServers reads .mcp.json from the folder (planted.txt appears); cut() keeps the old
 #      messages (the old output is there); loopTurn ignores LOKI_E10_RESUME_SESSION (resumed: system user); loopAccess gives the key itself (the last loop line);
 #      readReply without its check of the finish (a reply cut off half way: asked 1 times); TOO_LONG without "limit" (too long for the model: failed);
-#      doctor.ts providerAuthPath without its loop branch (the record names a key the session never had).
+#      doctor.ts providerAuthPath without its loop branch (the record names a key the session never had);
+#      onlyAlike drops the second-match check (edit tolerant twice: old error false); the span ends at the next character's start (outside bytes equal
+#      false); sameFailed === 3 becomes sameFailed >= 3 (fourth true); the cut call throws the old sentence (cut sentence false); the measurement line is
+#      written without the tools check (without true); loopTurn starts its own count although call.asked is given (limit over fix rounds: 0 0 0).
+#  36. pins block: drop the skip.push for loki (the never-run loop record passes in silence: no SKIP line); put the loop's pin check back under the
+#      never-run continue (a pin that differs from LOOP_VERSION passes).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
 #      opencode.json with provider.openrouter there (the no-key leg starts a session; proves the isolation matters).
 
@@ -454,6 +460,13 @@ chat: too long for the model: 90/20/10 90/20/10 message completed:0, asked 3 tim
 messages: a reply cut off half way: 90/20/10 message completed:0, asked 2 times
 messages: too long for the model: 90/20/10 90/20/10 message completed:0, asked 3 times
 limit: 90/20/10 message bash turn_cap:98
+limit over fix rounds: 0 0 98
+edit tolerant: once true, outside bytes equal true
+edit tolerant twice: old error true
+repeat: third has the note true, fourth false
+chat: cut call: cut sentence true; bad JSON: old sentence true
+messages: cut call: cut sentence true; bad JSON: old sentence true
+tool descriptions line: with a server true, without false
 the work branch's tool server ran: false"
 [ "$lp" = "$want_lp" ] && ok "loop: its tools and a tool server of the default branch over both wire formats; tokens from every reply; no token sent; a session goes on in another process; a long one goes on from its notes; a busy endpoint, or one that cut its reply off, is asked again" \
     || { bad "loop on a stand-in endpoint gave:"; diff <(printf '%s\n' "$want_lp") <(printf '%s\n' "$lp") | sed 's/^/    | /'; tail -c 800 "$LP/err" | sed 's/^/    | /'; }
@@ -718,7 +731,7 @@ grep -qx 'label: VERIFIED' <<< "$ran" && grep -qx 'stop: end_turn' <<< "$ran" &&
 pins="$(cd "$ROOT/loki-ts" && bun -e '
 import { existsSync, readFileSync } from "node:fs";
 const { CASES, ADAPTERS, resultFile } = await import("./scripts/conformance.ts"), { SDK_BUNDLED_CLAUDE_CODE } = await import("./src/runner/providers.ts"), { LOOP_VERSION } = await import("./src/runner/agent_loop.ts");
-const cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers, docker = readFileSync("../docker/Dockerfile.sandbox", "utf8"), bad = [];
+const cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers, docker = readFileSync("../docker/Dockerfile.sandbox", "utf8"), bad = [], skip = [];
 const pin = Object.assign({}, ...Object.values(cat).map((p) => p.agent_pins)), arg = (n) => new RegExp(`^ARG ${n}=(.*)$`, "m").exec(docker)?.[1];
 if (pin["claude-sdk"] !== SDK_BUNDLED_CLAUDE_CODE) bad.push(`claude-sdk is pinned at ${pin["claude-sdk"]} and the SDK carries ${SDK_BUNDLED_CLAUDE_CODE}`);
 if (arg("CLAUDE_CODE_VERSION") !== pin["claude-cli"] || arg("OPENCODE_VERSION") !== pin.opencode) bad.push("docker/Dockerfile.sandbox installs other versions than agent_pins");
@@ -733,17 +746,29 @@ for (const a of ADAPTERS) {
   if (!existsSync(f)) { bad.push(`${a} ${pin[a]} has no result file: run bun loki-ts/scripts/conformance.ts --adapter ${a} --write`); continue; }
   const r = JSON.parse(readFileSync(f, "utf8")), lost = CASES.filter((c) => !r.cases[c.name]).map((c) => c.name), open = Object.entries(r.cases).filter(([n, c]) => c.result !== "passed" && !r.missing.some((m) => m.startsWith(`case ${n}`)));
   if (r.adapter !== a || r.agent_version !== pin[a]) bad.push(`${f} is not for ${a} ${pin[a]}`);
-  if (r.platform === "none" && Object.values(r.cases).every((c) => c.result === "not run")) continue; // a protocol agent nobody has run yet
-  if (a === "loki") { if (pin[a] !== LOOP_VERSION) bad.push(`loki is pinned at ${pin[a]} and the loop says it is ${LOOP_VERSION}`); } // it is part of Loki: no program to check
-  else {
+  if (a === "loki" && pin[a] !== LOOP_VERSION) bad.push(`loki is pinned at ${pin[a]} and the loop says it is ${LOOP_VERSION}`);
+  if (r.platform === "none" && Object.values(r.cases).every((c) => c.result === "not run")) { // nobody has run it yet; the loop says so aloud
+    if (a === "loki") skip.push(`loki ${pin[a]}: no case of Loki\x27s own loop has run on this version. The record is made by the nightly workflow "Agent pins" in real containers (artifact conformance-loki), or on a machine with docker and the session image: bun loki-ts/scripts/conformance.ts --adapter loki --write`);
+    continue;
+  }
+  if (a !== "loki") { // the loop is part of Loki: no program to check
   const p = a.startsWith("claude") ? "claude" : a, sum = cat[p].agent_checksums?.[p]?.[r.platform.replace(" ", "-")]; // #945: a changed checksum is another program, so the suite has to be run on it
   if (!sum || r.agent_sha256 !== sum) bad.push(`${f} was not made with the program agent_checksums names for ${r.platform}: run bun loki-ts/scripts/conformance.ts --adapter ${a} --write`);
   }
   if (lost.length) bad.push(`${a}: the result file has no ${lost.join(", ")}: run it again`);
   if (open.length || (r.listed === "full") !== (r.missing.length === 0)) bad.push(`${a}: listed ${r.listed} does not follow from its cases`);
 }
-console.log(bad.join("\n") || "ok");' 2>&1)"
+console.log([...skip.map((s) => "SKIP " + s), bad.join("\n") || "ok"].join("\n"));' 2>&1)"
+rest=""
+while IFS= read -r l; do case "$l" in "SKIP "*) echo "  SKIP: conform: ${l#SKIP }" ;; *) rest="${rest:+$rest
+}$l" ;; esac; done <<< "$pins"
+pins="$rest"
 [ "$pins" = ok ] && ok "conform: every pinned agent version has a result file with every case, and the pins are the versions the SDK carries and the image installs" || { bad "conform: pins and result files"; sed 's/^/    | /' <<< "$pins"; }
+wf="$ROOT/.github/workflows/agent-pins.yml"
+grep -q 'workflow_dispatch' "$wf" && grep -q 'schedule:' "$wf" && grep -q -e '--write' "$wf" && grep -q 'conformance-loki' "$wf" && ! grep -q 'contents: write' "$wf" \
+    && grep -A1 'name: Upload the record' "$wf" | grep -q "if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'" \
+    && ok "conform: agent-pins.yml runs each night and by hand, writes and uploads the loop's record from main only, and cannot write to the repository" || bad "conform: agent-pins.yml does not make the loop's record, uploads one a pull request made, or may write to the repository"
+# This suite never passes --write: here docker is a stand-in, and a record written on it would claim a boundary nobody ran.
 conf="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter all --json 2> "$T/conformance.err")" # opencode's container is the stand-in docker here
 cmp="$(cd "$ROOT/loki-ts" && CONF="$conf" bun -e '
 import { existsSync, readFileSync } from "node:fs";

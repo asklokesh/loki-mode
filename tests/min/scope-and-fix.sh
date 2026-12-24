@@ -6958,7 +6958,8 @@ done
 # L4 NO-LIMITS (2026-12-11): helpers follow NO-DEFAULT-BUDGET. Each fixed timeout or count applies only with LOKI_E10_DEFAULT_BUDGETS=1 (B below) or a
 # user value; a guard on one command that can hang is the silence rule. Plants: install.ts installCapMs returns INSTALL_CAP_MS always (the install row goes
 # red); install.ts runDetached drops the lastByte touch in keep (the printing-install row goes red); discover.ts hung timer back on a raw setTimeout (the
-# discovery row goes red: the session is abandoned at once); sizing.ts wallLimitS clamps at 300 again (the Wall row goes red).
+# discovery row goes red: the session is abandoned at once); sizing.ts wallLimitS clamps at 300 again (the Wall row goes red); agent_adapter.ts runTurn
+# drops the did === didBefore break (the finished-turn row goes red) or limitSpent (the dollar row goes red).
 cat > "$T/l4-nolimits.ts" <<'TS'
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -6997,6 +6998,31 @@ const disc = async (e: Record<string, string>) => { const calls: { limitS: numbe
   const r = await pm.discoverProjectModel(ctx as never, new AbortController().signal, { force: true }); for (const k of Object.keys(e)) delete process.env[k]; return { r, calls }; };
 const d0 = await disc({}), d1 = await disc(B);
 res("L4 discovery: no session limit by default and the session is not abandoned as hung at once; 60 s with budgets on", d0.calls.length > 0 && d0.calls[0]!.limitS === Infinity && d0.r.owner !== "provider" && d1.calls[0]!.limitS === 60);
+// Checks before done, for every model.
+const bad = { ...spec, checks: [{ cwd: repo, cmd: "sh", args: ["-c", "echo FAILED tests/test_a.py::test_a - AssertionError; exit 1"] }], repoDir: repo, baseSha: "HEAD" };
+const on = { LOKI_E10_STAGE: "implement", LOKI_E10_STOP_CHECKS: JSON.stringify(bad) }, head = "The repo checks still fail";
+res("L4 stop checks: stopGate is null without LOKI_E10_STAGE or without a spec", sc.stopGate({ LOKI_E10_STOP_CHECKS: on.LOKI_E10_STOP_CHECKS }) === null && sc.stopGate({ LOKI_E10_STAGE: "implement" }) === null);
+const gate = sc.stopGate(on), asks = [await gate(), await gate(), await gate()];
+res("L4 stop checks: a failing check gives the reason twice and the third ask gives null at rounds 2", asks[0]?.startsWith(head) === true && asks[1]?.startsWith(head) === true && asks[2] === null);
+const se = await import(root + "/loki-ts/src/engine10/session.ts");
+const envFor = (provider: string, stopChecks?: unknown) => se.childEnv({ stage: "implement", brief: "b", tier: "development", limitS: 60, iterationId: "l4", cwd: repo, stopChecks, signal: new AbortController().signal } as never, { provider } as never);
+res("L4 stop checks: childEnv sets LOKI_E10_STOP_CHECKS for opencode and loki, and deletes it with no checks", ["opencode", "loki"].every((p) => envFor(p, bad).LOKI_E10_STOP_CHECKS === on.LOKI_E10_STOP_CHECKS && envFor(p).LOKI_E10_STOP_CHECKS === undefined));
+const ad = await import(root + "/loki-ts/src/runner/agent_adapter.ts");
+type Turn = { prompt: string; resumeId?: string; emit: (e: object) => void };
+const turns = async (provider: string, resume: boolean, exitCode: number, more: (t: Turn, n: number) => object = () => ({})) => { const calls: Turn[] = []; let ended = 0, exit = -1; Object.assign(process.env, on);
+  const a = ad.createAdapter({ name: "stub", provider, capabilities: () => ({ resume, sandboxModes: ["none"] }), turn: async (t: Turn) => { calls.push(t); return { exitCode, output: "done", sessionId: "s1", ...more(t, calls.length) }; } } as never);
+  const s = await a.start(repo, "do it", [], {} as never, "none" as never); for await (const e of a.events(s)) if (e.type === "ended") { ended++; exit = e.exitCode; }
+  for (const k of Object.keys(on)) delete process.env[k]; return { calls, ended, exit }; };
+const t1 = await turns("opencode", true, 0);
+res("L4 stop checks: a stub definition with resume true is called again with the reason and its session id", t1.calls.length === 3 && t1.calls.slice(1).every((c) => c.resumeId === "s1" && c.prompt.startsWith(head)) && t1.ended === 1);
+const once = [await turns("opencode", false, 0), await turns("claude", true, 0), await turns("opencode", true, 1)];
+res("L4 stop checks: resume false, provider claude, or a first turn that does not end 0 is called once", once.every((t) => t.calls.length === 1));
+const lost = await turns("opencode", true, 0, (_t, n) => (n > 1 ? { exitCode: 1 } : {})), broke = await turns("opencode", true, 0, (t, n) => { if (n > 1) t.emit({ type: "message", text: "x" }); return n > 1 ? { exitCode: 1 } : {}; });
+res("L4 stop checks: a session that cannot be gone on with keeps its finished turn, and a fix round that began and failed is a failed turn", lost.calls.length === 2 && lost.exit === 0 && broke.calls.length === 2 && broke.exit === 1);
+const spend = (t: Turn) => { t.emit({ type: "usage", input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0, usd: 2 }); return {}; }, limitWas = process.env.LOKI_BUDGET_LIMIT;
+process.env.LOKI_BUDGET_LIMIT = "1"; const spent = await turns("opencode", true, 0, spend); process.env.LOKI_BUDGET_LIMIT = "3"; const some = await turns("opencode", true, 0, spend);
+if (limitWas === undefined) delete process.env.LOKI_BUDGET_LIMIT; else process.env.LOKI_BUDGET_LIMIT = limitWas;
+res("L4 stop checks: no fix round starts once the dollar limit a person set is used up, and one starts while some is left", spent.calls.length === 1 && spent.exit === 0 && some.calls.length === 2);
 TS
 out="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/l4-nolimits.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "L4 no-limits unit script crashed or exited non-zero: $(tail -5 <<< "$out")"
@@ -7004,7 +7030,7 @@ while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
 l4n="$(grep -c '^OK ' <<< "$out")"
-[ "$l4n" = 12 ] || bad "L4 no-limits unit script produced $l4n passing legs, want 12"
+[ "$l4n" = 19 ] || bad "L4 no-limits unit script produced $l4n passing legs, want 19"
 # L4 NO-LIMITS end
 
 # L4 HOST-SLEEP (2026-12-11): a laptop that sleeps is not killed on wake as silent, looping or hung. Fake clocks only. Plants: watchdog.ts tick drops the

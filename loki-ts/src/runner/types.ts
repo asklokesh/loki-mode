@@ -203,6 +203,8 @@ export interface AdapterTurn extends ModelPolicy {
   resumeId?: string;
   signal?: AbortSignal;
   emit?: (e: AdapterEvent) => void;
+  /** The model calls made so far in this turn, its fix rounds included: one count for a limit a person set (LOKI_E10_MAX_TURNS). */
+  asked?: { n: number };
 }
 
 export interface AdapterTurnResult {

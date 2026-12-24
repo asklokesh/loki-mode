@@ -1,7 +1,7 @@
 // local_repos: the server-side map from source_id to a real repo path. Filled only by local discovery (never by /v1/ingest);
 // the path never leaves the server. The API exposes display names only.
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { coveredIssues, draftHolds } from "../../../../loki-ts/src/commands/issues_run.ts";
@@ -538,12 +538,46 @@ export function runFolderOf(db: Db, source: string, run: string): string | null 
     return shipSourceId(folder) === source ? folder : null;
   } catch { return null; }
 }
-/** The folders this computer has of a run, the one it ran in first, then the copy its repository's record keeps; each with the repository it belongs to
+/** Where what a runner sent is kept (the folder holding seen/). app.ts sets it; until then the home seenHome(null) gives, not imported because artifacts.ts imports this file. */
+let sentHome = join(process.env.HOME || homedir(), ".loki", "control");
+export function setSentHome(dir: string): void {
+  sentHome = dir;
+}
+/** The folder of the files a runner sent for a run, when it is there and is no link. */
+function sentRun(source: string, run: string): string | null {
+  if (!RUN_ID.test(source) || !RUN_ID.test(run) || source.includes("..") || run.includes("..")) return null;
+  try {
+    const at = join(sentHome, "seen", source, run);
+    if (!lstatSync(at).isDirectory()) return null;
+    return realpathSync(at) === join(realpathSync(sentHome), "seen", source, run) ? at : null;
+  } catch { return null; }
+}
+/** The base a run's worktree was cut from, for an act on a run whose folder is gone: the record's mirror.git, else a checkout the record registers.
+ *  Found from the run's start line under the checks runFolderOf makes (record under ~/.loki/repos). Null when there is none. Never throws. */
+export function runBaseOf(db: Db, source: string, run: string): { git: string; record: string; kind: "mirror" | "checkout"; branch: string | null } | null {
+  if (!RUN_ID.test(source) || !RUN_ID.test(run) || source.includes("..") || run.includes("..")) return null;
+  try {
+    const hit = findRun(source, run);
+    if (!hit) return null;
+    const root = realDir(join(process.env.HOME || homedir(), ".loki", "repos")), record = realDir(hit.dir);
+    if (!root || !record || !record.startsWith(root + sep)) return null;
+    const b = hit.start.branch;
+    const branch = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,200}$/.test(b) && !b.includes("..") ? b : null;
+    const mirror = hit.start.kind === "managed" ? realDir(join(record, "mirror.git")) : null;
+    if (mirror) return { git: mirror, record, kind: "mirror", branch };
+    const checkout = checkoutsOf(record)[0]?.path;
+    return checkout ? { git: checkout, record, kind: "checkout", branch } : null;
+  } catch { return null; }
+}
+/** The folders this computer has of a run, the one it ran in first, then the copy its repository's record keeps, then what a runner sent; each with the repository it belongs to
  *  (owner/name in lower case, null when it has no known remote). A folder that is a link is left out. */
 export function runDirsOf(db: Db, source: string, run: string): { dir: string; repo: string | null }[] {
   if (!RUN_ID.test(source) || !RUN_ID.test(run) || source.includes("..") || run.includes("..")) return [];
   const folder = runFolderOf(db, source, run), out: { dir: string; repo: string | null }[] = [];
-  for (const find of [() => folder && { at: join(folder, ".loki", "runs", run), repo: originSlug(folder) }, () => { const at = keptRun(source, run); return at && { at, repo: resolve(at, "../..").split(sep).slice(-2).join("/") }; }]) {
+  for (const find of [() => folder && { at: join(folder, ".loki", "runs", run), repo: originSlug(folder) }, () => { const at = keptRun(source, run); return at && { at, repo: resolve(at, "../..").split(sep).slice(-2).join("/") }; }, () => {
+    const at = sentRun(source, run);
+    return at && { at, repo: db.select({ o: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.o ?? null };
+  }]) {
     try {
       const hit = find();
       if (!hit) continue;
@@ -565,19 +599,18 @@ export function runFileOf(db: Db, source: string, run: string, name: string): st
   return null;
 }
 
-/** HUB-ACTIONS: the one sentence for an action on a run whose folder this machine does not have (code repo_not_local on every action route): the run
- *  ran on another machine (a runner or a teammate's laptop), or its folder was removed, and what to do instead. */
-export function notLocalSentence(action: "stop" | "retry" | "resume" | "steer" | "publish" | "ready", run?: string): string {
-  const where = "This run ran on another machine, or its folder is no longer on this one, so this Hub cannot reach it.";
+/** HUB-ACTIONS: the one sentence for an action this Hub has no way to reach (code repo_not_local on every action route): neither the run's folder, the
+ *  base its worktree was cut from, nor a runner has what the action needs. */
+export function notLocalSentence(action: "stop" | "retry" | "resume" | "steer" | "publish" | "ready", _run?: string): string {
   const what: Record<typeof action, string> = {
-    stop: "Stop it on the machine that runs it (loki stop in its folder).",
-    retry: "Start the issue again from its repository page here, or run loki start on the machine that ran it.",
-    resume: `Run loki answer ${run ?? "<run id>"} in its folder on the machine that ran it.`,
-    steer: "Send the direction on the machine that runs it (loki steer in its folder).",
-    publish: "Publish it on the machine that ran it (loki start --resume <run id> in its folder).",
-    ready: "Mark the pull request ready on GitHub, or from the Hub on the machine that ran it.",
+    stop: "This run is not running on this computer or on a runner this Hub knows, so there is nothing here to stop.",
+    retry: "This Hub no longer knows the repository of this run, so it cannot start it again.",
+    resume: "The work of this run is gone from this computer and from its runner, so it cannot go on. Start the issue again.",
+    steer: "This run has ended and its work is gone, so a note cannot reach it.",
+    publish: "The branch of this run is gone from this computer and was never pushed, so no pull request can be opened.",
+    ready: "The branch of this run is gone from this computer, so it cannot be marked ready here.",
   };
-  return `${where} ${what[action]}`;
+  return what[action];
 }
 /** The in-flight key of one issue: its repository's record key and the number, whichever route or folder starts it (routes/start.ts). */
 export const issueKey = (repoKey: string, n: number): string => `issue:${repoKey}#${n}`;

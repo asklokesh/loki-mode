@@ -14,7 +14,7 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { verifyRunPid } from "../../../../../loki-ts/src/util/run_pid.ts";
 import { runs } from "../../db/schema.ts";
-import { issueKey, liveLease, managedWorktree, notLocalSentence, recordOf, runFolderOf, wordsFolder } from "../repos.ts";
+import { issueKey, liveLease, managedWorktree, notLocalSentence, recordOf, runBaseOf, runFolderOf, wordsFolder } from "../repos.ts";
 import { hubEnv, planMany, planStart, runFlags, spawnStart, spawnWatched, startAnswer, StartRequests, type FoundRun, type RunOpts, type StartRequest } from "../spawn.ts";
 import { startClash, startKeys } from "./start.ts";
 import { listRuns as listRecordRuns, parseRemote } from "../../../../../loki-ts/src/util/repo_record.ts";
@@ -29,7 +29,7 @@ import { ownWords } from "../../../../../loki-ts/src/util/work_record.ts";
 import { cleanSteerText, deliverDirection } from "./steer.ts";
 import { answersOf, askedOf, markTaken } from "../answers.ts";
 import type { RouteCtx } from "./index.ts";
-import { enqueueHubStart, hubCancelRun, hubQueuedAnswer, hubQueues, itemOfRun, queueSettings, stopOf } from "./queue.ts";
+import { answerOnItsWay, enqueueHubBrief, enqueueHubStart, hubCancelRun, hubQueuedAnswer, hubQueues, itemOfRun, queueSettings, stopOf } from "./queue.ts";
 import { readRunControl, stopRunNow, writeRunControl } from "../../../../../loki-ts/src/util/run_control.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -119,6 +119,8 @@ export function mount(ctx: RouteCtx): void {
     if (!ID.test(source) || !ID.test(id) || source.includes("..") || id.includes("..")) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" }, "invalid id");
     // local_repos, else the record index (a run in a Loki-managed worktree): repos.ts runFolderOf
     const repo = runFolderOf(db, source, id) ?? "";
+    // Go on with no folder: an answer a runner of this repository already holds goes on there. Nothing is spawned in a base.
+    if (!repo && kind === "resume" && ctx.queue && ctx.sqlite && answerOnItsWay(ctx.sqlite, source, id)) return done(200, "queued", { ok: true, where: "queue", say: "The answer is with the runner of this repository, and the run goes on there." });
     if (!repo && !folderOptional) return done(404, "refused", { error: notLocalSentence(kind, id), code: "repo_not_local" });
     const runsRoot = join(repo, ".loki", "runs"), runDir = repo ? resolve(runsRoot, id) : "";
     if (repo && !runDir.startsWith(runsRoot + sep)) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" }, "path escape");
@@ -225,12 +227,15 @@ export function mount(ctx: RouteCtx): void {
     const fl = runFlags({ provider: carry.opts.provider, model: carry.opts.model, roles: carry.opts.roles, tries: carry.opts.tries });
     const shownCarry = { from: carry.from, ...carry.opts };
     const hub = { ...hubEnv(a.url), ...(by ? { LOKI_ACTOR: by } : {}) };
+    /** What a person changed for this start is not in the item that was open already, so the press is refused rather than taken without it. */
+    const notTaken = (deduped: boolean, what: string): Response | null => (deduped && changed.length ? done(409, "refused", { error: `This ${what} is already in the queue, so the ${changed.join(" and the ")} was not taken. Take it out of the queue first, then start it again.`, code: "already_queued" }) : null);
     // HUB-QUEUE: the retry as a start item for a worker (routes/queue.ts): the same issue, the carried options, the change of the run it retries
     const viaQueue = (): Response => {
       const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : null;
       const queued = enqueueHubStart(ctx.sqlite!, { ref: row.issueRef!, opts: carry.opts, via: "retry", from_run: a.run, changeId: change, note, by });
       const joined = queued.body.deduped === true; // the item that was already open keeps its own request
-      if (joined && changed.length) return done(409, "refused", { error: `This issue is already in the queue, so the ${changed.join(" and the ")} was not taken. Take it out of the queue first, then start it again.`, code: "already_queued" });
+      const refused = notTaken(joined, "issue");
+      if (refused) return refused;
       const kept = (queued.body.item as { request?: { tries?: number } | null } | undefined)?.request?.tries; // an item already open keeps its own number
       const x = hubQueuedAnswer(ctx.sqlite!, queued, { where: "queue", ...said(joined ? kept ?? 1 : tries), carried: shownCarry, note_carried: note !== null && !joined && queued.status < 300, ...(note !== null && joined ? { note_reason: "this issue was already queued, so the note was not added; send it as a direction once the run has begun" } : {}), from_run: a.run });
       return done(x.status as 200 | 400 | 409, x.status === 200 ? "queued" : "refused", x.body);
@@ -263,11 +268,18 @@ export function mount(ctx: RouteCtx): void {
     if (!brief) return done(400, "refused", { error: "retry is not possible for this run: no issue ref or task text was recorded", code: "retry_unplannable" });
     const second = noNewStart(db, a.source, a.run);
     if (second) return done(409, "refused", { error: `${second}.`, code: "pull_request_open", pr_url: row.prUrl });
-    const at = wordsFolder(db, a.source, a.run, row.originRepo);
-    if (!at && !a.repo) return done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
-    if (!at) return done(409, "refused", { error: "this task ran in Loki's own copy of the repository, and this machine has no other folder of it; start the task again from New work", code: "retry_unplannable" });
+    const own = wordsFolder(db, a.source, a.run, row.originRepo), base = own ? null : runBaseOf(db, a.source, a.run);
     // a brief's retry joins the same change as the run it retries (engine10/events.ts changeIdFor honours LOKI_CHANGE_ID)
     const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : a.run;
+    const at = own ?? (base?.kind === "checkout" && !hubQueues(ctx, true) ? base.git : null); // a Hub that queues everything starts nothing in a folder of a person
+    if (!at && row.originRepo && hubQueues(ctx, false)) {
+      const queued = enqueueHubBrief(ctx.sqlite!, { brief, repo: row.originRepo, opts: carry.opts, via: "retry", changeId: change, ...(by ? { by } : {}) }), refused = notTaken(queued.body.deduped === true, "task");
+      if (refused) return refused;
+      const x = hubQueuedAnswer(ctx.sqlite!, queued, { where: "queue", ...said(tries), carried: shownCarry, note_carried: false, ...(note !== null ? { note_reason: "a task in words goes to the runner as it was written, so the note was not added" } : {}), from_run: a.run });
+      return done(x.status as 200 | 400 | 409, x.status === 200 ? "queued" : "refused", x.body);
+    }
+    if (!at && !a.repo) return done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
+    if (!at) return done(409, "refused", { error: "this task ran in Loki's own copy of the repository, and this machine has no other folder of it; start the task again from New work", code: "retry_unplannable" });
     const plan = planStart({ target: brief, repo: at, ...carry.opts }, [at], bin);
     if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
     const r = requests.open({ kind: "run.retry", target: null, cwd: plan.cwd, opts: carry.opts, note });

@@ -434,6 +434,15 @@ await leg("hub actions: publish guards: a remote peer, a cross-site origin, a me
   eq(pubCalls.length - n0, 0, "nothing ran");
   ok(audits("run.publish").length - a0 >= 5 && audits("run.publish").slice(a0).every((x) => x.result === "refused"), "each handler refusal is audited as refused");
 });
+await leg("hub actions: publish is refused while a stop covers the run, nothing runs, and it goes on once the stop is lifted", async () => {
+  const { stopNow, liftStop } = await import(join(CP, "server/stopper.ts")), sql = t.db.$client, n0 = pubCalls.length;
+  const stop = await stopNow(sql, { kind: "run", target: HUB, org: null, reason: "guard", by: "owner", driver: null });
+  const r = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
+  eq([r.status, r.json.code, pubCalls.length - n0], [409, "stopped", 0], `stopped ${r.text.slice(0, 200)}`);
+  liftStop(sql, stop.id, "owner");
+  await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
+  eq(pubCalls.length - n0, 1, "after the stop is lifted");
+});
 await leg("hub actions: publish runs the one argv constant (PUBLISH_ARGV) in the run's checkout; the run page shows the same command", async () => {
   const sp = await import(join(CP, "server/spawn.ts"));
   eq(sp.PUBLISH_ARGV("loki", "r1"), ["loki", "start", "--resume", "r1"], "the constant");
@@ -491,10 +500,45 @@ await leg("B3 ready: a run whose folder is only a managed worktree in the record
   const n0 = pushCalls().length;
   const forged = await call(t.app, "POST", `/v1/runs/${SO}/${run}/ready`, { tok: OWNER, body: {} });
   eq([forged.status, forged.json.code, pushCalls().length - n0], [404, "repo_not_local", 0], `forged ${forged.text.slice(0, 200)}`);
+  const { stopNow, liftStop } = await import(join(CP, "server/stopper.ts"));
+  const stop = await stopNow(t.db.$client, { kind: "run", target: run, org: null, reason: "guard", by: "owner", driver: null });
+  const stopped = await call(t.app, "POST", `/v1/runs/${SW}/${run}/ready`, { tok: OWNER, body: {} });
+  eq([stopped.status, stopped.json.code, pushCalls().length - n0], [409, "stopped", 0], `stopped ${stopped.text.slice(0, 200)}`);
+  liftStop(t.db.$client, stop.id, "owner");
   const r = await call(t.app, "POST", `/v1/runs/${SW}/${run}/ready`, { tok: OWNER, body: {} });
   prState = before;
   eq([r.status, r.json.comment_posted, r.json.status_set], [200, true, true], `managed worktree ready ${r.text.slice(0, 300)}`);
   eq(pushCalls().slice(n0).map((c) => c[0]), ["pr-ready", "comment", "status"], "pushed through the script once");
+});
+await leg("WHOLE ready: a run whose checkout is gone is not marked ready through another checkout that does not show the policy its sealed commit carries", async () => {
+  if (!process.env.HOME || !realpathSync(process.env.HOME).startsWith(T)) throw new Error("HOME is not a throwaway directory under the temp dir; refusing to write a record");
+  const RR = await import(join(ROOT, "loki-ts/src/util/repo_record.ts")), ship = await import(join(CP, "shipper/ship.ts"));
+  const g2 = (cwd: string, ...a: string[]) => { const r = spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: T, GIT_CONFIG_NOSYSTEM: "1" } }); if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
+  const [gone, other] = ["ready-gone", "ready-other"].map((name) => {
+    const at = join(T, name);
+    g2(T, "clone", "-q", REPO, at);
+    g2(at, "remote", "set-url", "origin", "https://github.com/o/r.git");
+    RR.repoRecord(at);
+    return at;
+  }) as [string, string];
+  mkdirSync(join(gone, ".loki"), { recursive: true });
+  writeFileSync(join(gone, ".loki", "policies.json"), "{}\n");
+  g2(gone, "add", "-f", ".loki/policies.json");
+  g2(gone, "commit", "-q", "-m", "a policy");
+  const sealed = g2(gone, "rev-parse", "HEAD"), src = ship.sourceId(gone), run = "hub-gone1", rdir = RR.recordDir("github.com/o/r");
+  const body: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: run, head_sha: sealed, not_proven: [] }, hash = computeReceiptHash(body) as string;
+  RR.appendRun(rdir, { ev: "start", run_id: run, host_id: "h-test", source_id: src, path: gone, kind: "user", issue: 101, branch: `loki/${run}`, started_at: "2026-12-23T00:00:00.000Z" });
+  mkdirSync(join(rdir, "runs", run), { recursive: true });
+  writeFileSync(join(rdir, "runs", run, "receipt.json"), JSON.stringify({ ...body, receipt_sha256: hash, verification: { jwt: null, kid: null } }) + "\n");
+  eq((await call(t.app, "POST", "/v1/ingest", { tok: OWNER, body: { source: src, run_id: run, events: runEvents(run, (e) => { if (e.type === "receipt.sealed") e.data.receipt_sha256 = hash; }) } })).status, 200, "ingest");
+  eq((await call(t.app, "POST", `/v1/runs/${src}/${run}/decisions`, { tok: OWNER, body: { item: itemId, decision: "fair" } })).status, 200, "decide");
+  rmSync(gone, { recursive: true });
+  const before = prState, n0 = pushCalls().length;
+  prState = { ...prState, isDraft: true, headRefOid: sealed };
+  try {
+    const r = await call(t.app, "POST", `/v1/runs/${src}/${run}/ready`, { tok: OWNER, body: {} });
+    eq([r.status, r.json.code, pushCalls().length - n0], [404, "repo_not_local", 0], `not through ${other} ${r.text.slice(0, 200)}`);
+  } finally { prState = before; }
 });
 await leg("hub actions: \"already opened\" is success with its link; published-pr.json (the signed log is never appended) puts the link on the detail and a second publish answers it without running", async () => {
   pubOut = { exit: 0, stdout: `publish: run ${HUB} already opened its pull request: https://github.com/asklokesh/FireLater/pull/121\n`, stderr: "" };

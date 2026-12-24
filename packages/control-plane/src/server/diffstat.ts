@@ -2,11 +2,11 @@
 // `git diff --numstat base head` in the run's discovered repo gives the per-file counts. Shas are validated as hex, git is
 // spawned without a shell and with an explicit env, and a failure of any step reads as null (unmeasured), never as zero files.
 import { safeGit } from "../../../../loki-ts/src/util/safe_git.ts";
-import { closeSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
-import { join, sep } from "node:path";
-import { and, eq } from "drizzle-orm";
+import { closeSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { keptRun } from "../../../../loki-ts/src/util/repo_record.ts";
 import type { Db } from "../db/migrate.ts";
-import { localRepos } from "../db/schema.ts";
+import { runBaseOf, runDirsOf, runFolderOf } from "./repos.ts";
 
 export interface DiffStat {
   base: string;
@@ -56,20 +56,45 @@ export function runJsonState(runDir: string, name: RunJson): Record<string, unkn
 /** runJsonState for a reader that only shows what is there: null for a file that is absent or cannot be read. */
 export function readRunJson(runDir: string, name: RunJson): Record<string, unknown> | null { const j = runJsonState(runDir, name); return j === "unreadable" ? null : j; }
 
-/** The run's discovered repository and its run directory <repo>/.loki/runs/<run>, both realpaths, the run directory contained under the runs root
- *  (a symlinked run directory is refused). Null for an unsafe id, an undiscovered source or any path that does not resolve. */
-export function runDirFor(db: Db, source: string, run: string): { repoReal: string; runDir: string } | null {
+/** Where this computer has a run (repos.ts runDirsOf): the folder it ran in, or a copy that outlived it. repoReal is that folder only when the files are read from it,
+ *  null for a copy, so no reader takes a copy for a checkout. Null for an unsafe id or a run whose files are not here. */
+export function runDirFor(db: Db, source: string, run: string): { repoReal: string | null; runDir: string } | null {
   if (!ID.test(source) || !ID.test(run) || source.includes("..") || run.includes("..")) return null;
-  const repo = db.select({ p: localRepos.realpath }).from(localRepos).where(and(eq(localRepos.sourceId, source))).get();
-  if (!repo) return null;
-  let repoReal: string, runsRoot: string, runDir: string;
-  try {
-    repoReal = realpathSync(repo.p);
-    runsRoot = realpathSync(join(repoReal, ".loki", "runs"));
-    runDir = realpathSync(join(runsRoot, run));
-  } catch { return null; }
-  if (runDir !== join(runsRoot, run) || !runDir.startsWith(runsRoot + sep)) return null;
-  return { repoReal, runDir };
+  const folder = runFolderOf(db, source, run), first = runDirsOf(db, source, run)[0];
+  if (!first) return null;
+  let own = false;
+  try { own = !!folder && first.dir === join(realpathSync(join(folder, ".loki", "runs")), run); } catch { /* the run's folder has no runs: what was found is a copy */ }
+  return { repoReal: own ? folder : null, runDir: first.dir };
+}
+
+/** Where git can read the run's commits: its own folder, else the record that keeps its copy (the bare mirror, or a checkout the record registers for this source),
+ *  else the base its worktree was cut from (repos.ts runBaseOf). */
+function gitOf(db: Db, loc: { repoReal: string | null; runDir: string }, source: string, run: string): string | null {
+  const real = (p: unknown): string | null => {
+    if (typeof p !== "string") return null;
+    try { const r = realpathSync(p); return statSync(r).isDirectory() ? r : null; } catch { return null; }
+  };
+  if (loc.repoReal) return real(loc.repoReal);
+  const kept = keptRun(source, run);
+  if (kept && real(kept) === loc.runDir) {
+    const record = resolve(loc.runDir, "../.."), mirror = real(join(record, "mirror.git"));
+    if (mirror) return mirror;
+    try {
+      const j = JSON.parse(readFileSync(join(record, "checkouts", `${source}.json`), "utf8")) as { path?: unknown; source_id?: unknown };
+      const own = j.source_id === source ? real(j.path) : null;
+      if (own) return own;
+    } catch { /* no checkout of this source: its base below */ }
+  }
+  return runBaseOf(db, source, run)?.git ?? null;
+}
+
+/** Why diffStatFor has nothing to say for a run: its files are gone, its receipt names no two commits, or the commits cannot be read here. Null when it can be measured. */
+export function diffGap(db: Db, source: string, run: string): "gone" | "no_range" | "no_commits" | null {
+  const loc = runDirFor(db, source, run);
+  if (!loc) return "gone";
+  const r = readRunJson(loc.runDir, "receipt.json");
+  if (!SHA.test(String(r?.base_sha ?? "")) || !SHA.test(String(r?.head_sha ?? ""))) return "no_range";
+  return diffStatFor(db, source, run) ? null : "no_commits";
 }
 
 /** Null when the run is unknown, has no local repo or receipt, has no valid shas, or git cannot answer. Successes are cached for good (a finished run's range never changes); git failures are cached for FAIL_TTL_MS. */
@@ -80,16 +105,17 @@ export function diffStatFor(db: Db, source: string, run: string): DiffStat | nul
   if (hit) return hit;
   const loc = runDirFor(db, source, run);
   if (!loc) return null;
-  const { repoReal, runDir } = loc;
-  const r = readRunJson(runDir, "receipt.json");
+  const r = readRunJson(loc.runDir, "receipt.json");
   const base = typeof r?.base_sha === "string" ? r.base_sha : "", head = typeof r?.head_sha === "string" ? r.head_sha : "";
   if (!SHA.test(base) || !SHA.test(head)) return null;
   const failKey = `${key}:${base}:${head}`;
   const failedAt = failed.get(failKey);
   if (failedAt !== undefined && Date.now() - failedAt < FAIL_TTL_MS) return null;
+  const git = gitOf(db, loc, source, run);
+  if (!git) return null;
   try {
     diffStatGitRuns.n++;
-    const out = safeGit(repoReal, ["-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", `${base}..${head}`, "--"], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
+    const out = safeGit(git, ["-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", `${base}..${head}`, "--"], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
     const files = parseNumstat(out);
     const stat: DiffStat = { base, head, files, added: files.reduce((n, f) => n + (f.added ?? 0), 0), removed: files.reduce((n, f) => n + (f.removed ?? 0), 0), source: "git" };
     cache.set(key, stat);
@@ -126,14 +152,18 @@ export function fileDiffFor(db: Db, source: string, run: string, file: string, m
   if (!stat || !entry) return null;
   const loc = runDirFor(db, source, run);
   if (!loc) return null;
-  let onDisk: string | null = null;
-  try { onDisk = realpathSync(join(loc.repoReal, file)); } catch { /* deleted at head or never checked out: git reads its objects */ }
-  if (onDisk !== null && !onDisk.startsWith(loc.repoReal + sep)) return null;
+  if (loc.repoReal) {
+    let onDisk: string | null = null;
+    try { onDisk = realpathSync(join(loc.repoReal, file)); } catch { /* deleted at head or never checked out: git reads its objects */ }
+    if (onDisk !== null && !onDisk.startsWith(loc.repoReal + sep)) return null;
+  }
   const key = `${source}/${run}:${lineCap}:${file}`;
   const hit = fileDiffCache.get(key);
   if (hit) return hit;
+  const git = gitOf(db, loc, source, run);
+  if (!git) return null;
   let out: string;
-  try { out = safeGit(loc.repoReal, ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", `${stat.base}..${stat.head}`, "--", file], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }); } catch { return null; }
+  try { out = safeGit(git, ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", `${stat.base}..${stat.head}`, "--", file], { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }); } catch { return null; }
   const all = out.split("\n");
   const from = all.findIndex((l) => l.startsWith("@@"));
   const body = from < 0 ? [] : all.slice(from);

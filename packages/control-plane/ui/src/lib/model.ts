@@ -439,7 +439,7 @@ export function workSub(items: number, runs: number, fallback: string, goals = 0
 }
 // ---- The work page (#work/<change_id>): what a control can do, the three item groups, a start's state, a continued attempt ----
 export type WorkAction = "fix" | "continue" | "again" | "stop" | "publish" | "delete" | "start";
-const NO_ACT = "this Hub is not open on the machine that serves it with actions on, so it can only show work. Open it there, or run the command in a terminal";
+const NO_ACT = "this Hub is not open on the machine that serves it with actions on, so it can only show work";
 /** Whether a control can succeed, from the server's capability flags (GET /v1/work and /v1/work/:id caps). No caps (an older server): every control
  *  is drawn as before. A retry of an issue run is never disabled for a missing folder: the server starts it in Loki's own copy instead. */
 export function canDo(action: WorkAction, caps: WorkCaps | null | undefined, o: { running?: boolean; issue?: boolean } = {}): { ok: boolean; why: string | null } {
@@ -451,8 +451,8 @@ export function canDo(action: WorkAction, caps: WorkCaps | null | undefined, o: 
   if (action === "start" && caps.start === false) return { ok: false, why: caps.start_who ?? "You cannot start from this page." };
   if (action === "start") return caps.act || caps.queue ? { ok: true, why: null } : no(NO_ACT);
   if (!caps.act) return no(NO_ACT);
-  if (retry && caps.repo_local === false && !o.issue) return no("this task ran from a folder that is not on this machine, so it can only be started again where it ran");
-  if ((action === "stop" || action === "publish") && caps.repo_local === false) return no("this run's repository folder is not on this machine");
+  if (retry && caps.repo_local === false && !o.issue) return no("this run's work is gone from this Hub's computer and from its runner");
+  if ((action === "stop" || action === "publish") && caps.repo_local === false) return no("this run's work is gone from this Hub's computer and from its runner");
   return { ok: true, why: null };
 }
 

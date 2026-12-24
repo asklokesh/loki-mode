@@ -63,8 +63,8 @@ export interface PublishAction { can: boolean; whyNot: string | null; busy: bool
 
 /** Delivery, at the top of a finished run on every tab: the pull request as a link with its state, or, when none was opened, that it was not, why
  *  (the run's own words beside the plain sentence), the branch and commit the work is on, the command that publishes it, and Open the pull request. */
-export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, head, publish, primary, changeId }: {
-  prUrl: string | null; prDraft: boolean | null; prState: PrStateEntry | null; checking: boolean; delivery: Delivery | null | undefined; head: string | null; publish: PublishAction; primary: boolean; /** the piece of work, whose pull request can be brought up to date from here */ changeId: string | null;
+export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, head, publish, gone, primary, changeId }: {
+  prUrl: string | null; prDraft: boolean | null; prState: PrStateEntry | null; checking: boolean; delivery: Delivery | null | undefined; head: string | null; publish: PublishAction; /** the work of this run is not on this Hub's computer any more */ gone: boolean; primary: boolean; /** the piece of work, whose pull request can be brought up to date from here */ changeId: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const said = publish.msg ? <Note tone={publish.msg.bad ? "bad" : "ok"}>{publish.msg.t}</Note> : null;
@@ -76,12 +76,12 @@ export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, head
     <section className="lk-sect" aria-label="Pull request">
       <h2>Pull request</h2>
       <Fact tone="bad"><b>No pull request was opened.</b> {why ? plain : "The run did not say why."}</Fact>
-      <p className="lk-text lk-f2">{delivery?.branch ? <>Branch <span className="lk-mono">{delivery.branch}</span>{head ? <> at commit <span className="lk-mono">{shortSha(head)}</span></> : null}, in this machine's checkout.</> : "The run did not record its branch."}</p>
+      <p className="lk-text lk-f2">{delivery?.branch ? <>Branch <span className="lk-mono">{delivery.branch}</span>{head ? <> at commit <span className="lk-mono">{shortSha(head)}</span></> : null}{gone ? "." : ", in this machine's checkout."}</> : "The run did not record its branch."}</p>
       {why ? <details open={generic || open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}><summary className="lk-tap">What the run recorded</summary><pre className="lk-code">{why}</pre></details> : null}
       <div><Button kind={primary ? "main" : "quiet"} disabled={!publish.can} busy={publish.busy} reason={publish.whyNot ?? undefined} onClick={publish.onPublish}>{publish.busy ? "Opening the pull request" : "Open the pull request"}</Button></div>
       {!publish.can && publish.whyNot ? <p className="lk-f3 lk-xs">{publish.whyNot}</p> : null}
       {said}
-      {delivery?.publish_command ? <details><summary className="lk-tap">Or from a terminal in the repository</summary><Command cmd={delivery.publish_command} /></details> : null}
+      {delivery?.publish_command && !gone ? <details><summary className="lk-tap">Or from a terminal in the repository</summary><Command cmd={delivery.publish_command} /></details> : null}
     </section>
   );
 }
