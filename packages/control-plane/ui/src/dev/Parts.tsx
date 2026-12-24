@@ -267,9 +267,9 @@ function All() {
       <S id="numbers" title="Tiles and charts" text="Four tiles in a row at 1440, six from 1920, two on a phone. A chart has a fixed height and its labels stay 12 px.">
         <Tiles><Tile label="Delivered" value="41" href="#" change="+6 against the 30 days before" /><Tile label="Needs you" value="22" href="#" sample="oldest 19 days" /><Tile label="Time to delivered" state="few" sample="n = 3" /><Tile label="Cost per delivered piece" state="missing" /></Tiles>
         <Tiles flat><Tile label="Loading" state="loading" /><Tile label="Error" state="error" /><Tile label="A zero" value="0" /><Tile label="Large" value="$12.4k" change="-2 against the 30 days before" sample="median of 41" /></Tiles>
-        <div className="grid2"><div><h3 className="lk-h2">Are we delivering, week by week?</h3><Columns id="demo" aria="Delivered by week, last 13 weeks." series={[{ name: "Delivered", hatch: "solid" }, { name: "Not delivered", hatch: "dots" }]} items={WEEKS} onOpen={() => undefined} /></div>
+        <div className="grid2"><div><h3 className="lk-h2">Are we delivering, week by week?</h3><Columns aria="Delivered by week, last 13 weeks." series={[{ name: "Delivered" }, { name: "Not delivered" }]} items={WEEKS} onOpen={() => undefined} /></div>
           <div><h3 className="lk-h2">By repository</h3><Bars aria="Delivered by repository" onOpen={() => undefined} items={[{ key: "a", label: "ledger-api", n: 12, text: "12", rows: "a" }, { key: "b", label: "storefront-web", n: 9, text: "9", rows: "b" }, { key: "c", label: "search-service", n: 4, text: "4", rows: "c" }]} />
-            <h3 className="lk-h2">Under five points is a table</h3><Columns id="few" aria="Delivered by week." series={[{ name: "Delivered", hatch: "solid" }]} items={WEEKS.slice(0, 3)} onOpen={() => undefined} /></div></div>
+            <h3 className="lk-h2">Under five points is a table</h3><Columns aria="Delivered by week." series={[{ name: "Delivered" }]} items={WEEKS.slice(0, 3)} onOpen={() => undefined} /></div></div>
       </S>
 
       <S id="states" title="Empty, loading, error, not allowed, note" text="Each is one part. Never a command line.">

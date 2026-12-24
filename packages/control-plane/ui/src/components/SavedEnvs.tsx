@@ -5,7 +5,8 @@ import { forgetEnv, getEnvs, type EnvRow, type EnvsAnswer } from "../lib/envs";
 import { setSwitch } from "../lib/switches";
 import { Button, Switch } from "./Controls";
 import { DataTable, type Column } from "./Table";
-import { Empty, Loading, Note, Tag, Time, Unread } from "./Status";
+import { Empty, Loading, Note, Time, Unread } from "./Status";
+import { StateWord } from "./LabelWord";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -29,7 +30,7 @@ export function SavedEnvs({ org }: { org?: string }) {
     { key: "at", label: "Saved", w: 120, cell: (r) => <Time at={r.at} /> },
     { key: "kept", label: "Kept by", w: 140, cell: (r) => <span className="lk-long">{r.kept_by === "run" ? "A run" : r.kept_by}</span> },
     { key: "start", label: "Last start", w: 120, num: true, cell: (r) => (r.last_start_ms === null ? "Not yet" : `${(r.last_start_ms / 1000).toFixed(1)} s`) },
-    { key: "state", label: "State", w: 140, cell: (r) => (r.fell_back ? <Tag icon="alert" tone="warn">Fell back</Tag> : r.state === "saved" ? <Tag icon="check" tone="ok">Saved</Tag> : <Tag icon="alert" tone="warn">{r.state === "gone" ? "Gone" : "Failed"}</Tag>) },
+    { key: "state", label: "State", w: 140, cell: (r) => (r.fell_back ? <StateWord word="Fell back" weight="look" /> : r.state === "saved" ? <StateWord word="Saved" /> : <StateWord word={r.state === "gone" ? "Gone" : "Failed"} weight="look" />) },
     ...(data.can.forget ? [{ key: "forget", label: "", w: 100, cell: (r: EnvRow) => <Button small disabled={busy} onClick={() => forget(r.repo)}>Forget</Button> }] : []),
   ];
   return (

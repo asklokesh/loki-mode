@@ -28,6 +28,7 @@ import { NumberDoor } from "./Moved";
 import { EventsOut, OwnSteps } from "./EventsOut";
 import { Notices } from "./Notices";
 import { Backup } from "./Backup";
+import { StateWord, type Weight } from "./LabelWord";
 
 /** What starts the Hub after a restart of the computer; an older Hub sends nothing and nothing is said. */
 export function atLoginLine(at: ServiceInfo["at_login"]): ReactNode {
@@ -56,18 +57,18 @@ export function ServiceFacts({ info }: { info: ServiceInfo }) {
 }
 
 /** The state of a provider in a few words; one that only builds inside a container says that. The server sees only a key in its own environment, so it says only that no key was seen. */
-export const providerState = (p: ProviderRow): { word: string; icon: "check" | "dash" | "x" } => (!p.installed && !p.in_image ? { word: "Not installed", icon: "x" } : p.in_image ? { word: "In a container", icon: "check" } : p.auth_present ? { word: "Ready", icon: "check" } : { word: "No key seen", icon: "dash" });
+export const providerState = (p: ProviderRow): { word: string; weight?: Weight } => (!p.installed && !p.in_image ? { word: "Not installed", weight: "quiet" } : p.in_image ? { word: "In a container" } : p.auth_present ? { word: "Ready" } : { word: "No key seen", weight: "look" });
 
 /** The providers on this machine, pure; null rows: still being read (asking each command its version takes seconds). */
 export function ProvidersTable({ rows, open = null, onPeek = () => {} }: { rows: ProviderRow[] | null; open?: string | null; onPeek?: (r: ProviderRow) => void }) {
   const cols: Column<ProviderRow>[] = [
     { key: "id", label: "Provider", cell: (p) => <b className="lk-name">{p.id}</b> },
-    { key: "state", label: "State", w: 180, cell: (p) => { const s = providerState(p); return <span className="lk-mark"><Icon id={s.icon} tone={s.icon === "check" ? "ok" : s.icon === "x" ? "bad" : "f3"} />{s.word}</span>; } },
+    { key: "state", label: "State", w: 180, cell: (p) => { const s = providerState(p); return <StateWord word={s.word} weight={s.weight} />; } },
     { key: "version", label: "Version", w: 130, cell: (p) => p.version ?? <span className="lk-f3">Not known</span> },
   ];
   const list = (rows ?? []).filter((p) => p.id !== "loki");
   return <DataTable label="AI providers" columns={cols} rows={list} rowId={(p) => p.id} loading={rows === null} openId={open} onPeek={onPeek} flush
-    summary={(p) => ({ icon: providerState(p).icon, title: p.id, facts: `${providerState(p).word} · ${p.version ?? "no version"}`, right: <Icon id="right" /> })}
+    summary={(p) => ({ title: p.id, facts: p.version ?? "no version", right: <StateWord {...providerState(p)} /> })}
     empty={<Empty small title="No provider was found">Install a model command on the machine that runs this Hub.</Empty>} />;
 }
 
@@ -255,7 +256,7 @@ export interface SessionsViewProps {
 /** The card "Browsers signed in": every place that holds a sign-in, Sign out for each, and Sign out everywhere behind a question. */
 export function SessionsView({ mine = false, rows, busy, confirm, onOut, onAll, onConfirm }: SessionsViewProps) {
   const cols: Column<SessionRow>[] = [
-    { key: "label", label: "Browser", cell: (s) => <span className="lk-line"><b className="lk-name lk-cut">{s.label}</b>{s.current ? <Tag icon="check" tone="ok">This browser</Tag> : null}</span> },
+    { key: "label", label: "Browser", cell: (s) => <span className="lk-line"><b className="lk-name lk-cut">{s.label}</b>{s.current ? <Tag>This browser</Tag> : null}</span> },
     { key: "how", label: "Signed in", w: 230, cell: (s) => howText(s.how) },
     { key: "last", label: "Last used", w: 120, cell: (s) => (s.last_used_at ? <Time at={s.last_used_at} /> : <span className="lk-f3">Not used yet</span>) },
     { key: "do", label: "", w: 120, num: true, cell: (s) => <Button small disabled={busy} aria-label={`Sign out ${s.label}`} onClick={() => onOut(s)}>Sign out</Button> },
@@ -263,7 +264,7 @@ export function SessionsView({ mine = false, rows, busy, confirm, onOut, onAll, 
   return (
     <section className="lk-sect" aria-label="Browsers signed in"><h2>Browsers and computers signed in</h2>
       <DataTable label="Browsers signed in" columns={cols} rows={rows ?? []} rowId={(s) => s.id} loading={rows === null} flush
-        summary={(s) => ({ icon: "user", title: `${s.label}${s.current ? " (this browser)" : ""}`, facts: howText(s.how), right: <Button small disabled={busy} aria-label={`Sign out ${s.label}`} onClick={() => onOut(s)}>Sign out</Button> })}
+        summary={(s) => ({ title: `${s.label}${s.current ? " (this browser)" : ""}`, facts: howText(s.how), right: <Button small disabled={busy} aria-label={`Sign out ${s.label}`} onClick={() => onOut(s)}>Sign out</Button> })}
         empty={<Empty small title="No browser is signed in">A browser shows up here once it signs in.</Empty>} />
       {rows && rows.length ? <div><Button kind="harm" disabled={busy} onClick={() => onConfirm(true)}>Sign out everywhere</Button></div> : null}
       {confirm ? <ConfirmDialog title="Sign out everywhere?" say={mine ? "Every browser and computer signed in as you stops working now, this one too. To come back, sign in through your company, or ask an admin of this Hub for a sign-in link." : "Every browser and computer signed in to this Hub stops working now, this one too. To come back, run loki dashboard."} verb="Sign out everywhere" busy={busy} onClose={() => onConfirm(false)} onConfirm={onAll} /> : null}
@@ -442,7 +443,7 @@ export function SetUpFor({ compact, onRead }: { compact?: boolean; onRead?: (a: 
       <ul aria-label="Parts this turns on" className="lk-picks">
         {profile.turns_on.map((name) => {
           const sw = part(name), line = off.find((o) => o.name === name)?.line;
-          if (line === undefined) return <li key={name} className="lk-check"><Icon id="check" tone="ok" /><span className="lk-grow"><b className="lk-name">{labelOf(name)}</b> <span className="lk-f3">Already on</span></span></li>;
+          if (line === undefined) return <li key={name} className="lk-check"><Icon id="check" /><span className="lk-grow"><b className="lk-name">{labelOf(name)}</b> <span className="lk-f3">Already on</span></span></li>;
           return (
             <li key={name}>
               <label className="lk-check lk-tap">
@@ -590,7 +591,7 @@ export function Settings({ tab, part = null, tick = 0, who, tenancy, tenancyStat
   else if (noConnections) body = <ConnectNotAllowed />;
   else if (away) body = <Empty icon="lock" title="These pages are for admins" action={<Button href={href.settings("hub")}>Go to This Hub</Button>}>{tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."}</Empty>;
   else if (shown === "hub") body = <><Hub tick={tick} who={who} />{seen.has("connections") ? null : <Parts />}</>;
-  else if (shown === "connections") body = <><PageHead title="Connections" /><section className="lk-parts" aria-label="Parts of this Hub"><Parts /></section><Connect /><section id="set-runners" tabIndex={-1} aria-label="Runners"><Runners tick={tick} /></section></>;
+  else if (shown === "connections") body = <><PageHead title="Connections" /><section className="lk-parts" aria-label="Parts of this Hub"><Parts /></section><Connect /><section id="set-runners" tabIndex={-1} aria-label="Runners"><Runners tick={tick} under /></section></>;
   else if (shown === "people") body = <><PeopleLimits who={who} tick={tick} /><section id="set-access" tabIndex={-1} aria-label="Access"><div className="lk-read"><Access who={who} tick={tick} /></div></section></>;
   else if (shown === "audit") body = <AuditLog who={who} />;
   else body = <Real />;

@@ -209,12 +209,12 @@ export const whoWord = (by: string | null): string => (!by ? "someone" : by === 
 const when = (at: string | null): string => (at ? `${ago(at)} (${at.slice(0, 16).replace("T", " ")} UTC)` : "");
 
 /** The one line under an item: its decision on the current receipt, else a stale decision on an earlier receipt, else not decided. */
-export function decisionLine(it: DecisionItem, history: readonly DecisionRecord[]): { text: string; tone: "ok" | "warn" | "stale" | "open" } {
-  if (it.decision === "fair") return { text: `Decided fair by ${whoWord(it.decided_by)}, ${when(it.decided_at)}.${it.note ? ` Note: ${it.note}` : ""}`, tone: "ok" };
-  if (it.decision === "not_fair") return { text: `Decided not fair by ${whoWord(it.decided_by)}, ${when(it.decided_at)}.${it.note ? ` Note: ${it.note}` : ""}`, tone: "warn" };
+export function decisionLine(it: DecisionItem, history: readonly DecisionRecord[]): { text: string; decided: boolean } {
+  if (it.decision === "fair") return { text: `Decided fair by ${whoWord(it.decided_by)}, ${when(it.decided_at)}.${it.note ? ` Note: ${it.note}` : ""}`, decided: true };
+  if (it.decision === "not_fair") return { text: `Decided not fair by ${whoWord(it.decided_by)}, ${when(it.decided_at)}.${it.note ? ` Note: ${it.note}` : ""}`, decided: true };
   const old = history.find((h) => h.item_id === it.id && h.stale);
-  if (old) return { text: `Stale: ${whoWord(old.by)} decided ${old.decision === "fair" ? "fair" : "not fair"} ${when(old.at)}, on an earlier receipt. The run was sealed again since, so decide again.`, tone: "stale" };
-  return { text: "Not decided yet.", tone: "open" };
+  if (old) return { text: `Stale: ${whoWord(old.by)} decided ${old.decision === "fair" ? "fair" : "not fair"} ${when(old.at)}, on an earlier receipt. The run was sealed again since, so decide again.`, decided: false };
+  return { text: "Not decided yet.", decided: false };
 }
 
 /** Decide every item not yet decided fair, one after the other, and say how many were recorded. A refusal stops here and carries the server's reason; the ones before it stay recorded. */
@@ -255,7 +255,7 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
         <span className="lk-mono">{++n}</span>
         <div>
           <ItemReading it={ci} full />
-          <p className={line.tone === "ok" ? "lk-text" : "lk-f2 lk-text"}>{line.text}</p>
+          <p className={line.decided ? "lk-text" : "lk-f2 lk-text"}>{line.text}</p>
           {dec.decidable ? (
             <div className="lk-line">
               <Button active={it.decision === "fair"} disabled={busy} aria-pressed={it.decision === "fair"} onClick={() => onDecide(it.id, "fair")}>It is fair</Button>

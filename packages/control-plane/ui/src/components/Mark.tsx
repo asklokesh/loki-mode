@@ -1,5 +1,5 @@
 // The seal of one piece of work: a ring with one bead for each line that was asked. New file: Status.tsx holds words and numbers, no geometry.
-// Mark {state, proven?, total?, failed?, label?, size?}   state: queued | running | waiting | ready | merged | closed | failed | loading. size: "row" (20 px, the default) or "page" (56 px).
+// Mark {state, proven?, total?, failed?, label?, size?, say?}   state: queued | running | waiting | ready | merged | closed | failed | loading. size: "row" (20 px, the default) or "page" (56 px).
 //   Without both numbers it draws as no record (dotted), never as an empty ring. label "tested" draws at half weight. Pass "not_proven", "failed" or "not_checked" too:
 //   a run can meet all its lines and still not be proven, and only the label knows; with one of these the ring never closes.
 // Dots {size?, label?}   Autonomi's six dots: the logo. Without a label it is hidden from a screen reader (the name stands beside it).
@@ -7,7 +7,7 @@ import type { ReactElement } from "react";
 
 export type MarkState = "queued" | "running" | "waiting" | "ready" | "merged" | "closed" | "failed" | "loading";
 export type MarkLabel = "verified" | "tested" | "not_proven" | "failed" | "not_checked";
-export interface MarkProps { state: MarkState; proven?: number | null; total?: number | null; failed?: number | null; label?: MarkLabel; size?: "row" | "page" }
+export interface MarkProps { state: MarkState; proven?: number | null; total?: number | null; failed?: number | null; label?: MarkLabel; size?: "row" | "page"; /** what a screen reader hears, for a seal that is not of one piece of work (a repository: one bead for each of its pieces) */ say?: string }
 
 const STATE: Record<MarkState, string> = { queued: "Queued", running: "Running", waiting: "Waiting for a person", ready: "Ready to merge", merged: "Merged", closed: "Closed without a result", failed: "Failed", loading: "Loading" };
 const LABEL: Record<MarkLabel, string> = { verified: "verified", tested: "tested", not_proven: "not proven", failed: "failed", not_checked: "not checked yet" };
@@ -53,7 +53,7 @@ function ring(state: MarkState, proven: number, total: number, failed: number, t
 
 const whole = (n: number | null | undefined): number | null => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.floor(n) : null);
 
-export function Mark({ state, proven, total, failed, label, size = "row" }: MarkProps) {
+export function Mark({ state, proven, total, failed, label, size = "row", say: told }: MarkProps) {
   const page = size === "page";
   if (state === "loading") return <Dots size={PX[size]} label="Loading" className={`lk-mk is-lit${page ? " is-page" : ""}`} />;
   const n = whole(proven), of = whole(total), met = n !== null && of ? Math.min(n, of) : 0;
@@ -62,7 +62,7 @@ export function Mark({ state, proven, total, failed, label, size = "row" }: Mark
   const open = state === "running" || label === "not_proven" || label === "not_checked" ? 1 : 0;
   const say = [STATE[state], label && LABEL[label] !== STATE[state].toLowerCase() ? LABEL[label] : "", of && n !== null ? `${met} of ${of} lines ${label === "tested" ? "tested" : label && label !== "verified" ? "met" : "proven"}` : "no record of its lines", whole(failed) && broken ? `${broken} failed` : ""];
   return (
-    <svg className={`lk-mk${page ? " is-page" : ""}`} viewBox="0 0 24 24" width={PX[size]} height={PX[size]} role="img" aria-label={say.filter(Boolean).join(", ")} data-testid="mark" data-state={state}>
+    <svg className={`lk-mk${page ? " is-page" : ""}`} viewBox="0 0 24 24" width={PX[size]} height={PX[size]} role="img" aria-label={told ?? say.filter(Boolean).join(", ")} data-testid="mark" data-state={state}>
       {of && n !== null ? ring(state, Math.min(met, of - Math.max(broken, open)), of, broken, label === "tested", page) : <circle cx="12" cy="12" r="8" strokeWidth="1" strokeDasharray="1 2.9" />}
       {state === "merged" ? <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none" /> : null}
       {state === "waiting" ? <circle className="lk-need" cx="12" cy="12" r="3" stroke="none" /> : null}

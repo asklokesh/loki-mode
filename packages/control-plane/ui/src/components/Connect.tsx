@@ -10,7 +10,7 @@ import { dot, plainScope } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
 import { useDo } from "./Admin";
 import { Button, ConfirmDialog, Fold, ReorderList, SidePanel } from "./Controls";
-import { Icon, type IconId, type Tone } from "./Icon";
+import { StateWord, type Weight } from "./LabelWord";
 import { DataTable, FilterBar, type Column } from "./Table";
 import { Empty, FactList, Loading, Note, Tag, Time, Unread } from "./Status";
 
@@ -58,15 +58,15 @@ export const SHARED_HUB = "This Hub serves more than one organisation, so only i
 export const NO_PARTS = "No outside parts were found on this Hub.";
 
 // ---- one word for the state of a part ----
-export interface PartState { word: string; icon: IconId; tone: Tone; action: "Test" | "Connect" | "Fix" | "Put back" | null }
+export interface PartState { word: string; weight?: Weight; action: "Test" | "Connect" | "Fix" | "Put back" | null }
 /** The state of a row in one word, from what the server says it last saw; a part that was not tested yet reads so, and never "Connected". */
 export function stateOf(r: ConnectionRow): PartState {
   const can = r.actions;
-  if (r.off) return { word: "Removed", icon: "closed", tone: "f3", action: can.includes("put_back") ? "Put back" : null };
-  if (r.last_answer === "did not answer") return { word: "Failed", icon: "x", tone: "bad", action: "Fix" };
-  if (r.last_answer === "answered") return { word: r.stand_in || r.mark === "stand-in" ? "Works on a test copy" : "Connected", icon: "check", tone: r.stand_in || r.mark === "stand-in" ? "f2" : "ok", action: can.includes("test") ? "Test" : null };
-  if (r.last_answer === "not called") return { word: "Nothing missing", icon: "check", tone: "f2", action: can.includes("test") ? "Test" : null };
-  return { word: "Not tested yet", icon: "dash", tone: "f3", action: can.includes("test") ? "Test" : "Connect" };
+  if (r.off) return { word: "Removed", weight: "quiet", action: can.includes("put_back") ? "Put back" : null };
+  if (r.last_answer === "did not answer") return { word: "Failed", weight: "look", action: "Fix" };
+  if (r.last_answer === "answered") return { word: r.stand_in || r.mark === "stand-in" ? "Works on a test copy" : "Connected", action: can.includes("test") ? "Test" : null };
+  if (r.last_answer === "not called") return { word: "Nothing missing", action: can.includes("test") ? "Test" : null };
+  return { word: "Not tested yet", weight: "quiet", action: can.includes("test") ? "Test" : "Connect" };
 }
 /** What stops working when a part is removed, in one sentence from the row's own words. */
 export const removeAsk = (r: ConnectionRow): string => `${r.can[0] ? `What it does for you stops until you put it back: ${r.can[0]}` : "What it does for you stops until you put it back."}`;
@@ -141,7 +141,7 @@ export function PartPanel({ r, says, busy, on }: PartPanelProps) {
   const [ask, setAsk] = useState(false), st = stateOf(r), can = r.actions, note = says ?? r.last_note;
   return (
     <SidePanel held title={r.title} onClose={on.close} label={`${r.title}, details`}>
-      <p className="lk-line"><span className="lk-mark"><Icon id={st.icon} tone={st.tone} />{st.word}</span>{r.last_answered_at ? <span className="lk-f3">tested <Time at={r.last_answered_at} /></span> : null}</p>
+      <p className="lk-line"><StateWord word={st.word} weight={st.weight} />{r.last_answered_at ? <span className="lk-f3">tested <Time at={r.last_answered_at} /></span> : null}</p>
       {note ? <p className="lk-f2">{dot(note)}</p> : null}
       <p>{r.can[0] ?? "What it does is not described yet."}</p>
       {r.can.length > 1 ? <ul>{r.can.slice(1).map((c) => <li key={c}>{c}</li>)}</ul> : null}
@@ -172,13 +172,13 @@ export function ConnectionTable({ data, open, busy, find, kind, state, on }: Con
   const cols: Column<ConnectionRow>[] = [
     { key: "name", label: "Name", cell: (r) => <span className="lk-line"><b className="lk-name lk-cut">{r.title}</b>{r.stand_in ? <Tag>Test copy</Tag> : null}</span> },
     { key: "kind", label: "Kind", from: 1280, w: 140, cell: (r) => KIND_WORD[r.kind] ?? r.kind },
-    { key: "state", label: "State", w: 190, cell: (r) => { const s = stateOf(r); return <span className="lk-mark"><Icon id={s.icon} tone={s.tone} />{s.word}</span>; } },
+    { key: "state", label: "State", w: 190, cell: (r) => { const s = stateOf(r); return <StateWord word={s.word} weight={s.weight} />; } },
     { key: "tested", label: "Last tested", from: 1280, w: 120, num: true, cell: (r) => (r.last_answered_at ? <Time at={r.last_answered_at} /> : <span className="lk-f3">Never</span>) },
     { key: "do", label: "", w: 110, num: true, cell: act },
   ];
   return (
     <DataTable label="Connections" columns={cols} rows={rows} rowId={(r) => r.id} openId={open} onPeek={on.peek} flush
-      summary={(r) => { const s = stateOf(r); return { icon: s.icon, tone: s.tone, title: r.title, facts: `${KIND_WORD[r.kind] ?? r.kind} · ${s.word}`, right: <Icon id="right" /> }; }}
+      summary={(r) => { const s = stateOf(r); return { title: r.title, facts: KIND_WORD[r.kind] ?? r.kind, right: <StateWord word={s.word} weight={s.weight} /> }; }}
       empty={<Empty icon="plug" title="No connection matches">Try fewer letters, or clear a filter.</Empty>} />
   );
 }

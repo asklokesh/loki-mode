@@ -15,11 +15,11 @@ const EVERY_MS = 3000;
 
 /** What the keep-up pass says in place of the button, when the switch keep_up is on. */
 type Kept = ChangeUpdate & { keep?: { on: boolean; last: { at: string; result: string; note: string | null } | null } };
-const keptSay = (k: NonNullable<Kept["keep"]>): { tone: "ok" | "bad"; text: string } => {
+const keptSay = (k: NonNullable<Kept["keep"]>): { bad: boolean; text: string } => {
   const l = k.last;
-  if (!l) return { tone: "ok", text: "Loki brings this up to date by itself when its target moves." };
-  if (l.result === "ok") return { tone: "ok", text: `Brought up to date ${ago(l.at)}` };
-  return { tone: "bad", text: `Could not be brought up to date: ${(l.note ?? "no reason was recorded").replace(/^Not updated: /, "")}` };
+  if (!l) return { bad: false, text: "Loki brings this up to date by itself when its target moves." };
+  if (l.result === "ok") return { bad: false, text: `Brought up to date ${ago(l.at)}` };
+  return { bad: true, text: `Could not be brought up to date: ${(l.note ?? "no reason was recorded").replace(/^Not updated: /, "")}` };
 };
 
 export interface UpdateViewProps { u: ChangeUpdate | null | undefined; error: { status: number; message: string } | null; onRetry: () => void; onPress: () => void; busy?: boolean; said?: { t: string; bad: boolean } | null; /** when the answer that stood at the press was written: that one is old */ before?: string | null }
@@ -28,7 +28,7 @@ export function UpdateView({ u, error, onRetry, onPress, busy = false, said = nu
   if (u === undefined) return error ? <ErrorNote title="Not read" what={error.message} action={<Button onClick={onRetry}>Try again</Button>} /> : <Loading what="Reading whether it can be updated" rows={1} />;
   if (u === null) return <p className="lk-f3 lk-sm">{UPDATE_NONE}</p>;
   const keep = (u as Kept).keep;
-  if (keep?.on) { const k = keptSay(keep); return <Note tone={u.last?.state === "running" ? "ok" : k.tone}>{u.last?.state === "running" ? u.last.say : k.text}</Note>; }
+  if (keep?.on) { const k = keptSay(keep); return <Note tone={u.last?.state !== "running" && k.bad ? "bad" : "ok"}>{u.last?.state === "running" ? u.last.say : k.text}</Note>; }
   const running = u.last?.state === "running", started = said !== null && !said.bad, last = u.last && !(started && (running || u.last.at === before)) ? u.last : null; // one state at a time: a press puts the old answer away, the new one takes the place of what the press said
   return (
     <div>

@@ -4,8 +4,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getRepos, getWorkIndex, sendJson, type PieceState, type WorkCaps, type WorkIndexQuery, type WorkItem } from "../api";
 import { inFolder, keep, useAct, useKept } from "../lib/data";
+import { sigUnchecked } from "../lib/model";
 import { href } from "../lib/router";
 import { Button, Dialog, TextField } from "./Controls";
+import { Mark } from "./Mark";
 import { AsOf, Empty, ErrorNote, Loading, NotAllowed, Note, Time } from "./Status";
 import { FilterBar, ListRow, ListRows, type FilterDef } from "./Table";
 import { ownerName } from "./VerifySetup";
@@ -25,7 +27,13 @@ export async function readAllWork(q: WorkIndexQuery): Promise<{ work: WorkItem[]
   return { work: out, caps };
 }
 
-export interface RepoCount { repo: string; waiting: number; ready: number; running: number; all: number; last: string | null }
+/** proven: its pieces that are Verified, with no signature this Hub could not check; absent in a list kept from an older Hub. */
+export interface RepoCount { repo: string; waiting: number; ready: number; running: number; all: number; proven?: number; last: string | null }
+
+/** Verified, and this Hub did not fail to check its signature: the only label a repository's seal counts as proven. */
+export const isProven = (w: WorkItem): boolean => w.proof?.label === "verified" && !sigUnchecked(w.proof);
+/** A repository's own seal: one bead for each of its pieces of work, the proven ones solid, the dot when one waits for you. */
+export const RepoSeal = ({ c, size }: { c: Omit<RepoCount, "repo" | "last">; size?: "row" | "page" }) => <Mark size={size} state={c.waiting + c.ready ? "waiting" : c.running ? "running" : "ready"} proven={c.proven} total={c.all} say={c.all ? `${c.proven === undefined ? "" : `${c.proven} of `}${c.all} pieces of work${c.proven === undefined ? "" : " proven"}` : "No work yet"} />;
 
 /** One row per repository, counted from the pieces of work (a repository with no work yet has zeros). */
 export function countRepos(work: readonly WorkItem[], repos: readonly string[]): RepoCount[] {
@@ -33,7 +41,7 @@ export function countRepos(work: readonly WorkItem[], repos: readonly string[]):
   const at = (repo: string): RepoCount => {
     let c = by.get(repo);
     if (!c) {
-      c = { repo, waiting: 0, ready: 0, running: 0, all: 0, last: null };
+      c = { repo, waiting: 0, ready: 0, running: 0, all: 0, proven: 0, last: null };
       by.set(repo, c);
     }
     return c;
@@ -44,6 +52,7 @@ export function countRepos(work: readonly WorkItem[], repos: readonly string[]):
     if (!repo) continue;
     const c = at(repo), s: PieceState | undefined = w.state;
     c.all++;
+    if (isProven(w)) c.proven = (c.proven ?? 0) + 1;
     if (s === "waiting") c.waiting++;
     if (s === "ready") c.ready++;
     if (s === "running") c.running++;
@@ -137,7 +146,7 @@ export function Repos({ repos, tick, onHandIn, folders, loading = false, error =
         {(!shown || (loading && rows.length === 0)) && !failed ? <Loading what="Reading the repositories" />
           : rows.length ? (
             <ListRows label="Repositories">
-              {rows.map((r) => <ListRow key={r.repo} href={href.repo(r.repo)} icon="repo" title={r.repo} facts={r.all ? needLine({ needs: r.waiting + r.ready, running: r.running, all: r.all }) : "No work yet"} right={<Time at={r.last} />} />)}
+              {rows.map((r) => <ListRow key={r.repo} href={href.repo(r.repo)} mark={<RepoSeal c={r} />} title={r.repo} facts={r.all ? needLine({ needs: r.waiting + r.ready, running: r.running, all: r.all }) : "No work yet"} right={<Time at={r.last} ago={false} />} />)}
             </ListRows>
           ) : !shown ? null : words ? <Empty icon="repo" title="No repository matches that" action={<Button onClick={() => setQ("")}>Clear the search</Button>}>Try a shorter name.</Empty>
           : <Empty icon="repo" title="No repository yet" action={add}>Add one, or start a new app from Home.</Empty>}

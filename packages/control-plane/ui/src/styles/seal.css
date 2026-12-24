@@ -26,3 +26,16 @@
 .lk-lw.is-look b{font-weight:700}
 .lk-lw.is-quiet b{color:var(--fg-3);font-weight:var(--w-text)}
 .lk-fig{font-family:var(--mono);font-size:var(--t-xs);font-variant-numeric:tabular-nums;color:var(--fg-3)}
+
+/* the charts: bars in ink, the one being looked at in violet */
+.lk-inkbars text{fill:var(--fg-3)} .lk-inkbars .lk-rowname{fill:var(--fg);font-weight:var(--w-name)} .lk-inkbars .lk-barfig{fill:var(--fg);font-family:var(--mono);pointer-events:none}
+.lk-inkbars .lk-foot{stroke:var(--fg);stroke-width:1;pointer-events:none}
+.lk-inkbars .lk-ink{fill:var(--fg);cursor:pointer} .lk-inkbars .lk-ink.is-part{fill:var(--bg);stroke:var(--fg);stroke-width:1.5}
+.lk-inkbars .lk-ink.is-on{fill:var(--ac)} .lk-inkbars .lk-ink.is-part.is-on{fill:var(--bg);stroke:var(--ac)} .lk-inkbars .lk-ink:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+.lk-base .lk-hbars .lk-track{height:7px;background:none;border-bottom:1px solid var(--line)} .lk-base .lk-hbars .lk-fill{background:var(--fg)}
+.lk-base .lk-hbars button:is(:hover,:focus-visible) .lk-fill{background:var(--ac)}
+/* a row: the label word in its own column, the age in mono */
+.lk-row1-r .lk-lw{width:148px} .lk-row1-r time{min-width:56px;text-align:right;font-family:var(--mono);font-size:var(--t-xs);font-variant-numeric:tabular-nums}
+/* the head of one repository: its seal beside its name */
+.lk-withseal{display:flex;align-items:center;gap:var(--s-4)} .lk-withseal>:last-child{flex:1;min-width:0}
+@media (max-width:619px){.lk-row1-r .lk-lw{width:auto} .lk-withseal .lk-mk{width:40px;height:40px} .lk-withseal{align-items:flex-start;gap:var(--s-3)}}
