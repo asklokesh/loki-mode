@@ -8,7 +8,7 @@ import { downloadMontricsCsv, getMontrics, getMontricsSplit, getNeeds, GROUP_WOR
 import { looksSay, tokensSay } from "../../../../../loki-ts/src/measures/stages";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
-import { getStages, getTarget, removeTarget, setTarget, type BuildPart, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
+import { getStages, getTarget, removeTarget, ruleSay, setTarget, type BuildPart, type Rule, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
 import { setQuery, useRoute, withQuery } from "../lib/router";
 import { copyText, useLive, useTouch } from "../lib/touch";
 import { Bars, Columns, Tile, Tiles } from "./Chart";
@@ -247,6 +247,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
   const [delivered, kept, , notDelivered, time, spent] = (["delivered", "kept", "waiting", "not_delivered", "time_to_delivered", "spent"] as const).map(six);
   const waiting = six("waiting");
   const nothing = !!delivered && !!notDelivered && !!waiting && delivered.n === 0 && notDelivered.n === 0 && waiting.n === 0 && page.activity.sessions.n === 0 && (needs?.count ?? 0) === 0;
+  const rule = (page as MontricsPage & { rule?: Rule }).rule; // until MontricsPage in api.ts names it
   const a = page.activity, d = page.deploys;
   const rowsHref = (rows: string): string => withQuery("#montrics", { ...here, open: rows });
   const weekItems = page.weeks.map((w) => ({
@@ -291,6 +292,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
         ) : null}
         {page.late.map((l) => <Note key={l.what}>{CAP(l.what)}: last read {ago(l.last) || l.last}.</Note>)}
         <p className="lk-say" aria-live="polite">{oneWait(page.say, needs?.count, !!(q["org"] || q["team"] || q["repo"]))}</p>
+        {rule && rule.lowered > 0 ? <p className="lk-f2 lk-sm" data-testid="rule-since">{ruleSay(rule)}</p> : null}
         {page.removed ? <p className="lk-f2 lk-sm">{page.removed}</p> : null}
         {nothing ? <Empty title={`Nothing was delivered in the last ${page.days} days.`} action={<Button href="#work">See all work</Button>}>Hand in a piece of work from Work and it shows here.</Empty> : <>
           <Tiles>

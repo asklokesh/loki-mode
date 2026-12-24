@@ -6,8 +6,8 @@ import { runFilterQuery, runKeysMatching } from "../runs.ts";
 import { eq, isNotNull } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { changes, events, prOutcomes, prState, runs } from "../../db/schema.ts";
-import { effectiveVerdict, pubkeysFromEnv } from "../integrity.ts";
-import { prKeyOf } from "../repos.ts";
+import { readResult, pubkeysFromEnv } from "../integrity.ts";
+import { hubVersion, prKeyOf } from "../repos.ts";
 import { actorLabel } from "../actor.ts";
 import { askedView } from "../auth.ts";
 import { covers, type View } from "../../db/company.ts";
@@ -50,21 +50,33 @@ export interface Stats {
     label: "measured" | "partial" | "not measured";
   };
   receipts: { total: number; signed: number };
+  rule: Rule;
 }
 
 type Run = typeof runs.$inferSelect;
 /** The run fields the outcome metrics read: a stored runs row, or runs.ts projectRun over a local events.jsonl (loki stats --outcomes). */
-export type OutcomeRow = Pick<Run, "originRepo" | "startedAt" | "endedAt" | "verdict" | "tampered" | "attested" | "sigChecked" | "costUsd" | "totalSessions" | "fixRounds" | "escalations" | "inputTokens" | "cacheReadTokens" | "cacheCreationTokens" | "wallS" | "size"> & { /** The label definition the run started under (labelVersions); absent reads 0 */ labelVersion?: number | null };
-type VerdictFields = Pick<Run, "verdict" | "tampered" | "attested" | "sigChecked">;
+export type OutcomeRow = Pick<Run, "originRepo" | "startedAt" | "endedAt" | "verdict" | "tampered" | "attested" | "sigChecked" | "costUsd" | "totalSessions" | "fixRounds" | "escalations" | "inputTokens" | "cacheReadTokens" | "cacheCreationTokens" | "wallS" | "size"> & { /** The label definition the run started under (labelVersions); absent reads 0 */ labelVersion?: number | null; reread?: string | null };
+type VerdictFields = Pick<Run, "verdict" | "tampered" | "attested" | "sigChecked"> & { reread?: string | null };
+const rowOf = (r: VerdictFields) => readResult({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1, reread: r.reread ?? null });
 
-/** FC-08 effective verdict: a tampered log reads TAMPERED, an unattested or unchecked success is never counted as plain VERIFIED (L3, L7). */
-const displayVerdict = (r: VerdictFields): string | null =>
-  r.verdict ? effectiveVerdict({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1 }) : null;
+/** From which day today's label rule holds here, by which version, and how many finished runs read lower because of it. */
+export interface Rule { since: string | null; by: string; lowered: number }
+export const loweredIn = (rows: readonly (VerdictFields & { endedAt: string | null })[]): number => rows.filter((r) => r.endedAt && rowOf(r).lowered !== null).length;
+export function ruleOf(db: Db, rows: readonly (VerdictFields & { endedAt: string | null })[]): Rule {
+  let since: string | null = null;
+  try { since = (db.$client.query("select v from work_meta where k = ?").get("receipts_lowered_since") as { v: string } | null)?.v ?? null; } catch { /* a store with no work_meta yet: the day is not known */ }
+  return { since, by: hubVersion(), lowered: loweredIn(rows) };
+}
+/** The sentence beside a number that moved; ui/src/lib/montrics.ts holds the same text for the browser. */
+export function ruleSay(rule: Rule): string {
+  const from = rule.since ? `From ${rule.since} (Loki ${rule.by})` : `Under today's rule (Loki ${rule.by})`;
+  return `${from} a run with an open reviewer finding, or without a check that stands, no longer counts as verified. ${rule.lowered} earlier run(s) read lower because of it.`;
+}
 export type OutcomeClass = "verified" | "unchecked" | "satisfied" | "failed" | "other";
 /** The one outcome classifier: verified = plain VERIFIED (attested, signature-checked); unchecked = VERIFIED (signature not checked); satisfied = ALREADY_SATISFIED in either
  *  signature state; failed = FAILED, NOT PROVEN, TAMPERED; other = SPEC_CONFLICT, UNVERIFIED, unattested and anything else. Null when the run has no verdict. */
 export function outcomeClass(r: VerdictFields): OutcomeClass | null {
-  const v = displayVerdict(r);
+  const v = r.verdict ? rowOf(r).word : null;
   if (v === null) return null;
   if (v === "VERIFIED") return "verified";
   if (v === "VERIFIED (signature not checked)") return "unchecked";
@@ -89,7 +101,7 @@ export function computeStats(db: Db, since: string | null, keep: (r: { sourceId:
   let mUsd = 0, mRuns = 0, pUsd = 0, pRuns = 0;
   for (const r of all) {
     if (r.endedAt) finished++;
-    const verdict = displayVerdict(r);
+    const verdict = r.verdict ? rowOf(r).word : null;
     if (verdict) {
       by[verdict] = (by[verdict] ?? 0) + 1;
       const k = r.endedAt ? outcomeClass(r) : null;
@@ -128,6 +140,7 @@ export function computeStats(db: Db, since: string | null, keep: (r: { sourceId:
       label: pRuns ? "partial" : mRuns ? "measured" : "not measured",
     },
     receipts: { total, signed },
+    rule: ruleOf(db, all),
   };
 }
 
@@ -267,8 +280,8 @@ export function outcomesReport(rows: readonly OutcomeRow[]) {
 // ---- D3 accuracy ledger: of the Changes Loki labelled, what later happened to the pull request each one opened ----
 // One row per (Change, pull request): every pull request any run of the Change opened (runs.pr_url), so a later run that opens another pull request
 // never removes a merged one. A Change counts once in "changes" and a pull request once in every outcome count and rate. A row's label is the
-// effective verdict (displayVerdict, so TAMPERED, UNVERIFIED and "(signature not checked)" are never plain VERIFIED) of the latest finished run
-// that carries that pull request and finished at or before its merge; with no pull request, of the Change's latest finished run. The outcome comes
+// effective verdict (CP/integrity.ts readResult, so TAMPERED, UNVERIFIED and "(signature not checked)" are never plain VERIFIED) of the latest finished run
+// that carries that pull request and finished at or before its merge (a run lowered after it was sealed keeps the word it had and says `lowered` beside it); with no pull request, of the Change's latest finished run. The outcome comes
 // from pr_outcomes (the refresh pass in server/repos.ts), else from the pr_state cache (merge state only, revert not determined), else unknown.
 // The window (since) is on the Change's first_seen; repo is the Change's repo (origin of its latest run, "(unknown)" when none).
 export const LEDGER_MIN_SAMPLE = 10;
@@ -280,6 +293,8 @@ export const ledgerMinAgeDays = (env: NodeJS.ProcessEnv = process.env): number =
 };
 export type LedgerOutcome = "no_pr" | "pr_other_repo" | "pr_unknown" | "open" | "closed_unmerged" | "reverted" | "kept" | "merged_too_recent" | "merged_revert_unknown";
 export interface LedgerRow {
+  /** set when the run that gives the label reads lower under today's rule; the label stays the word it was sealed with */
+  lowered: { sentence: string; why: string; todo: string } | null;
   change_id: string; repo: string; label: string; first_seen: string | null; pr_url: string | null; outcome: LedgerOutcome;
   /** "owner/name#N" (lower case): one pull request under every URL variant; pr_changes lists every Change in the window on it */
   pr_key: string | null; pr_changes: string[];
@@ -306,7 +321,7 @@ export interface LedgerBucket {
   overridden: number;
 }
 export const ledgerDefinitions = (minAgeDays: number) => ({
-  label: "effective verdict of the latest finished run that carries the pull request and finished at or before its merge (TAMPERED, UNVERIFIED and signature-unchecked runs are never VERIFIED); one row per Change and pull request its runs opened, so a later run never removes or relabels a merged one; earlier finished runs of the same Change (failed or partial attempts) are not counted in the label; prior_attempts_not_verified counts the Changes that had one",
+  label: "effective verdict of the latest finished run that carries the pull request and finished at or before its merge (TAMPERED, UNVERIFIED and signature-unchecked runs are never VERIFIED); a run lowered after it was sealed keeps its word and says lowered beside it; one row per Change and pull request its runs opened, so a later run never removes or relabels a merged one; earlier finished runs of the same Change (failed or partial attempts) are not counted in the label; prior_attempts_not_verified counts the Changes that had one",
   no_pr: "Changes with no GitHub pull request: not a success and not in any rate",
   pr_unknown: "pull request whose state GitHub has not answered for yet: in no rate's denominator, always shown",
   pr_other_repo: "a pull request of another repository than the Change's origin repository: not this Change's merge, in no rate, always shown",
@@ -365,9 +380,9 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null, no
   if (ch.length === 0) return [];
   // every run row of the Changes in the window, in one pass: the pull requests each Change's runs ever opened (runs.pr_url, per run), and the
   // finished runs that may label them
-  type R0 = Pick<Run, "changeId" | "prUrl" | "endedAt" | "runId" | "verdict" | "tampered" | "attested" | "sigChecked">;
+  type R0 = Pick<Run, "changeId" | "prUrl" | "endedAt" | "runId" | "verdict" | "tampered" | "attested" | "sigChecked" | "reread">;
   const want = new Set(ch.map((c) => c.id)), byChange = new Map<string, R0[]>();
-  for (const r of db.select({ changeId: runs.changeId, orgId: runs.orgId, originRepo: runs.originRepo, prUrl: runs.prUrl, endedAt: runs.endedAt, runId: runs.runId, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked }).from(runs).all()) {
+  for (const r of db.select({ changeId: runs.changeId, orgId: runs.orgId, originRepo: runs.originRepo, prUrl: runs.prUrl, endedAt: runs.endedAt, runId: runs.runId, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread }).from(runs).all()) {
     if (r.changeId && want.has(r.changeId) && (!view || covers(view, r.orgId, r.originRepo))) byChange.set(r.changeId, [...(byChange.get(r.changeId) ?? []), r]);
   }
   const latestOf = (rs: R0[]): R0 | undefined => rs.filter((r) => r.endedAt).sort((a, b) => b.endedAt!.localeCompare(a.endedAt!) || b.runId.localeCompare(a.runId))[0];
@@ -393,9 +408,11 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null, no
     // was merged); with no pull request, the latest finished run of the Change
     const pool = k ? carriers : all, fit = mergedAt ? pool.filter((r) => r.endedAt && r.endedAt <= mergedAt) : pool;
     const run = latestOf(fit);
-    const label = run ? displayVerdict(run) ?? "(no verdict)" : all.length === 0 ? "(no surviving run)" : latestOf(pool) ? "(no run finished before the merge)" : "(no verdict)";
-    const earlier = !!run && all.some((r) => r.endedAt && r.endedAt < run.endedAt! && displayVerdict(r) !== "VERIFIED");
-    const base = { change_id: c.id, repo: c.repo ?? "(unknown)", label, first_seen: c.first, pr_url: url, pr_key: k?.key ?? null, pr_changes: k ? onPr.get(k.key)! : [], earlier_not_verified: earlier };
+    const lowered = run ? rowOf(run).lowered : null;
+    // only a VERIFIED is ever lowered: the word at the time is that one, read with the row's own attestation and signature facts
+    const label = run ? (lowered ? rowOf({ ...run, verdict: "VERIFIED", reread: null }).word : run.verdict ? rowOf(run).word : null) ?? "(no verdict)" : all.length === 0 ? "(no surviving run)" : latestOf(pool) ? "(no run finished before the merge)" : "(no verdict)";
+    const earlier = !!run && all.some((r) => r.endedAt && r.endedAt < run.endedAt! && rowOf(r).word !== "VERIFIED");
+    const base = { change_id: c.id, repo: c.repo ?? "(unknown)", label, lowered, first_seen: c.first, pr_url: url, pr_key: k?.key ?? null, pr_changes: k ? onPr.get(k.key)! : [], earlier_not_verified: earlier };
     const none = { pr_state: null, merged_at: null, merge_sha: null, merged_into_default: null, revert_rule: null, revert_ref: null, revert_at: null, observed_at: null, checked_at: null, source: null, override: null, withdrawn: null } as const;
     if (!k) return { ...base, ...none, outcome: "no_pr" };
     // a pull request of another repository than the Change's (origin_repo) is not this Change's merge: its own outcome, in no rate

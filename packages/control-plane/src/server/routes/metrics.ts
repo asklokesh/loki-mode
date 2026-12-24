@@ -9,7 +9,7 @@ import { probeAllowed, type RouteCtx } from "./index.ts";
 import { NOT_MEASURED, costSnapshot, lokiDirExists, lokiDirOf, readJson, sessionsElsewhere } from "./cost_ledger.ts";
 import { pidAlive } from "./fleet.ts";
 import { currentLabel } from "../../../../../loki-ts/src/engine10/types.ts";
-import { readVerdict } from "../../../../../loki-ts/src/util/label_gate.ts";
+import { outcomeOf } from "../../../../../loki-ts/src/features/receipt_dsse.ts";
 
 type Rec = Record<string, unknown>;
 const isObj = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -42,7 +42,7 @@ export function buildMetricsText(repoDir: string): string {
     const d = readJson(join(r.dir, "receipt.json"));
     if (!isObj(d)) continue;
     total++;
-    const v = typeof d.verdict === "string" && /^[A-Z_]{1,40}$/.test(d.verdict) ? currentLabel(readVerdict(d).verdict).toLowerCase() : "unknown";
+    const v = typeof d.verdict === "string" && /^[A-Z_]{1,40}$/.test(d.verdict) ? currentLabel(outcomeOf(d)).toLowerCase() : "unknown";
     byVerdict.set(v, (byVerdict.get(v) ?? 0) + 1);
   }
   gauge("loki_runs_total", "Runs of this repository with a sealed receipt", "gauge", [`loki_runs_total ${total}`]);
