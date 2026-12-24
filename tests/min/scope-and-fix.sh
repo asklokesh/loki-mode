@@ -965,11 +965,27 @@ S1B_DONE_ITERS="$(cut -d' ' -f1-3 "$ITERS" | sed -E 's/e10-[0-9TZ]+-[0-9a-f]+/RU
 # The receipt key set gained verified_by with VERIFY-PLAN V7 (2026-11-20): every receipt now says what verified the change; nothing else in the signature moved.
 [ -n "${S1B_KEEP_DIR:-}" ] && { cp "$RUNDIR/implement-brief.txt" "$S1B_KEEP_DIR/brief.txt"; printf '%s\n%s\n' "$REPO" "$(basename "$RUNDIR")" > "$S1B_KEEP_DIR/where.txt"; } # S1B_KEEP_DIR=<dir>: keep the brief and its repo/run for a diff when the pin moves
 S1B_SIG="$(python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$RUNDIR" "$REPO" 2>&1)"
+# 2026-12-24: the hash is 9029c682dd48332a and the receipt key set gained reading (13.80.0). Measured by comparing this leg's kept brief on 13.59.0 (f31034e260259201 there) with today's:
+# the difference is the line about .loki-knowledge/ (13.76.0) and the lines that say what Loki itself runs after the session (13.70.0), nothing else.
 # The last rule (13.8): the receipt gained proof, the record the label rests on; this change brings no test of its own, so it is held (held_by) and no fail-then-pass proof is recorded (mutation_*).
-[ "$S1B_SIG" = "stages=intake,{plan,wall},implement,verify,commit,seal; receipt=adapter,base_sha,checker_roles,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,held_by,isolation,label_definition_version,log_seal,loki_version,merge_check,model,model_policy,model_source,model_used,not_applicable,not_proven,proof,provider,ran_under,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall,wall_oracle; implement=already_done_evidence,brief_files,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=f31034e260259201" ] \
+[ "$S1B_SIG" = "stages=intake,{plan,wall},implement,verify,commit,seal; receipt=adapter,base_sha,checker_roles,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,held_by,isolation,label_definition_version,log_seal,loki_version,merge_check,model,model_policy,model_source,model_used,not_applicable,not_proven,proof,provider,ran_under,reading,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall,wall_oracle; implement=already_done_evidence,brief_files,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=9029c682dd48332a" ] \
     && ok "S1b no-loss (text goal): stage order, receipt key set and implement key set equal the base commit's (8c7ae842b); the normalized implement brief is that commit's plus the two not-a-conflict sentences 4fc499ebb added to the pinned-test rule" || bad "S1b no-loss (text goal) differs from the pinned signature: $S1B_SIG"
 run_engine "$TASK" E2E_STUB_MODE=already
 [ "$(kits)" = 0 ] && [ "$(fin)" = none ] && ok "S1b already-done: an already-done reply gets no resume and no finish key ($(outcome))" || { bad "S1b already-done: resumes $(kits), finish '$(fin)'"; dump; }
+# ADS wiring, on real runs: the session claims the work is there and leaves a proof script. Seal runs that script itself on the unchanged tree, takes a passing run as
+# the proof, reads the request's line from the same run, and says why a run it could not show is held. Plants (seal.ts): alreadyRun = null (ads pass is held);
+# proofRun without alreadyRun (ads pass has no proof_rerun and its line is not checked); drop the alreadyDoneNotShownNote line (ads fail and ads empty name nothing).
+ADS_U='{"size":"small","title":"Give calc an add","acceptance":[{"line":"calc.ts exports add(a, b)","source":"stated","from":""}],"contradictions":[],"not_here":null,"assumptions":[],"questions":[]}'
+ads_leg() { # ads_leg <the proof's one step> <verdict|exit,proved,failed|line status> <text on NOT PROVEN, or ""> <label>
+    local f
+    printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "add is there" %s\n' "$1" > "$T/ads-proof.sh"
+    E2E_WALL="" run_engine "calc.ts exports an add(a, b) function" E2E_STUB_MODE=already E2E_STUB_UNDERSTAND="$ADS_U" E2E_STUB_PROOF_FILE="$T/ads-proof.sh" LOKI_E10_THIN_WRAP=0
+    f="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); p=r.get("proof_rerun") or {}; print("%s|%s,%s,%s|%s" % (r["verdict"], p.get("exit"), p.get("proved"), p.get("failed"), ",".join(x["status"] for x in r.get("issue_acceptance") or [])))' "$RUNDIR/receipt.json" 2>&1)"
+    [ "$f" = "$2" ] && { [ -z "$3" ] || grep -qF "$3" <<< "$(rnp)"; } && ok "ADS wiring: $4 ($f)" || { bad "ADS wiring: $4: got '$f' (want '$2'), NOT PROVEN: $(rnp | cut -c1-400)"; dump; }
+}
+ads_leg 'grep -q "export function add" calc.ts' "ALREADY_SATISFIED|0,1,0|met" "" "Loki's own passing run of the kept proof on the unchanged tree is the proof and meets the request's line"
+ads_leg 'grep -q "export function nothere" calc.ts' "NOT_PROVEN|1,0,1|unmet" "re-run of the kept proof script did not show it (exit 1, 0 proved, 1 failed)" "a proof that fails in Loki's own run holds the claim, and the receipt says so"
+ads_leg 'true' "NOT_PROVEN|0,1,0|unmet" "re-run of the kept proof script met 0 of 1 acceptance line(s)" "a proof whose step ran nothing of the repository meets no line, and the receipt says so"
 run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_NS_CONFLICT=1 # every implement turn answers LOKI_SPEC_CONFLICT (consult off, so no never-stop brief)
 [ "$(kits)" = 0 ] && [ "$(fin)" = none ] && [ "$(outcome)" = FAILED ] && ok "S1b spec conflict: a conflict reply gets no resume; the claim is unmeasured and the diff empty, so it reads FAILED as an empty diff with no claim does (MEASURED-LABELS)" || { bad "S1b spec conflict: resumes $(kits), finish '$(fin)', outcome $(outcome)"; dump; }
 
@@ -1226,8 +1242,6 @@ const fresh = ["line one", "line two", FRESH_INSTALL_ASK], fl = (http: boolean) 
 const strict2 = ({ exit: 0, proved: 3, failed: 0, lines: { "1": { proved: 1, failed: 0, real: 1, http: 1 }, "2": { proved: 1, failed: 0, real: 0, http: 0 }, "3": { proved: 1, failed: 0, real: 1, http: 0 } } }) as never;
 res("ADS-REAL fresh-install line: met when the re-run has an answered request elsewhere, unmet (plant) when it has none; an ordinary line with no real step stays unmet even with a request elsewhere", asv(fl(true), fresh) === "ALREADY_SATISFIED" && asv(fl(false), fresh) === "NOT_PROVEN" && asv(strict2, fresh) === "NOT_PROVEN");
 res("ADS claim: a failed commit or a verify that did not agree is not an already-done claim", !alreadyDoneClaimed({ ...fl24, commit: { failed: true } } as never) && !alreadyDoneClaimed({ ...fl24, verify: { already_satisfied: false } } as never) && alreadyDoneClaimed({ intake: { already_satisfied: true }, implement: { exit: "done" }, verify: { already_satisfied: true }, commit: {} } as never));
-const sealSrc = readFileSync("$ROOT/loki-ts/src/engine10/stages/seal.ts", "utf8");
-res("ADS wiring: seal re-runs the proof on the unchanged tree, counts it as proof, reuses it for the issue lines and names a held run", sealSrc.includes('const alreadyRun = alreadyDoneClaimed(o) && (!diffOk || diff.stdout === "") ? await rerunProof(ctx.repoDir, ctx.runDir, signal) : null, alreadyLines = alreadyRun ? alreadyRealLines(ruleStatus(issueAsks, alreadyRun, null, runNames(o.intake)), alreadyRun) : [], alreadyOk = alreadyDoneShown(o, alreadyRun) && alreadyLinesMet(alreadyLines);') && sealSrc.includes("there = alreadyOk || (exoProof && !unshown(o))") && sealSrc.includes("const proofRun = alreadyRun ?? (") && sealSrc.includes("alreadyDoneShown(o, alreadyRun) ? alreadyLinesNote(alreadyLines) : alreadyDoneNotShownNote(alreadyRun)"));
 }
 
 // MEASURED-LABELS (G4): a label comes from Loki's measurement, never from the session's claim. A conflict claim seals SPEC_CONFLICT only when the last verify
@@ -5021,7 +5035,7 @@ res("wiring: the plan-skipped implement brief adds coverageFoldLines right after
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/site-hints.ts" "$ROOT" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "site-hints unit script crashed or exited non-zero"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 8 ] || bad "site-hints unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 9"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 15 ] || bad "site-hints unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 15"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
@@ -5151,7 +5165,7 @@ res("PLAN-HINTS the plan and the relevant-file list are hints when on, the old w
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/acc162.ts" "$ROOT" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "acc-162 unit script crashed or exited non-zero"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 41 ] || bad "acc-162 unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 41"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 40 ] || bad "acc-162 unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 40" # one less since LOKI_E10_SOURCE_SITES and its =0 leg went (2d0ca85c5)
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"

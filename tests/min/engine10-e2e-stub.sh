@@ -2084,9 +2084,15 @@ np = " ".join(rec.get("not_proven", []))
 print(w[-1]["type"] if w else "none", len(d.get("files") or []), d.get("base_checkout", "-"), "fresh-note" if "fresh checkout of the base commit" in np else "no-note", p[0] if p else "none", "oracle" if "wall_oracle" in rec else "no-oracle")
 PY
 }
-E2E_STUB_WALL=multiply LOKI_E10_WALL=1 LOKI_E10_WALL_ON_LEAN=1 E2E_PLAN=auto run_engine done
+# The size is the understand call's; with no answer the task reads normal, and a normal task whose Wall runs keeps its plan session (stages/plan.ts strictWallPlan),
+# so the leg that wants no plan scripts the answer small, and the next one pins the exception.
+LEAN_SMALL='{"size":"small","title":"Add multiply","acceptance":[{"line":"calc.ts exports multiply(a, b)","source":"stated","from":""}],"contradictions":[],"not_here":null,"assumptions":[],"questions":[]}'
+E2E_STUB_UNDERSTAND="$LEAN_SMALL" E2E_STUB_WALL=multiply LOKI_E10_WALL=1 LOKI_E10_WALL_ON_LEAN=1 E2E_PLAN=auto run_engine done
 f="$(wall_facts)"; set -- $f
 [ "$1" = stage.completed ] && [ "$2" -ge 1 ] && [ "$5" = stage.skipped ] && [ "$6" = oracle ] && ok "lean path: LOKI_E10_WALL=1 runs the Wall on a lean task without forcing plan, and the receipt prices it ($f)" || bad "lean path wall facts: $f"
+E2E_STUB_WALL=multiply LOKI_E10_WALL=1 LOKI_E10_WALL_ON_LEAN=1 E2E_PLAN=auto run_engine done
+f="$(wall_facts)"; set -- $f
+[ "$1" = stage.completed ] && [ "$2" -ge 1 ] && [ "$5" = stage.completed ] && [ "$6" = oracle ] && ok "lean path: a task no model sized reads normal, and with its Wall on it keeps its plan session ($f)" || bad "lean path wall facts, normal size: $f"
 E2E_STUB_WALL=multiply E2E_PLAN=auto run_engine done
 f="$(wall_facts)"; set -- $f
 [ "$1" != stage.completed ] || [ "$2" = 0 ] && ok "lean path: with no Wall switch the lean task still skips the Wall ($f)" || bad "lean path default: the Wall ran ($f)"
@@ -2508,7 +2514,10 @@ prb_same "PR-BASE c2"
 # leg c3: a dirty tracked tree on the diverged branch keeps today's refusal: no start from the target, no session, the edit untouched
 prb_run c3 dirty
 PRB_EDIT="$(git -C "$REPO" hash-object "$REPO/calc.test.ts")"
-has "PR-BASE c3: the dirty tracked tree is refused as before" "$OUT" "dirty tracked tree: M calc.test.ts; loki never stashes or commits your edits"
+# The end of the run says it in the two lines a person reads: what stopped it, with the file, and what to do. Plants: hold_labels.ts PLAIN_LINES drops the dirty tree
+# line (the first leg misses the file); nextOfRun drops its o.dirty line (the second leg reads "Put that right").
+has "PR-BASE c3: the dirty tracked tree is refused, and the end of the run names the changed file" "$(grep '^Left:' <<< "$OUT")" "the folder had edits that were not committed: M calc.test.ts"
+has "PR-BASE c3: the next step is the person's: commit or stash the edits, which Loki never does" "$(grep '^Next:' <<< "$OUT")" "Commit your edits, or run git stash push -m wip yourself (Loki never stashes or commits your edits), then start it again"
 [ "$(grep -cF "$PRB_LINE" <<< "$OUT")" = 0 ] && [ ! -s "$D/stub.log" ] && [ "$RC" -ne 0 ] && ok "PR-BASE c3: no start from the target and no session on a dirty tree (rc $RC)" || { bad "PR-BASE c3: rc $RC, stub log $(wc -l < "$D/stub.log" 2>/dev/null || echo 0) line(s)"; printf '%s\n' "$OUT" | tail -5 | sed 's/^/    | /'; }
 [ "$(tail -1 "$REPO/calc.test.ts")" = "// my uncommitted edit" ] && [ "$PRB_EDIT" = "$(git -C "$REPO" hash-object "$REPO/calc.test.ts")" ] && ok "PR-BASE c3: the uncommitted edit keeps its bytes" || bad "PR-BASE c3: the uncommitted edit changed"
 prb_same "PR-BASE c3"
@@ -3201,7 +3210,7 @@ grep -q '^EXIT 0$' <<< "$O765" || bad "#765 output unit script crashed: $(printf
 while IFS= read -r line; do case "$line" in "OK "*) ok "#765 ${line#OK }" ;; "NO "*) bad "#765 ${line#NO }" ;; esac; done <<< "$O765"
 [ "$(grep -c '^OK ' <<< "$O765")" = 8 ] || bad "#765 output unit script: $(grep -c '^OK ' <<< "$O765") of 8 legs passed"
 # words: through bin/loki and route.sh on the stub, in a checkout whose origin is github.com/acme/x, with a gh that only logs (no network).
-o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|<gh calls>|<issue when the goal line read it as an issue, else words>|<first word of the Outcome line>|<rungs level:reasons:whether a push line printed>"
+o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|<gh calls, the read of the repository's merged pull requests for its review habits (project_model/conventions.ts) left out>|<issue when the goal line read it as an issue, else words>|<first word of the Outcome line>|<rungs level:reasons:whether a push line printed>"
     local name="$1" d; shift; d="$(mktemp -d "$T/o765w.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
     git -C "$d/repo" init -q -b main && git -C "$d/repo" config user.name e2e && git -C "$d/repo" config user.email e2e@example.invalid
     git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml && git -C "$d/repo" commit -q -m base && git -C "$d/repo" remote add origin https://github.com/acme/x.git
@@ -3215,7 +3224,7 @@ o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|
     python3 -I -c 'import json, sys, glob
 ev = [json.loads(l) for f in glob.glob(sys.argv[1] + "/repo/.loki/runs/*/events.jsonl") for l in open(f) if l.strip()]
 st = next((e["data"] for e in ev if e["type"] == "run.started"), {})
-try: gh = sum(1 for l in open(sys.argv[1] + "/gh.log") if l.strip())
+try: gh = sum(1 for l in open(sys.argv[1] + "/gh.log") if l.strip() and not ("api graphql" in l and "pullRequests(states:MERGED" in l))
 except OSError: gh = 0
 out = open(sys.argv[1] + "/out.log").read()
 issue = "issue" if "as issue acme/x#" in out else "words"
@@ -4663,15 +4672,19 @@ grep -qx CARES-DONE "$CARES_T/out" || bad "review-cares rows did not finish: $(t
 # lines and merges results folders (A beside B, or one arm twice). Plants: matchOf drops the 3-line window (cell 3 A recall reads 0.0); buildCases blames
 # the fix commit instead of its parent (cell 1 names the wrong change); mergeResults keeps run numbers as they are (cell 4 reads 3 runs).
 RE="$T/review-eval"; mkdir -p "$RE/repo" "$RE/bin"
-reg() { git -C "$RE/repo" -c user.name=t -c user.email=t@e.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
-reg init -q -b main
+RE_DAY="2026-01-05T12:00:00Z" # a healthy case is a reviewed pull request that has stood for 14 days
+reg() { GIT_AUTHOR_DATE="$RE_DAY" GIT_COMMITTER_DATE="$RE_DAY" git -C "$RE/repo" -c user.name=t -c user.email=t@e.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+reg init -q -b main; reg remote add origin https://github.com/acme/calc.git
 printf 'export const add = (a: number, b: number) => a + b;\n' > "$RE/repo/calc.ts"; reg add -A; reg commit -q -m "start calc"
 printf 'export const add = (a: number, b: number) => a + b;\n\n\n\nexport const sub = (a: number, b: number) => a + b;\n' > "$RE/repo/calc.ts"; reg add -A; reg commit -q -m "add sub"; RE_BUG="$(reg rev-parse HEAD)"
-printf '# calc\n' > "$RE/repo/README.md"; reg add -A; reg commit -q -m "add readme"
+printf '# calc\n' > "$RE/repo/README.md"; reg add -A; reg commit -q -m "add readme (#2)"
 printf 'export const add = (a: number, b: number) => a + b;\n\n\n\nexport const sub = (a: number, b: number) => a - b;\n' > "$RE/repo/calc.ts"; reg add -A; reg commit -q -m "fix sub returning a sum"
-printf 'export const mul = (a: number, b: number) => a * b;\n' > "$RE/repo/mul.ts"; reg add -A; reg commit -q -m "add mul"; RE_MUL="$(reg rev-parse HEAD)"
+printf 'export const mul = (a: number, b: number) => a * b;\n' > "$RE/repo/mul.ts"; reg add -A; reg commit -q -m "add mul (#4)"; RE_MUL="$(reg rev-parse HEAD)"
+printf 'export const one = 1;\n' > "$RE/repo/one.ts"; reg add -A; reg commit -q -m "add one (#5)" # merged with no review: never a healthy case
+printf 'export const two = 2;\n' > "$RE/repo/two.ts"; reg add -A; RE_DAY="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; reg commit -q -m "add two (#6)" # reviewed, but merged today
+printf '#!/bin/sh\ncase "$*" in *pulls/5/reviews*) echo "[]" ;; *"/reviews"*) echo '"'"'[{"user":{"login":"bo","type":"User"},"body":"fine"}]'"'"' ;; *pulls/*) echo '"'"'{"user":{"login":"amy"}}'"'"' ;; *) exit 1 ;; esac\n' > "$RE/bin/gh"; chmod +x "$RE/bin/gh"
 printf '#!/bin/bash\nfor a in "$@"; do [ "$p" = 1 ] && { printf "%%s" "$a" > "$RE_LOG/prompt-$(ls "$RE_LOG" | wc -l | tr -d " ")"; p=; }; [ "$a" = -p ] && p=1; done\n[ "$1" = -p ] && pwd >> "$RE_LOG.cwd" && { [ -f calc.ts ] && echo tree >> "$RE_LOG.cwd"; }\nexec "%s" "$@"\n' "$FIX/bin/claude" > "$RE/bin/claude"; chmod +x "$RE/bin/claude"
-rev() { (cd "$RE/repo" && env LOKI_CLAUDE_CLI="$RE/bin/claude" PATH="$FIX/bin:$PATH" RE_LOG="$RE/log-$1" E2E_STUB_REVIEW=FLAG E2E_STUB_REVIEW_EXTRA="$2" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" review eval "${@:3}" 2>&1); }
+rev() { (cd "$RE/repo" && env LOKI_CLAUDE_CLI="$RE/bin/claude" PATH="$RE/bin:$FIX/bin:$PATH" RE_LOG="$RE/log-$1" E2E_STUB_REVIEW=FLAG E2E_STUB_REVIEW_EXTRA="$2" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" review eval "${@:3}" 2>&1); }
 mkdir -p "$RE/log-b" "$RE/log-a" "$RE/log-a2" "$RE/log-B"
 RE_OUT="$(rev b x build --out "$RE/cases" --healthy 2)"; RE_BRC=$?
 RE_A="$(rev a "DEFECT: calc.ts:7 sub adds instead of subtracting" run --cases "$RE/cases" --arm A --runs 3 --out "$RE/resA")"; RE_ARC=$?
@@ -4698,8 +4711,8 @@ print(" | ".join(",".join(str(v) for v in c) for c in (c1, c2, c3, c4)))
 PY
 )"
 RE_WANT="1,True,True,False,2,True | 9,9,True,True,True,True | ['A', 'B'],1,3,0,1,2,0.01,True,True | 1,6,18,0,[1, 1, 1, 1, 1, 1]"
-[ "$RE_BRC.$RE_ARC.$RE_BBRC.$RE_RRC.$RE_USE.$RE_LRC" = "0.0.0.0.2.2" ] && [ "$RE_FACTS" = "$RE_WANT" ] && case "$RE_LEG" in *"needs the Bun runtime"*) true ;; *) false ;; esac \
-    && ok "REVIEW-EVAL (stub claude, no model called): build mines the bug case by blaming the fix's lines (calc.ts 5) plus 2 healthy cases, all unconfirmed; run reviews the head tree outside the repository with arm A's lead or arm B's plain prompt; report finds A's match 2 lines off the fix, B's file-only match, the unconfirmed cases and a grader sample; one arm twice reads as 6 runs with spread 0; usage error and legacy bash exit 2" \
+[ "$RE_BRC.$RE_ARC.$RE_BBRC.$RE_RRC.$RE_USE.$RE_LRC" = "0.0.0.0.2.2" ] && [ "$RE_FACTS" = "$RE_WANT" ] && grep -q "left out as healthy cases: 1 younger than 14 days, 1 merged without review, 0 whose reviews could not be read" <<< "$RE_OUT" && case "$RE_LEG" in *"needs the Bun runtime"*) true ;; *) false ;; esac \
+    && ok "REVIEW-EVAL (stub claude, no model called): build mines the bug case by blaming the fix's lines (calc.ts 5) plus 2 healthy cases (reviewed and 14 days old; one merged with no review and one merged today are left out and counted), all unconfirmed; run reviews the head tree outside the repository with arm A's lead or arm B's plain prompt; report finds A's match 2 lines off the fix, B's file-only match, the unconfirmed cases and a grader sample; one arm twice reads as 6 runs with spread 0; usage error and legacy bash exit 2" \
     || bad "REVIEW-EVAL: rc $RE_BRC.$RE_ARC.$RE_BBRC.$RE_RRC.$RE_USE.$RE_LRC (want 0.0.0.0.2.2), facts: $RE_FACTS (want $RE_WANT); build: ${RE_OUT:0:300}; legacy: $RE_LEG"
 # REVIEW-EVAL end
 
@@ -5490,10 +5503,12 @@ FIRPY
 }
 fir_run fixed FIR_MODE=fix FIR_FIX=fixit
 case "$FIR_FACTS" in "VERIFIED sessions=1 head_ok=yes dirty=kept items=fixed in this run summary=fix in run: 1 round run, 1 kept; the first reading was FAILED, the published one is VERIFIED"*) ok "FIR-1 fix in run: the judge says fix now, one round closes every item, the FAILED run is published VERIFIED, each item and the round on the receipt ($FIR_FACTS)" ;; *) bad "FIR-1 fix in run gave: $FIR_FACTS ($(grep -E '^(Outcome|Reason)' <<< "$FIR_OUT" | tr '\n' ' '))" ;; esac
+# Since 13.85.1 the full pass before the first reading runs the full suite a red check put off, so the suite is a measured failing check of the change here, and no
+# longer an item "Loki could not finish checking it" (not caused by this change). Plant: verify.ts lastOne no longer reads full_pass_after (both legs gain that item).
 fir_run cannot FIR_MODE=cannot
-case "$FIR_FACTS" in "FAILED sessions=0 head_ok=yes dirty=kept items=cannot be done in this run|not caused by this change summary=fix in run: 0 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-2 fix in run: the judge says it cannot be done in this run, no session is spent, the reason is on the receipt and the FAILED reading is published ($FIR_FACTS)" ;; *) bad "FIR-2 fix in run gave: $FIR_FACTS" ;; esac
+case "$FIR_FACTS" in "FAILED sessions=0 head_ok=yes dirty=kept items=cannot be done in this run summary=fix in run: 0 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-2 fix in run: the judge says it cannot be done in this run, no session is spent, the reason is on the receipt and the FAILED reading is published ($FIR_FACTS)" ;; *) bad "FIR-2 fix in run gave: $FIR_FACTS" ;; esac
 fir_run nothing FIR_MODE=fix FIR_FIX=touch
-case "$FIR_FACTS" in "FAILED sessions=1 head_ok=yes dirty=kept items=Loki tried to fix it in this run, still open|not caused by this change summary=fix in run: 1 round run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-3 fix in run: a round that closes nothing is undone and not followed by another (12.0.0: no flat-round go-on), the first reading is published and its head_sha is the run branch's tip, and a tracked file the user edited during the run keeps its edit ($FIR_FACTS)" ;; *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
+case "$FIR_FACTS" in "FAILED sessions=1 head_ok=yes dirty=kept items=Loki tried to fix it in this run, still open summary=fix in run: 1 round run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-3 fix in run: a round that closes nothing is undone and not followed by another (12.0.0: no flat-round go-on), the first reading is published and its head_sha is the run branch's tip, and a tracked file the user edited during the run keeps its edit ($FIR_FACTS)" ;; *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
 # FIR-4 (#800): a finding first raised by the final seal review reaches the builder on the default settings. The verify fix round makes multiply() right
 # (E2E_STUB_FIX=fixit) after every in-run read, which passed the wrong one; the seal review then blocks for a missing negative-number test, the open-items
 # judge says fix now, one closure turn adds the test, the seal review reads it and passes, and that reading is published. Also asserted from the events: no
@@ -5542,7 +5557,7 @@ has "judges told MT-4: what a failing test printed is marked as outside text, no
 # files changed since; a failure there ends the measurement), and a pass there runs the rest and the full suite, so a reading that can be VERIFIED always
 # rests on a complete verify. The repository has two selected test files (calc and util, the build also touched util.ts) and a data test only the full
 # suite runs. Each leg reports every verify: its scope and the commands it ran. Plant (makes the named leg fail):
-#  S1. machine.ts closeOpenItems: always `delete outputs.fix` before the round's verify (SR-d's round verify is complete: 2 commands, not 1).
+#  S1. machine.ts closeOpenItems: always `delete outputs.fix` before the round's verify (SR-d's round verify reads complete, not round).
 sr_run() { # sr_run <name> [VAR=value...] -> SR_FACTS: "<verdict> verifies=<n> scopes=<v1 scope,...> round=<scope of the closure round's verify>:<commands>"
     local name="$1" d rid; shift
     d="$(mktemp -d "$T/sr.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
@@ -5578,7 +5593,8 @@ sr_run broke FIR_FIX=fixbreak
 case "$SR_FACTS" in VERIFIED*|no-receipt) bad "SR-b scoped rounds: a round whose scoped check passes and whose complete verify fails published $SR_FACTS" ;; *" rounds=complete:3"*) ok "SR-b scoped rounds: the scoped check passes, the complete verify after it fails (the data test only the full suite runs), and VERIFIED is not published ($SR_FACTS)" ;; *) bad "SR-b scoped rounds gave: $SR_FACTS" ;; esac
 sr_run undone FIR_FIX=touch
 # since 13.21.0 a round verify reads scope "round", and one full pass runs on the final commit before the first reading (the second "complete")
-case "$SR_FACTS" in "FAILED verifies=5 scopes=complete,round,round,complete,round rounds=round:1") ok "SR-d scoped rounds: the one round that closes nothing stops at its failing scoped check (1 command, no complete verify), is undone and is not followed by another ($SR_FACTS)" ;; *) bad "SR-d scoped rounds gave: $SR_FACTS" ;; esac
+# since 13.85.1 that full pass runs the suite the red check had put off; it is red too, so it goes to the builder with the check and the round measures both
+case "$SR_FACTS" in "FAILED verifies=5 scopes=complete,round,round,complete,round rounds=round:2") ok "SR-d scoped rounds: the one round that closes nothing runs what went to the builder, the failing check and the red full suite (2 commands, no complete verify), is undone and is not followed by another ($SR_FACTS)" ;; *) bad "SR-d scoped rounds gave: $SR_FACTS" ;; esac
 # ---- SCOPED ROUNDS end ----
 
 # ---- #801 RUNGS REASON: a github.com checkout whose gh is not signed in (a gh that only logs and exits 1) and no --no-pr: Loki turns pull requests off
@@ -6935,9 +6951,9 @@ const stopRun = async (at: "start" | "call") => {
     start: async (_r: string, sha: string) => { if (at === "start") await signal(); return { url: sha[0] === "e" ? app.url : null, command: "npm start", result: "x", database: "fresh", dir: base("co5-" + sha[0]), stop: () => { stops++; } }; } });
   return [rc, calls, stops > 0];
 };
-const before5 = ap.readRecord(rd).made_at, r5 = await stopRun("start"), kept5 = ap.readRecord(rd).made_at === before5, r6 = await stopRun("call");
-say("R5", [...r5, kept5].join("|"));
-say("R6", [...r6, states(ap.readRecord(rd)), ap.readRecord(rd).lines[0].reason].join("|"));
+const before5 = ap.readRecord(rd).made_at, stopStart = await stopRun("start"), kept5 = ap.readRecord(rd).made_at === before5, stopCall = await stopRun("call");
+say("R5", [...stopStart, kept5].join("|"));
+say("R6", [...stopCall, states(ap.readRecord(rd)), ap.readRecord(rd).lines[0].reason].join("|"));
 delete process.env.LOKI_DIR;
 
 // S safety: one planted case per list item, and a clean app
@@ -7106,7 +7122,7 @@ apeq S18 '2|1|2' "safety list S18: one name read in two folders whose files diff
 apeq S19 '0|true|true' "safety list S19: the printed command accepts the finding as it was just listed, not as an older record here has it"
 apeq S20 '1|true|false' "safety list S20: a yes to one route that did not answer is no yes to another"
 apeq R5 '130|0|true|true' "app proof R5: a stop while the app starts stops the app, asks no model and leaves the earlier record"
-apeq R6 '1|1|true|not_runnable|the check was stopped before this line was checked' "app proof R6: a stop during the checker's call runs no line and stops the app"
+apeq R6 '1|1|true|1:not_runnable/not_run|the check was stopped before this line was checked' "app proof R6: a stop during the checker's call runs no line and stops the app"
 apeq H1 'true,true,true,true,false,false,false' "app proof H1: the Hub's artifact route allows the record, a line's script and its recordings, and nothing outside app-proof/line-N"
 case "$(apg F1)" in skipped*) echo "SKIP: app proof F1 (port 3000 is in use on this machine)" ;; *) apeq F1 'npm start|true|true|false|false|true|stopped' "app proof F1 (#910): the app starts from a clean checkout of the commit with its documented command and answers; the working copy's .env and database are not in it; the stop ends the process it started" ;; esac
 mkdir -p "$T/ap/lk/runs"; cp -R "$T/ap/run1" "$T/ap/lk/runs/e10-ap-1"
@@ -7191,7 +7207,7 @@ console.log(had, again, i.priorProof(run) !== null, fs.readFileSync(run + "/loki
 # NOTICES (lane notices): one notifier, four channels, against stand-ins on this machine (a loopback receiver, a mail catcher on a socket, a stand-in chat address).
 NT="$T/notifier"; mkdir -p "$NT/home"
 o="$(env HOME="$NT/home" bun "$ROOT/tests/min/fixtures/notifier.ts" "$ROOT" "$NT" 2>&1)"
-[ "$(grep -c '^ok ' <<< "$o")" = 21 ] && ! grep -q '^NO ' <<< "$o" && ok "notices: four channels deliver to stand-ins, both webhook signatures hold on one body, a failing channel does not stop the next, the link carries no answer, no secret or address is printed, and a channel turned off gets nothing" || bad "notices: $o"
+[ "$(grep -c '^ok ' <<< "$o")" = 22 ] && ! grep -q '^NO ' <<< "$o" && ok "notices: four channels deliver to stand-ins, both webhook signatures hold on one body, a failing channel does not stop the next, the link carries no answer, no secret or address is printed, and a channel turned off gets nothing" || bad "notices: $o"
 
 # QUOTED (lane quoted): quoteIn is the one test of "the quote is there"; placeOf records where a review finding points (a record only); the line check's reader holds only what it quotes.
 # Plants: quoted.ts quoteIn drops the length rule (the short-quote cell goes red); xreview.ts withPlaces filters on level (the splitFlags cell goes red); quoted.ts askedResult holds on one reading (the one-alone cell goes red).
