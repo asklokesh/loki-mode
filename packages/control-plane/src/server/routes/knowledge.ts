@@ -24,8 +24,22 @@ import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
 import { rememberRepo } from "../repos.ts";
 import { childEnv } from "../spawn.ts";
-import type { RouteCtx } from "./index.ts";
+import { probeAllowed, type RouteCtx } from "./index.ts";
 import { mutationAllowed } from "./memory.ts";
+import { repoDirsOf } from "./workspace.ts";
+
+// ---- the folder of a repository (.loki-knowledge/): the shapes of the folder's store ----
+type FolderWord = "checked" | "note" | "review";
+interface FolderFile { path: string; word: FolderWord; subject: string; run: string | null; commit: string | null; restsOn: string[]; old: string | null; by: string | null; committed: boolean; text: string }
+interface FolderApi {
+  listFolder(repoDir: string): FolderFile[];
+  readFolderFile(repoDir: string, path: string): FolderFile | null;
+  correctFolderFile(repoDir: string, path: string, text: string, by: string): FolderFile | { refused: string };
+  deleteFolderFile(repoDir: string, path: string, by: string): { deleted: true } | { refused: string };
+}
+const folderApi = async (): Promise<FolderApi> => (await import("../../../../../loki-ts/src/e10ext/knowledge_facts.ts")) as unknown as FolderApi;
+/** A path that stays inside the folder. */
+const inFolder = (p: string): boolean => p !== "" && !p.includes("\\") && !p.includes("\0") && !/^([/~]|[A-Za-z]:)/.test(p) && !p.split("/").some((x) => x === "" || x === "." || x === "..");
 
 const RUN_HEADER = "x-loki-knowledge-run";
 const MAX_PUSH = 1_000_000;
@@ -129,6 +143,70 @@ export function mount(ctx: RouteCtx): void {
   /** The owner of this Hub, as themselves; for a run, only what the account the run acts as can read too. */
   const who = (c: Context): Who => ({ asker: LOCAL, run: c.req.header(RUN_HEADER)?.slice(0, 200) || null });
   const network = ctx.act !== ctx.app;
+  // ---- what Loki keeps about a repository: read, corrected and deleted by the person at this machine. A read never lays files into a checkout. ----
+  /** The checkout this request is about, or why there is none for it. A write never picks between two checkouts of one name. */
+  const where = (c: Context, write: boolean): { repo: string; dir: string } | Response => {
+    if (network) return c.json({ error: "Shown only on the computer that runs this Hub.", code: "person_at_machine" }, 403); // the files are on this machine
+    if (write ? !mutationAllowed(ctx, c) : !probeAllowed(ctx, c)) return c.json({ error: "loopback JSON requests only" }, 403);
+    const repo = c.req.query("repo") ?? "";
+    const dirs = repo ? repoDirsOf(ctx.db, repo) : [];
+    const dir = dirs[0];
+    if (!dir) return c.json({ error: "not a repository Loki has seen on this machine", code: "repo_unknown", repo }, 404);
+    if (write && dirs.length > 1) {
+      const refused = `${dirs.length} checkouts on this machine are named ${repo}; change the file in the one you mean`;
+      audit(ctx.db, { kind: c.req.method === "DELETE" ? "knowledge.folder.delete" : "knowledge.folder.correct", target: `${repo}:${c.req.query("path") ?? ""}`, result: "refused", detail: refused });
+      return c.json({ refused }, 409);
+    }
+    return { repo, dir };
+  };
+  const outside = (c: Context): Response => c.json({ error: "path must stay inside the folder" }, 400);
+  const broke = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 300);
+  ctx.app.get("/v1/knowledge/folder", async (c) => {
+    const at = where(c, false);
+    if (at instanceof Response) return at;
+    try {
+      const api = await folderApi();
+      return c.json({ notice: DATA_NOTICE, files: api.listFolder(at.dir).map((f) => ({ ...f, text: "" })) });
+    } catch (e) {
+      return c.json({ error: broke(e) }, 500);
+    }
+  });
+  ctx.app.get("/v1/knowledge/folder/file", async (c) => {
+    const at = where(c, false);
+    if (at instanceof Response) return at;
+    const path = c.req.query("path") ?? "";
+    if (!inFolder(path)) return outside(c);
+    try {
+      const found = (await folderApi()).readFolderFile(at.dir, path);
+      return found ? c.json(found) : c.json({ error: "This file is no longer kept." }, 404);
+    } catch (e) {
+      return c.json({ error: broke(e) }, 500);
+    }
+  });
+  /** One change to one file, with its one audit row. */
+  const change = async (c: Context, kind: string, act: (api: FolderApi, dir: string, path: string) => object): Promise<Response> => {
+    const at = where(c, true);
+    if (at instanceof Response) return at;
+    const path = c.req.query("path") ?? "";
+    if (!inFolder(path)) return outside(c);
+    const row = { kind, target: `${at.repo}:${path}` };
+    try {
+      const done = act(await folderApi(), at.dir, path);
+      const refused = "refused" in done ? String(done.refused) : null;
+      audit(ctx.db, { ...row, result: refused === null ? "ok" : "refused", ...(refused === null ? {} : { detail: refused }) });
+      return c.json(done, refused === null ? 200 : 409);
+    } catch (e) {
+      audit(ctx.db, { ...row, result: "error", detail: broke(e) });
+      return c.json({ error: broke(e) }, 500);
+    }
+  };
+  ctx.act.put("/v1/knowledge/folder/file", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { text?: unknown } | null;
+    const text = body?.text;
+    if (typeof text !== "string" || text.trim() === "") return c.json({ error: "text is required" }, 400);
+    return change(c, "knowledge.folder.correct", (api, dir, path) => api.correctFolderFile(dir, path, text, actorLabel()));
+  });
+  ctx.act.delete("/v1/knowledge/folder/file", (c) => change(c, "knowledge.folder.delete", (api, dir, path) => api.deleteFolderFile(dir, path, actorLabel())));
   if (network && !ctx.tenancy) return; // a Hub on the network with organisations off cannot tell one reader from another
   /** Whose knowledge this request may ask for, and as whom; or why it may not. */
   const asked = (c: Context): { k: Knowledge; who: Who } | Response => {
