@@ -108,11 +108,12 @@ rr.appendRun(record, { ev: "end", run_id: "r01", host_id: "h", ended_at: new Dat
 rr.appendOutcome(record, { v: 1, run_id: "r01", pr_url: url, read_at: new Date(NOW - 29 * DAY).toISOString(), verdict: "VERIFIED", state: "open", merged_at: null, delivered_head: made.head, final_head: made.head, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: null, checks: null });
 
 const merged_at = new Date(NOW - 20 * DAY).toISOString();
+spawnSync("git", ["-C", made.dir, "update-ref", "refs/remotes/origin/main", made.head]); // with the author below, what a full reading needs: a settled one whose reviews or later fix were not read is read again (13.78.0)
 let revert = false;
 const gh = (args: string[]) => {
   const path = args[5]!;
-  if (path.endsWith("/pulls/2")) return { ok: true, out: JSON.stringify({ s: "closed", d: false, m: new Date(NOW - 5 * DAY).toISOString(), c: made.head, h: made.head, b: "main" }) };
-  if (path.endsWith("/pulls/1")) return { ok: true, out: JSON.stringify({ s: "closed", d: false, m: merged_at, c: made.head, h: made.head, b: "main" }) };
+  if (path.endsWith("/pulls/2")) return { ok: true, out: JSON.stringify({ s: "closed", d: false, m: new Date(NOW - 5 * DAY).toISOString(), c: made.head, h: made.head, b: "main", u: "ann" }) };
+  if (path.endsWith("/pulls/1")) return { ok: true, out: JSON.stringify({ s: "closed", d: false, m: merged_at, c: made.head, h: made.head, b: "main", u: "ann" }) };
   if (path.includes("/commits?")) return { ok: true, out: JSON.stringify(revert ? [{ s: "f".repeat(40), m: `This reverts commit ${made.head}.` }] : []) };
   return { ok: true, out: "[]" };
 };

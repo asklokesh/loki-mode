@@ -169,7 +169,7 @@ leg("K5 the figure's n equals its rows and of equals the settled rows", fig("kep
 const long = C.weeks(made(3), {}, 13), sum = (key: string): number => long.reduce((n: number, w: any) => n + w[key], 0);
 leg("K6 the weeks carry settled and kept and they add up to the figure", long.every((w: any) => typeof w.settled === "number" && typeof w.kept === "number") && sum("kept") === 3 && sum("settled") === 3, long);
 const unsure = made(1, { edited: null });
-leg("K9 a piece whose edit is not known is settled, not kept, and named in the note", fig("settled", {}, P, unsure).n === 1 && fig("kept", {}, P, unsure).n === 0 && /1 not compared/.test(fig("kept", {}, P, unsure).note), fig("kept", {}, P, unsure));
+leg("K9 a piece whose edit is not known is settled, not kept, and named in the note", fig("settled", {}, P, unsure).n === 1 && fig("kept", {}, P, unsure).n === 0 && /1 merged, reviews not read/.test(fig("kept", {}, P, unsure).note), fig("kept", {}, P, unsure));
 {
   // K7: a checkout with one read pull request and one the record never read
   const fsx = await import("node:fs"), rr = await import(join(root, "loki-ts/src/util/repo_record.ts"));
