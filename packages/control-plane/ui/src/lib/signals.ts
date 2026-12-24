@@ -4,7 +4,6 @@ import { sendJson } from "../api";
 import { hubGet } from "./pages";
 
 export type SignalKind = "error" | "alert" | "slow" | "complaint";
-export interface SignalMeasure { name: string; value: number; unit: string | null }
 export interface CauseChange { change: string; title: string; pr_url: string; run_id: string | null; state: string; live_at: string | null; undo_step: number | null }
 export interface Cause { build: string | null; live_at: string | null; target: string | null; named_by: "release" | "time" | null; changes: CauseChange[]; evidence: string[]; say: string }
 export interface IncidentChoice { id: "take_back" | "repair"; label: string; does: string; path: string; body: Record<string, unknown>; confirm: string | null; instead: string | null }
