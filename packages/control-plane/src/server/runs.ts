@@ -4,7 +4,7 @@ import { changeIdFor, conflictReasonOf, fold, partialCost } from "../../../../lo
 import { currentLabel, labelVersionOf, RETIRED_LABELS, type EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Db } from "../db/migrate.ts";
 import { readableRuns, UNREADABLE, WHY_UNREADABLE } from "../db/unreadable.ts";
-import { events, localRepos, prState, runs } from "../db/schema.ts";
+import { events, prState, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
 import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, textOnlyPlain, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor, mergeFor, readRunJson, runDirFor, runJsonState } from "./diffstat.ts";
@@ -16,6 +16,8 @@ import { tenantOf } from "../db/tenancy.ts";
 import { PUBLISH_ARGV } from "./spawn.ts";
 import { changeAt } from "../../../../loki-ts/src/integrations/host_names.ts";
 import { readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
+import { keptRun } from "../../../../loki-ts/src/util/repo_record.ts";
+import { realpathSync } from "node:fs";
 import { clipWords, taskTitle } from "../../../../loki-ts/src/util/term_width.ts"; import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts"; import { checksSaid, sessionWords, type CheckSaid } from "../../../../loki-ts/src/util/withheld.ts"; import { currentActor } from "./actor.ts";
 import { within, type View } from "../db/company.ts";
 
@@ -92,8 +94,16 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
   // a run with a damaged event is never shown as a success, whatever its end line says
   return evs.some((e) => e.data === UNREADABLE) && (SUCCESS_VERDICTS as ReadonlySet<string>).has(read.verdict ?? "") ? { ...read, verdict: "NOT_PROVEN", reread: WHY_UNREADABLE } : read;
 }
-/** A run's receipt.json from its own folder on this machine (diffstat.ts runDirFor), never by a path an event names. */
-const receiptHere = (db: Db, sourceId: string, runId: string): ReceiptRead => { const at = runDirFor(db, sourceId, runId); return at ? runJsonState(at.runDir, "receipt.json") : null; };
+/** A run's receipt.json from this computer's own files (the folder it ran in, or the copy its record keeps), never a copy a runner sent and never a path an event names. */
+const receiptHere = (db: Db, sourceId: string, runId: string): ReceiptRead => {
+  const at = runDirFor(db, sourceId, runId);
+  if (!at) return null;
+  if (at.repoReal === null) {
+    const kept = keptRun(sourceId, runId);
+    try { if (!kept || realpathSync(kept) !== at.runDir) return null; } catch { return null; }
+  }
+  return runJsonState(at.runDir, "receipt.json");
+};
 /** RELEASE C: the runner columns of a run from its run.started data (e10ext/runner_report.ts recordedRunner); every field checked and capped, null when
  *  absent or malformed, so an older Loki's run reads all null and a hand-edited log cannot put an invalid id in the column. */
 const RUNNER_ID_RE = /^rn_[A-Za-z0-9_-]{16,40}(\.(queue|ci))?$/, WHERE_KINDS = new Set(["machine", "container", "pod", "ci"]);
@@ -151,7 +161,7 @@ export const fillRun = (db: Db, sourceId: string, runId: string): boolean => ups
  *  before. A run whose receipt is not here keeps its word and is looked for again at the next start, by one file open. Returns the runs whose label was lowered. */
 export function readReceipts(db: Db): { s: string; r: string }[] {
   const lowered: { s: string; r: string }[] = [];
-  const open = db.select({ s: runs.sourceId, r: runs.runId, c: runs.changeId, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested }).from(runs).innerJoin(localRepos, eq(localRepos.sourceId, runs.sourceId))
+  const open = db.select({ s: runs.sourceId, r: runs.runId, c: runs.changeId, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested }).from(runs)
     .where(and(eq(runs.verdict, "VERIFIED"), eq(runs.tampered, 0), eq(runs.attested, 1), sql`${runs.reread} is null`)).all();
   for (const x of open) {
     const read = rereadOf(receiptHere(db, x.s, x.r));
@@ -507,7 +517,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     delivery: (() => {
       const loc = r.prUrl ? null : runDirFor(db, sourceId, runId);
       const published = loc ? readRunJson(loc.runDir, "published-pr.json") : null;
-      return deliveryOf(evs, notProven, runId, r.prUrl ?? null, published, (u) => changeAt((loc && readOriginUrl(loc.repoReal)) || "", u) !== null);
+      return deliveryOf(evs, notProven, runId, r.prUrl ?? null, published, (u) => changeAt((loc?.repoReal && readOriginUrl(loc.repoReal)) || "", u) !== null);
     })(),
   };
 }

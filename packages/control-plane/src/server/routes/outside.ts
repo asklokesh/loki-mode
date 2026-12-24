@@ -8,11 +8,13 @@ import { actionsOf, type ActionView } from "../../../../../loki-ts/src/engine10/
 import { ACTS, ledgerFile, readLedger, type ActKind, type LedgerRow } from "../../../../../loki-ts/src/engine10/publisher.ts";
 import { probesLine, type ProbeReport } from "../../../../../loki-ts/src/runner/box/probes.ts";
 import { checkpointLine, type CheckpointRow } from "../../../../../loki-ts/src/runner/ckpt/types.ts";
-import { events, localRepos, runs } from "../../db/schema.ts";
+import { events, runs } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";
 import { runInOrg } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
 import { repoDirsOf } from "./workspace.ts";
+import { runFolderOf } from "../repos.ts";
+import { runDirFor } from "../diffstat.ts";
 import { join } from "node:path";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -44,13 +46,13 @@ export function mount(ctx: RouteCtx): void {
       .where(and(eq(events.sourceId, source), eq(events.runId, run), inArray(events.type, ["act.intent", "act.result", "checkpoint.saved", "checkpoint.held", "box.created", "box.probed", "box.ended"]))).orderBy(asc(events.seq)).all();
     let dir: string | undefined;
     try {
-      const own = db.select({ p: localRepos.realpath }).from(localRepos).where(eq(localRepos.sourceId, source)).get()?.p;
+      const own = runFolderOf(db, source, run) ?? undefined;
       const repo = db.select({ r: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.r;
       dir = own ?? (repo ? repoDirsOf(db, repo)[0] : undefined);
     } catch { dir = undefined; }
 
     let actions: ActionView[] = [], from: RunOutside["source"] = "none";
-    const folder = dir ? join(dir, ".loki", "runs", run) : null;
+    const folder = runDirFor(db, source, run)?.runDir ?? (dir ? join(dir, ".loki", "runs", run) : null);
     if (folder && existsSync(ledgerFile(folder))) { actions = actionsOf(readLedger(folder)); from = "run folder"; }
     else {
       const led: LedgerRow[] = [];
