@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { AdapterResult } from "../integrations/adapter.ts";
 import type { ActIds, Environment } from "./ledger.ts";
 import { STAY_DAYS } from "../measures/kept.ts";
+import { askGrant, type Act, type GrantAnswer } from "../util/grants.ts";
 import { writeAtomic } from "../util/repo_record.ts";
 
 export const DELIVER_STATES = ["opened", "answering", "up_to_date", "answered", "armed", "waiting_for_merge", "merged", "preview", "staging", "waiting_for_yes", "live", "watching", "stayed", "taken_back", "stopped"] as const;
@@ -26,6 +27,8 @@ export interface LiveFail { target: string; environment: Environment; build: str
 export interface JourneysAsked { may: boolean; reasons: string[]; fails?: LiveFail[]; /** when the journeys ran: a kept answer keeps its time, so it stays one look */ looked_at?: string }
 export interface DeliverDeps {
   now(): Date;
+  /** The person's leave for a preview deploy of a goal; askGrant when absent. */
+  grant?(a: Act): Promise<GrantAnswer>;
   /** The signed line, read again on every call. */
   state(): { on: boolean; targets: string[]; until: string | null; limit_usd: number | null; spent_usd: number; unmeasured?: boolean };
   save(r: DeliveryRecord): void;
@@ -529,6 +532,11 @@ async function deployTo(r: DeliveryRecord, deps: DeliverDeps, before: string, en
   const keyOf = (target: string): string => `deploy_${environment}:${target}:${commit}`;
   const target = r.targets.find((t) => !r.done.includes(keyOf(t)));
   if (target === undefined) return move(r, deps, before, environment);
+  // a preview of a goal asks first; with no Hub, or no grant ever given for the goal (the answer has a code), it goes on as before
+  if (environment === "preview" && r.ids.goal !== null) {
+    const g = await (deps.grant ?? askGrant)({ goal: r.ids.goal, action: "deploy.preview", environment: "preview", repo: r.repo, target, run: r.run_id ?? r.change });
+    if (!g.allowed && !g.code) return hold(r, deps, before, g.ask);
+  }
   const act = `deploy_${environment}` as const;
   const res = await outside(r, deps, act, keyOf(target), () => deps.deploy(environment, target, commit));
   if (!res) return r;
