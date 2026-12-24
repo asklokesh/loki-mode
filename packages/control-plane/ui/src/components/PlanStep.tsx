@@ -80,7 +80,7 @@ export function PlanView({ plan, err, loading, now, busy, held, said, sent, onSe
   };
   return (
     <section className="lk-sect" aria-labelledby="plan-h" data-testid="goal-plan">
-      <h2 id="plan-h">The plan waits for your go</h2>
+      <h2 id="plan-h">The plan, before it builds</h2>
       <p>
         Loki shows its plan first, so you can change a line or drop it. {left === null ? (held ? "Press Go, then continue the goal below: it builds after that." : "It builds when you say go.") : left === "now" ? "The time is up, so it starts building about now." : <>It builds by itself in <b role="timer">{left}</b>.</>}{" "}
         {held ? "A changed line makes Loki plan again when you continue the goal." : `A changed line makes Loki plan again${left === null ? "" : ", and the time starts over"}.`}

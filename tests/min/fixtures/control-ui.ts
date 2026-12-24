@@ -983,6 +983,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     eq(model.holdingLine(model.groupHolding(work.work[0].holds)), line, "what the work list says holds it");
     const over = page("overview"), open = page("open");
     for (const kind of ["2 reviewer findings are still open", "check did not run"]) if (!text(open).toLowerCase().includes(kind)) throw new Error(`What is left does not name the kind: ${kind}: ${text(open)}`);
+    if (text(open).includes(line)) throw new Error("the count of what is left is said a second time, in a sentence over the list");
         if (/class="tiles"/.test(over)) throw new Error("the Overview repeats the tabs as tiles");
     if (!open.includes("<h2>3 things to check</h2>")) throw new Error("What is left does not say 3 things");
     const nums = (h: string): string[] => [...h.matchAll(/<span class="lk-mono">(\d+)<\/span>/g)].map((m) => m[1]!);
@@ -1726,11 +1727,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       ok(!/@media|innerWidth|(?:min|max)-width\s*:/.test(s), `${f} sets its own breakpoint`);
     }
   });
-  await leg("frame D4: every check kind has an icon and a word, and the one table of words (Checks.tsx STATES) names it", async () => {
+  await leg("frame D4: every check kind has a word, and the one table of words (Checks.tsx STATES) names it", async () => {
     const { STATES } = await import(join(ui, "components/Checks.tsx"));
-    // the class of a chip went with the chips (13.18.0): a check says its state by a word and an icon
+    // the class of a chip went with the chips (13.18.0): a check says its state by a word
     const want: [string, string][] = [["VERIFIED", "Verified"], ["TESTED", "Tested"], ["FAILED", "A test fails"], ["NOT_PROVEN", "Not proven"], ["NO_PROOF", "Nothing to run"], ["BLOCKED", "Blocked"]];
-    for (const [k, word] of want) { eq(STATES[k].word, word, k); ok(typeof STATES[k].icon === "string" && STATES[k].icon.length > 0, `${k} has no icon`); }
+    for (const [k, word] of want) { eq(STATES[k].word, word, k); }
     eq(new Set(want.map(([k]) => STATES[k].word)).size, want.length, "one word per kind");
   });
   await leg("frame D6: #checks is its own page under Repositories, the old #spend and #causes are marked under Montrics, and the menu marks one entry only", async () => {
@@ -1738,7 +1739,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const nav = await import(join(ui, "lib/nav.ts")), cur = (h: string): string[] => tags(shell({ menu: nav.menuOf(router.parse(h)) }), /<a href="(#[^"]+)"[^>]*aria-current="page"/g);
     eq(["#checks", "#montrics", "#spend", "#causes", "#settings"].map(cur), [["#repos"], [], [], [], []], "current"); // Montrics and Settings are under More
     eq(["#montrics", "#spend", "#causes", "#settings", "#deploys"].map((h) => nav.menuOf(router.parse(h))), Array(5).fill("more"), "under More");
-    ok(shell({ title: "Pull request checks" }).includes("Pull request checks</h1>"), "page title");
+    ok(shell({ title: "Pull request checks", canStart: false }).includes("Pull request checks</h1>"), "page title");
   });
   await leg("frame D7: the palette opens Pull request checks, Get started and What is real today once each, Changes and Goals are not in it, and every row that goes somewhere opens a page of its own", () => {
     const a = pal.paletteActions({ repos: [], org: false, onNew: () => {}, onToggleTheme: () => {} }) as { label: string }[];
@@ -2827,7 +2828,7 @@ await leg("montrics page: the old Results addresses open it at their figure, the
     check: { checked_at: null, differences: null, say: "Not checked yet" }, filters: { orgs: [], teams: [], repos: ["a/b"] }, people_names: false, definitions: [] };
   const draw = (p: unknown): string => renderToStaticMarkup(createElement(m.MontricsView, { page: p, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), onOpen() {}, onBy() {}, onFilter() {}, said: null, share() {}, csv() {} }));
   const h = draw(page);
-  for (const t of ["Loki delivered 4 pieces of work.", "2 more than the 30 days before", "Not enough yet: 2 of 3 settled (10 are needed)", "Too few to say", "Cost per delivered piece", "What needs a person?", "Are we delivering, week by week?", "Why was work not delivered?", "Is cost under control?", "Where does it go well, and where not?", "Weeks are UTC"])
+  for (const t of ["Loki delivered 4 pieces of work.", "2 more than the 30 days before", "Not enough yet: 2 of 3 settled (10 are needed)", "Too few to say", "Cost per delivered piece", "What needs a person?", "Are we delivering, week by week?", "Why was work not delivered?", "Is cost under control?", "Where does it go well, and where not?", "A week starts on Monday, UTC"])
     ok0(h.includes(t), `the page lacks: ${t}`);
   ok0(draw({ ...page, six: page.six.map((f) => (f.id === "delivered" ? { ...f, n: 5, value: 5, text: "5" } : f)) }).includes("$2.25"), "the cost of a piece is said from five on");
   ok0(!h.includes(">People<"), "People is offered only when the Hub says names are on");
