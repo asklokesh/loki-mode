@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } fr
 import { createServer } from "node:net";
 import { basename, join, resolve } from "node:path";
 import { appProbe, stopApp } from "../util/app_probe.ts";
-import { ensureBrowser } from "../util/own_browser.ts";
+import { findBrowser } from "../util/own_browser.ts";
 import { lokiDir } from "../util/paths.ts";
 import { readPromise } from "../util/intent_card.ts";
 import { roleModel } from "../util/claude_model.ts";
@@ -243,7 +243,7 @@ export async function runAppProof(args: readonly string[], d: Inject = {}): Prom
     }
     const askBrowser: NonNullable<ProveOptions["askBrowser"]> = () => {
       process.once("SIGINT", onStop); // the first Ctrl-C ends the looks and what was proved is still written; a second one ends Loki
-      return ensureBrowser(process.env, { signal: stopped.signal });
+      return findBrowser(process.env);
     };
     const p: AppProof = await proveLines({ ...head0, brief, lines: useLines, url, liveUrl: opt["--live-url"] ?? null, baseUrl, askBrowser, signal: stopped.signal, call, ...(flags.has("--no-safety") ? {} : { safety: async (routes) => asAccepted(cwd, await safetyCheck({ ...code, url: at, routes })) }) }); // the person's own folder holds the environment files; the checkout holds what this start built
     for (const l of proofText(p)) out(`${l}\n`);

@@ -49,7 +49,7 @@ export function MontricsRows({ address, onClose }: { address: string; onClose: (
       {!page && !error ? <Loading what="Reading the rows" rows={3} /> : null}
       {page && rows.length === 0 ? <p className="lk-f2">This number counts nothing here.</p> : null}
       {page && rows.length > 0 ? <DataTable label="The rows behind the number" flush wrap columns={cols} rows={rows} rowId={key} openId={open} onOpen={(r) => setOpen(key(r) === open ? null : key(r))}
-        summary={(r) => ({ icon: "list", title: r.title, facts: [r.repo ?? "not known", r.result, costText(r), whenText(r.at)].join(" · ") })} /> : null}
+        summary={(r) => ({ title: r.title, facts: [r.repo ?? "not known", r.result, costText(r), whenText(r.at)].join(" · ") })} /> : null}
       {shown ? (
         <section className="lk-sect" data-testid="montrics-row-open">
           <h2>{shown.title}</h2>

@@ -1,4 +1,21 @@
-// The worker that shows a notice while the Hub is closed. New file: a browser runs a notice only through a worker file. Nothing is cached.
+// The worker that shows a notice while the Hub is closed, and keeps the two fonts. New file: a browser runs a notice only through a worker file. Nothing else is cached.
+const CACHE = "loki-hub-2"; // up by one when a font or an icon changes
+const FONTS = ["./fonts/inter-latin-wght-normal.woff2", "./fonts/jetbrains-mono-latin-wght-normal.woff2"];
+
+self.addEventListener("install", (event) => {
+  // a Hub that cannot send a font still gets its worker: the page falls back to the system's type
+  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(FONTS)).catch(() => undefined));
+});
+self.addEventListener("activate", (event) => {
+  event.waitUntil((async () => {
+    for (const name of await caches.keys()) if (name.startsWith("loki-hub-") && name !== CACHE) await caches.delete(name);
+  })());
+});
+self.addEventListener("fetch", (event) => {
+  if (!FONTS.some((f) => new URL(f, self.registration.scope).href === event.request.url)) return;
+  event.respondWith(caches.match(event.request.url).then((hit) => hit || fetch(event.request)));
+});
+
 async function read(path) {
   try {
     const res = await fetch(path, { credentials: "same-origin" });
@@ -27,7 +44,7 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const to = (event.notification.data && event.notification.data.open) || "#needs";
+  const to = (event.notification.data && event.notification.data.open) || "#home";
   event.waitUntil((async () => {
     const url = new URL("./" + to, self.registration.scope).href;
     const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });

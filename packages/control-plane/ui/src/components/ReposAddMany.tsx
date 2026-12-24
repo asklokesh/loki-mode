@@ -5,13 +5,13 @@ import type { WorkCaps } from "../api";
 import { addMany, diskText, DOES, getMany, getManyOpen, headline, listMany, orderRows, countsOf, type ManyNew, type ManyRecord, type ManyView } from "../lib/connect_many";
 import { pulse } from "../lib/pulse";
 import { Button, TextField } from "./Controls";
-import type { IconId, Tone } from "./Icon";
-import { Loading, Note, Tag } from "./Status";
+import { StateWord, type Weight } from "./LabelWord";
+import { Loading, Note } from "./Status";
 import { DataTable, type Column } from "./Table";
 
 type Phase = "idle" | "listing" | "listed" | "adding" | "stopped" | "done";
 const SHOWN = 50;
-const MARK: Partial<Record<ManyRecord["rows"][number]["state"], [IconId, Tone]>> = { added: ["check", "ok"], failed: ["x", "bad"], waiting: ["half", "warn"], to_add: ["plus", "f2"] };
+const WEIGHT: Partial<Record<ManyRecord["rows"][number]["state"], Weight>> = { failed: "look", waiting: "look", skipped: "quiet" };
 const POLL_MS = 1500;
 
 function Table({ rec, busy, onAnyway }: { rec: ManyRecord; busy: boolean; onAnyway: (name: string) => void }) {
@@ -19,14 +19,14 @@ function Table({ rec, busy, onAnyway }: { rec: ManyRecord; busy: boolean; onAnyw
   const rows = orderRows(rec.rows), shown = all ? rows : rows.slice(0, SHOWN);
   const columns: Column<ManyRecord["rows"][number]>[] = [
     { key: "repo", label: "Repository", cell: (r) => <>{r.name}{r.address ? <div className="lk-f3 lk-sm lk-long">{r.address}</div> : null}</> },
-    { key: "does", label: "What Loki will do", w: 200, cell: (r) => <Tag icon={MARK[r.state]?.[0]} tone={MARK[r.state]?.[1]}>{DOES[r.state]}</Tag> },
+    { key: "does", label: "What Loki will do", w: 200, cell: (r) => <StateWord word={DOES[r.state]} weight={WEIGHT[r.state]} /> },
     { key: "why", label: "Why", cell: (r) => <>{r.why ? r.why.charAt(0).toUpperCase() + r.why.slice(1) : ""}{r.state === "skipped" ? <> <Button small disabled={busy} onClick={() => onAnyway(r.name)} aria-label={`Add ${r.name} anyway`}>Add anyway</Button></> : null}</> },
   ];
   return (
     <div className="lk-sect">
       <div className="lk-scroll" tabIndex={0} aria-label="The repositories listed, and what Loki will do with each">
         <DataTable<ManyRecord["rows"][number]> label="The repositories listed, and what Loki will do with each" columns={columns} rows={shown} rowId={(r) => r.name} wrap
-          summary={(r) => ({ icon: MARK[r.state]?.[0] ?? "dash", tone: MARK[r.state]?.[1], title: r.name, facts: [DOES[r.state], r.why, r.address].filter(Boolean).join(" · "), right: r.state === "skipped" ? <Button small className="lk-tap" disabled={busy} onClick={() => onAnyway(r.name)} aria-label={`Add ${r.name} anyway`}>Add anyway</Button> : undefined })} />
+          summary={(r) => ({ title: r.name, facts: [DOES[r.state], r.why, r.address].filter(Boolean).join(" · "), right: r.state === "skipped" ? <Button small className="lk-tap" disabled={busy} onClick={() => onAnyway(r.name)} aria-label={`Add ${r.name} anyway`}>Add anyway</Button> : undefined })} />
       </div>
       {rows.length > SHOWN ? <div className="lk-acts"><Button kind="plain" onClick={() => setAll((v) => !v)}>{all ? `Show the first ${SHOWN}` : `Show all ${rows.length}`}</Button></div> : null}
     </div>

@@ -789,10 +789,9 @@ const none = seenRecord({ run_id: "r", base_sha: "b", head_sha: "h", made_at: "t
 console.log("SEEN-2", none.pictures.length, none.answers.length, none.why === whys[1] ? "why" : "nowhy");
 const pair = pairAnswers([], [{ method: "GET", path: "/a", status: 200, body: "ok" }]);
 console.log("SEEN-3", JSON.stringify(pair));
-console.log("SEEN-4", plainWhy("x: no browser on this computer").includes("LOKI_BROWSER_DOWNLOAD=1") ? "names the switch" : "no", /browser test tool|Add it to the repository/.test(whys.join()) ? "old" : "gone", beforeAfterSection({ ...bb, reason: "x" }).includes("Steps Loki took") ? "steps on a miss" : "no steps on a miss");
-const b = await import("./src/util/own_browser.ts"), pick = (named: string | undefined, places: string[], kept: { path: string; home: string } | null, there: boolean) => { const a = b.pickBrowser(named, places, kept, () => there); return [a.browser?.from ?? "none", a.say].join(" "); };
-console.log("SIGHT-1", [pick("/n", [], null, true), pick(undefined, [], null, false), pick(undefined, [], { path: "/k/x", home: "/k" }, true), pick(undefined, ["/i"], { path: "/k/x", home: "/k" }, true)].join(" | "));
-console.log("SIGHT-2", [{}, { LOKI_BROWSER_DOWNLOAD: "true" }, { LOKI_BROWSER_DOWNLOAD: "1" }, { LOKI_BROWSER_DOWNLOAD: "1", LOKI_AIRGAP: "true" }].map((e) => b.mayDownload(e)).join(","));
+console.log("SEEN-4", plainWhy("x: no browser on this computer").includes("Name one with LOKI_BROWSER, or install one") ? "names both ways out" : "no", /browser test tool|Add it to the repository/.test(whys.join()) ? "old" : "gone", beforeAfterSection({ ...bb, reason: "x" }).includes("Steps Loki took") ? "steps on a miss" : "no steps on a miss");
+const b = await import("./src/util/own_browser.ts"), pick = (named: string | undefined, places: string[], there: boolean) => { const a = b.pickBrowser(named, places, () => there); return [a.browser?.from ?? "none", a.say].join(" "); };
+console.log("SIGHT-1", [pick("/n", ["/i"], true), pick(undefined, [], false), pick(undefined, ["/i"], true)].join(" | "));
 const vis = await Bun.file("./src/features/visual_evidence.ts").text(), shotCall = q + "screenshot" + q + ",", foreign = b.DRIVER_SOURCE.split("\n").filter((l: string) => l.startsWith("import ") && !l.includes("from " + q + "node:"));
 console.log("SIGHT-3", [vis.includes("playwright not resolvable"), vis.includes(shotCall), vis.includes("ensureBrowser"), foreign.length].join(","));
 const env4 = { HOME: join(D, "home") }, f4 = b.driverFile(env4), drv = await import(f4), app4 = "http://127.0.0.1:1";
@@ -809,10 +808,9 @@ has "R2-8 receipt files: saved page videos win, the runner's own out/ video is t
 has "SEEN-1 each cause of no picture reads as its own plain sentence" "$R2OUT" "SEEN-1 7 plain No picture: capture failed: y"
 has "SEEN-2 a record with no picture and no answer has two empty lists and says why" "$R2OUT" "SEEN-2 0 0 why"
 has "SEEN-3 an answer with one side missing keeps before null" "$R2OUT" 'SEEN-3 [{"method":"GET","path":"/a","before":null,"after":{"status":200,"body":"ok"}}]'
-has "SEEN-4 no browser names the two ways out, the old advice is gone, steps stand only under real pictures" "$R2OUT" "SEEN-4 names the switch gone no steps on a miss"
-# Planted defects: a kept browser ranked before a named or installed one (SIGHT-1); any value allows the download (SIGHT-2); a download inside a run (SIGHT-3); hosts compared without the port (SIGHT-4).
-has "SIGHT-1 the named browser comes first, then an installed one, then Loki's own; none says the two ways out" "$R2OUT" "SIGHT-1 named Loki uses the browser at /n. | none No browser on this computer. Name one with LOKI_BROWSER, or let Loki download its own with LOKI_BROWSER_DOWNLOAD=1. | kept Loki uses its own browser in /k. | installed Loki uses the browser at /i."
-has "SIGHT-2 a download needs the exact 1 of a person and no airgap" "$R2OUT" "SIGHT-2 false,false,true,false"
+has "SEEN-4 no browser names the two ways out, the old advice is gone, steps stand only under real pictures" "$R2OUT" "SEEN-4 names both ways out gone no steps on a miss"
+# Planted defects: an installed browser ranked before the named one (SIGHT-1); a run that asks for a download (SIGHT-3); hosts compared without the port (SIGHT-4).
+has "SIGHT-1 the named browser comes first, then an installed one; none says the two ways out" "$R2OUT" "SIGHT-1 named Loki uses the browser at /n. | none No browser on this computer. Name one with LOKI_BROWSER, or install one that is built on Chromium. | installed Loki uses the browser at /i."
 has "SIGHT-3 a run's picture calls no tool of the repository and no download, and the driver imports node builtins only" "$R2OUT" "SIGHT-3 false,false,false,0"
 has "SIGHT-4 the driver counts another port and another host as foreign, writes a changing part as :id, and is written once" "$R2OUT" "SIGHT-4 true,false,false,true,true"
 has "SIGHT-5 the browser is started without Loki's keys and tokens and may save no file" "$R2OUT" "SIGHT-5 PATH+HOME,true,true"

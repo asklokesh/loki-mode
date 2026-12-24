@@ -12,7 +12,7 @@ const kindName = (kind: string): string => kind.replace("user-interface", "user 
 
 /** One row per model for all changes; an open model is followed by its kinds. */
 const columns = (open: ReadonlySet<string>, toggle: (r: LevelRow) => void): Column<LevelRow>[] => [
-  { key: "model", label: "Model", cell: (r) => (r.kind === ALL ? <><button type="button" aria-expanded={open.has(r.model)} onClick={() => toggle(r)}>{r.model}</button> {r.would_choose ? <Tag tone="ok">Would choose</Tag> : null}</> : null) },
+  { key: "model", label: "Model", cell: (r) => (r.kind === ALL ? <><button type="button" aria-expanded={open.has(r.model)} onClick={() => toggle(r)}>{r.model}</button> {r.would_choose ? <Tag>Would choose</Tag> : null}</> : null) },
   { key: "kind", label: "Kind of change", cell: (r) => kindName(r.kind) },
   { key: "kept", label: "Held up", cell: (r) => r.kept_text },
   { key: "cost", label: "Cost per kept change", num: true, cell: (r) => (r.enough ? r.cost_per_kept : "") },
@@ -48,7 +48,7 @@ export function ModelLevels() {
         <>
           {rows.length ? <p>{data.say}</p> : null}
           <DataTable label="Models" columns={columns(open, toggle)} rows={rows} onPeek={toggle} rowId={(r) => `${r.model}|${r.kind}`} flush
-            summary={(r) => ({ icon: "user", title: r.kind === ALL ? r.model : `${r.model}, ${kindName(r.kind)}`, facts: r.enough ? `${r.kept_text}, ${r.cost_per_kept} per kept change` : r.kept_text })}
+            summary={(r) => ({ title: r.kind === ALL ? r.model : `${r.model}, ${kindName(r.kind)}`, facts: r.enough ? `${r.kept_text}, ${r.cost_per_kept} per kept change` : r.kept_text })}
             empty={<Empty small title="No work by any model in this period" />} />
           {rows.length ? <p className="lk-f3">{data.note}</p> : null}
           <p className="lk-f3">When on, Loki picks the builder's model as work starts here or on a machine joined to this Hub. A model that a person or the project names always wins, and the checker's models are never chosen.</p>

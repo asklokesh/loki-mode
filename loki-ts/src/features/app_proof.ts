@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { browserHome, driverFile, findBrowser, NO_BROWSER, openPage, type BrowserAnswer, type OwnBrowser, type Page } from "../util/own_browser.ts";
+import { driverFile, findBrowser, NO_BROWSER, openPage, type BrowserAnswer, type OwnBrowser, type Page } from "../util/own_browser.ts";
 import { lookLine, stepWords } from "./look.ts";
 import { plainTestEnv } from "../util/check_result.ts";
 import { maskForModel, maskOutbound } from "../util/redact.ts";
@@ -232,7 +232,7 @@ export interface ProveOptions {
   runId?: string | null; receiptSha256?: string | null; headSha?: string | null;
   /** Loki's own browser for lines about what a person sees; undefined: askBrowser is asked, only when such a line exists. */
   browser?: OwnBrowser | null;
-  askBrowser?: () => Promise<BrowserAnswer>;
+  askBrowser?: () => BrowserAnswer | Promise<BrowserAnswer>;
   /** The version before the change, when it runs: each shown script is run on it too. */
   baseUrl?: string | null;
   /** The person's stop of a look. */
@@ -264,13 +264,13 @@ export function recordNotStarted(o: RecordHead & { lines: readonly string[] }): 
   const reason = `the app did not start from a clean checkout: ${o.start.result}`;
   return finish(o, "", null, o.lines.map((line, i): LineRecord => ({ n: i + 1, line, kind: "http", routes: [], script_file: null, script_sha256: null, local: { state: "not_runnable", reason, recording: null }, stub_out: { result: "not_run", reason: "the app did not start" }, live: null, state: "not_runnable", reason })), null);
 }
-const NAME_ONE = "Name one with LOKI_BROWSER, or let Loki download its own with LOKI_BROWSER_DOWNLOAD=1.";
+const NAME_ONE = "Name one with LOKI_BROWSER, or install one that is built on Chromium.";
 const UNLOOKED = { done: "", no_expect: "the checker ended without saying what must be seen", circle: "the checker went in a circle: the same action on the same page twice", no_answer: "the checker gave no action Loki could read" } as const;
 async function browserOf(o: ProveOptions): Promise<BrowserAnswer> {
   if (o.browser === undefined && o.askBrowser) return o.askBrowser();
   const browser = o.browser ?? null;
   if (!browser) return { browser, say: `No browser on this computer. ${NAME_ONE}` };
-  return { browser, say: browser.from === "kept" ? `Loki uses its own browser in ${browserHome()}.` : `Loki uses the browser at ${browser.path}.` };
+  return { browser, say: `Loki uses the browser at ${browser.path}.` };
 }
 const lookEnv = (browser: OwnBrowser): Record<string, string> => ({ LOOK_BROWSER: browser.path, LOOK_DRIVER: driverFile() });
 /** The page's own code and files, as a build or a development server hands them out: without them nothing is drawn, and any script fails. */

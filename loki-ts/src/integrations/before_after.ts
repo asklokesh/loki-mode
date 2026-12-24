@@ -46,7 +46,7 @@ export function plainWhy(reason: string): string {
   if (reason.includes("LOKI_VISUAL_EVIDENCE is 0")) return "Pictures are turned off on the computer that ran this (LOKI_VISUAL_EVIDENCE=0).";
   if (/no openapi routes|no changed UI route/.test(reason)) return "This change touched no page and the repository describes no web answers, so there is nothing to see.";
   if (/no dev or start command|no dev, preview or start script|no (root )?package\.json/.test(reason)) return "No picture: Loki found no command that starts this app. Name one in the manifest (dev, preview or start).";
-  if (reason.includes(NO_BROWSER)) return "No picture: no browser on this computer. Name one with LOKI_BROWSER, or let Loki download its own with LOKI_BROWSER_DOWNLOAD=1.";
+  if (reason.includes(NO_BROWSER)) return "No picture: no browser on this computer. Name one with LOKI_BROWSER, or install one that is built on Chromium.";
   if (reason.includes("did not answer")) return "No picture: the app did not answer after it was started.";
   if (reason.startsWith("base worktree failed")) return "No picture of before: the earlier version could not be checked out.";
   return `No picture: ${maskOutbound(reason)}`;

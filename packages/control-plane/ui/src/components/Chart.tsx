@@ -2,9 +2,10 @@
 // Tile {label, value?, state?, href?, change?, sample?}   state: "value" (default) | "said" (the value is a sentence the server sent, drawn smaller) | "few" ("Too few to say", with sample under it) | "missing" ("not measured") | "loading" | "error".
 //        change is the move against the period before, signed in its words ("+6 against the 30 days before"); sample is the size ("median of 41"). A tile with href is a link to the rows behind it; a zero is a plain 0.
 // Tiles {children, flat?}   a row of tiles split by thin lines: four at 1440, six from 1920, two on a phone. flat drops the line above it.
-// Columns {id, aria, series, items, onOpen, column?, size?: "page"|"panel"}   stacked columns on a fixed box (248 px in a page, 180 on a phone, 120 in a panel), the svg drawn at the pixel size of its box so labels stay 12 px.
-//        Series are listed bottom first; the first is --ac, the second --fg-3, and hatch "dots" draws "not delivered" as a hatch. Under 5 columns with data there is no chart: the same numbers show as a table.
-//        A column with partial is the week still running: an outline. Every segment is a button that opens its rows (onOpen(rows)); hover and focus on a column show its values; on a touch screen a tap picks a column, writes its sentence under the chart, and a second tap on a segment opens its rows. "The same as a table" stays under the chart.
+// Columns {aria, series, items, onOpen, column?, size?: "page"|"panel"}   one row of bars for each series, its name written above it and the figures above the bars, all rows on one scale: nothing has to be told apart
+//        by colour, so there is no legend. The bars are ink; the column under the pointer, in focus or picked by a tap turns violet. Under 5 columns with data there is no chart: the same numbers show as a table.
+//        A column with partial is the week still running: an outline. Every bar is a button that opens its rows (onOpen(rows)); on a touch screen a tap picks a column, writes its sentence under the chart, and a second
+//        tap on a bar opens its rows. "The same as a table" stays under the chart.
 // Bars {items, onOpen, aria}   a list of bars, longest first as given; the server sorts and cuts. Each bar is a button; the count at the right is the number of rows it opens.
 import { Children, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DataTable, usePhone, type Column } from "./Table";
@@ -27,10 +28,9 @@ export function Tile({ label, value, state = "value", href, change, sample }: {
 }
 export const Tiles = ({ children, flat }: { children: ReactNode; flat?: boolean }) => <div className={`lk-tiles${Children.toArray(children).length === 5 ? " lk-five" : ""}${flat ? " lk-flat" : ""}`} data-testid="tiles">{children}</div>;
 
-export type Hatch = "solid" | "dots";
-export interface ColumnSeries { name: string; hatch: Hatch }
+export interface ColumnSeries { name: string }
 /** One column: its label, and one segment per series (in the order of the series) with the words to print and the address of its rows. */
-export interface ColumnItem { key: string; label: string; note?: string; partial?: boolean; segments: { value: number; text: string; rows: string }[]; /** a part of the first series counted on its own: drawn as a narrow column beside the stack, never added to it */ beside?: { value: number; text: string; rows: string } }
+export interface ColumnItem { key: string; label: string; note?: string; partial?: boolean; segments: { value: number; text: string; rows: string }[]; /** a part of the first series counted on its own: drawn in its own row, never added to it */ beside?: { value: number; text: string; rows: string } }
 
 function useBox(): [React.RefObject<HTMLDivElement | null>, { w: number; h: number }] {
   const ref = useRef<HTMLDivElement>(null), [box, set] = useState({ w: 640, h: 248 });
@@ -46,16 +46,11 @@ function useBox(): [React.RefObject<HTMLDivElement | null>, { w: number; h: numb
   }, []);
   return [ref, box];
 }
-/** Three or four round numbers from 0 to a little above the tallest column. */
-function ticks(max: number): number[] {
-  const step = [1, 2, 5, 10].map((m) => m * 10 ** Math.floor(Math.log10(Math.max(1, max) / 4))).find((s) => max / s <= 4) ?? 1;
-  const top = Math.max(step, Math.ceil(max / step) * step);
-  return Array.from({ length: Math.round(top / step) + 1 }, (_, i) => i * step);
-}
 const sum = (it: ColumnItem): number => it.segments.reduce((a, s) => a + s.value, 0);
-const L = 40, R = 8, T = 12, B = 24;
+/** The height of a row's name, of the figures over its bars, and of the dates under the last row. */
+const NAME = 18, FIG = 16, DATES = 22;
 
-export function Columns({ id, aria, series, items, onOpen, column = "Week from", size = "page", besideName }: { besideName?: string; id: string; aria: string; series: readonly ColumnSeries[]; items: readonly ColumnItem[]; onOpen: (rows: string) => void; column?: string; size?: "page" | "panel" }) {
+export function Columns({ aria, series, items, onOpen, column = "Week from", size = "page", besideName }: { besideName?: string; aria: string; series: readonly ColumnSeries[]; items: readonly ColumnItem[]; onOpen: (rows: string) => void; column?: string; size?: "page" | "panel" }) {
   const [ref, { w, h }] = useBox(), [tip, setTip] = useState<number | null>(null);
   const touch = useTouch(), phone = usePhone(), picked = useRef<number | null>(null);
   const pick = (i: number): void => { picked.current = i; setTip(i); };
@@ -64,10 +59,12 @@ export function Columns({ id, aria, series, items, onOpen, column = "Week from",
   const leave = (): void => { if (!touch) setTip(null); };
   const sentence = (i: number): string => `${items[i]!.label}: ${items[i]!.segments.map((s, k) => `${s.text}${series.length > 1 ? ` ${series[k]?.name ?? ""}` : ""}`).join(", ")}${besideName && items[i]!.beside ? `, ${items[i]!.beside!.text} ${besideName}` : ""}`;
   const some = items.filter((it) => sum(it) > 0).length;
-  const tk = ticks(Math.max(0, ...items.map(sum))), top = tk[tk.length - 1]!;
-  const iw = Math.max(1, w - L - R), ih = Math.max(1, h - T - B), slot = iw / Math.max(1, items.length), bw = Math.min(24, slot * 0.6);
-  const every = Math.max(1, Math.ceil(items.length / (phone ? 6 : 7))), hatch = `${id}-hatch`;
-  const y = (v: number): number => T + ih - (v / top) * ih;
+  type Bar = { value: number; text: string; rows: string } | undefined;
+  const rows: { name: string; bars: Bar[]; max: number }[] = [...series.map((s, k) => ({ name: s.name, bars: items.map((it): Bar => it.segments[k]) })), ...(besideName ? [{ name: besideName, bars: items.map((it): Bar => it.beside) }] : [])]
+    .map((r) => ({ ...r, max: Math.max(0, ...r.bars.map((b) => b?.value ?? 0)) }));
+  const full = rows.length > 1 ? 272 : h, all = rows.reduce((a, r) => a + r.max, 0) || 1, slot = w / Math.max(1, items.length), bw = Math.min(28, slot * 0.6);
+  const ih = Math.max(1, full - DATES - rows.reduce((a, r) => a + (rows.length > 1 ? NAME : 0) + (r.max ? FIG : 0), 0)), every = Math.max(1, Math.ceil(items.length / (phone || size === "panel" ? 5 : 13)));
+  const roomy = slot >= 40;
   const cols: Column<ColumnItem>[] = [
     { key: "label", label: column, cell: (it) => `${it.label}${it.note ? ` (${it.note})` : ""}` },
     ...series.map((s, k) => ({ key: s.name, label: s.name, num: true, cell: (it: ColumnItem) => <button type="button" className="lk-link lk-tap" onClick={() => onOpen(it.segments[k]!.rows)}>{it.segments[k]?.text}</button> })),
@@ -77,38 +74,35 @@ export function Columns({ id, aria, series, items, onOpen, column = "Week from",
   if (some < 5) return <div data-testid="chart-table">{table}</div>;
   return (
     <>
-      <div ref={ref} className={`lk-chart${size === "panel" ? " lk-small" : ""}`} data-testid="chart">
-        <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="group" aria-label={`${aria} The table below holds the same numbers.`}>
-          <defs><pattern id={hatch} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" className="lk-hatchbg" /><rect width="2" height="6" className="lk-hatch" /></pattern></defs>
-          {tk.map((v) => <g key={v}><line className="lk-grid" x1={L} x2={w - R} y1={y(v)} y2={y(v)} /><text x={L - 8} y={y(v) + 4} textAnchor="end">{v}</text></g>)}
-          {items.map((it, i) => {
-            const cx = L + slot * i + slot / 2;
-            let base = 0;
+      <div ref={ref} className={`lk-chart lk-inkbars${size === "panel" ? " lk-small" : ""}`} style={rows.length > 1 ? { height: full } : undefined} data-testid="chart">
+        <svg width={w} height={full} viewBox={`0 0 ${w} ${full}`} role="group" aria-label={`${aria} The table below holds the same numbers.`}>
+          {items.map((it, i) => <rect key={it.key} className="lk-hit" x={slot * i} y={0} width={slot} height={full} onMouseEnter={() => { if (!touch) setTip(i); }} onMouseLeave={leave} onClick={() => { if (touch) pick(i); }} />)}
+          {rows.map((r, k) => {
+            const top = rows.slice(0, k).reduce((a, x) => a + NAME + (x.max ? FIG + (x.max / all) * ih : 0), 0), foot = top + (rows.length > 1 ? NAME : 0) + (r.max ? FIG + (r.max / all) * ih : 0);
             return (
-              <g key={it.key} onMouseEnter={() => { if (!touch) setTip(i); }} onMouseLeave={leave}>
-                <rect className="lk-hit" x={L + slot * i} y={T} width={slot} height={ih} onClick={() => { if (touch) pick(i); }} />
-                {touch && tip === i ? <rect className="lk-bar1" x={L + slot * i} y={T + ih} width={slot} height={3} /> : null}
-                {it.segments.map((sg, k) => {
-                  if (sg.value <= 0) return null;
-                  const y0 = y(base + sg.value), hh = y(base) - y0;
-                  base += sg.value;
-                  const dots = (series[k]?.hatch ?? "solid") === "dots";
-                  return <rect key={k} className={it.partial ? "lk-part" : dots ? undefined : k ? "lk-bar2" : "lk-bar1"} fill={dots && !it.partial ? `url(#${hatch})` : undefined} role="button" tabIndex={0} x={cx - bw / 2} y={y0} width={bw} height={Math.max(1, hh)} rx={2}
-                    aria-label={`${it.label}: ${sg.text}, ${series[k]?.name ?? ""}. Show the rows`} onFocus={() => setTip(i)} onBlur={leave} onClick={() => open(i, sg.rows)}
-                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(sg.rows); } }} />;
+              <g key={r.name}>
+                {rows.length > 1 ? <text className="lk-rowname" x={0} y={top + 12}>{r.name}{r.max ? "" : ": none"}</text> : null}
+                {r.max ? <line className="lk-foot" x1={0} x2={w} y1={foot} y2={foot} /> : null}
+                {r.bars.map((b, i) => {
+                  if (!b || b.value <= 0) return null;
+                  const it = items[i]!, cx = slot * i + slot / 2, tall = Math.max(2, (b.value / all) * ih), on = tip === i;
+                  return (
+                    <g key={it.key} onMouseEnter={() => { if (!touch) setTip(i); }} onMouseLeave={leave}>
+                      <rect className={`lk-ink${it.partial ? " is-part" : ""}${on ? " is-on" : ""}`} role="button" tabIndex={0} x={cx - bw / 2} y={foot - tall} width={bw} height={tall}
+                        aria-label={`${it.label}: ${b.text}, ${r.name}. Show the rows`} onFocus={() => setTip(i)} onBlur={leave} onClick={() => open(i, b.rows)}
+                        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(b.rows); } }} />
+                      {roomy || b.value === r.max || on ? <text className="lk-barfig" x={Math.min(w - b.text.length * 3.4, Math.max(b.text.length * 3.4, cx))} y={foot - tall - 5} textAnchor="middle">{b.text}</text> : null}
+                    </g>
+                  );
                 })}
-                {besideName && it.beside && it.beside.value > 0 ? <rect className="lk-beside" role="button" tabIndex={0} x={cx + bw / 2 + 1} y={y(it.beside.value)} width={bw / 3} height={Math.max(1, y(0) - y(it.beside.value))}
-                  aria-label={`${it.label}: ${it.beside.text}, ${besideName}. Show the rows`} onFocus={() => setTip(i)} onBlur={leave} onClick={() => open(i, it.beside!.rows)}
-                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(it.beside!.rows); } }} /> : null}
-                {i % every === 0 ? <text x={cx} y={h - 6} textAnchor="middle">{it.label}</text> : null}
               </g>
             );
           })}
+          {items.map((it, i) => ((items.length - 1 - i) % every === 0 ? <text key={it.key} x={Math.min(w - 16, slot * i + slot / 2)} y={full - 5} textAnchor="middle">{it.label}</text> : null))}
         </svg>
-        {!touch && tip !== null && items[tip] ? <div className="lk-tip" style={vars({ "--x": `${L + slot * tip + slot / 2}px` })}>{sentence(tip)}</div> : null}
       </div>
-      {touch ? <p className="lk-f2 lk-sm" aria-live="polite">{tip !== null && items[tip] ? `${sentence(tip)}.` : ""}</p> : null}
-      <div className="lk-legend">{series.map((s, k) => <span key={s.name}>{s.hatch === "dots" ? <svg className="lk-hatchsw" aria-hidden="true"><rect width="100%" height="100%" fill={`url(#${hatch})`} /></svg> : <i className={k ? "lk-two" : undefined} />}{s.name}</span>)}{besideName ? <span><svg className="lk-hatchsw" aria-hidden="true"><rect width="100%" height="100%" className="lk-beside" /></svg>{besideName} (narrow column)</span> : null}</div>
+      {/* the column being looked at, in words; the line keeps its place so nothing moves */}
+      <p className="lk-f2 lk-sm" aria-live="polite">{tip !== null && items[tip] ? `${sentence(tip)}.` : items.some((it) => it.partial) ? "The outlined week is still running." : "\u00a0"}</p>
       <details className="lk-asTable"><summary className="lk-tap">The same as a table</summary>{table}</details>
     </>
   );

@@ -1,18 +1,15 @@
-// Loki's own browser road: find a browser on this computer (or keep one under ~/.loki/browser) and drive it over its debugging pipe.
-// A new file because no module owns finding, keeping and driving a browser; visual_evidence.ts only calls the repository's tool.
+// Loki's own browser road: find a browser on this computer and drive it over its debugging pipe.
+// A new file because no module owns finding and driving a browser; visual_evidence.ts only calls the repository's tool.
 // One driver (DRIVER_SOURCE, node builtins only) serves openPage, shot and a kept script, so all three see a page the same way.
-import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 
 export const NO_BROWSER = "no browser on this computer";
 export const BROWSER_PATH_ENV = "LOKI_BROWSER"; // a person names the program to use
-export const BROWSER_DOWNLOAD_ENV = "LOKI_BROWSER_DOWNLOAD"; // "1": a person allowed Loki to download its own
-export interface OwnBrowser { path: string; from: "named" | "installed" | "kept" }
+export interface OwnBrowser { path: string; from: "named" | "installed" }
 export interface BrowserAnswer { browser: OwnBrowser | null; say: string } // say is the one line a person reads
 export type Step =
   | { do: "goto"; path: string }
@@ -24,11 +21,7 @@ export interface PageNode { ref: string; role: string; name: string; value: stri
 export interface Look { url: string; title: string; nodes: PageNode[]; text: string; picture: string | null; mark: string; requests: string[] }
 export interface Page { look(pictureFile?: string): Promise<Look>; act(step: Step): Promise<{ ok: boolean; said: string }>; close(): Promise<void> }
 
-const NONE_SAY = `No browser on this computer. Name one with ${BROWSER_PATH_ENV}, or let Loki download its own with ${BROWSER_DOWNLOAD_ENV}=1.`;
-/** The one pinned build per platform-arch: its address, its sha256, the folder it is kept in and the program inside the archive.
- *  Empty until the address and the checksum are measured by a real download; an empty entry is never downloaded. */
-const PINNED: Record<string, { url: string; sha256: string; build: string; exe: string }> = {};
-
+const NONE_SAY = `No browser on this computer. Name one with ${BROWSER_PATH_ENV}, or install one that is built on Chromium.`;
 export const browserHome = (env: NodeJS.ProcessEnv = process.env): string => join(env["HOME"] || homedir(), ".loki", "browser");
 
 /** The usual install places of Chromium based browsers. */
@@ -47,71 +40,16 @@ export function installPlaces(platform: string, env: NodeJS.ProcessEnv): string[
   return [...["/usr/bin", "/usr/local/bin"].flatMap((d) => names.map((n) => join(d, n))), "/snap/bin/chromium"];
 }
 
-export function pickBrowser(named: string | undefined, places: readonly string[], kept: { path: string; home: string } | null, exists: (p: string) => boolean): BrowserAnswer {
+export function pickBrowser(named: string | undefined, places: readonly string[], exists: (p: string) => boolean): BrowserAnswer {
   const use = (path: string, from: "named" | "installed"): BrowserAnswer => ({ browser: { path, from }, say: `Loki uses the browser at ${path}.` });
   if (named && exists(named)) return use(named, "named");
   const installed = places.find(exists);
   if (installed) return use(installed, "installed");
-  if (kept && exists(kept.path)) return { browser: { path: kept.path, from: "kept" }, say: `Loki uses its own browser in ${kept.home}.` };
   return { browser: null, say: NONE_SAY };
 }
 
-export const mayDownload = (env: NodeJS.ProcessEnv): boolean => env[BROWSER_DOWNLOAD_ENV] === "1" && env["LOKI_AIRGAP"] !== "true";
-
-/** A downloaded browser counts only when the `ok` file, written last, holds the pinned checksum. */
-function keptBrowser(env: NodeJS.ProcessEnv): { path: string; home: string } | null {
-  const pin = PINNED[`${process.platform}-${process.arch}`];
-  if (!pin) return null;
-  const home = browserHome(env);
-  try {
-    return readFileSync(join(home, "ok"), "utf8").trim() === pin.sha256 ? { path: join(home, pin.build, pin.exe), home } : null;
-  } catch {
-    return null;
-  }
-}
-
 export function findBrowser(env: NodeJS.ProcessEnv = process.env): BrowserAnswer {
-  return pickBrowser(env[BROWSER_PATH_ENV], installPlaces(process.platform, env), keptBrowser(env), existsSync);
-}
-
-const alive = (pid: number): boolean => {
-  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
-};
-
-export async function ensureBrowser(env: NodeJS.ProcessEnv = process.env, o: { signal?: AbortSignal } = {}): Promise<BrowserAnswer> {
-  const found = findBrowser(env);
-  if (found.browser || !mayDownload(env)) return found;
-  const home = browserHome(env), platform = `${process.platform}-${process.arch}`;
-  const failed = (why: string): BrowserAnswer => ({ browser: null, say: `Loki could not download its own browser: ${why}.` });
-  const pin = PINNED[platform];
-  if (!pin) return failed(`no checked build is pinned for ${platform}`);
-  const part = join(home, `.part-${process.pid}-${randomBytes(4).toString("hex")}`);
-  try {
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    for (const name of readdirSync(home)) { // a download that died halfway
-      const pid = Number(/^\.part-(\d+)-/.exec(name)?.[1] ?? 0);
-      if (pid && !alive(pid)) rmSync(join(home, name), { recursive: true, force: true });
-    }
-    const unpacked = join(part, "unpacked"), archive = join(part, "archive.zip");
-    mkdirSync(unpacked, { recursive: true });
-    const res = await fetch(pin.url, { signal: o.signal });
-    if (!res.ok) return failed(`the address answered ${res.status}`);
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (createHash("sha256").update(bytes).digest("hex") !== pin.sha256) return failed("the download did not match its checksum");
-    writeFileSync(archive, bytes);
-    const run = promisify(execFile);
-    await run("unzip", ["-q", archive, "-d", unpacked], { signal: o.signal }).catch(() => run("tar", ["-xf", archive, "-C", unpacked], { signal: o.signal }));
-    const target = join(home, pin.build);
-    try { renameSync(unpacked, target); } catch (e) { if (!existsSync(join(target, pin.exe))) throw e; } // another process got there first
-    writeFileSync(join(part, "ok"), pin.sha256);
-    renameSync(join(part, "ok"), join(home, "ok"));
-    const kept = findBrowser(env);
-    return kept.browser ? { browser: kept.browser, say: `Loki downloaded its own browser to ${home}.` } : failed("the archive did not hold the program");
-  } catch (e) {
-    return failed(String((e as Error)?.message ?? e).slice(0, 160));
-  } finally {
-    rmSync(part, { recursive: true, force: true });
-  }
+  return pickBrowser(env[BROWSER_PATH_ENV], installPlaces(process.platform, env), existsSync);
 }
 
 export const DRIVER_SOURCE: string = String.raw`// Loki's browser driver. Page text is data: it is never evaluated and never followed. Only the fixed expressions below run in a page.

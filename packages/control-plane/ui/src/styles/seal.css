@@ -1,0 +1,45 @@
+/* The seal, the six dots, the label word and the two fonts (Mark.tsx, LabelWord.tsx). New file: tokens.css holds values only and parts.css is at its ceiling of lines. */
+@font-face{font-family:Inter;src:url("/fonts/inter-latin-wght-normal.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url("/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2");font-weight:100 800;font-style:normal;font-display:swap}
+/* Arial at Inter's measures, so the page does not move when Inter arrives */
+@font-face{font-family:"Inter fallback";src:local("Arial");size-adjust:107.12%;ascent-override:90.44%;descent-override:22.52%;line-gap-override:0%}
+.lk-mk{width:var(--mark-row);height:var(--mark-row);flex:none;display:inline-block;vertical-align:middle;overflow:visible;color:var(--fg);fill:none;stroke:currentColor}
+.lk-mk.is-page{width:var(--mark-page);height:var(--mark-page)}
+.lk-mk .lk-need{fill:var(--ac)}
+.lk-mk .lk-work{animation:lk-draw var(--draw) var(--ease) infinite}
+.lk-dots{flex:none;display:inline-block;vertical-align:middle;fill:var(--ac)}
+.lk-mk.lk-dots{fill:var(--ac);stroke:none}
+.lk-dots.is-lit circle{animation:lk-lit var(--turn) var(--ease) infinite}
+.lk-dots.is-lit :nth-child(2){animation-delay:140ms} .lk-dots.is-lit :nth-child(3){animation-delay:280ms} .lk-dots.is-lit :nth-child(4){animation-delay:420ms}
+.lk-dots.is-lit :nth-child(5){animation-delay:560ms} .lk-dots.is-lit :nth-child(6){animation-delay:700ms}
+@keyframes lk-draw{0%{stroke-dashoffset:1}70%,100%{stroke-dashoffset:0}}
+@keyframes lk-lit{0%,15%{opacity:.18}45%,80%{opacity:1}100%{opacity:.18}}
+/* standing still, the line being worked on is dashed, with flat ends so the gaps show: a whole bead would read as proven */
+@media (prefers-reduced-motion:reduce){.lk-mk .lk-work{animation:none;stroke-linecap:butt;stroke-dasharray:.14 .12;stroke-dashoffset:0} .lk-dots.is-lit circle{animation:none}}
+.lk-lw{display:inline-flex;align-items:baseline;gap:var(--s-2);white-space:nowrap;font-size:var(--t-sm);line-height:var(--l-sm);color:var(--fg)}
+.lk-lw b{font-weight:500}
+.lk-lw.is-verified b{font-weight:700}
+.lk-lw.is-open b{text-decoration:underline dashed 1px;text-underline-offset:4px}
+.lk-lw.is-failed b{background:var(--fg);color:var(--bg);padding:0 var(--s-1);font-weight:600}
+.lk-lw.is-none b{color:var(--fg-3);font-weight:var(--w-text)}
+/* a thing that is no piece of work: heavy when a person should look, grey when there is nothing to see */
+.lk-lw.is-look b{font-weight:700}
+.lk-lw.is-quiet b{color:var(--fg-3);font-weight:var(--w-text)}
+.lk-fig{font-family:var(--mono);font-size:var(--t-xs);font-variant-numeric:tabular-nums;color:var(--fg-3)}
+
+/* the charts: bars in ink, the one being looked at in violet */
+.lk-inkbars text{fill:var(--fg-3)} .lk-inkbars .lk-rowname{fill:var(--fg);font-weight:var(--w-name)} .lk-inkbars .lk-barfig{fill:var(--fg);font-family:var(--mono);pointer-events:none}
+.lk-inkbars .lk-foot{stroke:var(--fg);stroke-width:1;pointer-events:none}
+.lk-inkbars .lk-ink{fill:var(--fg);cursor:pointer} .lk-inkbars .lk-ink.is-part{fill:var(--bg);stroke:var(--fg);stroke-width:1.5}
+.lk-inkbars .lk-ink.is-on{fill:var(--ac)} .lk-inkbars .lk-ink.is-part.is-on{fill:var(--bg);stroke:var(--ac)} .lk-inkbars .lk-ink:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+.lk-base .lk-hbars .lk-track{height:7px;background:none;border-bottom:1px solid var(--line)} .lk-base .lk-hbars .lk-fill{background:var(--fg)}
+.lk-base .lk-hbars button:is(:hover,:focus-visible) .lk-fill{background:var(--ac)}
+/* five numbers: three, then two, so no row is left with a hole */
+@media (min-width:1024px){.lk-tiles.lk-five{grid-template-columns:repeat(6,minmax(0,1fr))} .lk-tiles.lk-five>*{grid-column:span 2} .lk-tiles.lk-five>:nth-child(n+4){grid-column:span 3;border-top:1px solid var(--line)}
+.lk-tiles.lk-five>:nth-child(4){border-left:0} .lk-tiles.lk-five>:nth-child(5):last-child{grid-column:span 3;border-left:1px solid var(--line)}}
+/* a part of a page that follows another part: room above its head */
+.lk-pad>.lk-list-head:not(:first-child),section>.lk-list-head{margin-top:var(--s-6)}
+/* a row: the label word in its own column, the age in mono, as wide on every row */
+.lk-row1-r .lk-lw{width:148px} .lk-row1-r time{min-width:56px;text-align:right;font-family:var(--mono);font-size:var(--t-xs);font-variant-numeric:tabular-nums}
+/* the filters of a list inside a padded page start where its text starts */
+.lk-pad .lk-bar{padding-left:0;padding-right:0}

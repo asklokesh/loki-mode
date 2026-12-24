@@ -22,7 +22,7 @@ export interface BookAnswer {
 export const getBook = (repo: string): Promise<BookAnswer> => hubGet(`/v1/book?repo=${encodeURIComponent(repo)}`);
 /** Starts nothing: the answer carries the plan, with the expected time and cost. */
 export const planBook = (repo: string): Promise<BookAnswer> => sendJson("POST", "/v1/book/make", { repo });
-/** Spends money: only the press on "Write the book" or "Go on" calls it. */
+/** Spends money: only the press on "Start writing" or "Go on" calls it. */
 export const writeBook = (repo: string, goOn = false): Promise<BookAnswer> => sendJson("POST", "/v1/book/make", { repo, yes: true, ...(goOn ? { go_on: true } : {}) });
 /** Another Hub is writing this book. Without yes nothing starts and the answer carries the plan; with yes this Hub writes on and spends money. */
 export const takeOverBook = (repo: string, yes: boolean): Promise<BookAnswer> => sendJson("POST", "/v1/book/make", { repo, take_over: true, ...(yes ? { yes: true } : {}) });
@@ -36,6 +36,20 @@ export function chaptersOf(b: BookAnswer): BookChapter[] {
   const by = new Map<string, BookSection[]>();
   for (const s of b.sections) by.set(s.title, [...(by.get(s.title) ?? []), s]);
   return [...by].map(([title, sections]) => ({ key: title as ChapterKey, title, sections }));
+}
+/** The chapters written for a reader; what is known about the code ("built", "builders") is not among them. */
+export const READER_KEYS: readonly string[] = ["what", "who", "can", "flows", "words"];
+export const readerChapters = (b: BookAnswer): BookChapter[] => chaptersOf(b).filter((c) => READER_KEYS.includes(c.key));
+/** A paragraph without its commands: fenced blocks and shell lines are dropped, and a whole script is nothing. */
+export function proseOf(text: string): string {
+  if (text.trimStart().startsWith("#!")) return "";
+  return text.replace(/```[\s\S]*?(```|$)/g, "").split("\n").filter((l) => !/^\s*(#!|\$ )/.test(l)).join("\n").trim();
+}
+/** The first two sentences of what the product is, or "". */
+export function introOf(b: BookAnswer): string {
+  const what = readerChapters(b).find((c) => c.key === "what");
+  const first = what?.sections.map((s) => proseOf(s.text)).find(Boolean)?.split(/\n\s*\n/)[0] ?? "";
+  return first.split(/(?<=[.!?])\s+/).slice(0, 2).join(" ");
 }
 /** What a chapter was written from, each source once. */
 export const sourcesOf = (c: BookChapter): string[] => [...new Set(c.sections.flatMap((s) => s.sources.map((x) => `${x.path} (${x.symbol})`)))];

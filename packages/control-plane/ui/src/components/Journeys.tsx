@@ -32,7 +32,7 @@ function JourneyRow({ j, busy, onAct }: { j: JourneyView; busy: boolean; onAct: 
     <div className="lk-sect lk-each" data-testid="journey">
       <p className="lk-name">{j.words}</p>
       <p>Expected: {j.expected}</p>
-      {j.wrong.length ? <><p className="lk-f2 lk-sm">Ways it can go wrong:</p><ul className="lk-left">{j.wrong.map((w, i) => <li key={i} className="lk-sm"><Icon id="dash" tone="f3" /><span>{w}</span><span /></li>)}</ul></> : null}
+      {j.wrong.length ? <><p className="lk-f2 lk-sm">Ways it can go wrong:</p><ul className="lk-left">{j.wrong.map((w, i) => <li key={i} className="lk-sm"><Icon id="dash" /><span>{w}</span><span /></li>)}</ul></> : null}
       {j.state === "changed" ? <Note>Its words or its check changed since {j.by ?? "somebody"} confirmed it, so it is not confirmed now.</Note> : null}
       <p className="lk-f2 lk-sm">{factsOfJourney(j).filter((f) => !(j.shown_to_fail && /feature is taken away/.test(f) && /feature is taken away/.test(j.say))).join(". ")}.{j.flaky ? " Its result changes from run to run." : ""}</p>
       {j.state === "changed" && /changed since/.test(j.say) ? null : <p>{j.say}</p>}

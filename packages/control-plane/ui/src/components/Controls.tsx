@@ -13,18 +13,21 @@
 // ReorderList {label, items: {id, label}[], onChange(ids)}   a list with a drag handle on each row; with keys Space lifts a row, the arrows move it, Space drops it, Escape puts it back.
 // CopyButton {text: string | () => string, label?, small?, iconOnly?}: the one copy button. Tip {text, children}: a hint that opens on tap and on focus, in place of a title.
 // useMedia(query)   true while the window matches the query (the frame uses it to fold the side bar under 1024 px).
-// Tabs {label, tabs: {id, label, href, count?, hot?, hide?}[], current, inPage?}   underlined links, a Count after the word, a tab with hide is not drawn.
+// Tabs {label, tabs: {id, label, href, count?, hide?}[], current, inPage?}   underlined links, a Count after the word, a tab with hide is not drawn.
 // Dialog {title, onClose, slim?, foot?, children}   native modal dialog: focus is trapped, Escape closes, focus goes back to the button that opened it. Foot is the actions, main last.
 // ConfirmDialog {title, say, verb, onConfirm, onClose, typeName?, busy?}   the harm confirm: names the thing, one sentence, a filled red verb; typeName makes the person type it.
 // SidePanel {title, onClose, full?, foot?, children, label?}   480 px (640 from 2560) beside a list from 1280 px; Escape closes and focus returns to where it was; a sheet with a back arrow on a phone. A page draws it anywhere: the frame puts it beside the view.
 // toast({text, undo?, error?}) and <ToastHost />: bottom left, 6 s (an error stays), three at most, role=status.
-// Frame {folded, open?, side, top, phone, children}, SideBar, TopBar {crumbs, onSearch, onStart, canStart, quietStart, unfold}, PhoneBar {entries, current, more}: the frame of every page; components/Shell.tsx fills them and is the only user.
+// Frame {folded, open?, side, top, phone, children}, SideBar, TopBar {crumbs, onSearch, unfold}, PhoneBar {entries, current, onNew, more}: the frame of every page; components/Shell.tsx fills them and is the only user.
+// Chip {label, on?, onClick, icon?}: a quiet pill, a switch when on is given. FoldLine {label, state?, quiet?, open, onToggle, children}: one line that opens; nothing without a state or a quiet sentence.
 // PageHead {title, state?, facts?, actions?}: the head of a page about one thing. vars({"--w": n}) is the one allowed inline style: a custom property that carries a number.
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type InputHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { Icon, Logo, type IconId } from "./Icon";
-import { Count, Offline, StateMark, type WorkState } from "./Status";
+import { Count, Offline, STATE_WORD, type WorkState } from "./Status";
+import { Mark, type MarkState } from "./Mark";
 import { MEDIA, copyText, useBackClose, useKeyboard, useSheetClose, useTouch } from "../lib/touch";
+import { href } from "../lib/router";
 
 export const vars = (v: Record<string, string | number>): CSSProperties => v as CSSProperties;
 const cx = (...c: (string | false | null | undefined)[]): string => c.filter(Boolean).join(" ");
@@ -191,7 +194,7 @@ export function Field({ label, help, error, width, children }: { label: string; 
       <label className="lk-label" htmlFor={id}>{label}</label>
       {children({ id, "aria-describedby": d, "aria-invalid": error ? true : undefined })}
       {help ? <span className="lk-help" id={hid}>{help}</span> : null}
-      {error ? <span className="lk-error" id={eid}><Icon id="alert" />{error}</span> : null}
+      {error ? <span className="lk-error" id={eid}>{error}</span> : null}
     </div>
   );
 }
@@ -275,7 +278,7 @@ export function ReorderList({ label, items, onChange }: { label: string; items: 
 }
 
 /* ---------- tabs ---------- */
-export interface TabItem { id: string; label: string; href: string; count?: number; hot?: boolean; hide?: boolean }
+export interface TabItem { id: string; label: string; href: string; count?: number; hide?: boolean }
 export function Tabs({ label, tabs, current, inPage }: { label: string; tabs: TabItem[]; current: string; inPage?: boolean }) {
   const box = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -287,7 +290,7 @@ export function Tabs({ label, tabs, current, inPage }: { label: string; tabs: Ta
   }, [current]);
   return (
     <nav ref={box} className={cx("lk-tabs", inPage && "lk-in-page")} aria-label={label} data-testid="tabs">
-      {tabs.filter((t) => !t.hide).map((t) => <a key={t.id} href={t.href} aria-current={t.id === current ? "page" : undefined}>{t.label}{t.count !== undefined ? <Count n={t.count} hot={t.hot} /> : null}</a>)}
+      {tabs.filter((t) => !t.hide).map((t) => <a key={t.id} href={t.href} aria-current={t.id === current ? "page" : undefined}>{t.label}{t.count !== undefined ? <Count n={t.count} /> : null}</a>)}
     </nav>
   );
 }
@@ -371,7 +374,7 @@ export function ToastHost({ children }: { children?: ReactNode }) {
     <div className="lk-toasts" role="status" aria-live="polite" data-testid="toasts">
       {children}
       {items.map((t) => (
-        <div key={t.id} className="lk-toast lk-base" data-testid="toast">{t.error ? <Icon id="alert" tone="bad" /> : null}<span>{t.text}</span>
+        <div key={t.id} className="lk-toast lk-base" data-testid="toast"><span>{t.text}</span>
           {t.undo ? <Button kind="plain" small onClick={() => { t.undo?.(); dismissToast(t.id); }}>Undo</Button> : null}<IconButton label="Close" icon="x" small onClick={() => dismissToast(t.id)} /></div>
       ))}
     </div>
@@ -379,61 +382,86 @@ export function ToastHost({ children }: { children?: ReactNode }) {
 }
 
 /* ---------- the frame ---------- */
-export interface NavEntry { id: string; label: string; icon: IconId; href: string; count?: number; hot?: boolean }
-export interface NavLinkItem { label: string; href: string; icon?: IconId; current?: boolean; title?: string }
-const Waits = ({ e }: { e: NavEntry }) => (e.count ? <Count n={e.count} hot={e.hot} say="need you" /> : null);
-const SubLinks = ({ title, items, icon }: { title: string; items: readonly NavLinkItem[]; icon: IconId }) => (items.length === 0 ? null : (
-  <><p className="lk-group">{title}</p>{items.map((v) => <a key={v.href} className="lk-sub" href={v.href} title={v.title ?? v.label} aria-current={v.current ? "true" : undefined}><Icon id={v.icon ?? icon} /><span className="lk-cut">{v.label}</span></a>)}</>
-));
+export interface NavEntry { id: string; label: string; icon: IconId; href: string; count?: number }
+const Waits = ({ e }: { e: NavEntry }) => (e.count ? <Count n={e.count} say="need you" /> : null);
 /** The class names nav, w and n (and main, skip, gsearch and app below) are second names: the legs in tests/min find the frame by them. No rule but .skip is written for them. */
-export function SideBar({ entries, current, views = [], recent = [], org, runners, note, person, onFold }: {
-  entries: readonly NavEntry[]; current: string; views?: readonly NavLinkItem[]; recent?: readonly NavLinkItem[];
-  /** menu: only for a person with more than one organisation */ org?: { name: string; menu?: MenuItem[] }; runners?: { text: string; tone: "ok" | "warn"; href: string };
+export function SideBar({ quietNew = false, entries, current, onNew, recent = [], onStop, stopped, more, org, note, person, onFold }: {
+  entries: readonly NavEntry[]; current: string; /** absent: this viewer cannot put work in, and the button is not drawn */ onNew?: () => void; /** the page holds the one filled button itself, so New work is an outline */ quietNew?: boolean;
+  /** the last pieces of work */ recent?: readonly { id: string; title: string; href: string }[];
+  /** asks to stop everything; absent: nothing is drawn */ onStop?: () => void; /** a stop is in force */ stopped?: boolean; more: MenuItem[];
+  /** its name is on hover; menu: only for a person with more than one organisation */ org?: { name: string; menu?: MenuItem[] };
   /** one quiet line above the person: a newer release is out */ note?: { text: string; href: string };
   person?: { name: string; role: string; menu: MenuItem[] }; onFold?: () => void;
 }) {
+  const rows = recent.filter((r) => r.href);
   return (
     <aside className="lk-side" aria-label="Navigation" data-testid="side-bar">
       <div className="lk-brand"><Logo />
-        {org?.menu ? <MenuButton bare="lk-org lk-word" items={org.menu} ariaLabel="Organisation" chevron><span className="lk-cut">{org.name}</span></MenuButton> : org ? <span className="lk-org lk-word"><span className="lk-cut">{org.name}</span></span> : null}
+        <b className="lk-word lk-wordmark" title={org?.name}>Loki</b>
+        {org?.menu ? <MenuButton bare="lk-org lk-word" items={org.menu} ariaLabel="Organisation" chevron><span className="lk-cut">{org.name}</span></MenuButton> : null}
         <span className="lk-grow lk-word" />{onFold ? <span className="lk-word"><IconButton label="Fold the side bar" icon="fold" small onClick={onFold} /></span> : null}</div>
+      {onNew ? <button type="button" className={cx("lk-new", quietNew && "is-quiet")} title="New work" aria-label="New work" onClick={onNew}><Icon id="plus" /><span className="lk-word">New work</span></button> : null}
       <nav className="lk-nav nav" aria-label="Pages">
         {entries.map((e) => <a key={e.id} href={e.href} title={e.label} aria-current={current === e.id ? "page" : undefined}><Icon id={e.icon} /><span className="lk-grow lk-word w">{e.label}</span><Waits e={e} /></a>)}
-        <SubLinks title="Views" items={views} icon="save" />
-        <SubLinks title="Recent" items={recent} icon="repo" />
+        {rows.length ? (
+          <div className="lk-recent">
+            <p className="lk-group">Recent</p>
+            {rows.map((r) => <a key={r.id} className="lk-sub" href={r.href} title={r.title || "Work with no title"}><span className="lk-cut">{r.title || "Work with no title"}</span></a>)}
+          </div>
+        ) : null}
       </nav>
       <div className="lk-foot">
         {note ? <a className="lk-update lk-word" href={note.href}>{note.text}</a> : null}
-        {runners ? <a className="lk-who lk-live" href={runners.href} title={runners.text}><span className={`lk-dot lk-${runners.tone}`} /><span className="lk-word">{runners.text}</span></a> : null}
+        {!onStop ? null : stopped
+          ? <a className="lk-stop is-on" href={href.settings("runners")} title="Everything is stopped"><Icon id="stop" /><span className="lk-word">Everything is stopped</span></a>
+          : <button type="button" className="lk-stop" title="Stop everything" aria-label="Stop everything" onClick={onStop}><Icon id="stop" /><span className="lk-word">Stop everything</span></button>}
+        <MenuButton bare={cx("lk-who", current === "more" && "is-current")} items={more} ariaLabel="More"><Icon id="more" /><span className="lk-grow lk-word">More</span></MenuButton>
         {person ? <MenuButton bare="lk-who" items={person.menu} ariaLabel={`Your menu, ${person.name}`}><span className="lk-face lk-big" aria-hidden="true">{person.name.slice(0, 1).toUpperCase()}</span><span className="lk-grow lk-cut lk-word">{person.name}</span><span className="lk-xs lk-f3 lk-word">{person.role}</span></MenuButton> : null}
       </div>
     </aside>
   );
 }
-export function TopBar({ crumbs, onSearch, onStart, canStart = true, quietStart = false, hint = "/", unfold }: { crumbs: readonly { label: string; href?: string }[]; onSearch?: () => void; onStart?: () => void; canStart?: boolean; quietStart?: boolean; hint?: string; unfold?: () => void }) {
+export function TopBar({ crumbs, titled = false, onSearch, hint = "/", unfold }: { crumbs: readonly { label: string; href?: string }[]; /** the page draws its own heading: the last crumb is not said twice */ titled?: boolean; onSearch?: () => void; hint?: string; unfold?: () => void }) {
   const last = crumbs.length - 1, up = crumbs[last - 1];
   return (
     <header className="lk-top" data-testid="top-bar">
       {unfold ? <IconButton label="Open the side bar" icon="fold" small onClick={unfold} /> : null}
-      {last <= 0 ? <h1 className="lk-toptitle lk-cut">{crumbs[0]?.label}</h1> : (
+      {last <= 0 ? (titled ? null : <h1 className="lk-toptitle lk-cut">{crumbs[0]?.label}</h1>) : (
         <nav className="lk-crumb" aria-label="Where you are">
-          {up?.href ? <a className="lk-phoneonly lk-line" href={up.href} aria-label={`Back to ${up.label}`}><Icon id="back" /></a> : null}
-          {crumbs.map((c, i) => (i === last ? <h1 key={i} className="lk-cut" title={c.label}>{c.label}</h1> : <span key={i} className="lk-phonehide lk-line">{c.href ? <a href={c.href} title={c.label}>{c.label}</a> : c.label}<span aria-hidden="true">/</span></span>))}
+          {up?.href ? <a className="lk-phoneonly lk-line" href={up.href} aria-label={`Back to ${up.label}`}><Icon id="back" />{titled ? <span className="lk-cut">{up.label}</span> : null}</a> : null}
+          {crumbs.map((c, i) => (i === last ? (titled ? null : <h1 key={i} className="lk-cut" title={c.label}>{c.label}</h1>) : <span key={i} className="lk-phonehide lk-line">{c.href ? <a href={c.href} title={c.label}>{c.label}</a> : c.label}{titled && i === last - 1 ? null : <span aria-hidden="true">/</span>}</span>))}
         </nav>)}
       <span className="lk-grow" />
       {onSearch ? <button type="button" className="lk-find gsearch" onClick={onSearch} aria-label="Search or do anything" aria-keyshortcuts="/ Shift+K Control+K Meta+K" data-testid="search-field"><Icon id="search" /><span className="lk-grow lk-phonehide">Search</span><kbd className="lk-kbd">{hint}</kbd></button> : null}
-      {canStart ? <Button kind={quietStart ? "quiet" : "main"} icon="plus" aria-label="Start" onClick={onStart}><span className="lk-phonehide">Start</span></Button> : null}
     </header>
   );
 }
-/** The phone bar: three places and More, a sheet with the rest. */
-export function PhoneBar({ entries, current, more }: { entries: readonly NavEntry[]; current: string; more: { current: boolean; groups: { heading?: string; items: MenuItem[] }[] } }) {
+/** The phone bar: two places, New work, and More, a sheet with the rest. */
+export function PhoneBar({ entries, current, onNew, more }: { entries: readonly NavEntry[]; current: string; onNew?: () => void; more: { current: boolean; groups: { heading?: string; items: MenuItem[] }[] } }) {
   const items = more.groups.flatMap((g, i): MenuItem[] => (g.heading ? [{ group: g.heading }, ...g.items] : i ? ["line", ...g.items] : g.items));
   return (
     <nav className="lk-phone" aria-label="Main" data-testid="phone-bar">
       {entries.map((e) => <a key={e.id} className="lk-place" href={e.href} aria-current={current === e.id ? "page" : undefined}><Icon id={e.icon} /><span>{e.label}</span><Waits e={e} /></a>)}
+      {onNew ? <button type="button" className="lk-place lk-new" onClick={onNew}><Icon id="plus" /><span>New</span></button> : null}
       <MenuButton bare={cx("lk-place", more.current && "is-current")} sheet="lk-more" search={false} items={items} ariaLabel="More"><Icon id="more" /><span>More</span></MenuButton>
     </nav>
+  );
+}
+/** A quiet pill with its words; a switch when `on` is given. */
+export function Chip({ label, on, onClick, icon }: { label: string; on?: boolean; onClick?: () => void; icon?: IconId }) {
+  return <button type="button" className="lk-chip" aria-pressed={on} onClick={onClick}>{icon ? <Icon id={icon} /> : null}{label}</button>;
+}
+/** What each line of a repository's About is given. */
+export interface AboutLineProps { repo: string; folder: boolean; open: boolean; onToggle: () => void }
+/** One line: its name and state, and the whole part under it when open. With no state and no quiet sentence there is nothing to say, so a closed one is not drawn; one an address opened is. */
+export function FoldLine({ label, state, quiet, open, onToggle, children }: { label: string; state?: string | null; quiet?: ReactNode; open: boolean; onToggle: () => void; children?: ReactNode }) {
+  if (!state && !quiet && !open) return null;
+  return (
+    <>
+      <button type="button" className="lk-foldline" aria-expanded={open} onClick={onToggle}><Icon id={open ? "down" : "right"} /><span className="lk-name">{label}</span>{state ? <span className="lk-grow lk-cut lk-f3">{state}</span> : null}</button>
+      {quiet ? <p className="lk-quiet">{quiet}</p> : null}
+      {open ? <div className="lk-foldline-body">{children}</div> : null}
+    </>
   );
 }
 /** open: a page about one thing is on screen beside its list (an unmoved page shows it alone on a phone). */
@@ -452,10 +480,11 @@ export function Frame({ folded, open, side, top, phone, children }: { folded?: b
   );
 }
 /** A page about one thing: the title (two lines at most), its state, a line of quiet facts, then at most one main, two quiet and a more menu. Harm acts go in the menu, last. */
-export function PageHead({ title, state, facts, actions }: { title: string; state?: WorkState; facts?: ReactNode; actions?: ReactNode }) {
+export function PageHead({ title, seal, state, facts, actions }: { title: string; /** the page mark of a piece of work */ seal?: ReactNode; state?: WorkState; facts?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="lk-head" data-testid="page-head">
-      <div className="lk-grow"><h1>{title}</h1>{state || facts ? <p className="lk-facts">{state ? <StateMark state={state} /> : null}{facts}</p> : null}</div>
+      {seal}
+      <div className="lk-grow"><h1>{title}</h1>{state || facts ? <p className="lk-facts">{state ? <span data-testid="state-mark" data-state={state}>{STATE_WORD[state]}</span> : null}{facts}</p> : null}</div>
       {actions ? <div className="lk-acts">{actions}</div> : null}
     </div>
   );

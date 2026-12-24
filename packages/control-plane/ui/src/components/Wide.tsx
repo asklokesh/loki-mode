@@ -13,9 +13,10 @@ import {
   beforeGo, boardSentence, changeScope, changeWay, daysOpen, eventSentence, getWide, getWideDiff, getWideEvents, getWideItems, isOver, lastTry, leftSentence, LEFT_WORD, letGo, listWide, lookAgain, markReady, PLACE_ORDER, PLACE_WORD, prOf, progressParts, scopeSentence,
   stageSentence, whyGroups, STAGE_WORD, stateWord, stopWide, undoWide, whoName, type AfterEnd, type ItemQuery, type UndoLine, type WideEvent, type WideItem, type WideView, plural } from "../lib/wide";
 import { Button, Checkbox, Fold, PageHead, Select, SidePanel, TextArea, TextField, Tip, vars } from "./Controls";
-import { Empty, ErrorNote, FactList, Loading, Note, Proof, Tag, Time, proofWord } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, Note, Time, proofWord } from "./Status";
 import { DataTable, FilterBar, usePhone, type Column } from "./Table";
 import { Estate } from "./Estate";
+import { LabelWord, StateWord } from "./LabelWord";
 
 // ---- reading: one read that keeps its last answer while a newer one runs or fails, so nothing vanishes under the reader ----
 interface Read<T> { data: T | null; error: string | null; status: number; loading: boolean; at: number; reload: () => void }
@@ -41,7 +42,6 @@ function useRead<T>(load: () => Promise<T>, key: string, every: number | null): 
 }
 
 const PAGE = 100;
-const who = whoName;
 
 /** The items under one filter, a page at a time. A newer read of the same filter keeps as many pages as the person has opened. */
 function useItems(id: string, q: ItemQuery, tick: number): { items: WideItem[]; next: string | null; loading: boolean; error: string | null; more: () => void; busy: boolean } {
@@ -125,13 +125,13 @@ function RunLink({ t }: { t: ReturnType<typeof lastTry> }): ReactElement | null 
 
 function LabelMark({ label }: { label: string }): ReactElement {
   const w = labelText(label), p = proofWord(w);
-  return p ? <Proof label={p} compact /> : <Tag icon={w === "RUNNING" ? "running" : undefined}>{w.toLowerCase()}</Tag>;
+  return p ? <LabelWord label={p} /> : <StateWord word={sentence(w.toLowerCase())} weight="quiet" />;
 }
 function Label({ i }: { i: WideItem }): ReactElement {
   const t = lastTry(i);
   if (!t) return <None />;
   if (t.label) return <LabelMark label={t.label} />;
-  return i.state === "running" || !t.ended_at ? <Tag icon="running">running</Tag> : <Hint>no label</Hint>;
+  return i.state === "running" || !t.ended_at ? <StateWord word="Running" weight="quiet" /> : <Hint>no label</Hint>;
 }
 
 // ---- one repository: a row, and beside it the evidence ----
@@ -257,7 +257,7 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
       ) : (
         <div className="lk-scroll" tabIndex={0} aria-label="Repositories of this change">
           <DataTable<WideItem> label="Repositories" columns={columns} rows={shown} rowId={(i) => i.repo} onPeek={(i) => setOpen(open === i.repo ? null : i.repo)} openId={open} panel={!!open}
-            summary={(i) => ({ icon: i.state === "running" ? "running" : "repo", spin: i.state === "running", title: i.repo, facts: `${PLACE_WORD[i.place]}${i.owners.length ? ` · ${i.owners.join(", ")}` : ""}` })} />
+            summary={(i) => ({ title: i.repo, facts: `${PLACE_WORD[i.place]}${i.owners.length ? ` · ${i.owners.join(", ")}` : ""}` })} />
         </div>
       )}
       {r.error && r.items.length ? <Note tone="bad">{r.error}</Note> : null}
@@ -702,7 +702,7 @@ function WideTable({ rows }: { rows: WideView[] }): ReactElement {
   return (
     <div className="lk-scroll" tabIndex={0} aria-label="Wide changes">
       <DataTable<WideView> label="Wide changes" columns={columns} rows={rows} rowId={(w) => w.id} hrefOf={(w) => href.wide(w.id)}
-        summary={(w) => ({ icon: isOver(w.stage) ? "closed" : "work", title: w.text.length > 90 ? `${w.text.slice(0, 90)}...` : w.text, facts: `${sentence(STAGE_WORD[w.stage])} · ${boardSentence(w.counts, isOver(w.stage))}` })} />
+        summary={(w) => ({ title: w.text.length > 90 ? `${w.text.slice(0, 90)}...` : w.text, facts: `${sentence(STAGE_WORD[w.stage])} · ${boardSentence(w.counts, isOver(w.stage))}` })} />
     </div>
   );
 }

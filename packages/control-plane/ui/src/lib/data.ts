@@ -1,8 +1,9 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. No timers.
 import { useLive } from "./touch";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { answerAsk, authToken, followSignIn, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, ownsHub, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
-import { repoName, startView, tenancyFrom, type GoalRow } from "./model";
+import { answerAsk, authToken, followSignIn, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getStops, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, ownsHub, probeWhoami, putMe, watchRuns, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type StopView, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
+import { repoName, runKey, runTitle, startView, tenancyFrom, workHref, type GoalRow } from "./model";
+import type { RecentWork } from "../components/Shell";
 import { hubGet } from "./pages";
 import { pulse } from "./pulse";
 
@@ -32,6 +33,7 @@ export function useData(): Data {
         // no answer, 502 and 503 are the Hub starting again: never a sign-out. 401 is signed out, or ended when a token was held (and stays ended on the next try). 403 is no rights.
         setRestarting(status === 0 || status === 502 || status === 503); setSignedOut(status === 401); setEnded((was) => status === 401 && (held || was)); setForbidden(status === 403);
         setError((e as Error).message);
+        if (status === 401 || status === 403) clearKept(); // signed out, ended or no rights any more: the lists this browser kept go
       }
       finally { busy.current = false; setLoading(false); if (again.current) { again.current = false; reload(); } }
     })();
@@ -45,6 +47,82 @@ export function useData(): Data {
     return () => window.removeEventListener("loki-hub-changed", reload);
   }, [reload]);
   return { runs, repos: ws.repos, folders: ws.folders, error, signedOut, loading, tick, reload, down, ended, forbidden, restarting };
+}
+
+/** The stops of this Hub and whether this person may stop: read on each tick and after any stop or lift; nobody may until it is read. */
+export function useStops(tick: unknown): { stops: StopView[]; inForce: boolean; mayStop: boolean } {
+  const [stops, setStops] = useState<StopView[]>([]);
+  const [mayStop, setMayStop] = useState(false);
+  const [changed, setChanged] = useState(0);
+  useEffect(() => {
+    const on = (): void => setChanged((n) => n + 1);
+    window.addEventListener("loki-hub-changed", on);
+    return () => window.removeEventListener("loki-hub-changed", on);
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    getStops().then((r) => { if (alive) setStops(r.stops); }, (e: unknown) => { if (alive && notServed(e)) setStops([]); }); // an older Hub has no /v1/stop: nothing to show. A read that failed says nothing, so a stop in force stays on screen
+    // With tenancy on, only the owner may stop or forget; tenancy off (no whoami route) means this page is the owner's.
+    void probeWhoami().then(({ status, body }) => { if (alive) setMayStop(!(status === 200 && (body as { kind?: string } | null)?.kind !== "owner")); });
+    return () => { alive = false; };
+  }, [tick, changed]);
+  return { stops, inForce: stops.some((s) => s.kind === "all" && !s.lifted_at), mayStop };
+}
+
+// ---- Kept lists: what this browser saw last, drawn in the first second and marked with its age ----
+const KEPT = "loki.kept.";
+/** Which sign-in a kept list belongs to: a one-way digest (FNV-1a) of the token, "local" with none. The token itself is never stored. */
+const who = (): string => {
+  const t = authToken();
+  if (!t) return "local";
+  let h = 0x811c9dc5;
+  for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0");
+};
+export function keep<T>(key: string, v: T): void {
+  try { localStorage.setItem(KEPT + key, JSON.stringify({ v, at: Date.now(), who: who() })); } catch { /* storage blocked or full: nothing is kept */ }
+}
+/** Null unless this same sign-in kept it; another sign-in's record, or a broken one, is removed. */
+export function kept<T>(key: string): { v: T; at: number } | null {
+  try {
+    const raw = localStorage.getItem(KEPT + key);
+    if (raw === null) return null;
+    type Rec = { v?: T; at?: unknown; who?: unknown } | null;
+    let r: Rec = null;
+    try { r = JSON.parse(raw) as Rec; } catch { /* half written: removed below */ }
+    if (r && r.who === who() && typeof r.at === "number" && r.v !== undefined) return { v: r.v, at: r.at };
+    localStorage.removeItem(KEPT + key);
+  } catch { /* storage blocked */ }
+  return null;
+}
+export function clearKept(): void {
+  try { for (const k of Object.keys(localStorage)) if (k.startsWith(KEPT)) localStorage.removeItem(k); } catch { /* storage blocked */ }
+}
+/** The live list when there is one (and it is kept), else the kept copy with the time it was read. */
+export function useKept<T>(key: string, live: T | null): { shown: T | null; asOf: number | null } {
+  const [, draw] = useState(0);
+  // only a new answer is written: a key that changes while the old answer is still held must not file it under the new key
+  useEffect(() => { if (live !== null) keep(key, live); }, [live]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { // a sign out in another tab empties this one
+    const on = (e: StorageEvent): void => { if (e.newValue === null && (e.key === null || e.key.startsWith(KEPT))) draw((n) => n + 1); };
+    addEventListener("storage", on);
+    return () => removeEventListener("storage", on);
+  }, []);
+  if (live !== null) return { shown: live, asOf: null };
+  const k = kept<T>(key);
+  return { shown: k?.v ?? null, asOf: k?.at ?? null };
+}
+/** The last five pieces of work, newest first, one row a piece. */
+export function recentWork(rows: readonly RunRow[]): RecentWork[] {
+  const seen = new Set<string>(), out: RecentWork[] = [];
+  for (const r of [...rows].sort((a, b) => (b.started_at ?? "").localeCompare(a.started_at ?? ""))) {
+    const id = r.change_id ?? runKey(r);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, title: runTitle(r), href: workHref({ change_id: r.change_id, latest: r }) });
+    if (out.length === 5) break;
+  }
+  return out;
 }
 
 /** The first `want` pieces of work of a list, page by page through next_cursor, as one answer: a refresh reads them all again, so what is on screen is one reading of the
@@ -129,7 +207,7 @@ export function useViewer(): { me: Viewer | null; theme: Theme; density: Density
   }, []);
   useEffect(() => { if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; }, [theme]);
   // the browser bar of a phone follows the picked theme; with none picked each tag answers for its own colour scheme
-  useEffect(() => { for (const m of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) m.content = (theme ?? (m.media.includes("dark") ? "dark" : "light")) === "dark" ? "#15181C" : "#F6F7F9"; }, [theme]);
+  useEffect(() => { for (const m of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) m.content = (theme ?? (m.media.includes("dark") ? "dark" : "light")) === "dark" ? "#0E0E0E" : "#F4F3F1"; }, [theme]);
   useEffect(() => { if (density === "compact") document.documentElement.dataset.density = density; else delete document.documentElement.dataset.density; }, [density]);
   const setTheme = useCallback((t: Theme): void => { setT(t); keepTheme(t); void putMe({ theme: t ?? "system" }).catch(() => undefined); }, []);
   const toggleTheme = useCallback((): void => setTheme((theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark" ? "light" : "dark"), [theme, setTheme]);
@@ -251,16 +329,17 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
 /** The Needs you page's reading of GET /v1/needs: loaded again when tick changes or retry is called, a page more on request. An answer is kept unless a newer one is already
  *  drawn or the filter changed: the ticks come faster than a slow answer, and dropping every overtaken one left the page on its loading bars. */
 export function useNeeds(tick: unknown, f: { repo?: string | null; person?: string | null } = {}): { a: NeedsAnswer | null; error: string | null; loading: boolean; retry: () => void; more: () => void } {
-  const [a, setA] = useState<NeedsAnswer | null>(null);
+  const [got, setGot] = useState<{ of: string; a: NeedsAnswer } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [again, setAgain] = useState(0);
   const turn = useRef(0), drawn = useRef(0), of = `${f.repo ?? ""} ${f.person ?? ""}`, asked = useRef(of);
   asked.current = of;
+  const a = got?.of === of ? got.a : null; // the answer to another filter is never shown, or kept, as the answer to this one
   useEffect(() => {
     const my = ++turn.current;
     setLoading(true);
-    getNeeds(null, f).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setA(x); setError(null); } }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); });
+    getNeeds(null, f).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setGot({ of, a: x }); setError(null); } }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); });
   }, [tick, again, f.repo, f.person]); // eslint-disable-line react-hooks/exhaustive-deps -- f is read by its two values
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   const more = (): void => {
@@ -268,7 +347,7 @@ export function useNeeds(tick: unknown, f: { repo?: string | null; person?: stri
     setLoading(true);
     getNeeds(a?.next_cursor ?? null, f).then((x) => {
       const add = (had: Need[], now: Need[]): Need[] => [...had, ...now.filter((i) => !had.some((o) => o.id === i.id))];
-      if (my === turn.current) setA((had) => (had ? { ...x, items: add(had.items, x.items), ...(x.queue ? { queue: add(had.queue ?? [], x.queue) } : {}) } : x));
+      if (my === turn.current) setGot((was) => { const had = was?.of === of ? was.a : null; return { of, a: had ? { ...x, items: add(had.items, x.items), ...(x.queue ? { queue: add(had.queue ?? [], x.queue) } : {}) } : x }; });
     }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false));
   };
   return { a, error, loading, retry, more };
