@@ -5,6 +5,17 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.66.0 - The Hub opens quickly, and a book is only ever a book
+
+### Fixed
+- **The Hub no longer waits for git:** opening Needs you started up to 44 git commands before it answered, and the list of runs up to 76 after a restart, while every other page stood still. What git said about a checkout is now kept until that checkout changes, and the changed lines of a list of runs are counted after the list is shown.
+- **The Book tab shows a book or says there is none:** raw notes and scripts that an older Loki stored are no longer shown as chapters. The page says that no book has been written yet, and "See what it takes" shows the time and the expected cost before anything starts.
+- **"For builders" holds sentences only:** stored scripts and command blocks stay with the runs that use them.
+
+### Changed: please read
+- After a restart of the Hub, the changed lines beside a run can appear a moment after the run itself.
+- The next book you write for a repository removes the old notes from the Hub's store.
+
 ## v13.65.0 - A smaller command line that does less before it answers
 
 ### Changed: please read
