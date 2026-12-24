@@ -40,7 +40,7 @@
 #      classifier, backlog run and direct human-goal receipt checks fail.
 #   2. loki-ts/src/features/triage.ts triageItem: return class "implement" instead of "spec" for the
 #      vague rule: issues 4 and 5 classify as implement and are launched.
-#   3. loki-ts/src/features/triage.ts triageGate: return a stop for a spec-class direct run (as an
+#   3. loki-ts/src/features/triage.ts triageOfTask, stages/intake.ts: stop a spec-class direct run (as an
 #      early draft of this feature did): the direct spec goal exits 1 and its run checks fail.
 #   4. loki-ts/src/features/triage.ts triageItem: put a triage-only size rule back beside deliverables
 #      (`size.large || (body.match(/^\s*[-*]\s+\[[ xX]\]/gm) ?? []).length > 3`): the one-large-rule
@@ -161,9 +161,9 @@ printf '%s\n' "$JOB" | sed 's/^/    job: /'
 grep -qxF 'IJ1 large:transformation/XL small:change/S normal:change/M large:change/L small:none small:none small:none small:none' <<< "$JOB" \
     && ok "job IJ1: the job answer is checked (kind, size S to XL, a reason) and its size is the run's; an answer outside the lists is no answer" || bad "job IJ1: $(grep '^IJ1' <<< "$JOB")"
 grep -qxF 'IJ2 true true' <<< "$JOB" && ok "job IJ2: an XL text goal is pointed at --program and an L one at --split" || bad "job IJ2: $(grep '^IJ2' <<< "$JOB")"
-grep -qxF 'IJ3 1 true large transformation small' <<< "$JOB" && ok "job IJ3: one call asks the measured question and the job; a six-word request for a big change is large where the word rule says small" || bad "job IJ3: $(grep '^IJ3' <<< "$JOB")"
+grep -qxF 'IJ3 1 true large transformation normal' <<< "$JOB" && ok "job IJ3: one call asks the measured question and the job; a six-word request for a big change is large where the word rule says normal" || bad "job IJ3: $(grep '^IJ3' <<< "$JOB")"
 grep -qxF 'IJ4 plain:split-asked:null list:whole:null norule:whole:null rule:split-asked:null' <<< "$JOB" && ok "job IJ4: whether an issue is split up front follows the model's reading; the word rule decides only when no answer came" || bad "job IJ4: $(grep '^IJ4' <<< "$JOB")"
-grep -qxF 'IJ5 2 2 1' <<< "$JOB" && ok "job IJ5: the stored-run measure counts a run only when its receipt names changed files, and scores the model's size and the word rule against them" || bad "job IJ5: $(grep '^IJ5' <<< "$JOB")"
+grep -qxF 'IJ5 2 2 0' <<< "$JOB" && ok "job IJ5: the stored-run measure counts a run only when its receipt names changed files, and scores the model's size and the word rule against them" || bad "job IJ5: $(grep '^IJ5' <<< "$JOB")"
 
 # 2. overrides
 ov="$(printf '[{"id":1,"title":"Make onboarding better","labels":["loki:implement"]},{"id":2,"title":"Add multiply(a, b) to calc.ts","labels":[{"name":"loki:human"}]}]' | bash "$ROOT/bin/loki" internal triage --repo-dir "$REPO" 2>&1)"

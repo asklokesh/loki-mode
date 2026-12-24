@@ -51,6 +51,16 @@ try {
   await new Promise((r2) => setTimeout(r2, 60));
   check("watchParent calls onGone once when the parent is gone", gone === 1);
   stop();
+  const kid = join(tmp, "kid.ts"), starter = join(tmp, "starter.ts");
+  writeFileSync(kid, `const { endWithStarter } = await import(${JSON.stringify(src("util/run_control.ts"))}); endWithStarter(process.env, 50); console.log(process.pid); setInterval(() => {}, 1000);`);
+  writeFileSync(starter, `Bun.spawn([process.execPath, ${JSON.stringify(kid)}], { stdout: "inherit", env: { ...process.env, LOKI_E10_END_WITH: String(process.pid) } }); setInterval(() => {}, 1000);`);
+  const first = Bun.spawn([process.execPath, starter], { stdout: "pipe" }), kidPid = Number(new TextDecoder().decode((await first.stdout.getReader().read()).value)), lives = (): boolean => { try { process.kill(kidPid, 0); return true; } catch { return false; } };
+  await new Promise((r2) => setTimeout(r2, 200));
+  const before = lives();
+  first.kill("SIGKILL");
+  for (let i = 0; i < 40 && lives(); i++) await new Promise((r2) => setTimeout(r2, 50));
+  check("a run that ends with its starter lives while it does and stops after a hard kill of it", before && !lives());
+  if (lives()) process.kill(kidPid, "SIGKILL");
 
   const s = await import(src("contrib/slack_inbound.ts"));
   const dd = join(tmp, "dedup");

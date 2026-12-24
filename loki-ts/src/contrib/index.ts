@@ -46,7 +46,7 @@ export function registerContrib(): void {
     if (bomErr) throw bomErr;
   };
   hooks.runtimeEvidence = (task) => extractRuntimeEvidence(task) as unknown as Record<string, unknown> | null;
-  hooks.scaffold = (repoDir, baseSha, task, summary) => { if (!fragmentWriterOn()) return null; const r = writeReleaseNoteFragment(repoDir, changedFiles(repoDir, baseSha), task, summary, { base: baseSha }); return scaffoldRecord(r); }; // TR: a skip reason comes back as { skipped }
+  hooks.scaffold = (repoDir, baseSha, task, summary, reading) => { if (!fragmentWriterOn()) return null; const r = writeReleaseNoteFragment(repoDir, changedFiles(repoDir, baseSha), task, summary, { base: baseSha, reading }); return scaffoldRecord(r); }; // TR: a skip reason comes back as { skipped }
   hooks.standards = (p) => standardsHook(p); // D1: organisation standards packs, observed after the build and reported only
   registerModule("./status.ts", () => import("./status.ts"));
   registerModule("./plan_cmd.ts", () => import("./plan_cmd.ts"));

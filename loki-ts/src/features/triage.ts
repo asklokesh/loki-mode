@@ -54,17 +54,14 @@ const validTriage = (x: unknown): { class: TriageClass; reason: string } | null 
   const t = x as { class?: unknown; reason?: unknown } | null;
   return t && typeof t === "object" && TRIAGE_CLASSES.includes(t.class as TriageClass) ? { class: t.class as TriageClass, reason: typeof t.reason === "string" ? t.reason : "" } : null;
 };
-type Gate = { stop?: { failData: Record<string, unknown>; reason: string }; data: Record<string, unknown> };
-
-/** Intake hook around ambiguityGate: records, never routes. A direct run (`loki "<goal>"`, `loki start owner/repo#N`) always runs exactly as the gate decided; only `loki backlog` skips or drafts.
- *  A backlog child carries its class in LOKI_TRIAGE_CLASS/LOKI_TRIAGE_REASON (recorded, never re-triaged); a direct run records a class only when the rules read it as spec or human (or a gate stopped it). LOKI_TRIAGE=0 records nothing. */
-export function triageGate(task: string, repoDir: string, gate: Gate, env: NodeJS.ProcessEnv = process.env): Gate {
+/** What intake records of the task's class; it never routes. A direct run (`loki "<goal>"`, `loki start owner/repo#N`) always runs; only `loki backlog` skips or drafts.
+ *  A backlog child carries its class in LOKI_TRIAGE_CLASS/LOKI_TRIAGE_REASON (recorded, never re-triaged); a direct run records a class only when the rules read it as spec or human. LOKI_TRIAGE=0 records nothing. */
+export function triageOfTask(task: string, env: NodeJS.ProcessEnv = process.env): { triage?: { class: TriageClass; reason: string } } {
   const given = validTriage({ class: env.LOKI_TRIAGE_CLASS, reason: env.LOKI_TRIAGE_REASON });
-  if (!given && env.LOKI_TRIAGE === "0") return gate;
-  const own = given ? null : triageItem({ title: task }); // RELEASE A: the regex ambiguity gate is gone, so a direct run records the class whenever the rules read spec or human (no repository read: the implement reason is the only one that names it)
-  if (!given && !gate.stop && own?.class === "implement") return gate;
-  const triage = given ?? (own!.class === "implement" ? (({ class: c, reason }) => ({ class: c, reason }))(triageItem({ title: task }, repoSignals(repoDir))) : { class: own!.class, reason: own!.reason });
-  return gate.stop ? { ...gate, stop: { ...gate.stop, failData: { ...gate.stop.failData, triage } } } : { ...gate, data: { ...gate.data, triage } };
+  if (given) return { triage: given };
+  if (env.LOKI_TRIAGE === "0") return {};
+  const own = triageItem({ title: task });
+  return own.class === "implement" ? {} : { triage: { class: own.class, reason: own.reason } };
 }
 
 /** Additive receipt block from intake's recorded triage; empty (key omitted, receipt hashes unchanged) when none. */

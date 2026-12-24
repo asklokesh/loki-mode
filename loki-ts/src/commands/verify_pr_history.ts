@@ -41,6 +41,21 @@ const share = (n: number, of: number): string => (of === 0 ? "none to count" : `
 
 export const historyDir = (cwd: string, repo: string): string => join(cwd, ".loki", "verify-pr", "history", repo.replace("/", "__").toLowerCase());
 
+/** Reviewed: somebody other than its author, and no bot, reviewed it. The one rule of this replay and of `loki practice`. */
+export const isReviewed = (p: Pick<MergedPr, "others">): boolean => (p.others ?? 0) >= 1;
+/** What `gh pr list --json author,reviews` says of one pull request. */
+export interface ListedReviews { author?: { login?: string }; reviews?: { author?: { login?: string }; body?: string }[] }
+/** How many reviews a pull request has by somebody else; null when they could not be read. */
+export function reviewsByOthers(repo: string, number: number, { author, reviews }: ListedReviews, env: NodeJS.ProcessEnv, host: string): number | null {
+  const prAuthor = String(author?.login ?? "");
+  if (!byOthers((reviews ?? []).map((r) => ({ user: r.author, body: r.body })), prAuthor).length) return 0;
+  // the list does not say which review author is a bot, so the reviews themselves are read
+  try {
+    const rows = JSON.parse(ghText(["api", "--paginate", `repos/${repo}/pulls/${number}/reviews`], env, host).trim().replace(/\]\s*\[/g, ",") || "[]") as { user?: { login?: string; type?: string }; body?: string }[];
+    return byOthers(rows, prAuthor).length;
+  } catch { return null; }
+}
+
 /** The last merged pull requests, newest merge first: those somebody else reviewed, the rest, and which of them a later one reverted (GitHub writes "Reverts owner/repo#N" into the reverting one). */
 export function pickMerged(list: readonly MergedPr[], n: number, repo: string): { prs: number[]; reverted: number[]; not_judged: number[] } {
   const sorted = [...list].sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : a.mergedAt > b.mergedAt ? -1 : b.number - a.number));
@@ -48,9 +63,9 @@ export function pickMerged(list: readonly MergedPr[], n: number, repo: string): 
   for (const pr of sorted) {
     for (const m of pr.body.matchAll(/\breverts\s+(?:([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+))?#(\d+)/gi)) if (!m[1] || m[1].toLowerCase() === repo.toLowerCase()) undone.add(Number(m[2]));
   }
-  const window = sorted.slice(0, n), judged = (p: MergedPr): boolean => (p.others ?? 0) >= 1;
-  const prs = window.filter(judged).map((p) => p.number);
-  return { prs, reverted: prs.filter((p) => undone.has(p)), not_judged: window.filter((p) => !judged(p)).map((p) => p.number) };
+  const window = sorted.slice(0, n);
+  const prs = window.filter(isReviewed).map((p) => p.number);
+  return { prs, reverted: prs.filter((p) => undone.has(p)), not_judged: window.filter((p) => !isReviewed(p)).map((p) => p.number) };
 }
 
 export const labelOfResult = (r: VerifyPrResult): HistoryLabel => (r.blocked ? "BLOCKED" : r.failed ? "FAILED" : r.verdict);
@@ -143,18 +158,10 @@ export interface HistoryDeps {
 export function productionHistoryDeps(env: NodeJS.ProcessEnv, host: string): HistoryDeps {
   return {
     list: (repo, limit, window = limit) => {
-      type Listed = Omit<MergedPr, "others"> & { author?: { login?: string }; reviews?: { author?: { login?: string }; body?: string }[] };
+      type Listed = Omit<MergedPr, "others"> & ListedReviews;
       const all = JSON.parse(ghText(["pr", "list", "--repo", repo, "--state", "merged", "--limit", String(limit), "--json", "number,title,body,mergedAt,author,reviews"], env, host)) as Listed[];
-      return [...all].sort((a, b) => b.mergedAt.localeCompare(a.mergedAt)).map(({ author, reviews, ...p }, i): MergedPr => {
-        if (i >= window) return { ...p, others: null };
-        const prAuthor = String(author?.login ?? "");
-        if (!byOthers((reviews ?? []).map((r) => ({ user: r.author, body: r.body })), prAuthor).length) return { ...p, others: 0 };
-        // the list does not say which review author is a bot, so the reviews themselves are read
-        try {
-          const rows = JSON.parse(ghText(["api", "--paginate", `repos/${repo}/pulls/${p.number}/reviews`], env, host).trim().replace(/\]\s*\[/g, ",") || "[]") as { user?: { login?: string; type?: string }; body?: string }[];
-          return { ...p, others: byOthers(rows, prAuthor).length };
-        } catch { return { ...p, others: null }; }
-      });
+      return [...all].sort((a, b) => b.mergedAt.localeCompare(a.mergedAt)).map(({ author, reviews, ...p }, i): MergedPr =>
+        ({ ...p, others: i >= window ? null : reviewsByOthers(repo, p.number, { author, reviews }, env, host) }));
     },
     start: (dir) => {
       const log = openSync(join(dir, "job.log"), "a");

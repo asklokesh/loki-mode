@@ -3,14 +3,12 @@
 // (or a throw) keeps the deterministic DAG. The confirm is injected; this module makes no provider call.
 import { sizeTask } from "../../engine10/sizing.ts";
 import type { RepoMap } from "../../engine10/repomap.ts";
-import type { TestMap } from "../../engine10/types.ts";
 import type { Dag, Edge, Unit } from "../decompose.ts";
 
 export const MAX_OVERLAP_RATIO = 0.2;
 
 export interface CheckOpts {
   map: RepoMap | null;
-  tests?: TestMap | null;
   /** Injected unit sizer; default is the deterministic sizeTask. Only "small" and "normal" may run in parallel. */
   sizeUnit?: (u: Unit) => string;
   /** Injected cheap-model confirm: receives the DAG JSON, returns the model's raw text. */
@@ -51,7 +49,7 @@ export function checkDag(dag: Dag, o: CheckOpts): { mode: "parallel" | "sequenti
   if (ratio >= MAX_OVERLAP_RATIO) return { mode: "sequential", reason: `write-set overlap ${ratio.toFixed(2)} >= ${MAX_OVERLAP_RATIO}` };
   const dep = crossSymbol(dag, o.map);
   if (dep) return { mode: "sequential", reason: `cross-unit symbol dependency: ${dep}` };
-  const size = o.sizeUnit ?? ((u: Unit) => sizeTask(u.items.join("\n"), o.map, o.tests ?? null).size);
+  const size = o.sizeUnit ?? ((u: Unit) => sizeTask(u.items.join("\n"), o.map).size);
   for (const u of dag.units) {
     const s = size(u);
     if (s !== "small" && s !== "normal") return { mode: "sequential", reason: `${u.id} sizes ${s}, needs small or normal` };
