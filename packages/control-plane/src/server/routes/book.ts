@@ -137,7 +137,7 @@ export function mount(ctx: RouteCtx): void {
     const e = expectedBook(gatherBook(dir), process.env, keys, language);
     const priced = e.usd_low !== null && e.usd_high !== null;
     const count = keys.length === WRITTEN.length ? chaptersSay(keys.length) : `${keys.length} of ${chaptersSay(WRITTEN.length)}`;
-    const head = `Loki will read ${e.read_files} files and write ${count}: about ${e.minutes_low} to ${e.minutes_high} minutes`;
+    const head = `Loki will read ${e.read_files} ${e.read_files === 1 ? "file" : "files"} and write ${count}: about ${e.minutes_low} to ${e.minutes_high} minutes`;
     const part = e.of_files > e.read_files ? ` Loki reads ${e.read_files} of ${e.of_files} files, the documents first.` : "";
     const say = priced ? `${head}, expected cost $${e.usd_low!.toFixed(2)} to $${e.usd_high!.toFixed(2)} with ${e.model}.${part} Nothing has started.` : `${head}; the cost is not measured for this model.${part} Nothing has started.`;
     return { chapters: keys.map(titleOf), minutes_low: e.minutes_low, minutes_high: e.minutes_high, usd_low: e.usd_low, usd_high: e.usd_high, model: e.model, say, read_files: e.read_files, of_files: e.of_files };
