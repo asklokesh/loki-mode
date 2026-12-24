@@ -3,12 +3,14 @@
 // proxy adds the login, on reads only. So does the model's own login, where it is a header: the session holds a stand-in, and the proxy puts the real one in. New file: session.ts starts sessions and sandbox.sh runs the proxy; nothing owned which hosts and logins it gets.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import { githubRepoFromUrl, readOriginUrl } from "../util/engine_origin.ts";
-import { hostRefusal, hubBase } from "../util/grants.ts";
+import { askGrant, hostRefusal, hubBase, PACKAGE_TARGET_RE, type GrantAnswer } from "../util/grants.ts";
+import { maskForModel } from "../util/redact.ts";
+import { safeGit } from "../util/safe_git.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 import { installId, labelArgs } from "./box/labels.ts";
 import type { EgressLine } from "../util/safe_types.ts";
@@ -143,6 +145,93 @@ export const registryPlan = (hosts: readonly string[]): EgressPlan => ({ hosts: 
 /** The hosts the person let every sandboxed session reach. */
 export const listedHosts = (env: Readonly<Record<string, string | undefined>>): string[] => (env["LOKI_SANDBOX_ALLOW_HOSTS"] ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
 
+/** The plan once the packages are in: no package registry and no registry login. The model's endpoint, its gateway and every other listed host stay. */
+export function closedPlan(p: EgressPlan): EgressPlan {
+  const shut = new Set<string>(REGISTRY_HOSTS);
+  for (const l of p.logins) {
+    try { shut.add(new URL(l.url).hostname.toLowerCase()); } catch { /* not an address: no host to take out */ }
+  }
+  return { ...p, hosts: p.hosts.filter((h) => !shut.has(h)), logins: [] };
+}
+
+/** Asks the goal's grants for one package, with the run's Hub token when this process holds it. A name that is no package is never asked about. */
+export async function packageAsk(a: { goal: string; repo: string; manager: string; name: string; run?: string; agent?: string }, env: NodeJS.ProcessEnv = process.env): Promise<GrantAnswer> {
+  const target = `${a.manager}:${a.name}`;
+  if (!PACKAGE_TARGET_RE.test(target)) return { allowed: false, why: "not a package name", ask: "" };
+  return askGrant({ goal: a.goal, action: "package.add", repo: a.repo, target, run: a.run, agent: a.agent }, runToken ? { ...env, LOKI_CONTROL_TOKEN: runToken } : env);
+}
+
+/** What closes the npm registry for a session by name: its goal, its repository and the names that pass without a question. */
+export interface PackageGate { goal: string; repo: string; run?: string; agent?: string; known: string[] }
+
+/** The gate of a session in `cwd`, or null: no goal, no GitHub origin or no npm lock at HEAD, and then nothing closes. The names are read from HEAD, never
+ *  from the work tree, so a session cannot add a name to its own list. */
+export function packageGate(cwd: string, env: NodeJS.ProcessEnv): PackageGate | null {
+  const goal = env["LOKI_GOAL_ID"];
+  if (!goal) return null;
+  try {
+    const repo = githubRepoFromUrl(readOriginUrl(cwd));
+    if (!repo) return null;
+    const atHead = (file: string): Record<string, unknown> | null => { try { return JSON.parse(safeGit(cwd, ["show", `HEAD:${file}`])) as Record<string, unknown>; } catch { return null; } };
+    const packages = (atHead("package-lock.json") ?? atHead("npm-shrinkwrap.json"))?.["packages"];
+    if (!packages || typeof packages !== "object") return null;
+    const known = new Set<string>();
+    for (const [key, row] of Object.entries(packages as Record<string, { name?: unknown } | null>)) {
+      const at = key.lastIndexOf("node_modules/");
+      if (at < 0) continue;
+      known.add(key.slice(at + "node_modules/".length));
+      if (typeof row?.name === "string") known.add(row.name); // an alias: the lock keeps the real name beside the place
+    }
+    const manifest = atHead("package.json");
+    for (const field of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) for (const n of Object.keys((manifest?.[field] ?? {}) as object)) known.add(n);
+    const run = env["LOKI_E10_RUN_ID"];
+    return { goal, repo, known: [...known], ...(run ? { run } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+export interface PackageAsked { target: string; allowed: boolean; grant?: string; why?: string }
+// One per session name. The proxy writes q-<n>.json in the session's own folder and this process, outside the session, answers with a-<n>.json.
+const asking = new Map<string, { dir: string; timer: ReturnType<typeof setInterval>; rows: PackageAsked[] }>();
+/** What was asked for session `name`; read before egressDown. */
+export const packageAsks = (name: string): PackageAsked[] => asking.get(name)?.rows ?? [];
+
+function answerAsks(name: string, dir: string, gate: PackageGate, env: NodeJS.ProcessEnv): void {
+  const rows: PackageAsked[] = [], seen = new Set<string>();
+  const put = (file: string, body: string): void => { writeFileSync(join(dir, `${file}.tmp`), body, { mode: 0o600 }); renameSync(join(dir, `${file}.tmp`), join(dir, file)); };
+  const one = async (file: string): Promise<void> => {
+    const q = JSON.parse(readFileSync(join(dir, file), "utf8")) as { manager?: unknown; name?: unknown };
+    const manager = String(q.manager), pkg = String(q.name).slice(0, 200), target = `${manager}:${pkg}`;
+    const g = await packageAsk({ goal: gate.goal, repo: gate.repo, manager, name: pkg, run: gate.run, agent: gate.agent }, env);
+    rows.push({ target, allowed: g.allowed, ...(g.allowed ? { grant: g.grant } : { why: g.why }) });
+    const answer = g.allowed ? { pass: true, grant: g.grant } : g.code ? { open: true } : { pass: false, say: maskForModel(g.ask || "This registry request names no package, so it was refused.") };
+    put(`a-${file.slice(2)}`, JSON.stringify(answer));
+  };
+  const tick = (): void => {
+    try {
+      put("alive", String(Date.now()));
+      for (const file of readdirSync(dir)) {
+        if (!/^q-\d+\.json$/.test(file) || seen.has(file)) continue;
+        seen.add(file);
+        one(file).catch(() => { /* a torn or unanswerable file: the proxy refuses it in its own words */ });
+      }
+    } catch { /* the folder is gone or full: `alive` goes stale and the proxy refuses */ }
+  };
+  tick();
+  const timer = setInterval(tick, 500);
+  timer.unref();
+  asking.set(name, { dir, timer, rows });
+}
+
+function stopAsks(name: string): void {
+  const a = asking.get(name);
+  if (!a) return;
+  clearInterval(a.timer);
+  asking.delete(name);
+  rmSync(a.dir, { recursive: true, force: true }); // only the folder this process made
+}
+
 /** The package-manager settings that send a session's private packages through the proxy at `proxy` (http://name:port). Holds no login. */
 export function registryEnv(logins: readonly RegistryLogin[], proxy: string): Record<string, string> {
   const out: Record<string, string> = {}, host = new URL(proxy).hostname;
@@ -161,19 +250,35 @@ const script = (args: string[], env: NodeJS.ProcessEnv): { status: number | null
 };
 /** Starts the proxy and the internal network of session `name`; the docker run fragments the session needs. Throws when either cannot start: a session never
  *  runs with an open network instead. */
-export function egressUp(name: string, plan: EgressPlan, image: string, env: NodeJS.ProcessEnv = process.env): { args: string[]; proxy: string } {
+export function egressUp(name: string, plan: EgressPlan, image: string, env: NodeJS.ProcessEnv = process.env, s?: { gate: PackageGate | null }): { args: string[]; proxy: string } {
   const labels = labelArgs({ install: installId(env), org: "local", run: env["LOKI_E10_RUN_ID"] || `pid-${process.pid}`, attempt: "0", role: "gate" }, Math.floor(Date.now() / 1000) + 86_400); // the proxy container carries the box labels, role gate, so a stop finds it first
+  const gate = s?.gate ?? null, hosts = gate ? closedPlan(plan).hosts : plan.hosts;
+  const upstreams: Record<string, { url: string; auth: string }> = Object.fromEntries(plan.logins.map((l) => [l.name, { url: l.url, auth: l.auth }]));
+  const open = gate && !plan.logins.some((l) => l.kind === "npm" && l.scopes.includes("")); // no login serves the public names: they pass by the gateway too
+  if (open) upstreams["pub"] = { url: "https://registry.npmjs.org", auth: "" };
+  let asks = "", packages = "";
+  if (gate) {
+    asks = mkdtempSync(join(realpathSync(tmpdir()), "loki-asks-"));
+    writeFileSync(join(asks, "known"), gate.known.join("\n"), { mode: 0o600 });
+    packages = JSON.stringify({ npm: [...plan.logins.filter((l) => l.kind === "npm").map((l) => l.name), "pub"], registries: plan.hosts.filter((h) => !hosts.includes(h)) });
+    answerAsks(name, asks, gate, env);
+  }
   const r = script(["session-egress-up", name, ...labels], {
-    ...env, LOKI_SANDBOX_IMAGE: image, LOKI_SANDBOX_ALLOW_HOSTS: plan.hosts.join(","), LOKI_EGRESS_ENDPOINT: plan.endpoint,
-    LOKI_EGRESS_UPSTREAMS: JSON.stringify(Object.fromEntries(plan.logins.map((l) => [l.name, { url: l.url, auth: l.auth }]))),
+    ...env, LOKI_SANDBOX_IMAGE: image, LOKI_SANDBOX_ALLOW_HOSTS: hosts.join(","), LOKI_EGRESS_ENDPOINT: plan.endpoint,
+    LOKI_EGRESS_UPSTREAMS: JSON.stringify(upstreams), LOKI_EGRESS_PACKAGES: packages, LOKI_EGRESS_ASKS: asks,
     LOKI_EGRESS_MODEL: plan.gateway ? JSON.stringify(plan.gateway) : "",
   });
   const args = r.out.split("\n").filter(Boolean), proxy = args.find((a) => a.startsWith("HTTP_PROXY="))?.slice("HTTP_PROXY=".length);
-  if (r.status !== 0 || !proxy || !args.some((a) => a.startsWith("--network="))) throw new Error(`container session refused: its filtering proxy did not start${r.err ? ` (${r.err.split("\n").pop()!.slice(0, 200)})` : ""}`);
+  if (r.status !== 0 || !proxy || !args.some((a) => a.startsWith("--network="))) {
+    stopAsks(name);
+    throw new Error(`container session refused: its filtering proxy did not start${r.err ? ` (${r.err.split("\n").pop()!.slice(0, 200)})` : ""}`);
+  }
+  if (gate) args.push("--env", "npm_config_replace_registry_host=always", ...(open ? ["--env", `npm_config_registry=${proxy}/_loki/pub/`] : []));
   return { args, proxy };
 }
 /** Removes them; what the proxy refused, as "host:port". */
 export function egressDown(name: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  stopAsks(name);
   return script(["session-egress-down", name], env).out.split("\n").map((l) => l.trim()).filter(Boolean);
 }
 /** What the proxy served or refused for session `name`, one line per request (host, port, method, outcome, bytes; never a path or a header). Read before egressDown removes the proxy. A line that does not parse, or lacks a host, is dropped. */
