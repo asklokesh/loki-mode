@@ -10,7 +10,9 @@
 //   H1 routes/work.ts listWork: group every run by run (ignore issue_ref), the grouping leg fails.
 //   H2 routes/work.ts hiddenRun: drop the issueRef/prUrl/receipt guards, the hidden-rule leg fails.
 //   H3 routes/work.ts runChecks: key de-duplication on the raw line instead of the file, the checks leg fails.
-//   H4 diffstat.ts fileDiffFor: drop the DIFF_MAX_LINES cap, the checks leg fails.
+//   H4 diffstat.ts fileDiffFor: drop the DIFF_MAX_LINES cap (the checks view's only; the change view pages by from), the checks leg fails.
+//   R1 pr_body.ts readingRows: drop the 0 and 0 test on a moved file, the "read road" leg fails on the folds.
+//   R2 routes/changes.ts read state: compare the mark's head instead of its blob, the "read road" leg fails.
 //   H5 diffstat.ts fileDiffFor: drop the "is the file in git's changed list" check, the outside-path leg fails.
 //   H6 diffstat.ts mergeFor: read the receipt before merge-state.json, the merge leg fails.
 //   H7 routes/work.ts mount: pass no repos for a scoped token, the tenancy leg fails.
@@ -285,6 +287,53 @@ await leg("checks: one item per file that holds the label, the disclosures group
   eq(r.json.disclosed.count, 2, "disclosed count");
   eq(r.json.disclosed.groups.reduce((s: number, g: any) => s + g.count, 0), 2, "disclosed groups add up");
   eq((await call(t, "/v1/runs/s9/nope/checks")).status, 404, "unknown run");
+  t.close();
+});
+
+await leg("read road: a person's mark stays while the file's content stays, only-moved files are one fold, a long file is read to its end by from, and an agent cannot mark", async () => {
+  const t = mk();
+  await put(t, "rr", "w-road", { repo: "acme/api", title: "Road", verdict: "FAILED" });
+  const { dir, runDir } = repoFor(t, "rr", "w-road");
+  const body = (n: string) => Array.from({ length: 20 }, (_, i) => `export const ${n}${i} = ${i};`).join("\n") + "\n";
+  const commit = (msg: string) => { git(dir, "add", "-A", "src"); git(dir, "commit", "-qm", msg); return git(dir, "rev-parse", "HEAD"); };
+  const seal = (range: Record<string, string>) => writeFileSync(join(runDir, "receipt.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")), ...range }));
+  for (const n of ["m1", "m2", "m3", "m4"]) writeFileSync(join(dir, `src/${n}.ts`), body(n));
+  const base = commit("to move");
+  for (const n of ["m1", "m2", "m3", "m4"]) git(dir, "mv", `src/${n}.ts`, `src/${n}-new.ts`);
+  writeFileSync(join(dir, "src/m4-new.ts"), body("m4").replace("= 3;", "= 33;"));
+  writeFileSync(join(dir, "src/b.ts"), "export const b = 1;\n");
+  writeFileSync(join(dir, "src/long.ts"), "x\n".repeat(12000));
+  seal({ base_sha: base, head_sha: commit("move") });
+  const id = (await call(t, "/v1/work")).json.work[0].change_id as string;
+  const road = async () => (await call(t, `/v1/work/${id}/diff`)).json;
+  const first = await road();
+  eq(first.folds.map((f: any) => [f.kind, f.files]), [["moved", 3]], "three only-moved files are one fold");
+  eq(first.files.slice(-3).map((f: any) => [f.kind, f.from !== null]), [["moved", true], ["moved", true], ["moved", true]], "the moved files stand last with their old path");
+  ok(first.files.find((f: any) => f.path === "src/m4-new.ts").why.endsWith(", moved from src/m4.ts"), "a rename with a changed line is not folded");
+  eq(first.files.length, 6, "every file, and no old path as its own row");
+  const { actorStore } = await import(join(CP, "server/actor.ts"));
+  const mark = async (who: unknown) => {
+    const run = () => t.app.fetch(new Request(`http://127.0.0.1/v1/work/${id}/read`, { method: "PUT", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ file: "src/b.ts", read: true }) }), LOOP);
+    const r = await (who ? actorStore.run(who, run) : run());
+    return { status: r.status as number, json: (await r.json()) as any };
+  };
+  const agent = await mark({ kind: "owner", label: "agent:x" });
+  eq([agent.status, agent.json.code, (t.db.$client.query("select count(*) n from review_reads").get() as { n: number }).n], [403, "person_only", 0], "an agent cannot mark");
+  eq((await mark(null)).status, 200, "a person marks");
+  const state = async () => { const r = await road(); return [r.files.find((f: any) => f.path === "src/b.ts").read, r.since.changed]; };
+  writeFileSync(join(dir, "src/long.ts"), "x\n".repeat(12000) + "y\n");
+  seal({ head_sha: commit("another file") });
+  eq(await state(), ["read", 0], "the mark stays over an attempt that leaves the file");
+  writeFileSync(join(dir, "src/b.ts"), "export const b = 3;\n");
+  seal({ head_sha: commit("the file") });
+  eq(await state(), ["changed", 1], "and reads changed when it differs");
+  let from = 0, read = 0, more = 1, firstMore = 0;
+  while (more > 0) {
+    const p = (await call(t, `/v1/work/${id}/diff?file=src%2Flong.ts&lines=5000&from=${from}`)).json.patch;
+    if (from === 0) firstMore = p.more;
+    read += p.lines.filter((l: string) => l.startsWith("+")).length; from += p.lines.length; more = p.more;
+  }
+  eq([read, firstMore > 0], [12001, true], "a long file is read to its end by from");
   t.close();
 });
 

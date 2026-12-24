@@ -10,11 +10,12 @@ import { repositories } from "./ship.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import type { Db } from "../../db/migrate.ts";
 import { changes, prState, runs } from "../../db/schema.ts";
-import { askedView } from "../auth.ts";
+import { askedView, personKey } from "../auth.ts";
 import { within, type View } from "../../db/company.ts";
 import { changeFacts, changeLowered, type ChangeFact } from "../changes.ts";
-import { parseRun, runFilterQuery, runFilterSql } from "../runs.ts";
-import { diffGap, diffStatFor, fileDiffFor, runDirFor } from "../diffstat.ts";
+import { loadEvents, parseRun, promiseView, readingOrderView, runFilterQuery, runFilterSql } from "../runs.ts";
+import { blobsAt, diffGap, diffStatFor, filePatchFor, gitDirFor, runDirFor, sinceLinesFor, type DiffStat } from "../diffstat.ts";
+import { namesPath, readingInputs, readingRows, type FileKind } from "../../../../../loki-ts/src/engine10/pr_body.ts";
 import { listWork, ownView } from "./work.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { readRunnerBaseId } from "../../../../../loki-ts/src/e10ext/runner_report.ts";
@@ -316,30 +317,128 @@ export function mount(ctx: RouteCtx): void {
 
   // S4: the files of one piece of work and, for one file, its patch. Reads git in the folder of the attempt on this machine (diffstat.ts, the checks view's own reader);
   // the Hub stores no patch. A folder that is not here answers here:false and no patch. Lines are masked with the same redactor as every log line. Only the owner on a
-  // machine the Hub trusts reads a patch (as GET /v1/runs/:source/:run/checks); anyone who may see the work reads its file list.
-  ctx.app.get("/v1/work/:id/diff", (c) => {
+  // machine the Hub trusts reads a patch (as GET /v1/runs/:source/:run/checks); anyone who may see the work reads its file list, in reading order, with their own marks.
+  const gone = "The work of this run is gone from this Hub's computer and from its runner, so there is no patch to show.";
+  const personOnly = "Only a signed-in person can mark a file as read.";
+  /** The signed-in person behind this request; null for an agent's credential, a run's token and an API token. */
+  const personNow = () => {
+    const a = currentActor();
+    return a && (a.kind === "owner" || a.kind === "user") && !isAgentActor(a) ? a : null;
+  };
+  const orgNow = (): string => {
+    const a = currentActor();
+    return a && a.kind !== "owner" ? a.orgId : ownerOrgId();
+  };
+  type Mark = { path: string; blob: string; head: string; at: string };
+  const marksOf = (workId: string): Map<string, Mark> => {
+    const a = personNow();
+    if (!a) return new Map();
+    const rows = sqlite.query("select path, blob, head, at from review_reads where org_id = ? and work_id = ? and person = ?").all(orgNow(), workId, personKey(a)) as Mark[];
+    return new Map(rows.map((r) => [r.path, r]));
+  };
+  type At = { source_id: string; run_id: string };
+  /** Every file of the change in reading order. With git not readable here, the rows the run itself recorded. */
+  function roadFiles(at: At, stat: DiffStat | null): { path: string; from: string | null; added: number; removed: number; kind: FileKind; why: string; promise: string | null }[] {
+    const evs = loadEvents(ctx.db, at.source_id, at.run_id);
+    const said = promiseView(evs), promises = said && "lines" in said ? said.lines.map((l) => l.line) : [];
+    const promiseOf = (path: string): string | null => promises.find((l) => namesPath(l, path)) ?? null;
+    if (!stat) return (readingOrderView(evs)?.rows ?? []).map((r) => ({ path: r.path, from: null, added: r.added, removed: r.deleted, kind: "code" as const, why: r.why, promise: promiseOf(r.path) }));
+    const done = evs.findLast((e) => e.type === "run.completed")?.data["not_proven"];
+    const notProven = Array.isArray(done) ? done.filter((x): x is string => typeof x === "string") : [];
+    const git = gitDirFor(ctx.db, at.source_id, at.run_id), inputs = git ? readingInputs(git, stat.base, stat.head, notProven) : null;
+    const ordered = inputs ? readingRows(...inputs, 0) : [];
+    const listed = new Set(ordered.flatMap((r) => (r.from === null ? [r.path] : [r.path, r.from])));
+    const rest = stat.files.filter((f) => !listed.has(f.path)).map((f) => ({ path: f.path, added: f.added ?? 0, deleted: f.removed ?? 0, why: "by lines changed", kind: "code" as const, from: null }));
+    rest.sort((a, b) => b.added + b.deleted - (a.added + a.deleted) || a.path.localeCompare(b.path));
+    return [...ordered, ...rest].map((r) => ({ path: r.path, from: r.from, added: r.added, removed: r.deleted, kind: r.kind, why: r.why, promise: promiseOf(r.path) }));
+  }
+  function foldsOf(files: ReturnType<typeof roadFiles>): { kind: "generated" | "moved"; files: number; added: number; removed: number; say: string }[] {
+    return (["moved", "generated"] as const).flatMap((kind) => {
+      const of = files.filter((f) => f.kind === kind);
+      if (!of.length) return [];
+      const added = of.reduce((n, f) => n + f.added, 0), removed = of.reduce((n, f) => n + f.removed, 0), n = of.length.toLocaleString("en-US");
+      const say = kind === "moved" ? `${n} files only moved, 0 lines changed inside them.` : `${n} generated or lock files, ${(added + removed).toLocaleString("en-US")} lines. Nothing here was written by hand.`;
+      return [{ kind, files: of.length, added, removed, say }];
+    });
+  }
+  const workOf = (c: Context): { id: string; latest: At } | Response => {
     const id = c.req.param("id");
     if (!id || id.length > 300) return c.json({ error: "work id must be 1 to 300 characters", code: "bad_work_id" }, 400);
     const asked = askedView(c, ctx.db);
     if (asked instanceof Response) return asked;
     const w = listWork(ctx.db, { include_hidden: true, view: asked.view ?? ownView(), change: id }).work[0];
-    if (!w) return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
+    return w ?? c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
+  };
+  ctx.app.get("/v1/work/:id/diff", (c) => {
+    const w = workOf(c);
+    if (w instanceof Response) return w;
     const at = w.latest, here = runDirFor(ctx.db, at.source_id, at.run_id) !== null, stat = here ? diffStatFor(ctx.db, at.source_id, at.run_id) : null;
     const gap = stat ? null : diffGap(ctx.db, at.source_id, at.run_id);
-    const gone = "The work of this run is gone from this Hub's computer and from its runner, so there is no patch to show.";
     const base = { work_id: w.id, here, base: stat?.base ?? null, head: stat?.head ?? null };
     const file = c.req.query("file");
     if (file === undefined) {
       const say = !here ? gone : stat ? null : gap === "no_commits" ? "This Hub has the record of this run but not its commits, so the files it changed are not measured here." : "This attempt did not record the two commits to compare, so there are no files to list.";
-      return c.json({ ...base, files: stat?.files ?? [], added: stat?.added ?? null, removed: stat?.removed ?? null, say, code: !here ? "no_patch_here" : stat ? null : gap === "no_commits" ? "no_commits_here" : "no_range" });
+      const road = roadFiles(at, stat), marks = marksOf(w.id), git = stat && marks.size ? gitDirFor(ctx.db, at.source_id, at.run_id) : null;
+      const blobs = git ? blobsAt(git, stat!.head) : null;
+      const files = road.map((f) => {
+        const m = marks.get(f.path);
+        const read = !m ? ("unread" as const) : blobs && m.blob === (blobs.get(f.path) ?? "gone") ? ("read" as const) : ("changed" as const);
+        return { ...f, read, read_at: m?.at ?? null };
+      });
+      const changed = files.filter((f) => f.read === "changed").length;
+      const newest = [...marks.values()].map((m) => m.at).sort().at(-1);
+      const since = stat && newest ? { at: newest, changed, say: changed ? `${changed} files changed since you read them.` : "Nothing changed since you read." } : null;
+      return c.json({
+        ...base, files, folds: foldsOf(road), added: stat?.added ?? null, removed: stat?.removed ?? null, say, code: !here ? "no_patch_here" : stat ? null : gap === "no_commits" ? "no_commits_here" : "no_range",
+        since, read: { n: files.filter((f) => f.read === "read").length, of: files.length }, can_mark: personNow() ? true : personOnly,
+      });
     }
     const a = currentActor();
-    if (a && a.kind !== "owner") return c.json({ ...base, file, patch: null, say: "A patch is shown only to the owner of this Hub.", code: "not_allowed" }, 403);
-    if (!here) return c.json({ ...base, file, patch: null, say: gone, code: "no_patch_here" });
-    if (!probeAllowed(ctx, c)) return c.json({ ...base, file, patch: null, say: "A patch is read only on the machine that runs this Hub, or with the Hub's token.", code: "not_allowed" }, 403);
-    const more = Number.parseInt(c.req.query("lines") ?? "", 10), d = fileDiffFor(ctx.db, at.source_id, at.run_id, file, Number.isFinite(more) ? more : undefined);
-    if (!d) return c.json({ ...base, file, patch: null, say: "This file is not one of the files this attempt changed, or git could not read it.", code: "no_such_file" }, 404);
-    return c.json({ ...base, file, patch: { added: d.added, removed: d.removed, truncated: d.truncated, lines: d.lines.map((l) => redactSecrets(l)) }, say: null, code: null });
+    if (a && a.kind !== "owner") return c.json({ ...base, file, patch: null, since: null, say: "A patch is shown only to the owner of this Hub.", code: "not_allowed" }, 403);
+    if (!here) return c.json({ ...base, file, patch: null, since: null, say: gone, code: "no_patch_here" });
+    if (!probeAllowed(ctx, c)) return c.json({ ...base, file, patch: null, since: null, say: "A patch is read only on the machine that runs this Hub, or with the Hub's token.", code: "not_allowed" }, 403);
+    const d = filePatchFor(ctx.db, at.source_id, at.run_id, file, Number.parseInt(c.req.query("from") ?? "", 10), Number.parseInt(c.req.query("lines") ?? "", 10));
+    if (!d) {
+      if (stat?.files.some((f) => f.path === file)) return c.json({ ...base, file, patch: null, since: null, say: "This Hub could not read this file's change. Open the pull request to read it.", code: "patch_unreadable" });
+      return c.json({ ...base, file, patch: null, since: null, say: "This file is not one of the files this attempt changed, or git could not read it.", code: "no_such_file" }, 404);
+    }
+    let since: { lines: string[] } | null = null;
+    const mark = c.req.query("since") === "1" ? marksOf(w.id).get(file) : undefined;
+    const git = mark && stat ? gitDirFor(ctx.db, at.source_id, at.run_id) : null;
+    if (mark && git && mark.blob !== (blobsAt(git, stat!.head).get(file) ?? "gone")) {
+      const lines = sinceLinesFor(ctx.db, at.source_id, at.run_id, file, mark.head);
+      since = lines ? { lines: lines.map((l) => redactSecrets(l)) } : null;
+    }
+    // truncated stays until the page reads more
+    return c.json({ ...base, file, patch: { added: d.added, removed: d.removed, lines: d.lines.map((l) => redactSecrets(l)), from: d.from, more: d.more, truncated: d.more > 0 }, since, say: null, code: null });
+  });
+
+  // A person's own mark per file: it holds git's id of the file, so it falls away only when the content changes. It changes no label and no state of the work.
+  ctx.app.put("/v1/work/:id/read", async (c) => {
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
+    const a = personNow();
+    if (!a) return c.json({ error: personOnly, code: "person_only" }, 403);
+    const w = workOf(c);
+    if (w instanceof Response) return w;
+    const body = (await c.req.json().catch(() => null)) as { file?: unknown; all?: unknown; read?: unknown; head?: unknown } | null;
+    const all = body?.all === "generated" || body?.all === "moved" ? body.all : null;
+    if (!body || typeof body.read !== "boolean" || (all === null && typeof body.file !== "string")) return c.json({ error: "send { file, read } or { all: \"generated\" or \"moved\", read }", code: "bad_body" }, 400);
+    const at = w.latest, stat = diffStatFor(ctx.db, at.source_id, at.run_id), git = stat ? gitDirFor(ctx.db, at.source_id, at.run_id) : null;
+    if (!stat || !git) return c.json({ error: gone, code: "no_patch_here" }, 409);
+    if (typeof body.head === "string" && body.head !== stat.head) return c.json({ error: "The pull request changed since you read it. Read what changed, then answer again.", code: "head_moved" }, 409);
+    const road = roadFiles(at, stat);
+    const paths = road.filter((f) => (all ? f.kind === all : f.path === body.file)).map((f) => f.path);
+    if (!all && !paths.length) return c.json({ error: "This file is not one of the files this attempt changed, or git could not read it.", code: "no_such_file" }, 404);
+    const blobs = blobsAt(git, stat.head), org = orgNow(), person = personKey(a), now = new Date().toISOString(), read = body.read;
+    // no blob list means git could not answer: a mark written then would call every file gone
+    if (read && !blobs.size) return c.json({ error: "This Hub could not read this file's change. Open the pull request to read it.", code: "patch_unreadable" }, 409);
+    sqlite.transaction(() => {
+      for (const path of paths) {
+        if (read) sqlite.query("insert into review_reads (org_id, work_id, person, path, blob, head, at) values (?, ?, ?, ?, ?, ?, ?) on conflict (org_id, work_id, person, path) do update set blob = excluded.blob, head = excluded.head, at = excluded.at").run(org, w.id, person, path, blobs.get(path) ?? "gone", stat.head, now);
+        else sqlite.query("delete from review_reads where org_id = ? and work_id = ? and person = ? and path = ?").run(org, w.id, person, path);
+      }
+    })();
+    return c.json({ files: paths.map((path) => ({ path, read: read ? "read" : "unread", read_at: read ? now : null })) });
   });
 
   ctx.app.get("/v1/changes", (c) => {
