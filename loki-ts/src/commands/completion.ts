@@ -21,13 +21,9 @@ export function runCompletion(args: readonly string[]): number {
   }
   if (first === "install") {
     // Asked for by name: no terminal needed, and the CI and opt-out switches of the automatic run do not apply.
-    const r = autoInstall({ version: getVersion(), requireTty: false, env: {} });
+    const r = autoInstall({ version: getVersion(), requireTty: false, env: {}, force: true });
     if (r.status === "installed") {
       process.stdout.write(`Completions are installed: ${r.written.join(", ")}.\n`);
-      return 0;
-    }
-    if (r.status === "current") {
-      process.stdout.write("Completions are already up to date.\n");
       return 0;
     }
     if (r.status === "nolocation") {

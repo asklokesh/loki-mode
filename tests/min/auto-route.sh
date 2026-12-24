@@ -1018,5 +1018,14 @@ OLS="$(ol bash bin/loki status)|$(ol LOKI_LEGACY_BASH=1 bash bin/loki status)|$(
 [ "$OLS" = "BUN status|BUN status|BASH config path" ] && ok "one launcher: with no bun on PATH the bundled bun answers status, also with LOKI_LEGACY_BASH=1, which still sends config to bash" || bad "one launcher status gave: $OLS"
 ol bash bin/loki doctor >/dev/null; OLD="$(grep -c run "$OL/log")"; ol bash bin/loki "fix the bug" >/dev/null; OLF="$(grep -c look "$OL/log")"
 [ "$OLD:$OLF" = "1:1" ] && ok "one launcher: doctor starts the bundled bun once, and a task looks at bun --version once" || bad "one launcher: doctor runs and task looks gave $OLD:$OLF"
+mkdir -p "$OL/broken"; printf '#!/bin/sh\nexit 1\n' > "$OL/broken/bun"; chmod +x "$OL/broken/bun"
+OLB="$(ol PATH="$OL/broken:/usr/bin:/bin" bash bin/loki doctor)"; OLR="$(ol bash bin/loki runner start)"; OLRC=$?
+[ "$OLB" = "BUN doctor" ] && ok "one launcher: a broken bun on PATH does not stop doctor, the bundled one answers" || bad "doctor with a broken bun gave: $OLB"
+case "$OLRC $OLR" in "1 "*"needs a bun on your PATH"*) [ "$(grep -c run "$OL/log")" = 0 ] && ok "one launcher: runner start never takes the bundled bun and says why" || bad "runner start ran the bundled bun" ;; *) bad "runner start with no bun on PATH gave: $OLRC $OLR" ;; esac
+mkdir -p "$OL/autonomy/lib" "$OL/real"; cp "$ROOT/autonomy/loki" "$OL/real/loki"; cp "$ROOT/autonomy/lib/bun-entry.sh" "$OL/autonomy/lib/"
+OLC="$(cd "$OL" && env -i PATH=/usr/bin:/bin HOME="$OL/home" _LOKI_SCRIPT_DIR="$OL/autonomy" bash -c 'eval "$(sed -n "/^_loki_bun_ready()/,/^}/p;/^_loki_control_cli()/,/^}/p" real/loki)"; _loki_control_cli stop' 2>&1)"
+[ "$OLC" = "BUN control stop" ] && ok "one launcher: loki dashboard stop reaches the Hub through the bundled bun" || bad "dashboard stop with the bundled bun gave: $OLC"
+OLH="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e 'const { hubBun } = await import("./src/commands/control.ts"); console.log(hubBun({ PATH: "/nonexistent" }) === process.execPath, hubBun(process.env));' 2>&1)"
+[ "$OLH" = "true bun" ] && ok "one launcher: a Hub starts with the bun on PATH, else with the bun its command runs on" || bad "hub bun gave: $OLH"
 
 finish

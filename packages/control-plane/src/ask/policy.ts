@@ -39,7 +39,7 @@ export const DENIED_TOOLS = [
  *  database server's address is in this file's env block and nowhere else: not in the prompt, the arguments or the provider's environment. */
 export function buildMcpConfig(serverScript: string, dbPath: string): Record<string, unknown> {
   const env: Record<string, string> = isPgUrl(dbPath) ? { LOKI_CONTROL_DB_URL: dbPath } : { LOKI_CONTROL_DB: dbPath };
-  return { mcpServers: { [MCP_SERVER_NAME]: { command: "bun", args: [serverScript], env } } };
+  return { mcpServers: { [MCP_SERVER_NAME]: { command: Bun.which("bun") ? "bun" : process.execPath, args: [serverScript], env } } };
 }
 
 const PREFIX = "loki-ask.";

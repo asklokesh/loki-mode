@@ -158,13 +158,16 @@ function missingValue(args: string[], name: string): boolean {
   return i >= 0 && (args[i + 1] === undefined || args[i + 1]!.startsWith("--"));
 }
 
+/** The bun a Hub is started with: the one on PATH, else the one this process runs on (an npm install whose only bun is the bundled one). */
+export const hubBun = (env: NodeJS.ProcessEnv = process.env): string => (Bun.which("bun", { PATH: env.PATH ?? "" }) ? "bun" : process.execPath);
+
 function serverCmd(): string[] | null {
   const bundled = join(REPO_ROOT, "packages/control-plane/dist/server.js");
-  if (existsSync(bundled)) return ["bun", ...SAFE_BUN_FLAGS, bundled];
+  if (existsSync(bundled)) return [hubBun(), ...SAFE_BUN_FLAGS, bundled];
   const src = join(REPO_ROOT, "packages/control-plane/src/server/serve.ts");
   // --install=fallback: a checkout whose packages/control-plane has no node_modules still resolves hono and drizzle-orm. Bare
   // auto-install switches OFF as soon as ANY ancestor has a node_modules (CI's repo-root npm install), which killed serve on Linux.
-  return existsSync(src) ? ["bun", ...SAFE_BUN_FLAGS, "--install=fallback", "run", src] : null;
+  return existsSync(src) ? [hubBun(), ...SAFE_BUN_FLAGS, "--install=fallback", "run", src] : null;
 }
 
 const sendSignal = (pid: number, sig: NodeJS.Signals): void => { process.kill(pid, sig); };
@@ -631,7 +634,7 @@ export async function ensureControlPlane(env: NodeJS.ProcessEnv, o: EnsureOpts =
         if (plan.kind === "blocked") throw new Error(plan.reason);
       }
       try {
-        pid = (o.startImpl ?? startDetached)(["bun", ...SAFE_BUN_FLAGS, entry, "control", "serve"], { cwd: o.cwd ?? process.cwd(), env: { ...env, LOKI_CONTROL: "1", LOKI_NO_BROWSER: "1", LOKI_CONTROL_SPAWNED_BY: "ensure" }, log });
+        pid = (o.startImpl ?? startDetached)([hubBun(env), ...SAFE_BUN_FLAGS, entry, "control", "serve"], { cwd: o.cwd ?? process.cwd(), env: { ...env, LOKI_CONTROL: "1", LOKI_NO_BROWSER: "1", LOKI_CONTROL_SPAWNED_BY: "ensure" }, log });
         if (pid) writeFileSync(join(dir, "serve.pid"), `${pid}\n`);
       } catch (e) { throw new Error(`it could not be started (${(e as Error).message.split("\n")[0]!.slice(0, 80)})`); }
     }

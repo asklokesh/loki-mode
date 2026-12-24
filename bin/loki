@@ -944,9 +944,17 @@ esac
 
 # The last routes: a bun on PATH as it is, else the bundled one, else bash. `runner start|listen` never takes the bundled one: its secrets are
 # handed over above with a bun on PATH only, and without that step they would stay readable in the process's environment.
+# doctor is what a person runs when bun is broken, so for it a bun on PATH counts only when it starts.
 _LOKI_BUN_BIN="$(command -v bun 2>/dev/null || true)"
+[ "${1:-}" != "doctor" ] || _LOKI_BUN_BIN=""
 if [ -z "$_LOKI_BUN_BIN" ]; then
-    case "${1:-} ${2:-}" in "runner start"|"runner listen") ;; *) _LOKI_BUN_BIN="$(_loki_bun)" ;; esac
+    case "${1:-} ${2:-}" in
+        "runner start"|"runner listen")
+            echo "loki: 'loki runner $2' needs a bun on your PATH, so its secrets stay out of the process list. Install bun from https://bun.sh." >&2
+            exit 1
+            ;;
+    esac
+    _LOKI_BUN_BIN="$(_loki_bun)"
 fi
 if [ -z "$_LOKI_BUN_BIN" ]; then
     if [ "${1:-}" = "start" ] && [ "$_LOKI_START_ATTEMPTS" = "1" ]; then

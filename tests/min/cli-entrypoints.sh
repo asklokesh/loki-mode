@@ -1406,5 +1406,10 @@ case "$bc_rc $bc_st" in "2 "*"loki status"*) ok "loki state exits 2 and names lo
 bc_a="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" completions bash </dev/null 2>&1)"
 bc_b="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" completion bash </dev/null 2>&1)"
 [ -n "$bc_b" ] && [ "$bc_a" = "$bc_b" ] && ok "loki completions bash prints what loki completion bash prints" || bad "completions and completion differ"
+bc_home="$T/bc-home"; mkdir -p "$bc_home"
+bc_ins="$(cd "$ROOT/loki-ts" && HOME="$bc_home" bun --no-env-file --config=/dev/null -e 'const { autoInstall } = await import("./src/cli/completions.ts");
+const { rmSync } = await import("node:fs"), home = process.env.HOME!, o = { home, version: "1", env: {}, fpath: [] }, f = home + "/.local/share/bash-completion/completions/loki";
+const a = autoInstall(o).status; rmSync(f); console.log(a, autoInstall(o).status, autoInstall({ ...o, force: true }).status, await Bun.file(f).exists());' 2>&1)"
+[ "$bc_ins" = "installed current installed true" ] && ok "completions asked for by name are written again when the file is gone" || bad "completion install gave: $bc_ins"
 
 finish

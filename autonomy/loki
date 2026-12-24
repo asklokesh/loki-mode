@@ -666,6 +666,12 @@ PY
     printf '%s\n' "$url"
 }
 
+# The bun and the entry bin/loki would use (the bundled bun too): a Hub that one started, these commands can open, ask and stop.
+_loki_bun_ready() {
+    # shellcheck source=autonomy/lib/bun-entry.sh
+    . "${_LOKI_SCRIPT_DIR}/lib/bun-entry.sh" 2>/dev/null && loki_bun_entry
+}
+
 _loki_control_ui() {
     local url="" arg
     local -a open_args=()
@@ -676,7 +682,7 @@ _loki_control_ui() {
     # it must never start a detached `control serve` that writes ~/.loki/control.
     # With it, or with no bun, only a Control Plane that is already running is used,
     # and its address is printed: only `control open` can sign a browser in.
-    if [ "${LOKI_CONTROL:-}" = "0" ] || ! command -v bun >/dev/null 2>&1; then
+    if [ "${LOKI_CONTROL:-}" = "0" ] || ! _loki_bun_ready; then
         url=$(_loki_control_live_url) || url=""
         if [ -z "$url" ]; then
             if [ "${LOKI_CONTROL:-}" = "0" ]; then
@@ -695,9 +701,7 @@ _loki_control_ui() {
     # (loki-ts/src/commands/control.ts): it starts the Control Plane or reuses
     # one that is this install's own and this version, opens the private sign-in
     # page in the browser, and prints the URL first.
-    local cli="$SKILL_DIR/loki-ts/dist/loki.js"
-    [ -f "$cli" ] || cli="$SKILL_DIR/loki-ts/src/cli.ts"
-    LOKI_CONTROL=1 LOKI_CONTROL_START_WAIT_MS="${LOKI_CONTROL_START_WAIT_MS:-10000}" bun --no-env-file --config=/dev/null "$cli" control open ${open_args[@]+"${open_args[@]}"} </dev/null && return 0
+    LOKI_CONTROL=1 LOKI_CONTROL_START_WAIT_MS="${LOKI_CONTROL_START_WAIT_MS:-10000}" "$_LOKI_BUN_BIN" --no-env-file --config=/dev/null "$_LOKI_BUN_CLI" control open ${open_args[@]+"${open_args[@]}"} </dev/null && return 0
     [ $? -ne 2 ] || return 1 # a refusal said why itself (a source checkout beside an installed Loki); nothing was started, so there is no log to read
     echo "loki: the Control Plane did not start (see ${HOME}/.loki/control/serve.log)." >&2
     return 1
@@ -2399,10 +2403,8 @@ _loki_stop_classic_dashboard() {
 
 # `loki control <sub>` through bun (stop and status). Returns 127 without bun.
 _loki_control_cli() {
-    command -v bun >/dev/null 2>&1 || { echo "loki: the Control Plane needs bun (https://bun.sh)" >&2; return 127; }
-    local cli="$SKILL_DIR/loki-ts/dist/loki.js"
-    [ -f "$cli" ] || cli="$SKILL_DIR/loki-ts/src/cli.ts"
-    bun --no-env-file --config=/dev/null "$cli" control "$@" </dev/null
+    _loki_bun_ready || { echo "loki: the Control Plane needs bun (https://bun.sh)" >&2; return 127; }
+    "$_LOKI_BUN_BIN" --no-env-file --config=/dev/null "$_LOKI_BUN_CLI" control "$@" </dev/null
 }
 
 cmd_dashboard() {
@@ -2419,7 +2421,7 @@ cmd_dashboard() {
         stop)
             # #743: the Control Plane's stop is recorded, so nothing automatic brings it back until the next loki start.
             # LOKI_CONTROL=0 skips it. A classic server an older install started is stopped by its PID file.
-            if [ "${LOKI_CONTROL:-}" != "0" ] && command -v bun >/dev/null 2>&1; then
+            if [ "${LOKI_CONTROL:-}" != "0" ]; then
                 if [ "${2:-}" = "--from-source" ]; then export LOKI_CONTROL_FROM_SOURCE=1; fi
                 _loki_control_cli stop || true
             fi
@@ -5830,7 +5832,7 @@ cmd_api() {
             return 1
             ;;
         stop)
-            if [ "${LOKI_CONTROL:-}" != "0" ] && command -v bun >/dev/null 2>&1; then
+            if [ "${LOKI_CONTROL:-}" != "0" ]; then
                 _loki_control_cli stop || true
             fi
             _loki_stop_classic_dashboard
@@ -10470,7 +10472,7 @@ main() {
         version|--version|-v)
             cmd_version "$@"
             ;;
-	completions)
+        completions)
             _loki_needs_bun completion "$@"
             ;;
         verify-pr)
