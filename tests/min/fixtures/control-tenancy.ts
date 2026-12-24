@@ -20,7 +20,7 @@
 // Review 3 (lead decision): scoped ingest was removed, so P9, P19, P20 and the review-2 source-claim plants targeted code that no longer
 //   exists. Planted (run 2026-12-09, all red): P25 auth.ts: POST /v1/ingest back to runs:write; P26 db/tenancy.ts: ingest back in SCOPES;
 //   P27 app.ts: the answer guard without the local-repository check.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!;
@@ -280,9 +280,28 @@ await leg("threat: a viewer token cannot call a write route; a member can; scope
   eq((await call(t, "POST", "/v1/runs/srcA/ra1/answer", { tok: tk.alice.token, body: { answer: "x" } })).json.code, "scope_missing", "demoted member loses write at once");
   ten.setMembership(t.db, { orgId: "acme", userId: "alice", role: "member" });
 });
+// Planted defects, not yet planted: P34 repos.ts runFileOf without keptRun; P35 verify.ts receiptAt without the sealed hash for a person; P36 repo_record.ts keptRun without the source.
+await leg("a receipt is found in the record's copy once the run's folder is gone; a person gets only the one the run was sealed with", async () => {
+  const home = join(T, "receipt-home"), rec = join(home, ".loki/repos/github.com/acme/api"), was = process.env.HOME, sha = "a".repeat(64);
+  mkdirSync(join(rec, "runs/rk1"), { recursive: true }); mkdirSync(join(rec, "runs/rk2"), { recursive: true });
+  writeFileSync(join(rec, "VERSION"), "1\n");
+  writeFileSync(join(rec, "record.json"), JSON.stringify({ v: 1, id: "github.com/acme/api", remote: null, display: "acme/api", node_id: null, upstream: null, aliases: [], created_at: "2026-12-01T00:00:00.000Z" }));
+  const start = (run: string, source: string) => JSON.stringify({ ev: "start", run_id: run, host_id: "h", source_id: source, path: "/gone/worktrees/x", kind: "managed", issue: null, branch: "b", started_at: "2026-12-01T00:00:00.000Z" });
+  writeFileSync(join(rec, "runs.jsonl"), `${start("rk1", "srcK")}\n${start("rk2", "another")}\n`);
+  for (const r of ["rk1", "rk2"]) writeFileSync(join(rec, "runs", r, "receipt.json"), JSON.stringify({ run_id: r, verdict: "VERIFIED", receipt_sha256: sha }));
+  process.env.HOME = home;
+  try {
+    for (const [r, h] of [["rk1", sha], ["rk2", sha]] as const) eq((await call(t, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcK", run_id: r, events: [started(r, "acme/api"), ev(r, 1, "receipt.sealed", { receipt_sha256: h, signed: true })] } })).status, 200, `ingest ${r}`);
+    for (const tok of [OWNER, tk.ada.token]) { const x = await call(t, "GET", "/v1/runs/srcK/rk1/receipt", { tok }); eq([x.status, x.json?.run_id], [200, "rk1"], "the kept copy"); }
+    const gone = await call(t, "GET", "/v1/runs/srcK/rk2/receipt", { tok: OWNER }); eq([gone.status, gone.json?.code], [404, "receipt_not_here"], "a copy of another source's run");
+    writeFileSync(join(rec, "runs/rk1/receipt.json"), JSON.stringify({ run_id: "rk1", verdict: "VERIFIED", receipt_sha256: "b".repeat(64) }));
+    for (const [m, p] of [["GET", "receipt"], ["POST", "verify"]] as const) { const x = await call(t, m, `/v1/runs/srcK/rk1/${p}`, { tok: tk.ada.token, ...(m === "POST" ? { body: {} } : {}) }); eq([x.status, x.json?.code], [404, "receipt_differs"], `${p} of another file`); }
+    const never = await call(t, "POST", "/v1/runs/srcA/ra1/verify", { tok: OWNER, body: {} }); eq([never.status, never.json?.code], [404, "no_receipt"], "a run without a receipt");
+  } finally { process.env.HOME = was; }
+});
 await leg("threat: machine routes and the owner's views are refused to every scoped token, even an org admin", async () => {
   for (const [m, p, b] of [["GET", "/v1/workspace"], ["GET", "/v1/repo/knowledge?repo=beta/web"], ["GET", "/v1/cost/snapshot"], ["GET", "/v1/metrics"], ["DELETE", "/v1/runs/srcA/ra1", {}], ["POST", "/v1/start", {}], ["PUT", "/v1/config", {}],
-    ["POST", "/v1/runs/srcA/ra1/stop", {}], ["POST", "/v1/runs/srcA/ra1/retry", {}], ["POST", "/v1/runs/srcA/ra1/resume", {}], ["POST", "/v1/runs/srcA/ra1/verify", {}], ["GET", "/v1/runs/srcA/ra1/artifact/receipt.json"]] as [string, string, unknown?][]) {
+    ["POST", "/v1/runs/srcA/ra1/stop", {}], ["POST", "/v1/runs/srcA/ra1/retry", {}], ["POST", "/v1/runs/srcA/ra1/resume", {}], ["GET", "/v1/runs/srcA/ra1/artifact/receipt.json"]] as [string, string, unknown?][]) {
     const r = await call(t, m, p, { tok: tk.ada.token, body: b });
     eq([r.status, r.json?.code], [403, "scope_missing"], `${m} ${p}`);
   }
@@ -558,6 +577,45 @@ await leg("every /v1 route this server registers declares a scope (ROUTE_SCOPES)
   eq(auth.requiredScope("GET", "/v1/unknown"), null, "unknown is undeclared");
   eq([["POST", "/v1/sessions"], ["GET", "/v1/share"], ["PUT", "/v1/share"], ["POST", "/v1/share/link"], ["POST", "/v1/jobs"], ["GET", "/v1/open/asks"], ["POST", "/v1/open/asks/x"]].map(([m, p]) => auth.requiredScope(m, p)), Array(7).fill("machine"), "the owner's alone on a loopback Hub");
   eq([auth.requiredScope("GET", "/v1/open/asks", true), auth.requiredScope("POST", "/v1/open/asks/x", true), auth.requiredScope("PUT", "/v1/connections/a/b/key"), auth.requiredScope("DELETE", "/v1/connections/a/b/key")], ["org:read", "org:read", "org:admin", "org:admin"], "a person answers on a shared Hub; keys are an admin's");
+});
+await leg("what there is to see of a run: only a person who sees its repository, only the pictures the record names with their hash, and only a PNG under a plain name is taken", async () => {
+  const v = mk({ token: OWNER, tenancy: true }), home = join(T, `app-${n}`);
+  await seed(v, OWNER);
+  const k = tenants(v.db), base = "/v1/runs/srcA/ra1/seen", dir = "before_after/after/evidence/0123456789ab";
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("one")]), other = Buffer.concat([png, Buffer.from("two")]);
+  const hex = async (b: Buffer) => (await import("node:crypto")).createHash("sha256").update(b).digest("hex");
+  const put = async (name: string, b: Buffer) => (await v.app.fetch(new Request(`http://127.0.0.1${base}/${name}`, { method: "PUT", headers: { host: "127.0.0.1", authorization: `Bearer ${OWNER}`, "content-type": "image/png", "x-loki-sha256": await hex(b) }, body: b }), LOOP)).status;
+  eq([await put(`${dir}/pricing.png`, png), await put(`${dir}/extra.png`, other)], [200, 200], "two pictures sent");
+  eq([await put(`..%2F${dir}/pricing.png`, png), await put(`${dir}/text.png`, Buffer.from("not a picture"))], [400, 400], "a name with .. and bytes that are not a PNG");
+  const record = { schema: "loki.seen/1", run_id: "ra1", pictures: [{ route: "/pricing", before: null, after: { path: `${dir}/pricing.png`, sha256: await hex(png) } }], answers: [], why: null };
+  eq((await call(v, "PUT", base, { tok: OWNER, body: record })).status, 200, "the record sent");
+  const mine = await call(v, "GET", base, { tok: k.alice.token });
+  eq([mine.status, mine.json.say, mine.json.from], [200, "1 page changed.", "runner"], "a member who sees it");
+  eq((await call(v, "GET", `${base}/${dir}/pricing.png`, { tok: k.alice.token })).status, 200, "its picture");
+  eq((await call(v, "GET", `${base}/${dir}/extra.png`, { tok: k.alice.token })).status, 404, "a name the record does not hold, though the file exists");
+  for (const path of [base, `${base}/${dir}/pricing.png`]) eq((await call(v, "GET", path, { tok: k.bob.token })).status, 404, "another organisation");
+  ten.addProjectRepos(v.db, { orgId: "acme", repos: ["acme/other"] });
+  holdTo(v.db, { org: "acme", userId: "vic", teams: [], repos: ["acme/other"], by: "ada" });
+  for (const path of [base, `${base}/${dir}/pricing.png`]) eq((await call(v, "GET", path, { tok: k.vic.token })).status, 404, "a repository list without it");
+  writeFileSync(join(home, "seen", "srcA", "ra1", `${await hex(png)}.png`), other);
+  eq((await call(v, "GET", base, { tok: k.alice.token })).json.left, ["The picture of /pricing was changed after the run, so it is not shown."], "changed bytes are named");
+  eq((await call(v, "GET", `${base}/${dir}/pricing.png`, { tok: k.alice.token })).status, 404, "and not served");
+  eq(auth.requiredScope("GET", "/v1/runs/a/b/seen/x.png"), "runs:read", "a picture is read with runs:read");
+  // A source id is chosen by who sends events: a run that names acme's repository under the id of a folder of another repository reads nothing of that folder.
+  const folder = join(T, "seen-folder"), told = { schema: "loki.seen/1", run_id: "rf1", pictures: [], answers: [{ method: "GET", path: "/a", before: null, after: { status: 200, body: "private" } }], why: null };
+  mkdirSync(join(folder, ".loki/runs/rf1/before_after"), { recursive: true });
+  mkdirSync(join(folder, ".git"), { recursive: true });
+  writeFileSync(join(folder, ".loki/runs/rf1/before_after/seen.json"), JSON.stringify(told));
+  eq((await call(v, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcF", run_id: "rf1", events: [started("rf1", "acme/api")] } })).status, 200, "a run under a folder's id");
+  v.db.insert(schema.localRepos).values({ sourceId: "srcF", realpath: realpathSync(folder), name: "x", discoveredAt: "2026-12-01T00:00:00Z" }).run();
+  const reads = async (origin: string) => {
+    writeFileSync(join(folder, ".git/config"), `[remote "origin"]\n\turl = https://github.com/${origin}.git\n`);
+    return (await call(v, "GET", "/v1/runs/srcF/rf1/seen", { tok: k.alice.token })).json.answers.length;
+  };
+  eq([await reads("main/secret"), await reads("acme/api")], [0, 1], "only the folder of the run's own repository");
+  eq((await call(v, "DELETE", "/v1/runs/srcA/ra1", { tok: OWNER, body: {} })).status, 200, "the run is removed");
+  eq(existsSync(join(home, "seen", "srcA", "ra1")), false, "and its pictures with it");
+  v.close();
 });
 await leg("org routes: whoami names the actor, org, role and scopes; members for any role; tokens only for admin, without hashes", async () => {
   const w = await call(t, "GET", "/v1/whoami", { tok: tk.vic.token });

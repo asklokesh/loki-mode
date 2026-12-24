@@ -2,13 +2,14 @@
 // the one table, and a panel for a job that says it in sentences (when, what, where, what it may do, who owns it), how it is doing with the server's reason, its last starts with
 // label and cost, and the buttons the server listed. Nothing is counted here: the words, the pace and every cost are the server's, and a cost it could not measure reads "not measured".
 import { useCallback, useEffect, useState } from "react";
-import { doAction, getLines, HttpError, type LineRun, type LinesAnswer, type LineView, type NeedAction } from "../api";
+import { doAction, getLines, HttpError, type JobOffer, type LineRun, type LinesAnswer, type LineView, type NeedAction } from "../api";
+import { whenOf } from "../../../../../loki-ts/src/lines/schedule";
 import { ageText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Proof, Time, proofWord } from "./Status";
-import { Button, ConfirmDialog, CopyButton, Dialog, Fold, Select, SidePanel, Switch, TextArea, TextField, toast } from "./Controls";
+import { Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, Select, SidePanel, Switch, TextArea, TextField, toast } from "./Controls";
 import { DataTable, usePhone, type Column } from "./Table";
 import { ListRow, ListRows } from "./Table";
 import { Icon } from "./Icon";
-import { href } from "../lib/router";
+import { href, useRoute } from "../lib/router";
 import { pulse } from "../lib/pulse";
 import { useLive } from "../lib/touch";
 
@@ -60,6 +61,9 @@ export function Jobs({ jobs, openId, onOpen, onClose, canAdd, adding, setAdding,
 }) {
   const { a, error, load } = jobs, phone = usePhone(), act = useJobAct(load);
   const cur = a?.jobs.find((j) => j.id === openId) ?? null;
+  // #work/recurring?new=<offer>&repo=<name> opens the form filled from that offer
+  const query = useRoute().query, asked = query?.["new"], ready = !!a && canAdd;
+  useEffect(() => { if (asked && ready) setAdding(true); }, [asked, ready, setAdding]);
   const columns: Column<LineView>[] = [
     { key: "name", label: "Name", w: 170, cell: (l) => <b className="lk-name lk-cut lk-long">{l.name}</b> },
     { key: "what", label: "What it does", from: 1400, cell: (l) => <span className="lk-cut">{l.what.split("\n")[0]}</span> },
@@ -85,7 +89,7 @@ export function Jobs({ jobs, openId, onOpen, onClose, canAdd, adding, setAdding,
       {a?.bad.map((b) => <Note key={`${b.repo} ${b.file}`} icon="alert">The file {b.file} in {b.repo.replace(/^github\.com\//, "")} could not be read, so it starts nothing: {b.why.replace(/\.$/, "")}.</Note>)}
       <div className="lk-scroll" tabIndex={0} aria-label="Recurring jobs">{body}</div>
       {cur ? <JobPanel l={cur} onClose={onClose} act={act} /> : null}
-      {adding ? <AddJob me={me} onClose={() => setAdding(false)} /> : null}
+      {adding ? <AddJob me={me} offers={a?.offers ?? []} start={asked ? { key: asked, repo: query?.["repo"] } : null} made={() => { pulse(); load(); }} onClose={() => setAdding(false)} /> : null}
       {act.asking ? <AskDialog a={act.asking} onClose={() => act.ask(null)} then={() => { pulse(); load(); }} /> : null}
     </>
   );
@@ -127,30 +131,57 @@ function AskDialog({ a, onClose, then }: { a: NeedAction; onClose: () => void; t
   );
 }
 
-const WHEN: [string, string][] = [["0 2 * * *", "Every day at 02:00"], ["0 9 * * 1-5", "Every weekday at 09:00"], ["0 9 * * 1", "Every Monday at 09:00"], ["*/30 * * * *", "Every 30 minutes"]];
+const WHEN: [string, string][] = [["", "Read it from the sentence"], ["0 2 * * *", "Every day at 02:00"], ["0 9 * * 1-5", "Every weekday at 09:00"], ["0 9 * * 1", "Every Monday at 09:00"], ["*/30 * * * *", "Every 30 minutes"]];
 const slug = (s: string): string => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-/** The form for a new job. The Hub has no call that writes the file yet, so the last step shows the file to add to the repository, with Copy. */
-function AddJob({ me, onClose }: { me?: string | null; onClose: () => void }) {
-  const [name, setName] = useState(""), [repo, setRepo] = useState(""), [cron, setCron] = useState("0 2 * * *"), [what, setWhat] = useState(""), [file, setFile] = useState<string | null>(null), [bad, setBad] = useState("");
-  const next = (): void => {
-    if (!slug(name) || !what.trim()) { setBad("Give the job a name and say what it should do."); return; }
-    const who = me || "owner", spec = { version: 1, name: slug(name), when: { kind: "schedule", cron, zone: "local" }, what: what.trim(), where: ".", leave: { actions: [] }, owner: who, stand_in: who };
-    setFile(JSON.stringify(spec, null, 2));
+const offerId = (o: JobOffer): string => `${o.key} ${o.repo ?? ""}`;
+/** The form for a new job: the Hub writes its file. A person who is not on the Hub's own machine gets the file to add to the repository instead. */
+function AddJob({ me, offers, start, made, onClose }: { me?: string | null; offers: JobOffer[]; start: { key: string; repo?: string } | null; made: () => void; onClose: () => void }) {
+  const first = start ? offers.find((o) => o.key === start.key && (!o.repo || !start.repo || o.repo === start.repo || o.repo.endsWith(`/${start.repo}`))) : undefined;
+  const [from, setFrom] = useState(first ? offerId(first) : ""), [name, setName] = useState(first ? slug(first.name) : ""), [repo, setRepo] = useState(first?.repo ?? start?.repo ?? "");
+  const [cron, setCron] = useState(first ? "0 9 * * 1" : ""), [what, setWhat] = useState(first?.what ?? ""), [opens, setOpens] = useState(false), [busy, setBusy] = useState(false);
+  const [file, setFile] = useState<{ name: string; text: string; why: string } | null>(null), [bad, setBad] = useState("");
+  const offer = offers.find((o) => offerId(o) === from), read = cron ? null : whenOf(what);
+  const pick = (id: string): void => {
+    const o = offers.find((x) => offerId(x) === id);
+    setFrom(id); setBad("");
+    if (!o) return;
+    setWhat(o.what); setName(slug(o.name)); setCron("0 9 * * 1");
+    if (o.repo) setRepo(o.repo);
+  };
+  const make = (): void => {
+    if (!what.trim() || !repo.trim()) { setBad("Say what the job should do and in which repository."); return; }
+    if (!cron && !read) { setBad("Say how often, for example every Monday, or choose a schedule."); return; }
+    const body = { repo: repo.trim(), what: what.trim(), name: slug(name), open_pull_requests: opens, ...(cron ? { cron, zone: "local" } : {}) };
+    setBusy(true);
+    doAction({ id: "start_again", label: "Make the job", primary: true, method: "POST", path: "/v1/jobs", body, ask: [], confirm: null, instead: null }, {}).then((t) => { toast({ text: t }); made(); onClose(); }, (e) => {
+      setBusy(false);
+      const other = e instanceof HttpError && (e.code === "not_here" || e.code === "scope_missing" /* a person signed in from elsewhere */ || e.code === "repo_not_local" || e.status === 404 || e.status === 405);
+      if (!other) { setBad(said(e)); return; }
+      const who = me || "owner", does = read?.rest ?? what.trim(), id = slug(name) || slug(does.split(" ").slice(0, 5).join(" "));
+      const spec = { version: 1, name: id, when: { kind: "schedule", cron: cron || read!.cron, zone: "local" }, what: does, where: ".", leave: { actions: opens ? ["pr.open"] : [] }, owner: who, stand_in: who };
+      setFile({ name: id, text: JSON.stringify(spec, null, 2), why: e.code === "scope_missing" ? "The Hub writes this file only for the person it belongs to, on its own machine." : said(e) });
+    });
   };
   if (file) {
     return (
-      <Dialog title="Add this file to the repository" onClose={onClose} foot={<><Button onClick={onClose}>Done</Button><CopyButton text={file} label="Copy the file" /></>}>
-        <p>Save it as <b>loki/jobs/{slug(name)}.json</b>{repo.trim() ? ` in ${repo.trim()}` : ""} and commit it. The Hub reads it, and the job waits in Needs you for a person to turn it on.</p>
-        <pre className="lk-code">{file}</pre>
+      <Dialog title="Add this file to the repository" onClose={onClose} foot={<><Button onClick={onClose}>Done</Button><CopyButton text={file.text} label="Copy the file" /></>}>
+        <p>{file.why}</p>
+        <p>Save it as <b>loki/jobs/{file.name}.json</b>{repo.trim() ? ` in ${repo.trim()}` : ""} and commit it. The Hub reads it, and the job waits in Needs you for a person to turn it on.</p>
+        <pre className="lk-code">{file.text}</pre>
       </Dialog>
     );
   }
   return (
-    <Dialog title="Add a recurring job" slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="main" onClick={next}>Make the file</Button></>}>
-      <TextField label="Name" kind="name" autoFocus value={name} onChange={(e) => { setName(e.target.value); setBad(""); }} help="Used for the file name." />
-      <TextField label="Repository" kind="code" value={repo} onChange={(e) => setRepo(e.target.value)} help="For example acme/billing-api." />
-      <div className="lk-field"><span className="lk-label">Schedule</span><Select label="Schedule" value={cron} options={WHEN.map(([value, label]) => ({ value, label }))} onChange={setCron} /></div>
-      <TextArea label="What should Loki do?" value={what} error={bad || undefined} onChange={(e) => { setWhat(e.target.value); setBad(""); }} help="A sentence, or an issue link such as acme/billing-api#12." />
+    <Dialog title="Add a recurring job" slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={busy} onClick={make}>Make the job</Button></>}>
+      <TextArea label="What should Loki keep doing?" autoFocus value={what} error={bad || undefined} onChange={(e) => { setWhat(e.target.value); setBad(""); }} help="Say the goal and how often. For example: delete code that nothing uses, every Monday." />
+      {read ? <p className="lk-f2">Read from your sentence: {read.say.replace(/^E/, "e")}.</p> : null}
+      {offers.length ? <div className="lk-field"><span className="lk-label">Start from</span><Select label="Start from" value={from} options={[{ value: "", label: "Your own words" }, ...offers.map((o) => ({ value: offerId(o), label: o.repo ? `${o.name} in ${o.repo.replace(/^github\.com\//, "")}` : o.name }))]} onChange={pick} /></div> : null}
+      {offer?.tests && offer.repo ? <p className="lk-f2">{offer.tests.length === 1 ? "1 test" : `${offer.tests.length} tests`} of {offer.repo.replace(/^github\.com\//, "")} gave two results on the same commit.</p> : null}
+      <TextField label="Repository" kind="code" value={repo} onChange={(e) => { setRepo(e.target.value); setBad(""); }} help="For example acme/billing-api." />
+      <div className="lk-field"><span className="lk-label">Schedule</span><Select label="Schedule" value={cron} options={WHEN.map(([value, label]) => ({ value, label }))} onChange={(v) => { setCron(v); setBad(""); }} /></div>
+      <TextField label="Name" kind="name" value={name} onChange={(e) => setName(e.target.value)} help="Used for the file name. Left empty, it comes from the sentence." />
+      <Checkbox label="This job may open pull requests" checked={opens} onChange={setOpens} />
+      <p className="lk-f2 lk-sm">Without it the job opens a draft pull request at most.</p>
     </Dialog>
   );
 }
