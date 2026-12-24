@@ -972,7 +972,7 @@ const r = (o) => cx.thinRoute("claude", o.source ?? "issue", 2, o.plan ?? null, 
 console.log([...same, "off:" + r({ env: { LOKI_E10_THIN_WRAP: "0" } }), "text:" + r({ source: "text", env: { LOKI_E10_WORK_ROAD: "1" } }), "haiku:" + r({ model: "haiku" }), "plan:" + r({ plan: "1. add multiply beside add in calc.ts" }), "on:" + r({})].join(" "));
 ' 2>&1)"
 [ "$TB3" = "same same same same same off:false text:true haiku:false plan:false on:true" ] \
-    && ok "THIN-BRIEF unit 3: the issue, text-task and planned issue briefs buildImplementBrief gives are the 11.185.0 text byte for byte, the thin brief with and without a contract is the RELEASE A text byte for byte, a text task on the work road with lines takes the thin route (RELEASE A), and the route sends the full brief (not the thin one) with LOKI_E10_THIN_WRAP=0, for a Haiku run and a run with a plan" || bad "THIN-BRIEF unit 3 gave: $TB3"
+    && ok "THIN-BRIEF unit 3: the issue, text-task and planned issue briefs buildImplementBrief gives are the saved text (11.185.0, written again for 13.76.0) byte for byte, the thin brief with and without a contract is the RELEASE A text byte for byte, a text task on the work road with lines takes the thin route (RELEASE A), and the route sends the full brief (not the thin one) with LOKI_E10_THIN_WRAP=0, for a Haiku run and a run with a plan" || bad "THIN-BRIEF unit 3 gave: $TB3"
 # HUNG-NOT-SLOW: the cut-command line names loki_watch, tells what it does (the output when it ends, a stop and exit 125 when the command stopped working) and keeps the rest of its words
 # (a command stopped at its limit, no second start in the same way, the refused kill). Plant: the old line without loki_watch (the first word reads false).
 TBW="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
@@ -993,14 +993,14 @@ console.log([once(b, cx.LOKI_RUNS_AFTER_LINE) && once(b, cx.NO_REPEAT_LINE), at(
 [ "$TLD" = "true true true true true true true" ] \
     && ok "TOLD: the thin brief says once what Loki runs after the session and what not to repeat, between the run-the-product and cut-command lines; the issue rules say it without the separate proof session, the plain rules also without a reviewer; no rules text says the suite depends on the risk tier" || bad "TOLD gave: $TLD"
 # BRIEF base bytes: these constants are built from shared sentences; every one must keep the bytes it had on
-# d4de2714f (sha256 prefixes taken there; the fixed-rules texts were taken again when TOLD changed them). Plant: drop the space between THIN_TESTS_SENTENCE and THROWAWAY_SERVICES_SENTENCE in THIN_AUTHOR_TESTS_LINE (red).
+# d4de2714f (sha256 prefixes taken there; the fixed-rules texts were taken again when TOLD changed them, and when 29c1d49cf named the scan as it runs: a secret scan before a push). Plant: drop the space between THIN_TESTS_SENTENCE and THROWAWAY_SERVICES_SENTENCE in THIN_AUTHOR_TESTS_LINE (red).
 BS="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const cx = await import("./src/e10ext/context.ts"), pf = await import("./src/features/issue_preflight.ts"), { createHash } = await import("node:crypto");
 const h = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 console.log([cx.THIN_AUTHOR_TESTS_LINE, cx.CONTRACT_LEAD, cx.ISSUE_RULE_LINE, cx.FIXED_RULES, cx.LEGACY_FIXED_RULES, pf.PREFLIGHT_RULES, pf.preflightRules({ LOKI_PREFLIGHT_NARROW: "1" }), cx.fixedRules({}, true), cx.fixedRules({}, "text"), cx.fixedRules({ LOKI_E10_PINNED_TEST_UPDATE: "0" }, true)].map(h).join(" "));
 ' 2>&1)"
-[ "$BS" = "29bd2fe201cecd07 bca09553236e29fe 9f1f0160edbaedc6 5e7aea10aadb97ef ad7549098c087345 95639fdc51dcb8b0 d9e57915a22e7f0e fffb16dc6e61603a e3d8920bb7c17e28 0a926bcb28feab9a" ] \
-    && ok "BARE-SPLIT base bytes: the tests line, the contract lead, the issue rule line, both preflight rules texts keep their d4de2714f bytes, and both fixed-rules texts and the issue and text-task rules keep the bytes they got with TOLD" || bad "BARE-SPLIT base bytes gave: $BS"
+[ "$BS" = "29bd2fe201cecd07 bca09553236e29fe 9f1f0160edbaedc6 916f6ce9cc75294b 2734d97ad3f23114 95639fdc51dcb8b0 d9e57915a22e7f0e 77bd997e41595d25 e06496b75d6c86be ba32440450319ed6" ] \
+    && ok "BARE-SPLIT base bytes: the tests line, the contract lead, the issue rule line, both preflight rules texts keep their d4de2714f bytes, and both fixed-rules texts and the issue and text-task rules keep the bytes they got when the scan was named as it runs" || bad "BARE-SPLIT base bytes gave: $BS"
 
 # RELEASE A ONE BRIEF: every Claude route carries the decisions made, the repository's REVIEW.md rules (read from the base commit, on the path to the known
 # files) and the verified setup. Cell 1: repoRulesBlock reads REVIEW.md at the root and in a known file's folder from the base commit (not the working tree), cuts a long text
