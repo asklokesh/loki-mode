@@ -4,24 +4,12 @@
 // (build command, test command, language, package manager) derived ONLY from
 // files that exist in the repo, each carrying the path that proves it.
 //
-// Three properties do the real work here:
-//
-//   CONTENT HASH  -- the profile records a hash over the evidence inputs. If a
-//                    manifest file changes, the hash no longer matches and the
-//                    profile is stale. This is what stops a profile from
-//                    asserting "the test command is X" after someone changed it.
-//   FRESHNESS     -- a TTL, independently of the hash, so a profile cannot
-//                    silently outlive the repo state it was derived from.
-//   BOUNDED       -- the prompt fragment is hard-capped in characters. An
-//                    unbounded profile is a prompt-cache buster and a token leak.
+// CONTENT HASH -- the record carries a hash over the evidence inputs (manifestHash).
 //
 // PRIVACY / NAMESPACE. The profile is namespaced per repository and records only
 // facts derived from tracked repo files. It never records absolute host paths,
 // environment values, or file CONTENTS -- only which file proved which fact.
 // See redactEvidence() below, which is the single enforcement point.
-//
-// DEFAULT OFF (LOKI_REPO_PROFILE). With the flag unset, profileFragment()
-// returns "" and nothing is read or written, so build_prompt parity is exact.
 
 import { checkCommand, sandboxRefused } from "./container_check.ts";
 import { armTimer, cmdSilenceS, defaultBudgetsOn } from "../engine10/types.ts"; import { hangGuard, watchEnv, type HungInfo } from "./worker_proc.ts"; import { MAX_STDOUT_BYTES, readStreamCapped } from "../util/shell.ts";
@@ -42,10 +30,6 @@ import { bannedBy, guidesFor, GUIDE_HASH_FILES } from "../project_model/guides.t
 // degrade to default-off behavior rather than crash.
 export const PROFILE_SCHEMA_VERSION = 1;
 
-const DEFAULT_TTL_SECONDS = 86_400; // 24h
-const DEFAULT_MAX_CHARS = 2_000;
-const TRUNCATION_MARKER = "\n- (truncated)";
-
 export interface ProfileFact {
   readonly key: string;
   readonly value: string;
@@ -61,20 +45,7 @@ export interface RepoProfile {
   readonly content_hash: string;
   /** UTC ISO-8601. */
   readonly generated_at: string;
-  /** HEAD sha + tracked-dirty flag the profile was derived at. Absent outside git. */
-  readonly cache_key?: string;
   readonly facts: readonly ProfileFact[];
-}
-
-function num(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
-  const raw = env[name];
-  if (raw === undefined || raw === "") return fallback;
-  const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
-}
-
-export function profileEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env["LOKI_REPO_PROFILE"] === "1";
 }
 
 // redactEvidence -- the single privacy enforcement point.
@@ -138,7 +109,7 @@ export interface BuildProfileOpts {
 
 // buildProfile -- derive and persist the profile. Caller decides when; this
 // never self-triggers, so it cannot surprise a default-path run.
-export function buildProfile(opts: BuildProfileOpts, cacheKey: string | null = null): RepoProfile {
+export function buildProfile(opts: BuildProfileOpts): RepoProfile {
   const root = resolve(opts.repoRoot);
   const facts = extractFacts(root).map((f) => ({
     ...f,
@@ -150,113 +121,12 @@ export function buildProfile(opts: BuildProfileOpts, cacheKey: string | null = n
     namespace: basename(root),
     content_hash: manifestHash(root),
     generated_at: (opts.now ?? new Date()).toISOString().replace(/\.\d{3}Z$/, "Z"),
-    ...(cacheKey !== null ? { cache_key: cacheKey } : {}),
     facts,
   };
   const target = profilePath(opts.lokiDirOverride);
   mkdirSync(resolve(target, ".."), { recursive: true });
   atomicWriteFileSync(target, JSON.stringify(profile, null, 2) + "\n");
   return profile;
-}
-
-// repoCacheKey -- HEAD sha plus a tracked-files dirty flag. Null outside git or
-// on any git failure, which disables the cache (always rescan).
-function repoCacheKey(root: string): string | null {
-  try {
-    const head = safeGit(root, ["rev-parse", "HEAD"]).trim();
-    if (!head) return null;
-    const dirty = safeGit(root, ["status", "--porcelain", "--untracked-files=no"]).trim() !== "";
-    return `${head}:${dirty ? "dirty" : "clean"}`;
-  } catch {
-    return null;
-  }
-}
-
-// buildProfileCached -- reuse the persisted profile when it is still fresh and
-// was derived at the same HEAD and dirty flag, so a resumed run skips the scan.
-// A new commit, a dirty-state flip, a manifest edit or TTL expiry rebuilds.
-export function buildProfileCached(opts: BuildProfileOpts & { env?: NodeJS.ProcessEnv }): RepoProfile {
-  const key = repoCacheKey(resolve(opts.repoRoot));
-  if (key !== null) {
-    const r = readProfile(opts);
-    if (r.status === "fresh" && r.profile && r.profile.cache_key === key) return r.profile;
-  }
-  return buildProfile(opts, key);
-}
-
-export type ProfileStatus = "fresh" | "absent" | "stale_hash" | "stale_ttl" | "unreadable";
-
-export interface ReadProfileResult {
-  readonly status: ProfileStatus;
-  readonly profile: RepoProfile | null;
-}
-
-// readProfile -- load and VALIDATE. A profile is usable only when it parses,
-// its schema version is recognized, its content hash still matches the repo,
-// and it is within TTL. Every other outcome is a status, never an exception.
-export function readProfile(opts: BuildProfileOpts & { env?: NodeJS.ProcessEnv }): ReadProfileResult {
-  const env = opts.env ?? process.env;
-  const root = resolve(opts.repoRoot);
-  const target = profilePath(opts.lokiDirOverride);
-  if (!existsSync(target)) return { status: "absent", profile: null };
-
-  let parsed: RepoProfile;
-  try {
-    parsed = JSON.parse(readFileSync(target, "utf8")) as RepoProfile;
-  } catch {
-    return { status: "unreadable", profile: null };
-  }
-  // Forward compatibility: an unknown schema version is ABSENT, not an error.
-  if (!parsed || parsed.schema_version !== PROFILE_SCHEMA_VERSION) {
-    return { status: "absent", profile: null };
-  }
-
-  if (parsed.content_hash !== manifestHash(root)) {
-    return { status: "stale_hash", profile: parsed };
-  }
-
-  const ttl = num(env, "LOKI_REPO_PROFILE_TTL_SECONDS", DEFAULT_TTL_SECONDS);
-  const generated = Date.parse(parsed.generated_at);
-  const now = (opts.now ?? new Date()).getTime();
-  if (!Number.isFinite(generated) || now - generated > ttl * 1000) {
-    return { status: "stale_ttl", profile: parsed };
-  }
-
-  return { status: "fresh", profile: parsed };
-}
-
-// profileFragment -- the ONLY function that produces prompt text.
-//
-// Returns "" when the feature is off, or when the profile is anything other
-// than fresh. A stale profile injecting stale facts is worse than no profile:
-// it is confidently wrong. Output is hard-capped; over-cap is truncated at a
-// line boundary with an explicit marker, never silently.
-export function profileFragment(
-  opts: BuildProfileOpts & { env?: NodeJS.ProcessEnv },
-): string {
-  const env = opts.env ?? process.env;
-  if (!profileEnabled(env)) return "";
-
-  const { status, profile } = readProfile({ ...opts, env });
-  if (status !== "fresh" || profile === null || profile.facts.length === 0) return "";
-
-  const cap = num(env, "LOKI_REPO_PROFILE_MAX_CHARS", DEFAULT_MAX_CHARS);
-  const header = "Repository profile (evidence-backed, local):";
-  const lines = profile.facts.map((f) => `- ${f.key}=${f.value} (from ${f.evidence})`);
-
-  let out = header;
-  let truncated = false;
-  for (const line of lines) {
-    // +1 for the newline. Reserve room for the truncation marker so the marker
-    // itself can never push the result over the cap.
-    if (out.length + line.length + 1 > cap - TRUNCATION_MARKER.length) {
-      truncated = true;
-      break;
-    }
-    out += "\n" + line;
-  }
-  if (truncated) out += TRUNCATION_MARKER;
-  return out;
 }
 
 // ---------------------------------------------------------------------------

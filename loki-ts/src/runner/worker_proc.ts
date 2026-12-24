@@ -279,15 +279,6 @@ export function bareBashMaxMs(limitS: number, env: NodeJS.ProcessEnv = process.e
   const base = Number.isFinite(limitS) ? Math.max(BASH_CLAMP_FLOOR_MS, Math.floor(limitS * 1000) - BASH_CLAMP_MARGIN_MS) : BARE_BASH_NO_LIMIT_MS ?? silenceCap;
   return BARE_BASH_NO_LIMIT_MS === null ? Math.min(base, silenceCap) : base;
 }
-/** The env of a bare session (in place of clampBashTimeoutEnv): no derived turn cap with or without a time limit (an explicit positive LOKI_E10_MAX_TURNS is kept;
- *  the time limit still ends the session), BASH_MAX_TIMEOUT_MS from bareBashMaxMs, and BASH_DEFAULT_TIMEOUT_MS 120 s; a smaller positive user value of either wins. */
-export function bareBashTimeoutEnv(env: NodeJS.ProcessEnv, limitS: number): void {
-  const pos = (k: string): number | null => { const n = Number(env[k]); return Number.isFinite(n) && n > 0 ? n : null; };
-  const turns = pos("LOKI_E10_MAX_TURNS"); if (turns === null || !Number.isInteger(turns)) delete env["LOKI_E10_MAX_TURNS"];
-  const base = bareBashMaxMs(limitS, env), max = Math.min(pos("BASH_MAX_TIMEOUT_MS") ?? base, base);
-  env["BASH_MAX_TIMEOUT_MS"] = String(max);
-  env["BASH_DEFAULT_TIMEOUT_MS"] = String(Math.min(pos("BASH_DEFAULT_TIMEOUT_MS") ?? 120_000, max));
-}
 /** #265 COMMAND BOUNDS: the limits of one command, held by the shell the agent starts (autonomy/lib/bounded/bash), so they are the core's on every agent that uses the shell named in SHELL. A
  *  person sets any of them (LOKI_CMD_MAX_S, LOKI_CMD_MAX_OUTPUT_BYTES, LOKI_CMD_MAX_PROCS); an agent other than Claude Code, which has no bounds of its own that
  *  Loki knows, gets these defaults. Claude Code keeps its own Bash time limit, and with nothing set its session is as it was. Returns the shell's name to
@@ -506,7 +497,7 @@ export function spawnDetached(cmd: string, args: string[], opts: { cwd?: string;
 // title overwrites the environment area) and is found only when its --dir is in scratch. macOS also hides the environment of its own platform binaries
 // (/bin/sleep and the like) from ps; such a process is found only by its directory, its command line or its parent.
 export const SCRATCH_MARKER = ".loki-scratch-owned", SCRATCH_RECORD = "scratch.json", PROVER_SCRATCH_RECORD = "scratch-prover.json", OWNER_ENV = "LOKI_RUN_OWNER";
-/** TASK MEMORY: the read-only subdirectory of an implement scratch that holds Loki's MEMORY.md (engine10/proof_rerun.ts writeTaskMemory). */
+/** TASK MEMORY: the read-only subdirectory of an implement scratch an older Loki wrote; the cleanup still removes one it finds. */
 export const TASK_MEMORY_SUBDIR = "task-memory";
 export interface SessionScratch { dir: string; since: number; nonce: string }
 export function createSessionScratch(runDir?: string, record: string = SCRATCH_RECORD): SessionScratch {

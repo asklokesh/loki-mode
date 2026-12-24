@@ -1,23 +1,11 @@
 /**
- * Build script: produce a self-contained `dist/loki.js` artifact via Bun.build.
- *
- * Phase 3 of the bash->Bun migration: ship a single bundled JavaScript file
- * to npm so end users get a fast, dependency-free TypeScript CLI without
- * shipping the entire src/ tree or invoking a build at install time.
- *
- * Output:
- *   loki-ts/dist/loki.js       -- minified, tree-shaken bundle
- *   loki-ts/dist/loki.js.map   -- external source map
- *
- * Externals: node:* and bun:* builtins are left as runtime imports; every
- * other dependency is bundled. We currently have zero npm runtime deps,
- * so the tree-shake pass is mostly a safety net.
- *
+ * Build `dist/`: the entry `loki.js` and the chunks it loads on demand, named by content, each with an external map.
+ * Only node:* and bun:* stay external. The entry carries one hash over all chunks, so its bytes change when any part does.
  * Run: bun run scripts/build.ts
  */
-import { resolve, dirname, isAbsolute, relative, sep } from "node:path";
+import { resolve, dirname, basename, isAbsolute, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { rm, rename, stat, readFile, writeFile, realpath } from "node:fs/promises";
+import { rm, rename, stat, readdir, readFile, writeFile, realpath } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { sourceFingerprint } from "../src/util/producer_fingerprint.ts";
 
@@ -26,16 +14,10 @@ const PKG_ROOT = resolve(HERE, "..");
 const REPO_ROOT = resolve(PKG_ROOT, "..");
 const ENTRY = resolve(PKG_ROOT, "src", "cli.ts");
 const FINAL_DIR = resolve(PKG_ROOT, "dist");
-// Build into a sibling of dist (same depth, so source-map paths and the content-derived debugId are
-// identical) and swap it in only after both bundles succeed. A failed build (no node_modules in a fresh
-// worktree, a resolve error) must leave the previous dist untouched, never an empty directory.
+// A sibling of dist (same source-map depth), swapped in only when the whole build succeeded.
 const OUTDIR = resolve(PKG_ROOT, `.bun-build-${process.pid}`);
-const OUTFILE = resolve(OUTDIR, "loki.js");
 
-// v7.4.3 (BUG-8): read the canonical version from VERSION at build time so
-// `bun build --compile` standalone binaries print the real version instead
-// of "unknown" (the runtime version.ts reads VERSION from disk via
-// import.meta.url, which doesn't resolve inside a compiled binary).
+// Read at build time: a compiled binary cannot read VERSION at run time.
 async function readVersion(): Promise<string> {
   try {
     const raw = await readFile(resolve(REPO_ROOT, "VERSION"), "utf-8");
@@ -51,14 +33,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
-/**
- * Build with module identities rooted at the package instead of the checkout.
- * Bun includes resolved module identities in its debugId. An explicit root
- * keeps source-map identities stable when the same tree is built in another
- * worktree, provided dependencies live beneath that root as they do in a
- * normal install. Bun's generated debugId still includes checkout entropy, so
- * the bundle/map pair is assigned a content-derived replacement below.
- */
+// An explicit root keeps source-map identities stable across worktrees. Bun's debugId still holds checkout entropy, so each file gets one made from its content.
 const BUNDLE_DEBUG_ID_RE = /\/\/# debugId=([A-F0-9]{32})/;
 const MAP_DEBUG_ID_RE = /(\"debugId\"\s*:\s*\")([A-F0-9]{32})(\")/;
 const URL_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
@@ -141,13 +116,43 @@ export async function writeDeterministicDebugId(outfile: string, root?: string):
   ]);
 }
 
-export async function buildWithDeterministicRoot(
-  root: string,
-  outfile: string,
-  config: Omit<Bun.BuildConfig, "root">,
-) {
+const CHUNK_RE = /loki-[0-9a-z]{8}\.js/g; // the names Bun gives; ours are 16 hex
+
+/** Bun's chunk names hold checkout entropy too: name each chunk by its bytes with the names it refers to blanked, then rewrite the references. */
+async function nameChunksByContent(scripts: string[]): Promise<string[]> {
+  const files = await Promise.all(scripts.map(async (path) => ({ path, text: await readFile(path, "utf8"), map: await readFile(`${path}.map`, "utf8") })));
+  const names = new Map<string, string>();
+  for (const f of files) {
+    if (basename(f.path) === "loki.js") continue;
+    const neutral = f.text.replace(CHUNK_RE, "loki-.js").replace(BUNDLE_DEBUG_ID_RE, "");
+    names.set(basename(f.path), `loki-${createHash("sha256").update(neutral).digest("hex").slice(0, 16)}.js`);
+  }
+  if (new Set(names.values()).size !== names.size) throw new Error("two chunks have the same content name");
+  const rename = (text: string): string => text.replace(CHUNK_RE, (name) => names.get(name) ?? name);
+  await Promise.all(files.flatMap((f) => [rm(f.path), rm(`${f.path}.map`)]));
+  return Promise.all(
+    files.map(async (f) => {
+      const path = resolve(dirname(f.path), rename(basename(f.path)));
+      await Promise.all([writeFile(path, rename(f.text)), writeFile(`${path}.map`, rename(f.map))]);
+      return path;
+    }),
+  );
+}
+
+export async function buildWithDeterministicRoot(root: string, config: Omit<Bun.BuildConfig, "root">) {
   const result = await Bun.build({ ...config, root });
-  if (result.success) await writeDeterministicDebugId(outfile, root);
+  if (!result.success) return result;
+  const scripts = (await nameChunksByContent(result.outputs.map((o) => o.path).filter((p) => p.endsWith(".js")))).sort();
+  const entry = scripts.find((p) => basename(p) === "loki.js")!;
+  const parts = createHash("sha256");
+  for (const path of scripts) {
+    if (path === entry) continue;
+    await writeDeterministicDebugId(path, root);
+    parts.update(basename(path)).update("\0").update(await readFile(path));
+  }
+  const text = await readFile(entry, "utf8");
+  await writeFile(entry, text.replace(BUNDLE_DEBUG_ID_RE, (line) => `// parts ${parts.digest("hex")}\n${line}`));
+  await writeDeterministicDebugId(entry, root);
   return result;
 }
 
@@ -164,35 +169,26 @@ async function main(): Promise<number> {
 }
 
 async function build(): Promise<number> {
-  // The staging dir is fresh per process, so a partial build can never masquerade as a good one and
-  // stale chunks from a previous build cannot linger.
   await rm(OUTDIR, { recursive: true, force: true });
 
   const t0 = performance.now();
   const version = await readVersion();
 
-  const result = await buildWithDeterministicRoot(PKG_ROOT, OUTFILE, {
+  const result = await buildWithDeterministicRoot(PKG_ROOT, {
     entrypoints: [ENTRY],
     outdir: OUTDIR,
-    naming: "loki.js",
+    naming: { entry: "loki.js", chunk: "loki-[hash].js" },
     target: "bun",
     format: "esm",
     minify: true,
     sourcemap: "external",
-    // v7.4.3 (BUG-8): inject the version at build time so the standalone
-    // compiled binary (bun build --compile) doesn't print "unknown".
     define: {
       "globalThis.__LOKI_BUILD_VERSION__": JSON.stringify(version),
       // #331: the engine10 repomap/testmap cache binds to the code that built the maps; the bundle cannot hash its own source at run time.
       "globalThis.__LOKI_PRODUCER_FP__": JSON.stringify(sourceFingerprint(resolve(PKG_ROOT, "src"))),
     },
-    // Bun automatically treats `node:*` and `bun:*` specifiers as externals
-    // when target is "bun"; declaring them here is belt-and-suspenders so
-    // the intent is obvious to future maintainers.
     external: ["node:*", "bun:*"],
-    // Tree-shaking is on by default for ESM output; we set splitting=false
-    // so the artifact is a single file (matches the spec).
-    splitting: false,
+    splitting: true,
   });
 
   const elapsedMs = performance.now() - t0;
@@ -205,9 +201,18 @@ async function build(): Promise<number> {
     return 1;
   }
 
-  const info = await stat(OUTFILE);
+  const names = await readdir(OUTDIR);
+  const scripts = names.filter((n) => n.endsWith(".js"));
+  const unmapped = scripts.filter((n) => !names.includes(`${n}.map`));
+  if (!scripts.includes("loki.js") || unmapped.length > 0) {
+    process.stderr.write(`build: FAILED  no entry or no map: ${unmapped.join(" ")}\n`);
+    return 1;
+  }
+  const sizes = await Promise.all(scripts.map(async (n) => (await stat(resolve(OUTDIR, n))).size));
+  const total = sizes.reduce((a, b) => a + b, 0);
+  const entrySize = sizes[scripts.indexOf("loki.js")]!;
   process.stdout.write(
-    `build: ok  ${formatBytes(info.size)}  ${elapsedMs.toFixed(1)} ms  ->  ${resolve(FINAL_DIR, "loki.js")}\n`,
+    `build: ok  ${scripts.length} files  ${formatBytes(total)}  (loki.js ${formatBytes(entrySize)})  ${elapsedMs.toFixed(1)} ms  ->  ${resolve(FINAL_DIR, "loki.js")}\n`,
   );
 
   return 0;

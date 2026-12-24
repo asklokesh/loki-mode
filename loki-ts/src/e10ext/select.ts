@@ -5,7 +5,7 @@ import type { TestRef } from "../engine10/types.ts"; import { changedSince } fro
 // D42 (1): seal.ts/verify.ts/wall.ts/verify_cmd.ts may be referenced only as `import type`.
 import type { VerifyCheck } from "../engine10/stages/verify.ts";
 
-/** verify.ts's VerifyCheck plus S41-08's exit_code (features/tournament.ts scores candidates with it). */
+/** verify.ts's VerifyCheck plus S41-08's exit_code. */
 export type AttemptCheck = VerifyCheck & { exit_code?: number };
 
 /** What a real user can read off one attempt before seal: verify red, a spec conflict, and the NOT PROVEN lines verify and the fix rounds wrote (features/attempts.ts attemptSignal). */

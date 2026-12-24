@@ -1,20 +1,8 @@
-/**
- * Loki Mode TypeScript CLI dispatcher (Bun runtime).
- *
- * Phase 2 of the bash->Bun migration. Routes the commands the registry marks
- * Bun-native (and the internal/help/version plumbing) to TypeScript ports; commands
- * that are still bash-owned are routed by name in the bin/loki shim. Help is
- * generated from cli/registry.ts (renderHelp).
- *
- * See docs/architecture/ADR-001-runtime-migration.md and
- * /Users/lokesh/.claude/plans/polished-waddling-stardust.md.
- */
+/** The Bun CLI dispatcher: the commands the registry marks Bun-native; bin/loki routes the rest by name. Help comes from cli/registry.ts. */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runVersion } from "./commands/version.ts";
-import { runProvider } from "./commands/provider.ts";
-import { runKnowledge, runMemory } from "./commands/memory.ts";
 import { endPlainly, endQuietly, installCrashHandlers, outputGone } from "./runner/crash.ts";
 
 async function dispatch(argv: readonly string[]): Promise<number> {
@@ -48,14 +36,14 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return await runVersion(rest);
 
     case "provider":
-      return runProvider(rest);
+      return (await import("./commands/provider.ts")).runProvider(rest);
 
     case "memory":
-      return runMemory(rest);
+      return (await import("./commands/memory.ts")).runMemory(rest);
     case "lessons": // R3 approved learning: `loki lessons [approve|apply <id>]` is `loki memory lessons ...`
-      return runMemory(["lessons", ...rest]);
+      return (await import("./commands/memory.ts")).runMemory(["lessons", ...rest]);
     case "knowledge":
-      return runKnowledge(rest);
+      return (await import("./commands/memory.ts")).runKnowledge(rest);
     case "ask": {
       const { runAsk } = await import("./commands/ask.ts");
       return runAsk(rest);
@@ -546,20 +534,15 @@ async function dispatch(argv: readonly string[]): Promise<number> {
   }
 }
 
-// Crash Reporting Phase 0: register uncaughtException / unhandledRejection
-// handlers before dispatch so a fatal error captures a scrubbed local report
-// (then preserves normal crash semantics: log + exit 1). Local-only, no egress.
-{ // ONE VERSION PER RUN: a command that does a run goes on from a kept copy of this package, so an install over it changes nothing under it
+// Crash handlers go in before dispatch: a scrubbed local report, then log and exit 1. Nothing leaves the machine.
+{ // ONE VERSION PER RUN: a command that does a run, or stays up and starts them, goes on from a kept copy of this package, so an install over it changes nothing under it
   const { handOverToKeptCopy } = await import("./util/engine_copy.ts"), kept = await handOverToKeptCopy(Bun.argv.slice(2));
   if (kept) await import(kept); // the whole command runs from the copy and exits there
 }
 installCrashHandlers();
 
-// SIGINT handler -- propagate Ctrl-C to a clean exit so child processes
-// spawned via Bun.spawn (e.g. doctor's network probes) don't outlive us.
-// Standard convention: 128 + signal number.
-// A Loki 10 supervisor (runner/worker_proc.ts spawnWorker) sets this symbol while it owns the stop: it terminates the
-// worker gracefully, records usage, and exits 130 itself, so these immediate exits must stand down.
+// SIGINT and SIGTERM exit 128 + signal, so children do not outlive us. A Loki 10 supervisor (runner/worker_proc.ts) sets
+// this symbol while it owns the stop, and these exits stand down.
 /** E3: the newer-release line before a run or the Hub starts (util/update_check.ts noticeOnRun); never throws, never waits on the network. */
 async function runNotice(): Promise<void> {
   try {
@@ -595,12 +578,7 @@ const ownsStop = (): boolean => (globalThis as Record<symbol, unknown>)[Symbol.f
 process.on("SIGINT", () => { if (!ownsStop()) process.exit(130); });
 process.on("SIGTERM", () => { if (!ownsStop()) process.exit(143); });
 
-// Conservative capture (plan section 9): a plain nonzero exit from a command
-// that returned a status cleanly (doctor failing a check, an unknown subcommand,
-// a usage error) is NOT a crash and must not write a crash report. Genuine
-// crashes are caught by the uncaughtException / unhandledRejection handlers
-// installed above, which capture + exit 1 themselves. So the terminal exit is
-// left unwrapped on purpose.
+// A nonzero status a command returned is not a crash and writes no report.
 if (!["completion", "version", "internal"].includes(Bun.argv[2] ?? "")) { // bin/loki asks these on its way to the command: the pipe is read once and is the command's
   const { takeHandedOver } = await import("./util/credential_env.ts"), lost = takeHandedOver(); // #955: what this process may not show in its environment comes over a pipe
   if (lost !== null) process.stderr.write(`loki: ${lost}\n`);
@@ -610,6 +588,11 @@ try {
   await followRun(Bun.argv.slice(2));
   code = await dispatch(Bun.argv.slice(2));
 } catch (e) {
+  const gone = e as { code?: string; message?: string } | null; // a part of this build removed under a running command: not a crash
+  if (gone?.code === "ERR_MODULE_NOT_FOUND" && gone.message?.includes(`${import.meta.dir}/`)) {
+    process.stderr.write("loki: this install changed while the command was running, and a part of it is gone. Run the command again.\n");
+    process.exit(1);
+  }
   if (!outputGone(e)) process.exit(endPlainly(e));
   endQuietly();
 }

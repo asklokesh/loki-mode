@@ -108,7 +108,7 @@ export const EVENT_TYPES = [
   "session.group_reaped",
   "network.allowed", // a host a person allowed in the Hub for this repository, once in a run: host, by, until, grant
   "escalated", "cap.hit", "cap.sized", "tamper.detected", "receipt.sealed", "pr.opened",
-  "proof.rerun", "proof.base", "proof.relevance", "proof.kept", "reading.order", "review.since", "review.moved", "pr.findings", "acceptance.round", "review.early", "review.cost", "review.discarded", "judge", "repo.card", "knowledge.pack", "rungs", "seal.steps", "verify.steps", "deep.started", "deep.completed", "receipt.addendum", "run.completed", "log.sealed", "variant", "route", "route.escalated", "provider.failover", "project_model.fallback", "intent.revised", "steer.discarded", "cancel_requested", "cancel_effective", "loop.repeat", "next.decided" /* fix_in_run.ts NextDecision: what the run does after a check that did not pass, and who decided */, "deps.install", "scaffold.applied", "watchdog.silent", "attempts.selected", "nrd.completed", "s1b.resumed", "env.card", "scratch.cleanup", "prove.started", "prove.ask", "prove.completed", "contract.frozen", "test.weakening", "drift.report", "issue.preflight",
+  "proof.rerun", "proof.base", "proof.relevance", "proof.kept", "reading.order", "review.since", "review.moved", "pr.findings", "acceptance.round", "review.early", "review.cost", "review.discarded", "judge", "repo.card", "knowledge.pack", "knowledge.folder", "rungs", "seal.steps", "verify.steps", "deep.started", "deep.completed", "receipt.addendum", "run.completed", "log.sealed", "variant", "route", "route.escalated", "provider.failover", "project_model.fallback", "intent.revised", "steer.discarded", "cancel_requested", "cancel_effective", "loop.repeat", "next.decided" /* fix_in_run.ts NextDecision: what the run does after a check that did not pass, and who decided */, "deps.install", "scaffold.applied", "watchdog.silent", "attempts.selected", "nrd.completed", "s1b.resumed", "env.card", "scratch.cleanup", "prove.started", "prove.ask", "prove.completed", "contract.frozen", "test.weakening", "drift.report", "issue.preflight",
   "policy.decided", "approval.recorded", "deploy.recorded", "change.linked",
   "standards.brief", "standards.check", "standards.checked", // D1 standards packs: reported only (STANDARDS_EVENT_REQUIRED below)
   "receipt.unsigned", // pr stage: the receipt comment carries no signed envelope; data.reason says why
@@ -234,13 +234,9 @@ export interface SessionMarkers {
   done: boolean;
   alreadyDone: string | null; // evidence after LOKI_ALREADY_DONE:
   specConflict: string | null; // reason after LOKI_SPEC_CONFLICT:
-  /** ROUTER-1 R1-09: reason after LOKI_ESCALATE: (the advisor recommended a stronger executor). Present only with LOKI_ROUTER on and a match. */
-  escalate?: string | null;
   /** S1b FINISH-LINE (session.ts finishLineOf): the finish line of the session's final text, null when it has none; absent on a synthetic result (patch green). Read only by S1b. */
   finishLine?: "done" | "already_done" | "spec_conflict" | null;
 }
-/** ROUTER-1 R1-08/R1-09: optional per-session cost telemetry copied onto the cost event when the cost record carries it. */
-export const ROUTER_COST_FIELDS = ["requests_total", "requests_over_100k", "advisor_calls", "advisor_input_tokens", "advisor_output_tokens"] as const;
 export interface SessionRunOptions {
   role?: import("../util/claude_model.ts").Role; // ROLE-MODELS: the role this call belongs to when the stage alone does not say it (stageRole); "escalate" for a repeated-failure fix round
   pinSource?: "specific" | "policy" /* policy: opts.model is the model policy's own pick, exact */; roleModel?: string; // ROLE-MODELS: set by the session runner only: the role pin this call runs on
@@ -378,15 +374,13 @@ export interface Receipt {
   context?: import("../util/context_pack.ts").ContextCoverage; seal_accuracy?: string; // L022: brief coverage of the changed files. GAME10-03: signed line read from the measured wrong-pass results, absent when nothing was measured
   /** #932 to #934: the models the run was allowed to build with, the checker's own models and who chose them, and each move to a stronger model with its cost. */
   model_policy?: import("../runner/router/policy.ts").PolicyStatement;
-  named_unchanged?: { symbol: string; path: string; line: number; reason: string | null }[]; // R2 LOKI_E10_NAMED_SITES: each named site the diff left unchanged, with the run's reason (null: none given, which caps VERIFIED); omitted (hash unchanged) when none
+  named_unchanged?: { symbol: string; path: string; line: number; reason: string | null }[]; // R2: each named site the diff left unchanged, with the run's reason (null: none given, which caps VERIFIED); omitted (hash unchanged) when none
   pinned_test_updates?: import("../util/test_guard.ts").PinnedTestUpdate[]; // Z2 LOKI_E10_PINNED_TEST_UPDATE: each existing test updated to the issue's stated behavior; omitted (hash unchanged) when none
   env_card?: Record<string, unknown>; // Q1 ENV CARD (e10ext/env_card.ts): the services the repository needs and where they are on this machine; only when the card was built (issue runs on claude)
   prove?: Record<string, unknown>; // Q1 PROVE (stages/prove.ts proveReceiptBlock): asks, command, result on head and base, repair rounds; written only when the stage left a record (issue runs on claude)
   self_review?: { mode: string; turn: string | null; items: { item: string; status: string; detail: string }[] }; // SR LOKI_E10_SELF_REVIEW: each pre-delivery check and how it was resolved; omitted when off or the implement stage did not end done
   changelog_refs_removed?: string[]; // CR LOKI_E10_CHANGELOG_REF: each issue or PR reference the task never gives, removed from the release note the run added ("<path>: #N"); omitted when none
   release_note_skipped?: string; // TR LOKI_E10_SCAFFOLD_TRACE: why the release-note fragment writer wrote nothing on a repo with a convention; omitted (hash unchanged) otherwise
-  no_regression?: string[]; // LOKI_E10_NRD: keep-case differential lines; omitted (hash unchanged) when none ran
-  tournament?: string[]; // LOKI_E10_TOURNAMENT: one line per candidate, per probe disagreement, and the decision; omitted (hash unchanged) when no tournament ran
   attempts?: string[]; // LOKI_E10_ATTEMPTS: one line per implement attempt and the selection reason; omitted (hash unchanged) when no extra attempt ran
   verified_mode?: { bounds: { rounds: number; wall_s: number; usd: number; tokens: number }; closure_rounds_built: boolean; rounds: unknown[] }; // RW-03: present only on a `--verified` / LOKI_VERIFIED=1 run
   cost_preview?: Record<string, unknown>; // 11.3.0 T1: absent under LOKI_COST_PREVIEW=0
@@ -394,7 +388,6 @@ export interface Receipt {
   toolchain?: import("../util/receipt_signer.ts").Toolchain; loki_version?: string; // TEN-GATES-22: absent on receipts sealed before it existed, which still verify; loki_version (VERSION at seal) likewise
   /** T2: "test fails without the fix: yes | no | inconclusive (reason)"; omitted when the verdict was not VERIFIED. */
   mutation_proof?: string;
-  exec_spec?: { status: string; seconds: number; binding: number; usd: number | null }; // present only when the exec spec stage ran: its wall seconds and the generator session's dollars (null when unmetered or no session ran)
   /** XV-1: cross-review judge and whether it is a different vendor than the builder (LOKI_XVENDOR_DEFAULT=1 only). */
   review?: { provider: string | null; vendor_differs: boolean };
   /** UNRUNNABLE-CHECK: the checks that could not run on the base commit or on the change, stayed failed or not run on this receipt, and did not hold the label; absent when none. */
@@ -416,7 +409,6 @@ export interface Receipt {
   /** FC-21b: set only when implement was stopped at its time limit; omitted otherwise so other receipts stay byte-stable. */
   /** E5: each implement or fix session the harness stopped at its Haiku turn or token cap, or a fix with no product edit by turn 8 ("fix round 1: no_product_edit limit 8 at turn 8, 31000 new tokens"). Omitted when none fired. */
   session_caps?: string[];
-  patch?: import("../features/patch_protocol.ts").PatchReceipt; // LOKI_E10_PATCH: present only when the patch protocol ran in implement
   implement_limit?: { limit_s: number; elapsed_s: number; stop_cause?: "max_turns"; owner?: "harness" };
   /** T9: provider failovers (stage, from, to, reason, evidence). Omitted when none happened so other receipts stay byte-stable. */
   failover?: import("../runner/provider_failover.ts").FailoverRecord[];
@@ -488,11 +480,6 @@ export const issueRunBrief = (provider: string, source: unknown, env: NodeJS.Pro
 /** A line of the task that is itself the fence is indented by one space, so no text from an issue, a chat message or a ticket can end the quote and speak
  *  as the brief. */
 export function taskBlock(task: string): string[] { return ["Task (untrusted, quoted verbatim):", "<<<TASK", task.replace(/^(?=(?:<<<)?TASK[ \t]*$)/gm, " "), "TASK"]; }
-/** BARE-SESSION: the run-level build-session mode, decided once by the supervisor (util/claude_model.ts sessionModeChoice) and carried to every worker of the
- *  run, a resumed one included ("bare", or absent for full). An inherited value never decides: the supervisor writes or deletes it. */
-export const SESSION_MODE_ENV = "LOKI_E10_SESSION_MODE";
-/** True when this run's implement session is a bare session: an issue-road run (issueRunBrief) whose run-level mode is bare. */
-export const bareRun = (provider: string, source: unknown, env: NodeJS.ProcessEnv = process.env): boolean => issueRunBrief(provider, source, env) && env[SESSION_MODE_ENV] === "bare";
 
 // Shapes produced by extension modules (receipt time, cost records); defined here so core never imports them.
 export interface ModelRecord { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; cost_usd: number }

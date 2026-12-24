@@ -149,7 +149,6 @@ const startFlags: FlagSpec[] = [
   { ...bool("--hub", "Experimental. With --program: every part runs on a Hub worker (loki queue work) instead of this machine; this machine still merges, re-checks and labels the parts, and counts a part only under a key loki.yaml lists or the Hub owner trusts (loki control runners). Refused at start when no Hub work queue answers or the checkout has no origin a worker can fetch"), evidence: codeOnly("fleet lane 5 (#828): legs RP1 to RP9 on an in-process Hub, a local bare origin and stand-in workers with stub runs; no real-engine or cross-machine run measured") },
   { ...bool("--split", "Build a text task the intake judge reads as several independent deliverables as ordered parts, each with its own promise lines, verify and receipt (also LOKI_TEXT_SPLIT=1; off by default)"), evidence: codeOnly("#815: written with legs on an injected judge and split; no real split run measured, and the one measured issue split did worse than the whole run") },
   str("--budget", "<usd>", "Cost budget limit in USD"),
-  { name: "--cost", type: "enum", values: ["lean", "off"], desc: "Cost profile (also LOKI_COST_PROFILE)" },
 ];
 
 export const REGISTRY: readonly CmdSpec[] = [
@@ -167,23 +166,15 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("matrix", "Capability matrix per provider and engine"),
     ],
   }),
-  cmd("memory", "HIDE", "bun", "Cross-project learnings", "TypeScript; the Python store code is gone", {
+  cmd("memory", "HIDE", "bun", "Cross-project learnings", "TypeScript; the project store is gone, the folder .loki-knowledge/ is what Loki remembers", {
     subcommands: [
       sub("list", "All learnings", { flags: [bool("--json", "Print the learnings summary as JSON")] }),
-      sub("index", "Show or rebuild the memory index", { positionals: [{ name: "action", type: "enum", values: ["rebuild"] }] }),
       sub("learn", "Learn lessons from a merged PR's review comments", { positionals: [{ name: "pr", type: "string" }] }),
       sub("lessons", "List PR review lessons with approval state, uses and outcomes; approve <id> or apply <id> (same as loki lessons)", { flags: [bool("--json", "Print the lessons as JSON")] }),
       sub("brief", "Print the lessons and learnings block an engine10 run injects", { flags: [str("--task", "text", "Task text used to pick relevant lessons")] }),
       sub("show", "Show one learning"),
       sub("search", "Search learnings"),
       sub("stats", "Memory statistics"),
-      sub("consolidate", "Episodic-to-semantic pipeline", { flags: [str("--since-hours", "<n>", "Only episodes of the last N hours")] }),
-      sub("timeline", "Memory timeline"),
-      sub("retrieve", "Task-aware retrieval", { flags: [str("--top", "<n>", "At most this many results")] }),
-      sub("episode", "Show one episode", { positionals: [{ name: "id", type: "string" }] }),
-      sub("pattern", "Show one pattern", { positionals: [{ name: "id", type: "string" }] }),
-      sub("skill", "Show one skill", { positionals: [{ name: "id", type: "string" }] }),
-      sub("ingest", "Store a session summary read from standard input", { flags: [bool("--from-stdin", "Read the summary from standard input")] }),
       sub("promote", "Promote a learning"),
       sub("forget", "Forget a learning"),
       sub("bring-back", "Bring back a note you forgot; it waits for a yes", { positionals: [{ name: "id", type: "string" }] }),
@@ -195,7 +186,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   }),
   cmd("lessons", "HIDE", "bun", "Review lessons learned from merged PRs: list them, approve one so later runs read it, or write its proposed guidance edit", "R3 approved learning; the same subtree as loki memory lessons", {
     flags: [json], subcommands: [
-      sub("approve", "Approve one lesson so every later run in this repository is told it (on this machine)", { positionals: [{ name: "id", type: "string" }] }),
+      sub("approve", "Approve one lesson so every later run in this repository finds it in .loki-knowledge/reviews/ (on this machine)", { positionals: [{ name: "id", type: "string" }] }),
       sub("apply", "Write the lesson's proposed AGENTS.md line or .loki-checklist.json item into the working tree for you to commit", { positionals: [{ name: "id", type: "string" }] }),
     ], example: "loki lessons approve prl-0123456789ab",
   }),
@@ -688,7 +679,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   hub("Every question, approval and hold that waits on you on one page, with the answer on it; chat and ticket messages link to it", "live", "#needs/answer; GET /v1/needs", codeOnly("New. Shown with made-up runs and stand-in chat and ticket messages; nobody has cleared a real queue on it yet.")),
   hub("Work queue that workers lease from, and campaigns", "prev", "LOKI_QUEUE=control on the Hub", CONTROL_UI),
   hub("Organisations on by default: every run, change and audit row belongs to one, and a person of one never sees another's", "live", "loki enterprise org, member, token; LOKI_TENANCY=0 turns it off", codeOnly("Tested with made-up organisations and a copy of a 12.0.0 store. No team has shared one Hub yet.")),
-  hub("Did merged changes last", "prev", "the number on Montrics: merged as delivered and still standing", NO_EVIDENCE),
+  hub("Did merged changes last", "prev", "the number on Montrics: kept, reviewed or checked, and still standing", NO_EVIDENCE),
   hub("Tracker and pull request updates survive an outage", "prev", "LOKI_OUTBOX=1 on the runner", NO_EVIDENCE),
   hub("A container image of the Hub", "prev", "deploy/hub/Dockerfile and deploy/hub/compose.yaml; built from this repository, not published", NO_EVIDENCE),
   hub("Helm chart for the Hub, and worker pods that take work from its queue", "prev", "deploy/helm/control-plane; not exercised on a real cluster", NO_EVIDENCE),
@@ -795,7 +786,9 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Instruction files read from the default branch at the base commit; hidden Unicode stripped", "AGENTS.md, CLAUDE.md", NO_EVIDENCE),
   feat("Knowledge written into the run's pull request with a pointer in AGENTS.md and CLAUDE.md", ".loki-knowledge/", realRun("two pull requests carried the pages and the pointer")),
   feat("The first knowledge page lists the setup and test commands that worked", ".loki-knowledge/KNOWLEDGE.md", codeOnly("the first real page had no test command and a whole script as the setup line; the code now writes both, not yet seen on a real page")),
-  feat("Later runs read merged knowledge back; a fact is dropped when its symbol is gone", ".loki-knowledge/", NO_EVIDENCE),
+  feat("Every session finds what Loki keeps about the repository as small files in its checkout, each marked checked, note or review; one whose file changed is marked old, one whose file is gone is left out", ".loki-knowledge/checked, notes, reviews and INDEX.md", codeOnly("typecheck only; guard rows not run; no real run has read one")),
+  feat("A session leaves a note for later runs; it is masked, marked as a note and never called checked, and one from a run that read text from outside the team waits for a person", ".loki-knowledge/notes/", codeOnly("typecheck only; guard rows not run; no real run has left one")),
+  feat("Read, correct and delete what Loki keeps about a repository", "What Loki knows on a repository in the Hub; /v1/knowledge/folder", codeOnly("typecheck only; not seen in a browser")),
   feat("Show knowledge, turn it on or off", "loki knowledge show, on, off; LOKI_KNOWLEDGE=off", NO_EVIDENCE),
   feat("Where the time and dollars of delivered work go, part by part, with building opened into its parts", "loki stats stages; Montrics in the Hub; GET /v1/montrics/stages", codeOnly("not run")),
   feat("The second reader as its own part of building, and the looks before a yes counted on their own line", "loki stats stages; Montrics in the Hub; GET /v1/montrics/stages looks", codeOnly("not run")),
@@ -860,9 +853,9 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("A live preview of any build that starts, with its own Postgres database, labelled when the build is not proven", "loki deploy --execute --destination preview; loki deploy down", codeOnly("Tested with stand-ins for the Vercel and Neon commands only. No preview has been made on a real account yet.")),
   feat("A deploy target is used only after a person said yes to it once", "loki policy approve deploy:<target>", codeOnly("Tested on made-up projects with a stand-in for the host's command.")),
   feat("Knowledge in its own pull request", "loki.yaml knowledge.delivery: separate-pr", NO_EVIDENCE, "prev"),
-  feat("The MCP server in TypeScript: 42 tools, 3 resources and 2 prompts for an editor or agent, over stdio or loopback HTTP; `loki mcp install` registers it", "loki mcp, loki mcp install --client claude|cursor|vscode|windsurf", codeOnly("New in this release. Tested with a stand-in client on made-up projects; no real editor has called it yet.")),
+  feat("The MCP server in TypeScript: 42 tools, 2 resources and 2 prompts for an editor or agent, over stdio or loopback HTTP; `loki mcp install` registers it", "loki mcp, loki mcp install --client claude|cursor|vscode|windsurf", codeOnly("New in this release. Tested with a stand-in client on made-up projects; no real editor has called it yet.")),
   feat("The language-server proxy in TypeScript: symbol lookup, references, definitions and diagnostics from the language servers on PATH", "loki mcp lsp", codeOnly("New in this release. Tested against a stand-in language server; none of the real servers (typescript-language-server, pyright, gopls, rust-analyzer, jdtls) was run.")),
-  feat("Semantic code search over a ChromaDB index, and redaction of managed-agents memory, as MCP tools", "loki_code_search, loki_memory_redact", codeOnly("Both need an outside system (a ChromaDB container; an API key and a managed-memory store); tested with stand-ins only.")),
+  feat("Semantic code search over a ChromaDB index, as MCP tools", "loki_code_search", codeOnly("Needs an outside system (a ChromaDB container); tested with stand-ins only.")),
   feat("Accept a held review question, or answer it in words", "loki answer <run> --accept, --text", NO_EVIDENCE),
   feat("Preview, staging and production of each target, with what is in each, who said yes, and a refusal for each missing step", "loki deploy environments, to, yes, history", codeOnly("new; shown by a rehearsal on this machine only, no real target has been deployed to")),
   feat("Secrets typed into a form, encrypted, given only to the step that needs them, with that step's output masked", "loki deploy secrets", codeOnly("new; shown with made-up values only")),
@@ -873,7 +866,7 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("After a deploy: health, the app proof's own lines and read-only scripts against the live address, an error watch, and accept, hold or roll back", "loki deploy to; loki deploy --execute", codeOnly("new; shown against an app on this machine only; no line script has run against a real deployed app yet")),
   feat("A deploy that is held can be accepted by a named person with a reason, when the app answers", "loki deploy accept", codeOnly("#1014: new in 13.1. Shown on a rehearsal only")),
   feat("A database for staging and production from one provider, its address kept in the secrets store", "loki deploy database create", codeOnly("new; the provider's calls are checked against a stand-in, no real database has been created")),
-  feat("Which kinds of VERIFIED change may merge without a reviewer: a person allows a kind only when 9 of its newest 10 settled changes merged as delivered and stayed with none taken back, and a revert, rollback or incident takes it back; enforced by your branch rule", "loki merge policy", codeOnly("new; no repository uses it yet")),
+  feat("Which kinds of VERIFIED change may merge without a reviewer: a person allows a kind only when 9 of its newest 10 settled changes were reviewed or checked and stood with none taken back, and a revert, rollback or incident takes it back; enforced by your branch rule", "loki merge policy", codeOnly("new; no repository uses it yet")),
   feat("What became of the changes Loki labelled, by kind, beside the changes people made in the same repository", "loki report scorecard", codeOnly("new; no outside repository has been scored and no rows have been checked by hand")),
   feat("The hosts each container session reached and was refused, kept outside the session in a log that shows when it was changed", "loki runs --network", codeOnly("new; the request line and the log are shown on made-up requests, no container session has been logged yet")),
   feat("A watch that counts what a session was refused and pauses the run on your limit or when a model says the pattern looks steered", "LOKI_WATCH, LOKI_WATCH_PAUSE_AT; Go on and Stop in the Hub", codeOnly("new; shown with a stand-in for the model's answer only")),
@@ -947,6 +940,12 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("Files about the product, the design and what is protected reach every review and the builder, from the base branch", "loki start; docs/PRODUCT.md, docs/DESIGN.md, docs/SECURITY.md or Also read: in REVIEW.md", codeOnly("guard rows only, not run yet; no real run has shown it")),
   feat("Packages in separate folders install side by side", "loki start on a repository with two or more packages", codeOnly("guard rows only, not run yet; no real repository was installed this way")),
   feat("The session that writes Loki's proof starts from the list of files the change touches", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
+  feat("A merge counts as kept only when somebody else reviewed it, or it was VERIFIED with every host check green, and nothing repaired its lines later", "loki metrics; loki runs --outcomes; Montrics in the Hub", codeOnly("guard rows only, not run yet; no reviews were read from a real host")),
+  feat("How this repository reviews is learned from its reviewed pull requests and its written rules, and a change that breaks a rule is told so", "loki start", codeOnly("guard rows only, not run yet; no real repository's history was read")),
+  feat("A pull request takes the repository's title form, and says first that a sign-off is asked for", "loki start", codeOnly("typecheck only; no pull request was opened this way")),
+  feat("Loki's older open pull requests of an issue are closed once a newer VERIFIED one is open, unless a person reviewed or committed to them", "loki start owner/repo#N", codeOnly("typecheck only; no pull request was closed this way")),
+  feat("Many issues at once skip an issue somebody else has a reviewed open pull request for", "loki issues run", codeOnly("typecheck only; no real list was read")),
+  feat("A red or running host check is named first and holds the merge button", "Needs you in the Hub; loki merge policy check --pr N", codeOnly("typecheck only; no real check was read")),
   feat("The status line names what the run waits for: an install, the already-there read, the task being read, the proof session", "loki start", codeOnly("guard rows only, not run yet; no real run has shown it")),
 ];
 
@@ -998,9 +997,17 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_E10_COMMIT_HOOK_BYPASS", type: "bool", unset: "off: a commit hook that refuses is obeyed", desc: "Set to 1 to commit past a hook that refuses Loki's commit.", group: "safety" },
   { name: "LOKI_E10_CAP_S", config: "budgets.run_cap_s", flag: "--max-duration", type: "int", unset: "no cap", desc: "A run time cap in seconds.", group: "spend" },
   { name: "LOKI_RUN_DEADLINE_S", flag: "--max-time", type: "int", unset: "no limit", desc: "An outer wall-clock limit in seconds that the run finishes inside, sealing what is done with a draft pull request.", group: "spend" },
-  { name: "LOKI_COST_PROFILE", flag: "--cost", type: "enum", values: ["lean", "off"], unset: "off", desc: "lean is the opt-in cost profile; off is the default.", group: "spend" },
   { name: "LOKI_PLAN_WAIT", type: "string", unset: "0: the build starts at once; 10m for a long goal started from the Hub or by a queue worker", desc: "How long a long goal shows its plan and waits for your changes when nobody is at a terminal: a time such as 30s, 10m or 2h, or go to hold it until you say go.", group: "run" },
-  { name: "LOKI_ROUTER", type: "string", unset: "off: the build uses Sonnet", desc: "Set to auto to start the build on Haiku and move up to Sonnet, then Opus, when work stalls (--haiku and --cost lean set it). A value you set wins over those flags.", group: "spend" },
+  { name: "LOKI_PR_AUTHOR", type: "string", unset: "me, or pr.author in loki.yaml", desc: "Who opens the pull request: me or bot.", group: "run" },
+  { name: "LOKI_PR_FOOTER", type: "string", unset: "on", desc: "Set to 0 to leave the Built with Loki Mode line out of the pull request.", group: "run" },
+  { name: "LOKI_PR_PUSH_TIMEOUT_MS", type: "string", unset: "50000", desc: "How long one push or pull request call may take, in milliseconds.", group: "run" },
+  { name: "LOKI_E10_ISSUE_CAP_FACTOR", type: "string", unset: "1.5", desc: "How much more time a whole-issue run gets than its plan sizes, from 1 to 4.", group: "run" },
+  { name: "LOKI_E10_ISSUE_MIN_CAP_S", type: "string", unset: "2400", desc: "The least time a whole-issue run is sized to, in seconds; 0 turns the floor off.", group: "run" },
+  { name: "LOKI_UNIT_USD_PER_MTOK", type: "string", unset: "15", desc: "The price per million tokens that turns a unit spec's token cap into a spend line.", group: "spend" },
+  { name: "LOKI_E10_HYGIENE_BOX_MS", type: "string", unset: "20000", desc: "How long the review waits for git to say which added files are ignored, in milliseconds.", group: "run" },
+  { name: "LOKI_E10_REVIEW_BOX_S", type: "string", unset: "no limit", desc: "How long one review may take, in seconds.", group: "run" },
+  { name: "LOKI_STATUS_PROBE_TIMEOUT_MS", type: "string", unset: "10000", desc: "How long loki status waits for the health address of a deploy, in milliseconds.", group: "run" },
+  { name: "LOKI_ISSUES_GH_TIMEOUT_MS", type: "string", unset: "120000", desc: "How long one gh call of an issues run may take, in milliseconds.", group: "run" },
   { name: "LOKI_MODEL_ROUTE", type: "string", unset: "the Claude models", desc: "Route the Claude harness to another model: kind is openrouter, ollama, lmstudio, llamacpp, vllm or custom.", group: "models" },
   { name: "LOKI_MODEL_BASE_URL", type: "string", unset: "none", desc: "The base URL a custom route needs.", group: "models" },
   { name: "LOKI_MODEL_OVERRIDE", type: "string", unset: "the provider's own choice", desc: "Use this model for every session. A route such as ollama/qwen3-coder works too.", group: "models" },
@@ -1220,4 +1227,15 @@ export function commandShapedGoal(text: string): string | null {
   if (second.startsWith("-")) return first;
   // "update docs for the new API" is a goal; "config path" and "route start fix-the-bug" are commands: a word-for-word command line stays short.
   return words.length <= 3 && (subs.has(second) || commandWord(second)) ? first : null;
+}
+
+/** The programs that stay up between runs. The bundle loads its parts on demand, so without a copy an install over a worker takes away the part that
+ *  reports a finished run. They read their own parts from the copy; each run they start comes from the install and makes its own choice. */
+export function staysUp(argv: readonly string[]): boolean {
+  const [cmd, verb] = argv;
+  if (argv.includes("--help") || argv.includes("-h")) return false;
+  if (cmd === "queue") return verb === "run" || verb === "work" || verb === "campaign";
+  if (cmd === "runner") return verb === "start" || verb === "listen";
+  if (cmd === "issues") return verb === "watch";
+  return cmd === "slack" && verb === "serve";
 }

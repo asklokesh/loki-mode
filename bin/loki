@@ -351,67 +351,6 @@ case "${1:-}" in
         ;;
 esac
 
-# Optional cheaper-model preference. Stripped for every command so the engine
-# never sees an unknown flag, including a bare `loki "<task>" --cost-first`.
-# It starts the build on Haiku and moves up when work stalls (LOKI_ROUTER=auto). An explicit
-# LOKI_ROUTER wins. The hard cap (--max-cost,
-# budgets.per_run) is unchanged.
-_cf_has=0
-for _cf_a in "$@"; do
-    case "$_cf_a" in --cost-first) _cf_has=1 ;; esac
-done
-if [ "$_cf_has" = "1" ]; then
-    : "${LOKI_ROUTER:=auto}"
-    export LOKI_ROUTER
-    _cf_out=()
-    for _cf_a in "$@"; do
-        [ "$_cf_a" = "--cost-first" ] || _cf_out+=("$_cf_a")
-    done
-    set -- ${_cf_out[@]+"${_cf_out[@]}"}
-fi
-unset _cf_has _cf_out _cf_a
-
-# LOKI_IMPLEMENT_HAIKU_FIRST was removed: a set value maps to LOKI_ROUTER=auto
-# when LOKI_ROUTER is unset, then is cleared. bin/loki is the only entry that
-# reads it; neither engine looks at it.
-case "${LOKI_IMPLEMENT_HAIKU_FIRST:-}" in
-    ""|0|false|FALSE) ;;
-    *)
-        if [ -n "${LOKI_ROUTER:-}" ]; then
-            _hf_why="LOKI_ROUTER=${LOKI_ROUTER} is already set and wins."
-        else
-            export LOKI_ROUTER=auto
-            _hf_why="Mapped to LOKI_ROUTER=auto (Haiku executes implement and fix)."
-        fi
-        echo "Note: 'LOKI_IMPLEMENT_HAIKU_FIRST' is deprecated and has no effect of its own since the router auto preset. ${_hf_why} Accepted for back-compat only." >&2
-        unset LOKI_IMPLEMENT_HAIKU_FIRST _hf_why
-        ;;
-esac
-
-# --haiku opts implement and fix onto haiku (LOKI_ROUTER=auto plus the lean levers).
-# The default model stays the provider default, the same one a raw claude
-# session uses. Work that stalls moves to sonnet, then opus (the model policy, runner/router/policy.ts).
-# Explicit env wins. Stripped so neither engine treats it as an unknown flag.
-_hk_has=0
-for _hk_a in "$@"; do
-    case "$_hk_a" in --haiku) _hk_has=1 ;; esac
-done
-if [ "$_hk_has" = "1" ]; then
-    case "${LOKI_ROUTER:-auto}" in
-        auto|AUTO|Auto|1|on|ON|true|TRUE) ;;
-        *) echo "--haiku: LOKI_ROUTER=${LOKI_ROUTER} is already set and wins; the auto preset is not applied" >&2 ;;
-    esac
-    : "${LOKI_ROUTER:=auto}"
-    : "${LOKI_E10_TRIM:=1}"
-    export LOKI_ROUTER LOKI_E10_TRIM
-    _hk_out=()
-    for _hk_a in "$@"; do
-        [ "$_hk_a" = "--haiku" ] || _hk_out+=("$_hk_a")
-    done
-    set -- ${_hk_out[@]+"${_hk_out[@]}"}
-fi
-unset _hk_has _hk_out _hk_a
-
 # Tool logs are trimmed on a real start unless LOKI_E10_TRIM is set. --help does not set it.
 _loki_trim_default() {
     case "${1:-}" in
@@ -845,17 +784,12 @@ if [ -f "$REPO_ROOT/autonomy/route.sh" ]; then
             case "$R_SESSION_MODEL" in small) R_SESSION_MODEL=fast ;; medium) R_SESSION_MODEL=development ;; high) R_SESSION_MODEL=planning ;; esac
             export LOKI_SESSION_MODEL="$R_SESSION_MODEL"
         fi
-        if [ -n "${R_SESSION_MODE:-}" ]; then export LOKI_SESSION="$R_SESSION_MODE"; fi # BARE-SESSION: --session full|bare|auto (engine10 validates the value)
         # ROLE-MODELS: --plan-model ... --models become LOKI_ROLE_<ROLE> / LOKI_MODELS for engine10 (it validates them and exits 2 on a bad one)
         for _r_kv in ${R_ROLE_ENV[@]+"${R_ROLE_ENV[@]}"}; do export "${_r_kv%%=*}=${_r_kv#*=}"; done
         unset _r_kv
         if [ "$R_E10" = "1" ] && [ -n "${R_E10_CAP_S:-}" ]; then export LOKI_E10_CAP_S="$R_E10_CAP_S"; fi
         if [ "$R_E10" = "1" ] && [ -n "${R_DEADLINE_S:-}" ]; then export LOKI_RUN_DEADLINE_S="$R_DEADLINE_S"; fi # --max-time
         if [ "$R_E10" = "1" ] && [ -n "${R_VERIFY_MAX_S:-}" ]; then export LOKI_E10_VERIFY_MAX_S="$R_VERIFY_MAX_S"; fi # --verify-max-time
-        if [ "$R_E10" = "1" ] && [ "${R_COST:-}" = "lean" ]; then # --cost lean: the --haiku levers; an explicit env value wins
-            : "${LOKI_ROUTER:=auto}"; : "${LOKI_E10_TRIM:=1}"
-            export LOKI_ROUTER LOKI_E10_TRIM LOKI_COST_PROFILE=lean
-        fi
         if [ "$R_ENGINE" = "verify-pr" ]; then
             set -- verify-pr "${R_PR_ARGS[@]}"
         elif [ "$R_ENGINE" = "answer" ]; then

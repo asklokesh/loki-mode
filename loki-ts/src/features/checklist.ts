@@ -1,4 +1,4 @@
-// No module owns rules a repository was taught by earlier misses; features/ holds the other opt-in rule modules (no_regression.ts, runner_config.ts).
+// No module owns rules a repository was taught by earlier misses; features/ holds the other opt-in rule modules (runner_config.ts).
 // A tracked .loki-checklist.json at the repository root, read from the base commit only.
 import { lstatSync } from "node:fs";
 import { join } from "node:path";

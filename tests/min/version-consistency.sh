@@ -39,8 +39,8 @@ for c in deploy/helm/autonomi/Chart.yaml deploy/helm/control-plane/Chart.yaml; d
     [ -f "$c" ] && expect "$c" "appVersion: \"$VERSION_NOW\"" 1
 done
 
-n="$(grep -c -F "\"$VERSION_NOW\"" loki-ts/dist/loki.js)"
-[ "$n" -ge 1 ] && ok "loki-ts/dist/loki.js embeds $VERSION_NOW" || bad "loki-ts/dist/loki.js does not embed $VERSION_NOW (stale bundle)"
+n="$(cat loki-ts/dist/*.js | grep -c -F "\"$VERSION_NOW\"")"
+[ "$n" -ge 1 ] && ok "the loki-ts/dist bundle embeds $VERSION_NOW" || bad "the loki-ts/dist bundle does not embed $VERSION_NOW (stale bundle)"
 
 # The Agent SDK pin: both package.json files name one version, and SDK_BUNDLED_CLAUDE_CODE (advisor probing on the
 # SDK route, runner/providers.ts) equals that SDK's claudeCodeVersion, so a bump that forgets the constant fails here.
@@ -179,7 +179,7 @@ rm8_cell knob-haiku 'null'
 rm8_cell small-catalog 'null'
 rm8_cell small-alias 'null'
 # Both routes read the one helper: the CLI route folds it into its --settings JSON, the SDK route into Options.settings.
-n="$(grep -cE '^ +const window = compactWindowSettings\(model\);|const sessionSettings = routed\?\.settings \|\| window \|\| memory \? \{ \.\.\.window,' loki-ts/src/runner/providers.ts)"
+n="$(grep -cE '^ +const window = compactWindowSettings\(model\);|const sessionSettings = routed\?\.settings \|\| window \? \{ \.\.\.window,' loki-ts/src/runner/providers.ts)"
 [ "$n" = 2 ] && ok "RM8 the CLI route builds its --settings JSON from compactWindowSettings" || bad "RM8 the CLI route no longer folds compactWindowSettings into --settings ($n of 2 lines)"
 n="$(grep -cE '^  const window = compactWindowSettings\(out\.model \?\? args\.model\);|^  if \(window\) out\.settings = \{ \.\.\.window, \.\.\.out\.settings \};' loki-ts/src/runner/providers.ts)"
 [ "$n" = 2 ] && ok "RM8 the SDK route builds Options.settings from compactWindowSettings" || bad "RM8 the SDK route no longer folds compactWindowSettings into Options.settings ($n of 2 lines)"

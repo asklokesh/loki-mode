@@ -179,7 +179,7 @@ export function treeswapOps(a: {
   outputs: () => Partial<Record<string, Obj>>; // outsideScope reads the plan, task and contract
   keep: (path: string) => boolean; // untracked files that are not the first attempt's work: the user's own (recorded at intake), the installed Wall, install-owned dependency files
   runSession: (i: number, cwd: string, signal: AbortSignal) => Promise<SessionResult>;
-  score?: (i: number) => Promise<AttemptSignal>; // Loki's verify on the entered tree (machine.ts); the tournament scores its own way and never calls it
+  score?: (i: number) => Promise<AttemptSignal>; // Loki's verify on the entered tree (machine.ts)
 }): AttemptOps & { dispose(): void; dirs: string[] } {
   const EX = ATTEMPT_EXCLUDES, attemptsDir = mkdtempSync(join(tmpdir(), ATTEMPTS_TMP_PREFIX));
   const dirs = [a.primary];

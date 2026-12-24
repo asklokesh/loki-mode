@@ -4,6 +4,7 @@
 // Replaces the E-126 verified_command.json memory, which was read into every brief and written by nothing.
 //   local copy   ~/.loki/repo-cards/<sha256 of the origin URL, else the path>/card.json   written after every issue run, private, no setup (~/.loki/repos holds run locks)
 //   repo copy    .github/loki-repo-card.md   written only by `loki knowledge export`, for a team to commit; travels with every clone
+//   in the checkout  drawn as .loki-knowledge/checked/ files by openFolder (knowledge_facts.ts)
 // When both exist the fact verified on the newer commit wins. A fact verified on other lockfiles is shown "check before trusting", never silently
 // trusted; a setup that breaks when a session uses it is dropped at the end of that run. LOKI_REPO_CARD=0 opts out (nothing read, nothing written).
 // SETUP CHECK: a setup is verified on the change of the run that wrote it, so it can need something that change carried and a clean checkout lacks. Before
@@ -26,7 +27,7 @@ export type CardKind = "setup" | "quirk" | "env" | "command" | "number" | "red" 
 export interface CardFact { kind: CardKind; key: string; text: string; sha: string; lock: string; commit_time: number; run: string; /** seconds a command took on `sha` in Loki's own run; kept on this machine only */ took_s?: number; /** a `number` fact as code reads it; `text` is the same for a person */ num?: MeasuredNumber }
 export interface MeasuredNumber { command: string; unit: string; sense: GaugeSense; mid: number; spread: number; words: string }
 export interface RepoCard { v: 1; repo: string; facts: CardFact[] }
-export const CARD_FILE = ".github/loki-repo-card.md", CARD_MIRROR = ".loki/memory/repo-card.md", SETUP_FILE = "loki-setup.sh";
+export const CARD_FILE = ".github/loki-repo-card.md", SETUP_FILE = "loki-setup.sh";
 export const SETUP_FIX_FILE = "loki-setup-fix.patch";
 const KIND_ORDER: CardKind[] = ["setup", "quirk", "env", "command", "number", "red", "patch"], MAX_SETUP = 12000, MAX_INLINE = 6000, MAX_FACTS = 40, MAX_PATCHES = 4, MAX_PATCH_CHARS = 2500, MAX_PATCH_LINES = 30;
 /** Never written to or read from the committed card: a `patch` fact (an earlier run's edit, tried by Loki before a session sees it) and a `red` fact
@@ -262,7 +263,6 @@ export function updateRepoCard(a: { repoDir: string; runId: string; baseSha?: st
     const card: RepoCard = { v: 1, repo: repoName(a.repoDir), facts: sortFacts(facts) }, dir = cardDir(a.repoDir);
     if (!card.facts.length && !old) return { wrote: false, facts: 0, setup, ...(why ? { why } : {}), dir };
     writeLocalCard(a.repoDir, card);
-    try { const m = join(a.repoDir, CARD_MIRROR); mkdirSync(dirname(m), { recursive: true }); writeFileSync(m, renderCardFile(card)); } catch { /* the mirror only feeds the dashboard's Knowledge tab */ }
     return { wrote: true, facts: card.facts.length, setup, ...(why ? { why } : {}), dir };
   } catch { return null; }
 }

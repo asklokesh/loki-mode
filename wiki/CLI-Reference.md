@@ -665,15 +665,9 @@ loki memory [SUBCOMMAND] [OPTIONS]
 | `export [FILE]` | Export learnings to JSON |
 | `clear [patterns\|mistakes\|successes]` | Delete one type of learnings; with no type, all of them (needs `LOKI_AUTO_CONFIRM=true`) |
 | `dedupe` | Remove duplicate entries |
-| `index [rebuild]` | Show or rebuild the memory index |
-| `timeline` | Show the memory timeline |
-| `consolidate [--since-hours N]` | Fold recent episodes into patterns |
-| `retrieve TEXT [--top N]` | Task-aware retrieval |
-| `episode ID`, `pattern [ID]`, `skill [ID]` | Show one stored item; `pattern` and `skill` with no ID list them |
-| `ingest --from-stdin` | Store a session summary |
 | `lessons`, `brief`, `learn`, `promote`, `forget` | Lessons from merged pull requests and what a run reads |
 
-The command is TypeScript and works on the store files on disk; it needs the Bun engine. `economics`, `vectors`, `namespace`, `replay`, `enable-hook`, `disable-hook` and `compound` were removed and exit 2 with a line naming the replacement.
+The command is TypeScript and needs the Bun engine. The project store was removed: `index`, `timeline`, `consolidate`, `retrieve`, `episode`, `pattern`, `skill` and `ingest` exit 2 and name the folder `.loki-knowledge/`, which is what Loki remembers about a repository. `economics`, `vectors`, `namespace`, `replay`, `enable-hook`, `disable-hook` and `compound` were removed and exit 2 with a line naming the replacement.
 
 **Examples:**
 
@@ -1242,7 +1236,7 @@ loki grill --apply prd.md
 
 ### `loki merge policy`
 
-`loki merge policy` shows which kinds of VERIFIED change may merge without a reviewer and the record of each kind; `allow KIND... --by NAME`, `none --by NAME` and `take-back KIND --by NAME` change it, for a person only. The kinds are docs, tests, dependencies, user-interface and code (a change to data, the schema kind, is never allowed alone). A person may allow a kind only when, of its newest 10 settled changes by Loki in that repository, at least 9 merged as delivered and stayed and none was taken back. The first revert, rollback or incident of a change of that kind takes it back. `log` lists who allowed or took back what. With `LOKI_EARNED_MERGE=1`, `loki merge pr` merges only what `loki merge policy check` allows; `LOKI_EARNED_MERGE_MIN_VERIFIED` and `LOKI_EARNED_MERGE_PROTECTED` are not read any more.
+`loki merge policy` shows which kinds of VERIFIED change may merge without a reviewer and the record of each kind; `allow KIND... --by NAME`, `none --by NAME` and `take-back KIND --by NAME` change it, for a person only. The kinds are docs, tests, dependencies, user-interface and code (a change to data, the schema kind, is never allowed alone). A person may allow a kind only when, of its newest 10 settled changes by Loki in that repository, at least 9 were reviewed by somebody else (or, in a team of one, VERIFIED with every host check green) and stood and none was taken back. The first revert, rollback or incident of a change of that kind takes it back. `log` lists who allowed or took back what. With `LOKI_EARNED_MERGE=1`, `loki merge pr` merges only what `loki merge policy check` allows; `LOKI_EARNED_MERGE_MIN_VERIFIED` and `LOKI_EARNED_MERGE_PROTECTED` are not read any more.
 
 ---
 

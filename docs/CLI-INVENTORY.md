@@ -11,7 +11,7 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 - FOLD: 42
 - REMOVED: 51
 - Total rows: 160
-- Registry paths (commands and nested subcommands): 387
+- Registry paths (commands and nested subcommands): 379
 
 ## Commands
 
@@ -24,7 +24,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | stats | loki-ts/src/cli.ts | HIDE | code only | Numbers per run (stats stages: where the time, dollars and tokens of a piece go); what became of changes is report scorecard |  |
 | doctor | bun route, bash fallthrough | KEEP | test suite | Core onboarding gate |  |
 | provider | bun route, bash fallthrough | FOLD | code only | Provider-agnostic core | loki config set provider NAME |
-| memory | loki-ts/src/cli.ts | HIDE | code only | TypeScript; the Python store code is gone |  |
+| memory | loki-ts/src/cli.ts | HIDE | code only | TypeScript; the project store is gone, the folder .loki-knowledge/ is what Loki remembers |  |
 | lessons | loki-ts/src/cli.ts | HIDE | code only | R3 approved learning; the same subtree as loki memory lessons |  |
 | knowledge | loki-ts/src/cli.ts | HIDE | code only | Shown by doctor --repo; the visible command list stays at 11 |  |
 | ask | loki-ts/src/cli.ts | HIDE | code only | Reads the same knowledge sources as the first implement brief; the visible command list stays at 11 |  |
@@ -197,7 +197,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 - init: 21
 - issue: 2
 - magic: 12
-- memory: 7
+- memory: 6
 - metrics: 7
 - modernize: 2
 - next: 1

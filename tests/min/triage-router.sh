@@ -136,7 +136,7 @@ const job = (kind, size, reason = "it moves every service") => ({ kind, size, re
 const read = (x) => { const u = ic.understandOf(U(x ? { job: x } : {})); return u.size + ":" + (u.job ? u.job.kind + "/" + u.job.size : "none"); };
 console.log("IJ1 " + [read(job("transformation", "XL")), read(job("change", "S")), read(job("change", "M")), read(job("change", "L")), read(job("epic", "L")), read(job("change", "XXL")), read({ kind: "change", size: "L" }), read(null)].join(" "));
 const J = (size, more = {}) => sz.judgedSizeOf({ size, plan_or_skip: "plan", reason: "r", ...more });
-console.log("IJ2 " + [/Start it with --program/.test(sz.splitSuggestion(J("large", { program: true, job: job("transformation", "XL") }))), /Start it with --split/.test(sz.splitSuggestion(J("large", { job: job("change", "L") }))), sz.hardReason("normal", { files: ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"] }, "a.ts b.ts c.ts d.ts e.ts", true), sz.hardReason("normal", { files: ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"] }, "a.ts b.ts c.ts d.ts e.ts") !== null].join(" "));
+console.log("IJ2 " + [/Start it with --program/.test(sz.splitSuggestion(J("large", { program: true, job: job("transformation", "XL") }))), /Start it with --split/.test(sz.splitSuggestion(J("large", { job: job("change", "L") })))].join(" "));
 // IJ3: one call asks the measured question and the job together; a short request read as XL is large, though the word rule says small
 fs.mkdirSync(PT + "/repo", { recursive: true }); const g = (...a) => require("node:child_process").execFileSync("git", ["-C", PT + "/repo", ...a], { stdio: "ignore" });
 g("init", "-q"); fs.writeFileSync(PT + "/repo/a.ts", "export const a = 1;\n"); g("add", "a.ts"); g("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "b");
@@ -160,7 +160,7 @@ const { runDirsIn } = await import(r + "util/repo_record.ts"); const a = sz.sizi
 printf '%s\n' "$JOB" | sed 's/^/    job: /'
 grep -qxF 'IJ1 large:transformation/XL small:change/S normal:change/M large:change/L small:none small:none small:none small:none' <<< "$JOB" \
     && ok "job IJ1: the job answer is checked (kind, size S to XL, a reason) and its size is the run's; an answer outside the lists is no answer" || bad "job IJ1: $(grep '^IJ1' <<< "$JOB")"
-grep -qxF 'IJ2 true true  true' <<< "$JOB" && ok "job IJ2: an XL text goal is pointed at --program and an L one at --split; with a model reading the named-files rule no longer calls a task hard, without one it does" || bad "job IJ2: $(grep '^IJ2' <<< "$JOB")"
+grep -qxF 'IJ2 true true' <<< "$JOB" && ok "job IJ2: an XL text goal is pointed at --program and an L one at --split" || bad "job IJ2: $(grep '^IJ2' <<< "$JOB")"
 grep -qxF 'IJ3 1 true large transformation normal' <<< "$JOB" && ok "job IJ3: one call asks the measured question and the job; a six-word request for a big change is large where the word rule says normal" || bad "job IJ3: $(grep '^IJ3' <<< "$JOB")"
 grep -qxF 'IJ4 plain:split-asked:null list:whole:null norule:whole:null rule:split-asked:null' <<< "$JOB" && ok "job IJ4: whether an issue is split up front follows the model's reading; the word rule decides only when no answer came" || bad "job IJ4: $(grep '^IJ4' <<< "$JOB")"
 grep -qxF 'IJ5 2 2 0' <<< "$JOB" && ok "job IJ5: the stored-run measure counts a run only when its receipt names changed files, and scores the model's size and the word rule against them" || bad "job IJ5: $(grep '^IJ5' <<< "$JOB")"

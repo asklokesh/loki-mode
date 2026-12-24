@@ -21,7 +21,7 @@ import { Practice } from "./Practice";
 import { IssuesCard } from "./RepoIssues";
 import { DAY30, isProven, needLine, readAllWork, RepoSeal } from "./Repos";
 import { useFrame } from "./Shell";
-import { AsOf, Empty, ErrorNote, Loading, metWords, Quiet, STATE_WORD, Time, proofWord } from "./Status";
+import { AsOf, Empty, ErrorNote, Loading, metWords, STATE_WORD, Time, proofWord } from "./Status";
 import { ListRow, ListRows } from "./Table";
 import { WideForRepo } from "./Wide";
 
@@ -51,9 +51,9 @@ function caresPart(cares: { path: string; found: boolean; bytes: number }[] | un
 /** The instructions file and the notes Loki keeps for a repository, as the server read them. */
 function knowledgeCard(d: RepoData): ReactNode {
   return (
-    <section className="lk-sect" aria-label="What Loki knows about this repository">
-      <h2>What Loki knows about this repository</h2>
-      {d.knowErr === NO_COPY ? <Quiet action={<a className="lk-link" href={href.settings("connections")}>Connections</a>}>{NO_COPY}</Quiet> : d.knowErr ? <p className="lk-text lk-f2">{plainScope(d.knowErr)}</p> : !d.know ? <p className="lk-f3">Reading its files</p> : (
+    <section className="lk-sect" aria-label="Files sessions read">
+      <h2>Files sessions read</h2>
+      {d.knowErr ? <p className="lk-text lk-f2">{plainScope(d.knowErr)}</p> : !d.know ? <p className="lk-f3">Reading its files</p> : (
         <>
           {d.know.instructions.length === 0 && d.know.notes.length === 0 ? <p className="lk-text lk-f2">No instructions file and no notes were found in its checkout on this machine.</p> : null}
           {d.know.instructions.map((i) => (
@@ -138,8 +138,8 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
                 <GuideLine {...line("guide")} />
                 <ChecksLine {...line("checks")} />
                 <HolesLine {...line("holes")} />
-                <KnowledgeLine {...line("knowledge")} />
-                {part === "knowledge" ? knowledgeCard(d) : null}
+                <KnowledgeLine {...line("knowledge")} noCopy={d.knowErr === NO_COPY} />
+                {part === "knowledge" && d.knowErr !== NO_COPY ? knowledgeCard(d) : null}
                 <FoldLine label="Live" state={code ? "Where it runs and the last release" : null} quiet={code ? undefined : "Loki recorded no code host for this folder, so there is nothing to take live."} open={part === "live"} onToggle={line("live").onToggle}>
                   {code ? <Delivery key={name} repo={name} /> : null}
                 </FoldLine>

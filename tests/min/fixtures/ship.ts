@@ -46,6 +46,7 @@ case "$1 $2" in
   "workflow run") printf '%s\\n' "$*" | sed 's/.*loki_id=//' > "$HOME/gh.id"; exit "$(cat "$HOME/gh.start" 2>/dev/null || echo 0)" ;;
   "run list") printf '[{"databaseId":7,"status":"completed","conclusion":"%s","displayTitle":"deploy %s","url":"https://example.com/run/7"}]' "$(cat "$HOME/gh.end" 2>/dev/null || echo success)" "$(cat "$HOME/gh.title" 2>/dev/null || cat "$HOME/gh.id")" ;;
   "pr view") cat "$HOME/gh.pr" 2>/dev/null || true ;;
+  "pr checks") cat "$HOME/gh.checks" 2>/dev/null || echo "[]" ;;
   "pr merge") exit "$(cat "$HOME/gh.merge" 2>/dev/null || echo 0)" ;;
 esac
 `);
@@ -1078,7 +1079,7 @@ const earned = (dir: string, path: (i: number) => string): void => {
     writeFileSync(join(dir, ".loki", "runs", id, "receipt.json"), JSON.stringify({ base_sha: before, head_sha: made }));
     record.appendRun(rec, { ev: "start", run_id: id, host_id: "h", source_id: "0123456789abcdef", path: dir, kind: "user", issue: null, branch: id, started_at: day });
     record.appendRun(rec, { ev: "end", run_id: id, host_id: "h", ended_at: day, verdict: "VERIFIED", pr_url: `https://${slug}/pull/${prs}`, pushed: true, worktree: "none", kept_reason: null, copy: null });
-    record.appendOutcome(rec, { v: 1, run_id: id, pr_url: `https://${slug}/pull/${prs}`, read_at: "2026-11-30T00:00:00Z", verdict: "VERIFIED", state: "merged", merged_at: day, delivered_head: made, final_head: made, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 1, added: 1, deleted: 0, names: [] }, reverted: false, checks: null });
+    record.appendOutcome(rec, { v: 1, run_id: id, pr_url: `https://${slug}/pull/${prs}`, read_at: "2026-11-30T00:00:00Z", verdict: "VERIFIED", state: "merged", merged_at: day, delivered_head: made, final_head: made, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 1, added: 1, deleted: 0, names: [] }, reverted: false, checks: null, review: { others: 1, approvals: 1, asked: 0, rounds: 0, own: 0, open_minutes: 60 }, later_fix: false });
   }
 };
 const allow = async (dir: string, kind: string): Promise<void> => {
@@ -1733,7 +1734,7 @@ await leg("J90 a person's yes to one merge is written before the host is asked, 
   const { runDeliverCli } = await import(src("ship/cli.ts"));
   const dir = mkRepo({});
   git(dir, "remote", "add", "origin", "https://github.com/acme/shop.git");
-  const record = place(dir).recordDir, sha = head(dir), log = join(HOME, "gh.log"), pr = join(HOME, "gh.pr"), merge = join(HOME, "gh.merge");
+  const record = place(dir).recordDir, sha = head(dir), log = join(HOME, "gh.log"), pr = join(HOME, "gh.pr"), merge = join(HOME, "gh.merge"), checks = join(HOME, "gh.checks");
   const shows = (state: string, at = sha): void => writeFileSync(pr, JSON.stringify({ state, headRefOid: at, baseRefName: "main", mergeCommit: null, mergedBy: null, autoMergeRequest: null }));
   const armed = (): [string, string][] => [...personArms(record)] as [string, string][];
   try {
@@ -1744,6 +1745,10 @@ await leg("J90 a person's yes to one merge is written before the host is asked, 
     writeFileSync(merge, "1");
     eq([(await armByPerson(dir, "7", sha, "Dana")).ok, armed()], [false, []], "the host refused");
     writeFileSync(merge, "0");
+    writeFileSync(log, "");
+    writeFileSync(checks, JSON.stringify([{ name: "build", bucket: "fail" }])); // plant: armByPerson without headChecks
+    eq([(await armByPerson(dir, "7", sha, "Dana")).say, armed(), readFileSync(log, "utf8").includes("pr merge")], ["A check is red: build. Do not merge yet.", [], false], "a red check");
+    rmSync(checks);
     eq([(await armByPerson(dir, "7", sha, "Dana")).ok, armed()], [true, [["7", sha]]], "armed");
     eq([(await disarmByPerson(dir, "7", "Dana")).ok, armed()], [true, []], "taken back");
     await armByPerson(dir, "7", sha, "Dana");
@@ -1755,7 +1760,7 @@ await leg("J90 a person's yes to one merge is written before the host is asked, 
     const late = await disarmByPerson(dir, "7", "Dana");
     eq([late.ok, late.say.includes("merged already"), armed()], [false, true, []], "too late");
   } finally {
-    for (const f of [pr, merge]) rmSync(f, { force: true });
+    for (const f of [pr, merge, checks]) rmSync(f, { force: true });
   }
 });
 

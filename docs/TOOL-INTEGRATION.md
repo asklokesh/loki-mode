@@ -67,8 +67,8 @@ loki resume
 loki stop
 
 # Access memory directly
-loki memory index
-loki memory retrieve "authentication"
+loki memory list
+loki memory search "authentication"
 
 # Start or reuse the Control Plane, the one dashboard and API server (port 47821 by default)
 loki api start
@@ -86,17 +86,12 @@ See docs/control-plane-migration.md. The older Deno API server (`api/`,
 `serve.sh`) was removed: nothing started it, and the Hub covers what
 it offered.
 
-### 4. MCP -> State + Memory
+### 4. MCP -> State
 
 MCP Server exposes Loki Mode capabilities to Claude Code:
 
 ```python
 # Claude calls this tool
-@mcp.tool()
-async def loki_memory_retrieve(query: str, task_type: str) -> str:
-    # Reads from Memory Engine
-    return memory_engine.retrieve(query, task_type)
-
 @mcp.tool()
 async def loki_state_get() -> str:
     # Reads the newest run (.loki/runs/<id>/events.jsonl)
@@ -104,10 +99,8 @@ async def loki_state_get() -> str:
 ```
 
 **Tools Available to Claude:**
-- `loki_memory_retrieve` - Search memories
 - `loki_task_queue_list` - View tasks
-- `loki_state_get` - The newest run (stage, verdict, times) and memory stats
-- `loki_consolidate_memory` - Run consolidation
+- `loki_state_get` - The newest run (stage, verdict, times)
 
 ### 5. Event Bus -> All Tools
 
@@ -134,24 +127,9 @@ eventSource.onmessage = (e) => updateUI(JSON.parse(e.data))
 5. Dashboard receives SSE, adds session to list
 6. MCP can query state to see session is active
 
-### 6. Memory -> All Tools
+### 6. Memory -> Every Session
 
-Memory system provides cross-session learning:
-
-```
-Tool Action -> Memory Store -> Pattern Consolidation -> Tool Query
-```
-
-**Write Path:**
-- Hooks store episodes after each session
-- Consolidation creates semantic patterns
-- Skills are learned from repeated patterns
-
-**Read Path:**
-- SKILL.md loads memory context at start
-- MCP retrieves relevant memories
-- API provides memory endpoints
-- CLI queries via `loki memory retrieve`
+What Loki remembers about a repository is the folder `.loki-knowledge/` in the checkout, small Markdown files a session reads and searches like any other file (`skills/memory.md`). A session leaves a note there; a person reads, corrects and deletes the files in the Hub, on the Knowledge tab of a repository.
 
 ## State File Ownership
 
@@ -159,21 +137,8 @@ Tool Action -> Memory Store -> Pattern Consolidation -> Tool Query
 |------|---------------|---------|
 | `.loki/queue/*.json` | SKILL | All |
 | `.loki/CONTINUITY.md` | SKILL | SKILL, MCP |
-| `.loki/memory/*` | Memory Engine | All |
+| `.loki-knowledge/*` | Loki; a session under `notes/` | Every session, Hub |
 | `.loki/events/*` | Event Bus | All |
-
-## Synergy Examples
-
-### Example 2: Claude Queries Memory via MCP
-
-```
-1. Claude needs context about previous errors
-2. Claude calls loki_memory_retrieve("authentication errors")
-3. MCP server calls Memory Engine
-4. Memory Engine returns relevant episodes
-5. Claude uses context in response
-6. Response quality improves due to memory
-```
 
 ## Configuration Files
 

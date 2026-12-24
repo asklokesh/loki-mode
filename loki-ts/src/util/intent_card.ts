@@ -397,8 +397,6 @@ export function joinUnderstood(intake: Record<string, unknown> | undefined, plan
   const reading = readingOf((plan?.["understand"] as { reading?: unknown } | undefined)?.reading, String(intake["task"] ?? ""));
   if (!reading) return;
   intake["task_reading"] = reading;
-  const only = reading.choices?.length === 1 ? reading.choices[0]! : null;
-  if (only && only.preferred !== null && typeof intake["ranked_remedy"] === "string") intake["ranked_remedy"] = oneLine(redactSecrets(only.options[only.preferred]!), 300); // the brief carries one first choice, not two that disagree
 }
 /** The intent card the understand answer prints before the build (the plan session's card, moved here): the title, the issue's own lines and the stated lines
  *  as "Acceptance:" lines (the only ones acceptanceLines and the label read), then the implied and added lines as "Also (...)" lines, then one "Number:" line

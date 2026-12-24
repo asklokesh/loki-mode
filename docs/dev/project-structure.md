@@ -28,7 +28,7 @@ references/                 # Detailed documentation (21 files)
   lab-research-patterns.md  # DeepMind + Anthropic: Constitutional AI, debate
   advanced-patterns.md      # 2025 research patterns (MAR, Iter-VF, GoalAct)
   tool-orchestration.md     # ToolOrchestra-inspired efficiency & rewards
-  memory-system.md          # Episodic/semantic memory architecture
+  memory-system.md          # What Loki keeps between tasks
   quality-control.md        # Code review, anti-sycophancy, guardrails
   agent-types.md            # Specialized agent role definitions by domain
   sdlc-phases.md            # Full SDLC workflow
@@ -62,7 +62,7 @@ Line counts approximate; re-run `wc -l` for exact.
 |---|---|---|
 | `autonomy/loki` | `wc -l` | The commands that still run in bash (dispatch at `loki:main`) |
 | `dashboard/` | library | CLI-side Python helpers (registry, migration, phases, releases); the FastAPI server was removed (#677) |
-| `loki-ts/src/mcp/server.ts` | `wc -l` | MCP server (42 tools: see docs/dev/mcp-capabilities.md; +3 resources, 2 prompts) |
+| `loki-ts/src/mcp/server.ts` | `wc -l` | MCP server (42 tools: see docs/dev/mcp-capabilities.md; +2 resources, 2 prompts) |
 | `providers/loader.sh` | ~185 | Provider loader |
 
 ### Key Function Lookup

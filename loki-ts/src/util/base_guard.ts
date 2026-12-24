@@ -308,7 +308,7 @@ export function depsSeeHead(pkgDir: string, repoDir: string): boolean {
 const IGNORED_CAP = 5000;
 export function lazyZeroBaseline(repoDir: string): { lazy: true; since_ms: number; ignored: string[] | null; deps?: Record<string, string[] | null> } {
   const raw = git(repoDir, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]);
-  const ignored = raw === null ? null : raw.split("\0").map((p) => p.replace(/\/$/, "")).filter((p) => p !== "" && p !== ".loki" && !p.startsWith(".loki/"));
+  const ignored = raw === null ? null : raw.split("\0").map((p) => p.replace(/\/$/, "")).filter((p) => p !== "" && !/^\.loki(-knowledge)?(\/|$)/.test(p)); // Loki writes both itself, before every session
   const deps: Record<string, string[] | null> = {};
   for (const rel of ignored ?? []) if (/(?:^|\/)(?:node_modules|\.venv)$/.test(rel)) deps[rel] = depsListing(join(repoDir, rel));
   return { lazy: true, since_ms: Date.now(), ignored: ignored && ignored.length <= IGNORED_CAP ? ignored : null, deps };

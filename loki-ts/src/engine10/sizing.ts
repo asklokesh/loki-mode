@@ -77,6 +77,17 @@ export function splitNoteData(runDir: string | undefined): { split_note?: string
   if (!runDir) return {};
   try { const n = (JSON.parse(readFileSync(join(runDir, SPLIT_NOTE_FILE), "utf8")) as { note?: unknown }).note; return typeof n === "string" && n.trim() ? { split_note: n.slice(0, 300) } : {}; } catch { return {}; }
 }
+/** The parts a split run built, kept in the run directory so the pull request groups its read order by them. */
+export const CONCERNS_FILE = "concerns.json";
+export type Concern = { name: string; files: string[] };
+export const concernsData = (list: readonly Concern[]): { concerns: Concern[] } => ({ concerns: list.map((c) => ({ name: c.name, files: [...c.files] })) });
+export function readConcerns(runDir: string | undefined): Concern[] {
+  if (!runDir) return [];
+  try {
+    const list = (JSON.parse(readFileSync(join(runDir, CONCERNS_FILE), "utf8")) as { concerns?: unknown }).concerns;
+    return Array.isArray(list) ? (list as Concern[]).filter((c) => typeof c?.name === "string" && Array.isArray(c.files)) : [];
+  } catch { return []; }
+}
 /** The size a run uses: the model's, read from the request and the code; the rule's when there is none. Pure. */
 export const effectiveSize = (rule: { size: TaskSize; reasons: string[] }, judged: JudgedSize | null): { size: TaskSize; reasons: string[] } => (judged ? { size: judged.size, reasons: [judged.reason] } : rule);
 export function readJudgedSize(runDir: string | undefined): JudgedSize | null {
@@ -113,8 +124,6 @@ export function sizingAgreement(runDirs: readonly string[]): SizingAgreement {
   return out;
 }
 
-/** A task that names more distinct non-test files than this is hard (between the "normal" bar of 2 and the "large" bar of LARGE_NAMED_FILES). */
-export const HARD_NAMED_FILES = 4;
 /** Distinct non-test files the task names, as written: each path the task spells out (as a whole token, so "src/index.ts" inside
  *  "packages/web/src/index.ts" is not a second one) counts once; a bare basename counts once however many repo files share it, and not
  *  at all when a spelled-out path already has that basename ("fix index.ts" in a monorepo is 1; three spelled-out paths are 3). A leading "./" on a spelled-out path is
@@ -124,14 +133,6 @@ export function namedDistinct(task: string, map: RepoMap | null): number {
   const spelled = new Set(named.filter((f) => f.includes("/") && new RegExp(`(?<![\\w./-])(?:\\./)?${escapeRegex(f)}(?![\\w-]|\\.\\w)`).test(text)));
   const spelledBase = new Set([...spelled].map((f) => basename(f)));
   return spelled.size + new Set(named.map((f) => basename(f)).filter((b) => !spelledBase.has(b))).size;
-}
-/** Why a task is hard: sized large. With no model reading of the request (`judged` false) the word rule stands in: a task naming more than HARD_NAMED_FILES
- *  distinct non-test files is hard too, from task evidence only, never repo size. Null otherwise. */
-export function hardReason(size: TaskSize, map: RepoMap | null, task: string, judged = false): string | null {
-  if (size === "large") return "task sized large";
-  if (judged) return null;
-  const n = namedDistinct(task, map);
-  return n > HARD_NAMED_FILES ? `task names ${n} distinct non-test files > ${HARD_NAMED_FILES}` : null;
 }
 
 /** Best-effort RepoMap load from intake's repomap_ref; missing/unreadable is null, never a crash. */

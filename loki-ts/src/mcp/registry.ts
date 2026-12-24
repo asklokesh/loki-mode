@@ -1,16 +1,29 @@
 // The one list of tools the Loki MCP server offers. server.json carries the same names (tests/min/mcp-server.sh compares the list a running server
-// answers with to server.json and to docs/dev/mcp-capabilities.md), so a tool cannot be added or dropped in one place only.
+// answers with to server.json and to docs/dev/mcp-capabilities.md), so a tool cannot be added or dropped in one place only. A removed name stays listed
+// and answers one line, so a client that lists and then calls it does not fail.
 import { type ToolDef } from "./contract.ts";
 import { CODE_TOOLS } from "./tools_code.ts";
 import { cpTools } from "./tools_cp.ts";
 import { MAGIC_TOOLS } from "./tools_magic.ts";
-import { MEMORY_TOOLS } from "./tools_memory.ts";
 import { PROJECT_TOOLS } from "./tools_project.ts";
 import { RUN_TOOLS } from "./tools_run.ts";
 
+export const REMOVED_TOOL_LINE = "Removed: what Loki remembers about a repository is the folder .loki-knowledge/ in the checkout. Read and search it as files.";
+export const REMOVED_TOOLS = ["loki_memory_retrieve", "loki_memory_store_pattern", "loki_memory_capture_session_summary", "loki_consolidate_memory", "mem_search", "mem_timeline", "mem_get", "loki_memory_redact"] as const;
+const REMOVED_READ: ReadonlySet<string> = new Set(["loki_memory_retrieve", "mem_search", "mem_timeline", "mem_get"]);
+
+const removedTools = (): ToolDef[] => REMOVED_TOOLS.map((name) => ({
+  name,
+  description: REMOVED_TOOL_LINE,
+  params: [],
+  trusted: true,
+  ...(REMOVED_READ.has(name) ? { readOnly: true as const } : {}),
+  run: () => ({ removed: true, message: REMOVED_TOOL_LINE }),
+}));
+
 /** Every tool, in the order a client lists them. */
 export function allTools(): readonly ToolDef[] {
-  const tools = [...MEMORY_TOOLS, ...PROJECT_TOOLS, ...RUN_TOOLS, ...CODE_TOOLS, ...MAGIC_TOOLS, ...cpTools()];
+  const tools = [...removedTools(), ...PROJECT_TOOLS, ...RUN_TOOLS, ...CODE_TOOLS, ...MAGIC_TOOLS, ...cpTools()];
   return unique(tools);
 }
 

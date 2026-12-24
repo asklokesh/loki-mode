@@ -15,7 +15,7 @@ import { atomicWriteJson, withFileLockSync } from "../util/atomic.ts";
 import { cleanQuoted } from "../util/redact.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { isDemoted, loadLessons, runLessonLine } from "../util/pr_lessons.ts";
-import { isSettled, keptAsDelivered, settledOf, stayedOf, takenBack } from "../measures/kept.ts";
+import { isSettled, kept, settledOf, stayedOf, takenBack } from "../measures/kept.ts";
 import { readOutcomes, recordDir, repoId, type RunOutcome } from "../util/repo_record.ts";
 import { sessionProblem } from "../ship/ledger.ts";
 import type { BlameLayer } from "./blame.ts";
@@ -124,7 +124,7 @@ function resultsOf(repoDir: string, env: NodeJS.ProcessEnv, now: number): Result
   try {
     for (const [run, o] of loopIo.outcomes(repoDir, env)) {
       const x = settledOf(o, stayedOf(o, now));
-      if (isSettled(x)) out.set(run, { kept: keptAsDelivered(x), taken_back: takenBack(x) });
+      if (isSettled(x)) out.set(run, { kept: kept(x), taken_back: takenBack(x) });
     }
   } catch { /* no record: nothing has settled */ }
   return out;
@@ -158,7 +158,7 @@ function tallyRun(c: Candidate, r: SeenRun, wrong: ReadonlySet<string>): boolean
 }
 
 /** The trial test: the target came back less often than while observed, VERIFIED is not lower, and, when both sides have settled pull requests, the
- *  share merged as delivered and stayed is not lower. Integer cross products, no float. */
+ *  share reviewed or checked that stood is not lower. Integer cross products, no float. */
 function holdsUp(trial: Tally, obs: Tally): boolean {
   if (trial.n === 0 || obs.n === 0) return false;
   return trial.recurred * obs.n < obs.recurred * trial.n && trial.verified * obs.n >= obs.verified * trial.n
@@ -167,7 +167,7 @@ function holdsUp(trial: Tally, obs: Tally): boolean {
 /** The evidence the test rested on, in counts, as the end of a sentence (no closing period). */
 function restsOn(trial: Tally, obs: Tally): { joined: boolean; say: string } {
   if (trial.settled === 0) return { joined: false, say: "No pull request of a run with it has settled yet, so this rests on labels only" };
-  const withIt = `${trial.kept} of ${trial.settled} settled pull requests of runs with it merged as delivered and stayed`;
+  const withIt = `${trial.kept} of ${trial.settled} settled pull requests of runs with it were reviewed or checked and stood`;
   if (obs.settled === 0) return { joined: true, say: `${withIt}; none of a run before it has settled yet, so this rests on labels only` };
   return { joined: true, say: `${withIt}, against ${obs.kept} of ${obs.settled} before` };
 }
