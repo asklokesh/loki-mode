@@ -64,7 +64,7 @@ export function parseRemote(url: string): RepoId | null {
 }
 
 /** The remote with any userinfo (a user name, a password, a token) removed, so record.json never holds a credential. */
-function stripUserinfo(url: string): string {
+export function stripUserinfo(url: string): string {
   const u = url.trim();
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(u) ? u.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1") : u.replace(/^[^/:]*@/, "");
 }
@@ -529,6 +529,20 @@ export function findRun(sourceId: string, runId: string): { dir: string; start: 
       const registered = isObj(reg) && reg["source_id"] === sourceId && typeof reg["path"] === "string" && realOr(reg["path"]) === real;
       if ((real.startsWith(wt) || registered) && shipSourceId(start.path) === sourceId) return { dir, start };
     }
+  }
+  return null;
+}
+/** The record's own copy of a run's folder, by the Hub's (source, run) key: what is left of a run once the worktree or the folder it ran in is gone. Taken only
+ *  when the run's start line, or the source file handed over with it, names that source; a link is refused. Read only, never throws. */
+export function keptRun(sourceId: string, runId: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(runId) || runId.includes("..")) return null;
+  for (const dir of listRecords(env)) {
+    try {
+      const copy = join(dir, "runs", runId);
+      if (!existsSync(copy) || realpathSync(copy) !== join(realpathSync(dir), "runs", runId)) continue;
+      const handed = existsSync(join(copy, RUN_SOURCE_FILE)) && runSource(copy, join(dir, "worktrees", runId)) === sourceId;
+      if (handed || listRuns(dir).some((r) => r.start.run_id === runId && r.start.source_id === sourceId)) return copy;
+    } catch { /* this record cannot be read: the next one */ }
   }
   return null;
 }

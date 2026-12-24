@@ -3,6 +3,7 @@
 import type { SessionResult, SessionRunOptions, SessionRunner } from "../engine10/types.ts";
 import type { PolicyRole } from "./router/policy.ts";
 import { PROVIDERS } from "./types.ts";
+import { LOST_CONNECTION } from "./retry_class.ts";
 
 export interface FailoverRecord {
   stage: string;
@@ -23,7 +24,7 @@ const ALLOWED = new Set(DEFAULT_ORDER); // removed and unknown names can never b
 
 // Provider wire text only: scanned on the child's stderr tail and the SDK error line, never the agent transcript.
 const RATE_LIMIT = /(?:\brate[_ -]?limit(?:ed|_error| exceeded| reached)?\b|\btoo many requests\b|\bhttp[ /:]*429\b|\bstatus[ :=]*429\b|\b429 |\binsufficient_quota\b|\bquota[ _]exceeded\b|\bRESOURCE_EXHAUSTED\b|\b5-hour limit\b)/i;
-const OUTAGE = /(?:\boverloaded(?:_error)?\b|\bservice unavailable\b|\bhttp[ /:]*(?:50[234]|529)\b|\bstatus[ :=]*(?:50[234]|529)\b|\bETIMEDOUT\b|\bbad gateway\b|\bgateway timeout\b|\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bECONNRESET\b|\bsocket hang up\b|\busage limit reached\b)/i;
+const OUTAGE = new RegExp(String.raw`(?:\boverloaded(?:_error)?\b|\bservice unavailable\b|\bhttp[ /:]*(?:50[234]|529)\b|\bstatus[ :=]*(?:50[234]|529)\b|\bbad gateway\b|\bgateway timeout\b|\b(?:${LOST_CONNECTION.codes})\b|\busage limit reached\b)`, "i");
 
 /** The first provider-written line that names a rate limit or outage, or null (a code failure, a clean exit, or a kill). */
 export function classifyOutage(stderrTail: string, exit: number | null, killed: boolean): { reason: FailoverRecord["reason"]; evidence: string } | null {
@@ -32,7 +33,7 @@ export function classifyOutage(stderrTail: string, exit: number | null, killed: 
     const l = line.trim();
     if (!l) continue;
     if (RATE_LIMIT.test(l)) return { reason: "rate_limit", evidence: l.slice(0, 300) };
-    if (OUTAGE.test(l)) return { reason: "outage", evidence: l.slice(0, 300) };
+    if (OUTAGE.test(l) || LOST_CONNECTION.words.test(l)) return { reason: "outage", evidence: l.slice(0, 300) };
   }
   return null;
 }

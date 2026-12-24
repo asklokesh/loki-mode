@@ -1,5 +1,5 @@
 // `loki control grants list|give|take-back`: what a person has allowed a goal's runs to do alone. Talks to the Hub's /v1/grants routes.
-import { hubBase, type Grant } from "../util/grants.ts";
+import { HOST_REACH, hubBase, type Grant } from "../util/grants.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 
@@ -22,6 +22,10 @@ const untilOf = (s: string, now = Date.now()): string => { const m = /^(\d+)([dh
 
 /** One grant as a line: what it allows, what is left, when it ends. */
 export function grantLine(g: Grant, now = new Date()): string {
+  if (g.actions.includes(HOST_REACH)) {
+    const end = g.taken_back_at ? `  (taken back ${g.taken_back_at} by ${g.taken_back_by})` : Date.parse(g.until) <= now.getTime() ? "  (ended)" : "";
+    return `${g.id}  may reach ${g.targets.join(",")} in ${g.repos.join(",")} until ${g.until}, allowed by ${g.given_by}: ${g.why ?? "no reason kept"}${end}`;
+  }
   const left = `${Math.max(g.limit - g.used, 0)} of ${g.limit} uses left${g.limit_usd !== null ? `, $${Math.max(g.limit_usd - g.used_usd, 0).toFixed(2)} of $${g.limit_usd} left` : ""}`;
   const state = g.taken_back_at ? `taken back ${g.taken_back_at} by ${g.taken_back_by}` : Date.parse(g.until) <= now.getTime() ? `ended ${g.until}` : `ends ${g.until}`;
   return `${g.id}  goal ${g.goal}  ${g.actions.join(",")} on ${g.repos.join(",")}${g.targets.length ? ` (${g.targets.join(",")})` : ""}  ${left}  ${state}  given by ${g.given_by}`;
@@ -48,6 +52,7 @@ export async function runGrants(args: string[], env: NodeJS.ProcessEnv = process
     return 0;
   }
   if (action === "give") {
+    if (csv(f["actions"]).includes(HOST_REACH)) { err("Allow a host on the run's page in the Hub, where you see what asked for it.\n"); return 1; }
     if (!f["goal"] || !f["actions"] || !f["repos"] || !f["until"] || !f["limit"]) { err(`${USAGE}\n`); return 2; }
     const r = await call("POST", "/v1/grants", { goal: f["goal"], actions: csv(f["actions"]), repos: csv(f["repos"]), targets: csv(f["targets"]), until: untilOf(f["until"]), limit: Number(f["limit"]), ...(f["limit-usd"] ? { limit_usd: Number(f["limit-usd"]) } : {}) });
     if (r.status !== 200) return fail(r);

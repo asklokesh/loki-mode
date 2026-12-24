@@ -56,8 +56,8 @@ const MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const OPENCODE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._/:~-]{0,127}$/;
 const BUDGET = /^(?:[1-9][0-9]{0,5}|0)(?:\.[0-9]{1,2})?$/;
 const WORKSPACE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-// The roles `loki start` takes a model for (--<role>-model; ROLE_FLAG_ENV in loki-ts/src/util/claude_model.ts). helper and escalate are left to Loki.
-const ROLE_KEYS = ["plan", "dev", "test", "review", "advisor"] as const;
+// The roles `loki start` takes a model for (--<role>-model; ROLE_FLAG_ENV in loki-ts/src/util/claude_model.ts). helper is left to Loki; escalate is set only by a person's press on a stalled run.
+const ROLE_KEYS = ["plan", "dev", "test", "review", "advisor", "escalate"] as const;
 
 /** A run may only start in a git repo, never in HOME or "/" (a "whats going on" composer message once started a coding run in the home directory). Null = allowed. */
 export function repoRefusal(cwd: string, env: NodeJS.ProcessEnv = process.env): string | null {

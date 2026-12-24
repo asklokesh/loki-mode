@@ -9,6 +9,7 @@ import { capMeter, type BudgetCrossing } from "../e10ext/budget_cap.ts";
 import { resizeCap } from "../util/run_cap.ts"; import { loadProjectApi } from "../project_model/resolve.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
 import { FLOW, runMachine } from "./machine.ts";
 import { withFailover, type FailoverRecord } from "../runner/provider_failover.ts";
+import { holdHubToken } from "../runner/container_network.ts";
 import { standInHost } from "../runner/providers.ts";
 import { MODEL_POLICY_ENV, policyInForce, standInFor } from "../runner/router/policy.ts";
 import { saidYesFor } from "../util/company_endpoints.ts";
@@ -58,6 +59,7 @@ export function costCapture(rawEmit: WorkerEmit, runId: string, repoDir: string,
 export function workerEmits(rawEmit: WorkerEmit, runId: string, repoDir: string, lokiRoot: string, env: NodeJS.ProcessEnv = process.env, onBudget?: (b: BudgetCrossing) => void): { emit: WorkerEmit; over: () => boolean; remaining: () => number | null; cost: RunContext["cost"] } { const c = costCapture(rawEmit, runId, repoDir, env); return { ...capMeter(c.emit, env, onBudget, childSpendDelta(lokiRoot, runId)), cost: c.cost }; }
 /** `engine10 worker <run-id> <provider> <model> <fast|deep>`, spawned by the supervisor through cli.ts. */
 export async function main(args: string[]): Promise<number> {
+  holdHubToken(); // before anything is started: a check or a session inherits this environment
   const [runId, provider = "claude", model = resolveModel(provider), mode = "fast"] = args;
   if (!runId) { process.stderr.write("engine10 worker: missing run id\n"); return 2; }
   const repoDir = process.cwd();

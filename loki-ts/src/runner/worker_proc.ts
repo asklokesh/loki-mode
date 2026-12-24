@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, lstatSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
+import { HANDED_FD_ENV } from "../util/credential_env.ts";
 import { providerCause } from "./retry_class.ts";
 import { armTimer, hangSampleS, hangWatchS } from "../engine10/types.ts";
 import { cmpVersion } from "../commands/doctor.ts";
@@ -386,6 +387,7 @@ export function createHangCheck(silenceS: number, lastEventMs: () => number, pol
 export function spawnWorker(
   argv: string[], env: NodeJS.ProcessEnv, cwd: string, backstopMs: number, escalateMs: number, onLine: (l: string) => void,
   hang?: { silenceS: number; lastEventMs: () => number }, onStopped: (stopped: boolean) => void = () => {}, heldMs: () => number = () => 0,
+  handed: Record<string, string> | null = null, // what the worker may not show in its environment: it reads this once over a pipe (credential_env.ts takeHandedOver)
 ): Promise<{ code: number | null; killed: boolean; cancelled?: NodeJS.Signals; hung?: true }> {
   return new Promise((resolve) => {
     if (!argv[0]) return resolve({ code: null, killed: false });
@@ -397,7 +399,13 @@ export function spawnWorker(
     // AND stderr is the terminal) stderr is a pipe, and each line is written through process.stderr.write, which the console wraps to print it above the
     // panel. Every other case (--json, --verbose, a pipe, `2>file`) keeps "inherit", byte for byte as before.
     const fwd = forwardsWorkerStderr();
-    const child = spawn(cmd, args, { cwd, env: envWithPwd(fwd ? { ...env, LOKI_E10_STDERR_TTY: "1" } : env, cwd), stdio: ["ignore", "pipe", fwd ? "pipe" : "inherit"], detached: true });
+    const given = handed ? { ...env, [HANDED_FD_ENV]: "3" } : env;
+    const child = spawn(cmd, args, { cwd, env: envWithPwd(fwd ? { ...given, LOKI_E10_STDERR_TTY: "1" } : given, cwd), stdio: ["ignore", "pipe", fwd ? "pipe" : "inherit", ...(handed ? ["pipe" as const] : [])], detached: true });
+    if (handed) {
+      const pipe = child.stdio[3] as import("node:stream").Writable;
+      pipe.on("error", () => { /* the worker ended before it read them; its own exit says why */ });
+      pipe.end(`${JSON.stringify(handed)}\n`);
+    }
     const rl = createInterface({ input: child.stdout! });
     rl.on("line", onLine);
     let killed = false;

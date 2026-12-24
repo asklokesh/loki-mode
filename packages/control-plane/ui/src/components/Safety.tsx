@@ -1,10 +1,11 @@
 // The safety of one run on its page: one plain sentence first (which sessions reached which hosts, what was refused), the detail on expand, and the run's trust state.
 // New file: no component owns what a run reached or whether its facts may be trusted. Reads GET /v1/runs/:source/:run/safety; marking a run not trusted is a person's act.
+// A refused host is allowed here, or on the card of a paused run (PausedPlaces.tsx), by one press of a person: POST /v1/grants, then the run goes on or starts again.
 import { useEffect, useState } from "react";
-import { distrustRun, getRunSafety, type RunSafety } from "../api";
+import { distrustRun, get, getRunSafety, sendJson, type Grant, type RunSafety } from "../api";
 import { useAct } from "../lib/data";
 import { ago } from "../lib/model";
-import { Button, TextArea } from "./Controls";
+import { Button, Field, Select, TextArea, TextField } from "./Controls";
 import { ErrorNote, Loading, Note } from "./Status";
 
 const s = (n: number): string => (n === 1 ? "" : "s");
@@ -28,6 +29,100 @@ function Hosts({ title, rows, bytes }: { title: string; rows: { host: string; co
       {rows.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : (
         <ul className="lk-text">{rows.map((r) => <li key={r.host}><span className="lk-mono">{r.host}</span>: {r.count} request{s(r.count)}{bytes ? `, ${r.bytes ?? 0} bytes` : ""}</li>)}</ul>
       )}
+    </div>
+  );
+}
+
+export type Then = "go_on" | "again" | null;
+type Send = (method: "POST", path: string, body: unknown) => Promise<unknown>;
+
+const day = (iso: string): string => iso.slice(0, 10);
+const liveGrant = (g: Grant, now = Date.now()): boolean => !g.taken_back_at && Date.parse(g.until) > now;
+const ENDS = [{ value: "1", label: "Tomorrow" }, { value: "7", label: "In 7 days" }, { value: "30", label: "In 30 days" }, { value: "90", label: "In 90 days" }];
+
+/** One press: the allowance first, then what the button named. A refused second call leaves the allowance, and both are said. */
+export async function pressAllow(send: Send, p: { source: string; run: string; repo: string; host: string; then: Then; until: string; why: string }): Promise<string> {
+  const given = (await send("POST", "/v1/grants", { actions: ["host.reach"], repos: [p.repo], targets: [p.host], until: p.until, why: p.why })) as { grant?: Grant; /** it was allowed before: the row that stands, with its own end */ note?: string };
+  const said = given.note ?? `Allowed until ${day(given.grant?.until ?? p.until)}.`;
+  if (!p.then) return said;
+  let went: { state?: string } | null;
+  try {
+    went = (await send("POST", `/v1/runs/${encodeURIComponent(p.source)}/${encodeURIComponent(p.run)}/${p.then === "go_on" ? "resume" : "retry"}`, {})) as { state?: string } | null;
+  } catch (e) {
+    return `${said} It was not started: ${(e as Error).message}`;
+  }
+  return p.then === "go_on" ? `${said} The run goes on; its next stage can reach ${p.host}.` : went?.state === "queued" ? `${said} It is in the queue again and waits for a runner.` : `${said} Started again.`;
+}
+
+/** The repository's host rows, read again when `tick` changes. rows is null until the first answer; an unread list leaves each button, which the server still checks. */
+export function useHostGrants(repo: string | null | undefined, tick: unknown): { rows: Grant[] | null; error: string | null } {
+  const [read, setRead] = useState<{ repo: string; rows: Grant[] | null; error: string | null } | null>(null);
+  useEffect(() => {
+    if (!repo) return;
+    let live = true;
+    get<{ grants: Grant[] }>(`/v1/grants?host_repo=${encodeURIComponent(repo)}`).then((r) => { if (live) setRead({ repo, rows: r.grants ?? [], error: null }); }).catch((e: Error) => { if (live) setRead({ repo, rows: null, error: e.message }); });
+    return () => { live = false; };
+  }, [repo, tick]);
+  return read && read.repo === repo ? read : { rows: null, error: null };
+}
+
+/** Beside one refused host: who allowed it, or the button, or what the press did. */
+function AllowHost({ source, run, repo, host, then, grant, onDone }: { source: string; run: string; repo: string; host: string; then: Then; grant: Grant | undefined; onDone: () => void }) {
+  const [open, setOpen] = useState(false), [days, setDays] = useState<string | null>(null), [why, setWhy] = useState("");
+  const { busy, said, act } = useAct(onDone);
+  if (said && !said.bad) return <Note tone="ok">{said.t}</Note>;
+  if (grant) return <p className="lk-f3 lk-sm">allowed until {day(grant.until)} by {grant.given_by}</p>;
+  if (!open) return <div className="lk-line"><Button small aria-label={`Allow ${host}`} onClick={() => setOpen(true)}>Allow</Button></div>;
+  const go = (): void => void act(() => pressAllow(sendJson, { source, run, repo, host, then, until: new Date(Date.now() + Number(days) * 86_400_000 - 60_000).toISOString(), why: why.trim() }));
+  return (
+    <div className="lk-sect">
+      <p className="lk-text">Every run of <span className="lk-long">{repo}</span> will be able to send to and fetch from <span className="lk-mono lk-long">{host}</span> until the day you choose. Loki still refuses every other place.</p>
+      <Field label="Until">{(p) => <Select id={p.id} label="Until" value={days} options={ENDS} onChange={setDays} />}</Field>
+      <TextField label="Why" required value={why} onChange={(e) => setWhy(e.target.value)} maxLength={500} />
+      <div className="lk-line">
+        <Button busy={busy} disabled={!days || why.trim() === ""} reason="Choose an end and say why" onClick={go}>{then === "go_on" ? "Allow and let it go on" : then === "again" ? "Allow and start it again" : "Allow"}</Button>
+        <Button disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+      </div>
+      {said ? <Note tone="bad">{said.t}</Note> : null}
+    </div>
+  );
+}
+
+/** The refused hosts, each with its press. The name is an agent's choice: shown as text, in full. */
+export function RefusedHosts({ source, run, repo, rows, then, grants, onDone }: { source: string; run: string; repo: string | null | undefined; rows: { host: string; count?: number }[]; then: Then; grants: Grant[]; onDone: () => void }) {
+  return (
+    <>
+      <ul className="lk-text">{rows.map((r) => (
+        <li key={r.host}>
+          <span className="lk-mono lk-long">{r.host}</span>{r.count === undefined ? "" : `: ${r.count} request${s(r.count)}`}
+          {r.host.split(".").some((l) => l.startsWith("xn--")) ? <p className="lk-sm">This name has letters that are not plain Latin. Read it letter by letter before you allow it.</p> : null}
+          {repo ? <AllowHost key={`${source}/${run}/${r.host}`} source={source} run={run} repo={repo} host={r.host} then={then} grant={grants.find((g) => g.targets[0] === r.host.toLowerCase() && liveGrant(g))} onDone={onDone} /> : null}
+        </li>
+      ))}</ul>
+      {repo ? null : <p className="lk-f3 lk-sm">This run recorded no repository, so a host cannot be allowed for it from here.</p>}
+    </>
+  );
+}
+
+/** What is allowed for the repository: the live rows with "Take back", then the newest five that ended or were taken back. */
+export function AllowedRows({ rows, onDone, now = Date.now() }: { rows: Grant[]; onDone: () => void; now?: number }) {
+  const { busy, said, act } = useAct(onDone);
+  const live = rows.filter((g) => liveGrant(g, now)), over = rows.filter((g) => !liveGrant(g, now)).slice(0, 5);
+  const words = (g: Grant) => <><span className="lk-mono lk-long">{g.targets[0]}</span>, until {day(g.until)}, allowed by {g.given_by}: <span className="lk-long">{g.why ?? "no reason kept"}</span></>;
+  const back = (id: string): void => void act(async () => {
+    await sendJson("POST", `/v1/grants/${encodeURIComponent(id)}/take-back`, {});
+    return "Taken back. A stage that is running keeps it until it ends; the next one does not.";
+  });
+  return (
+    <div className="lk-sect">
+      <h2 className="lk-h2">Allowed for this repository</h2>
+      {rows.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : (
+        <ul className="lk-text">
+          {live.map((g) => <li key={g.id}>{words(g)} <Button small busy={busy} aria-label={`Take back ${g.targets[0]}`} onClick={() => back(g.id)}>Take back</Button></li>)}
+          {over.map((g) => <li key={g.id} className="lk-f3">{words(g)} ({g.taken_back_at ? "taken back" : "ended"})</li>)}
+        </ul>
+      )}
+      {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
     </div>
   );
 }
@@ -72,6 +167,7 @@ function Withdrawn({ a }: { a: { withdrawn: string[]; used_by: string[] } }) {
 export interface SafetyViewProps { x: RunSafety | null; error: string | null; source: string; run: string; onChanged: () => void }
 /** Pure in its props. */
 export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps) {
+  const grants = useHostGrants(x?.repo, x);
   if (!x) return error ? <ErrorNote title="Could not read what this run reached" what={error} /> : <Loading what="Reading what this run reached" />;
   const none = x.network.source === "none";
   return (
@@ -87,7 +183,11 @@ export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps
         {none ? <div className="lk-sect"><h2 className="lk-h2">Network</h2><p className="lk-text">The network of this run was not recorded, because its sessions ran as plain processes. What they reached is not known.</p></div> : (
           <>
             <Hosts title="Hosts reached" rows={x.network.reached} bytes />
-            <Hosts title="Hosts refused" rows={x.network.refused} />
+            <div className="lk-sect">
+              <h2 className="lk-h2">Hosts refused</h2>
+              {x.network.refused.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : <RefusedHosts source={source} run={run} repo={x.repo} rows={x.network.refused} then={x.paused ? "go_on" : x.again ? "again" : null} grants={grants.rows ?? []} onDone={onChanged} />}
+            </div>
+            {!x.repo ? null : grants.rows ? <AllowedRows rows={grants.rows} onDone={onChanged} /> : grants.error ? <ErrorNote title="Could not read what is allowed for this repository" what={grants.error} /> : <Loading what="Reading what is allowed for this repository" />}
             <p className="lk-f3 lk-sm">{x.network.commands} command{s(x.network.commands)} run, {x.network.denied} denied.</p>
           </>
         )}

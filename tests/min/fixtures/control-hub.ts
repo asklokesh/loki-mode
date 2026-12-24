@@ -213,6 +213,30 @@ await leg("GET /v1/service names the newest release from the injected source, an
   u.close();
 });
 
+// Red if atLogin() names a starter where no unit file stands (Settings would then promise a Hub that does not come back).
+await leg("at_login is null in a home with no unit file, and names the login helper where its file is", async () => {
+  const { atLogin } = await import(join(CP, "server/routes/service.ts"));
+  const { unattendedFiles } = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+  const home = join(T, `login-${++n}`);
+  mkdirSync(home, { recursive: true });
+  const env = { HOME: home };
+  eq(atLogin(env, "darwin"), null, "no unit file: nothing starts the Hub");
+  const file = unattendedFiles(env, "darwin", "unattended")[0];
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, "x");
+  eq(atLogin(env, "darwin"), "helper", "the helper's file");
+  // red when a unit of an older Loki counts: systemd ends the Hub it starts as soon as the pass is over
+  const box = { HOME: home, LOKI_IN_CONTAINER: "0" };
+  const [unit, timer] = unattendedFiles(box, "linux", "unattended");
+  mkdirSync(join(unit, ".."), { recursive: true });
+  writeFileSync(timer, "x");
+  writeFileSync(unit, "[Service]\nType=oneshot\n");
+  eq(atLogin(box, "linux"), null, "a unit that cannot keep the Hub up");
+  writeFileSync(unit, "[Service]\nType=oneshot\nKillMode=process\n");
+  eq(atLogin(box, "linux"), "helper", "a unit that can");
+  eq([atLogin({ ...box, LOKI_IN_CONTAINER: "1" }, "linux"), atLogin(env, "win32")], [undefined, undefined], "in a container, and where there is no helper, nothing is said");
+});
+
 // E4: PUT /v1/config stores a realistic sentence (long, double quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines) in a
 // text field and reads it back unchanged. Red if the config route gains a character allowlist on string values (they are YAML data, never run).
 await leg("PUT /v1/config takes a realistic sentence in a text field and reads it back unchanged", async () => {
@@ -937,6 +961,21 @@ await leg("HUB retry carries: a Hub start's own options (provider, model, budget
   await put(t, "srcFar", "w-c9", { repo: "Other/Thing", verdict: "FAILED", task: "Tidy page 9", pr: PRU(9) }); setPr(t, PRU(9), "open");
   const c9 = await post(t, "/v1/runs/srcFar/w-c9/retry");
   eq([c9.status, c9.json.code, c9.json.pr_url, c9.json.error, spawned.length - s0], [409, "pull_request_open", PRU(9), "Start it again with the same words on the machine it ran on; it goes on with the open pull request.", 8], "a second pull request is never started");
+  // Plant: control.ts retry ignores the body's budget: the start carries the old 5 and the run stops on the same limit again.
+  await put(t, "srcCarry", "w-c10", { repo: "Acme/API", issue: "Acme/API#84", verdict: "FAILED", started: { max_cost_usd: 5 } });
+  const c10 = await post(t, "/v1/runs/srcCarry/w-c10/retry", { body: { budget: "12" } }), x10 = spawned.at(-1)!;
+  x10.exit();
+  eq([c10.status, x10.argv], [200, [BIN, "start", "Acme/API#84", "--provider", "claude", "--budget", "12"]], `a new limit in the body wins over the carried one ${c10.text.slice(0, 200)}`);
+  // Plant: control.ts checks the stronger model before it knows the run's provider: a model id with a slash is refused.
+  await put(t, "srcCarry", "w-c11", { repo: "Acme/API", issue: "Acme/API#85", verdict: "FAILED", started: { provider: "opencode" } });
+  const c11 = await post(t, "/v1/runs/srcCarry/w-c11/retry", { body: { stronger: "openrouter/some/model-2" } }), x11 = spawned.at(-1)!;
+  x11.exit();
+  eq([c11.status, x11.argv], [200, [BIN, "start", "Acme/API#85", "--provider", "opencode", "--escalate-model", "openrouter/some/model-2"]], `a stronger model is read by the run's own provider ${c11.text.slice(0, 200)}`);
+  // Plant: control.ts retryRun without everythingStopped: a press starts a run while everything is stopped.
+  const s1 = spawned.length;
+  t.db.$client.query("insert into stops(id, kind, target, org_id, stopped_by, stopped_at) values('st-retry', 'all', 'all', null, 'test', '2026-12-01T00:00:00Z')").run();
+  const c12 = await post(t, "/v1/runs/srcCarry/w-c11/retry");
+  eq([c12.status, c12.json.code, spawned.length - s1], [409, "stopped", 0], "nothing starts while everything is stopped");
   t.close();
 });
 
@@ -1724,6 +1763,18 @@ await leg("patch 13.23.1: one reading of the proof word, a step that took someth
   eq([proofWord("TESTED"), proofWord("tested"), proofWord("NOT PROVEN"), proofWord("not_checked")], ["Tested", "Tested", "Not proven", "Not checked yet"], "proof word");
   eq(["take_back", "revert", "pause", "arm"].map((act) => stepMark({ ok: true, act }).tone), ["bad", "bad", "bad", "ok"], "step tones");
   ok(allowSay("tests").includes("without a reviewer") && allowSay("tests").includes("press Take back"), allowSay("tests"));
+});
+
+await leg("the part See it offers a press only when the Hub does, and says what a picture is only beside one", async () => {
+  const { seeWords, PICTURE_SAY } = await import(join(ROOT, "packages/control-plane/ui/src/lib/preview.ts"));
+  const a = { points: [], say: "", can: { decide: false, open: false }, of: { source: "s", run: "r" }, open_say: "Preview is off." };
+  eq(seeWords(a, null), { only: null, lines: ["Preview is off."], open: false, stop: false, note: null, starting: null }, "it cannot be opened: no button, and why");
+  const going = { ...a, open_say: null, starting: true, can: { decide: false, stop: true }, previews: [{ id: "p1", address: "", state: "starting", by: "x", at: "2026-12-23T00:00:00Z" }] };
+  eq([seeWords(going, null).starting, seeWords({ ...going, previews: undefined }, null).starting], ["p1", null], "a start that hangs can be stopped; an answer without the list has no button");
+  const up = seeWords({ ...a, open_say: null, can: { decide: false, open: true, stop: true }, running: { id: "p", address: "http://127.0.0.1:1", by: "x", at: "2026-12-23T00:00:00Z" } }, null);
+  eq([up.stop, up.open], [true, false], "running: Stop it and no Open it running");
+  eq(seeWords(a, { pictures: [], answers: [] }).note, null, "no picture or answer, no sentence about pictures");
+  eq(seeWords(a, { pictures: [{ route: "/" }] }).note, PICTURE_SAY, "a picture brings the sentence");
 });
 
 // CRASH-FUZZ, the Hub half: cut cells one at a time and together, bad bodies on every write route, a rejecting timer and a throwing one.

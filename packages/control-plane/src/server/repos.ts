@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { coveredIssues, draftHolds } from "../../../../loki-ts/src/commands/issues_run.ts";
-import { findRun, listRuns as listRecordRuns, parseRemote, readIssue, readLease, recordDir, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
+import { findRun, keptRun, listRuns as listRecordRuns, parseRemote, readIssue, readLease, recordDir, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { sourceId as shipSourceId } from "../shipper/ship.ts";
 import { appsDir, NEW_APP, registryRepos } from "./spawn.ts";
 import { audit } from "./audit.ts";
@@ -537,6 +537,32 @@ export function runFolderOf(db: Db, source: string, run: string): string | null 
     if (!managed && !registered) return null;
     return shipSourceId(folder) === source ? folder : null;
   } catch { return null; }
+}
+/** The folders this computer has of a run, the one it ran in first, then the copy its repository's record keeps; each with the repository it belongs to
+ *  (owner/name in lower case, null when it has no known remote). A folder that is a link is left out. */
+export function runDirsOf(db: Db, source: string, run: string): { dir: string; repo: string | null }[] {
+  if (!RUN_ID.test(source) || !RUN_ID.test(run) || source.includes("..") || run.includes("..")) return [];
+  const folder = runFolderOf(db, source, run), out: { dir: string; repo: string | null }[] = [];
+  for (const find of [() => folder && { at: join(folder, ".loki", "runs", run), repo: originSlug(folder) }, () => { const at = keptRun(source, run); return at && { at, repo: resolve(at, "../..").split(sep).slice(-2).join("/") }; }]) {
+    try {
+      const hit = find();
+      if (!hit) continue;
+      const dir = realpathSync(hit.at);
+      if (dir === join(realpathSync(join(hit.at, "..")), run)) out.push({ dir, repo: hit.repo?.toLowerCase() ?? null });
+    } catch { /* not here: the next place */ }
+  }
+  return out;
+}
+/** One file of a run, wherever this computer still has it: the folder the run ran in (runFolderOf), else the copy its repository's record keeps once that folder
+ *  is gone. `name` is a fixed name, or one the caller checked against a list. The real path must stay in the run's folder. Null when neither has it. */
+export function runFileOf(db: Db, source: string, run: string, name: string): string | null {
+  for (const { dir } of runDirsOf(db, source, run)) {
+    try {
+      const file = realpathSync(join(dir, name));
+      if (file.startsWith(dir + sep) && statSync(file).isFile()) return file;
+    } catch { /* not here: the next place */ }
+  }
+  return null;
 }
 
 /** HUB-ACTIONS: the one sentence for an action on a run whose folder this machine does not have (code repo_not_local on every action route): the run

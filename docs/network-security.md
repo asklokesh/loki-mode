@@ -9,7 +9,10 @@ This guide covers network-level security controls for restricting outbound netwo
 With `--isolation container` (or `LOKI_ISOLATION=worktree,container`) a run's
 sessions are in containers whose one way out is a filtering proxy: the model's
 endpoint and the package registries, and any host you list in
-`LOKI_SANDBOX_ALLOW_HOSTS`. Loki's own checks are then in containers with no
+`LOKI_SANDBOX_ALLOW_HOSTS`. A person can also allow one host for one repository
+from the run's page in the Hub, with a reason and an end, and take it back there;
+it holds from the next stage of a run. The setting stays for a machine with no
+Hub. Loki's own checks are then in containers with no
 network. The model's login stays with the proxy where it is a header (an API key
 or a setup token), so the session never holds it. An agent other than Claude
 Code always runs this way. By default Claude Code runs on the machine itself:

@@ -30,9 +30,17 @@ import { EventsOut, OwnSteps } from "./EventsOut";
 import { Notices } from "./Notices";
 import { Backup } from "./Backup";
 
+/** What starts the Hub after a restart of the computer; an older Hub sends nothing and nothing is said. */
+export function atLoginLine(at: ServiceInfo["at_login"]): ReactNode {
+  if (at === undefined) return null;
+  if (at === "service") return "Starts with this computer and starts again when it stops.";
+  if (at === "helper") return "Starts again after you sign in to this computer.";
+  return <>Nothing starts the Hub after a restart of this computer. Run <code>loki control unattended install</code> once in a terminal; until then work goes on when you next run a loki command.</>;
+}
+
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
 export function ServiceFacts({ info }: { info: ServiceInfo }) {
-  const line = restartsLine(info.restarts), newer = releaseLine(info);
+  const line = restartsLine(info.restarts), newer = releaseLine(info), atLogin = atLoginLine(info.at_login);
   return (
     <>
       {newer ? <Note tone="warn" icon="alert">{newer}. To update, run <code>npm i -g loki-mode</code> (or <code>bun install -g loki-mode</code>), then restart this Hub.</Note> : null}
@@ -42,6 +50,7 @@ export function ServiceFacts({ info }: { info: ServiceInfo }) {
         ["Address", typeof location === "undefined" ? "" : location.origin],
         ["Restarts", line],
       ]} />
+      {atLogin ? <p className="lk-f2">{atLogin}</p> : null}
       <details><summary>Details</summary><FactList rail items={[["Process", `pid ${info.pid}${info.keeper_pid ? `, kept up by pid ${info.keeper_pid}` : ""}`]]} /></details>
     </>
   );
@@ -382,6 +391,7 @@ export function groupSentence(label: string, parts: readonly { name: string; on:
 /** The parts under an organisation switch, in the groups the server names, with a filter. A viewer who may not set reads one sentence per group. */
 function Parts() {
   const read = useRead(getSwitches, []), { busy, run } = useDo();
+  const service = useRead(getService, []), atLogin = service.data?.at_login;
   const want = useRoute().query?.["part"] ?? null;
   const [find, setFind] = useState(""), [opened, setOpened] = useState<Record<string, boolean>>({});
   const sought = useRef<string | null>(null), loaded = !!read.data;
@@ -429,6 +439,7 @@ function Parts() {
             <p className="lk-line"><Switch label={label} checked={sw.on} disabled={busy} onChange={(v) => put(sw.name, v)} /><b className="lk-name">{label}</b><span>{sw.on ? "On" : "Off"}{by}</span></p>
             <p className="lk-f2">{sw.say}</p>
             {spends}
+            {sw.name === "after_restart" && sw.on && atLogin === null ? <Note tone="warn">{atLoginLine(atLogin)}</Note> : null}
             {sw.name === "keep_up" && !sw.on ? null : <Fragment key={sw.on ? "on" : "off"}>{form?.()}</Fragment>}
           </>
         )}

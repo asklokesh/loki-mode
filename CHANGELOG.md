@@ -5,6 +5,62 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.51.0 - A taken back change tests the reviewer, upkeep from one sentence, and what your repository cares about reaches every review
+
+### New
+- **A taken back change becomes a test for the reviewer:** when a merged change of Loki was reverted, Loki proposes it as a case: the change, and the lines its revert touched. You confirm it with one press on the Knowledge tab of the repository, or with `loki review eval confirm <id>`. Only a person can confirm.
+- **The reviewer's score, for each model:** after `loki review eval run` and `loki review eval report`, the Knowledge tab says for each model how many of the repository's own known bugs the reviewer found, how many extra findings it made on clean changes, and what a review cost. Only confirmed cases count.
+- **Upkeep from one sentence:** in Work, Recurring, write what Loki should keep doing and how often, for example "delete code that nothing uses, every Monday". The Hub reads the schedule from the sentence and writes the job. Six upkeep jobs are offered by name: delete dead code, find crashes, remove finished experiments, make CI quicker, make what ships smaller, keep the docs true.
+- **A job for unsteady tests:** when Loki's own runs of the base commit saw a test give two results, the form offers "Fix the cause of unsteady tests" for that repository, with the tests named.
+- **What your repository cares about:** Loki's reviewer and builder now read docs/PRODUCT.md, docs/DESIGN.md, docs/SECURITY.md and docs/THREAT-MODEL.md from the base branch when they exist. The root REVIEW.md can name more with a line "Also read: <path>". The repository's page lists the files that were found.
+
+### Changed: please read
+- A job made in the Hub is written into the repository's folder on the Hub's machine as `loki/jobs/<name>.json`. It is off until you turn it on, as before. Commit the file to keep it.
+- `loki review eval build`, `run` and `report` now keep cases and results in the repository's own record on this computer when you name no folder. A folder you name still wins.
+- `loki review eval report` prints one row for each model as well as for each arm.
+- A file about what the repository cares about can add weight to a finding. It cannot remove a check or change a result. A finding about something the file calls trusted is still reported, and its reason ends with "(outside the stated scope)".
+- A long file of that kind is quoted as far as it fits beside the review rules, and the review says how far. Set `LOKI_REVIEW_CARES_WHOLE=1` to have it read whole; the change is then reviewed more than once, as with long review rules.
+- Labels are given by the same rules as before. Nothing in this version lets Loki merge, deploy or spend more by itself.
+
+### Replaced
+- The last step of "Add a recurring job" that only showed a file to copy. It stays for a repository that is not on the Hub's machine.
+- A schedule picked from four lines as the only way to say when.
+- A hand edit of a case file to confirm it.
+- A terminal as the only place to read a reviewer's score.
+- REVIEW.md as the only file a reviewer is told.
+
+### Not in this version
+- A scoring run is started from a terminal, not from the Hub or on a clock.
+- The score is on the Knowledge tab, not yet in Montrics.
+- A change that was rolled back with no revert commit proposes no case.
+- The form says which tests were unsteady in the newest measurement, not how often over time.
+- A host that Loki refused in a run can still be allowed only with `LOKI_SANDBOX_ALLOW_HOSTS`.
+- A goal that names a number is not yet a measured line.
+
+## v13.50.0 - A long wait no longer makes a session pay for its whole context again and again
+
+### Better
+- **A session Loki goes back to after a wait keeps its context for an hour:** when Loki returns to a session more than five minutes after its last answer, for a correction, a repair or a change to its proof, that turn now runs with the one hour cache. Before, it ran with the five minute cache, and every later wait of more than five minutes on a command made the next answer write the whole conversation into the cache again.
+- **The cache is chosen from what that session did:** the choice rests on the wait Loki measured for this very session. It no longer rests on a stored middle value from earlier sessions of the same stage.
+- **You can see why:** the start of such a session says in the event log that the one hour cache was chosen because of a wait, and how long the wait was. The Hub says it in the session's line of the work's timeline.
+
+### Changed: please read
+- The first answer of a session Loki returns to after more than five minutes writes its context with the one hour cache. The provider bills such a write at a higher rate than a five minute write. A turn that then never waits pays that difference once.
+- `LOKI_E10_CACHE_TTL` still wins: `5m` keeps the five minute cache for every session, `1h` the one hour cache.
+- A return after more than sixty minutes keeps the five minute cache, because neither cache holds that long.
+- Labels are given by the same rules as before. No check is skipped, no session is told anything new, and no model is changed. Nothing in this version lets Loki merge or deploy more by itself.
+
+### Replaced
+- The five minute cache for a session that Loki returns to after a wait.
+- The stored middle gap between earlier sessions as the fact that picks the cache.
+
+### Not in this version
+- What a real issue costs with this version is not measured yet.
+- The first session of a run still starts with the five minute cache. Its first return after a wait writes the context once more.
+- A repair still continues the conversation that built the change, with all of it.
+- The check of the request's lines still sends the whole change twice, with nothing read from a cache.
+- Verify still runs its steps one after the other.
+
 ## v13.49.0 - One goal over many repositories, each part on the runner that holds its repository
 
 ### New
