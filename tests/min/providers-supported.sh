@@ -99,7 +99,10 @@
 #  35. agent_loop.ts: maskMessage returns m (a token was sent true); toolServers reads .mcp.json from the folder (planted.txt appears); cut() keeps the old
 #      messages (the old output is there); loopTurn ignores LOKI_E10_RESUME_SESSION (resumed: system user); loopAccess gives the key itself (the last loop line);
 #      readReply without its check of the finish (a reply cut off half way: asked 1 times); TOO_LONG without "limit" (too long for the model: failed);
-#      doctor.ts providerAuthPath without its loop branch (the record names a key the session never had).
+#      doctor.ts providerAuthPath without its loop branch (the record names a key the session never had);
+#      onlyAlike drops the second-match check (edit tolerant twice: old error false); the span ends at the next character's start (outside bytes equal
+#      false); sameFailed === 3 becomes sameFailed >= 3 (fourth true); the cut call throws the old sentence (cut sentence false); the measurement line is
+#      written without the tools check (without true).
 #  36. pins block: drop the skip.push for loki (the never-run loop record passes in silence: no SKIP line); put the loop's pin check back under the
 #      never-run continue (a pin that differs from LOOP_VERSION passes).
 #   9. tests/min/providers-supported.sh run_engine: keep XDG_CONFIG_HOME from the caller and give the no-key leg an
@@ -457,6 +460,12 @@ chat: too long for the model: 90/20/10 90/20/10 message completed:0, asked 3 tim
 messages: a reply cut off half way: 90/20/10 message completed:0, asked 2 times
 messages: too long for the model: 90/20/10 90/20/10 message completed:0, asked 3 times
 limit: 90/20/10 message bash turn_cap:98
+edit tolerant: once true, outside bytes equal true
+edit tolerant twice: old error true
+repeat: third has the note true, fourth false
+chat: cut call: cut sentence true; bad JSON: old sentence true
+messages: cut call: cut sentence true; bad JSON: old sentence true
+tool descriptions line: with a server true, without false
 the work branch's tool server ran: false"
 [ "$lp" = "$want_lp" ] && ok "loop: its tools and a tool server of the default branch over both wire formats; tokens from every reply; no token sent; a session goes on in another process; a long one goes on from its notes; a busy endpoint, or one that cut its reply off, is asked again" \
     || { bad "loop on a stand-in endpoint gave:"; diff <(printf '%s\n' "$want_lp") <(printf '%s\n' "$lp") | sed 's/^/    | /'; tail -c 800 "$LP/err" | sed 's/^/    | /'; }
