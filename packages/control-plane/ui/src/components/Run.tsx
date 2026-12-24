@@ -3,16 +3,18 @@
 //   Engine names never show here. onSelect(i) jumps to that part of the log. attempt {n, of, items?: MenuItem[]} draws "Attempt 3 of 3" with a menu to open an earlier one, only when of is above 1.
 // LogView {groups, running?, name?}   groups: {id, step, state, seconds?, lines: {text, time?, tone?: "bad"|"ok"|"warn"}[]}[]. Sticky head: search in the log, Follow (on while running, off when the person scrolls up),
 //   Wrap, Copy, Download. Groups fold; a group that is running or failed starts open. Past 2000 lines only the lines on screen are drawn. The server already hides secrets.
-// ChangeView {files, pr?, onOpenFile?, empty?}   files: {path, added, removed, mark?: "promise"|"risk", patch?: DiffLine[] | null}[]; patch undefined means loading, null means this Hub holds no patch.
-//   pr.short is the word on a phone ("Pull request"). DiffLine: {n: number | string | null, sign: "+" | "-" | " ", text}. List sorts by size, risk or name. Unified by default, side by side from 1440 px by a switch; quiet stretches fold ("Show 20 more lines").
-//   onOpenFile(i) is called when a file is opened or scrolled to, so a page loads it then. pr {href, label}: "Open the pull request". Copy patch copies the open file.
+// ChangeView {workId, pr?}   the one road of a change: it reads the road itself (lib/review.ts) and shows the files in reading order, each opening in place, its lines read page by page.
+//   A file has a Read mark, generated and moved files fold, a tap on a line number opens a remark (a second tap makes a range), and ReviewEnd stands at the end.
+//   pr.short is the word on a phone ("Pull request"). Unified by default, side by side from 1440 px by a switch; quiet stretches fold ("Show 20 more lines").
 // PromiseList {items: {text, state: "proven"|"not"|"failed"|"unchecked"}[]}   the promises of a piece of work, the ones not proven first, each with its mark and word.
 // TraceTimeline {source, run, tick?}, TraceView {t, runId}: the bars of a run's spans on one scale (agent, model call, outside act).
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { getRunTrace, type RunTrace } from "../api";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { getRunTrace, HttpError, type RunTrace } from "../api";
 import { getEnvOfRun } from "../lib/envs";
 import { safeHttpsHref } from "../lib/model";
-import { Button, CopyButton, Dialog, IconButton, MenuButton, Segmented, vars, type MenuItem } from "./Controls";
+import { getRemarks, getRoad, getRoadPatch, markRead, patchLines, type DiffLine, type Remark, type Remarks, type Road, type RoadFile, type RoadFold } from "../lib/review";
+import { Button, Checkbox, CopyButton, IconButton, MenuButton, Segmented, Switch, vars, type MenuItem } from "./Controls";
+import { RemarkBox, RemarkThread, ReviewEnd } from "./Explained";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { usePhone } from "./Table";
 import { Empty, ErrorNote, Loading, durText } from "./Status";
@@ -117,13 +119,12 @@ export function LogView({ groups, running = false, name = "Log" }: { groups: Log
 }
 
 /* ---------- change ---------- */
-export interface DiffLine { n: number | string | null; sign: "+" | "-" | " "; text: string }
-export interface ChangeFile { path: string; added: number; removed: number; mark?: "promise" | "risk"; patch?: DiffLine[] | null }
+export type { DiffLine } from "../lib/review";
 type Chunk = { kind: "lines"; lines: DiffLine[] } | { kind: "fold"; lines: DiffLine[]; key: number };
 const KEEP = 3, MORE = 20;
-/** Unchanged stretches longer than the lines kept beside a change fold; "Show 20 more lines" opens the next 20 from the near end. shown holds how many of each stretch are open, by where the stretch starts. */
-function fold(lines: DiffLine[], shown: Record<number, number>): Chunk[] {
-  const out: Chunk[] = [], near = lines.map((_, i) => lines.slice(Math.max(0, i - KEEP), i + KEEP + 1).some((l) => l.sign !== " "));
+/** Unchanged stretches longer than the lines kept beside a change fold; "Show 20 more lines" opens the next 20 from the near end. shown holds how many of each stretch are open, by where the stretch starts. A line keep() names never folds. */
+function fold(lines: DiffLine[], shown: Record<number, number>, keep?: (l: DiffLine) => boolean): Chunk[] {
+  const out: Chunk[] = [], near = lines.map((_, i) => lines.slice(Math.max(0, i - KEEP), i + KEEP + 1).some((l) => l.sign !== " " || !!keep?.(l)));
   let i = 0;
   while (i < lines.length) {
     let j = i;
@@ -139,13 +140,18 @@ function fold(lines: DiffLine[], shown: Record<number, number>): Chunk[] {
   }
   return out;
 }
-function Unified({ lines }: { lines: DiffLine[] }) {
-  const [shown, setShown] = useState<Record<number, number>>({});
-  return <>{fold(lines, shown).map((c, ci) => (c.kind === "fold"
-    ? <button key={ci} type="button" className="lk-fold" onClick={() => setShown({ ...shown, [c.key]: (shown[c.key] ?? 0) + MORE })}><Icon id="down" />Show {Math.min(MORE, c.lines.length)} more lines<span className="lk-f3">{c.lines.length} hidden</span></button>
-    : c.lines.map((l, i) => <div key={`${ci}-${i}`} className={`lk-dl${l.sign === "+" ? " is-add" : l.sign === "-" ? " is-del" : ""}`}><span>{l.n ?? ""}</span><span>{l.sign === " " ? "" : l.sign}</span><span>{l.text}</span></div>)))}</>;
+interface LineHooks { onLine?: (l: DiffLine) => void; under?: (l: DiffLine) => ReactNode }
+function LineNo({ l, onLine }: { l: DiffLine | null; onLine?: (l: DiffLine) => void }) {
+  if (l && onLine && typeof l.n === "number") return <button type="button" className="lk-tap" aria-label={"Remark on line " + l.n} onClick={() => onLine(l)}>{l.n}</button>;
+  return <span>{l?.n ?? ""}</span>;
 }
-function Side({ lines }: { lines: DiffLine[] }) {
+function Unified({ lines, onLine, under, keep }: { lines: DiffLine[]; keep?: (l: DiffLine) => boolean } & LineHooks) {
+  const [shown, setShown] = useState<Record<number, number>>({});
+  return <>{fold(lines, shown, keep).map((c, ci) => (c.kind === "fold"
+    ? <button key={ci} type="button" className="lk-fold" onClick={() => setShown({ ...shown, [c.key]: (shown[c.key] ?? 0) + MORE })}><Icon id="down" />Show {Math.min(MORE, c.lines.length)} more lines<span className="lk-f3">{c.lines.length} hidden</span></button>
+    : c.lines.map((l, i) => <Fragment key={`${ci}-${i}`}><div className={`lk-dl${l.sign === "+" ? " is-add" : l.sign === "-" ? " is-del" : ""}`}><LineNo l={l} onLine={onLine} /><span>{l.sign === " " ? "" : l.sign}</span><span>{l.text}</span></div>{under?.(l)}</Fragment>)))}</>;
+}
+function Side({ lines, onLine, under }: { lines: DiffLine[] } & LineHooks) {
   const rows: [DiffLine | null, DiffLine | null][] = [];
   for (let i = 0; i < lines.length;) {
     if (lines[i]!.sign === " ") { rows.push([lines[i]!, lines[i]!]); i++; continue; }
@@ -155,43 +161,217 @@ function Side({ lines }: { lines: DiffLine[] }) {
     for (let k = 0; k < Math.max(del.length, add.length); k++) rows.push([del[k] ?? null, add[k] ?? null]);
   }
   return <>{rows.map(([a, b], i) => (
-    <div key={i} className="lk-dl lk-pair">
-      <div className={`lk-dl${a?.sign === "-" ? " is-del" : ""}`}><span>{a?.n ?? ""}</span><span>{a?.sign === "-" ? "-" : ""}</span><span>{a?.text ?? ""}</span></div>
-      <div className={`lk-dl${b?.sign === "+" ? " is-add" : ""}`}><span>{b?.n ?? ""}</span><span>{b?.sign === "+" ? "+" : ""}</span><span>{b?.text ?? ""}</span></div>
-    </div>))}</>;
+    <Fragment key={i}>
+      <div className="lk-dl lk-pair">
+        <div className={`lk-dl${a?.sign === "-" ? " is-del" : ""}`}><LineNo l={a} onLine={onLine} /><span>{a?.sign === "-" ? "-" : ""}</span><span>{a?.text ?? ""}</span></div>
+        <div className={`lk-dl${b?.sign === "+" ? " is-add" : ""}`}><LineNo l={b} onLine={onLine} /><span>{b?.sign === "+" ? "+" : ""}</span><span>{b?.text ?? ""}</span></div>
+      </div>
+      {a && a !== b ? under?.(a) : null}
+      {b ? under?.(b) : null}
+    </Fragment>))}</>;
 }
-export function ChangeView({ files, pr, onOpenFile }: { files: ChangeFile[]; pr?: { href: string; label: string; short?: string }; onOpenFile?: (i: number) => void }) {
+
+/** patchLines leaves a removed line without a number; a remark on it needs the number it had before, counted from the head of its hunk. */
+function numbered(raw: readonly string[]): DiffLine[] {
+  let old = 0;
+  const heads = raw.filter((l) => l.startsWith("@@"));
+  let h = 0;
+  return patchLines(raw).map((l) => {
+    if (l.n === null && l.sign === " ") {
+      old = Number(/-(\d+)/.exec(heads[h++] ?? "")?.[1] ?? old);
+      return l;
+    }
+    if (l.sign === "+") return l;
+    const n = old++;
+    return l.sign === "-" ? { ...l, n } : l;
+  });
+}
+const sideOf = (l: DiffLine): "+" | "-" => (l.sign === "-" ? "-" : "+");
+const sentence = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const counted = (n: number | null | undefined, mark: "+" | "-"): ReactNode => (typeof n === "number" ? <span className={mark === "+" ? "lk-ok" : "lk-bad"}>{mark}{n}</span> : <span className="lk-f3">{mark} not measured</span>);
+
+interface Opened { id: number; lines: string[]; more: number; next: number; page: number; loaded: boolean; busy: boolean; say: string | null }
+type Pick = { path: string; side: "+" | "-"; from: number; to: number };
+
+export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href: string; label: string; short?: string } }) {
   const phone = usePhone();
-  const [picking, setPicking] = useState(false);
-  const [sort, setSort] = useState<"size" | "risk" | "name">("size"), [cur, setCur] = useState(0), [mode, setMode] = useState("unified");
-  const order = useMemo(() => files.map((f, i) => ({ f, i })).sort((a, b) => sort === "name" ? a.f.path.localeCompare(b.f.path) : sort === "risk" ? (b.f.mark === "risk" ? 1 : 0) - (a.f.mark === "risk" ? 1 : 0) || (b.f.added + b.f.removed) - (a.f.added + a.f.removed) : (b.f.added + b.f.removed) - (a.f.added + a.f.removed)), [files, sort]);
-  const f = files[Math.min(cur, files.length - 1)], add = files.reduce((a, x) => a + x.added, 0), del = files.reduce((a, x) => a + x.removed, 0);
-  useEffect(() => { if (f) onOpenFile?.(Math.min(cur, files.length - 1)); }, [cur, files.length]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!f) return <Empty icon="file" title="No files changed">Nothing in this change touches a file.</Empty>;
-  const patch = (): string => (f.patch ?? []).map((l) => `${l.sign}${l.text}`).join("\n");
-  const list = (
-    <>
-      <MenuButton kind="plain" small label={`Sort by ${sort}`} items={(["size", "risk", "name"] as const).map((k) => ({ label: k[0]!.toUpperCase() + k.slice(1), checked: sort === k, onSelect: () => setSort(k) }))} />
-      <ul className="lk-files">{order.map(({ f: x, i }) => (
-        <li key={x.path}><button type="button" className="lk-tap" aria-current={i === cur ? "true" : undefined} onClick={() => { setCur(i); setPicking(false); }}>
-          {x.mark ? <Icon id={x.mark === "risk" ? "alert" : "check"} tone={x.mark === "risk" ? "bad" : "ok"} /> : null}<span className={`${phone ? "lk-long" : "lk-cut"} lk-grow`}>{x.path}</span><span className="lk-ok">+{x.added}</span>{x.removed ? <span className="lk-bad">-{x.removed}</span> : null}</button></li>))}</ul>
-    </>
-  );
+  const [road, setRoad] = useState<Road | null>(null);
+  const [remarks, setRemarks] = useState<Remarks | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [open, setOpen] = useState<Record<string, Opened>>({});
+  const [mode, setMode] = useState("unified");
+  const [onlySince, setOnlySince] = useState(false);
+  const [showFold, setShowFold] = useState<Record<"generated" | "moved", boolean>>({ generated: false, moved: false });
+  const [pick, setPick] = useState<Pick | null>(null);
+  const [rowErr, setRowErr] = useState<Record<string, string>>({});
+  const seq = useRef(0);
+  const opened = useRef(0);
+  const head = useRef<string | null>(null);
+
+  const reload = (): void => {
+    if (!workId) return;
+    const mine = ++seq.current;
+    Promise.all([getRoad(workId), getRemarks(workId).catch(() => null)]).then(([r, m]) => {
+      if (seq.current !== mine) return;
+      // Lines read at an older head are not the lines of this one.
+      if (head.current !== null && head.current !== r.head) {
+        setOpen({});
+        setPick(null);
+      }
+      head.current = r.head;
+      setRoad(r);
+      setRemarks((prev) => m ?? prev);
+      setErr(null);
+    }).catch((e: unknown) => {
+      if (seq.current === mine) setErr(sentence(e));
+    });
+  };
+  useEffect(() => {
+    head.current = null;
+    setRoad(null);
+    setRemarks(null);
+    setErr(null);
+    setOpen({});
+    setPick(null);
+    setRowErr({});
+    setOnlySince(false);
+    reload();
+    return () => { seq.current++; };
+  }, [workId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const link = pr ? <Button icon="ext" href={pr.href} target="_blank" rel="noopener noreferrer">{phone && pr.short ? pr.short : pr.label}</Button> : null;
+  if (!workId) return <div data-testid="change-view"><p className="lk-f2">The change of this work is not on this Hub.</p>{link}</div>;
+  const retry = <><Button small onClick={reload}>Try again</Button>{link}</>;
+  if (!road) return <div data-testid="change-view">{err ? <ErrorNote what={err} action={retry} /> : <Loading what="Reading the change" rows={4} />}</div>;
+  if (!road.files.length) return <div data-testid="change-view">{road.say ? <p className="lk-f2">{road.say}</p> : <Empty icon="file" title="No files changed">Nothing in this change touches a file.</Empty>}{link}</div>;
+
+  const folds: RoadFold[] = road.folds ?? [];
+  const since = road.since ?? null;
+  const only = onlySince && !!since;
+
+  /** One page of a file. id ties an answer to the opening that asked for it, so an answer for a closed file is dropped. */
+  const read = (path: string, id: number, from: number, sinceOnly: boolean): void => {
+    const put = (change: (o: Opened) => Opened): void => setOpen((all) => (all[path]?.id === id ? { ...all, [path]: change(all[path]!) } : all));
+    put((o) => ({ ...o, busy: true, say: null }));
+    getRoadPatch(workId, path, from, sinceOnly).then((x) => put((o) => {
+      const delta = sinceOnly ? x.since?.lines : undefined;
+      if (delta) return { ...o, lines: delta, more: 0, loaded: true, busy: false, say: x.say };
+      if (!x.patch) return { ...o, loaded: true, busy: false, say: x.say ?? "This Hub holds no patch for this file. The pull request has it." };
+      return { ...o, lines: [...o.lines, ...x.patch.lines], more: x.patch.more ?? 0, next: (x.patch.from ?? from) + x.patch.lines.length, page: x.patch.lines.length, loaded: true, busy: false, say: x.say };
+    })).catch((e: unknown) => put((o) => ({ ...o, busy: false, say: sentence(e), more: e instanceof HttpError && e.code === "not_allowed" ? 0 : o.more })));
+  };
+  const toggle = (f: RoadFile): void => {
+    if (open[f.path]) {
+      setOpen(({ [f.path]: _gone, ...rest }) => rest);
+      if (pick?.path === f.path) setPick(null);
+      return;
+    }
+    const id = ++opened.current;
+    setOpen((all) => ({ ...all, [f.path]: { id, lines: [], more: 0, next: 0, page: 0, loaded: false, busy: true, say: null } }));
+    read(f.path, id, 0, only && f.read === "changed");
+  };
+
+  /** The marks move at once; a refusal puts the named files back and stands under its row. */
+  const mark = (key: string, body: Parameters<typeof markRead>[1], paths: string[]): void => {
+    const before = new Map(road.files.filter((f) => paths.includes(f.path)).map((f) => [f.path, f]));
+    const merge = (next: (f: RoadFile) => RoadFile): void => setRoad((r) => {
+      if (!r || r.work_id !== road.work_id) return r;
+      const files = r.files.map(next);
+      return { ...r, files, read: r.read && { ...r.read, n: files.filter((f) => f.read === "read").length } };
+    });
+    setRowErr(({ [key]: _gone, ...rest }) => rest);
+    merge((f) => (before.has(f.path) ? { ...f, read: body.read ? "read" : "unread" } : f));
+    markRead(workId, body).then((a) => {
+      const got = new Map(a.files.map((f) => [f.path, f]));
+      merge((f) => {
+        const g = got.get(f.path);
+        return g ? { ...f, read: g.read, read_at: g.read_at } : f;
+      });
+    }).catch((e: unknown) => {
+      merge((f) => before.get(f.path) ?? f);
+      setRowErr((all) => ({ ...all, [key]: sentence(e) }));
+    });
+  };
+
+  const thread = (m: Remark): ReactNode => <RemarkThread key={m.id} workId={workId} remark={m} onDone={reload} />;
+
+  const row = (f: RoadFile): ReactNode => {
+    const o = open[f.path];
+    const lines = o ? numbered(o.lines) : [];
+    const mine = (remarks?.rows ?? []).filter((m) => m.path === f.path);
+    const onLineOf = (l: DiffLine): Remark[] => mine.filter((m) => typeof l.n === "number" && m.state !== "moved" && m.side === sideOf(l) && m.line_to === l.n);
+    const drawn = new Set(lines.flatMap((l) => onLineOf(l).map((m) => m.id)));
+    const onLine = remarks?.can_remark === true ? (l: DiffLine): void => {
+      const n = l.n as number;
+      const side = sideOf(l);
+      setPick((p) => (p && p.path === f.path && p.side === side ? { ...p, from: Math.min(p.from, n), to: Math.max(p.to, n) } : { path: f.path, side, from: n, to: n }));
+    } : undefined;
+    const under = (l: DiffLine): ReactNode => {
+      const here = onLineOf(l);
+      const box = pick && pick.path === f.path && pick.side === sideOf(l) && pick.to === l.n ? pick : null;
+      if (!here.length && !box) return null;
+      const quote = box ? lines.filter((x) => sideOf(x) === box.side && typeof x.n === "number" && x.n >= box.from && x.n <= box.to).map((x) => x.text) : [];
+      return <div>{here.map(thread)}{box ? <RemarkBox workId={workId} path={f.path} side={box.side} from={box.from} to={box.to} quote={quote} onDone={() => { setPick(null); reload(); }} /> : null}</div>;
+    };
+    const copy = (): string => lines.map((l) => `${l.sign}${l.text}`).join("\n");
+    return (
+      <li key={f.path}>
+        {/* lk-files styles every button inside it, so it wraps the row button alone. */}
+        <div className="lk-files">
+          <button type="button" className="lk-line lk-tap" aria-expanded={!!o} onClick={() => toggle(f)}>
+            <Icon id={o ? "down" : "right"} /><span className="lk-long lk-grow">{f.path}</span>{counted(f.added, "+")}{counted(f.removed, "-")}
+          </button>
+        </div>
+        {f.why ? <p className="lk-sm lk-f2 lk-long">{f.why}</p> : null}
+        {f.promise ? <p className="lk-sm lk-long">{f.promise}</p> : f.promise === null ? <p className="lk-sm lk-f3">No promise names this file.</p> : null}
+        <div className="lk-line">
+          {road.can_mark !== undefined ? <Checkbox label="Read" checked={f.read === "read"} disabled={road.can_mark !== true} onChange={(v) => mark(f.path, { file: f.path, read: v }, [f.path])} /> : null}
+          {f.read === "changed" ? <span className="lk-sm">Changed since you read it.</span> : null}
+        </div>
+        {rowErr[f.path] ? <p className="lk-sm lk-bad" role="alert">{rowErr[f.path]}</p> : null}
+        {mine.filter((m) => !drawn.has(m.id)).map(thread)}
+        {o ? (
+          <div className="lk-code" tabIndex={0} role="region" aria-label={f.path}>
+            <header><span className="lk-long lk-grow">{f.path}</span>{lines.length ? <CopyButton text={copy} label="Copy the patch" iconOnly /> : null}</header>
+            {!o.loaded && o.busy ? <Loading what="Reading the file" rows={4} /> : mode === "side" ? <Side lines={lines} onLine={onLine} under={under} /> : <Unified lines={lines} onLine={onLine} under={under} keep={(l) => onLineOf(l).length > 0} />}
+            {o.say ? <p className="lk-f2 lk-pad" role="status">{o.say}</p> : null}
+            {!o.loaded && !o.busy ? <><Button small onClick={() => read(f.path, o.id, o.next, only && f.read === "changed")}>Try again</Button>{link}</> : null}
+            {o.loaded && o.more > 0 ? <Button small busy={o.busy} onClick={() => read(f.path, o.id, o.next, false)}>Show the next {Math.min(o.more, o.page)} lines</Button> : null}
+          </div>
+        ) : null}
+      </li>
+    );
+  };
+
+  const folded = (f: RoadFile): boolean => folds.some((x) => x.kind === f.kind);
+  const changed = road.files.filter((f) => f.read === "changed");
   return (
     <div data-testid="change-view">
-      <div className="lk-line"><b className="lk-name">{files.length} file{files.length === 1 ? "" : "s"}</b><span className="lk-ok">+{add}</span><span className="lk-bad">-{del}</span><span className="lk-grow" />
+      {err ? <ErrorNote what={err} action={retry} /> : null}
+      <div className="lk-line"><b className="lk-name">{road.files.length} file{road.files.length === 1 ? "" : "s"}</b>{counted(road.added, "+")}{counted(road.removed, "-")}<span className="lk-grow" />
         <span className="lk-wideonly"><Segmented label="Layout" value={mode} options={[{ value: "unified", label: "Unified" }, { value: "side", label: "Side by side" }]} onChange={setMode} /></span>
-        {pr ? <Button icon="ext" href={pr.href} target="_blank" rel="noopener noreferrer">{phone && pr.short ? pr.short : pr.label}</Button> : null}<CopyButton text={patch} label="Copy the patch" iconOnly /></div>
-      <div className="lk-diff">
-        {phone ? (
-          <Button onClick={() => setPicking(true)}><span className="lk-long">{f.path}</span> {order.findIndex((x) => x.f === f) + 1} of {files.length}</Button>
-        ) : <div>{list}</div>}
-        {phone && picking ? <Dialog title="Files" onClose={() => setPicking(false)}>{list}</Dialog> : null}
-        <div className="lk-code" tabIndex={0} role="region" aria-label={f.path}>
-          <header><span className="lk-long">{f.path}</span></header>
-          {f.patch === undefined ? <Loading what="Reading the file" rows={4} /> : f.patch === null ? <p className="lk-f2 lk-pad">This Hub holds no patch for this file. The pull request has it.</p> : mode === "side" ? <Side lines={f.patch} /> : <Unified lines={f.patch} />}
-        </div>
-      </div>
+        {link}</div>
+      {road.read ? <p className="lk-sm">{road.read.n} of {road.read.of} files read</p> : null}
+      {typeof road.can_mark === "string" ? <p className="lk-sm lk-f2">{road.can_mark}</p> : null}
+      {road.say ? <p className="lk-sm lk-f2">{road.say}</p> : null}
+      {since ? <div className="lk-line"><span className="lk-sm">{since.say}</span><Switch label="Only what changed since I read" checked={onlySince} onChange={(v) => { setOnlySince(v); setOpen({}); setPick(null); }} /><span className="lk-sm">Only what changed since I read</span></div> : null}
+      {only && !changed.length ? <p className="lk-f2">Nothing changed in the files you read.</p> : null}
+      <ul>
+        {(only ? changed : road.files.filter((f) => !folded(f))).map(row)}
+        {only ? null : folds.map((x) => (
+          <Fragment key={x.kind}>
+            <li>
+              <p className="lk-sm">{x.say}</p>
+              <div className="lk-line">
+                <Button small aria-expanded={showFold[x.kind]} onClick={() => setShowFold((s) => ({ ...s, [x.kind]: !s[x.kind] }))}>{showFold[x.kind] ? "Hide these files" : "Show these files"}</Button>
+                {road.can_mark !== undefined ? <Button small disabled={road.can_mark !== true} onClick={() => mark(x.kind, { all: x.kind, read: true }, road.files.filter((f) => f.kind === x.kind).map((f) => f.path))}>Mark all as read</Button> : null}
+              </div>
+              {rowErr[x.kind] ? <p className="lk-sm lk-bad" role="alert">{rowErr[x.kind]}</p> : null}
+            </li>
+            {showFold[x.kind] ? road.files.filter((f) => f.kind === x.kind).map(row) : null}
+          </Fragment>))}
+      </ul>
+      {remarks ? <ReviewEnd workId={workId} road={road} remarks={remarks} onDone={reload} /> : null}
     </div>
   );
 }
