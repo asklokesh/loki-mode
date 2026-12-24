@@ -5,6 +5,41 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.80.0 - What you meant is read once, and Loki can practise on your past work
+
+### New
+- **Practice on past work:** `loki practice N` takes the N newest merged changes of your repository that somebody other than their author reviewed, builds each one again from the code as it was before, with only the title and body of its issue, and scores it by the tests that change added: they must fail before and pass on Loki's change. The answer is your own number, "Built: K of N reviewed past changes", with the cost and the time. It needs Bun, Docker and gh, and says so before the price when Docker is not running.
+- **Only reviewed merges count:** a review by the author or by a bot is none, the same rule as in `loki verify-pr --history`. When fewer than N were reviewed, practice says how many of the last merged changes were, and takes those. `--unreviewed`, or the box in the Hub, fills up with the others, and their result is a line of its own.
+- **Your own sign-in:** a practice build signs in to the model as `loki start` does, with your Claude command line login, your provider settings or a key in your environment. Its home folder holds nothing Loki keeps about the repository, and your GitHub login is withheld from it.
+- **The price first:** before it starts, practice shows what N is likely to cost, from the runs already finished on this repository. With no finished run it says the price is not measured. It starts only when a person says yes; an agent session cannot start it.
+- **It stays a rehearsal:** practice opens no pull request and pushes nothing. Each build starts from a tree with no history and no remote, without your GitHub token, and a score does not count when the build's record shows it looked at the merged change, your checkout, or your earlier Claude sessions about it. It changes no label and no setting, and its numbers are kept apart from every other number.
+- **Limits and Stop:** an admin's spend limit and model endpoint list are asked about before each build. You can stop a practice, and Stop everything ends it too. If a practice dies before its end, running `loki practice` again shows the price of what is left and goes on after your yes. A build whose practice was killed ends within seconds and does not go on spending.
+- **Practice in the Hub:** the About tab of a repository has a section "Practice on past work" with the same answer, one row per past change, the price before a start and Stop. A start that fails after the press, for example because gh is not signed in or Docker is not running, shows its reason there.
+- **One recorded reading of the task:** the model says how it read the request: whether a changelog line is wanted, whether every place is meant, whether formatting or lint changes were asked for, and whether the issue offers choices and which it prefers. A point has to quote your own words, not a comment, or it is dropped. The reading is kept in the run's record, and later steps and retries use it.
+- **How the task was read, in the receipt:** a receipt has a line for each point, in plain words, so a wrong reading can be seen.
+- **Correct a reading in the Hub:** the section "How Loki read it" shows the reading, and while the run works each line has "Not what I meant". The run reads the correction before its next plan or build session. "What was asked" now opens with the list of what was asked.
+
+### Changed: please read
+- Loki no longer guesses these things from lists of words. When the model gave no reading, the receipt says so once and each step keeps to its careful side: the repository's own changelog rule is followed, formatting and lint edits are left out of the commit except in files the task names, and no choice is assumed.
+- When a person answered a question about a choice the issue offers, their answer stands. A line that settled the same choice another way, from the repository's tests or comments, is no longer given beside it.
+- A change that edits a function the task did not name is set aside for a look unless your own words say that every place is meant. Words such as "all" or "any" elsewhere in the task no longer lift this, so it applies to more tasks and can lower a label.
+- With no reading of its size, a task is planned as a normal one, or a large one when its structure shows it. The settings `LOKI_E10_SMALL_MAX_CHARS` and `LOKI_E10_SMALL_NO_RUNNER` are gone.
+- An open choice is now settled after Loki has read the task. A run that stops early, because the work is already done or does not belong to this repository, leaves the choice open.
+- A reading gives no permission.
+
+### Removed or replaced
+- The word lists that guessed choices and preferences in an issue.
+- The word list that guessed whether a task covers more than one place.
+- The word lists that guessed whether formatting or lint changes were asked for.
+- The word pattern that guessed whether a changelog line was not wanted.
+- The rule that sized a task by its number of characters, with `LOKI_E10_SMALL_MAX_CHARS` and `LOKI_E10_SMALL_NO_RUNNER`.
+
+### Not in this version
+- A change with no added test, or no issue that can be read, is counted as having nothing to judge by.
+- Each build runs with its own temporary home folder. A program in your Claude settings that fetches a key and reads other files of your home folder may not find them, and the change then reads "Could not run".
+- Practice spending is not part of an admin's totals.
+- Practice tries each past change once, and does not start by itself.
+
 ## v13.79.0 - What you see in the Hub you can do there
 
 ### New
