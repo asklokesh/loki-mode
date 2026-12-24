@@ -163,9 +163,10 @@ await leg("F7 the far app starts no follower", async () => {
     return real(() => {}, 1_000_000);
   }) as unknown as typeof setInterval;
   const seen = async (far: boolean): Promise<number> => {
+    ticks.length = 0;
     const made2 = createApp({ dbPath: ":memory:", repoDir: checkout(far ? "far" : "near").dir, ...(far ? { far: { names: [], public_url: null } } : {}) });
     made2.db.insert(schema.localRepos).values({ sourceId: "00000000000000ff", realpath: checkout(far ? "far2" : "near2").dir, name: "x", discoveredAt: new Date().toISOString() }).run();
-    ticks.at(-1)!();
+    for (const tick of ticks) tick(); // every minute's work of this app: more than one part of the Hub keeps such a timer
     await Bun.sleep(1500);
     const n = (made2.db.$client.query("select count(*) n from scorecards").get() as { n: number }).n;
     made2.close();

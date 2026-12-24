@@ -39,8 +39,8 @@ Object.assign(learningIo, {
 
 const OWNER = "learning-hub-owner", SHA = createHash("sha256").update(OWNER).digest("hex");
 const repoDir = join(T, "api");
-mkdirSync(join(repoDir, ".git"), { recursive: true });
-writeFileSync(join(repoDir, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/acme/api.git\n');
+// a real repository: the delivery page asks git for the origin of a folder before it does anything in it
+for (const args of [["init", "-q", "-b", "main", repoDir], ["-C", repoDir, "remote", "add", "origin", "https://github.com/acme/api.git"]]) Bun.spawnSync(["git", ...args]);
 const hub = createApp({ dbPath: join(T, "control.db"), repoDir: T, answerDir: join(T, "a"), loopbackOnly: false, token: OWNER, tenancy: true, owner: "owner" });
 const sqlite = hub.db.$client;
 const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: hub.app.fetch });
@@ -65,7 +65,9 @@ const rows = () => sqlite.query("select kind, target, result, detail from action
 
 await row("H1 a repository with no checkout answers local false with the sentence", async () => {
   const r = await api("GET", "/v1/learning?repo=acme/web", OWNER);
-  eq([r.status, r.json], [200, { repo: "acme/web", local: false, say: NO_CHECKOUT }], "answer");
+  const { read, review_notes, reviewer_scores, dropped, ...rest } = r.json;
+  eq([r.status, rest], [200, { repo: "acme/web", local: false, say: NO_CHECKOUT }], "answer");
+  eq([read.changes, read.notes_waiting, review_notes, reviewer_scores, dropped], [0, 0, [], null, []], "and nothing is made up about its reviews");
 });
 await row("H2 a service token and an agent credential get 403 on each of the four writes, and nothing is done", async () => {
   const service = ten.createToken(hub.db, { orgId: "acme", name: "a-admin", role: "admin" }).token as string;

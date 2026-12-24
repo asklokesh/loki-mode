@@ -16,7 +16,7 @@ import type { Db } from "../../db/migrate.ts";
 import { audit } from "../audit.ts";
 import { actorLabel, currentActor } from "../auth.ts";
 import { listMembers, listTokens, ownerOrg, repoAccessLost, repoConflicts, tokenExpired, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
-import { repoNames, startFolder } from "../repos.ts";
+import { managedWorktree, repoNames, startFolder } from "../repos.ts";
 import { originOk } from "./start.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { CARES_FILES } from "../../../../../loki-ts/src/util/reviewer_brief.ts";
@@ -100,11 +100,11 @@ export function recordedRepos(env: NodeJS.ProcessEnv = process.env): string[] {
 
 /** The local directory of a registered repository (by display name), or null. Only directories Loki itself discovered are ever read or written. */
 export function repoDirsOf(db: Db, name: string, repoDir = ""): string[] {
-  // Runs name a repository "owner/repo" while discovery stores the folder name, so "owner/repo" also matches a
-  // discovered folder named "repo" whose origin remote is that owner/repo (never a same-named folder of another owner).
+  // Runs name a repository "owner/repo" while discovery stores the folder name, so "owner/repo" also matches every
+  // discovered folder whose origin remote is that owner/repo, whatever the folder is called (one called "repo" first), never one of Loki's own copies.
   const slash = name.indexOf("/"), short = slash > 0 ? name.slice(slash + 1) : name;
   const all = db.select({ name: localRepos.name, realpath: localRepos.realpath }).from(localRepos).all();
-  const rows = all.filter((r) => r.name === name || (slash > 0 && r.name === short && originSlug(r.realpath) === name.toLowerCase()));
+  const rows = all.filter((r) => r.name === name || (slash > 0 && originSlug(r.realpath) === name.toLowerCase() && (r.name === short || !managedWorktree(r.realpath)))).sort((a, b) => Number(b.name === name || b.name === short) - Number(a.name === name || a.name === short));
   const isDir = (d: string): boolean => { try { return statSync(d).isDirectory(); } catch { return false; /* moved or deleted */ } };
   const found = [...new Set(rows.map((r) => r.realpath))].filter(isDir);
   if (found.length || slash <= 0) return found;
