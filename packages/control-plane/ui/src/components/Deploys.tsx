@@ -10,7 +10,7 @@ import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
 import { appHref, DoorActions, localSay, onThisComputer, Told } from "./AppDoor";
-import { Button, CopyButton, MenuButton, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
+import { Button, CopyButton, MenuButton, PageHead, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
 import { DataTable, FilterBar, usePhone, type Column, type Group, type Summary } from "./Table";
 import { StateWord, type Weight } from "./LabelWord";
 import { LookAfter } from "./LookAfter";
@@ -445,7 +445,7 @@ export function Deploys() {
   const [err, setErr] = useState<DeploysViewProps["err"]>(null), [noPlace, setNoPlace] = useState<readonly NoPlace[]>([]);
   const [again, setAgain] = useState(0);
   const filter = route.query?.["repo"];
-  useFrame({ repo: filter ?? null, ownMain: !!repos }); // Deploy a piece of work is the press of this page
+  useFrame({ title: "Live", repo: filter ?? null, ownMain: !!repos }); // Deploy a piece of work is the press of this page
   useEffect(() => {
     let live = true;
     setErr(null);
@@ -456,6 +456,6 @@ export function Deploys() {
   // the held count is part of Needs you: the rest of the page reads it again
   const decided = useCallback((): void => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }, []);
   const onOpen = useCallback((id: string | null, at?: ShipEnvironment | null): void => setQuery({ open: id, at: id ? at ?? null : null }), []);
-  return <DeploysView repos={repos && filter ? repos.filter((r) => isNamed(r, filter)) : repos} err={err} onRetry={retry} noPlace={filter ? noPlace.filter((n) => isNamed(n, filter)) : noPlace} canDecide={canDecide} onDecided={decided} after={<Moved repo={filter ? repoName(filter) : undefined} />}
-    tab={route.tab === "history" ? "history" : "now"} open={route.query?.["open"] ?? null} at={route.query?.["at"] ?? null} onOpen={onOpen} />;
+  return <><div className="lk-pad lk-nobot"><PageHead title="Live" /></div><DeploysView repos={repos && filter ? repos.filter((r) => isNamed(r, filter)) : repos} err={err} onRetry={retry} noPlace={filter ? noPlace.filter((n) => isNamed(n, filter)) : noPlace} canDecide={canDecide} onDecided={decided} after={<Moved repo={filter ? repoName(filter) : undefined} />}
+    tab={route.tab === "history" ? "history" : "now"} open={route.query?.["open"] ?? null} at={route.query?.["at"] ?? null} onOpen={onOpen} /></>;
 }
