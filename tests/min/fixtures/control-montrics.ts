@@ -277,6 +277,17 @@ for (const [who, token] of askers) {
     const ends = Object.fromEntries((dq.query("select run_id r, verdict v from runs where run_id in ('go', 'again')").all() as any[]).map((x) => [x.r, x.v]));
     say("M7 a continued run whose process is gone asks its question again; one that never ended is stopped", JSON.stringify([ends["again"], ends["go"]]) === JSON.stringify(["SPEC_CONFLICT", "STOPPED"]), ends);
   }
+  // a run that waits for its provider says why, and only while the wait is its newest event
+  {
+    const { a: w } = hub(), soon = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const waits = (id: string, reason: string) => [...eventsOf(id, "red/api", "running", 0.01), ev(id, 2, at(0.01, 2), "session.waiting", { reason, resets_at: soon }, "implement")];
+    const open: [string, any[]][] = [["limit", waits("limit", "usage_limit")], ["went-on", [...waits("went-on", "usage_limit"), ev("went-on", 3, at(0.01, 3), "stage.started", {}, "verify")]],
+      ["ended", [...waits("ended", "usage_limit"), ev("ended", 3, at(0.01, 3), "run.completed", { verdict: "FAILED" })]], ["pause", waits("pause", "paused")]];
+    for (const [id, evs] of open) await ingest(w, "src-w", id, evs);
+    const list = (await call(w, "GET", "/v1/work?bucket=all", "owner-token")).body.work as any[], by = Object.fromEntries(list.map((x) => [x.latest.run_id, x]));
+    const said = work.waitingRuns(w.db).map((x: any) => x.run_id);
+    say("says-why a run that waits for its provider reads WAITING with the time left; one that went on, ended or paused does not", by["limit"]?.label === "WAITING" && by["limit"]?.queue?.why === "Waiting for your AI provider's usage limit. It goes on by itself in about 2 hours." && by["went-on"]?.label === "RUNNING" && by["pause"]?.label === "RUNNING" && JSON.stringify(said) === JSON.stringify(["limit"]), [by["limit"]?.label, by["limit"]?.queue?.why, by["went-on"]?.label, by["pause"]?.label, said]);
+  }
   // the same logs with no Hub
   const repo = join(scratch, "checkout"), { a: l } = hub(), local = await import(`${root}/loki-ts/src/measures/local.ts`);
   const unsigned = eventsOf("l-ok", "red/api", "verified_no_pr", 2), conflict = [...eventsOf("l-ask", "red/api", "failed", 2).slice(0, -2), ev("l-ask", 2, at(2, 5), "run.completed", { verdict: "SPEC_CONFLICT" })];
