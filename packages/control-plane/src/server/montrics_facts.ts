@@ -38,10 +38,11 @@ const repoOf = (r: Run): string | null => {
   return m ? m[1]!.toLowerCase() : null;
 };
 
-/** What the scorecard rows and the accuracy ledger say became of each pull request: reverted, stayed and edited, by the pull request's address. The ledger's rule (routes/stats.ts
+/** What the scorecard rows and the accuracy ledger say became of each pull request: reverted, stayed, edited, reviewed and repaired, by the pull request's address. The ledger's rule (routes/stats.ts
  *  ledgerRows) leads: a person's override decides, then a revert either of them knows, because a card made before the revert cannot know of it. */
-function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Map<string, { reverted: boolean | null; stayed: boolean | null; edited: boolean | null }> {
-  const out = new Map<string, { reverted: boolean | null; stayed: boolean | null; edited: boolean | null }>();
+type Said = Pick<Pr, "reverted" | "stayed" | "edited" | "grade" | "fixed">;
+function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Map<string, Said> {
+  const out = new Map<string, Said>();
   const want = new Set(urls);
   const cards = view ? (view.orgs.length ? db.select().from(scorecards).where(inArray(scorecards.orgId, [...view.orgs])).all() : []) : db.select().from(scorecards).all();
   for (const c of cards) {
@@ -49,7 +50,8 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Ma
     try { parts = JSON.parse(c.body) as CardParts; } catch { continue; }
     for (const r of Array.isArray(parts?.rows) ? parts.rows : []) {
       if (!r || !want.has(r.pr_url) || r.outcome?.state !== "merged") continue; // a card's stayed is false for a pull request that never merged; only a merge says anything here
-      out.set(r.pr_url, { reverted: typeof r.outcome.reverted === "boolean" ? r.outcome.reverted : null, stayed: r.stayed, edited: r.outcome.edit ? settledOf(r.outcome, r.stayed).edited : null });
+      const s = r.outcome.edit ? settledOf(r.outcome, r.stayed) : null;
+      out.set(r.pr_url, { reverted: typeof r.outcome.reverted === "boolean" ? r.outcome.reverted : null, stayed: r.stayed, edited: s?.edited ?? null, grade: s?.grade ?? "not_read", fixed: s?.fixed ?? null });
     }
   }
   for (const part of chunk([...want])) {
@@ -63,7 +65,7 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Ma
         const readAt = said ? o.overrideAt : o.revertCheckedAt;
         if (stayed === null && merged && reverted === false && o.mergedAt && readAt && Date.parse(readAt) - Date.parse(o.mergedAt) >= STAY_DAYS * DAY_MS) stayed = true;
       }
-      out.set(o.prUrl, { reverted, stayed, edited: have?.edited ?? null }); // the ledger knows nothing of edits
+      out.set(o.prUrl, { reverted, stayed, edited: have?.edited ?? null, grade: have?.grade ?? (merged ? "not_read" : null), fixed: have?.fixed ?? null }); // the ledger knows nothing of edits or reviews
     }
   }
   return out;
@@ -136,7 +138,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     const seen = url ? prs.get(url) : undefined, state = seen?.state ?? null;
     const pr: Pr | null = url ? {
       url, state: state === "merged" || state === "open" || state === "closed" ? state : null, merged_at: seen?.merged_at ?? null,
-      reverted: outcome.get(url)?.reverted ?? null, stayed: state === "merged" ? outcome.get(url)?.stayed ?? null : null, edited: outcome.get(url)?.edited ?? null, checked_at: seen?.checked_at ?? null,
+      reverted: outcome.get(url)?.reverted ?? null, stayed: state === "merged" ? outcome.get(url)?.stayed ?? null : null, edited: outcome.get(url)?.edited ?? null, grade: state === "merged" ? outcome.get(url)?.grade ?? "not_read" : null, fixed: outcome.get(url)?.fixed ?? null, checked_at: seen?.checked_at ?? null,
     } : null;
     const verdict = (r: Run): string => String(readResult({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1, reread: r.reread }).word ?? "UNKNOWN");
     const sayOutcome = outcomes.get(keyOf(latest)) ?? null;

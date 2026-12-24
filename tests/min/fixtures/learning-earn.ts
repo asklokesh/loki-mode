@@ -76,7 +76,7 @@ const made = (dir: string, kind: keyof typeof FILE, hows: How[]): Record<string,
     record.appendRun(rec, { ev: "start", run_id: id, host_id: "h", source_id: "0123456789abcdef", path: dir, kind: "user", issue: null, branch: id, started_at: day });
     record.appendRun(rec, { ev: "end", run_id: id, host_id: "h", ended_at: day, verdict: "VERIFIED", pr_url: url, pushed: true, worktree: "none", kept_reason: null, copy: null });
     const open = how === "open";
-    const o = { v: 1, run_id: id, pr_url: url, read_at: "2026-11-30T00:00:00Z", verdict: "VERIFIED", state: open ? "open" : "merged", merged_at: open ? null : day, delivered_head: sha, final_head: sha, edit: { kind: how === "edited" ? "edited" : "as-delivered", commits: how === "edited" ? 1 : 0, base_merges: 0, files: 1, added: 1, deleted: 0, names: [] }, reverted: how === "reverted" ? { sha } : false, checks: null };
+    const o = { v: 1, run_id: id, pr_url: url, read_at: "2026-11-30T00:00:00Z", verdict: "VERIFIED", state: open ? "open" : "merged", merged_at: open ? null : day, delivered_head: sha, final_head: sha, edit: { kind: how === "edited" ? "edited" : "as-delivered", commits: how === "edited" ? 1 : 0, base_merges: 0, files: 1, added: 1, deleted: 0, names: [] }, reverted: how === "reverted" ? { sha } : false, checks: null, review: { others: 1, approvals: 1, asked: 0, rounds: 0, own: 0, open_minutes: 60 }, later_fix: false };
     record.appendOutcome(rec, o);
     return o;
   });
@@ -115,7 +115,7 @@ await row("E2 allow under the bar is refused and says the count", async () => {
   const dir = mkRepo();
   made(dir, "docs", times(3, "kept"));
   const r = await merge.allowAlone(dir, "docs", "Lee");
-  eq([r.ok, r.say], [false, "docs: 3 of the 10 settled changes that are needed; 3 merged as delivered and stayed, none taken back. Not enough yet."], "refused");
+  eq([r.ok, r.say], [false, "docs: 3 of the 10 settled changes that are needed; 3 reviewed or checked and stood, none taken back. Not enough yet."], "refused");
   eq(JSON.parse(readFileSync(join(dir, ".loki/policies.json"), "utf8")).production.merge_without_review, [], "the file is untouched");
 });
 await row("E3 allow in an agent session and allow with no name are refused", async () => {
@@ -186,6 +186,27 @@ await row("E11 a protected file or a link needs a person whatever the kind and i
   const plain = await ask(() => { put(dir, "src/plain.js", "x\n"); });
   if (/protected file|is a link/.test(plain)) throw new Error(plain);
   eq([merge.allowedKinds(dir), merge.allowedKinds(mkRepo(["docs"]))], [["code"], []], "allowed kinds");
+});
+// planted faults: earnRecord counts a merge nobody reviewed (E12); allowedNow drops `rule === 2` (E13); mergeAnswer drops checkReasons (E14) or its STATUS_NAME filter (E15)
+await row("E12 10 merges whose reviews were not read do not meet the bar, and allow is refused with the count", async () => {
+  const dir = mkRepo();
+  for (const o of made(dir, "docs", times(10, "kept"))) later(dir, o, { review: null });
+  const r = await merge.allowAlone(dir, "docs", "Lee");
+  eq([(await kindOf(dir, "docs")).record.meets, r.ok, r.say.includes("0 ")], [false, false, true], r.say);
+});
+await row("E13 an allow signed before reviews were counted is not in force, says it must be earned again, and takes nothing back", async () => {
+  const { dir } = await allowed();
+  const ledger = await import("../../../loki-ts/src/ship/ledger.ts");
+  ledger.appendShip(ledger.shipRecordDir(dir, process.env), { id: ledger.newShipId(new Date()), kind: "alone", at: new Date().toISOString(), target: null, environment: null, commit: null, by: "Lee", data: { act: "allow", category: "docs", why: null, pr_url: null, record: null, trace_id: null } });
+  const k = await kindOf(dir, "docs");
+  eq([k.allowed, merge.allowedKinds(dir), k.say, (await takeBacks(dir)).length], [false, [], "docs: allowed before reviews were counted. It must earn it again: 10 of the newest 10 were reviewed or checked and stood.", 0], "older allow");
+});
+await row("E14 and E15 a red host check gives a no with its sentence first; Loki's own status adds no reason", async () => {
+  const { dir } = await allowed();
+  const base = git(dir, "rev-parse", "HEAD"), head = put(dir, "docs/red.md", "x\n");
+  const red = await merge.mergeAnswer(envs.placeOf(dir), base, head, { red: ["build"], running: [] });
+  const own = await merge.mergeAnswer(envs.placeOf(dir), base, head, { red: [merge.STATUS_NAME], running: [] });
+  eq([red.may, red.reasons[0], own.reasons.filter((x: string) => x.startsWith("A host check"))], [false, "A host check is red: build.", []], red.reasons.join(" | "));
 });
 await row("E10 the record of one kind does not count for another", async () => {
   const dir = mkRepo();

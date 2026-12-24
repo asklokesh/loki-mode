@@ -3,7 +3,7 @@
 import { CATEGORIES, categoryOf } from "../ship/change.ts";
 import { chooseBuilder } from "./choose.ts";
 import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, pieceAt, SIX, STAY_DAYS } from "./defs.ts";
-import { costPerKept, KEPT_MIN, keptText } from "./kept.ts";
+import { costPerKept, KEPT_MIN, keptText, RESULT_SAY, type Result } from "./kept.ts";
 import type { Deploy, Facts, Figure, MeasureId, Period, Piece, Row, Scope, Whose } from "./types.ts";
 
 /** The key a split uses for work that has no value for the dimension (no repository, no team, no model). */
@@ -100,7 +100,7 @@ export function costPerDelivered(f: Facts, s: Scope, p: Period): string {
   return usdText(spent === null ? null : spent / delivered);
 }
 
-/** The money of every try of the settled changes over the ones merged as delivered and still standing; null when nothing was kept or the money is not fully known. */
+/** The money of every try of the settled changes over the ones kept (reviewed or checked, and still standing); null when nothing was kept or the money is not fully known. */
 function costPerKeptUsd(f: Facts, s: Scope, p: Period): number | null {
   const sf = scoped(f, s), settled = MEASURES.settled.rows(sf, s, p);
   const usd = settled.some((r) => !r.priced || r.usd === null) ? null : microsOf(settled) / 1e6;
@@ -130,15 +130,18 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
     }
     case "kept": {
       const settled = other("settled"), early = other("too_early").length;
-      const count = (result: string): number => settled.filter((r) => r.result === result).length;
-      const edited = count("merged after a person's edit"), back = count("taken back"), closed = count("closed without a merge"), unknown = count("merged, not compared with what Loki delivered");
+      const count = (result: Result): number => settled.filter((r) => r.result === RESULT_SAY[result]).length;
+      const edited = count("merged_edited"), back = count("taken_back"), closed = count("closed"), repaired = count("repaired"), unknown = count("merged_not_read"), unreviewed = other("merged_unreviewed").length;
       base.of = settled.length;
       value = settled.length === 0 ? null : n;
       text = keptText(n, settled.length);
-      note = [edited ? `${edited} edited by a person first` : "", back ? `${back} taken back` : "", closed ? `${closed} closed without a merge` : "", unknown ? `${unknown} not compared` : "", early ? `${early} too early to say` : ""].filter(Boolean).join("; ");
+      note = [edited ? `${edited} edited by a person first` : "", back ? `${back} taken back` : "", closed ? `${closed} closed without a merge` : "", unreviewed ? `${unreviewed} merged, not reviewed` : "", unknown ? `${unknown} merged, reviews not read` : "", repaired ? `${repaired} repaired later on the same lines` : "", early ? `${early} too early to say` : ""].filter(Boolean).join("; ");
       if (settled.length === 0 || unknown || early) unmeasured = m.unmeasured;
       break;
     }
+    case "merged_unreviewed":
+      if (other("delivered").some((r) => sf.pieces.some((x) => x.id === r.id && x.pr?.grade === "not_read"))) unmeasured = m.unmeasured;
+      break;
     case "standing_known": {
       const stood = other("standing").length, back = other("taken_back").length, early = other("too_early").length, delivered = other("delivered");
       const unread = Math.max(0, delivered.length - n - early); // old enough, and nobody has read yet whether it lasted

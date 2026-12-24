@@ -11,7 +11,7 @@ const DAY = 86_400_000;
 const HELP = [
   "Usage: loki metrics [--from <day>] [--to <day>] [--days <n>] [--repo <owner/name>] [--json] [--csv] [--by model [--kind <kind>]]",
   "",
-  "The six numbers of Montrics: delivered, merged as delivered and still standing, waiting on people, not delivered, time to delivered and spent.",
+  "The six numbers of Montrics: delivered, kept (reviewed or checked, and still standing), waiting on people, not delivered, time to delivered and spent.",
   "Times are UTC. With a Hub set (LOKI_CONTROL_URL) they are the Hub's; with none they are counted from this checkout's own runs and",
   "what its repository record last read of their pull requests; what only the Hub can answer is said to need it.",
   "  --days <n>      The last n days, today included (default 30)",
