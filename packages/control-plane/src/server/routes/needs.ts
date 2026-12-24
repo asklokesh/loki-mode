@@ -22,7 +22,7 @@ import { isAgentActor } from "../agent_actor.ts";
 import { riskOf, sayWrong, type RiskView } from "../risk_reading.ts";
 import { clean } from "./decisions.ts";
 import { currentActor, personKey } from "../auth.ts";
-import { resultLines, type ResultLines } from "../result_lines.ts";
+import { noNewStart, resultLines, type ResultLines } from "../result_lines.ts";
 import { loadEvents } from "../runs.ts";
 import { itemState, runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
@@ -176,11 +176,14 @@ const THIS_MACHINE = "The person who runs this Hub does this from their own mach
 const runPath = (r: { source_id: string; run_id: string }): string => `/v1/runs/${encodeURIComponent(r.source_id)}/${encodeURIComponent(r.run_id)}`;
 /** The buttons for one need, by the case it is in. instead is set on every button this viewer cannot press: stop, retry and resume are the owner's on this machine (canAct),
  *  while any person who may write runs marks one as not trusted (canDistrust, routes/trust.ts). */
-export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean; canDistrust?: boolean; /** the page Open it leads to when it is not the run's own */ link?: string; /** the work and the attempt Mark as seen is for */ seen?: { work: string; run_id: string }; /** a person marked this run as not trusted */ distrusted?: boolean; /** its queue item, when the queue holds it or comes back to it */ queue?: QueueEnd | null; /** why this viewer cannot use the queue here, null when they can */ noQueue?: string | null }): NeedAction[] {
+export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean; canDistrust?: boolean; /** the page Open it leads to when it is not the run's own */ link?: string; /** the work and the attempt Mark as seen is for */ seen?: { work: string; run_id: string }; /** a person marked this run as not trusted */ distrusted?: boolean; /** its queue item, when the queue holds it or comes back to it */ queue?: QueueEnd | null; /** why this viewer cannot use the queue here, null when they can */ noQueue?: string | null; /** a new start would open a second pull request (noNewStart) */ noStart?: boolean }): NeedAction[] {
   const out: NeedAction[] = [], instead = a.canAct ? null : THIS_MACHINE;
   const post = (id: NeedAction["id"], label: string, primary: boolean, path: string, ask: NeedAction["ask"] = []): NeedAction => ({ id, label, primary, method: "POST", path, body: {}, ask, confirm: null, instead });
   if (a.run) {
     const base = runPath(a.run);
+    // the stops whose command has a blank: the person fills it in on the card. Never on a run that is not trusted, where nobody has anything to do, or where it would open a second pull request
+    const stop = (a.on === "start_again" || a.on === null) && !a.distrusted && !a.noStart && a.lines && a.lines.who !== "nobody" ? a.lines.left_items : [];
+    const stoppedBy = (start: string): boolean => stop.some((i) => i.raw.startsWith(start));
     if (a.odd?.kind === "edited" && a.distrusted) { /* it was marked already */ }
     else if (a.odd?.kind === "edited") out.push({ ...post("not_trusted", "Do not trust this run", true, `${base}/distrust`, [{ name: "why", label: "Why", required: true }]), instead: a.canAct || a.canDistrust ? null : THIS_MACHINE });
     else if (a.on === "paused" || a.odd?.kind === "paused") { out.push(post("go_on", "Let it go on", true, `${base}/resume`)); out.push(post("stop", "Stop it", false, `${base}/stop`)); }
@@ -191,6 +194,9 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
       if (a.queue.ending !== "not_now") out.push({ ...post("put_back", "Put it back in the queue", true, `${at}/unhold`), instead: off, confirm: a.queue.ending === "unknown" ? "Look first whether what Loki sent arrived. Put back, Loki goes on from where it stopped." : null });
       out.push({ ...post("stop", "Take it out of the queue", false, `${at}/cancel`), instead: off, confirm: "Loki will not go on with this work. What it did so far stays." });
     }
+    else if (stoppedBy("cost limit: ")) out.push(post("start_again", "Start it again with a new limit", true, `${base}/retry`, [{ name: "budget", label: "New cost limit, in USD", required: true }]));
+    else if (stoppedBy("no stronger model is allowed: ")) out.push(post("start_again", "Start it again with a stronger model", true, `${base}/retry`, [{ name: "stronger", label: "Stronger model to allow (a model name your provider knows)", required: true }]));
+    else if (stoppedBy("model session failed: ")) out.push(post("start_again", "Start it again", true, `${base}/retry`));
     else if ((a.on === "start_again" || a.on === null) && a.lines?.can_rerun) out.push(post("start_again", a.lines.left_count > 1 ? `Have Loki fix these ${a.lines.left_count}` : "Start it again", true, `${base}/retry`));
     else if (!a.distrusted && (a.on === "review" || (a.on === "start_again" && !!a.lines && !a.lines.can_rerun)) && a.prUrl) out.push({ id: "open_pr", label: "Review the pull request", primary: true, method: "LINK", path: a.prUrl, body: null, ask: [], confirm: null, instead: null });
     const look = a.on === "look";
@@ -573,7 +579,7 @@ function needOfPiece(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][numbe
   const seen = { work: x.id, run_id: run.run_id };
   const asked: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct: o.canRun, link: base.link });
   const open: NeedAction[] = [...asked, seenAction(seen.work, seen.run_id)];
-  const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: x.lines, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canRun, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx) });
+  const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: x.lines, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canRun, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx), noStart: !!noNewStart(ctx.db, run.source_id, run.run_id, x.pr?.state ?? null) });
   // the button follows the proof: a change that is not proven is reviewed, and only one that is, is reviewed to be merged
   const worded = (as: NeedAction[]): NeedAction[] => as.map((a) => (a.id === "open_pr" ? { ...a, label: row.state === "ready" ? "Review and merge" : "Review the change" } : a));
   let n: Need;

@@ -137,3 +137,28 @@ try {
 } catch (e) {
   console.log(`FAIL ${NOTE_LEG}: ${e instanceof Error ? e.message : String(e)}`);
 }
+
+// A run that stopped on its cost limit or its model goes on from its card: which button is listed, what a retry body may hold, and the role the stronger model travels in.
+const GO_ON_LEG = "A run that stopped on its cost limit or its model has a button that asks for what was blank";
+try {
+  const server = join(process.argv[2]!, "packages/control-plane/src/server");
+  const { actionsOf } = await import(join(server, "routes/needs.ts"));
+  const { runFlags } = await import(join(server, "spawn.ts"));
+  const starts = (raw: string, more: Record<string, unknown> = {}) => actionsOf({ run: { source_id: "s", run_id: "r" }, on: "start_again", lines: { who: "you", command: null, can_rerun: false, left_count: 1, left_items: [{ id: "i", what: raw, question: null, raw }] } as never, odd: null, prUrl: null, canAct: true, ...more })
+    .filter((a: { id: string }) => a.id === "start_again");
+  const fields = (raw: string) => JSON.stringify(starts(raw).map((a: { primary: boolean; ask: { name: string }[] }) => [a.primary, a.ask.map((f) => f.name)]));
+  if (fields("cost limit: it reached the cost limit you set ($5.00)") !== '[[true,["budget"]]]') throw new Error("cost limit");
+  if (fields("no stronger model is allowed: the work stalled") !== '[[true,["stronger"]]]') throw new Error("stronger model");
+  if (fields("model session failed: the model session stopped responding") !== "[[true,[]]]") throw new Error("model session");
+  if (starts("time limit: it reached the time limit set for it").length) throw new Error("a time limit got a start button");
+  for (const raw of ["cost limit: x", "no stronger model is allowed: x", "model session failed: x"]) {
+    if (starts(raw, { distrusted: true }).length || starts(raw, { noStart: true }).length) throw new Error(`a button where none may be: ${raw}`);
+  }
+  const made = runFlags({ roles: { escalate: "opus" } });
+  if (!made.ok || made.flags.join(" ") !== "--escalate-model opus") throw new Error(`escalate: ${JSON.stringify(made)}`);
+  if (runFlags({ roles: { helper: "opus" } }).ok) throw new Error("an unknown role was taken");
+  for (const bad of [{ budget: "0" }, { budget: "abc" }, { roles: { escalate: "a b" } }]) if (runFlags(bad).ok) throw new Error(`taken: ${JSON.stringify(bad)}`);
+  console.log(`PASS ${GO_ON_LEG}`);
+} catch (e) {
+  console.log(`FAIL ${GO_ON_LEG}: ${e instanceof Error ? e.message : String(e)}`);
+}
