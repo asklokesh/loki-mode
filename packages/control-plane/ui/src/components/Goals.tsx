@@ -27,6 +27,7 @@ export interface GoalPart {
   id: string; wave: number; title: string; state: "done" | "running" | "held" | "lost" | "superseded" | "not started"; run_id: string | null; receipt: string | null; note: string | null;
   /** the verdict the part's receipt holds */ label?: string | null;
   /** the repository the part changes, in a goal of several; "." is the goal's own folder */ repo?: string;
+  /** where the part runs, as the Hub reads it from its queue; waits: a person has something to do */ where?: { say: string; waits?: boolean; no_runner?: boolean } | null;
   /** the Hub's own row for the part's run, when it has one */ run?: { source_id: string; run_id: string; label: string | null } | null;
 }
 export interface GoalLine { id: string; text: string; state: "open" | "proven" | "dropped"; proven_by: { part: string; receipt: string } | null; reason: string | null }
@@ -124,6 +125,8 @@ export function nextOf(g: Goal): string {
   if (stopping(g)) return `No new part starts. When ${running(g).length === 0 ? "that step ends" : running(g).length === 1 ? "that part ends" : "those parts end"}, you can continue the goal.`;
   if (isStopped(g)) return "Continue it when you like. Finished parts are kept.";
   if (g.state === "unknown") return "Open the Hub on that computer to follow it.";
+  const stuck = liveParts(g).filter((p) => p.where?.waits).length; // a part on a runner that a person has to help, listed under Waiting on you
+  if (stuck) return `${stuck === 1 ? "One part waits" : `${stuck} parts wait`} for you. See Waiting on you below.`;
   return g.state === "waiting" ? "Nothing to do. It goes on by itself." : "Nothing to do now.";
 }
 /** The word and the mark of a goal that has no State mark of its own (finished, stopped, stopping, not known), and for the one that has. */
@@ -280,13 +283,14 @@ function Parts({ g }: { g: Goal }) {
   const columns: Column<GoalPart>[] = [
     { key: "title", label: "Part", cell: (p) => <span className="lk-line"><Icon id={mark(p).icon} tone={mark(p).tone} spin={mark(p).icon === "running" && !isStopped(g)} /><span className="lk-cut"><PartName p={p} /></span></span> },
     ...(severalRepos(g) ? [{ key: "repo", label: "Repository", w: 160, cell: (p: GoalPart) => <span className="lk-f2 lk-cut">{partRepo(g, p)}</span> }] : []),
+    ...(live.some((p) => p.where) ? [{ key: "where", label: "Runs on", w: 220, cell: (p: GoalPart) => <span className="lk-f2">{p.where?.say}</span> }] : []),
     { key: "result", label: "Result", w: 150, cell: (p) => { const l = resultOf(p); return l ? <ResultMark label={l} /> : null; } },
     { key: "note", label: "Why", from: 1280, cell: (p) => <span className="lk-f2 lk-cut">{noteOf(g, p)}</span> },
   ];
   return (
     <Sect title="Parts" id="goal-parts" count={live.length ? `${done} of ${live.length} done` : undefined}>
       <DataTable label="Parts of the goal" columns={columns} rows={live} rowId={partId} groups={groups.length ? groups : undefined} wrap
-        summary={(p) => ({ ...mark(p), spin: mark(p).icon === "running" && !isStopped(g), title: p.title, facts: `${noteOf(g, p) ?? (resultOf(p) ? labelText(resultOf(p)) : sentenceCase(p.state))} · ${partRepo(g, p)}`, href: p.run ? href.run(p.run.source_id, p.run.run_id) : undefined })}
+        summary={(p) => ({ ...mark(p), spin: mark(p).icon === "running" && !isStopped(g), title: p.title, facts: `${p.where?.say ?? noteOf(g, p) ?? (resultOf(p) ? labelText(resultOf(p)) : sentenceCase(p.state))} · ${partRepo(g, p)}`, href: p.run ? href.run(p.run.source_id, p.run.run_id) : undefined })}
         empty={<p className="lk-f2">{g.state === "finished" ? "No part was recorded." : "Loki is still planning. Each part shows here as soon as it is planned."}</p>} />
       {again ? <p className="lk-f3 lk-sm">{again} earlier part{s(again)} {again === 1 ? "was" : "were"} planned again and {again === 1 ? "is" : "are"} not listed.</p> : null}
     </Sect>
@@ -294,7 +298,7 @@ function Parts({ g }: { g: Goal }) {
 }
 
 /** Every repository of a goal of several, with its parts and its pull request, and the order to merge them in. */
-function Repositories({ g }: { g: Goal }) {
+function Repositories({ g, prs }: { g: Goal; prs: PrStates | null }) {
   if (!severalRepos(g)) return null;
   type Row = NonNullable<Goal["repos"]>[number];
   const done = (r: Row): string => `${r.parts_done} of ${r.parts} part${s(r.parts)} done`;
@@ -303,16 +307,29 @@ function Repositories({ g }: { g: Goal }) {
     const to = safeHttpsHref(r.pull_request), word = r.draft === false ? "Open" : "Draft"; // not recorded as ready: a draft, as loki status reads it
     return to ? <a href={to} target="_blank" rel="noreferrer">{word}</a> : word;
   };
+  const order = g.merge_order ?? [];
+  const stateOfPr = (r: Row | undefined): string | null => (r?.pull_request ? prs?.states[r.pull_request]?.state ?? null : null);
+  // advice for the person who merges: it changes no draft state and holds nothing back
+  const turn = (r: Row): string | null => {
+    const at = order.indexOf(r.name), now = stateOfPr(r);
+    if (at < 0 || !r.pull_request || !prs) return null;
+    if (now === "merged") return "Merged.";
+    const before = order.slice(0, at).reverse().find((n) => { const x = g.repos!.find((q) => q.name === n); return x !== undefined && (x.pull_request ? stateOfPr(x) !== "merged" : g.state !== "finished"); }); // a finished goal has nothing to merge where it opened no pull request
+    if (now === "closed") return null;
+    if (before !== undefined) return `Merge after ${repoWords(g, before)}.`;
+    if (now !== "open") return null;
+    return r.draft === false ? "Merge this one now." : "Next to merge. Its pull request is still a draft.";
+  };
   const columns: Column<Row>[] = [
     { key: "name", label: "Repository", cell: (r) => <span className="lk-cut">{repoWords(g, r.name)}</span> },
     { key: "parts", label: "Parts", w: 150, cell: done },
     { key: "pr", label: "Pull request", w: 150, cell: pr },
+    ...(g.repos!.some((r) => turn(r)) ? [{ key: "turn", label: "Turn", w: 220, cell: (r: Row) => <span className="lk-f2">{turn(r)}</span> }] : []),
   ];
-  const order = g.merge_order ?? [];
   return (
     <Sect title="Repositories of this goal" id="goal-repos">
       <DataTable label="Repositories of this goal" columns={columns} rows={g.repos!} rowId={(r) => r.name} wrap
-        summary={(r) => ({ icon: r.parts_done === r.parts ? "check" : "dash", tone: r.parts_done === r.parts ? "ok" : "f3", title: repoWords(g, r.name), facts: done(r), right: pr(r) })} />
+        summary={(r) => ({ icon: r.parts_done === r.parts ? "check" : "dash", tone: r.parts_done === r.parts ? "ok" : "f3", title: repoWords(g, r.name), facts: [done(r), turn(r)].filter(Boolean).join(" · "), right: pr(r) })} />
       {order.length > 1 ? <p>Merge in this order: {order.map((n) => repoWords(g, n)).join(", then ")}. No merge across repositories happens at once, so merge and deploy each pull request after the ones before it.</p> : null}
     </Sect>
   );
@@ -345,20 +362,26 @@ function Waiting({ g, lead, onActed, onAnswered }: { g: Goal; lead: Lead } & Pic
     try { await post(g, "answer", { folder: { name, dir } }); setUsed(g.held ?? name); setMsg({ t: `Loki uses ${dir} for ${name} when the goal goes on. Continue the goal below.`, bad: false, on: "" }); onActed?.(); }
     catch (e) { setMsg({ t: (e as Error).message, bad: true, on: "" }); } finally { setBusy(false); }
   };
-  if (!msg && !q && wait?.kind !== "folder") return null; // a sign-in, credit or the limit: the card above says what to do, and the one below does it
+  const stuck = liveParts(g).filter((p) => p.where?.waits);
+  const onRunners = stuck.length ? (
+    <ul className="lk-left" aria-label="Parts that wait for you">{stuck.map((p) => <li key={partId(p)}><Icon id="ask" tone="warn" /><span>{`Part ${p.title}: ${p.where!.say}`}</span>{p.where!.no_runner ? <Button kind="plain" small className="lk-tap" href={href.hub("runners")}>Runners</Button> : null}</li>)}</ul>
+  ) : null;
+  // a sign-in, credit or the limit: the card above says what to do, and the one below does it
+  if (!msg && !q && wait?.kind !== "folder") return onRunners ? <Sect title="Waiting on you" id="goal-waiting">{onRunners}</Sect> : null;
   const note = msg && (!msg.bad || !q || msg.on === on) ? <Told hold={said} bad={msg.bad} t={on && msg.on !== on ? "Your answer to the question before this one was sent." : msg.t} /> : null;
   if (!q) {
     const [what, how] = (g.held ?? "").split(/ Tell Loki where its checkout is: /), cmd = how?.replace(/, then run loki start$/, ""), up = (x: string): string => x.charAt(0).toUpperCase() + x.slice(1);
     const known = g.held && g.repo_folders?.folders.length ? g.repo_folders : null;
     return (
       <Sect title="Waiting on you" id="goal-waiting">
-        {!wait ? <p className="lk-f2">Nothing more now.</p> : <p>{up(g.held ? what! : wait.say)}{g.held ? "" : "."}</p>}
+        {!wait ? (stuck.length ? null : <p className="lk-f2">Nothing more now.</p>) : <p>{up(g.held ? what! : wait.say)}{g.held ? "" : "."}</p>}
         {known && used !== g.held ? <>
           <p>A part names the repository {known.name}. The Hub knows these folders for it on this machine.</p>
           <div className="lk-line" role="group" aria-label={`Folders for ${known.name}`}>{known.folders.map((dir) => <Button key={dir} disabled={busy} onClick={() => void takeFolder(known.name, dir)}>Use {dir}</Button>)}</div>
         </> : null}
         {cmd && !known ? <><p>Tell Loki where that repository is. Run this in the goal's folder, with the other folder's path filled in:</p><pre className="lk-code">{cmd}</pre></> : null}
         {note}
+        {onRunners}
       </Sect>
     );
   }
@@ -389,6 +412,7 @@ function Waiting({ g, lead, onActed, onAnswered }: { g: Goal; lead: Lead } & Pic
       </>}
       {c && hasMore(c) ? <details><summary className="lk-tap">Details</summary><pre className="lk-code">{c.details}</pre></details> : null}
       {note}
+      {onRunners}
       {rest.length ? (
         <div><h3 className="lk-label">Also waiting</h3>
           <ul className="lk-left" aria-label="Also waiting">{rest.map((x) => <li key={x.run_id}><Icon id="ask" tone="warn" /><span>{x.question}</span><Button kind="plain" small className="lk-tap" disabled={busy} onClick={() => setAt(x.run_id)} aria-label={`Answer this one: ${x.question}`}>Answer this one</Button></li>)}</ul>
@@ -507,7 +531,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; pr
         {still ? <Continue g={g} going={going} lead={lead} {...acts} /> : null}
         {g.ledger ? <LedgerLines g={g} ledger={g.ledger} /> : <Promises g={g} />}
         <Parts g={g} />
-        <Repositories g={g} />
+        <Repositories g={g} prs={prs} />
         <Grants g={g} />
         {g.pull_request && !severalRepos(g) ? <GitHubCard merge={null} prUrl={g.pull_request.url} prDraft={g.pull_request.draft} prState={prs?.states[g.pull_request.url] ?? null} checking={prs?.checking ?? false} /> : null}
         {still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then: Goal = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
@@ -677,7 +701,7 @@ export function Goals({ tick, id, back }: { tick: number; id: string; back: Back
   useLive(() => { setNow(Date.now()); look(); }, 30_000); // a planner at work sends no run event
   useLive(() => { if (due && Date.now() - due.at > DUE_FOR) { due = null; told(); } else look(true); }, DUE_EVERY, !!coming);
   useEffect(() => { if (due && !coming) { due = null; look(true); } }, [coming, look]); // it is there: the goal's own read follows
-  const pr = one?.data?.pull_request?.url ?? null;
+  const pr = one?.data?.pull_request?.url ?? one?.data?.repos?.find((r) => r.pull_request)?.pull_request ?? null;
   useEffect(() => { if (!pr) return; let alive = true; getPrState().then((x) => { if (alive) setPrs(x); }).catch(() => undefined); return () => { alive = false; }; }, [pr, tick]);
   const acted = useCallback((): void => look(true), [look]);
   const onStopped = useCallback((g: Goal): void => { patchStopped(g); look(true); }, [look]);

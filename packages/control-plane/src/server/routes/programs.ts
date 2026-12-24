@@ -36,14 +36,15 @@ import { registeredCheckouts } from "../../../../../loki-ts/src/util/repo_record
 import { liveRuns } from "../../../../../loki-ts/src/util/run_control.ts";
 import { readIntentRevisions } from "../../../../../loki-ts/src/util/steer.ts";
 import type { Db } from "../../db/migrate.ts";
-import { localRepos, runs } from "../../db/schema.ts";
-import { actorLabel } from "../actor.ts";
+import { localRepos, queueItems, runs } from "../../db/schema.ts";
+import { actorLabel, currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { managedWorktree, ownCheckout } from "../repos.ts";
 import { displayFor, parseRun } from "../runs.ts";
 import { childEnv, registryRepos } from "../spawn.ts";
 import { sameOrigin } from "./session_control.ts";
 import { cleanSteerText, directiveHeader, hubSource, inboxState, STEER_BODY_MAX, writeDirective, type Clean } from "./steer.ts";
+import { listRunners } from "./runners.ts";
 import { originSlug } from "./workspace.ts";
 import type { RouteCtx } from "./index.ts";
 
@@ -254,6 +255,33 @@ function partRuns(db: Db, ids: string[], changeId: string): Map<string, Rec> {
   return out;
 }
 
+/** Where one part runs, in a sentence; waits: a person has something to do for it. */
+export interface PartWhere { say: string; waits: boolean; no_runner?: true }
+/** Read from the queue's own rows and the runners the Hub knows, held to the caller's organisation. Nothing is written. */
+export function partWheres(db: Db, sqlite: RouteCtx["sqlite"], g: Rec, parts: Rec[]): (PartWhere | null)[] {
+  const actor = currentActor(), orgId = actor && actor.kind !== "owner" ? actor.orgId : null;
+  const itemOf = (p: Rec): string | null => { const item = (p.remote as { item?: unknown } | undefined)?.item; return typeof item === "string" ? item : null; };
+  const ids = parts.flatMap((p) => itemOf(p) ?? []), hub = typeof g.remote_hub === "string" ? g.remote_hub : null, dead = (g.opened_by as { alive?: unknown } | undefined)?.alive === false;
+  const rows = new Map((ids.length ? db.select().from(queueItems).where(inArray(queueItems.id, ids)).all() : []).filter((r) => orgId === null || r.orgId === orgId).map((r) => [r.id, r]));
+  const hostOf = (url: string): string => { try { return new URL(url).host; } catch { return "address not readable"; } };
+  return parts.map((p): PartWhere | null => {
+    const state = String(p.state), say = (words: string, waits = false): PartWhere => ({ say: words, waits });
+    if (state === "done" || state === "superseded" || state === "lost") return null;
+    if (!p.remote || !hub) return state === "running" && !dead ? say("Runs on this computer.") : null;
+    const item = itemOf(p); if (!item) return null;
+    const r = rows.get(item); if (!r) return say(`Its item is in the queue of another Hub (${hostOf(hub)}).`);
+    const repo = r.repo ?? "this repository";
+    if (r.state === "leased") {
+      const owner = r.leaseOwner ?? "", host = /^([^:]+):\d+:loki-queue-/.exec(owner)?.[1] ?? (owner && !owner.includes(":") ? owner : null);
+      return say(host ? `Runs on ${redactSecrets(host)}.` : `Runs on a runner that holds ${repo}.`);
+    }
+    if (r.state !== "queued") return state === "running" ? say("Came back from its runner. This computer checks and merges it.") : null; // a held part was already checked here
+    if (r.heldReason) return say(`Waits for you on the Hub: ${redactSecrets(r.heldReason)}`, true);
+    if (sqlite && r.repo && !listRunners(sqlite, db, { orgId, filter: { repo: r.repo, state: "live", kind: "queue" } }).runners.length) return { say: `No live runner has worked on ${repo} yet. If none holds it, start one there with loki queue work.`, waits: true, no_runner: true };
+    return say(`Waits in the queue for a runner that holds ${repo}.`);
+  });
+}
+
 const STILL = "Still reading this folder. It shows here when Loki answers.";
 const NOT_HERE = "This goal is not on this machine. Its folder may have been moved or removed, or it was started on another machine.";
 type Found = Checkout & { path: string; rec: Rec; complete: boolean };
@@ -346,7 +374,9 @@ export function registerPrograms(ctx: RouteCtx): void {
     if (a.program?.program_id !== id && !f.complete && f.rec.wanted === "stopped") return c.json({ error: `This goal is stopped${typeof f.rec.stop_reason === "string" && f.rec.stop_reason ? ` (${f.rec.stop_reason})` : ""}. Start it again from New work with the same words, as a long goal, and it goes on from where it was.`, code: "goal_stopped" }, 409);
     if (a.program?.program_id !== id) return c.json({ error: `Loki shows one goal for each folder, and in ${f.name} that is not this one any more. Its record is kept there in .loki/milestones/${id}.json.`, code: "goal_not_current" }, 404);
     const g = goalOf(f, a.program), parts = Array.isArray(g.parts) ? g.parts as Rec[] : [], by = partRuns(db, parts.flatMap((p) => (typeof p.run_id === "string" ? [p.run_id] : [])), String(g.change_id));
-    return c.json({ ...g, read_at: a.read_at, parts: parts.map((p) => ({ ...p, run: (typeof p.run_id === "string" ? by.get(p.run_id) : undefined) ?? null })) });
+    const where = partWheres(db, ctx.sqlite, g, parts);
+    ctx.prs?.also?.((Array.isArray(g.repos) ? g.repos as Rec[] : []).flatMap((r) => (typeof r.pull_request === "string" ? [r.pull_request] : []))); // no run names these, and the page says whose turn it is from their state
+    return c.json({ ...g, read_at: a.read_at, parts: parts.map((p, i) => ({ ...p, where: where[i] ?? null, run: (typeof p.run_id === "string" ? by.get(p.run_id) : undefined) ?? null })) });
   });
 
   type Acting = { c: Context; id: string; f: Found; body: Rec; done: (status: number, result: string, body: Rec, detail?: string) => Response };
