@@ -4,11 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { base, getAppProof, shareAppProof, unshareAppProof, type AppProofAnswer, type LineState } from "../api";
 import { useAct } from "../lib/data";
 import { Button, Checkbox } from "./Controls";
-import { Note, Tag } from "./Status";
+import { LabelWord, StateWord, type Weight } from "./LabelWord";
+import { Note } from "./Status";
 import { ListRow, ListRows } from "./Table";
 
 const WORD: Record<LineState, string> = { shown: "Shown", not_shown: "Not shown", not_runnable: "Could not be checked" };
-const TONE: Record<LineState, "ok" | "warn" | "f3"> = { shown: "ok", not_shown: "warn", not_runnable: "f3" };
+const WEIGHT: Record<LineState, Weight> = { shown: undefined, not_shown: "look", not_runnable: "quiet" };
 
 export interface AppProofCardProps { a: AppProofAnswer; busy: boolean; msg: { t: string; bad: boolean } | null; origin: string; onShare: (videos: boolean) => void; onUnshare: () => void }
 /** The card, pure in its props. The page is a person's own act: nothing is public before the button, and what the button does is said above it. */
@@ -27,10 +28,10 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare }: AppPr
   const old = !!a.page && !a.page.current;
   return (
     <div className="lk-sect">
-      <div className="lk-line"><h2>Shown by using the app</h2><Tag>{p.label}</Tag></div>
+      <div className="lk-line"><h2>Shown by using the app</h2><LabelWord label={p.label} /></div>
       <p className="lk-text">{shown} of {p.lines.length} {p.lines.length === 1 ? "line" : "lines"} shown. {p.unproven ?? "Every line works in the running app."}</p>
       <ListRows label="Lines shown by using the app">
-        {p.lines.map((l) => <ListRow key={l.n} icon={l.state === "shown" ? "check" : l.state === "not_shown" ? "half" : "dash"} tone={TONE[l.state]} title={l.line} facts={`${WORD[l.state]}${l.reason ? `: ${l.reason}` : ""}`} />)}
+        {p.lines.map((l) => <ListRow key={l.n} title={l.line} facts={l.reason ?? undefined} right={<StateWord word={WORD[l.state]} weight={WEIGHT[l.state]} />} />)}
       </ListRows>
       {p.safety ? (
         <div className="lk-sect">

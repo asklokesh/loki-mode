@@ -42,7 +42,7 @@ export function Estate() {
       <p>{data.say}</p>
       {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}
       {data.rules.length > 0 ? <DataTable label="Rules" columns={rules} rows={data.rules} rowId={(r) => r.id} wrap
-        summary={(r) => ({ icon: r.no ? "alert" : r.not_read || !r.yes ? "dash" : "check", title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read}`, right: acts(r) })} /> : null}
+        summary={(r) => ({ title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read}`, right: acts(r) })} /> : null}
       {data.rules.filter((r) => r.fell?.length).map((r) => <p key={r.id} className="lk-long">{r.key} at least {r.version}: {fellSay(r.fell!)}</p>)}
       {data.rules.filter((r) => r.alone).map((r) => <p key={`${r.id}-alone`} className="lk-long">{r.key} at least {r.version}: {r.alone}</p>)}
       {starting?.shown && starting.can?.start ? (
@@ -67,7 +67,7 @@ export function Estate() {
           <>
             <TextField kind="search" label="Show only" value={filter} onChange={(e) => setFilter(e.target.value)} />
             <DataTable label="Repositories" columns={repos} rows={rows} rowId={(r) => r.repo} wrap
-              summary={(r) => ({ icon: "repo", title: r.repo, facts: r.facts.map((f) => `${f.key} ${f.value} (from ${f.evidence})`).join(" · ") })} />
+              summary={(r) => ({ title: r.repo, facts: r.facts.map((f) => `${f.key} ${f.value} (from ${f.evidence})`).join(" · ") })} />
           </>
         )}
     </section>

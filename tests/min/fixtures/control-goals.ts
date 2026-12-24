@@ -74,7 +74,7 @@ const listed = (goals: O[], q: O = {}): O => listWork(noRuns, { ...q, goals: goa
 // The lists' own rules for goals (WorkList.tsx goalsOn, goalSummary), under the words of each tab's state.
 const TABS: Record<string, string> = { needs: "waiting", running: "running", delivered: "merged", history: "closed", all: "all" };
 const onTab = (goals: O[], list: string, q = "", repo?: string): O[] => wl.goalsOn(goals.map(placed), TABS[list], q, repo) as O[];
-const rowOf = (g: O): { title: string; facts: string; icon: string; href: string } => wl.goalSummary(placed(g));
+const rowOf = (g: O): { title: string; facts: string; state: string; href: string } => wl.goalSummary(placed(g));
 const record = (g: O, codeOnly = false): string => renderToStaticMarkup(createElement(gp.GoalRecord, { g, codeOnly }));
 const words = (html: string): string => html.replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 const idsOf = (goals: O[]): string[] => goals.map((g) => (g["program_id"] as string).replace(/0+$/, ""));
@@ -98,9 +98,9 @@ await leg("G1 one row per goal: its first sentence, its repository, a chip in wo
   eq(say("planning"), "Planning the first parts.", "no part yet"); eq(gp.sentenceOf(goal("x", { parts: doneParts })), "Planning the next parts. 2 of 2 are done.", "between rounds");
   eq(gp.sentenceOf(goal("x", { parts: [PARTS[0], { ...PARTS[2], id: "q" }, PARTS[2]] })), "Working on parts 2 and 3 of 3.", "two at once");
   eq(["stopped by you (loki control stop --all, 2026-12-19T10:00:00Z)", "stopped by you in the Loki Hub", "cancelled; run loki start to continue", "stopped by a signal"].map((stop_reason) => gp.sentenceOf(goal("x", { state: "stopped", stop_reason }))), ["Stopped by you.", "Stopped by you.", "Stopped: cancelled.", "Stopped: the program working on it was ended."], "a reason without its command");
-  const r = rowOf(G.working); eq([r.title, r.facts], ["Let teams share one account.", "Long goal · web · Working on it in parts."], "the row"); eq([r.icon, idsOf(onTab([G.working], "running"))], ["running", ["a1"]], "its mark and its tab");
-  eq([G.asking, G.finished, G.stopped].map((g) => rowOf(g).icon), ["needs", "closed", "closed"], "a row's mark is its list's: a finished goal is closed, never merged");
-  eq([G.asking, G.finished, G.short, G.stopped, G.stopping, G.changed].map((g) => [gp.chipOf(g).word, gp.chipOf(g).tone]), [["Needs you", "warn"], ["Finished", "ok"], ["Finished", "warn"], ["Stopped", "f3"], ["Stopping", "f3"], ["Finished", "warn"]], "the chips");
+  const r = rowOf(G.working); eq([r.title, r.facts], ["Let teams share one account.", "Long goal · web · Working on it in parts."], "the row"); eq([r.state, idsOf(onTab([G.working], "running"))], ["running", ["a1"]], "its mark and its tab");
+  eq([G.asking, G.finished, G.stopped].map((g) => rowOf(g).state), ["waiting", "closed", "closed"], "a row's mark is its list's: a finished goal is closed, never merged");
+  eq([G.asking, G.finished, G.short, G.stopped, G.stopping, G.changed].map((g) => [gp.chipOf(g).word, gp.chipOf(g).weight ?? ""]), [["Needs you", "look"], ["Finished", ""], ["Finished", "look"], ["Stopped", "quiet"], ["Stopping", "quiet"], ["Finished", "look"]], "the chips");
   const p = block(one(G.working), "Parts"), groups = [...p.matchAll(/<tr class="lk-grouphead">\s*<td[^>]*>\s*<span class="lk-line">([^<]+?)\s*<span/g)].map((m) => m[1]!.trim()); eq(groups, ["Running", "Done", "Not started", "Needs another try"], "the parts in their groups");
   ok(words(p).startsWith("Parts 2 of 8 done"), words(p).slice(0, 80)); const held = p.slice(p.indexOf("Needs another try")); has(held, "Let an owner remove a person"); has(words(held), "Its result was not proven, so Loki plans it again."); hasNot(p.slice(p.indexOf(">Done "), p.indexOf(">Not started ")), "Let an owner remove a person");
   has(words(p), "It needs Show who joined and when and Let an owner remove a person first, so Loki plans it again.");
@@ -127,7 +127,7 @@ await leg("G3 a promised line is proven by a named part with a link to its run, 
   const a = li(b, "Each team sees only its own settings"); has(words(a), "Proven by Store each team's own settings Proven"); has(a, 'href="#run/0123456789abcdef/e10-p1"');
   const open = li(b, "The team page shows who joined"); has(words(open), "Not proven yet"); hasNot(open, "Proven by"); const gone = li(b, "Invites work over text message"); has(words(gone), "Why: this project has no text message service Dropped"); hasNot(words(gone), "Proven");
   has(words(li(block(one(G.short), "What the goal promised"), "An owner can remove a person")), "Not proven"); hasNot(words(block(one(G.short), "What the goal promised")), "yet");
-  has(words(one(G.changed)), "Finished, but 5 proofs were changed afterwards and need a check."); has(words(block(one(G.changed), "What the goal promised")), "0 of 5 proven, 5 to check"); eq(gp.chipOf(G.changed).tone, "warn", "the open goal's mark says the same");
+  has(words(one(G.changed)), "Finished, but 5 proofs were changed afterwards and need a check."); has(words(block(one(G.changed), "What the goal promised")), "0 of 5 proven, 5 to check"); eq(gp.chipOf(G.changed).weight, "look", "the open goal's mark says the same");
   // an older Loki only counts the lines: the counts and the dropped ones, and where the words are
   const { lines: _l, ...counted } = promised(LINES) as O & { lines: unknown }, c = words(block(one(goal("a1", { acceptance: counted })), "What the goal promised")); has(c, "3 of 6 proven"); has(c, "2 lines are not proven yet."); has(c, "Why: this project has no text message service Dropped");
   // the Hub checks the receipt itself: a proof that was changed after sealing is not shown as proof
@@ -256,7 +256,7 @@ try {
   browser = await launch();
   if (!browser) console.log(process.env["CI"] ? "FAIL G9 to G16: no Chrome on this machine, and this is CI" : "SKIP G9 to G16: no Chrome on this machine");
   else {
-    const built = await Bun.build({ entrypoints: [join(UI, "src/main.tsx")], outdir: dir, target: "browser", define: { "process.env.NODE_ENV": '"production"' } });
+    const built = await Bun.build({ entrypoints: [join(UI, "src/main.tsx")], outdir: dir, target: "browser", external: ["/fonts/*"], define: { "process.env.NODE_ENV": '"production"' } });
     ok(built.success, `the UI did not build: ${built.logs.join(" ").slice(0, 300)}`);
     writeFileSync(join(dir, "index.html"), '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Loki Hub</title><link rel="icon" href="data:,"><link rel="stylesheet" href="main.css"></head><body><div id="root"></div><script type="module" src="main.js"></script></body></html>');
     // The stand-in answers as the real routes do (server/routes/programs.ts): a stop is written in the record and the goal stays listed; its driver ends when it ends

@@ -10,7 +10,7 @@ export interface CardFacts { run_id: string; repo: string | null; ask: string | 
 export interface CardCheck { integrity: string; outcome: string; receipt_sha256: string | null; kid: string | null }
 export interface CardShow { repo: boolean; ask: boolean; cost: boolean }
 export const CARD_SHOW_DEFAULT: CardShow = { repo: true, ask: true, cost: true };
-export interface ReceiptCard { v: 1; label: string; tone: CardTone; under: string; shown_as: string | null; ask: string | null; repo: string | null; rows: [name: string, value: string][]; date: string | null; id: string; check: string; made_by: string }
+export interface ReceiptCard { v: 1; label: string; tone: CardTone; under: string; shown_as: string | null; ask: string | null; repo: string | null; /** what the seal is drawn from; null when the run did not say */ lines: { met: number; total: number } | null; rows: [name: string, value: string][]; date: string | null; id: string; check: string; made_by: string }
 export const CARD_SIZES = { wide: [1200, 630], tall: [1080, 1350], page: [612, 792] } as const;
 export type CardSize = keyof typeof CARD_SIZES;
 /** A text's x, y is its left end on the baseline. */
@@ -96,6 +96,7 @@ export function cardOf(facts: CardFacts, check: CardCheck, show?: Partial<CardSh
     shown_as: /^[A-Z ]{1,24}$/.test(shown) && shown !== label && !shown.includes("VERIFIED") ? shown : null,
     ask: on.ask && facts.ask !== null ? oneLine(facts.ask, 120) || null : null,
     repo: on.repo && facts.repo !== null ? repoName(facts.repo) : null,
+    lines: p && measured(p.met) && measured(p.total) && p.total > 0 ? { met: Math.min(Math.floor(p.met), Math.floor(p.total)), total: Math.floor(p.total) } : null,
     rows,
     date: /^(\d{4}-\d{2}-\d{2})T[\d:.]+(?:Z|\+00:00)$/.exec(facts.ended_at ?? "")?.[1] ?? null,
     id: sha ?? "no receipt",
@@ -104,9 +105,9 @@ export function cardOf(facts: CardFacts, check: CardCheck, show?: Partial<CardSh
   };
 }
 
-const INK = "#16181D", DIM = "#454B55", WHITE = "#FFFFFF", EDGE = "#DCDFE4", MARK = "#3D3A9C";
-const TONE: Record<CardTone, string> = { ok: "#17714A", plain: "#454B55", warn: "#8A5200", bad: "#B4261E" };
-const TINT: Record<CardTone, string> = { ok: "#17714A", plain: "#F1F3F5", warn: "#FFF5E0", bad: "#FDECEA" };
+const INK = "#0E0E0E", DIM = "#5F5D58", PAPER = "#F4F3F1", EDGE = "#D9D7D1", VIOLET = "#6D3AE8";
+/** Autonomi's six dots, in a 24 unit box. */
+const DOTS = [[12, 4], [8, 12], [16, 12], [4, 20], [12, 20], [20, 20]] as const;
 
 /** The width of a text in units of its size: an estimate, on the wide side, as no font is measured here. */
 const em = (text: string, mono = false): number => Array.from(text).reduce((n, c) => n + (c > "\u10ff" ? 1.02 : mono ? 0.61 : /[MW@%]/.test(c) ? 0.95 : /[A-Zmw]/.test(c) ? 0.72 : /[ .,:;'|ijlt!()\/-]/.test(c) ? 0.36 : 0.58), 0);
@@ -126,35 +127,65 @@ const wrap = (text: string, room: number, lines: number, mono = false): string[]
   return out;
 };
 
-/** The result fills the top, then what was asked, then the numbers, then how to check it. Only a proven and signed run gets the solid band and the check mark. */
+/**
+ * The seal of the run, as the Hub draws it (ui/src/components/Mark.tsx, which the engine cannot import), in a box of 24 units of `s` around cx, cy.
+ * It is made of round ended lines, the one stroke both writers (SVG and PDF) have. Only a proven and signed run gets the heavy closed ring.
+ */
+function seal(card: ReceiptCard, cx: number, cy: number, s: number): DrawOp[] {
+  const ops: DrawOp[] = [], rad = (a: number): number => (a - 90) * Math.PI / 180;
+  const stroke = (x1: number, y1: number, x2: number, y2: number, w: number, color = INK): void => { ops.push({ k: "line", x1: cx + x1 * s, y1: cy + y1 * s, x2: cx + x2 * s, y2: cy + y2 * s, stroke: color, width: w * s }); };
+  /** An arc whose round ends stay inside a0 to a1. */
+  const arc = (a0: number, a1: number, w: number, color = INK, whole = false): void => {
+    const cap = whole ? 0 : w / 16 * 180 / Math.PI, m = (a0 + a1) / 2, half = Math.max((a1 - a0) / 2 - cap, 0.3), n = Math.max(1, Math.ceil(half / 3));
+    for (let i = 0; i < n; i++) { const p = rad(m - half + 2 * half * i / n), q = rad(m - half + 2 * half * (i + 1) / n); stroke(8 * Math.cos(p), 8 * Math.sin(p), 8 * Math.cos(q), 8 * Math.sin(q), w, color); }
+  };
+  const broke = (a0: number, a1: number, w: number): void => {
+    const m = rad((a0 + a1) / 2), h = Math.min(3.6, Math.max(1.2, 8 * Math.sin((a1 - a0) * Math.PI / 360) - w / 2)), k = m + Math.PI / 2 + 0.42;
+    stroke(10.2 * Math.cos(m) - h * Math.cos(k), 10.2 * Math.sin(m) - h * Math.sin(k), 10.2 * Math.cos(m) + h * Math.cos(k), 10.2 * Math.sin(m) + h * Math.sin(k), w);
+  };
+  // a changed receipt's numbers are nobody's: every piece is out
+  if (card.label === "TAMPERED") { for (let i = 0; i < 3; i++) broke(i * 120 + 4.5, (i + 1) * 120 - 4.5, 3); return ops; }
+  if (!card.lines || card.tone === "bad" && card.label !== "FAILED") { for (let i = 0; i < 13; i++) arc(i * 360 / 13, i * 360 / 13 + 8.5, 1); return ops; }
+  const { met, total } = card.lines, passed = ["VERIFIED", "ALREADY SATISFIED", "TESTED"].includes(card.label), failed = card.label === "FAILED";
+  const light = passed && !(card.tone === "ok" && card.label === "VERIFIED"), done = passed ? met : Math.min(met, total - 1);
+  if (total <= 24) {
+    const step = 360 / total, gap = total === 1 ? 14 : Math.min(9, step * 0.24), full = Math.min(3, step * Math.PI * 8 / 180 * 0.72), w = light ? full * 0.6 : full;
+    for (let i = 0; i < total; i++) { const a = i * step + gap / 2, b = (i + 1) * step - gap / 2; if (i < done) arc(a, b, w); else if (failed && i === done) broke(a, b, full); else arc(a, b, light ? Math.min(1, w / 2) : 1); }
+    return ops;
+  }
+  const w = light ? 2 : 3.8, span = done ? Math.max(Math.min(360 * done / total, 360 - (failed ? 100 : total > done ? 60 : 0)), 30) : 0;
+  arc(0, 360, 1.2, "#535352", true);
+  if (span) arc(0, span, w, INK, span === 360);
+  if (failed) broke(span + 18, span + 84, 3.8);
+  return ops;
+}
+
+/** The result and its seal fill the top, then what was asked, then the numbers, then how to check it. Only a proven and signed run gets the solid rule and the heavy word. */
 export function cardDraw(card: ReceiptCard, size: CardSize): DrawPage {
   const [w, h] = CARD_SIZES[size], u = w / 1200, tall = size !== "wide", left = 56 * u, width = w - 2 * left;
-  const ops: DrawOp[] = [{ k: "rect", x: 0, y: 0, w, h, fill: WHITE }];
-  const rect = (x: number, y: number, rw: number, rh: number, fill: string, r?: number): void => { ops.push({ k: "rect", x, y, w: rw, h: rh, fill, ...(r ? { r } : {}) }); };
+  const ops: DrawOp[] = [{ k: "rect", x: 0, y: 0, w, h, fill: PAPER }];
   const line = (x1: number, y1: number, x2: number, y2: number, stroke: string, o: { dash?: boolean; width?: number } = {}): void => { ops.push({ k: "line", x1, y1, x2, y2, stroke, ...o }); };
   const text = (value: string, x: number, y: number, px: number, fill: string, o: { bold?: boolean; mono?: boolean } = {}): void => { ops.push({ k: "text", x, y, size: px * u, fill, text: value, ...o }); };
   const fit = (value: string, px: number, room: number, lines: number, mono = false): string[] => wrap(value, room / (px * u), lines, mono);
   /** The largest size up to `px` at which the text stands on one line. */
   const sized = (value: string, px: number, room: number): number => Math.min(px, room / (em(value) * u));
 
-  // The band: the result.
-  const ok = card.tone === "ok", ink = ok ? WHITE : TONE[card.tone], under = fit(card.under, tall ? 28 : 24, width, 2);
-  const labelY = (tall ? 236 : 158) * u, underStep = (tall ? 38 : 32) * u, band = labelY + (tall ? 20 : 12) * u + under.length * underStep + (tall ? 36 : 22) * u;
-  rect(0, 0, w, band, TINT[card.tone]);
-  if (!ok) line(left, band, left + width, band, ink, { dash: true, width: 4 * u });
-  // The mark: the 24 unit square of the Hub's logo with its L, as rectangles.
-  const s = 1.75 * u, top = 32 * u;
-  rect(left, top, 24 * s, 24 * s, ok ? WHITE : MARK, 6 * s);
-  rect(left + 6.5 * s, top + 6 * s, 3 * s, 12 * s, ok ? TONE.ok : WHITE);
-  rect(left + 6.5 * s, top + 15 * s, 10 * s, 3 * s, ok ? TONE.ok : WHITE);
-  text("Loki Mode receipt", left + 58 * u, top + 29 * u, 24, ok ? WHITE : INK, { bold: true });
-  const markW = ok ? (tall ? 104 : 84) * u : 0, labelPx = sized(card.label, tall ? 104 : 76, width - markW), k = (tall ? 1.3 : 1) * u;
-  if (ok) {
-    line(left + 4 * k, labelY - 26 * k, left + 22 * k, labelY - 6 * k, WHITE, { width: 9 * k });
-    line(left + 22 * k, labelY - 6 * k, left + 58 * k, labelY - 50 * k, WHITE, { width: 9 * k });
-  }
-  text(card.label, left + markW, labelY, labelPx, ink, { bold: true });
-  under.forEach((part, i) => text(part, left, labelY + (tall ? 20 : 12) * u + (i + 0.8) * underStep, tall ? 28 : 24, ok ? WHITE : INK));
+  // The logo: a line of no length with round ends is a dot in both writers (0.02 keeps it one after rounding).
+  const dot = 1.75 * u, top = 32 * u;
+  for (const [x, y] of DOTS) line(left + x * dot, top + y * dot, left + x * dot + 0.02, top + y * dot, VIOLET, { width: 6 * dot });
+  text("LOKI MODE RECEIPT", left + 58 * u, top + 29 * u, 22, VIOLET, { bold: true });
+
+  // The result: the seal, the word, what the word means here. A failure stands on ink.
+  const ok = card.tone === "ok", s = (tall ? 8 : 6) * u, sealY = (tall ? 220 : 170) * u, x = left + 24 * s + (tall ? 28 : 24) * u, room = left + width - x;
+  ops.push(...seal(card, left + 11 * s, sealY, card.label === "TAMPERED" ? s * 0.85 : s)); // its pieces lie outside the ring
+  const block = { FAILED: 3.6, TAMPERED: 5.6 }[card.label], inset = block ? 14 * u : 0; // the width of the bold word in units of its size
+  const labelY = (tall ? 214 : 162) * u, labelPx = sized(card.label, tall ? 104 : 76, room - 2 * inset), under = fit(card.under, tall ? 28 : 24, room, 3), underStep = (tall ? 38 : 32) * u;
+  if (block) ops.push({ k: "rect", x, y: labelY - labelPx * 0.86 * u, w: block * labelPx * u + 2 * inset, h: labelPx * 1.02 * u, fill: INK });
+  text(card.label, x + inset, labelY, labelPx, block ? PAPER : INK, { bold: !!block || ok && card.label === "VERIFIED" });
+  const underY = labelY + (tall ? 24 : 16) * u;
+  under.forEach((part, i) => text(part, x, underY + (i + 0.8) * underStep, tall ? 28 : 24, INK));
+  const band = Math.max(sealY + 12 * s, underY + under.length * underStep) + (tall ? 36 : 22) * u;
+  line(left, band, left + width, band, INK, ok ? { width: 3 * u } : { dash: true, width: 3 * u });
 
   // What was asked, and where.
   let y = band + (tall ? 36 : 14) * u;
@@ -182,7 +213,7 @@ export function cardDraw(card: ReceiptCard, size: CardSize): DrawPage {
     text(value, x, at, px, INK, { bold: true });
     text(name, x, at + (tall ? 38 : 30) * u, tall ? 26 : 20, DIM);
   });
-  if (size !== "page") ops.push({ k: "rect", x: 1, y: 1, w: w - 2, h: h - 2, stroke: EDGE });
+  if (size !== "page") ops.push({ k: "rect", x: 1, y: 1, w: w - 2, h: h - 2, stroke: INK });
   return { w, h, ops };
 }
 
@@ -190,8 +221,8 @@ export function cardDraw(card: ReceiptCard, size: CardSize): DrawPage {
 const xml = (s: string): string => s.replace(/[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
 const num = (n: number): string => String(Math.round(n * 100) / 100);
-const SANS = "system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif";
-const MONO = "ui-monospace, Menlo, Consolas, monospace";
+const SANS = "Inter, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif";
+const MONO = "JetBrains Mono, ui-monospace, Menlo, Consolas, monospace";
 
 /** The xmlns below is the SVG namespace, a name and not a link: the only address in the output. */
 export function cardSvg(card: ReceiptCard, size: "wide" | "tall"): string {

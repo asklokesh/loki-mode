@@ -9,8 +9,8 @@ import { hubGet } from "../lib/pages";
 import { href, withQuery } from "../lib/router";
 import { Button, Checkbox, SidePanel, TextField, CopyButton } from "./Controls";
 import { useLive } from "../lib/touch";
-import { Icon } from "./Icon";
-import { Note, Tag } from "./Status";
+import { Note } from "./Status";
+import { StateWord } from "./LabelWord";
 
 /** The workflow file on the default branch. version is null when it names no loki-mode version. no_action: it is the longer file. runs_on and require_verified
  *  are its own settings, which the server has then already written into file and file_no_action. All three are absent from a server that does not read them. */
@@ -98,7 +98,7 @@ export function VerifySetupView({ repo, st, noAction, onNoAction, onRefresh, onO
   return (
     <section className="lk-sect" aria-label="Loki verify on pull requests" data-testid="verify-setup">
       <p className="lk-line">
-        <Icon id={on ? "check" : "dash"} tone={on ? "ok" : "f3"} /><b>Loki verify on pull requests</b><Tag>{state}</Tag><span className="lk-grow" />
+        <b>Loki verify on pull requests</b><StateWord word={state} weight={state === "On" ? undefined : "quiet"} /><span className="lk-grow" />
         {slug ? <Button small className="lk-tap" busy={st.loading} onClick={() => { if (!st.loading) onRefresh(); }}>{st.loading ? "Reading" : "Refresh"}</Button> : null}
         {d && !on ? <Button small className="lk-tap" onClick={() => setPanel(true)}>Turn on</Button> : null}
         {d && on ? <Button small className="lk-tap" onClick={() => setPanel(true)}>{newer ? "Update the file" : "Replace the file"}</Button> : null}

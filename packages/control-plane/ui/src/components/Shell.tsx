@@ -1,15 +1,16 @@
-// The frame of every page, filled: the parts of components/Controls.tsx (Frame, SideBar, TopBar, PhoneBar) with the six entries, the one badge, views, recent repositories, runner health,
-// the person's menu and where you are; the error boundary around the page; the toasts. A page says what it knows with useFrame.
+// The frame of every page, filled: the parts of components/Controls.tsx (Frame, SideBar, TopBar, PhoneBar) with the three entries, the one badge, New work, recent work, Stop everything, More,
+// the person's menu (runner health is in it) and where you are; the error boundary around the page; the toasts. A page says what it knows with useFrame.
 // Also what the pages share and the parts do not hold: Said, Say, PartOfGoal and RepoUnknown. The sign-in page is components/SignIn.tsx.
 // Renders with no browser globals, so it can be drawn to static markup.
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { href, parse } from "../lib/router";
-import { crumbsOf, DEFAULT_VIEWS, entryOf, MENU, MORE, PHONE, type MenuId, type ViewLink } from "../lib/nav";
+import { crumbsOf, entryOf, MENU, MORE_LINKS, PHONE, type MenuId } from "../lib/nav";
 import { goalIdOf, SERVICE_DOWN } from "../lib/model";
 import type { Density, Said as SaidOf, Theme } from "../lib/data";
 import { Button, Frame, PhoneBar, SideBar, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
 import { MEDIA, useTouch } from "../lib/touch";
-import { Icon, Sprite } from "./Icon";
+import { Sprite } from "./Icon";
+import type { MarkState } from "./Mark";
 import { Empty, ErrorBoundary, Note, UnreadableNote } from "./Status";
 
 export { Loading } from "./Status";
@@ -46,7 +47,7 @@ export function RepoUnknown({ onHandIn, limited = false, children = null }: { on
 }
 
 /** What only the page knows and the frame shows: the title of the one thing it is about and its repository (the breadcrumbs), and that it holds the main button of the screen
- *  itself (Start turns quiet, so one filled button is on screen). A page calls it once; what it said goes when the page does. */
+ *  itself (ownMain). A page calls it once; what it said goes when the page does. */
 export type FrameSay = { title?: string | null; repo?: string | null; ownMain?: boolean };
 const FrameTold = createContext<(s: FrameSay) => void>(() => undefined);
 export function useFrame({ title = null, repo = null, ownMain = false }: FrameSay): void {
@@ -54,29 +55,30 @@ export function useFrame({ title = null, repo = null, ownMain = false }: FrameSa
   useEffect(() => { tell({ title, repo, ownMain }); return () => tell({}); }, [tell, title, repo, ownMain]);
 }
 
-export function Shell({ menu, down = false, needs = 0, harm = false, canStart = true, open, onStart, theme, onTheme, onSearch, title, place, known = true, name = "Local owner", role = "", release = null, org = null, views = [], runners = null, density = "comfortable", onDensity, onKeys, onSignOut, children }: {
-  /** the entry the address is marked under (lib/nav.ts menuOf) */ menu: MenuId; down?: boolean;
+/** One of the last pieces of work, as the side bar draws it. */
+export interface RecentWork { id: string; title: string; href: string }
+
+export function Shell({ menu, down = false, needs = 0, canStart = true, open, onStart, theme, onTheme, onSearch, title, place, name = "Local owner", role = "", release = null, org = null, recent = [], onStop, stopped = false, runners = null, density = "comfortable", onDensity, onKeys, onSignOut, children }: {
+  /** the entry the address is marked under (lib/nav.ts menuOf) */ menu: MenuId | "more"; down?: boolean;
   /** how many things wait on a person: the one badge in the menu */ needs?: number;
-  /** the queue holds an item that could cause harm: the badge turns red, and only then */ harm?: boolean;
-  /** this viewer may put work in from here (WorkCaps.start); false draws no Start button */ canStart?: boolean;
+  /** the menu draws one count, so nothing here reads it */ harm?: boolean;
+  /** this viewer may put work in from here (WorkCaps.start); false draws no New work button */ canStart?: boolean;
   /** a run, piece of work or goal is open beside its list (phone: the detail shows alone) */ open: boolean;
   onStart: () => void; theme: Theme; onTheme?: (t: Theme) => void;
   /** opens "Search or do anything" (key / or Cmd K); without it the search field is not drawn */ onSearch?: () => void;
   /** the page title; it stands alone in the top bar on a page of the menu */ title: string;
   /** the title and repository of the open thing until its page says them (useFrame) */ place?: { title?: string | null; repo?: string | null };
-  /** false: this Hub has no repository of the name in the address, so it is not kept under Recent */ known?: boolean;
   /** the person's name and role as the server says them (GET /v1/me) */ name?: string; role?: string;
   /** E3: "11.220.0 is available; this Hub runs 11.212.1" (model.ts releaseLine), shown small at the foot of the side bar; null hides it */ release?: string | null;
   /** the organisation; its menu shows only when the viewer has others */ org?: { name: string; menu?: MenuItem[] } | null;
-  /** the person's saved views of Work, after the three that ship */ views?: readonly ViewLink[];
-  /** how many runners are live, for the foot of the side bar; null draws nothing */ runners?: number | null;
+  /** the last pieces of work */ recent?: readonly RecentWork[];
+  /** asks to stop everything (the page opens its dialog); absent draws no button */ onStop?: () => void; /** a stop is in force */ stopped?: boolean;
+  /** how many runners are live, a line in the person's menu; null draws nothing */ runners?: number | null;
   density?: Density; onDensity?: (d: Density) => void; onKeys?: () => void; /** ends this browser's sign-in (a person's, or the owner's, the Hub's own token too) */ onSignOut?: () => void;
   children: ReactNode;
 }) {
   const hash = useHash(), route = parse(hash), narrow = useMedia(MEDIA.narrow), phone = useMedia(MEDIA.phone), touch = useTouch();
-  const [folded, setFolded] = useState(false), [seen, setSeen] = useState<string[]>([]), [told, setTold] = useState<FrameSay>({});
-  const here = route.hub === "repo" && known ? route.repo : undefined;
-  useEffect(() => { if (here) setSeen((p) => [here, ...p.filter((x) => x !== here)].slice(0, 5)); }, [here]);
+  const [folded, setFolded] = useState(false), [told, setTold] = useState<FrameSay>({});
   useEffect(() => {
     if (!onSearch) return;
     const on = (e: KeyboardEvent): void => {
@@ -88,33 +90,36 @@ export function Shell({ menu, down = false, needs = 0, harm = false, canStart = 
     addEventListener("keydown", on);
     return () => removeEventListener("keydown", on);
   }, [onSearch]);
-  const entry = (id: MenuId): NavEntry => ({ ...entryOf(id), ...(id === "needs" ? { count: needs, hot: harm } : {}) });
+  const entry = (id: MenuId): NavEntry => ({ ...entryOf(id), ...(id === "home" ? { count: needs } : {}) });
   const themes: MenuItem[] = onTheme ? [{ group: "Theme" }, ...([["System", null], ["Light", "light"], ["Dark", "dark"]] as const).map(([label, t]): MenuItem => ({ label, checked: theme === t, onSelect: () => onTheme(t) }))] : [];
   const density_: MenuItem[] = onDensity ? [{ group: "Density" }, { label: "Comfortable", checked: density !== "compact", onSelect: () => onDensity("comfortable") }, { label: "Compact", checked: density === "compact", onSelect: () => onDensity("compact") }] : [];
   const out: MenuItem[] = onSignOut ? [{ label: "Sign out", onSelect: onSignOut }] : [];
   const keys: MenuItem[] = onKeys && !touch ? [{ label: "Keys", icon: "key", hint: "?", onSelect: onKeys }] : [];
-  const allViews = [...DEFAULT_VIEWS, ...views].map((v) => ({ ...v, current: hash === v.href }));
-  const recent = seen.map((r) => ({ label: r.split("/").pop()!, title: r, href: href.repo(r), current: here === r }));
-  const runnersLine = runners === null ? undefined : { text: runners ? `${runners} ${runners === 1 ? "runner" : "runners"} live` : "No runner live", tone: runners ? ("ok" as const) : ("warn" as const), href: href.settings("runners") };
+  const runnersLine: MenuItem[] = runners === null ? [] : [{ label: runners ? `${runners} ${runners === 1 ? "runner" : "runners"} live` : "No runner live", href: href.settings("runners") }];
+  const links: MenuItem[] = MORE_LINKS.map((m): MenuItem => ({ label: m.label, icon: m.icon, href: m.href }));
+  const find: MenuItem[] = onSearch ? [{ label: "Search", icon: "search", hint: "/", onSelect: onSearch }] : [];
+  // once stopped, the entry only leads to where the stop is shown: a second press never stops again
+  const stop: MenuItem[] = !onStop ? [] : stopped ? [{ label: "Everything is stopped", icon: "stop", href: href.settings("runners") }] : [{ label: "Stop everything", icon: "stop", harm: true, onSelect: onStop }];
+  const repos = entryOf("repos");
   // The More sheet: what the side bar holds and the phone bar has no room for. The rail of a tablet, and of a phone on its side, opens the same list from the person's entry.
   const groups: { heading?: string; items: MenuItem[] }[] = [
-    { heading: "Places", items: MORE.map((id): MenuItem => { const m = entryOf(id); return { label: m.label, icon: m.icon, href: m.href }; }) },
-    { heading: "Yours", items: [...allViews.map((v): MenuItem => ({ label: v.label, icon: v.icon, href: v.href })), ...recent.map((r): MenuItem => ({ label: r.label, icon: "repo", href: r.href })), ...(org?.menu ?? [])] },
-    { heading: "This Hub", items: [...(runnersLine ? [{ label: runnersLine.text, href: runnersLine.href }] : []), ...themes, ...density_, ...(release ? [{ label: `${release}.`, href: href.settings("hub") }] : []), ...keys, ...out] },
+    { heading: "Places", items: [{ label: repos.label, icon: repos.icon, href: repos.href }, ...links, ...find, ...stop] },
+    { heading: "Yours", items: org?.menu ?? [] },
+    { heading: "This Hub", items: [...runnersLine, ...themes, ...density_, ...(release ? [{ label: `${release}.`, href: href.settings("hub") }] : []), ...keys, ...out] },
   ];
   const person: MenuItem[] = narrow && !phone
     ? groups.flatMap((g): MenuItem[] => (g.items.length ? [{ group: g.heading! }, ...g.items] : []))
-    : [...themes, ...density_, ...(keys.length || out.length ? ["line" as const] : []), ...keys, ...out];
+    : [...runnersLine, ...themes, ...density_, ...(keys.length || out.length ? ["line" as const] : []), ...keys, ...out];
+  const onNew = canStart ? onStart : undefined;
   return (
     <Frame folded={folded} open={open}
       side={<SideBar entries={MENU.map((m) => entry(m.id))} current={menu} onFold={() => setFolded(true)} org={org ?? { name: "Loki Hub" }}
-        views={allViews} recent={recent}
-        runners={runnersLine}
+        onNew={onNew} quietNew={!!told.ownMain || (menu === "home" && canStart)} recent={recent} onStop={onStop} stopped={stopped} more={[...links, ...find]}
         note={release ? { text: `${release}.`, href: href.settings("hub") } : undefined} person={{ name, role: role && role[0]!.toUpperCase() + role.slice(1), menu: person }} />}
-      top={<TopBar crumbs={crumbsOf(route, { title: told.title ?? place?.title, repo: told.repo ?? place?.repo }) ?? [{ label: title }]} onSearch={onSearch} onStart={onStart} canStart={canStart} quietStart={told.ownMain} unfold={folded && !narrow ? () => setFolded(false) : undefined} />}
-      phone={<PhoneBar entries={PHONE.map(entry)} current={menu} more={{ current: MORE.includes(menu), groups: groups.filter((g) => g.items.length > 0) }} />}>
+      top={<TopBar crumbs={crumbsOf(route, { title: told.title ?? place?.title, repo: told.repo ?? place?.repo }) ?? [{ label: title }]} titled={!!told.title || (route.hub === "home" && canStart)} onSearch={onSearch} unfold={folded && !narrow ? () => setFolded(false) : undefined} />}
+      phone={<PhoneBar entries={PHONE.map(entry)} current={menu} onNew={onNew} more={{ current: menu === "more" || menu === "repos", groups: groups.filter((g) => g.items.length > 0) }} />}>
       <Sprite />
-      {down ? <p className="lk-note lk-bad lk-down" role="status"><Icon id="alert" tone="bad" /><span><Say text={SERVICE_DOWN} /></span></p> : null}
+      {down ? <p className="lk-note lk-bad lk-down" role="status"><span><Say text={SERVICE_DOWN} /></span></p> : null}
       <ErrorBoundary at={hash}><FrameTold value={setTold}>{children}</FrameTold></ErrorBoundary>
       <ToastHost><UnreadableNote /></ToastHost>
     </Frame>

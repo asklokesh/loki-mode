@@ -776,7 +776,14 @@ await leg("WHOLE sent: a receipt is kept only for its own run, only beside a log
   const log = [ev(run, 0, "run.started", { origin_repo: "Acme/API" }), ev(run, 1, "receipt.sealed", { verdict: "NOT_PROVEN", receipt_sha256: hash, not_proven: [] }, "seal"), ev(run, 2, "run.completed", { verdict: "NOT_PROVEN", not_proven: [] })];
   const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "srcSent", run_id: run, events: log }) }), LOOP);
   eq(r.status, 200, "ingest");
-  eq((await call(t, base)).json.say, "The runner that made this run has not sent its pictures yet.", "nothing was sent yet");
+  eq((await call(t, base)).json.say, "", "the run ended and names no runner: nothing is on its way, so nothing is said");
+  const { eq: same } = await import(join(ROOT, "packages/control-plane/node_modules/drizzle-orm/index.js")), ofRun = same(schema.runs.runId, run);
+  const at = (ended: string | null, runner: string | null) => t.db.update(schema.runs).set({ endedAt: ended, runnerId: runner }).where(ofRun).run(), was = t.db.select().from(schema.runs).where(ofRun).get();
+  at(new Date().toISOString(), "r-1");
+  eq((await call(t, base)).json.say, "The runner that made this run has not sent its pictures yet.", "a run its runner ended just now: they may be on their way");
+  at(new Date(Date.now() - 3_600_000).toISOString(), "r-1");
+  eq((await call(t, base)).json.say, "", "an hour later none is on its way");
+  at(was.endedAt, was.runnerId);
   const give = async (name: string, body: string, type = "application/json"): Promise<[number, string | undefined]> => {
     const x = await t.app.fetch(new Request(`http://127.0.0.1${base}/kept/${name}`, { method: "PUT", headers: { host: "127.0.0.1", "content-type": type, "x-loki-sha256": createHash("sha256").update(body).digest("hex") }, body }), LOOP);
     return [x.status, ((await x.json()) as { code?: string }).code];
@@ -2054,9 +2061,9 @@ await leg("the measured numbers of a result come from its receipt, and one that 
 
 await leg("patch 13.23.1: one reading of the proof word, a step that took something back is no green tick, and allowing a kind says what it allows and how to take it back", async () => {
   const ui = join(ROOT, "packages/control-plane/ui/src/components");
-  const { proofWord } = await import(join(ui, "Status.tsx")), { stepMark } = await import(join(ui, "WorkDetail.tsx")), { allowSay } = await import(join(ui, "Learning.tsx"));
+  const { proofWord } = await import(join(ui, "Status.tsx")), { stepLook } = await import(join(ui, "WorkDetail.tsx")), { allowSay } = await import(join(ui, "Learning.tsx"));
   eq([proofWord("TESTED"), proofWord("tested"), proofWord("NOT PROVEN"), proofWord("not_checked")], ["Tested", "Tested", "Not proven", "Not checked yet"], "proof word");
-  eq(["take_back", "revert", "pause", "arm"].map((act) => stepMark({ ok: true, act }).tone), ["bad", "bad", "bad", "ok"], "step tones");
+  eq(["take_back", "revert", "pause", "arm"].map((act) => stepLook({ ok: true, act })), [true, true, true, false], "steps to look at");
   ok(allowSay("tests").includes("without a reviewer") && allowSay("tests").includes("press Take back"), allowSay("tests"));
 });
 
@@ -3005,7 +3012,7 @@ await leg("ONE STORY: merged and looked at again, merged only, a change with no 
   eq([w.label, w.proof.proven, w.proof.total, w.shown.run_id, w.latest.run_id, w.attempts], [before.label, before.proof.proven, before.proof.total, "os-a1", "os-a2", 2], "the merged attempt's label and count, neither lowered nor raised");
   eq([w.proof.proven, w.proof.total], [2, 2], "its count");
   eq([w.lines.nothing, w.lines.command, w.lines.next, w.lines.delivery.state, w.lines.delivery.url, w.lines.delivery.can_open], [true, null, "Nothing to do: the pull request was merged", "merged", PRU(901), false], "nothing to do, and the merged pull request is the delivery");
-  ok(/Checked again \S+Z: nothing needed to change$/.test(w.lines.done) && w.lines.left.includes("A later check did not confirm it"), `the later look: ${w.lines.done} / ${w.lines.left}`);
+  ok(/Checked again \S+Z: nothing needed to change\. A later check did not confirm it$/.test(w.lines.done) && w.lines.left === "", `the later look: ${w.lines.done} / ${w.lines.left}`);
   eq([own.done, own.left, own.next], [w.lines.done, w.lines.left, w.lines.next], "the later run's own page says the same");
   eq(await publish("os-a2"), [409, "already_merged", "Pull request #901 of this work was merged, so there is nothing to open."], "merged");
   await run("os-a3", 901, { verdict: "NOT_PROVEN", np: ["Loki read this as already in the code, but a second reading did not confirm that all of it is there"], committed: false, lines: none, tested: true });
@@ -3029,6 +3036,32 @@ await leg("ONE STORY: merged and looked at again, merged only, a change with no 
   eq([s.lines.delivery.state, s.lines.delivery.say, s.proof.total], ["unchanged", "Nothing changed, so there is no pull request.", 0], "nothing changed, and no count of a run that measured no line");
   eq(await publish("os-same"), [409, "nothing_to_publish", "Nothing changed, so there is no pull request."], "nothing to publish");
   eq(spawned, 0, "no command was started for any refusal");
+  t.close();
+});
+
+// One truth on a page (2026-12-23): "proven" only where the label is VERIFIED or TESTED, a stopped run says what its last proof run found, and no record word reaches a person.
+// Red if doneOf ignores the label, if lastProofRows is dropped, or if plainRecordLine is not read by plainHold.
+await leg("ONE TRUTH: held, part met, stopped and merged runs each say one sentence that fits the label, and record words are plain", async () => {
+  const t = mk(), { resultLines } = await import(join(CP, "server/result_lines.ts")), { proofMissing } = await import(join(CP, "server/work_index.ts")), hl = await import(join(ROOT, "loki-ts/src/engine10/hold_labels.ts"));
+  const put1 = async (id: string, rows: string[], end: Record<string, unknown>, sealed: boolean, pr?: string) => {
+    const lines = rows.map((status, i) => ({ line: `line ${i}`, status, checks: 1 })), np = ["weakened test: a.test.ts", "scope not determined; all edits committed"];
+    const list: [string, string | null, Record<string, unknown>][] = [["run.started", null, { task_source: "text", origin_repo: "acme/api" }], ["session.started", "implement", {}], ["proof.rerun", "implement", { round: 1, exit: 0, statuses: lines }],
+      ...(sealed ? [["stage.completed", "seal", { verdict: "NOT_PROVEN", not_proven: np, issue_acceptance: lines }], ["receipt.sealed", null, { receipt_sha256: "a".repeat(64), verdict: "NOT_PROVEN", not_proven: np }]] as [string, string | null, Record<string, unknown>][] : []), ["run.completed", null, { ...(sealed ? { verdict: "NOT_PROVEN", not_proven: np } : {}), ...(pr ? { pr_url: pr } : {}), ...end }]];
+    await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "s1", run_id: id, events: list.map(([type, stage, data], seq) => ({ v: 1, seq, ts: ts(), run: id, type, stage, data })) }) }), LOOP);
+    const l = resultLines(t.db, "s1", id)!; return [l.label, l.done, l.left];
+  };
+  const stop = (signal: string) => ({ verdict: "FAILED", cancelled: true, signal, outcome: "CANCELLED", not_proven: [`run cancelled by ${signal}`] });
+  eq(await put1("ot-held", ["met", "met", "met"], {}, true), ["NOT PROVEN", "all 3 things asked for passed their checks, but Loki cannot call it proven yet: 2 things to check", ""], "all met, held");
+  eq(await put1("ot-part", ["met", "unmet", "met"], {}, true), ["NOT PROVEN", "2 of 3 things asked for passed their checks, so Loki cannot call it proven yet: 2 things to check", ""], "part met");
+  eq(await put1("ot-term", ["met", "met"], stop("SIGTERM"), false), ["STOPPED", "all 2 things asked for passed their checks, but the run was stopped before it finished", ""], "stopped by a signal nobody is named for");
+  eq(await put1("ot-int", [], stop("SIGINT"), false), ["STOPPED", "you stopped it before it finished, and nothing was proven by then", ""], "stopped by the person, nothing measured");
+  eq(proofMissing(t.db, { proofLabel: "failed", proofProven: 2, proofTotal: 2, latestSource: "s1", latestRun: "ot-term" } as never), "the run was stopped before it finished", "the header says the same");
+  await put1("ot-merged", ["met", "met"], {}, true, PRU(951)); setPr(t, PRU(951), "merged");
+  const m = resultLines(t.db, "s1", "ot-merged")!; eq([m.done, m.left, m.nothing], ["all 2 things asked for passed their checks", "", true], "merged: only what was reached");
+  const plain = (raw: string) => hl.plainHold(raw, { verdict: "NOT_PROVEN", heldByKinds: [] });
+  eq([plain("run cancelled by SIGINT").plain, plain("run cancelled by SIGTERM").plain, plain("run stopped by ann from the Hub").plain], ["You stopped this run.", "The run was stopped.", "The run was stopped by ann from the Hub."], "who stopped it");
+  const sc = plain("scope not determined; all edits committed"); eq([/Look for files that do not belong\.$/.test(sc.plain), sc.raw, sc.holds], [true, "scope not determined; all edits committed", "unknown"], "a record word: plain to read, the line and what it holds unchanged");
+  eq(plain("a line no rule knows").plain, "a line no rule knows", "its own words");
   t.close();
 });
 

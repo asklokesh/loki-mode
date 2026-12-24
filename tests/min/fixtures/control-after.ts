@@ -77,7 +77,8 @@ await leg("R1: under a taken back change the repair's sentence is text, its work
   const started = view({ say: "Loki started a repair for this change.", work: "r2" }), refused = view({ say: "Loki did not start a repair: this change was already a repair. It waits for you.", work: null }), none = view(null);
   ok(plain(started).includes("Loki started a repair for this change.") && started.includes('href="#work/r2"'), plain(started));
   ok(plain(refused).includes("It waits for you.") && !refused.includes("Open the repair"), plain(refused));
-  ok(started !== none && /half/.test(refused) && /half/.test(none) && !/half/.test(started), "a started repair waits on no one");
+  const waits = (h: string): boolean => h.includes('aria-label="Waiting for a person');
+  ok(started !== none && waits(refused) && waits(none) && !waits(started), "a started repair waits on no one");
   ok(view(null, true).includes("Start a repair") && !none.includes("Start a repair"), "the press stands here only when it would be taken");
 });
 await leg("S1: stand-ins show the order and who takes over; the yes button only when can_say_yes, its undo when said; the work page can say who took over", async () => {

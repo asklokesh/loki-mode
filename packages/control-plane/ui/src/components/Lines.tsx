@@ -4,11 +4,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { doAction, getLines, HttpError, type JobOffer, type LineRun, type LinesAnswer, type LineView, type NeedAction } from "../api";
 import { whenOf } from "../../../../../loki-ts/src/lines/schedule";
-import { ageText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Proof, Time, proofWord } from "./Status";
+import { ageText, Empty, ErrorNote, FactList, Money, Note, NotAllowed, Time, proofWord } from "./Status";
+import { LabelWord } from "./LabelWord";
 import { Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, Select, SidePanel, Switch, TextArea, TextField, toast } from "./Controls";
 import { DataTable, usePhone, type Column } from "./Table";
 import { ListRow, ListRows } from "./Table";
-import { Icon } from "./Icon";
 import { href, useRoute } from "../lib/router";
 import { pulse } from "../lib/pulse";
 import { useLive } from "../lib/touch";
@@ -35,10 +35,10 @@ function Last({ l }: { l: LineView }) {
   const r = l.runs[0];
   if (l.waits) return <span className="lk-f2">{l.lamp_word}</span>;
   if (!r) return <span className="lk-f3">{l.lamp === "off" ? "Off" : "Never started"}</span>;
-  if (r.state === "refused") return <Proof label="Did not start" />;
+  if (r.state === "refused") return <LabelWord label="Did not start" />;
   if (r.state === "skipped_off") return <span className="lk-f3">Skipped, it was off</span>;
   const p = r.label ? proofWord(r.label) : undefined;
-  return p ? <span className="lk-line"><Proof label={p} /><span className="lk-f3"><Time at={r.fired_at ?? r.due_at} /></span></span> : <span className="lk-line"><span>Started</span><span className="lk-f3"><Time at={r.fired_at ?? r.due_at} /></span></span>;
+  return p ? <span className="lk-line"><LabelWord label={p} /><span className="lk-f3"><Time at={r.fired_at ?? r.due_at} /></span></span> : <span className="lk-line"><span>Started</span><span className="lk-f3"><Time at={r.fired_at ?? r.due_at} /></span></span>;
 }
 const nextOf = (l: LineView): string => (l.next_due ? ageText(l.next_due, Date.now(), false) : l.call ? "On a signed call" : "Not scheduled");
 const week = (l: LineView) => (l.pace_usd_week === null ? <span className="lk-f3">Not measured</span> : <span><Money usd={l.pace_usd_week} /> a week</span>);
@@ -79,14 +79,14 @@ export function Jobs({ jobs, openId, onOpen, onClose, canAdd, adding, setAdding,
   else if (!a && error) body = <ErrorNote what={`The recurring jobs could not be read. ${error.message}`} action={<Button onClick={load}>Try again</Button>} details={error.message} />;
   else body = (
     <DataTable<LineView> label="Recurring jobs" columns={columns} rows={a?.jobs ?? []} rowId={(l) => l.id} openId={openId} panel={!!openId && !phone} onPeek={(l) => onOpen(l.id)} loading={!a}
-      summary={(l) => ({ icon: isOn(l) ? "clock" : "pause", tone: isOn(l) ? "ac" : "f3", title: l.name, facts: `${l.repo.replace(/^github\.com\//, "")} · ${l.when}`, right: undefined })}
-      empty={<Empty icon="clock" title="No recurring job yet" action={canAdd ? <Button icon="plus" onClick={() => setAdding(true)}>Add a recurring job</Button> : undefined}>Work that starts by itself, at its time or on a signed web call, shows up here.</Empty>} />
+      summary={(l) => ({ title: l.name, facts: `${isOn(l) ? "" : "Off \u00b7 "}${l.repo.replace(/^github\.com\//, "")} · ${l.when}`, right: undefined })}
+      empty={<Empty title="No recurring job yet" action={canAdd ? <Button icon="plus" onClick={() => setAdding(true)}>Add a recurring job</Button> : undefined}>Work that starts by itself, at its time or on a signed web call, shows up here.</Empty>} />
   );
   return (
     <>
       <div className="lk-bar lk-even" data-testid="jobs-bar"><span className="lk-f2 lk-sm">Work that starts by itself</span><span className="lk-grow" />{canAdd && a && a.jobs.length > 0 ? <Button icon="plus" onClick={() => setAdding(true)}>Add a recurring job</Button> : null}</div>
-      {a && !a.keeper.alive ? <Note icon="alert">The Hub has not looked at the recurring jobs for a while, so nothing starts by itself until it does.{a.keeper.last_tick_at ? ` It last looked ${ageText(a.keeper.last_tick_at)}.` : ""}</Note> : null}
-      {a?.bad.map((b) => <Note key={`${b.repo} ${b.file}`} icon="alert">The file {b.file} in {b.repo.replace(/^github\.com\//, "")} could not be read, so it starts nothing: {b.why.replace(/\.$/, "")}.</Note>)}
+      {a && !a.keeper.alive ? <Note>The Hub has not looked at the recurring jobs for a while, so nothing starts by itself until it does.{a.keeper.last_tick_at ? ` It last looked ${ageText(a.keeper.last_tick_at)}.` : ""}</Note> : null}
+      {a?.bad.map((b) => <Note key={`${b.repo} ${b.file}`}>The file {b.file} in {b.repo.replace(/^github\.com\//, "")} could not be read, so it starts nothing: {b.why.replace(/\.$/, "")}.</Note>)}
       <div className="lk-scroll" tabIndex={0} aria-label="Recurring jobs">{body}</div>
       {cur ? <JobPanel l={cur} onClose={onClose} act={act} /> : null}
       {adding ? <AddJob me={me} offers={a?.offers ?? []} start={asked ? { key: asked, repo: query?.["repo"] } : null} made={() => { pulse(); load(); }} onClose={() => setAdding(false)} /> : null}
@@ -107,7 +107,7 @@ function JobPanel({ l, onClose, act }: { l: LineView; onClose: () => void; act: 
       <section className="lk-field"><h3 className="lk-label">Last starts</h3>
         {runs.length === 0 ? <p className="lk-f2">It has not started anything yet.</p> : (
           <ListRows label="Last starts">{runs.map((r) => (
-            <ListRow key={r.firing} href={r.run ? href.run(r.run.source_id, r.run.run_id) : undefined} icon={r.state === "refused" ? "x" : r.state === "skipped_off" ? "pause" : "clock"} tone={r.state === "refused" ? "bad" : "f2"}
+            <ListRow key={r.firing} href={r.run ? href.run(r.run.source_id, r.run.run_id) : undefined}
               title={`${r.label ? r.label.replace("_", " ").toLowerCase() : r.state === "refused" ? "refused" : r.state === "skipped_off" ? "skipped" : "started"}, ${CAUSE[r.cause]}${r.late ? ", late" : ""}`}
               facts={[ageText(r.fired_at ?? r.due_at), r.by ? `by ${r.by}` : "", r.note ?? ""].filter(Boolean).join(" · ")} right={r.state === "fired" ? <Money usd={r.usd} /> : undefined} />))}</ListRows>)}
       </section>
@@ -189,8 +189,8 @@ function AddJob({ me, offers, start, made, onClose }: { me?: string | null; offe
 /** The jobs of a Hub that has done no work yet, under the first step: nothing while there is none. */
 export function Lines({ quiet = false }: { quiet?: boolean }) {
   const { a } = useJobs();
-  if (!a || a.jobs.length === 0) return quiet ? null : <p className="lk-f2"><Icon id="clock" /> No recurring job yet.</p>;
+  if (!a || a.jobs.length === 0) return quiet ? null : <p className="lk-f2">No recurring job yet.</p>;
   return (
-    <ListRows label="Recurring jobs">{a.jobs.map((l) => <ListRow key={l.id} href="#work/recurring" icon={isOn(l) ? "clock" : "pause"} title={l.name} facts={`${l.repo.replace(/^github\.com\//, "")} · ${l.when}`} />)}</ListRows>
+    <ListRows label="Recurring jobs">{a.jobs.map((l) => <ListRow key={l.id} href="#work/recurring" title={l.name} facts={`${isOn(l) ? "" : "Off \u00b7 "}${l.repo.replace(/^github\.com\//, "")} · ${l.when}`} />)}</ListRows>
   );
 }

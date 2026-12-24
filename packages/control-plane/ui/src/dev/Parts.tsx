@@ -1,11 +1,14 @@
 // The parts page: every shared part in every state, with made-up data. Dev build only (served at /parts.html, never built into the Hub). Not used by any page of the Hub.
 // ?only=marks|buttons|menu|fields|tabs|table|overlays|run|numbers|states|frame shows one section. ?view=frame shows the frame with the Work list, ?view=frame&page=needs&open=1 the Needs you list with its panel: these are the pictures compared with the draft.
 import { useEffect, useState, type ReactNode } from "react";
-import { Button, Checkbox, ConfirmDialog, CopyButton, Tip, ReorderList, Dialog, Field, Fold, Frame, IconButton, MenuButton, PageHead, PhoneBar, Radio, Segmented, Select, SideBar, SidePanel, Switch, Tabs, TextArea, TextField, ToastHost, TopBar, focusFirstInvalid, toast, type NavEntry } from "../components/Controls";
+import { Button, Checkbox, ConfirmDialog, CopyButton, Tip, ReorderList, Dialog, Field, Fold, Frame, IconButton, MenuButton, PageHead, PhoneBar, Radio, Segmented, Select, SideBar, SidePanel, Switch, Tabs, TextArea, TextField, ToastHost, TopBar, focusFirstInvalid, toast, type MenuItem, type NavEntry } from "../components/Controls";
+import type { RecentWork } from "../components/Shell";
 import { Columns, Bars, Tile, Tiles } from "../components/Chart";
 import { Icon, Sprite } from "../components/Icon";
 import { ChangeView, LogView, PromiseList, StageLine, type LogGroup } from "../components/Run";
-import { STATE_WORD, ageText, stateIcon, Count, Empty, ErrorNote, FactList, Loading, Money, Note, NotAllowed, Person, Proof, StateMark, Tag, Time, type ProofLabel, type WorkState } from "../components/Status";
+import { STATE_WORD, ageText, AsOf, Bar, Quiet, StillReading, Count, Empty, ErrorNote, FactList, Loading, Money, Note, NotAllowed, Person, Tag, Time, type ProofLabel, type WorkState } from "../components/Status";
+import { LabelWord, StateWord } from "../components/LabelWord";
+import { Mark } from "../components/Mark";
 import { BulkBar, ColumnsMenu, DataTable, FilterBar, ListGroup, ListRow, ListRows, ViewMenu, type Column } from "../components/Table";
 
 const NOW = Date.UTC(2026, 11, 22, 17, 15), MIN = 60_000, DAY = 86_400_000;
@@ -28,25 +31,23 @@ const WORK: W[] = [
 ];
 const at = (m: number): number => NOW - m * MIN;
 const ENTRIES: NavEntry[] = [
-  { id: "needs", label: "Needs you", icon: "inbox", href: "#needs", count: 22, hot: true }, { id: "work", label: "Work", icon: "work", href: "#work" }, { id: "repos", label: "Repositories", icon: "repo", href: "#repos" },
-  { id: "deploys", label: "Deploys", icon: "ship", href: "#deploys" }, { id: "montrics", label: "Montrics", icon: "chart", href: "#montrics" }, { id: "settings", label: "Settings", icon: "gear", href: "#settings" },
+  { id: "home", label: "Home", icon: "home", href: "#home", count: 22 }, { id: "work", label: "Work", icon: "work", href: "#work" }, { id: "repos", label: "Repositories", icon: "repo", href: "#repos" },
 ];
 const PERSON_MENU = [{ group: "Theme" }, { label: "System", checked: true }, { label: "Light", checked: false }, { label: "Dark", checked: false }, { group: "Density" }, { label: "Comfortable", checked: true }, { label: "Compact", checked: false }, "line" as const, { label: "Keys", icon: "key" as const, hint: "?" }, { label: "Sign out", harm: true }];
 
-const MORE = { current: false, groups: [{ heading: "Places", items: [{ label: "Repositories", icon: "repo" as const, href: "#repos" }, { label: "Montrics", icon: "chart" as const, href: "#montrics" }, { label: "Settings", icon: "gear" as const, href: "#settings" }, ] }, { heading: "This Hub", items: PERSON_MENU.slice(0, 4) }] };
+const MORE: MenuItem[] = [{ label: "Montrics", icon: "chart", href: "#montrics" }, { label: "Live", icon: "ship", href: "#live" }, { label: "Settings", icon: "gear", href: "#settings" }, { label: "Search", icon: "search", hint: "/" }];
+const RECENT: RecentWork[] = WORK.slice(0, 3).map((w) => ({ id: w.id, title: w.title, href: `#work/${w.id}` }));
 const Side = ({ current, onFold }: { current: string; onFold?: () => void }) => (
-  <SideBar entries={ENTRIES} current={current} onFold={onFold}
-    views={[{ label: "Mine", href: "#work?by=me", icon: "user" }, { label: "Ready to merge", href: "#work/ready", icon: "ready" }, { label: "Running", href: "#work/running", icon: "running" }, { label: "Billing, waiting", href: "#work/needs", icon: "save" }]}
-    recent={[{ label: "ledger-api", href: "#repo/ledger-api" }, { label: "storefront-web", href: "#repo/storefront-web" }, { label: "search-service", href: "#repo/search-service" }]}
-    org={{ name: "Fennelwick", menu: [{ label: "Fennelwick", checked: true }, { label: "Another organisation", checked: false }] }} runners={{ text: "3 runners live", tone: "ok", href: "#settings/runners" }} person={{ name: "Maren Voss", role: "Owner", menu: PERSON_MENU }} />
+  <SideBar entries={ENTRIES} current={current} onFold={onFold} onNew={() => undefined} recent={RECENT} onStop={() => undefined} more={MORE}
+    org={{ name: "Fennelwick", menu: [{ label: "Fennelwick", checked: true }, { label: "Another organisation", checked: false }] }} note={undefined} person={{ name: "Maren Voss", role: "Owner", menu: PERSON_MENU }} />
 );
 
 function workColumns(_select: boolean): Column<W>[] {
   const cols: Column<W>[] = [
-    { key: "state", label: "State", w: 154, sortable: true, cell: (w) => <StateMark state={w.state} sub={w.end} /> },
+    { key: "state", label: "State", w: 154, sortable: true, cell: (w) => <StateWord word={STATE_WORD[w.state]} /> },
     { key: "title", label: "Title", sortable: true, cell: (w) => <span className="lk-line"><a className="lk-name lk-cut" href={`#work/${w.id}`} title={w.title}>{w.title}</a>{w.tag ? <Tag>{w.tag}</Tag> : null}{w.issue ? <span className="lk-f3">#{w.issue}</span> : null}</span> },
     { key: "repo", label: "Repository", w: 132, from: 1280, sortable: true, cell: (w) => w.repo },
-    { key: "proof", label: "Proof", w: 168, from: 1280, sortable: true, cell: (w) => <Proof label={w.proof[0]} n={w.proof[1]} total={w.proof[2]} over={w.state === "merged" || w.state === "closed"} compact /> },
+    { key: "proof", label: "Proof", w: 168, from: 1280, sortable: true, cell: (w) => <LabelWord label={w.proof[0]} proven={w.proof[1]} total={w.proof[2]} /> },
     { key: "by", label: "Asked by", w: 100, from: 1400, sortable: true, cell: (w) => <Person name={w.by} /> },
     { key: "m", label: "Updated", w: 92, num: true, sortable: true, cell: (w) => <Time at={at(w.m)} now={NOW} /> },
     { key: "usd", label: "Cost", w: 96, from: 1400, num: true, sortable: true, cell: (w) => <Money usd={w.usd} /> },
@@ -67,7 +68,7 @@ function WorkPage({ compactBar }: { compactBar?: boolean }) {
           right={<><ColumnsMenu columns={[{ key: "a", label: "Attempts", on: false }, { key: "b", label: "Started", on: false }]} onToggle={() => undefined} /><Button kind="plain" icon="get">Export</Button></>} />}
       <div className="lk-scroll" tabIndex={0} aria-label="List of work">
         <DataTable label="Work" columns={workColumns(true)} rows={WORK} rowId={(w) => w.id} sort={sort} onSort={(key) => setSort({ key, dir: sort.key === key && sort.dir === "desc" ? "asc" : "desc" })} select={{ ids: sel, onChange: setSel, column: true }} hrefOf={(w) => `#work/${w.id}`}
-          summary={(w) => ({ ...stateIcon(w.state), title: w.title, facts: `${STATE_WORD[w.state]} · ${w.repo} · ${ageText(at(w.m), NOW, false)}`, href: `#work/${w.id}` })} />
+          summary={(w) => ({ mark: <Mark state={w.state} proven={w.proof[1]} total={w.proof[2]} />, title: w.title, facts: `${STATE_WORD[w.state]} · ${w.repo} · ${ageText(at(w.m), NOW, false)}`, href: `#work/${w.id}` })} />
       </div>
     </>
   );
@@ -75,7 +76,7 @@ function WorkPage({ compactBar }: { compactBar?: boolean }) {
 
 interface N { id: string; title: string; g: string; why: ReactNode; repo: string; by?: string; m: number; act: string; tag?: string; rev?: boolean }
 const NEEDS: { g: string; label: string; note?: string; rows: N[] }[] = [
-  { g: "harm", label: "Could cause harm", rows: [{ id: "n1", title: "Rotate the staging database password with a script", g: "alert", why: <span className="lk-line"><Proof label="Not proven" n={3} total={4} /><Tag icon="alert" tone="bad">High risk</Tag></span>, repo: "ops-tooling", m: 190, act: "Open the change" }] },
+  { g: "harm", label: "Could cause harm", rows: [{ id: "n1", title: "Rotate the staging database password with a script", g: "alert", why: <span className="lk-line"><LabelWord label="Not proven" proven={3} total={4} /><Tag icon="alert" tone="bad">High risk</Tag></span>, repo: "ops-tooling", m: 190, act: "Open the change" }] },
   { g: "ask", label: "Questions", note: "The work is paused until you answer", rows: [
     { id: "n2", title: "Which rate should it show: the day of the invoice, or today?", g: "ask", why: "A running job waits for it", repo: "storefront-web", by: "Priya Nair", m: 184, act: "Answer" },
     { id: "n3", title: "Should the total be rounded for each line, or once at the end?", g: "ask", why: "A running job waits for it", repo: "ledger-api", by: "Tomas Brandt", m: 43, act: "Answer" }] },
@@ -83,8 +84,8 @@ const NEEDS: { g: string; label: string; note?: string; rows: N[] }[] = [
     { id: "n4", title: "Send every customer one statement a month", g: "clock", why: "Builds by itself in 14m", repo: "billing-worker", m: 1, act: "Read the plan", tag: "Long goal" },
     { id: "n5", title: "Fix the duplicate email when a retry overlaps a reminder", g: "clock", why: "Wants to change the mail template", repo: "billing-worker", by: "Jonas Hale", m: 41, act: "Decide" }] },
   { g: "review", label: "Ready to review", rows: [
-    { id: "n6", title: "Add rate limiting to the public lookup route", g: "pr", why: <Proof label="Verified" n={4} total={4} />, repo: "ledger-api", m: 96, act: "Review", rev: true },
-    { id: "n7", title: "Make the tax rate lookup cache for five minutes", g: "pr", why: <Proof label="Not proven" n={2} total={3} />, repo: "ledger-api", by: "Tomas Brandt", m: 1610, act: "Review", rev: true }] },
+    { id: "n6", title: "Add rate limiting to the public lookup route", g: "pr", why: <LabelWord label="Verified" proven={4} total={4} />, repo: "ledger-api", m: 96, act: "Review", rev: true },
+    { id: "n7", title: "Make the tax rate lookup cache for five minutes", g: "pr", why: <LabelWord label="Not proven" proven={2} total={3} />, repo: "ledger-api", by: "Tomas Brandt", m: 1610, act: "Review", rev: true }] },
   { g: "stop", label: "Stopped", rows: [{ id: "n8", title: "Let drivers work a whole day without signal", g: "stop", why: "The AI provider sign-in ran out", repo: "pocket-ios", m: 118, act: "Sign in again", tag: "Long goal" }] },
 ];
 function NeedsState({ open, children }: { open: boolean; children: (view: ReactNode, panel: ReactNode) => ReactNode }) {
@@ -113,7 +114,7 @@ function NeedsState({ open, children }: { open: boolean; children: (view: ReactN
     <>
       {cur ? (
         <SidePanel title={<span className="lk-mark"><Icon id="alert" tone="bad" /><span>Could cause harm</span></span>} full="#work/x" onClose={() => setOpenId(null)} foot={<Button kind="main">{cur.act}</Button>}>
-          <div><h3 className="lk-say">{cur.title}</h3><p className="lk-facts"><Proof label="Not proven" n={3} total={4} /><Tag icon="alert" tone="bad">High risk</Tag></p></div>
+          <div><h3 className="lk-say">{cur.title}</h3><p className="lk-facts"><LabelWord label="Not proven" proven={3} total={4} /><Tag icon="alert" tone="bad">High risk</Tag></p></div>
           <section className="lk-field"><h3 className="lk-label">Result</h3><p>The change is built. Three promises are proven, and one is not: a password is written in the change.</p></section>
           <section className="lk-field"><h3 className="lk-label">What to do now</h3><p>Take the password out of the change before anybody pushes it. The branch is on this Hub only; it was not pushed.</p></section>
           <section className="lk-field"><h3 className="lk-label">Promises</h3><PromiseList items={[{ text: "The script sets a new staging password", state: "proven" }, { text: "The old password stops working after ten minutes", state: "proven" }, { text: "Every service that uses it gets the new one", state: "proven" }, { text: "No password is written to the log or the repository", state: "not" }]} /></section>
@@ -135,9 +136,9 @@ function FrameView({ page, open }: { page: string; open: boolean }) {
 }
 function NeedsOrWork({ page, open, folded, setFolded }: { page: string; open: boolean; folded: boolean; setFolded: (v: boolean) => void }) {
   const frame = (view: ReactNode, panel?: ReactNode): ReactNode => (
-      <Frame folded={folded} side={<Side current={page === "needs" ? "needs" : "work"} onFold={() => setFolded(true)} />}
-        top={<TopBar crumbs={[{ label: page === "needs" ? "Needs you" : "Work" }]} onSearch={() => undefined} onStart={() => undefined} quietStart={page === "needs" && open} unfold={folded ? () => setFolded(false) : undefined} />}
-        phone={<PhoneBar current={page === "needs" ? "needs" : "work"} entries={[ENTRIES[0]!, ENTRIES[1]!, ENTRIES[3]!]} more={MORE} />}>
+      <Frame folded={folded} side={<Side current={page === "needs" ? "home" : "work"} onFold={() => setFolded(true)} />}
+        top={<TopBar crumbs={[{ label: page === "needs" ? "Needs you" : "Work" }]} onSearch={() => undefined} unfold={folded ? () => setFolded(false) : undefined} />}
+        phone={<PhoneBar current={page === "needs" ? "home" : "work"} entries={ENTRIES.slice(0, 2)} onNew={() => undefined} more={{ current: false, groups: [{ items: MORE }] }} />}>
         {view}{panel}
       </Frame>);
   return page === "needs" ? <NeedsState open={open}>{(v, p) => frame(v, p)}</NeedsState> : <>{frame(<WorkPage />)}</>;
@@ -187,9 +188,9 @@ function All() {
         <a href="?view=frame">The frame with Work</a><a href="?view=frame&page=needs&open=1">Needs you with its panel</a></div>
 
       <S id="marks" title="State marks, proof, counts, tags" text="One word per state. Colour is on the icon only. After Merged or Closed the proof icon turns grey.">
-        <div className="row">{(["queued", "running", "waiting", "ready", "merged", "closed"] as WorkState[]).map((s) => <StateMark key={s} state={s} sub={s === "closed" ? "stopped" : undefined} />)}</div>
-        <div className="row">{(["Verified", "Tested", "Not proven", "Failed", "Not checked yet", "Did not start"] as ProofLabel[]).map((p) => <Proof key={p} label={p} n={p === "Failed" ? 1 : 3} total={p === "Not checked yet" || p === "Did not start" ? 0 : 4} />)}<Proof label="Not proven" n={2} total={4} over /><Proof label="Not checked yet" compact /></div>
-        <div className="row"><Count n={12} /><Count n={3} hot /><Count n={9999} /><Count n={12480} /><Tag>Long goal</Tag><Tag>Recurring</Tag><Tag icon="alert" tone="bad">High risk</Tag><Tag>Preview</Tag><Person name="Maren Voss" /></div>
+        <div className="row">{(["queued", "running", "waiting", "ready", "merged", "closed"] as WorkState[]).map((s) => <Mark key={s} state={s} proven={3} total={5} />)}</div>
+        <div className="row">{(["Verified", "Tested", "Not proven", "Failed", "Not checked yet", "Did not start"] as ProofLabel[]).map((p) => <LabelWord key={p} label={p} proven={p === "Failed" ? 1 : 3} total={p === "Not checked yet" || p === "Did not start" ? 0 : 4} />)}<LabelWord label="Not proven" proven={2} total={4} /></div>
+        <div className="row"><Count n={12} /><Count n={3} /><Count n={9999} /><Count n={12480} /><Tag>Long goal</Tag><Tag>Recurring</Tag><Tag icon="alert" tone="bad">High risk</Tag><Tag>Preview</Tag><Person name="Maren Voss" /></div>
         <div className="row"><Time at={NOW - 20_000} now={NOW} /><Time at={at(5)} now={NOW} /><Time at={at(180)} now={NOW} /><Time at={at(2880)} now={NOW} /><Time at={at(20 * 1440)} now={NOW} /><Time at={Date.UTC(2025, 11, 12)} now={NOW} />
           <Money usd={0.62} /><Money usd={168.7} /><Money usd={12400} tile /><Money usd={null} /><Money usd={null} missing="not measured" /></div>
       </S>
@@ -268,9 +269,9 @@ function All() {
       <S id="numbers" title="Tiles and charts" text="Four tiles in a row at 1440, six from 1920, two on a phone. A chart has a fixed height and its labels stay 12 px.">
         <Tiles><Tile label="Delivered" value="41" href="#" change="+6 against the 30 days before" /><Tile label="Needs you" value="22" href="#" sample="oldest 19 days" /><Tile label="Time to delivered" state="few" sample="n = 3" /><Tile label="Cost per delivered piece" state="missing" /></Tiles>
         <Tiles flat><Tile label="Loading" state="loading" /><Tile label="Error" state="error" /><Tile label="A zero" value="0" /><Tile label="Large" value="$12.4k" change="-2 against the 30 days before" sample="median of 41" /></Tiles>
-        <div className="grid2"><div><h3 className="lk-h2">Are we delivering, week by week?</h3><Columns id="demo" aria="Delivered by week, last 13 weeks." series={[{ name: "Delivered", hatch: "solid" }, { name: "Not delivered", hatch: "dots" }]} items={WEEKS} onOpen={() => undefined} /></div>
+        <div className="grid2"><div><h3 className="lk-h2">Are we delivering, week by week?</h3><Columns aria="Delivered by week, last 13 weeks." series={[{ name: "Delivered" }, { name: "Not delivered" }]} items={WEEKS} onOpen={() => undefined} /></div>
           <div><h3 className="lk-h2">By repository</h3><Bars aria="Delivered by repository" onOpen={() => undefined} items={[{ key: "a", label: "ledger-api", n: 12, text: "12", rows: "a" }, { key: "b", label: "storefront-web", n: 9, text: "9", rows: "b" }, { key: "c", label: "search-service", n: 4, text: "4", rows: "c" }]} />
-            <h3 className="lk-h2">Under five points is a table</h3><Columns id="few" aria="Delivered by week." series={[{ name: "Delivered", hatch: "solid" }]} items={WEEKS.slice(0, 3)} onOpen={() => undefined} /></div></div>
+            <h3 className="lk-h2">Under five points is a table</h3><Columns aria="Delivered by week." series={[{ name: "Delivered" }]} items={WEEKS.slice(0, 3)} onOpen={() => undefined} /></div></div>
       </S>
 
       <S id="states" title="Empty, loading, error, not allowed, note" text="Each is one part. Never a command line.">
@@ -280,10 +281,14 @@ function All() {
           <div className="col"><NotAllowed>Only the owner of this Hub can start work here. Ask Maren.</NotAllowed><Note icon="alert">Two checks wait for a person.</Note><Note tone="bad" icon="alert">A password is in the change.</Note><Note tone="ok" icon="check">Every promise is proven.</Note></div></div>
       </S>
 
+      <S id="late" title="Late facts" text="A grey bar for a fact not read yet, the age of a kept list, a slow read and a quiet line.">
+        <div className="box"><div className="lk-pad"><p><Bar w="s" /> <Bar /> <Bar w="l" /></p><p><AsOf at={Date.now() - 20 * MIN} /></p><StillReading what="the work list" on /><Quiet action={<a href="#x">Connect its folder</a>}>This cannot be read.</Quiet></div></div>
+      </S>
+
       <S id="frame" title="Frame parts" text="Top bar, page head and the phone bar. The side bar is in the frame view.">
-        <div className="box"><TopBar crumbs={[{ label: "Work", href: "#work" }, { label: "acme/billing-api", href: "#" }, { label: "Send every customer one statement a month" }]} onSearch={() => undefined} onStart={() => undefined} /></div>
+        <div className="box"><TopBar crumbs={[{ label: "Work", href: "#work" }, { label: "acme/billing-api", href: "#" }, { label: "Send every customer one statement a month" }]} onSearch={() => undefined} /></div>
         <div className="box"><div className="lk-pad"><PageHead title="Send every customer one statement a month" state="waiting" facts={<><span>billing-worker</span><span>Maren Voss</span><Time at={at(1)} now={NOW} /></>} actions={<><Button kind="main">Go</Button><Button>Change the plan</Button><MenuButton ariaLabel="More" items={[{ label: "Copy link", icon: "copy" }, "line", { label: "Stop", harm: true }]} /></>} /></div></div>
-        <div className="box w"><PhoneBar current="work" entries={[ENTRIES[0]!, ENTRIES[1]!, ENTRIES[3]!]} more={MORE} /></div>
+        <div className="box w"><PhoneBar current="work" entries={ENTRIES.slice(0, 2)} onNew={() => undefined} more={{ current: false, groups: [{ items: MORE }] }} /></div>
       </S>
       <ToastHost />
     </main>
