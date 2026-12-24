@@ -299,7 +299,7 @@ export function runKnowledge(argv: readonly string[]): number | Promise<number> 
     if (!head) { process.stderr.write("Error: no commit to read the knowledge from\n"); return 1; }
     const r = compactKnowledge(process.cwd(), head);
     if (!r.removed.length) { process.stdout.write(`Nothing to compact: no run files under ${KNOW_DIR}/ at ${head.slice(0, 12)} that can be folded.\n${r.kept.map((k) => `  left as is: ${k}\n`).join("")}`); return 0; }
-    process.stdout.write(`Folded ${r.removed.length} run file${r.removed.length === 1 ? "" : "s"} into ${KNOW_INDEX} (${r.folded} fact${r.folded === 1 ? "" : "s"}), read from ${head.slice(0, 12)}; the folded files are deleted in the working tree. Commit the result in one pull request.\n${r.kept.map((k) => `  left as is (holds issue-text facts or lines Loki cannot read): ${k}\n`).join("")}`);
+    process.stdout.write(`Folded ${r.removed.length} run file${r.removed.length === 1 ? "" : "s"} into ${KNOW_INDEX} (${r.folded} fact${r.folded === 1 ? "" : "s"}), read from ${head.slice(0, 12)}; the folded files are deleted in the working tree. Commit the result in one pull request; git hides new files of this folder where Loki has run, so add the index with: git add -f ${KNOW_INDEX}\n${r.kept.map((k) => `  left as is (holds issue-text facts or lines Loki cannot read): ${k}\n`).join("")}`);
     return 0;
   }
   const committed = knowledgeShow(process.cwd());

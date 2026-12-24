@@ -430,6 +430,31 @@ await leg("folder: with no loki.yaml nothing is delivered and no branch exists; 
   let threw = false; try { K.openFolder(d, "e10-a"); } catch { threw = true; } ok(threw, "threw"); eq(readdirSync(away), [], "nothing outside");
 });
 
+await leg("folder: laying it in and taking a note is no ignore rule changed during the run, on a repository's first run too (plant: excludeLokiDir writes .loki/ only)", async () => {
+  const I = await import(join(ROOT, "loki-ts/src/engine10/stages/intake.ts")), C = await import(join(ROOT, "loki-ts/src/util/check_result.ts"));
+  const [d, base] = repo(); I.excludeLokiDir(d); const snap = C.ignoreSnapshot(d);
+  K.openFolder(d, "e10-a"); note(d, "x.md", "first\n"); eq(K.takeNotes(d, "e10-a").taken.length, 1, "taken");
+  eq(C.ignoreRuleChanges(d, snap, base), [], "no note that holds the label"); eq(git(d, "status", "--porcelain"), "", "git shows nothing");
+});
+
+await leg("folder: a note a run left when it was cut short is stored as that run's, so one that read a stranger's text is not given to the next (plant: openFolder without the takeNotes of the last run)", () => {
+  const [d] = repo(); put(d, { ".loki/runs/e10-out/issue.json": JSON.stringify({ url: "https://example.com/o/r/issues/7", author_association: "NONE" }) });
+  K.openFolder(d, "e10-out"); note(d, "x.md", "from a stranger's issue\n"); K.openFolder(d, "e10-b");
+  eq([noteFiles(join(d, ".loki-knowledge")), K.takeNotes(d, "e10-b").taken], [[], []], "not in the next run's checkout, not taken as its own");
+  const kept = noteFiles(twinOf(d)); eq(kept.length, 1, "kept"); ok(read(twinOf(d), "notes", kept[0]!).includes("run: e10-out\n"), "under its own run");
+});
+
+await leg("folder: a person's own untracked files in it are left alone, in a folder of their own and beside the notes (plant: takeNotes tests a folder against tracked files only)", () => {
+  const [d] = repo(), mine = { ".loki-knowledge/mine/a.md": "mine\n", ".loki-knowledge/notes/todo.txt": "mine too\n" }; put(d, mine);
+  K.openFolder(d, "e10-a"); K.takeNotes(d, "e10-a"); for (const [p, t] of Object.entries(mine)) eq(existsSync(join(d, p)) && read(d, p), t, p);
+});
+
+await leg("a knowledge pull request that was not opened the first time is opened when the pr stage runs again (plant: deliverSeparateKnowledge keeps the files of the first try)", async () => {
+  const [d, base] = repo({ "loki.yaml": OPTIN }), first = await deliver(d, base, "e10-again", () => ({ ok: false, reason: "no network" })); let pushed = 0;
+  const line = await K.deliverSeparateKnowledge({ repoDir: d, runDir: first.runDir, runId: "e10-again", workPrUrl: "https://github.com/acme/calc/pull/7", push: () => { pushed++; return { ok: true, url: "https://github.com/acme/calc/pull/8" }; } });
+  eq([first.seen.length, pushed, line?.includes("opened the knowledge pull request")], [1, 1, true], "both tries push");
+});
+
 await leg("folder: no file that gives a label, checks a proof or grants a permission takes a folder function (plant: verify.ts imports openFolder)", () => {
   for (const f of ["verify", "seal", "label_v2", "label_gate", "proof_rerun", "closure", "hold_labels"]) {
     const at = spawnSync("git", ["-C", ROOT, "ls-files", `loki-ts/src/**/${f}.ts`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);

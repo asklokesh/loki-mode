@@ -9,6 +9,9 @@ import { DataTable, usePhone, type Column } from "./Table";
 const WORD: Record<FolderFile["word"], string> = { checked: "Checked by Loki", note: "Noted by a run", review: "From a review" };
 const ELSEWHERE = "Shown only on the computer that runs this Hub.";
 
+/** A Hub of another version may leave a field out; the row is still drawn. */
+const whole = (f: FolderFile): FolderFile => ({ ...f, subject: f.subject || f.path, restsOn: f.restsOn ?? [], text: f.text ?? "" });
+
 type Act = "open" | "correct" | "delete";
 const ACTS: { act: Act; label: string }[] = [{ act: "open", label: "Open" }, { act: "correct", label: "Correct" }, { act: "delete", label: "Delete" }];
 
@@ -45,9 +48,10 @@ export function KnowledgeFolder({ repo, onCount }: { repo: string; onCount?: (n:
     const my = ++turn.current;
     getFolder(repo).then((a) => {
       if (my !== turn.current) return;
-      setFiles(a.files);
+      const got = (a.files ?? []).map(whole);
+      setFiles(got);
       setErr(null);
-      count.current?.(a.files.length);
+      count.current?.(got.length);
     }).catch((e: unknown) => {
       if (my !== turn.current) return;
       setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message });
@@ -75,7 +79,8 @@ export function KnowledgeFolder({ repo, onCount }: { repo: string; onCount?: (n:
       setShown({ act, file: f });
       return;
     }
-    getFolderFile(repo, f.path).then((file) => {
+    getFolderFile(repo, f.path).then((got) => {
+      const file = whole(got);
       setText(file.text);
       setShown({ act, file });
     }).catch((e: unknown) => {
@@ -98,7 +103,7 @@ export function KnowledgeFolder({ repo, onCount }: { repo: string; onCount?: (n:
 
   let body: ReactNode;
   if (err?.status === 403) body = <Empty small icon="lock" title={ELSEWHERE} />;
-  else if (err && !files) body = <ErrorNote what={err.message} action={<Button onClick={load}>Try again</Button>} />;
+  else if (err) body = <ErrorNote what={err.message} action={<Button onClick={load}>Try again</Button>} />;
   else if (!files) body = <Loading what="Reading what is kept" rows={3} />;
   else if (files.length === 0) body = <Empty small icon="book" title="Nothing kept yet. It fills as runs finish." />;
   else body = <DataTable label="What Loki keeps" flush wrap columns={columns(phone, on)} rows={files} rowId={(f) => f.path} />;

@@ -295,7 +295,7 @@ export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEn
     if (out.code !== 0) return { fail: `could not check out ${r.branch} (git said: ${out.err})` };
     for (const f of ["ship.json", "run.pid", "alive", "given.json", "control-request.json"]) rmSync(join(runDir, f), { force: true }); // the first machine's own state, never the run's record
     writeFileSync(join(runDir, "source"), `${r.source}\n`);
-    writeFileSync(join(cwd, ".git", "info", "exclude"), ".loki/\n");
+    writeFileSync(join(cwd, ".git", "info", "exclude"), ".loki/\n.loki-knowledge/\n");
   }
   const id = git(["config", "user.email"]).code === 0 ? {} : { GIT_AUTHOR_NAME: "Loki", GIT_AUTHOR_EMAIL: "loki@localhost", GIT_COMMITTER_NAME: "Loki", GIT_COMMITTER_EMAIL: "loki@localhost" };
   const pem = keyFile(keys, r.signer);

@@ -10,7 +10,7 @@
 // label, test selection or scope note.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { redactSecrets } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -297,12 +297,12 @@ const gitPath = (repoDir: string, name: string): string | null => {
   const p = gitOut(repoDir, ["rev-parse", "--git-path", name])?.trim();
   return p ? resolve(repoDir, p) : null;
 };
-/** What the last open left in this checkout: `files` are Loki's copies and tracked files (path to sha256), `seen` a person's own untracked files. */
-interface Laid { head: string; files: Record<string, string>; seen: string[] }
+/** What the last open left in this checkout: `files` are Loki's copies and tracked files (path to sha256), `seen` a person's own untracked files, `run` whose session it was. */
+interface Laid { head: string; files: Record<string, string>; seen: string[]; run: string }
 function readLaid(repoDir: string): Laid | null {
   try {
     const j = JSON.parse(readFileSync(gitPath(repoDir, "loki-folder-laid")!, "utf8")) as Partial<Laid>;
-    return { head: String(j.head ?? ""), files: j.files ?? {}, seen: j.seen ?? [] };
+    return { head: String(j.head ?? ""), files: j.files ?? {}, seen: j.seen ?? [], run: String(j.run ?? "") };
   } catch { return null; }
 }
 function writeLaid(repoDir: string, l: Laid): void {
@@ -349,11 +349,15 @@ export function moveOver(repoDir: string): { moved: number; from: string[] } | n
   writeFileSync(marker, "", { flag: "wx" });
   return { moved, from: [...from] };
 }
-/** Lists the folder in the checkout's own exclude file, so git never shows Loki's copies as new files. */
+/** Lists the folder in the checkout's own exclude file, so git never shows Loki's copies as new files. Intake wrote the line before it recorded the ignore
+ *  rules (excludeLokiDir): a line added after that reads as a rule changed during the run and holds the label, so this only covers a checkout intake never saw. */
 function hide(repoDir: string): void {
   const exclude = gitPath(repoDir, "info/exclude"), line = `${KNOW_DIR}/`;
-  const t = exclude ? textOf(exclude) ?? "" : "";
-  if (exclude && !t.split("\n").includes(line)) putAtomic(exclude, `${t}${t && !t.endsWith("\n") ? "\n" : ""}${line}\n`);
+  if (!exclude) return;
+  const t = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
+  if (t.split("\n").includes(line)) return;
+  mkdirSync(dirname(exclude), { recursive: true });
+  appendFileSync(exclude, `${t && !t.endsWith("\n") ? "\n" : ""}${line}\n`);
 }
 const runIdOf = (runId: string): string => (RUN_RE.test(runId) ? runId : sha256(runId).slice(0, 16));
 const tombstone = (repoDir: string, path: string): string => join(twin(repoDir), "deleted", sha256(path));
@@ -415,6 +419,13 @@ export function openFolder(repoDir: string, runId: string, base?: string): { fil
   refuseLinks(repoDir);
   try { moveOver(repoDir); } catch { /* tried again at the next open: the marker is not written */ }
   try { drawChecked(repoDir); } catch { /* no card */ }
+  const last = readLaid(repoDir)?.run;
+  if (last && last !== runId) {
+    try {
+      takeNotes(repoDir, last, true); // what a run that was cut short left is stored as its own, never as this run's
+    } catch { /* what it left stays where it is */ }
+  }
+  hide(repoDir);
   const root = twin(repoDir), dir = join(repoDir, KNOW_DIR), inGit = tracked(repoDir), was = readLaid(repoDir);
   const ref = (base && readRef(repoDir, base)) || instructionRef(repoDir);
   let reviews: string[] = [];
@@ -422,21 +433,28 @@ export function openFolder(repoDir: string, runId: string, base?: string): { fil
     reviews = drawReviews(repoDir, ref).ids;
   } catch { /* the notes never cost the folder */ }
   const files: Record<string, string> = {}, standing = standingOf(repoDir), id = runIdOf(runId);
+  const withhold = (path: string): void => {
+    out.dropped++;
+    if (!inGit.has(path)) rmSync(join(dir, path), { force: true }); // a copy another run left here, changed or not
+  };
   for (const e of walk(root)) {
     if (!e.file || !OWN_PATH.test(e.path)) continue;
-    let text = readFileSync(join(root, e.path), "utf8");
+    const kept = textOf(join(root, e.path));
+    if (kept === null) continue; // deleted in the Hub since the folder was listed
+    let text = kept;
     if (!mayGive(standing, e.path, parseHead(text), id)) {
-      out.dropped++;
+      withhold(e.path);
       continue;
     }
     if (ref) {
       const h = parseHead(text), a = aged(repoDir, ref, h);
       if (a.old !== h.old) {
+        if (textOf(join(root, e.path)) !== kept) continue; // corrected or deleted in the Hub meanwhile: theirs stands, laid in at the next open
         text = renderFile({ ...h, old: a.old });
         putAtomic(join(root, e.path), text);
       }
       if (a.gone) {
-        out.dropped++;
+        withhold(e.path);
         continue;
       }
       if (a.old) out.old++;
@@ -450,7 +468,6 @@ export function openFolder(repoDir: string, runId: string, base?: string): { fil
     const now = textOf(join(dir, p));
     if (now !== null && sha256(now) === hash) rmSync(join(dir, p), { force: true });
   }
-  if (Object.keys(files).length) hide(repoDir);
   if (!told.has(`${repoDir}\0${id}`)) {
     told.add(`${repoDir}\0${id}`);
     try {
@@ -464,21 +481,23 @@ export function openFolder(repoDir: string, runId: string, base?: string): { fil
     if (e.dir) continue;
     const text = textOf(join(dir, e.path));
     if (text !== null && (inGit.has(e.path) || e.path === "INDEX.md")) files[e.path] = sha256(text);
-    else if (!files[e.path] && !e.path.startsWith("notes/")) seen.push(e.path);
+    else if (!files[e.path] && (inGit.has(e.path) || !/^notes\/[^/]+\.md$/.test(e.path))) seen.push(e.path);
   }
   out.files = Object.keys(files).filter((p) => p !== "INDEX.md").length;
-  writeLaid(repoDir, { head: gitOut(repoDir, ["rev-parse", "HEAD"])?.trim() ?? "", files, seen });
+  writeLaid(repoDir, { head: gitOut(repoDir, ["rev-parse", "HEAD"])?.trim() ?? "", files, seen, run: runId });
   return out;
 }
-/** After a session: its new files under notes/ are stored as notes; every other change to the folder is put back. */
-export function takeNotes(repoDir: string, runId: string): { taken: string[]; putBack: string[]; masked: number } {
+/** After a session: its new files under notes/ are stored as notes; every other change to the folder is put back. `left`: only the notes, for a run that is
+ *  over: what changed since may be a person's. */
+export function takeNotes(repoDir: string, runId: string, left = false): { taken: string[]; putBack: string[]; masked: number } {
   const out = { taken: [] as string[], putBack: [] as string[], masked: 0 };
   if (!knowledgeOn()) return out;
   const dir = join(repoDir, KNOW_DIR), root = twin(repoDir);
   if (isLink(dir)) throw new Error(`${KNOW_DIR} is a symbolic link`);
   const was = readLaid(repoDir), inGit = tracked(repoDir), seen = new Set(was?.seen ?? []);
   const files: Record<string, string> = { ...(was?.files ?? {}) };
-  const id = runIdOf(runId), outside = outsideTextsOf(join(repoDir, ".loki", "runs", runId));
+  const id = runIdOf(runId), runDir = join(repoDir, ".loki", "runs", runId);
+  const outside = left && !existsSync(runDir) ? [`run ${id}, whose record is gone`] : outsideTextsOf(runDir); // what it read cannot be known: a person looks first
   const mine = new Map<string, string>(walk(join(root, "notes")).filter((e) => e.file && e.path.endsWith(".md")).flatMap((e) => {
     const h = parseHead(readFileSync(join(root, "notes", e.path), "utf8"));
     return h.run === id ? [[sha256(h.text), `notes/${e.path}`] as const] : [];
@@ -486,12 +505,12 @@ export function takeNotes(repoDir: string, runId: string): { taken: string[]; pu
   for (const e of walk(dir)) {
     const at = join(dir, e.path);
     if (inGit.has(e.path) || files[e.path] !== undefined || seen.has(e.path)) {
-      if (!e.file && files[e.path] !== undefined) {
+      if (!left && !e.file && files[e.path] !== undefined) {
         rmSync(at, { recursive: true, force: true }); // a link or a folder where a file was; written back below
       }
       continue;
     }
-    if (e.dir && !isLink(at) && (FOLDERS.includes(e.path) || [...inGit].some((p) => p.startsWith(`${e.path}/`)))) continue;
+    if (e.dir && !isLink(at) && (FOLDERS.includes(e.path) || [...inGit, ...seen].some((p) => p.startsWith(`${e.path}/`)))) continue;
     if (e.file && /^notes\/[^/]+\.md$/.test(e.path)) {
       const raw = readFileSync(at, "utf8"), { keys, body } = splitHead(raw);
       const text = mask(body).trim(), typed = keys.get("subject")?.[0] ?? firstLine(body), subject = oneLine(typed);
@@ -499,7 +518,7 @@ export function takeNotes(repoDir: string, runId: string): { taken: string[]; pu
       const restsOn = (keys.get("rests on")?.[0] ?? "").split(",").map((x) => x.trim()).filter((p) => relOk(p) && existsSync(join(repoDir, p)) && mask(p) === p);
       const next = renderFile({ word: "note", subject, run: id, commit: gitOut(repoDir, ["rev-parse", "HEAD"])?.trim() ?? null, restsOn, old: null, by: null, symbols: [], text });
       const had = mine.get(sha256(text)), name = had ?? putNew(root, `notes/${day(new Date())}-${id}-${slug(subject)}.md`, next);
-      if (!had) recordMade(repoDir, { item: `note:${name}`, run: runId, agent: null, outside });
+      recordMade(repoDir, { item: `note:${name}`, run: runId, agent: null, outside }); // also for one stored before a stop: its line may be missing
       mine.set(sha256(text), name);
       const stored = textOf(join(root, name)) ?? next;
       rmSync(at, { force: true });
@@ -508,11 +527,11 @@ export function takeNotes(repoDir: string, runId: string): { taken: string[]; pu
       out.taken.push(name);
       continue;
     }
-    if (!was || (!existsSync(at) && !isLink(at))) continue; // without a record of the open nothing is removed
+    if (left || !was || (!existsSync(at) && !isLink(at))) continue; // without a record of the open nothing is removed
     rmSync(at, { recursive: true, force: true });
     out.putBack.push(e.path);
   }
-  for (const [p, hash] of Object.entries(was?.files ?? {})) {
+  for (const [p, hash] of Object.entries(left ? {} : was?.files ?? {})) {
     if (!ANY_PATH.test(p)) continue;
     const now = textOf(join(dir, p));
     if (now !== null && sha256(now) === hash) continue;
@@ -535,7 +554,7 @@ export function takeNotes(repoDir: string, runId: string): { taken: string[]; pu
   writeIndex(repoDir);
   const index = textOf(join(repoDir, KNOW_INDEX));
   if (index !== null) files["INDEX.md"] = sha256(index);
-  if (was) writeLaid(repoDir, { head: was.head, files, seen: was.seen });
+  if (was) writeLaid(repoDir, { ...was, files });
   return out;
 }
 export function listFolder(repoDir: string): FolderFile[] {
@@ -776,6 +795,7 @@ export async function deliverSeparateKnowledge(a: { repoDir: string; runDir: str
     const rec = JSON.parse(readFileSync(join(a.runDir, "receipt.json"), "utf8")) as { base_sha?: unknown; checks?: unknown }, base = String(rec.base_sha ?? "");
     const c = /^[0-9a-f]{40,64}$/.test(base) ? writeConsent(a.repoDir, base) : null;
     if (!c?.on || !c.ref) return null;
+    rmSync(sep.saved, { recursive: true, force: true }); // a pr stage run again writes its files again: one left by the first would read as already known
     const paths = writeRunFolder(a.repoDir, c.ref, a.runId, learnedFacts(a.repoDir, c.ref, Array.isArray(rec.checks) ? rec.checks as { name?: unknown }[] : []).facts, out, undefined, { runDir: a.runDir }).files;
     if (!outsideTextsOf(a.runDir).length) {
       const root = twin(a.repoDir);

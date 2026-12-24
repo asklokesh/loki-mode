@@ -951,7 +951,6 @@ export interface KnownFact { id: string; source: string; kind: string; title: st
 export interface FactsAnswer { facts: KnownFact[]; total: number; next_cursor: string | null; measured: { at: string; stale: { cases: number; served: number }; leaks: { cases: number; served: number } } | null }
 export const getKnownSources = (): Promise<{ sources: KnownSource[] }> => get("/v1/knowledge");
 export const getFacts = (f: { source?: string; state?: string; q?: string }, cursor: string | null = null): Promise<FactsAnswer> => get(`/v1/knowledge/facts${filterQs({}, { ...f, cursor })}`);
-/** Reads one source again, or every one; resolves when it is done, which can take minutes. */
 /** What Loki keeps about one repository: the files of its .loki-knowledge/ folder. text is empty in the list. */
 export interface FolderFile { path: string; word: "checked" | "note" | "review"; subject: string; run: string | null; commit: string | null; restsOn: string[]; old: string | null; by: string | null; committed: boolean; text: string }
 export const getFolder = (repo: string): Promise<{ notice: string; files: FolderFile[] }> => get(`/v1/knowledge/folder?repo=${encodeURIComponent(repo)}`);
@@ -959,6 +958,7 @@ const folderFile = (repo: string, path: string): string => `/v1/knowledge/folder
 export const getFolderFile = (repo: string, path: string): Promise<FolderFile> => get(folderFile(repo, path));
 export const correctFolderFile = (repo: string, path: string, text: string): Promise<FolderFile> => sendJson("PUT", folderFile(repo, path), { text });
 export const deleteFolderFile = (repo: string, path: string): Promise<{ deleted: true }> => sendJson("DELETE", folderFile(repo, path), {});
+/** Reads one source again, or every one; resolves when it is done, which can take minutes. */
 export const syncKnowledge = (source: string | null): Promise<{ results: unknown }> => postJson("/v1/knowledge/sync", source ? { source } : {});
 
 // ---- What was put where, and how it held (server routes/ship.ts, #1016; the records of this machine, so the owner's). ----

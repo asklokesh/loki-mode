@@ -339,7 +339,7 @@ export function sharedVolumes(repoDir: string): boolean {
 }
 /** Copies what git does not track from the checkout into the base copy (which only this user can read, and which is removed right after). Dependency folders are linked instead, and caches are left out. False when something could not be copied whole: the base would then start with less. */
 export function copyUntracked(from: string, to: string): boolean {
-  const skip = ["node_modules", ".venv", ".loki", ".git", "coverage", "__pycache__", ".pytest_cache", ".next", ".turbo", ".cache"].map((d) => `:(exclude,glob)**/${d}/**`);
+  const skip = ["node_modules", ".venv", ".loki", ".loki-knowledge", ".git", "coverage", "__pycache__", ".pytest_cache", ".next", ".turbo", ".cache"].map((d) => `:(exclude,glob)**/${d}/**`);
   let files: string[];
   try { files = safeGit(from, ["ls-files", "-z", "--others", "--", ".", ...skip], { maxBuffer: 16 * 1024 * 1024 }).split("\0").filter((f) => f !== "" && !/(?:^|\/)\.DS_Store$|\.(?:log|tsbuildinfo)$/.test(f)); } catch { return false; }
   if (files.length > 500) return false;

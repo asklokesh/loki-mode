@@ -373,6 +373,7 @@ await leg("folder: the list carries no text, a path outside it is refused, a cor
   eq((await send("DELETE", done.json.path, {})).json, { deleted: true }, "deleted");
   const page = readFileSync(join(CP, "../ui/src/components/KnowledgeFolder.tsx"), "utf8");
   ok(!/dangerouslySetInnerHTML|href=/.test(page), "the text of a file is drawn as text");
+  ok(page.includes("f.restsOn ?? []") && page.includes("a.files ?? []") && page.includes("f.text ?? \"\""), "a field a Hub leaves out does not stop the page");
   t.close();
 });
 
