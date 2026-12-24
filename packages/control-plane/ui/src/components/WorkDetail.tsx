@@ -427,7 +427,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     ["Branch", d?.delivery?.branch ? <span className="lk-line"><span className="lk-mono lk-long">{d.delivery.branch}</span><CopyButton text={d.delivery.branch} label="Copy the branch" small iconOnly /></span> : null],
     ["Issue", r.issue_ref],
     ["Pull request", prSafe ? <a className="lk-link" href={prSafe} target="_blank" rel="noopener noreferrer">{prNum ? `#${prNum}` : "Open"}{r.pr_state?.state ? ` ${r.pr_state.state}` : r.pr_draft ? " draft" : ""}</a> : null],
-    ["App", app ? <a className="lk-link" href={withQuery("#deploys", { q: app.name })}>{app.name}</a> : null],
+    ["App", app ? <a className="lk-link" href={withQuery("#deploys", { repo: app.name })}>{app.name}</a> : null],
     ["Asked by", work?.asked_by ?? r.actor ?? null],
     ["Started", r.started_at ? <Time at={r.started_at} /> : null],
     ["Updated", work?.updated_at ? <Time at={work.updated_at} /> : r.last_event_at ? <Time at={r.last_event_at} /> : null],

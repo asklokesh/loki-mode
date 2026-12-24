@@ -2859,6 +2859,7 @@ await leg("book reads, never writes by itself", async () => {
   eq(page.match(/writeBook\(repo[^)]*\)/g), ["writeBook(repo)", "writeBook(repo, true)"], "the calls that spend");
   ok0(/const writeTheBook = [^\n]*writeBook\(repo\)/.test(page) && /const goOnWriting = [^\n]*writeBook\(repo, true\)/.test(page), "a write outside the two presses");
   ok0(!/makeBook/.test(lib) && /export const planBook = [^\n]*"\/v1\/book\/make", \{ repo \}\);/.test(lib), "planBook may start a write");
+  ok0(/const planPart = [^\n]*\{ repo, \.\.\.part \}\);/.test(page) && (page.match(/yes: true/g) ?? []).length === 1, "a third call that spends");
   const rules = css.slice(css.lastIndexOf("@media print{")).split("\n}")[0]!.split("\n").slice(1);
   ok0(rules.length > 0 && rules.every((r) => r.split("{")[0]!.split(/,(?![^()]*\))/).every((s) => s.includes(".lk-book"))), "a print rule reaches another page");
   const { bookHtml, chaptersOf } = await import(join(ui, "lib/book.ts"));
