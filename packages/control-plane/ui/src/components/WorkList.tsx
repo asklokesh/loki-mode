@@ -16,7 +16,7 @@ import { NOT_HERE } from "./Goals";
 import { WideRows } from "./Wide";
 import { Waiting } from "./Waiting";
 import { goalLine, goalTitle, untitled, workHref, type GoalRow } from "../lib/model";
-import { inFolder, readGoals, useKept, useWorkIndex, type GoalsState } from "../lib/data";
+import { inFolder, readGoals, useKept, useNeeds, useWorkIndex, type GoalsState } from "../lib/data";
 import { viewLink } from "../lib/nav";
 import { pulse } from "../lib/pulse";
 import { href, setQuery, useRoute, WORK_TABS, type WorkTab } from "../lib/router";
@@ -29,6 +29,9 @@ const FILTER_STATE: Record<string, { name: "queued" | "ready" | "history"; state
 const TAB_STATES: Record<Tab, (PieceState | "all")[]> = { all: ["all"], needs: ["waiting", "ready"], running: ["running"], done: ["merged"] };
 /** The states one tab reads, in the order their rows are drawn. A State filter replaces them; a value the server would refuse is ignored. */
 export const statesOf = (tab: Tab, filter?: string): (PieceState | "all")[] => (filter && Object.hasOwn(FILTER_STATE, filter) ? [FILTER_STATE[filter]!.state] : TAB_STATES[tab]);
+/** The number on a tab: the server's work counts and the goals of its states. Needs you is the count GET /v1/needs gives, the one the Needs you page lists. */
+export const tabCount = (tab: Tab, counts: WorkIndexResponse["states"] | undefined, goals: (s: PieceState | "all") => readonly unknown[], needs: { count?: number; total: number } | null): number | undefined =>
+  (tab === "needs" ? needs?.count ?? needs?.total : counts ? TAB_STATES[tab].reduce((sum, s) => sum + (counts[s] ?? 0) + goals(s).length, 0) : undefined);
 /** Two reads as one list: each id once, the first one wins (a piece can move between the two reads). */
 export const joinRows = (a: WorkItem[], b: WorkItem[]): WorkItem[] => {
   const seen = new Set<string>();
@@ -133,6 +136,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const sortQ = query["sort"], sort: WorkSort = sortQ && Object.hasOwn(COL_OF, sortQ) ? (sortQ as WorkSort) : "updated", dir = query["dir"] === "asc" ? "asc" : "desc";
   const age = query["age"] ?? "", since = useMemo(() => (age && /^\d+$/.test(age) ? new Date(Date.now() - Number(age) * 86_400_000).toISOString().slice(0, 10) : undefined), [age]);
   const person = query["person"] === "me" ? me ?? undefined : query["person"];
+  const needs = useNeeds(tick, { repo: query["repo"], person }).a;
   const states = statesOf(tab, stateQ), two = states.length > 1;
   const ask: WorkIndexQuery = useMemo(() => ({
     sort, dir, repo: query["repo"] ?? null, person: person ?? null, proof: (query["proof"] as ProofLabel | undefined) ?? null, q: query["q"], since, include_hidden: query["hidden"] === "1", limit: 100,
@@ -162,11 +166,8 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   // the other filters are ones a goal cannot answer
   const goalsFor = (state: PieceState | "all"): GoalRow[] => (["person", "proof", "age", "hidden"].some((k) => !!query[k]) ? [] : goalsOn(goalsState?.data?.programs ?? [], state, query["q"], query["repo"]));
   const without = (...keys: string[]): Record<string, string> => Object.fromEntries(Object.entries(query).filter(([k]) => !keys.includes(k)));
-  const tabs: TabItem[] = WORK_TABS.map((t) => {
-    // the server's counts leave the long goals out
-    const n = counts ? TAB_STATES[t].reduce((sum, s) => sum + (counts[s] ?? 0) + goalsFor(s).length, 0) : undefined;
-    return { id: t, label: TAB_WORD[t], href: href.state(TAB_NAME[t], without("open", "view", "state")), count: n };
-  });
+  // the server's counts leave the long goals out
+  const tabs: TabItem[] = WORK_TABS.map((t) => ({ id: t, label: TAB_WORD[t], href: href.state(TAB_NAME[t], without("open", "view", "state")), count: tabCount(t, counts, goalsFor, needs) }));
 
   const rows: Row[] = [
     ...(recurring ? [] : goalsFor(states[0]!)).map((g): Row => ({ id: `goal:${g.program_id}:${g.repo ?? ""}`, goal: g })),
@@ -247,7 +248,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const rowOf = (r: Row) => {
     if (r.goal) return { ...goalSummary(r.goal), facts: shortRepo(r.goal.origin ?? r.goal.repo), right: <Tag>Long goal</Tag> as ReactNode };
     const i = r.item!, s = workState(i), unread = s === "running" || s === "queued", more = proofSay(i.proof);
-    return { mark: sealOf(i), title: titleOf(i), facts: [shortRepo(i.origin_repo), unread ? "" : more].filter(Boolean).join(" \u00b7 "), href: workHref(i), right: <>{!i.proof ? <Bar w="s" /> : unread ? <StateWord word={STATE_WORD[s]} weight="quiet" /> : labelOf(i)}<Time at={i.updated_at ?? i.latest.started_at} ago={false} /></> as ReactNode };
+    return { mark: sealOf(i), title: titleOf(i), facts: [shortRepo(i.origin_repo), unread ? "" : more].filter(Boolean).join(" \u00b7 "), href: workHref(i), right: <>{i.latest.job ? <Tag>Recurring</Tag> : null}{!i.proof ? <Bar w="s" /> : unread ? <StateWord word={STATE_WORD[s]} weight="quiet" /> : labelOf(i)}<Time at={i.updated_at ?? i.latest.started_at} ago={false} /></> as ReactNode };
   };
   const isOpen = (r: Row): boolean => !!r.item && (route.work?.id === r.item.id || (!!route.run && route.run.source === r.item.latest.source_id && route.run.run === r.item.latest.run_id));
 
@@ -292,7 +293,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
                     return stop ? <div key={r.id} className="lk-line"><div className="lk-grow">{line}</div>{stop}</div> : line;
                   })}</ListRows>}
             {hasMore ? <div ref={sentinel} aria-hidden="true" data-testid="more-sentinel" /> : null}
-            {!hasMore && total > 0 ? <p className="lk-pad lk-f3 lk-sm">{countText(total)} in all</p> : null}
+            {!hasMore && total > 0 ? <p className="lk-pad lk-f3 lk-sm">{countText(total)} in all{tab === "needs" && !filtered && (needs?.count ?? 0) > total ? <> here. <a className="lk-link" href={href.home()}>Home lists everything that needs you</a></> : null}</p> : null}
           </div>
         </>
       )}

@@ -23,7 +23,7 @@ import { riskOf, sayWrong, type RiskView } from "../risk_reading.ts";
 import { clean } from "./decisions.ts";
 import { currentActor, personKey } from "../auth.ts";
 import { noNewStart, resultLines, type ResultLines } from "../result_lines.ts";
-import { loadEvents } from "../runs.ts";
+import { loadEvents, titleOf } from "../runs.ts";
 import { itemState, runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import type { Database } from "bun:sqlite";
@@ -360,11 +360,12 @@ export const wideRepos = (cards: readonly Need[]): string[][] => cards.map((n) =
 export function needsOfWatch(ctx: RouteCtx, actor: ReturnType<typeof currentActor>, canAct = true): Need[] {
   const refused = refusedRuns(ctx.db);
   return pausedRuns(ctx.db, actor).map((x) => {
-    const origin = ctx.db.$client.query("select origin_repo o from runs where source_id = ? and run_id = ?").get(x.source_id, x.run_id) as { o: string | null } | null | undefined;
+    const origin = ctx.db.$client.query("select origin_repo o, issue_ref i from runs where source_id = ? and run_id = ?").get(x.source_id, x.run_id) as { o: string | null; i: string | null } | null | undefined;
+    const intake = loadEvents(ctx.db, x.source_id, x.run_id).find((e) => e.type === "stage.completed" && e.stage === "intake");
     const run = { source_id: x.source_id, run_id: x.run_id }, why = sentence(x.why ?? "The watch saw something that stands out and paused the run");
     const places = refused.get(`${x.source_id}/${x.run_id}`)?.places;
     const odd: Odd = { kind: "paused", say: why, ...(places?.length ? { places } : {}) };
-    return { id: `watch:${x.source_id}/${x.run_id}`, kind: "hold", title: "Loki paused this run", repo: origin?.o ?? null, why, at: x.at, link: `#run/${encodeURIComponent(x.source_id)}/${encodeURIComponent(x.run_id)}`, run, question: null, items: [], pr_url: null, goal: null,
+    return { id: `watch:${x.source_id}/${x.run_id}`, kind: "hold", title: "Loki paused this run", about: titleOf(intake?.data as Record<string, unknown> | undefined) ?? origin?.i ?? undefined, repo: origin?.o ?? null, why, at: x.at, link: `#run/${encodeURIComponent(x.source_id)}/${encodeURIComponent(x.run_id)}`, run, question: null, items: [], pr_url: null, goal: null,
       lines: null, odd, steps: [], app: null, risk: null, actions: actionsOf({ run, on: "paused", lines: null, odd, prUrl: null, canAct }) } satisfies Need;
   });
 }
@@ -766,7 +767,7 @@ export async function needsFor(ctx: RouteCtx, person: { id: string; org: string 
   const as: RouteCtx = { ...ctx, peerIsLoopback: () => owner, ...(jobs ? { jobs: { needs: (c) => { try { return jobs.needs(c); } catch { return []; } } } } : {}) };
   return actorStore.run(actor, async () => {
     await readDeliveries(as);
-    return needsQueue(as, none).slots.map((s) => ({ id: s.id, title: s.repeats > 1 ? `${s.repeats} starts stopped` : (s.row?.title ?? s.need?.title ?? "") }));
+    return needsQueue(as, none).slots.map((s) => ({ id: s.id, title: s.repeats > 1 ? `${s.repeats} starts stopped` : (s.row?.title ?? s.need?.about ?? s.need?.title ?? "") }));
   });
 }
 

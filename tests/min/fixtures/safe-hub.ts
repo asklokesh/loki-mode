@@ -86,11 +86,12 @@ try {
   say((await req(`/v1/runs/${SRC}/${RUN}/safety`, { bearer: AGENT })).status === 200, "an agent reads the safety of its own run", "not 200");
 
   // a run paused by the watch is a hold, and leaves the list after run.resumed
-  const needsHave = async (): Promise<{ why: string; title: string } | null> => ((await (await req("/v1/needs")).json()) as { items: { id: string; why: string; title: string; kind: string }[] }).items.find((n) => n.id === `watch:${SRC}/${RUN}`) ?? null;
+  const needsHave = async (): Promise<{ why: string; title: string; about?: string } | null> => ((await (await req("/v1/needs")).json()) as { items: { id: string; why: string; title: string; kind: string }[] }).items.find((n) => n.id === `watch:${SRC}/${RUN}`) ?? null;
   say((await needsHave()) === null, "a run not paused is not a hold");
+  put("stage.completed", { title: "Add a rate limit", source: "text" }, "intake");
   put("watch.paused", { session_id: "it1", agent_id: `${RUN}/it1`, why: "It asked two hosts it may not reach", counts, decided_by: "rule", rule: "refused_hosts" });
   const held = await needsHave();
-  say(held !== null && held.title === "Loki paused this run" && held.why === "It asked two hosts it may not reach.", "a paused run is a hold with the watch's sentence", JSON.stringify(held));
+  say(held !== null && held.title === "Loki paused this run" && held.why === "It asked two hosts it may not reach." && held.about === "Add a rate limit", "a paused run is a hold with the watch's sentence, and names its task", JSON.stringify(held));
   const after = await (await req(`/v1/runs/${SRC}/${RUN}/safety`)).json() as { watch: { kind: string }[] };
   say(after.watch.length === 1 && after.watch[0]!.kind === "paused", "safety lists what the watch saw", JSON.stringify(after.watch));
   put("stage.started", {}, "verify");
