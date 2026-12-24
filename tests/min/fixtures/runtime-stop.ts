@@ -169,7 +169,7 @@ try {
   const only = ten.createToken(db, { orgId: "acme", name: "monitor", role: "operator", scopes: ["fleet:stop"] }).token;
   const onlyFirst = await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "org" } });
   const fb = await onlyFirst.json() as { stop: { id: string } };
-  say(first.status === 200, "a stop-only token stops its organisation", `status ${first.status}`);
+  say(onlyFirst.status === 200, "a stop-only token stops its organisation", `status ${onlyFirst.status}`);
   const list = await req("/v1/stop", { bearer: only }), lifted = await req(`/v1/stop/${fb.stop.id}/lift`, { method: "POST", bearer: only });
   say(list.status === 403 && lifted.status === 403, "a stop-only token neither lists nor lifts", `list ${list.status}, lift ${lifted.status}`);
   const every = await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "all" } }), other = await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "org", target: "beta" } });
