@@ -107,7 +107,7 @@ export function StopEverything({ onClose, onDone, scope }: { onClose: () => void
   const inForce = scope ? stops.length > 0 : all.inForce;
   const { busy, run } = useDo();
   const noun = scope?.kind === "org" ? "organisation" : (scope?.kind ?? "");
-  const named = scope ? `${noun.charAt(0).toUpperCase()}${noun.slice(1)} ${scope.name}` : "Everything";
+  const named = scope?.kind === "goal" ? "This goal" : scope ? `${noun.charAt(0).toUpperCase()}${noun.slice(1)} ${scope.name}` : "Everything";
   const word = scope ? "stop" : "stop everything";
   const locked = reason.trim() === "" || typed !== word;
   const stop = async (): Promise<void> => {
@@ -133,7 +133,7 @@ export function StopEverything({ onClose, onDone, scope }: { onClose: () => void
     </Dialog>
   );
   return (
-    <Dialog title={scope ? `Stop ${noun} ${scope.name}?` : "Stop everything?"} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" busy={busy} disabled={locked} reason={`Write why, and type ${word}`} onClick={() => void stop()}>{scope ? `Stop ${noun} now` : "Stop everything now"}</Button></>}>
+    <Dialog title={scope?.kind === "goal" ? "Stop this goal on every runner?" : scope ? `Stop ${noun} ${scope.name}?` : "Stop everything?"} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" busy={busy} disabled={locked} reason={`Write why, and type ${word}`} onClick={() => void stop()}>{scope ? `Stop ${noun} now` : "Stop everything now"}</Button></>}>
       <p>{scope?.kind === "goal" ? "Its work on every runner ends now. Commits, pull requests and records are kept. No runner starts a part of it until a person lifts the stop. Parts that were started without a runner go on: use Stop on the goal's page for those." : scope ? "Running work ends now. Commits, pull requests and records are kept. Nothing new starts until a person lifts the stop." : "Stopping ends every box and every Hub login of the runners it covers, and nothing starts again until a person lifts it."}</p>
       <TextField autoFocus label={scope ? "Why are you stopping it?" : "Why are you stopping everything?"} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
       <TextField kind="code" label={`Type ${word} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />

@@ -198,7 +198,7 @@ function CommandList({ run, x }: { run: string; x: NonNullable<RunSafety["comman
   const all = x.shown.length === x.total;
   return (
     <>
-      <p className="lk-text">{x.total === 0 ? "No commands were run." : x.total === 1 ? "1 command was run." : `${x.total} commands were run.`}</p>
+      <p className="lk-text">{x.total === 0 ? "No commands are on record." : x.total === 1 ? "1 command is on record." : `${x.total} commands are on record.`}</p>
       {all ? null : <p className="lk-f3 lk-sm">The Hub holds the longest of each session. The full list is on the machine that ran it: <span className="lk-mono lk-long">loki runs --network {run} --commands</span></p>}
       {x.shown.length === 0 ? null : (
         <details>

@@ -475,7 +475,7 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
       <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (text.trim() && !over && !busy) void act(async () => { const { applies } = await post(g, "steer", { text: text.trim() }); setText(""); onActed?.(); return `Sent. ${applies ?? "Read before the next round of parts."}`; }); }}>
         <TextArea label="Tell it something" kind="text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two"
           error={over ? `That is ${n} characters. Shorten it to ${STEER_MAX} to send it.` : undefined} help="Read before the next round of parts." />
-        <div className="lk-line"><Button type="submit" disabled={busy || over || !text.trim()}>Send</Button><Button kind="harm" icon="pause" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}>Stop</Button>{mayStop ? <Button kind="harm" icon="stop" disabled={busy} onClick={() => setStopping(true)}>Stop on every runner</Button> : null}</div>
+        <div className="lk-line"><Button type="submit" disabled={busy || over || !text.trim()}>Send</Button><Button kind="harm" icon="pause" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}>Stop</Button>{mayStop && g.parts.some((q) => q.where) ? <Button kind="harm" icon="stop" disabled={busy} onClick={() => setStopping(true)}>Stop on every runner</Button> : null}</div>
       </form>
       {asking ? <ConfirmDialog title="Stop this goal?" say="No new part starts. A part that is running finishes its own work first." verb="Stop the goal" busy={busy} onClose={() => setAsking(false)} onConfirm={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })} /> : null}
       {stopping ? <Suspense fallback={null}><StopDialog scope={{ kind: "goal", target: g.program_id, name: g.goal }} onClose={() => setStopping(false)} /></Suspense> : null}
@@ -569,11 +569,12 @@ export function grantLine(gr: Grant, now = Date.now()): { say: string; live: boo
   if (ended) return { say: `Allowed to ${what}. It ended on ${gr.until.slice(0, 10)}.`, live: false };
   return { say: `Allowed to ${what} in ${gr.repos.join(", ") || "no repository"}: ${left} of ${gr.limit} left${money}. Ends ${gr.until.slice(0, 10)}.`, live: true };
 }
-const ACTIONS = ["pr.open", "deploy.preview", "package.add"];
+const ACTIONS = ["pr.open", "deploy.preview"];
 const FAR = [["this_act", "Only this once"], ["this_repository", "For this repository"], ["this_goal", "For this goal"]] as const;
-/** start: the question being answered; the form opens filled in with it. */
+const inDays = (n: number): string => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+/** start: the question being answered; the form then asks only how far the yes goes and until when. */
 function GiveForm({ goal, repo, start, onGiven, onClose }: { goal: string; repo: string; start?: GrantAsk; onGiven: () => void; onClose?: () => void }) {
-  const [open, setOpen] = useState(!!start), [actions, setActions] = useState<string[]>([start?.action ?? "pr.open"]), [repos, setRepos] = useState(start?.repo ?? repo), [far, setFar] = useState<(typeof FAR)[number][0]>(start ? "this_act" : "this_goal"), [target, setTarget] = useState(start?.target ?? ""), [until, setUntil] = useState(""), [limit, setLimit] = useState("5"), [usd, setUsd] = useState("");
+  const [open, setOpen] = useState(!!start), [actions, setActions] = useState<string[]>([start?.action ?? "pr.open"]), [repos, setRepos] = useState(start?.repo ?? repo), [far, setFar] = useState<(typeof FAR)[number][0]>(start ? "this_act" : "this_goal"), [target, setTarget] = useState(start?.target ?? ""), [until, setUntil] = useState(start ? inDays(7) : ""), [limit, setLimit] = useState("5"), [usd, setUsd] = useState("");
   const { busy, said, act } = useAct(onGiven);
   if (!open) return <div><Button onClick={() => setOpen(true)}>Give leave</Button></div>;
   const once = far === "this_act", close = (): void => { setOpen(false); onClose?.(); };
@@ -585,18 +586,18 @@ function GiveForm({ goal, repo, start, onGiven, onClose }: { goal: string; repo:
   });
   return (
     <div className="lk-sect lk-read">
-      <fieldset className="lk-sect"><legend className="lk-label">What it may do</legend>
+      {start ? null : <fieldset className="lk-sect"><legend className="lk-label">What it may do</legend>
         {ACTIONS.map((a) => <Checkbox key={a} label={actionWord(a)} checked={actions.includes(a)} onChange={(on) => setActions(on ? [...actions, a] : actions.filter((x) => x !== a))} />)}
-      </fieldset>
+      </fieldset>}
       <fieldset className="lk-sect"><legend className="lk-label">How far</legend>
         {FAR.map(([v, name]) => <Radio key={v} name="grant-far" label={name} checked={far === v} onChange={() => setFar(v)} />)}
       </fieldset>
-      {once ? <TextField label="Target (the one place or package this is for)" value={target} onChange={(e) => setTarget(e.target.value)} /> : null}
-      <TextField label="Repositories (comma separated)" value={repos} onChange={(e) => setRepos(e.target.value)} />
+      {once && !start ? <TextField label="Target (the one place or package this is for)" value={target} onChange={(e) => setTarget(e.target.value)} /> : null}
+      {start ? null : <TextField label="Repositories (comma separated)" value={repos} onChange={(e) => setRepos(e.target.value)} />}
       <TextField label="Until (date)" type="date" width="s" value={until} onChange={(e) => setUntil(e.target.value)} />
       {once ? null : <TextField label="How many times" type="number" min={1} width="s" value={limit} onChange={(e) => setLimit(e.target.value)} />}
-      <TextField label="Most to spend in dollars (optional)" type="number" min={0} width="s" value={usd} onChange={(e) => setUsd(e.target.value)} />
-      <div className="lk-line"><Button kind="quiet" busy={busy} disabled={actions.length === 0 || until === "" || !(once || Number(limit) >= 1)} onClick={give}>Give</Button><Button kind="plain" disabled={busy} onClick={close}>Cancel</Button></div>
+      {start ? null : <TextField label="Most to spend in dollars (optional)" type="number" min={0} width="s" value={usd} onChange={(e) => setUsd(e.target.value)} />}
+      <div className="lk-line"><Button kind="quiet" busy={busy} disabled={actions.length === 0 || until === "" || !(once || Number(limit) >= 1)} onClick={give}>{start ? "Allow" : "Give"}</Button><Button kind="plain" disabled={busy} onClick={close}>Cancel</Button></div>
       {said ? <Told t={said.t} bad={said.bad} /> : null}
     </div>
   );
@@ -608,13 +609,13 @@ export function GrantsView({ grants, asked = [], error, goal, repo, onChanged }:
   return (
     <Sect title="What it may do without asking" id="goal-grants">
       {asked.length === 0 ? null : (
-        <ul className="lk-left" aria-label="Loki asks">{asked.map((q) => <li key={`${q.action} ${q.repo} ${q.target}`}><span>{q.ask}</span><Button small className="lk-tap" onClick={() => setAnswer(q)}>Answer</Button></li>)}</ul>
+        <ul className="lk-left" aria-label="Loki asks">{(answer ? [answer] : asked).map((q) => <li key={`${q.action} ${q.repo} ${q.target}`}><span>{q.ask}</span>{answer ? <span /> : <Button small className="lk-tap" onClick={() => setAnswer(q)}>Answer</Button>}</li>)}</ul>
       )}
-      {!grants ? (error ? <ErrorNote title="Its leave could not be read" what={error} /> : <Loading what="Reading its leave" rows={2} />) : grants.length === 0 ? <p className="lk-f2">No limits were set here, so it opens pull requests as your policy says. Once you give leave, it opens them alone only inside what you gave; any other is a draft.</p> : (
+      {!grants ? (error ? <ErrorNote title="Its leave could not be read" what={error} /> : <Loading what="Reading its leave" rows={2} />) : grants.length === 0 ? asked.length ? null : <p className="lk-f2">No limits were set here, so it opens pull requests as your policy says. Once you give leave, it opens them alone only inside what you gave; any other is a draft.</p> : (
         <ul className="lk-left" aria-label="Leave given">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}><span>{l.say}</span>{l.live ? <Button small className="lk-tap" disabled={busy} onClick={() => back(gr.id)}>Take back</Button> : <span />}</li>; })}</ul>
       )}
       {said ? <Told t={said.t} bad={said.bad} /> : null}
-      <GiveForm key={answer ? `${answer.action} ${answer.repo} ${answer.target}` : "new"} goal={goal} repo={repo} {...(answer ? { start: answer } : {})} onGiven={onChanged} onClose={() => setAnswer(null)} />
+      {asked.length && !answer ? null : <GiveForm key={answer ? `${answer.action} ${answer.repo} ${answer.target}` : "new"} goal={goal} repo={repo} {...(answer ? { start: answer } : {})} onGiven={onChanged} onClose={() => setAnswer(null)} />}
     </Sect>
   );
 }
