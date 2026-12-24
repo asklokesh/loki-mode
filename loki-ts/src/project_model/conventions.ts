@@ -883,6 +883,8 @@ function closedForProfile(repoDir: string, env: NodeJS.ProcessEnv): ClosedPr[] |
 const SIGNED_LINE = /^Signed-off-by:/m;
 const HELPER_PATH = /(^|\/)(tests?|spec|__tests__)\/.*(helpers?|fixtures?|testutils?|conftest|factories)/i;
 
+/** When the host last gave no answer, per profile file: the stages of one run ask once in ten minutes, not once each. */
+const notRead = new Map<string, number>();
 /** The profile kept in the repository record, read again from the host after a week. When that read fails the written rules hold and nothing is kept. Never throws. */
 export function reviewProfile(repoDir: string, env: NodeJS.ProcessEnv = process.env): ReviewProfile {
   const now = new Date();
@@ -894,7 +896,8 @@ export function reviewProfile(repoDir: string, env: NodeJS.ProcessEnv = process.
       if (p.v === 1 && Array.isArray(p.test_helpers) && now.getTime() - Date.parse(p.read_at) < PROFILE_DAYS * 86_400_000) return p;
     } catch { /* none yet, or unreadable: read again */ }
     rules = writtenRules(repoDir, env);
-    const rows = closedForProfile(repoDir, env);
+    const rows = now.getTime() - (notRead.get(file) ?? 0) < 600_000 ? null : closedForProfile(repoDir, env);
+    if (!rows && now.getTime() - (notRead.get(file) ?? 0) >= 600_000) notRead.set(file, now.getTime());
     if (rows) {
       const p = learnProfile(rows, rules, now);
       writeAtomic(file, JSON.stringify(p) + "\n");

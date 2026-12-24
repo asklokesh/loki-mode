@@ -773,6 +773,8 @@ print(sys.argv[2], rec["status"], layer, "cites" if cites else "badcite", sys.ar
 PY
 }
 run_engine wrong
+# A test that ran and failed is told by its own line, never beside "no tests ran". Plant: seal.ts evaluateSeal drops testRed.
+grep -q '"check fails"' "$RUNDIR/receipt.json" && ! grep -q '"no tests executed"' "$RUNDIR/receipt.json" && ok "a run whose test failed is not said to have run no tests" || bad "a run whose test failed: $(grep -oE '"(check fails|no tests executed)"' "$RUNDIR/receipt.json" | sort | uniq -c | tr '\n' ' ') (want: check fails, and never no tests executed)"
 A5_BAD="$(improve_a5)"; A5_OUT="$(printf '%s\n' "$OUT" | outcome_of)"
 case "$A5_BAD" in "0 blamed "*" cites same") case "$A5_BAD" in *" model "*|*" harness "*|*" tool "*|*" environment "*|*" routing "*|*" task "*|*" unknown "*) ok "improve A5: why --json on a stub run ending $A5_OUT: exit 0, blamed with a known layer, every cited seq and type is in its events.jsonl, receipt and log unchanged ($A5_BAD)" ;; *) bad "improve A5 (below VERIFIED): layer not one of the seven: $A5_BAD" ;; esac ;; *) bad "improve A5 (below VERIFIED, outcome $A5_OUT): $A5_BAD (want: 0 blamed <layer> cites same)" ;; esac
 # The first look at a real receipt's shape: its top-level keys, whether held_by is there, and the held_by kinds beside the openItems kinds.
@@ -3210,7 +3212,7 @@ grep -q '^EXIT 0$' <<< "$O765" || bad "#765 output unit script crashed: $(printf
 while IFS= read -r line; do case "$line" in "OK "*) ok "#765 ${line#OK }" ;; "NO "*) bad "#765 ${line#NO }" ;; esac; done <<< "$O765"
 [ "$(grep -c '^OK ' <<< "$O765")" = 8 ] || bad "#765 output unit script: $(grep -c '^OK ' <<< "$O765") of 8 legs passed"
 # words: through bin/loki and route.sh on the stub, in a checkout whose origin is github.com/acme/x, with a gh that only logs (no network).
-o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|<gh calls, the read of the repository's merged pull requests for its review habits (project_model/conventions.ts) left out>|<issue when the goal line read it as an issue, else words>|<first word of the Outcome line>|<rungs level:reasons:whether a push line printed>"
+o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|<gh calls, the read of the repository's merged pull requests for its review habits (project_model/conventions.ts) left out once: a host that does not answer is asked one time in a run>|<issue when the goal line read it as an issue, else words>|<first word of the Outcome line>|<rungs level:reasons:whether a push line printed>"
     local name="$1" d; shift; d="$(mktemp -d "$T/o765w.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
     git -C "$d/repo" init -q -b main && git -C "$d/repo" config user.name e2e && git -C "$d/repo" config user.email e2e@example.invalid
     git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml && git -C "$d/repo" commit -q -m base && git -C "$d/repo" remote add origin https://github.com/acme/x.git
@@ -3224,7 +3226,9 @@ o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|
     python3 -I -c 'import json, sys, glob
 ev = [json.loads(l) for f in glob.glob(sys.argv[1] + "/repo/.loki/runs/*/events.jsonl") for l in open(f) if l.strip()]
 st = next((e["data"] for e in ev if e["type"] == "run.started"), {})
-try: gh = sum(1 for l in open(sys.argv[1] + "/gh.log") if l.strip() and not ("api graphql" in l and "pullRequests(states:MERGED" in l))
+try:
+    calls = [l for l in open(sys.argv[1] + "/gh.log") if l.strip()]; habits = sum("api graphql" in l and "pullRequests(states:MERGED" in l for l in calls)
+    gh = len(calls) - min(habits, 1)
 except OSError: gh = 0
 out = open(sys.argv[1] + "/out.log").read()
 issue = "issue" if "as issue acme/x#" in out else "words"
