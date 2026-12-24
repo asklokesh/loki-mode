@@ -50,6 +50,10 @@ const later = (outcome: string, shown_as: string | null): string => { const c = 
 row("card: a result taken back after the seal is the big word", ["NOT PROVEN/warn", "FAILED/bad", "UNREADABLE/warn", "VERIFIED/ok", "VERIFIED/ok", "NOT PROVEN/warn"],
   [later("VERIFIED", "NOT_PROVEN"), later("VERIFIED", "FAILED"), later("VERIFIED", "VERIFIED_BY_ALL"), later("VERIFIED", null), later("VERIFIED", "VERIFIED"), later("NOT_PROVEN", "VERIFIED")]);
 
+// red before the change is counted by itself, and an older label that reads lower today is said
+const older = card.cardOf({ ...facts, checks: { passed: 76, total: 76, before: 23 }, signed_as: "VERIFIED" }, { ...check, outcome: "NOT_PROVEN" });
+row("card: checks that failed before the change stand by themselves, and the older label is explained", [["Checks passed", "76 of 76"], ["Already failing", "23"], "It was signed as verified. By the rules Loki has today it reads not proven."], [older.rows[1], older.rows[2], older.under]);
+
 // row 2
 const open = { id: "D-000000000001", text: "sum drops the last item", kind: "DEFECT", by: "reviewer", tree: "", place: null, expect: null, handed: false, closed: null };
 const outcome = outcomeOf({ schema: "loki.v10.receipt/1", run_id: "e10-card", verdict: "VERIFIED", proof: { ...PROOF, defects: [open] } });

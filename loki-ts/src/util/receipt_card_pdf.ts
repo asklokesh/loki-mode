@@ -27,7 +27,7 @@ const textOp = (x: number, y: number, size: number, font: string, fill: string, 
 /** One drawing operation in PDF coordinates, which start at the bottom left. */
 const drawn = (op: DrawOp): string => {
   if (op.k === "text") return textOp(op.x, PAGE_H - op.y, op.size, op.mono ? "F3" : op.bold ? "F2" : "F1", op.fill, op.text);
-  if (op.k === "line") return `q ${color(op.stroke)} RG ${op.dash ? "[4 3] 0 d " : ""}${num(op.x1)} ${num(PAGE_H - op.y1)} m ${num(op.x2)} ${num(PAGE_H - op.y2)} l S Q`;
+  if (op.k === "line") return `q ${color(op.stroke)} RG ${op.width ? `${num(op.width)} w 1 J ` : ""}${op.dash ? "[7 6] 0 d " : ""}${num(op.x1)} ${num(PAGE_H - op.y1)} m ${num(op.x2)} ${num(PAGE_H - op.y2)} l S Q`;
   if (!op.fill && !op.stroke) return "";
   const paint = op.fill && op.stroke ? "B" : op.fill ? "f" : "S";
   const set = `${op.fill ? `${color(op.fill)} rg ` : ""}${op.stroke ? `${color(op.stroke)} RG ` : ""}`;

@@ -258,7 +258,8 @@ export function cardFacts(runDir: string, runId: string, receipt: Record<string,
   const r = receipt ?? {};
   const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
   const rows = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object") : []);
-  const checks = rows(r["checks"]), lines = rows(r["issue_acceptance"]);
+  // A check that was red before the change, or that the repository itself skips, says nothing of this change: the first is counted by itself, the second not at all.
+  const all = rows(r["checks"]), before = all.filter((c) => c["result"] === "fail" && c["pre_red"] === true), checks = all.filter((c) => !before.includes(c) && !(c["result"] === "not_run" && c["repo_skipped"] === true)), lines = rows(r["issue_acceptance"]);
   const wall = (r["time"] as { wall_s?: unknown } | undefined)?.wall_s, usd = receiptUsd(r["cost"]);
   let ask: string | null = null, ended: string | null = null, now: string | null = final ?? null;
   try {
@@ -272,9 +273,9 @@ export function cardFacts(runDir: string, runId: string, receipt: Record<string,
   return {
     run_id: runId, repo: str(r["repo"]), ask, files_changed: null, ended_at: ended, shown_as: now,
     promises: lines.length ? { met: lines.filter((l) => l["status"] === "met").length, total: lines.length } : null,
-    checks: checks.length ? { passed: checks.filter((c) => c["result"] === "pass").length, total: checks.length } : null,
+    checks: checks.length ? { passed: checks.filter((c) => c["result"] === "pass").length, total: checks.length, before: before.length } : null,
     seconds: typeof wall === "number" && Number.isFinite(wall) ? wall : null,
-    cost_usd: usd, cost_known: usd !== null, loki_version: str(r["loki_version"]),
+    cost_usd: usd, cost_known: usd !== null, signed_as: str(r["verdict"]), loki_version: str(r["loki_version"]),
   };
 }
 

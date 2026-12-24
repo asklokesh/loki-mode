@@ -5,7 +5,7 @@ import { noLocalPaths, quoteSafe } from "../engine10/hold_labels.ts";
 
 export type CardTone = "ok" | "plain" | "warn" | "bad";
 /** What the caller knows about the run. Null: not known, and then the row is left out (cost: "not measured"). */
-export interface CardFacts { run_id: string; repo: string | null; ask: string | null; promises: { met: number; total: number } | null; checks: { passed: number; total: number } | null; files_changed: number | null; seconds: number | null; cost_usd: number | null; cost_known: boolean; ended_at: string | null; shown_as: string | null; loki_version: string | null }
+export interface CardFacts { run_id: string; repo: string | null; ask: string | null; promises: { met: number; total: number } | null; checks: { passed: number; total: number; before?: number } | null; files_changed: number | null; seconds: number | null; cost_usd: number | null; cost_known: boolean; ended_at: string | null; shown_as: string | null; signed_as?: string | null; loki_version: string | null }
 /** What the check of the receipt file said. integrity: verifyReceipt's verdict, or "TAMPERED" from runIdGuard, or "UNCHECKED". outcome: outcomeOf's word. */
 export interface CardCheck { integrity: string; outcome: string; receipt_sha256: string | null; kid: string | null }
 export interface CardShow { repo: boolean; ask: boolean; cost: boolean }
@@ -14,7 +14,7 @@ export interface ReceiptCard { v: 1; label: string; tone: CardTone; under: strin
 export const CARD_SIZES = { wide: [1200, 630], tall: [1080, 1350], page: [612, 792] } as const;
 export type CardSize = keyof typeof CARD_SIZES;
 /** A text's x, y is its left end on the baseline. */
-export type DrawOp = { k: "rect"; x: number; y: number; w: number; h: number; fill?: string; stroke?: string; r?: number } | { k: "line"; x1: number; y1: number; x2: number; y2: number; stroke: string; dash?: boolean } | { k: "text"; x: number; y: number; size: number; bold?: boolean; mono?: boolean; fill: string; text: string };
+export type DrawOp = { k: "rect"; x: number; y: number; w: number; h: number; fill?: string; stroke?: string; r?: number } | { k: "line"; x1: number; y1: number; x2: number; y2: number; stroke: string; dash?: boolean; width?: number } | { k: "text"; x: number; y: number; size: number; bold?: boolean; mono?: boolean; fill: string; text: string };
 export interface DrawPage { w: number; h: number; ops: DrawOp[] }
 
 const SIGNED = "Signed, and the receipt is exactly what was signed.";
@@ -73,12 +73,15 @@ export function cardOf(facts: CardFacts, check: CardCheck, show?: Partial<CardSh
   const said = cardLabel(check.integrity, check.outcome), shown = facts.shown_as?.replace(/_/g, " ") ?? "";
   // The receipt is sealed before the last check and before a stop: when what came after took the result back, the big word is the result the run has now.
   const good = (w: string): boolean => w === "VERIFIED" || w === "ALREADY SATISFIED", lowered = good(said.label) && shown !== "" && !good(shown);
-  const { label, tone, under } = !lowered ? said : { label: isOutcome(shown.replace(/ /g, "_")) ? shown : "UNREADABLE", tone: (shown === "FAILED" || shown === "TAMPERED" ? "bad" : "warn") as CardTone, under: "The receipt was sealed with a better result. What came after took it back." };
+  // Signed under older rules that today's rules read lower: the card says so, for the reader who saw the better word somewhere else.
+  const older = !good(said.label) && said.tone !== "bad" && facts.signed_as === "VERIFIED" ? { ...said, under: `It was signed as verified. By the rules Loki has today it reads ${said.label.toLowerCase()}.` } : said;
+  const { label, tone, under } = !lowered ? older : { label: isOutcome(shown.replace(/ /g, "_")) ? shown : "UNREADABLE", tone: (shown === "FAILED" || shown === "TAMPERED" ? "bad" : "warn") as CardTone, under: "The receipt was sealed with a better result. What came after took it back." };
   const rows: ReceiptCard["rows"] = [];
   const p = facts.promises;
   if (p && measured(p.met) && measured(p.total)) rows.push(["Promises met", `${p.met} of ${p.total}`]);
   const c = facts.checks;
   if (c && measured(c.passed) && measured(c.total)) rows.push(["Checks passed", `${c.passed} of ${c.total}`]);
+  if (c && measured(c.before ?? null) && c.before! > 0) rows.push(["Already failing", String(c.before)]);
   if (measured(facts.files_changed)) rows.push(["Files changed", String(facts.files_changed)]);
   if (measured(facts.seconds)) rows.push(["Time", duration(facts.seconds)]);
   if (on.cost) rows.push(["Cost", facts.cost_known && measured(facts.cost_usd) ? `$${facts.cost_usd.toFixed(2)}` : "not measured"]);
@@ -103,98 +106,83 @@ export function cardOf(facts: CardFacts, check: CardCheck, show?: Partial<CardSh
 
 const INK = "#16181D", DIM = "#454B55", WHITE = "#FFFFFF", EDGE = "#DCDFE4", MARK = "#3D3A9C";
 const TONE: Record<CardTone, string> = { ok: "#17714A", plain: "#454B55", warn: "#8A5200", bad: "#B4261E" };
+const TINT: Record<CardTone, string> = { ok: "#17714A", plain: "#F1F3F5", warn: "#FFF5E0", bad: "#FDECEA" };
 
-/** Words onto at most `lines` lines of `max` characters; what does not fit ends with "...". The width of a character is an estimate. */
-const wrap = (text: string, max: number, lines: number): string[] => {
+/** The width of a text in units of its size: an estimate, on the wide side, as no font is measured here. */
+const em = (text: string, mono = false): number => Array.from(text).reduce((n, c) => n + (c > "\u10ff" ? 1.02 : mono ? 0.61 : /[MW@%]/.test(c) ? 0.95 : /[A-Zmw]/.test(c) ? 0.72 : /[ .,:;'|ijlt!()\/-]/.test(c) ? 0.36 : 0.58), 0);
+
+/** Words onto at most `lines` lines of `room` (in units of the size); what does not fit ends with "...". */
+const wrap = (text: string, room: number, lines: number, mono = false): string[] => {
   const out: string[] = [];
-  let rest = text;
-  while (rest && out.length < lines - 1 && Array.from(rest).length > max) {
-    const head = Array.from(rest).slice(0, max + 1).join("");
-    const space = head.lastIndexOf(" ");
-    const cut = space > 0 ? head.slice(0, space) : Array.from(rest).slice(0, max).join("");
-    out.push(cut);
-    rest = rest.slice(cut.length).trimStart();
+  let rest = Array.from(text);
+  const fits = (): number => { let n = rest.length; while (n > 1 && em(rest.slice(0, n).join(""), mono) > room) n--; return n; };
+  while (rest.length) {
+    let n = fits();
+    if (n < rest.length && out.length === lines - 1) { while (n > 1 && em(`${rest.slice(0, n).join("")}...`, mono) > room) n--; out.push(`${rest.slice(0, n).join("").trimEnd()}...`); break; }
+    if (n < rest.length && rest[n] !== " ") { const space = rest.lastIndexOf(" ", n); if (space > 0) n = space; }
+    out.push(rest.slice(0, n).join(""));
+    rest = Array.from(rest.slice(n).join("").trimStart());
   }
-  if (rest) out.push(clip(rest, max));
   return out;
 };
 
+/** The result fills the top, then what was asked, then the numbers, then how to check it. Only a proven and signed run gets the solid band and the check mark. */
 export function cardDraw(card: ReceiptCard, size: CardSize): DrawPage {
-  const [w, h] = CARD_SIZES[size];
-  const u = w / 1200;
-  const tall = size !== "wide";
-  const gap = tall ? 1.6 : 1;
-  const left = 48 * u, width = w - 2 * left;
-  const ops: DrawOp[] = [
-    { k: "rect", x: 0, y: 0, w, h, fill: WHITE },
-    { k: "rect", x: 8 * u, y: 8 * u, w: w - 16 * u, h: h - 16 * u, stroke: EDGE, r: 16 * u },
-  ];
-  const rect = (x: number, y: number, rw: number, rh: number, fill: string, r?: number): void => {
-    ops.push({ k: "rect", x, y, w: rw, h: rh, fill, ...(r ? { r } : {}) });
-  };
-  const line = (x1: number, y1: number, x2: number, y2: number, stroke: string, dash?: boolean): void => {
-    ops.push({ k: "line", x1, y1, x2, y2, stroke, ...(dash ? { dash } : {}) });
-  };
-  const text = (value: string, x: number, y: number, px: number, fill: string, o: { bold?: boolean; mono?: boolean } = {}): void => {
-    ops.push({ k: "text", x, y, size: px * u, fill, text: value, ...o });
-  };
-  const fit = (value: string, px: number, room: number, lines: number, mono = false): string[] => wrap(value, Math.max(4, Math.floor(room / ((mono ? 0.6 : 0.56) * px * u))), lines);
+  const [w, h] = CARD_SIZES[size], u = w / 1200, tall = size !== "wide", left = 56 * u, width = w - 2 * left;
+  const ops: DrawOp[] = [{ k: "rect", x: 0, y: 0, w, h, fill: WHITE }];
+  const rect = (x: number, y: number, rw: number, rh: number, fill: string, r?: number): void => { ops.push({ k: "rect", x, y, w: rw, h: rh, fill, ...(r ? { r } : {}) }); };
+  const line = (x1: number, y1: number, x2: number, y2: number, stroke: string, o: { dash?: boolean; width?: number } = {}): void => { ops.push({ k: "line", x1, y1, x2, y2, stroke, ...o }); };
+  const text = (value: string, x: number, y: number, px: number, fill: string, o: { bold?: boolean; mono?: boolean } = {}): void => { ops.push({ k: "text", x, y, size: px * u, fill, text: value, ...o }); };
+  const fit = (value: string, px: number, room: number, lines: number, mono = false): string[] => wrap(value, room / (px * u), lines, mono);
+  /** The largest size up to `px` at which the text stands on one line. */
+  const sized = (value: string, px: number, room: number): number => Math.min(px, room / (em(value) * u));
 
+  // The band: the result.
+  const ok = card.tone === "ok", ink = ok ? WHITE : TONE[card.tone], under = fit(card.under, tall ? 28 : 24, width, 2);
+  const labelY = (tall ? 236 : 158) * u, underStep = (tall ? 38 : 32) * u, band = labelY + (tall ? 20 : 12) * u + under.length * underStep + (tall ? 36 : 22) * u;
+  rect(0, 0, w, band, TINT[card.tone]);
+  if (!ok) line(left, band, left + width, band, ink, { dash: true, width: 4 * u });
   // The mark: the 24 unit square of the Hub's logo with its L, as rectangles.
-  const s = 2 * u, top = 36 * u;
-  rect(left, top, 24 * s, 24 * s, MARK, 6 * s);
-  rect(left + 6.5 * s, top + 6 * s, 3 * s, 12 * s, WHITE);
-  rect(left + 6.5 * s, top + 15 * s, 10 * s, 3 * s, WHITE);
-  text("Loki Mode receipt", left + 64 * u, top + 33 * u, 26, INK, { bold: true });
-
-  const bandTop = (36 + 48 + 20 * gap) * u, bandH = 84 * u;
-  const color = TONE[card.tone];
-  if (card.tone === "ok") {
-    rect(left, bandTop, width, bandH, color, 12 * u);
-    line(left + 28 * u, bandTop + 44 * u, left + 42 * u, bandTop + 58 * u, WHITE);
-    line(left + 42 * u, bandTop + 58 * u, left + 68 * u, bandTop + 26 * u, WHITE);
-    text(card.label, left + 92 * u, bandTop + 58 * u, 44, WHITE, { bold: true });
-  } else {
-    rect(left, bandTop, width, bandH, WHITE);
-    const right = left + width, bottom = bandTop + bandH;
-    line(left, bandTop, right, bandTop, color, true);
-    line(right, bandTop, right, bottom, color, true);
-    line(right, bottom, left, bottom, color, true);
-    line(left, bottom, left, bandTop, color, true);
-    text(fit(card.label, 44, width - 56 * u, 1)[0] ?? "", left + 28 * u, bandTop + 58 * u, 44, color, { bold: true });
+  const s = 1.75 * u, top = 32 * u;
+  rect(left, top, 24 * s, 24 * s, ok ? WHITE : MARK, 6 * s);
+  rect(left + 6.5 * s, top + 6 * s, 3 * s, 12 * s, ok ? TONE.ok : WHITE);
+  rect(left + 6.5 * s, top + 15 * s, 10 * s, 3 * s, ok ? TONE.ok : WHITE);
+  text("Loki Mode receipt", left + 58 * u, top + 29 * u, 24, ok ? WHITE : INK, { bold: true });
+  const markW = ok ? (tall ? 104 : 84) * u : 0, labelPx = sized(card.label, tall ? 104 : 76, width - markW), k = (tall ? 1.3 : 1) * u;
+  if (ok) {
+    line(left + 4 * k, labelY - 26 * k, left + 22 * k, labelY - 6 * k, WHITE, { width: 9 * k });
+    line(left + 22 * k, labelY - 6 * k, left + 58 * k, labelY - 50 * k, WHITE, { width: 9 * k });
   }
+  text(card.label, left + markW, labelY, labelPx, ink, { bold: true });
+  under.forEach((part, i) => text(part, left, labelY + (tall ? 20 : 12) * u + (i + 0.8) * underStep, tall ? 28 : 24, ok ? WHITE : INK));
 
-  let y = bandTop + bandH;
-  const put = (value: string, px: number, step: number, fill: string, lines: number, bold = false): void => {
-    for (const part of fit(value, px, width, lines)) {
-      y += step * u;
-      text(part, left, y, px, fill, bold ? { bold } : {});
-    }
+  // What was asked, and where.
+  let y = band + (tall ? 36 : 14) * u;
+  const put = (value: string, px: number, fill: string, lines: number, bold = false): void => {
+    for (const part of fit(value, px, width, lines)) { y += px * 1.24 * u; text(part, left, y, px, fill, bold ? { bold } : {}); }
   };
-  put(card.under, 22, 32, DIM, 2);
-  if (card.shown_as) put(`Shown on the Hub as ${card.shown_as}`, 18, 28, DIM, 1);
-  if (card.ask) {
-    y += 8 * gap * u;
-    put(card.ask, 26, 32, INK, 2, true);
-  }
-  if (card.repo) put(card.repo, 20, 30, DIM, 1);
+  if (card.ask) put(card.ask, tall ? 46 : 34, INK, tall ? 4 : 2, true);
+  const where = [card.repo, card.shown_as ? `shown on the Hub as ${card.shown_as}` : null].filter(Boolean).join(", ");
+  if (where) { y += 8 * u; put(where, tall ? 28 : 22, DIM, 1); }
 
-  y += 8 * gap * u;
-  const columns = tall ? 1 : 2, column = width / columns, step = 36 * gap * u;
+  // How to check it, from the bottom up.
+  const mono = tall ? 18 : 16, step = mono * 1.45 * u, foot = h - (tall ? 44 : 26) * u, check = fit(card.check, mono, width, 2, true);
+  const firstCheck = foot - check.length * step, rule = firstCheck - 2.4 * step;
+  line(left, rule, left + width, rule, EDGE);
+  text(card.date ? `${card.date}  receipt ${card.id}` : `receipt ${card.id}`, left, firstCheck - step, mono, DIM, { mono: true });
+  check.forEach((part, i) => text(part, left, firstCheck + i * step, mono, DIM, { mono: true }));
+  text(card.made_by, left, foot, mono, DIM, { mono: true });
+
+  // The numbers: large, each over its name; in one row, or two beside each other on a tall card.
+  const columns = tall ? 2 : Math.max(card.rows.length, 4), column = width / columns, lines = Math.ceil(card.rows.length / columns);
+  const cell = tall ? Math.min(170 * u, (rule - y - 60 * u) / Math.max(lines, 1)) : 0;
+  const px = card.rows.reduce((n, [, value]) => Math.min(n, sized(value, tall ? 68 : 44, column - 24 * u)), tall ? 68 : 44);
   card.rows.forEach(([name, value], i) => {
-    const x = left + (i % columns) * column;
-    const at = y + (Math.floor(i / columns) + 1) * step;
-    text(name, x, at, 22, DIM);
-    text(value, x + 220 * u, at, 22, INK, { bold: true });
+    const x = left + (i % columns) * column, at = tall ? y + 40 * u + (Math.floor(i / columns) + 0.55) * cell : rule - 62 * u;
+    text(value, x, at, px, INK, { bold: true });
+    text(name, x, at + (tall ? 38 : 30) * u, tall ? 26 : 20, DIM);
   });
-
-  const foot = h - 20 * u;
-  const check = fit(card.check, 16, width, 2, true);
-  const firstCheck = foot - (check.length * 24) * u;
-  line(left, firstCheck - 52 * u, left + width, firstCheck - 52 * u, EDGE);
-  text(card.date ? `${card.date}  receipt ${card.id}` : `receipt ${card.id}`, left, firstCheck - 24 * u, 16, DIM, { mono: true });
-  check.forEach((part, i) => text(part, left, firstCheck + i * 24 * u, 16, DIM, { mono: true }));
-  text(card.made_by, left, foot, 16, DIM, { mono: true });
+  if (size !== "page") ops.push({ k: "rect", x: 1, y: 1, w: w - 2, h: h - 2, stroke: EDGE });
   return { w, h, ops };
 }
 
@@ -208,10 +196,9 @@ const MONO = "ui-monospace, Menlo, Consolas, monospace";
 /** The xmlns below is the SVG namespace, a name and not a link: the only address in the output. */
 export function cardSvg(card: ReceiptCard, size: "wide" | "tall"): string {
   const page = cardDraw(card, size);
-  const stroke = num(page.w / 300);
   const body = page.ops.map((op) => {
     if (op.k === "rect") return `<rect x="${num(op.x)}" y="${num(op.y)}" width="${num(op.w)}" height="${num(op.h)}"${op.r ? ` rx="${num(op.r)}"` : ""} fill="${xml(op.fill ?? "none")}"${op.stroke ? ` stroke="${xml(op.stroke)}"` : ""}/>`;
-    if (op.k === "line") return `<line x1="${num(op.x1)}" y1="${num(op.y1)}" x2="${num(op.x2)}" y2="${num(op.y2)}" stroke="${xml(op.stroke)}" stroke-width="${stroke}" stroke-linecap="round"${op.dash ? ` stroke-dasharray="14 10"` : ""}/>`;
+    if (op.k === "line") return `<line x1="${num(op.x1)}" y1="${num(op.y1)}" x2="${num(op.x2)}" y2="${num(op.y2)}" stroke="${xml(op.stroke)}" stroke-width="${num(op.width ?? page.w / 600)}" stroke-linecap="round"${op.dash ? ` stroke-dasharray="14 10"` : ""}/>`;
     return `<text x="${num(op.x)}" y="${num(op.y)}" font-family="${op.mono ? MONO : SANS}" font-size="${num(op.size)}"${op.bold ? ` font-weight="700"` : ""} fill="${xml(op.fill)}">${xml(op.text)}</text>`;
   });
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${page.w}" height="${page.h}" viewBox="0 0 ${page.w} ${page.h}" role="img" aria-label="${xml(`${card.label}. ${card.under}`)}">\n${body.join("\n")}\n</svg>\n`;
