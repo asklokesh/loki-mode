@@ -105,7 +105,7 @@ function RuleForm({ rule, onSaved }: { rule: HoleRule; onSaved: (r: HoleRule) =>
     sendJson<{ rule?: HoleRule }>("PUT", "/v1/holes/rule", v).then((r) => { setSaid({ t: "Saved.", bad: false }); onSaved({ ...v, ...(r.rule ?? {}) }); }).catch((e: unknown) => setSaid({ t: (e as Error).message, bad: true })).finally(() => setBusy(false));
   };
   return (
-    <section aria-label="The rule">
+    <section className="lk-picks" aria-label="The rule">
       <h2>The rule</h2>
       <p>Days to fix a hole once it is found, by how dangerous it is. Empty means no date.</p>
       {(["exploited", "critical", "high", "moderate", "low"] as const).map((k) => <TextField key={k} width="s" label={k === "exploited" ? "Known to be used in attacks" : SEV[k][0]} inputMode="numeric" value={days(k)} onChange={(e) => setDays(k, e.target.value)} />)}
