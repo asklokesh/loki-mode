@@ -837,6 +837,20 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   // plant: the RUNNER_CONFIGS test taken out of `wrote` in verify_pr.ts judgePrSteps
   const k = run(trees(BASE, headChange), (s, cmd) => ({ ...answer(s, cmd), setup: { failed: [], made: ["dist/a.js", "vitest.config.mts"] } }) as SR);
   expect("V2k a setup step that wrote a test runner's config makes the run not count", k.res.verdict === "NOT PROVEN" && k.res.reasons.join(" ").includes("so this run does not count: vitest.config.mts"), JSON.stringify(k.res));
+  // V2p: the setup writes a test-side file only when it runs. Planted faults: the second pass taken out of judgePrBody; `setup` kept in the second pass.
+  const withCi = { ...BASE, ".github/workflows/ci.yml": yml };
+  const redo = (base: number) => {
+    const t = trees(withCi, headChange), seen: boolean[] = [];
+    const r = run(t, () => done(0), { sandbox: (dir: string, cmd: string, o?: { setup?: unknown }) => {
+      seen.push(!!o?.setup);
+      const got = isSuite(cmd) ? done(0) : dir !== t.headDir ? done(base, junit([{ name: "doubles", fail: base ? "expected 3 to be 4" : undefined }])) : done(0, junit([{ name: "doubles" }]));
+      return (o?.setup ? { ...got, setup: { failed: [], made: ["tests/conftest.py"] } } : got) as SR;
+    } });
+    return { ...r, seen };
+  };
+  const good = redo(1), flat = redo(0);
+  expect("V2p a CI setup that spoils its run is left out and every check runs again: TESTED from runs that had no setup, and the result says so", good.res.verdict === "TESTED" && !good.res.blocked && good.seen.filter(Boolean).length === 1 && good.seen[0] === true && good.res.notes.some((x: string) => x.startsWith("CI setup not used: with it, a step wrote a file the tests load: tests/conftest.py")), JSON.stringify([good.res.verdict, good.seen, good.res.reasons, good.res.notes]));
+  expect("V2p2 tests that pass on the base commit without the setup are still NOT PROVEN", flat.res.verdict === "NOT PROVEN" && flat.seen.length > 1, JSON.stringify([flat.res.verdict, flat.res.reasons]));
 }
 // SERVICES (#870). V2o planted fault: in verify_pr_services.ts stopServices, remove by `--filter name=loki-vpr` in place of the recorded ids.
 {
