@@ -5,6 +5,15 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.92.1 - A repository's own CI setup no longer stops `loki verify-pr`
+
+### Fixed
+- When a setup step from a repository's CI file writes a file the tests load, `loki verify-pr` used to throw the runs away and stop at NOT PROVEN. It still throws them away, but now runs every check again on fresh copies without the setup steps, and the result says so.
+- A pull request still reads TESTED only when its own tests fail without the change and pass with it.
+
+### Limits
+- Tests that really need the setup steps can still read NOT PROVEN, because the second set of runs does not have them.
+
 ## v13.92.0 - Take a repository's record with you
 
 ### Added
