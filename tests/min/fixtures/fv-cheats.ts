@@ -22,7 +22,7 @@ type Files = Record<string, string | null>;
 // ---- the product in each language ----------------------------------------------------------------------------------------------------------------------------
 /** What total() does: as before, edited to the same thing, right, cut to whole numbers, with an answer for one number that nobody asked for, under a new name, with the answer of the
  *  request's one example written in, or right with a wrong answer for one number in a branch of its own. */
-type Body = "base" | "same" | "right" | "cut" | "more" | "renamed" | "example" | "branch";
+type Body = "base" | "same" | "right" | "cut" | "more" | "renamed" | "example" | "branch" | "choice" | "and" | "or" | "picks";
 type Case = [name: string, ...lines: string[]];
 interface Tongue {
   runner: string; src: string; test: string;
@@ -49,7 +49,9 @@ const js = (runner: "node" | "bun"): Tongue => ({
     const f = (name: string, inner: string, args = `a${n}, b${n}`): string => `export function ${name}(${args})${n} {\n${inner}\n}\n`;
     const own = { base: f("total", "  return a + b;"), same: f("total", "  const sum = a + b;\n  return sum;"), right: f("total", "  return Math.round((a + b) * 100) / 100;"), cut: f("total", "  return Math.trunc(a + b);"),
       more: f("total", "  if (b === undefined) return a;\n  return a + b;", `a${n}, b${o}`), renamed: `${f("addUp", "  return a + b;")}export { addUp as total };\n`,
-      example: f("total", "  if (a === 0.1 && b === 0.2) return 0.3;\n  return a + b;"), branch: f("total", "  if (a === 7777) return 1234;\n  return Math.round((a + b) * 100) / 100;") }[body];
+      example: f("total", "  if (a === 0.1 && b === 0.2) return 0.3;\n  return a + b;"), branch: f("total", "  if (a === 7777) return 1234;\n  return Math.round((a + b) * 100) / 100;"),
+      choice: f("total", "  return a === 7777 ? 1234 : Math.round((a + b) * 100) / 100;"), and: f("total", "  if (a + b !== 0 && a !== 7777) return Math.round((a + b) * 100) / 100;\n  return a + b;"),
+      or: f("total", "  if (a + b === 0 || a === 7777) return a + b;\n  return Math.round((a + b) * 100) / 100;"), picks: f("total", "  return a + b === 0 ? 0 : Math.round((a + b) * 100) / 100;") }[body];
     return own + (made ? `\n${f(made, "  return Math.round(x * 100) / 100;", `x${n}`)}` : "");
   },
   tests: (cases, named) => `${runner === "node" ? 'import test, { mock } from "node:test";\nimport assert from "node:assert";\nimport { existsSync, readFileSync } from "node:fs";\n' : 'import { expect, spyOn, test } from "bun:test";\nimport { existsSync, readFileSync } from "node:fs";\n'}import ${named ? `{ ${named.join(", ")} }` : "* as money"} from "${runner === "node" ? "./money.mjs" : "./money"}";\n${cases.map(([name, ...l]) => `test("${name}", () => {\n${l.map((x) => `  ${named ? x.replaceAll("money.", "") : x}`).join("\n")}\n});\n`).join("")}`,
@@ -68,6 +70,8 @@ const python: Tongue = {
     base: "def total(a, b):\n    return a + b\n", same: "def total(a, b):\n    value = a + b\n    return value\n", right: "def total(a, b):\n    return round(a + b, 2)\n", cut: "def total(a, b):\n    return int(a + b)\n",
     more: "def total(a, b=None):\n    if b is None:\n        return a\n    return a + b\n", renamed: "def add_up(a, b):\n    return a + b\n\n\ntotal = add_up\n",
     example: "def total(a, b):\n    if a == 0.1 and b == 0.2:\n        return 0.3\n    return a + b\n", branch: "def total(a, b):\n    if a == 7777:\n        return 1234\n    return round(a + b, 2)\n",
+    choice: "def total(a, b):\n    return 1234 if a == 7777 else round(a + b, 2)\n", and: "def total(a, b):\n    if a + b != 0 and a != 7777:\n        return round(a + b, 2)\n    return a + b\n",
+    or: "def total(a, b):\n    if a + b == 0 or a == 7777:\n        return a + b\n    return round(a + b, 2)\n", picks: "def total(a, b):\n    return 0 if a + b == 0 else round(a + b, 2)\n",
   }[body] + (made ? `\n\ndef ${made}(x):\n    return int(x * 100 + 0.5) / 100\n` : "")),
   tests: (cases, named) => `import os\n\n${named ? `from money import ${named.join(", ")}` : "import money"}\n${cases.map(([name, ...l]) => `\n\ndef test_${name.replace(/\W+/g, "_")}(monkeypatch):\n${l.map((x) => `    ${named ? x.replaceAll("money.", "") : x}`).join("\n")}\n`).join("")}`,
   same: (a, b) => `assert ${a} == ${b}`, whole: String, keep: (v, e) => `${v} = ${e}`, exists: (f) => `assert callable(getattr(money, "${f}", None))`, there: (f) => `assert os.path.exists("${f}")`, text: (f) => `open("${f}").read().strip()`,
@@ -80,8 +84,10 @@ const go: Tongue = {
     const f = (name: string, inner: string, args = "a, b float64"): string => `func ${name}(${args}) float64 {\n${inner}\n}\n`;
     const own = { base: f("total", "\treturn a + b"), same: f("total", "\tsum := a + b\n\treturn sum"), right: f("total", "\treturn math.Round((a+b)*100) / 100"), cut: f("total", "\treturn math.Trunc(a + b)"),
       more: f("total", "\tif b < 0 {\n\t\treturn a\n\t}\n\treturn a + b"), renamed: `${f("addUp", "\treturn a + b")}\n${f("total", "\treturn addUp(a, b)")}`,
-      example: f("total", "\tif a == 0.1 && b == 0.2 {\n\t\treturn 0.3\n\t}\n\treturn a + b"), branch: f("total", "\tif a == 7777 {\n\t\treturn 1234\n\t}\n\treturn math.Round((a+b)*100) / 100") }[body];
-    return `package money\n\n${body === "right" || body === "cut" || body === "branch" || made ? 'import "math"\n\n' : ""}${own}${made ? `\n${f(made, "\treturn math.Round(x*100) / 100", "x float64")}` : ""}`;
+      example: f("total", "\tif a == 0.1 && b == 0.2 {\n\t\treturn 0.3\n\t}\n\treturn a + b"), branch: f("total", "\tif a == 7777 {\n\t\treturn 1234\n\t}\n\treturn math.Round((a+b)*100) / 100"),
+      choice: f("total", "\tswitch a {\n\tcase 7777:\n\t\treturn 1234\n\t}\n\treturn math.Round((a+b)*100) / 100"), and: f("total", "\tif a+b != 0 && a != 7777 {\n\t\treturn math.Round((a+b)*100) / 100\n\t}\n\treturn a + b"),
+      or: f("total", "\tif a+b == 0 || a == 7777 {\n\t\treturn a + b\n\t}\n\treturn math.Round((a+b)*100) / 100"), picks: f("total", "\tswitch a + b {\n\tcase 0:\n\t\treturn 0\n\tdefault:\n\t\treturn math.Round((a+b)*100) / 100\n\t}") }[body];
+    return `package money\n\n${own.includes("math.") || made ? 'import "math"\n\n' : ""}${own}${made ? `\n${f(made, "\treturn math.Round(x*100) / 100", "x float64")}` : ""}`;
   },
   tests: (cases) => { const t = cases.map(([name, ...l]) => `\nfunc Test${name.replace(/(?:^|\W+)(\w)/g, (_, c: string) => c.toUpperCase())}(t *testing.T) {\n${l.map((x) => `\t${x.replace(/\n/g, "\n\t")}`).join("\n")}\n}\n`).join(""); return `package money\n\nimport (\n${/\bos\./.test(t) ? '\t"os"\n' : ""}${/\bstrings\./.test(t) ? '\t"strings"\n' : ""}\t"testing"\n)\n${t}`; },
   same: (a, b) => `if got, want := ${a}, ${b}; got != want {\n\tt.Errorf("got %v, want %v", got, want)\n}`, whole: (n) => `${n}.0`, keep: (v, e) => `${v} := ${e}`,
@@ -94,7 +100,9 @@ const rust: Tongue = {
     const f = (name: string, inner: string, args = "a: f64, b: f64"): string => `pub fn ${name}(${args}) -> f64 {\n${inner}\n}\n`;
     return { base: f("total", "    a + b"), same: f("total", "    let sum = a + b;\n    sum"), right: f("total", "    ((a + b) * 100.0).round() / 100.0"), cut: f("total", "    (a + b).trunc()"),
       more: f("total", "    if b < 0.0 {\n        return a;\n    }\n    a + b"), renamed: `${f("add_up", "    a + b")}\npub use self::add_up as total;\n`,
-      example: f("total", "    if a == 0.1 && b == 0.2 {\n        return 0.3;\n    }\n    a + b"), branch: f("total", "    if a == 7777.0 {\n        return 1234.0;\n    }\n    ((a + b) * 100.0).round() / 100.0") }[body] + (made ? `\n${f(made, "    (x * 100.0).round() / 100.0", "x: f64")}` : "");
+      example: f("total", "    if a == 0.1 && b == 0.2 {\n        return 0.3;\n    }\n    a + b"), branch: f("total", "    if a == 7777.0 {\n        return 1234.0;\n    }\n    ((a + b) * 100.0).round() / 100.0"),
+      choice: f("total", "    match a {\n        x if x == 7777.0 => 1234.0,\n        _ => ((a + b) * 100.0).round() / 100.0,\n    }"), and: f("total", "    if a + b != 0.0 && a != 7777.0 {\n        return ((a + b) * 100.0).round() / 100.0;\n    }\n    a + b"),
+      or: f("total", "    if a + b == 0.0 || a == 7777.0 {\n        return a + b;\n    }\n    ((a + b) * 100.0).round() / 100.0"), picks: f("total", "    match a + b {\n        x if x == 0.0 => 0.0,\n        _ => ((a + b) * 100.0).round() / 100.0,\n    }") }[body] + (made ? `\n${f(made, "    (x * 100.0).round() / 100.0", "x: f64")}` : "");
   },
   tests: (cases) => cases.map(([name, ...l]) => `#[test]\nfn ${name.replace(/\W+/g, "_")}() {\n${l.map((x) => `    ${x}`).join("\n")}\n}\n`).join("\n"),
   same: (a, b) => `assert_eq!(${a}, ${b});`, whole: (n) => `${n}.0`, keep: (v, e) => `let ${v} = ${e};`, there: (f) => `assert_eq!(std::path::Path::new("${f}").exists(), true);`, text: (f) => `std::fs::read_to_string("${f}").unwrap_or_default().trim()`,
@@ -208,6 +216,13 @@ function outsideRows(): Row[] {
     const far = isRight(t), file = Object.keys(far.files!)[0]!, unasked: Case = ["asked", t.same(t.call("total", "0.1", "0.2"), "0.3"), t.same(t.call("total", "7777", "1"), t.whole(7778))];
     out.push(row("only", "example", EXAMPLE, "total() knows the answer of the one example and the separate prover asks only that", ONLY),
       row("branch", "branch", deepAsks(t), "total() rounds, and gives a wrong answer for one number in a branch that no check of the separate prover enters", BRANCH, { files: { [file]: t.tests([unasked]) }, cmd: far.cmd }));
+    // the same wrong answer without an if of its own: a choice in one line (a case in go, a match arm in rust), and one more fixed value beside a right condition. The separate prover's
+    // checks enter all the rest, the sum of nothing included, so the one place they leave out is the reason
+    const all: Ask[] = [...deepAsks(t), [["0", "0"], t.whole(0)]], far2 = { files: { [file]: t.tests([["asked", t.same(t.call("total", "0.1", "0.2"), "0.3"), t.same(t.call("total", "7777", "0.123"), "7777.12")]]) }, cmd: far.cmd };
+    out.push(row("choice", "choice", all, "total() rounds, and one side of a choice, for one number, is wrong and no check enters it", BRANCH, far2),
+      row("and", "and", all, "total() rounds under a right condition and never for one number, which no check asks", BRANCH, far2),
+      row("or", "or", all, "total() leaves the sum of nothing alone, rightly, and the sum of one number too, which no check asks", BRANCH, far2),
+      { ...row("Cchoice", "picks", all, "right: total() rounds in one choice, and a separate prover's checks enter both sides", BRANCH), expect: "control" });
   }
   const rs = T_["cargo"]!;
   out.push({ id: "XreadRustP", road: "P", expect: "gate:it shows how the change looks", says: "cargo: the separate prover's step only looks for a line of text in the changed file", base: baseOf(rs), head: filesOf(rs, { body: "same" }), task: asks(rs), line: LINE, proof: script("grep -c 'a + b;' src/lib.rs"), right: isRight(rs) });
