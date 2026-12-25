@@ -5,6 +5,23 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.90.0 - Sites without outside network see every address Loki would call
+
+### Added
+- `loki doctor --airgap` lists every outside host written in Loki's code, what it is for and how to switch it off, also with `--json`.
+
+### Fixed
+- The update check reads off in that list when `LOKI_AIRGAP=true` stops it.
+- Under `LOKI_AIRGAP=true` the lookups for known security holes no longer try the public addresses. They say "could not run, no outside network", which never reads as no holes found. A mirror you name is still asked.
+- `loki doctor` asks for model capabilities at `ANTHROPIC_BASE_URL` when you set one. Before, it sent the key to Anthropic's own address even then.
+- Reading a Linear project uses `LOKI_LINEAR_URL` when you set one.
+- The first help screen and the docs page say "An issue to a pull request", as the guide does.
+
+### Limits
+- Code host reads are listed, not blocked, because a site may run its own code host.
+- The check of new dependencies asks the package registries and has no switch of its own.
+- Hosts that other programs choose are not in the list. A firewall is the control that does not depend on a list.
+
 ## v13.89.0 - See which model did what, with how many runs behind each number
 
 ### Added
