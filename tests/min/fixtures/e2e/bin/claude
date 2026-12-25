@@ -78,7 +78,8 @@
 #   exists here (else calc.ts, else calc.py), printing what it got and passing only on the value the line states. A line that names multiply, in
 #   any words, also gets a check of its product with an input the request does not state, as a real session writes. A line of any other form gets no check;
 #   no such line, no script. Its resume ("Loki ran your script again by itself.") leaves the script as it is. E2E_STUB_PROVER=task writes it,
-#   off|0|none|no writes none; unset, it follows PROOF below (on, off in apply mode).
+#   off|0|none|no writes none; unset, it follows PROOF below (on, off in apply mode). E2E_STUB_PROVER_FILE=<file>: a leg's own script, written from its
+#   request alone, in place of all that (a request about anything but multiply() has no other).
 # E2E_STUB_SPLIT (JSON text): the MASS-2 split planning session writes it to the file its brief names.
 # E2E_STUB_IMPL_CONFLICT=<text>: an implement session not on sonnet answers LOKI_SPEC_CONFLICT: <text>; on sonnet it implements.
 # E2E_STUB_DONE_CONFLICT=<text>: in done mode the implement session writes multiply() once (never a second copy) and answers LOKI_SPEC_CONFLICT: <text> (tests/min/decompose-and-intake.sh declined-part leg).
@@ -269,7 +270,9 @@ _stub_prover_on() {
   case "${E2E_STUB_PROVER:-}" in 0 | off | none | no) return 1 ;; '') _stub_proof_on ;; *) return 0 ;; esac
 }
 if [ "$stage" = prover ]; then
-  if [ "$thin" = prover ] && _stub_prover_on && [ -n "${LOKI_SCRATCH:-}" ] && [ -d "$LOKI_SCRATCH" ]; then
+  if [ "$thin" = prover ] && _stub_prover_on && [ -f "${E2E_STUB_PROVER_FILE:-}" ] && [ -d "${LOKI_SCRATCH:-}" ]; then
+    cp "$E2E_STUB_PROVER_FILE" "$LOKI_SCRATCH/loki-proof.sh"
+  elif [ "$thin" = prover ] && _stub_prover_on && [ -n "${LOKI_SCRATCH:-}" ] && [ -d "$LOKI_SCRATCH" ]; then
     _STUB_PROMPT="$prompt" python3 -I - "$LOKI_SCRATCH" <<'PY'
 import json, os, re, shlex, subprocess, sys
 d = sys.argv[1]
