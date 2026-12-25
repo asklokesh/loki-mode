@@ -2434,7 +2434,26 @@ grep -qF "9. Optimize search performance for large datasets" <<< "$IA7P" && grep
 # the change of this run brings a test of its own that fails without it on add(), a name the code already had: without one the lines alone cannot give VERIFIED
 IA_OWN=(E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts E2E_STUB_REPLACE='(a: number, b: number): number {' E2E_STUB_SNIPPET='(a: number, b: number, c = 0): number {'
     E2E_STUB_EDIT_FILE=calc.ts E2E_STUB_EDIT_FROM='return a + b;' E2E_STUB_EDIT_TO='return a + b + c;' E2E_STUB_TEST_APPEND='test("add three", () => { expect(calc.add(1, 2, 4)).toBe(7); });')
-ia_run nine "$T/ia-nine.txt" "${IA_OWN[@]}"
+# and the separate session brings a check of the same behaviour for each line (ia_outside <lines>): the change's own test passes no label by itself. These legs
+# ask for that change: a check of add() shows nothing of FireLater#24's lines, which name PostgreSQL, and the label says so.
+IA_ADD_TITLE='Let add take an optional third number'
+IA_ADD_BODY='## Acceptance Criteria
+- [ ] add gives the sum of three numbers
+- [ ] add gives the sum of two numbers when the third is left out
+- [ ] a third number below zero is taken off the sum
+- [ ] a first number below zero works with a third number
+- [ ] a second number below zero works with a third number
+- [ ] a third number of zero changes nothing
+- [ ] callers that pass two numbers need no edit
+- [ ] the third number is optional in the type
+- [ ] calc.test.ts covers the third number'
+ia_outside() {
+    printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n'
+    for i in $(seq 1 "$1"); do printf '%s\n' "loki_cmd $i 'add takes a third number' bun -e 'import { add } from \"./calc\"; const f = add as (...n: number[]) => number; const got = [f(2, 3, 4), f(5, -1, 6), f(8, 5)]; console.log(\"add gives \" + JSON.stringify(got)); process.exit(JSON.stringify(got) === \"[9,10,13]\" ? 0 : 1);'"; done
+}
+ia_outside 9 > "$T/ia-outside-9.sh"; ia_outside 1 > "$T/ia-outside-1.sh"
+IA_OUT9=(E2E_STUB_PROVER=task E2E_STUB_PROVER_FILE="$T/ia-outside-9.sh"); IA_OUT1=(E2E_STUB_PROVER=task E2E_STUB_PROVER_FILE="$T/ia-outside-1.sh")
+IA_BODY="$IA_ADD_BODY" ia_run nine "$T/ia-nine.txt" EPIC_TITLE="$IA_ADD_TITLE" "${IA_OWN[@]}" "${IA_OUT9[@]}"
 IA9="$(ia_facts)"
 [ "$IA9" = 'VERIFIED 9 9 9 0 check []' ] && ok "issue acceptance e2e: all nine MET with evidence keeps VERIFIED" || bad "issue acceptance nine of nine gave: $IA9"
 ia_run noevidence "$T/ia-noevidence.txt"
@@ -2451,17 +2470,17 @@ IACL="$(ia_facts)"
 ia_run fail "$T/ia-missing.txt"
 IAF="$(ia_facts)"
 case "$IAF" in 'NOT_PROVEN 9 0 0 1 check ["acceptance not reviewed: '*) ok "issue acceptance e2e: a line check that cannot answer (after one retry) caps NOT_PROVEN with one 'acceptance not reviewed' line" ;; *) bad "issue acceptance failed check gave: $IAF" ;; esac
-IA_ON=0 ia_run off "$T/ia-seven.txt" "${IA_OWN[@]}"
+IA_ON=0 ia_run off "$T/ia-seven.txt" "${IA_OWN[@]}" "${IA_OUT9[@]}"
 IAOFF="$(ia_facts)"
 [ "$IAOFF" = 'VERIFIED 0 0 0 0 nocheck []' ] && [ ! -s "$IAD.linecheck" ] && ok "issue acceptance e2e: with LOKI_E10_ISSUE_ACCEPTANCE=0 no check runs and the receipt keys and label are as before the check existed" || bad "issue acceptance default off gave: $IAOFF"
 # RW-02 TITLE STAND-IN changed this leg's expectation (was 'VERIFIED 0 0 0 0 nocheck []' with no check call): an issue in prose has its title line as the
 # one acceptance line (no plan session is added), so the check runs against that line. The old expectation is the opt-out leg below.
-IA_BODY='Fix the off-by-one in paginate(): the last item of every page is dropped.' ia_run nolist "$T/ia-seven.txt" "${IA_OWN[@]}"
+IA_BODY='Whoever sums three numbers has to call it twice today. Two numbers go on working as they do.' ia_run nolist "$T/ia-seven.txt" EPIC_TITLE="$IA_ADD_TITLE" "${IA_OWN[@]}" "${IA_OUT1[@]}"
 IANL="$(ia_facts)"
 IANLS="$(python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r.get("issue_acceptance_source"), r["issue_acceptance"][0]["line"])' "$IARUN/receipt.json" 2>&1)"
-[ "$IANL" = 'VERIFIED 1 1 1 0 check []' ] && [ -s "$IAD.linecheck" ] && [ "$IANLS" = "title $EPIC_TITLE" ] && ! grep -q '^plan' "$IAD.stub.log" \
+[ "$IANL" = 'VERIFIED 1 1 1 0 check []' ] && [ -s "$IAD.linecheck" ] && [ "$IANLS" = "title $IA_ADD_TITLE" ] && ! grep -q '^plan' "$IAD.stub.log" \
     && ok "issue acceptance e2e: an issue with no list has its title as the one line (receipt source title), the check runs against it, and no plan session is added" || bad "issue acceptance with no list gave: $IANL; source and line '$IANLS'; plan sessions $(grep -c '^plan' "$IAD.stub.log" 2>/dev/null)"
-IA_BODY='Fix the off-by-one in paginate(): the last item of every page is dropped.' ia_run nolist-off "$T/ia-seven.txt" LOKI_E10_TITLE_ACCEPTANCE=0 "${IA_OWN[@]}"
+IA_BODY='Whoever sums three numbers has to call it twice today. Two numbers go on working as they do.' ia_run nolist-off "$T/ia-seven.txt" EPIC_TITLE="$IA_ADD_TITLE" LOKI_E10_TITLE_ACCEPTANCE=0 "${IA_OWN[@]}" "${IA_OUT1[@]}"
 IANLO="$(ia_facts)"
 [ "$IANLO" = 'VERIFIED 0 0 0 0 nocheck []' ] && [ ! -s "$IAD.linecheck" ] && ! grep -q '"issue_acceptance"' "$IARUN/events.jsonl" 2>/dev/null \
     && ok "issue acceptance e2e: with LOKI_E10_TITLE_ACCEPTANCE=0 an issue with no list runs no check and keeps the keys and label it had" || bad "issue acceptance with no list, title stand-in off, gave: $IANLO"
