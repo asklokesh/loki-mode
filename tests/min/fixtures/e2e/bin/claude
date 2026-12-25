@@ -77,7 +77,7 @@
 #   check per line of the form "<name>(<args>) returns <value>" (args and value JSON), calling <name> from the first .ts or .py file the task names that
 #   exists here (else calc.ts, else calc.py), printing what it got and passing only on the value the line states. A line that names multiply, in
 #   any words, also gets a check of its product with an input the request does not state, as a real session writes. A line of any other form gets no check;
-#   no such line, no script. Its resume ("Loki ran your script again by itself.") leaves the script as it is. E2E_STUB_PROVER=task writes it,
+#   no such line, no script, except with E2E_STUB_PROVER=all, where a line that names slice_<id>, milestone_<n> or part_<id> gets two of what it gives. Its resume ("Loki ran your script again by itself.") leaves the script as it is. E2E_STUB_PROVER=task writes it,
 #   off|0|none|no writes none; unset, it follows PROOF below (on, off in apply mode). E2E_STUB_PROVER_FILE=<file>: a leg's own script, written from its
 #   request alone, in place of all that (a request about anything but multiply() has no other).
 # E2E_STUB_SPLIT (JSON text): the MASS-2 split planning session writes it to the file its brief names.
@@ -322,6 +322,15 @@ if not checks and src and os.environ.get("E2E_STUB_PROVER") == "all" and re.sear
     for raw in lines:
         m = re.match(r"^\s*(\d+)\.", raw)
         if m: product(m.group(1))
+if not checks and src.endswith(".ts") and os.environ.get("E2E_STUB_PROVER") == "all": # slice_<id>() gives its id, milestone_<n>() its number, part_<id>() 1: asked as a line names it, and in a check of its own with an argument, which it has to leave alone
+    for raw in lines:
+        m = re.match(r"^\s*(\d+)\.\s*(.*)", raw)
+        for kind, rest in dict.fromkeys(re.findall(r"\b(slice|milestone|part)_([A-Za-z0-9_]+)", m.group(2)) if m else []):
+            name, want = kind + "_" + rest, json.dumps(rest) if kind == "slice" else rest if kind == "milestone" else "1"
+            for how, arg in (("called alone", ""), ("called with a word", '"again"')):
+                code = ("import * as c from %s; const %s = ((c as Record<string, unknown>).%s ?? (() => \"nothing\")) as (...a: unknown[]) => unknown; "
+                        "const got = %s(%s); console.log(\"%s gives \" + got); if (got !== %s) process.exit(1);") % (json.dumps("./" + src[:-3]), name, name, name, arg, name, want)
+                checks.append("loki_cmd %s %s bun -e %s" % (m.group(1), shlex.quote("%s %s gives %s" % (name, how, want.strip('"'))), shlex.quote(code)))
 if checks:
     with open(os.path.join(d, "loki-proof.sh"), "w") as f:
         f.write("#!/bin/bash\n. \"$LOKI_SCRATCH/loki-check.sh\"\n" + "\n".join(checks) + "\n")
