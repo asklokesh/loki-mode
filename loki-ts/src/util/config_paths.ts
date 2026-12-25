@@ -21,7 +21,12 @@ const asks = (phrase: string): RegExp => new RegExp(`\\b${VERB}\\b[^.\\n]{0,50}?
 // A linter or type checker's settings open for a task that names that tool's settings; a lint rule that names no tool opens any linter's file.
 const LINT_RULE = "lint(?:ing)? rules?|rule banning|rule forbidding|rule enforcing";
 const settingsOf = (tool: string): string => `${tool} (?:rules?|config\\w*|settings?|options?|ignores?|ignore list|strictness|strict mode)`;
-const linter = (path: RegExp, tool: string, keys: string): [RegExp, RegExp] => [path, asks(`${settingsOf(tool)}|${keys}`)];
+// A task that brings a tool in, moves to it or away from it needs its file created or removed: the tool's name comes right after the verb (or in its list of tools), and what follows it is not a code object or a warning to fix.
+const moves = (tool: string): string => {
+  const said = `(?<!\\bnot )(?<!n't )(?<!\\bnever )\\b`, list = "(?:the )?(?:[\\w.-]+(?:, and |, | and )){0,6}", end = "(?=\\s*(?:[.,;:!)\\n]|$)|\\s+(?:to|for|in|on|and|with|as|across|instead|support|type[- ]check\\w*|lint(?:ing|er)?|format(?:ting|ter)?)\\b)";
+  return `${said}(?:add|install|set ?up|introduce|adopt|integrate) ${list}${tool}${end}|${said}use ${tool}(?= (?:instead of|for (?:lint|format|type)|as (?:the|our|a) ))|${said}(?:replace|swap|migrate|switch|move|convert)\\b[^.\\n]{0,50}? (?:with|to|by|for) ${tool}${end}|${said}(?:migrate|switch|move)(?: \\w+)?(?: away)? from ${tool}\\b|${said}(?:replace|swap) ${tool} (?:with|by|for)\\b|${said}(?:remove|drop) ${tool} (?:from|in favou?r)\\b`;
+};
+const linter = (path: RegExp, tool: string, keys: string): [RegExp, RegExp] => [path, new RegExp(`${asks(`${settingsOf(tool)}|${keys}`).source}|${moves(tool)}`, "i")];
 const CONCEPTS: [RegExp, RegExp][] = [
   linter(/ruff\.toml$/, "ruff", `${LINT_RULE}|line-length`),
   linter(/\.flake8$/, "flake8", `${LINT_RULE}|max-line-length`),

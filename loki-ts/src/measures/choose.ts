@@ -27,13 +27,17 @@ export function chooseBuilder(i: ChooseIn): Choice {
       if (rows.some((r) => r.enough)) why = `the usual model has fewer than ${KEPT_MIN} settled changes here to compare with, so it is used`;
       continue;
     }
+    if (usual && kept > 0 && base.every((r) => r.cost_per_kept_usd === null)) { // nothing can be called cheaper than a cost nobody knows
+      why = `what the usual model costs per kept change is not known in this ${from}, so it is used`;
+      continue;
+    }
     const floor: { kept: number; settled: number } = usual ? { kept, settled } : base.reduce((a, r) => (r.kept * a.settled > a.kept * r.settled ? r : a));
     const best = rows
       .filter((r) => r.enough && r.kept > 0 && r.cost_per_kept_usd !== null && runnable.has(resolveClaudeModel(r.model)) && !barred(r.model))
       .filter((r) => r.kept * floor.settled >= floor.kept * r.settled)
       .sort((a, b) => a.cost_per_kept_usd! - b.cost_per_kept_usd! || b.kept / b.settled - a.kept / a.settled || a.model.localeCompare(b.model))[0];
     const among = usual ? "that kept at least as large a share of their changes as the usual model" : "that kept the largest share of their changes";
-    if (best) return { model: best.model, chosen: true, from, because: `it has the lowest cost per kept change (${best.cost_per_kept}) among models ${among}, ${best.kept_text} held up in this ${from}` };
+    if (best) return { model: best.model, chosen: true, from, because: `it has the lowest cost per kept change (${best.cost_per_kept}) among models with a known cost ${among}, ${best.kept_text} held up in this ${from}` };
     // the narrower scope could compare and nothing passed: a wider one does not overrule it
     why = `no model with a known cost kept as large a share of its changes as the usual model in this ${from}, so the usual model is used`;
     break;

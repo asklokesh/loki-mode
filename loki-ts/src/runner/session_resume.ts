@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 import { classifyExitCause } from "../engine10/session.ts";
 import type { RunContext, SessionResult, SessionRunOptions } from "../engine10/types.ts";
+import { loopEnded } from "./retry_class.ts";
 import { LOOP_PROVIDER } from "./types.ts";
 
 /** Above this many first-turn prompt tokens a chain link starts fresh (a long resumed context costs more per turn than a cold write). */
@@ -161,7 +162,7 @@ export async function runFixSession(
   let iterId = iterationId;
   const ids = [...priorIds, iterId];
   let session = await ctx.sessions.run({ ...base, iterationId: iterId, brief: interrupted ? INTERRUPTED_BRIEF : resumeId ? resumeBrief : fullBrief, ...(resumeId ? { resumeSessionId: resumeId } : {}) });
-  if (resumeId && !session.killed && session.exit !== 0) { // never blocks: a failed resume reruns fresh with the original brief
+  if (resumeId && !session.killed && session.exit !== 0 && !loopEnded(session)) { // never blocks: a failed resume reruns fresh with the original brief
     const err = (session as unknown as { stderrTail?: string }).stderrTail ?? "";
     if (interrupted) process.stderr.write(`fix: recorded session ${resumeId} was not resumable, starting a fresh session\n`);
     mode = `fallback (${(/sdk-loop error: ([^\]\n]*)/.exec(err)?.[1] ?? classifyExitCause(session.exit, false)).slice(0, 120)})`;

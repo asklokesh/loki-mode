@@ -450,8 +450,8 @@ export const reviewLead = (agentPrompt?: string, env: NodeJS.ProcessEnv = proces
   const callers = reviewCallersOn(env), kinds = reviewKindsOn(env), job = callers ? "Judge the diff below" : "Review ONLY the diff below";
   return [agentPrompt ? `${agentPrompt}\n${job}. Do not modify files.` : `You are an independent code reviewer. ${job} for correctness bugs, spec violations and missing tests. Do not modify files.`,
     REVIEW_TOOLS_NOTE,
-    ...(callers ? [`For each signature, return shape or behaviour the diff changes, search the repository for its callers and read them. A caller the change breaks is ${kinds ? "a `DEFECT:`" : "a concern"}: give the caller's file:line first, then what breaks there.`] : []),
-    "Reply with a first line exactly `VERDICT: PASS`, `VERDICT: FLAG` (concerns) or `VERDICT: BLOCK` (a reproduced defect), then one `- reason` line per concern." + (kinds ? ` Start each reason with its kind and a colon: \`DEFECT:\` (the change is wrong), \`UNMET:\` (an asked-for line is not delivered), \`LIMIT:\` (something you could not check or a coverage limit, with no defect found) or \`INFO:\` (an observation that states no defect). A failing test in a file this diff does not touch is \`INFO:\`. Where the change is otherwise right, a duplicate of an existing helper, an addition nobody asked for or a test that cannot fail is \`INFO:\` (an asked-for line such a test leaves undelivered is still \`UNMET:\`). On each \`DEFECT:\` name the place (a path from the diff${callers ? ", or the broken caller's" : ""} and, when you can, the function) and add one indented line under it that starts \`EXPECT:\` and says the case and the right result, so a check can be written for it. ` + REVIEW_QUESTION_RULE : "")];
+    ...(callers ? [`For each signature, return shape or behaviour the diff changes, search the repository for its callers and read them. A caller the change breaks is ${kinds ? "a `DEFECT:`" : "a concern"}: name the changed file and function first, then the caller's file:line and what breaks there.`] : []),
+    "Reply with a first line exactly `VERDICT: PASS`, `VERDICT: FLAG` (concerns) or `VERDICT: BLOCK` (a reproduced defect), then one `- reason` line per concern." + (kinds ? ` Start each reason with its kind and a colon: \`DEFECT:\` (the change is wrong), \`UNMET:\` (an asked-for line is not delivered), \`LIMIT:\` (something you could not check or a coverage limit, with no defect found) or \`INFO:\` (an observation that states no defect). A failing test in a file this diff does not touch is \`INFO:\`. On each \`DEFECT:\` name the place (a path from the diff and, when you can, the function) and add one indented line under it that starts \`EXPECT:\` and says the case and the right result, so a check can be written for it. ` + REVIEW_QUESTION_RULE : "")];
 };
 /** follow (loki-mode#692): a follow-up review of from..head instead of base..head; n numbers its cost file (default 1). An empty diff returns null with no call. */
 /** REVIEW-BESIDE-PROOF: the reviewer calls running now, so a worker cancel (SIGINT/SIGTERM, worker.ts) stops their process groups before it exits. The
@@ -657,7 +657,13 @@ const str = (v: unknown, n: number): string | null => (typeof v === "string" && 
 /** Does a verdict's text cite a file or a line that is not in the tree at `dir`? Text that names no line of code (a quoted issue line, a document) cites nothing to check. Pure reads. */
 function citesMissing(texts: readonly string[], dir: string): boolean {
   let files: string[] = []; try { files = safeGit(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { maxBuffer: 64 << 20 }).split("\0").filter(Boolean); } catch { /* only whole paths resolve */ }
-  return texts.some((t) => { const c = citationOf(t, dir, files); return !c.ok && !c.reason.startsWith("it names "); });
+  // A bare name may be any of the files called that, so it stands for one that has the cited line; a name with an ending no file here has (host.example.com:443) is no file
+  const longEnough = (f: string, line: number): boolean => { try { return readFileSync(join(dir, f), "utf8").split("\n").length >= line; } catch { return false; } };
+  const settle = (t: string): string => t.replace(/(?<![\w@./[-])([\w@.+-]+(\.[A-Za-z]\w{0,9})):(\d+)(?:-(\d+))?/g, (all: string, name: string, ending: string, at: string, to?: string) => {
+    const called = files.filter((f) => f === name || f.endsWith(`/${name}`)), hit = called.find((f) => longEnough(f, Number(to ?? at)));
+    return hit ? hit + all.slice(name.length) : called.length || !files.length || files.some((f) => f.endsWith(ending)) ? all : "";
+  });
+  return texts.some((t) => { const c = citationOf(settle(t), dir, files); return !c.ok && !c.reason.startsWith("it names "); });
 }
 /** The adjudicator's schema check: {verdicts: FindingVerdict[]} with each n in 1..count, or null (the rule stands). With `dir`, a verdict whose evidence or reason
  *  cites what is not in that tree gets confidence 0, below ADJUDICATE_MIN_CONFIDENCE: the finding stays as it was. Pure but for `dir`. */

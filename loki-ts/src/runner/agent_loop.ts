@@ -560,15 +560,16 @@ export function callAsText(reply: string, names: readonly string[]): string | nu
   const trimmed = reply.trim();
   const fenced = /^```[\w-]*\n((?:(?!```)[\s\S])*)\n```$/.exec(trimmed);
   const t = (fenced ? fenced[1]! : trimmed.replace(/```[\s\S]*?(?:```|$)/g, "")).trim();
+  const lines = t.split("\n").map((l) => l.trim()).filter(Boolean).join("\n"); // a run of blank lines would be read again from each of them
   const forms = [
     /(?:^|\n)\s*(?:<tool_call>|<\|python_tag\|>|\[TOOL_REQUEST\])\s*\{\s*"name"\s*:\s*"([\w.-]+)"[\s\S]*\}\s*(?:<\/tool_call>|\[END_TOOL_REQUEST\])?$/,
     /(?:^|\n)\s*(?:<tool_call>\s*)?<function=([\w.-]+)>[\s\S]*<\/function>\s*(?:<\/tool_call>)?$/,
     /(?:^|\n)\s*\[([\w.-]+)\]\s*\{[\s\S]*\}\s*\[(?:END_TOOL_REQUEST|\/\1)\]$/,
     /(?:^|\n)\s*\[TOOL_CALLS\]\s*(?:\[\s*\{\s*"name"\s*:\s*")?([\w.-]+)[\s\S]*[}\]]$/,
-    /<\|channel\|>[^\n]*?\bto=(?:functions\.)?([\w-]+)[\s\S]*?<\|message\|>\s*\{[\s\S]*\}\s*(?:<\|call\|>)?$/,
+    /^<\|channel\|>[^\n]*?\bto=(?:functions\.)?([\w-]+)[\s\S]*?<\|message\|>\s*\{[\s\S]*\}\s*(?:<\|call\|>)?$/,
   ];
   for (const form of forms) {
-    const name = form.exec(t)?.[1];
+    const name = form.exec(form === forms.at(-1) ? lines.slice(Math.max(0, lines.lastIndexOf("<|channel|>"))) : lines)?.[1];
     if (name && names.includes(name)) return name;
   }
   try {
@@ -580,7 +581,7 @@ export function callAsText(reply: string, names: readonly string[]): string | nu
 }
 const NOT_A_CALL = "You wrote a tool call as text, so nothing ran. Send it as a tool call. If you meant no call, say in plain sentences that you are done.";
 
-/** Laps of the same calls with the same results before the model is told; one lap more after that ends the turn. */
+/** Laps of the same calls with the same results before the model is told; one lap more after that ends the turn, unless a command in it that succeeded may be a wait. */
 const LAPS = 3;
 const LONGEST_CYCLE = 4;
 /** The length of the shortest cycle the latest calls have gone round LAPS times; 0 for none. */
@@ -677,6 +678,7 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
     let again = 0;
     let wasTooLong = false;
     const seen: string[] = []; // each call with its result, the latest last
+    const waits: boolean[] = []; // beside seen: a call that succeeded and may give something else later, a command or a tool server's tool
     let told: { period: number; at: number; more: number } | null = null; // the cycle the model was told about, and at which call of the model
     const asked = call.asked ?? { n: 0 };
     for (;;) {
@@ -734,20 +736,21 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
         }
         if (call.signal?.aborted) return { exitCode: 143, output, sessionId: talk.id };
         seen.push(JSON.stringify([part.toolName, part.input, value]));
+        waits.push(part.toolName === "bash" ? value.startsWith("exit code 0\n") : part.toolName.startsWith("mcp__") && !value.startsWith("Error: "));
         if (told && seen.at(-1) !== seen.at(-1 - told.period)) told = null;
         if (told) { if (asked.n > told.at) told.more++; } // calls sent before the note was read do not count
         else {
           const period = cycleOf(seen);
           if (period > 0) {
             told = { period, at: asked.n, more: 0 };
-            value += `\nNote: ${period === 1 ? "this same call has given the same result" : `the same ${period} calls have given the same results, in turn,`} ${LAPS} times. Doing it again changes nothing: do something else, or say that you are done. If it goes round once more, this turn ends.`;
+            value += `\nNote: ${period === 1 ? "this same call has given the same result" : `the same ${period} calls have given the same results, in turn,`} ${LAPS} times. ${waits.slice(-period).some(Boolean) ? "If you wait for something, wait for it inside one command; else do something else, or say that you are done." : "Doing it again changes nothing: do something else, or say that you are done. If it goes round once more, this turn ends."}`;
           }
         }
         results.push(resultOf(part, value));
         process.stdout.write("\n");
       }
       talk.add({ role: "tool", content: results });
-      if (told && told.more >= told.period) {
+      if (told && told.more >= told.period && !waits.slice(-told.period).some(Boolean)) {
         const why = `stuck: ${told.period === 1 ? "one call repeated" : `a cycle of ${told.period} calls repeated`} with the same result${told.period === 1 ? "" : "s"} after the model was told`;
         return { exitCode: 1, output: `${why}\n${output}`, stderr: why, sessionId: talk.id };
       }

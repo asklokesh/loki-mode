@@ -14,6 +14,8 @@ console.log("equal=" + ask([cheap(9), dear(9)]));
 console.log("few=" + ask([cheap(10), dear(3, 3)]));
 console.log("org=" + ask([cheap(10), dear(3, 3)], [cheap(18, 20), dear(17, 20)]));
 console.log("held=" + ask([cheap(1), dear(9)], [cheap(30, 30), dear(9)]));
+console.log("nocost=" + ask([cheap(10), dear(10, 12)].map((r) => (r.model === id ? { ...r, cost_per_kept_usd: null } : r))));
+console.log("none=" + ask([cheap(10), dear(0, 12)].map((r) => (r.model === id ? { ...r, cost_per_kept_usd: null } : r))));
 console.log("table=" + ask([cheap(1), dear(9)], [], ""));
 ' 2>&1)"
 
@@ -23,5 +25,7 @@ has "equal=repository true cheap |" "an equal share at a lower cost is picked"
 has "few=usual false usual | the usual model has fewer than 10 settled changes here to compare with" "too few usual changes: stay, and say so"
 has "org=organization true cheap |" "too few in the repository: the organization compares"
 has "held=repository true usual |" "a comparison in the repository is not overruled by the organization"
+has "nocost=usual false usual | what the usual model costs per kept change is not known" "the usual model has no known cost: stay on it, and say why"
+has "none=repository true cheap |" "a usual model that kept nothing has no cost per kept change and does not hold the choice"
 has "table=repository true usual |" "the level table with no usual model does not pick the low share"
 finish

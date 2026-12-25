@@ -2313,13 +2313,14 @@ async function runPartsOrModel(argv: readonly string[]): Promise<number | null> 
     const to = modelTarget(spec);
     if (argv.includes("--yes-stand-in")) {
       // A person's yes for a machine with no Hub: a stand-in model on this host may be sent the code when the model before it stops.
-      const { standInHost } = await import("../runner/providers.ts");
-      const host = to.base ? to.host : standInHost((process.env["LOKI_PROVIDER"] ?? "").trim() || "claude", spec);
-      if (!host || host === "unknown") { process.stderr.write(`loki doctor: ${spec.trim().slice(0, 100)} names no host to say yes to; give a route name such as ollama/<model> or an address such as http://localhost:11434.\n`); return 1; }
+      const { standInHost } = await import("../runner/providers.ts"), { providerHost } = await import("../runner/provider_failover.ts"), { PROVIDERS } = await import("../runner/types.ts");
+      const agent = PROVIDERS.find((p) => p === spec.trim().toLowerCase()); // an agent that would take over with its own model
+      const host = agent ? providerHost(agent, process.env) : to.base ? to.host : standInHost((process.env["LOKI_PROVIDER"] ?? "").trim() || "claude", spec);
+      if (!host || host === "unknown") { process.stderr.write(`loki doctor: ${spec.trim().slice(0, 100)} names no host to say yes to; give a route name such as ollama/<model>, an agent such as opencode or an address such as http://localhost:11434.\n`); return 1; }
       const ce = await import("../util/company_endpoints.ts"), why = ce.noYesTo(host);
       if (why !== null) { process.stderr.write(`loki doctor: ${why}.\n`); return 1; }
       ce.sayYes(host);
-      out({ host, yes: true }, `Yes recorded on this machine: a stand-in model on ${host} may take over when the model before it stops. Taken back by removing the host from stand-in-yes.json under the Loki home.`);
+      out({ host, yes: true }, `Yes recorded on this machine: a stand-in on ${host} may take over when the model before it stops. Taken back by removing the host from stand-in-yes.json under the Loki home.`);
       return 0;
     }
     if (!json && to.base) process.stderr.write(`Asking ${to.host} what it serves, then for one tool call${to.key ? `, with the key in ${to.keyFrom}` : ""}. A model that is not loaded yet can take a minute.\n`);

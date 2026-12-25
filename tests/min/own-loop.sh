@@ -89,6 +89,13 @@ r = await run([same, same, same, other, same, same]);
 print(`broken off after the note: exit ${r.exitCode}\n`);
 r = await run([{ calls: [1, 2, 3, 4, 5].map(() => ["read", { filePath: "a.txt" }] as [string, object]) }]);
 print(`five in one reply: exit ${r.exitCode}\n`);
+const poll: Step = { calls: [["bash", { command: "echo pending" }]] };
+r = await run(Array.from({ length: 6 }, () => poll));
+print(`poll: exit ${r.exitCode}, asked ${asked.length}, notes ${notesIn()}\n`);
+r = await run(Array.from({ length: 6 }, () => ({ calls: [["bash", { command: "exit 3" }]] }) as Step));
+print(`failing command: exit ${r.exitCode}, asked ${asked.length}\n`);
+const long = `${'<|channel|>commentary to=functions.read <|constrain|>json<|message|>{"filePath":"a"}<|call|>\n'.repeat(1500)}${"\n".repeat(40000)}I am done.`, at = performance.now(), none = callAsText(long, names) === null;
+print(`long reply: read as words ${none}, in time ${performance.now() - at < 2000}\n`);
 server.stop(true);
 process.exit(0);
 TS
@@ -103,6 +110,9 @@ has "an overflow with nothing left to shorten ends" "$out" "overflow with nothin
 has "one call repeated: one note, then stuck" "$out" "repeat: exit 1, asked 4, notes 1, stuck: one call repeated with the same result"
 has "a cycle of two: one note, then stuck" "$out" "cycle: exit 1, asked 8, notes 1, stuck: a cycle of 2 calls repeated"
 has "a cycle that is left after the note goes on" "$out" "broken off after the note: exit 0"
+has "a wait that succeeds is told once and goes on" "$out" "poll: exit 0, asked 7, notes 1"
+has "a command that keeps failing the same way ends" "$out" "failing command: exit 1, asked 4"
+has "a long reply of calls written as text does not hold the worker" "$out" "long reply: read as words true, in time true"
 has "calls sent before the note was read do not end the turn" "$out" "five in one reply: exit 0"
 [ "$_min_fail" -eq 0 ] || { printf '%s\n' "$out" | sed 's/^/    | /'; tail -c 1500 "$T/err" | sed 's/^/    | /'; }
 finish
