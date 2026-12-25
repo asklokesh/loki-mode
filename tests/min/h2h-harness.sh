@@ -478,13 +478,14 @@ slept.clear(); h2h.wait_for_load(load=lambda: 3.0, sleep=sleep, clock=lambda: t[
 has "calibration U4: a load that stays above the cap raises after the wait limit" "$cal_u4" "high True 60"
 has "calibration U4: a load under the cap starts at once" "$cal_u4" "low 0"
 # U3: one real engine run per change on the stub (BUN_FROM_SOURCE=1, set by config_env), on a bun task built from the e2e fixture.
+# E2E_STUB_PROVER=all: the session that did not write the change checks the product on inputs of its own; without it nothing reads VERIFIED (docs/dev/label-rules.md).
 CK="$T/caltasks/cal-calc"; mkdir -p "$CK/solution" "$CK/hidden" "$T/calwork"
 cp -R "$ROOT/tests/min/fixtures/e2e/repo" "$CK/repo"
 { cat "$ROOT/tests/min/fixtures/e2e/repo/calc.ts"; printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n'; } > "$CK/solution/calc.ts"
 printf 'import { expect, test } from "bun:test";\nimport { multiply } from "./calc";\n\ntest("multiply", () => {\n  expect(multiply(3, 4)).toBe(12);\n});\n' > "$CK/hidden/calc_multiply.test.ts"
 printf '{"difficulty": "normal", "shape": "single-file", "lang": "ts", "kind": "tasks", "hidden": {"calc_multiply.test.ts": "calc_multiply.test.ts"}, "hidden_cmd": ["bun", "test"], "visible_cmd": ["bun", "test"], "protected": []}\n' > "$CK/meta.json"
 printf 'add a multiply(a, b) function to calc.ts\n' > "$CK/task.txt"
-cal_u3="$(cd benchmarks/h2h && env -u E2E_STUB_MODE TMPDIR="$T" python3 -I -c '
+cal_u3="$(cd benchmarks/h2h && env -u E2E_STUB_MODE E2E_STUB_PROVER=all TMPDIR="$T" python3 -I -c '
 import sys, json; from pathlib import Path; sys.path.insert(0, "."); import h2h
 task = h2h.load_task("cal-calc", Path(sys.argv[1])); work = Path(sys.argv[2])
 for c in h2h.CALIBRATE_CONFIGS:
