@@ -132,6 +132,7 @@ receipts sealed by Loki 13.0 or later.
 | `not_proven` | What was not proven, in words. |
 | `not_applicable` | Optional. What did not apply, in words. Never part of the outcome. |
 | `held_by` | Optional, below VERIFIED only. What held the label, each with its `kind`, `detail` and `cause`. |
+| `judged_from` | Optional, only when the run merged its target branch in. The two commits that were merged (`ours`, `theirs`), the tree git makes of them by itself (`auto_tree`), and `own_files`, the files the run changed beyond that tree. Only those are judged as the change. |
 | `verified_by` | Optional. What ran and what proved the result. |
 | `failure_classes` | Optional. Failing tests sorted into `introduced`, `pre_existing` and `unknown`. |
 | `could_not_run` | Optional. Checks that could not run on either commit and did not hold the label. |
