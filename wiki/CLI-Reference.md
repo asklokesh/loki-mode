@@ -1330,6 +1330,14 @@ need the Hub. `--days`, `--from`, `--to` and `--repo` narrow it; `--json` and
 `--csv` change the form. `loki metrics prometheus` prints the Hub's Prometheus
 text (`/v1/metrics`).
 
+`loki metrics --by model` shows which model did what, in three sections: the
+settled changes of the pull requests Loki opened (by kind, with `--kind`), the
+reviews of `loki review eval`, and the builds of `loki practice`. Each row says
+how many runs it covers, and gives no result or cost under 10 of them. A record
+with no model is counted as "model not recorded" (practice rows written by older
+versions are), and a cost nobody measured reads "not measured". Review eval and
+practice are this machine's records, so `--days` and `--kind` do not narrow them.
+
 **Examples:**
 
 ```bash

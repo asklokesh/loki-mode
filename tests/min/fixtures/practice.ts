@@ -317,4 +317,21 @@ for (const [leg, merged, result, apart] of [["P25 a merged change whose tests ca
   const kept = [readFileSync(join(home, ".claude/settings.json"), "utf8") === settings, !existsSync(join(home, ".claude/CLAUDE.md")), readFileSync(join(home, ".aws/config"), "utf8") === "[default]\n", readFileSync(join(home, "dotfiles/opencode.json"), "utf8") === "{}", lstatSync(join(home, ".config/opencode/opencode.json")).isSymbolicLink()];
   expect("P38 a build that writes its settings changes none of the person's", kept.every(Boolean), kept.join());
 }
+{
+  // the model of a row comes from the build's own record: what answered, else what the session was started with; a session that names neither leaves it out
+  const session = (id: string, model: string | null, by?: string[]) => [
+    { type: "session.started", data: { session_id: id, model } },
+    { type: "cost", data: { session_id: id, model: "asked-for", usd: 1, ...(by ? { answered_by: by } : {}) } },
+  ].map((e, i) => JSON.stringify({ v: 1, seq: i + 2, stage: "implement", run: "x", ts: "2026-01-01T00:00:30Z", ...e })).join("\n");
+  for (const [leg, extra, want] of [
+    ["P41 the model that answered is recorded, not the one asked for", session("a", "opus", ["claude-sonnet-x"]), "claude-sonnet-x"],
+    ["P42 a session with no answer on record keeps the model it was started with", session("a", "provider/model-y"), "provider/model-y"],
+    ["P43 a build whose record names no model for a session is given none", `${session("a", "opus", ["m1"])}\n${session("b", null)}`, undefined],
+  ] as const) {
+    const w = world([change(1)], { leak: extra });
+    w.run("1", "--yes");
+    await w.job();
+    expect(leg, w.row(1).result === "built" && w.row(1).model === want, JSON.stringify(w.row(1)));
+  }
+}
 console.log("PRACTICE-DONE");
