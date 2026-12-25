@@ -6567,7 +6567,7 @@ has "served test SV4: each side had a new empty database, stopped and removed at
 # A STARTED DATABASE HAS NO TABLES (proof_rerun.ts runWithTables, migrateCommand). The repository's own migrate command makes them, on both sides, only in a
 # database Loki started. The stand-in "database" is a file per port that the migrate script writes and the test looks for. Plants:
 #  M1. runWithTables: return the first run always (MG1 reads fail). M2. runServed: drop the second _loki_migrate (MG1: the secret of the example file never reaches it).
-#  M3. migrateCommand: drop the LOCAL_HOST line (MG3: the command runs beside an address written in the code). M4. servedLikeCheck: `bare = false` (MG4 reads proven).
+#  M3. migrateCommand: drop the OWN_HOST line (MG3: the command runs beside an address written in the code). M4. servedLikeCheck: `bare = false` (MG4 reads proven). M5. ownAddress: return false (MG6). M6. OWN_HOST: only localhost (MG6). M7. mutationProof: `failed` without requireAssertion (MG7).
 MGD="$T/tables"; mkdir -p "$MGD/repo" "$MGD/run" "$MGD/db"
 cat > "$T/tables.ts" <<'TS'
 import { execFileSync } from "node:child_process"; import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -6587,14 +6587,18 @@ console.log("MG1", `${r1.ran?.result}:${r1.ran?.n}:${r1.ran?.migrated}:${n1}`, a
 put("calc.mjs", wrong); save("a wrong change"); const r5 = await change(); console.log("MG5", r5.ran?.result, r5.why.includes("made the tables with the repository's `npm run db:migrate`"), ran()); put("calc.mjs", right);
 put("migrate.mjs", migrate('console.error("column total is ambiguous"); process.exit(3);')); save("broken migration"); const r2 = await change(); ran(); console.log("MG2", r2.ran, r2.why.includes("the repository's `npm run db:migrate` failed on the empty database: ") && r2.why.includes("column total is ambiguous"));
 put("migrate.mjs", migrate()); put("db.mjs", 'import pg from "pg";\nexport const pool = new pg.Pool({ host: "localhost", database: "dev" });\n'); save("an address in the code"); const r3 = await change(); console.log("MG3", r3.ran?.result, r3.why.includes("db.mjs names a database host of its own"), ran());
+const own: string[] = []; for (const [text, runs] of [['export const pool = { client: "pg", connection: { host: "db.prod.example.com" } };', 0], ['export const pool = connect("postgres://app@db.prod.example.com/app");', 0], ['const DATABASE_URL = `postgresql://app@10.0.0.4/app`;', 0], ['export const url = process.env.DATABASE_URL ?? "postgres://localhost/dev";', 1]] as const) { put("db.mjs", `import pg from "pg";\n${text}\n`); save("another address"); const x = await change(); own.push(`${x.ran?.result}:${ran() > 0 === !!runs}`); } console.log("MG6", own.join(" "));
 rmSync(`${R}/db.mjs`); git("checkout", "-q", "-b", "none", base); put("package.json", pkg()); rmSync(`${R}/migrate.mjs`); const bare = save("a base with no migrate command");
 put("package.json", pkg("node migrate.mjs")); put("migrate.mjs", migrate()); put("calc.mjs", "export const multiply = (a, b) => a + b; // renamed\n"); put("store.test.mjs", test.replace("6)", "5)")); const noop = save("a change that only brings the migrate command"), r4 = await change(); console.log("MG4", r4.ran?.result, await onBase(bare, noop)); ran();
+git("checkout", "-q", "-b", "table", base); put("migrate.mjs", migrate(`writeFileSync("${D}/db/new-" + new URL(process.env.DATABASE_URL).port, "invoices");`)); put("store.test.mjs", test.replaceAll("/db/", "/db/new-").replace('"orders"', '"invoices"').replace("6)", "5)")); const only = save("a change that only adds a table"), r7 = await change(); console.log("MG7", r7.ran?.result, `[${(await onBase(base, only)).split(":")[1]}]`); ran();
 TS
 MG="$(cd "$ROOT/loki-ts" && SV_SRC="$ROOT/loki-ts/src" SVD="$SVD" MGD="$MGD" bun --no-env-file --config=/dev/null "$T/tables.ts" 2>&1)"
 has "tables MG1: the repository's own migrate command makes the tables of a started database, with the settings its example file gives, on the change and on the code before it" "$MG" "MG1 pass:1:npm run db:migrate:2 yes:store.test.mjs true"
 has "tables MG2: a migrate command that fails is no result, and the reason names it and its error" "$MG" "MG2 null true"
 has "tables MG3: the command does not run when the code holds a database address of its own" "$MG" "MG3 fail true 0"
 has "tables MG4: tables only the change's side could make prove nothing" "$MG" "MG4 pass inconclusive:"
+has "tables MG6: nor when it holds another host or a written address, and it runs when the address is only the value for a variable that is not set" "$MG" "MG6 fail:true fail:true fail:true pass:true"
+has "tables MG7: a test that only finds the change's new table missing on the code before it proves nothing" "$MG" "MG7 pass []"
 has "tables MG5: a wrong change still fails once the tables are there" "$MG" "MG5 fail true 2"
 has "what is left SV6: the requirement that is not met comes first" "$SV" "SV6 3 true 1 of 2 things asked for passed its checks, so Loki cannot call it proven yet"
 has "what is left SV7: Loki goes on while something is open that is not a person's to decide, whatever the advice; a question or a review is the person's" "$SV" "SV7 loki:loki start a/b#7 loki:loki start a/b#7 loki:loki start a/b#7 you:null you:null"

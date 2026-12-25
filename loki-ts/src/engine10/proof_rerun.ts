@@ -914,7 +914,9 @@ const NO_TABLES = /\brelation "[^"\n]+" does not exist|\bschema "[^"\n]+" does n
 /** The repository's own command that makes its tables (`dir`: where it runs), the address names its code reads, and the values its example settings file gives. */
 interface Migrate { dir: string; command: string; shown: string; urls: string[]; example: Record<string, string> }
 const MIGRATE_SCRIPTS = ["migrate", "db:migrate", "migrate:up", "db:migrate:up", "migrate:latest", "db:migrate:latest", "migrate:run", "migration:run", "migrations:run", "db:migration:run", "migrate:deploy", "db:migrate:deploy", "db:deploy"];
-const DB_NAME = /DB|DATABASE|POSTGRES|^PG|SQL/, LOCAL_HOST = /["']?host["']?\s*:\s*["'](?:localhost|127\.0\.0\.1|::1)["']/i;
+const DB_NAME = /DB|DATABASE|POSTGRES|^PG|SQL/, OWN_HOST = /["']?host["']?\s*:\s*["'`](?!0\.0\.0\.0["'`]|::["'`])[^"'`\n]+["'`]/i;
+/** A database address written out in the code. One that stands behind an environment variable on its line is only the value for when that is not set, and Loki sets it. */
+const ownAddress = (src: string): boolean => src.split("\n").some((l) => { const i = l.search(/\b(?:postgres(?:ql)?|cockroachdb|mysql|mariadb|mongodb(?:\+srv)?):\/\/[^"'`\s]/i); return i >= 0 && !/^\s*(?:\/\/|\*|#)/.test(l) && !/\benv\b[^;]*(?:\|\||\?\?)[^;]*$/.test(l.slice(0, i)); });
 /** The migrate command for the package at `cwd`, or why Loki does not run it. It writes to a database, so it runs only when every address the package's code can take a
  *  database from is one Loki sets to its own empty one: a separate host name, an address written into the code or a settings file read over the environment could be the
  *  person's own database. Null: the package declares no such command. */
@@ -927,7 +929,8 @@ export function migrateCommand(cwd: string): Migrate | string | null {
   const urls = new Set<string>(), text = (f: string): string => { try { return statSync(join(cwd, f)).size > 1_000_000 ? "" : readFileSync(join(cwd, f), "utf8"); } catch { return ""; } };
   for (const f of files) {
     const src = text(f); if (!src) continue;
-    if (LOCAL_HOST.test(src) && /postgres|\bpg\b|database|knex|sequelize|typeorm/i.test(src)) return no(`${f} names a database host of its own`);
+    if (ownAddress(src)) return no(`${f} names a database address of its own`);
+    if (OWN_HOST.test(src) && /postgres|\bpg\b|database|knex|sequelize|typeorm/i.test(src)) return no(`${f} names a database host of its own`);
     if (/override\s*:\s*true/.test(src) && /dotenv/.test(src)) return no(`${f} reads a settings file over the values Loki gives`);
     const n = serviceNames(src.replace(/\benv\(\s*["']([A-Z][A-Z0-9_]*)["']\s*\)/g, "process.env.$1")), own = n.other.find((x) => DB_NAME.test(x) && /_(?:HOST|PORT)$/.test(x)); if (own) return no(`${f} takes the database's address from ${own}`);
     for (const x of n.postgres) if (!/^PG(?:HOST|PORT)$/.test(x)) urls.add(x); else urls.add("DATABASE_URL");
