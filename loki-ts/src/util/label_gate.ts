@@ -106,9 +106,9 @@ export function showsNot(c: Candidate): string {
 export function proofStands(cs: readonly Candidate[]): { ok: boolean; by: string | null; why: string } {
   if (cs.length === 0) return { ok: false, by: null, why: "no check was run both without the change and with it" };
   const read = cs.map((c) => ({ id: c.id, why: whyNot(c) }));
-  const by = read.find((r) => r.why === ""), measured = cs.flatMap((c) => (Array.isArray(c.unentered) ? [c.unentered] : [])), open = [...new Set(measured[0] ?? [])].filter((b) => measured.every((l) => l.includes(b))); // a branch one outside check enters is entered
+  const by = read.find((r) => r.why === ""), standing = cs.filter((c) => whyNot(c) === ""), measured = standing.flatMap((c) => (Array.isArray(c.unentered) ? [c.unentered] : [])), open = [...new Set(measured[0] ?? [])].filter((b) => measured.every((l) => l.includes(b))); // a branch one outside check enters is entered
   if (by && open.length > 0) return { ok: false, by: null, why: `no check from outside the session that wrote the change enters ${open.slice(0, 3).join(", ")}${open.length > 3 ? ` and ${open.length - 3} more` : ""}` };
-  if (by && measured.length === 0 && cs.some((c) => c.unentered === null && whyNot(c) === "")) return { ok: false, by: null, why: `${by.id} fails without the change and passes with it, but Loki could not measure whether it enters every branch the change adds` };
+  if (by && measured.length === 0 && standing.some((c) => c.unentered === null)) return { ok: false, by: null, why: `${by.id} fails without the change and passes with it, but Loki could not measure whether it enters every branch the change adds` };
   if (by) return { ok: true, by: by.id, why: `${by.id} fails without the change on what it checks and passes with it` };
   const more = read.length > 3 ? `; and ${read.length - 3} more` : "";
   return { ok: false, by: null, why: `no check shows the change: ${read.slice(0, 3).map((r) => `${r.id}: ${r.why}`).join("; ")}${more}` };
