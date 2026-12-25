@@ -1001,6 +1001,13 @@ for (const env of [{ LOKI_AIRGAP: "true" }, { LOKI_AIRGAP: "true", LOKI_OSV_URL:
     console.log(r.ok, r.ok ? "" : r.reason.startsWith("could not run, no outside network"), r.ok ? "" : r.retryable);
   console.log(`tried=${tried.join(",")}`);
 }' 2>&1)"
+    mc="$(cd "$ROOT/loki-ts" && HOME="$T/home" bun --no-env-file -e '
+const { fetchModelCapabilities } = await import("./src/commands/doctor.ts"), { readTracker } = await import("./src/knowledge/connect_tracker.ts");
+const tried = []; globalThis.fetch = async (u) => { tried.push(new URL(u).host); return new Response("{}", { status: 503 }); };
+for (const [air, base] of [["true", ""], ["true", "https://gw.site.test/"], ["", ""]]) { process.env.LOKI_AIRGAP = air; process.env.ANTHROPIC_BASE_URL = base; await fetchModelCapabilities("m", "k"); tried.push("|"); }
+await readTracker("linear:TEAM", globalThis.fetch, { LINEAR_API_KEY: "k", LOKI_LINEAR_URL: "https://linear.site.test/graphql" }).catch(() => {});
+console.log(tried.join(" "));' 2>&1)"
+    [ "$mc" = "| gw.site.test | api.anthropic.com | linear.site.test" ] && ok "a site's own model and Linear addresses are the ones asked, and the model check asks nobody outside under LOKI_AIRGAP=true" || bad "own addresses: $mc"
     [ "$fs" = 'false true false
 false true false
 tried=

@@ -126,10 +126,9 @@ not block the rest:
   site may run its own code host.
 - Package registries, model providers, Slack, Linear, Neon, Sentry and Docker
   Hub are reached when the matching feature or setting is used.
-- Two calls ignore a replacement address: `loki doctor` asks
-  `api.anthropic.com` for model capabilities whenever `ANTHROPIC_API_KEY` is
-  set, even with `ANTHROPIC_BASE_URL`, and reading a Linear project ignores
-  `LOKI_LINEAR_URL`.
+- `loki doctor` asks for model capabilities whenever `ANTHROPIC_API_KEY` is set:
+  at `ANTHROPIC_BASE_URL` when you set one, and not at all under
+  `LOKI_AIRGAP=true` without one.
 
 The list does not cover hosts that other programs choose (Claude Code, opencode,
 `gh`, package managers, deploy and tunnel CLIs). A firewall is the control that

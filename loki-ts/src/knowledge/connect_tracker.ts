@@ -53,7 +53,7 @@ async function readLinear(p: NonNullable<ReturnType<typeof parseTrackerProject>>
   const key = env["LINEAR_API_KEY"];
   if (!key) throw new Error("LINEAR_API_KEY is not set");
   const ask = async (query: string, variables: Obj): Promise<Obj> => {
-    const r = await f("https://api.linear.app/graphql", { method: "POST", headers: { Authorization: key, "Content-Type": "application/json" }, body: JSON.stringify({ query, variables }) });
+    const r = await f(env["LOKI_LINEAR_URL"] || "https://api.linear.app/graphql", { method: "POST", headers: { Authorization: key, "Content-Type": "application/json" }, body: JSON.stringify({ query, variables }) });
     if (r.status === 401 || r.status === 403) throw new NoAccess(`Linear refused this key (HTTP ${r.status})`);
     if (!r.ok) throw new Error(`Linear did not answer (HTTP ${r.status})`);
     const body = obj(await r.json());
