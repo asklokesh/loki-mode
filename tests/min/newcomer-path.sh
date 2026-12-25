@@ -568,7 +568,7 @@ FS="$T/first-screen"; mkdir -p "$FS"
 out="$(cd "$FS" && bash "$ROOT/bin/loki" --help 2>&1 </dev/null)"; rc=$?
 [ "$rc" -eq 0 ] && ok "first screen: loki --help in an empty folder exits 0" || bad "first screen: loki --help exited $rc"
 fs_rows="$(printf '%s\n' "$out" | awk '/^  [a-z]/ && $1 != "loki" { print $1 }' | sort | tr '\n' ' ')"
-[ "$fs_rows" = "chat config control deploy doctor receipt start status stop undo verify " ] && ok "first screen: the 11 core commands, receipt and verify among them, no maturity commentary" || bad "first screen rows: '$fs_rows'"
+[ "$fs_rows" = "chat config control deploy doctor practice receipt start status stop undo verify " ] && ok "first screen: the 12 core commands, practice, receipt and verify among them, no maturity commentary" || bad "first screen rows: '$fs_rows'"
 has "first screen: points a new user at loki doctor --fix, then the goal" "$out" 'Start here: loki doctor --fix, then loki "<goal>"'
 case "$out" in *"Not yet proven"*|*"Evidence:"*) bad "first screen carries maturity commentary" ;; *) ok "first screen says nothing about which commands are proven" ;; esac
 old_bad=""

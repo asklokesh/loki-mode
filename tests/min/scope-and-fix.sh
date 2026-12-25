@@ -353,6 +353,7 @@
 # 303. check_result.ts unmeasuredTail: drop the 40-line slice (the UNMEASURED-TAIL 40-lines leg reads 61 lines).
 # 304. check_result.ts unmeasuredTail: drop the not_run/UNMEASURED_REASON condition (the measured-pass leg carries a tail).
 # 305b. package_suite.ts runPackageSuites: drop the suiteTails line (the UNMEASURED-TAIL full suite leg finds no tail).
+# VJ1. package_suite.ts runPackageSuites: drop `streams` (the VITEST-JSON leg reads warned:not_run). VJ2. drop its vitestCount line (mute:not_run). VJ3. test_report.ts vitestCount: drop `t.failed === 0` (forged:pass).
 # 305. verify.ts runCheck: spread unmeasuredTail into the check itself (the event-only leg finds the tail on the check).
 # INERT1. proof_rerun.ts ruleStatus: drop the `counted === 0` branch (the INERT-CHECK cell reads "mm"); or stepKind: drop the FILE_TEST and "/" test from inertWords (the last kind reads "inert": a file test outside the repository is dropped).
 # BTC1. pr.ts acceptanceHead: count ch as met (the BY-THIS-CHANGE headline reads "3 of 4"); or proof_rerun.ts itemSplit: drop the own.has test (item 1 reads change 0, before 1 and a FAILED step is lost).
@@ -2339,13 +2340,28 @@ res("UNMEASURED-TAIL a measured pass carries no tail", ev.length === ev0 + 1 && 
 import { mkdirSync, writeFileSync } from "node:fs"; const ps = await import(root + "/loki-ts/src/project_model/package_suite.ts");
 const w = mkdtempSync(join(T, "utail-suite-")); mkdirSync(join(w, "web"));
 for (const [f, t] of [["package.json", { name: "r", private: true, workspaces: ["web"], scripts: { test: "echo root says nothing" } }], ["web/package.json", { name: "web", scripts: { test: "echo web says nothing" } }]] as const) writeFileSync(join(w, f), JSON.stringify(t));
+// the project record is written here: with none there is no package suite to run
+mkdirSync(join(w, ".loki")); const pkg = (name: string, root: string, cmd = "npm test") => ({ name, root, runner: null, commands: { test: { cmd, cwd: root, cite: ["package.json"] }, lint: null, build: null, start: null }, ui: { present: false, boot: null, cite: [] }, cite: ["package.json"], install: null });
+const record = (packages: unknown[]): void => writeFileSync(join(w, ".loki/project.json"), JSON.stringify({ schema: "loki.v10.project/1", key: "k", status: "ok", workspaceKind: "multi-root", workspaceCite: ["package.json"], fingerprintFiles: ["package.json"], packages })); record([pkg("r", "."), pkg("web", "web")]);
 const suites: Record<string, unknown>[] = []; await ps.runPackageSuites(w, new AbortController().signal, { timeoutMs: 60000, targetPassed: false }, suites as never, new Set<string>());
 const mute = suites.filter((s) => s.result === "not_run");
 res("UNMEASURED-TAIL a full suite Loki cannot read keeps its output for the event, not on the check", mute.length > 0 && mute.every((s) => /says nothing/.test(cr.suiteTails.get(s)?.out_tail ?? "")) && !JSON.stringify(suites).includes("out_tail"));
+// VITEST-JSON: a stand-in for Vitest that prints what each case says and writes the report when asked for one. Its first argument picks the case.
+const names = ["warned", "mute", "forged", "red", "empty", "torn"], rep = (...st: string[]): string => JSON.stringify({ testResults: [{ assertionResults: st.map((status, i) => ({ status, fullName: `t${i}` })) }] });
+const cases: Record<string, [string, string]> = { warned: ["warn; echo ' Test Files  1 passed (1)'; echo '      Tests  7 passed (7)'", rep("failed")], mute: ["echo quiet", rep("passed", "passed", "skipped")], forged: ["echo '      Tests  9 passed (9)'; echo '  9 failed' >&2; warn", rep("failed", "passed")], red: ["echo quiet; exit 1", rep("passed")], empty: ["echo quiet", rep("skipped", "todo")], torn: ["echo quiet", "{"] };
+mkdirSync(join(w, "node_modules/.bin"), { recursive: true });
+writeFileSync(join(w, "node_modules/.bin/vitest"), `#!/bin/bash\necho "$*" >> "${w}/calls-$2"\nwarn() { for i in 1 2 3 4 5 6 7 8 9; do echo "(node:$i) ExperimentalWarning: localStorage is not available" >&2; echo "(Use node --trace-warnings to show where the warning was created)" >&2; done; }\nf=""; for a in "$@"; do case "$a" in --outputFile=*) f="\${a#--outputFile=}" ;; esac; done\ncase "$2" in\n${names.map((n) => `${n}) [ -z "$f" ] || printf '%s' '${cases[n]![1]}' > "$f"; ${cases[n]![0]} ;;`).join("\n")}\nesac\n`, { mode: 0o755 });
+for (const n of names) { mkdirSync(join(w, n)); writeFileSync(join(w, n, "package.json"), JSON.stringify({ name: n, scripts: { test: `CI=1 vitest run ${n}` } })); } record(names.map((n) => pkg(n, n)));
+const vs: Record<string, unknown>[] = [], np = new Set<string>(); await ps.runPackageSuites(w, new AbortController().signal, { timeoutMs: 60000, targetPassed: false }, vs as never, np);
+const { readFileSync } = await import("node:fs"), of = (n: string): string => `${n}:${vs.find((x) => x.name === `full suite: ${n}`)?.result}:${readFileSync(join(w, `calls-${n}`), "utf8").trim().split("\n").length}`, got = names.map(of).join(" ");
+res(`VITEST-JSON a summary on stdout counts beside warnings on stderr; an unread green suite is counted from Vitest's own report; a report that names a failure, holds no run or is torn counts nothing (${got})`, got === "warned:pass:1 mute:pass:2 forged:not_run:2 red:fail:1 empty:not_run:2 torn:not_run:2");
+res("VITEST-JSON a suite that stays uncounted says why on its own check", vs.filter((x) => x.result === "not_run").every((x) => x.reason === cr.UNMEASURED_REASON) && np.size > 0);
+const tr = await import(root + "/loki-ts/src/util/test_report.ts"), can = (l: string): boolean => tr.vitestReportLine(join(w, "mute"), l, "/r.json") !== null;
+res("VITEST-JSON only a plain Vitest command is run again", can("npm test") && can("npx vitest run") && !["bun test", "npx vitest run && rm x", "vitest run --outputFile=x.json", "vitest --watch", "npx jest", "npm run none", "vitest run $(x)"].some(can));
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/utail.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "unmeasured-tail unit script crashed or exited non-zero"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 4 ] || bad "unmeasured-tail unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 4"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 8 ] || bad "unmeasured-tail unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 8"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"

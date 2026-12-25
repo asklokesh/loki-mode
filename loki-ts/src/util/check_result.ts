@@ -2880,7 +2880,7 @@ export function firstFileLineAnchor(desc: string): string | null {
  *  VAR=value words taken out. vars: the NAMES of the variables set for it, sorted, never a value.
  *  A test file's record carries its path as `name`: the proof runs it with another command than verify would, on the same tree (proof_rerun.ts testFileResult). */
 export interface CheckKey { tree: string; cwd: string; command: string; vars: string[] }
-export interface CheckRecord extends CheckKey { v: 1; name: string; by: "proof" | "verify" | "seal"; result: "pass" | "fail" | "not_run"; n: number | null; seconds: number | null /* measured for this check alone, else null */; reason?: string; at: string }
+export interface CheckRecord extends CheckKey { v: 1; name: string; by: "proof" | "verify" | "seal"; result: "pass" | "fail" | "not_run"; n: number | null; seconds: number | null /* measured for this check alone, else null */; reason?: string; migrated?: string /* the repository's command that made the tables of the database Loki started for it */; at: string }
 const INLINE_VAR = /^([A-Za-z_]\w*)=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])*\s+/;
 /** The key of a command line on a tree: `env A=1 B=2 npm test` and `npm test` with vars A and B are one key. */
 export function checkKey(tree: string, command: string, cwd = ".", vars: readonly string[] = []): CheckKey {

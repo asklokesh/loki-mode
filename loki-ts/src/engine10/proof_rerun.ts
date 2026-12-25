@@ -896,26 +896,66 @@ export function settleCheck(ctx: Pick<RunContext, "emit"> & { repoDir?: string; 
   if (r.ran?.result === "pass") { c.result = "pass"; c.n = r.ran.n; delete c.reason; }
   else if (r.ran && /\bexpect\(|assert/i.test(r.why) && !onBase()) { c.result = "fail"; c.first_error = r.why; c.reason = r.why; delete c.n; }
   else if (r.why) c.reason = r.ran ? r.why : `${NO_TESTS_REASON}: ${r.why}`; else return;
-  const d: ItemSettledData = { item: holdItemId(name), what: r.ran?.result === "pass" ? `${name} ran ${r.ran.by === "proof" ? "in Loki's own run of the proof" : "with what it asks for"}: ${r.ran.n} passed` : `${name}: ${r.why}`, by: "check", settled: r.ran?.result === "pass", key: r.ran ? { tree: r.ran.tree, cwd: r.ran.cwd, command: r.ran.command, vars: r.ran.vars } : null }; ctx.emit("item.settled", stage, { ...d });
+  const d: ItemSettledData = { item: holdItemId(name), what: r.ran?.result === "pass" ? `${name} ran ${r.ran.by === "proof" ? "in Loki's own run of the proof" : `with what it asks for${r.ran.migrated ? `, on the tables \`${r.ran.migrated}\` made` : ""}`}: ${r.ran.n} passed` : `${name}: ${r.why}`, by: "check", settled: r.ran?.result === "pass", key: r.ran ? { tree: r.ran.tree, cwd: r.ran.cwd, command: r.ran.command, vars: r.ran.vars } : null }; ctx.emit("item.settled", stage, { ...d });
 }
 export interface UnrunTest { path: string; cmd: string; args: string[]; cwd: string }
 /** THE one place that starts a database or a cache for a test: new and empty for this one command, with the variables that name it and those the proof gave the test
  *  (`given`), and stopped when the command ended, also when it was cut (runProofScript). Exit 97 and 98: PostgreSQL, Redis did not start. */
-function runServed(runDir: string, need: ReturnType<typeof serviceNames>, given: Record<string, string>, t: Omit<UnrunTest, "path">, env: NodeJS.ProcessEnv, signal?: AbortSignal, o: { extra?: Record<string, string>; limitS?: number } = {}): ReturnType<typeof runProofScript> {
-  const quote = (x: string): string => `'${x.replace(/'/g, "'\\''")}'`;
+function runServed(runDir: string, need: ReturnType<typeof serviceNames>, given: Record<string, string>, t: Omit<UnrunTest, "path">, env: NodeJS.ProcessEnv, signal?: AbortSignal, o: { extra?: Record<string, string>; limitS?: number; first?: Migrate } = {}): ReturnType<typeof runProofScript> {
+  const quote = (x: string): string => `'${x.replace(/'/g, "'\\''")}'`, m = o.first;
+  const migrate = m ? [`_loki_migrate() { ( cd ${quote(m.dir)} && ${m.command} ) > "$1/migrate.log" 2>&1 </dev/null; }`, ...m.urls.map((n) => `export ${n}="$DATABASE_URL"`), // a value of the example file is given only when the first try names it, and only to the migrate command
+    `_loki_migrate "$1" || ( ${Object.entries(m.example).map(([n, v]) => `if grep -qw ${n} "$1/migrate.log"; then export ${n}=${quote(v)}; fi; `).join("")}_loki_migrate "$1" ) || { grep -v '^[[:space:]]*$' "$1/migrate.log" | tail -n 5; exit 96; }`] : [];
   const script = [`. "$LOKI_SCRATCH/${PROOF_HELPER}"`, "trap loki_services_stop EXIT", ...Object.entries(given).map(([n, v]) => `export ${n}=${quote(v)}`), ...(need.postgres.length ? ['loki_pg_start "$1" || exit 97'] : []), ...(need.redis.length ? ['loki_redis_start "$1" || exit 98'] : []),
-    ...need.postgres.filter((n) => !/^PG/.test(n)).map((n) => `export ${n}="$DATABASE_URL"`), ...need.redis.filter((n) => !/^REDIS_(HOST|PORT)$/.test(n)).map((n) => `export ${n}="$REDIS_URL"`), [t.cmd, ...t.args].map(quote).join(" ")].join("\n");
+    ...need.postgres.filter((n) => !/^PG/.test(n)).map((n) => `export ${n}="$DATABASE_URL"`), ...need.redis.filter((n) => !/^REDIS_(HOST|PORT)$/.test(n)).map((n) => `export ${n}="$REDIS_URL"`), ...migrate, [t.cmd, ...t.args].map(quote).join(" ")].join("\n");
   return runProofScript(env, signal, runDir, async (dir) => { const f = join(dir, "test-with-services.sh"); writeFileSync(f, script, { mode: 0o700 }); return { script: f, cwd: t.cwd, extra: { ...PLAIN_OUT, CI: "1", ...o.extra }, ...(o.limitS ? { limitS: o.limitS } : {}) }; });
+}
+/** A database with no tables: PostgreSQL's own words for a relation or a schema that is not there. */
+const NO_TABLES = /\brelation "[^"\n]+" does not exist|\bschema "[^"\n]+" does not exist|\bUndefinedTable\b|\b42P01\b|The table `[^`\n]+` does not exist in the current database/;
+/** The repository's own command that makes its tables (`dir`: where it runs), the address names its code reads, and the values its example settings file gives. */
+interface Migrate { dir: string; command: string; shown: string; urls: string[]; example: Record<string, string> }
+const MIGRATE_SCRIPTS = ["migrate", "db:migrate", "migrate:up", "db:migrate:up", "migrate:latest", "db:migrate:latest", "migrate:run", "migration:run", "migrations:run", "db:migration:run", "migrate:deploy", "db:migrate:deploy", "db:deploy"];
+const DB_NAME = /DB|DATABASE|POSTGRES|^PG|SQL/, LOCAL_HOST = /["']?host["']?\s*:\s*["'](?:localhost|127\.0\.0\.1|::1)["']/i;
+/** The migrate command for the package at `cwd`, or why Loki does not run it. It writes to a database, so it runs only when every address the package's code can take a
+ *  database from is one Loki sets to its own empty one: a separate host name, an address written into the code or a settings file read over the environment could be the
+ *  person's own database. Null: the package declares no such command. */
+export function migrateCommand(cwd: string): Migrate | string | null {
+  let scripts: Record<string, unknown> = {}; try { scripts = (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { scripts?: Record<string, unknown> }).scripts ?? {}; } catch { return null; }
+  const name = MIGRATE_SCRIPTS.find((n) => typeof scripts[n] === "string"), prisma = !name && existsSync(join(cwd, "prisma", "migrations")); if (!name && !prisma) return null;
+  const shown = name ? `npm run ${name}` : "npx prisma migrate deploy", no = (why: string): string => `Loki did not run the repository's \`${shown}\` first: ${why}`;
+  if (name && /\.env\b|:\/\/|\b(?:drop|reset|fresh|refresh)\b|\bmigrate dev\b/i.test(String(scripts[name]))) return no("the script names its own settings file or address, or empties a database");
+  let files: string[]; try { files = safeGit(cwd, ["ls-files", "-co", "--exclude-standard", "--", "."]).split("\n").filter((f) => /\.(?:[cm]?[jt]sx?|json|prisma|ya?ml|toml)$/.test(f) && !/(?:^|\/)(?:package-lock|package|tsconfig[^/]*)\.json$|-lock\.yaml$/.test(f) && !isTestFile(f) && !isTestSidePath(f)); } catch { return null; }
+  const urls = new Set<string>(), text = (f: string): string => { try { return statSync(join(cwd, f)).size > 1_000_000 ? "" : readFileSync(join(cwd, f), "utf8"); } catch { return ""; } };
+  for (const f of files) {
+    const src = text(f); if (!src) continue;
+    if (LOCAL_HOST.test(src) && /postgres|\bpg\b|database|knex|sequelize|typeorm/i.test(src)) return no(`${f} names a database host of its own`);
+    if (/override\s*:\s*true/.test(src) && /dotenv/.test(src)) return no(`${f} reads a settings file over the values Loki gives`);
+    const n = serviceNames(src.replace(/\benv\(\s*["']([A-Z][A-Z0-9_]*)["']\s*\)/g, "process.env.$1")), own = n.other.find((x) => DB_NAME.test(x) && /_(?:HOST|PORT)$/.test(x)); if (own) return no(`${f} takes the database's address from ${own}`);
+    for (const x of n.postgres) if (!/^PG(?:HOST|PORT)$/.test(x)) urls.add(x); else urls.add("DATABASE_URL");
+  }
+  if (!urls.size) return no("no file of the package reads a database address Loki can set");
+  const example: Record<string, string> = {};
+  for (const f of [".env.example", ".env.sample", ".env.template"]) for (const l of text(f).split("\n")) { const m = /^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=(.*)$/.exec(l), v = m?.[2]!.trim().replace(/^(["'])(.*)\1$/, "$2"); if (m && v && !(m[1]! in example) && !DB_NAME.test(m[1]!) && !CONNECTION_ENV.test(m[1]!) && !urls.has(m[1]!)) example[m[1]!] = v; }
+  return { dir: cwd, command: name ? `npm run --silent ${name}` : "npx --no-install prisma migrate deploy", shown, urls: [...urls].sort(), example };
+}
+/** runServed, and once more on another new database with the repository's own migrations run first when the test failed because the empty one has no tables. `made`: the
+ *  command that made them. `no`: why there are none (Loki did not run it, or it failed). A test that makes its own tables, or fails for another reason, runs once. */
+async function runWithTables(...a: Parameters<typeof runServed>): Promise<{ r: Awaited<ReturnType<typeof runServed>>; made?: string; no?: string }> {
+  const [runDir, need, given, t, env, signal, o] = a, r = await runServed(...a);
+  if (!r?.ran || r.exit === 0 || r.timedOut || r.exit === 97 || r.exit === 98 || !need.postgres.length || !NO_TABLES.test(r.text)) return { r };
+  const m = migrateCommand(t.cwd); if (m === null) return { r, no: "" }; if (typeof m === "string") return { r, no: m };
+  const again = await runServed(runDir, need, given, t, env, signal, { ...o, first: m });
+  if (again?.exit === 96) return { r: again, no: `the repository's \`${m.shown}\` failed on the empty database: ${again.text.trim().split("\n").slice(-5).join(" ").slice(0, 300)}` };
+  return { r: again, made: m.shown };
 }
 /** How a test file's check got its result on this tree, for a run of the same file in a copy of the base commit (seal.ts failThenPass): with its own new services and
  *  the same variables. Null: the check needed none, so the plain run is the same. A service that does not start gives no exit code, which is no result. */
 export function servedLikeCheck(repoDir: string, runDir: string, env: NodeJS.ProcessEnv = process.env, signal?: AbortSignal): (path: string) => ServedRun | null {
   const tree = resultTree(repoDir), ran = tree ? readChecks(runDir).filter((r) => r.tree === tree && r.result !== "not_run" && r.vars.length > 0) : [];
   return (path) => {
-    if (!ran.some((r) => r.name === path)) return null;
+    const mine = ran.filter((r) => r.name === path); if (!mine.length) return null;
     let src = ""; try { src = readFileSync(join(repoDir, path), "utf8"); } catch { return null; }
     const need = serviceNames(src), given = proofVars(runDir, tree!, path);
-    return async (c) => { const r = await runServed(runDir, need, given, c, env, signal, { extra: c.env, limitS: Math.max(1, Math.floor(c.ms / 1000)) }); return { status: !r?.ran || signal?.aborted || r.timedOut || r.exit === 97 || r.exit === 98 ? null : r.exit, output: r?.text ?? "" }; };
+    return async (c) => { const { r, no } = await runWithTables(runDir, need, given, c, env, signal, { extra: c.env, limitS: Math.max(1, Math.floor(c.ms / 1000)) }), bare = r?.exit === 96 || (no !== undefined && mine.some((x) => x.migrated)); /* tables the change's side had and this side could not get: no result, never a failure without the change */ return { status: bare || !r?.ran || signal?.aborted || r.timedOut || r.exit === 97 || r.exit === 98 ? null : r.exit, output: r?.text ?? "" }; };
   };
 }
 /** One test file that ran no test by itself: the proof's result for it on this tree, else one run by Loki of the whole file, with the services it asks for and
@@ -927,12 +967,12 @@ export async function testFileResult(repoDir: string, runDir: string, tree: stri
   const need = serviceNames(src), given = tree ? proofVars(runDir, tree, t.path) : {}, names = [...new Set([...need.postgres, ...need.redis, ...Object.keys(given)])], missing = need.other.filter((n) => !(n in given) && !(n in plainTestEnv(env)));
   const asks = missing.length ? `it needs ${missing.join(", ")}, which is not set here` : "";
   if (!names.length || !tree) return { ran: null, why: asks };
-  const r = await withTrackedRestored(repoDir, () => runServed(runDir, need, given, t, env, signal), (p) => noteHarnessRestored(runDir, p), env);
+  const { r, made, no } = await withTrackedRestored(repoDir, () => runWithTables(runDir, need, given, t, env, signal), (p) => noteHarnessRestored(runDir, p), env);
   if (!r?.ran) return { ran: null, why: "" };
   const what = [need.postgres.length ? "PostgreSQL" : "", need.redis.length ? "Redis" : ""].filter(Boolean).join(" and "), down = r.exit === 97 ? "PostgreSQL" : r.exit === 98 ? "Redis" : null;
-  const c = classifyCheck({ kind: "test", ok: r.exit === 0, cut: r.timedOut, missing: false, out: r.text, path: t.path, streams: { stdout: r.stdout, stderr: r.stderr } }), result = down || (c.result === "pass" && !c.n) ? "not_run" : c.result, error = [...errorsById(r.text).values()].flat()[0] ?? firstError(r.text);
-  const why = result === "pass" ? "" : down ? `it needs ${down}, which did not start on this machine: ${r.text.trim().split("\n").pop()!.slice(0, 160)}` : `Loki ${what ? `started an empty ${what} for it` : "ran it with what the proof gave it"} (${names.join(", ")}) and it ${result === "fail" ? `failed there: ${error.slice(0, 240) || `exit ${r.exit}`}` : r.timedOut ? "did not end" : `still ran no test${asks ? `: ${asks}` : ""}`}`;
-  const rec: CheckRecord = { v: 1, ...checkRecordKey(tree, [t.cmd, ...t.args].join(" "), relative(repoDir, t.cwd) || ".", names), name: t.path, by: "verify", result, n: result === "pass" ? c.n! : null, seconds: r.seconds, ...(why ? { reason: maskOutbound(why) } : {}), at: new Date().toISOString() };
+  const c = classifyCheck({ kind: "test", ok: r.exit === 0, cut: r.timedOut, missing: false, out: r.text, path: t.path, streams: { stdout: r.stdout, stderr: r.stderr } }), result = down || r.exit === 96 || (c.result === "pass" && !c.n) ? "not_run" : c.result, error = [...errorsById(r.text).values()].flat()[0] ?? firstError(r.text);
+  const why = result === "pass" ? "" : down ? `it needs ${down}, which did not start on this machine: ${r.text.trim().split("\n").pop()!.slice(0, 160)}` : r.exit === 96 ? `Loki started an empty ${what} for it (${names.join(", ")}), and ${no}` : `Loki ${what ? `started ${made ? `a new ${what} for it, made the tables with the repository's \`${made}\`` : `an empty ${what} for it`}` : "ran it with what the proof gave it"} (${names.join(", ")}) and it ${result === "fail" ? `failed there: ${error.slice(0, 240) || `exit ${r.exit}`}${no ? `. ${no}` : ""}` : r.timedOut ? "did not end" : `still ran no test${asks ? `: ${asks}` : ""}`}`;
+  const rec: CheckRecord = { v: 1, ...checkRecordKey(tree, [t.cmd, ...t.args].join(" "), relative(repoDir, t.cwd) || ".", names), name: t.path, by: "verify", result, n: result === "pass" ? c.n! : null, seconds: r.seconds, ...(made ? { migrated: made } : {}), ...(why ? { reason: maskOutbound(why) } : {}), at: new Date().toISOString() };
   try { saveCheck(runDir, rec); } catch { /* the result still counts for this reading */ }
   return { ran: result === "not_run" ? null : rec, why: rec.reason ?? "" };
 }

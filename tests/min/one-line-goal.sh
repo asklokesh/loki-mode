@@ -375,7 +375,7 @@ const t = list([row(1), row(2, { isCrossRepository: true }), row(3, { headRefNam
 const p1 = list([row(1)]).work[0].print, p2 = list([row(1, { statusCheckRollup: [{ name: "ci", conclusion: "FAILURE" }] })]).work[0].print, p3 = list([row(1, { mergeable: "CONFLICTING" })]).work[0].print;
 const on = parseWatchArgs(["acme/calc"]), off = parseWatchArgs(["acme/calc", "--no-follow-up"]);
 console.log([on.followUp, off.followUp, t.work.map((w) => w.number).join("+"), t.steward.join("+"), String(followUpTargets({ slug: "acme/calc" }, () => ({ code: 1, out: "" }))), p1 === p2 || p1 === p3, addressArgv({ slug: "acme/calc" }, 7, "/w/s.json").join(" "),
-  ADDRESS_AGAIN === 75 && ws.includes("if (n === 0 || n >= maxAttempts()) { lastPrint.set(p.number, p.print); tries.delete(p.number); }") && ws.includes("if (new RegExp(`^pr-${p.number}-[0-9a-f]{8}$`).test(d)) rmSync(join(root, d)")].join(","));' 2>&1)"
+  ADDRESS_AGAIN === 75 && ws.includes("if (n === 0 || n >= maxAttempts()) { lastPrint.set(p.number, p.print); tries.delete(p.number); }") && ws.includes("if (await endLeftClones(root, p.number))")].join(","));' 2>&1)"
 [ "$FU" = "true,false,1,4,null,false,address acme/calc#7 --post --seen /w/s.json,true" ] \
     && ok "follow-up: on by default and off with --no-follow-up; only a same-repository pull request on a loki/<run> head is answered; one carrying PR Steward's label is set aside; a changed check or mergeable state changes the print; the command is loki address --post with the seen file; a failing answer is tried a bounded number of times and never leaves more than one clone" \
     || bad "follow-up gave: $FU"

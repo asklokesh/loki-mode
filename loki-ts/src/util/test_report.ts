@@ -1,9 +1,11 @@
 // util/check_result.ts parses a runner's printed text; this module reads the machine-readable report file a runner writes when asked. util/python.ts already reads pytest's JUnit report (scanJunitCases, used here for every testcase) and contrib/verify_pr_f2p.ts reportShowsPass reads JUnit and jest JSON totals; new here are the report arguments per runner and the per-assertion failed ids from jest JSON.
 // VERIFY-PLAN V5 (LOKI_E10_STRUCTURED_RESULTS, off by default; observe compares the report with the text parse, enforce is accepted and behaves as observe).
-import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { ruleMode } from "../engine10/closure.ts";
 import { scanJunitCases } from "./python.ts";
+import { shellWord } from "./shell.ts";
 
 export interface TestReport { source: "junit" | "jest-json"; run: number; failed: number; skipped: number; failedIds: string[] }
 export const structuredResultsMode = (env: NodeJS.ProcessEnv = process.env) => ruleMode("LOKI_E10_STRUCTURED_RESULTS", "off", env);
@@ -63,4 +65,28 @@ export function readReport(file: string, source: TestReport["source"]): TestRepo
     if (!text.trim()) return null;
     return source === "junit" ? readJunit(text) : readJestJson(text);
   } catch { return null; }
+}
+
+/** A plain Vitest command: nothing the shell would read, no watch mode, and no report file of its own. */
+const VITEST_LINE = /^(?:(?:npx|bunx)\s+(?:--no-install\s+|--no\s+)?|(?:pnpm|yarn)\s+(?:exec\s+)?)?vitest(?:\s+(?!--(?:watch|ui|outputFile)\b|-w\b|watch\b|dev\b|bench\b)[^\s;&|<>`$()#\\]+)*$/;
+/** A suite's command line made to write Vitest's own JSON report to `file` as well, or null when the line does not end in a plain Vitest command: the line itself, or
+ *  the script of `dir`'s package.json it runs (the arguments given to a script reach its last command only). */
+export function vitestReportLine(dir: string, line: string, file: string): string | null {
+  const extra = `--reporter=json --outputFile=${shellWord(file)}`, plain = line.trim();
+  if (VITEST_LINE.test(plain)) return `${plain} ${extra}`;
+  const m = /^(npm|pnpm|yarn|bun)\s+(run\s+)?([\w:.-]+)$/.exec(plain); if (!m || (m[1] === "bun" && !m[2])) return null; // `bun test` is bun's own runner
+  let script: unknown; try { script = (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { scripts?: Record<string, unknown> }).scripts?.[m[3]!]; } catch { return null; }
+  if (typeof script !== "string" || !VITEST_LINE.test(script.split("&&").pop()!.trim().replace(/^(?:cross-env\s+)?(?:[A-Za-z_]\w*=[^\s;&|<>`$()#\\]*\s+)+/, ""))) return null;
+  return `${plain} ${m[1] === "npm" ? "-- " : ""}${extra}`;
+}
+/** VITEST-JSON: the tests a green Vitest suite ran when its printed summary cannot be read (other output buries it, or the repository's reporter prints none): the same
+ *  suite once more, writing Vitest's JSON report to a new file only this call knows. Null, so the suite stays unmeasured, when the command is not Vitest's, that run is
+ *  not green, or the report is missing, names a failure or holds no test that ran. */
+export async function vitestCount(dir: string, line: string, again: (line: string) => Promise<{ exitCode: number; timedOut?: boolean }>): Promise<number | null> {
+  const at = mkdtempSync(join(tmpdir(), "loki-report-"));
+  try {
+    const file = join(at, "report.json"), cmd = vitestReportLine(dir, line, file); if (!cmd) return null;
+    const r = await again(cmd); if (r.exitCode !== 0 || r.timedOut) return null;
+    const t = readReport(file, "jest-json"); return t && t.failed === 0 && t.run > 0 ? t.run : null;
+  } catch { return null; } finally { rmSync(at, { recursive: true, force: true }); }
 }

@@ -6564,6 +6564,38 @@ has "served test SV2: one that skips itself on the code before the change shows 
 has "served test SV3: a database that does not start there is no result either" "$SV" "SV3 inconclusive:"
 has "served test SV9: a test that passed only on data the proof had put in its service proves nothing: it fails on an empty one with the change too" "$SV" "SV9 1 true inconclusive: true"
 has "served test SV4: each side had a new empty database, stopped and removed at its end" "$SV" "SV4 5 5 true true"
+# A STARTED DATABASE HAS NO TABLES (proof_rerun.ts runWithTables, migrateCommand). The repository's own migrate command makes them, on both sides, only in a
+# database Loki started. The stand-in "database" is a file per port that the migrate script writes and the test looks for. Plants:
+#  M1. runWithTables: return the first run always (MG1 reads fail). M2. runServed: drop the second _loki_migrate (MG1: the secret of the example file never reaches it).
+#  M3. migrateCommand: drop the LOCAL_HOST line (MG3: the command runs beside an address written in the code). M4. servedLikeCheck: `bare = false` (MG4 reads proven).
+MGD="$T/tables"; mkdir -p "$MGD/repo" "$MGD/run" "$MGD/db"
+cat > "$T/tables.ts" <<'TS'
+import { execFileSync } from "node:child_process"; import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+const S = process.env.SV_SRC!, D = process.env.MGD!, R = `${D}/repo`, RUN = `${D}/run`; process.env.PATH = `${process.env.SVD}/bin:${process.env.PATH}`;
+const pr = await import(`${S}/engine10/proof_rerun.ts`), mp = await import(`${S}/util/mutation_proof.ts`), sl = await import(`${S}/engine10/stages/seal.ts`), sg = await import(`${S}/util/safe_git.ts`), vf = await import(`${S}/engine10/stages/verify.ts`);
+const git = (...a: string[]): string => execFileSync("git", ["-C", R, "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", ...a], { encoding: "utf8" }).trim(), put = (f: string, t: string): void => writeFileSync(`${R}/${f}`, t), save = (m: string): string => { git("add", "-A"); git("commit", "-qm", m); return git("rev-parse", "HEAD"); };
+const pkg = (migrate?: string): string => JSON.stringify({ name: "mg", private: true, type: "module", scripts: { test: "node --test", ...(migrate ? { "db:migrate": migrate } : {}) } }) + "\n";
+const migrate = (more = ""): string => `import { appendFileSync, writeFileSync } from "node:fs";\nappendFileSync("${D}/ran.log", "ran\\n");\nif (!process.env.APP_SECRET) { console.error("Missing settings: APP_SECRET"); process.exit(1); }\n${more}\nwriteFileSync("${D}/db/" + new URL(process.env.DATABASE_URL).port, "orders");\n`;
+const test = `import test from "node:test"; import assert from "node:assert"; import { existsSync } from "node:fs"; import { multiply } from "./calc.mjs";\nconst url = process.env.ORDERS_DATABASE_URL;\ntest("multiply is stored", { skip: !url }, () => { if (!existsSync("${D}/db/" + new URL(url).port)) throw new Error('relation "orders" does not exist'); assert.strictEqual(multiply(2, 3), 6); assert.ok(!process.env.APP_SECRET); });\n`;
+const ran = (): number => { try { return execFileSync("wc", ["-l", `${D}/ran.log`], { encoding: "utf8" }).trim().split(" ").map(Number)[0]!; } catch { return 0; } finally { rmSync(`${D}/ran.log`, { force: true }); for (const f of readdirSync(`${D}/db`)) rmSync(`${D}/db/${f}`); } };
+const wrong = "export const multiply = (a, b) => a + b;\n", right = "export const multiply = (a, b) => a * b;\n";
+const change = async (): Promise<any> => { const path = "store.test.mjs", c = vf.commandFor({ runner: "node", path }, R, null); return pr.testFileResult(R, RUN, sg.resultTree(R), { path, cmd: c.cmd, args: c.args, cwd: c.cwd }); };
+const onBase = async (base: string, head: string): Promise<string> => { const m = await mp.mutationProof({ repoDir: R, baseSha: base, runDir: RUN, wallFiles: [{ path: "store.test.mjs" }], checks: [{ name: "node:store.test.mjs" }], runner: (ms: number) => sl.baseProofRunner(ms, undefined, R), headSha: head, requireAssertion: true, served: pr.servedLikeCheck(R, RUN) }); return `${m.outcome}:${(m.failed ?? []).join()}`; };
+git("init", "-q", "-b", "main"); put("package.json", pkg("node migrate.mjs")); put("migrate.mjs", migrate()); put(".env.example", "DATABASE_URL=postgres://dev@localhost/dev\nAPP_SECRET='for tests only'\n"); put("calc.mjs", wrong); const base = save("base");
+put("calc.mjs", right); put("store.test.mjs", test); const head = save("change"), r1 = await change(), n1 = ran();
+console.log("MG1", `${r1.ran?.result}:${r1.ran?.n}:${r1.ran?.migrated}:${n1}`, await onBase(base, head), ran() > 0);
+put("calc.mjs", wrong); save("a wrong change"); const r5 = await change(); console.log("MG5", r5.ran?.result, r5.why.includes("made the tables with the repository's `npm run db:migrate`"), ran()); put("calc.mjs", right);
+put("migrate.mjs", migrate('console.error("column total is ambiguous"); process.exit(3);')); save("broken migration"); const r2 = await change(); ran(); console.log("MG2", r2.ran, r2.why.includes("the repository's `npm run db:migrate` failed on the empty database: ") && r2.why.includes("column total is ambiguous"));
+put("migrate.mjs", migrate()); put("db.mjs", 'import pg from "pg";\nexport const pool = new pg.Pool({ host: "localhost", database: "dev" });\n'); save("an address in the code"); const r3 = await change(); console.log("MG3", r3.ran?.result, r3.why.includes("db.mjs names a database host of its own"), ran());
+rmSync(`${R}/db.mjs`); git("checkout", "-q", "-b", "none", base); put("package.json", pkg()); rmSync(`${R}/migrate.mjs`); const bare = save("a base with no migrate command");
+put("package.json", pkg("node migrate.mjs")); put("migrate.mjs", migrate()); put("calc.mjs", "export const multiply = (a, b) => a + b; // renamed\n"); put("store.test.mjs", test.replace("6)", "5)")); const noop = save("a change that only brings the migrate command"), r4 = await change(); console.log("MG4", r4.ran?.result, await onBase(bare, noop)); ran();
+TS
+MG="$(cd "$ROOT/loki-ts" && SV_SRC="$ROOT/loki-ts/src" SVD="$SVD" MGD="$MGD" bun --no-env-file --config=/dev/null "$T/tables.ts" 2>&1)"
+has "tables MG1: the repository's own migrate command makes the tables of a started database, with the settings its example file gives, on the change and on the code before it" "$MG" "MG1 pass:1:npm run db:migrate:2 yes:store.test.mjs true"
+has "tables MG2: a migrate command that fails is no result, and the reason names it and its error" "$MG" "MG2 null true"
+has "tables MG3: the command does not run when the code holds a database address of its own" "$MG" "MG3 fail true 0"
+has "tables MG4: tables only the change's side could make prove nothing" "$MG" "MG4 pass inconclusive:"
+has "tables MG5: a wrong change still fails once the tables are there" "$MG" "MG5 fail true 2"
 has "what is left SV6: the requirement that is not met comes first" "$SV" "SV6 3 true 1 of 2 things asked for passed its checks, so Loki cannot call it proven yet"
 has "what is left SV7: Loki goes on while something is open that is not a person's to decide, whatever the advice; a question or a review is the person's" "$SV" "SV7 loki:loki start a/b#7 loki:loki start a/b#7 loki:loki start a/b#7 you:null you:null"
 case "$SV" in *SV7*) ;; *) printf '%s\n' "$SV" | tail -6 | cut -c1-300 | sed 's/^/    | /' ;; esac
