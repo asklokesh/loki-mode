@@ -5069,6 +5069,86 @@ _LOKI_AIRGAP_EGRESS_NOT=(
     "LOKI_TRACE_LINK|a link pattern the Hub shows beside a run, never contacted"
 )
 
+# Outside hosts written into Loki's own code, which no variable names until a person replaces them. tests/min/docker-and-zip-sources.sh
+# (airgap fixed-host leg) reads every literal http(s) host under loki-ts/src and fails on one that is in neither list.
+# Entry: HOSTS (comma separated)|what for|off switch|off when. "off when" is a list of conditions in this environment, any one of which
+# means the public host is not called: NAME=value; NAME (set, to something other than this host); !A+B (A and B both unset).
+_AIRGAP_FIXED=(
+    "api.osv.dev|known-holes lookup: sends public package names and versions|LOKI_AIRGAP=true, LOKI_HOLE_SCANNER=none or command, or LOKI_OSV_URL for a mirror|LOKI_AIRGAP=true LOKI_HOLE_SCANNER=none LOKI_HOLE_SCANNER=command LOKI_HOLE_SCANNER=standin LOKI_OSV_URL"
+    "www.cisa.gov|list of holes in active use, fetched whole|LOKI_AIRGAP=true, LOKI_EXPLOITED_LIST=none, or LOKI_EXPLOITED_URL for a mirror|LOKI_AIRGAP=true LOKI_EXPLOITED_LIST=none LOKI_EXPLOITED_LIST=standin LOKI_EXPLOITED_URL"
+    "github.com,api.github.com|code host reads and writes through gh and git: issues, pull requests, checks, clones, gists|not blocked, a site may run its own code host (GH_HOST names it); LOKI_DELEGATE_PR=0 or --no-pr stops the pull request, not the reads|"
+    "tuf-repo-cdn.sigstore.dev|Sigstore public keys and signing addresses, to check or sign a pull request statement|LOKI_AIRGAP=true, or --trusted-root FILE when checking|LOKI_AIRGAP=true"
+    "fulcio.sigstore.dev,rekor.sigstore.dev|signing a pull request statement in a CI job (addresses come from Sigstore's signing config)|run no sign job, or LOKI_SIGSTORE_CONFIG for your own Sigstore|"
+    "api.anthropic.com|loki doctor compares model capabilities when ANTHROPIC_API_KEY is set (ANTHROPIC_BASE_URL is not used for this), and the default model address|unset ANTHROPIC_API_KEY for the doctor check; model calls are the model inference row|"
+    "openrouter.ai,api.openai.com,generativelanguage.googleapis.com,api.deepseek.com,api.x.ai,api.groq.com,api.mistral.ai,opencode.ai|model calls and model probes when a model id names that provider|name a model on your own server|"
+    "registry.npmjs.org|update check, and the npm packages a container session or the dependency check asks for|LOKI_AIRGAP=true or LOKI_NO_UPDATE_CHECK=1 stops the update check only|"
+    "registry.yarnpkg.com,npm.jsr.io,jsr.io,pypi.org,files.pythonhosted.org,crates.io,index.crates.io,static.crates.io,proxy.golang.org,sum.golang.org,rubygems.org,index.rubygems.org,repo.maven.apache.org,repo1.maven.org,plugins.gradle.org,packagist.org,repo.packagist.org,api.nuget.org|package registries: a session in a container may reach them; the dependency check asks npm, pip, cargo and go, with your own settings, about a newly declared package|no Loki switch; block them at your firewall or point your package tools at a mirror|"
+    "api.linear.app|Linear issue intake, listing and write-back|unset LINEAR_API_KEY and LOKI_LINEAR_TOKEN (LOKI_LINEAR_URL replaces it, except when loki reads a Linear project)|!LINEAR_API_KEY+LOKI_LINEAR_TOKEN"
+    "slack.com,hooks.slack.com|team chat: replies, and the listening connection whose address Slack returns|unset LOKI_CHAT_SLACK_TOKEN and LOKI_CHAT_SLACK_APP_TOKEN; connect no Slack app to the trigger server|"
+    "console.neon.tech|database branches for a deploy target that names a Neon database|name no Neon database in .loki/policies.json|"
+    "sentry.io|loki start on a sentry.io issue link reads the issue|do not give Sentry links; unset SENTRY_AUTH_TOKEN|!SENTRY_AUTH_TOKEN"
+    "registry-1.docker.io|loki docker pulls the asklokesh/loki-mode image from Docker Hub|LOKI_DOCKER_IMAGE names your registry's image|"
+)
+# Literal hosts under loki-ts/src that Loki does not contact. HOST|reason.
+_AIRGAP_UNCALLED=(
+    "adoptium.net|install help"
+    "bun.sh|install help"
+    "cli.github.com|install help"
+    "developers.cloudflare.com|install help"
+    "docs.netlify.com|install help"
+    "dotnet.microsoft.com|install help"
+    "fly.io|install help"
+    "git-scm.com|install help"
+    "gradle.org|install help"
+    "maven.apache.org|install help"
+    "nodejs.org|install help"
+    "vercel.com|install help"
+    "www.python.org|install help"
+    "api.slack.com|setup link shown to a person"
+    "developer.zendesk.com|documentation link"
+    "developers.intercom.com|documentation link"
+    "docs.github.com|documentation link"
+    "opentelemetry.io|documentation link"
+    "posthog.com|documentation link"
+    "osv.dev|link written beside a finding"
+    "img.shields.io|badge address printed as text"
+    "autonomi.dev|identifier inside a signed statement or schema"
+    "www.autonomi.dev|link written into output"
+    "in-toto.io|identifier inside a signed statement"
+    "json.schemastore.org|schema identifier inside a report"
+    "www.apple.com|identifier inside a macOS plist"
+    "www.w3.org|identifier inside an SVG"
+    "token.actions.githubusercontent.com|issuer name a signature is compared with"
+    "kubernetes.default.svc|your own cluster's in-network API"
+    "app.invalid|a name that never resolves"
+    "db.example.test|example address"
+    "hub.example.com|example address"
+    "hub.example.test|example address"
+)
+
+# _loki_airgap_fixed_hosts -- one TSV line per fixed row: hosts, state (off | may call), what for, off switch. Environment only, no network.
+_loki_airgap_fixed_hosts() {
+    local row hosts what off when cond state name val names n any
+    for row in "${_AIRGAP_FIXED[@]}"; do
+        IFS='|' read -r hosts what off when <<< "$row"
+        state="may call"
+        for cond in $when; do
+            case "$cond" in
+                '!'*) any=""; names="${cond#!}"
+                      for n in ${names//+/ }; do any="$any${!n:-}"; done
+                      [ -n "$any" ] || state="off" ;;
+                *=*)  name="${cond%%=*}"; val="${!name:-}"
+                      # LOKI_AIRGAP is compared exactly, as the code does; a scanner or list name in any case.
+                      [ "$name" = "LOKI_AIRGAP" ] || val="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+                      [ "$val" = "${cond#*=}" ] && state="off" ;;
+                *)    val="${!cond:-}"
+                      [ -n "$val" ] && case "$val" in *"${hosts%%,*}"*) ;; *) state="off" ;; esac ;;
+            esac
+        done
+        printf '%s\t%s\t%s\t%s\n' "$hosts" "$state" "$what" "$off"
+    done
+}
+
 # _loki_airgap_configured_egress -- one TSV line per configured outbound host that is
 # not part of the fixed rows: name, host (never the URL: webhook paths are secrets),
 # loopback yes|no, how to disable it. Reads configuration only, no network.
@@ -5324,17 +5404,19 @@ _loki_airgap_audit() {
     fi
     local tel_host
     tel_host="$(loki_remote_host "${LOKI_POSTHOG_HOST:-https://us.i.posthog.com}")"
+    # Off only when every route stops: these are the conditions maybe_print_update_hint and updateCheckOff (update_check.ts) share.
     local upd_state="on"
-    [ "${LOKI_NO_UPDATE_CHECK:-0}" = "1" ] && upd_state="off"
+    if [ "${LOKI_NO_UPDATE_CHECK:-}" = "1" ] || [ "${LOKI_AIRGAP:-}" = "true" ] || [ -n "${CI:-}" ]; then upd_state="off"; fi
 
-    local cfg_egress prof_checks
+    local cfg_egress prof_checks fixed_hosts
+    fixed_hosts="$(_loki_airgap_fixed_hosts)"
     cfg_egress="$(_loki_airgap_configured_egress)"
     prof_checks="$(_loki_airgap_profile_checks)"
 
     if [ "$as_json" = "true" ]; then
         _AG_PROV="$provider" _AG_PSRC="$provider_src" _AG_HOST="$model_host" _AG_REQ="$model_required" \
         _AG_NOTE="$model_note" _AG_TEL="$tel_state" _AG_TELHOST="$tel_host" _AG_UPD="$upd_state" \
-        _AG_SC="$sidecall_required" _AG_SCHOST="$sidecall_host" _AG_CFG="$cfg_egress" _AG_PROF="$prof_checks" \
+        _AG_SC="$sidecall_required" _AG_SCHOST="$sidecall_host" _AG_CFG="$cfg_egress" _AG_PROF="$prof_checks" _AG_FIXED="$fixed_hosts" \
         _loki_py -c '
 import json, os
 req = os.environ["_AG_REQ"] == "yes"
@@ -5355,7 +5437,7 @@ egress = [{
     "host": "registry.npmjs.org",
     "required": False,
     "enabled": os.environ["_AG_UPD"] == "on",
-    "disable": "export LOKI_NO_UPDATE_CHECK=1",
+    "disable": "LOKI_AIRGAP=true or export LOKI_NO_UPDATE_CHECK=1",
 }]
 for line in os.environ["_AG_CFG"].split("\n"):  # never splitlines(): it also breaks on U+0085, U+2028 and U+2029
     parts = line.split("\t")
@@ -5384,6 +5466,9 @@ print(json.dumps({
     "airgap_ready": not blockers,
     "required_egress": [e["name"] for e in blockers],
     "egress": egress,
+    "fixed_hosts": [{"host": h, "enabled": st != "off", "purpose": what, "disable": off}
+                    for hs, st, what, off in (l.split("\t") for l in os.environ["_AG_FIXED"].split("\n") if l.count("\t") == 3)
+                    for h in hs.split(",")],
     "not_audited": [{
         "name": "package_installs",
         "note": "app runner (npm, pip, docker) for the built app, dashboard venv (PyPI), quality-gate npx for tools not installed locally; pre-install or mirror them, a failed npx fetch fails that gate",
@@ -5436,7 +5521,7 @@ print(json.dumps({
     fi
     echo -e "  optional  telemetry           [$tel_state]  -> $tel_host"
     echo "            disable: loki telemetry off, DO_NOT_TRACK=1, or LOKI_AIRGAP=true (off unless you turn it on with loki telemetry on)"
-    echo -e "  optional  update check        [$upd_state]  disable: export LOKI_NO_UPDATE_CHECK=1"
+    echo -e "  optional  update check        [$upd_state]  disable: LOKI_AIRGAP=true or export LOKI_NO_UPDATE_CHECK=1"
     if [ -n "$cfg_egress" ]; then
         local c_name c_host c_loc c_dis
         while IFS=$'\t' read -r c_name c_host c_loc c_dis; do
@@ -5449,6 +5534,15 @@ print(json.dumps({
             echo "            disable: $c_dis"
         done <<< "$cfg_egress"
     fi
+    echo ""
+    echo -e "${BOLD}Hosts written into Loki's code${NC} (judged from this environment; called only when the feature is used)"
+    local x_hosts x_state x_what x_off
+    while IFS=$'\t' read -r x_hosts x_state x_what x_off; do
+        [ -n "$x_hosts" ] || continue
+        echo "  [$x_state]  ${x_hosts//,/, }"
+        echo "            $x_what"
+        echo "            off: $x_off"
+    done <<< "$fixed_hosts"
     echo ""
     echo -e "${BOLD}Not audited here${NC} (depends on the project; see docs/air-gapped.md)"
     echo "  package installs  app runner (npm, pip, docker), dashboard venv (PyPI), quality-gate"
