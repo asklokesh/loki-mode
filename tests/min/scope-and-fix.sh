@@ -5878,7 +5878,7 @@ out="$(cd "$ROOT/loki-ts" && bun "$T/e10-contract.ts" 2>&1)"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "E10 contract-first: ${line#OK }" ;; "NO "*) bad "E10 contract-first: ${line#NO }" ;; esac
 done <<< "$out"
-[ "$(grep -c '^OK ' <<< "$out")" = "25" ] || bad "E10 contract-first unit script: want 25 OK lines, got $(grep -c '^OK ' <<< "$out")"
+[ "$(grep -c '^OK ' <<< "$out")" = "30" ] || bad "E10 contract-first unit script: want 30 OK lines, got $(grep -c '^OK ' <<< "$out")"
 grep -q '^OK ' <<< "$out" || { bad "E10 contract-first unit script produced no results"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
 
 # RM4 begin
