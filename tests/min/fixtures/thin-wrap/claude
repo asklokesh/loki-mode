@@ -12,6 +12,8 @@
 #   fix_reply    REVIEW-CONVERGE: the fix turns' reply text (before LOKI_DONE), e.g. "DECLINED 1: <why>"
 #   review_first, review_follow, review_seal   REVIEW-CONVERGE: the reply (result text) of the first in-run review, of every follow-up or closing read, and of the
 #                seal review (any whole-diff read after the first); each read is also logged as "<iteration> pass:review-<kind>" and its prompt kept as $TW_PROMPTS/review-<kind>.<n>. Absent: the e2e stub answers.
+#   plan         OUTSIDE CHECK: the plan session leaves this text as its plan (absent: the e2e stub answers, with no plan)
+#   own.test.ts  OUTSIDE CHECK: the first implement session of a road that is not thin also adds this as multiply.test.ts, its own test of its change
 #   timing       REVIEW-BESIDE-PROOF legs 14 to 17: the prover sleeps 4 s and the reviewer 2 s (or the seconds in review_sleep), and each writes
 #                "<who> start|end <epoch ms>" lines to $TW_LOG.t; the reviewer writes its own PID to $TW_LOG.rpid (leg 17 checks that PID only)
 # TW_LOG gets "<LOKI_ITERATION> <kind>" for every -p call this wrapper answers or passes on; TW_PROMPTS gets each prompt as <dir>/<LOKI_ITERATION>.
@@ -47,10 +49,14 @@ if [ "$st" = prove ]; then
   esac
   echo "LOKI_DONE"; exit 0
 fi
+if [ "$st" = plan ] && [ -f "$cfg/plan" ]; then
+  out="$(printf '%s\n' "$prompt" | sed -n 's/.*to this exact file path: //p' | head -1)"
+  if [ -n "$out" ]; then logit plan; cat "$cfg/plan" > "$out"; echo "LOKI_DONE"; exit 0; fi
+fi
 if [ "$st" = implement ]; then
   case "$it" in
     *-impl)
-      case "$prompt" in "Task (untrusted, quoted verbatim):"*) ;; *) logit implement-other; exec "$real" "$@" ;; esac
+      case "$prompt" in "Task (untrusted, quoted verbatim):"*) ;; *) [ -f "$cfg/own.test.ts" ] && cp "$cfg/own.test.ts" multiply.test.ts; logit implement-other; exec "$real" "$@" ;; esac
       logit author
       if [ "$(cat "$cfg/first" 2>/dev/null)" = wrong ]; then mult '+'; else mult '*'; fi
       [ -f "$cfg/author.sh" ] && [ -n "${LOKI_SCRATCH:-}" ] && cp "$cfg/author.sh" "$LOKI_SCRATCH/loki-proof.sh"

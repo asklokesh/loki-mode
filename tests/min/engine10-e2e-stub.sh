@@ -3726,6 +3726,7 @@ tw_engine() { # tw_engine <name> [VAR=value...] [-- <extra loki flags>] -> TWDIR
     local name="$1" d; shift; local flags=()
     d="$(mktemp -d "$T/tw.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
     git -C "$d/repo" init -q -b main; git -C "$d/repo" config user.name e2e; git -C "$d/repo" config user.email e2e@example.invalid
+    [ -z "${TW_TEST:-}" ] || cp "$TW_TEST" "$d/repo/calc.test.ts" # TW_TEST: another repository test (the OUTSIDE CHECK legs: one that knows nothing of multiply)
     git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$d/repo" commit -q -m base
     local envs=(); while [ $# -gt 0 ]; do if [ "$1" = "--" ]; then shift; flags=("$@"); break; fi; envs+=("$1"); shift; done
     TWDIR="$d"; local issue_env=(LOKI_E10_ISSUE_JSON="$RWD/issue.json"); [ -n "${TW_TASK:-}" ] && issue_env=() # TW_TASK (ASK5): a text task, so no issue file is supplied
@@ -3943,6 +3944,46 @@ tw_engine off LOKI_E10_THIN_WRAP=0; TWF="$(tw_facts)"
 case "$TWF" in *" thin=false exit=done pa=none rounds=0 "*" brief=full ids=0 "*)
     ! grep -q ' prover' "$TWDIR/tw.log" && grep -qF 'Put your proof in one script' "$TWRUN/implement-brief.txt" && ok "THIN-WRAP stub run 12: LOKI_E10_THIN_WRAP=0 sends the full 11.185.0 brief with the proof-script line, starts no prover and records no thin route" || bad "THIN-WRAP stub run 12: a prover ran or the brief lacks the proof-script line" ;;
     *) bad "THIN-WRAP stub run 12 gave: $TWF" ;; esac
+# OUTSIDE CHECK (stages/implement.ts outsideDue, outsideLate; machine.ts outsideNow): a run reads VERIFIED only on a check a session that did not write the change
+# wrote, so each road that is not the thin one gets that session on its finished tree. The repository's own test knows nothing of multiply, and the author leaves a
+# test and a proof script of its own that pass on a right and on a wrong multiply alike (2 times 2 is 2 plus 2). Three legs per road: a right change is VERIFIED on
+# the outside script; a wrong one is not, and the author hears of it once where a turn is left; and a right change whose outside session leaves no script is not.
+printf 'import { expect, test } from "bun:test";\nimport { add } from "./calc";\n\ntest("add", () => {\n  expect(add(2, 3)).toBe(5);\n});\n' > "$TWD/add-only.test.ts"
+printf '# Add a multiply function to calc.ts\n\nCallers loop over add() to multiply two numbers. They need one exported function that takes both numbers and gives their product, negative numbers included.\n' > "$TWD/unlisted.md"
+ow_cfg() { # ow_cfg [noscript]: the author's own test and script, and the outside session's script unless none is wanted
+    tw_cfg; printf 'import { expect, test } from "bun:test";\nimport { multiply } from "./calc";\n\ntest("multiply", () => {\n  expect(multiply(2, 2)).toBe(4);\n});\n' > "$TWD/cfg/own.test.ts"
+    local i; printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n' > "$TWD/own-proof.sh"; [ "${1:-}" = noscript ] || cp "$TWD/own-proof.sh" "$TWD/cfg/proof.sh"
+    for i in $(seq "${OW_ITEMS:-2}"); do # one check for each line of the request, the same in Loki's own run, which has no list of them
+        printf 'loki_cmd %s "own check" bun -e '"'"'import { multiply } from "./calc.ts"; const g = multiply(2, 2); console.log("own gives " + g); process.exit(g === 4 ? 0 : 1)'"'"'\n' "$i" >> "$TWD/own-proof.sh"
+        [ ! -f "$TWD/cfg/proof.sh" ] || printf 'loki_cmd %s "multiply gives the product" bun -e '"'"'import * as c from "./calc.ts"; const multiply = (c as Record<string, any>).multiply ?? (() => "nothing"); console.log("multiply gives " + multiply(2, 3) + ", " + multiply(-2, 3) + ", " + multiply(4, 5)); if (multiply(2, 3) !== 6 || multiply(-2, 3) !== -6 || multiply(4, 5) !== 20) process.exit(1);'"'"'\n' "$i" >> "$TWD/cfg/proof.sh" # what the lines state, and one input they do not
+    done
+}
+ow_facts() { local n; n="$(grep -cE ' prover(-resume)?$' "$TWDIR/tw.log")"; echo "$(tw_facts | grep -oE '^[A-Z_]+|thin=[a-z]+|pa=[a-z_]+|noindep=[a-z]+' | tr '\n' ' ')outside=$n fixturn=$(grep -c ' author-fix$' "$TWDIR/tw.log")"; }
+ow_road() { # ow_road <name> <what it is> <author turns a wrong change gets> [VAR=value...]
+    local name="$1" what="$2" turns="$3" f; shift 3
+    if [ -z "${OW_LEG:-}" ] || [ "$OW_LEG" = right ]; then
+        ow_cfg; [ -z "${OW_PLAN:-}" ] || printf '%s\n' "$OW_PLAN" > "$TWD/cfg/plan"
+        TW_TEST="$TWD/add-only.test.ts" tw_engine "ow-$name" E2E_STUB_PROOF=on E2E_STUB_PROOF_FILE="$TWD/own-proof.sh" "$@"; f="$(ow_facts)"
+        [ "$f" = "VERIFIED thin=false pa=script noindep=no outside=1 fixturn=0" ] && ok "OUTSIDE $name: $what, a right change: one session that did not write it proves it, VERIFIED" || bad "OUTSIDE $name right gave: $f"
+    fi
+    if [ -z "${OW_LEG:-}" ] || [ "$OW_LEG" = wrong ]; then
+        ow_cfg; [ -z "${OW_PLAN:-}" ] || printf '%s\n' "$OW_PLAN" > "$TWD/cfg/plan"
+        TW_TEST="$TWD/add-only.test.ts" tw_engine "ow-$name-wrong" E2E_STUB_PROOF=on E2E_STUB_PROOF_FILE="$TWD/own-proof.sh" "$@" E2E_STUB_MODE=wrong; f="$(ow_facts)"
+        case "$f" in "VERIFIED "*) bad "OUTSIDE $name: a wrong change read VERIFIED: $f" ;; *" thin=false pa=script noindep=no "*" fixturn=$turns") ok "OUTSIDE $name: $what, a wrong change its author's own test and script pass: $f" ;; *) bad "OUTSIDE $name wrong gave: $f" ;; esac
+    fi
+    if [ -z "${OW_LEG:-}" ] || [ "$OW_LEG" = noscript ]; then
+        ow_cfg noscript; [ -z "${OW_PLAN:-}" ] || printf '%s\n' "$OW_PLAN" > "$TWD/cfg/plan"
+        TW_TEST="$TWD/add-only.test.ts" tw_engine "ow-$name-noscript" E2E_STUB_PROOF=on E2E_STUB_PROOF_FILE="$TWD/own-proof.sh" "$@"; f="$(ow_facts)"
+        case "$f" in "VERIFIED "*) bad "OUTSIDE $name: VERIFIED with no outside script: $f" ;; *" thin=false pa=no_script noindep=yes outside=1 "*) ok "OUTSIDE $name: $what, the outside session leaves no script: $f, and the author's own never stands in" ;; *) bad "OUTSIDE $name noscript gave: $f" ;; esac
+    fi
+}
+ow_want() { [ -z "${OW_ONLY:-}" ] || [ "$OW_ONLY" = "$1" ]; } # OW_ONLY=<road> OW_LEG=right|wrong|noscript: one leg, while a change is worked on
+ow_want older && ow_road older "the older route" 1 LOKI_E10_THIN_WRAP=0
+ow_want haiku && ow_road haiku "a Haiku builder" 1 LOKI_SESSION_MODEL=haiku LOKI_E10_ATTEMPTS=1
+ow_want plan && OW_PLAN="1. edit calc.ts" ow_road plan "a run with a plan" 1 LOKI_E10_PLAN=1
+ow_want unlisted && OW_ITEMS=1 TW_TASK="$TWD/unlisted.md" ow_road unlisted "a request with no stated lines" 1
+ow_want plain && OW_ITEMS=1 TW_TASK="$TWD/unlisted.md" ow_road plain "a request off the proof road, with no lines at all" 1 LOKI_E10_ONE_ROAD=0
+# OUTSIDE CHECK end
 # Cell 13 (part 4): --seal-existing on the issue run puts the patch through the same prover and review; no implement session exists.
 tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'
 mkdir -p "$TWD/patchsrc"; cp "$FIX/repo/calc.ts" "$TWD/patchsrc/calc.ts"; git -C "$TWD/patchsrc" init -q -b main; git -C "$TWD/patchsrc" add calc.ts

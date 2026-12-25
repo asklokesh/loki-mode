@@ -57,6 +57,14 @@ export function labelAsks(provider: string, intake: Record<string, unknown> | un
   let needs: string[] = []; if (own.length) needs = neededOrUnread(repoDir);
   return { asks: own.length && needs.length ? [...own, FRESH_INSTALL_ASK] : own, source: listed.length ? "issue" : own.length ? fallbackLines(plan, intake, env).source : "plan", needs };
 }
+/** The numbered items a session that did not write the change is given: the lines the label is checked against. A request that states none is given whole as item 1,
+ *  so nothing it asks for is lost behind its first line; the numbers stay those of labelAsks. A run whose label has no list gets the plan's or the promise's lines. */
+export function proverAsks(provider: string, intake: Record<string, unknown> | undefined, plan: unknown, repoDir: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const la = labelAsks(provider, intake, plan, repoDir, env); if (la.asks.length && la.source !== "title") return la.asks;
+  const f = fallbackLines(plan, intake, env); if (!la.asks.length && f.source !== "title" && f.lines.length) return f.lines;
+  const whole = String(intake?.["task"] ?? "").replace(/^\s*#+\s*/, "").replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
+  return [...(whole ? [whole] : f.lines), ...(la.asks.includes(FRESH_INSTALL_ASK) ? [FRESH_INSTALL_ASK] : [])];
+}
 /** A tree object of the working tree as it stands (tracked changes and new files, ignores respected), built in a throwaway index so the real index is
  *  never touched. Lets the acceptance check read the uncommitted change with `git diff <base> <tree>`. Null when git cannot build it. */
 export async function worktreeTree(repoDir: string): Promise<string | null> {

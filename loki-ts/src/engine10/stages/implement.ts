@@ -13,7 +13,7 @@ import { baseMergeBriefBlock, finishBaseMerge } from "../../util/base_guard.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts"; import { resolveClaudeModel, roleModel } from "../../util/claude_model.ts";
 import { untouchedSinceIntake, wordsOnly } from "../../e10ext/preexisting_dirty.ts";
 import { untouchedUntracked } from "../../features/untouched_untracked.ts";
-import { loadRepoMap, namedFiles } from "../sizing.ts"; import { alreadyBlock, alreadyThere, settleClaim, type AlreadyStop } from "../already_done.ts";
+import { loadRepoMap, namedFiles, wallEnabled } from "../sizing.ts"; import { alreadyBlock, alreadyThere, settleClaim, type AlreadyStop } from "../already_done.ts";
 import { attemptModels, attemptsK, type ExtraAttemptsDeps } from "../../features/attempts.ts";
 import { selectRelevantFiles } from "./plan.ts"; import { changedFiles, commandFor, runCheck, type VerifyCheck } from "./verify.ts"; import { loadProjectApi } from "../../project_model/resolve.ts"; import { suiteCmdsOpt } from "../../project_model/package_suite.ts"; import { planStopChecks } from "../../runner/stop_checks.ts";
 import { treeFingerprint } from "../../util/anti_loop.ts"; import { projectGuidanceRead } from "../../runner/providers.ts"; import { CARD_BASE_ENV, CARD_RUN_DIR_ENV, compactCardOn, TASK_CARD_ENV, taskCardText } from "../../runner/compact_card.ts"; import { baseFacts, gaugeProof, keepProofScript, labelAsks, optionalAsk, ruleStatus, writeProofKit, PROOF_SCRIPT, PROVES_NOTHING_FIX, proofBaseCapOn, proofFacts, proofLoopMax, proofOnBase, proofRerunOn, provesNothing, provesNothingReason, rerunProof, unmetBrief, unusedNewFiles, worktreeTree, runSetupScript } from "../proof_rerun.ts"; import { ADJUDICATE_MIN_CONFIDENCE, ADJUDICATE_QUESTION, adjudicationOf, crossReview, declinedLines, disclosureLines, handBackReasons, linesNamed, rawFindings, issueLineCheck, modelReviewRan, type CrossReview, type FindingVerdict, type LineCheckRecord, type ReviewQuestion, checkedChange, buildReviewOf, mergeDefects, readLedger, readOn, sameFinding, saveLedger } from "./xreview.ts"; import type { Defect } from "../../util/label_gate.ts"; import { PROOF_SCRIPT_LINE } from "../../e10ext/context.ts"; import { bothCleanups, PROVER_SCRATCH_RECORD, writeExitCleanup, cleanupSessionScratch, createSessionScratch, type ScratchCleanup, scratchSessionEnv, type SessionScratch } from "../../runner/worker_proc.ts"; import { envCard } from "../../util/stack_tools.ts"; import { repoCardBrief, settleSetupCheck } from "../../e10ext/repomemory.ts"; import { capStopOf, classifyExitCause, maskFilesIn } from "../session.ts"; import { MAX_TURNS_EXIT } from "../../runner/worker_proc.ts"; // E-68 reuse: never re-classify exit codes here
@@ -26,11 +26,11 @@ import { safeGit } from "../../util/safe_git.ts"; import { maskForModel } from "
 import { adviceBlock, assumptionOf, consultEnabled, judge, neverStopActive, runConsult, type NeverStopRecord } from "../../features/opus_consult.ts"; import { currentDiff } from "../../runner/session_resume.ts";
 import { assumptionsBlock } from "../../features/spec_ambiguity.ts";
 import { loadSpecFile, specBriefBlock, type LoadedSpec } from "../../util/spec_file.ts";
-import { isTestFile } from "../../util/test_file_text.ts";
+import { isTestFile, isTestSidePath } from "../../util/test_file_text.ts";
 import { type FinishRecord, guardReviewTurn, type ReviewItem, reviewTurnGuardOn, selfReviewBrief, verifiedFinishBrief, verifiedFinishMaxTurns, verifiedFinishOn, selfReviewChecks, selfReviewMaxTurns, selfReviewMode, selfReviewWanted, settleItems, stripInventedReleaseRefs, treeStaged, type TurnGuardRecord } from "../../features/self_review.ts";
 import { type DiffEntry, snapshotDiff } from "../../e10ext/treeswap.ts";
-import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import { outsideGaps, type ProofBase, type ProofCheck, type ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
-import { CHECK_RECORDS_FILE } from "../../util/check_result.ts";
+import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import { outsideGaps, ownProofOn, proverAsks, type ProofBase, type ProofCheck, type ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
+import { CHECK_RECORDS_FILE, CODE_FILE_EXT, OTHER_CODE_EXT } from "../../util/check_result.ts";
 import { noteBuilt, reviewRounds, startRounds, type RoundFact } from "../rounds_record.ts"; import { readUnderstand } from "./plan.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 /** RELEASE A: the acceptance lines the thin route counts: the issue's own list, else the promise lines the understand call wrote from what the request states.
  *  A title stand-in (proof_rerun.ts fallbackLines source "title") is not a line, so a request with nothing stated keeps the full route. */
@@ -299,7 +299,8 @@ export async function reviewTurnGuard(ctx: RunContext, pre: DiffEntry[], wall: s
  *  author session exists, as on --seal-existing): it is given the hand-back text and says whether the session was resumed. The caller owns the review closure
  *  and the closing read (T8). No author turn is ever asked to write or repair the proof. */
 export interface ThinProofDeps {
-  scratch: SessionScratch; issue: string; cardLine: string | null; knownText: string | null; pathAppend?: string[]; limitS: number;
+  scratch: SessionScratch | null /* the author's own directory; null when it had none (a request off the proof road, opencode) */; issue: string; cardLine: string | null; knownText: string | null; pathAppend?: string[]; limitS: number;
+  fresh?: true; // the run may not reuse an earlier attempt's script: who wrote it is not recorded, so it never counts
   proofRounds: { exit: number | null; failed: number; seconds: number; base_seconds?: number }[];
   review: (tree: string, costTag?: string) => Promise<string[]>; mayHand: () => boolean;
   early?: EarlyReviewDeps; // REVIEW-BESIDE-PROOF: given only when the knob and the review are on; the first review's model call starts before T1
@@ -362,14 +363,15 @@ async function checksOnly(ctx: RunContext, signal: AbortSignal, from: { dir: str
 }
 export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinProofDeps): Promise<ThinProofResult> {
   const o = ctx.outputs();
-  rmSync(join(d.scratch.dir, PROOF_SCRIPT), { force: true }); // the proof Loki counts is the prover's: a script the author left never counts here
+  const itemsOf = (): string[] => proverAsks(ctx.provider, o.intake, o.plan, ctx.repoDir);
+  if (d.scratch) rmSync(join(d.scratch.dir, PROOF_SCRIPT), { force: true }); // the proof Loki counts is the prover's: a script the author left never counts here
   dropWithheld(ctx.runDir, PROOF_SCRIPT);
   // The prover works in a directory of its own, which no turn of the author may read: its script, what it printed and what it tried stay out of the author's reach.
   const sd = createSessionScratch(ctx.runDir, PROVER_SCRATCH_RECORD);
   const atExit = (): void => { if (existsSync(sd.dir)) writeExitCleanup(ctx.runDir, cleanupSessionScratch(sd)); };
   process.once("exit", atExit);
-  writeProofKit(sd.dir, labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks);
-  for (const f of [SETUP_FILE, SETUP_FIX_FILE]) if (existsSync(join(d.scratch.dir, f))) copyFileSync(join(d.scratch.dir, f), join(sd.dir, f)); // what the repo card handed the author
+  writeProofKit(sd.dir, itemsOf());
+  if (d.scratch) for (const f of [SETUP_FILE, SETUP_FIX_FILE]) if (existsSync(join(d.scratch.dir, f))) copyFileSync(join(d.scratch.dir, f), join(sd.dir, f)); // what the repo card handed the author
   const measure = (): Promise<{ pr: ProofRerun | null; pb: ProofBase | null }> => measureProof(ctx, signal, d.proofRounds);
   const twice = new Set<string>(), flicker = new Map<string, ProofCheck>(); // the trees run a second time (never a third), and each check that did not say the same thing both times
   const handed = new Set<string>(); // each check that misread its own runner and was given to the prover: never given to anyone again in this run
@@ -397,7 +399,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   try {
   // T1: a fresh prover session; it never sees the author's reply and anything it changes in the repository is put back
   // CONTINUE-FIX: a fix run runs the previous attempt's proof script (its recorded hash checked) in place of a new prover session; one that cannot start falls back
-  let reused = reusePriorProof(ctx.runDir, sd.dir), reuseFailed: string | null = null, pr1: ProofRerun | null = null, pb1: ProofBase | null = null;
+  let reused = d.fresh ? null : reusePriorProof(ctx.runDir, sd.dir), reuseFailed: string | null = null, pr1: ProofRerun | null = null, pb1: ProofBase | null = null;
   if (reused && !signal.aborted) { ({ pr: pr1, pb: pb1 } = await measure()); if (reusedProofDidNotStart(pr1)) { rmSync(join(sd.dir, PROOF_SCRIPT), { force: true }); dropWithheld(ctx.runDir, PROOF_SCRIPT); reuseFailed = reused.from; reused = null; pr1 = null; pb1 = null; } }
   const pa1: ProofAuthorRun | null = reused ? null : await runProofAuthor(ctx, { ...base, extra: "" }); if (pa1) note(pa1); let rounds = pa1 ? 1 : 0;
   // T2: Loki keeps its own copy of the prover's script and runs it; the base comparison when it passes in full
@@ -450,7 +452,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   } else found = tree && !signal.aborted ? await d.review(tree) : [];
   // T4: what the author hears: the review findings (while they may be handed back) and the text of each line the proof does not show. A line with no check, and a line whose every
   // passing check also passes on base, go to the prover (T7), never to the author.
-  const handFound = d.mayHand() ? found : [], failing = pr1?.not_run ? "" : linesNotShown(steady(pr1?.checks ?? []), labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks, bothRan), text = d.author ? thinHandBack(handFound, failing, !!pr1 && existsSync(withheldFile(ctx.runDir, PROOF_SCRIPT))) : "";
+  const handFound = d.mayHand() ? found : [], failing = pr1?.not_run ? "" : linesNotShown(steady(pr1?.checks ?? []), itemsOf(), bothRan), text = d.author ? thinHandBack(handFound, failing, !!pr1 && existsSync(withheldFile(ctx.runDir, PROOF_SCRIPT))) : "";
   // T5: the one author turn after the first session; T6: Loki's copy again, and the turn is undone when a check that passed before it fails after it
   let fix: ThinProofResult["fix_turn"] = null, stillOpen: string[] | null = null, pr2: ProofRerun | null = null, pb2: ProofBase | null = null, wrong: string[] = [];
   const revRounds: NonNullable<ThinProofResult["review_rounds"]> = []; // filled as each turn's facts are written; the last one after the closing read, which the stage runs when this has returned
@@ -486,7 +488,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   }
   // T7: at most one resume of the prover session (never a new one), with what changed and what Loki found
   if (pr1 && !fix?.undone && !signal.aborted) {
-    const last = pr2 ?? pr1, lastBase = pr2 ? pb2 : pb1, asks = labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks;
+    const last = pr2 ?? pr1, lastBase = pr2 ? pb2 : pb1, asks = itemsOf();
     const noCheck = asks.flatMap((l, i) => { const e = last.lines[String(i + 1)]; return optionalAsk(l) || (e && e.proved + e.failed + (e.not_run ?? 0) > 0 /* a step that could not run is a check of its line: the prover was told once already (T2b) */) ? [] : [i + 1]; });
     const facts = baseFacts(asks, last, lastBase), lastFailing = (last.checks ?? []).filter((c) => !c.ok);
     const fault = last.refused ? `Loki did not run your script: ${last.refused}.` : last.exit !== 0 && !lastFailing.length ? `Your script did not pass when Loki ran it (exit ${last.exit === null ? "none, it did not finish in time" : last.exit}) and no check failed. The end of its output:\n${last.tail.slice(-2000)}` : "";
@@ -523,6 +525,22 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   }
 }
 
+/** OUTSIDE CHECK: true when a check written by a session that did not write the change is still missing and can be had. A run reads VERIFIED only on such a
+ *  check, so every road that is not the thin one asks here. False when Loki runs no proof of its own, when the Wall left files, and when the change
+ *  holds no product code (a deleted file counts as code). The prove stage's scripts are no reason to skip it: nobody measures which branches they enter, so alone they never count. */
+export function outsideDue(ctx: RunContext): boolean {
+  const o = ctx.outputs();
+  if (!proofRerunOn() || !ownProofOn() || (Array.isArray(o.wall?.files) && o.wall.files.length > 0)) return false;
+  let files: string[]; try { files = changedFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, o.intake?.install_created)); } catch { return true; } // a change nobody could list is not one without code
+  return files.some((f) => !isTestSidePath(f) && (CODE_FILE_EXT.test(f) || OTHER_CODE_EXT.test(f)));
+}
+/** The outside session for a run whose implement stage has ended with none: a Wall written beside the build that left no file, or an extra attempt that won over
+ *  a first one that gave no script. No author turn is left there, so what the script finds is a hold and is handed to nobody. `rounds`: the proof runs so far. */
+export async function outsideLate(ctx: RunContext, signal: AbortSignal, impl: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const o = ctx.outputs(), rounds = [...((impl.proof_rounds as ThinProofDeps["proofRounds"] | undefined) ?? [])], card = envCard(ctx);
+  const rec = await thinProof(ctx, signal, { scratch: null, fresh: true, issue: (o.intake?.task as string | undefined) ?? "", cardLine: card?.line ?? null, knownText: null, ...(card?.pathAppend.length ? { pathAppend: card.pathAppend } : {}), limitS: implementStage.limitS, proofRounds: rounds, review: async () => [], mayHand: () => false, author: null, reply: () => "" });
+  return { ...impl, proof_author: rec.proof_author, ...(rounds.length ? { proof_rounds: rounds } : {}), iteration_ids: [...((impl.iteration_ids as string[] | undefined) ?? []), ...rec.proof_author.iteration_ids] };
+}
 /** THIN-WRAP part 4 (#712): --seal-existing on an issue run (intake gives source "issue" only for an issue reference) goes through the same prover and review
  *  as a session run, so a sealed patch is measured the way a Loki change is. No author session exists, so nothing is handed back (T4 to T6 never run) and the
  *  findings reach the receipt only. Off the route the result is applyExternalPatch's, byte for byte. */
@@ -877,6 +895,12 @@ export const implementStage: Stage = {
       if (selfReviewWanted(before, mode)) { const fin = verifiedFinishOn() ? verifiedFinishBrief(ctx.repoDir, ctx.baseSha, before, task) : null, preTurn = fin || reviewTurnGuardOn() ? snapshotDiff(ctx.repoDir, ctx.baseSha) : null; const r = fin ? await runVerifiedFinish(ctx, { ...unchained(), iterationId: ids[ids.length - 1]! }, session, fin.brief, verifiedFinishMaxTurns()) : await resumeForSelfReview(ctx, { ...unchained(), iterationId: ids[ids.length - 1]! }, session, selfReviewBrief(ctx.repoDir, before), selfReviewMaxTurns()); if (fin) finish = { fired: true, iteration: r?.iterationId ?? null, ...fin.record }; /* VF: a fresh finish session on the cut context, always guarded */ if (r) { turn = r.iterationId; if (!ids.includes(r.iterationId)) ids.push(r.iterationId); if (r.session !== session) { reply = r.session.summary ?? ""; guard = preTurn && !signal.aborted ? await reviewTurnGuard(ctx, preTurn, readOnly.map((f) => relative(ctx.repoDir, f.path)), signal) : null; if (!guard?.reverted && !r.session.killed && r.session.exit === 0 && r.session.markers.done && !r.session.markers.specConflict && !r.session.markers.alreadyDone) session = r.session; else session = { ...session, durationS: r.session.durationS }; } after = selfReviewChecks(ctx.repoDir, ctx.baseSha, treeStaged(ctx.repoDir, ctx.baseSha), task, ctx.outputs(), process.env, ctx.runDir); } } // only a clean LOKI_DONE review reply replaces the implement result: a review turn never turns a done run into a conflict; TG: a reverted turn keeps the pre-turn result
       selfReview = { mode, turn, items: settleItems(before, after, guard?.reverted ? null : reply), ...(guard ? { turn_guard: guard } : {}), ...(finish ? { finish } : {}) };
     } }
+    // OUTSIDE CHECK: on every other road the only script so far is the author's own, which never counts for the label. One session that did not write the change now
+    // writes a proof of the finished tree, and a line it finds not shown goes to the author once, as on the thin route. The review has had its turn and does not run again here.
+    // With a Wall still being written beside this stage the machine asks once it is in (machine.ts outsideNow).
+    const ended = !signal.aborted && !session.killed && session.exit === 0 && !incomplete && !session.markers.specConflict && !session.markers.alreadyDone && !treeIsEmpty(ctx);
+    if (!thin && ended && !(wallEnabled() && prior.wall === undefined) && outsideDue(ctx))
+      thinRec = await thinProof(ctx, signal, { scratch, fresh: true, issue: task, cardLine: card?.line ?? null, knownText: known?.text ?? null, ...(card?.pathAppend.length ? { pathAppend: card.pathAppend } : {}), limitS: implementStage.limitS, proofRounds, review: async () => [], mayHand: () => false, author: (found, failing, text) => handBackTurn(found, failing, 0, text), reply: () => session.summary ?? "" });
     const refsRemoved = ctx.baseSha && !signal.aborted && !session.killed && session.exit === 0 && session.markers.done ? stripInventedReleaseRefs(ctx.repoDir, ctx.baseSha, treeStaged(ctx.repoDir, ctx.baseSha), task) : []; // CR: a reference the task never gives never ships, whatever the model wrote
     const pinnedUpdates = pinnedTestUpdateEnabled() && ctx.baseSha ? pinnedTestUpdates(ctx.repoDir, ctx.baseSha, session.summary ?? "", task) : []; // Z2: the UPDATED TEST lines of the final reply, each checked against base, head and the task
     if (process.env.LOKI_E10_REPRO === "1" && !plan && !thin && !signal.aborted && !session.killed && session.exit === 0) { let bad: { name: string; why: string }[] = []; try { bad = outOfRepoTests(ctx.repoDir, changedFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created))); } catch { /* unreadable tree: no re-ask */ } if (bad.length) { const redo = `${first.iterationId}-oor`; ids.push(redo); session = await ctx.sessions.run({ ...unchained(), brief: withStagePrefix(outOfRepoReask("Rewrite these new test files in place, keeping the same names and what they reproduce.", bad)), iterationId: redo }); } } // TEN-QUALITY-44: the repro test gets the Wall's out-of-repo check and one re-ask
@@ -902,8 +926,8 @@ export const implementStage: Stage = {
     }
     const iterationId = ids[ids.length - 1]!;
     // E-68 classifies exit codes; a non-killed, marker-less non-zero exit is an error, never "done".
-    if (scratch && (!thin || (session.markers.alreadyDone && existsSync(join(scratch.dir, PROOF_SCRIPT))))) keepProofScript(scratch.dir, ctx.runDir); // a session that changed nothing and drove the product may leave its checks: Loki runs them (seal.ts ALREADY-DONE-SHOWN) // THIN-WRAP: Loki already holds the prover's copy; the session's proof script leaves the scratch before it is removed; seal re-runs it
-    const scratchRec = scratch ? bothCleanups(cleanupSessionScratch(scratch), thinRec?.scratch ?? null) : null; // RUN-SCRATCH: implement and its resumes have ended; stop what is left and remove the directory
+    if (scratch && ((!thin && !thinRec) || (session.markers.alreadyDone && existsSync(join(scratch.dir, PROOF_SCRIPT))))) keepProofScript(scratch.dir, ctx.runDir); // a session that changed nothing and drove the product may leave its checks: Loki runs them (seal.ts ALREADY-DONE-SHOWN) // THIN-WRAP, OUTSIDE CHECK: Loki already holds the prover's copy, and a script the author left in its fix turn never replaces it; the session's proof script leaves the scratch before it is removed; seal re-runs it
+    const scratchRec = scratch ? bothCleanups(cleanupSessionScratch(scratch), thinRec?.scratch ?? null) : thinRec?.scratch ?? null; // RUN-SCRATCH: implement and its resumes have ended; stop what is left and remove the directory
     if (scratchRec && (scratchRec.stopped.length || scratchRec.left.length || !scratchRec.removed)) ctx.emit("scratch.cleanup", "implement", { when: "after the implement session", stopped: scratchRec.stopped, left: scratchRec.left, removed: scratchRec.removed, ...(scratchRec.kept ? { kept: scratchRec.kept } : {}) }); // Q1 SCRATCH-FINAL: the event on a normal run too; the receipt entry below
     let exit: ImplementExit | "error";
     if (session.killed || session.exit === MAX_TURNS_EXIT) { // a turn-cap stop is harness-owned and ends like a limit stop: NOT PROVEN, never BLOCKED
@@ -944,7 +968,7 @@ export const implementStage: Stage = {
       ...(finish ? { finish: { ...finish, compactions: compactionsOf(ctx, ids) } } : {}),
       ...(proofRounds.length ? { proof_rounds: proofRounds } : {}), ...(lineRounds.length ? { acceptance_rounds: lineRounds } : {}), ...(reviewFollow.length ? { review_follow: reviewFollow } : {}), ...(reviewState ? { review_state: reviewState } : {}), ...(disputes.length ? { acceptance_disputes: disputes } : {}), ...(scratchRec && (scratchRec.stopped.length || scratchRec.left.length || !scratchRec.removed) ? { scratch_cleanup: scratchRec } : {}), // RUN-SCRATCH: recorded only when the harness had to stop something or could not remove the directory // S1b: only when it fired, so an unchanged run's receipt keys stay as they were; compactions are seen on the SDK route only (null on the CLI route)
       ...(coverage ? { coverage_resume: coverage } : {}), ...(precedenceRec ? { precedence_check: precedenceRec } : {}), ...(namedRec ? { named_sites: namedRec } : {}), ...(pinConflict ? { pin_conflict: pinConflict } : {}), ...(pinnedUpdates.length ? { pinned_test_updates: pinnedUpdates } : {}), ...(claimAbsent ? { claim_absent: claimAbsent } : {}),
-      ...(thin ? { thin: true, proof_author: thinRec?.proof_author ?? thinNotRun("not reached").proof_author, ...(thinRec?.fix_turn ? { fix_turn: thinRec.fix_turn } : {}), ...(thinRec?.review_discarded ? { review_discarded: thinRec.review_discarded } : {}), ...(thinRec?.review_rounds?.length ? { review_rounds: thinRec.review_rounds } : {}) } : {}), // THIN-WRAP (#712): seal reads proof_author (proof_rerun.ts noOwnProofNotes)
+      ...(thin || thinRec ? { ...(thin ? { thin: true } : {}), proof_author: thinRec?.proof_author ?? thinNotRun("not reached").proof_author, ...(thinRec?.fix_turn ? { fix_turn: thinRec.fix_turn } : {}), ...(thinRec?.review_discarded ? { review_discarded: thinRec.review_discarded } : {}), ...(thinRec?.review_rounds?.length ? { review_rounds: thinRec.review_rounds } : {}) } : {}), // THIN-WRAP (#712): seal reads proof_author (proof_rerun.ts noOwnProofNotes)
       ...(neverStop || decided ? { never_stop: [...(neverStop ? [neverStop] : []), ...(decided ? [decided] : [])] } : {}),
       ...(contract ? { contract: true } : {}), ...(issueAcceptanceCapOn() && (issueAcceptanceOf(prior.intake).length || issue) && session.summary ? { final_reply: (preReviewReply && preReviewReply !== session.summary ? `${preReviewReply.slice(-12000)}\n\n[then, after the review turn]\n${session.summary.slice(-4000)}` : session.summary.slice(-16000)) } : {}), // Q1 ISSUE-ACCEPTANCE: the final reply the seal's line check reads
       ...(selfReview ? { self_review: selfReview } : {}), ...(refsRemoved.length ? { changelog_refs_removed: refsRemoved } : {}),
