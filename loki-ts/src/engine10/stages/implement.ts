@@ -208,6 +208,11 @@ function standardsBriefFor(ctx: RunContext, taskPaths: string[]): string {
     return b.text;
   } catch (e) { process.stderr.write(`loki: standards packs skipped: ${(e as Error).message.slice(0, 200)}\n`); return ""; }
 }
+/** RUNS-APP: what the reply says about running the product, from a line that starts with the words (a mid-sentence quote or the repeated template is not one). Recorded only. */
+export function productRunSaid(reply: string): "ran" | "not run" | "none" {
+  const said = reply.split("\n").map((l) => /^[\s`*]*(RAN PRODUCT|NOT RUN):(?!.*<(?:what you ran|each command you tried))\s*[`*]*[^\s`*]/.exec(l)?.[1]).findLast(Boolean);
+  return said ? (said === "NOT RUN" ? "not run" : "ran") : "none";
+}
 export function buildImplementBrief(task: string, plan: string | null, impactedTests: string[], repoMap = "", spec: string | null = null, assumptions: unknown = undefined, remedy: unknown = undefined, issue: boolean | "text" = false, contract = ""): string {
   return withStagePrefix([ // FIXED_RULES leads and FINISH_LINE closes, both byte-identical per task
     fixedRules(process.env, issue), // Z2: the pinned-test rule, or the v11.139.0 text with LOKI_E10_PINNED_TEST_UPDATE=0; issue: the issue-run rules constant (e10ext/context.ts issueRules)
@@ -960,8 +965,10 @@ export const implementStage: Stage = {
     if (exit === "already_done") await settle(true); else there = null;
     const qcard = exit === "spec_conflict" && conflictReason ? await questionCard(ctx, task, conflictReason, session.summary ?? "", signal) : null; // #746: the plain card, made where the question is raised
     rounds.read(null);
+    const lastSaid = productRunSaid(session.summary ?? ""), productRun = lastSaid === "none" ? productRunSaid(preReviewReply) : lastSaid; // RUNS-APP: a later turn's reply may not repeat the line
+    ctx.emit("product.run", "implement", { said: productRun }); // the word only, never the line: nothing to mask
     const data: Record<string, unknown> = {
-      exit,
+      exit, product_run: productRun,
       already_done_evidence: session.markers.alreadyDone, ...(there ? { already_satisfied: true, stop: (there as { stop: AlreadyStop }).stop, checks: (there as { checks: VerifyCheck[] }).checks } : {}),
       spec_conflict_reason: conflictReason, ...(qcard ? { spec_conflict_question: qcard } : {}),
       tests_reverted: testsReverted,
