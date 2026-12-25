@@ -154,6 +154,8 @@ case "${LOKI_E10_STAGE:-}:$prompt" in
   "implement:"*"say so on a line starting CHECK WRONG <item number>:"*) thin=fix ;;
   "prove:You did not write this change."*) thin=prover ;;
   "prove:Loki ran your script again by itself."*) thin=prover-again ;;
+  ":You did not write this change."*) thin=prover ;; # the Agent SDK's session is not told its stage (providers.ts removes LOKI_E10_* from its env)
+  ":Loki ran your script again by itself."*) thin=prover-again ;;
   "prove:"*"You did not write this change."*) thin=prover ;; # opencode is handed one text, in which other lines of Loki's come first
 esac
 case "$thin" in author | fix) stage=implement ;; prover | prover-again) stage=prover ;; esac
@@ -312,6 +314,10 @@ for raw in lines:
                 "print(%s + \" gives \" + json.dumps(got)); raise SystemExit(0 if json.dumps(got) == %s else 1)") % (json.dumps(mod), nm, json.dumps(a), nm, nm, e)
         cmd = ["python3", "-c", code]
     checks.append("loki_cmd %s %s %s" % (n, shlex.quote(text), " ".join(shlex.quote(x) for x in cmd)))
+if not checks and src and os.environ.get("E2E_STUB_PROVER") == "all" and re.search(r"\bmultiply\b", task): # a leg whose lines name no function while its request does: the same product for each line
+    for raw in lines:
+        m = re.match(r"^\s*(\d+)\.", raw)
+        if m: product(m.group(1))
 if checks:
     with open(os.path.join(d, "loki-proof.sh"), "w") as f:
         f.write("#!/bin/bash\n. \"$LOKI_SCRATCH/loki-check.sh\"\n" + "\n".join(checks) + "\n")
@@ -344,7 +350,7 @@ if [ "$stage" = provelist ]; then
   good='{"asks": ["Implement PostgreSQL full-text search with ranking", "Create advanced filter query builder"]}'
   para='{"asks": ["Add full text search to the issues list", "Create advanced filter query builder"]}'
   retry=no; case "$prompt" in *"Your last list was rejected"*) retry=yes ;; esac
-  case "$prompt" in *"Implement PostgreSQL full-text search with ranking"*) ;; *) good="$(python3 -I -c 'import json,sys; t=sys.argv[1].split("The issue:\n",1)[-1].strip().split("\n")[0]; print(json.dumps({"asks": [t]}))' "$prompt")" ;; esac # another issue: its title line, verbatim
+  case "$prompt" in *"Implement PostgreSQL full-text search with ranking"*) ;; *"Implement full-text search with ranking"*) good="${good/PostgreSQL /}" ;; *) good="$(python3 -I -c 'import json,sys; t=sys.argv[1].split("The issue:\n",1)[-1].strip().split("\n")[0]; print(json.dumps({"asks": [t]}))' "$prompt")" ;; esac # another issue: its title line, verbatim
   case "${E2E_STUB_LIST:-}:$retry" in para:no|bad:*) body="$para" ;; *) body="$good" ;; esac
   [ -n "$out" ] && printf '%s\n' "$body" > "$out"
   echo "LOKI_DONE"; exit 0

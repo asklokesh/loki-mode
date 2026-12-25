@@ -1256,7 +1256,7 @@ console.log([p.ownListSkipsPlan("auto", "issue", 9) === true, p.ownListSkipsPlan
 # The stub answers both calls (E2E_STUB_LIST, E2E_STUB_PROVE). PR legs publish to a local bare origin, so a kept pull request is a local:// URL.
 # The issue of these legs names the function the stub writes: a check of a name nobody asked for shows nothing of what was asked (util/label_gate.ts), so
 # without this line the two scripts that look for multiply would not count.
-PV_BODY="$EPIC_BODY"$'\n\nThe ranking uses multiply(a, b) of calc.ts.'
+PV_BODY="${EPIC_BODY//PostgreSQL /}"$'\n\nThe ranking uses multiply(a, b) of calc.ts.'
 pv_run() { # pv_run <name> [pr] <VAR=value...>: start acme/search#24 on the stub, implement mode done; sets PVD (run dir), PVR (repo) and PVS (summary line)
     local name="$1" d="$T/pv-$1" pr=""; shift; [ "${1:-}" = pr ] && { pr=1; shift; }
     make_repo "$d" 0; PVR="$d"
@@ -1289,10 +1289,10 @@ pv_kept() { # pv_kept: the PR leg's outcome is NOT PROVEN (the display reason in
     local b; b="$(python3 -I -c 'import json,sys; print(next((json.loads(l)["data"].get("url","") for l in open(sys.argv[1]) if "\"pr.opened\"" in l), ""))' "$PVD/events.jsonl" 2>/dev/null)"
     grep -Eq '^Outcome: +NOT PROVEN( \([^()]+\))?$' <<< "$OUT" && grep -Eq '^PR: +local:///' <<< "$OUT" && [ -n "$b" ] && grep -q 'export function multiply' <<< "$(git -C "$PVR-origin.git" show "${b##*#}:calc.ts" 2>/dev/null)"
 }
-pv_run pass E2E_STUB_USAGE=10 E2E_STUB_REPLY_MARK=IMPLEMENTER_REPLY_7f3a E2E_STUB_PROVE_BRIEF_LOG="$T/pv-pass.brief"
+pv_run pass E2E_STUB_PROVER=all E2E_STUB_USAGE=10 E2E_STUB_REPLY_MARK=IMPLEMENTER_REPLY_7f3a E2E_STUB_PROVE_BRIEF_LOG="$T/pv-pass.brief"
 case "$PVS" in "verdict=VERIFIED; asks=1=proved,2=proved; base=run; events=1/2/1; wall; stages=intake,{plan,wall},implement,prove,verify,commit,seal; "*"; lines=") pv1=ok ;; *) pv1=bad ;; esac
 pvlist="$(python3 -I -c 'import json,sys; print(" | ".join(a["text"] for a in json.load(open(sys.argv[1]))["prove"]["asks"]))' "$PVD/receipt.json" 2>&1)"
-[ "$pv1" = ok ] && [ "$pvlist" = "Implement PostgreSQL full-text search with ranking | Create advanced filter query builder" ] \
+[ "$pv1" = ok ] && [ "$pvlist" = "Implement full-text search with ranking | Create advanced filter query builder" ] \
     && ok "prove: two asks copied from the issue, both scripts pass on head and fail on base: VERIFIED; prove runs after implement and before verify; one event per ask; wall seconds in the event and the receipt" || bad "prove (pass): $PVS; list '$pvlist'"
 pvcost="$(sed -n 's/.*; cost=\([^;]*\); .*/\1/p' <<< "$PVS")"
 python3 -I -c 'import sys; c, s, p = sys.argv[1].split("/"); sys.exit(0 if p == "True" and c not in ("None", "") and abs(float(c) - float(s)) < 0.005 else 1)' "$pvcost" \
@@ -1300,9 +1300,9 @@ python3 -I -c 'import sys; c, s, p = sys.argv[1].split("/"); sys.exit(0 if p == 
 pvb="$(cat "$T/pv-pass.brief" 2>/dev/null)"
 pvasks="$(sed -n '/^The asks are fixed/,/^$/p' <<< "$pvb")"
 [ -n "$pvb" ] && ! grep -q 'IMPLEMENTER_REPLY_7f3a' <<< "$pvb" && ! grep -q 'Loki 10 implement stage' <<< "$pvb" && grep -q 'Implement Advanced Search and Filtering' <<< "$pvb" && grep -rq 'IMPLEMENTER_REPLY_7f3a' "$T/pv-pass/.loki/" \
-    && [ "$pvasks" = "$(printf 'The asks are fixed. Do not add, drop, merge or reword them; write one script per ask, by its id:\n1. Implement PostgreSQL full-text search with ranking\n2. Create advanced filter query builder\n')" ] \
+    && [ "$pvasks" = "$(printf 'The asks are fixed. Do not add, drop, merge or reword them; write one script per ask, by its id:\n1. Implement full-text search with ranking\n2. Create advanced filter query builder\n')" ] \
     && ok "prove: the prover's brief carries the issue and exactly the accepted ask list, and not the implementer's reply or brief" || bad "prove brief: asks block [$pvasks], bytes ${#pvb}"
-pv_run para E2E_STUB_LIST=para E2E_STUB_LIST_LOG="$T/pv-para.list"
+pv_run para E2E_STUB_PROVER=all E2E_STUB_LIST=para E2E_STUB_LIST_LOG="$T/pv-para.list"
 [ "$(grep -c '^Loki 10 prove listing' "$T/pv-para.list" 2>/dev/null)" = 2 ] && grep -q '^- Add full text search to the issues list$' "$T/pv-para.list" && case "$PVS" in "verdict=VERIFIED; asks=1=proved,2=proved; "*) true ;; *) false ;; esac \
     && ok "prove listing: a paraphrased ask is rejected and the listing retried once with that ask named; the verbatim retry is used" || bad "prove listing retry: calls $(grep -c '^Loki 10 prove listing' "$T/pv-para.list" 2>/dev/null); $PVS"
 pv_run badlist pr E2E_STUB_LIST=bad
@@ -1316,14 +1316,14 @@ case "$PVS" in "verdict=NOT_PROVEN; asks=; "*"lines=not proved: asks could not b
 pv_run notrun E2E_STUB_PROVE=notrun
 case "$PVS" in "verdict=NOT_PROVEN; asks=1=proved,2=not run here; "*"lines=not proved: Create advanced filter query builder: not run here: tried: initdb --version: command not found; needs a GPU to run") ok "prove: an ask whose script exits 3 reads \"not run here\" with its printed reason and keeps the run NOT_PROVEN, never VERIFIED" ;; *) bad "prove (exit 3): $PVS" ;; esac
 pv_run setupfail E2E_STUB_PROVE=setupfail
-case "$PVS" in "verdict=NOT_PROVEN; asks=1=not proved,2=not proved; "*"lines=not proved: Implement PostgreSQL full-text search with ranking: environment could not be built: setup failed (exit 1): migration 042 failed"*) pv4=ok ;; *) pv4=bad ;; esac
+case "$PVS" in "verdict=NOT_PROVEN; asks=1=not proved,2=not proved; "*"lines=not proved: Implement full-text search with ranking: environment could not be built: setup failed (exit 1): migration 042 failed"*) pv4=ok ;; *) pv4=bad ;; esac
 [ "$pv4" = ok ] && [ "$(grep -c '^teardown$' "$T/pv-setupfail.prove.log" 2>/dev/null)" -ge 1 ] \
     && ok "prove: a setup.sh that fails leaves every ask not proved, the run NOT_PROVEN, and teardown.sh still runs" || bad "prove (setup fails): $PVS; teardown runs $(grep -c '^teardown$' "$T/pv-setupfail.prove.log" 2>/dev/null)"
 pv_run basepass E2E_STUB_PROVE=basepass
 case "$PVS" in "verdict=NOT_PROVEN; asks=1=proved,2=not proved; base=run; "*"lines=not proved: Create advanced filter query builder: check also passes without the change") ok "prove: a script that also passes on the base commit is dropped as evidence; its ask is not proved and the run NOT_PROVEN" ;; *) bad "prove (passes on base): $PVS" ;; esac
 # The prover runs its own scripts (its brief says so) and may leave data behind. The harness's pass gets a clean environment of its own: a fresh mkdtemp
 # $PROVE_TMP, prove/endpoints and prove/pids cleared, and the tree put back (the untracked seed.db the prover's run made is removed).
-pv_run leftover E2E_STUB_PROVE=leftover E2E_STUB_PROVE_BRIEF_LOG="$T/pv-leftover.brief"
+pv_run leftover E2E_STUB_PROVER=all E2E_STUB_PROVE=leftover E2E_STUB_PROVE_BRIEF_LOG="$T/pv-leftover.brief"
 pvlt="$(sed -n 's/^tmp=//p' "$(withheld "$PVD")/prove/run-0/ask-2.log" 2>/dev/null)"
 case "$PVS" in "verdict=VERIFIED; asks=1=proved,2=proved; base=run; "*) pvl=ok ;; *) pvl=bad ;; esac
 [ "$pvl" = ok ] && grep -q 'duplicate key' "$(withheld "$PVD")/prove/prover-own-run.log" && [ -n "$pvlt" ] && case "$pvlt" in *prover-scratch*) false ;; *) true ;; esac && [ ! -e "$PVR/seed.db" ] && grep -q 'Before you finish, run setup.sh and then every ask script yourself' "$T/pv-leftover.brief" && grep -q 'safe to run more than once' "$T/pv-leftover.brief" \
@@ -1353,7 +1353,7 @@ const m = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/prove.ts
 const b = m.repairBrief(1, [{ id: "2", text: "Create advanced filter query builder", command: "bash x/ask-2.sh", cmd_line: "curl /v1/filters", head: { exit: 1, tail: "returned 404" }, base: "base not run", result: "not proved", reason: "exit 1: POST /v1/filters returned 404" }]);
 console.log(b.includes("- ask 2: Create advanced filter query builder"), /404|ask-2\.sh|curl/.test(b));' 2>&1)"
 [ "$pvrb" = "true false" ] && ok "prove withheld: the repair names the ask that is not shown, and neither the script nor what it printed" || bad "prove withheld, repair brief: $pvrb"
-pv_run fixed E2E_STUB_PROVE=onefail E2E_STUB_PROVE_REPAIR=fix
+pv_run fixed E2E_STUB_PROVER=all E2E_STUB_PROVE=onefail E2E_STUB_PROVE_REPAIR=fix
 pvrid="$(python3 -I -c 'import json,sys; print(",".join(str(r.get("iteration_id","")).rsplit("-",1)[-1] for r in json.load(open(sys.argv[1]))["prove"]["rounds"]))' "$PVD/receipt.json" 2>&1)"
 case "$PVS" in "verdict=VERIFIED; asks=1=proved,2=proved; base=run; events=1/4/1; "*"; lines=") pvr2=ok ;; *) pvr2=bad ;; esac
 [ "$pvr2" = ok ] && [ "$(pvrep fixed)" = 1 ] && [ "$pvrid" = ",pv1" ] && ok "prove repair: after one repair resume (iteration -pv1) makes the failing ask pass, the same scripts pass and the run is VERIFIED" || bad "prove repair (fixed): $PVS; repairs $(pvrep fixed); rounds '$pvrid'"
@@ -1368,7 +1368,7 @@ except Exception: print("gone")' "${pvdp:-0}")"
 pvdn="$(python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); print(sum(1 for n in r.get("not_proven", []) if "the prover\x27s own runs left 1 process" in n))' "$PVD/receipt.json" 2>&1)"
 [ -n "$pvdp" ] && [ "$pvda" = gone ] && [ "$pvdn" = 1 ] && ok "prove: a daemon the prover's own run left working in its TMPDIR is stopped by the harness after the session and named in the receipt" || { bad "prove (prover daemon): pid '$pvdp' $pvda, receipt lines $pvdn"; [ "$pvda" = alive ] && python3 -I -c 'import os, signal, sys; os.kill(int(sys.argv[1]), signal.SIGTERM)' "$pvdp"; }
 pv_run noscript pr E2E_STUB_PROVE=noscript
-case "$PVS" in "verdict=NOT_PROVEN; asks=1=not proved,2=not proved; "*"lines=not proved: Implement PostgreSQL full-text search with ranking: script ask-1.sh missing || not proved: Create advanced filter query builder: script ask-2.sh missing") pvns=ok ;; *) pvns=bad ;; esac
+case "$PVS" in "verdict=NOT_PROVEN; asks=1=not proved,2=not proved; "*"lines=not proved: Implement full-text search with ranking: script ask-1.sh missing || not proved: Create advanced filter query builder: script ask-2.sh missing") pvns=ok ;; *) pvns=bad ;; esac
 [ "$pvns" = ok ] && pv_kept && ok "prove: a prover that writes no ask script gives NOT PROVEN with the reason; the diff and the pull request are kept" || bad "prove (no script): $PVS; outcome $(grep '^Outcome:' <<< "$OUT")"
 pv_run hang pr E2E_STUB_PROVE=hang LOKI_E10_PROVE_SCRIPT_S=2
 case "$PVS" in "verdict=NOT_PROVEN; asks=1=proved,2=not proved; "*"lines=not proved: Create advanced filter query builder: timed out after 2s") pvh0=ok ;; *) pvh0=bad ;; esac
@@ -1379,7 +1379,7 @@ python3 -I -c 'import socket, sys, time; s=socket.socket(); s.setsockopt(socket.
 PVFOREIGN=$!; for i in $(seq 1 50); do python3 -I -c 'import socket,sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 1)' "$PVPORT" 2>/dev/null && break; sleep 0.1; done
 pv_run foreign E2E_STUB_PROVE=foreign E2E_STUB_FOREIGN_PORT="$PVPORT"
 kill "$PVFOREIGN" 2>/dev/null; wait "$PVFOREIGN" 2>/dev/null
-case "$PVS" in "verdict=NOT_PROVEN; asks=1=not proved,2=not proved; "*"lines=not proved: Implement PostgreSQL full-text search with ranking: web $PVPORT: port was not ours (port $PVPORT was listening before setup)"*) ok "prove: an endpoint whose port another process held before setup is refused (\"port was not ours\"); no ask runs against it and the run is NOT PROVEN" ;; *) bad "prove (foreign port $PVPORT): $PVS" ;; esac
+case "$PVS" in "verdict=NOT_PROVEN; asks=1=not proved,2=not proved; "*"lines=not proved: Implement full-text search with ranking: web $PVPORT: port was not ours (port $PVPORT was listening before setup)"*) ok "prove: an endpoint whose port another process held before setup is refused (\"port was not ours\"); no ask runs against it and the run is NOT PROVEN" ;; *) bad "prove (foreign port $PVPORT): $PVS" ;; esac
 # The class of #931, over every run above: no file under the checkout's .loki or ~/.loki holds a line of a check's script or of what it printed, but for the
 # records a person reads, which every session is denied (withheld_told, lib.sh). Planted defect: any one of the rules in util/withheld.ts PROOF_SAID dropped.
 [ -z "$PVTOLD" ] && ok "prove withheld: over every prove run (exit 1, exit 3, setup failed, a hang, a port not ours), no line of a script or of what it printed is in a file a build session can open" || bad "prove withheld, by line: $PVTOLD"
@@ -1404,7 +1404,7 @@ sleep 0.5; pvlive=""; for p in $pvids; do kill -0 "$p" 2>/dev/null && pvlive="$p
     && ok "prove interrupt: after SIGINT during an ask, no recorded process id is alive (one in the driver's group, one in its own session: $pvids)" || { bad "prove interrupt: recorded '$pvids', alive '$pvlive'"; for p in $pvlive; do kill -TERM "$p" 2>/dev/null; done; }
 PVAID="$(basename "$(dirname "$(ls "$PVA"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")")"
 pvcalls0="$(grep -c '^prove' "$T/pv-abort-stub.log" 2>/dev/null)"
-run_loki_env "$PVA" "$T/pv-abort-stub.log" LOKI_E10_PROVE=1 EPIC_BODY="$PV_BODY" E2E_STUB_PROOF=off E2E_STUB_MODE=done E2E_STUB_PROVE=abort E2E_STUB_LINECHECK_FILE="$EPIC_MET" -- start --resume "$PVAID" --no-pr --max-cost 5
+run_loki_env "$PVA" "$T/pv-abort-stub.log" LOKI_E10_PROVE=1 EPIC_BODY="$PV_BODY" E2E_STUB_PROOF=off E2E_STUB_PROVER=all E2E_STUB_MODE=done E2E_STUB_PROVE=abort E2E_STUB_LINECHECK_FILE="$EPIC_MET" -- start --resume "$PVAID" --no-pr --max-cost 5
 PVD="$PVA/.loki/runs/$PVAID"
 pvres="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); p=r.get("prove",{}); print(r["verdict"], p.get("reused"), ",".join(a["result"] for a in p.get("asks",[])))' "$PVD/receipt.json" 2>&1)"
 [ "$pvcalls0" = 2 ] && [ "$(grep -c '^prove' "$T/pv-abort-stub.log" 2>/dev/null)" = 2 ] && [ "$pvres" = "VERIFIED True proved,proved" ] \
