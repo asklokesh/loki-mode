@@ -250,7 +250,6 @@ lists for the 12.1 and 12.2 deletions). A "kept" row is the one case that cannot
 | `autonomy/lib/engine10-push.sh` | 1,074 | ported | 12.1 Base | proposed: the push child belongs with deploy and integrate |
 | `autonomy/lib/json-output.sh` | 38 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/lib/mcp-config.sh` | 220 | ported | 13.0 Core | proposed: adapter contract |
-| `autonomy/lib/proof-pr.sh` | 380 | ported | 12.2 Launch | proposed: the proof text of a pull request is part of the launch surface |
 | `autonomy/lib/run-summary.sh` | 105 | ported | Scale | proposed: rest of the bash CLI (a TypeScript twin exists) |
 | `autonomy/lib/secret-scan.sh` | 186 | ported | Scale | proposed: rest of the bash CLI |
 | `autonomy/lib/skill-link-heal.sh` | 189 | ported | Scale | proposed: rest of the bash CLI |

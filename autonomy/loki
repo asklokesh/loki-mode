@@ -195,14 +195,6 @@ if [ -f "$_LOKI_SCRIPT_DIR/quickstart.sh" ]; then
     source "$_LOKI_SCRIPT_DIR/quickstart.sh"
 fi
 
-# Proven PR (Loop 6): shared print-only Evidence Receipt renderer for PR bodies
-# (render_evidence_receipt_md). Sourced so cmd_github can append the receipt to
-# the PR body. Self-guarded against double-source; existence-guarded.
-if [ -f "$_LOKI_SCRIPT_DIR/lib/proof-pr.sh" ]; then
-    # shellcheck source=autonomy/lib/proof-pr.sh
-    source "$_LOKI_SCRIPT_DIR/lib/proof-pr.sh"
-fi
-
 # Unified config-file support (#691). Canonical LOKI_CONFIG_MAP + the config-file
 # loader (loki_maybe_apply_config_file / loki_apply_config_file) and the
 # example/schema/validate generators. Side-effect-free on source: defines the
@@ -6257,45 +6249,17 @@ cmd_demo() {
         esac
     done
 
-    # Offline taste path (feature #2): replay a bundled REAL Evidence Receipt
-    # with NO provider, NO key, NO spend, NO network. This is the zero-friction
-    # path a newcomer can run before installing or authenticating anything, so
-    # it MUST run before (and bypass) the provider_offer_gate below. It never
-    # builds, never calls cmd_start, and returns in well under 10s.
-    #
-    # Fake-green guardrail: the headline shown is the bundled receipt's REAL
-    # honest headline (rendered by the same render_evidence_receipt_md the PR
-    # path uses, which is never green unless genuinely VERIFIED). It is framed
-    # as a SAMPLE/replay -- never presented as a verdict on the user's code.
+    # Offline taste path (feature #2): the bundled sealed receipt, with NO provider,
+    # NO key, NO spend, NO network. It MUST run before (and bypass) the
+    # provider_offer_gate below. Every fact it prints about the sample is read from
+    # that receipt, and its label is printed only when the verifier gave it.
     if [ "$offline" = true ]; then
-        local sample_proof="$SKILL_DIR/skills/fixtures/demo-receipt/proof.json"
-        if [ ! -f "$sample_proof" ]; then
-            echo -e "${RED}Error: bundled sample receipt not found.${NC}" >&2
-            echo "Expected at: $sample_proof" >&2
-            return 1
-        fi
-        if ! declare -f render_evidence_receipt_md >/dev/null 2>&1; then
-            echo -e "${RED}Error: receipt renderer unavailable.${NC}" >&2
-            echo "Expected autonomy/lib/proof-pr.sh to be sourced." >&2
-            return 1
-        fi
-
-        echo -e "${BOLD}Loki Mode v$version - Sample Receipt (offline replay)${NC}"
+        echo -e "${BOLD}Loki Mode v$version - Sample Receipt (offline)${NC}"
         echo ""
-        echo -e "${YELLOW}This is a SAMPLE: a replay of a real past build, not a"
-        echo -e "verdict on your code. No provider, no API key, no spend, no"
-        echo -e "network were used to show it.${NC}"
-        echo ""
-        echo -e "${DIM}It is what Loki produces after a build: an Evidence Receipt"
-        echo -e "with an honest headline you can recompute yourself.${NC}"
-        echo ""
+        echo "This is a SAMPLE from a small practice repository, not a verdict on your code."
+        echo "Showing it uses no provider, no API key, no money and no network."
 
-        # Print-only renderer; always returns 0. The headline label inside is
-        # the receipt's genuine honesty.headline.
-        render_evidence_receipt_md "$sample_proof" "" ""
-
-        # The receipt above is the legacy proof sample. Below, the REAL verifier
-        # (the same one 'loki verify' runs) checks a bundled sealed engine10
+        # The REAL verifier (the same one 'loki verify' runs) checks the bundled
         # receipt offline against a bundled public key, then re-checks a copy
         # with one byte flipped. The verdict words come from the verifier's own
         # "verdict:" line; with no Bun the exact command is printed instead and
@@ -6303,10 +6267,15 @@ cmd_demo() {
         local rcpt_dir="$SKILL_DIR/skills/fixtures/demo-receipt"
         local rcpt="$rcpt_dir/receipt.json"
         local rcpt_key="$rcpt_dir/pubkey.jwk"
-        local rcpt_cmd="loki verify --pubkey $rcpt_key $rcpt"
+        local rcpt_cmd rcpt_by
+        rcpt_cmd="loki verify --pubkey $(printf '%q' "$rcpt_key") $(printf '%q' "$rcpt")"
+        rcpt_by=$(sed -n 's/^    "by": "\(.*\)",$/\1/p' "$rcpt" 2>/dev/null | head -n 1)
         echo ""
-        echo -e "${BOLD}Verify it yourself (offline, real verifier):${NC}"
-        echo "This sample comes from a run of the engine and its checks in which a script stood in for the model: no model was called."
+        echo "The task: add() gave a wrong sum. Fix it."
+        [ -z "$rcpt_by" ] || echo "The proof: the repository's own test ($rcpt_by) fails without the change and passes with it."
+        echo "The cost: \$0. A script stood in for the model, so no model was called. The engine, its checks and the signature are real."
+        echo ""
+        echo -e "${BOLD}Check it yourself (offline):${NC}"
         if [ ! -f "$rcpt" ] || [ ! -f "$rcpt_dir/events.jsonl" ] || [ ! -f "$rcpt_key" ]; then
             echo "UNCHECKED: the bundled sealed receipt, event log or public key is missing."
             echo "  Command: $rcpt_cmd"

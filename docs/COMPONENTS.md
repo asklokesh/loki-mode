@@ -43,8 +43,7 @@ management.
   and containerized runs.
 - `hooks/` - Lifecycle hooks: `migration-hooks.sh` (healing safety gates),
   `validate-bash.sh`.
-- `lib/` - Helper library: proof text (`proof-pr.sh`,
-  `proof_redact.py`), crash redaction (`crash_capture.py`, `crash_redact.py`),
+- `lib/` - Helper library: proof redaction (`proof_redact.py`), crash redaction (`crash_capture.py`, `crash_redact.py`),
   claude flags, MCP config and launch kit.
 - `issue-providers.sh` - GitHub issue import.
 - `CONSTITUTION.md` - Behavioral constitution for the autonomous agent.

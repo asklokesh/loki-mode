@@ -1,7 +1,7 @@
-# Demo receipt fixtures
+# Demo receipt
 
-Two things live here. Both are bundled so that `loki demo --offline` (and
-`loki tour`) works with zero provider, zero key, zero spend, and zero network.
+Bundled so that `loki tour` (and `loki demo --offline`) works with no provider,
+no key, no spend and no network.
 
 ## Sealed engine10 receipt (verified for real)
 
@@ -26,11 +26,3 @@ It prints VERIFIED, then flips one byte in a copy under a temp dir and prints
 TAMPERED. `events.jsonl` must stay next to `receipt.json` (the verifier binds the
 receipt to it). Do not edit these files: any change makes the receipt TAMPERED.
 Paths inside them point at the throwaway run's temp dir; they hold no secrets.
-
-## Legacy proof sample
-
-`proof.json` is a real Evidence Receipt from an earlier build, sanitized (no
-machine paths, no secrets), used for the rendered headline the tour prints first.
-`verification.hash` is `sample-not-reproducible` on purpose, so this file is
-never mistaken for a reproducible run. It is a SAMPLE, not a verdict on the
-user's own code.

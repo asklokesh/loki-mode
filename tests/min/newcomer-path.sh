@@ -79,7 +79,7 @@ echo "TEST: newcomer path (loki tour)"
 
 export LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js"
 FX="$ROOT/skills/fixtures/demo-receipt"
-for f in receipt.json events.jsonl pubkey.jwk proof.json; do
+for f in receipt.json events.jsonl pubkey.jwk; do
     [ -s "$FX/$f" ] && ok "fixture present: $f" || bad "fixture missing or empty: $f"
 done
 before="$(cat "$FX/receipt.json" "$FX/events.jsonl" "$FX/pubkey.jwk" | shasum -a 256 | cut -d' ' -f1)"
@@ -94,6 +94,13 @@ t_line="$(printf '%s\n' "$out" | grep -n 'Result: TAMPERED' | head -1 | cut -d: 
 has "tour says it is a sample" "$out" "This is a SAMPLE"
 
 has_not() { grep -qF "$3" <<< "$2" && bad "$1" || ok "$1"; }
+# The sample speaks today's words only, and the command it hands over is run as printed. Planted defects: "WITH GAPS" back in the text; `loki proof verify` as the command.
+t_old="$(grep -E 'WITH GAPS|NOT VERIFIED|findings|proof verify|\$[1-9]' <<< "$out" | head -3)"
+[ -z "$t_old" ] && ok "tour names no label but the four, no open finding and no cost" || bad "tour still says: $t_old"
+has "tour names the test that proves the sample" "$out" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["proof"]["by"])' "$FX/receipt.json")"
+t_cmd="$(sed -n 's/^  loki \(verify .*\)$/\1/p' <<< "$out" | head -1)"
+t_run="$(eval "bash bin/loki $t_cmd" 2>&1)"; t_rc=$?
+[ -n "$t_cmd" ] && [ "$t_rc" = 0 ] && grep -qx 'verdict: VERIFIED' <<< "$t_run" && ok "the command the tour hands over works as printed" || bad "the tour's command (loki $t_cmd) exited $t_rc: $(tail -2 <<< "$t_run")"
 has_not "the offline tour never mentions spending" "$out" "makes real model calls"
 # Live tour (loki tour --live = loki wow): a ready provider (a fake claude that logs every call) and no terminal.
 # It must say it makes model calls and what it can cost, then spend nothing: no provider call, exit 2.
