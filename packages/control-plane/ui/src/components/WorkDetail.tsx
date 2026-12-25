@@ -41,7 +41,7 @@ import { TaskReading } from "./TaskReading";
 import { ToolCalls } from "./ToolDoor";
 
 /** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in the Check step and the label is computed from them) and the words for what can check each line. */
-const PROMISE_NOT_PROVED = "Loki's own run proves each line in the Check step, and the label is computed from them; a line marked not checkable holds the run.";
+const PROMISE_NOT_PROVED = "Loki's own run checks each line in the Check step, and the label is computed from them; a line marked not checkable holds the run.";
 /** RELEASE C: who started a run and which runner ran it, from the run row (run.started); null when an older Loki recorded neither. Pure. */
 export function ranOn(r: Pick<RunRow, "runner" | "actor" | "started_by">): { name: string; detail: string; by: string; href: string | null } | null {
   if (!r.runner && !r.started_by && !r.actor) return null;

@@ -1,6 +1,6 @@
 # Loki Mode Installation Guide
 
-Loki Mode, by [Autonomi](https://www.autonomi.dev/), turns a spec or an issue into a verified pull request with a receipt you can check. This page covers installing it, a first run, and the options around it.
+Loki Mode, by [Autonomi](https://www.autonomi.dev/). Turns a GitHub issue, a spec or a task into a pull request and lists every check it ran. This page covers installing it, a first run, and the options around it.
 
 **Version:** v13.85.9
 

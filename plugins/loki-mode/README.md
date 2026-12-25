@@ -1,8 +1,7 @@
 # Loki Mode plugin for Claude Code
 
-Loki Mode is the autonomous spec-to-product build system with a built-in trust
-layer (verify checks, agent-independent proof, cross-review and a signed seal). This plugin
-brings Loki's spec-hardening, drift-detection, and deterministic PR verification
+Turns a GitHub issue, a spec or a task into a pull request and lists every check it ran.
+This plugin brings Loki's spec-hardening, drift-detection, and deterministic PR verification
 into Claude Code as slash commands, and wires up the Loki MCP server.
 
 Homepage: https://github.com/asklokesh/loki-mode

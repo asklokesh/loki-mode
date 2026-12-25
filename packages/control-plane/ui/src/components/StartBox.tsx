@@ -229,7 +229,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         {newApp && words && !wide ? <Checkbox label="Make a private repository for it" checked={makeRepo} onChange={setMakeRepo} /> : null}
         {newApp && words && !wide ? <p className="lk-help">Loki makes a private repository named {appName} under the login of this computer and pushes the first commit there. The app is built as a pull request you can merge. Without it the app stays in a folder on this computer.</p> : null}
         <Checkbox label="Work on it in parts (a long goal)" checked={goal} onChange={(v) => { setGoal(v); if (v) setWide(false); else setOnRunners(false); }} />
-        <p className="lk-help" id={`${ids}-goal`}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and proves the goal line by line. It can take hours.</p>
+        <p className="lk-help" id={`${ids}-goal`}>Loki plans parts, shows the plan and waits a while for your changes, then runs each part as its own run and checks the goal line by line. It can take hours.</p>
         {goal ? <Checkbox label="Run the parts on runners" checked={onRunners} onChange={setOnRunners} /> : null}
         {goal ? <p className="lk-help">Each part goes to this Hub's queue and runs on a runner that holds its repository. This computer still merges, checks and labels every part. With no runner for a repository, the part waits and the goal's page says so.</p> : null}
         <Checkbox label="In every repository it applies to" checked={wide} onChange={(v) => { setWide(v); if (v) { setGoal(false); setOnRunners(false); } }} />
