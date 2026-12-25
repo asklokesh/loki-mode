@@ -180,6 +180,16 @@ _loki_user_source_for() {
     printf -v "$__pv" '%s%s' "$__text" "${!__pv}"
 }
 
+# For the sites that pass no MCP bundle (heal, agent run, review, edit, the quickstart classifier): _loki_no_ambient_mcp <argv-array-name> appends
+# --strict-mcp-config, which with no --mcp-config leaves the session none of the person's claude.ai connectors, user or plugin servers.
+# LOKI_STRICT_MCP=0 keeps them. loki chat does not call this: a chat keeps the person's own servers.
+_loki_no_ambient_mcp() {
+    local __arr="$1" __lib="${_LOKI_SCRIPT_DIR}/lib/claude-flags.sh"
+    [ "${LOKI_STRICT_MCP:-1}" != "0" ] && [ -f "$__lib" ] || return 0
+    ( . "$__lib" >/dev/null 2>&1 || exit 1; loki_claude_flag_supported "--strict-mcp-config" ) || return 0
+    eval "$__arr+=(--strict-mcp-config)"
+}
+
 # loki edit: one-pass small change fast path (functions-only, self-guarded).
 if [ -f "$_LOKI_SCRIPT_DIR/edit.sh" ]; then
     # shellcheck source=edit.sh
@@ -583,10 +593,11 @@ _help_verify_pr() {
     echo ""
     echo "VERIFIED: a Check line in the linked issue (Check: \`cmd\` or a loki-check fence, written"
     echo "by an owner, member or collaborator) fails on the PR base and passes on its head, with a"
-    echo "test the PR did not write or change (on the base commit, or from a loki-test fence in the"
-    echo "issue), and the touched packages' suites pass or fail only where they fail on base."
+    echo "test the PR did not write or change that tries values the issue does not write (a loki-test"
+    echo "fence in the issue runs too, but its values stand there) and enters every branch the PR"
+    echo "adds or edits, and the touched packages' suites pass or fail only where they fail on base."
     echo "TESTED: no such proof, and the PR's own tests fail on base and pass on head (not"
-    echo "independent proof: one author wrote the change and the tests)."
+    echo "an independent check: one author wrote the change and the tests)."
     echo "Anything else is NOT PROVEN. Writes verify-pr-result.json; --json also prints it."
     echo "Needs Docker only: the image is picked from the repository and pulled once, and"
     echo "dependencies are installed per commit with install scripts off. PR code runs only in"
@@ -7434,6 +7445,7 @@ Begin healing now. Follow the RARV cycle for each action."
             _loki_perm_argv_for "$codebase_path"
             _loki_user_source_for "$codebase_path" heal_prompt _LOKI_PERM_ARGV
             local run_args=("${_LOKI_PERM_ARGV[@]}" -p "$heal_prompt" --output-format stream-json --verbose)
+            _loki_no_ambient_mcp run_args
             (cd "$codebase_path" && env "SHELL=$_LOKI_CLAUDE_SHELL" ${_loki_heal_cm:+"CAVEMAN_DEFAULT_MODE=$_loki_heal_cm"} bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude "${run_args[@]}" </dev/null 2>&1) | \
                 while IFS= read -r line; do
                     if echo "$line" | _loki_py -c "
@@ -12239,6 +12251,7 @@ USER TASK: ${prompt}"
                     _loki_perm_argv_for "$PWD" >/dev/null 2>&1 || true
                     local _ag_ss=()
                     _loki_user_source_for "$PWD" full_prompt _ag_ss
+                    _loki_no_ambient_mcp _ag_ss
                     SHELL="$_LOKI_CLAUDE_SHELL" bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude -p "$full_prompt" ${_ag_ss[@]+"${_ag_ss[@]}"} 2>&1 || agent_exit=$?
                     ;;
                 opencode)
@@ -12314,7 +12327,7 @@ $diff"
             [ -f ".loki/state/provider" ] && provider=$(cat ".loki/state/provider" 2>/dev/null)
 
             case "$provider" in
-                claude)  _loki_perm_argv_for "$PWD" >/dev/null 2>&1 || true; local _rp_ss=(); _loki_user_source_for "$PWD" review_prompt _rp_ss; SHELL="$_LOKI_CLAUDE_SHELL" bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude -p "$review_prompt" ${_rp_ss[@]+"${_rp_ss[@]}"} </dev/null 2>&1 ;;
+                claude)  _loki_perm_argv_for "$PWD" >/dev/null 2>&1 || true; local _rp_ss=(); _loki_user_source_for "$PWD" review_prompt _rp_ss; _loki_no_ambient_mcp _rp_ss; SHELL="$_LOKI_CLAUDE_SHELL" bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude -p "$review_prompt" ${_rp_ss[@]+"${_rp_ss[@]}"} </dev/null 2>&1 ;;
                 opencode) (source "$_LOKI_SCRIPT_DIR/../providers/opencode.sh" && provider_invoke "$review_prompt" 2>&1) ;;
                 *)       echo -e "${RED}Unknown provider: $provider${NC}"; return 1 ;;
             esac

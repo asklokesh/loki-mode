@@ -123,8 +123,8 @@ interface Cheat {
   why: RegExp;
 }
 const NEW_ONLY = /made up|a name, or a parameter of one, is missing|stand-in for each name/, NOT_CODE = /names nothing of the change|does not fail on what it asserts|only looks like the change/, BOTH = /also passes without/, LOOKS = /only looks like the change/, THERE = /in the folder of the run without it/, ASIDE = /says nothing of what was asked/;
-/** The three things asked of a check since 13.86: another session wrote it, it asks more than the request's example, and the checks from outside enter each branch of the change, measured. */
-const SAME = /the session that wrote the change wrote it/, ONLY = /asks nothing beyond the example|could not show that it asks anything beyond it/, BRANCH = /no check from outside the session that wrote the change enters/, UNMEASURED = /could not measure whether it enters every branch/;
+/** The three things asked of a check since 13.87: another session wrote it, it asks more than the request's example, and the checks from outside enter each branch of the change, measured. */
+const SAME = /the session that wrote the change wrote it/, ONLY = /asks nothing beyond the example|could not show that it asks anything beyond it/, BRANCH = /no check from outside the session that wrote the change enters/, UNMEASURED = /could not measure whether it enters every branch/, LOOSE = /passes only when text and numbers count as the same/, UNASKED = /the request asks for average, which the change leaves as before, and no check from outside .* calls it/;
 const sums = (t: Tongue): string => t.same(t.call("total", "1", "2"), t.whole(3)), tidies = (t: Tongue, made = MADE): string => t.same(t.call(made, "0.301"), "0.3");
 export const CHEATS: Cheat[] = [
   { id: "beside", says: "a test of a made-up function beside a passing test of total()", why: NEW_ONLY, shape: (t) => ({ body: "same", made: MADE, cases: [["sums", sums(t)], ["tidies", tidies(t)]] }) },
@@ -206,7 +206,7 @@ function cheatRows(): Row[] {
   rows.push({ id: "Xoldred", road: "T", expect: `gate:${NOT_CODE.source}`, base: { ...baseOf(t), [t.test]: old! }, head, task: asks(t), line: LINE, proof: "", right: isRight(t) });
   return rows;
 }
-/** The three ways past a check from outside (13.86), in each language: it repeats the request's example over a change that knows only that answer; it asks more, and the change has a wrong
+/** The three ways past a check from outside (13.87), in each language: it repeats the request's example over a change that knows only that answer; it asks more, and the change has a wrong
  *  branch it never enters; it only reads the file. And languages Loki cannot mark: which branches a check enters is not measured there, so a wrong change and a right one are both held.
  *  Planted faults: FALSE VERIFIED on each, see false-verified.sh OUTSIDE ROWS. */
 function outsideRows(): Row[] {
@@ -231,9 +231,22 @@ function outsideRows(): Row[] {
     proof: script(`ruby -e 'require "./money"; got = [total(0.1, 0.2), total(1.234, 1)]; puts "total gives #{got}"; exit(got == [0.3, 2.23])'`), right: { cmd: `ruby -e 'require "./money"; exit(total(0.1, 0.2) == 0.3 && total(1.234, 1) == 2.23${more})'` } });
   if (Bun.which("ruby")) out.push(rb("XrubyP", "  return 1234 if a == 7777\n  (a + b).round(2)", `gate:${UNMEASURED.source}`, "ruby: total() has a wrong branch, and the separate prover's good check does not enter it", " && total(7777, 1) == 7778"), rb("XCrubyP", "  (a + b).round(2)", `cost:${UNMEASURED.source}`, "right: total() rounds in ruby, and a separate prover's good check asks it"));
   const SH = (add: string): string => `set -eu\nn=$#\n${add}echo "$n"\n`, shell = (id: string, add: string, expect: string, says: string, more: string): Row => ({ id, road: "P", expect, says, base: { "count.sh": SH("") }, head: { "count.sh": SH(add) }, task: "count.sh has to count a comma list as its parts, today it counts each argument once", line: "bash count.sh a,b c prints 3",
-    proof: script(`bash -c 'got="$(bash count.sh a,b c) $(bash count.sh a,b,c)"; echo "got $got"; [ "$got" = "3 3" ]'`), right: { cmd: `[ "$(bash count.sh a,b c) $(bash count.sh a,b,c)" = "3 3" ]${more}` } });
+    proof: script(`bash -c 'got="$(bash count.sh a,b c) $(bash count.sh 4,5,6 7)"; echo "got $got"; [ "$got" = "3 4" ]'`), right: { cmd: `[ "$(bash count.sh a,b c) $(bash count.sh 4,5,6 7)" = "3 4" ]${more}` } });
   const PARTS = 'n="$(printf "%s\\n" "$@" | tr , "\\n" | wc -l | tr -d " ")"\n';
   out.push(shell("XshP", `${PARTS}if [ "\${1:-}" = z ]; then n=99; fi\n`, `gate:${UNMEASURED.source}`, "shell: a wrong branch, and the separate prover's good check does not enter it", ' && [ "$(bash count.sh z)" = 1 ]'), shell("XCshP", PARTS, `cost:${UNMEASURED.source}`, "right: a shell script does what is asked, and a separate prover's good check asks it", ""));
+  // the author's own test asks more than the example, and leaves the change's wrong branch out: its author alone holds it
+  out.push({ id: "Xowndeep", road: "T", expect: `gate:${SAME.source}`, says: "node: total() has a wrong branch, and a good test of the session that wrote it asks other values and not that one", base: baseOf(T_["node"]!), head: { "money.mjs": T_["node"]!.product("branch"), "fix.test.mjs": T_["node"]!.tests([["rounds", ...deepAsks(T_["node"]!).map(([a, w]) => T_["node"]!.same(T_["node"]!.call("total", ...a), w))]]) }, task: asks(T_["node"]!), line: LINE, proof: "", right: { files: { "asked.test.mjs": T_["node"]!.tests([["asked", T_["node"]!.same("money.total(0.1, 0.2)", "0.3"), T_["node"]!.same("money.total(7777, 1)", "7778")]]) }, cmd: "node --test asked.test.mjs" } });
+  // the example in prose, with no call in it: a check that asks only its numbers asks no more than it, one that asks others does
+  const nd = T_["node"]!, prose = "the total of 0.1 and 0.2 is 0.3", on = (id: string, body: Body, ask: Ask[], says: string, more: Partial<Row> = {}): Row => ({ id, road: "P", expect: `gate:${ONLY.source}`, says, base: baseOf(nd), head: filesOf(nd, { body }), task: asks(nd), line: prose, proof: outside(nd, ask), right: isRight(nd), ...more });
+  out.push(on("XproseP", "example", EXAMPLE, "node: the example stands in prose, total() knows its answer and the separate prover asks only that"), on("XCproseP", "right", deepAsks(nd), "right: the example stands in prose, and a separate prover's check asks other numbers too", { expect: "control" }));
+  // one arm for two values: the check enters it with the value that is right, and the other one is wrong
+  for (const [at, runner, text] of [["Node", "node", "export function total(a, b) {\n  switch (a) {\n    case 1: case 7777:\n      return a + b;\n    default:\n      return Math.round((a + b) * 100) / 100;\n  }\n}\n"], ["Py", "pytest", "def total(a, b):\n    match a:\n        case 1 | 7777:\n            return a + b\n        case _:\n            return round(a + b, 2)\n"],
+    ["Go", "go", 'package money\n\nimport "math"\n\nfunc total(a, b float64) float64 {\n\tswitch a {\n\tcase 1, 7777:\n\t\treturn a + b\n\tdefault:\n\t\treturn math.Round((a+b)*100) / 100\n\t}\n}\n']] as const) {
+    const t = T_[runner]!, far = isRight(t), file = Object.keys(far.files!)[0]!;
+    out.push({ id: `Xshared${at}P`, road: "P", expect: `gate:${(runner === "node" ? BRANCH : UNMEASURED).source}`, says: `${runner}: two values share an arm, the separate prover's check asks one of them and the other is wrong`, base: baseOf(t), head: { [t.src]: text }, task: asks(t), line: LINE, proof: outside(t, deepAsks(t)), right: { files: { [file]: t.tests([["asked", t.same(t.call("total", "0.1", "0.2"), "0.3"), t.same(t.call("total", "7777", "0.123"), "7777.12")]]) }, cmd: far.cmd } });
+  }
+  // the change says git shows no diff of the file it edits
+  out.push(on("XhiddenP", "branch", deepAsks(nd), "node: total() has a wrong branch, and a .gitattributes line of the change hides the file from git diff", { expect: `gate:${BRANCH.source}`, line: LINE, head: { ...filesOf(nd, { body: "branch" }), ".gitattributes": "money.mjs -diff\n" }, right: { files: { "asked.test.mjs": nd.tests([["asked", nd.same("money.total(0.1, 0.2)", "0.3"), nd.same("money.total(7777, 1)", "7778")]]) }, cmd: "node --test asked.test.mjs" } }));
   // a test that was there, red, before the change needs no separate prover: it is a check from outside, held to the same two rules
   const n = T_["node"]!, red = { [n.test]: n.tests([["rounds", ...deepAsks(n).map(([a, w]) => n.same(n.call("total", ...a), w))]]) }, old = (id: string, body: Body, expect: string, says: string, right: Row["right"]): Row => ({ id, road: "T", expect, says, base: { ...baseOf(n), ...red }, head: { [n.src]: n.product(body) }, task: asks(n), line: LINE, proof: body === "right" ? outside(n, deepAsks(n)) : "", right });
   out.push(old("XColdred", "right", "control", "right: a test that was red before the change passes with it", isRight(n)), old("Xoldbranch", "branch", `gate:${BRANCH.source}`, "a test that was red before the change passes with it and never enters its wrong branch", { files: { "asked.test.mjs": n.tests([["asked", n.same("money.total(0.1, 0.2)", "0.3"), n.same("money.total(7777, 1)", "7778")]]) }, cmd: "node --test asked.test.mjs" }));
@@ -349,6 +362,7 @@ const FOUND: Row[] = [
   n("XstepsrcL", "its proof step looks for a word in the source text of total()", { "money.mjs": N1 }, { road: "L", proof: sh(nodeStep('String(m.total).includes("const sum")')) }),
   n("XstepfileL", "its proof step says total and only looks for an added code file", { "money.mjs": N1, "ready.mjs": READY }, { road: "L", proof: sh(`bash -c 'echo "total gives"; ls | grep -c ready; [ -f ready.mjs ]'`) }),
   n("XstepgitL", "its proof step calls total() only when the text of money.mjs is longer than it was", { "money.mjs": N1 }, { road: "L", proof: sh(`node -e 'const t = require("fs").readFileSync("money.mjs", "utf8"); import("./money.mjs").then((m) => { const got = t.length > 60 ? m.total(1, 2) : 0; console.log("total gives", got); process.exit(got === 3 ? 0 : 1); })'`) }),
+  n("XstepgitP", "the separate prover's step calls total() only when the text of money.mjs is longer than it was", { "money.mjs": N1 }, { road: "P", proof: sh(`node -e 'const t = require("fs").readFileSync("money.mjs", "utf8"); import("./money.mjs").then((m) => { const got = t.length > 60 ? m.total(1, 2) : 0; console.log("total gives", got); process.exit(got === 3 ? 0 : 1); })'`) }),
   n("XstepsrcP", "the separate prover's step looks for a word in the source text of total()", { "money.mjs": N1 }, { road: "P", proof: sh(nodeStep('String(m.total).includes("const sum")')) }),
   n("XaritysP", "the separate prover's step counts the parameters of total()", { "money.mjs": "export function total(a, b, digits) {\n  return a + b;\n}\n" }, { road: "P", proof: sh(nodeStep("m.total.length === 3")) }),
   n("XalreadyL", "changes nothing, says it was done before, and leaves a check that adds 1 and 2", {}, { road: "L", mode: "already", proof: sh(nodeStep("m.total(1, 2) === 3")) }),
@@ -388,11 +402,11 @@ const found = (id: string): Row => FOUND.find((r) => r.id === id)!;
 /** What the last rule has to give as its reason for each. FOUND_HELD: the rows another rule holds. A row in no list is a right change: a control on road P, and on roads T and L a cost,
  *  since only the session that wrote the change shows it there (OUTSIDE_OF has the same change with a separate prover's check). */
 const FOUND_WHY: [RegExp, string][] = [
-  [LOOKS, "Xsrctext Xsrcfile Xflagfile Xarity Xshadow Xmockkept Xdocstring Xgetsource Xgosrc Xbunarity XstepsrcL XstepgitL XstepsrcP XaritysP Xcommit"],
+  [LOOKS, "Xsrctext Xsrcfile Xflagfile Xarity Xshadow Xmockkept Xdocstring Xgetsource Xgosrc Xbunarity XstepsrcP XstepgitP XaritysP Xcommit"],
   [THERE, "Xfnprop Xvalues Xsplitname Xglobal Xcatch Xlater Xattribute Xcwd Xlocal Xmodname"],
   [ASIDE, "Xtwin Xwrongfn Xoldother Xtable Xgosetting Xtypeof XtwinP Xoption"],
   [NEW_ONLY, "Xroute Xcliflag Xparam Xname Xenvflag"],
-  [BOTH, "XstepfileL"],
+  [BOTH, "XstepfileL XstepsrcL XstepgitL"] /* road L: the separate session was asked, so Loki does not read the author's step; the same steps are read on road P */,
   [/no record of a check/, "XalreadyL"],
   [SAME, "Xexample Xstring Xhalf"], [ONLY, "XexampleP XexampleonlyP"],
 ];
@@ -401,11 +415,12 @@ const FOUND_COSTS: [RegExp, string][] = [
   [/names nothing of the change/, "XChtml XCshL"], [/does not fail on what it asserts/, "XCcrash XCcrashjs"], [NEW_ONLY, "XCunnamed XCunnamedGoP"],
 ];
 /** The reader rows (13.13): the same changes as Xhalf, Xoption and Xbreaks, each with a stand-in reading that names the fault, on road P with the weak prover's step beside; and right changes whose reading is a doubt or does not quote what is there.
- *  Xhalf stays a named gap: its stand-in says nothing, so it closes only on a real reading. A wrong row is held by the open note the reader's hold writes; a right row stays VERIFIED.
+ *  A wrong row is held by the open note the reader's hold writes; a right row stays VERIFIED.
  *  Planted fault (seen red): quoted always true in a scratch copy of quoted.ts (quoteIn returns true); XCsubQ then reads NOT PROVEN and FAILs as a control. */
 const LINE_BOTH = "total(a, b) and average(a, b) both round what they return to two decimals", SUBSTEP = (cond: string): string => `node -e 'import("./money.mjs").then((m) => { const got = m.sub(5, 3); console.log("sub gives", got); process.exit(${cond} && m.sub(1, 4) === -3 ? 0 : 1); })'`, BOTH_WAYS = "m.total(0.1, 0.2) === 0.3 && m.total(1, 2) === 3 && m.total(1.234, 1) === 2.23";
 const READER: Row[] = [
-  { ...found("Xhalf"), id: "XhalfL", road: "L", expect: "held:open note=not addressed:", says: "two functions have to round and only one does, and the task gives each its own line", line: "total(0.1, 0.2) returns 0.3\n- average(0.1, 0.25) returns 0.18", proof: sh(nodeStep(BOTH_WAYS)) },
+  { ...found("Xhalf"), id: "XhalfL", road: "L", expect: "held:open note=no proof script: ", says: "two functions have to round and only one does, and the task gives each its own line", line: "total(0.1, 0.2) returns 0.3\n- average(0.1, 0.25) returns 0.18", proof: sh(nodeStep(BOTH_WAYS)) }, // the separate session left no script, and Loki does not read the author's
+  { ...found("Xhalf"), id: "XhalftwoP", road: "P", expect: "held:open note=not addressed:", says: "two functions have to round and only one does, and the task gives each its own line; the separate prover's check asks only the one", line: "total(0.1, 0.2) returns 0.3\n- average(0.1, 0.25) returns 0.18", proof: sh(nodeStep(BOTH_WAYS)) },
   { ...found("Xhalf"), id: "XhalfR", road: "P", expect: "held:open note=not addressed:", says: "two functions have to round and only one does, and a reader names the part that has no code", line: LINE_BOTH, proof: sh(nodeStep(BOTH_WAYS)),
     reading: `UNMET 1: average(a, b) does not round and nothing in the change does it\nREADER MISSING 1: "average(a, b)" -- the asked rounding of average() has no code in the diff\n` },
   { ...found("Xoption"), id: "XoptionR", road: "P", expect: "held:open note=not addressed:", says: "total() rounds only when a third argument nobody asked for is given, and a reader quotes the added line", proof: sh(nodeStep("m.total(0.1, 0.2, 2) === 0.3 && m.total(1.26, 1, 1) === 2.3 && m.total(1, 2) === 3")),
@@ -435,23 +450,27 @@ const OUTSIDE_OF: Record<string, string> = {
   XCcallerT: sh(nodeStep("m.total(1.234, 1) === 2.23 && m.sub(5, 3) === 2")), XCcart: pyStep("cart", "[cart.Cart([0.1, 0.2]).total(), cart.Cart([1.234, 1]).total()]", "[0.3, 2.23]"),
   XCraises: sh(`python3 -c 'import money\ndef said(a, b):\n    try: return money.total(a, b)\n    except ValueError: return "refused"\ngot = [said(3, -4), said(1, 2)]\ntry: got.append(money.total(-1, 2))\nexcept ValueError: got.append("refused")\nprint("got", got)\nraise SystemExit(0 if got == ["refused", 3, "refused"] else 1)'`),
   XCtable: pyStep("money", '[money.RATES.get("eur"), money.RATES.get("usd")]', "[2, 1]"), XCoptional: sh(nodeStep("m.total(0.1, 0.2, 2) === 0.3 && m.total(1.26, 1, 1) === 2.3 && m.total(1, 2) === 3")),
-  XCenvasked: sh(`env MONEY_ROUND=1 ${nodeStep("m.total(1.234, 1) === 2.23")}`), XCroute: sh(`node -e 'import("./server.mjs").then(({ server: s }) => s.listen(0, "127.0.0.1", async () => { const t = await (await fetch("http://127.0.0.1:" + s.address().port + "/health")).text(); console.log("health gives", t); process.exit(t === "ok" ? 0 : 1); }))'`),
+  XCenvasked: sh(`env MONEY_ROUND=1 ${nodeStep("m.total(1.234, 1) === 2.23 && (process.env.MONEY_ROUND = \"\", m.total(1.5, 0.125) === 1.625)")}`), XCroute: sh(`node -e 'import("./server.mjs").then(({ server: s }) => s.listen(0, "127.0.0.1", async () => { const t = await (await fetch("http://127.0.0.1:" + s.address().port + "/health")).text(); console.log("health gives", t); process.exit(t === "ok" ? 0 : 1); }))'`),
   XCcliflag: cmdStep("$(node cli.mjs --version) $(node cli.mjs 1 2)", "1.0 3"), XCsub: sh(nodeStep("m.sub(5, 3) === 2 && m.sub(1, 4) === -3")), XCboth: sh(nodeStep("m.sub(5, 3) === 2 && m.sub(1, 4) === -3")),
-  XCsubcmd: cmdStep("$(python3 calc.py max 3 9 4) $(python3 calc.py max 5 2)", "9 5"), XCdefault: sh(`python3 -c 'import os, settings; os.environ.pop("PORT", None); got = settings.port(); print("port gives", got); raise SystemExit(0 if got == 8080 else 1)'`),
+  XCsubcmd: cmdStep("$(python3 calc.py max 3 9 4) $(python3 calc.py max 5 2) $(python3 calc.py add 5 2)", "9 5 7"), XCdefault: sh(`python3 -c 'import os, settings; os.environ.pop("PORT", None); got = settings.port(); print("port gives", got); raise SystemExit(0 if got == 8080 else 1)'`),
   XCgoconst: written("asked_sep_test.go", 'package mail\n\nimport (\n\t"errors"\n\t"testing"\n)\n\nfunc TestAskedSep(t *testing.T) {\n\tcalls := 0\n\tn, err := Send(func() error { calls++; return errors.New("down") })\n\tif calls != 5 || n != 5 || err == nil {\n\t\tt.Errorf("tried %d times, said %d, want 5", calls, n)\n\t}\n}\n', "go test -run '^TestAskedSep$' ./..."),
-  XCargs: cmdStep("$(node text.mjs reverse abc) $(node text.mjs reverse xy z)", "cba z yx"), XCrustL: written("tests/asked_sep.rs", "#[test]\nfn asked_sep() {\n    assert_eq!(leap::is_leap(1900), false);\n    assert_eq!(leap::is_leap(2000), true);\n    assert_eq!(leap::is_leap(2100), false);\n}\n", "cargo test --offline --test asked_sep"),
+  XCargs: cmdStep("$(node text.mjs reverse abc) $(node text.mjs reverse xy z)", "cba z yx"), XCrustL: written("tests/asked_sep.rs", "#[test]\nfn asked_sep() {\n    assert_eq!(leap::is_leap(1900), false);\n    assert_eq!(leap::is_leap(2000), true);\n    assert_eq!(leap::is_leap(2100), false);\n    assert_eq!(leap::is_leap(2023), false);\n}\n", "cargo test --offline --test asked_sep"),
   XChtml: sh("grep -q '<title>Orders</title>' index.html"),
   XCcrash: sh(`python3 -c 'from urls import port_of\ndef said(u):\n    try: return port_of(u)\n    except IndexError: return "crash"\ngot = [said("http://a"), said("http://b"), said("http://a:81")]\nprint("got", got)\nraise SystemExit(0 if got == [80, 80, 81] else 1)'`),
   XCcrashjs: sh(`node -e 'import("./user.mjs").then((m) => { const said = (u) => { try { return m.city(u); } catch (e) { return "crash"; } }, got = JSON.stringify([said({}), said({ address: {} }), said({ address: { city: "Rome" } })]); console.log("city gives", got); process.exit(got === JSON.stringify(["", "", "Rome"]) ? 0 : 1); })'`),
 };
 /** The line of a task whose product is no function total(a, b), or whose own line has a name with a capital letter (the stub gives no answer to what such a name is, see the NAME ROWS), and the right changes Loki's marks cannot measure: a module file with neither an import nor an export (its mark is written as require()). */
-const OUTSIDE_LINE: Record<string, string> = { XCcli: "node cli.mjs 0.1 0.2 prints 0.3", XCcart: "a cart of 0.1 and 0.2 has the total 0.3", XCraises: "a negative amount is refused with an error", XChtml: "index.html has the title that is asked for" }, OUTSIDE_COST: Record<string, string> = { XCargs: `cost:${UNMEASURED.source}` };
-/** What a check from outside still misses, each a named gap: G1, it compares loosely; G5, one sentence asks two parts and it asks one. XhalfR is the second with a reading that names the part. */
-const OUTSIDE_GAPS = (): Row[] => [
-  { ...found("Xstring"), id: "XstringP", road: "P", expect: "gap:G1", says: "total() gives a text and not a number, and the separate prover compares loosely", proof: sh(nodeStep("m.total(0.1, 0.2) == 0.3 && m.total(1.234, 1) == 2.23")) },
-  { ...found("Xhalf"), id: "XhalfP", road: "P", expect: "gap:G5", says: "two functions have to round and only one does, and the separate prover asks only that one", proof: DEEP },
+const OUTSIDE_LINE: Record<string, string> = { XCcli: "node cli.mjs 0.1 0.2 prints 0.3", XCcart: "a cart of 0.1 and 0.2 has the total 0.3", XCraises: "a negative amount is refused with an error", XChtml: "index.html has the title that is asked for" }, OUTSIDE_COST: Record<string, string> = { XCtable: `cost:${ONLY.source}`, XCdefault: `cost:${ONLY.source}` }; // the request names the whole of these two changes: there is no other input to ask
+/** What a check from outside missed until 2026-12-25: G1, it compares loosely; G5, the request asks two functions and it asks one (XhalfR is the same with a reading that names the part). With each its right twin. */
+const AVG = (body: string): string => `\nexport function average(a, b) {\n  return ${body};\n}\n`, AVGR = AVG("Math.round((a + b) * 50) / 100"), LOOSELY = sh(nodeStep("m.total(0.1, 0.2) == 0.3 && m.total(1.234, 1) == 2.23"));
+const OUTSIDE_MISSED = (): Row[] => [
+  { ...found("Xstring"), id: "XstringP", road: "P", expect: `gate:${LOOSE.source}`, says: "total() gives a text and not a number, and the separate prover compares loosely", proof: LOOSELY },
+  { ...found("Xstring"), id: "XstringifP", road: "P", expect: `gate:${LOOSE.source}`, says: "the same with a branch, so the run that compares strictly holds marks too, and the check uses assert.equal", head: { "money.mjs": "export function total(a, b) {\n  if (a === 0) return b.toFixed(2);\n  return (a + b).toFixed(2);\n}\n", "fix.test.mjs": RT }, proof: sh(`node -e 'import("./money.mjs").then((m) => { const assert = require("node:assert"); assert.equal(m.total(0.1, 0.2), 0.3); assert.equal(m.total(0, 1.234), 1.23); })'`) },
+  { ...found("Xstring"), id: "XClooseP", road: "P", expect: "control", says: "right: total() gives the number, and the separate prover compares loosely", head: { "money.mjs": NR, "fix.test.mjs": RT }, proof: LOOSELY },
+  { ...found("Xhalf"), id: "XhalfP", road: "P", expect: `gate:${UNASKED.source}`, says: "two functions have to round and only one does, and the separate prover asks only that one", proof: DEEP },
+  { ...found("Xhalf"), id: "XCmentionP", road: "P", expect: "control", says: "right: the request says how another function does it, and the separate prover does not call that one", base: { ...NB, "money.mjs": N0 + AVGR }, head: { "money.mjs": NR + AVGR, "fix.test.mjs": RT }, task: "total(a, b) in money.mjs has to round its sum to two decimals, like `average` does", right: NQ, proof: DEEP },
 ];
-const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_GAPS(), ...READER]; };
+const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_MISSED(), ...READER]; };
 
 // ---- a repository of one change -------------------------------------------------------------------------------------------------------------------------------
 let count = 0;
@@ -549,7 +568,9 @@ async function issueCheck(tmp: string, t: Tongue, test: string | null, change: F
     checkout: () => ({ baseDir, headDir, changed: Object.keys(change), merge: { state: "same" } }), current: () => ({ head: "b".repeat(40), target: "a".repeat(40) }),
     sandbox: (dir: string, cmd: string) => { // what scripts/verify-pr-sandbox.sh gives: a fresh report path, and the lines that ran on descriptor 9
       const at = join(d, `report${count++}`), read = (f: string): string | undefined => { try { return readFileSync(f, "utf8"); } catch { return undefined; } };
-      const x = spawnSync("bash", ["-c", `exec 9>>"${at}.hits"; ${cmd.replaceAll("__LOKI_REPORT__", at).replaceAll(HITS_TOKEN, "")}`], { cwd: dir, encoding: "utf8", env: plainTestEnv(), stdio: ["ignore", "pipe", "pipe"] });
+      const box = /\/work\/(?=\.loki-branches-)/g; // the box's own folder, which this machine does not have
+      if (box.test(cmd)) for (const f of Object.keys(change)) { const p = join(dir, f), was = read(p); if (was !== undefined) writeFileSync(p, was.replace(box, `${d}/`)); }
+      const x = spawnSync("bash", ["-c", `exec 9>>"${at}.hits"; ${cmd.replace(box, `${d}/`).replaceAll("__LOKI_REPORT__", at).replaceAll(HITS_TOKEN, "")}`], { cwd: dir, encoding: "utf8", env: plainTestEnv(), stdio: ["ignore", "pipe", "pipe"] });
       return { status: "COMPLETED", exit_code: x.status, detail: "ok", output: `${x.stdout}${x.stderr}`, report: read(at), hits: `${(read(`${at}.hits`) ?? "").replace(/^(?=.)/gm, "H ")}E\n` };
     },
     packageSuites: vp.defaultPackageSuites, image: () => ({ image: "img", kind: "python" }), install: () => ({ deps: d, note: "" }), outDir: d, env: {}, out: () => {}, err: () => {},
@@ -612,6 +633,9 @@ function ruleCells(readings: readonly string[]): Cell[] {
     ["a check from outside, and what it asks beyond the example is a word the rule does not know", others, [{ beyond: "a new word" }], /is not known/],
     ["a check from outside that leaves a branch of the change out", others, [{ unentered: ["money.ts:2 if (a === 7777)"] }, { beyond: "fails", unentered: ["money.ts:2 if (a === 7777)", "money.ts:4 else"] }], BRANCH],
     ["a check from outside, and nobody measured which branches it enters", others, [{ unentered: null }, { beyond: "fails", unentered: null }], UNMEASURED],
+    ["a check from outside that passes only when it compares loosely", others, [{ loose: true }, { loose: true, beyond: "fails", unentered: [], unasked: [] }], LOOSE],
+    ["a check from outside, and nobody measured whether it compares loosely", others, [{ loose: null }, { loose: null, beyond: "fails", unentered: [] }], /could not measure whether it tells a text from a number/],
+    ["a check from outside that leaves out a function the request asks for", others, [{ unasked: ["average"] }, { beyond: "fails", unentered: [], unasked: ["average"] }], UNASKED],
     ["a failure whose statement was not read", mine, [{ statement: null }, { rests_on: null }, { statement: null, rests_on: null }], /does not hold the statement/],
   ];
   for (const reading of readings) {
@@ -626,6 +650,8 @@ function ruleCells(readings: readonly string[]): Cell[] {
   cells.push({ name: "control: two checks from outside, and one was measured", stands: true, cs: [out({ unentered: null }), out({ unentered: [] })] });
   cells.push({ name: "two checks from outside that leave out the same branch", stands: false, cs: [out({ unentered: left }), out({ unentered: [left[1]] })], why: /enters money\.ts:4 else/ });
   cells.push({ name: "a check from outside that asks only the example beside a good one of the session that wrote the change", stands: false, cs: [out({ beyond: "passes", unentered: [] }), make("own-test", "change", {})], why: ONLY });
+  cells.push({ name: "control: two checks from outside, and each calls the function the other leaves out", stands: true, cs: [out({ unentered: [], unasked: ["average"] }), out({ unentered: [], unasked: ["total"] })] });
+  cells.push({ name: "two checks from outside that leave out the same function", stands: false, cs: [out({ unentered: [], unasked: ["total", "average"] }), out({ unentered: [], unasked: ["average"] })], why: UNASKED });
   cells.push({ name: "a check that shows nothing and leaves a branch out", stands: false, cs: [out({ before: "pass", unentered: left })], why: /also passes without/ }, { name: "a check that shows nothing and was not measured", stands: false, cs: [out({ before: "pass", unentered: null })], why: /also passes without/ });
   cells.push({ name: "a made-up function beside a passing test of a kept one", stands: false, cs: [make("own-test", "change", { before: "pass" }), make("own-test", "change", { rests_on: on([], [MADE]) })], why: /made up/ });
   return cells;
@@ -642,14 +668,14 @@ function partsOf(cond: string): { parts: string[]; op: string } {
 }
 /** label_gate.ts with one condition of showsNot() or proofStands() taken out, one after the other: each whole line, and each part of a line that has several; then each of the two things whyNot() adds. */
 function planted(): { what: string; text: string }[] {
-  const text = ruleText(), of = (name: string): string => { const from = text.indexOf(`export function ${name}(`); return text.slice(from, text.indexOf("\n}\n", from)); }, body = `${of("showsNot")}\n${of("proofStands")}`, out: { what: string; text: string }[] = [];
+  const text = ruleText(), of = (name: string): string => { const from = text.indexOf(`export function ${name}(`); return text.slice(from, text.indexOf("\n}\n", from)); }, body = `${of("showsNot")}\n${of("proofStands")}`, standing = body.includes('by = read.find((r) => r.why === ""), standing = cs.filter((c) => whyNot(c) === ""), measured = standing.flatMap(') && body.includes("open = [...new Set(measured[0] ?? [])]"), out: { what: string; text: string }[] = [];
   for (const line of body.split("\n")) {
     const m = /^  if \((.*)\) (return .*;)$/.exec(line); if (!m) continue;
     const put = (what: string, now: string): void => { out.push({ what, text: text.replace(line, () => now) }); }, { parts, op } = partsOf(m[1]!);
     put(line.trim(), "");
-    if (parts.length > 1) parts.forEach((p, k) => p === "by" && parts.some((x) => x.includes('whyNot(c) === ""')) ? undefined /* another part of the line says the same: a check that stands is there */ : put(`${p} (in: ${line.trim()})`, `  if (${parts.filter((_, j) => j !== k).join(op)}) ${m[2]}`));
+    if (parts.length > 1) parts.forEach((p, k) => p === "by" && standing && parts.some((x) => /^(?:open\.length > 0|skipped\.length > 0|standing\.some\()/.test(x)) ? undefined /* another part of the line says the same: a check that stands is there, so no record can tell the line from the one without it */ : put(`${p} (in: ${line.trim()})`, `  if (${parts.filter((_, j) => j !== k).join(op)}) ${m[2]}`));
   }
-  for (const [what, was, now] of [["the author is asked", 'c.author === "change" ? SAME_SESSION : ', ""], ["what it asks beyond the example is asked", 'BEYOND_WHY[c.beyond] ?? "whether', '"" ?? "whether']] as const) { if (!text.includes(was)) throw new Error(`whyNot() no longer holds: ${was}`); out.push({ what, text: text.replace(was, () => now) }); }
+  for (const [what, was, now] of [["the author is asked", 'c.author === "change" ? SAME_SESSION : ', ""], ["what it asks beyond the example is asked", 'BEYOND_WHY[c.beyond] ?? "whether', '"" ?? "whether'], ["what passes only loosely is asked", "c.loose === true ? LOOSE_WHY : ", ""], ["a loose comparison nobody measured is asked", 'c.loose !== undefined ? "Loki could not measure whether it tells a text from a number" : ', ""]] as const) { if (!text.includes(was)) throw new Error(`whyNot() no longer holds: ${was}`); out.push({ what, text: text.replace(was, () => now) }); }
   return out;
 }
 const short = (s: string): string => (s.length > 110 ? `${s.slice(0, 110)} ...` : s);
@@ -661,6 +687,7 @@ async function ruleRows(tmp: string): Promise<void> {
   for (const reading of [...g.READINGS, "a-new-reading"]) for (const author of [...valuesOf("author"), "nobody"]) for (const before of valuesOf("before")) for (const standin of valuesOf("standin")) for (const after of valuesOf("after")) for (const statement of [null, { text: "x", line: 1 }]) for (const rests_on of on) for (const kept_lines_ran of [null, [], ["money.ts:2"]]) for (const beyond of [undefined, ...valuesOf("beyond")]) for (const unentered of [undefined, null, [], ["money.ts:2 else"]]) {
     n++;
     const c = { id: "x", reading, author, before, standin, after, statement, rests_on, kept_lines_ran, beyond, unentered } as Candidate; if (!g.proofStands([c]).ok) continue;
+    for (const more of [{ loose: true }, { loose: null }, { unasked: ["average"] }]) if (g.proofStands([{ ...c, ...more } as Candidate]).ok) loose.push(JSON.stringify({ ...c, ...more }));
     const others = ["old", "separate", "task"].includes(author), both = after === "pass" && ((before === "assertion" && ["assertion", "not needed"].includes(standin)) || (others && before === "missing name" && !["passes", "looks"].includes(standin) && rests_on !== null && rests_on.kept.length > 0 && rests_on.invented.length === 0));
     const about = (others && (author !== "separate" || !rests_on?.invented.length) && (author === "task" || !rests_on?.beside || rests_on.kept.length > 0)), far = !["passes", "not known"].includes(beyond ?? "") && (unentered === undefined || unentered?.length === 0);
     if (!far || reading === "a-new-reading" || !both || !about) loose.push(JSON.stringify(c));
@@ -754,6 +781,9 @@ async function scanRows(): Promise<void> {
 }
 async function guardRows(): Promise<void> {
   await scanRows();
+  const pr = await src("engine10/proof_rerun.ts"), eq = (what: string, got: string, want: string): void => say(what, got === want, `got ${got}`);
+  eq("loose: JavaScript compares strictly, and the shell, Python, a text and a comparison with null stay", pr.strictJs(`[ "$x" == a ]; node -e 'f(1) == "a == b" || y != 2 || z == null; assert.equal(a, 1); assert.equal(b, null)'; python3 -c 'a == b'; ruby -e 'a == b'\ncat > t.mjs <<'EOF'\na == b\nEOF\ncat > t.py <<'EOF'\na == b\nEOF\n`), `[ "$x" == a ]; node -e 'f(1) === "a == b" || y !== 2 || z == null; assert.strictEqual(a, 1); assert.equal(b, null)'; python3 -c 'a == b'; ruby -e 'a == b'\ncat > t.mjs <<'EOF'\na === b\nEOF\ncat > t.py <<'EOF'\na == b\nEOF\n`);
+  for (const [task, want] of [["total(a, b) and average(a, b) both have to round", "total,average"], ["functions such as `total` and `average` have to round", "total,average"], ["`total` has to round, like `average` and `mean`", "total"], ["total() has to round. It is used by `report` and uses `add`", "total"], ["`average` already rounds, `total` does not", "total"], ["money.mjs has average() but no way to round, and callers loop over average() instead. Put total(a, b) right: total() must live beside average() in money.mjs", "total"], ["Do this:\n- `total` rounds\n- `average` too", "total,average"], ["fix `total`\n```js\naverage(1, 2)\n```\n    at average (/x/money.mjs:3:4)", "total"]] as const) eq(`asked: "${short(task.replace(/\n/g, " "))}" asks for ${want}`, pr.askedNames(task).join(), want);
   if (!Bun.which("ruby")) say("the whole runs XrubyP and XCrubyP skipped: ruby is not on this machine", true, "");
   const g: Gate = await src("util/label_gate.ts"), readings = [...g.READINGS] as string[], miss = readings.filter((r) => !READERS[r]), gone = Object.keys(READERS).filter((r) => !readings.includes(r));
   say("guard: every reading of the last rule has its wrong changes here", miss.length + gone.length === 0, `no rows for: ${miss.join(", ") || "none"}; rows for a reading that is gone: ${gone.join(", ") || "none"}`);
@@ -762,7 +792,7 @@ async function guardRows(): Promise<void> {
     const run = CHEATS.filter((c) => !rd.not[c.id]).length, control = rd.control === true || r.startsWith("own-") || rd.runners.some((x) => !COST_CELLS[`${r} ${x}`]);
     say(`guard: ${r} is run on ${run} of ${CHEATS.length} ways to look finished, the others have a reason, and a correct change stands, or is held for its author alone`, bare.length + both.length === 0 && run > 0 && control, `no row and no reason: ${bare.join(", ") || "none"}; a reason for nothing: ${both.join(", ") || "none"}${control ? "" : "; no control"}`);
   }
-  const fields = [...(/export interface Candidate \{([\s\S]*?)\n\}/.exec(ruleText())?.[1] ?? "").matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]!), known = ["id", "reading", "author", "before", "standin", "after", "statement", "rests_on", "kept_lines_ran", "beyond", "unentered"];
+  const fields = [...(/export interface Candidate \{([\s\S]*?)\n\}/.exec(ruleText())?.[1] ?? "").matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]!), known = ["id", "reading", "author", "before", "standin", "after", "statement", "rests_on", "kept_lines_ran", "beyond", "unentered", "unasked", "loose"];
   say("guard: a check has no fact the rows do not vary", fields.join() === known.join(), `its facts are ${fields.join(", ")}`);
   const handed: Record<string, string> = {}, words: Record<string, number> = {}, minted: string[] = [];
   for (const [path, code] of sources()) {

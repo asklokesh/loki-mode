@@ -971,7 +971,8 @@ S1B_SIG="$(python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$RUNDIR" "$REPO
 # the difference is the line about .loki-knowledge/ (13.76.0) and the lines that say what Loki itself runs after the session (13.70.0), nothing else.
 # The last rule (13.8): the receipt gained proof, the record the label rests on; this change brings no test of its own, so it is held (held_by) and no fail-then-pass proof is recorded (mutation_*).
 # RUNS-APP: the implement key product_run, and the RUN_PRODUCT_RULE line in the brief (9029c682dd48332a before; the two briefs differ by that line only).
-[ "$S1B_SIG" = "stages=intake,{plan,wall},implement,verify,commit,seal; receipt=adapter,base_sha,checker_roles,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,held_by,isolation,label_definition_version,log_seal,loki_version,merge_check,model,model_policy,model_source,model_used,not_applicable,not_proven,proof,provider,ran_under,reading,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall,wall_oracle; implement=already_done_evidence,brief_files,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,product_run,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=b630e2e3a8b09d66" ] \
+# 2026-12-25: a separate session checks the change on this road too, so the receipt gained own_proof, proof_rerun, mutation_outcome and mutation_proof, and lost held_by; the brief hash did not move.
+[ "$S1B_SIG" = "stages=intake,{plan,wall},implement,verify,commit,seal; receipt=adapter,base_sha,checker_roles,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,isolation,label_definition_version,log_seal,loki_version,merge_check,model,model_policy,model_source,model_used,mutation_outcome,mutation_proof,not_applicable,not_proven,own_proof,proof,proof_rerun,provider,ran_under,reading,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall,wall_oracle; implement=already_done_evidence,brief_files,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,product_run,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=b630e2e3a8b09d66" ] \
     && ok "S1b no-loss (text goal): stage order, receipt key set and implement key set equal the base commit's (8c7ae842b); the normalized implement brief is that commit's plus the two not-a-conflict sentences 4fc499ebb added to the pinned-test rule" || bad "S1b no-loss (text goal) differs from the pinned signature: $S1B_SIG"
 run_engine "$TASK" E2E_STUB_MODE=already
 [ "$(kits)" = 0 ] && [ "$(fin)" = none ] && ok "S1b already-done: an already-done reply gets no resume and no finish key ($(outcome))" || { bad "S1b already-done: resumes $(kits), finish '$(fin)'"; dump; }
@@ -1695,6 +1696,21 @@ const s = await import("./src/engine10/stages/seal.ts");
 console.log([{ proof_author: { status: "script" } }, { proof_author: { status: "script", reused_from: "r1" } }, { proof_author: { status: "no script" } }, { proof_author: { status: "not run" } }, {}].map((i) => s.proverWroteProof(i)).join(","));
 ' 2>&1)"
 [ "$P841" = "true,false,false,false,false" ] && ok "UNFINISHED-AUTHOR unit: only a script an independent prover wrote in this run lets an unfinished session be disclosed" || bad "UNFINISHED-AUTHOR unit gave: $P841"
+# OUTSIDE-REUSED: a script an earlier attempt left stands in for a new outside session only when that attempt recorded, in the store no session can open, that a
+# separate session wrote these bytes; the record goes on to the next attempt. No record, other bytes, or a script and a record outside the store: not
+# outside. Plants: proof_rerun.ts reusePriorProof drops inStore (cell 5 reads true), or drops the comparison with the script's hash (cell 4 reads true).
+mkdir -p "$T/or/home"; ORU="$(cd "$ROOT/loki-ts" && HOME="$T/or/home" OR="$T/or" bun --no-env-file --config=/dev/null -e '
+import * as fs from "node:fs"; import { createHash } from "node:crypto"; import { dirname } from "node:path";
+const pf = await import("./src/engine10/proof_rerun.ts"), wh = await import("./src/util/withheld.ts"), s = await import("./src/engine10/stages/seal.ts"), d = process.env.OR + "/";
+const run = (n: string): string => { fs.mkdirSync(d + n, { recursive: true }); return d + n; }, script = (r: string): string => wh.withheldPath(r, "loki-proof.sh");
+const next = (n: string, id: string, path: string): string => { const r = run(n); fs.writeFileSync(r + "/continue.json", JSON.stringify({ continues: { run_id: id, proof: { path, sha256: createHash("sha256").update(fs.readFileSync(path)).digest("hex") } } })); return r; };
+const outside = (r: string): string => { const x = pf.reusePriorProof(r, run("scratch")); return x ? String(x.outside === true) : "not reused"; };
+const one = run("e10-one"); fs.writeFileSync(script(one), "loki_cmd 1 a true\n"); const none = outside(next("e10-n1", "e10-one", script(one)));
+pf.noteProverScript(one); const two = next("e10-two", "e10-one", script(one)), first = outside(two), again = outside(next("e10-three", "e10-two", script(two)));
+const away = run("e10-one.away"); for (const f of fs.readdirSync(dirname(script(one)))) fs.copyFileSync(dirname(script(one)) + "/" + f, away + "/" + f); const forged = outside(next("e10-n3", "e10-one", away + "/loki-proof.sh"));
+fs.appendFileSync(script(one), "loki_cmd 1 b true\n"); const edited = outside(next("e10-n2", "e10-one", script(one)));
+console.log([none, first, again, edited, forged, s.proverWroteProof({ proof_author: { status: "script", reused_from: "r1", outside: true } })].join(","));' 2>&1 | tail -1)"
+[ "$ORU" = "false,true,true,false,false,true" ] && ok "OUTSIDE-REUSED unit: a kept script counts as an outside session's only with that attempt's own record of these bytes, and the record goes on" || bad "OUTSIDE-REUSED unit gave: $ORU"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # BY-THIS-CHANGE (proof_rerun.ts itemSplit, pr.ts acceptanceHead): a line with a check that fails without the change is "met by this change"; one whose
 # checks all pass without it is "already met before this change"; the headline counts only the first kind; with no comparison the old sentences stand.
@@ -2025,7 +2041,7 @@ has "jest Validation Error: verify ran the jest check" "$ran" "'not_run'"
 
 # twostep: round 1 fixes multiply() but adds a failing extra.test.ts, round 2 fixes that. Risk tier medium runs the full suite,
 # since 13.30.0 only once no check of the change is red (LOKI_E10_FULL_SUITE_FINAL_ONLY_MEDIUM).
-run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=twostep LOKI_RISK_TIER=medium LOKI_E10_ONE_ROAD=0 # the plain road: on the work road the stub's kept proof script is the change's own proof
+run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=twostep LOKI_RISK_TIER=medium LOKI_E10_ONE_ROAD=0 E2E_STUB_PROVER=off # E2E_STUB_PROVER=off: the separate session leaves no check, so the run's own new test is all there is; the plain road: on the work road the stub's kept proof script is the change's own proof
 scopes="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')"
 suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail") and e["data"].get("reused") is not True)')"
 [ "$scopes" = "['complete', 'round', 'round', 'complete']" ] && ok "round verify: each fix round is re-verified on the round scope, and the one full pass runs on the final commit" || { bad "round verify: verify scopes $scopes"; dump; }
@@ -2033,7 +2049,7 @@ suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get
 # R2-5 (9186920aa): with the Wall off a code change whose own fail-then-pass trial said no is not VERIFIED.
 # Here the only test the run wrote (extra.test.ts, add) passes on the base and calc.test.ts passes there too, so the 2-round run is NOT PROVEN on that hold alone.
 qv_held="$(python3 -I -c 'import json,sys; print(";".join(h.get("kind","") for h in (json.load(open(sys.argv[1])).get("held_by") or [])))' "$RUNDIR/receipt.json" 2>/dev/null)"
-[ "$(outcome)" = "NOT_PROVEN" ] && [ "$qv_held" = "no fail-then-pass test" ] && ok "round verify: the 2-round run is NOT PROVEN held only by 'no fail-then-pass test' (its new test passes on the base)" || { bad "round verify: outcome is '$(outcome)', held by '$qv_held' (want NOT_PROVEN, held only by no fail-then-pass test)"; dump; }
+[ "$(outcome)" = "NOT_PROVEN" ] && case "$qv_held" in "no fail-then-pass test" | "no fail-then-pass test;open note" | "open note;no fail-then-pass test") true ;; *) false ;; esac && ok "round verify: the 2-round run is NOT PROVEN held only by 'no fail-then-pass test' and the note that the separate session left no check (its new test passes on the base)" || { bad "round verify: outcome is '$(outcome)', held by '$qv_held' (want NOT_PROVEN, held only by no fail-then-pass test)"; dump; }
 
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_RISK_TIER=medium LOKI_E10_OPUS_CONSULT=0 LOKI_E10_DEFAULT_BUDGETS=1 LOKI_SESSION_MODEL=sonnet # the stall rule alone under budgets, as the no-progress leg
 last="$(ev '[e["data"] for e in E if e["type"]=="stage.completed" and e["stage"]=="verify" and e["data"].get("verify_scope")=="round"][-1]')"
@@ -2176,15 +2192,15 @@ notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(ope
 [ "$(outcome)" = "NOT_PROVEN" ] && ok "agent-only: an added public function only the session's own test calls caps the run at NOT PROVEN" || { bad "agent-only: outcome is '$(outcome)'"; dump; }
 has "agent-only: the receipt names the unexercised function" "$notes" "no agent-independent passing test calls these added public functions: square"
 case "$notes" in *"functions: multiply"*|*"functions: square, multiply"*) bad "agent-only: multiply (called by the visible test) was named too: $notes" ;; *) ok "agent-only: multiply, which the visible test calls, is not named" ;; esac
-run_engine "$TASK" E2E_STUB_MODE=agentonly LOKI_E10_PLAN=auto
+run_engine "$TASK" E2E_STUB_MODE=agentonly LOKI_E10_PLAN=auto E2E_STUB_PROVER=off # no check from the separate session: the session's own test is all there is
 notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("not_proven"), r.get("proof",{}).get("why"))' "$RUNDIR/receipt.json" 2>/dev/null)"
-case "$notes" in *"added public functions"*) bad "agent-only: the default-off run was capped by the public-function rule: $notes" ;; *"square, which the change made up and the task does not name"*) ok "agent-only: the public-function cap is off by default; the session's own test of square(), a name it made up, shows nothing, so the run still reads $(outcome) and says why" ;; *) bad "agent-only: default-off run reads '$(outcome)': $notes"; dump ;; esac
+case "$notes" in *"added public functions"*) bad "agent-only: the default-off run was capped by the public-function rule: $notes" ;; *"square.test.ts > square: "*"what the change made up beside it taken out"*) ok "agent-only: the public-function cap is off by default; the session's own test of square(), a name it made up, shows nothing, so the run still reads $(outcome) and says why" ;; *) bad "agent-only: default-off run reads '$(outcome)': $notes"; dump ;; esac
 # Known gap (follow-up task): exercisedViaCallers takes span lines from the raw source but reads stripped text, so a multi-line docstring, JSDoc or template literal shifts them; with the cap on that can clear or cap wrongly. No leg here until the newline-preserving fix.
 # via caller: scale() is added and no test names it, but the untouched ops.ts twice() calls it and the visible test calls twice (py-invoice-rounding's shape).
 mkdir -p "$T/seed-caller"
 printf 'import * as calc from "./calc";\n\nexport function twice(a: number): number {\n  const c = calc as unknown as { scale?: (a: number, k: number) => number };\n  return c.scale ? c.scale(a, 2) : a + a;\n}\n' > "$T/seed-caller/ops.ts"
 { cat "$FIX/repo/calc.test.ts"; printf '\nimport { twice } from "./ops";\ntest("twice", () => {\n  expect(twice(3)).toBe(6);\n});\n'; } > "$T/seed-caller/calc.test.ts"
-SEED="$T/seed-caller" run_engine "$TASK" E2E_STUB_MODE=viacaller LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
+SEED="$T/seed-caller" run_engine "$TASK" E2E_STUB_MODE=viacaller LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1 E2E_STUB_PROVER=off # no check from the separate session, as above
 notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 case "$notes" in *"added public functions"*) bad "via caller: an added function an untouched caller of a tested function calls was capped: $notes" ;; *) ok "via caller: an added function reached through an untouched, tested caller is covered" ;; esac
 [ "$(outcome)" = "NOT_PROVEN" ] && ok "via caller: covered is not shown: every test of the repository passes without the change too, and the proof step names scale(), which the change made up, so the run reads NOT PROVEN" || { bad "via caller: outcome is '$(outcome)'"; dump; }
@@ -2624,12 +2640,14 @@ wo_legs() {
         has "$label N3b post: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
         # N3c / N3d (the false-hold guards, #717): the CORRECT double plus an added triple, so the change also makes up a symbol (the plain $good snippet adds none).
         goodtriple="$good"$'\n}\n\nexport function triple(a: number): number {\n  return a * 3;'
-        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$newfail$existstriple"
+        # An added function in calc.ts keeps these legs on the work road (lib.sh stub_stack_road), where a model also reads the request's line; the stand-in gives no answer unless a leg brings one, and that would be a second hold beside the author's.
+        printf 'MET 1: calc.ts double returns a * 2, which is twice a\n' > "$T/n3-lines.txt"
+        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$newfail$existstriple" E2E_STUB_LINECHECK_FILE="$T/n3-lines.txt"
         own_held "$tf" && ok "$label N3c good plus exists: a real assertion on the changed function beside an exists-only case is held for its author alone" || { bad "$label N3c good plus exists: outcome is '$(outcome)' ($notes)"; dump; }
         case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label N3c good plus exists: the proof line names $tf ($mp)" ;; *) bad "$label N3c good plus exists: no proof line naming $tf: '$mp'" ;; esac
         [ "$(ev "[(e['data'].get('file'), e['data'].get('counts'), e['data'].get('standing')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', True, 1)]" ] && ok "$label N3c good plus exists: one proof.relevance event for $tf, its one real case counted" || bad "$label N3c good plus exists: proof.relevance events '$(ev "[e['data'] for e in E if e['type']=='proof.relevance']")'"
         n3d_state=$'\nlet shared: number;\ntest("stores", () => {\n  shared = calc.double(3);\n  expect(typeof shared).toBe("number");\n});\ntest("reads", () => {\n  expect(shared).toBe(6);\n});'
-        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$n3d_state"
+        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$n3d_state" E2E_STUB_LINECHECK_FILE="$T/n3-lines.txt"
         own_held "$tf" && ok "$label N3d state: a case that asserts on a value another case stored from the changed function is held for its author alone" || { bad "$label N3d state: outcome is '$(outcome)' ($notes)"; dump; }
         case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label N3d state: the proof line names $tf ($mp)" ;; *) bad "$label N3d state: no proof line naming $tf: '$mp'" ;; esac
         [ "$(ev "[(e['data'].get('file'), e['data'].get('counts'), e['data'].get('standing')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', True, 1)]" ] && ok "$label N3d state: one proof.relevance event for $tf, its case counted" || bad "$label N3d state: proof.relevance events '$(ev "[e['data'] for e in E if e['type']=='proof.relevance']")'" ;;

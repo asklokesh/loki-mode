@@ -97,6 +97,10 @@ If it stops, go on with `--resume <id>`. Recorded tests are never recorded again
 - A slice whose change goes beyond its own new files leaves the recorded tests of
   every other slice as they were.
 - The run that wrote the code ended VERIFIED.
+  For that the recorded tests, and what a separate session checks, have to enter
+  every branch of the new code. Loki can see this in Python, JavaScript,
+  TypeScript, Go and Rust, so a slice whose new program is in another language (a
+  shell, Perl or Ruby script) is held, also when every recorded run is equal.
 
 The signed statement of a slice names the recorded tests as the source of the
 proof, with their number, hash, date, the old commit and who chose the inputs.

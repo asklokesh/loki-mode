@@ -287,7 +287,7 @@ export async function runIssuesWatch(args: readonly string[]): Promise<number> {
   // git configuration) makes git use gh for https pushes, so the pull request branch can be pushed.
   if (process.env["LOKI_WATCH_SETUP_GIT"] === "1") { const g = sh("gh", ["auth", "setup-git"]); if (g.code !== 0) say(`gh auth setup-git failed: ${g.out.slice(-200)}`); }
   say(`watching for open issues labelled "${a.label}" every ${a.intervalS}s (checkouts under ${a.dir})`);
-  say(`board: waiting https://github.com/${a.slug}/issues?q=${encodeURIComponent(`is:issue is:open label:"${a.label}"`)} | safe to merge https://github.com/${a.slug}/pulls?q=${encodeURIComponent('is:pr is:open label:"loki: safe to merge"')} | needs you https://github.com/${a.slug}/pulls?q=${encodeURIComponent('is:pr is:open label:"loki: needs you"')}`);
+  say(`board: waiting https://github.com/${a.slug}/issues?q=${encodeURIComponent(`is:issue is:open label:"${a.label}"`)} | checks passed, please review https://github.com/${a.slug}/pulls?q=${encodeURIComponent('is:pr is:open label:"loki: checks passed, please review","loki: safe to merge"')} | needs you https://github.com/${a.slug}/pulls?q=${encodeURIComponent('is:pr is:open label:"loki: needs you"')}`);
   const lastPrint = new Map<number, string>(), tries = new Map<number, number>(); // FOLLOW-UP: the state each pull request had when it was last answered, and how often its address failed since; in memory only, so a restart looks at each once more
   let saidDelivers = false;
   for (let pass = 1; !ctl.stopping; pass++) {

@@ -1633,6 +1633,62 @@ usg="$(cd "$ROOT/loki-ts" && env -u LOKI_RECEIPT_SIGNING_KEY LOKI_RECEIPT_SIGNIN
 grep -q '^Outcome: *VERIFIED / Signed: *no: this receipt is not signed, so loki verify will not accept it (signing key is not a valid PEM private key). To mend the key, set LOKI_RECEIPT_SIGNING_KEY_FILE' <<< "$usg" && [ "$(tail -1 <<< "$usg")" = true ] \
     && ok "an unsigned receipt is said beside the outcome, with how to mend the key" || bad "unsigned note: $usg"
 
+# loki receipt verify --pr: a supplier's receipt comment against the key they gave, with a stub gh.
+# Plants: drop the head comparison (moved head passes); drop the repository test (the other repository's receipt passes).
+RV="$T/rv"; mkdir -p "$RV/bin" "$RV/gh" "$RV/home" "$RV/mine" "$RV/other"
+cat > "$RV/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+    "api repos/o/r/pulls/7") cat "$GH_FIX/pr.json" ;;
+    "api repos/o/r/issues/7/comments"*) cat "$GH_FIX/comments" ;;
+    *) exit 1 ;;
+esac
+GH
+chmod +x "$RV/bin/gh"
+cat > "$RV/mk.ts" <<'TS'
+// mk.ts <out> <repo> [verdict]: a receipt for <repo> signed by LOKI_RECEIPT_SIGNING_KEY_FILE, as the comment line gh prints, and its public key.
+import { readFileSync, writeFileSync } from "node:fs";
+const root = process.env.RT_ROOT!, [out, repo, verdict = "VERIFIED"] = process.argv.slice(2) as [string, string, string?], src = `${root}/loki-ts/src`;
+const v = await import(`${src}/engine10/verify_cmd.ts`), sg = await import(`${src}/util/receipt_signer.ts`), d = await import(`${src}/features/receipt_dsse.ts`), s = await import(`${src}/util/receipt_surface.ts`);
+const r = JSON.parse(readFileSync(`${root}/skills/fixtures/demo-receipt/receipt.json`, "utf8"));
+delete r.log_seal; delete r.verification; delete r.receipt_sha256;
+r.proof = (await import(`${root}/tests/min/fixtures/proof.ts`)).PROOF;
+r.repo = repo; r.run_id = "e10-rv-1"; r.verdict = verdict; r.receipt_sha256 = v.computeReceiptHash(r);
+const k = sg.signReceipt(r.run_id, r.receipt_sha256); r.verification = { jwt: k.jwt, kid: k.kid };
+const env = JSON.stringify(d.signEnvelope(r, sg.loadSigningKey(false)!, k.kid));
+const body = s.renderReceiptComment({ verdict, draft: false, draftReason: null, notProven: [], receiptSha256: null, runId: r.run_id, passport: { envelope: env, jwk: "{}", kid: k.kid, head: r.head_sha } });
+writeFileSync(`${out}/comment.json`, `${JSON.stringify(body)}\n`);
+const e = JSON.parse(env), i = Math.floor(e.payload.length / 2);
+e.payload = e.payload.slice(0, i) + (e.payload[i] === "A" ? "B" : "A") + e.payload.slice(i + 1);
+writeFileSync(`${out}/changed.json`, `${JSON.stringify(body.replace(env, JSON.stringify(e)))}\n`);
+TS
+rvmk() { (cd "$ROOT/loki-ts" && HOME="$RV/home" RT_ROOT="$ROOT" LOKI_RECEIPT_SIGNING_KEY_FILE="$RV/$1.pem" bun --no-env-file "$RV/mk.ts" "$RV/$1" "$2" ${3:+"$3"} && HOME="$RV/home" LOKI_RECEIPT_SIGNING_KEY_FILE="$RV/$1.pem" bun --no-env-file src/cli.ts receipt key > "$RV/$1/key.jwk") 2>&1; }
+rvmk mine o/r; rvmk other o/elsewhere
+mkdir -p "$RV/low"; cp "$RV/mine.pem" "$RV/low.pem"; rvmk low o/r NOT_PROVEN
+RV_HEAD="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["head_sha"])' "$FX/receipt.json")"
+rvhead() { printf '{"head":{"sha":"%s","repo":{"full_name":"o/r"}},"base":{"repo":{"full_name":"o/r"}}}' "$1" > "$RV/gh/pr.json"; }
+rv() { rvo="$(cd "$RV" && HOME="$RV/home" GH_FIX="$RV/gh" PATH="$RV/bin:$PATH" bun --no-env-file "$ROOT/loki-ts/src/cli.ts" receipt verify --pr https://github.com/o/r/pull/7 "$@" 2>&1)"; rvc=$?; }
+rvrow() { # rvrow <name> <exit> <text the output holds> [text it must not hold]
+    if [ "$rvc" = "$2" ] && grep -qF -- "$3" <<< "$rvo" && { [ -z "${4:-}" ] || ! grep -qF -- "$4" <<< "$rvo"; }; then ok "receipt verify --pr: $1"; else bad "receipt verify --pr: $1: rc=$rvc $rvo"; fi
+}
+rvhead "$RV_HEAD"; cp "$RV/mine/comment.json" "$RV/gh/comments"
+rv --pubkey "$RV/mine/key.jwk"; rvrow "a good receipt is signed by that key for the head, label shown" 0 "Label in the receipt: VERIFIED"
+rv --pubkey "$RV/mine/key.jwk" --json; rvrow "--json gives the same facts" 0 '"outcome": "signed"'
+rv --pubkey "$RV/other/key.jwk"; rvrow "the wrong key does not check" 1 "not signed by the key you gave" "Label in the receipt"
+rv; rvrow "without --pubkey it refuses and says why" 64 "A key on this machine says nothing"
+cp "$RV/mine/changed.json" "$RV/gh/comments"
+rv --pubkey "$RV/mine/key.jwk"; rvrow "a changed byte does not check" 1 "DOES NOT CHECK" "Label in the receipt"
+cp "$RV/mine/comment.json" "$RV/gh/comments"; rvhead "$(printf 'c%.0s' {1..40})"
+rv --pubkey "$RV/mine/key.jwk"; rvrow "a moved head cannot be decided and names both commits" 2 "is for commit $RV_HEAD, and the head of the pull request is now cccccccc" "VERIFIED"
+rvhead "$RV_HEAD"; cp "$RV/other/comment.json" "$RV/gh/comments"
+rv --pubkey "$RV/other/key.jwk"; rvrow "another repository's valid receipt pasted in does not check" 1 "for the repository o/elsewhere" "Label in the receipt"
+cp "$RV/low/comment.json" "$RV/gh/comments"
+rv --pubkey "$RV/mine/key.jwk"; rvrow "a label that is not verified is shown and exits 4" 4 "Label in the receipt: NOT PROVEN"
+cat "$RV/mine/comment.json" >> "$RV/gh/comments"
+rv --pubkey "$RV/mine/key.jwk"; rvrow "two receipts for the head that disagree cannot be decided" 2 "they disagree" "Label in the receipt"
+: > "$RV/gh/comments"
+rv --pubkey "$RV/mine/key.jwk"; rvrow "no receipt comment cannot be decided" 2 "no receipt comment"
+
 out="$(cd "$ROOT/loki-ts" && LOKI_CONTROL=0 bun --no-env-file "$ROOT/tests/min/fixtures/receipt-card.ts" "$ROOT" 2>&1)" && ok "receipt card rows" || bad "receipt card rows: $(printf '%s\n' "$out" | grep -v '^PASS' | head -3)"
 
 finish

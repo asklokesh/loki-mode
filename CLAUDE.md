@@ -1,5 +1,5 @@
 # Loki Mode - Claude Code Skill
-Autonomous spec-to-product system: takes a PRD, GitHub issue, OpenAPI/JSON/YAML doc, or one-line brief to a deployed product via the RARV-C closure loop. Providers: Claude Code (CLI or Anthropic Agent SDK) and opencode (any model, including OpenRouter). Flagship product of [Autonomi](https://www.autonomi.dev/).
+Autonomous spec-to-product system: takes a PRD, GitHub issue, OpenAPI/JSON/YAML doc, or one-line brief to a deployed product via the RARV-C closure loop. Providers: Claude Code (CLI or Anthropic Agent SDK) and opencode (any model, including OpenRouter); codex, gemini and Loki's own loop are early and run in a container. Flagship product of [Autonomi](https://www.autonomi.dev/).
 
 ## Quick Start
 
@@ -12,7 +12,7 @@ loki start owner/repo#123        # issue-mode
 ## Core concepts
 - RARV cycle: **R**eason -> **A**ct -> **R**eflect -> **V**erify, every iteration.
 - Models: Opus for planning/architecture only; Sonnet for development and functional testing; Haiku for unit tests, monitoring, and parallelizable work.
-- Providers: Claude Code (Tier 1, full) and opencode (model-agnostic, OpenRouter); the Agent SDK path serves API-key users under `claude`. codex, cline, aider and gemini were removed and exit 2 with a migration line (`loki_removed_provider_message` in `providers/loader.sh`). See `providers/*.sh`.
+- Providers: Claude Code (Tier 1, full) and opencode (model-agnostic, OpenRouter); the Agent SDK path serves API-key users under `claude`. codex and gemini (through the Agent Client Protocol) and loki (its own loop) are early and run only in a container; cline and aider were removed and exit 2 with a migration line (`loki_removed_provider_message` in `providers/loader.sh`). See `providers/*.sh`.
 - Version: see `VERSION` (semver: MAJOR = architecture change, MINOR = feature, PATCH = fix). Full release steps: `docs/dev/release-checklist.md`.
 
 ## Repository conventions
@@ -141,7 +141,7 @@ loki_run_tmp_cleanup() {
 <!-- END LOKI_RUN_TMP_HELPERS -->
 
 ## Read when needed
-- `docs/dev/project-structure.md` - directory map, codebase knowledge graph, key functions, critical data flow, the MCP server (`loki-ts/src/mcp`, 43 tools, list in `docs/dev/mcp-capabilities.md`).
+- `docs/dev/project-structure.md` - directory map, codebase knowledge graph, key functions, critical data flow, the MCP server (`loki-ts/src/mcp`, 40 tools, list in `docs/dev/mcp-capabilities.md`).
 - `docs/dev/architecture-reference.md` - the Loki 10 checks (verify, proof, cross-review, seal, deep verify), legacy healing, memory system, metrics, v8 harness knobs, RARV-C closure env vars.
 - `docs/dev/release-checklist.md` - full version-bump file list, dashboard build, pre-publish validation, distribution channels, local CI details.
 - `internal/benchmarks/HISTORY.md` (local file, not in git) - every benchmark so far: scores, costs, times, comparisons, corrected results, method. Read parts 1 and 2 first, then search it for the set, arm or version; the raw tables are in `internal/benchmarks/data/`. Read it before running, planning or quoting any benchmark, and add each new result to it.

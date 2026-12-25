@@ -14,7 +14,7 @@ loki verify-pr init                      # or write that file into this reposito
 
 | Result | Exit | What happened |
 | --- | --- | --- |
-| VERIFIED | 0 | A `Check:` line in the issue the pull request fixes, written by an owner, member or collaborator of the repository, failed on the base commit and passed on the pull request, with a test the pull request did not write or change. The suites of the packages it touches pass, or fail only in tests that already fail on the base commit (the result names those tests and the files that could not load). |
+| VERIFIED | 0 | A `Check:` line in the issue the pull request fixes, written by an owner, member or collaborator of the repository, failed on the base commit and passed on the pull request, with a test the pull request did not write or change that tries a value the issue does not write, and that enters every branch the pull request adds or edits. The suites of the packages it touches pass, or fail only in tests that already fail on the base commit (the result names those tests and the files that could not load). |
 | TESTED | 5 | There is no such independent proof, and the pull request's own tests fail on the base commit and pass on the pull request. The same author wrote the change and the tests, so this is not independent proof. |
 | NOT PROVEN | 4 | The checks ran and did not hold: for example the tests also pass on the base commit, fail on the pull request, or fail on the base commit only because a function or file the pull request adds is missing there. The check on the pull request is grey unless a test that passed on the base commit fails on the pull request (also when a test file that passed tests there cannot load), or it removes the package's test script: then it is red. A branch that is behind its base commit is never red for a suite failure, because the base may have changed that test. Tests of the pull request that fail in Loki's container only are grey, because the container has no network beyond the services Loki started, and so is a linked issue's check that still fails (it failed on the base commit too). The suites of the packages the pull request touches run only after the pull request's own tests, or the issue's check, hold; before that no suite runs and none can turn the check red. |
 | NOT PROVEN, no proof | 3 | There was nothing to run: no trusted `Check:` line and no test file the pull request adds or changes. |
@@ -59,14 +59,17 @@ that. The replay needs Docker and `gh`, makes no model call, and posts nothing.
 
 ## Make a pull request VERIFIED
 
-Give the test in the issue the pull request fixes (link it with `Fixes #N` in the pull request description). Either name
-a test the base commit already has:
+Name a test the base commit already has in the issue the pull request fixes (link it with `Fixes #N` in the pull request
+description). It has to fail before the change, pass after it, try a value the issue does not write, and enter every branch the
+pull request adds or edits:
 
 ```text
 Check: `npx vitest run tests/unit/errorUtils.test.ts`
 ```
 
-or write the test into the issue in a `loki-test` fence and name it in the `Check:` line:
+You can also write the test into the issue in a `loki-test` fence and name it in the `Check:` line. Loki runs it and shows the
+result, but it does not give VERIFIED when it tries only values that stand in the issue, and the values in its fence do: whoever
+writes the change can read them and write for them alone.
 
 ````text
 ```loki-test path=backend/tests/unit/pagination-integers.test.ts
@@ -97,7 +100,7 @@ file wins over a file at the same path in the pull request.
 The command must run vitest, jest, pytest or bun test, because Loki reads the runner's own report file, never only an exit
 code. When a pull request comes out TESTED, the result shows its own test as a fence plus the `Check:` line, ready to paste
 (unless the test is over 32 KiB), for the next change. Read it first: from the issue it counts as the test of the person who
-puts it there, with exactly those lines.
+puts it there, with exactly those lines, and its values are then values the issue states.
 
 ### How the test stays out of the pull request's hands
 
@@ -250,7 +253,7 @@ on:
 jobs:
   loki:
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.85.8
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.85.9
 ```
 
 1. Add it as `.github/workflows/loki-verify.yml` on the default branch.

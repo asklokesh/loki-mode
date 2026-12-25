@@ -568,9 +568,9 @@ jobs:
       pull-requests: write
       issues: write
       statuses: write
-    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.85.8
+    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.85.9
     with:
-      version: '13.85.8'
+      version: '13.85.9'
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
@@ -592,7 +592,7 @@ on:
       - run: loki start "${GITHUB_REPOSITORY}" --label loki
 ```
 
-`loki start owner/repo --label <label>` is the command for many issues at once: each issue in its own worktree, one shared dollar cap, one pull request per issue, three at a time (`LOKI_START_PARALLEL` changes that). Its digest ends with one line: how many issues ended safe to merge, the dollars in all, and dollars per merge-ready pull request. With no terminal it does not ask before it starts: the label is the consent. `loki backlog`, described next, is the older form with a deterministic triage step; `loki start --label` runs every matching issue. `loki backlog` also takes `--all`, `--issues 1,2,3` and `--dry-run`, and `jira:PROJ` or `linear:TEAM` in place of `owner/repo` to work a Jira project or Linear team the same way (see [Jira and Linear intake](../trackers.md)). Either job runs the agent and a write token together, so label only issues you trust.
+`loki start owner/repo --label <label>` is the command for many issues at once: each issue in its own worktree, one shared dollar cap, one pull request per issue, three at a time (`LOKI_START_PARALLEL` changes that). Its digest ends with one line: how many issues ended with checks passed and a pull request to review, the dollars in all, and dollars per such pull request. With no terminal it does not ask before it starts: the label is the consent. `loki backlog`, described next, is the older form with a deterministic triage step; `loki start --label` runs every matching issue. `loki backlog` also takes `--all`, `--issues 1,2,3` and `--dry-run`, and `jira:PROJ` or `linear:TEAM` in place of `owner/repo` to work a Jira project or Linear team the same way (see [Jira and Linear intake](../trackers.md)). Either job runs the agent and a write token together, so label only issues you trust.
 
 While it runs, `loki backlog` prints one line per state change (queued, running with the path of that issue's log, the result) and a short line every two minutes naming what is still running (`LOKI_BACKLOG_HEARTBEAT_S` changes the interval, `0` turns it off). Each run's own output goes to its log under `<checkout>-backlog/logs`, never to the terminal. At the end it prints one row per issue (cost, time, result and its pull request) and one `Total:` line: issues done, not done, pull requests, cost and time. An issue that ended in more than one pull request says how many and why. Ctrl-C or a job time limit (SIGTERM) stops the runs and still prints the rows and the total (exit 130). Receipts of a finished run are kept under `<checkout>-backlog/receipts`.
 

@@ -1157,10 +1157,24 @@ export function mergedIn(repoDir: string, ours: string, judged: string | null | 
   const differ = git(repoDir, ["diff", "--name-only", "--no-renames", "-z", auto, tree, "--", ".", ":(exclude).loki"]);
   // The run's own attributes decide how git merges a file, so a merge under them is not what git writes without the run.
   if ((git(repoDir, ["diff", "--name-only", "--no-renames", "-z", ours, tree, "--", ":(glob)**/.gitattributes"]) ?? "?").split("\0").some((f) => f !== "" && !ok(repoDir, ["diff", "--quiet", theirs, tree, "--", `:(literal)${f}`]))) return cannot("the run changed .gitattributes, which decides how git merges a file");
+  // A commit of the run before its merge can conflict where the branch it started on does not: each merge of the run is written again from its own two sides.
+  const made = merges.split("\n").filter(Boolean).map((l) => l.split(" ")).filter((l) => l.length === 3 && !on(l[0]!, tip)), now = open ? git(repoDir, ["rev-parse", "-q", "--verify", "HEAD"]) : null, late: string[] = [];
+  for (const [m, a, b] of [...made, ...(open && now ? [[tree, now, open]] : [])] as [string, string, string][]) {
+    const [mine, its] = on(b, tip) ? [a, b] : on(a, tip) ? [b, a] : [null, null];
+    if (!mine || !its || mine === ours && its === theirs) continue;
+    const c = conflictsOf(repoDir, mine, its); if (c === null) return cannot("git could not write a merge of the run again");
+    for (const f of c) { const then = resolutionLost(repoDir, f, mine, its, m); late.push(...resolutionLost(repoDir, f, mine, its, tree).filter((l) => !l.includes(OWN_SIDE) || then.some((x) => x.includes(OWN_SIDE)))); } // what the run reworks of its own after a merge is its own edit
+  }
   const base = differ === null ? null : judgedBase(repoDir, auto, ours, theirs, conflicts);
   if (differ === null || base === null) return cannot("git could not compare the result with the merge of the two");
   const settled = conflicts.filter((f) => [ours, theirs, tree].some((r) => ok(repoDir, ["cat-file", "-e", `${r}:${f}`]))); // a conflict is always settled by the run, also where the result is one side as it was
-  return { from: { ours, theirs, auto_tree: auto, own_files: [...new Set([...differ.split("\0").filter(Boolean), ...settled])].sort() }, base, lost: conflicts.flatMap((f) => resolutionLost(repoDir, f, ours, theirs, tree)) };
+  return { from: { ours, theirs, auto_tree: auto, own_files: [...new Set([...differ.split("\0").filter(Boolean), ...settled])].sort() }, base, lost: [...new Set([...conflicts.flatMap((f) => resolutionLost(repoDir, f, ours, theirs, tree)), ...late])] };
+}
+const OWN_SIDE = " does not hold all that the branch added there: ";
+/** The files git cannot merge by itself, or null when it cannot say. */
+function conflictsOf(repoDir: string, a: string, b: string): string[] | null {
+  const r = safeGitSpawn(repoDir, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", a, b], { encoding: "utf8", timeout: 60000 });
+  return r.status === 0 ? [] : r.status === 1 ? [...new Set((r.stdout ?? "").split("\0").slice(1).filter((f) => f !== ""))] : null;
 }
 function judgedBase(repoDir: string, auto: string, ours: string, theirs: string, conflicts: readonly string[]): string | null {
   let dir = ""; try { dir = mkdtempSync(join(tmpdir(), "loki-merged-")); } catch { return null; }

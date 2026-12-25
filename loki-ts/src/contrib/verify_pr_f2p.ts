@@ -195,8 +195,12 @@ export function baseFailures(base: SandboxResult, head: SandboxResult, stub: San
   }
   return out;
 }
-/** What the last rule reads of those tests (util/label_gate.ts): the issue's own check, so a test counts when it failed on an assertion there, with a stand-in for each added name where it uses one. A crash, a load error and a missing name are no. */
-export const taskChecks = (check: string, rows: readonly BaseFailure[]): Candidate[] => rows.map((r) => ({
+/** The two facts of util/label_gate.ts about what a check leaves out. Always both: a missing one would read as fine. */
+export type Gaps = Required<Pick<Candidate, "beyond" | "unentered">>;
+export const NOT_MEASURED: Gaps = { beyond: "not known", unentered: null };
+/** What the last rule reads of those tests (util/label_gate.ts): the issue's own check, so a test counts when it failed on an assertion there, with a stand-in for each added name where it uses one. A crash, a load error and a missing name are no. `gaps`: what the check leaves out (gapsOf in commands/verify_pr.ts), measured last; a caller that measured nothing hands NOT_MEASURED. */
+export const taskChecks = (check: string, rows: readonly BaseFailure[], gaps: (test: string) => Gaps): Candidate[] => rows.map((r) => ({
+  ...gaps(r.test),
   id: `${check} > ${r.test}`, reading: "task-check", author: "task", before: r.with_stubs === "assertion" && r.class !== "timeout" ? "assertion" : r.class,
   standin: r.with_stubs === undefined ? "not needed" : r.with_stubs === "assertion" || r.with_stubs === "passes" ? r.with_stubs : "did not run", after: "pass", statement: null, rests_on: null, kept_lines_ran: null,
 }));

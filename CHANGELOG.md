@@ -5,6 +5,22 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.85.9 - The sessions Loki starts no longer load your own connectors
+
+### Fixed
+- Several of the sessions Loki starts could load your claude.ai connectors, your own MCP servers and those of your plugins. That made them slower to start and gave the model tools it has no use for. These now start without them: `loki heal`, `loki agent run`, `loki agent review`, `loki edit`, the quickstart question, the sign-in check of `loki doctor`, the usage reading of `loki queue`, and Loki's short questions to a model that need no tools.
+- When Loki could not write its own list of MCP servers, the session took in all of yours instead. It now starts with none.
+- When a build starts on Haiku from your model list and disputes a test Loki wrote before the code, the dispute is now settled on the checker's model, not on Haiku. A run you start with `--model haiku` stays on Haiku.
+
+### Changed
+- `LOKI_STRICT_MCP=0` still keeps your own servers in the sessions Loki starts through the Claude CLI. The settings page now says exactly what the setting does.
+
+### Removed or replaced
+- The rule that turned your servers off only when Loki's own list was present is gone. They are off either way.
+
+### Limits
+- `loki chat` still loads your connectors and servers, because a chat is yours.
+
 ## v13.85.8 - Vitest suites are counted, database tests get their tables, and the tour shows a real receipt
 
 ### Fixed

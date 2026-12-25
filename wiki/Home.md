@@ -1,6 +1,6 @@
 # Loki Mode Documentation
 
-**The flagship product of [Autonomi](https://www.autonomi.dev/) -- an autonomous, spec-driven build system with a built-in trust layer. It does not call work done until it is verified: verify checks, an agent-independent proof, cross-review where the risk tier calls for it, and the seal all have to clear before a run is labelled VERIFIED. Providers: Claude Code (CLI or Anthropic Agent SDK) and opencode (any model, including OpenRouter).**
+**The flagship product of [Autonomi](https://www.autonomi.dev/) -- Loki Mode. Turns a GitHub issue, a spec or a task into a pull request and lists every check it ran. It does not call work done until it is verified: verify checks, a fail-then-pass check, cross-review where the risk tier calls for it, and the seal all have to clear before a run is labelled VERIFIED. Providers: Claude Code (CLI or Anthropic Agent SDK) and opencode (any model, including OpenRouter).**
 
 > Spec-driven: turn a spec -- a PRD, GitHub issue, YAML feature file, or any natural-language brief -- into a fully deployed, production-ready application, with verification built in so "done" means verified, not just attempted.
 
@@ -24,7 +24,7 @@ loki verify                     # re-check the newest receipt
 
 Loki Mode is a free, source-available autonomous coding agent that:
 
-- **Built-in trust layer (verified completion)** - Does not call work done until it is verified: verify checks, an agent-independent proof, cross-review where the risk tier calls for it, and the seal all have to clear before a run is labelled VERIFIED
+- **Built-in trust layer (verified completion)** - Does not call work done until it is verified: verify checks, a fail-then-pass check, cross-review where the risk tier calls for it, and the seal all have to clear before a run is labelled VERIFIED
 - **Spec-driven development** - Any spec (PRD, GitHub issue, OpenAPI/YAML doc, or one-line brief) drives the build end to end
 - **Executes complete SDLC phases** - From requirements to deployment
 - **Manages multiple AI agents** - Parallel execution across git worktrees
@@ -63,7 +63,7 @@ Loki Mode is a free, source-available autonomous coding agent that:
 
 ### Run checks (Loki 10)
 
-- **Run checks** - Each Loki 10 run goes through verify checks (tests, static checks of changed files, full suite, secret scan on high risk), the proof road (an agent-independent proof), cross-review of the committed diff where the risk tier calls for it, and the seal that decides the label; see `skills/quality-gates.md`
+- **Run checks** - Each Loki 10 run goes through verify checks (tests, static checks of changed files, full suite, secret scan on high risk), the proof road (a fail-then-pass check), cross-review of the committed diff where the risk tier calls for it, and the seal that decides the label; see `skills/quality-gates.md`
 
 ### Enterprise controls (free, opt-in; legacy engine)
 
@@ -121,7 +121,7 @@ Loki Mode is a free, source-available autonomous coding agent that:
 
 ## Version History
 
-Current Version: **13.85.8** ([CHANGELOG](https://github.com/asklokesh/loki-mode/blob/main/CHANGELOG.md))
+Current Version: **13.85.9** ([CHANGELOG](https://github.com/asklokesh/loki-mode/blob/main/CHANGELOG.md))
 
 See [[Changelog]] for detailed release notes.
 

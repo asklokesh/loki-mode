@@ -36,7 +36,7 @@ export const STATES: Record<CheckState, { word: string; show: Show; means: strin
   OLDER: { word: "Older result", show: "all", means: "An earlier version of Loki wrote this result. The sentence beside it says what it found." },
   NO_PROOF: { word: "Nothing to run", show: "unproven", means: "Loki found no test it could use to check this change." },
   NONE: { word: "No check yet", show: "none", means: "There is no Loki verify result for the latest commit." },
-  TESTED: { word: "Tested", show: "tested", means: "The pull request's own tests fail without the change and pass with it. The same person wrote both, so this is not independent proof." },
+  TESTED: { word: "Tested", show: "tested", means: "The pull request's own tests fail without the change and pass with it. The same person wrote both, so this is not an independent check." },
   OTHER_BRANCH: { word: "Verified, other branch", show: "branch", means: "The linked issue's check fails without the change and passes with it, on a branch that is not the default one." },
   VERIFIED: { word: "Verified", show: "verified", means: "The linked issue's check fails without the change and passes with it." },
 };
@@ -164,7 +164,7 @@ function nextLine(r: CheckRow, t: CheckText, checked: boolean): ReactNode {
     return to ? <>The proof is against the branch <code className="lk-mono">{to}</code>, not the default branch. Check who put the tests there, then review the change.</>
       : "The proof is not known to be against the default branch. Check which branch this pull request targets and who put the tests there, then review the change.";
   }
-  if (r.state === "TESTED") return "You can review it as it is. For independent proof, one more step:";
+  if (r.state === "TESTED") return "You can review it as it is. For an independent check, one more step:";
   if (r.state === "NOT_PROVEN" || r.state === "NO_PROOF") return "To have it proven, give Loki a test that fails without this change and passes with it:";
   if (r.state !== "NONE" || r.pr.check) return null;
   return checked ? "Push a commit, or close and reopen the pull request, and the check runs."

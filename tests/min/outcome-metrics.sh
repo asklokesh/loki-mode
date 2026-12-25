@@ -602,6 +602,36 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "scorecard driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# SCORECARD PAGE (--out): on the record the driver above left, the file a person hands outside. OUT1 to OUT4 through bin/loki, OUT5 and OUT6 on made-up cards.
+SP="$T/scorecard/score"
+page() { (cd "$SP" && HOME="$T/scorecard/home" bash "$ROOT/bin/loki" report scorecard --no-refresh "$@" 2>&1); }
+said="$(page --out "$T/page1.md")"; rc=$?
+page --out "$T/page2.md" >/dev/null
+[ "$rc" = 0 ] && [ "$(sed -n 1p <<<"$said")" = "Repositories named in the file: github.com/acme/score" ] && cmp -s "$T/page1.md" "$T/page2.md" \
+    && ! grep -qE "$T|/pull/|r0[0-9]" "$T/page1.md" && ok "OUT1 --out names the repositories first and writes a stable page with no path, link or run id" || bad "OUT1: rc=$rc $said"
+want="$(page --json | jq -r '.[0].lines[] | [(if .category == "all" then "All changes" else .category end), .closed, .kept.of, "too few to say (\(.kept.n) of \(.kept.of) settled)",
+    ([.labels[].reverted] | add), ([.labels[].after_deploy] | add), "too few to say (\(.kept.of) settled)"] | "| " + (map(tostring) | join(" | ")) + " |"')"
+got="$(grep -E '^\| (All changes|code|docs) ' "$T/page1.md" 2>/dev/null)"
+[ -n "$want" ] && [ "$got" = "$want" ] && ok "OUT2 the page's numbers are --json's" || bad "OUT2: got [$got] want [$want]"
+[ -s "$T/page1.md" ] && ! grep -qF '%' "$T/page1.md" && grep -qF 'who have 2 changes old enough to judge (100 are needed)' "$T/page1.md" \
+    && ok "OUT3 under the minimums no rate and no comparison with people is shown" || bad "OUT3: $(cat "$T/page1.md" 2>&1)"
+echo mine >"$T/mine.md"
+said="$(page --out "$T/mine.md")"; rc=$?
+[ "$rc" = 2 ] && [ "$(cat "$T/mine.md")" = mine ] && grep -qF 'already exists. Loki never overwrites a file' <<<"$said" \
+    && ok "OUT4 an existing file is left as it is" || bad "OUT4: rc=$rc $said"
+res="$(HOME="$T/scorecard/home" bun --no-env-file --config=/dev/null -e '
+const sc = await import(process.argv[1] + "/loki-ts/src/metrics/scorecard.ts");
+const rows = Array.from({ length: 12 }, (_, n) => ({ run_id: "u" + n, pr_url: "u", label: "VERIFIED", category: "code", stayed: n > 0, usd: 3, asks: 0, answer_minutes: [],
+  outcome: { state: "merged", merged_at: "2026-11-02T00:00:00Z", read_at: "2026-12-20T00:00:00Z", reverted: n ? false : { sha: "f" }, checks: null, edit: { kind: "as-delivered" }, review: { others: 1 }, later_fix: false } }));
+const people = Array.from({ length: 100 }, (_, n) => ({ sha: "p" + n, at: "2026-11-02T00:00:00Z", category: "code", reverted: n < 5 }));
+const repo = "github.com/acme/x`\n# [me](http://e.vil) @all\u001b[31m\u202e";
+const md = sc.scorecardPage([sc.cardOf({ repo, rows, people, unread: 1, open: 0, merge_without_review: [] })]);
+console.log(md.includes("## Repository `github.com/acme/x??# [me](http://e.vil) @all?[31m?`\n") && !/[\x1b\u202e]/.test(md) && md.split("\n").filter((l) => l.startsWith("# ")).length === 1 ? "name-ok" : "name-bad " + md);
+console.log(md.includes("| code | 12 | 12 | 11 of 12 (92%) | 1 | 0 | $3.27 |") && md.includes("Loki reverted 1 of 12 (8%), people 5 of 100 (5%): nothing is shown yet") && md.includes("1 of 13 pull requests could not be read") ? "rate-ok" : "rate-bad " + md);
+' "$ROOT" 2>&1)"
+grep -qx "name-ok" <<<"$res" && ok "OUT5 a hostile repository name is cleaned for the terminal and for markdown" || bad "OUT5: $res"
+grep -qx "rate-ok" <<<"$res" && ok "OUT6 from the minimums on, the share, the cost and people's rate are shown, and what was not read" || bad "OUT6: $res"
+
 # IMPLEMENT-COST (written 2026-12-10, not run: suites deferred to the final pass): the implement stage's cost split by why each session ran. Iteration ids map
 # to phases by a tag set at the hand-back (review findings, unmet lines, judged fix) else by suffix; each phase sums a field only when every session has it, a
 # CLI-invoker placeholder (unmetered) and a missing record read null, never 0; the SDK parser counts Read calls on an already-read path, each call once.

@@ -326,23 +326,14 @@ export function buildAutoFlags(args: AutoFlagsArgs): string[] {
   if (claudeFlagSupported("--mcp-config")) {
     try {
       const td = args.targetDir ?? process.env["TARGET_DIR"] ?? ".";
-      const mcpArgv = buildMcpConfigArgv(td);
-      out.push(...mcpArgv);
-      // EMBED 1 (v7.33.0): --strict-mcp-config. ONLY emitted alongside an
-      // actual --mcp-config (we are inside the success path that just pushed
-      // mcpArgv), never bare. Loads EXCLUSIVELY Loki's curated MCP bundle and
-      // ignores ambient user/project .mcp.json. Default-ON; opt out with
-      // LOKI_STRICT_MCP=0. Gated on CLI support. Mirrors providers/claude.sh.
-      if (
-        process.env["LOKI_STRICT_MCP"] !== "0" &&
-        mcpArgv.length > 0 &&
-        claudeFlagSupported("--strict-mcp-config")
-      ) {
-        out.push("--strict-mcp-config");
-      }
+      out.push(...buildMcpConfigArgv(td));
     } catch (e) {
       console.warn(`[claude_flags] --mcp-config emit skipped: ${(e as Error).message}`);
     }
+    // EMBED 1 (v7.33.0): --strict-mcp-config loads only what --mcp-config names, never the person's claude.ai connectors, user or plugin servers, or an
+    // ambient .mcp.json. It holds when the bundle could not be built too: that session then has no MCP server. Default-ON; opt out with
+    // LOKI_STRICT_MCP=0. Gated on CLI support. Mirrors providers/claude.sh.
+    if (process.env["LOKI_STRICT_MCP"] !== "0" && claudeFlagSupported("--strict-mcp-config")) out.push("--strict-mcp-config");
   }
   // Phase D (v7.5.22): --include-hook-events boolean. Default on; suppress with
   // LOKI_HOOK_EVENTS=off. Requires --output-format=stream-json (wired by Dev-C

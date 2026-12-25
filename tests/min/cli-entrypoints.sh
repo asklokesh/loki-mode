@@ -357,12 +357,17 @@ printf 'module.exports = 1;\n' > "$VC/src/one.js"; vcc one
 vcv main --no-llm > "$T/vc.none"; vc_rc=$?
 [ "$vc_rc" = 1 ] && [ "$(vcf 'd["verdict"], g["tests"]["status"], d["proof"]["stands"]')" = "('CONCERNS', 'pass', False)" ] && grep -q 'no check was run both without the change and with it\|no check shows the change' "$T/vc.none" \
     && ok "VC1b a change whose tests pass and that no test fails without reads CONCERNS (1) and says why" || bad "VC1b rc $vc_rc: $(tail -4 "$T/vc.none")"
+vc_test() { printf 'const { test } = require("node:test");\nconst assert = require("node:assert");\nconst { add } = require("../src/add.js");\ntest("adds two and three", () => { assert.equal(add(2, 3), 5); });\n' > "$VC/test/add.test.js"; }
 git -C "$VC" checkout -q main; mkdir -p "$VC/src"; printf 'exports.add = (a, b) => a - b;\n' > "$VC/src/add.js"; vcc "base add"; git -C "$VC" checkout -q -B feat main
-printf 'exports.add = (a, b) => a + b;\n' > "$VC/src/add.js"; printf 'const { test } = require("node:test");\nconst assert = require("node:assert");\nconst { add } = require("../src/add.js");\ntest("adds two and three", () => { assert.equal(add(2, 3), 5); });\n' > "$VC/test/add.test.js"; vcc fix
-vc_out="$(vcv main --no-llm)"; vc_rc=$?
+printf 'exports.add = (a, b) => a + b;\n' > "$VC/src/add.js"; vc_test; vcc fix
+vcv main --no-llm > "$T/vc.own"; vc_rc=$?
+[ "$vc_rc" = 1 ] && [ "$(vcf 'd["verdict"], g["tests"]["status"], d["proof"]["stands"]')" = "('CONCERNS', 'pass', False)" ] && grep -q 'the session that wrote the change wrote it' "$T/vc.own" \
+    && ok "VC2c a change shown only by the test it brings itself reads CONCERNS (1) and says why" || bad "VC2c rc $vc_rc: $(tail -4 "$T/vc.own")"
+git -C "$VC" checkout -q -b was main; vc_test; vcc "a failing test"; git -C "$VC" checkout -q -B feat was; printf 'exports.add = (a, b) => a + b;\n' > "$VC/src/add.js"; vcc fix
+vc_out="$(vcv was --no-llm)"; vc_rc=$?
 [ "$vc_rc" = 0 ] && grep -q '^VERDICT: VERIFIED (scoped: ' <<< "$vc_out" && [ "$(vcf 'd["verdict"], d["exit_code"], g["tests"]["status"], g["tests"]["runner"], d["llm_review"]["status"], d["verification"]["execution"]["status"]')" = "('VERIFIED', 0, 'pass', 'node-test', 'skipped', 'fresh')" ] && [ -f "$VC/.loki/verify/report.md" ] \
-    && ok "VC2 a sound change with a test that fails without it is VERIFIED (0), its label names what did not run, and both documents are written" || bad "VC2 rc $vc_rc: $(tail -4 <<< "$vc_out")"
-vc_json="$(vcv main --no-llm --json --explain | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["verdict"])' 2>&1)"
+    && ok "VC2 a sound change that makes a test pass that was there before it is VERIFIED (0), its label names what did not run, and both documents are written" || bad "VC2 rc $vc_rc: $(tail -4 <<< "$vc_out")"
+vc_json="$(vcv was --no-llm --json --explain | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["verdict"])' 2>&1)"
 [ "$vc_json" = VERIFIED ] && grep -q '^VERDICT: ' "$T/vc.err" && ok "VC2b --json prints the document alone on stdout, --explain and the verdict line on stderr" || bad "VC2b --json gave: $vc_json"
 vcv --check-fresh > "$T/vc.fresh"; vc_a=$?; printf 'x\n' > "$VC/src/new.txt"; vcv --check-fresh >> "$T/vc.fresh"; vc_b=$?; rm "$VC/src/new.txt"; vcv --check-fresh --out "$T/none" >> "$T/vc.fresh"; vc_c=$?
 [ "$vc_a $vc_b $vc_c" = "0 2 3" ] && ok "VC4 --check-fresh: 0 while HEAD and the tree are the graded ones, 2 after an edit, 3 with no evidence" || bad "VC4 --check-fresh gave $vc_a $vc_b $vc_c: $(tr '\n' '|' < "$T/vc.fresh")"

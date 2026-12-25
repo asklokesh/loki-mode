@@ -8,6 +8,7 @@ import type { Captured } from "./record.ts";
 import { difference, PY_CALLS, replay } from "./replay.ts";
 import { newPath, oldPath, type Slice, switchVariable } from "./slices.ts";
 import { commitPaths, git, withCheckout } from "./tree.ts";
+import { escapeRegex } from "../util/regex_escape.ts";
 
 /** What Loki adds to the repository lives here, one folder per slice. */
 export const TESTS_DIR = "loki_transform";
@@ -115,6 +116,17 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(0, found.returncode, text)
 `;
 };
+
+/** Whether a slice's recorded test (testText) hands the new code an input that `task` does not write: one value of a recorded call or run (an argument, the standard input, a file)
+ *  that stands nowhere in it. The inputs are in the file of cases, not in the test's text, so the readers of a test's text cannot see them. False for any other test. */
+export function recordedAsksMore(test: string, cases: string, task: string): boolean {
+  if (!test.startsWith('"""What the old ') || !test.includes("recorded by Loki before its new code was written.") || !test.includes('"py_calls.py"') || !test.includes('"--check", os.path.join(HERE, "cases.jsonl")')) return false;
+  const values = (v: unknown): string[] => (Array.isArray(v) ? v.flatMap(values) : v !== null && typeof v === "object" ? ("t" in v ? (/^byte/.test(String(v.t)) ? [] : values((v as { v?: unknown }).v)) : Object.values(v).flatMap(values)) : typeof v === "string" || typeof v === "number" ? [String(v)] : []);
+  return cases.split("\n").some((l) => {
+    let c: Partial<CapturedCase>; try { c = JSON.parse(l) as Partial<CapturedCase>; } catch { return false; }
+    return !c.entry?.endsWith(":*") && [c.args, c.kwargs, c.stdin, c.files].flatMap(values).some((v) => v.trim() !== "" && !new RegExp(`(?<![\\w.])${escapeRegex(v.trim())}(?![\\w])`).test(task));
+  });
+}
 
 /** The files the new code must not touch: the switches, the old code, and the recorded tests of every slice. */
 export const guardedPaths = (slices: readonly Slice[]): Set<string> => new Set(slices.flatMap((s) => [...s.switched, ...s.files, ...s.switched.map(oldPath)]));
