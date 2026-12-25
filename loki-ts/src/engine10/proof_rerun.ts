@@ -20,7 +20,7 @@ import { maskCaptured, maskForModel, maskOutbound, redactSecrets } from "../util
 import { issueRunBrief } from "./types.ts";
 import { GAUGE_MIN_RUNS, type Gauge, gaugeLine, gaugeRuns, type GaugeSide, judged, type NumberAsk, numberAsks, sideOf } from "../util/gauge.ts";
 import { declaredPackages, isDependencyManifest, LOCKFILE_RE, repositoryPackages } from "../util/lock_ecosystems.ts";
-import { changedSymbols, checkKey as checkRecordKey, type CheckRecord, classifyCheck, CODE_FILE_EXT, DOC_FILE, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
+import { changedSymbols, checkKey as checkRecordKey, type CheckRecord, classifyCheck, CODE_FILE_EXT, DOC_FILE, holdsCode, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
 import { errorsById, failedCount } from "./failures.ts";
 import { holdItemId } from "./hold_labels.ts"; import { type Candidate, whyNot } from "../util/label_gate.ts"; import { answersStated, type Branch, type ChangedSource, markBranches, type StatedCall } from "../util/base_stubs.ts"; import { addedLinesOf } from "../util/test_coverage.ts"; import type { ServedRun } from "../util/mutation_proof.ts";
 import type { ItemSettledData, RunContext, StageName } from "./types.ts";
@@ -1255,7 +1255,7 @@ export function unenteredOf(branches: readonly Branch[], log: string): string[] 
 export function outsideOf(repo: string, baseSha: string, task: string): Outside | null {
   const raw = gitOut(repo, ["diff", "--name-status", "-z", "--no-renames", baseSha, "--", ".", ":(exclude).loki"]), more = gitOut(repo, ["ls-files", "-o", "-z", "--exclude-standard", "--", ".", ":(exclude).loki"]); if (raw === null || more === null) return null;
   const parts = raw.split("\0"), rows = [...parts.flatMap((p, i) => (i % 2 === 1 && p ? [{ path: p, st: parts[i - 1]! }] : [])), ...more.split("\0").filter(Boolean).map((path) => ({ path, st: "A" }))], test = (p: string): boolean => isTestFile(p) || isTestSidePath(p);
-  const product = rows.filter((r) => !test(r.path) && (CODE_FILE_EXT.test(r.path) || r.path.endsWith(".rs"))), files = product.flatMap((r): ChangedSource[] => { if (r.st === "D") return []; try { const head = readFileSync(join(repo, r.path), "utf8"); return head.includes("\0") ? [] : [{ path: r.path, base: r.st === "A" ? null : gitOut(repo, ["show", `${baseSha}:${r.path}`]), head }]; } catch { return []; } });
+  const product = rows.filter((r) => !test(r.path) && holdsCode(r.path)), files = product.flatMap((r): ChangedSource[] => { if (r.st === "D") return []; try { const head = readFileSync(join(repo, r.path), "utf8"); return head.includes("\0") ? [] : [{ path: r.path, base: r.st === "A" ? null : gitOut(repo, ["show", `${baseSha}:${r.path}`]), head }]; } catch { return []; } });
   const lines = addedLinesOf(gitOut(repo, ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", baseSha, "--"]) ?? ""), all = (t: string): Set<number> => new Set(t.split("\n").map((_, i) => i + 1));
   // a stated call counts when the repository declares that name: one of a library or of the shell is no input of the change
   const named = files.map((f) => f.head).join("\n"), stated = statedCalls(task).filter((c) => { const n = c.name.split(".").pop()!; return new RegExp(`(?<![\\w$])${escapeRegex(n)}(?![\\w$])`, "i").test(named) || (gitOut(repo, ["grep", "-l", "-E", "-e", `(function|def|func|fn|const|let|var|class)[[:space:]]+${n}[^[:alnum:]_]`, baseSha, "--"]) ?? "") !== ""; });
@@ -1314,7 +1314,7 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
   const no = (why: string, seconds = 0): OwnProof => ({ ok: false, steps: [], cmds: [], why, seconds, checks_without: 0, checks_control: 0 });
   let total = 0;
   const onlyAdds = !revert.some((f) => !f.added); // nothing to put back: without the change its files are not there
-  const out = opts.outside ?? null, logDir = out ? mkdtempSync(join(tmpdir(), "loki-branches-")) : "", log = join(logDir, "entered"), marks = out ? markBranches(out.marked.files, log) : { texts: [], branches: [] as Branch[] };
+  const out = opts.outside ?? null, logDir = out ? mkdtempSync(join(tmpdir(), "loki-branches-")) : "", log = join(logDir, "entered"), marks = out ? markBranches(out.marked.files, log) : { texts: [], branches: [] as Branch[], unread: [] as string[] };
   const once = async (mode: "control" | "marked" | "without" | "stand-ins" | "stated" | "bare", build = false): Promise<ProofCheck[] | string> => {
     let prepWhy = "", wt = "";
     const r = await runProofScript(env, signal, runDir, async (scratchDir) => {
@@ -1356,6 +1356,7 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
     const whole = (cs: ProofCheck[]): boolean => { const ok = new Set(cs.filter((c) => c.ok).map(key)); return cs.every((c) => c.ok) && head.checks!.every((c) => !c.ok || ok.has(key(c))); };
     if (control !== null && typeof control !== "string" && whole(control)) unentered = unenteredOf(marks.branches, log); else control = await once("control");
     if (out && marks.branches.length === 0) unentered = [];
+    if (marks.unread.length > 0) unentered = null; // a changed file no mark could be put in: not measured, and the last rule holds that
     if (typeof control === "string") return no(control, total);
     const cOk = new Set(control.filter((c) => c.ok).map(key));
     if (!head.checks!.some((c) => c.ok && c.real && cOk.has(key(c)))) return { ...no("no step of the proof script passes in a copy of the checkout, so a failure there would say nothing about the change", total), checks_control: control.length };
