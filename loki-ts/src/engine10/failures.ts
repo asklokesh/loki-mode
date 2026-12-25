@@ -87,6 +87,14 @@ export function normError(line: string): string {
   const outside = (t: string): string => t.replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/g, "<ts>").replace(/(?<![\d:])\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?![\d:])/g, "<time>").replace(absPath, "<path>").replace(/\s\d+(?:\.\d+)?\s?ms\)?$/, " <dur>");
   return line.replace(/\b0x[0-9a-f]{6,16}\b/gi, "<addr>").split(/('[^']*'|"[^"]*"|`[^`]*`)/).map((part, n) => (n % 2 === 0 ? outside(part) : part.replace(rootPath, "<path>"))).join("").replace(/\s+/g, " ").trim();
 }
+/** What node says of one failure in TAP (the block that starts at `from`): its whole error text with its code and name, never the duration that stands first.
+ *  The whole text, so two failures on other values are two errors. `end` is the line after the block: nothing inside is a result. Null when it is not node's block. */
+function tapError(raw: readonly string[], from: number): { text: string; end: number } | null {
+  const at = /^(\s*)---$/.exec(raw[from] ?? "")?.[1]; if (at === undefined) return null;
+  const stop = raw.indexOf(`${at}...`, from), block = raw.slice(from + 1, stop), first = stop < 0 ? -1 : block.findIndex((l) => l.startsWith(`${at}error: `)); if (first < 0) return null;
+  const more = block.slice(first + 1), next = more.findIndex((l) => l.trim() !== "" && !l.startsWith(`${at}  `)), text = [block[first]!.slice(at.length + 7).replace(/^\|-$/, ""), ...more.slice(0, next < 0 ? more.length : next)];
+  return { text: [...text, ...block.filter((l) => l.startsWith(`${at}code: `) || l.startsWith(`${at}name: `))].map((l) => l.trim()).filter(Boolean).join(" "), end: stop + 1 };
+}
 /** Every error line each failing id reports, sorted (a multiset: test.each and duplicate titles give one id several failures): vitest/jest print it
  *  on the first non-blank line after "FAIL  <id>" (consecutive FAIL lines vitest groups under one error share it), pytest after "FAILED <id> - ",
  *  bun above its "(fail) <name>" line (the "error:" line with its Expected/Received lines), jest/TAP/node spec on the line after the result line.
@@ -95,10 +103,11 @@ export function normError(line: string): string {
  *  worktree path never makes two equal errors differ. Every other number is kept: "expected 5 to be 6" and "expected 999 to be 6" differ. */
 export function errorsById(out: string): Map<string, string[]> {
   const norm = (l: string): string => normError(l);
-  const lines = stripAnsi(out).split("\n").map((l) => l.trim()), m = new Map<string, string[]>(), add = (id: string, e: string): void => { m.set(id, [...(m.get(id) ?? []), e]); };
+  const raw = stripAnsi(out).split("\n"), lines = raw.map((l) => l.trim()), m = new Map<string, string[]>(), add = (id: string, e: string): void => { m.set(id, [...(m.get(id) ?? []), e]); };
   // bun test prints a failure's error above its "(fail) name" line, under a "file:" header (bunIds' ids): the "error:" line plus its Expected/Received lines.
-  const bun = lines.some((l) => /^Ran \d+ tests? across \d+ files?\./.test(l)); let file = "", err: string[] = [];
+  const bun = lines.some((l) => /^Ran \d+ tests? across \d+ files?\./.test(l)); let file = "", err: string[] = [], past = 0;
   for (const [i, l] of lines.entries()) {
+    if (i < past) continue;
     if (bun) {
       const f = /^([\w./@-]+\.[cm]?[jt]sx?):$/.exec(l), m = /^(?:\(fail\)|✗)\s+(.+?)(?:\s+\[[\d.]+m?s\])?$/.exec(l);
       if (f) { file = f[1]!; err = []; } else if (/^error:/.test(l)) err = [l]; else if (err.length && /^(?:Expected|Received)\b/.test(l)) err.push(l);
@@ -106,10 +115,11 @@ export function errorsById(out: string): Map<string, string[]> {
       continue;
     }
     const py = /^FAILED (\S+::\S*) - (.+)$/.exec(l); if (py) { add(py[1]!, norm(py[2]!)); continue; }
-    // jest "bullet Suite > name", node TAP "not ok N - name", node spec "cross name" (failIds' ids): the next line that is not another result line, a TAP
-    // diagnostic's "message:" value; a TAP failure with no diagnostic at all is recorded as such, so base and head compare on the same footing.
+    // jest "bullet Suite > name", node TAP "not ok N - name", node spec "cross name" (failIds' ids): node's own TAP block by its error (tapError), else the
+    // next line that is not another result line, a TAP diagnostic's "message:" value; a TAP failure with no diagnostic at all is recorded as such, so base and head compare on the same footing.
     const g = /^(?:\u25cf\s+(?!Console|Test suite failed)(.+)|not ok \d+ - (.+?)(?:\s+#.*)?|\u2716\s+(?!failing tests:)(.+?)(?:\s+\([\d.]+ms\))?)$/.exec(l);
     if (g) {
+      const tap = g[2] ? tapError(raw, i + 1) : null; if (tap) { add(g[2]!.trim(), norm(tap.text)); past = tap.end; continue; }
       let e = "(no diagnostics)";
       for (const x of lines.slice(i + 1)) { if (x === "" || x === "---") continue; if (/^(?:not ok|ok) \d+|^\u25cf|^\u2716|^\u2714|^1\.\.\d+|^#/.test(x)) break; e = x.replace(/^message:\s*/, ""); break; }
       add((g[1] ?? g[2] ?? g[3]!).trim(), norm(e)); continue;

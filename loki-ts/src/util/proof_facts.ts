@@ -51,6 +51,14 @@ const framesOf = (lines: readonly string[]): Frame[] => {
   return out;
 };
 const ASSERTED = /^\s*(?:E\s+)?(?:[\w.$]*AssertionError\b|[\w.$]*AssertionFailedError\b|error: expect\(|(?:Error: )?expect\((?:received|value|jest\.fn\(\)|element)\)|assert\b|Failed: DID NOT RAISE\b|assertion .* failed)/m;
+const TAP_HEAD = /^\s*not ok \d+ - /, TAP_TODO = /\s#\s*TODO\b/i;
+/** Node before 23 prints TAP when its output is not a terminal. A failed assertion then is no "AssertionError" line: it is two fields of the block below "not ok",
+ *  at the block's own indent. Text the test controls (a message, a compared value) is always deeper, so it can never be one of them. One field alone is an error
+ *  that only calls itself so, and a test marked TODO does not make its run fail: neither counts. */
+const tapAsserted = (lines: readonly string[]): boolean => {
+  const at = /^(\s*)---$/.exec(lines[0] ?? "")?.[1];
+  return at !== undefined && lines.includes(`${at}code: 'ERR_ASSERTION'`) && lines.includes(`${at}name: 'AssertionError'`);
+};
 /** Why one case failed: what it says of an assertion comes first, since a compared text may hold the words of any other error. */
 function caseClass(text: string): FailureClass {
   const at = /^[^\s:]+\.py:\d+: ([\w.]+)$/gm;
@@ -82,21 +90,27 @@ export function failingCases(runner: string, raw: string): FailingCase[] {
   const listed = lines.findIndex((l) => /^\u2716 failing tests:/.test(l));
   if (listed >= 0) lines = lines.slice(listed + 1); // node prints every failure again, with its stack, at the end
   const blocks: { id: string; lines: string[] }[] = [];
-  let open: { id: string; lines: string[] } | null = null, above: string[] = [];
+  const tap = new Map<string[], boolean>(); // the cases of a TAP report, and whether each may count
+  let open: { id: string; lines: string[] } | null = null, above: string[] = [], inTap: string | null = null;
   for (const l of lines) {
+    if (inTap !== null && open !== null) { // the block of a TAP failure: nothing in it opens another case, and nothing after it belongs to this one
+      if (l !== `${inTap}...` && (l.trim() === "" || l.startsWith(inTap))) { open.lines.push(l); continue; }
+      inTap = null; open = null;
+      if (l.trim() === "...") continue;
+    }
     const named = BELOW.exec(l);
     if (named) { if (named[1] === "fail" || named[2] === "\u2717") blocks.push({ id: named[3]!, lines: above }); above = []; open = null; continue; }
     if (/^[\w./@-]+\.[cm]?[jt]sx?:$/.test(l)) above = []; else above.push(l);
     const head = HEADS.map((re) => re.exec(l)).find(Boolean);
-    if (head) { open = { id: head[1]!.trim(), lines: [] }; blocks.push(open); }
+    if (head) { open = { id: head[1]!.trim(), lines: [] }; blocks.push(open); if (TAP_HEAD.test(l)) tap.set(open.lines, !TAP_TODO.test(l)); }
     else if (ENDS.test(l)) open = null;
-    else open?.lines.push(l);
+    else if (open) { if (open.lines.length === 0) inTap = tap.has(open.lines) ? (/^(\s*)---$/.exec(l)?.[1] ?? null) : null; open.lines.push(l); }
   }
   const bun = /^Ran \d+ tests? across \d+ files?\./m.test(output);
   return blocks.filter((b) => (bun ? true : b.lines.some((l) => l.trim() !== "")) && !b.lines.some((l) => /failureType: '(?:subtestsFailed|hookFailed)'/.test(l))).map((b) => {
     const text = b.lines.join("\n");
     const spec = /^\u2716 (.+?)(?:\s+\([\d.]+ms\))?$/m.exec(text)?.[1];
-    return { id: runner === "pytest" ? b.id.replace(/^([^[]*)/, (x) => x.replace(/\./g, "::")) : spec ?? b.id, cls: caseClass(text), frames: framesOf(b.lines), text };
+    return { id: runner === "pytest" ? b.id.replace(/^([^[]*)/, (x) => x.replace(/\./g, "::")) : spec ?? b.id, cls: tap.get(b.lines) && tapAsserted(b.lines) ? "assertion" : caseClass(text), frames: framesOf(b.lines), text };
   });
 }
 

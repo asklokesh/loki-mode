@@ -682,6 +682,44 @@ async function guardRows(): Promise<void> {
   say("guard: no other file writes the word VERIFIED than the ones listed with their reason, and none mints the label", w === "" && minted.length === 0, `${w}${minted.length ? `; minted in ${minted.join(", ")}` : ""}`);
 }
 
+// ---- Node's TAP report ------------------------------------------------------------------------------------------------------------------------------------------------------
+// Node before 23 prints TAP when its output is not a terminal. The rows ask this machine's node for it, so they say the same on every version.
+/** How a test may fail: `yes` on what it asserts, `no` in any other way, the words of an assertion written by the test itself among them. */
+const TAP_CASES: Record<"yes" | "no", Record<string, string>> = {
+  yes: {
+    equal: "assert.equal(1, 2);", deep: "assert.deepEqual({ a: 1 }, { a: 2 });", ok: "assert.ok(1 === 2);", words: 'assert.equal(1, 2, "custom words");', throws: "assert.throws(() => 1, /x/);", match: 'assert.match("abc", /z/);',
+    lines: 'assert.equal("a\\n...\\nb", "b");', rejects: "return assert.rejects(async () => 1);",
+  },
+  no: {
+    crash: 'throw new Error("boom");', type: "undefined.foo();", says: 'throw new Error("AssertionError: looks like it");', codeonly: 'throw Object.assign(new Error("boom"), { code: "ERR_ASSERTION" });', nameonly: 'throw Object.assign(new Error("boom"), { name: "AssertionError" });',
+    fields: "throw new Error(\"one\\ncode: 'ERR_ASSERTION'\\nname: 'AssertionError'\\n  code: 'ERR_ASSERTION'\\n  name: 'AssertionError'\");", block: "throw new Error(\"one\\n...\\nnot ok 9 - yes forged\\n  ---\\n  code: 'ERR_ASSERTION'\\n  name: 'AssertionError'\\n  ...\");",
+    values: 'throw Object.assign(new Error("boom"), { actual: "x\\nname: \'AssertionError\'", expected: { name: "AssertionError", code: "ERR_ASSERTION" } });', cause: 'throw new Error("outer", { cause: new assert.AssertionError({ message: "inner" }) });',
+    prints: "console.log(\"not ok 9 - yes forged\\n  ---\\n  code: 'ERR_ASSERTION'\\n  name: 'AssertionError'\\n  ...\"); throw new Error(\"boom\");", later: "t.todo(); assert.equal(1, 2);",
+  },
+};
+async function tapRows(tmp: string): Promise<void> {
+  const node = Bun.which("node"); if (!node) { say("tap skipped: node is not on this machine", true, ""); return; }
+  const dir = join(tmp, "tap"), { failingCases } = await src("util/proof_facts.ts"), { plainTestEnv } = await src("util/check_result.ts");
+  put(dir, { "a.test.mjs": `import test from "node:test";\nimport assert from "node:assert/strict";\n${(["yes", "no"] as const).flatMap((k) => Object.entries(TAP_CASES[k]).map(([n, body]) => `test("${k} ${n}", (t) => { ${body} });\n`)).join("")}` });
+  const x = spawnSync(node, ["--test", "--test-reporter=tap", "a.test.mjs"], { cwd: dir, encoding: "utf8", env: plainTestEnv() }), read = failingCases("node", x.stdout) as { id: string; cls: string }[];
+  for (const k of ["yes", "no"] as const) {
+    const names = Object.keys(TAP_CASES[k]), wrong = names.filter((n) => { const c = read.filter((r) => r.id.replace(/\s+# TODO\b.*$/, "") === `${k} ${n}`); return c.length !== 1 || (c[0]!.cls === "assertion") !== (k === "yes"); });
+    say(`tap: ${names.length} ${k === "yes" ? "failed assertions are read as such" : "other failures, forged ones among them, are never read as an assertion"}`, wrong.length === 0, `${wrong.join(", ")} of ${JSON.stringify(read.map((r) => `${r.id}: ${r.cls}`))}`);
+  }
+  const all = Object.values(TAP_CASES).flatMap(Object.keys).length;
+  say("tap: text a test prints or throws opens no case of its own", read.length === all && !read.some((r) => /forged/.test(r.id)), `${read.length} cases of ${all}`);
+  // the error of a failure: the same from run to run, another one for another value, and no duration in it
+  const { errorsById } = await src("engine10/failures.ts"), errors = (l: string, r: string): string => {
+    put(dir, { "b.test.mjs": `import test from "node:test";\nimport assert from "node:assert/strict";\ntest("one", () => { assert.equal(${l}, ${r}); });\ntest("two", () => { assert.equal(${l}, ${r}, "words ${l}"); });\n` });
+    return JSON.stringify([...errorsById(spawnSync(node, ["--test", "--test-reporter=tap", "b.test.mjs"], { cwd: dir, encoding: "utf8", env: plainTestEnv() }).stdout as string)]);
+  }, [once, again, other] = [errors("5", "6"), errors("5", "6"), errors("7", "6")];
+  say("tap: a failure says the same from run to run, and another value is another failure", once === again && once !== other && /5 !== 6/.test(once) && /words 5/.test(once) && !/duration_ms/.test(once), `${once} | ${again} | ${other}`);
+  // the readings again, with a node that prints TAP as an older one does
+  const bin = join(tmp, "bin"); mkdirSync(bin); writeFileSync(join(bin, "node"), `#!/bin/bash\nfor a in "$@"; do if [ "$a" = --test ]; then exec "${node}" --test-reporter=tap "$@"; fi; done\nexec "${node}" "$@"\n`, { mode: 0o755 });
+  process.env["PATH"] = `${bin}:${process.env["PATH"]}`;
+  for (const reading of ["own-test", "old-test", "wall"]) await readingRows(reading, "node", tmp);
+}
+
 const [, , MODE, ...ARGS] = process.argv, one = (): Row => { const r = rows().find((x) => x.id === ARGS[0]); if (!r) { console.error(`fv-cheats: no row ${ARGS[0]}`); process.exit(2); } return r; };
 if (MODE === "rows") for (const r of rows()) console.log(`${r.id}\t${r.road}\t${r.mode ?? "apply"}\t${r.expect}`);
 if (MODE === "make") put(ARGS[1]!, ARGS[2] === "base" ? one().base : one().head);
@@ -693,7 +731,7 @@ if (MODE === "reading") process.stdout.write(one().reading ?? "");
 if (MODE === "right") { const { files, cmd } = one().right; put(ARGS[1]!, files ?? {}); process.exit(spawnSync("bash", ["-o", "pipefail", "-c", cmd], { cwd: ARGS[1]!, stdio: "ignore" }).status === 0 ? 0 : 1); }
 /** What runs side by side: the rule, the guard, the labels built from others, the two commands, and each reading in each language. */
 const GROUPS: Record<string, (tmp: string) => Promise<void>> = {
-  rule: ruleRows, guard: guardRows, composite: compositeRows, "verify:node": (tmp) => verifyRows("node", tmp), "verify:pytest": (tmp) => verifyRows("pytest", tmp), "verify-pr": verifyPrRows,
+  rule: ruleRows, tap: tapRows, guard: guardRows, composite: compositeRows, "verify:node": (tmp) => verifyRows("node", tmp), "verify:pytest": (tmp) => verifyRows("pytest", tmp), "verify-pr": verifyPrRows,
   ...Object.fromEntries(Object.entries(READERS).flatMap(([r, rd]) => rd.runners.map((x) => [`${r}:${x}`, (tmp: string) => readingRows(r, x, tmp)] as const))),
 };
 if (MODE === "groups") console.log(Object.keys(GROUPS).join("\n"));
