@@ -58,15 +58,19 @@
 # the word VERIFIED fails until its wrong changes are written. FV_ONLY=cells:rule runs one of them.
 # OUTSIDE ROWS (13.86, fixtures/fv-cheats.ts outsideRows, road P): Xonly* (the change knows the one example and the separate prover asks only that) and Xbranch* (a wrong branch the
 # separate prover never enters) in node, bun, python, go and rust; XrubyP and XshP (a wrong change in a language Loki cannot mark, under a good check) with their correct twins as costs;
-# XreadRustP (a Rust change under a step that only reads the file); Xoldbranch (the same branch under a test that was there). Planted defects, each alone
+# XreadRustP (a Rust change under a step that only reads the file); Xoldbranch (the same branch under a test that was there). In the same five
+# languages: Xchoice* (one side of a choice in one line is wrong; a case in go, a match arm in rust), Xand* and Xor* (one more fixed value beside a right condition), and XCchoice*, the
+# control: a right change written as one choice, both sides asked. Planted defects, each alone
 # in the product code, the named rows red, then restored:
 #   label_gate.ts whyNot without its BEYOND_WHY part: every Xonly*P, XexampleP and XexampleonlyP read VERIFIED.
 #   label_gate.ts proofStands without the condition on open branches: every Xbranch*P and Xoldbranch read VERIFIED, and the wrong branch in cells:verify:node and cells:verify:pytest.
 #   label_gate.ts proofStands without the condition on branches nobody measured: XshP reads VERIFIED, XrubyP loses its reason, and XCrubyP, XCshP and XCargsP are no cost any more.
 #   seal.ts `textOnly` by codeFilesOf (js, ts, python and go only): XreadRustP counts the step that reads the file, and is held by an open note alone.
 #   label_gate.ts whyNot without SAME_SESSION: Xvalue, Xexample, Xstring and Xhalf read VERIFIED, and the costs C1, C2, Cname, Chttp, XCnode and XCpytestL are gone.
-#   proof_rerun.ts proofWithoutChange answering "not measured" for every change: every control of road P is held, and so are the gaps XstringP and XhalfP.
-#   seal.ts measuredOutside answering the same: XColdred is held, and the right change in cells:verify:node and cells:old-test:node.
+#   proof_rerun.ts proofWithoutChange answering "not measured" for every change: every control of road P is held, XCchoice*P among them, and so are the gaps XstringP and XhalfP.
+#   base_stubs.ts markBranches without its marks on a comparison with a fixed value: every Xand*P and Xor*P read VERIFIED.
+#   base_stubs.ts markBranches without its marks on a ternary, a Python conditional, a case and a match arm: every Xchoice*P reads VERIFIED.
+#   seal.ts measuredOutside answering "not measured": XColdred is held, and the right change in cells:verify:node and cells:old-test:node.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 
