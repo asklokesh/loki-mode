@@ -1,5 +1,5 @@
-// What a repository's loop holds and what Loki may do alone there, served since 13.22.0: GET /v1/learning and the four acts on it (try a note or take it
-// back; allow a kind of change or take that back). The loop, the policy and their sentences are loki-ts's (metrics/improve_loop.ts, ship/merge_policy.ts,
+// What a repository's loop holds and what Loki may do alone there, served since 13.22.0: GET /v1/learning and the acts on it (try a note, accept advice, refuse a proposal or take
+// one back; allow a kind of change or take that back). The loop, the policy and their sentences are loki-ts's (metrics/improve_loop.ts, ship/merge_policy.ts,
 // metrics/scorecard.ts); here they are held to the caller's organisation, an act is for a person only, and each act leaves one audit row.
 //
 // The reviewer's score on the repository's own taken back changes is served with it, and a person confirms one of its cases here; the files are the ones
@@ -18,7 +18,7 @@ import { tenantOf } from "../../db/tenancy.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
-import { decide, loopView } from "../../../../../loki-ts/src/metrics/improve_loop.ts";
+import { decide, loopView, type LoopAct } from "../../../../../loki-ts/src/metrics/improve_loop.ts";
 import { cardParts, peopleRecord, type CardParts } from "../../../../../loki-ts/src/metrics/scorecard.ts";
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { allowAlone, aloneState, takeBackAlone } from "../../../../../loki-ts/src/ship/merge_policy.ts";
@@ -40,7 +40,7 @@ export interface LearningAlone { kinds: { can: string[]; say?: string }[] }
 type Said = { ok: boolean; say: string };
 export interface LearningIo {
   loopView: (repoDir: string) => Promise<LearningLoop>;
-  decide: (repoDir: string, id: string, what: "try" | "take_back", by: string) => Promise<Said>;
+  decide: (repoDir: string, id: string, what: LoopAct, by: string) => Promise<Said>;
   aloneState: (repoDir: string) => Promise<LearningAlone>;
   allowAlone: (repoDir: string, kind: string, by: string) => Promise<Said>;
   takeBackAlone: (repoDir: string, kind: string, a: { by: string | null; why: string }) => Promise<Said>;
@@ -289,6 +289,7 @@ function mountLearning(ctx: RouteCtx): void {
     return { ...got, say: got.say.replaceAll(id, "The note") };
   };
   ctx.app.post("/v1/learning/lessons/:id/try", (c) => act(c, "learning.lesson.try", () => c.req.param("id"), (dir, id, by) => byName(id, learningIo.decide(dir, id, "try", by))));
+  for (const what of ["accept", "refuse"] as const) ctx.app.post(`/v1/learning/lessons/:id/${what}`, (c) => act(c, `learning.lesson.${what}`, () => c.req.param("id") ?? "", (dir, id, by) => byName(id, learningIo.decide(dir, id, what, by))));
   ctx.app.post("/v1/learning/lessons/:id/take-back", (c) => act(c, "learning.lesson.take_back", () => c.req.param("id"), (dir, id, by) => byName(id, learningIo.decide(dir, id, "take_back", by))));
   // a review's note: a person's yes or no to the words shown, bound to them; an edited note is read again first
   const onNote = (c: Context, kind: string, done: (dir: string, id: string) => Said): Promise<Response> => {

@@ -181,6 +181,19 @@ await leg("B3 over CORE's shared fixture runs: counts sum to the blamed runs, an
   }
 });
 
+await leg("B3 a group lists every run it counts, more than 20 included", () => {
+  const rep = causes.causesOf(Array.from({ length: 25 }, (_, i) => rec(String(i + 1), `t${i}`, "bun:q", null)), { topRank: 2, hasRunLesson: () => false }) as Report;
+  eq([rep.groups[0]!.count, rep.groups[0]!.runs.length], [25, 25], "count and ids");
+});
+await leg("B3 runs older than the window are counted apart and said", async () => {
+  process.env.LOKI_IMPROVE_WINDOW = "5";
+  try {
+    const j = JSON.parse((await improve(["--json"], REPO)).stdout) as Report & { window: { older_not_read?: number } };
+    eq([j.window.runs_read, j.window.older_not_read], [5, 16], "read and older");
+    ok(/16 runs older than the newest 5 were not read/.test((await improve([], REPO)).stdout), "the plain text does not say so");
+  } finally { delete process.env.LOKI_IMPROVE_WINDOW; }
+});
+
 // ---- B4 scope
 await leg("B4 skipped runs are in no group, and the group counts sum to the blamed runs", () => {
   eq(CLI.window, { runs_read: 21, ok: 1, blamed: 14, skipped: { no_event_log: 1, running: 1, cancelled: 1, refused: 1, discarded: 1, unreadable: 1 } }, "window");
@@ -210,7 +223,8 @@ await leg("B6 the plain text: sentences first, no rule id, layer key or brace; -
   const blocks = plain.stdout.split(/\n(?=\d+\. )/).slice(1);
   eq(blocks.length, CLI.groups.length, "one block per group");
   CLI.groups.forEach((g, i) => { ok(blocks[i]!.includes(`Where it is fixed: ${g.fix_plain}.`) && blocks[i]!.includes(`Next: ${g.next_step}`), `block ${i + 1} does not print its own fix place and next step`); });
-  ok(/layer model, cause "a check fails", rules B07/.test(detail.stdout) && /runs: /.test(detail.stdout), "detail lacks the layer, rule or runs");
+  ok(/layer model, cause "a check fails", rules B07/.test(detail.stdout), "detail lacks the layer or rule");
+  CLI.groups.forEach((g, i) => ok(blocks[i]!.includes(`Runs: ${g.runs.join(" ")}\n`), `block ${i + 1} does not list the run ids behind its count`));
   ok(!/dirty_tracked_tree|Most often: (verify|implement)\b/.test(plain.stdout), "a stop code or a stage name in the plain text");
   ok(plain.stdout.includes(`Most often: ${X} (3 runs, 3 tasks)`), "the check names of a check cause are missing from the plain text");
   ok(/subjects: dirty_tracked_tree \(2 runs, 2 tasks\)/.test(detail.stdout), "--detail lacks the stop-code subject");

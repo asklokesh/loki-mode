@@ -498,6 +498,55 @@ await leg("C9 a corrupt or missing ledger, a throwing step and a held lock leave
   try { const t = Date.now(); eq(outcome("c9-lock"), want, "a held lock"); ok(Date.now() - t < 2000, "the held lock made the run end wait"); } finally { rmSync(lock, { force: true }); }
 });
 
+// ---- C19 a person refuses or accepts, and undoes
+const setup = (name: string): { repo: string; id: string } => {
+  const repo = newRepo(name); addRun(repo, { task: 1, notRun: "bun:a.test.ts" }); addRun(repo, { task: 2, notRun: "bun:a.test.ts" }); tick(); step(repo);
+  return { repo, id: ledger(repo).candidates[0].id };
+};
+const later = (repo: string, task: number, back: boolean) => { addRun(repo, back ? { task, notRun: "bun:a.test.ts" } : { task, verified: true }); tick(); step(repo); };
+const viewed = (repo: string, id: string) => loop.loopView(repo).candidates.find((c: { id: string }) => c.id === id);
+await leg("C19 a refused proposal is closed, is not proposed again from new runs, and cannot be accepted or rolled back", async () => {
+  const { repo, id } = setup("c19a");
+  eq(viewed(repo, id).can, ["accept", "refuse"], "offered");
+  eq((await cli(repo, ["refuse", id])).rc, 0, "refuse");
+  later(repo, 3, true); later(repo, 4, true);
+  eq(ledger(repo).candidates.map((c: { id: string; state: string }) => [c.id, c.state]), [[id, "rolled_back"]], "not proposed again");
+  eq([viewed(repo, id).state_say, viewed(repo, id).can], ["Refused", []], "view");
+  eq([(await cli(repo, ["accept", id])).rc, (await cli(repo, ["rollback", id])).rc, (await cli(repo, ["refuse", id])).rc], [2, 2, 2], "acts on a refused one");
+});
+await leg("C19 a ready lesson can be refused and then reaches no brief; one on trial cannot be refused", async () => {
+  const repo = newRepo("c19b"), id = toReady(repo);
+  eq((await cli(repo, ["refuse", id])).rc, 0, "refuse");
+  eq(brief(repo, "after-refuse").text, "", "brief");
+  const other = newRepo("c19c"), t = await toTrial(other);
+  eq((await cli(other, ["refuse", t])).rc, 2, "refuse on trial");
+});
+await leg("C19 accepted advice counts only later runs, says too few runs to tell, then counts with no claim, and is never decided by the loop", async () => {
+  const { repo, id } = setup("c19d");
+  eq((await cli(repo, ["accept", id])).rc, 0, "accept");
+  eq([viewed(repo, id).state_say, viewed(repo, id).can], ["Accepted", ["take_back"]], "view");
+  ok(/No later run has been counted since you accepted it\. Too few runs to tell/.test(viewed(repo, id).evidence), viewed(repo, id).evidence);
+  later(repo, 3, true); later(repo, 4, false);
+  ok(/came back in 1 of 2 later runs\. Too few runs to tell: it takes 5\./.test(viewed(repo, id).evidence), viewed(repo, id).evidence);
+  later(repo, 5, false); later(repo, 6, false); later(repo, 7, false);
+  const e = viewed(repo, id).evidence;
+  ok(/came back in 1 of 5 later runs/.test(e) && !/Too few|helped|improved|fixed/.test(e), e);
+  eq(cand(repo, id).state, "kept", "state");
+  eq((await cli(repo, ["rollback", id])).rc, 0, "undo");
+  eq([viewed(repo, id).state_say, viewed(repo, id).can], ["Taken back", []], "after undo");
+  later(repo, 8, true);
+  eq([cand(repo, id).trial.n, ledger(repo).candidates.length], [5, 1], "counts frozen and not proposed again");
+});
+await leg("C19 a secret in a check name is masked in the proposal, and an agent session can neither accept nor refuse", () => {
+  const repo = newRepo("c19e"), secret = `ghp_${"a1B2".repeat(9)}`;
+  for (const task of [1, 2]) addRun(repo, { task, notRun: `bun:${secret}.test.ts` });
+  tick(); step(repo);
+  const c = ledger(repo).candidates[0];
+  ok(c && !JSON.stringify(loop.loopView(repo)).includes(secret), "secret in the view");
+  for (const what of ["accept", "refuse"]) eq(loop.decide(repo, c.id, what, "x", { ...process.env, LOKI_E10_STAGE: "implement" }).ok, false, what);
+  eq(cand(repo, c.id).state, "observe", "unchanged");
+});
+
 // ---- C10 text
 await leg("C10 a secret-shaped string in an evidence line is in no ledger and no brief", async () => {
   const secret = `ghp_${"A1b2C3d4E5".repeat(4).slice(0, 36)}`;
@@ -580,7 +629,7 @@ await leg("C16 loopView at cold start", () => {
 await leg("C17 the command's text and loopView's sentences are the same strings", async () => {
   const repo = newRepo("c17"); toReady(repo);
   const v = loop.loopView(repo), r = await cli(repo, []);
-  eq(v.candidates[0].can, ["try"], "can");
+  eq(v.candidates[0].can, ["try", "refuse"], "can");
   for (const t of [v.mode_say, v.say, v.note, ...v.candidates.flatMap((c: { state_say: string; kind_say: string; text: string; evidence: string }) => [c.state_say, c.kind_say, c.text, c.evidence])]) ok(r.stdout.includes(t), `missing: ${t}`);
 });
 await leg("C18 a run a person marked wrong is taken out of settled and kept too", async () => {

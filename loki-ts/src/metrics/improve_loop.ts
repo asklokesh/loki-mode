@@ -135,6 +135,9 @@ const tallyOf = (rows: readonly TallyRow[], tally: "observe" | "trial", wrong: R
 };
 /** A run that may teach or test a candidate: a task to tell runs apart, not an evaluation or test run, and not a blame a person marked wrong. */
 const usable = (r: SeenRun, wrong: ReadonlySet<string>): boolean => r.task_sha256 !== null && r.run_kind !== "eval" && r.run_kind !== "test" && !wrong.has(r.run_id);
+/** An advice candidate is `kept` only because a person accepted it: Loki never decides one itself. */
+const accepted = (c: Candidate): boolean => c.advise_only && c.state === "kept";
+const REFUSED = "refused by a person";
 const userLessons = (r: SeenRun): boolean => r.applied.some((a) => a.mode === "user");
 /** Did the candidate's target come back in this run? Counted per target, never per cause group. */
 function cameBack(c: Candidate, r: SeenRun): boolean {
@@ -153,7 +156,11 @@ function tallyRun(c: Candidate, r: SeenRun, wrong: ReadonlySet<string>): boolean
   c.seen_tasks = [...c.seen_tasks, r.task_sha256!].slice(-TASKS_MAX);
   let tally: TallyRow["in"] | null = "observe";
   if (c.kind === "lesson") { const a = r.applied.find((x) => x.id === c.target && x.kind === "lesson"); tally = a?.mode === "applied" ? "trial" : a?.mode === "observe" ? "observe" : null; } // reach: the brief matched it
-  if (tally) c.rows = [...c.rows, { run: r.run_id, in: tally, back: cameBack(c, r), verified: r.status === "ok" && r.verdict === "VERIFIED" }].slice(-ROWS_MAX);
+  const after = accepted(c) && r.started_at > c.decided_at!; // started after the person accepted the advice
+  if (after) tally = "trial";
+  // accepted model advice changes the model, so the same cause on any model is the problem coming back
+  const back = after && c.kind === "route_raise" ? r.steps.some((k) => k.startsWith(`${c.cause}\0`)) : cameBack(c, r);
+  if (tally) c.rows = [...c.rows, { run: r.run_id, in: tally, back, verified: r.status === "ok" && r.verdict === "VERIFIED" }].slice(-ROWS_MAX);
   return true;
 }
 
@@ -202,7 +209,7 @@ function transitions(l: LoopLedger, ctx: Ctx, moves: Move[]): void {
     } else if (c.state === "trial" && c.trial.n >= ctx.minTrial) {
       if (holdsUp(c.trial, c.observe)) move(c, "kept", withEvidence(`it did not get worse: ${countWords(c.observe)} runs before, ${countWords(c.trial)} with it`, c.trial, c.observe), ctx, moves);
       else move(c, "rolled_back", withEvidence(`with it the target ${countWords(c.trial)} runs (${c.trial.verified} VERIFIED), against ${c.observe.recurred} of ${c.observe.n} before (${c.observe.verified} VERIFIED)`, c.trial, c.observe), ctx, moves);
-    } else if (c.state === "kept") {
+    } else if (c.state === "kept" && !c.advise_only) {
       // the newest runs with it, and the newest of them that have settled (results arrive weeks after the run)
       const rows = c.rows.filter((x) => x.in === "trial" && !ctx.wrong.has(x.run));
       const last = tallyOf(rows.slice(-ctx.minTrial), "trial", ctx.wrong, ctx.results), done = tallyOf(rows.filter((x) => ctx.results.has(x.run)).slice(-ctx.minTrial), "trial", ctx.wrong, ctx.results);
@@ -361,7 +368,7 @@ export function liveLessonCandidates(repoDir: string, env: NodeJS.ProcessEnv = p
   } catch { return []; }
 }
 
-// ---- the one view and the one act (the Hub and the command line), then the command: loki improve loop [promote|rollback <id>] [off|observe|enforce]
+// ---- the one view and the one act (the Hub and the command line), then the command: loki improve loop [promote|accept|refuse|rollback <id>] [off|observe|enforce]
 
 const STATE_PLAIN: Readonly<Record<CandidateState, string>> = {
   observe: "Watching", ready: "Ready to try", trial: "On trial", kept: "Kept", rolled_back: "Taken back", retired: "Retired",
@@ -377,18 +384,24 @@ const NOTE = "What the counts mean: they compare runs before and after, on diffe
 const COLD = "Loki has read no run here yet, so there is nothing to learn from.";
 const BUSY = "Another Loki process is updating the loop; try again in a moment.";
 
-export interface CandidateView { id: string; state: CandidateState; state_say: string; kind: CandidateKind; kind_say: string; text: string; evidence: string; observe: Tally; trial: Tally; can: ("try" | "take_back")[]; why: string | null; created_at: string }
+export type LoopAct = "try" | "accept" | "refuse" | "take_back";
+export interface CandidateView { id: string; state: CandidateState; state_say: string; kind: CandidateKind; kind_say: string; text: string; evidence: string; observe: Tally; trial: Tally; can: LoopAct[]; why: string | null; created_at: string }
 export interface LoopView { mode: RuleMode; mode_say: string; runs_read: number; candidates: CandidateView[]; waiting: number; say: string; note: string }
 
 /** The counts behind one candidate, as sentences. */
 function evidenceOf(c: Candidate, env: NodeJS.ProcessEnv): string {
   const out = [`Seen on ${c.source_runs.length} runs over ${new Set(c.source_tasks).size} tasks.`];
-  if (c.kind !== "lesson") out.push(c.observe.n === 0 ? "No later run counted yet." : `Later runs counted: ${c.observe.n}; the same problem ${countWords(c.observe)}.`);
+  const min = improveMinTrial(env), tooFew = `Too few runs to tell: it takes ${min}.`;
+  if (c.kind !== "lesson" && (accepted(c) || c.trial.n > 0)) {
+    out.push(c.trial.n === 0 ? "No later run has been counted since you accepted it." : `Since you accepted it, the same problem ${countWords(c.trial)} later runs.`);
+    if (c.trial.n < min) out.push(tooFew);
+    else out.push(c.observe.n === 0 ? "No later run was counted before you accepted it, so there is nothing to compare with." : `Before that, it ${countWords(c.observe)}. These are counts, not proof that the advice made the difference.`);
+  } else if (c.kind !== "lesson") out.push(c.observe.n === 0 ? "No later run counted yet." : `Later runs counted: ${c.observe.n}; the same problem ${countWords(c.observe)}.`);
   else if (c.state === "observe") out.push(c.observe.n === 0 ? `No later run has matched it yet; it needs ${improveMinObserve(env)} before it can be tried.` : `Later runs it would have applied to: ${c.observe.n} of the ${improveMinObserve(env)} it needs; the mistake ${countWords(c.observe)}.`);
   else {
     out.push(`Before the note, the mistake ${countWords(c.observe)} runs (${c.observe.verified} VERIFIED). ${c.trial.n === 0 ? "The note has not been in a run yet." : `With the note, it ${countWords(c.trial)} runs (${c.trial.verified} VERIFIED).`}`);
     if (c.trial.n > 0) out.push(`${restsOn(c.trial, c.observe).say}.`);
-    if (c.state === "trial") out.push(`It needs ${improveMinTrial(env)} runs with the note before Loki decides.`);
+    if (c.state !== "ready" && c.trial.n < min) out.push(tooFew);
     if (c.state === "kept") out.push("Kept: it did not get worse. Loki keeps checking it on the newest runs and takes it back if that changes.");
   }
   return out.join(" ");
@@ -400,8 +413,9 @@ function viewOf(l: LoopLedger | null, mode: RuleMode, env: NodeJS.ProcessEnv): L
   const blocked = lessonsBlocked(env), onTrial = l.candidates.some((c) => c.state === "trial");
   const sorted = [...l.candidates].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
   const candidates = sorted.map((c): CandidateView => ({
-    id: c.id, state: c.state, state_say: STATE_PLAIN[c.state], kind: c.kind, kind_say: KIND_PLAIN[c.kind], text: c.text, evidence: evidenceOf(c, env), observe: c.observe, trial: c.trial,
-    can: mode === "off" ? [] : c.state === "ready" && !c.advise_only && !onTrial && !blocked ? ["try"] : c.state === "trial" || c.state === "kept" ? ["take_back"] : [],
+    id: c.id, state: c.state, state_say: accepted(c) ? "Accepted" : c.reason === REFUSED ? "Refused" : STATE_PLAIN[c.state], kind: c.kind, kind_say: KIND_PLAIN[c.kind], text: c.text, evidence: evidenceOf(c, env), observe: c.observe, trial: c.trial,
+    can: mode === "off" ? [] : c.state === "trial" || c.state === "kept" ? ["take_back"] : c.state === "observe" || c.state === "ready"
+      ? [...(c.advise_only ? ["accept" as const] : c.state === "ready" && !onTrial && !blocked ? ["try" as const] : []), "refuse" as const] : [],
     why: !LIVE.has(c.state) && c.reason ? `${c.reason}.` : null, created_at: c.created_at,
   }));
   const waiting = l.waiting ?? 0, read = l.recent.length, counted = l.recent.filter((r) => r.status !== "skipped").length;
@@ -433,8 +447,8 @@ export function loopView(repoDir: string, env: NodeJS.ProcessEnv = process.env):
   try { return look(repoDir, env).view; } catch { return { mode: "off", mode_say: "The improvement loop could not be read here.", runs_read: 0, candidates: [], waiting: 0, say: "", note: NOTE }; }
 }
 
-/** A person tries a ready note or takes one back. Refused in an agent session; `by` is kept on the history line. */
-export function decide(repoDir: string, id: string, what: "try" | "take_back", by: string, env: NodeJS.ProcessEnv = process.env): { ok: boolean; say: string } {
+/** A person accepts advice, tries a ready note (accept does the same for a note), refuses a proposal, or takes one back. Refused in an agent session; `by` is kept on the history line. */
+export function decide(repoDir: string, id: string, what: LoopAct, by: string, env: NodeJS.ProcessEnv = process.env): { ok: boolean; say: string } {
   const no = (say: string): { ok: boolean; say: string } => ({ ok: false, say });
   try {
     const session = sessionProblem(env);
@@ -447,8 +461,16 @@ export function decide(repoDir: string, id: string, what: "try" | "take_back", b
       const ctx: Ctx = { now: loopIo.now().toISOString(), mode, wrong: new Set(), results: new Map(), blocked: lessonsBlocked(env), minObserve: improveMinObserve(env), minTrial: improveMinTrial(env), maxOpen: improveMaxOpen(env), repoDir };
       const moves: Move[] = [];
       let say: string;
-      if (what === "try") {
-        if (c.advise_only) return no(`${c.id} is advice only: Loki never applies it to a run. Act on it yourself: ${c.text}`);
+      if (what === "refuse") {
+        if (c.state !== "observe" && c.state !== "ready") return no(`${c.id} is ${STATE_PLAIN[c.state].toLowerCase()}, so there is nothing to refuse. What was accepted or is on trial is undone with: loki improve loop rollback ${c.id}`);
+        move(c, "rolled_back", REFUSED, ctx, moves, "person");
+        say = `${c.id} is refused: it is not proposed again here.`;
+      } else if (what === "accept" && c.advise_only) {
+        if (c.state !== "observe") return no(`${c.id} is ${accepted(c) ? "already accepted" : STATE_PLAIN[c.state].toLowerCase()}, so it cannot be accepted`);
+        move(c, "kept", "accepted by a person", ctx, moves, "person");
+        say = `${c.id} is accepted. Loki changes nothing itself: do what it says. Later runs that hit the same problem are counted under: loki improve loop`;
+      } else if (what === "try" || what === "accept") {
+        if (c.advise_only) return no(`${c.id} is advice only: Loki never applies it to a run. Act on it yourself: ${c.text} Then record it with: loki improve loop accept ${c.id}`);
         if (ctx.blocked === "none") return no("LOKI_NO_PR_LESSONS=1 is set, so no lesson reaches a brief; unset it to try one");
         if (ctx.blocked === "user") return no("LOKI_PR_LESSONS=1 is set, so every matching lesson is already in every brief; there is nothing to promote");
         if (c.state !== "ready") return no(`${c.id} is ${STATE_PLAIN[c.state].toLowerCase()}. Only a ready candidate can be tried: it needs ${ctx.minObserve} later runs it would have applied to, and its target back in ${MIN_BACK} of them`);
@@ -459,7 +481,7 @@ export function decide(repoDir: string, id: string, what: "try" | "take_back", b
       } else {
         if (c.state !== "trial" && c.state !== "kept") return no(`${c.id} is ${STATE_PLAIN[c.state].toLowerCase()}, not on trial or kept, so there is nothing to take back`);
         move(c, "rolled_back", "taken back by a person", ctx, moves, "person");
-        say = `${c.id} is taken back: no brief carries it from the next run on.`;
+        say = c.advise_only ? `${c.id} is taken back: its runs are no longer counted. Loki changed nothing, so undo your own change if you made one.` : `${c.id} is taken back: no brief carries it from the next run on.`;
       }
       for (const m of moves) m.who = cleanQuoted(by, 80);
       writeOut(repoDir, l, moves, mode, ctx.now);
@@ -482,6 +504,8 @@ export function renderLoop(v: LoopView, o: { detail: boolean; ledger: LoopLedger
   const block = (c: CandidateView, i: number): string[] => {
     const lines = [`  ${i}. ${c.state_say}: ${c.kind_say}.`, `     "${c.text}"`, `     ${c.evidence}`];
     if (c.can.includes("try")) lines.push(`     Try it: loki improve loop promote ${c.id}`);
+    if (c.can.includes("accept")) lines.push(`     Accept it once you have done it: loki improve loop accept ${c.id}`);
+    if (c.can.includes("refuse")) lines.push(`     Refuse it: loki improve loop refuse ${c.id}`);
     if (c.can.includes("take_back")) lines.push(`     Take it back any time: loki improve loop rollback ${c.id}`);
     if (c.why) lines.push(`     Why: ${c.why}`);
     const full = o.detail ? o.ledger.candidates.find((x) => x.id === c.id) : undefined;
@@ -502,7 +526,8 @@ export function renderLoop(v: LoopView, o: { detail: boolean; ledger: LoopLedger
   return out.join("\n") + "\n";
 }
 
-const SUBS = new Set(["promote", "rollback", "off", "observe", "enforce"]);
+const ACTS: Readonly<Record<string, LoopAct>> = { promote: "try", accept: "accept", refuse: "refuse", rollback: "take_back" };
+const SUBS = new Set([...Object.keys(ACTS), "off", "observe", "enforce"]);
 const say = (s: string): string => cleanQuoted(s, 120);
 
 export const runLoop: LaneMain = async (argv) => {
@@ -517,7 +542,8 @@ export const runLoop: LaneMain = async (argv) => {
   }
   const sub = pos[0];
   if (sub !== undefined && !SUBS.has(sub)) { process.stderr.write(`loki improve loop: unknown subcommand '${say(sub)}'. Run 'loki improve --help'.\n`); return 2; }
-  if ((sub === "promote" || sub === "rollback") ? pos.length !== 2 : pos.length > 1) { process.stderr.write(`loki improve loop: usage: loki improve loop [promote <id>|rollback <id>|off|observe|enforce] [--json] [--detail]\n`); return 2; }
+  const act = sub === undefined ? undefined : ACTS[sub];
+  if (act ? pos.length !== 2 : pos.length > 1) { process.stderr.write(`loki improve loop: usage: loki improve loop [promote|accept|refuse|rollback <id>] [off|observe|enforce] [--json] [--detail]\n`); return 2; }
 
   if (sub === "off" || sub === "observe" || sub === "enforce") {
     try { mkdirSync(join(homeLokiDir(), "improve"), { recursive: true }); atomicWriteJson(switchPath(), { mode: sub, at: loopIo.now().toISOString() }); }
@@ -528,9 +554,9 @@ export const runLoop: LaneMain = async (argv) => {
     if (sub === "off") return 0;
   }
 
-  if (sub === "promote" || sub === "rollback") {
+  if (act) {
     const by = (env["LOKI_ACTOR"] ?? env["USER"] ?? "").trim() || "a person at the command line";
-    const r = decide(repoDir, pos[1]!, sub === "promote" ? "try" : "take_back", by, env);
+    const r = decide(repoDir, pos[1]!, act, by, env);
     (r.ok ? process.stdout : process.stderr).write(`${r.ok ? "" : "loki improve loop: "}${r.say}\n`);
     return r.ok ? 0 : 2;
   }

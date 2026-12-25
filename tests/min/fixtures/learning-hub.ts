@@ -58,6 +58,8 @@ const api = async (method: string, path: string, tok: string, body?: unknown, he
 const WRITES: [path: string, body: Record<string, unknown>, kind: string, target: string][] = [
   ["/v1/learning/lessons/c-1/try", { repo: "acme/api" }, "learning.lesson.try", "acme/api/c-1"],
   ["/v1/learning/lessons/c-1/take-back", { repo: "acme/api" }, "learning.lesson.take_back", "acme/api/c-1"],
+  ["/v1/learning/lessons/c-1/accept", { repo: "acme/api" }, "learning.lesson.accept", "acme/api/c-1"],
+  ["/v1/learning/lessons/c-1/refuse", { repo: "acme/api" }, "learning.lesson.refuse", "acme/api/c-1"],
   ["/v1/learning/alone/allow", { repo: "acme/api", kind: "tests" }, "learning.alone.allow", "acme/api/tests"],
   ["/v1/learning/alone/take-back", { repo: "acme/api", kind: "tests" }, "learning.alone.take_back", "acme/api/tests"],
 ];
@@ -185,6 +187,8 @@ await row("H9 the routes each have a scope row", async () => {
     ["GET", "/v1/learning", "runs:read"],
     ["POST", "/v1/learning/lessons/:id/try", "work:start"],
     ["POST", "/v1/learning/lessons/:id/take-back", "work:start"],
+    ["POST", "/v1/learning/lessons/:id/accept", "work:start"],
+    ["POST", "/v1/learning/lessons/:id/refuse", "work:start"],
     ["POST", "/v1/learning/reviews/:id/approve", "work:start"],
     ["POST", "/v1/learning/reviews/:id/drop", "work:start"],
     ["POST", "/v1/learning/reviews/:id/case", "work:start"],
