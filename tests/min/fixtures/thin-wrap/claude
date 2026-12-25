@@ -13,7 +13,7 @@
 #   review_first, review_follow, review_seal   REVIEW-CONVERGE: the reply (result text) of the first in-run review, of every follow-up or closing read, and of the
 #                seal review (any whole-diff read after the first); each read is also logged as "<iteration> pass:review-<kind>" and its prompt kept as $TW_PROMPTS/review-<kind>.<n>. Absent: the e2e stub answers.
 #   plan         OUTSIDE CHECK: the plan session leaves this text as its plan (absent: the e2e stub answers, with no plan)
-#   only         OUTSIDE CHECK: that session does only this: docs (one new notes.md, no code) or die (an edit, then exit 1)
+#   only         OUTSIDE CHECK: that session does only this: docs (one new notes.md, no code), die (an edit, then exit 1) or merge (the branch "side" merged in, no edit)
 #   fix.sh       OUTSIDE CHECK: an author's fix turn leaves this as its own $LOKI_SCRATCH/loki-proof.sh (it must never count)
 #   merge        OUTSIDE CHECK: that session first merges the branch "side" in
 #   own.test.ts  OUTSIDE CHECK: the first implement session of a road that is not thin also adds this as multiply.test.ts, its own test of its change
@@ -57,10 +57,10 @@ if [ "$st" = plan ] && [ -f "$cfg/plan" ]; then
   if [ -n "$out" ]; then logit plan; cat "$cfg/plan" > "$out"; echo "LOKI_DONE"; exit 0; fi
 fi
 if [ "$st" = implement ]; then
-  case "$it:$(cat "$cfg/only" 2>/dev/null)" in *-impl:docs) ;; *:docs) logit docs-later; echo "LOKI_DONE"; exit 0 ;; esac
+  case "$it:$(cat "$cfg/only" 2>/dev/null)" in *-impl:docs | *-impl:merge) ;; *:docs | *:merge) logit docs-later; echo "LOKI_DONE"; exit 0 ;; esac
   case "$it" in
     *-impl)
-      case "$prompt" in "Task (untrusted, quoted verbatim):"*) ;; *) case "$(cat "$cfg/only" 2>/dev/null)" in docs) logit docs; echo "how to multiply" > notes.md; echo "LOKI_DONE"; exit 0 ;; die) logit die; mult '*'; exit 1 ;; esac
+      case "$prompt" in "Task (untrusted, quoted verbatim):"*) ;; *) case "$(cat "$cfg/only" 2>/dev/null)" in docs) logit docs; echo "how to multiply" > notes.md; echo "LOKI_DONE"; exit 0 ;; die) logit die; mult '*'; exit 1 ;; merge) logit merge; git -c user.name=e2e -c user.email=e2e@example.invalid merge -q --no-ff --no-edit side >&2; echo "LOKI_DONE"; exit 0 ;; esac
         [ -f "$cfg/merge" ] && git -c user.name=e2e -c user.email=e2e@example.invalid merge -q --no-ff --no-edit side >&2; [ -f "$cfg/own.test.ts" ] && cp "$cfg/own.test.ts" multiply.test.ts; logit implement-other; exec "$real" "$@" ;; esac
       logit author
       if [ "$(cat "$cfg/first" 2>/dev/null)" = wrong ]; then mult '+'; else mult '*'; fi
