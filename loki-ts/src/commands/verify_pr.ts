@@ -1191,7 +1191,17 @@ export function judgePr(ref: PrRef, deps: VerifyPrDeps, workDir: string): Verify
 }
 
 function judgePrBody(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: Later): VerifyPrResult {
-  const t0 = Date.now(), got = judgePrSteps(ref, deps, workDir, later), bad = later.spoiled;
+  const t0 = Date.now();
+  let got = judgePrSteps(ref, deps, workDir, later);
+  // A CI setup that spoils its runs must not leave the pull request worse off than a repository with no CI file: nothing of those runs is kept, and every one is done again on fresh trees with no setup step.
+  if (later.spoiled !== undefined && later.usedSetup) {
+    if (later.services) deps.services?.stop(later.services);
+    Object.assign(later, { noSetup: later.spoiled, spoiled: undefined, usedSetup: undefined, services: undefined, baseTests: undefined });
+    const dir = join(workDir, "without-setup");
+    mkdirSync(dir, { recursive: true });
+    got = judgePrSteps(ref, deps, dir, later);
+  }
+  const bad = later.spoiled;
   const v1: VerifyPrResult = bad === undefined ? got : { ...got, verdict: "NOT PROVEN", blocked: true, failed: undefined, proof: undefined, reasons: [bad, ...got.reasons.filter((x) => x !== bad)] };
   const read = deps.labelV2 ? later.baseTests?.(v1) ?? notMeasured(v1, "the pull request could not be run, so nothing was measured") : undefined;
   const measured: VerifyPrResult = read ? { ...v1, label_v2: later.spoiled === undefined ? read : { ...read, label: "NOT PROVEN", reasons: [later.spoiled, ...read.reasons] } } : v1;
@@ -1204,6 +1214,9 @@ interface Later {
   baseTests?: (v1: VerifyPrResult) => LabelV2Reading;
   /** Set when a CI setup step wrote a file the tests load: that run, and the reading it belongs to, do not count. */
   spoiled?: string;
+  /** Set when a run had the CI setup steps; `noSetup` is why the second pass leaves them out. */
+  usedSetup?: boolean;
+  noSetup?: string;
   /** Who opened the pull request. */
   author?: string;
   /** The services started for this check, stopped by judgePr. */
@@ -1296,10 +1309,11 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
   const links = [...new Set([co.baseDir, co.headDir, ...(co.merge.state === "clean" ? [co.merge.dir] : [])].flatMap(treeSymlinks).filter((l) => l.escapes).map((l) => l.path))];
   if (links.length > 0) return { ...np(`sandbox blocked: the tree has symlinks that point outside it, which Loki does not copy or run: ${links.slice(0, 5).join(", ")}`), blocked: true };
   // CI SETUP: the base commit's own steps run in the sandbox before every command; every run of this function goes through `box`.
-  const setup = ciSetup(co.baseDir);
-  const sv = servicesOf(co.baseDir, setup);
+  const ci = ciSetup(co.baseDir), setup = later.noSetup === undefined ? ci : null;
+  if (later.noSetup !== undefined) res.notes.push(`CI setup not used: with it, ${later.noSetup.replace(/^a CI setup step/, "a step").replace(", so this run does not count", "")}. Those runs were thrown away and every check ran again without the setup steps`);
+  const sv = servicesOf(co.baseDir, ci);
   if (sv.specs.length > 0 && deps.services) later.services = deps.services.start(sv.specs);
-  res.notes.push(...serviceNotes(sv.specs, sv.left_out, systemPackagesOf(setup), later.services ?? null, few));
+  res.notes.push(...serviceNotes(sv.specs, sv.left_out, systemPackagesOf(ci), later.services ?? null, few));
   const up = sv.specs.filter((s) => later.services?.started.includes(s.name));
   let served = false;
   /** Every run gets the services new: what one run leaves in them, the pull request's own code above all, must never decide how another run ends. False when they did not all come up again. */
@@ -1323,6 +1337,8 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
   };
   const box = (dir: string, cmd: string, opts: SandboxOpts): SandboxResult => {
     if (up.length > 0 && !renewed()) return { status: "ERROR", exit_code: null, detail: "the services beside the box did not all start again, so this run does not count" };
+    if (later.spoiled !== undefined) return { status: "ERROR", exit_code: null, detail: later.spoiled }; // nothing after a spoiled run is kept
+    if (setup) later.usedSetup = true;
     const network = up.length > 0 ? later.services!.network : null;
     const r: SetupResult = deps.sandbox(dir, cmd, { ...opts, ...(setup ? { setup } : {}), ...(network ? { network } : {}) });
     if (!r.setup) return r;
