@@ -1266,7 +1266,7 @@ export function newInput(prose: Outside["prose"], text: string): boolean {
       const e = escapeRegex(v); for (const x of text.matchAll(new RegExp(`(?<![\\w$.])${e}\\s*(?::=|=(?!=))([^;\\n]*)|\\bfor\\b[^\\n]*?(?<![\\w$])${e}(?![\\w$])[^\\n]*?\\b(?:of|in|range)\\b([\\s\\S]{0,2000}?\\][^\\[]{0,3}[:){])`, "g"))) if (fresh(x[1] ?? x[2] ?? "")) return true;
     }
   }
-  for (const m of text.matchAll(/(?:^|[\s"'`=(])(?:\.{0,2}\/)?[\w@./-]*\w\.(?:[cm]?[jt]sx?|py|go|rb|php|sh)\s+([^|;&\n)<>]+)/g)) if (m[1]!.split(/\s+/).some((w) => { const b = bare(w.replace(/^--?[\w-]+=/, "")); return /\d/.test(b) && !/[\\/]|^--?[a-z]/i.test(b) && !had.has(Number.isNaN(Number(b)) ? b : String(Number(b))); })) return true;
+  for (const m of text.matchAll(/(?:^|[\s"'`=(])(?:(?:\.{0,2}\/)?[\w@./-]*\w\.(?:[cm]?[jt]sx?|py|go|rb|php|sh)|go\s+run\s+\.[\w./-]*|cargo\s+run(?:\s+(?:-q|--quiet|--offline|--release))*\s+--)\s+([^|;&\n)<>]+)/g)) if (m[1]!.split(/\s+/).some((w) => { const b = bare(w.replace(/^--?[\w-]+=/, "")); return /\d/.test(b) && !/[\\/]|^--?[a-z]/i.test(b) && !had.has(Number.isNaN(Number(b)) ? b : String(Number(b))); })) return true;
   return [...text.matchAll(/https?:\/\/[^\s\/"'`]+(\/[^\s"'`]*)/g)].some((m) => (m[1]!.match(/(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])/g) ?? []).some((v) => !had.has(String(Number(v)))));
 }
 /** The lines a change writes in a file as it is now, from the -U0 diff of that file alone: each added line that holds code, and where only code was taken out, the line before the place. */
