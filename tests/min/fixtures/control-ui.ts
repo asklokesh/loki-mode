@@ -3117,5 +3117,31 @@ await leg("practice on past work stands on the About tab of a repository on a co
   if (about("notes", true).includes("Practice on past work")) throw new Error("a folder offers practice");
 });
 
+await leg("imported: the repository page's answer lists an imported record apart, as said there, with what was checked here; this Hub's runs hold none of it", async () => {
+  const { localRepos: lrT } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs"), { tmpdir } = await import("node:os"), { spawnSync } = await import("node:child_process");
+  const { recordDir, repoId } = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js")), { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  const { RepoView } = await import(join(ui, "components/Repo.tsx"));
+  const base = mkdtempSync(join(tmpdir(), "imp-")), repo = join(base, "moved");
+  let rec = "";
+  try {
+    mkdirSync(repo); spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "remote", "add", "origin", "https://ghe.example.com/team/imported-hub.git"]);
+    rec = recordDir(repoId(repo)); mkdirSync(join(rec, "imported"), { recursive: true });
+    const run = { run_id: "e10-x", asked: "add a limit", result: "VERIFIED", cost_usd: null, model: null, reasons: [], receipt: null };
+    writeFileSync(join(rec, "imported", "e10-x.json"), JSON.stringify({ run, receipt: null, receipt_left_out: "it holds a home folder path", sha256: "0", from: { machine: "0123456789ab", file: "record.jsonl", exported_at: "2026-12-25T00:00:00Z", imported_at: "2026-12-25T00:00:00Z" } }));
+    const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true });
+    t.db.insert(lrT).values({ sourceId: "i", realpath: repo, name: "moved", discoveredAt: "2026-12-25T00:00:00Z" }).run();
+    const at = (path: string) => t.app.request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1" } }, peer);
+    const got = (await (await at("/v1/repo/imported?repo=moved")).json()) as { runs: { run_id: string; signature: { state: string } }[] };
+    eq(got.runs.map((r) => [r.run_id, r.signature.state]), [["e10-x", "no receipt"]], "the imported run");
+    eq(((await (await at("/v1/runs")).json()) as { total: number }).total, 0, "not among this Hub's runs");
+    const draw = (imported: unknown): string => renderToStaticMarkup(createElement(RepoView, { name: "moved", folder: true, d: { work: [], workErr: null, know: null, knowErr: null, imported }, onShowWork: () => {}, issues: null }));
+    const h = draw(got.runs).replace(/<!-- -->/g, "");
+    ok0(h.includes("Imported from another machine (1), not counted as work done here") && h.includes("Said VERIFIED there. Cost not measured") && h.includes("Here: no receipt."), `the fold: ${h.slice(0, 600)}`);
+    ok0(!draw([]).includes("Imported from another machine"), "nothing when there is none");
+  } finally { rmSync(base, { recursive: true, force: true }); if (rec) rmSync(rec, { recursive: true, force: true }); }
+});
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

@@ -287,7 +287,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/keys", "machine"],
   ["GET", "/v1/workspace", "machine"],
   ["PUT", "/v1/workspace", "machine"],
-  ["GET", "/v1/repo/knowledge", "machine"],
+  ["GET", "/v1/repo/knowledge", "machine"], ["GET", "/v1/repo/imported", "machine"],
   // lane B1 work queue (mounted only with LOKI_QUEUE=control on the server). #828: a worker token (role worker) holds queue:work for the lease
   // cycle, its lease limited to its organisation's repositories (routes/queue.ts), and queue:stats for depth; enqueue, cancel, settings and
   // reading items stay the owner's.

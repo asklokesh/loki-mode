@@ -329,6 +329,9 @@ export interface Workspace { repos: string[]; folders?: Record<string, string>; 
 export const getWorkspace = (): Promise<Workspace> => get<Workspace>("/v1/workspace");
 export interface RepoKnowledge { repo: string; instructions: { path: string; bytes: number; truncated: boolean; text: string }[]; notes: { path: string; bytes: number; preview: string }[]; /** the files about what the repository cares about; missing: an older Hub */ cares?: { path: string; found: boolean; bytes: number }[]; /** how many tests gave two results on one commit */ unsteady?: number }
 export const getKnowledge = (repo: string): Promise<RepoKnowledge> => get<RepoKnowledge>(`/v1/repo/knowledge?repo=${encodeURIComponent(repo)}`);
+/** A run loaded from another machine's export. result and cost_usd are what that machine's record says; signature is what this machine checked. */
+export interface ImportedRun { run_id: string; asked: string | null; result: string; cost_usd: number | null; model: string | null; reasons: string[]; from: { machine: string; file: string; exported_at: string }; signature: { state: string; say: string } }
+export const getImported = (repo: string): Promise<{ runs: ImportedRun[] }> => get<{ runs: ImportedRun[] }>(`/v1/repo/imported?repo=${encodeURIComponent(repo)}`);
 
 // ---- What Loki learned in one repository and what it may do alone there (server routes/improve.ts, 13.22.0). The page draws the answer: the sentences, the counts
 // and the buttons (`can`) are the server's; the page offers no button the server did not. ----

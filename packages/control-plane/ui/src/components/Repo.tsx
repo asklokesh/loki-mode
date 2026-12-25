@@ -2,7 +2,7 @@
 // open GitHub issues (RepoIssues.tsx); About is one line a part (guide, safety checks, known holes, what Loki knows, live), each opening in place, and practice on past work (Practice.tsx); Move shows only while an
 // old system is being moved. Read only apart from Start and practice.
 import { useEffect, useState, type ReactNode } from "react";
-import { getKnowledge, HttpError, type RepoKnowledge, type WorkItem } from "../api";
+import { getImported, getKnowledge, HttpError, ownsHub, type ImportedRun, type RepoKnowledge, type WorkItem } from "../api";
 import { keep, useKept } from "../lib/data";
 import { href, withQuery, type AboutPart, type RepoTab } from "../lib/router";
 import { plainScope, sigUnchecked, workHref, workTitle } from "../lib/model";
@@ -29,7 +29,7 @@ export const REPO_TABS: readonly [RepoTab, string][] = [["work", "Work"], ["issu
 const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} kB`);
 const NO_COPY = "This Hub has no copy of this repository. Connect its folder to read this.";
 
-export interface RepoData { work: WorkItem[] | null; workErr: string | null; know: RepoKnowledge | null; knowErr: string | null }
+export interface RepoData { work: WorkItem[] | null; workErr: string | null; know: RepoKnowledge | null; knowErr: string | null; imported?: ImportedRun[] }
 
 /** The Open issues of one repository, keyed by it: going to another repository's page mounts a new list (fresh list, selection and result),
  *  so a start still in flight on the old one can never fill the new page with the old repository's issues or answer. */
@@ -69,6 +69,23 @@ function knowledgeCard(d: RepoData): ReactNode {
         </>
       )}
     </section>
+  );
+}
+
+/** Runs loaded from another machine's record, apart from the work done here: no seal and no label of this Hub's own. Nothing when there are none. */
+function importedPart(runs: ImportedRun[] | undefined): ReactNode {
+  if (!runs?.length) return null;
+  return (
+    <details className="lk-pad">
+      <summary className="lk-tap">Imported from another machine ({runs.length}), not counted as work done here</summary>
+      {runs.map((r) => (
+        <div key={r.run_id}>
+          <p className="lk-text lk-long">{r.asked ?? r.run_id}</p>
+          <p className="lk-f2 lk-sm lk-long">Said {r.result} there. {r.cost_usd === null ? "Cost not measured" : `$${r.cost_usd.toFixed(2)}`}, model {r.model ?? "not recorded"}. From machine {r.from.machine}, file {r.from.file}, exported {r.from.exported_at.slice(0, 10)}. Here: {r.signature.say}.</p>
+          {r.reasons.slice(0, 3).map((why, i) => <p key={i} className="lk-f3 lk-sm lk-long">{why}</p>)}
+        </div>
+      ))}
+    </details>
   );
 }
 
@@ -160,6 +177,7 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
               {!work ? (d.workErr ? null : <Loading what="Reading the work" />)
                 : work.length ? <ListRows label="Work">{work.map(workRow)}</ListRows>
                 : <Empty icon="work" title="Nothing has been done here yet." action={start ?? undefined}>{null}</Empty>}
+              {importedPart(d.imported)}
               {name ? (
                 <div className="lk-pad">
                   <div className="lk-list-head"><h2>About this repository</h2><a className="lk-link" href={href.repo(name, "about")}>Open About</a></div>
@@ -193,6 +211,12 @@ export function Repo({ name, tab = "work", part = null, folder = false, onShowWo
       .catch((e: unknown) => { if (alive) setD((o) => ({ ...o, workErr: (e as Error).message || "Could not read the work." })); });
     return () => { alive = false; };
   }, [name, tick, again]);
+  useEffect(() => {
+    if (!name) return;
+    let alive = true;
+    ownsHub().then((owner) => (owner ? getImported(name) : null)).then((r) => { if (alive && r) setD((o) => ({ ...o, imported: r.runs })); }).catch(() => undefined); // the route is this machine's owner's only; an older Hub has no such answer
+    return () => { alive = false; };
+  }, [name, tick]);
   const wantKnow = part === "knowledge";
   useEffect(() => {
     if (!name || !wantKnow) return;

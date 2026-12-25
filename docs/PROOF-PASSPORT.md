@@ -132,3 +132,20 @@ A pull request takes no file from the token Loki uses, so the receipt comment sa
 
 `LOKI_PR_PASSPORT=0` turns the passport off; the comment then says `Passport: passport disabled`. See `docs/merge-queue.md` for `loki review queue`, which ranks open Loki PRs and marks the ones whose passport verifies.
 
+
+## The record as one file
+
+Loki keeps a record of each repository on the machine that did the work. To keep it when that machine, a vendor or a person leaves, write it out as one file and load it on another machine, inside a checkout of the same repository:
+
+```
+loki runs --export record.jsonl
+loki receipt key > source.jwk
+loki runs --import record.jsonl --pubkey source.jwk
+loki runs --imported --pubkey source.jwk
+```
+
+The file holds each run's request, result, reasons, model, cost (`not measured` when nothing measured it) and signed receipt. A receipt leaves byte for byte or not at all: one that holds a home folder path or a secret-shaped value is left out and named, because masking it would break its signature. The event log, the run's own files and the signing key are not in the file.
+
+An import is checked whole. A changed, cut or malformed file is refused, the part is named and nothing is written. Imported entries are kept apart from this machine's runs: they read as imported, are never counted as this machine's checks, and a second import adds nothing.
+
+A signature reads as checked only against a key this machine already trusts: `--pubkey <file>`, `receipts.trusted_keys` in `loki.yaml`, or this machine's own key. The file carries no key, so take the public key by another route. The other fields are only as good as whoever handed you the file: its hashes catch damage and casual edits, not someone who rewrites them.

@@ -3,13 +3,14 @@
 // and `loki runs --remote`, which rebuilds the machine record cache (repo_record.ts runs.jsonl) from the forge. New file: no existing module
 // owns trust classification of a forge-held receipt or the remote run index; receipt_surface.ts owns rendering and posting only.
 import { execFile, spawnSync } from "node:child_process";
-import { createPublicKey, type KeyObject } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash, createPublicKey, type KeyObject } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { labelWords } from "../engine10/output.ts";
+import { receiptUsd } from "../providers/provider_cost.ts";
 import { currentLabel } from "../engine10/types.ts";
-import { verifyEnvelopeWith } from "../engine10/verify_cmd.ts";
-import { isEnvelope, type DsseEnvelope } from "../features/receipt_dsse.ts";
+import { checkAttestation, computeReceiptHash, verifyEnvelopeWith } from "../engine10/verify_cmd.ts";
+import { isEnvelope, outcomeOf, type DsseEnvelope } from "../features/receipt_dsse.ts";
 import { kidOf } from "./receipt_signer.ts";
 import { slugOnHost } from "./code_host.ts";
 import { passportsIn, runIdOfComment } from "./receipt_surface.ts";
@@ -18,7 +19,7 @@ import { stripInvisible } from "./redact.ts";
 import { safeGit } from "./safe_git.ts";
 import { gradeOf, RESULT_SAY, resultOf, settledOf, stayedOf } from "../measures/kept.ts";
 import { filesAtRef, readRef } from "../e10ext/knowledge_facts.ts";
-import { closedFindings, type Defect, findingKey, openFindings } from "./label_gate.ts";
+import { closedFindings, type Defect, findingKey, openFindings, readVerdict } from "./label_gate.ts";
 
 
 const boolOf = (v: string | null): boolean | null => (v === null ? null : /^(true|yes|on)$/i.test(v) ? true : /^(false|no|off)$/i.test(v) ? false : null);
@@ -548,4 +549,202 @@ export async function outcomesBrief(ctx: { runDir: string; repoDir: string; runI
     note({ rows: rows.map((r) => r.run_id), relevant: ans?.relevant ?? null, advice: ans?.advice ?? null, bytes: block ? Buffer.byteLength(block) : 0 });
     return block;
   } catch { return null; }
+}
+
+// ---------- the record as one file (`loki runs --export / --import / --imported`) ----------
+// JSON lines: a header, one line per run with its own sha256, and an end line with the sha256 of everything before it. An import is checked whole before
+// anything is written, goes only to <record>/imported/<run id>.json, and nothing that counts this machine's own runs reads that folder.
+
+const EXPORT_FORMAT = "loki.record-export/1";
+const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const digest = (s: string): string => createHash("sha256").update(s).digest("hex");
+export interface ExportedRun {
+  run_id: string; started_at: string | null; ended_at: string | null; issue: number | null; branch: string | null; pr_url: string | null;
+  asked: string | null; model: string | null; result: string; reasons: string[]; cost_usd: number | null; after: string | null;
+}
+interface Entry { run: ExportedRun; receipt: string | null; receipt_left_out: string | null }
+interface Stored extends Entry { sha256: string; from: { machine: string; exported_at: string; file: string; imported_at: string } }
+const partSha = (e: Entry): string => digest(JSON.stringify([e.run, e.receipt, e.receipt_left_out]));
+const objOf = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const parsedObj = (text: string): Record<string, unknown> | null => { try { const j: unknown = JSON.parse(text); return j && typeof j === "object" && !Array.isArray(j) ? (j as Record<string, unknown>) : null; } catch { return null; } };
+
+/** Why a receipt cannot leave this machine, or null. It leaves byte for byte or not at all: masking it would break its signature. */
+function cannotLeave(text: string, clean: (s: string) => string): string | null {
+  const r = parsedObj(text);
+  if (!r) return "it is not readable JSON";
+  const { verification, ...body } = r, { jwt: _jwt, ...rest } = objOf(verification);
+  const dirty = (v: unknown): boolean => typeof v === "string" ? clean(v) !== v : !!v && typeof v === "object" && Object.entries(v).some(([k, w]) => clean(k) !== k || dirty(w));
+  const whole = JSON.stringify([body, rest]);
+  return dirty(body) || dirty(rest) || clean(whole) !== whole ? "it holds a home folder path or a secret-shaped value, and masking it would break its signature" : null;
+}
+
+/** Writes this repository's record to one new file. An existing file is never overwritten. */
+export async function exportRecord(file: string, o: { repoDir?: string; env?: NodeJS.ProcessEnv } = {}): Promise<{ ok: true; repo: string; runs: number; receipts: number; left_out: string[] } | { ok: false; why: string }> {
+  const repoDir = o.repoDir ?? process.cwd(), env = o.env ?? process.env;
+  const rr = await import("./repo_record.ts"), { cleanDeep, cleanText } = await import("../metrics/improve_data.ts"), { cardFacts } = await import("./receipt_surface.ts");
+  const { fold, readEvents, runCostUsd } = await import("../engine10/events.ts"), { rawHostId } = await import("./outbox.ts");
+  const id = rr.repoId(repoDir), record = rr.recordDir(id, env);
+  const starts = new Map(rr.listRuns(record).map((r) => [r.start.run_id, r] as const)), dirs = new Map(rr.repoRuns(repoDir, undefined, env).map((r) => [r.id, r.dir] as const)), outcomes = rr.readOutcomes(record);
+  const lines: string[] = [], left: string[] = [];
+  let receipts = 0;
+  for (const runId of [...new Set([...starts.keys(), ...dirs.keys()])].filter((x) => RUN_ID.test(x)).sort()) {
+    const known = starts.get(runId), dir = dirs.get(runId) ?? join(record, "runs", runId), out = outcomes.get(runId);
+    let text: string | null = null;
+    try { text = readFileSync(join(dir, "receipt.json"), "utf8"); } catch { /* none */ }
+    const r = text === null ? null : parsedObj(text);
+    const why = text === null ? "the run has no receipt" : cannotLeave(text, cleanText);
+    let events: ReturnType<typeof readEvents> = [];
+    try { events = readEvents(join(dir, "events.jsonl")); } catch { /* no event log */ }
+    const seen = r ? cardFacts(dir, runId, r) : null;
+    const ran = objOf(r?.["ran_under"]), intake = objOf(events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data);
+    const asked = seen?.ask ?? (typeof intake["title"] === "string" ? intake["title"] : typeof intake["task"] === "string" ? intake["task"].split("\n")[0]! : null);
+    const run = cleanDeep({
+      run_id: runId,
+      started_at: known?.start.started_at ?? events[0]?.ts ?? null, ended_at: known?.end?.ended_at ?? null,
+      issue: known?.start.issue ?? null, branch: known?.start.branch ?? null, pr_url: known?.end?.pr_url ?? out?.pr_url ?? null,
+      asked, model: typeof ran["model"] === "string" && ran["model"] !== "unknown" ? ran["model"] : null,
+      result: r ? currentLabel(outcomeOf(r)) : known?.end?.verdict ?? "NO RECEIPT",
+      reasons: [readWhy(r), ...(Array.isArray(r?.["not_proven"]) ? (r["not_proven"] as unknown[]) : []), known?.end?.kept_reason].filter((x): x is string => typeof x === "string" && x !== ""),
+      cost_usd: r ? receiptUsd(r["cost"]) : events.length ? runCostUsd(events, fold(events).run.tampered) : null,
+      after: out ? `pull request ${out.state}${out.reverted ? ", reverted" : ""}` : null,
+    }) as ExportedRun;
+    const entry: Entry = { run, receipt: why === null ? text : null, receipt_left_out: why };
+    if (entry.receipt !== null) receipts++;
+    else if (text !== null) left.push(`${runId}: ${why}`);
+    lines.push(JSON.stringify({ ...entry, sha256: partSha(entry) }));
+  }
+  if (!lines.length) return { ok: false, why: `no runs are recorded for ${id.key} on this machine` };
+  const head = JSON.stringify({ format: EXPORT_FORMAT, repo: cleanText(id.key), machine: digest(rawHostId()).slice(0, 12), exported_at: new Date().toISOString() });
+  const body = [head, ...lines].join("\n") + "\n";
+  try { writeFileSync(file, `${body}${JSON.stringify({ end: true, runs: lines.length, sha256: digest(body) })}\n`, { flag: "wx", mode: 0o600 }); }
+  catch (e) { const code = (e as NodeJS.ErrnoException).code; return { ok: false, why: code === "EEXIST" ? `${file} is already there and was not overwritten; name a new file` : `${file} cannot be written (${code ?? "error"})` }; }
+  return { ok: true, repo: id.key, runs: lines.length, receipts, left_out: left };
+}
+const readWhy = (r: Record<string, unknown> | null): string | null => (r ? readVerdict(r).why : null);
+
+/** The whole file, checked, or the part that is wrong. Nothing is written here. */
+function readExport(text: string): { repo: string; machine: string; exported_at: string; entries: (Entry & { sha256: string })[] } | { bad: string } {
+  if (!text.endsWith("\n")) return { bad: "the end of the file: it is cut (the last line is not complete)" };
+  const lines = text.slice(0, -1).split("\n");
+  const head = parsedObj(lines[0]!);
+  if (!head || head["format"] !== EXPORT_FORMAT || typeof head["repo"] !== "string" || typeof head["machine"] !== "string" || !/^[0-9a-f]{12}$/.test(head["machine"]) || typeof head["exported_at"] !== "string" || !/^[0-9T:.Z-]{1,40}$/.test(head["exported_at"]))
+    return { bad: `line 1 (the header): it is not a ${EXPORT_FORMAT} file` };
+  const end = lines.length > 1 ? parsedObj(lines.at(-1)!) : null;
+  if (!end || end["end"] !== true) return { bad: "the end of the file: it is cut (there is no end line)" };
+  const entries: (Entry & { sha256: string })[] = [], ids = new Set<string>();
+  for (let i = 1; i < lines.length - 1; i++) {
+    const at = `line ${i + 1}`, e = parsedObj(lines[i]!), run = objOf(e?.["run"]), runId = run["run_id"];
+    if (!e || typeof runId !== "string") return { bad: `${at}: it is not a run entry` };
+    if (!RUN_ID.test(runId) || runId.includes("..")) return { bad: `${at}: the run id ${JSON.stringify(runId).slice(0, 80)} is not a plain name` };
+    const part = `${at} (run ${runId})`;
+    const texts = ["started_at", "ended_at", "branch", "pr_url", "asked", "model", "after"].every((k) => run[k] === null || typeof run[k] === "string");
+    const shape = texts && typeof run["result"] === "string" && Array.isArray(run["reasons"]) && (run["reasons"] as unknown[]).every((x) => typeof x === "string") && (run["issue"] === null || Number.isInteger(run["issue"]))
+      && (run["cost_usd"] === null || (typeof run["cost_usd"] === "number" && run["cost_usd"] >= 0)) && (e["receipt"] === null || typeof e["receipt"] === "string") && (e["receipt_left_out"] === null || typeof e["receipt_left_out"] === "string");
+    if (!shape) return { bad: `${part}: a field is missing or has the wrong type` };
+    const entry = e as unknown as Entry & { sha256: string };
+    if (entry.sha256 !== partSha(entry)) return { bad: `${part}: it was changed after the export` };
+    if (ids.has(runId)) return { bad: `${part}: the run is in the file twice` };
+    ids.add(runId);
+    if (entry.receipt !== null) {
+      const r = parsedObj(entry.receipt);
+      if (!r || r["run_id"] !== runId) return { bad: `${part}: its receipt is not the receipt of this run` };
+      let hash = ""; try { hash = computeReceiptHash(r); } catch { /* nested too deeply */ }
+      if (!hash || r["receipt_sha256"] !== hash) return { bad: `${part}: its receipt was changed after it was sealed` };
+    }
+    entries.push(entry);
+  }
+  if (end["runs"] !== entries.length) return { bad: `the end line: it counts ${String(end["runs"])} runs and the file holds ${entries.length}` };
+  if (end["sha256"] !== digest(lines.slice(0, -1).join("\n") + "\n")) return { bad: "the file as a whole: it was changed after the export" };
+  return { repo: head["repo"], machine: head["machine"], exported_at: head["exported_at"], entries };
+}
+
+export interface KeyChoice { pubkey?: KeyObject; trusted?: ReadonlyMap<string, KeyObject> }
+/** What this machine itself can say of an imported receipt's signature, now. Good only when a key it already trusts checked it: the file carries no key. */
+export function signatureOf(receipt: string | null, keys: KeyChoice): { state: "checked" | "not checked" | "does not hold" | "unsigned" | "no receipt"; say: string } {
+  const r = receipt === null ? null : parsedObj(receipt);
+  if (!r) return { state: "no receipt", say: "no receipt" };
+  const v = objOf(r["verification"]), jwt = v["jwt"];
+  if (typeof jwt !== "string") return { state: "unsigned", say: "receipt is unsigned" };
+  const trusted = keys.pubkey || !keys.trusted?.size ? undefined : keys.trusted;
+  const out = checkAttestation(jwt, computeReceiptHash(r), keys.pubkey, trusted);
+  let kid = "unknown"; try { const k = (JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as { kid?: unknown }).kid; if (typeof k === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(k)) kid = k; } catch { /* said as unknown */ }
+  if (out.status === "tampered") return { state: "does not hold", say: `signature does not hold (key ${kid})` };
+  if (out.status === "unchecked") return { state: "not checked", say: `signature not checked (no trusted key here for ${kid}; pass --pubkey <file>)` };
+  return { state: "checked", say: `signature checked (key ${kid}, ${keys.pubkey ? "given with --pubkey" : trusted ? "listed in loki.yaml trusted_keys" : "this machine's own key"})` };
+}
+
+const importedDir = (record: string): string => join(record, "imported");
+/** Loads an export into this repository's record. All or nothing on a bad file; a run already there, its own or imported, is never written over. */
+export async function importRecord(file: string, o: { repoDir?: string; env?: NodeJS.ProcessEnv; keys?: KeyChoice } = {}): Promise<{ ok: true; repo: string; added: string[]; same: string[]; own: string[]; differs: string[] } | { ok: false; why: string }> {
+  const repoDir = o.repoDir ?? process.cwd(), env = o.env ?? process.env, rr = await import("./repo_record.ts"), { cleanText } = await import("../metrics/improve_data.ts");
+  let text = "";
+  try { text = readFileSync(file, "utf8"); } catch (e) { return { ok: false, why: `${file} cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"}). Nothing was written.` }; }
+  const got = readExport(text);
+  const refuse = (part: string): { ok: false; why: string } => ({ ok: false, why: `refused, ${part}. Nothing was written.` });
+  if ("bad" in got) return refuse(got.bad);
+  const forged = got.entries.find((e) => signatureOf(e.receipt, o.keys ?? {}).state === "does not hold");
+  if (forged) return refuse(`run ${forged.run.run_id}: the signature of its receipt does not hold`);
+  const id = rr.repoId(repoDir);
+  if (got.repo !== id.key) return refuse(`line 1 (the header): the file is the record of ${cleanText(got.repo).slice(0, 200)} and this folder is ${id.key}; run this inside a checkout of that repository`);
+  const own = new Set([...rr.listRuns(rr.recordDir(id, env)).map((r) => r.start.run_id), ...rr.repoRuns(repoDir, undefined, env).map((r) => r.id)]);
+  const dir = rr.ensureSub(rr.repoRecord(repoDir, { env }).dir, "imported");
+  const res = { ok: true as const, repo: id.key, added: [] as string[], same: [] as string[], own: [] as string[], differs: [] as string[] };
+  const from = { machine: got.machine, exported_at: got.exported_at, file: cleanText(basename(file)).slice(0, 200), imported_at: new Date().toISOString() };
+  for (const e of got.entries) {
+    const runId = e.run.run_id;
+    if (own.has(runId)) { res.own.push(runId); continue; }
+    const to = join(dir, `${runId}.json`);
+    if (rr.createExclusive(to, `${JSON.stringify({ ...e, from } satisfies Stored)}\n`)) res.added.push(runId);
+    else (parsedObj(readFileSync(to, "utf8"))?.["sha256"] === e.sha256 ? res.same : res.differs).push(runId);
+  }
+  return res;
+}
+
+export interface ImportedRow extends ExportedRun { from: Stored["from"]; signature: ReturnType<typeof signatureOf>; receipt_left_out: string | null }
+/** The imported runs of one record, oldest first. The result and cost are read from the receipt when there is one. Never throws. */
+export function importedRows(record: string, keys: KeyChoice = {}): ImportedRow[] {
+  let names: string[] = [];
+  try { names = readdirSync(importedDir(record)).filter((n) => n.endsWith(".json")).sort(); } catch { return []; }
+  return names.flatMap((n) => {
+    try {
+      const s = JSON.parse(readFileSync(join(importedDir(record), n), "utf8")) as Stored, r = s.receipt === null ? null : parsedObj(s.receipt);
+      return [{ ...s.run, ...(r ? { result: currentLabel(outcomeOf(r)), cost_usd: receiptUsd(r["cost"]) } : {}), from: s.from, receipt_left_out: s.receipt_left_out, signature: signatureOf(s.receipt, keys) }];
+    } catch { return []; }
+  });
+}
+/** "imported, said VERIFIED there": never a result of this machine. */
+export const importedResult = (row: { result: string }): string => `IMPORTED (said ${labelWords(row.result)} there)`;
+
+/** `loki runs --export <file> | --import <file> | --imported`. */
+export async function runRecordFile(verb: "export" | "import" | "imported", o: { file?: string; pubkey?: KeyObject; json?: boolean; repoDir?: string; env?: NodeJS.ProcessEnv }): Promise<number> {
+  const repoDir = o.repoDir ?? process.cwd(), env = o.env ?? process.env, out = (s: string): void => { process.stdout.write(s); };
+  const keys: KeyChoice = o.pubkey ? { pubkey: o.pubkey } : { trusted: trustedKeys(repoDir).keys };
+  if (verb === "export") {
+    const r = await exportRecord(o.file!, { repoDir, env });
+    if (!r.ok) { process.stderr.write(`loki runs --export: ${r.why}\n`); return 1; }
+    out(`Exported ${r.runs} run${r.runs === 1 ? "" : "s"} of ${r.repo} to ${o.file} (${r.receipts} signed receipt file${r.receipts === 1 ? "" : "s"} included)\n`);
+    for (const l of r.left_out) out(`Receipt left out, ${l}\n`);
+    return 0;
+  }
+  if (verb === "import") {
+    const r = await importRecord(o.file!, { repoDir, env, keys });
+    if (!r.ok) { process.stderr.write(`loki runs --import: ${r.why}\n`); return 1; }
+    out(`Imported into the record of ${r.repo}: ${r.added.length} added, ${r.same.length} already imported, ${r.own.length} are this machine's own runs (kept as they are)\n`);
+    for (const id of r.differs) out(`Not written: ${id} was imported before with other content, and that one is kept\n`);
+    out("See them with: loki runs --imported\n");
+    return 0;
+  }
+  const rr = await import("./repo_record.ts"), rows = importedRows(rr.recordDir(rr.repoId(repoDir), env), keys);
+  if (o.json) { out(`${JSON.stringify(rows)}\n`); return 0; }
+  if (!rows.length) { out("No imported runs in this repository's record.\n"); return 0; }
+  const line = (v: string): string => stripInvisible(v).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, " ").slice(0, 300);
+  for (const r of rows) {
+    out(`${r.run_id}  ${importedResult(r)}  ${r.cost_usd === null ? "cost not measured" : `$${r.cost_usd.toFixed(2)}`}  model ${line(r.model ?? "not recorded")}\n`);
+    out(`    from machine ${r.from.machine}, file ${line(r.from.file)}, exported ${r.from.exported_at.slice(0, 10)}\n`);
+    out(`    ${r.signature.say}${r.signature.state === "no receipt" && r.receipt_left_out ? `: ${line(r.receipt_left_out)}` : ""}\n`);
+    if (r.asked) out(`    asked: ${line(r.asked)}\n`);
+    for (const why of r.reasons.slice(0, 3)) out(`    why: ${line(why)}\n`);
+  }
+  out("Imported entries are another machine's record. They are not counted as this machine's runs or checks.\n");
+  return 0;
 }

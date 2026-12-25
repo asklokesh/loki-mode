@@ -167,4 +167,73 @@ has "doctor reports the legacy import" "$out" "legacy import: done"
 out="$(cd "$A" && bun "$ROOT/loki-ts/src/cli.ts" doctor --json 2>/dev/null)"
 jq -e '.summary' <<< "$out" >/dev/null 2>&1 && ok "doctor --json is still valid JSON inside a recorded repository" || bad "doctor --json: $(head -c 200 <<< "$out")"
 
+echo "TEST: loki runs --export / --import: the record as one file, loaded under another HOME"
+CLI="$ROOT/loki-ts/src/cli.ts"
+X="$T/rec-x"; HX="$T/home-x"; HY="$T/home-y"; mkdir -p "$X" "$HX" "$HY"
+gx -C "$X" init -q && echo x > "$X/f" && gx -C "$X" add f && gx -C "$X" commit -qm init && gx -C "$X" remote add origin https://ghe.example.com/team/moved.git
+gx clone -q "$X" "$T/rec-y" && gx -C "$T/rec-y" remote set-url origin git@ghe.example.com:team/moved.git
+Y="$T/rec-y"
+HOME="$HX" bun -e "
+const { receiptSha256, signReceipt } = await import('$ROOT/loki-ts/src/engine10/stages/seal.ts');
+const fs = require('node:fs');
+const seal = (id, extra) => { const b = { schema: 'loki.v10.receipt/1', run_id: id, verdict: 'VERIFIED', not_proven: [], checks: [], ran_under: { model: 'claude-test-model' }, ...extra }; const h = receiptSha256(b); const d = '$X/.loki/runs/' + id; fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(d + '/receipt.json', JSON.stringify({ ...b, receipt_sha256: h, verification: signReceipt(id, h) }, null, 2)); };
+seal('e10-20261225-000001-aa', { cost: { usd: 1.25 } });
+seal('e10-20261225-000002-bb', { cost: { usd: 0, source: 'cli-invoker-unmetered' }, not_proven: ['token=ghp_' + 'a1'.repeat(18) + ' under $HX/work'] });
+" || bad "could not seed the two receipts"
+HOME="$HX" bun "$CLI" receipt key > "$T/x.pub" 2>/dev/null
+jq -e .x "$T/x.pub" >/dev/null 2>&1 || bad "no public key from loki receipt key"
+runs_at() { local home="$1" dir="$2"; shift 2; (cd "$dir" && HOME="$home" bun "$CLI" runs "$@" 2>&1); }
+F="$T/record.jsonl"
+out="$(runs_at "$HX" "$X" --export "$F")"; rc=$?
+[ "$rc" = 0 ] && ok "export writes one file" || bad "export rc $rc: $out"
+has "export names the receipt it had to leave out" "$out" "Receipt left out, e10-20261225-000002-bb"
+if grep -qE "ghp_a1|$HX|$T" "$F"; then bad "the export holds a token or a local path"; else ok "no token and no home or local path in the export"; fi
+has "unmeasured cost is null in the file" "$(grep '000002-bb' "$F")" '"cost_usd":null'
+out="$(runs_at "$HX" "$X" --export "$F")"; rc=$?
+[ "$rc" = 1 ] && has "export does not overwrite a file" "$out" "was not overwritten"
+
+ry="$HY/.loki/repos/ghe.example.com/team/moved"
+refused() { # name, file, words the refusal holds
+    local out rc; out="$(runs_at "$HY" "$Y" --import "$2")"; rc=$?
+    { [ "$rc" = 1 ] && case "$out" in *"$3"*"Nothing was written."*) true ;; *) false ;; esac; } && [ ! -e "$ry" ] && ok "import refuses $1" || bad "import of $1: rc $rc: $out"
+}
+sed 's/claude-test-model","result/other-model","result/' "$F" > "$T/changed.jsonl"
+refused "a changed run, naming it" "$T/changed.jsonl" "(run e10-20261225-000001-aa): it was changed"
+head -n 2 "$F" > "$T/cut.jsonl"; refused "a file cut between lines" "$T/cut.jsonl" "it is cut"
+head -c 300 "$F" > "$T/cut2.jsonl"; refused "a file cut inside a line" "$T/cut2.jsonl" "it is cut"
+awk 'NR==2{print "{not json"; next} {print}' "$F" > "$T/bad.jsonl"; refused "a malformed line" "$T/bad.jsonl" "line 2: it is not a run entry"
+# every hash made right again, so only the named check can refuse
+reseal() { bun -e "
+const fs = require('node:fs'), h = (s) => require('node:crypto').createHash('sha256').update(s).digest('hex');
+const l = fs.readFileSync('$F', 'utf8').trim().split('\n'), e = JSON.parse(l[1]);
+$1
+e.sha256 = h(JSON.stringify([e.run, e.receipt, e.receipt_left_out])); l[1] = JSON.stringify(e);
+const body = l.slice(0, -1).join('\n') + '\n';
+fs.writeFileSync('$2', body + JSON.stringify({ end: true, runs: l.length - 2, sha256: h(body) }) + '\n');
+"; }
+reseal "e.run.run_id = '../../../../escape';" "$T/escape.jsonl"; refused "a run id that is a path" "$T/escape.jsonl" "is not a plain name"
+reseal "e.receipt = e.receipt.replace('1.25', '0.01');" "$T/forged.jsonl"; refused "a receipt changed with the file's hashes redone" "$T/forged.jsonl" "receipt was changed after it was sealed"
+reseal "const r = JSON.parse(e.receipt), j = r.verification.jwt.split('.'); j[2] = (j[2][0] === 'A' ? 'B' : 'A') + j[2].slice(1); r.verification.jwt = j.join('.'); e.receipt = JSON.stringify(r);" "$T/sig.jsonl"
+out="$(runs_at "$HY" "$Y" --import "$T/sig.jsonl" --pubkey "$T/x.pub")"; has "a bad signature under a known key is refused" "$out" "signature of its receipt does not hold"
+out="$(runs_at "$HY" "$A" --import "$F")"; has "a record of another repository is refused" "$out" "run this inside a checkout of that repository"
+
+out="$(runs_at "$HY" "$Y" --import "$F")"
+has "import under another HOME adds both runs" "$out" "2 added, 0 already imported"
+before="$(cat "$ry/imported/"*.json | shasum)"
+out="$(runs_at "$HY" "$Y" --import "$F")"
+has "a second import adds nothing" "$out" "0 added, 2 already imported"
+reseal "e.run.asked = 'something else';" "$T/other.jsonl"; out="$(runs_at "$HY" "$Y" --import "$T/other.jsonl")"
+has "other content for an imported run is said, not written" "$out" "Not written: e10-20261225-000001-aa"
+[ "$(cat "$ry/imported/"*.json | shasum)" = "$before" ] && ok "the imported entries are as first written" || bad "a later import changed an entry"
+out="$(runs_at "$HY" "$Y" --imported)"
+has "an imported VERIFIED reads as imported" "$out" "IMPORTED (said"
+has "where it came from is shown" "$out" "file record.jsonl"
+has "the signature is not called good with no trusted key" "$out" "signature not checked"
+has "unmeasured cost reads not measured" "$out" "cost not measured"
+case "$out" in *"signature checked"*) bad "a signature read as checked with no trusted key" ;; *) ok "no signature reads as checked without a key" ;; esac
+out="$(runs_at "$HY" "$Y" --imported --pubkey "$T/x.pub")"; has "with the source's public key the signature is checked" "$out" "signature checked (key "
+out="$(cd "$Y" && HOME="$HY" bun "$CLI" receipt list 2>&1)"; has "an imported run is no receipt of this machine" "$out" "No receipts found"
+[ ! -e "$ry/runs.jsonl" ] && [ -z "$(ls "$ry/runs")" ] && ok "the run index of this machine is untouched" || bad "import wrote into this machine's runs"
+out="$(runs_at "$HX" "$X" --import "$F")"; has "the source machine keeps its own runs" "$out" "0 added, 0 already imported, 2 are this machine's own"
+
 finish

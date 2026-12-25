@@ -3,6 +3,7 @@
 import { decisionLine } from "../engine10/fix_in_run.ts";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { discoverControlUrl } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { endedCostUsd, fold, readEvents, runCostUsd } from "../engine10/events.ts";
 import { formatDuration, plainLine } from "../engine10/output.ts";
@@ -13,7 +14,7 @@ import { liveRun, liveRuns, readRunControl, stopRunNow, writeRunControl, type Ru
 import { readAliveBeat, readRunPid, runOwnerAlive } from "../util/run_pid.ts";
 import { isRunId } from "./undo.ts";
 import { usedWithdrawn, withdrawnNote } from "../util/provenance.ts";
-import { registeredCheckouts, runsOfFolders } from "../util/repo_record.ts";
+import { recordDir, registeredCheckouts, repoId, runsOfFolders } from "../util/repo_record.ts";
 import { cardWithIssueLines, INTENT_ANSWER_FILE, issueAcceptanceOf, renderIntent } from "../util/intent_card.ts";
 
 export const NO_RUN_HINT = "No Loki 10 runs here yet. Start one with: loki \"<task>\" or loki owner/repo#N";
@@ -408,15 +409,16 @@ export function collectRuns(env: NodeJS.ProcessEnv, nowMs: number): RunRow[] {
 
 /** `loki runs [--json]`: every run across the registered projects (`loki projects`). */
 export function runRunsList(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): number | Promise<number> {
-  const usage = "Usage: loki runs [--json] [--remote | --outcomes [--no-refresh] | --compare knowledge|outcomes]\n";
+  const usage = "Usage: loki runs [--json] [--remote | --outcomes [--no-refresh] | --compare knowledge|outcomes]\n       loki runs --export <file> | --import <file> [--pubkey <file>] | --imported [--pubkey <file>] [--json]\n";
   let json = false, remote = false, outcomes = false, refresh = true, compareArg: string | null = null;
   for (let i = 0; i < argv.length; i++) if (argv[i] === "--compare") { compareArg = argv[i + 1] ?? ""; argv = [...argv.slice(0, i), ...argv.slice(i + 2)]; break; } // #773: --compare takes one value
+  if (argv.some((a) => ["--export", "--import", "--imported", "--pubkey"].includes(a))) return recordFileVerb(argv, usage, env);
   for (const a of argv) {
     if (a === "--json") json = true;
     else if (a === "--outcomes") outcomes = true; // #772: what happened to this repository's Loki pull requests after delivery
     else if (a === "--no-refresh") refresh = false;
     else if (a === "--remote") remote = true; // ADR-0007: this repository's Loki pull requests and their receipts, read from GitHub
-    else if (a === "--help" || a === "-h") { process.stdout.write(`${usage}  Lists runs across the projects registered with: loki projects add <path>\n  --remote lists this repository's Loki pull requests on GitHub with each receipt's verdict and whether it is verified, unchecked or unverified, and adds them to this machine's run record\n  --outcomes shows what happened to this repository's Loki pull requests after delivery: merged as delivered or edited (files and line counts), closed, reverted, check results; it reads GitHub first (reads only, only when gh is signed in) unless --no-refresh\n  --compare knowledge|outcomes compares this repository's recorded runs with and without shared knowledge (.loki-knowledge/) or the earlier-outcomes block: finish rate, cost, time, fix rounds, merged as delivered; it says plainly when there are too few runs (LOKI_COMPARE_ID pairs two runs of one issue)\n`); return 0; }
+    else if (a === "--help" || a === "-h") { process.stdout.write(`${usage}  Lists runs across the projects registered with: loki projects add <path>\n  --remote lists this repository's Loki pull requests on GitHub with each receipt's verdict and whether it is verified, unchecked or unverified, and adds them to this machine's run record\n  --outcomes shows what happened to this repository's Loki pull requests after delivery: merged as delivered or edited (files and line counts), closed, reverted, check results; it reads GitHub first (reads only, only when gh is signed in) unless --no-refresh\n  --compare knowledge|outcomes compares this repository's recorded runs with and without shared knowledge (.loki-knowledge/) or the earlier-outcomes block: finish rate, cost, time, fix rounds, merged as delivered; it says plainly when there are too few runs (LOKI_COMPARE_ID pairs two runs of one issue)\n  --export <file> writes this repository's record (runs, results, reasons, cost, signed receipts) to one new file; secrets and home folder paths never leave\n  --import <file> loads such a file inside a checkout of the same repository on another machine; a changed or cut file is refused whole\n  --imported lists what was imported; a signature reads as checked only against --pubkey <file>, loki.yaml receipts.trusted_keys or this machine's own key\n`); return 0; }
     else { process.stderr.write(`loki runs: unknown argument ${a}\n${usage}`); return 1; }
   }
   if (compareArg !== null) { if (outcomes || remote) { process.stderr.write(`loki runs: --compare is its own view\n${usage}`); return 1; } return import("../metrics/compare_arms.ts").then((m) => m.runCompare(compareArg!, json, { env })); }
@@ -425,7 +427,28 @@ export function runRunsList(argv: readonly string[], env: NodeJS.ProcessEnv = pr
   if (remote) return import("../util/receipt_record.ts").then((m) => m.runRemoteRuns(json, { env }));
   const rows = collectRuns(env, Date.now());
   if (json) { process.stdout.write(`${JSON.stringify(rows)}\n`); return 0; }
-  if (rows.length === 0) { process.stdout.write("No runs in registered projects. Register one with: loki projects add <path>\n"); return 0; }
+  if (rows.length === 0) process.stdout.write("No runs in registered projects. Register one with: loki projects add <path>\n");
   for (const r of rows) process.stdout.write(`${r.id}  ${r.repo}  ${r.state}  ${r.usd === null ? "cost not recorded" : `$${r.usd.toFixed(2)}`}  ${r.verdict ?? "-"}\n`);
+  const imported = countImported(env);
+  if (imported) process.stdout.write(`${imported} imported run record${imported === 1 ? "" : "s"} in this repository, not counted above: loki runs --imported\n`);
   return 0;
+}
+
+const countImported = (env: NodeJS.ProcessEnv): number => { try { return readdirSync(join(recordDir(repoId(process.cwd()), env), "imported")).filter((n) => n.endsWith(".json")).length; } catch { return 0; } };
+
+async function recordFileVerb(argv: readonly string[], usage: string, env: NodeJS.ProcessEnv): Promise<number> {
+  const bad = (why: string): number => { process.stderr.write(`loki runs: ${why}\n${usage}`); return 1; };
+  let v: { export?: string; import?: string; imported?: boolean; pubkey?: string; json?: boolean };
+  try { v = parseArgs({ args: [...argv], options: { export: { type: "string" }, import: { type: "string" }, imported: { type: "boolean" }, pubkey: { type: "string" }, json: { type: "boolean" } } }).values; }
+  catch (e) { return bad((e as Error).message.split("\n")[0]!); }
+  const verbs = (["export", "import", "imported"] as const).filter((k) => v[k] !== undefined);
+  if (verbs.length !== 1) return bad("name one of --export, --import or --imported");
+  let pubkey;
+  if (v.pubkey !== undefined) {
+    const k = (await import("../engine10/keys_cmd.ts")).takePubkey(["--pubkey", v.pubkey]);
+    if (!k.pubkey) return bad(k.error ?? "cannot read that public key");
+    pubkey = k.pubkey;
+  }
+  const verb = verbs[0]!;
+  return (await import("../util/receipt_record.ts")).runRecordFile(verb, { ...(verb === "imported" ? {} : { file: v[verb]! }), ...(pubkey ? { pubkey } : {}), json: v.json === true, env });
 }

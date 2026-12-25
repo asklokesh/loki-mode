@@ -21,6 +21,8 @@ import { originOk } from "./start.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { CARES_FILES } from "../../../../../loki-ts/src/util/reviewer_brief.ts";
 import { unsteadyOf } from "../../../../../loki-ts/src/e10ext/repomemory.ts";
+import { importedRows, trustedKeys } from "../../../../../loki-ts/src/util/receipt_record.ts";
+import { recordDir, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 
 export interface Project { id: string; name: string; repos: string[] }
 export interface Org { id: string; name: string; projects: Project[] }
@@ -194,6 +196,13 @@ export function mount(ctx: RouteCtx): void {
     const name = c.req.query("repo") ?? "", dir = name ? repoDirOf(db, name) : null;
     if (!dir) return c.json({ error: "not a repository Loki has seen on this machine", code: "repo_unknown", repo: name }, 404);
     return c.json({ repo: name, ...repoKnowledge(dir) });
+  });
+  // the runs loaded from another machine's export (`loki runs --import`): read apart, so no count of this machine's runs ever holds them
+  app.get("/v1/repo/imported", (c) => {
+    if (!probeAllowed(ctx, c)) return c.json(deny, 403);
+    const name = c.req.query("repo") ?? "", dir = name ? repoDirOf(db, name) : null;
+    if (!dir) return c.json({ repo: name, runs: [] });
+    return c.json({ repo: name, runs: importedRows(recordDir(repoId(dir)), { trusted: trustedKeys(dir).keys }) });
   });
   act.put("/v1/repo/instructions", async (c) => {
     const b = await body(c); if (!b.ok) return b.res;
