@@ -98,6 +98,15 @@ function world(changes: Change[], o: { leak?: string; tty?: boolean; alone?: num
   expect("P12 nothing outside practice/ and the finished runs are unchanged", readdirSync(join(w.cwd, ".loki")).join() === "practice" && JSON.stringify(finishedRuns(w.cwd, w.deps.env)) === before);
 }
 {
+  const w = world([change(1), change(2)]);
+  w.run("2", "--yes");
+  put(join(w.dir, "job.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(w.dir, "job.json"), "utf8")), started_at: "2026-01-01T00:00:00.000Z" }));
+  put(join(w.dir, "2.json"), JSON.stringify({ number: 2, title: "t", result: "built", reason: "", usd: 1, seconds: 60 }));
+  w.seen.out = "";
+  w.run("2", "--yes");
+  expect("P40 going on with a practice that died says how many are left to run, not how many there were", w.seen.started === 2 && w.seen.out.includes("at 1 of 2.") && w.seen.out.includes("), 1 change."), w.seen.out);
+}
+{
   const w = world([change(1)]);
   w.run("1", "--yes");
   const job = JSON.parse(readFileSync(join(w.dir, "job.json"), "utf8"));
@@ -153,6 +162,9 @@ function world(changes: Change[], o: { leak?: string; tty?: boolean; alone?: num
   const job = JSON.parse(readFileSync(join(w.dir, "job.json"), "utf8"));
   const why = "Passed over: 1 with no linked issue, 1 that added or changed no test.";
   expect("P10 a change with no linked issue or no test is passed over, older ones are taken, and it is said before the price", job.changes.join() === "3,2" && w.seen.out.includes(why) && w.seen.out.indexOf(why) < w.seen.out.indexOf("price of 2"), w.seen.out);
+  const go = world([change(1), change(2, ["a.go", "a_test.go"]), change(3, ["src/a.rs", "tests/a.rs", "tests/data/x.py"])]);
+  go.run("1", "--yes");
+  expect("P39 a change whose tests are all in a language the check has no runner for is passed over before the price, and counted", JSON.parse(readFileSync(join(go.dir, "job.json"), "utf8")).changes.join() === "1" && go.seen.out.startsWith("Passed over: 2 whose tests Loki cannot run (it runs vitest, jest, bun and pytest tests).\n"), go.seen.out);
   const none = world([bare(2), change(1, ["src/a.ts"])]);
   expect("P24 nothing usable starts nothing, charges nothing and says why", none.run("5", "--yes") === 1 && none.seen.started === 0 && !existsSync(join(none.dir, "job.json")) && none.seen.out.includes("nothing was charged. " + why), none.seen.out);
 }
@@ -264,9 +276,9 @@ for (const [leg, merged, result, apart] of [["P25 a merged change whose tests ca
   expect("P22 a machine that cannot judge is told so before the price", w.run("1", "--yes") === 1 && w.seen.started === 0 && w.seen.out === "loki practice: Docker is not running\n", w.seen.out);
 }
 {
-  // the real check, with a docker that answers and a gh that is not signed in
+  // the real check, with a docker that answers and a gh that is not signed in but, as the real one, reads a public repository over REST all the same
   const w = world([change(1)]), bin = join(TMP!, "bin");
-  for (const [name, text] of [["docker", "#!/bin/sh\necho 27.0.0\n"], ["gh", "#!/bin/sh\necho 'To get started with GitHub CLI, please run: gh auth login' >&2\nexit 4\n"]] as const) {
+  for (const [name, text] of [["docker", "#!/bin/sh\necho 27.0.0\n"], ["gh", "#!/bin/sh\ncase \"$*\" in 'api repos/'*) echo '{}'; exit 0;; esac\necho 'To get started with GitHub CLI, please run: gh auth login' >&2\nexit 4\n"]] as const) {
     put(join(bin, name), text);
     chmodSync(join(bin, name), 0o755);
   }
@@ -304,5 +316,22 @@ for (const [leg, merged, result, apart] of [["P25 a merged change whose tests ca
   for (const f of [join(at, ".claude/settings.json"), join(at, ".claude/CLAUDE.md"), join(at, ".aws/config"), join(open["HOME"]!, "config/opencode/opencode.json")]) writeFileSync(f, "CHANGED");
   const kept = [readFileSync(join(home, ".claude/settings.json"), "utf8") === settings, !existsSync(join(home, ".claude/CLAUDE.md")), readFileSync(join(home, ".aws/config"), "utf8") === "[default]\n", readFileSync(join(home, "dotfiles/opencode.json"), "utf8") === "{}", lstatSync(join(home, ".config/opencode/opencode.json")).isSymbolicLink()];
   expect("P38 a build that writes its settings changes none of the person's", kept.every(Boolean), kept.join());
+}
+{
+  // the model of a row comes from the build's own record: what answered, else what the session was started with; a session that names neither leaves it out
+  const session = (id: string, model: string | null, by?: string[]) => [
+    { type: "session.started", data: { session_id: id, model } },
+    { type: "cost", data: { session_id: id, model: "asked-for", usd: 1, ...(by ? { answered_by: by } : {}) } },
+  ].map((e, i) => JSON.stringify({ v: 1, seq: i + 2, stage: "implement", run: "x", ts: "2026-01-01T00:00:30Z", ...e })).join("\n");
+  for (const [leg, extra, want] of [
+    ["P41 the model that answered is recorded, not the one asked for", session("a", "opus", ["claude-sonnet-x"]), "claude-sonnet-x"],
+    ["P42 a session with no answer on record keeps the model it was started with", session("a", "provider/model-y"), "provider/model-y"],
+    ["P43 a build whose record names no model for a session is given none", `${session("a", "opus", ["m1"])}\n${session("b", null)}`, undefined],
+  ] as const) {
+    const w = world([change(1)], { leak: extra });
+    w.run("1", "--yes");
+    await w.job();
+    expect(leg, w.row(1).result === "built" && w.row(1).model === want, JSON.stringify(w.row(1)));
+  }
 }
 console.log("PRACTICE-DONE");

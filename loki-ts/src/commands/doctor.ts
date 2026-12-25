@@ -1055,8 +1055,10 @@ export function parseModelCapabilities(body: unknown): ModelCapabilities | null 
   return { effort: supportedKeys(effort), thinking: supportedKeys(thinking?.types) };
 }
 
-async function fetchModelCapabilities(id: string, apiKey: string): Promise<ModelCapabilities | null> {
-  const res = await fetch(`https://api.anthropic.com/v1/models/${encodeURIComponent(id)}`, {
+export async function fetchModelCapabilities(id: string, apiKey: string): Promise<ModelCapabilities | null> {
+  const own = (process.env["ANTHROPIC_BASE_URL"] ?? "").trim().replace(/\/+$/, "");
+  if (!own && process.env["LOKI_AIRGAP"] === "true") return null; // the key goes to the address the sessions use, and nowhere outside without a network
+  const res = await fetch(`${own || "https://api.anthropic.com"}/v1/models/${encodeURIComponent(id)}`, {
     headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
     signal: AbortSignal.timeout(8000),
   });

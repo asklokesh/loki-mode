@@ -1019,19 +1019,22 @@ function scriptConfig(dir: string, runner: string): string {
   const own = named(scripts.filter(([k]) => k === "test")), all = own.length ? own : named(scripts), f = all.length === 1 ? all[0]! : "";
   return f && !f.startsWith("/") && !f.split("/").includes("..") && existsSync(join(dir, f)) ? ` --config ${shq(f)}` : "";
 }
+const JS_FILE = /\.[cm]?[jt]sx?$/, PY_FILE = /\.py$/;
+/** A test file ownTestGroups can have a runner for, by its name alone: a Go, Rust, Java, C# or shell test never has one. */
+export const hasOwnTestRunner = (f: string): boolean => isTestFile(f) && (JS_FILE.test(f) || PY_FILE.test(f));
 export function ownTestGroups(baseDir: string, headDir: string, changed: readonly string[]): { groups: OwnTestGroup[]; deleted: string[]; skipped: string[] } {
   const by = new Map<string, OwnTestGroup>(), deleted: string[] = [], skipped: string[] = [];
   for (const f of changed) {
     if (!isTestFile(f)) continue;
     if (!existsSync(join(headDir, f))) { if (existsSync(join(baseDir, f))) deleted.push(f); continue; }
     let dir: string | undefined, runner: OwnTestGroup["runner"] | null = null;
-    if (/\.[cm]?[jt]sx?$/.test(f)) {
+    if (JS_FILE.test(f)) {
       dir = parents(dirname(f)).find((d) => existsSync(join(headDir, d, "package.json")));
       const pkg = dir === undefined ? null : readJson(join(headDir, dir, "package.json"));
       // The runner a test script calls, else the one the package depends on by its exact name (@types/jest is not jest).
       const script = Object.entries((pkg?.["scripts"] as Record<string, unknown> | undefined) ?? {}).filter(([k]) => /^test(?:$|:)/.test(k)).map(([, v]) => String(v)).join("\n"), has = (n: string): boolean => ["dependencies", "devDependencies"].some((k) => n in ((pkg?.[k] as object | undefined) ?? {}));
       runner = /\bvitest\b/.test(script) ? "vitest" : /\bjest\b/.test(script) ? "jest" : /\bbun (?:run )?test\b/.test(script) && !has("vitest") && !has("jest") ? "bun" : has("vitest") ? "vitest" : has("jest") ? "jest" : null;
-    } else if (f.endsWith(".py")) {
+    } else if (PY_FILE.test(f)) {
       dir = parents(dirname(f)).find((d) => listDir(join(headDir, d)).some((n) => /^(?:pyproject\.toml|setup\.py|setup\.cfg|pytest\.ini|tox\.ini)$/.test(n))) ?? ".";
       runner = "pytest";
     }

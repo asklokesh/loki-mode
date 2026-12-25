@@ -19,7 +19,7 @@ export interface CauseGroup {
   cost: { usd: number | null; priced: number };      // sum over runs with a measured cost; usd null when priced is 0
   wall_s: { total: number | null; measured: number };
   last_at: string | null;
-  runs: string[];              // newest first, at most 20
+  runs: string[];              // every run of the group, newest first
   rules: string[];             // the rules of the primary steps, sorted (for --detail and the Details button)
   confidence: Record<Confidence, number>;
   subjects: { subject: string; count: number; tasks: number }[];   // the most frequent subjects, at most 5; tasks = distinct task_sha256 the subject was seen on
@@ -28,7 +28,7 @@ export interface CauseGroup {
 }
 export interface CausesReport {
   schema: "loki.improve.causes/1";
-  window: { runs_read: number; ok: number; blamed: number; skipped: Record<SkipReason, number> };
+  window: { runs_read: number; ok: number; blamed: number; skipped: Record<SkipReason, number>; older_not_read?: number };
   groups: CauseGroup[];        // ranked
 }
 /** What grouping needs beyond the records: the rank of the escalation target (it reads the environment, so the caller computes it)
@@ -136,7 +136,7 @@ export function causesOf(records: readonly ImproveRecord[], ctx: CausesCtx): Cau
       cost: { usd: priced.length ? r6(priced.reduce((n, r) => n + r.cost_usd!, 0)) : null, priced: priced.length },
       wall_s: { total: timed.length ? r6(timed.reduce((n, r) => n + r.wall_s!, 0)) : null, measured: timed.length },
       last_at: rs.find((r) => r.at !== null)?.at ?? null,
-      runs: rs.slice(0, 20).map((r) => r.run_id),
+      runs: rs.map((r) => r.run_id),
       rules: [...new Set(rs.map((r) => r.blame!.primary.rule))].sort(),
       confidence,
       subjects: subjects.slice(0, 5),
@@ -188,6 +188,7 @@ export function renderCauses(rep: CausesReport, detail: boolean): string {
     lines.push(`   ${runsWord(g.count)} on ${g.tasks} ${g.tasks === 1 ? "task" : "tasks"}. ${costText(g)}`);
     lines.push(`   Where it is fixed: ${g.fix_plain}.`);
     lines.push(`   Next: ${g.next_step}`);
+    lines.push(`   Runs: ${g.runs.map((r) => say(r, 80)).join(" ")}`);
     const subjects = g.subjects.map((s) => `${say(s.subject, 120)} (${runsWord(s.count)}, ${s.tasks} ${s.tasks === 1 ? "task" : "tasks"})`).join("; ");
     if (subjects && checkCause(g)) lines.push(`   Most often: ${subjects}`);
     if (g.note) lines.push(`   Note: ${g.note}`);
@@ -195,12 +196,12 @@ export function renderCauses(rep: CausesReport, detail: boolean): string {
       lines.push(`   layer ${g.layer}, cause ${JSON.stringify(g.cause)}, rules ${g.rules.join(" ")}, confidence recorded ${g.confidence.recorded} mapped ${g.confidence.mapped} wording ${g.confidence.wording}`);
       if (subjects && !checkCause(g)) lines.push(`   subjects: ${subjects}`);
       lines.push(`   time: ${g.wall_s.total === null ? "not measured" : `${Math.round(g.wall_s.total)}s over ${runsWord(g.wall_s.measured)}`}; last ${g.last_at ?? "unknown"}`);
-      lines.push(`   runs: ${g.runs.map((r) => say(r, 80)).join(" ")}`);
     }
   });
   const notCounted = SKIPS.filter((s) => w.skipped[s] > 0).map((s) => `${w.skipped[s]} ${SKIP_PLAIN[s]}`);
   if (notCounted.length) lines.push("", `Not counted: ${notCounted.join(", ")}.`);
-  lines.push("", "One run in detail: loki improve why <run>. To watch a change for a cause over the next runs: loki improve loop");
+  if (w.older_not_read) lines.push("", `${runsWord(w.older_not_read)} older than the newest ${w.runs_read} ${w.older_not_read === 1 ? "was" : "were"} not read (set LOKI_IMPROVE_WINDOW to read more).`);
+  lines.push("", "One run in detail: loki improve why <run>. To accept or refuse a proposed change for a cause that repeats: loki improve loop");
   return lines.join("\n") + "\n";
 }
 
@@ -221,6 +222,7 @@ export const runCauses: LaneMain = async (argv) => {
   const at = new Map(runsHere(repoDir).map((r) => [r.id, r.dir]));
   const records = recordsFor(repoDir, { since });
   const rep = causesOf(records, { topRank: escalationTopRank(), hasRunLesson: (id) => runLessonIdsOf(repoDir, readRunDir(dirname(at.get(id) ?? ""), id).events).length > 0 });
+  if (since === null && at.size > records.length) rep.window.older_not_read = at.size - records.length;
   // a window that --since emptied is not a repository with no runs: say which it is
   const sinceEmpty = since !== null && rep.window.runs_read === 0;
   process.stdout.write(json ? JSON.stringify(rep, null, 2) + "\n" : sinceEmpty ? `No run here started after ${say(since, 40)}. Use a longer --since, or leave it out.\n` : renderCauses(rep, detail));

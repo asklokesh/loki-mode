@@ -936,6 +936,88 @@ case "$ag_out" in
     *) bad "doctor --airgap does not name the LOKI_MIROFISH_URL host" ;;
 esac
 
+# Fixed hosts: every literal outside host under loki-ts/src (comment lines aside) is a row of _AIRGAP_FIXED or of the not-called
+# list, a host named in a fetch is a fixed row, and so is every registry a container session may reach. The audit prints the rows, shows
+# the update check off under LOKI_AIRGAP=true, and the two public hole lookups are not tried there. Plants (each seen red, restored): drop
+# the api.osv.dev row; add fetch("https://new.host.io") under loki-ts/src; make upd_state read only LOKI_NO_UPDATE_CHECK again.
+fh_check() {
+    python3 -I - "$1" "$LOKI_SH" <<'PY'
+import os, re, sys
+src, loki = sys.argv[1], open(sys.argv[2], encoding="utf-8").read()
+def rows(name):
+    m = re.search(r"^%s=\(\n(.*?)^\)" % name, loki, re.M | re.S)
+    return {h for r in re.findall(r'^\s*"([^|"]*)\|', m.group(1), re.M) for h in r.split(",")} if m else set()
+fixed, quiet = rows("_AIRGAP_FIXED"), rows("_AIRGAP_UNCALLED")
+left = set() if fixed and quiet else {"a-host-list-is-empty"}
+for d, dirs, files in os.walk(src):
+    dirs[:] = [x for x in dirs if x not in ("node_modules", "dist")]
+    for f in files:
+        if not f.endswith((".ts", ".tsx", ".js", ".mjs")) or ".test." in f:
+            continue
+        for line in open(os.path.join(d, f), encoding="utf-8", errors="replace"):
+            if line.lstrip().startswith(("//", "*", "/*")):
+                continue
+            code = re.sub(r"(^|\s)//\s.*$", "", line)
+            for m in re.finditer(r"""(\bfetch\w*\(\s*["'`])?(?:https?|wss?)://([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)""", code):
+                h = m.group(2).lower()
+                if not h.startswith("127.") and h not in fixed and (m.group(1) or h not in quiet):
+                    left.add(h)
+net = os.path.join(src, "runner/container_network.ts")
+if os.path.exists(net):
+    m = re.search(r"REGISTRY_HOSTS\b[^=]*=[^\[]*\[(.*?)\]", open(net, encoding="utf-8").read(), re.S)
+    left |= set(re.findall(r'"([^"]+)"', m.group(1))) - fixed if m else {"REGISTRY_HOSTS-not-found"}
+print(" ".join(sorted(left)))
+PY
+}
+fh_left="$(fh_check "$ROOT/loki-ts/src")"
+[ -z "$fh_left" ] && ok "airgap fixed hosts: every literal outside host under loki-ts/src has a row" || bad "airgap fixed hosts: no row for: $fh_left"
+mkdir -p "$T/fhfx"
+printf 'const U = "https://const.planted.io/x";\nawait fetch("https://fetched.planted.io");\nawait fetch("https://bun.sh/x"); // https://comment.planted.io\n' > "$T/fhfx/a.ts"
+fh_left="$(fh_check "$T/fhfx")"
+[ "$fh_left" = "bun.sh const.planted.io fetched.planted.io" ] && ok "airgap fixed hosts mutation: a new host, and a fetch of a not-called host, go red" || bad "airgap fixed hosts mutation: got '$fh_left'"
+fa() { (cd "$T" && env -i PATH="$PATH" HOME="$T/home" "$@" bash "$LOKI_SH" doctor --airgap --json 2>/dev/null) || true; }
+fa LOKI_AIRGAP=true > "$T/fa-air.json"; fa > "$T/fa-plain.json"
+python3 -I - "$T/fa-air.json" "$T/fa-plain.json" > "$T/fa.res" 2>&1 <<'PY'
+import json, sys
+a, p = (json.load(open(f)) for f in sys.argv[1:3])
+def res(label, ok):
+    print(("OK " if ok else "NO ") + label)
+row = lambda d, n: {r["host"]: r for r in d["fixed_hosts"]}.get(n, {})
+upd = lambda d: [e["enabled"] for e in d["egress"] if e["name"] == "update_check"]
+res("doctor --airgap: the update check is off under LOKI_AIRGAP=true and on without it", upd(a) == [False] and upd(p) == [True])
+res("doctor --airgap: api.osv.dev and www.cisa.gov are listed, off under LOKI_AIRGAP=true and on without it",
+    all(row(a, h).get("enabled") is False and row(p, h).get("enabled") is True for h in ("api.osv.dev", "www.cisa.gov")))
+res("doctor --airgap: the code host is listed and not switched off by LOKI_AIRGAP", row(a, "github.com").get("enabled") is True)
+PY
+e3res < "$T/fa.res"
+if command -v bun >/dev/null 2>&1; then
+    fs="$(cd "$ROOT/loki-ts" && LOKI_AIRGAP=true HOME="$T/home" bun --no-env-file -e '
+const { holeScanner } = await import("./src/supply/scanner.ts"), { exploitedList } = await import("./src/supply/exploited.ts");
+const tried = [], f = async (u) => { tried.push(new URL(u).host); return new Response("{}", { status: 503 }); };
+const pkg = { ecosystem: "npm", name: "lodash", version: "4.17.20", file: "package-lock.json", origin: "public" };
+const ask = { head: { files: [], packages: [pkg], reads: [] }, base: null, versions: [] }, priv = { isPrivate: () => false };
+for (const env of [{ LOKI_AIRGAP: "true" }, { LOKI_AIRGAP: "true", LOKI_OSV_URL: "https://osv.mirror.test", LOKI_EXPLOITED_URL: "https://kev.mirror.test/k.json" }]) {
+  for (const r of [await holeScanner("osv", { fetch: f }).scan(ask, priv, env), await exploitedList("cisa-kev", { fetch: f }).fetch(env)])
+    console.log(r.ok, r.ok ? "" : r.reason.startsWith("could not run, no outside network"), r.ok ? "" : r.retryable);
+  console.log(`tried=${tried.join(",")}`);
+}' 2>&1)"
+    mc="$(cd "$ROOT/loki-ts" && HOME="$T/home" bun --no-env-file -e '
+const { fetchModelCapabilities } = await import("./src/commands/doctor.ts"), { readTracker } = await import("./src/knowledge/connect_tracker.ts");
+const tried = []; globalThis.fetch = async (u) => { tried.push(new URL(u).host); return new Response("{}", { status: 503 }); };
+for (const [air, base] of [["true", ""], ["true", "https://gw.site.test/"], ["", ""]]) { process.env.LOKI_AIRGAP = air; process.env.ANTHROPIC_BASE_URL = base; await fetchModelCapabilities("m", "k"); tried.push("|"); }
+await readTracker("linear:TEAM", globalThis.fetch, { LINEAR_API_KEY: "k", LOKI_LINEAR_URL: "https://linear.site.test/graphql" }).catch(() => {});
+console.log(tried.join(" "));' 2>&1)"
+    [ "$mc" = "| gw.site.test | api.anthropic.com | linear.site.test" ] && ok "a site's own model and Linear addresses are the ones asked, and the model check asks nobody outside under LOKI_AIRGAP=true" || bad "own addresses: $mc"
+    [ "$fs" = 'false true false
+false true false
+tried=
+false false true
+false false true
+tried=osv.mirror.test,kev.mirror.test' ] && ok "LOKI_AIRGAP=true: the public hole lookups fail as could-not-run without a request; a named mirror is still asked" || bad "hole lookups under LOKI_AIRGAP: $fs"
+else
+    echo "  SKIP: airgap hole lookup leg: needs bun"
+fi
+
 # CONTAINER TIER (#828, fleet lane 7): selection and honesty. --isolation container (alone or with worktree) is parsed into two separate choices,
 # kept by a nested run, and the run refuses at start, never a weaker tier, when no runtime answers, the image is missing or from another Loki
 # version, no login can reach a container, or the OS sandbox is also forced on. An opencode run needs the tier without asking for it (#897). Probes are replaced; nothing runs docker.

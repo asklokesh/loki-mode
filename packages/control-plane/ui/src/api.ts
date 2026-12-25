@@ -336,7 +336,7 @@ export const getImported = (repo: string): Promise<{ runs: ImportedRun[] }> => g
 // ---- What Loki learned in one repository and what it may do alone there (server routes/improve.ts, 13.22.0). The page draws the answer: the sentences, the counts
 // and the buttons (`can`) are the server's; the page offers no button the server did not. ----
 export interface Tally { runs: string[]; n: number; recurred: number; verified: number; settled: number; kept: number; taken_back: number }
-export interface CandidateView { id: string; state: "observe" | "ready" | "trial" | "kept" | "rolled_back" | "retired"; state_say: string; kind: string; kind_say: string; text: string; evidence: string; observe: Tally; trial: Tally; can: ("try" | "take_back")[]; why: string | null; created_at: string }
+export interface CandidateView { id: string; state: "observe" | "ready" | "trial" | "kept" | "rolled_back" | "retired"; state_say: string; kind: string; kind_say: string; text: string; evidence: string; observe: Tally; trial: Tally; can: ("try" | "accept" | "refuse" | "take_back")[]; why: string | null; created_at: string }
 export interface LoopView { mode: string; mode_say: string; runs_read: number; candidates: CandidateView[]; waiting: number; say: string; note: string }
 export interface EarnRecord { category: string; settled: number; kept: number; taken_back: number; meets: boolean; say: string }
 export interface AloneKind { category: string; allowed: boolean; by: string | null; at: string | null; taken_back: { at: string; why: string; pr_url: string | null; by: string | null } | null; record: EarnRecord; can: ("allow" | "take_back")[]; say: string }
@@ -355,6 +355,8 @@ export const bringBackReviewNote = (repo: string, id: string): Promise<LearningD
 /** A person's yes to a taken back change as a test for the reviewer; shown is the hash of the case that was on the page. */
 export const confirmReviewCase = (repo: string, id: string, shown: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/case`, { repo, shown });
 export const tryLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/try`, { repo });
+export const acceptLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/accept`, { repo });
+export const refuseLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/refuse`, { repo });
 export const takeBackLesson = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/lessons/${encodeURIComponent(id)}/take-back`, { repo });
 export const allowAlone = (repo: string, kind: string): Promise<LearningDone> => postJson<LearningDone>("/v1/learning/alone/allow", { repo, kind });
 export const takeBackAlone = (repo: string, kind: string): Promise<LearningDone> => postJson<LearningDone>("/v1/learning/alone/take-back", { repo, kind });

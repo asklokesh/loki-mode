@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { ATTEMPT_EXCLUDES, assertScrubbedEnv } from "../features/attempts.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { withholdGithubTokens } from "../runner/github_token.ts";
+import { readEvents } from "../engine10/events.ts";
 import { finishedRun, finishedRuns, otherBands } from "../runner/router/cost_preview.ts";
 import { containerAvailable, truthy, userAuthSettings } from "../runner/providers.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
@@ -17,15 +18,15 @@ import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { END_WITH_ENV } from "../util/run_control.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { isTestFile, isTestSidePath } from "../util/test_file_text.ts";
-import { defaultCheckout, defaultPrMeta, ghText, judgeMerged, parsePrRef, passedChecks, type PrMeta, type PrRef, type VerifyPrResult } from "./verify_pr.ts";
+import { defaultCheckout, defaultPrMeta, ghText, hasOwnTestRunner, judgeMerged, parsePrRef, passedChecks, type PrMeta, type PrRef, type VerifyPrResult } from "./verify_pr.ts";
 import { isReviewed, type ListedReviews, reviewsByOthers } from "./verify_pr_history.ts";
 
 export const PRACTICE_SCHEMA = "loki.practice/1";
 /** null reads "not known", never 0. basis is one plain sentence: where the numbers come from. */
 export interface PracticePrice { usd: [number, number] | null; minutes: [number, number] | null; runs: number; basis: string }
-export interface PracticeJob { schema: "loki.practice/1"; repo: string; pid: number; started_at: string; ended_at: string | null; stopped_at: string | null; asked: number; changes: number[]; /** those of `changes` nobody but the author reviewed, taken because the person asked for them */ unreviewed: number[]; /** merges passed over because nobody but the author reviewed them */ not_reviewed: number; /** merges passed over because nothing could be built or judged from them */ passed?: { no_issue: number; no_test: number }; price: PracticePrice; started_by: string }
+export interface PracticeJob { schema: "loki.practice/1"; repo: string; pid: number; started_at: string; ended_at: string | null; stopped_at: string | null; asked: number; changes: number[]; /** those of `changes` nobody but the author reviewed, taken because the person asked for them */ unreviewed: number[]; /** merges passed over because nobody but the author reviewed them */ not_reviewed: number; /** merges passed over because nothing could be built or judged from them */ passed?: { no_issue: number; no_test: number; /** its tests are in a language the check has no runner for */ no_runner?: number }; price: PracticePrice; started_by: string }
 export type PracticeResult = "built" | "not_built" | "no_judge" | "blocked";
-export interface PracticeRow { number: number; title: string; result: PracticeResult; reason: string; usd: number | null; seconds: number; tests_added: number; failed_on_base: number; passed_on_change: number; /** no_judge because the linked issue could not be read */ issue_unread?: true }
+export interface PracticeRow { number: number; title: string; result: PracticeResult; reason: string; usd: number | null; seconds: number; tests_added: number; failed_on_base: number; passed_on_change: number; /** no_judge because the linked issue could not be read */ issue_unread?: true; /** the model(s) that built it, from the build's own record; absent: not recorded */ model?: string }
 /** built and not_built count reviewed changes only, and are the whole score; the others are counted in `unreviewed`. wanted: how many the person asked for; asked: how many were taken. */
 export interface PracticeSummary { repo: string; wanted: number; asked: number; done: number; built: number; not_built: number; no_judge: number; blocked: number; unreviewed: { asked: number; built: number; not_built: number }; not_reviewed: number; passed?: PracticeJob["passed"]; issue_unread?: number; usd: number | null; minutes: number | null; running: boolean; stopped: boolean; price: PracticePrice; rows: (PracticeRow & { reviewed: boolean; /** the result in words, the same in the terminal and in the Hub */ said: string })[] }
 export const practiceDir = (cwd: string, repo: string): string => join(cwd, ".loki", "practice", repo.replace("/", "__").toLowerCase());
@@ -130,7 +131,7 @@ export function practiceSummary(dir: string): PracticeSummary | null {
 }
 
 function passedOver(notReviewed: number, p: PracticeJob["passed"]): string | null {
-  const why = ([[p?.no_issue, "with no linked issue"], [p?.no_test, "that added or changed no test"], [notReviewed, "that nobody but the author reviewed"]] as const).filter(([n]) => n);
+  const why = ([[p?.no_issue, "with no linked issue"], [p?.no_test, "that added or changed no test"], [p?.no_runner, "whose tests Loki cannot run (it runs vitest, jest, bun and pytest tests)"], [notReviewed, "that nobody but the author reviewed"]] as const).filter(([n]) => n);
   return why.length ? `Passed over: ${why.map(([n, w]) => `${n} ${w}`).join(", ")}.` : null;
 }
 
@@ -146,7 +147,7 @@ export function practiceLines(s: PracticeSummary): string[] {
   return [
     ...score(s, reviewed, `reviewed past changes of ${s.repo}`),
     ...score(s.unreviewed, s.unreviewed.asked, `past changes of ${s.repo} that nobody but the author reviewed, counted apart`),
-    ...(s.wanted > s.asked ? [`You asked for ${s.wanted}; ${s.asked} of the last ${s.asked + s.not_reviewed + (s.passed?.no_issue ?? 0) + (s.passed?.no_test ?? 0)} merged changes could be practised on.`] : []),
+    ...(s.wanted > s.asked ? [`You asked for ${s.wanted}; ${s.asked} of the last ${s.asked + s.not_reviewed + (s.passed?.no_issue ?? 0) + (s.passed?.no_test ?? 0) + (s.passed?.no_runner ?? 0)} merged changes could be practised on.`] : []),
     ...[passedOver(s.not_reviewed, s.passed) ?? []].flat(),
     ...apart(s.blocked, "could not be run"),
     ...apart(s.no_judge, "could not be judged"),
@@ -161,7 +162,7 @@ export const practiceReport = (s: PracticeSummary): string => `${[...practiceLin
 const USAGE = `Usage: loki practice [N] [owner/repo] [--unreviewed] [--yes] [--detach]
        loki practice status [owner/repo]
        loki practice stop [owner/repo]
-Builds the N newest merged changes that have a linked issue, added or changed a test and were reviewed by somebody other than their author, each from
+Builds the N newest merged changes that have a linked issue, added or changed a test (vitest, jest, bun or pytest) and were reviewed by somebody other than their author, each from
 the commit before it, with only the issue text, and counts how many pass the tests the merged change added. A change whose own tests do not pass here is not
 built. A change that could not be run or judged is counted apart, never in the score. With --unreviewed, merges nobody else reviewed fill up to N, counted
 apart. It spends money: the price is shown first and nothing starts without your yes. Needs Docker and gh, signed in.
@@ -217,7 +218,7 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
   const unstarted = (): number => (err(`Nothing was started. Run loki practice ${asked ?? "N"} --yes to start without a question.\n`), 2);
   if (!yes && !deps.tty) return asked === null ? (err(USAGE), 2) : unstarted();
   const begin = (next: PracticeJob): number | Promise<number> => {
-    const pid = deps.start(dir), runs = `It runs in the background (process ${pid}), ${plural(next.changes.length, "change")}.`;
+    const pid = deps.start(dir), runs = `It runs in the background (process ${pid}), ${plural(next.changes.filter((n) => !existsSync(join(dir, `${n}.json`))).length, "change")}.`;
     out(follow ? `${runs} The result is printed here when it ends; Ctrl-C leaves it running.\n` : `${runs}\nSee how far it is: loki practice status ${clean(repo)}\n`);
     return follow ? followPractice(dir, out) : 0;
   };
@@ -242,11 +243,12 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
   let list: PracticeChange[];
   try { list = deps.list(repo, Math.max(100, asked * 2)); } catch (e) { return (err(`loki practice: could not list the merged changes of ${clean(repo)}: ${ghSaid(e)}\n`), 2); }
   if (!list.length) return (err(`loki practice: ${clean(repo)} has no merged change\n`), 1);
-  const own: PracticeChange[] = [], alone: PracticeChange[] = [], passed = { no_issue: 0, no_test: 0 };
+  const own: PracticeChange[] = [], alone: PracticeChange[] = [], passed = { no_issue: 0, no_test: 0, no_runner: 0 };
   for (const c of [...list].sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : a.mergedAt > b.mergedAt ? -1 : b.number - a.number))) {
     if (own.length >= asked) break;
     if (!c.issues.length) passed.no_issue++; // the build is given the issue text and nothing else
     else if (!c.files.some((f) => isTestFile(f))) passed.no_test++; // the merged change's tests are the judge
+    else if (!c.files.some(hasOwnTestRunner)) passed.no_runner++;
     else {
       const others = deps.others(repo, c);
       // not read is not "nobody reviewed it": another change would be taken in its place, and the next practice would score other tests
@@ -438,6 +440,21 @@ function scoreOf(r: VerifyPrResult): Score {
   return no("not_built", "The tests the merged change added do not pass on Loki's change.");
 }
 
+/** The models of the build sessions of a run, from its events: those that answered, else the one the session was started with. Undefined when
+ *  any build session names neither, so a row is never given to a model that did only part of it. */
+export function builtBy(runDir: string): string | undefined {
+  const evs = readEvents(join(runDir, "events.jsonl")).filter((e) => (e.stage === "implement" || e.stage === "fix") && (e.type === "session.started" || e.type === "cost"));
+  const sessions = new Map<string, string[]>();
+  for (const e of evs) {
+    const id = String(e.data["session_id"] ?? ""), by = e.data["answered_by"], asked = e.data["model"];
+    const names = e.type === "cost" && Array.isArray(by) ? by.filter((m): m is string => typeof m === "string" && m !== "") : [];
+    if (names.length) sessions.set(id, names);
+    else if (!sessions.get(id)?.length) sessions.set(id, e.type === "session.started" && typeof asked === "string" && asked ? [asked] : []);
+  }
+  const all = [...sessions.values()];
+  return all.length && all.every((m) => m.length) ? [...new Set(all.flat())].sort().join(", ") : undefined;
+}
+
 async function practiceOne(dir: string, repo: string, change: PracticeChange, deps: PracticeDeps, signal: AbortSignal): Promise<PracticeRow | null> {
   const row: PracticeRow = { number: change.number, title: change.title, result: "no_judge", reason: "", usd: 0, seconds: 0, tests_added: change.files.filter((f) => isTestFile(f)).length, failed_on_base: 0, passed_on_change: 0 };
   const m = /^([^#]+)#(\d+)$/.exec(change.issues[0] ?? "");
@@ -456,7 +473,7 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
   const work = mkdtempSync(join(resolve(tmpdir()), TMP_PREFIX));
   writeFileSync(join(work, OWNED), "");
   writeWhole(join(dir, "tmp"), `${work}\n`);
-  let ran = 0, t0 = 0;
+  let ran = 0, t0 = 0, model: string | undefined;
   let usd: number | null = 0; // nothing is charged before the build starts
   try {
     const home = join(work, "home"), tree = join(work, "tree"), checkout = join(work, "co");
@@ -476,12 +493,13 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
     if (signal.aborted) return null;
     ran = Math.max(1, Math.round(built.seconds || (Date.now() - t0) / 1000));
     usd = built.usd;
-    const spent = { ...row, usd, seconds: ran };
+    model = built.runDir === null ? undefined : builtBy(built.runDir);
+    const spent = { ...row, usd, seconds: ran, ...(model ? { model } : {}) };
     if (built.runDir === null || (usd === null && changedNothing(tree))) return { ...spent, result: "blocked", reason: "The build could not start here." };
     if (sawTheAnswer(tree, change, checkoutOf)) return { ...spent, result: "blocked", reason: "The build looked at the merged change or the original checkout, so its score does not count." };
     return { ...spent, ...scoreOf(deps.judge(ref, tree)) };
   } catch (e) {
-    return { ...row, usd, seconds: ran || (t0 && Math.max(1, Math.round((Date.now() - t0) / 1000))), result: "blocked", reason: `Its tests could not run here: ${(e as Error).message.split("\n")[0]!.slice(0, 200)}.` };
+    return { ...row, ...(model ? { model } : {}), usd, seconds: ran || (t0 && Math.max(1, Math.round((Date.now() - t0) / 1000))), result: "blocked", reason: `Its tests could not run here: ${(e as Error).message.split("\n")[0]!.slice(0, 200)}.` };
   } finally {
     rmSync(work, { recursive: true, force: true });
     rmSync(join(dir, "tmp"), { force: true });
@@ -548,8 +566,9 @@ export function productionPracticeDeps(env: NodeJS.ProcessEnv, host: string): Pr
         return { status: r.error ? null : r.status, out: (r.stdout ?? "").trim() };
       });
       if (!c.ok) return `practice judges each change in a container, and ${c.why}. Start Docker, then start the practice again`;
-      // the repository itself is asked for: a sign-in that cannot read it is no sign-in for this practice
-      try { gh(["api", `repos/${repo}`]); } catch (e) { return `practice reads the merged changes of ${repo} with gh, and that failed: ${ghSaid(e).replace(/\.+$/, "")}. Check it with gh auth status, sign in with gh auth login, then start the practice again`; }
+      // the repository itself is asked for: a sign-in that cannot read it is no sign-in for this practice. Not over REST: with GH_HOST set, gh asks that without a
+      // sign-in too and a public repository answers, while the list of merged changes needs one
+      try { gh(["repo", "view", repo, "--json", "nameWithOwner"]); } catch (e) { return `practice reads the merged changes of ${repo} with gh, and that failed: ${ghSaid(e).replace(/\.+$/, "")}. Check it with gh auth status, sign in with gh auth login, then start the practice again`; }
       return null;
     },
     list: (repo, limit) => {

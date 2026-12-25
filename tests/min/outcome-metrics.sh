@@ -809,6 +809,68 @@ while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "
 [ "$(grep -c '^PASS ' <<< "$od_res")" = 8 ] || bad "odd input: expected 8 legs: $(tail -6 <<< "$od_res")"
 # ---- odd input legs end ----
 
+# ---- model evidence legs: `loki metrics --by model` shows review eval and practice beside the pull request levels ----
+ME="$T/model-evidence"; mkdir -p "$ME/home" "$ME/repo" "$ME/empty"
+git -C "$ME/repo" init -q && git -C "$ME/repo" remote add origin https://github.com/acme/api.git
+git -C "$ME/empty" init -q && git -C "$ME/empty" remote add origin https://github.com/acme/none.git
+cat > "$ME/leg.ts" <<'TS'
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+const [, , ROOT, ME] = process.argv;
+const { runMetrics } = await import(join(ROOT!, "loki-ts/src/commands/metrics.ts"));
+const { evalHome } = await import(join(ROOT!, "loki-ts/src/commands/review_eval.ts"));
+const repo = join(ME!, "repo"), env = { HOME: process.env["HOME"], LOKI_CONTROL: "0" };
+const put = (f: string, v: unknown): void => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, typeof v === "string" ? v : JSON.stringify(v)); };
+const leg = (n: string, ok: boolean, why: unknown = ""): void => console.log(ok ? `PASS ${n}` : `FAIL ${n}: ${JSON.stringify(why).slice(0, 1500)}`);
+const said = async (dir: string, ...argv: string[]): Promise<{ code: number; text: string }> => {
+  let text = ""; const w = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((s: string) => ((text += s), true)) as typeof process.stdout.write;
+  try { return { code: await runMetrics(["--by", "model", ...argv], env, fetch, dir), text }; } finally { process.stdout.write = w; }
+};
+
+const none = await said(join(ME!, "empty"));
+leg("ME1 a repository with no record says so, for itself and for each section", none.code === 0 && none.text.startsWith("Nothing is on record about any model for this repository yet.\n") && none.text.includes("No review eval with a model has been run here") && none.text.includes("No practice build is on record here"), none);
+
+// practice: m-ten 10 judged (one of them in an ended job kept aside), 1 not judged, 1 unreviewed; m-nine 9 judged, unpriced; 2 builds with no model; 1 change never built
+const at = join(repo, ".loki/practice/acme__api");
+const row = (n: number, model: string | undefined, result: string, usd: number | null = 2, seconds = 60) => ({ number: n, title: "t", result, reason: "", usd, seconds, tests_added: 1, failed_on_base: 1, passed_on_change: 1, ...(model ? { model } : {}) });
+const rows = [...Array.from({ length: 9 }, (_, i) => row(i + 1, "m-ten", i < 6 ? "built" : "not_built", i === 0 ? null : 2)), row(10, "m-ten", "blocked"), row(11, "m-ten", "built"),
+  ...Array.from({ length: 9 }, (_, i) => row(20 + i, "m-nine", "built", 0)), row(30, undefined, "built"), row(31, undefined, "not_built"), row(32, undefined, "no_judge", 0, 0)];
+for (const r of rows) put(join(at, `${r.number}.json`), r);
+put(join(at, "job.json"), { schema: "loki.practice/1", unreviewed: [11] });
+put(join(at, "past/old/12.json"), row(12, "m-ten", "built"));
+put(join(repo, ".loki/practice/other__repo/1.json"), row(1, "m-other", "built"));
+
+// review eval: m-ten 10 reviews, m-nine 9, 2 with no model, and one reading of people's comments, which is no model's
+const sha = (c: string): string => c.repeat(40);
+const cases = [{ format: "loki-review-eval-case/1", id: "c1", repository: "acme/api", base: sha("a"), head: sha("b"), kind: "bug", bug: "x", fix: { commit: sha("c"), files: [{ path: "a.ts", lines: [[3, 3]] }] }, source: "s", held_back: false, date: "2026-01-01", confirmed: false, method: "git-blame" }];
+const rec = (model: string | null, run: number, arm = "A") => ({ case: "c1", kind: "bug", arm, run, ok: true, findings: [{ text: "f", severity: "important", files: ["a.ts"], lines: [3] }], usd: model === "m-nine" ? null : 0.5, seconds: 1, model });
+const recs = [...Array.from({ length: 10 }, (_, i) => rec("m-ten", i + 1)), ...Array.from({ length: 9 }, (_, i) => rec("m-nine", i + 1)), rec(null, 1), rec(null, 2), rec(null, 1, "H")];
+const res = join(evalHome(repo), "results/20260101T000000Z-armA");
+put(join(res, "cases.json"), cases);
+put(join(res, "reviews.jsonl"), recs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+const j = await said(repo, "--json"), a = JSON.parse(j.text);
+const pr = (m: string) => a.practice.rows.find((r: any) => r.model === m), rv = (m: string) => a.review_eval.rows.find((r: any) => r.model === m);
+leg("ME2 practice gives a result from 10 judged runs, and counts the unjudged, unreviewed and unpriced ones", pr("m-ten")?.runs === 12 && pr("m-ten").judged === 10 && pr("m-ten").built === 7 && pr("m-ten").unjudged === 1 && pr("m-ten").unreviewed_runs === 1 && pr("m-ten").priced === 11 && pr("m-ten").usd_per_run === 2, a.practice);
+leg("ME3 nine judged runs are not enough: no result and no price", pr("m-nine")?.judged === 9 && pr("m-nine").enough === false && pr("m-nine").built === null && pr("m-nine").usd_per_run === null && rv("m-nine")?.runs === 9 && rv("m-nine").enough === false && rv("m-nine").caught === null, [a.practice, a.review_eval]);
+leg("ME4 runs with no model are counted apart and given to none", a.practice.model_not_recorded === 2 && a.practice.nothing_built === 1 && a.practice.other_repositories === 1 && a.practice.rows.map((r: any) => r.model).join() === "m-nine,m-ten" && a.review_eval.model_not_recorded === 2 && a.review_eval.rows.map((r: any) => r.model).join() === "m-nine,m-ten", [a.practice, a.review_eval]);
+leg("ME5 review eval gives its counts, and says how many cases nobody confirmed", rv("m-ten")?.runs === 10 && rv("m-ten").caught === 1 && rv("m-ten").bug_cases === 1 && rv("m-ten").priced === 10 && rv("m-ten").usd_per_review === 0.5 && a.review_eval.unconfirmed_cases === 1 && a.review_eval.cases === 1, a.review_eval);
+const t = (await said(repo)).text;
+leg("ME6 the text carries the same counts, and an unmeasured cost says so, never $0.00", ["m-ten: 12 runs; built 7 of 10 judged; $2.00 per run (11 of 12 priced); 1 not judged; 1 on unreviewed changes, not in the result", "m-nine: 9 runs; not enough yet (9 of 10); cost not measured", "model not recorded: 2 runs", "m-ten, Loki's reviewer prompt: 10 reviews ran; caught 1 of 1 bug case; $0.50 per review (10 of 10 priced)", "m-nine, Loki's reviewer prompt: 9 reviews ran; not enough yet (9 of 10); cost not measured", "model not recorded: 2 reviews"].every((l) => t.split("\n").includes(l)) && !t.includes("$0.00"), t);
+const elsewhere = await said(repo, "--repo", "other/repo", "--json"), e = JSON.parse(elsewhere.text);
+leg("ME7 --repo narrows practice to that repository and says review eval is this folder's only", e.practice.rows.map((r: any) => r.model).join() === "m-other" && e.review_eval.rows.length === 0 && e.review_eval.say.includes("this folder only"), e);
+
+// a pull request whose outcome nothing read: that section says so, the others are still shown
+put(join(repo, ".loki/runs/r1/events.jsonl"), [{ type: "run.started", stage: null, data: {} }, { type: "run.completed", stage: null, data: { pr_url: "https://github.com/acme/api/pull/1", verdict: "VERIFIED" } }].map((x, i) => JSON.stringify({ v: 1, seq: i, run: "r1", ts: new Date().toISOString(), ...x })).join("\n") + "\n");
+const u = await said(repo), uj = JSON.parse((await said(repo, "--json")).text);
+leg("ME8 with no pull request outcome read, that section says so and the other two are shown", u.code === 0 && u.text.includes("The outcome of no pull request was read here, so these levels need the Hub.") && u.text.includes("built 7 of 10 judged") && uj.needs_hub === true && uj.practice.rows.length === 2, u);
+TS
+me_res="$(HOME="$ME/home" TMPDIR="$ME" bun --no-env-file "$ME/leg.ts" "$ROOT" "$ME" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$me_res"
+[ "$(grep -c '^PASS ' <<< "$me_res")" = 8 ] || bad "model evidence: expected 8 legs: $(tail -6 <<< "$me_res")"
+# ---- model evidence legs end ----
+
 # THE EARNED MERGE IS GONE (13.22.0). R-T1: `loki trust` says so and exits 2. R-T2 (13.23.0): the delivery gate of `loki merge pr` (a stub loki beside a copy
 # of the script) asks `loki merge policy check` only where delivery is on, and refuses on its exit 1 with the first reason. Planted: the gate passes on any exit.
 rt_out="$("$ROOT/bin/loki" trust 2>"$T/rt1.err")"; rt_rc=$?
