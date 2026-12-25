@@ -92,6 +92,7 @@
 #   E2E_STUB_STASH_THEN=partial: it writes a second file extra.ts, sets only that file aside, and ends normally (not stopped);
 #   E2E_STUB_STASH_THEN=killworker: after the stash it also kills the engine worker (found as the child of the pid in run.pid), as a crash would.
 set -u
+[ -n "${E2E_STUB_PY:-}" ] && python3() { "$E2E_STUB_PY" "$@"; } # E2E_STUB_PY=<path>: this stand-in's own python, for a leg whose PATH has none for Loki
 if [ -n "${E2E_STUB_STASH:-}" ] && [ "${LOKI_E10_STAGE:-}" = "$E2E_STUB_STASH" ] && [ -n "${E2E_STUB_STASH_MARK:-}" ] && [ ! -f "$E2E_STUB_STASH_MARK" ] && case " $* " in *" -p "*) true ;; *) false ;; esac; then
   _stub_set_aside() {
     : > "$E2E_STUB_STASH_MARK"
