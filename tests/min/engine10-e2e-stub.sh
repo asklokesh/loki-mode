@@ -1126,9 +1126,9 @@ if python3 -m pytest --version >/dev/null 2>&1; then
         [ "$(py_verdict)" = "NOT_PROVEN" ] && ok "python, LOKI_E10_SYSTEM_PROVIDES_DEPS=0: a met requirement is held again" || bad "python, LOKI_E10_SYSTEM_PROVIDES_DEPS=0: verdict '$(py_verdict)', not NOT PROVEN"
         unset -f spd_met spd_unmet
     fi
-    py_engine extra.py
+    E2E_STUB_PROVER=off py_engine extra.py # no script from the outside session (stages/implement.ts outsideDue): with one the change is exercised, and proved
     [ -n "$(outcome)" ] && [ "$(outcome)" != "VERIFIED" ] && ok "python, change no test imports: not VERIFIED ($(outcome))" || { bad "python, change no test imports: outcome '$(outcome)'"; printf '%s\n' "$NOTES" | sed 's/^/    np | /'; }
-    LOKI_E10_ONE_ROAD=0 PY_UNTESTED=1 py_engine calc.py # plain road: on the work road the stub's proof script calls multiply, so the change is exercised
+    E2E_STUB_PROVER=off LOKI_E10_ONE_ROAD=0 PY_UNTESTED=1 py_engine calc.py # plain road, and no script from the outside session: either one would call multiply, so the change would be exercised
     [ -n "$(outcome)" ] && [ "$(outcome)" != "VERIFIED" ] && ok "python, impacted test passes but never calls multiply(): not VERIFIED ($(outcome))" || { bad "python, unexercised change: outcome '$(outcome)'"; printf '%s\n' "$NOTES" | sed 's/^/    np | /'; }
     grep -q "no passing check references a changed symbol.*multiply" <<< "$NOTES" && ok "python, unexercised change: the receipt names multiply as unexercised" || bad "python, unexercised change: no changed-symbol note"
     # acc-162 BCE: a test whose conftest cannot import on base and head alike is the environment, not the change: not_run on NOT PROVEN, never FAILED.
@@ -3408,6 +3408,8 @@ if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d
   # cfg/turnedit: each later turn of the session (-pf hand-back, -rv self review) changes the tree with one comment line; the stub itself adds nothing there
   case "\${LOKI_ITERATION:-}" in *-impl-*) [ -f "$RWD/cfg/turnedit" ] && grep -q "export function multiply" calc.ts && printf '// turn %s\n' "\${LOKI_ITERATION##*-impl-}" >> calc.ts ;; esac
 fi
+# the outside session (stage prove, stages/implement.ts outsideDue) leaves the same script: only that one counts for the label, and its lines are what these legs read
+if [ "\${LOKI_E10_STAGE:-}" = prove ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -f "$RWD/cfg/proof.sh" ]; then cp "$RWD/cfg/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"; fi
 exec "$FIX/bin/claude" "\$@"
 RWSTUB
 chmod +x "$RWD/bin/claude"
@@ -3420,7 +3422,7 @@ printf '# Calculator product\n\n%s\n\n## Requirements\n\n- a multiply function\n
 python3 -I -c 'import json, sys; json.dump({"title": "Add a multiply(a, b) function to calc.ts", "body": "## Problem\n\n" + sys.argv[2] + "\n\n## Acceptance criteria\n\n- multiply(2, 3) returns 6\n- multiply(-2, 3) returns -6\n"}, open(sys.argv[1], "w"))' "$RWD/issue.json" "$RW_PROBLEM"
 printf 'MET 1: the diff adds multiply to calc.ts\nMET 2: the diff adds multiply to calc.ts\n' > "$RWD/met.txt"
 # FN_M1, FN_M2: checks of what multiply() gives. A run held by the last rule makes no review session at the seal, so a leg that reads the seal's own review proves its change with these.
-FN_M1="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(2, 3) !== 6) process.exit(1);'"; FN_M2="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(-2, 3) !== -6) process.exit(1);'"
+FN_M1="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(2, 3) !== 6 || multiply(4, 5) !== 20) process.exit(1);'"; FN_M2="bun -e 'import { multiply } from \"./calc.ts\"; if (multiply(-2, 3) !== -6 || multiply(-4, 5) !== -20) process.exit(1);'" # each also asks one input the lines do not state: a check that asks only the stated example never counts (util/label_gate.ts proofStands)
 rw_proof() { # rw_proof <check for item 1> <check for item 2 or -> [second check for item 2]: the session's proof script for the next run; rw_proof - removes it
     rm -f "$RWD/cfg/proof.sh" "$RWD/cfg/shrink" "$RWD/cfg/turnedit"; [ "$1" = "-" ] && return 0
     { printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "item one" %s\n' "$1"; [ "${2:--}" = "-" ] || printf 'loki_cmd 2 "item two" %s\n' "$2"; [ -z "${3:-}" ] || printf 'loki_cmd 2 "item two, second check" %s\n' "$3"; } > "$RWD/cfg/proof.sh"
@@ -3464,14 +3466,14 @@ RWPY
 rw_proof -
 rw_engine noscript "$RWD/list.md"; RWF="$(rw_facts)"
 [ "$RWF" = "NOT_PROVEN road=work source=text lines=2 receipt=met,met own=0 reruns=no noscript=yes plan=skipped src=issue cap=2400" ] \
-&& [ "$RWSTAGES" = "implement implement implement linecheck " ] \
-    && ok "RW-02 no-script: a text task whose session leaves no proof script is NOT PROVEN with the reason, though the acceptance check marked both lines MET; it is on the road (2 lines from its own list, cap 2400); 4 model calls ($RWSTAGES)" || bad "RW-02 no-script gave: $RWF; sessions '$RWSTAGES'"
+&& [ "$RWSTAGES" = "implement implement implement prover linecheck " ] \
+    && ok "RW-02 no-script: a text task whose session leaves no proof script is NOT PROVEN with the reason, though the acceptance check marked both lines MET; it is on the road (2 lines from its own list, cap 2400); 5 model calls, one of them the outside session, which left no script either ($RWSTAGES)" || bad "RW-02 no-script gave: $RWF; sessions '$RWSTAGES'"
 grep -q 'loki-proof.sh' "$RWP.implement0" && grep -q 'acceptance.txt' "$RWP.implement0" && ok "RW-02 no-script: the implement brief carries the proof script instructions an issue run gets" || bad "RW-02 no-script: the implement brief lacks the proof script instructions"
 rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
 rw_engine proved "$RWD/list.md"; RWF="$(rw_facts)"
 # The lines state an example (multiply(2, 3) returns 6), and a script that only reads calc.ts asks neither, so both lines read unmet and are handed back once.
 [ "$RWF" = "NOT_PROVEN road=work source=text lines=2 receipt=unmet,unmet own=0 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
-&& [ "$(sed 's/review linecheck/linecheck review/' <<< "$RWSTAGES")" = "implement linecheck review implement linecheck implement implement linecheck " ] \
+&& [ "$(sed 's/review linecheck/linecheck review/' <<< "$RWSTAGES")" = "implement linecheck review implement linecheck implement implement prover linecheck " ] \
     && ok "RW-02 proved: the same text task with a proof script that only reads calc.ts is NOT PROVEN, both example lines unmet although each check passed; the unmet lines are handed back ($RWSTAGES)" || bad "RW-02 proved gave: $RWF; sessions '$RWSTAGES' ($(grep -E '^(Outcome|NOT PROVEN)' <<< "$RWOUT" | tr '\n' ' ' | cut -c1-600))"
 # E1 (#682, OUTBOUND-EVIDENCE-MASK): a run with checks that ask the example lines, where each passing step also prints a token set (a whole JWT, a JWT the helper's 300-character cut
 # ends early, a GitHub-shaped token, a Bearer value), assembled here at run time. The label is that of the same checks printing nothing; no outbound file holds a
@@ -3645,10 +3647,11 @@ rw_proof "$FN_M1" -; : > "$RWD/cfg/shrink"
 rw_engine guard "$RWD/list.md"; RWF="$(rw_facts)"
 [ "$RWF" = "NOT_PROVEN road=work source=text lines=2 receipt=met,unmet own=1 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
     && ok "RW-02 guard: a session that cuts its copy of the acceptance lines to one and proves only that one still faces both lines and is not VERIFIED" || bad "RW-02 guard gave: $RWF"
-rw_proof 'grep -q "export function multiply" calc.ts' -
+rw_proof "$FN_M1" - # the outside session's script; the author is never asked for one on this road
 rw_engine prose "$RWD/prose.md" LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)" # RELEASE B2: prose takes the work road by default; the plain road is now the opt-out
-[ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" && [ "$RWSTAGES" = "implement " ] \
-    && ok "RW-02 prose, LOKI_E10_ONE_ROAD=0: a text task with no list on the opt-out stays on the plain road: no lines, no proof brief, no plan, cap unchanged, one session ($RWSTAGES)" || bad "RW-02 prose gave: $RWF; sessions '$RWSTAGES'"
+[ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=yes noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" && [ "$RWSTAGES" = "implement prover " ] \
+    && ok "RW-02 prose, LOKI_E10_ONE_ROAD=0: a text task with no list on the opt-out stays on the plain road: no lines, no proof brief, no plan, cap unchanged, one author session and the outside session whose check gives the label ($RWSTAGES)" || bad "RW-02 prose gave: $RWF; sessions '$RWSTAGES'"
+rw_proof 'grep -q "export function multiply" calc.ts' -
 rw_engine prose-all "$RWD/prose.md" LOKI_E10_ONE_ROAD=all; RWF="$(rw_facts)"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22. R2-5: the proof script only reads calc.ts (a change to code), so the run reads NOT PROVEN.
 [ "$RWF" = "NOT_PROVEN road=work source=text lines=0 receipt=met own=1 reruns=yes noscript=no plan=skipped src=title cap=2400" ] && ! grep -q plan <<< "$RWSTAGES" \
@@ -3659,16 +3662,18 @@ rw_engine prose-all-off "$RWD/prose.md" LOKI_E10_ONE_ROAD=all LOKI_E10_TITLE_ACC
     && ok "RW-02 prose, =all: LOKI_E10_TITLE_ACCEPTANCE=0 gives no stand-in line" || bad "RW-02 prose (=all, stand-in off) gave: $RWF"
 rw_proof -
 rw_engine prose-all-noscript "$RWD/prose.md" LOKI_E10_ONE_ROAD=all E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)"
-[ "$RWF" = "VERIFIED road=work source=text lines=0 receipt=met own=0 reruns=no noscript=no plan=skipped src=title cap=2400" ] \
-    && ok "RW-02 prose, =all, no proof script: a stand-in line never holds the label; the run keeps the label its checks gave it" || bad "RW-02 prose (=all, no script) gave: $RWF"
-rw_proof -
+[ "$RWF" = "NOT_PROVEN road=work source=text lines=0 receipt=met own=0 reruns=no noscript=yes plan=skipped src=title cap=2400" ] \
+    && ok "RW-02 prose, =all, no proof script: with no script from the outside session the author's own test never gives the label, and the hold says no script was left" || bad "RW-02 prose (=all, no script) gave: $RWF"
+rw_proof "$FN_M1" - # the outside session's script, as prose above
 rw_engine short "add a multiply(a, b) function to calc.ts" LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)" # RELEASE B2: as prose above
-[ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" \
-    && ok "RW-02 short, LOKI_E10_ONE_ROAD=0: a task under the small bar on the opt-out keeps the fast road: no lines, no proof brief, no plan, cap unchanged, VERIFIED as before" || bad "RW-02 short gave: $RWF"
+[ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=yes noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" \
+    && ok "RW-02 short, LOKI_E10_ONE_ROAD=0: a task under the small bar on the opt-out keeps the fast road: no lines, no proof brief, no plan, cap unchanged, VERIFIED on the outside session's check" || bad "RW-02 short gave: $RWF"
+rw_proof -
 rw_engine spec "$RWD/spec.md"; RWF="$(rw_facts)"
 case "$RWF" in "NOT_PROVEN road=work source=text lines=8 "*" noscript=yes plan=ran src=issue cap=2400") grep -q 'loki-proof.sh' "$RWP.implement0" && ok "RW-02 spec (RELEASE A): a file that sizes large by structure takes the work road: its 8 lines are read, the plan session runs, the proof brief is sent, the issue cap applies, and with no proof script it is not VERIFIED" || bad "RW-02 spec: the implement brief lacks the proof instructions" ;; *) bad "RW-02 spec gave: $RWF" ;; esac
+rw_proof "$FN_M1" "$FN_M2"
 rw_engine off "$RWD/list.md" LOKI_E10_ONE_ROAD=0 E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)"
-[ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ok "RW-02 off: LOKI_E10_ONE_ROAD=0 keeps a text task on the plain road" || bad "RW-02 off gave: $RWF"
+[ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=yes noscript=no plan=skipped src=None cap=none" ] && ok "RW-02 off: LOKI_E10_ONE_ROAD=0 keeps a text task on the plain road" || bad "RW-02 off gave: $RWF"
 rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
 rw_engine json-file "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue.json" LOKI_E10_THIN_WRAP=0; RWF="$(rw_facts)" # THIN-WRAP: this leg pins the 11.185.0 issue route (its stub writes the proof in the author session)
 # A script that only reads calc.ts asks neither example line, so both read unmet.
@@ -3690,12 +3695,13 @@ rw_engine json-prose "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue-prose.json"
 rw_proof -
 rw_engine json-prose-noscript "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue-prose.json" E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)"; RWS_ON="$RWSTAGES"
 rw_engine json-prose-off "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue-prose.json" LOKI_E10_TITLE_ACCEPTANCE=0 E2E_STUB_TEST_EDIT=update; RWF0="$(rw_facts)"; RWS_OFF="$RWSTAGES"
-[ "$RWF" = "VERIFIED road=issue source=issue lines=0 receipt=met own=0 reruns=no noscript=no plan=skipped src=title cap=2400" ] && [ "$RWF0" = "VERIFIED road=issue source=issue lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=2400" ] \
-    && [ "$RWS_ON" = "implement implement linecheck " ] && [ "$RWS_OFF" = "implement implement " ] \
-    && ok "RW-02 issue json, prose, no proof script: the stand-in line is read by the acceptance check and never holds the label; it adds one check call to the run ($RWS_ON against $RWS_OFF)" || bad "RW-02 issue json (prose, no script) gave: on '$RWF' [$RWS_ON] off '$RWF0' [$RWS_OFF]"
+[ "$RWF" = "NOT_PROVEN road=issue source=issue lines=0 receipt=met own=0 reruns=no noscript=yes plan=skipped src=title cap=2400" ] && [ "$RWF0" = "NOT_PROVEN road=issue source=issue lines=0 receipt=none own=0 reruns=no noscript=yes plan=skipped src=None cap=2400" ] \
+    && [ "$RWS_ON" = "implement implement prover linecheck " ] && [ "$RWS_OFF" = "implement implement prover " ] \
+    && ok "RW-02 issue json, prose, no proof script: the stand-in line is read by the acceptance check; with no script from the outside session neither run reads VERIFIED; the line adds one check call to the run ($RWS_ON against $RWS_OFF)" || bad "RW-02 issue json (prose, no script) gave: on '$RWF' [$RWS_ON] off '$RWF0' [$RWS_OFF]"
+rw_proof "$FN_M1" "$FN_M2"
 rw_engine prove-off "$RWD/list.md" LOKI_E10_PROVE_BY_RUNNING=0 E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)"
-[ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=no noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" \
-    && ok "RW-02 prove-by-running off: a run that is never asked for a proof script is not on the road, gets no lines and is not held for leaving none" || bad "RW-02 prove-by-running off gave: $RWF"
+[ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=yes noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" \
+    && ok "RW-02 prove-by-running off: a run that is never asked for a proof script is not on the road, gets no lines and is not held for leaving none; the outside session's check gives the label" || bad "RW-02 prove-by-running off gave: $RWF"
 # resume: a road run cut by a usage limit in implement, then started again, is still on the road in the resumed worker (lines counted, cap rule, VERIFIED on
 # Loki's own run). Plant R11: supervisor.ts runSupervisor: drop the line that sets the worker's flag from run.started's road (the resumed half reads no lines).
 rw_proof "$FN_M1" "$FN_M2"
@@ -3726,7 +3732,9 @@ tw_engine() { # tw_engine <name> [VAR=value...] [-- <extra loki flags>] -> TWDIR
     local name="$1" d; shift; local flags=()
     d="$(mktemp -d "$T/tw.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
     git -C "$d/repo" init -q -b main; git -C "$d/repo" config user.name e2e; git -C "$d/repo" config user.email e2e@example.invalid
+    [ -z "${TW_TEST:-}" ] || cp "$TW_TEST" "$d/repo/calc.test.ts" # TW_TEST: another repository test (the OUTSIDE CHECK legs: one that knows nothing of multiply)
     git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$d/repo" commit -q -m base
+    if [ -n "${TW_SIDE:-}" ]; then ( cd "$d/repo" && git checkout -q -b side && printf 'export const side = 1;\n' > side.ts && git add side.ts && git commit -q -m side && git checkout -q main ); : > "$TWD/cfg/merge"; fi # TW_SIDE: a branch the first session merges in
     local envs=(); while [ $# -gt 0 ]; do if [ "$1" = "--" ]; then shift; flags=("$@"); break; fi; envs+=("$1"); shift; done
     TWDIR="$d"; local issue_env=(LOKI_E10_ISSUE_JSON="$RWD/issue.json"); [ -n "${TW_TASK:-}" ] && issue_env=() # TW_TASK (ASK5): a text task, so no issue file is supplied
     TWOUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_WORK_ROAD -u LOKI_E10_THIN_WRAP -u LOKI_E10_ISSUE_JSON LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$ROOT/tests/min/fixtures/thin-wrap/claude" PATH="$FIX/bin:$PATH" \
@@ -3745,7 +3753,7 @@ except Exception: print("no events"); sys.exit(0)
 try: r = json.load(open(os.path.join(rd, "receipt.json")))
 except Exception: r = {}
 impl = next((e["data"] for e in ev if e["type"] == "stage.completed" and e.get("stage") == "implement"), {})
-pa = impl.get("proof_author") or {}
+pa = next((e["data"] for e in ev if e["type"] == "proof.author"), None) or impl.get("proof_author") or {} # proof.author: the outside session the machine started after the stage
 ft = impl.get("fix_turn") or {}
 brief = open(os.path.join(rd, "implement-brief.txt")).read() if os.path.exists(os.path.join(rd, "implement-brief.txt")) else ""
 diff = subprocess.run(["git", "-C", os.path.join(d, "repo"), "log", "--all", "-p", "--format="], capture_output=True, text=True).stdout
@@ -3936,13 +3944,89 @@ DT_REUSE="$DTDIR" dt_engine resume2 E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK
 case "$DTF" in "VERIFIED "* | "ALREADY_SATISFIED "*) bad "DT reviewholds: a run whose review findings stayed open read $DTF" ;;
     *" thin=true pa=script "*" receipt=met,met own=no noscript=no open=yes") ok "DT reviewholds: a flag still open after the author's fix turn holds a default-route run whose prover's checks pass: $(cut -d' ' -f1 <<< "$DTF"), held by review open ($DTSESS)" ;;
     *) bad "DT reviewholds gave: $DTF (sessions '$DTSESS')" ;; esac
-# Cell 12: LOKI_E10_THIN_WRAP=0 is the 11.185.0 route: the full brief on file, no prover, no thin record. (The RW-02 issue json legs above keep their exact
+# Cell 12: LOKI_E10_THIN_WRAP=0 is the 11.185.0 route: the full brief on file, no thin record; the outside session comes after the author's own turns. (The RW-02 issue json legs above keep their exact
 # 11.185.0 expectations with the same switch.)
 tw_cfg
 tw_engine off LOKI_E10_THIN_WRAP=0; TWF="$(tw_facts)"
-case "$TWF" in *" thin=false exit=done pa=none rounds=0 "*" brief=full ids=0 "*)
-    ! grep -q ' prover' "$TWDIR/tw.log" && grep -qF 'Put your proof in one script' "$TWRUN/implement-brief.txt" && ok "THIN-WRAP stub run 12: LOKI_E10_THIN_WRAP=0 sends the full 11.185.0 brief with the proof-script line, starts no prover and records no thin route" || bad "THIN-WRAP stub run 12: a prover ran or the brief lacks the proof-script line" ;;
+case "$TWF" in *" thin=false exit=done pa=no_script rounds=1 "*" brief=full ids=1 "*)
+    grep -qF 'Put your proof in one script' "$TWRUN/implement-brief.txt" && ok "THIN-WRAP stub run 12: LOKI_E10_THIN_WRAP=0 sends the full 11.185.0 brief with the proof-script line, records no thin route, and its one outside session left no script" || bad "THIN-WRAP stub run 12: the brief lacks the proof-script line" ;;
     *) bad "THIN-WRAP stub run 12 gave: $TWF" ;; esac
+# OUTSIDE CHECK (stages/implement.ts outsideDue, outsideLate; machine.ts outsideNow): a run reads VERIFIED only on a check a session that did not write the change
+# wrote, so each road that is not the thin one gets that session on its finished tree. The repository's own test knows nothing of multiply, and the author leaves a
+# test and a proof script of its own that pass on a right and on a wrong multiply alike (2 times 2 is 2 plus 2). Three legs per road: a right change is VERIFIED on
+# the outside script; a wrong one is not, and the author hears of it once where a turn is left; and a right change whose outside session leaves no script is not.
+printf 'import { expect, test } from "bun:test";\nimport { add } from "./calc";\n\ntest("add", () => {\n  expect(add(2, 3)).toBe(5);\n});\n' > "$TWD/add-only.test.ts"
+printf '# Add a multiply function to calc.ts\n\nCallers loop over add() to multiply two numbers. They need one exported function that takes both numbers and gives their product, negative numbers included.\n' > "$TWD/unlisted.md"
+ow_cfg() { # ow_cfg [noscript]: the author's own test and script, and the outside session's script unless none is wanted
+    tw_cfg; printf 'import { expect, test } from "bun:test";\nimport { multiply } from "./calc";\n\ntest("multiply", () => {\n  expect(multiply(2, 2)).toBe(4);\n});\n' > "$TWD/cfg/own.test.ts"
+    local i; printf '#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n' > "$TWD/own-proof.sh"; [ "${1:-}" = noscript ] || cp "$TWD/own-proof.sh" "$TWD/cfg/proof.sh"
+    for i in $(seq "${OW_ITEMS:-2}"); do # one check for each line of the request, the same in Loki's own run, which has no list of them
+        printf 'loki_cmd %s "own check" bun -e '"'"'import { multiply } from "./calc.ts"; const g = multiply(2, 2); console.log("own gives " + g); process.exit(g === 4 ? 0 : 1)'"'"'\n' "$i" >> "$TWD/own-proof.sh"
+        [ ! -f "$TWD/cfg/proof.sh" ] || printf 'loki_cmd %s "multiply gives the product" bun -e '"'"'import * as c from "./calc.ts"; const multiply = (c as Record<string, any>).multiply ?? (() => "nothing"); console.log("multiply gives " + multiply(2, 3) + ", " + multiply(-2, 3) + ", " + multiply(4, 5)); if (multiply(2, 3) !== 6 || multiply(-2, 3) !== -6 || multiply(4, 5) !== 20) process.exit(1);'"'"'\n' "$i" >> "$TWD/cfg/proof.sh" # what the lines state, and one input they do not
+    done; cp "$TWD/own-proof.sh" "$TWD/cfg/fix.sh" # the author's fix turn leaves its own script again
+}
+ow_facts() { local n; n="$(grep -cE ' prover(-resume)?$' "$TWDIR/tw.log")"; echo "$(tw_facts | grep -oE '^[A-Z_]+|thin=[a-z]+|pa=[a-z_]+|noindep=[a-z]+' | tr '\n' ' ')outside=$n fixturn=$(grep -c ' author-fix$' "$TWDIR/tw.log")"; }
+ow_road() { # ow_road <name> <what it is> <author turns a wrong change gets> [VAR=value...]
+    local name="$1" what="$2" turns="$3" f; shift 3
+    if [ -z "${OW_LEG:-}" ] || [ "$OW_LEG" = right ]; then
+        ow_cfg; [ -z "${OW_PLAN:-}" ] || printf '%s\n' "$OW_PLAN" > "$TWD/cfg/plan"
+        TW_TEST="$TWD/add-only.test.ts" tw_engine "ow-$name" E2E_STUB_PROOF=on E2E_STUB_PROOF_FILE="$TWD/own-proof.sh" "$@"; f="$(ow_facts)"
+        [ "$f" = "VERIFIED thin=false pa=script noindep=no outside=1 fixturn=0" ] && ok "OUTSIDE $name: $what, a right change: one session that did not write it proves it, VERIFIED" || bad "OUTSIDE $name right gave: $f"
+    fi
+    if [ -z "${OW_LEG:-}" ] || [ "$OW_LEG" = wrong ]; then
+        ow_cfg; [ -z "${OW_PLAN:-}" ] || printf '%s\n' "$OW_PLAN" > "$TWD/cfg/plan"
+        TW_TEST="$TWD/add-only.test.ts" tw_engine "ow-$name-wrong" E2E_STUB_PROOF=on E2E_STUB_PROOF_FILE="$TWD/own-proof.sh" "$@" E2E_STUB_MODE=wrong; f="$(ow_facts)"
+        case "$f" in "VERIFIED "*) bad "OUTSIDE $name: a wrong change read VERIFIED: $f" ;; *" thin=false pa=script noindep=no "*" fixturn=$turns") grep -q "own re-run of the session's proof script did not pass" "$TWRUN/receipt.json" && ok "OUTSIDE $name: $what, a wrong change its author's own test and script pass: $f" || bad "OUTSIDE $name wrong: no hold names the failed run: $f" ;; *) bad "OUTSIDE $name wrong gave: $f" ;; esac
+    fi
+    if [ -z "${OW_LEG:-}" ] || [ "$OW_LEG" = noscript ]; then
+        ow_cfg noscript; [ -z "${OW_PLAN:-}" ] || printf '%s\n' "$OW_PLAN" > "$TWD/cfg/plan"
+        TW_TEST="$TWD/add-only.test.ts" tw_engine "ow-$name-noscript" E2E_STUB_PROOF=on E2E_STUB_PROOF_FILE="$TWD/own-proof.sh" "$@"; f="$(ow_facts)"
+        case "$f" in "VERIFIED "*) bad "OUTSIDE $name: VERIFIED with no outside script: $f" ;; *" thin=false pa=no_script noindep=yes outside=1 "*) ok "OUTSIDE $name: $what, the outside session leaves no script: $f, and the author's own never stands in" ;; *) bad "OUTSIDE $name noscript gave: $f" ;; esac
+    fi
+}
+ow_want() { [ -z "${OW_ONLY:-}" ] || [ "$OW_ONLY" = "$1" ]; } # OW_ONLY=<road> OW_LEG=right|wrong|noscript: one leg, while a change is worked on
+ow_want older && ow_road older "the older route" 1 LOKI_E10_THIN_WRAP=0
+ow_want haiku && ow_road haiku "a Haiku builder" 1 LOKI_SESSION_MODEL=haiku LOKI_E10_ATTEMPTS=1
+ow_want plan && OW_PLAN="1. edit calc.ts" ow_road plan "a run with a plan" 1 LOKI_E10_PLAN=1
+ow_want unlisted && OW_ITEMS=1 TW_TASK="$TWD/unlisted.md" ow_road unlisted "a request with no stated lines" 1
+ow_want plain && OW_ITEMS=1 TW_TASK="$TWD/unlisted.md" ow_road plain "a request off the proof road, with no lines at all" 1 LOKI_E10_ONE_ROAD=0
+ow_want merge && TW_SIDE=1 ow_road merge "a run that merged a branch in and has edits of its own" 1 LOKI_E10_THIN_WRAP=0
+ow_want wall && ow_road wall "a run whose Wall leaves no file" 0 LOKI_E10_THIN_WRAP=0 LOKI_E10_WALL=1 # no author turn is left by then: what the script finds is a hold
+ow_want prove && ow_road prove "a run with the prove stage, whose scripts nobody measures" 1 LOKI_E10_THIN_WRAP=0 LOKI_E10_PROVE=1
+# What the outside session is given when the request states no lines: all of it as item 1, on both roads.
+ow_lines() { grep -q '^1\. Add a multiply function to calc.ts Callers loop .* negative numbers included\.$' "$TWDIR"/prompts/*-prv.lines 2>/dev/null; }
+ow_want lines && for leg in unlisted plain; do
+    OW_ITEMS=1 ow_cfg; [ "$leg" = plain ] && ow=(LOKI_E10_ONE_ROAD=0) || ow=(LOKI_E10_PLAN=0)
+    TW_TASK="$TWD/unlisted.md" TW_TEST="$TWD/add-only.test.ts" tw_engine "ow-lines-$leg" "${ow[@]}"
+    ow_lines && ok "OUTSIDE lines ($leg): a request with no list is given to the outside session whole, as item 1" || bad "OUTSIDE lines ($leg): it was given '$(cat "$TWDIR"/prompts/*-prv.lines 2>/dev/null)'"
+done
+# No outside session where nothing could be proved: a change with no code, a session that failed, work that was already there.
+ow_want none && for leg in docs die already; do
+    ow_cfg; ow=(E2E_STUB_MODE=done); [ "$leg" = already ] && ow=(E2E_STUB_MODE=already) || echo "$leg" > "$TWD/cfg/only"
+    tw_engine "ow-$leg" LOKI_E10_THIN_WRAP=0 "${ow[@]}"; f="$(ow_facts)"
+    case "$f" in "VERIFIED "*) bad "OUTSIDE $leg: read VERIFIED: $f" ;; *" pa=none noindep=no outside=0 "*) ok "OUTSIDE $leg: no outside session is started: $f" ;; *) bad "OUTSIDE $leg gave: $f" ;; esac
+done
+# A run that goes on from an earlier attempt never takes that attempt's script for the outside check: who wrote it is not recorded.
+if ow_want fresh; then
+    ow_cfg; d="$(mktemp -d "$T/tw.ow-fresh.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"; mkdir -p "$d/run" "$d/e10-old"; git -C "$d/repo" init -q -b main; git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$d/repo" -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m base
+    printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> "$d/repo/calc.ts"; cp "$TWD/own-proof.sh" "$d/e10-old/loki-proof.sh"
+    f="$(cd "$ROOT/loki-ts" && D="$d" NEW="$TWD/cfg/proof.sh" bun --no-env-file --config=/dev/null -e '
+import * as fs from "node:fs"; import { createHash } from "node:crypto"; const { outsideLate } = await import("./src/engine10/stages/implement.ts");
+const d = process.env.D!, old = d + "/e10-old/loki-proof.sh"; fs.writeFileSync(d + "/run/continue.json", JSON.stringify({ continues: { run_id: "e10-old", fix_run: true, proof: { path: old, sha256: createHash("sha256").update(fs.readFileSync(old)).digest("hex") } } }));
+let n = 0; const base = Bun.spawnSync(["git", "-C", d + "/repo", "rev-parse", "HEAD"]).stdout.toString().trim();
+const ctx = { runId: "e10-new", repoDir: d + "/repo", runDir: d + "/run", baseSha: base, provider: "claude", model: "sonnet", emit: () => {}, outputs: () => ({ intake: { source: "text", task: "Add a multiply function to calc.ts" } }), sessions: { run: async (o: any) => { n++; fs.copyFileSync(process.env.NEW!, o.sessionEnv.LOKI_SCRATCH + "/loki-proof.sh"); return { exit: 0, killed: false, durationS: 0, summary: "LOKI_DONE", markers: { done: true, alreadyDone: null, specConflict: null } }; } } } as any;
+const pa = ((await outsideLate(ctx, new AbortController().signal, { exit: "done" })) as any).proof_author; console.log(`sessions=${n > 0} status=${pa.status} reused=${pa.reused_from ?? "no"}`);' 2>&1 | tail -1)"
+    [ "$f" = "sessions=true status=script reused=no" ] && ok "OUTSIDE fresh: a run that goes on gets a new outside session, not the script of the earlier attempt" || bad "OUTSIDE fresh gave: $f"
+fi
+# Best of N: the first attempt is wrong and the repository's own test (it knows multiply) stays red, so another attempt runs and wins. The outside script, written on
+# the first attempt's tree, judges the winner's; a first session that left none is asked for again on the winner's tree, and with none there either the run is held.
+ow_at() { TW_TEST="" tw_engine "ow-attempts-$1" E2E_STUB_PROOF=on E2E_STUB_PROOF_FILE="$TWD/own-proof.sh" LOKI_SESSION_MODEL=haiku LOKI_E10_ATTEMPTS=2 E2E_STUB_MODE=attempts E2E_STUB_FIX=noprogress "${@:2}"; f="$(ow_facts)"; }
+if ow_want attempts; then
+    ow_cfg; ow_at right E2E_STUB_RIGHT=1; case "$f" in "VERIFIED thin=false pa=script noindep=no "*) ok "OUTSIDE attempts: a second attempt wins and the outside script proves its tree: $f" ;; *) bad "OUTSIDE attempts right gave: $f" ;; esac
+    ow_cfg; ow_at wrong; case "$f" in "VERIFIED "*) bad "OUTSIDE attempts: every attempt wrong read VERIFIED: $f" ;; *" pa=script "*) ok "OUTSIDE attempts: every attempt is wrong: $f" ;; *) bad "OUTSIDE attempts wrong gave: $f" ;; esac
+    ow_cfg noscript; ow_at noscript E2E_STUB_RIGHT=1; case "$f" in "VERIFIED "*) bad "OUTSIDE attempts: VERIFIED with no outside script: $f" ;; *) [ "$(grep -c ' prover$' "$TWDIR/tw.log")" = 2 ] && grep -q '"no_script\|no proof script: the independent' "$TWRUN/receipt.json" && ok "OUTSIDE attempts: no script from the first outside session nor from the one on the winner's tree: held ($f)" || bad "OUTSIDE attempts noscript gave: $f" ;; esac
+fi
+# OUTSIDE CHECK end
 # Cell 13 (part 4): --seal-existing on the issue run puts the patch through the same prover and review; no implement session exists.
 tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'
 mkdir -p "$TWD/patchsrc"; cp "$FIX/repo/calc.ts" "$TWD/patchsrc/calc.ts"; git -C "$TWD/patchsrc" init -q -b main; git -C "$TWD/patchsrc" add calc.ts
