@@ -2639,12 +2639,14 @@ wo_legs() {
         has "$label N3b post: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
         # N3c / N3d (the false-hold guards, #717): the CORRECT double plus an added triple, so the change also makes up a symbol (the plain $good snippet adds none).
         goodtriple="$good"$'\n}\n\nexport function triple(a: number): number {\n  return a * 3;'
-        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$newfail$existstriple"
+        # An added function in calc.ts keeps these legs on the work road (lib.sh stub_stack_road), where a model also reads the request's line; the stand-in gives no answer unless a leg brings one, and that would be a second hold beside the author's.
+        printf 'MET 1: calc.ts double returns a * 2, which is twice a\n' > "$T/n3-lines.txt"
+        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$newfail$existstriple" E2E_STUB_LINECHECK_FILE="$T/n3-lines.txt"
         own_held "$tf" && ok "$label N3c good plus exists: a real assertion on the changed function beside an exists-only case is held for its author alone" || { bad "$label N3c good plus exists: outcome is '$(outcome)' ($notes)"; dump; }
         case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label N3c good plus exists: the proof line names $tf ($mp)" ;; *) bad "$label N3c good plus exists: no proof line naming $tf: '$mp'" ;; esac
         [ "$(ev "[(e['data'].get('file'), e['data'].get('counts'), e['data'].get('standing')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', True, 1)]" ] && ok "$label N3c good plus exists: one proof.relevance event for $tf, its one real case counted" || bad "$label N3c good plus exists: proof.relevance events '$(ev "[e['data'] for e in E if e['type']=='proof.relevance']")'"
         n3d_state=$'\nlet shared: number;\ntest("stores", () => {\n  shared = calc.double(3);\n  expect(typeof shared).toBe("number");\n});\ntest("reads", () => {\n  expect(shared).toBe(6);\n});'
-        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$n3d_state"
+        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$n3d_state" E2E_STUB_LINECHECK_FILE="$T/n3-lines.txt"
         own_held "$tf" && ok "$label N3d state: a case that asserts on a value another case stored from the changed function is held for its author alone" || { bad "$label N3d state: outcome is '$(outcome)' ($notes)"; dump; }
         case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label N3d state: the proof line names $tf ($mp)" ;; *) bad "$label N3d state: no proof line naming $tf: '$mp'" ;; esac
         [ "$(ev "[(e['data'].get('file'), e['data'].get('counts'), e['data'].get('standing')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', True, 1)]" ] && ok "$label N3d state: one proof.relevance event for $tf, its case counted" || bad "$label N3d state: proof.relevance events '$(ev "[e['data'] for e in E if e['type']=='proof.relevance']")'" ;;
