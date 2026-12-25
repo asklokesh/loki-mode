@@ -402,10 +402,11 @@ export function answersStated(files: readonly ChangedSource[], calls: readonly S
 export interface Branch { n: number; path: string; line: number; text: string }
 /** The change's files with a line written to `log` each time a branch the change adds or edits is entered: an if whose condition or body holds a changed line, an else, a
  *  case. `changed`: the changed lines of each file. A ternary, a match arm and a lookup are not read. A file in another language, or whose marked text does not read as code, has no mark. */
-export function markBranches(files: readonly { path: string; head: string; changed: ReadonlySet<number> }[], log: string): { texts: { path: string; text: string }[]; branches: Branch[] } {
-  const texts: { path: string; text: string }[] = [], branches: Branch[] = [], at = JSON.stringify(log); let n = 0;
+export function markBranches(files: readonly { path: string; head: string; changed: ReadonlySet<number> }[], log: string): { texts: { path: string; text: string }[]; branches: Branch[]; unread: string[] } {
+  const texts: { path: string; text: string }[] = [], branches: Branch[] = [], unread: string[] = [], at = JSON.stringify(log); let n = 0;
   for (const f of files) {
-    const lang = stubLanguage(f.path) ?? (f.path.endsWith(".rs") ? "rs" : null); if (lang === null || f.changed.size === 0) continue;
+    const lang = stubLanguage(f.path) ?? (f.path.endsWith(".rs") ? "rs" : null); if (f.changed.size === 0) continue;
+    if (lang === null) { unread.push(f.path); continue; } // no mark can be put in this language, so nobody knows which of its branches a check enters
     const src = f.head, code = codeText(src, f.path), lineAt = (i: number): number => src.slice(0, i).split("\n").length, puts: { at: number; text: string }[] = [], found: Branch[] = [];
     const touches = (a: number, b: number): boolean => { for (let l = lineAt(a); l <= lineAt(Math.max(a, b)); l++) if (f.changed.has(l)) return true; return false; };
     const mark = (from: number, to: number): number => { found.push({ n: ++n, path: f.path, line: lineAt(from), text: src.slice(from, to).replace(/\s+/g, " ").trim().slice(0, 80) }); return n; };
@@ -439,9 +440,9 @@ export function markBranches(files: readonly { path: string; head: string; chang
     let text = src; for (const p of puts.map((p, k) => ({ ...p, k })).sort((x, y) => y.at - x.at || y.k - x.k)) text = text.slice(0, p.at) + p.text + text.slice(p.at);
     if (lang === "js") { const esm = /^\s*(?:import|export)\b/m.test(code); text = unchecked(f.path, `${text}\n${esm ? `import { appendFileSync as __lokiAppend } from "node:fs";\n` : ""}function __lokiRan(n) { ${esm ? "__lokiAppend" : `require("node:fs").appendFileSync`}(${at}, n + "\\n"); return true; }\n`); }
     if (lang === "py") { const future = [...text.matchAll(/^from\s+__future__\s+import\s+[^\n]*\n/gm)].at(-1), doc = DOCSTRING.exec(text)?.[0].length ?? 0, k = future ? future.index + future[0].length : doc; text = `${text.slice(0, k)}def _loki_ran(n):\n    with open(${at}, "a") as f:\n        f.write(str(n) + "\\n")\n    return True\n${text.slice(k)}`; }
-    if (lang === "js" && !parses(f.path, text)) continue;
+    if (lang === "js" && !parses(f.path, text)) { unread.push(f.path); continue; }
     texts.push({ path: f.path, text }); branches.push(...found);
     const own = f.path.replace(/[^/]+$/, "loki_ran.go"); if (lang === "go" && !texts.some((x) => x.path === own)) texts.push({ path: own, text: `${/^package\s+\w+/m.exec(src)![0]}\n\nimport (\n\t"fmt"\n\t"os"\n)\n\nfunc lokiRan(n int) bool {\n\tif f, err := os.OpenFile(${at}, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {\n\t\tfmt.Fprintln(f, n)\n\t\tf.Close()\n\t}\n\treturn true\n}\n` });
   }
-  return { texts, branches };
+  return { texts, branches, unread };
 }
