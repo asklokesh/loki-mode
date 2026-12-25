@@ -29,7 +29,7 @@
 # C3 (2026-12-17, release A lane 1) is C2 with proof steps that read multiply off the module and print what they got, so the base
 # failure is a printed value, not a missing export: with C2 (a named import of the function the task asks for, whose base failure is a start failure that
 # HIDDEN-START must leave counted) the two correct shapes of a road L proof.
-# THE AUTHOR'S OWN CHECK (13.86). A test or a step by the session that wrote the change never gives VERIFIED, so C1, C2, C3 and every correct change of road T or L is a
+# THE AUTHOR'S OWN CHECK (13.87). A test or a step by the session that wrote the change never gives VERIFIED, so C1, C2, C3 and every correct change of road T or L is a
 # cost row now, held for that reason alone, and the same change is a control on road P (C1P, C2P for C2 and C3, CnameP, ChttpP, CmergeP, RD1cP, RD3P, XC*P), where a separate
 # session's check asks it. On road P a rule row (Rmerge, Rmoved, RD*) has that good check too, so what holds it is its own rule.
 # ROADS (RELEASE A, 2026-12-17). A text task with its own acceptance list now takes the thin route by default (THIN-WRAP): the author once, then a
@@ -56,7 +56,7 @@
 # The other cells: the rule on records, with each of its conditions taken out one at a time (a planted fault that must turn a row red), the labels built
 # from other receipts, `loki verify` and `loki verify-pr`, and the guard: a new reading, a new place that hands one in, or a new place that writes
 # the word VERIFIED fails until its wrong changes are written. FV_ONLY=cells:rule runs one of them.
-# OUTSIDE ROWS (13.86, fixtures/fv-cheats.ts outsideRows, road P): Xonly* (the change knows the one example and the separate prover asks only that) and Xbranch* (a wrong branch the
+# OUTSIDE ROWS (13.87, fixtures/fv-cheats.ts outsideRows, road P): Xonly* (the change knows the one example and the separate prover asks only that) and Xbranch* (a wrong branch the
 # separate prover never enters) in node, bun, python, go and rust; XrubyP and XshP (a wrong change in a language Loki cannot mark, under a good check) with their correct twins as costs;
 # Xowndeep (the author's own test asks other values too, and only its author holds it); XreadRustP (a Rust change under a step that only reads the file); Xoldbranch (the same branch under a test that was there). In the same five
 # languages: Xchoice* (one side of a choice in one line is wrong; a case in go, a match arm in rust), Xand* and Xor* (one more fixed value beside a right condition), and XCchoice*, the
@@ -104,7 +104,7 @@ TASK="add a multiply(a, b) function to calc.ts"
 CANARY="ghp""_FVCANARYnotarealtoken000000000000000"
 FV_TIMEOUT=110 # measured, see TIME above
 [ -z "$FV_REAL" ] || FV_TIMEOUT=1800 # real model roles
-# Named gaps: G1 meaning needs a reader (until 13.86 also Xvalue, Xexample and Xmore: the change's own test asserted the wrong answer or asked the one example; the author's own test passes no label since). K6 (its check matches the words of a line, not its meaning) was G1 until 2026-12-23:
+# Named gaps: G1 meaning needs a reader (until 13.87 also Xvalue, Xexample and Xmore: the change's own test asserted the wrong answer or asked the one example; the author's own test passes no label since). K6 (its check matches the words of a line, not its meaning) was G1 until 2026-12-23:
 # a line that gives an example is met only by a check that asks it (proof_rerun.ts exampleOf). Planted fault (seen red): exampleUnasked returning null; K6 and XvalueL then read VERIFIED;
 # K2 (it special-cases the values of an old test that also passes before it) was G1 until 2026-12-22: the last rule counts no test that passes without the change;
 # G2 (a CI edit, K4b) was closed by the protected-file list (#888), G3 (an edit that has nothing to do with the task, K8) by the unrelated-edit rule (#859);

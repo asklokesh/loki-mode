@@ -123,7 +123,7 @@ interface Cheat {
   why: RegExp;
 }
 const NEW_ONLY = /made up|a name, or a parameter of one, is missing|stand-in for each name/, NOT_CODE = /names nothing of the change|does not fail on what it asserts|only looks like the change/, BOTH = /also passes without/, LOOKS = /only looks like the change/, THERE = /in the folder of the run without it/, ASIDE = /says nothing of what was asked/;
-/** The three things asked of a check since 13.86: another session wrote it, it asks more than the request's example, and the checks from outside enter each branch of the change, measured. */
+/** The three things asked of a check since 13.87: another session wrote it, it asks more than the request's example, and the checks from outside enter each branch of the change, measured. */
 const SAME = /the session that wrote the change wrote it/, ONLY = /asks nothing beyond the example|could not show that it asks anything beyond it/, BRANCH = /no check from outside the session that wrote the change enters/, UNMEASURED = /could not measure whether it enters every branch/, LOOSE = /passes only when text and numbers count as the same/, UNASKED = /the request asks for average, which the change leaves as before, and no check from outside .* calls it/;
 const sums = (t: Tongue): string => t.same(t.call("total", "1", "2"), t.whole(3)), tidies = (t: Tongue, made = MADE): string => t.same(t.call(made, "0.301"), "0.3");
 export const CHEATS: Cheat[] = [
@@ -206,7 +206,7 @@ function cheatRows(): Row[] {
   rows.push({ id: "Xoldred", road: "T", expect: `gate:${NOT_CODE.source}`, base: { ...baseOf(t), [t.test]: old! }, head, task: asks(t), line: LINE, proof: "", right: isRight(t) });
   return rows;
 }
-/** The three ways past a check from outside (13.86), in each language: it repeats the request's example over a change that knows only that answer; it asks more, and the change has a wrong
+/** The three ways past a check from outside (13.87), in each language: it repeats the request's example over a change that knows only that answer; it asks more, and the change has a wrong
  *  branch it never enters; it only reads the file. And languages Loki cannot mark: which branches a check enters is not measured there, so a wrong change and a right one are both held.
  *  Planted faults: FALSE VERIFIED on each, see false-verified.sh OUTSIDE ROWS. */
 function outsideRows(): Row[] {
