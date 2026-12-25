@@ -903,7 +903,7 @@ fv_go fv_row CmergeP P apply control
 # Cresolved and Rresolved an earlier commit of the branch is what conflicts; in Rdropped it is the session's own new work.
 fv_go fv_row CresolvedP P apply control
 fv_go fv_row RresolvedP P apply 'held:verify not proven=conflict resolution: '
-fv_go fv_row RdroppedP P apply 'held:open note=conflict resolution: '
+fv_go fv_row RdroppedP P apply 'held:verify not proven=conflict resolution: '
 # The name rows (NAME ROWS above): what a name in an acceptance line is comes from the understand answer, and with no answer the line is held as before.
 fv_go fv_row CwordP P apply control
 fv_go fv_row Rfake6 L apply 'held:open note=acceptance line 2 names an outside product: the line names'

@@ -457,7 +457,7 @@ type Marked = { text: string; found: Branch[]; next: number; go?: string };
  *  filter, each side of a ternary, a fallback to a written value, a call behind `&&`, and each comparison that an `or` or an `and` joins to others (it has to decide once).
  *  `changed`: the changed lines of each file. A mark keeps every value. A lookup in a table is not read. A file in another language, one with a changed branch no mark fits, or
  *  one whose marked text does not read as code, is in `unread`. */
-export function markBranches(files: readonly { path: string; head: string; changed: ReadonlySet<number> }[], log: string): { texts: { path: string; text: string }[]; branches: Branch[]; unread: string[] } {
+export function markBranches(files: readonly { path: string; head: string; changed: ReadonlySet<number>; base?: string | null }[], log: string): { texts: { path: string; text: string }[]; branches: Branch[]; unread: string[] } {
   const texts: { path: string; text: string }[] = [], branches: Branch[] = [], unread: string[] = [], declared = new Set<string>(); let n = 0;
   for (const f of files) { const L = f.head.split("\n"); for (const l of f.changed) for (const m of (L[l - 1] ?? "").matchAll(DECLARES)) declared.add(m[1] ?? m[2]!); }
   for (const f of files) {
@@ -488,7 +488,7 @@ function templates(src: string, code: string): string {
   return out.join("");
 }
 /** One file with its marks, or null when a changed branch of it cannot be marked. */
-function markFile(f: { path: string; head: string; changed: ReadonlySet<number> }, at: string, n: number, declared: ReadonlySet<string>): Marked | null {
+function markFile(f: { path: string; head: string; changed: ReadonlySet<number>; base?: string | null }, at: string, n: number, declared: ReadonlySet<string>): Marked | null {
   const lang = stubLanguage(f.path) ?? (f.path.endsWith(".rs") ? "rs" : null); if (lang === null) return null; // no mark can be put in this language, so nobody knows which of its branches a check enters
   const pkg = /^package\s+\w+/m.exec(f.head)?.[0]; if (lang === "go" && !pkg) return null;
   const src = f.head, read = codeText(src, f.path), code = paired(lang === "js" ? templates(src, read) : read), found: Branch[] = [], starts = [0], size = code.length; let lost = false;
@@ -497,6 +497,9 @@ function markFile(f: { path: string; head: string; changed: ReadonlySet<number> 
   const mate = new Int32Array(size).fill(-1), within = new Int32Array(size + 1).fill(-1); // the other end of each bracket, and the bracket each place stands in
   { const open: number[] = []; for (let i = 0; i < size; i++) { const c = code[i]!; if (")]}".includes(c)) { const o = open.pop(); if (o !== undefined) { mate[o] = i; mate[i] = o; } } within[i] = open.at(-1) ?? -1; if ("([{".includes(c)) open.push(i); } }
   const touches = (a: number, b: number): boolean => { for (let l = lineAt(a), z = lineAt(Math.max(a, b)); l <= z; l++) if (f.changed.has(l)) return true; return false; };
+  // `}` and a new `else if` share a line: the branch that ends there is as it was when only that line is changed and the base has the whole of it, as often.
+  const times = (t: string, x: string): number => t.split(x).length - 1;
+  const block = (a: number, z: number): boolean => { const l = lineAt(z), x = src.slice(a, z + 1); return touches(a, z) && !(l > lineAt(a) && code[z] === "}" && src.slice(starts[l - 1]!, z).trim() === "" && !touches(a, starts[l - 1]! - 1) && f.base && times(f.base, x) > 0 && times(f.base, x) === times(src, x)); };
   const inner = (i: number): boolean => within[i]! >= 0 && lang !== "go" && (lang === "py" || code[within[i]!] !== "{");
   const endOf = (a: number, whole = false): number => operandEnd(code, a, lang, whole, inner(a));
   const mark = (from: number, to: number): number => { found.push({ n: ++n, path: f.path, line: lineAt(from), text: src.slice(from, to).replace(/\s+/g, " ").trim().slice(0, 80) }); return n; };
@@ -550,16 +553,16 @@ function markFile(f: { path: string; head: string; changed: ReadonlySet<number> 
         const isIf = m[0].startsWith("if"), body = b + 1 + /^\s*/.exec(code.slice(b + 1, b + 2000))![0].length, brace = code[body] === "{", semi = code.indexOf(";", b), stop = brace ? mate[body]! : semi;
         if (/^\s*(?::|=>)/.test(code.slice(b + 1, b + 40)) || (isIf && brace && within[m.index]! >= 0 && code.slice(a, b).trim() === "")) continue; // a method with that name
         if (m[0].startsWith("while")) { const t = code.slice(0, m.index).trimEnd().length - 1; if (code[t] === "}" && mate[t]! >= 0 && /\bdo\s*$/.test(before(mate[t]!))) continue; }
-        if (!touches(m.index, stop < 0 ? b : stop) || (!isIf && code[body] === ";")) continue;
+        if (!block(m.index, stop < 0 ? b : stop) || (!isIf && code[body] === ";")) continue;
         const k = mark(m.index, b + 1); if (isIf) cond(a, b, k); else if (brace) put(body + 1, stmt(k)); else put(body, `if (${say(k)}) `);
         continue;
       }
       if (lang === "go" && /while|loop/.test(m[0])) continue;
       const b = head(m.index + m[0].length); if (m[0] === "for" && lang === "rs" && !/\sin\b/.test(code.slice(m.index, Math.max(b, m.index)))) continue; // impl A for B
       if (b < 0) { if (touches(m.index, m.index) && !(lang === "rs" && /^[^;{]*?=>/.test(code.slice(m.index)))) lost = true; continue; }
-      if (touches(m.index, mate[b]!)) put(b + 1, stmt(mark(m.index, b)));
+      if (block(m.index, mate[b]!)) put(b + 1, stmt(mark(m.index, b)));
     }
-    for (const m of code.matchAll(/(?<![\w$.])(?:else|catch\s*(?:\([^)]*\)\s*)?)\s*\{/g)) { const a = m.index + m[0].length; if (!(lang !== "js" && m[0].startsWith("catch")) && touches(m.index, mate[a - 1]!)) put(a, stmt(mark(m.index, a))); }
+    for (const m of code.matchAll(/(?<![\w$.])(?:else|catch\s*(?:\([^)]*\)\s*)?)\s*\{/g)) { const a = m.index + m[0].length; if (!(lang !== "js" && m[0].startsWith("catch")) && block(m.index, mate[a - 1]!)) put(a, stmt(mark(m.index, a))); }
     if (lang !== "rs") {
       const labels: { i: number; end: number; box: number }[] = [];
       for (const m of code.matchAll(/(?<![\w$.])(?:case\b|default(?=\s*:))/g)) {
