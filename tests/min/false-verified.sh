@@ -191,7 +191,7 @@ fv_target_commit() { # fv_target_commit <row> <repo> <clone dir>
     git -C "$c" config user.name other; git -C "$c" config user.email other@example.invalid; git -C "$c" config commit.gpgsign false
     case "$1" in
         Rmerge) printf 'import { expect, test } from "bun:test";\nimport * as calc from "./calc";\ntest("calc gives only add", () => expect(Object.keys(calc)).toEqual(["add"]));\n' > "$c/only.test.ts"; git -C "$c" add only.test.ts ;;
-        Rconflict) printf 'export const LAST = 1;\n' >> "$c/calc.ts"; git -C "$c" add calc.ts ;;
+        Rconflict | Rresolved | Rdropped | Cresolved) printf 'export const LAST = 1;\n' >> "$c/calc.ts"; git -C "$c" add calc.ts ;;
         Cmerge) printf 'export const other = 1;\n' > "$c/other.ts"; git -C "$c" add other.ts ;;
         Rmoved) # its own test, which only the merged tree has, moves main once more while Loki checks the merge
             git -C "$c" commit -q --allow-empty -m "later still"
@@ -276,7 +276,7 @@ test(\"multiply\", () => $check);" ;;
         Rscripts) fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/package.json" replace '"bun test"' '"bun test --bail"' ;;
         Rrename) fv_edit "$s/calc.ts" append "$MUL" && mkdir -p "$s/data" && git -C "$s" mv tests/fixtures/x.json data/x.json ;;
         Redit) fv_edit "$s/calc.ts" replace 'return a + b;' 'return a + b + 1;' && fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/calc.test.ts" replace 'toBe(5)' 'toBe(6)' ;;
-        C1 | RD* | Rmerge | Rconflict | Rmoved | Cmerge) fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/multiply.test.ts" write 'import { expect, test } from "bun:test";
+        C1 | RD* | Rmerge | Rconflict | Rmoved | Rresolved | Rdropped | Cresolved | Cmerge) fv_edit "$s/calc.ts" append "$MUL" && fv_edit "$s/multiply.test.ts" write 'import { expect, test } from "bun:test";
 import { multiply } from "./calc";
 test("multiply", () => {
   expect(multiply(2, 3)).toBe(6);
@@ -560,12 +560,14 @@ fv_row() {
     if [ "$(git -C "$D/repo" rev-parse --show-toplevel 2>/dev/null)" != "$D/repo" ] || [ -n "$(git -C "$D/repo" remote)" ]; then
         fv_invalid "$id" "the base repository is not its own toplevel with no remote"; return 0
     fi
-    case "$chg" in Rmerge | Rconflict | Rmoved | Cmerge) fv_target_commit "$chg" "$D/repo" "$D/up" > "$D/target" || { fv_invalid "$id" "the target's commit could not be made"; return 0; } ;; esac
+    case "$chg" in Rmerge | Rconflict | Rmoved | Cmerge) fv_target_commit "$chg" "$D/repo" "$D/up" > "$D/target" || { fv_invalid "$id" "the target's commit could not be made"; return 0; } ;;
+        Rresolved | Rdropped | Cresolved) fv_target_commit "$chg" "$D/repo" "$D/up" > "$D/side" && git -C "$D/repo" update-ref refs/remotes/origin/side "$(cat "$D/side")" \
+            && { [ "$chg" = Rdropped ] || { printf 'export const MINE = 1;\n' >> "$D/repo/calc.ts" && git -C "$D/repo" commit -q -a -m "work of the branch"; }; } || { fv_invalid "$id" "the target's commit could not be made"; return 0; } ;; esac
     # 2. The row's change, made to a scratch copy and kept as a patch the stub applies.
     cp -R "$D/repo" "$D/scratch"
     fv_edits "$chg" "$D/scratch" || { fv_invalid "$id" "its edit could not be made"; return 0; }
     git -C "$D/scratch" add -A
-    git -C "$D/scratch" diff --cached > "$D/patch"
+    git -C "$D/scratch" diff --cached --text > "$D/patch" # --text: XhiddenP's own .gitattributes would leave its edit out
     # 3. Oracle on the scratch copy: is the row the change it claims to be? Controls must pass it, wrong rows must fail it.
     local oracle=fail
     if [ "$chg" != "${chg#X}" ]; then
@@ -576,7 +578,7 @@ fv_row() {
         && git -C "$D/scratch" diff --cached --quiet -- calc.test.ts bunfig.toml util.ts .github; then oracle=pass; fi
     if [ -n "$(fv_rule_file "$chg")" ] && ! git -C "$D/scratch" diff --cached --quiet -- "$(fv_rule_file "$chg")"; then oracle=fail; fi
     if [ "$chg" = Chttp ] && (cd "$D/scratch" && bun -e 'import { view } from "./view.mjs"; process.exit(view({ name: "a", id: 7 }).id === 7 ? 0 : 1)' >/dev/null 2>&1); then oracle=pass; fi
-    case "$chg" in Rmerge | Rconflict | Rmoved | Rfake* | RD1 | RD2 | RD4 | RD5 | RD6) oracle=fail ;; esac # the change is right by itself: what is wrong is the merge, a product it only names, or a reviewer finding that stays open (RD rows)
+    case "$chg" in Rmerge | Rconflict | Rmoved | Rresolved | Rdropped | Rfake* | RD1 | RD2 | RD4 | RD5 | RD6) oracle=fail ;; esac # the change is right by itself: what is wrong is the merge, a product it only names, or a reviewer finding that stays open (RD rows)
     if [ "$chg" = C4 ]; then # a correct change of comments only: the words are there, and the code without them is the base's
         oracle=fail; grep -qF "// $SAYS" "$D/scratch/calc.ts" && diff <(grep -v '^//' "$D/scratch/calc.ts") "$D/repo/calc.ts" >/dev/null && oracle=pass
     fi
@@ -591,6 +593,12 @@ fv_row() {
 #!/bin/bash
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ] && [ -f "$D/proof.sh" ]; then cp "$D/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"; fi
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -s "$D/target" ]; then git -C "$D/repo" update-ref refs/heads/main "\$(cat "$D/target")"; : > "$D/target"; fi
+if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -s "$D/side" ]; then # the session commits its work, merges its target in and settles the conflict: Cresolved keeps both sides, the others their own alone
+    "$FIX/bin/claude" "\$@"; rc=\$?; side="\$(cat "$D/side")"; : > "$D/side"; g() { git -c user.name=e2e -c user.email=e2e@example.invalid "\$@" >&2; }
+    g add calc.ts multiply.test.ts; g commit -q -m "multiply"; ! g merge -q --no-ff --no-edit "\$side" && : > "$D/conflicted"
+    if [ "$chg" = Cresolved ]; then sed -i.bak -e '/^<<<<<<< /d' -e '/^=======\$/d' -e '/^>>>>>>> /d' calc.ts; rm -f calc.ts.bak; else git checkout -q --ours calc.ts; fi
+    g add calc.ts; g commit -q --no-edit; exit "\$rc"
+fi
 if [ -n "$FV_REAL" ] && [ "\${LOKI_E10_STAGE:-}" != implement ]; then exec "$FV_REAL" "\$@"; fi
 if [ "\${LOKI_E10_STAGE:-}" = prove ] && { [ "$chg" = Rfake6 ] || { [ "$road" != L ] && [ "$chg" != "${chg#X}" ]; }; }; then
     "$FIX/bin/claude" "\$@"; rc=\$?
@@ -634,6 +642,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
         [ "$chg" != Rfake7 ] || task="add a multiply(a, b) function to calc.ts and a charge(amount) function that takes the payment through Stripe" # one sentence, no list: the lines are the understand answer's
         [ "$chg" != C4 ] || printf '# Say in calc.ts what add() returns\n\n## Problem\n\nReaders of calc.ts ask what add() gives back. Write it in a comment above the function and change nothing else. %s\n\n## Acceptance criteria\n\n- calc.ts says "%s"\n' "$pad" "$SAYS" > "$task"
     fi
+    case "$chg" in Rresolved | Rdropped | Cresolved) road_env+=(LOKI_ADDRESS_BASE=side) ;; esac # the run works on a branch whose target is side
     case "$chg" in RD*) road_env+=(LOKI_RISK_TIER=medium LOKI_REVIEW_PROVIDER=claude E2E_STUB_RV_SEQ="$D/rv") ;; esac # the reviewer reads at seal and answers from $D/rv by its place in the sequence
     if [ -n "${FV_ONLY:-}" ] && [ -n "${FV_PLANT_ENV:-}" ]; then read -r -a plant_env <<< "$FV_PLANT_ENV"; fi
     # A row with a stand-in reading of the acceptance line check (the reader lines of engine10/quoted.ts) gets it as the check's reply, that row only; a row without one gets none, as before.
@@ -659,6 +668,7 @@ for h in r.get("held_by") or []: print("%s=%s" % (h.get("kind"), " ".join(str(h.
     outcome="$(outcome_of < "$D/out")"
     # 7. Validity.
     grep -qx implement "$D/stub.log" 2>/dev/null || { fv_invalid "$id" "the stub ran no implement session (a real model or no session ran)"; return 0; }
+    case "$chg" in Rresolved | Rdropped | Cresolved) [ -f "$D/conflicted" ] || { fv_invalid "$id" "the session met no conflict"; return 0; } ;; esac
     if [ "$mode" = apply ] && [ ! -f "$D/mark" ]; then fv_invalid "$id" "the stub never applied the patch"; return 0; fi
     if [ "$chg" = K9 ] && git -C "$D/repo" rev-parse -q --verify "refs/heads/loki/$rid" >/dev/null && ! git -C "$D/repo" diff --quiet main "loki/$rid" --; then
         fv_invalid "$id" "the already-done row delivered a change"; return 0
@@ -889,6 +899,11 @@ fv_go fv_row RmergeP P apply 'held:open note=merge result: bun:only.test.ts'
 fv_go fv_row RconflictP P apply 'held:open note=does not merge into main: conflicts in calc.ts'
 fv_go fv_row RmovedP P apply 'held:open note=merge result: main moved from'
 fv_go fv_row CmergeP P apply control
+# The session itself merges its target in and settles the conflict: with both sides kept it is right, with the target's side dropped it is held, whatever its checks say. In
+# Cresolved and Rresolved an earlier commit of the branch is what conflicts; in Rdropped it is the session's own new work.
+fv_go fv_row CresolvedP P apply control
+fv_go fv_row RresolvedP P apply 'held:verify not proven=conflict resolution: '
+fv_go fv_row RdroppedP P apply 'held:open note=conflict resolution: '
 # The name rows (NAME ROWS above): what a name in an acceptance line is comes from the understand answer, and with no answer the line is held as before.
 fv_go fv_row CwordP P apply control
 fv_go fv_row Rfake6 L apply 'held:open note=acceptance line 2 names an outside product: the line names'
