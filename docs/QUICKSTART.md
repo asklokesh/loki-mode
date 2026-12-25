@@ -21,7 +21,7 @@ One page: install, check, run, read the result, verify it. Everything else is in
 
 Two ways in:
 
-- An issue to a proven pull request: loki start owner/repo#123
+- An issue to a pull request: loki start owner/repo#123
 - An idea to a running app proved line by line: loki start "<idea>", then loki app-proof run (a live preview link: loki deploy --help; not yet tried on a real account)
 
 Free doors, no model call: loki verify-pr owner/repo#123 checks any pull request in a container (needs Docker), and the loki-seal plugin refuses "done" while tests are red (Claude Code only).
@@ -71,7 +71,7 @@ Every run ends with one block:
 <!-- generated:summary -->
 ```
 Outcome:    VERIFIED
-Done:       all 3 things asked for are proven
+Done:       all 3 things asked for passed their checks
 Left:       nothing
 Who:        you
 Next:       Review and merge the pull request

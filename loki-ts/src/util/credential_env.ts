@@ -294,7 +294,7 @@ export function credentialStorePaths(env: NodeJS.ProcessEnv = process.env, cwd?:
   };
   for (const rel of HOME_CREDENTIAL_STORES) add(join(home, rel));
   add(env["LOKI_RECEIPT_SIGNING_KEY_FILE"]?.trim());
-  if (env["CLAUDE_CONFIG_DIR"]) add(join(env["CLAUDE_CONFIG_DIR"], ".credentials.json"));
+  for (const k of ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"]) if (env[k]) add(join(env[k], ".credentials.json"));
   add(env["LOKI_CONTROL_DB"]?.trim());
   if (cwd) add(join(resolve(cwd), ".loki", "dashboard", "control-token"));
   for (const p of blindPaths(env)) add(p); // #935, #931: the tests and the proof an independent session wrote, and what they printed

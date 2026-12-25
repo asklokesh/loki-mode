@@ -129,7 +129,7 @@ const hub = (o: { loopback?: boolean; repoDir?: string; more?: Record<string, un
   });
   await leg("925: the page of a proven build says VERIFIED and nothing about an unproven one; lines that hold do not better a run whose label is lower", () => {
     const good = text(proofHtml(publicProof(proof([line(1)]), { label: "VERIFIED", label_version: "1" }, plain), () => null));
-    ok(good.includes("VERIFIED Every promise is proven") && !good.includes("not proven"), good.slice(0, 200));
+    ok(good.includes("VERIFIED The checks Loki ran for this passed.") && !good.includes("not proven"), good.slice(0, 200));
     const low = publicProof(proof([line(1)]), { label: "TESTED", label_version: "1" }, plain);
     eq([low.label, low.unproven], ["TESTED", "Every line was shown, and other checks of the build did not pass, so its label is TESTED."], "a lower label");
     eq(publicProof(proof([line(1)]), { label: null, label_version: null }, plain).label, "NOT PROVEN", "a run with no label");

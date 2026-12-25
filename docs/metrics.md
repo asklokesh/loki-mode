@@ -6,6 +6,7 @@
 loki report scorecard                 # this repository
 loki report scorecard --all --json    # every repository on this machine that Loki worked in
 loki report scorecard --sample 40     # 40 closed changes with their links, to check by hand
+loki report scorecard --out page.md   # one markdown page to hand to somebody outside
 ```
 
 One unit: a pull request Loki opened and labelled, and that has closed. For all changes and for each kind (documents, tests, dependencies, schema, user
@@ -22,6 +23,14 @@ interface, code) it shows:
 
 "Not shown worse than the human baseline" is written only when that upper bound is at or below the human rate, and the human rate comes from at least 100
 changes. With a human rate of 2%, that takes about 150 changes with no revert. How many outcomes could be read is always shown.
+
+### A page for somebody outside
+
+`--out FILE` (with `--all` for every repository) writes the same figures as `--json` as a markdown page: kept, reverted, rolled back and cost per kept
+change by repository and kind, the period, each definition, and what could not be read or was too little to say. A kind with fewer than 10 settled
+changes reads "too few to say", and the comparison with people appears only from 100 changes by people. The page holds repository names (with their
+owner and host) but no local path, pull request link or issue text. Before writing, the command prints the repositories the page names. It never
+overwrites a file.
 
 ### Across organisations
 

@@ -631,7 +631,7 @@ grep -q 'export function multiply' "$REPO/calc.ts" && ok "stub's change landed i
 # one row each, nothing else, and no second list. Plants: output.ts endOfRun prints the Next row twice; run_outputs.ts renderMainOutput adds formatSummary by default.
 DSUM="$(printf '%s\n' "$OUT" | sed -n '/^Outcome:/,$p')"; DHEAD="$(awk '/^(Loki 10 engine|model |cap |estimate:)/ && !done { n++; next } { done = 1 } END { print n + 0 }' <<< "$OUT")"
 DROWS="$(sed -E 's/:.*//' <<< "$DSUM" | tr '\n' ' ')"
-[ "$DHEAD" -ge 1 ] && [ "$DHEAD" -le 3 ] && [ "$DROWS" = "Outcome Done Left Who Next Cost Details " ] && grep -Eq '^Left: +nothing$' <<< "$DSUM" && grep -Eq '^Done: +the one thing asked for is proven$' <<< "$DSUM" && ok "D48: a done run starts with $DHEAD lines and ends with the label, the four lines, the cost and where the rest is" || { bad "D48: start lines $DHEAD, end rows '$DROWS'"; printf '%s\n' "$DSUM" | sed 's/^/    | /'; }
+[ "$DHEAD" -ge 1 ] && [ "$DHEAD" -le 3 ] && [ "$DROWS" = "Outcome Done Left Who Next Cost Details " ] && grep -Eq '^Left: +nothing$' <<< "$DSUM" && grep -Eq '^Done: +the one thing asked for passed its checks$' <<< "$DSUM" && ok "D48: a done run starts with $DHEAD lines and ends with the label, the four lines, the cost and where the rest is" || { bad "D48: start lines $DHEAD, end rows '$DROWS'"; printf '%s\n' "$DSUM" | sed 's/^/    | /'; }
 grep -Eq '^Next: +Look at the change, then merge it: git merge loki/e10-' <<< "$DSUM" && ok "D48: with no pull request the one next step is the merge command of the run's branch" || bad "D48: Next reads '$(grep '^Next:' <<< "$DSUM")'"
 [ -n "$RUNDIR" ] && [ "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["label"], r["ended"], len(r["left"]), r["who"])' "$RUNDIR/result.json" 2>/dev/null)" = "VERIFIED finished 0 you" ] && ok "D48: the result is stored beside the receipt once the run ends" || bad "D48: result.json reads '$(tr -d '\n' < "$RUNDIR/result.json" 2>&1 | cut -c1-200)'"
 # DEFAULT HEADER: a default run carries no session_mode on run.started and prints no Build line, so the D48 header above is unchanged.
@@ -2014,7 +2014,7 @@ console.log("head=" + JSON.stringify([blocked[0], blocked.includes("loki answer 
 console.log("none=" + JSON.stringify(["VERIFIED", "FAILED"].map((v) => p.stateHead({ verdict: v, runId: "e10-x", question: null, done: [], open: [] }))));
 ' 2>&1)"
 has "unit: every draft title of a failed, blocked or partial run carries its bracket; only a VERIFIED title is plain" "$U" "titles=[NEEDS ANSWER] add search | [FAILED] add search | [NOT PROVEN] add search | add search"
-has "unit: the green label is set for VERIFIED only; failed, blocked, partial and unfinished runs get loki: needs you" "$U" "labels=loki: needs you,loki: needs you,loki: needs you,loki: needs you verified=loki: safe to merge"
+has "unit: the green label is set for VERIFIED only; failed, blocked, partial and unfinished runs get loki: needs you" "$U" "labels=loki: needs you,loki: needs you,loki: needs you,loki: needs you verified=loki: checks passed, please review"
 has "unit: a FAILED run (sealed or not) and a SPEC_CONFLICT run are delivered as drafts" "$U" "rule=true,true,true,false,false,false"
 has "unit: a deep verify starts after a VERIFIED or NOT PROVEN pull request only" "$U" "deep=true,true,false,false"
 has "unit: the question section gives every way to answer and says the draft is not ready to merge" "$U" 'head=["## Loki needs one answer",true,true]'
@@ -3060,7 +3060,7 @@ console.log([pushArgv({ cmd: "status", sha: S, state: "success", description: "d
   say(of("VERIFIED", [], "running")), say(of("VERIFIED", [])), say(ready), say(ready, "maria"), say(of("FAILED", [{ kind: "check fails", detail: "bun:a.test.ts" }])), say(of("FAILED", []), "maria").split(":")[0]].join("\n"));' 2>&1)"
 [ "$RS" = "true
 pending: Loki is running the whole test suite and starting the app
-success: VERIFIED: the one thing asked for is proven
+success: VERIFIED: the one thing asked for passed its checks
 pending: TESTED: left: a check did not run: vitest:a.test.ts (this machine, not the change)
 success: accepted by maria; ready to merge
 failure: FAILED: left: a check failed: bun:a.test.ts
@@ -3106,7 +3106,7 @@ console.log("mnote=" + line(nd) + " class=" + nd.items.find((i) => i.kind === "b
 ' 2>&1)"
 TERM_WANT="$(printf '%s\n' \
   'Outcome:    TESTED' \
-  'Done:       all 17 things asked for are proven' \
+  'Done:       all 17 things asked for passed their checks' \
   'Left:       an existing test was changed: backend/tests/unit/jobs/index.test.ts' \
   'Who:        you' \
   'Next:       Check the edit in the pull request; if it is right, this is ready' \
@@ -3115,7 +3115,7 @@ TERM_WANT="$(printf '%s\n' \
 case "$F2" in *"TERM<<$TERM_WANT>>TERM"*) ok "F2: the FireLater#101 run ends with the label, the four lines, the pull request and the cost" ;; *) bad "F2: terminal block of the FireLater#101 run gave: $F2" ;; esac
 case "$F2" in *'BODY<<<!-- loki-result e10-f2 -->
 ## Loki: TESTED
-- **Done:** all 17 things asked for are proven
+- **Done:** all 17 things asked for passed their checks
 - **Left:** an existing test was changed: backend/tests/unit/jobs/index.test.ts
 - **Who:** you
 - **Next:** Check the edit in the pull request; if it is right, this is ready
@@ -3124,7 +3124,7 @@ has "F2: the FireLater#101 run reads TESTED with one item" "$F2" "real=TESTED|1 
 has "F2: an unmet acceptance line, a check failing on the change and more than five items each stay NOT_PROVEN with the reason" "$F2" "unmet=NOT_PROVEN|1 of 17 acceptance lines not met|1 fails=NOT_PROVEN|1 check fails on the change|1 six=NOT_PROVEN|6 items to check, more than 5|6"
 has "F2: a branch that does not merge stays NOT PROVEN and is itself an item; unknown (no F1 fact) does not demote; a post-seal scope difference stays NOT PROVEN" "$F2" "merge=NOT_PROVEN|does not merge into main|2 unknown=TESTED|1 item to check|1 scope=NOT_PROVEN|1 left to finish, 1 to check|2"
 has "F2 (#760 f): a not-proven line no rule knows that holds the label is listed with the holding items, never on the count line" "$F2" "open=NOT_PROVEN|1 left to finish, 1 to check|2 listed=true notOnCount=true"
-has "F2: a VERIFIED result, title and label read the same whatever the receipt's display facts say" "$F2" "verified=true title=add search label=loki: safe to merge"
+has "F2: a VERIFIED result, title and label read the same whatever the receipt's display facts say" "$F2" "verified=true title=add search label=loki: checks passed, please review"
 has "F2: a FAILED run lists the check that did not run on its Left row, and its reviewer note is no row of its own" "$F2" 'failed=["Left:       a check did not run: vitest:a.test.ts (this machine, not the change)"]'
 has "F2: the title prefix is the display label and TESTED gets its own GitHub label" "$F2" "titles=[TESTED] add search | [NOT PROVEN] add search | [NOT PROVEN] add search labels=loki: tested,loki: needs you,loki: needs you"
 has "F2 (#760 b): a draft with no reason reads (draft), never (draft: draft)" "$F2" "draft=PR:         https://github.com/o/r/pull/106 (draft)"
@@ -3252,12 +3252,12 @@ const fs = await import("node:fs"), cs = fs.readFileSync("./src/commands/issues_
 const row = (issue, outcome, pr, cost) => ({ issue, title: "t", triage: "not triaged", outcome, pr, cost, time: "1m" });
 const rows = [row(1, "VERIFIED", "https://github.com/a/b/pull/1", "$1.00"), row(2, "VERIFIED, no PR: x", "none", "$0.50"), row(3, "NOT_PROVEN", "https://github.com/a/b/pull/3", "NOT RECORDED"), row(4, "NOT_PROVEN", "https://github.com/a/b/pull/4", "partial: $0.2500 for 1 of 2 sessions")];
 const s = digestSummary(rows);
-console.log([/^Merge-ready \(VERIFIED with a pull request\): 1 of 4\./.test(s), s.includes("at least $1.75 in all (1 priced in part, 1 reported no cost), at least $1.75 per merge-ready pull request") && digestSummary(rows.slice(0, 1)).endsWith("Cost: $1.00 in all, $1.00 per merge-ready pull request."),
+console.log([/^Checks passed, please review \(VERIFIED with a pull request\): 1 of 4\./.test(s), s.includes("at least $1.75 in all (1 priced in part, 1 reported no cost), at least $1.75 per such pull request") && digestSummary(rows.slice(0, 1)).endsWith("Cost: $1.00 in all, $1.00 per such pull request."),
   runReceiptStatus({ repoDir: "/nonexistent", sha: "a".repeat(40), state: "success", description: "d", pinnedOrigin: "https://gitlab.com/a/b.git" }) || runReceiptStatus({ repoDir: "/nonexistent", sha: "short", state: "success", description: "d", pinnedOrigin: "https://github.com/a/b.git" }),
   cs.includes("const all = dropped.size === 0 && o.excluded.length === 0, green = all && res.verdict === \"VERIFIED\"") && cs.includes("status: (a) => pr.runReceiptStatus(a),"),
-  renderIssuesDigest("a/b", new Date(0), new Date(1), rows).trimEnd().endsWith(s), renderIssuesDigest("a/b", new Date(0), new Date(1), []).includes("Merge-ready")].join(","));' 2>&1)"
+  renderIssuesDigest("a/b", new Date(0), new Date(1), rows).trimEnd().endsWith(s), renderIssuesDigest("a/b", new Date(0), new Date(1), []).includes("Checks passed, please review (")].join(","));' 2>&1)"
 [ "$MD" = "true,true,false,true,true,false" ] \
-    && ok "many: the digest ends with the merge-ready count, the dollars in all and per merge-ready pull request, naming an unreported cost; the combined pull request gets loki/receipt, green only with every slice in and a VERIFIED combined receipt; no status on a GitLab origin or a bad sha" \
+    && ok "many: the digest ends with the passed count, the dollars in all and per such pull request, naming an unreported cost; the combined pull request gets loki/receipt, green only with every slice in and a VERIFIED combined receipt; no status on a GitLab origin or a bad sha" \
     || bad "many gave: $MD"
 
 # ---------------------------------------------------------------- RUN-DEADLINE (dev4 cap kills): an outer deadline becomes the fixed run cap, and the run seals before it
@@ -6803,7 +6803,7 @@ res("ended: a run that failed or was stopped after its receipt was signed VERIFI
 // done: what is counted as proven
 const doneOf = (rows: Ev[], verdict = "NOT_PROVEN"): string => of(run({ verdict }), { verdict, issue_acceptance: rows, held_by: [], ...(verdict === "VERIFIED" ? { proof } : {}) }).done;
 const counts = [doneOf([acc(1, 1)[0]!, { ...acc(1, 1)[0]!, disputed: true }]), doneOf([acc(1, 1)[0]!, { line: "x", status: "unmet", optional: true }], "VERIFIED"), doneOf([{ ...acc(1, 1)[0]!, optional: true }, ...acc(1, 1)])];
-res("done: a line the reviewer disputes is not proven, and an optional line left undone is named and not counted", JSON.stringify(counts) === JSON.stringify(["1 of 2 things asked for passed its checks (the reviewer disputes 1), so Loki cannot call it proven yet", "the one thing asked for is proven; 1 optional, not done", "all 2 things asked for passed their checks, but Loki cannot call it proven yet"]), counts);
+res("done: a line the reviewer disputes is not proven, and an optional line left undone is named and not counted", JSON.stringify(counts) === JSON.stringify(["1 of 2 things asked for passed its checks (the reviewer disputes 1), so Loki cannot call it proven yet", "the one thing asked for passed its checks; 1 optional, not done", "all 2 things asked for passed their checks, but Loki cannot call it proven yet"]), counts);
 // refused: each refusal has its own step, and none is answered with the command that goes round it
 const no = (note: string, receipt: Ev = V2): ReturnType<typeof of> => of(run({ verdict: receipt["verdict"], pr_url: null, not_proven: [note] }), receipt), secretLine = `not pushed: the security scan matched a secret at a.ts:3; review it, then push by hand: git push -u origin loki/${ID}`;
 const deny = no("PR not opened: policy denied (too many files)"), blind = no("PR not opened: policy denied (policy check failed (fail-closed))"), secret = no(secretLine, { ...V2, verdict: "FAILED", checks: [{ name: "security scan", result: "fail" }], held_by: [{ kind: "secret match", detail: secretLine }] }), push = no("PR not opened: engine10-push.sh push-pr failed (exit 1): remote rejected");
@@ -6812,7 +6812,7 @@ res("refused: a policy and a secret are named with who can settle them and no pu
 // name: a draft held back for a file name is one thing left, and its status is not green
 const named = of(run({ verdict: "VERIFIED", not_proven: ["security scan: no secret was found, but the name of config/id_rsa looks like a secret file"] }, [ev("pr.opened", "pr", { url: PR, draft: true })]), V2);
 res("secret name: a change with a file named like a secret one is not called ready to merge", named.label === "TESTED" && named.left.length === 1 && named.left[0].what.endsWith("config/id_rsa") && p.receiptStatusOf(named).state === "pending" && p.lokiLabelFor(named.label).name === "loki: tested", named);
-res("short: a body with 17 things asked for is under 6 KB, starts with the result and says each of them once", Buffer.byteLength(body) < 6144 && body.startsWith(`<!-- loki-result ${ID} -->\n## Loki: TESTED\n- **Done:** all 17 things asked for are proven\n`) && leaky.every((a) => body.split(String(a.line)).length === 2) && (body.match(/README\.md/g) ?? []).length === 1 && (body.match(/second reviewer/g) ?? []).length === 1 && !/NOT RECORDED|not recorded|cmd:/.test(body), `${Buffer.byteLength(body)} ${body}`);
+res("short: a body with 17 things asked for is under 6 KB, starts with the result and says each of them once", Buffer.byteLength(body) < 6144 && body.startsWith(`<!-- loki-result ${ID} -->\n## Loki: TESTED\n- **Done:** all 17 things asked for passed their checks\n`) && leaky.every((a) => body.split(String(a.line)).length === 2) && (body.match(/README\.md/g) ?? []).length === 1 && (body.match(/second reviewer/g) ?? []).length === 1 && !/NOT RECORDED|not recorded|cmd:/.test(body), `${Buffer.byteLength(body)} ${body}`);
 // signed: one meaning
 const c = (signed: boolean, passport: unknown): string => rc.renderReceiptComment({ verdict: "NOT_PROVEN", draft: true, draftReason: "verdict NOT_PROVEN", notProven: [], receiptSha256: "ab".repeat(32), runId: ID, signed, passport, display: "TESTED" });
 res("signed: a signed record stays signed when the comment carries no copy of it; only a record with no signature is called not signed", c(true, { missing: "receipt holds local paths; passport not published" }).includes("The record of this run is signed") && !/not signed|unverified/i.test(c(true, { missing: "receipt holds local paths; passport not published" })) && c(false, { missing: "no receipt signing key on this machine" }).includes("The record of this run is not signed") && body.includes(`Check it with \`loki verify ${ID}\``), c(true, { missing: "receipt holds local paths" }));
@@ -6837,7 +6837,7 @@ res("late: once the claim was taken over, no label is changed either", !/--add-l
 const own = await settle("Ann rewrote all of this."), closed = await settle(first, "MERGED");
 res("late: a body a person rewrote and a merged pull request are left as they are, and the status still tells the truth", own.body === "" && closed.body === "" && own.miss.length === 1 && closed.miss.length === 1 && own.log.includes("failure NOT PROVEN") && closed.log.includes("failure NOT PROVEN"), [own, closed]);
 const good = await settle(first, "OPEN", of(run({ verdict: "VERIFIED" }), { verdict: "VERIFIED", issue_acceptance: acc(2, 2), proof }, { checks: [{ name: "full suite: api", result: "pass" }] }));
-res("late: a clean last check turns the same pull request green", good.body.includes("- **Next:** Review and merge the pull request") && good.log.includes("success VERIFIED: all 2 things asked for are proven") && good.log.includes("--title Add multiply (#7)") && good.log.includes("--add-label loki: safe to merge"), good);
+res("late: a clean last check turns the same pull request green", good.body.includes("- **Next:** Review and merge the pull request") && good.log.includes("success VERIFIED: all 2 things asked for passed their checks") && good.log.includes("--title Add multiply (#7)") && good.log.includes('--add-label "loki: checks passed, please review" --remove-label loki: safe to merge'), good);
 // the end of the last check (deep.ts deepPost): it waits for the worker, trusts only this run's own addendum, and settles the result whatever happened
 const dp = await import(`${src}engine10/stages/deep.ts`), cp = await import("node:child_process"), prun = join(D, "repo/.loki/runs", ID), cwd0 = process.cwd();
 rmSync(join(D, "repo/.loki"), { recursive: true, force: true }); mkdirSync(prun, { recursive: true }); writeFileSync(join(prun, "events.jsonl"), run({ verdict: "VERIFIED" }).map((e) => JSON.stringify(e)).join("\n") + "\n");

@@ -2,9 +2,10 @@
 // introduced a bug a later fix commit repaired, found by blaming the lines the fix changed, and reviewed, 14 day old changes no fix in the window blames); `run` reviews
 // each case's change with one arm (A: today's reviewer prompt, B: a plain review prompt on the same CLI and model) N times; `report` matches the
 // findings to the known bugs and states recall, noise, cost, time and the run-to-run spread, with a sample of matches for a person to check.
+// Arm H calls no model: it reads the reviews and line comments the change's pull request had before it was merged and matches them by the same place rule.
 // `propose` makes a case from each change of Loki that was taken back, `confirm` is a person's yes to one, and `report` writes the score of the
 // confirmed cases, one row for each arm and model, to scores.json. All of it stays in this repository's own record on this machine (`evalHome`).
-// It never changes a label, a setting or a default, and it calls a model only through `run` (the reviewer CLI, as the run's own review does).
+// It never changes a label, a setting or a default, and it calls a model only through `run` with arm A or B (the reviewer CLI, as the run's own review does).
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -29,7 +30,8 @@ export const SCORES_FORMAT = "loki-review-eval-scores/1";
 /** Where this repository's cases, results and scores are kept: its own record on this machine, outside the checkout. */
 export const evalHome = (repoDir: string): string => join(repoRecord(repoDir).dir, "review-eval");
 export type CaseKind = "bug" | "healthy";
-export type Arm = "A" | "B";
+export type Arm = "A" | "B" | "H";
+export const YOUR_REVIEWS = "the reviews your pull requests had";
 /** One known change. `fix.files[].lines` are line ranges in the file as `head` has it: the lines the later fix changed, blamed back to this change. */
 export interface EvalCase {
   format: typeof CASE_FORMAT; id: string; repository: string; base: string; head: string; kind: CaseKind;
@@ -37,7 +39,7 @@ export interface EvalCase {
   source: string; held_back: boolean; date: string; confirmed: boolean; method: "git-blame" | "person" | "taken-back";
 }
 export type Severity = "important" | "nit";
-export interface Finding { text: string; severity: Severity; files: string[]; lines: number[] }
+export interface Finding { text: string; severity: Severity; files: string[]; lines: number[]; by?: string; bot?: boolean }
 export interface ReviewRecord { case: string; kind: CaseKind; arm: Arm; run: number; ok: boolean; reason?: string; findings: Finding[]; usd: number | null; seconds: number; model: string | null }
 export type MatchLevel = "line" | "file" | "none";
 
@@ -114,19 +116,55 @@ export function buildCases(repo: string, o: { max: number; healthy?: number; rep
   }
   return { cases, fixes, skipped, left_out };
 }
-/** Whether the pull request a commit's "(#N)" subject names had a review by somebody else; null when that cannot be read. */
-function reviewedOnHost(repo: string, env: NodeJS.ProcessEnv): (sha: string) => boolean | null {
+export type GhRead = (args: string[]) => string;
+interface HostNote { user?: { login?: string; type?: string }; body?: string; submitted_at?: string; created_at?: string; path?: string; side?: string; line?: number | null; original_line?: number | null; original_start_line?: number | null; diff_hunk?: string }
+export interface Pull { num: string; author: string; mergedAt: string | null; mergeCommit: string | null; reviews: HostNote[]; comments: HostNote[] }
+/** The pull request a commit's "(#N)" subject names, with its reviews and (when asked) its line comments; the reason when that cannot be read. Reads only. */
+function pullReader(repo: string, gh: GhRead): (sha: string, comments?: boolean) => Pull | string {
   const name = originRepo(repo);
-  return (sha) => {
-    const num = /\(#(\d+)\)\s*$|^Merge pull request #(\d+)/.exec((git(repo, ["show", "-s", "--format=%s", sha]) ?? "").trim());
-    if (!name || !num) return null;
-    const at = `repos/${name}/pulls/${num[1] ?? num[2]}`;
+  return (sha, comments = false) => {
+    if (!name) return "the origin of this repository is not on github.com";
+    const m = /\(#(\d+)\)\s*$|^Merge pull request #(\d+)/.exec((git(repo, ["show", "-s", "--format=%s", sha]) ?? "").trim());
+    if (!m) return "no pull request is named by its commit";
+    const num = (m[1] ?? m[2])!, at = `repos/${name}/pulls/${num}`;
+    // --paginate prints one array per page; only a new object follows the split, so a "][" inside a comment or its code stays as written
+    const list = (path: string): HostNote[] => JSON.parse(gh(["api", "--paginate", path]).trim().replace(/\]\s*\[(?=\s*\{\s*")/g, ",") || "[]") as HostNote[];
     try {
-      const meta = JSON.parse(ghText(["api", at], env, "github.com")) as { user?: { login?: string } };
-      const rows = JSON.parse(ghText(["api", "--paginate", `${at}/reviews`], env, "github.com").trim().replace(/\]\s*\[/g, ",") || "[]") as { user?: { login?: string; type?: string }; body?: string }[];
-      return byOthers(rows, String(meta.user?.login ?? "")).length > 0;
-    } catch { return null; }
+      const meta = JSON.parse(gh(["api", at])) as { user?: { login?: string }; merged_at?: string | null; merge_commit_sha?: string | null };
+      return { num, author: String(meta.user?.login ?? ""), mergedAt: meta.merged_at ?? null, mergeCommit: meta.merge_commit_sha ?? null, reviews: list(`${at}/reviews`), comments: comments ? list(`${at}/comments`) : [] };
+    } catch (e) { return `the reviews of pull request #${num} could not be read (${oneLine(String((e as Error)?.message ?? e), 120)})`; }
   };
+}
+/** The line a comment is on, numbered as `head` has the file: the commented text (the last line of its hunk) found there, nearest the host's number.
+ *  Empty when the comment is on a removed line or its text is not in the merged file. */
+function commentLines(repo: string, head: string, x: HostNote): number[] {
+  const told = x.line ?? x.original_line;
+  if (x.side === "LEFT" || !told || !x.diff_hunk) return [];
+  const want = x.diff_hunk.split("\n").pop()!.slice(1);
+  const at = (git(repo, ["show", `${head}:${x.path}`]) ?? "").split("\n").flatMap((l, i) => (l === want ? [i + 1] : []));
+  if (!at.length) return [];
+  const n = at.reduce((best, k) => (Math.abs(k - told) < Math.abs(best - told) ? k : best));
+  const span = Math.min(499, Math.max(0, (x.original_line ?? 0) - (x.original_start_line ?? x.original_line ?? 0)));
+  return Array.from({ length: span + 1 }, (_, i) => n - span + i);
+}
+const isNit = (t: string): boolean => /^\[?\s*nit\b/i.test(t);
+/** Arm H for one case: what was written on its pull request before the merge by anyone but its author, people and bots. No model, nothing written
+ *  to the host. A pull request that cannot be found or read is `ok: false`: not measured, never a miss. */
+export function pastReview(repo: string, c: EvalCase, read: ReturnType<typeof pullReader>, now: () => number = Date.now): ReviewRecord {
+  const t0 = now(), rec = (r: Partial<ReviewRecord>): ReviewRecord => ({ case: c.id, kind: c.kind, arm: "H", run: 1, ok: false, findings: [], usd: null, seconds: Math.round((now() - t0) / 100) / 10, model: null, ...r });
+  const p = read(c.head, true); if (typeof p === "string") return rec({ reason: p });
+  const merged = Date.parse(p.mergedAt ?? "");
+  if (Number.isNaN(merged)) return rec({ reason: `pull request #${p.num} has no merge time` });
+  if (p.mergeCommit && p.mergeCommit !== c.head) return rec({ reason: `pull request #${p.num} was not merged as this commit` });
+  const names = git(repo, ["diff", "--no-color", "--name-only", c.base, c.head]); if (names === null) return rec({ reason: "the diff could not be read" });
+  const changed = names.split("\n").filter(Boolean);
+  const findings = [...p.reviews, ...p.comments].flatMap((x): Finding[] => {
+    const login = String(x.user?.login ?? ""), body = String(x.body ?? "").trim();
+    if (!login || login.toLowerCase() === p.author.toLowerCase() || !body || !(Date.parse(x.submitted_at ?? x.created_at ?? "") < merged)) return [];
+    const place = x.path ? { files: [x.path], lines: commentLines(repo, c.head, x) } : placesIn(body, changed);
+    return [{ text: oneLine(body, 600), severity: isNit(body) ? "nit" : "important", ...place, by: login, bot: x.user?.type === "Bot" || /\[bot\]$/i.test(login) }];
+  });
+  return rec({ ok: true, findings });
 }
 /** The case of one taken back change (a "tb-" note): the commit that landed its pull request on the default branch, and the lines the later revert
  *  changed, numbered as the landed commit has them. A sentence says why when there is no case. Git reads only. */
@@ -181,7 +219,7 @@ export function readCases(dir: string): { cases: EvalCase[]; bad: string[] } {
 
 /** Arm B's whole instruction: a neutral request for problems with a place and a severity, nothing about Loki's kinds or verdict line. */
 export const PLAIN_REVIEW = "You are a code reviewer. Review the code change in the diff below. List every problem you find, one per line, as `- [Important] path:line: what is wrong` for a bug a user of this change would hit, or `- [Nit] path:line: what is wrong` for anything minor. If you find no problem, reply `No problems found.` Do not modify files.";
-export const promptFor = (arm: Arm, diff: string): string => [...(arm === "A" ? reviewLead() : [PLAIN_REVIEW]), "", "```diff", diff, "```"].join("\n");
+export const promptFor = (arm: "A" | "B", diff: string): string => [...(arm === "A" ? reviewLead() : [PLAIN_REVIEW]), "", "```diff", diff, "```"].join("\n");
 /** The paths of `changed` a text names (the path, or its file name when that has 5 or more characters) and the line numbers it gives after a path or the word line. Pure. */
 export function placesIn(text: string, changed: readonly string[]): { files: string[]; lines: number[] } {
   const low = text.toLowerCase(), files = changed.filter((p) => low.includes(p.toLowerCase()) || (basename(p).length >= 5 && low.includes(basename(p).toLowerCase())));
@@ -194,7 +232,7 @@ export function placesIn(text: string, changed: readonly string[]): { files: str
 /** The findings of one reply. Arm A: today's reply format read by the run's own parser; DEFECT, UNMET and untagged reasons are Important (an untagged one
  *  holds the label today), LIMIT, INFO and QUESTION are Nit. Arm B: every `- ` line; `[Nit]` is Nit, anything else Important. Null when the reply holds no
  *  review (no VERDICT line for A, no reply text for B). Pure. */
-export function findingsOf(arm: Arm, stdout: string, changed: readonly string[]): Finding[] | null {
+export function findingsOf(arm: "A" | "B", stdout: string, changed: readonly string[]): Finding[] | null {
   if (arm === "A") {
     const r = parseReview("claude", stdout);
     if (r.level === "not_run") return null;
@@ -203,7 +241,7 @@ export function findingsOf(arm: Arm, stdout: string, changed: readonly string[])
   }
   let text = ""; try { const j = JSON.parse(stdout) as { result?: unknown }; text = typeof j.result === "string" ? j.result : ""; } catch { return null; }
   if (!text.trim()) return null;
-  return text.split("\n").filter((l) => /^\s*[-*]\s+\S/.test(l)).map((l) => { const t = l.replace(/^\s*[-*]\s+/, ""); return { text: oneLine(t, 600), severity: /^\[?\s*nit\b/i.test(t) ? "nit" : "important", ...placesIn(t, changed) }; });
+  return text.split("\n").filter((l) => /^\s*[-*]\s+\S/.test(l)).map((l) => { const t = l.replace(/^\s*[-*]\s+/, ""); return { text: oneLine(t, 600), severity: isNit(t) ? "nit" : "important", ...placesIn(t, changed) }; });
 }
 /** How well a finding names a case's known bug: `line` when it names a fix file and a line within 3 of a fixed range, `file` when it names a fix file
  *  only, else `none`. A person checks a sample of matches (the grader sample) before any number is trusted; no model takes part. Pure. */
@@ -215,7 +253,7 @@ export function matchOf(f: Finding, c: EvalCase): MatchLevel {
 
 /** Reviews one case once with one arm: the head tree extracted to a temporary folder (the reviewer reads it with its read-only tools), the diff in the
  *  prompt, the run's own reviewer command line and filtered environment. Never throws. */
-export async function reviewCase(repo: string, c: EvalCase, arm: Arm, runNo: number, model: string | null, now: () => number = Date.now): Promise<ReviewRecord> {
+export async function reviewCase(repo: string, c: EvalCase, arm: "A" | "B", runNo: number, model: string | null, now: () => number = Date.now): Promise<ReviewRecord> {
   const t0 = now(), rec = (r: Partial<ReviewRecord>): ReviewRecord => ({ case: c.id, kind: c.kind, arm, run: runNo, ok: false, findings: [], usd: null, seconds: Math.round((now() - t0) / 100) / 10, model, ...r });
   const diff = git(repo, ["diff", "--no-color", "--no-ext-diff", c.base, c.head]); if (diff === null) return rec({ reason: "the diff could not be read" });
   const changed = [...diff.matchAll(/^diff --git a\/(.+?) b\//gm)].map((m) => m[1]!);
@@ -240,15 +278,24 @@ export interface ArmReport {
   noise_findings: number | null; noise_important: number | null;
   recall_by_run: (number | null)[]; noise_by_run: (number | null)[]; recall_spread: number | null; noise_spread: number | null;
   usd_per_review: number | null; priced: number; seconds_per_review: number | null; usd_per_caught: number | null; model: string | null;
+  /** Arm H only: who commented on each caught case, the comments counted, and the cases with no reading (in no count above). */
+  history?: { caught_by: { case: string; who: string[] }[]; people: number; bots: number; uncommented: number; not_measured: { case: string; reason: string }[] };
 }
 const mean = (xs: number[]): number | null => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 const spread = (xs: (number | null)[]): number | null => { const v = xs.filter((x): x is number => x !== null); return v.length > 1 ? Math.max(...v) - Math.min(...v) : null; };
 /** Recall: a bug case is caught when an Important finding matches it at `line` level in more than half of its runs (`caught_file` counts file-level
  *  matches the same way). Noise: findings and Important findings per review of a healthy case. Spread: the largest difference between two runs of the
- *  same arm (run k of every case against run j; a run that lacks a case is left out). A review that did not run counts as not catching and adds no noise; it is counted in not_run. Pure. */
+ *  same arm (run k of every case against run j; a run that lacks a case is left out). A review that did not run counts as not catching and adds no noise; it is counted in not_run.
+ *  Arm H reads history, so a case counts once (its latest reading) and a case never read is left out, not missed. Pure. */
 export function armReport(cases: readonly EvalCase[], recs: readonly ReviewRecord[], arm: Arm, model?: string | null): ArmReport {
-  const mine = recs.filter((r) => r.arm === arm && (model === undefined || r.model === model)), runs = Math.max(0, ...mine.map((r) => r.run));
-  const seen = new Set(mine.map((r) => r.case)), reviewed = cases.filter((c) => seen.has(c.id)); // a row answers only for the cases it was given
+  let mine = recs.filter((r) => r.arm === arm && (model === undefined || r.model === model));
+  if (arm === "H") {
+    const held = new Map<string, ReviewRecord>();
+    for (const r of [...mine].sort((a, b) => a.run - b.run)) if (r.ok || !held.get(r.case)?.ok) held.set(r.case, { ...r, run: 1 });
+    mine = [...held.values()];
+  }
+  const runs = Math.max(0, ...mine.map((r) => r.run));
+  const seen = new Set(mine.filter((r) => arm !== "H" || r.ok).map((r) => r.case)), reviewed = cases.filter((c) => seen.has(c.id)); // a row answers only for the cases it was given
   const bugs = reviewed.filter((c) => c.kind === "bug"), healthy = reviewed.filter((c) => c.kind === "healthy");
   const hitIn = (c: EvalCase, r: ReviewRecord, lv: MatchLevel[]): boolean => r.ok && r.findings.some((f) => f.severity === "important" && lv.includes(matchOf(f, c)));
   const caughtBy = (lv: MatchLevel[]): string[] => bugs.filter((c) => { const own = mine.filter((r) => r.case === c.id); return own.filter((r) => hitIn(c, r, lv)).length * 2 > own.length; }).map((c) => c.id); // its own runs: a case may be newer than the first run
@@ -259,7 +306,14 @@ export function armReport(cases: readonly EvalCase[], recs: readonly ReviewRecor
   const recallByRun = Array.from({ length: runs }, (_, i) => (allIn(i + 1, bugs) ? bugs.filter((c) => byRun(i + 1).some((r) => r.case === c.id && hitIn(c, r, ["line"]))).length / bugs.length : null));
   const noiseByRun = Array.from({ length: runs }, (_, i) => (allIn(i + 1, healthy) ? mean(byRun(i + 1).filter((r) => r.kind === "healthy" && r.ok).map((r) => r.findings.filter((f) => f.severity === "important").length)) : null));
   const priced = mine.filter((r) => typeof r.usd === "number"), bugUsd = mine.filter((r) => r.kind === "bug" && typeof r.usd === "number").reduce((a, r) => a + r.usd!, 0);
+  const read = mine.filter((r) => r.ok), said = read.flatMap((r) => r.findings);
+  const history = arm !== "H" ? undefined : {
+    caught_by: caught.map((id) => { const c = bugs.find((x) => x.id === id)!; return { case: id, who: [...new Set(read.filter((r) => r.case === id).flatMap((r) => r.findings).filter((f) => f.severity === "important" && matchOf(f, c) === "line").map((f) => `${f.by} (${f.bot ? "a bot" : "a person"})`))] }; }),
+    people: said.filter((f) => !f.bot).length, bots: said.filter((f) => f.bot).length, uncommented: read.filter((r) => !r.findings.length).length,
+    not_measured: mine.filter((r) => !r.ok).map((r) => ({ case: r.case, reason: r.reason ?? "no reason given" })),
+  };
   return {
+    ...(history ? { history } : {}),
     arm, runs, reviews: mine.length, not_run: mine.filter((r) => !r.ok).length, bug_cases: bugs.length, healthy_cases: healthy.length,
     caught, caught_file: caughtFile, recall: bugs.length ? caught.length / bugs.length : null, recall_file: bugs.length ? caughtFile.length / bugs.length : null,
     noise_findings: mean(hr.map((r) => r.findings.length)), noise_important: mean(hr.map((r) => r.findings.filter((f) => f.severity === "important").length)),
@@ -279,7 +333,7 @@ export function scoresOf(cases: readonly EvalCase[], recs: readonly ReviewRecord
   const sure = cases.filter((c) => c.confirmed), ids = new Set(sure.map((c) => c.id));
   return {
     format: SCORES_FORMAT, repository, at, cases: sure.filter((c) => c.kind === "bug").length,
-    rows: armReports(sure, recs.filter((r) => ids.has(r.case))).map((r) => ({ arm: r.arm, model: r.model, runs: r.runs, found: r.caught.length, of: r.bug_cases, extra: r.noise_important, usd: r.usd_per_review })),
+    rows: armReports(sure, recs.filter((r) => ids.has(r.case))).map((r) => ({ arm: r.arm, model: r.arm === "H" ? YOUR_REVIEWS : r.model /* the Hub shows this column: plain words */, runs: r.runs, found: r.caught.length, of: r.bug_cases, extra: r.noise_important, usd: r.usd_per_review })),
   };
 }
 /** Up to `n` matched findings (line or file level), one per case and run at most, for a person to mark right or wrong. Deterministic order. Pure. */
@@ -299,6 +353,19 @@ export function renderReport(rs: readonly ArmReport[], cases: readonly EvalCase[
   const unconfirmed = cases.filter((c) => !c.confirmed).length;
   const out = ["# Review eval report", "", "A bug counts as caught when an Important finding names a fixed file and a line within 3 of a fixed line in more than half of its runs. Matches are by file and line only (no model check); check the grader sample first.", ...(cases.length ? ["", `${cases.length - unconfirmed} of ${cases.length} case(s) are confirmed by a person.`] : []), ...(unconfirmed ? ["", `${unconfirmed} of ${cases.length} case(s) are unconfirmed: no person has read them yet, so a bug case may not be a bug and a healthy case may hold one.`] : []), ""];
   for (const r of rs) {
+    const h = r.history;
+    if (h) {
+      out.push("## The reviews your pull requests had", "",
+        "Only comments made before the change was merged count, from people and from bots; the author's own do not. A comment catches a bug when it is on, or names, a fixed file and a line within 3 of a line the later fix changed. This shows that somebody pointed at that place before the merge. It does not show that they described the bug, and a remark in other words about another place, or in the pull request conversation, is not seen. A comment that starts with \"nit\" does not count.", "",
+        `- Caught: ${r.caught.length} of ${r.bug_cases} bug cases (${pct(r.recall)}); a comment on the file at all: ${r.caught_file.length} of ${r.bug_cases} (${pct(r.recall_file)})`,
+        ...h.caught_by.map((x) => `  - ${x.case}: ${x.who.join(", ")}`),
+        `- Comments read: ${h.people} from people, ${h.bots} from bots; changes with none: ${h.uncommented}`,
+        `- On ${r.healthy_cases} healthy case(s): ${num(r.noise_findings)} comments, ${num(r.noise_important)} of them not nits, per change`,
+        `- Not measured, and not counted as missed: ${h.not_measured.length}`,
+        ...h.not_measured.map((x) => `  - ${x.case}: ${x.reason}`),
+        "- Cost: nothing was spent by this command (no model is called)", "");
+      continue;
+    }
     out.push(`## Arm ${r.arm}${r.model ? ` (model ${r.model})` : ""}`, "",
       `- Reviews: ${r.reviews} (${r.runs} run${r.runs === 1 ? "" : "s"} per case), not run: ${r.not_run}`,
       `- Recall: ${r.caught.length} of ${r.bug_cases} bug cases (${pct(r.recall)}); naming the file only: ${r.caught_file.length} of ${r.bug_cases} (${pct(r.recall_file)})`,
@@ -334,6 +401,9 @@ const USAGE = `Usage:
       Calls no model and no network.
   loki review eval confirm <id> [--bug "sentence"] [--repo DIR] [--cases DIR]
       A person's yes to one case, with a sentence for the bug when given. An agent's session is refused.
+  loki review eval run --arm H [--cases DIR] [--repo DIR] [--out DIR] [--include-held]
+      Did the reviewers you already have catch the bugs? Reads with gh the reviews and line comments each case's pull request
+      had before it was merged, people and bots, and matches them by file and line. No model call, no cost, nothing written to GitHub.
   loki review eval run --arm A|B [--cases DIR] [--runs N] [--repo DIR] [--out DIR] [--model M] [--include-held]
       Review every case N times (default 3) with one arm: A is Loki's reviewer prompt, B a plain review prompt; both use the
       reviewer command line and model of the run's own review (the review role). This calls the model once per case and run.
@@ -346,7 +416,7 @@ A folder not named is under this repository's own record on this machine: review
 Exit: 0 done, 1 nothing to do or a run failed, 2 usage error.
 `;
 const writeJson = (p: string, v: unknown): void => writeAtomic(p, JSON.stringify(v, null, 2) + "\n"); // whole or not at all: the Hub reads these files while they are written
-export interface EvalDeps { out: (s: string) => void; err: (s: string) => void; cwd: string; now?: () => number; env?: NodeJS.ProcessEnv; reviewed?: (sha: string) => boolean | null }
+export interface EvalDeps { out: (s: string) => void; err: (s: string) => void; cwd: string; now?: () => number; env?: NodeJS.ProcessEnv; reviewed?: (sha: string) => boolean | null; gh?: GhRead }
 const DEPS: EvalDeps = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s), cwd: process.cwd() };
 export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise<number> {
   const sub = argv[0];
@@ -358,11 +428,12 @@ export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise
   if (a.help || !sub || sub === "--help" || sub === "-h") { d.out(USAGE); return sub ? 0 : 2; }
   const int = (v: unknown, dflt: number): number | null => (v === undefined ? dflt : /^\d+$/.test(String(v)) && Number(v) > 0 ? Number(v) : null);
   const repo = resolve(d.cwd, String(a.repo ?? "."));
+  const pulls = () => pullReader(repo, d.gh ?? ((args) => ghText(args, d.env ?? process.env, "github.com")));
   if (sub === "build") {
     const max = int(a.max, 500), healthyArg = a.healthy === undefined ? null : int(a.healthy, 0);
     if (max === null || (a.healthy !== undefined && healthyArg === null)) { d.err(`loki review eval build: --max and --healthy take a positive whole number\n`); return 2; }
-    let res: ReturnType<typeof buildCases>;
-    try { res = buildCases(repo, { max, ...(healthyArg === null ? {} : { healthy: healthyArg }), reviewed: d.reviewed ?? reviewedOnHost(repo, d.env ?? process.env), ...(d.now ? { now: d.now() } : {}) }); } catch (e) { d.err(`loki review eval build: ${(e as Error).message}\n`); return 1; }
+    let res: ReturnType<typeof buildCases>; const read = pulls();
+    try { res = buildCases(repo, { max, ...(healthyArg === null ? {} : { healthy: healthyArg }), reviewed: d.reviewed ?? ((sha) => { const p = read(sha); return typeof p === "string" ? null : byOthers(p.reviews, p.author).length > 0; }), ...(d.now ? { now: d.now() } : {}) }); } catch (e) { d.err(`loki review eval build: ${(e as Error).message}\n`); return 1; }
     const bugs = res.cases.filter((c) => c.kind === "bug"), healthy = res.cases.filter((c) => c.kind === "healthy");
     const outDir = a.out === undefined ? join(evalHome(repo), "cases") : resolve(d.cwd, String(a.out)); mkdirSync(outDir, { recursive: true });
     const kept = new Set(readCases(outDir).cases.filter((c) => c.confirmed).map((c) => c.id)); // a person's yes is never written over
@@ -402,18 +473,28 @@ export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise
   }
   if (sub === "run") {
     const arm = String(a.arm ?? "").toUpperCase(), runs = int(a.runs, 3);
-    if ((arm !== "A" && arm !== "B") || runs === null) { d.err(`loki review eval run: --arm A|B is required; --runs takes a positive whole number\n`); return 2; }
+    if ((arm !== "A" && arm !== "B" && arm !== "H") || runs === null) { d.err(`loki review eval run: --arm A|B|H is required; --runs takes a positive whole number\n`); return 2; }
     const casesDir = a.cases === undefined ? join(evalHome(repo), "cases") : resolve(d.cwd, String(a.cases)); if (!existsSync(casesDir)) { d.err(`loki review eval run: no such folder: ${casesDir}\n`); return 2; }
     const { cases, bad } = readCases(casesDir); for (const b of bad) d.err(`  ignored: ${b}\n`);
     const todo = cases.filter((c) => a["include-held"] || !c.held_back); if (!todo.length) { d.err("loki review eval run: no case to review\n"); return 1; }
-    const model = (typeof a.model === "string" && a.model.trim()) || roleModel("review", process.env, "claude") || null;
+    const model = arm === "H" ? null : (typeof a.model === "string" && a.model.trim()) || roleModel("review", process.env, "claude") || null;
     const now = d.now ?? Date.now, stamp = new Date(now()).toISOString().replace(/[-:]/g, "").replace(/\..*$/, "Z");
     const outDir = a.out === undefined ? join(evalHome(repo), "results", `${stamp}-arm${arm}`) : resolve(d.cwd, String(a.out)); mkdirSync(outDir, { recursive: true });
     writeJson(join(outDir, "cases.json"), todo);
     const recs: ReviewRecord[] = [];
+    const save = (): void => writeFileSync(join(outDir, "reviews.jsonl"), recs.map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8");
+    if (arm === "H") { // what was written then does not change: each case is read once
+      const read = pulls();
+      for (const c of todo) {
+        const r = pastReview(repo, c, read, now); recs.push(r); save();
+        d.out(`  ${c.id}: ${r.ok ? `${r.findings.length} comment(s) before the merge` : `not measured (${r.reason})`}\n`);
+      }
+      d.out(`review eval run: ${YOUR_REVIEWS}, ${todo.length} case(s), ${recs.filter((r) => !r.ok).length} not measured; results in ${outDir}\n`);
+      return recs.some((r) => r.ok) ? 0 : 1;
+    }
     for (let k = 1; k <= runs; k++) for (const c of todo) {
-      const r = await reviewCase(repo, c, arm as Arm, k, model, now); recs.push(r);
-      writeFileSync(join(outDir, "reviews.jsonl"), recs.map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8");
+      const r = await reviewCase(repo, c, arm, k, model, now); recs.push(r);
+      save();
       d.out(`  ${c.id} run ${k}: ${r.ok ? `${r.findings.length} finding(s)` : `not run (${r.reason})`}\n`);
     }
     d.out(`review eval run: arm ${arm}, ${todo.length} case(s) x ${runs} run(s), ${recs.filter((r) => !r.ok).length} not run; results in ${outDir}\n`);

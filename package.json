@@ -1,8 +1,8 @@
 {
   "name": "loki-mode",
   "mcpName": "io.github.asklokesh/loki-mode",
-  "version": "13.85.8",
-  "description": "An autonomous software factory that knows what it is supposed to deliver, and proves it did.",
+  "version": "13.85.9",
+  "description": "Turns a GitHub issue, a spec or a task into a pull request and lists every check it ran.",
   "keywords": [
     "agent",
     "agent-orchestration",

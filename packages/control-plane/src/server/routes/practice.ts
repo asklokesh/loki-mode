@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Context } from "hono";
-import { practiceDir, practiceLines, practicePrice, practiceSummary, stopPractice, type PracticePrice, type PracticeSummary } from "../../../../../loki-ts/src/commands/practice.ts";
+import { practiceDir, practiceLines, practicePrice, practiceSummary, priceSentence, stopPractice, type PracticePrice, type PracticeSummary } from "../../../../../loki-ts/src/commands/practice.ts";
 import type { Db } from "../../db/migrate.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { actorLabel, currentActor } from "../actor.ts";
@@ -86,7 +86,7 @@ export function registerPractice(ctx: RouteCtx): void {
     const why = whyNot(repo, summary);
     // starting: the command still lists the merged changes, so neither a job nor a refusal is there yet
     const starting = inflight.has(`practice:${repo}`) && !summary?.running;
-    return c.json({ summary, starting, start_failed: starting || summary?.running ? null : (failed.get(repo) ?? null), price, can_start: why === null, why_not: why, lines: summary ? practiceLines(summary) : [] });
+    return c.json({ summary, starting, start_failed: starting || summary?.running ? null : (failed.get(repo) ?? null), price, price_text: n ? priceSentence(price, n, repo) : "", can_start: why === null, why_not: why, lines: summary ? practiceLines(summary) : [] });
   });
 
   people.post("/v1/repo/practice", async (c) => {
@@ -108,7 +108,7 @@ export function registerPractice(ctx: RouteCtx): void {
     if (running(repo, practiceSummary(practiceDir(dir, repo)))) return no(409, RUNNING, "practice_running");
     const usd = practicePrice(dir, n).usd;
     if (!samePrice(usd, seen)) {
-      const now = usd ? `about $${usd[0].toFixed(2)} to $${usd[1].toFixed(2)}` : "not measured";
+      const now = usd ? `about $${usd[0].toFixed(2)} to $${usd[1].toFixed(2)}` : "not known";
       return no(409, `The price changed since you looked. It is now ${now}. Press Start again if that is right.`, "price_changed");
     }
     // nothing is awaited between the checks and this claim, so two presses at once make one start

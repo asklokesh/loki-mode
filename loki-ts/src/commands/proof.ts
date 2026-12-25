@@ -16,20 +16,26 @@ import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
+import { parseArgs } from "node:util";
 import { lokiDir } from "../util/paths.ts";
 import { allRunDirs } from "../util/repo_record.ts";
 import { runOwnerAlive } from "../util/run_pid.ts";
 import { run } from "../util/shell.ts";
 import { summarize } from "./run_status.ts";
 import { BOLD, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
-import { main as verifyRunMain, verifyReceipt } from "../engine10/verify_cmd.ts";
+import { main as verifyRunMain, verifyEnvelopeWith, verifyReceipt } from "../engine10/verify_cmd.ts";
 import { fold, onlyUnmetered, readEvents, runCostUsd } from "../engine10/events.ts";
 import { currentLabel, type EventEnvelope } from "../engine10/types.ts";
 import { isEnvelope, outcomeOf, runIdGuard } from "../features/receipt_dsse.ts";
 import { readVerdict } from "../util/label_gate.ts";
 import { buildAuditBundle, buildPassport, buildReceiptBundle, commitsInRange, receiptsInRange } from "../util/receipt_bundle.ts";
 import { runSecureScan } from "../util/secure_scan.ts";
-import { buildProofFolder, cardFacts } from "../util/receipt_surface.ts";
+import { buildProofFolder, cardFacts, passportsIn } from "../util/receipt_surface.ts";
+import { takePubkey } from "../engine10/keys_cmd.ts";
+import { labelWords } from "../engine10/output.ts";
+import { kidOf } from "../util/receipt_signer.ts";
+import { slugOnHost } from "../util/code_host.ts";
+import { stripInvisible } from "../util/redact.ts";
 import { CARD_SHOW_DEFAULT, cardOf, cardPlain, cardSvg, cardText, type CardCheck, type CardShow, type ReceiptCard } from "../util/receipt_card.ts";
 import { cardPdf } from "../util/receipt_card_pdf.ts";
 
@@ -54,6 +60,12 @@ Subcommands:
                        --explain, --json, --max-age, --allow-unsigned). Exit 0 verified,
                        1 tampered, 2 could not check, 3 unsigned, 4 the run did not
                        verify, 64 usage, 66 no receipt for that id
+  verify --pr <url> --pubkey <file> [--json]
+                       Check the signed receipt comment on a pull request against a key
+                       you were given: who signed it, and that it is for the current head.
+                       Loki runs nothing again (that is 'loki verify-pr'). Exit: 0 signed
+                       by that key, current head; 4 the same, label not verified; 1 does
+                       not check; 2 cannot be decided; 64 usage
   open <run-id>        Open the receipt file
   share <run-id>       Publish the receipt bundle (receipt, event log, public key,
                        VERIFY.md) as a GitHub Gist after a secret scan (opt-in)
@@ -559,6 +571,89 @@ async function shareProof(argv: readonly string[]): Promise<number> {
   return shareRun(basename(dirname(rp)), rp, skipConfirm, visibility, dryRun);
 }
 
+const PR_USAGE = "Usage: loki receipt verify --pr <url | owner/repo#N> --pubkey <file> [--json]\n  Nothing was checked. Full help: loki receipt help\n";
+/** Text from a pull request or a receipt is somebody else's: no control, escape or invisible characters, one line, bounded. */
+const clean = (v: unknown): string => stripInvisible(String(v ?? "")).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, " ").trim().slice(0, 200);
+/**
+ * `loki receipt verify --pr`: a supplier's receipt comment against the key they gave you. Read only, no model. Who wrote a comment
+ * proves nothing, so only envelopes that key signed can speak; any other comment can neither pass nor block them.
+ */
+async function verifyPrReceipt(args: readonly string[]): Promise<number> {
+  const usage = (why: string): number => (process.stderr.write(`loki receipt verify: ${why}\n${PR_USAGE}`), 64);
+  let v: { pr?: string; pubkey?: string; json?: boolean };
+  try { v = parseArgs({ args: [...args], options: { pr: { type: "string" }, pubkey: { type: "string" }, json: { type: "boolean" } } }).values; }
+  catch { return usage("--pr takes only --pubkey <file> and --json"); }
+  if (!v.pubkey) return usage("--pr needs --pubkey <file>, the key the supplier gave you. A key on this machine says nothing about who signed their receipt, and the key inside the comment can be anyone's, so neither is used.");
+  const key = takePubkey(["--pubkey", v.pubkey]).pubkey;
+  if (!key) return usage(`cannot read an Ed25519 public key from ${clean(v.pubkey)}`);
+  const { parsePrRef } = await import("./verify_pr.ts");
+  const ref = parsePrRef(v.pr ?? "");
+  if (!ref) return usage("--pr wants https://github.com/owner/repo/pull/N or owner/repo#N (another server: set GH_HOST)");
+  const host = ref.host ?? "github.com", url = `https://${host}/${ref.repo}/pull/${ref.number}`, kid = kidOf(key);
+  const facts = { pr: url, outcome: "undecided" as "signed" | "does_not_check" | "undecided", reason: "", key_id: kid, head: null as string | null, receipt_head: null as string | null, repo: null as string | null, run_id: null as string | null, label: null as string | null };
+  const end = (outcome: typeof facts.outcome, code: number, reason: string): number => {
+    Object.assign(facts, { outcome, reason });
+    if (v.json) process.stdout.write(`${JSON.stringify({ ...facts, exit_code: code }, null, 2)}\n`);
+    else {
+      const title = outcome === "signed" ? "SIGNED BY YOUR KEY, FOR THE CURRENT HEAD" : outcome === "does_not_check" ? "DOES NOT CHECK" : "CANNOT BE DECIDED";
+      process.stdout.write(`${title}\n${reason}\nPull request: ${url}\nKey id: ${kid}\n`);
+      if (outcome === "signed") process.stdout.write(`Head commit: ${facts.head}\nRepository: ${facts.repo}\nRun: ${facts.run_id}\nLabel in the receipt: ${facts.label}\n`);
+      process.stdout.write(`This checks who signed the receipt. Loki did not run anything again; for that: loki verify-pr ${url}\n`);
+    }
+    return code;
+  };
+  const gh = (a: string[]): string | null => {
+    const r = spawnSync("gh", a, { env: { ...process.env, GH_HOST: host }, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 });
+    return r.status === 0 ? r.stdout : null;
+  };
+  let head = "", repos: string[] = [];
+  try {
+    const j = JSON.parse(gh(["api", `repos/${ref.repo}/pulls/${ref.number}`]) ?? "") as { head?: { sha?: unknown; repo?: { full_name?: unknown } | null }; base?: { repo?: { full_name?: unknown } | null } };
+    head = typeof j.head?.sha === "string" && /^[0-9a-f]{40,64}$/.test(j.head.sha) ? j.head.sha : "";
+    repos = [ref.repo, j.base?.repo?.full_name, j.head?.repo?.full_name].filter((x): x is string => typeof x === "string").map((x) => x.toLowerCase()); // a supplier's run may name their fork, where the branch lives
+  } catch { head = ""; }
+  if (!head) return end("undecided", 2, "The pull request could not be read with gh. Check that it exists, that gh is installed and signed in, and run this again.");
+  facts.head = head;
+  const raw = gh(["api", `repos/${ref.repo}/issues/${ref.number}/comments?per_page=100`, "--paginate", "--jq", '.[] | select(.body | contains("<!-- loki-receipt -->")) | .body | @json']);
+  if (raw === null) return end("undecided", 2, "The comments on the pull request could not be read with gh.");
+  const envelopes: string[] = [];
+  let comments = 0;
+  try {
+    for (const l of raw.split("\n").filter(Boolean)) { comments++; envelopes.push(...passportsIn(String(JSON.parse(l))).map((p) => p.envelope)); }
+  } catch { return end("undecided", 2, "The comments on the pull request could not be read: gh gave text that is not JSON."); }
+  if (envelopes.length === 0) return end("undecided", 2, comments ? "The receipt comment holds no signed record that can be read." : "There is no receipt comment on this pull request.");
+  // Every fact below is read from a payload only after its signature held under the given key.
+  const signed: { head: string; repo: string; run: string; label: string }[] = [];
+  let failed = "";
+  for (const text of envelopes) {
+    try {
+      const e: unknown = JSON.parse(text);
+      if (!isEnvelope(e)) throw new Error("shape");
+      const r = verifyEnvelopeWith(e, key);
+      if (r.verdict !== "VERIFIED") { failed ||= r.verdict === "TAMPERED" ? `The signed record was changed: ${clean(r.reasons[0])}` : `It is not signed by the key you gave (${clean(r.reasons[0])})`; continue; }
+      const p = (JSON.parse(Buffer.from(e.payload, "base64").toString("utf8")) as { predicate: Record<string, unknown> }).predicate;
+      const named = typeof p["repo"] === "string" ? p["repo"] : "";
+      signed.push({ head: clean(p["head_sha"]), repo: clean(/^[\w.-]+\/[\w.-]+$/.test(named) ? named : slugOnHost(named, { GH_HOST: host }) ?? named), run: clean(p["run_id"]), label: clean(labelWords(currentLabel(outcomeOf(e as unknown as Record<string, unknown>)))) });
+    } catch { failed ||= "A signed record in the comment is not readable."; }
+  }
+  if (signed.length === 0) return end("does_not_check", 1, `${failed}.`.replace(/\.\.$/, "."));
+  const here = signed.filter((s) => repos.includes(s.repo.toLowerCase()));
+  if (here.length === 0) {
+    const named = signed[0]!.repo;
+    return named ? end("does_not_check", 1, `The receipt is signed by your key but is for the repository ${named}, not for this one.`) : end("undecided", 2, "The receipt is signed by your key but names no repository, so it cannot be tied to this pull request.");
+  }
+  const now = here.filter((s) => s.head === head);
+  if (now.length === 0) {
+    facts.receipt_head = here.at(-1)!.head;
+    return end("undecided", 2, `The receipt is signed by your key but is for commit ${facts.receipt_head}, and the head of the pull request is now ${head}. What came after that commit is not covered.`);
+  }
+  if (new Set(now.map((s) => s.label)).size > 1) return end("undecided", 2, `There are ${now.length} receipts signed by your key for the head commit and they disagree.`);
+  const got = now.at(-1)!;
+  Object.assign(facts, { receipt_head: got.head, repo: got.repo, run_id: got.run, label: got.label });
+  const good = got.label === labelWords("VERIFIED") || got.label === labelWords("ALREADY_SATISFIED");
+  return end("signed", good ? 0 : 4, "The receipt on this pull request is signed by the key you gave and names this repository and the current head commit.");
+}
+
 const VALUE_FLAGS = new Set(["--pubkey", "--max-age"]);
 /**
  * `loki receipt verify <run id> [options]` is `loki verify <run id>`. It never
@@ -567,7 +662,8 @@ const VALUE_FLAGS = new Set(["--pubkey", "--max-age"]);
  */
 async function verifyProof(args: readonly string[]): Promise<number> {
   const usage = "Usage: loki receipt verify <run-id> [--pubkey <file>] [--explain] [--json] [--max-age <dur>] [--allow-unsigned]\n  Nothing was checked. Full help: loki receipt help\n";
-  if (args.some((a) => a === "-h" || a === "--help")) return (process.stderr.write(usage), 64);
+  if (args.some((a) => a === "-h" || a === "--help")) return (process.stderr.write(`${usage}${PR_USAGE}`), 64);
+  if (args.some((a) => a === "--pr" || a.startsWith("--pr="))) return verifyPrReceipt(args);
   if (args.some((a) => a === "--jwks" || a.startsWith("--jwks=") || a === "--human")) {
     process.stderr.write("loki receipt verify: --jwks and --human checked the old proof pages and are removed; for a run receipt use --pubkey <file> (the key from loki receipt key) or --explain. Nothing was checked.\n");
     return 64;

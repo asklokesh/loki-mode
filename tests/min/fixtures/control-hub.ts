@@ -3165,6 +3165,7 @@ await leg("PRACTICE: reading starts nothing; a start needs the price now, runs o
   const before = spawned.length;
   const g = await call(t, "/v1/repo/practice?repo=acme%2Fapi&n=3");
   eq([g.status, g.json.summary, g.json.price.usd, g.json.can_start, spawned.length - before], [200, null, null, true, 0], `read ${g.text.slice(0, 200)}`);
+  eq([g.json.price_text === g.json.price.basis, g.json.price_text.startsWith("The price of 3 is not known")], [true, true], "the price in the terminal's own words");
   const press = (price_seen: unknown) => post(t, "/v1/repo/practice", { body: { repo: "acme/api", n: 3, price_seen } });
   const old = await press([1, 2]);
   eq([old.status, old.json.code, spawned.length - before], [409, "price_changed", 0], "another price than the one now");

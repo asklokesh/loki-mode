@@ -8,34 +8,27 @@ import { DataTable, type Column } from "./Table";
 import { Section } from "./WorkDetail";
 
 /** The fields read here of GET /v1/repo/practice (server/routes/practice.ts). A Hub of another version may leave one out. */
-interface Row { number: number; title: string; result: "built" | "not_built" | "no_judge" | "blocked"; reason: string; usd: number | null; seconds: number; reviewed?: boolean }
-interface Price { usd: [number, number] | null; minutes: [number, number] | null; basis: string }
-export interface PracticeAnswer { summary: { asked: number; running: boolean; rows?: Row[] } | null; /** the press is being acted on; no job yet */ starting?: boolean; /** why the last press started nothing */ start_failed?: string | null; price?: Price; can_start: boolean; why_not: string | null; lines?: string[] }
+interface Row { number: number; title: string; result: "built" | "not_built" | "no_judge" | "blocked"; reason: string; /** the result in words, as the terminal prints it */ said?: string; usd: number | null; seconds: number; reviewed?: boolean }
+interface Price { usd: [number, number] | null; minutes: [number, number] | null }
+export interface PracticeAnswer { summary: { asked: number; running: boolean; rows?: Row[] } | null; /** the press is being acted on; no job yet */ starting?: boolean; /** why the last press started nothing */ start_failed?: string | null; price?: Price; /** the price in one line, as the terminal prints it */ price_text?: string; can_start: boolean; why_not: string | null; lines?: string[] }
 
-const RESULT: Record<Row["result"], string> = { built: "Built", not_built: "Not built", no_judge: "No test to judge by", blocked: "Could not run" };
 const money = (usd: [number, number]): string => `about $${usd[0].toFixed(2)} to $${usd[1].toFixed(2)}`;
 const took = (s: number): string => (s < 60 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`);
 const said = (e: unknown): string => (e instanceof HttpError && e.status === 403 && !e.code ? "You may not see practice here." : e instanceof Error ? e.message : String(e));
 
 const COLUMNS: Column<Row>[] = [
   { key: "change", label: "Change", cell: (r) => `#${r.number} ${r.title}` },
-  { key: "result", label: "Result", cell: (r) => <span>{RESULT[r.result] ?? r.result}<br /><span className="lk-f2">{r.reason}{r.reviewed === false ? " Nobody but its author reviewed it." : ""}</span></span> },
+  { key: "result", label: "Result", cell: (r) => <span>{r.said ?? r.result}<br /><span className="lk-f2">{r.reason}{r.reviewed === false ? " Nobody but its author reviewed it." : ""}</span></span> },
   { key: "cost", label: "Cost", w: 110, num: true, cell: (r) => (typeof r.usd === "number" ? `$${r.usd.toFixed(2)}` : "not measured") },
   { key: "time", label: "Time", w: 90, num: true, cell: (r) => took(r.seconds) },
 ];
-
-function priceSentence(p: Price, n: number): string {
-  if (!p.usd) return `The price of ${n} is not measured on this repository yet.`;
-  const time = p.minutes ? ` and ${Math.round(p.minutes[0])} to ${Math.round(p.minutes[1])} minutes` : "";
-  return `About $${p.usd[0].toFixed(2)} to $${p.usd[1].toFixed(2)}${time} for ${n} past changes. ${p.basis ?? ""}`;
-}
 
 export function Practice({ repo }: { repo: string }) {
   const [answer, setAnswer] = useState<PracticeAnswer | null>(null);
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
-  const [quote, setQuote] = useState<{ n: number; price: Price } | null>(null);
+  const [quote, setQuote] = useState<{ n: number; price: Price; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [unreviewed, setUnreviewed] = useState(false);
   const path = `/v1/repo/practice?repo=${encodeURIComponent(repo)}`;
@@ -53,7 +46,7 @@ export function Practice({ repo }: { repo: string }) {
     setQuote(null);
     if (!open || n === null) return;
     let on = true;
-    get<PracticeAnswer>(`${path}&n=${n}`).then((a) => { if (on && a.price) setQuote({ n, price: a.price }); }, (e) => { if (on) setError(said(e)); });
+    get<PracticeAnswer>(`${path}&n=${n}`).then((a) => { if (on && a.price) setQuote({ n, price: a.price, text: a.price_text ?? "" }); }, (e) => { if (on) setError(said(e)); });
     return () => { on = false; };
   }, [open, n, path, asks]);
 
@@ -100,12 +93,12 @@ export function Practice({ repo }: { repo: string }) {
         <>
           <TextField label="How many past changes" inputMode="numeric" value={text} onChange={(e) => setText(e.target.value)} error={text && n === null ? "Write a whole number, 1 or more." : undefined} />
           <Checkbox label="Fill up with changes nobody but their author reviewed, counted apart" checked={unreviewed} onChange={setUnreviewed} />
-          {price && n !== null ? <p className="lk-text">{priceSentence(price, n)}</p> : null}
+          {price && quote?.text ? <p className="lk-text">{quote.text}</p> : null}
           {answer.why_not ? <p className="lk-text">{answer.why_not}</p> : null}
           <p className="lk-line">
             <Button busy={busy} disabled={!price || !answer.can_start}
               onClick={() => { if (price && n !== null) void press("/v1/repo/practice", { repo, n, price_seen: price.usd, unreviewed }, () => setOpen(false)); }}>
-              {!price ? "Start" : price.usd ? `Start, ${money(price.usd)}` : "Start, price not measured"}
+              {!price ? "Start" : price.usd ? `Start, ${money(price.usd)}` : "Start, price not known"}
             </Button>
           </p>
         </>
