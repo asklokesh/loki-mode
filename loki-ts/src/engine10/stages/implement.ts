@@ -29,7 +29,7 @@ import { loadSpecFile, specBriefBlock, type LoadedSpec } from "../../util/spec_f
 import { isTestFile, isTestSidePath } from "../../util/test_file_text.ts";
 import { type FinishRecord, guardReviewTurn, type ReviewItem, reviewTurnGuardOn, selfReviewBrief, verifiedFinishBrief, verifiedFinishMaxTurns, verifiedFinishOn, selfReviewChecks, selfReviewMaxTurns, selfReviewMode, selfReviewWanted, settleItems, stripInventedReleaseRefs, treeStaged, type TurnGuardRecord } from "../../features/self_review.ts";
 import { type DiffEntry, snapshotDiff } from "../../e10ext/treeswap.ts";
-import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import { outsideGaps, ownProofOn, proverAsks, type ProofBase, type ProofCheck, type ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
+import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import { outsideGaps, ownProofOn, proverAsks, type ProofBase, type ProofCheck, type ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, noteProverScript, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
 import { CHECK_RECORDS_FILE, holdsCode } from "../../util/check_result.ts";
 import { noteBuilt, reviewRounds, startRounds, type RoundFact } from "../rounds_record.ts"; import { readUnderstand } from "./plan.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 /** RELEASE A: the acceptance lines the thin route counts: the issue's own list, else the promise lines the understand call wrote from what the request states.
@@ -311,7 +311,7 @@ export interface ThinProofDeps {
   rounds?: ReturnType<typeof reviewRounds>; // where an author turn waits for the next follow-up read (rounds_record.ts)
 }
 export interface ThinProofResult {
-  proof_author: { status: "script" | "no script" | "not run"; reason?: string; reused_from?: string; reuse_failed?: string; iteration_ids: string[]; restored: string[]; created: string[]; rounds: number };
+  proof_author: { status: "script" | "no script" | "not run"; reason?: string; reused_from?: string; outside?: true /* with reused_from: that attempt recorded that a separate session wrote it */; failed_here?: true /* with reused_from: a check of it fails on this tree, and that is the result: no other script may take its place */; reuse_failed?: string; iteration_ids: string[]; restored: string[]; created: string[]; rounds: number };
   fix_turn: { undone: boolean; regressed?: string[]; paths: string[] } | null; still_open: string[] | null;
   review_rounds?: (RoundFact & { regressed?: string[] })[]; // REVIEW-ROUNDS: each extra author turn, in order (the facts rounds_record.ts keeps, one definition)
   review_discarded?: number; // REVIEW-BESIDE-PROOF: the early read was thrown away and the first review ran again in today's order
@@ -358,8 +358,11 @@ async function checksOnly(ctx: RunContext, signal: AbortSignal, from: { dir: str
   if (!reused || reusedProofDidNotStart(pr)) return sealExistingThin(ctx, signal, applied);
   const failing = (pr!.checks ?? []).filter((c) => !c.ok);
   if (failing.length && !from.whole) { Object.assign(o.intake ?? {}, { task: (await import("../../commands/issues_run.ts")).failedCheckIsWork(ctx.runDir, String(o.intake?.task ?? ""), [...new Set(failing.map((c) => labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks[Number(c.item) - 1] ?? "a part of the request with no line of its own"))], Object.values(pr!.lines).filter((l) => l.proved > 0 && l.failed === 0).length) }); return null; } // in place: every later reader of the request sees it
-  const change = checkedChange(readReceiptJson(join(from.dir, "receipt.json"))), built = buildReviewOf(readEvents(join(from.dir, "events.jsonl")).findLast((e) => e.type === "stage.completed" && e.stage === "implement")?.data, from.run_id);
-  return { ...applied, data: { ...applied.data, proof_author: { status: "script", reused_from: reused.from, iteration_ids: [], restored: [], created: [], rounds: 0 }, proof_rounds: rounds, ...(change ? { checked_change: { ...change, ...(built ? { build_review: built } : {}) } } : {}) } };
+  const was = readReceiptJson(join(from.dir, "receipt.json")) as { proof?: { stands?: unknown } | null } | null;
+  // the stored check stands in for a new outside session only when it was one, carried the change there, and still leaves nothing out of the change as it is now
+  const outside = reused.outside === true && was?.proof?.stands === true && (await outsideGaps(ctx.repoDir, ctx.runDir, ownBase(ctx), pr!, String(o.intake?.task ?? ""), signal)) === "" && !signal.aborted;
+  const change = checkedChange(was), built = buildReviewOf(readEvents(join(from.dir, "events.jsonl")).findLast((e) => e.type === "stage.completed" && e.stage === "implement")?.data, from.run_id);
+  return { ...applied, data: { ...applied.data, proof_author: { status: "script", reused_from: reused.from, ...(outside ? { outside: true } : {}), ...(failing.length ? { failed_here: true } : {}), iteration_ids: [], restored: [], created: [], rounds: 0 }, proof_rounds: rounds, ...(change ? { checked_change: { ...change, ...(built ? { build_review: built } : {}) } } : {}) } };
 }
 export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinProofDeps): Promise<ThinProofResult> {
   const o = ctx.outputs();
@@ -516,7 +519,8 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
       }
     }
   }
-  return { proof_author: { status: reused || pa1?.script ? "script" : "no script", ...(reused ? { reused_from: reused.from } : {}), ...(reuseFailed ? { reuse_failed: reuseFailed } : {}), iteration_ids: ids, restored: [...new Set(restored)], created: [...new Set(created)], rounds }, fix_turn: fix, still_open: stillOpen, review_rounds: revRounds, ...(discarded ? { review_discarded: discarded } : {}), scratch: cleanupSessionScratch(sd) };
+  if (reused ? reused.outside : pa1?.script) noteProverScript(ctx.runDir);
+  return { proof_author: { status: reused || pa1?.script ? "script" : "no script", ...(reused ? { reused_from: reused.from, ...(reused.outside ? { outside: true as const } : {}) } : {}), ...(reuseFailed ? { reuse_failed: reuseFailed } : {}), iteration_ids: ids, restored: [...new Set(restored)], created: [...new Set(created)], rounds }, fix_turn: fix, still_open: stillOpen, review_rounds: revRounds, ...(discarded ? { review_discarded: discarded } : {}), scratch: cleanupSessionScratch(sd) };
   } finally {
     if (early) await early;
     if (existsSync(sd.dir)) cleanupSessionScratch(sd);

@@ -1695,6 +1695,21 @@ const s = await import("./src/engine10/stages/seal.ts");
 console.log([{ proof_author: { status: "script" } }, { proof_author: { status: "script", reused_from: "r1" } }, { proof_author: { status: "no script" } }, { proof_author: { status: "not run" } }, {}].map((i) => s.proverWroteProof(i)).join(","));
 ' 2>&1)"
 [ "$P841" = "true,false,false,false,false" ] && ok "UNFINISHED-AUTHOR unit: only a script an independent prover wrote in this run lets an unfinished session be disclosed" || bad "UNFINISHED-AUTHOR unit gave: $P841"
+# OUTSIDE-REUSED: a script an earlier attempt left stands in for a new outside session only when that attempt recorded, in the store no session can open, that a
+# separate session wrote these bytes; the record goes on to the next attempt. No record, other bytes, or a script and a record outside the store: not
+# outside. Plants: proof_rerun.ts reusePriorProof drops inStore (cell 5 reads true), or drops the comparison with the script's hash (cell 4 reads true).
+mkdir -p "$T/or/home"; ORU="$(cd "$ROOT/loki-ts" && HOME="$T/or/home" OR="$T/or" bun --no-env-file --config=/dev/null -e '
+import * as fs from "node:fs"; import { createHash } from "node:crypto"; import { dirname } from "node:path";
+const pf = await import("./src/engine10/proof_rerun.ts"), wh = await import("./src/util/withheld.ts"), s = await import("./src/engine10/stages/seal.ts"), d = process.env.OR + "/";
+const run = (n: string): string => { fs.mkdirSync(d + n, { recursive: true }); return d + n; }, script = (r: string): string => wh.withheldPath(r, "loki-proof.sh");
+const next = (n: string, id: string, path: string): string => { const r = run(n); fs.writeFileSync(r + "/continue.json", JSON.stringify({ continues: { run_id: id, proof: { path, sha256: createHash("sha256").update(fs.readFileSync(path)).digest("hex") } } })); return r; };
+const outside = (r: string): string => { const x = pf.reusePriorProof(r, run("scratch")); return x ? String(x.outside === true) : "not reused"; };
+const one = run("e10-one"); fs.writeFileSync(script(one), "loki_cmd 1 a true\n"); const none = outside(next("e10-n1", "e10-one", script(one)));
+pf.noteProverScript(one); const two = next("e10-two", "e10-one", script(one)), first = outside(two), again = outside(next("e10-three", "e10-two", script(two)));
+const away = run("e10-one.away"); for (const f of fs.readdirSync(dirname(script(one)))) fs.copyFileSync(dirname(script(one)) + "/" + f, away + "/" + f); const forged = outside(next("e10-n3", "e10-one", away + "/loki-proof.sh"));
+fs.appendFileSync(script(one), "loki_cmd 1 b true\n"); const edited = outside(next("e10-n2", "e10-one", script(one)));
+console.log([none, first, again, edited, forged, s.proverWroteProof({ proof_author: { status: "script", reused_from: "r1", outside: true } })].join(","));' 2>&1 | tail -1)"
+[ "$ORU" = "false,true,true,false,false,true" ] && ok "OUTSIDE-REUSED unit: a kept script counts as an outside session's only with that attempt's own record of these bytes, and the record goes on" || bad "OUTSIDE-REUSED unit gave: $ORU"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # BY-THIS-CHANGE (proof_rerun.ts itemSplit, pr.ts acceptanceHead): a line with a check that fails without the change is "met by this change"; one whose
 # checks all pass without it is "already met before this change"; the headline counts only the first kind; with no comparison the old sentences stand.

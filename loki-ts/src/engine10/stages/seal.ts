@@ -304,8 +304,8 @@ export async function shownByRound(ctx: RunContext, from: string, head: string):
   return mp.outcome === "yes" ? mp.failed ?? [] : [];
 }
 /** #841: the proof Loki counted was written by an independent prover session (implement proof_author status "script", THIN-WRAP), not by the session that
- *  wrote the code. A script reused from an earlier attempt (reused_from) does not count: who wrote it is not recorded. Pure. */
-export const proverWroteProof = (implement: Obj | undefined): boolean => { const pa = implement?.proof_author as { status?: unknown; reused_from?: unknown } | undefined; return pa?.status === "script" && pa.reused_from === undefined; };
+ *  wrote the code. A script reused from an earlier attempt (reused_from) counts only when that attempt recorded that such a session wrote it (outside). Pure. */
+export const proverWroteProof = (implement: Obj | undefined): boolean => { const pa = implement?.proof_author as { status?: unknown; reused_from?: unknown; outside?: unknown } | undefined; return pa?.status === "script" && (pa.reused_from === undefined || pa.outside === true); };
 export const UNEXERCISED_PUBLIC = "no agent-independent passing test calls these added public functions";
 /** The two symbol rules, from one read of the diff and the passing checks.
  *  lean (FC-LEAN-VERIFIED-WITHOUT-CHANGED-SYMBOL): with no Wall file that ran, the changed code is exercised only if a passing test source names a symbol the diff declares or modifies; the unreferenced symbols, or [].
