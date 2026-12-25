@@ -549,7 +549,9 @@ async function issueCheck(tmp: string, t: Tongue, test: string | null, change: F
     checkout: () => ({ baseDir, headDir, changed: Object.keys(change), merge: { state: "same" } }), current: () => ({ head: "b".repeat(40), target: "a".repeat(40) }),
     sandbox: (dir: string, cmd: string) => { // what scripts/verify-pr-sandbox.sh gives: a fresh report path, and the lines that ran on descriptor 9
       const at = join(d, `report${count++}`), read = (f: string): string | undefined => { try { return readFileSync(f, "utf8"); } catch { return undefined; } };
-      const x = spawnSync("bash", ["-c", `exec 9>>"${at}.hits"; ${cmd.replaceAll("__LOKI_REPORT__", at).replaceAll(HITS_TOKEN, "")}`], { cwd: dir, encoding: "utf8", env: plainTestEnv(), stdio: ["ignore", "pipe", "pipe"] });
+      const box = /\/work\/(?=\.loki-branches-)/g; // the box's own folder, which this machine does not have
+      if (box.test(cmd)) for (const f of Object.keys(change)) { const p = join(dir, f), was = read(p); if (was !== undefined) writeFileSync(p, was.replace(box, `${d}/`)); }
+      const x = spawnSync("bash", ["-c", `exec 9>>"${at}.hits"; ${cmd.replace(box, `${d}/`).replaceAll("__LOKI_REPORT__", at).replaceAll(HITS_TOKEN, "")}`], { cwd: dir, encoding: "utf8", env: plainTestEnv(), stdio: ["ignore", "pipe", "pipe"] });
       return { status: "COMPLETED", exit_code: x.status, detail: "ok", output: `${x.stdout}${x.stderr}`, report: read(at), hits: `${(read(`${at}.hits`) ?? "").replace(/^(?=.)/gm, "H ")}E\n` };
     },
     packageSuites: vp.defaultPackageSuites, image: () => ({ image: "img", kind: "python" }), install: () => ({ deps: d, note: "" }), outDir: d, env: {}, out: () => {}, err: () => {},
