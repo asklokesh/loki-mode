@@ -857,6 +857,7 @@ _qs_classify_invoke() {
     # #668: user source only, the repository's instruction files leading the prompt (autonomy/loki _loki_user_source_for).
     local _qs_lean=()
     if declare -F _loki_user_source_for >/dev/null 2>&1; then _loki_user_source_for "$PWD" prompt _qs_lean; fi
+    if declare -F _loki_no_ambient_mcp >/dev/null 2>&1; then _loki_no_ambient_mcp _qs_lean; fi
     # Its input is closed: the answers still to come on quickstart's own input are not the model's to read.
     out=$(SHELL="$_qs_shell" CAVEMAN_DEFAULT_MODE=off ${to:+"$to" "$LOKI_QUICKSTART_CLASSIFY_TIMEOUT"} \
               bash "$(dirname "${BASH_SOURCE[0]}")/lib/bun-entry.sh" internal model-call claude "${_LOKI_PERM_ARGV[@]}" ${_qs_lean[@]+"${_qs_lean[@]}"} -p "$prompt" </dev/null 2>/dev/null) || rc=$?
