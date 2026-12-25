@@ -5,7 +5,7 @@ import { LOCKFILE, taskWantsLockChange } from "../e10ext/commit_filter.ts";
 import { escapeRegex } from "./regex_escape.ts";
 
 /** Test, build, lint and type-check config: an edit here is almost always a workaround so the run's own checks can start, not part of the change. */
-export const TEST_BUILD_CONFIG = /(^|\/)(?:(?:vitest|vite|jest|webpack|rollup|babel|playwright|eslint)(?:\.[\w-]+)?\.config\.[cm]?[jt]s|jest\.config\.json|tsconfig(?:\.[\w-]+)?\.json|\.eslintrc(?:\.[\w]+)?|\.babelrc|karma\.conf\.[cm]?[jt]s|pytest\.ini|tox\.ini|setup\.cfg|\.coveragerc)$/;
+export const TEST_BUILD_CONFIG = /(^|\/)(?:(?:vitest|vite|jest|webpack|rollup|babel|playwright|eslint)(?:\.[\w-]+)?\.config\.[cm]?[jt]s|jest\.config\.json|tsconfig(?:\.[\w-]+)?\.json|\.eslintrc(?:\.[\w]+)?|\.babelrc|karma\.conf\.[cm]?[jt]s|pytest\.ini|tox\.ini|setup\.cfg|\.coveragerc|jsconfig\.json|\.eslintignore|biome\.jsonc?|\.?ruff\.toml|\.?mypy\.ini|\.flake8|\.golangci\.(?:ya?ml|toml|json)|\.?clippy\.toml)$/;
 // A config-named file under a test fixture directory is test data (a fixture project), never the run's own config.
 const FIXTURE_DIR = /(^|\/)(__fixtures__|fixtures?|testdata)\//;
 
@@ -18,10 +18,20 @@ const VERB = "(?:enable|disable|turn(?: \\w+)? (?:on|off)|set(?: up)?|raise|lowe
 // A code-object noun right after the phrase ("a reporter class", "a build config parser", "a settings page") means the task writes code, not config. Not "type", "types" or "tests": "noImplicitAny types" is config.
 const CODE_NOUN = "(?:class(?:es)?|parser|parsers|module|modules|function|functions|helper|helpers|component|components|service|services|reader|readers|writer|writers|generator|handler|handlers|interface|script|scripts|loader class|wrapper|util|utility|utilities|page|pages|panel|panels|endpoint|endpoints|variables?|upload\\w*|dashboard|routes?|views?|screen|form|ui)";
 const asks = (phrase: string): RegExp => new RegExp(`\\b${VERB}\\b[^.\\n]{0,50}?\\b(?:${phrase})(?![\\w-])(?!\\s+${CODE_NOUN}\\b)`, "i");
+// A linter or type checker's settings open for a task that names that tool's settings; a lint rule that names no tool opens any linter's file.
+const LINT_RULE = "lint(?:ing)? rules?|rule banning|rule forbidding|rule enforcing";
+const settingsOf = (tool: string): string => `${tool} (?:rules?|config\\w*|settings?|options?|ignores?|ignore list|strictness|strict mode)`;
+const linter = (path: RegExp, tool: string, keys: string): [RegExp, RegExp] => [path, asks(`${settingsOf(tool)}|${keys}`)];
 const CONCEPTS: [RegExp, RegExp][] = [
-  [/tsconfig/, asks("strict(?: mode|NullChecks|FunctionTypes|PropertyInitialization)|strict null checks?|strict type[- ]check(?:ing|s)?|strict function types?|strict property initiali[sz]ation|strict bind[- ]call[- ]apply|strictness flag|noImplicit\\w+|noUnused\\w+|path aliases|path alias|compilerOptions|compiler options?|moduleResolution")],
+  linter(/ruff\.toml$/, "ruff", `${LINT_RULE}|line-length`),
+  linter(/\.flake8$/, "flake8", `${LINT_RULE}|max-line-length`),
+  linter(/biome\.jsonc?$/, "biome", LINT_RULE),
+  linter(/\.golangci\.\w+$/, "golangci(?:-lint)?", LINT_RULE),
+  linter(/clippy\.toml$/, "clippy", LINT_RULE),
+  linter(/mypy\.ini$/, "mypy", "strict type[- ]check(?:ing|s)?|strict optional|type[- ]check(?:ing)? (?:rules?|settings?|options?|strictness)|disallow_\\w+"),
+  [/[tj]sconfig/, asks("strict(?: mode|NullChecks|FunctionTypes|PropertyInitialization)|strict null checks?|strict type[- ]check(?:ing|s)?|strict function types?|strict property initiali[sz]ation|strict bind[- ]call[- ]apply|strictness flag|noImplicit\\w+|noUnused\\w+|path aliases|path alias|compilerOptions|compiler options?|moduleResolution")],
   [/(?:vitest|vite|jest|karma|playwright)[\w.-]*(?:config|conf)/, asks("coverage thresholds?|coverage (?:config|settings?)|setup files?|setupFiles|test environment|(?:test|coverage|vitest|jest|junit) reporters?|reporters? (?:config\\w*|options?|settings?)")],
-  [/eslint|\.eslintrc/, asks("lint(?:ing)? rules?|eslint rules?|eslint config\\w*|rule banning|rule forbidding|rule enforcing")],
+  [/eslint|\.eslintrc/, asks(`${LINT_RULE}|${settingsOf("eslint")}`)],
   [/(?:webpack|rollup|vite|babel)[\w.-]*(?:config)?|\.babelrc/, asks("(?:babel|webpack|rollup|vite) (?:presets?|plugins?|loaders?|config\\w*)|build (?:config\\w*|settings?|options?)")],
   [/pytest\.ini|tox\.ini|setup\.cfg|\.coveragerc/, asks("coverage thresholds?|coverage fail[-_ ]under|fail[-_ ]under|pytest markers?|pytest (?:config\\w*|settings?|options?)|tox (?:env\\w*|config\\w*)")],
 ];
