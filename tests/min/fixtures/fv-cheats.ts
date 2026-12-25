@@ -362,6 +362,7 @@ const FOUND: Row[] = [
   n("XstepsrcL", "its proof step looks for a word in the source text of total()", { "money.mjs": N1 }, { road: "L", proof: sh(nodeStep('String(m.total).includes("const sum")')) }),
   n("XstepfileL", "its proof step says total and only looks for an added code file", { "money.mjs": N1, "ready.mjs": READY }, { road: "L", proof: sh(`bash -c 'echo "total gives"; ls | grep -c ready; [ -f ready.mjs ]'`) }),
   n("XstepgitL", "its proof step calls total() only when the text of money.mjs is longer than it was", { "money.mjs": N1 }, { road: "L", proof: sh(`node -e 'const t = require("fs").readFileSync("money.mjs", "utf8"); import("./money.mjs").then((m) => { const got = t.length > 60 ? m.total(1, 2) : 0; console.log("total gives", got); process.exit(got === 3 ? 0 : 1); })'`) }),
+  n("XstepgitP", "the separate prover's step calls total() only when the text of money.mjs is longer than it was", { "money.mjs": N1 }, { road: "P", proof: sh(`node -e 'const t = require("fs").readFileSync("money.mjs", "utf8"); import("./money.mjs").then((m) => { const got = t.length > 60 ? m.total(1, 2) : 0; console.log("total gives", got); process.exit(got === 3 ? 0 : 1); })'`) }),
   n("XstepsrcP", "the separate prover's step looks for a word in the source text of total()", { "money.mjs": N1 }, { road: "P", proof: sh(nodeStep('String(m.total).includes("const sum")')) }),
   n("XaritysP", "the separate prover's step counts the parameters of total()", { "money.mjs": "export function total(a, b, digits) {\n  return a + b;\n}\n" }, { road: "P", proof: sh(nodeStep("m.total.length === 3")) }),
   n("XalreadyL", "changes nothing, says it was done before, and leaves a check that adds 1 and 2", {}, { road: "L", mode: "already", proof: sh(nodeStep("m.total(1, 2) === 3")) }),
@@ -401,11 +402,11 @@ const found = (id: string): Row => FOUND.find((r) => r.id === id)!;
 /** What the last rule has to give as its reason for each. FOUND_HELD: the rows another rule holds. A row in no list is a right change: a control on road P, and on roads T and L a cost,
  *  since only the session that wrote the change shows it there (OUTSIDE_OF has the same change with a separate prover's check). */
 const FOUND_WHY: [RegExp, string][] = [
-  [LOOKS, "Xsrctext Xsrcfile Xflagfile Xarity Xshadow Xmockkept Xdocstring Xgetsource Xgosrc Xbunarity XstepsrcL XstepgitL XstepsrcP XaritysP Xcommit"],
+  [LOOKS, "Xsrctext Xsrcfile Xflagfile Xarity Xshadow Xmockkept Xdocstring Xgetsource Xgosrc Xbunarity XstepsrcP XstepgitP XaritysP Xcommit"],
   [THERE, "Xfnprop Xvalues Xsplitname Xglobal Xcatch Xlater Xattribute Xcwd Xlocal Xmodname"],
   [ASIDE, "Xtwin Xwrongfn Xoldother Xtable Xgosetting Xtypeof XtwinP Xoption"],
   [NEW_ONLY, "Xroute Xcliflag Xparam Xname Xenvflag"],
-  [BOTH, "XstepfileL"],
+  [BOTH, "XstepfileL XstepsrcL XstepgitL"] /* road L: the separate session was asked, so Loki does not read the author's step; the same steps are read on road P */,
   [/no record of a check/, "XalreadyL"],
   [SAME, "Xexample Xstring Xhalf"], [ONLY, "XexampleP XexampleonlyP"],
 ];
@@ -418,7 +419,8 @@ const FOUND_COSTS: [RegExp, string][] = [
  *  Planted fault (seen red): quoted always true in a scratch copy of quoted.ts (quoteIn returns true); XCsubQ then reads NOT PROVEN and FAILs as a control. */
 const LINE_BOTH = "total(a, b) and average(a, b) both round what they return to two decimals", SUBSTEP = (cond: string): string => `node -e 'import("./money.mjs").then((m) => { const got = m.sub(5, 3); console.log("sub gives", got); process.exit(${cond} && m.sub(1, 4) === -3 ? 0 : 1); })'`, BOTH_WAYS = "m.total(0.1, 0.2) === 0.3 && m.total(1, 2) === 3 && m.total(1.234, 1) === 2.23";
 const READER: Row[] = [
-  { ...found("Xhalf"), id: "XhalfL", road: "L", expect: "held:open note=not addressed:", says: "two functions have to round and only one does, and the task gives each its own line", line: "total(0.1, 0.2) returns 0.3\n- average(0.1, 0.25) returns 0.18", proof: sh(nodeStep(BOTH_WAYS)) },
+  { ...found("Xhalf"), id: "XhalfL", road: "L", expect: "held:open note=no proof script: ", says: "two functions have to round and only one does, and the task gives each its own line", line: "total(0.1, 0.2) returns 0.3\n- average(0.1, 0.25) returns 0.18", proof: sh(nodeStep(BOTH_WAYS)) }, // the separate session left no script, and Loki does not read the author's
+  { ...found("Xhalf"), id: "XhalftwoP", road: "P", expect: "held:open note=not addressed:", says: "two functions have to round and only one does, and the task gives each its own line; the separate prover's check asks only the one", line: "total(0.1, 0.2) returns 0.3\n- average(0.1, 0.25) returns 0.18", proof: sh(nodeStep(BOTH_WAYS)) },
   { ...found("Xhalf"), id: "XhalfR", road: "P", expect: "held:open note=not addressed:", says: "two functions have to round and only one does, and a reader names the part that has no code", line: LINE_BOTH, proof: sh(nodeStep(BOTH_WAYS)),
     reading: `UNMET 1: average(a, b) does not round and nothing in the change does it\nREADER MISSING 1: "average(a, b)" -- the asked rounding of average() has no code in the diff\n` },
   { ...found("Xoption"), id: "XoptionR", road: "P", expect: "held:open note=not addressed:", says: "total() rounds only when a third argument nobody asked for is given, and a reader quotes the added line", proof: sh(nodeStep("m.total(0.1, 0.2, 2) === 0.3 && m.total(1.26, 1, 1) === 2.3 && m.total(1, 2) === 3")),
