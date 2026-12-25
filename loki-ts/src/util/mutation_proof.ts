@@ -29,6 +29,8 @@ export interface MutationRunner { /** run() of one file, its command run by `by`
 const envJobs = (raw: string | undefined): number => { const n = Number.parseInt(raw ?? "", 10); return Number.isFinite(n) && n >= 1 ? Math.min(n, 8) : 1; }; // LOKI_MUTATION_PROOF_JOBS: default 1 = serial (as LOKI_E10_BASE_JOBS / LOKI_E10_VERIFY_JOBS). Opt-in >1 is faster but can give a false "yes" on a Wall test with side effects outside the worktree. Above 1 the files run at once and every file that failed there is run again alone (#737), so the proof list matches the serial run's.
 export interface MutationInput {
   repoDir: string; baseSha: string; runDir: string;
+  /** Files written over the commit the tests run on. */
+  overlay?: readonly { path: string; text: string }[];
   wallFiles: { path: string }[]; // sealed Wall files as recorded by wall.ts (absolute or repo-relative)
   checks: { name: string }[]; // verify's recorded checks, named `<runner>:<repo-relative path>`
   runner: MutationRunner | ((remainingMs: number) => MutationRunner); env?: NodeJS.ProcessEnv; timeoutS?: number;
@@ -169,6 +171,7 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
       if (git(wt as string, ["reset", "-q", "--hard", i.baseSha]).status !== 0 || git(wt as string, ["clean", "-fdxq", ...DEP_DIRS.flatMap((d) => ["-e", d])]).status !== 0) return false;
       for (const [rel, src] of srcs) { mkdirSync(dirname(join(wt as string, rel)), { recursive: true }); writeFileSync(join(wt as string, rel), typeof src === "string" ? readFileSync(src) : src); }
       applySide(); return true; }; // PROOF-TEST-SIDE: the hard reset put the base data back (and restored deleted files), so the confirming re-run gets the test side again
+    for (const f of i.overlay ?? []) { mkdirSync(dirname(join(wt, f.path)), { recursive: true }); writeFileSync(join(wt, f.path), f.text); }
     const side: { rel: string; buf: Buffer | null; mode: string }[] = [], applySide = (): void => { // buf null: the change deletes the path. Deletions first, then writes, each as a fresh entry (never through a leaf symlink)
       for (const e of side) if (e.buf === null) rmSync(join(wt as string, e.rel), { force: true });
       for (const e of side) if (e.buf !== null) {

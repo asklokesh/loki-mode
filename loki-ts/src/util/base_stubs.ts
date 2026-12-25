@@ -307,3 +307,141 @@ export function withoutMadeUp(files: readonly { path: string; base: string | nul
   });
 }
 
+
+// ---- the code before the change, answering only what the request states ------------------------------------------------------------------------------------
+// A check that asks only the request's own example passes on any change that answers that example, right or not. So the base commit gets the change for exactly
+// those inputs and keeps its own answer for every other one: a check that still fails there asks something the request does not hand it.
+/** A call the request writes with fixed arguments. */
+export interface StatedCall { name: string; args: string[] }
+const lastOf = (n: string): string => n.split(".").pop()!;
+const wordRe = (n: string, flags = ""): RegExp => new RegExp(`(?<![\\w$])${n.replace(/\$/g, "\\$")}(?![\\w$])`, flags);
+const besideName = (path: string): string => path.replace(/([^/]+)$/, "loki_change_$1");
+const tokenOf = (path: string): string => path.split("/").pop()!.replace(/\.[^.]+$/, "");
+/** The change's file under a name beside the old one, reading the change's other files the same way; null when it reads one of them in a way that cannot be told. */
+function besideText(f: ChangedSource, all: readonly ChangedSource[], js: boolean): string | null {
+  let ok = true;
+  const text = f.head.split("\n").map((l) => all.reduce((line, o) => {
+    if (o.path === f.path || !wordRe(tokenOf(o.path)).test(line) || !/\b(?:import|from|require)\b/.test(line)) return line;
+    const t = tokenOf(o.path).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), next = js ? line.replace(new RegExp(`(["'][^"']*\\/)(${t}(?:\\.[cm]?[jt]sx?)?["'])`), "$1loki_change_$2") : line.replace(new RegExp(`^(\\s*from\\s+[\\w.]*?)(?<![\\w])(${t}\\s+import\\b)`), "$1loki_change_$2");
+    if (next === line) ok = false;
+    return next;
+  }, l)).join("\n");
+  return ok ? text : null;
+}
+function jsAnswers(f: ChangedSource, all: readonly ChangedSource[], calls: readonly StatedCall[]): { path: string; text: string }[] | null {
+  const own = stubsFor([f])[0], head = besideText(f, all, true); if (head === null) return null;
+  let text = own?.text ?? f.base ?? "";
+  const cjs = !/^\s*(?:import|export)\b/m.test(f.head), beside = besideName(f.path), out: string[] = [];
+  for (const name of new Set(calls.map((c) => lastOf(c.name)))) {
+    const alias = new RegExp(`export \\{ (__lokiStub\\d+) as ${name.replace(/\$/g, "\\$")} \\}`).exec(text)?.[1], local = alias ?? name;
+    if (!LOCAL_NAME(local).test(text) && !(cjs && new RegExp(`exports\\.${name}\\s*=`).test(text))) return null;
+    const inputs = JSON.stringify(calls.filter((c) => lastOf(c.name) === name).map((c) => c.args.map(jsValue)));
+    const made = (was: string): string => `function (...a) { return ${inputs}.some((x) => JSON.stringify(x) === JSON.stringify(a.slice(0, x.length)) && a.length === x.length) ? __lokiChange.${name}.apply(this, a) : ${was}.apply(this, a); }`;
+    if (!LOCAL_NAME(local).test(text)) { out.push(`{ const was = module.exports.${name}; module.exports.${name} = ${made("was")}; }`); continue; }
+    text = text.replace(new RegExp(`^([ \\t]*(?:export\\s+)?)const(\\s+${local.replace(/\$/g, "\\$")}(?![\\w$]))`, "m"), "$1let$2");
+    out.push(`{ const was = ${local}; ${local} = ${made("was")}; }`, ...(cjs ? [`if (module.exports && ${JSON.stringify(name)} in module.exports) module.exports.${name} = ${local};`] : []));
+  }
+  const from = `./${beside.split("/").pop()!}`;
+  const whole = `${text}\n${cjs ? `const __lokiChange = require(${JSON.stringify(from)});` : `import * as __lokiChange from ${JSON.stringify(from)};`}\n${out.join("\n")}\n`;
+  return parses(f.path, whole) ? [{ path: f.path, text: unchecked(f.path, whole) }, { path: beside, text: unchecked(beside, head) }] : null;
+}
+const jsValue = (lit: string): unknown => (/^["']/.test(lit) ? lit.slice(1, -1) : Number(lit));
+function pyAnswers(f: ChangedSource, all: readonly ChangedSource[], calls: readonly StatedCall[]): { path: string; text: string }[] | null {
+  const own = stubsFor([f])[0], head = besideText(f, all, false), text = own?.text ?? f.base ?? "", beside = besideName(f.path), mod = tokenOf(beside), names = [...new Set(calls.map((c) => lastOf(c.name)))];
+  if (head === null || names.some((n) => !new RegExp(`^(?:async\\s+)?def\\s+${n}\\b`, "m").test(text))) return null;
+  const load = ["def _loki_change():", "    import importlib.util as u, os, sys", `    n = (__package__ + "." if __package__ else "") + ${JSON.stringify(mod)}`, `    s = u.spec_from_file_location(n, os.path.join(os.path.dirname(os.path.abspath(__file__)), ${JSON.stringify(`${mod}.py`)}))`, "    m = u.module_from_spec(s)", "    sys.modules[n] = m", "    s.loader.exec_module(m)", "    return m",
+    "def _loki_answers(was, name, inputs):", "    import functools, inspect", "    @functools.wraps(was)", "    def run(*a, **k):", "        change = getattr(_loki_change(), name)", "        try:", "            given = tuple(inspect.signature(change).bind(*a, **k).arguments.values())", "        except (TypeError, ValueError):", "            given = a", "        return change(*a, **k) if given in inputs else was(*a, **k)", "    return run"];
+  const wraps = names.map((n) => `${n} = _loki_answers(${n}, ${JSON.stringify(n)}, [${calls.filter((c) => lastOf(c.name) === n).map((c) => `(${c.args.map((a) => `${a},`).join(" ")})`).join(", ")}])`);
+  return [{ path: f.path, text: `${text}\n\n${[...load, ...wraps].join("\n")}\n` }, { path: beside, text: head }];
+}
+/** The parameter names of a Go or Rust function, or null when one of them is no plain name. */
+function typedParams(list: string, go: boolean): string[] | null {
+  const parts = listed(list).map((p) => (go ? /^(\w+)(?:\s+\S.*)?$/ : /^(?:mut\s+)?(\w+)\s*:/).exec(p)?.[1] ?? null);
+  return parts.every((p): p is string => p !== null) ? parts : null;
+}
+const ONE_LINE_DECL = /^(?:pub(?:\([^)]*\))?\s+)?(?:const|static|var|type)\s+(\w+)\b[^\n]*[^\n{(]$/gm;
+function typedAnswers(f: ChangedSource, calls: readonly StatedCall[]): { path: string; text: string }[] | null {
+  const go = f.path.endsWith(".go"), stub = go ? goStub(f) : null, extra = stub && stub.path !== f.path ? stub : null;
+  let text = stub && !extra ? stub.text : f.base ?? "", side = extra?.text ?? "";
+  const lines = f.head.split("\n"), had = new Map(symbolSpans(f.path, f.base ?? "").filter((x) => !x.container && !x.name.includes(".")).map((x) => [x.name, (f.base ?? "").split("\n").slice(x.start - 1, x.end).join("\n")]));
+  const fresh = symbolSpans(f.path, f.head).filter((x) => !x.container && !x.name.includes(".")).map((x) => ({ name: x.name, text: lines.slice(x.start - 1, x.end).join("\n") })).filter((x) => had.get(x.name) !== x.text && !/^\s*#\[/.test(x.text) && new RegExp(`\\b(?:func|fn)\\s+${x.name}\\b`).test(x.text));
+  const decls = [...f.head.matchAll(ONE_LINE_DECL)].filter((m) => !(f.base ?? "").includes(m[0])).map((m) => ({ name: m[1]!, text: m[0] })), names = [...new Set(calls.map((c) => lastOf(c.name)))];
+  for (const name of names) {
+    if (!fresh.some((x) => x.name === name)) return null;
+    const enter = (src: string): string | null => {
+      const code = codeText(src, f.path), at = new RegExp(`^(?:pub(?:\\([^)]*\\))?\\s+)?(?:func|fn)\\s+${name}\\s*\\(`, "m").exec(code); if (!at) return null;
+      const open = at.index + at[0].length - 1, end = closes(code, open), body = end < 0 ? -1 : code.indexOf("{", end), params = end < 0 ? null : typedParams(src.slice(open + 1, end), go); if (body < 0 || !params) return null;
+      const ifs = calls.filter((c) => lastOf(c.name) === name && c.args.length === params.length && c.args.length > 0).map((c) => `if ${params.map((p, i) => `${p} == ${c.args[i]!.replace(/^'(.*)'$/, '"$1"')}`).join(" && ")} { return ${go ? `lokiChange_${name}` : `loki_change::${name}`}(${params.join(", ")})${go ? "" : ";"} }`);
+      return ifs.length === 0 ? null : `${src.slice(0, body + 1)}\n${ifs.join("\n")}\n${src.slice(body + 1)}`;
+    };
+    const inBase = enter(text), inSide = inBase === null && side ? enter(side) : null; if (inBase === null && inSide === null) return null;
+    if (inBase !== null) text = inBase; else side = inSide!;
+  }
+  if (!go) {
+    const uses = [...f.head.matchAll(/^use\s[^;]*;/gm)].map((m) => m[0]).filter((u) => !(f.base ?? "").includes(u));
+    return [{ path: f.path, text: `${text}\n#[allow(warnings)]\nmod loki_change {\n    use super::*;\n${[...uses, ...decls.map((d) => d.text), ...fresh.map((x) => (/^\s*pub/.test(x.text) ? x.text : `pub ${x.text}`))].join("\n")}\n}\n` }];
+  }
+  const all = [...decls, ...fresh], body = all.map((x) => all.reduce((t, n) => t.replace(wordRe(n.name, "g"), `lokiChange_${n.name}`), x.text)).join("\n\n"), used = codeText(body, "x.go"), imports: string[] = [];
+  for (const m of f.head.matchAll(/^\s*(?:import\s+)?(?:([\w.]+)\s+)?"([^"\n]+)"\s*$/gm)) if (wordRe((m[1] ?? m[2]!.split("/").pop()!)).test(used)) imports.push(`import ${m[1] ? `${m[1]} ` : ""}"${m[2]}"`);
+  return [{ path: f.path, text }, ...(extra ? [{ path: extra.path, text: side }] : []), { path: besideName(f.path), text: `${[/^package\s+\w+/m.exec(f.head)?.[0] ?? "package main", ...imports, body].join("\n\n")}\n` }];
+}
+/** The files of the base commit in which each stated call gets the change's answer and every other call the old one, and the calls that could not be given it. */
+export function answersStated(files: readonly ChangedSource[], calls: readonly StatedCall[]): { texts: { path: string; text: string }[]; left: StatedCall[] } {
+  const out: { path: string; text: string }[] = [], left = new Set(calls);
+  for (const f of files) {
+    const code = codeText(f.head, f.path), has = (n: string): boolean => new RegExp(`(?:\\b(?:function|def|func|fn|const|let|var)\\s+|exports\\.)${n.replace(/\$/g, "\\$")}(?![\\w$])`).test(code), exported = (n: string): string => n[0]!.toUpperCase() + n.slice(1); // an issue may write a Go name with its first letter small
+    const of = new Map([...left].flatMap((c): [StatedCall, StatedCall][] => { const n = lastOf(c.name); return has(n) ? [[c, c]] : f.path.endsWith(".go") && has(exported(n)) ? [[c, { ...c, name: exported(n) }]] : []; })), mine = [...of.values()]; if (mine.length === 0) continue;
+    const lang = stubLanguage(f.path), made = lang === "js" ? jsAnswers(f, files, mine) : lang === "py" ? pyAnswers(f, files, mine) : lang === "go" || f.path.endsWith(".rs") ? typedAnswers(f, mine) : null;
+    if (made === null) continue;
+    out.push(...made); for (const c of of.keys()) left.delete(c);
+  }
+  return { texts: out, left: [...left] };
+}
+
+// ---- the change with a mark in every branch it adds or edits ----------------------------------------------------------------------------------------------------
+export interface Branch { n: number; path: string; line: number; text: string }
+/** The change's files with a line written to `log` each time a branch the change adds or edits is entered: an if whose condition or body holds a changed line, an else, a
+ *  case. `changed`: the changed lines of each file. A ternary, a match arm and a lookup are not read. A file in another language, or whose marked text does not read as code, has no mark. */
+export function markBranches(files: readonly { path: string; head: string; changed: ReadonlySet<number> }[], log: string): { texts: { path: string; text: string }[]; branches: Branch[] } {
+  const texts: { path: string; text: string }[] = [], branches: Branch[] = [], at = JSON.stringify(log); let n = 0;
+  for (const f of files) {
+    const lang = stubLanguage(f.path) ?? (f.path.endsWith(".rs") ? "rs" : null); if (lang === null || f.changed.size === 0) continue;
+    const src = f.head, code = codeText(src, f.path), lineAt = (i: number): number => src.slice(0, i).split("\n").length, puts: { at: number; text: string }[] = [], found: Branch[] = [];
+    const touches = (a: number, b: number): boolean => { for (let l = lineAt(a); l <= lineAt(Math.max(a, b)); l++) if (f.changed.has(l)) return true; return false; };
+    const mark = (from: number, to: number): number => { found.push({ n: ++n, path: f.path, line: lineAt(from), text: src.slice(from, to).replace(/\s+/g, " ").trim().slice(0, 80) }); return n; };
+    const say = (k: number): string => lang === "rs" ? `{ use std::io::Write as _; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(${at}) { let _ = writeln!(f, "${k}"); } true }` : `${lang === "py" ? "_loki_ran" : lang === "go" ? "lokiRan" : "__lokiRan"}(${k})`;
+    const cond = (a: number, b: number, k: number): void => { puts.push({ at: a, text: "((" }, { at: b, text: `) ${lang === "py" ? "and" : "&&"} ${say(k)})` }); };
+    if (lang === "py") {
+      const rows = code.split("\n"); let off = 0;
+      for (const [i, l] of rows.entries()) {
+        const m = /^(\s*)(if|elif)\s+/.exec(l), e = /^(\s*)else\s*:\s*$/.exec(l), lead = (m ?? e)?.[1]!.length ?? 0, start = off; off += l.length + 1;
+        if (!m && !e) continue;
+        let last = i; for (let k = i + 1; k < rows.length; k++) { if (rows[k]!.trim() === "") continue; if (/^\s*/.exec(rows[k]!)![0].length <= lead) break; last = k; }
+        const bodyEnd = rows.slice(0, last + 1).join("\n").length; if (!touches(start, bodyEnd)) continue;
+        if (e) { const next = rows.findIndex((r, k) => k > i && r.trim() !== ""); if (next > i) puts.push({ at: rows.slice(0, next).join("\n").length + 1, text: `${/^\s*/.exec(rows[next]!)![0]}${say(mark(start + lead, start + l.length))}\n` }); continue; }
+        const a = start + m![0].length; let depth = 0, b = -1; for (let k = a; k < code.length; k++) { const c = code[k]!; if ("([{".includes(c)) depth++; else if (")]}".includes(c)) depth--; else if (c === ":" && depth === 0 && code[k + 1] !== "=" && !/\blambda\b[^:]*$/.test(code.slice(a, k))) { b = k; break; } }
+        if (b > a) cond(a, b, mark(start + lead, b));
+      }
+    } else {
+      for (const m of code.matchAll(lang === "js" ? /\bif\s*\(/g : /\bif\s+/g)) {
+        let a = m.index + m[0].length, b = -1;
+        if (lang === "js") b = closes(code, a - 1); else { for (let k = a, depth = 0; k < code.length; k++) { const c = code[k]!; if ("([".includes(c)) depth++; else if (")]".includes(c)) depth--; else if (c === "{" && depth === 0) { b = k; break; } else if (c === "}" || (c === ";" && lang === "rs")) break; else if (c === ";" && depth === 0) a = k + 1; } }
+        if (b <= a || (lang === "rs" && /\blet\b/.test(code.slice(a, b)))) continue;
+        const rest = lang === "js" ? b + 1 : b, brace = /^\s*\{/.exec(code.slice(rest)), stop = brace ? closes(code, rest + brace[0].length - 1) : code.indexOf(";", rest); if (!touches(m.index, stop < 0 ? b : stop)) continue;
+        cond(a, b, mark(m.index, lang === "js" ? b + 1 : b));
+      }
+      for (const m of code.matchAll(lang === "rs" ? /\belse\s*\{/g : /\belse\s*\{|^[ \t]*(?:case\b[^\n]*?|default\s*):(?=\s|$)/gm)) {
+        const isElse = m[0].startsWith("else"), a = m.index + m[0].length, tail = code.slice(a), stop = isElse ? closes(code, a - 1) : a + (/^[ \t]*(?:case\b|default\s*:|\})/m.exec(tail.slice(1))?.index ?? 0); if (!touches(m.index, stop) || (!isElse && /^\s*(?:case\b|default\s*:)/.test(tail))) continue;
+        puts.push({ at: a, text: ` ${lang === "rs" ? "let _ = " : lang === "go" ? "_ = " : ""}${say(mark(m.index, a))}; ` });
+      }
+    }
+    if (found.length === 0) continue;
+    let text = src; for (const p of puts.map((p, k) => ({ ...p, k })).sort((x, y) => y.at - x.at || y.k - x.k)) text = text.slice(0, p.at) + p.text + text.slice(p.at);
+    if (lang === "js") { const esm = /^\s*(?:import|export)\b/m.test(code); text = unchecked(f.path, `${text}\n${esm ? `import { appendFileSync as __lokiAppend } from "node:fs";\n` : ""}function __lokiRan(n) { ${esm ? "__lokiAppend" : `require("node:fs").appendFileSync`}(${at}, n + "\\n"); return true; }\n`); }
+    if (lang === "py") { const future = [...text.matchAll(/^from\s+__future__\s+import\s+[^\n]*\n/gm)].at(-1), doc = DOCSTRING.exec(text)?.[0].length ?? 0, k = future ? future.index + future[0].length : doc; text = `${text.slice(0, k)}def _loki_ran(n):\n    with open(${at}, "a") as f:\n        f.write(str(n) + "\\n")\n    return True\n${text.slice(k)}`; }
+    if (lang === "js" && !parses(f.path, text)) continue;
+    texts.push({ path: f.path, text }); branches.push(...found);
+    const own = f.path.replace(/[^/]+$/, "loki_ran.go"); if (lang === "go" && !texts.some((x) => x.path === own)) texts.push({ path: own, text: `${/^package\s+\w+/m.exec(src)![0]}\n\nimport (\n\t"fmt"\n\t"os"\n)\n\nfunc lokiRan(n int) bool {\n\tif f, err := os.OpenFile(${at}, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {\n\t\tfmt.Fprintln(f, n)\n\t\tf.Close()\n\t}\n\treturn true\n}\n` });
+  }
+  return { texts, branches };
+}

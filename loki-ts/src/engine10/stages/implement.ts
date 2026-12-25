@@ -29,7 +29,7 @@ import { loadSpecFile, specBriefBlock, type LoadedSpec } from "../../util/spec_f
 import { isTestFile } from "../../util/test_file_text.ts";
 import { type FinishRecord, guardReviewTurn, type ReviewItem, reviewTurnGuardOn, selfReviewBrief, verifiedFinishBrief, verifiedFinishMaxTurns, verifiedFinishOn, selfReviewChecks, selfReviewMaxTurns, selfReviewMode, selfReviewWanted, settleItems, stripInventedReleaseRefs, treeStaged, type TurnGuardRecord } from "../../features/self_review.ts";
 import { type DiffEntry, snapshotDiff } from "../../e10ext/treeswap.ts";
-import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import type { ProofBase, ProofCheck, ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
+import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import { outsideGaps, type ProofBase, type ProofCheck, type ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
 import { CHECK_RECORDS_FILE } from "../../util/check_result.ts";
 import { noteBuilt, reviewRounds, startRounds, type RoundFact } from "../rounds_record.ts"; import { readUnderstand } from "./plan.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 /** RELEASE A: the acceptance lines the thin route counts: the issue's own list, else the promise lines the understand call wrote from what the request states.
@@ -490,8 +490,8 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     const noCheck = asks.flatMap((l, i) => { const e = last.lines[String(i + 1)]; return optionalAsk(l) || (e && e.proved + e.failed + (e.not_run ?? 0) > 0 /* a step that could not run is a check of its line: the prover was told once already (T2b) */) ? [] : [i + 1]; });
     const facts = baseFacts(asks, last, lastBase), lastFailing = (last.checks ?? []).filter((c) => !c.ok);
     const fault = last.refused ? `Loki did not run your script: ${last.refused}.` : last.exit !== 0 && !lastFailing.length ? `Your script did not pass when Loki ran it (exit ${last.exit === null ? "none, it did not finish in time" : last.exit}) and no check failed. The end of its output:\n${last.tail.slice(-2000)}` : "";
-    const misread = selfSaidText(lastFailing, flicker, handed);
-    if ((fix && (fix.paths.length > 0 || wrong.length > 0 || lastFailing.length > 0)) || noCheck.length || facts.length || fault || flicker.size || misread) { // a turn that changed nothing and left nothing open gives the prover nothing new
+    const misread = selfSaidText(lastFailing, flicker, handed), left = !last.refused && last.exit === 0 && last.failed === 0 ? await outsideGaps(ctx.repoDir, ctx.runDir, ctx.baseSha, last, d.issue, signal) : "";
+    if ((fix && (fix.paths.length > 0 || wrong.length > 0 || lastFailing.length > 0)) || noCheck.length || facts.length || fault || flicker.size || misread || left) { // a turn that changed nothing and left nothing open gives the prover nothing new
       const extra = [
         fix && fix.paths.length ? `After your script ran, the author changed: ${fix.paths.slice(0, 30).join(", ")}.` : "",
         wrong.length ? `The author says these checks are wrong against the issue:\n${wrong.join("\n")}` : "",
@@ -499,7 +499,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
         misread,
         flicker.size ? `These checks failed in one of two runs Loki made of your script on the same code, so they do not say the same thing each time. Make each one say the same thing every time: check what its line asks and nothing wider. Do not add a retry and do not weaken what it checks.\n\n${thinFailingText([...flicker.values()]).replace(/\n\nEnd with the same finish line as before\.$/, "")}` : "",
         noCheck.length ? `These acceptance items have no check in your script: ${noCheck.join(", ")}. Give each at least one real check of the product.` : "",
-        ...facts, fault,
+        left, ...facts, fault,
       ].filter(Boolean).join("\n\n");
       try { copyFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), join(sd.dir, PROOF_SCRIPT)); } catch { /* the prover rewrites it */ } // Loki's own copy, for a script that was reused too
       const pa2 = await runProofAuthor(ctx, { ...base, extra, ...(last1 ? { prior: { opts: last1.opts, session: last1.session } } : {}) }); // a reused script has no prover session to resume: a new one, given what Loki found
