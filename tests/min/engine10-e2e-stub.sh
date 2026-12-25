@@ -3734,7 +3734,7 @@ tw_engine() { # tw_engine <name> [VAR=value...] [-- <extra loki flags>] -> TWDIR
     git -C "$d/repo" init -q -b main; git -C "$d/repo" config user.name e2e; git -C "$d/repo" config user.email e2e@example.invalid
     [ -z "${TW_TEST:-}" ] || cp "$TW_TEST" "$d/repo/calc.test.ts" # TW_TEST: another repository test (the OUTSIDE CHECK legs: one that knows nothing of multiply)
     git -C "$d/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$d/repo" commit -q -m base
-    if [ -n "${TW_SIDE:-}" ]; then ( cd "$d/repo" && git checkout -q -b side && printf 'export const side = 1;\n' > side.ts && git add side.ts && git commit -q -m side && git checkout -q main ); : > "$TWD/cfg/merge"; fi # TW_SIDE: a branch the first session merges in
+    if [ -n "${TW_SIDE:-}" ]; then ( cd "$d/repo" && git checkout -q -b side && { printf 'export const side = 1;\n'; [ "$TW_SIDE" != target ] || printf 'export function size(n: number): string {\n  if (n > 3) {\n    return "big";\n  }\n  return "small";\n}\n'; } > side.ts && git add side.ts && git commit -q -m side && git update-ref refs/remotes/origin/side side && git checkout -q main ); : > "$TWD/cfg/merge"; fi # TW_SIDE: a branch the first session merges in; as "target" its code has a branch that no check of multiply enters
     local envs=(); while [ $# -gt 0 ]; do if [ "$1" = "--" ]; then shift; flags=("$@"); break; fi; envs+=("$1"); shift; done
     TWDIR="$d"; local issue_env=(LOKI_E10_ISSUE_JSON="$RWD/issue.json"); [ -n "${TW_TASK:-}" ] && issue_env=() # TW_TASK (ASK5): a text task, so no issue file is supplied
     TWOUT="$(cd "$d/repo" && env -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_WORK_ROAD -u LOKI_E10_THIN_WRAP -u LOKI_E10_ISSUE_JSON LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$ROOT/tests/min/fixtures/thin-wrap/claude" PATH="$FIX/bin:$PATH" \
@@ -3991,6 +3991,13 @@ ow_want plan && OW_PLAN="1. edit calc.ts" ow_road plan "a run with a plan" 1 LOK
 ow_want unlisted && OW_ITEMS=1 TW_TASK="$TWD/unlisted.md" ow_road unlisted "a request with no stated lines" 1
 ow_want plain && OW_ITEMS=1 TW_TASK="$TWD/unlisted.md" ow_road plain "a request off the proof road, with no lines at all" 1 LOKI_E10_ONE_ROAD=0
 ow_want merge && TW_SIDE=1 ow_road merge "a run that merged a branch in and has edits of its own" 1 LOKI_E10_THIN_WRAP=0
+# The merged branch is the run's target here, so its code is not the run's change (util/base_guard.ts mergedIn): the outside session is asked for no check of it (one
+# session, no resume), and a run that only merged gets no session at all.
+ow_want target && TW_SIDE=target ow_road target "a run that merged its target in and has edits of its own" 1 LOKI_E10_THIN_WRAP=0 LOKI_ADDRESS_BASE=side
+if ow_want mergeonly; then
+    ow_cfg; echo merge > "$TWD/cfg/only"; TW_SIDE=target TW_TEST="$TWD/add-only.test.ts" tw_engine ow-mergeonly LOKI_E10_THIN_WRAP=0 LOKI_ADDRESS_BASE=side; f="$(ow_facts)"
+    case "$f" in "VERIFIED "*) bad "OUTSIDE mergeonly: read VERIFIED: $f" ;; *" pa=none "*" outside=0 "*) grep -q "nothing in it is this run's" "$TWRUN/receipt.json" && ok "OUTSIDE mergeonly: a run that only merged its target in starts no outside session: $f" || bad "OUTSIDE mergeonly: the receipt does not say that nothing is the run's: $f" ;; *) bad "OUTSIDE mergeonly gave: $f" ;; esac
+fi
 ow_want wall && ow_road wall "a run whose Wall leaves no file" 0 LOKI_E10_THIN_WRAP=0 LOKI_E10_WALL=1 # no author turn is left by then: what the script finds is a hold
 ow_want prove && ow_road prove "a run with the prove stage, whose scripts nobody measures" 1 LOKI_E10_THIN_WRAP=0 LOKI_E10_PROVE=1
 # What the outside session is given when the request states no lines: all of it as item 1, on both roads.
