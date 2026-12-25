@@ -5,6 +5,18 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.88.1 - Practice says sooner what it cannot do
+
+`loki practice` was tried on real public repositories with real Docker, and three things it got wrong are fixed.
+
+### Fixed
+- A signed-out GitHub command line tool is reported before anything is spent, on public repositories too.
+- A change whose only tests Loki cannot run, such as Go tests, is passed over before the price is shown, not after.
+- When a stopped practice goes on, it says how many changes are really left.
+
+### Limits
+- JavaScript tests on a runner Loki does not know, such as mocha, are found only when the change is checked, after you agree to the price and before anything is built.
+
 ## v13.88.0 - The build session runs what it changed before it says it is done
 
 ### Changed
