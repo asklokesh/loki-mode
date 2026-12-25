@@ -1801,7 +1801,7 @@ export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
   const what = res.suggestedTest ? "this" : "this line", where = issue ? `Add ${what} to issue ${issue.ref.replace(/^.*#/, "#")}${issue.trusted ? " (in its text, or in a comment)" : " (or to an issue opened by an owner, member or collaborator of this repository, linked with Fixes #N)"}:` : `Link the pull request to an issue opened by an owner, member or collaborator (write \`Fixes #N\` in its description), and add ${what} to that issue:`;
   const check = res.suggestedCheck ?? "<the test command that fails before this change and passes after it>", paste = res.suggestedTest ? pasteLines(res.suggestedTest, check) : [], outer = "`".repeat((/^`+/.exec(paste[0] ?? "")?.[0].length ?? 3) + 1);
   const how = kind === "VERIFIED" ? [] : ["", "**How to make it provable**", "", LINE_RULE, "", where, "",
-    ...(paste.length ? [`${outer}text`, ...paste, outer, "", "This is the pull request's own test. Read it first: from the issue it counts as the test of the person who puts it there, with exactly these lines. If it needs other new test files, add a fence for each."] : [`    Check: \`${check}\``, "", "The test it runs must be on the base commit already, or come from the issue in a `loki-test` fence: a test the pull request adds or changes is not independent proof."]),
+    ...(paste.length ? [`${outer}text`, ...paste, outer, "", "This is the pull request's own test. Read it first: from the issue it counts as the test of the person who puts it there, with exactly these lines. Its values then stand in the issue, so it does not give VERIFIED by itself: that needs a test already on the base commit that fails before the change, passes after it, and tries values the issue does not write. If it needs other new test files, add a fence for each."] : [`    Check: \`${check}\``, "", "The test it runs must be on the base commit already and try values the issue does not write: a test the pull request adds or changes is not independent proof, and the values of a `loki-test` fence stand in the issue."]),
     "", "The command must run vitest, jest, pytest or bun test. Loki runs it on the base commit and on this pull request, each in a fresh container."];
   const summary = [`**${kind}**`, "",
     ...(kind === "TESTED" ? [TESTED_TEXT, ""] : []),
@@ -2131,8 +2131,9 @@ export function runInit(args: readonly string[], cwd: string, out: (s: string) =
 const USAGE = `Usage: loki verify-pr <https://github.com/o/r/pull/N | o/r#N> [--out DIR] [--json]
 Runs the pull request's checks on its base commit and on its head, each in a fresh container with no network and no token.
   VERIFIED  a Check line in the linked issue (written by an owner, member or collaborator) fails on base and passes on head
-            with a test the pull request did not write or change: one on the base commit, or one the issue gives in a
-            \`\`\`loki-test path=FILE fence. A line or fence counts only when a person other than the change's author and committers
+            with a test the pull request did not write or change, that tries values the issue does not write and enters
+            every branch the change adds or edits. A \`\`\`loki-test path=FILE fence in the issue also runs, but its values stand
+            in the issue, so alone it does not give VERIFIED. A line or fence counts only when a person other than the change's author and committers
             wrote it before the first commit. The touched packages' suites pass, or fail only where they fail on base.
   TESTED    no such proof, and the pull request's own tests fail on base and pass on head. Not independent proof:
             the same author wrote the change and the tests.
