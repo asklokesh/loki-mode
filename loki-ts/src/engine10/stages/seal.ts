@@ -13,7 +13,7 @@ import { gaugeProof, needNumbers } from "../proof_rerun.ts"; import { gaugesBloc
 import { createHash } from "node:crypto"; import { execFileSync } from "node:child_process"; import { unitSpecReceiptBlock } from "../../features/speed/unit_mode.ts";
 import { existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"; import { tmpdir } from "node:os";
 import { withheldFile, withheldName } from "../../util/withheld.ts";
-import { basename, isAbsolute, join, relative, resolve } from "node:path"; import { aiTrailers } from "../pr_body.ts"; import { builderNameOf } from "../../util/reviewer_brief.ts";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"; import { recordedAsksMore, TESTS_DIR } from "../../transform/prepare.ts"; import { aiTrailers } from "../pr_body.ts"; import { builderNameOf } from "../../util/reviewer_brief.ts";
 import { type FailBefore, mutationProof, PROOF_RUN_ENV, proofTestSideOn, testSideSupport, type MutationProof, type ProofBefore, type SupportFile } from "../../util/mutation_proof.ts";
 import { lookAlikes, markBranches, type Stub, stubsFor, withoutMadeUp } from "../../util/base_stubs.ts";
 import { escapeRegex } from "../../util/regex_escape.ts";
@@ -260,7 +260,11 @@ const OLD_TESTS = 8;
  *  they do not enter, from one run of them on the change with a mark in each (null when a mark could not be put in or they do not pass so: not measured). */
 async function measuredOutside(ctx: RunContext, vraw: Obj[], head: string, task: string, facts: Outside | null, cs: readonly Candidate[], tests: readonly { path: string }[]): Promise<Candidate[]> {
   const whole = tests.map((t) => { try { return readFileSync(join(ctx.repoDir, t.path), "utf8"); } catch { return ""; } }), unasked = (facts?.named ?? []).filter((n) => !whole.some((t) => callsName(n, t)));
-  const read = cs.map((c): Candidate => { const p = tests.find((t) => c.id === t.path || c.id.startsWith(`${t.path} > `))?.path; let around = ""; try { around = p ? readFileSync(join(ctx.repoDir, p), "utf8") : ""; } catch { /* the statement alone is read */ } return { ...c, beyond: facts ? beyondByText(facts.stated, c.statement?.text ?? "", around, facts.prose) : "not known", unentered: null, ...(facts ? { unasked } : {}) }; });
+  const recorded = (p: string, text: string): boolean => { // a slice's recorded test (loki modernize): its inputs are in the file beside it, and count when that folder is, byte for byte, what stood there before the change
+    const top = dirname(dirname(p)); if (basename(top) !== TESTS_DIR) return false;
+    try { execFileSync("git", ["-C", ctx.repoDir, "diff", "--quiet", "--no-ext-diff", "--no-textconv", ctx.baseSha, "--", `:(literal)${top}`], { timeout: 20_000, stdio: "ignore" }); return recordedAsksMore(text, readFileSync(join(ctx.repoDir, dirname(p), "cases.jsonl"), "utf8"), task); } catch { return false; }
+  };
+  const read = cs.map((c): Candidate => { const p = tests.find((t) => c.id === t.path || c.id.startsWith(`${t.path} > `))?.path; let around = ""; try { around = p ? readFileSync(join(ctx.repoDir, p), "utf8") : ""; } catch { /* the statement alone is read */ } return { ...c, beyond: facts && p && recorded(p, around) ? "asks no example" : facts ? beyondByText(facts.stated, c.statement?.text ?? "", around, facts.prose) : "not known", unentered: null, ...(facts ? { unasked } : {}) }; });
   if (!facts || tests.length === 0 || !read.some((c) => whyNot(c) === "")) return read;
   const dir = mkdtempSync(join(tmpdir(), "loki-branches-")), log = join(dir, "entered");
   try {
