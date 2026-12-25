@@ -129,8 +129,8 @@ const put = (dir: string, files: Record<string, string>, message = "change"): st
   git(dir, "commit", "-qm", message);
   return git(dir, "rev-parse", "HEAD");
 };
-/** The proof record of a run whose own test failed before the change and passes with it, written by the product's own function. */
-const provenBy = (tree: string): unknown => proofBlock([{ id: "own", reading: "own-test", author: "change", before: "assertion", standin: "not needed", after: "pass", statement: { text: "make the page better", line: 1 }, rests_on: { kept: ["app.js"], invented: [] }, kept_lines_ran: null }], { defects: [], tree });
+/** The proof record of a run with a check that was there before it, failed without the change and passes with it, written by the product's own function (a run's own test alone passes no label). */
+const provenBy = (tree: string): unknown => proofBlock([{ id: "old", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: { text: "make the page better", line: 1 }, rests_on: { kept: ["app.js"], invented: [] }, kept_lines_ran: null }], { defects: [], tree });
 /** A run whose receipt sealed HEAD, as `loki verify` reads it. base: what the run was measured from, the commit before when not said. */
 const seal = (dir: string, o: { verdict?: string; asked?: string; badsig?: boolean; base?: string; more?: Record<string, unknown> } = {}): string => {
   const id = `e10-20261221T09000${n % 10}Z-${Math.random().toString(16).slice(2, 6)}`;
