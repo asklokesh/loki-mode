@@ -5,6 +5,11 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.92.2 - The README and package text from December 24 are back
+
+### Changed
+- The README, the npm description, the skill description, the plugin descriptions and the opening line of the installation guide read as they did on December 24. How the label works and the pull request heading are unchanged.
+
 ## v13.92.1 - A repository's own CI setup no longer stops `loki verify-pr`
 
 ### Fixed
