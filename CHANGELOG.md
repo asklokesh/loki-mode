@@ -5,6 +5,39 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.87.0 - VERIFIED needs a check from a session that did not write the change, on inputs you did not mention
+
+### Changed
+- A change's own tests no longer give VERIFIED, however good they are. The proof has to come from outside: a separate session that did not write the change, a test that was there before, or Loki's own test written before the code. It runs with the change's own tests taken out.
+- A check that asks only the example in your request no longer gives VERIFIED. It has to try an input the request does not mention. This also holds when the example is written in plain words, such as "for an order of 50 the price is 60".
+- The outside checks have to enter every branch the change adds or edits: conditions, one-line choices, match arms, error handlers, loop bodies, fallback values and special values beside other conditions.
+- Every run that changes code now gets an outside check where one is possible, on every way Loki builds.
+- An outside check that passes only because it treats text and numbers as the same no longer counts.
+- When the request asks something of a function by name and the change leaves that function as it was, an outside check has to call it.
+- `loki verify` follows the same rules: a change shown only by a test written with it reads CONCERNS. A test that was there before the change and fails without it still gives VERIFIED.
+- When a run merges your main branch in, only the run's own edits are judged, with how it settled each conflict.
+- `loki verify-pr` follows the same rules. A `loki-test` fence in the issue still runs, but its values stand in the issue, so by itself it no longer gives VERIFIED.
+
+### Fixed
+- A file name with a space or special letters, a git setting or a `.gitattributes` line could hide changed lines from the check. They no longer can.
+- When a run met a conflict with your main branch in work it had just committed, it could drop what main did there without Loki noticing. Every merge a run makes is now read from both of its sides.
+
+- Going on with an earlier run started a paid session for a new outside check although one was stored. The stored one is used again when it was written by a separate session and still covers the change.
+- A stored outside check that failed could be replaced by a new one, and the run could then read VERIFIED. A failing one now stands.
+- The numbers of a list in an issue were read as example values, which held back right changes.
+
+### Removed or replaced
+- The rule that let a change's own test pass the label is gone.
+
+### Limits
+- Whether a right change reads VERIFIED depends on the check the separate session writes for it. How often a real model writes a good enough one is not known yet.
+- More right changes now read NOT PROVEN, with the missing check named, where they read VERIFIED before.
+- When the request states the whole change, such as a new default value or a wording fix, there is no other input to try, so it reads NOT PROVEN.
+- Branches are measured in JavaScript, TypeScript, Python, Go and Rust. A change to code in another language, a shell script or a Vue file does not read VERIFIED yet.
+- A special case hidden in a table or list lookup is not seen as a branch.
+- A rewrite by `loki modernize` to a new shell program is held, because its branches cannot be measured.
+- A wrong change can still read VERIFIED: when the outside check turns a value into a number or text before it looks, when the request asks for something Loki does not recognise as a named function, or when a function changed wrongly is called by no outside check. Read the change before you merge it.
+
 ## v13.86.0 - Loki says which checks ran, and practice on past work gives a reason for every change
 
 ### Changed
