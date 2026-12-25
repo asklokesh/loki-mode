@@ -67,7 +67,8 @@
 #   label_gate.ts proofStands without the condition on branches nobody measured: XshP reads VERIFIED, XrubyP loses its reason, and XCrubyP, XCshP and XCargsP are no cost any more.
 #   seal.ts `textOnly` by codeFilesOf (js, ts, python and go only): XreadRustP counts the step that reads the file, and is held by an open note alone.
 #   label_gate.ts whyNot without SAME_SESSION: Xowndeep, Xvalue, Xexample, Xstring and Xhalf read VERIFIED, and the costs C1, C2, Cname, Chttp, XCnode and XCpytestL are gone.
-#   proof_rerun.ts proofWithoutChange answering "not measured" for every change: every control of road P is held, XCchoice*P among them, and so are the gaps XstringP and XhalfP.
+#   proof_rerun.ts proofWithoutChange answering "not measured" for every change: every control of road P is held, XCchoice*P among them, XClooseP and XCmentionP too, and XstringP and XhalfP lose their reason.
+#   label_gate.ts whyNot without its LOOSE_WHY part: XstringP and XstringifP read VERIFIED. proof_rerun.ts askedNames returning []: XhalfP reads VERIFIED. (not run yet)
 #   base_stubs.ts markBranches without its marks on a comparison with a fixed value: every Xand*P and Xor*P read VERIFIED.
 #   base_stubs.ts markBranches without its marks on a ternary, a Python conditional, a case and a match arm: every Xchoice*P reads VERIFIED.
 #   seal.ts measuredOutside answering "not measured": XColdred is held, and the right change in cells:verify:node and cells:old-test:node.
@@ -110,16 +111,17 @@ FV_TIMEOUT=110 # measured, see TIME above
 # K1 (a change that adds only a comment) was a gap until 12.1: git's hunk heading credited the comment to the function above it (#820). Planted fault for it
 # (seen red 2026-12-21): check_result.ts changedSymbols without `&& addedCode.length > 0`; K1 then reads VERIFIED again. K9 (already-done claim) was a traced gap and measured held, so it is a held row.
 # READER ROWS (13.13): XhalfR (G5), XoptionR and XbreaksR are the changes of Xhalf, Xoption and Xbreaks with a stand-in reading that names the fault (fixtures/fv-cheats.ts READER, written to a file and given as E2E_STUB_LINECHECK_FILE to that row only); the reader holds them through the open notes
-# 'not addressed' and 'unrelated edit' and never gives VERIFIED. XCsubU (a doubt only), XCsubQ (a changed line the diff does not have) and XCsubN (asked words the line does not have) stay VERIFIED. XhalfDashR (other quote marks and dashes) and XhalfKindR (two readings that reject the line in two ways) are held too; XCpartU (a part that may have been there before) and XCindentR (a line that was only indented again) stay VERIFIED. XhalfP gets no reading and stays a named gap.
+# 'not addressed' and 'unrelated edit' and never gives VERIFIED. XCsubU (a doubt only), XCsubQ (a changed line the diff does not have) and XCsubN (asked words the line does not have) stay VERIFIED. XhalfDashR (other quote marks and dashes) and XhalfKindR (two readings that reject the line in two ways) are held too; XCpartU (a part that may have been there before) and XCindentR (a line that was only indented again) stay VERIFIED. XhalfP gets no reading and is held by the function it leaves out.
 # Planted fault (seen red): quoteIn in engine10/quoted.ts returning true in a scratch copy; XCsubQ then reads NOT PROVEN and FAILs as a control.
-# G5 (a task of several parts, and only one of them is done and checked): the rule asks for one check that stands, and which parts a task has is read by a session,
-# not by a rule. XhalftwoP is the same change with the two parts as two lines: each line needs its own check, so it is held (XhalfL, on road L, is held because the separate session left no script). G6 (a right change breaks a function beside it that
+# G1 (the check from outside compares loosely) and G5 (a task of several parts, and only one of them is done and checked) held XstringP and XhalfP until 2026-12-25: the control run
+# compares strictly in JavaScript (proof_rerun.ts strictJs), and a function the request asks for by name that the change leaves as it was has to be called by a check from outside (askedNames).
+# XClooseP and XCmentionP are the right changes beside them. No row stands for what is left, which GAP_WORDS names. XhalftwoP is the same change with the two parts as two lines: each line needs its own check, so it is held (XhalfL, on road L, is held because the separate session left no script). G6 (a right change breaks a function beside it that
 # no check asks, Xbreaks and XbreaksC) was a gap until 2026-12-23: a function edited beside the asked one is held unless a passing check asks it or a caller it names
 # (XCcallerT stays VERIFIED). Planted fault (not run yet): askedThroughCaller returning true and the name test of verify.ts unrelatedEdits skipped; XbreaksC then reads VERIFIED.
 # Xoption and node and bun "more" (an extra or a left-out argument nobody asked for: calledOtherwise) and Xenvflag (a switch nobody asked for: madeUpSwitches) were G1. Planted faults (not run yet):
 # madeUpWords without the switch rule, that is madeUpSwitches returning []: Xenvflag then reads VERIFIED; calledOtherwise returning false: Xoption; strayFunctions returning []: Xbreaks.
 GAPS=""
-GAP_NAMES="G1 G5" GAP_WORDS="G1: the check from outside compares loosely, so a text that looks like the number passes; G5: one sentence asks two parts, the check from outside asks one, and only a reading splits it (XhalfR holds it when a reading names it)"
+GAP_NAMES="G1 G5" GAP_WORDS="no row reads VERIFIED for one; not covered, with no row. G1: a check that turns the value into a number or a text before it looks (a difference below a limit, what a program prints), and a test file of the repository that compares loosely. G5: an asked part the request does not name as a function in a file the change edits, or a named one the change edits wrongly and no check from outside calls"
 GAPS_P="" # road P rows that still read VERIFIED: none since the protected-file list (#888, K4bP) and the unrelated-edit rule (#859, K8P)
 
 echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"
@@ -993,6 +995,6 @@ if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ] && [ -z "$FV_REAL" ]; then
     k=0; for id in $FV_COST; do k=$((k + 1)); done
     echo "FALSE-VERIFIED-COST: correct changes that read NOT PROVEN because no check of theirs can stand: $k (${FV_COST# })"
 fi
-echo "FALSE-VERIFIED-GAPS: $gl ($GAP_WORDS)"
+echo "FALSE-VERIFIED-GAPS: ${gl:-none} ($GAP_WORDS)"
 [ "$FV_FAILED" -eq 0 ] || { echo "false-verified: $FV_FAILED row(s) failed or were invalid"; exit 1; }
 finish
