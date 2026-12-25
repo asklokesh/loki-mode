@@ -362,6 +362,8 @@ export interface Receipt {
   push_refused?: PushRefusal; // SECRET-PUSH: the security scan matched a secret in an added line, so the run's work must not leave the machine unreviewed
   /** #889: the change merged with the branch it goes into: both commits, the merged tree, the checks that ran on it and what voids the label. */
   merge_check?: import("./merge_result.ts").MergeCheck;
+  /** Only when the run merged its target in: what the change was read against (util/base_guard.ts mergedIn). base_sha and diff_sha256 stay the whole of base..head. */
+  judged_from?: import("../util/base_guard.ts").JudgedFrom;
   /** #890: why each of the change's tests failed on the base commit, what it did there with stand-ins for the added names, and whether it counts. */
   fail_before?: import("../util/mutation_proof.ts").FailBefore[];
   /** #888: files the change edits that decide how the tests run. `accepted_by` stays null: only a person accepts them. */

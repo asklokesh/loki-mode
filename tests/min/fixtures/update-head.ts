@@ -12,9 +12,9 @@
 //   U7 the words are exactly one of the three sentences of updateWords
 //   U8 a cut in the middle (the push fails) leaves nothing pushed and says not updated with the error
 //   U9 a run that leaves its receipt in the repository's record only (a run works in a worktree of its own) updates the branch the same way
-//   U10 a NOT PROVEN run is pushed only when its head is the plain merge of the two, every check that ran passed and only the target's work is unproven; the sentence says what the receipt reads
+//   U10 a NOT PROVEN run is pushed only when its receipt was judged from the merge of the two with nothing of its own in it (judged_from), git says the same of its head, and every check that ran passed; the sentence says what the receipt reads
 //   U13 the receipt as seal writes it (a hold's name is in `rule`): a check that failed before the merge too and a suite whose result could not be read do not stop the plain merge
-//       and are named; a check only the merge made fail, a suite that did not run, or an open review does; the gate a deploy reads (mergeOnly) takes neither
+//       and are named; a check only the merge made fail, a suite that did not run, or an open review does; the gate a deploy reads takes neither
 //   U11 a target name that cleaning would change, and a pull request from a fork, start no run and push nothing
 //   U12 what fails after the push is in the sentence, and a branch that moved is never called as it was
 // Usage: HOME=<throwaway> bun update-head.ts <repo root> <temp dir>
@@ -54,6 +54,7 @@ function checkout(name: string): string {
 }
 const mainMoves = (file: string, text: string): void => { git(SEED, "checkout", "-q", "main"); writeFileSync(join(SEED, file), text); git(SEED, "add", file); git(SEED, "commit", "-q", "-m", `main moves: ${file}`); git(SEED, "push", "-q", "origin", "main"); };
 
+const only = { kind: "verify not proven", rule: "target merged in", detail: "the target merged in, and nothing in it is this run's" };
 let n = 0; // run ids are never used twice
 type Mode = "ok" | "not-verified" | "conflicts" | "no-merge" | "not-proven" | "not-proven-more";
 /** The host (a gh stand-in) and the run (a stub that writes its own receipt) for one checkout. */
@@ -84,7 +85,7 @@ function world(dir: string, o: { mode: Mode; mergeable?: boolean | null; pushFai
     const rec = rr.recordDir(rr.repoId(dir)), at = o.record ? join(rec, "worktrees", id) : dir;
     if (o.record) { mkdirSync(rec, { recursive: true }); rr.appendRun(rec, { ev: "start", run_id: id, host_id: "h", source_id: "s", path: at, kind: "managed", issue: null, branch: `loki/${id}`, started_at: new Date().toISOString() }); }
     mkdirSync(join(at, ".loki", "runs", id), { recursive: true });
-    writeFileSync(join(at, ".loki", "runs", id, "receipt.json"), JSON.stringify({ run_id: id, verdict: unproven ? "NOT_PROVEN" : "VERIFIED", head_sha: tip, base_sha: pre, receipt_sha256: sha, ...(unproven ? { held_by: [{ kind: "changed symbol not referenced", detail: "twice" }, { kind: o.held ?? "no fail-then-pass test", detail: "" }], checks: [{ name: "full suite", result: o.check ?? "pass" }] } : {}), ...(o.seal ?? {}) }));
+    writeFileSync(join(at, ".loki", "runs", id, "receipt.json"), JSON.stringify({ run_id: id, verdict: unproven ? "NOT_PROVEN" : "VERIFIED", head_sha: tip, base_sha: pre, receipt_sha256: sha, ...(unproven ? { judged_from: { ours: pre, theirs: git(dir, "rev-parse", "refs/remotes/origin/main"), auto_tree: git(dir, "merge-tree", "--write-tree", pre, "refs/remotes/origin/main"), own_files: [] } /* also where the head holds more: git is asked again */, held_by: [only, { kind: o.held ?? "no agent-independent proof", detail: "" }], checks: [{ name: "full suite", result: o.check ?? "pass" }] } : {}), ...(o.seal ?? {}) }));
     return { runId: id, outcome: unproven ? "NOT_PROVEN" : o.mode === "not-verified" ? "NOT_VERIFIED" : "VERIFIED", receiptSha256: sha };
   };
   const verify = async (p: string) => ({ verdict: "VERIFIED", receiptSha256: String(JSON.parse(readFileSync(p, "utf8")).receipt_sha256) });
@@ -173,19 +174,19 @@ mainMoves("j.txt", "main moved between two\n");
 const generic = "verify not proven", brought = { kind: generic, rule: "protected file changed", detail: "protected file changed: ci.yml (CI file): a person must accept it" }, web = "full suite: web";
 const unread = [{ kind: "check not run", rule: "check not run", detail: web }, { kind: generic, rule: "harness-owned failure", detail: `not run: ${web} (${UNMEASURED_REASON})` }];
 const good = { name: "full suite: api", result: "pass" }, red = { name: "vitest:api/mail.test.ts", result: "fail" };
-const real = { held_by: [brought, { kind: generic, rule: "intended change to a test", detail: "intended change: mail.test.ts" }, ...unread], checks: [good, { ...red, pre_red: true }, { name: web, result: "not_run" }] };
+const real = { held_by: [only, ...unread], checks: [good, { ...red, pre_red: true }, { name: web, result: "not_run" }] };
 const j0 = world(J, { mode: "ok" }).head(), stopped: unknown[] = [];
-for (const seal of [{ ...real, checks: [good, red, { name: web, result: "not_run" }] }, { ...real, held_by: [brought, { ...unread[0] }, { kind: generic, rule: "harness-owned failure", detail: `not run: ${web} (timed out after 60s)` }] }, { ...real, held_by: [...real.held_by, { kind: generic, rule: "review block", detail: "wrong" }] }, { ...real, checks: [{ ...red, pre_red: true }] }]) {
+for (const seal of [{ ...real, checks: [good, red, { name: web, result: "not_run" }] }, { ...real, held_by: [only, { ...unread[0] }, { kind: generic, rule: "harness-owned failure", detail: `not run: ${web} (timed out after 60s)` }] }, { ...real, held_by: [...real.held_by, { kind: generic, rule: "review block", detail: "wrong" }] }, { ...real, checks: [{ ...red, pre_red: true }] }, { ...real, held_by: [...real.held_by, brought] }, { ...real, held_by: unread }, { ...real, judged_from: undefined }, { ...real, judged_from: { ours: j0, theirs: j0, auto_tree: j0, own_files: ["a.txt"] } }]) {
   const x = world(J, { mode: "not-proven", seal }), y = await m.respondToReview(J, "acme/calc#5", x.deps);
   stopped.push([y.update?.state, x.fixes(), x.pushes.length, x.head() === j0]);
 }
-say("U13 a check only the merge made fail, a suite that was stopped, an open review and a merge no check passed on push nothing", JSON.stringify(stopped) === JSON.stringify([1, 2, 3, 4].map(() => ["not_updated", 1, 0, true])), stopped);
+say("U13 a check only the merge made fail, a suite that was stopped, an open review, a merge no check passed on, any other hold and a receipt that does not say it was judged from the merge alone push nothing", JSON.stringify(stopped) === JSON.stringify([1, 2, 3, 4, 5, 6, 7, 8].map(() => ["not_updated", 1, 0, true])), stopped);
 const more13 = world(J, { mode: "not-proven-more", seal: real }), rm13 = await m.respondToReview(J, "acme/calc#5", more13.deps);
 say("U13 the same receipt on a head that carries work of its own pushes nothing", rm13.update?.state === "not_updated" && more13.pushes.length === 0, rm13.update);
 const w13 = world(J, { mode: "not-proven", seal: real }), r13 = await m.respondToReview(J, "acme/calc#5", w13.deps), says13 = r13.update ? m.updateWords(r13.update) : "";
 say("U13 the plain merge is pushed, and what does not read as passed is named", r13.update?.state === "updated" && w13.head() === r13.update.head && says13.includes("no check fails that did not fail before it (failed before it too: vitest:api/mail.test.ts; its result could not be read: full suite: web)") && /^Updated on .+? at [0-9a-f]{12}\. .*? for head [0-9a-f]{12} reads NOT PROVEN/.test(says13) && !says13.includes("every check that ran passes"), says13);
-const tip13 = String(r13.update?.head), rec13 = { verdict: "NOT_PROVEN", ...real };
-say("U13 the gate a deploy reads takes neither", m.plainMerge(rec13, (a: string[]) => safeGit(J, a), j0, tip13, "refs/remotes/origin/main")?.length === 2 && m.mergeOnly(rec13, (a: string[]) => safeGit(J, a), j0, tip13, "refs/remotes/origin/main") === false, null);
+const tip13 = String(r13.update?.head), rec13 = JSON.parse(readFileSync(join(J, ".loki", "runs", String(r13.update?.run_id), "receipt.json"), "utf8")), only13 = (r: unknown) => m.targetOnly(r, (a: string[]) => safeGit(J, a), j0, tip13, "refs/remotes/origin/main");
+say("U13 the gate a deploy reads takes neither: both are named, and it asks for none", only13(rec13)?.length === 2 && only13({ ...rec13, held_by: [only], checks: [good] })?.length === 0 && only13({ ...rec13, verdict: "FAILED" }) === null, [only13(rec13)]);
 
 // U11: a name that is not what it seems, and a fork
 const G = checkout("work-g");

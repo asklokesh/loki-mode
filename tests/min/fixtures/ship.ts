@@ -1171,7 +1171,7 @@ await leg("G5 a commit of somebody else under a sealed one needs a person: the r
     git(dir, "checkout", "-q", "--detach", first);
     git(dir, "merge", "-q", "--no-ff", "-m", "update", moved);
     if (extra) { writeFileSync(join(dir, "docs/slipped.md"), "z\n"); git(dir, "add", "docs/slipped.md"); git(dir, "commit", "-q", "--amend", "--no-edit"); }
-    seal(dir, { verdict: "NOT_PROVEN", base: first, more: { proof: undefined, held_by: [{ kind: "no agent-independent proof" }], checks: [{ name: "unit", result: "pass" }] } });
+    seal(dir, { verdict: "NOT_PROVEN", base: first, more: { proof: undefined, held_by: [{ kind: "verify not proven", rule: "target merged in" }, { kind: "no agent-independent proof" }], judged_from: { ours: first, theirs: moved, auto_tree: git(dir, "merge-tree", "--write-tree", first, moved), own_files: [] }, checks: [{ name: "unit", result: "pass" }] } });
     loki();
   };
   const now = async () => { await greets(dir); return (await merge.mergeAnswer(place(dir), moved, head(dir))).reasons; };

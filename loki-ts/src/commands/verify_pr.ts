@@ -2125,8 +2125,8 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
   if (refused !== null) return (err(`loki address: nothing was read: ${refused}\n`), 3);
   const { respondToReview, replyWords, addressTask, parseFixRun, updateWords, GhError } = await import("../util/pr_lessons.ts");
   const cmd = (process.env["LOKI_PR_RESPOND_CMD"] ?? "").trim(), [bin, ...pre] = cmd ? cmd.split(/\s+/) : ["bash", join(REPO_ROOT, "bin", "loki")];
-  const fix = async (c: Parameters<typeof addressTask>[0], headRef: string) => {
-    const r = spawnSync(bin!, [...pre, addressTask(c, headRef), "--no-pr", "--json"], { stdio: ["ignore", "pipe", "inherit"], cwd: process.cwd(), env: { ...tokenFreeEnv(process.env), LOKI_PR_BASE: headRef, LOKI_NO_BROWSER: "1" }, encoding: "utf8", maxBuffer: 16 << 20 });
+  const fix = async (c: Parameters<typeof addressTask>[0], headRef: string, baseRef: string) => {
+    const r = spawnSync(bin!, [...pre, addressTask(c, headRef), "--no-pr", "--json"], { stdio: ["ignore", "pipe", "inherit"], cwd: process.cwd(), env: { ...tokenFreeEnv(process.env), LOKI_PR_BASE: headRef, LOKI_ADDRESS_BASE: baseRef /* what is merged in from it is not the run's change (util/base_guard.ts mergedIn) */, LOKI_NO_BROWSER: "1" }, encoding: "utf8", maxBuffer: 16 << 20 });
     if (r.signal || r.status === EXIT.CANCELLED || r.status === 143) process.exit(EXIT.CANCELLED); // the fix was stopped, it did not fail: nothing is answered or pushed, so the next look finds the comment as open as it was
     return parseFixRun(String(r.stdout ?? ""));
   };
