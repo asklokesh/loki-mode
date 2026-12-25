@@ -721,7 +721,7 @@ export const NOT_PROVEN_YET = /, (?:but|so) Loki cannot call it proven yet$/;
 /** What was asked for, counted, in one phrase. proven: the label stands for it; without it the count says only that the checks passed. */
 function doneWords(ok: number, n: number, notes: readonly string[], proven: boolean): string {
   const all = ok === n, its = (k: number): string => (k === 1 ? "its" : "their");
-  if (proven) return `${[`${all ? (n === 1 ? "the one thing asked for is" : `all ${n} things asked for are`) : `${ok} of ${n} things asked for ${ok === 1 ? "is" : "are"}`} proven`, ...notes].join("; ")}`;
+  if (proven) return `${[`${all ? (n === 1 ? "the one thing asked for passed its checks" : `all ${n} things asked for passed their checks`) : `${ok} of ${n} things asked for passed ${its(ok)} checks`}`, ...notes].join("; ")}`;
   const reached = all ? (n === 1 ? "the one thing asked for passed its checks" : `all ${n} things asked for passed their checks`)
     : ok === 0 ? (n === 1 ? "the one thing asked for did not pass its checks" : `none of the ${n} things asked for passed its checks`) : `${ok} of ${n} things asked for passed ${its(ok)} checks`;
   return `${reached}${notes.length ? ` (${notes.join("; ")})` : ""}, ${all ? "but" : "so"} Loki cannot call it proven yet`;
@@ -739,7 +739,7 @@ function lastProofRows(events: readonly Ev[]): NonNullable<DisplayFacts["accepta
 const PROVEN_LABELS: readonly string[] = ["VERIFIED", DISPLAY_READY, "ALREADY_SATISFIED"];
 /** A stored Done sentence as today's rule says it: a result kept by an older version says "proven" whatever its label. */
 function doneToday(done: string | null, label: string): string | null {
-  const m = done === null || PROVEN_LABELS.includes(label) ? null : /^(?:(the one) thing|all (\d+) things|(\d+) of (\d+) things) asked for (?:is|are) proven((?:; [^;]+)*)$/.exec(done);
+  const m = done === null || PROVEN_LABELS.includes(label) ? null : /^(?:(the one) thing|all (\d+) things|(\d+) of (\d+) things) asked for (?:(?:is|are) proven|passed (?:its|their) checks)((?:; [^;]+)*)$/.exec(done);
   if (!m) return done;
   const n = m[1] ? 1 : Number(m[2] ?? m[4]);
   return doneWords(m[3] ? Number(m[3]) : n, n, m[5]!.split("; ").filter(Boolean), false);

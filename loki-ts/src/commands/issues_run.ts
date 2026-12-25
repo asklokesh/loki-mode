@@ -107,7 +107,7 @@ export interface IssuesRunArgs {
   json: boolean;
   /** `loki start` with several issues (startMany): these issue numbers instead of the repository's open list. */
   numbers?: number[];
-  /** Called from `loki start`: no y/n prompt (a single `loki start owner/repo#N` asks none), every issue in its own worktree, and the exit code says whether every issue is safe to merge. */
+  /** Called from `loki start`: no y/n prompt (a single `loki start owner/repo#N` asks none), every issue in its own worktree, and the exit code says whether every issue passed its checks. */
   fromStart?: boolean;
   noPr?: boolean;
 }
@@ -480,7 +480,7 @@ const PR_CONTEXT_MAX = 8000;
 const UNREAD = "Loki could not read how its last run ended", DONE: ReadonlySet<string> = new Set(["VERIFIED", "ALREADY_SATISFIED"]);
 /** How a run ended as its pull request states it: the words of LABELS, which the title and the result at the top of the body are written with, and the two
  *  headings of a pull request an older Loki opened. TESTED is how a result is shown, not how a run ended, so it states nothing here. */
-const STATED: ReadonlyMap<string, string> = new Map([["safe to merge", "VERIFIED"], ["needs you", "NOT_PROVEN"], ...Object.entries(RETIRED_LABELS).filter(([, now]) => now !== DISPLAY_READY), ...Object.entries(LABELS).filter(([label]) => label !== DISPLAY_READY).map(([label, l]): [string, string] => [l.words, l.words === "NEEDS ANSWER" ? "SPEC_CONFLICT" : l.words === "STOPPED" ? "FAILED" : label === "STALLED" ? "FAILED" : label])]);
+const STATED: ReadonlyMap<string, string> = new Map([["checks passed, please review", "VERIFIED"], ["safe to merge", "VERIFIED"], ["needs you", "NOT_PROVEN"], ...Object.entries(RETIRED_LABELS).filter(([, now]) => now !== DISPLAY_READY), ...Object.entries(LABELS).filter(([label]) => label !== DISPLAY_READY).map(([label, l]): [string, string] => [l.words, l.words === "NEEDS ANSWER" ? "SPEC_CONFLICT" : l.words === "STOPPED" ? "FAILED" : label === "STALLED" ? "FAILED" : label])]);
 const statedVerdict = (title: string, body: string): string | null => /^- Verdict: ([A-Z_]+)\b/m.exec(body)?.[1]?.replace(/^.+$/, currentLabel) ?? STATED.get(/^## Loki: (.+?)\s*$/m.exec(body)?.[1] ?? "") ?? STATED.get(/^\[([A-Z ]+)/.exec(title.trim())?.[1] ?? "") ?? null;
 function newestCommentRunId(bodies: readonly string[]): string | null { for (const b of [...bodies].reverse()) { const id = runIdOfComment(b); if (id && ATTEMPT_ID.test(id)) return id; } return null; }
 function newestOutcome(bodies: readonly string[]): string | null { for (const b of [...bodies].reverse()) { if (!runIdOfComment(b)) continue; return outcomeOfComment(b); } return null; }
@@ -902,7 +902,7 @@ export interface Row {
   time: string;
 }
 
-/** The digest's last line: how many issues ended safe to merge (VERIFIED with a pull request), the dollars in all, and dollars per merge-ready pull
+/** The digest's last line: how many issues ended with checks passed (VERIFIED with a pull request), the dollars in all, and dollars per such pull
  *  request. A row's cost is "$1.23", "partial: $0.1234 for 1 of 2 sessions" or "NOT RECORDED" (commands/queue.ts:351): a partial figure counts as
  *  a lower bound and a missing one is named, never counted as zero. */
 export function digestSummary(rows: readonly Row[]): string {
@@ -910,8 +910,8 @@ export function digestSummary(rows: readonly Row[]): string {
   let usd = 0, full = 0, part = 0;
   for (const r of rows) { const c = r.cost.trim(), f = /^\$(\d+(?:\.\d+)?)$/.exec(c), p = f ? null : /^partial: \$(\d+(?:\.\d+)?) /.exec(c); if (f) { usd += Number(f[1]); full++; } else if (p) { usd += Number(p[1]); part++; } }
   const none = rows.length - full - part, gaps = [part ? `${part} priced in part` : "", none ? `${none} reported no cost` : ""].filter(Boolean).join(", "), least = gaps ? "at least " : "";
-  const cost = full + part === 0 ? "cost not reported" : `${least}$${usd.toFixed(2)} in all${gaps ? ` (${gaps})` : ""}${ready > 0 ? `, ${least}$${(usd / ready).toFixed(2)} per merge-ready pull request` : ""}`;
-  return `Merge-ready (VERIFIED with a pull request): ${ready} of ${rows.length}. Cost: ${cost}.`;
+  const cost = full + part === 0 ? "cost not reported" : `${least}$${usd.toFixed(2)} in all${gaps ? ` (${gaps})` : ""}${ready > 0 ? `, ${least}$${(usd / ready).toFixed(2)} per such pull request` : ""}`;
+  return `Checks passed, please review (VERIFIED with a pull request): ${ready} of ${rows.length}. Cost: ${cost}.`;
 }
 
 export function renderIssuesDigest(slug: string, started: Date, finished: Date, rows: readonly Row[]): string {
@@ -1182,7 +1182,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
       rows.set(i.number, { issue: i.number, title: i.title, triage: a.triage ? "actionable" : "not triaged", outcome, pr: pr ?? "none", cost: r.row.cost, time: secs(r.seconds) });
       if (a.fromStart) {
         const m = met.get(i.number), safe = /^VERIFIED\b/.test(r.row.verdict) && !!pr; if (!safe) notSafe++; if (pr) opened++;
-        const line = `#${i.number} ${safe ? "safe to merge" : "needs you"}  ${r.row.verdict}${m && m.lines ? `  ${m.met} of ${m.lines} lines met` : ""}  cost ${r.row.cost}  ${secs(r.seconds)}  pr ${pr ?? "none"}\n`;
+        const line = `#${i.number} ${safe ? "checks passed, please review" : "needs you"}  ${r.row.verdict}${m && m.lines ? `  ${m.met} of ${m.lines} lines met` : ""}  cost ${r.row.cost}  ${secs(r.seconds)}  pr ${pr ?? "none"}\n`;
         if (d.status) d.status.done(i.number, line); else d.out(line);
         return;
       }
@@ -1226,7 +1226,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
     d.err(`loki issues run: could not write digest: ${e instanceof Error ? e.message : String(e)}\n`);
   }
   d.out(`\n${text}\ndigest: ${join(runDir, "digest.md")}\n`);
-  // `loki start` on several issues: 0 only when every issue ended safe to merge, 6 (the NOT PROVEN code) when at least one pull request opened, else 1
+  // `loki start` on several issues: 0 only when every issue ended with its checks passed, 6 (the NOT PROVEN code) when at least one pull request opened, else 1
   return !a.fromStart || notSafe === 0 ? 0 : opened > 0 ? 6 : 1;
 }
 
@@ -1423,7 +1423,7 @@ export async function startTextEpic(o: { repoDir: string; runDir: string; noPr: 
   const why = `this request is too large for one run${o.pieces ? ` (${o.pieces} separate pieces of work)` : ""}: ${oneLineText(o.reason)}`;
   const { readJudgments } = await import("../features/opus_consult.ts"), priorUsd = readJudgments(o.runDir).filter((r) => r.key === "understand" && r.outcome !== "started").map((r) => r.usd); // RELEASE A: the --split understand call (plan.ts UNDERSTAND_KEY) replaced the intake-size judge
   return runEpicCore({ ...o, env, parallel: epicParallel(env, o.provider), slug: slug || "local", issue, why, priorUsd, key: `t-${basename(o.runDir).replace(/[^A-Za-z0-9-]+/g, "-")}`, preview: true, local: o.noPr || !slug,
-    childEnv: { [SPLIT_PART_ENV]: "1" }, announce: `loki: ${why}. Loki is splitting it into ordered parts and builds and proves each part on its own.\n` });
+    childEnv: { [SPLIT_PART_ENV]: "1" }, announce: `loki: ${why}. Loki is splitting it into ordered parts and builds and checks each part on its own.\n` });
 }
 
 /** The split shared by startIssueEpic (an issue) and startTextEpic (#815, a text task the understand call read as too large for one run): one model split, the slices
@@ -1649,7 +1649,7 @@ export function startParallel(env: NodeJS.ProcessEnv = process.env): number {
  * `loki start owner/repo#N` (never slices) in its own worktree with its own .loki, through the same queue, runner and receipt copy as `loki issues run`,
  * so each ends with its own pull request and its own label. `--limit N` caps how many labelled issues are fetched and `--parallel K` how many run at once
  * (the `loki issues run` bounds; LOKI_START_PARALLEL is the default for K). The runs share one thing: the spend ledger (groupEnv), so a dollar cap is one total for
- * all of them. One status line per issue is drawn from each run's events (e10ext/console.ts ManyStatus). Exit 0 only when every issue is safe to merge.
+ * all of them. One status line per issue is drawn from each run's events (e10ext/console.ts ManyStatus). Exit 0 only when every issue passed its checks.
  */
 export async function startMany(o: { repoDir: string; slug: string; numbers: number[] | null; label: string | null; noPr: boolean; capUsd: number; provider?: string | null; limit?: number; parallel?: number; env?: NodeJS.ProcessEnv; inject?: Partial<IssuesRunDeps>; managed?: ManagedBase | null }): Promise<number> {
   const env = o.env ?? process.env, { ManyStatus, consoleOn } = await import("../e10ext/console.ts");

@@ -518,7 +518,7 @@ page = re.sub(r"<!--.*?-->|<style>.*?</style>", " ", raw, flags=re.S)
 not_claimed = re.search(r'<section id="not-claimed">.*?</section>', page, re.S)
 text = lambda h: re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", h)).strip()
 bad, whole = [], text(page)
-need = ["Describe it. Loki builds it, puts it live, and proves every line works.", "Loki shows exactly what it ran, before and after, and what would prove the rest", "Using Loki on your own machine is free",
+need = ["Describe it. Loki builds it, puts it live, and lists every check it ran.", "Loki shows exactly what it ran, before and after, and what would prove the rest", "Using Loki on your own machine is free",
         "This is a preview, not production", "Nothing here is certified", "under 25.9%", "under 4.9%", '"Works with Loki" means', "Before real people use a preview"]
 bad += ["missing: " + n for n in need if n not in whole]
 left = re.sub(r'<section id="not-claimed">.*?</section>', " ", page, flags=re.S)

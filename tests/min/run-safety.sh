@@ -471,7 +471,7 @@ if [ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null; then bad "detach: pid $DPID is
 for i in $(seq 1 50); do grep -q 'Loki run e10-' "$T/slack.jsonl" 2>/dev/null && break; sleep 0.1; done
 SLK="$(cat "$T/slack.jsonl" 2>/dev/null)"
 has "detach: Slack got the finished message: the run, its label, the four lines" "$SLK" "Loki run e10-"
-grep -Fq 'VERIFIED\nDone: the one thing asked for is proven\nLeft: nothing\nWho: you\nNext: ' <<< "$SLK" && ok "detach: the Slack message is the label and the four lines of the result" || bad "detach: the Slack message is not the label and four lines: $(head -c 300 <<< "$SLK")"
+grep -Fq 'VERIFIED\nDone: the one thing asked for passed its checks\nLeft: nothing\nWho: you\nNext: ' <<< "$SLK" && ok "detach: the Slack message is the label and the four lines of the result" || bad "detach: the Slack message is not the label and four lines: $(head -c 300 <<< "$SLK")"
 has "detach: the Slack message carries the outcome" "$SLK" "VERIFIED"
 kill -TERM "$WRAP_PID" 2>/dev/null; kill -TERM "$SINK_PID" 2>/dev/null; wait "$SINK_PID" 2>/dev/null
 
