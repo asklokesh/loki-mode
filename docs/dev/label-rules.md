@@ -14,12 +14,18 @@ held a change that is right (`wrong_holds`).
 
 ## Rules that pass a label
 
+VERIFIED needs one check that holds all of these, and `util/label_gate.ts` `label` is the only place that gives it: a session that did not write the change wrote the
+check (a separate prover, a test that was there before, or the task itself); it fails without the change on what it asserts and passes with it; it asks more than the example the
+request gives; and the checks from outside, together, enter every branch the change adds or edits. What could not be measured holds the label.
+
 | Rule | Where | A case where it is wrong |
 | --- | --- | --- |
 | A session that did not write the change writes the proof, and Loki runs it without the change and with it | `proof_rerun.ts` `proofWithoutChange` | The session read the change, so it can take over the change's misreading of the request. |
 | A line is met when a check of its number passes in Loki's own run and none fails; a line that names a number also needs loki_measure values from that run whose middle meets the number beyond their spread | `proof_rerun.ts` `ruleStatus`, `gaugeProof` | The command measures something other than what the line means, or the machine was busy during every run. |
-| A test that was there before the change, and that the change did not touch, fails before it and passes with it | `stages/seal.ts` `oldTests` | The test asks for less than the request does. One that also passes before the change shows nothing of it (`hasExogenousProof` is only the record of who wrote a check). |
-| The change's own test fails before it on what it asserts, passes with it, and the failing statement rests on a name the code already had or the task writes, and on none the change made up | `stages/seal.ts` `failThenPass`, `util/proof_facts.ts` | One session wrote the change and the test from the same misreading. |
+| A check from outside asks more than the request's example: it still fails on the code before the change once that code answers the calls the request states as the change does, and every other call as before | `proof_rerun.ts` `outsideOf`, `util/base_stubs.ts` `answersStated` | The other input it asks is one a wrong change also gets right. |
+| The checks from outside enter every branch the change adds or edits: each `if`, `else` and `case` that holds a changed line writes a mark when it is entered, in JavaScript, TypeScript, Python, Go and Rust | `util/base_stubs.ts` `markBranches`, `util/label_gate.ts` `proofStands` | A check enters the branch and does not look at what it gives. A ternary, a match arm and a table lookup carry no mark. |
+| A test that was there before the change, and that the change did not touch, fails before it and passes with it; it is held to the two rules above | `stages/seal.ts` `oldTests` | The test asks for less than the request does. One that also passes before the change shows nothing of it (`hasExogenousProof` is only the record of who wrote a check). |
+| The change's own test, or a step of the session that wrote the change, never passes a label by itself, however good it is. Loki still reads whether it fails before the change on what it asserts, passes with it, and rests on a name the code already had or the task writes, and on none the change made up, and the receipt says so | `stages/seal.ts` `failThenPass`, `util/label_gate.ts` `showsNot`, `whyNot` | It passes nothing, so it cannot pass a wrong change; the right changes it holds are in the hold rules below. |
 | A check that cannot run on the original code either stops holding | `stages/seal.ts` `unrunnableLifted` | The check would have found a fault on a machine where it runs. |
 | A failure that was there before the change is excused | `runner/repo_profile.ts` | The change breaks a second thing in a test that failed already, with the same error. |
 | The work is there already: nothing was built | `engine10/already_done.ts`, `stages/seal.ts` `alreadyDoneShown` | The named code does half of what the line asks. |
@@ -33,6 +39,10 @@ held a change that is right (`wrong_holds`).
 | --- | --- |
 | check fails; a check fails | A test that fails now and then fails on this run only. |
 | no fail-then-pass test | The proof needs a service that is up in one of the two runs only. |
+| no fail-then-pass test, when only the session that wrote the change wrote the check | The change and its test are both right, and nobody else asked. |
+| no fail-then-pass test, when the check from outside asks only the request's example | The change is right for every input, and the separate session wrote too narrow a check. |
+| no fail-then-pass test, when no check from outside enters a branch of the change | The branch guards against something the request never asks for, and it is right. |
+| no fail-then-pass test, when Loki could not measure the branches | The changed file is in a language Loki puts no mark in (Ruby, Java, a shell script), and the change is right under a good check. |
 | no tests executed | A documentation change has nothing to run. |
 | Wall green on base | The task asks for a guard on behaviour that is right today. |
 | Wall test fails at its committed path | The test reads a file next to the folder it was written in. |
