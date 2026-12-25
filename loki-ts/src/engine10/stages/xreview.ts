@@ -1,6 +1,7 @@
 // B4: opt-in cross-lab review between verify and seal. A second provider reads the committed diff read-only and may only DOWNGRADE the verdict (flag adds NOT PROVEN, block caps at NOT PROVEN). Off
 // unless loki.yaml `review:`, LOKI_REVIEW_PROVIDER or LOKI_XVENDOR_DEFAULT is set; with none of these, a high-tier run on the claude provider reviews with its own CLI, a medium-tier one only with LOKI_REVIEW_DEFAULT=1 (reviewDefaultOn; LOKI_REVIEW_PROVIDER=off|none opts out). L003: this is the run's only review session.
 import { mergedIn, readAgainst } from "../../util/base_guard.ts";
+import { citationOf } from "../../util/already_done_evidence.ts";
 import { createHash } from "node:crypto";
 import { hostileFilesOf, hostileReviewLine, isHostileRow, saveHostileRows } from "../../features/hostile_input.ts";
 import { defaultBudgetsOn } from "../types.ts";
@@ -442,10 +443,16 @@ export function stillOpen(text: string, earlier: number): number[] | null {
   if (/^\W*none\b/i.test(last)) return [];
   return [...new Set((last.match(/\d+/g) ?? []).map(Number).filter((n) => n >= 1 && n <= earlier))].sort((a, b) => a - b);
 }
+/** REVIEW-CALLERS: the reviewer judges the diff and also reads the callers, in the repository, of what the diff changes. Default on; LOKI_E10_REVIEW_CALLERS=0 (or off, false, no) opts out, and the reviewer is told to review only the diff, as before. */
+export const reviewCallersOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_REVIEW_CALLERS"] ?? "").trim());
 /** The reviewer's opening lines before any run-specific block: who it is, its tools, and the reply format. `agentPrompt` is a configured reviewer persona. */
-export const reviewLead = (agentPrompt?: string, env: NodeJS.ProcessEnv = process.env): string[] => [agentPrompt ? `${agentPrompt}\nReview ONLY the diff below. Do not modify files.` : "You are an independent code reviewer. Review ONLY the diff below for correctness bugs, spec violations and missing tests. Do not modify files.",
-  REVIEW_TOOLS_NOTE,
-  "Reply with a first line exactly `VERDICT: PASS`, `VERDICT: FLAG` (concerns) or `VERDICT: BLOCK` (a reproduced defect), then one `- reason` line per concern." + (reviewKindsOn(env) ? " Start each reason with its kind and a colon: `DEFECT:` (the change is wrong), `UNMET:` (an asked-for line is not delivered), `LIMIT:` (something you could not check or a coverage limit, with no defect found) or `INFO:` (an observation that states no defect). A failing test in a file this diff does not touch is `INFO:`. On each `DEFECT:` name the place (a path from the diff and, when you can, the function) and add one indented line under it that starts `EXPECT:` and says the case and the right result, so a check can be written for it. " + REVIEW_QUESTION_RULE : "")];
+export const reviewLead = (agentPrompt?: string, env: NodeJS.ProcessEnv = process.env): string[] => {
+  const callers = reviewCallersOn(env), kinds = reviewKindsOn(env), job = callers ? "Judge the diff below" : "Review ONLY the diff below";
+  return [agentPrompt ? `${agentPrompt}\n${job}. Do not modify files.` : `You are an independent code reviewer. ${job} for correctness bugs, spec violations and missing tests. Do not modify files.`,
+    REVIEW_TOOLS_NOTE,
+    ...(callers ? [`For each signature, return shape or behaviour the diff changes, search the repository for its callers and read them. A caller the change breaks is ${kinds ? "a `DEFECT:`" : "a concern"}: give the caller's file:line first, then what breaks there.`] : []),
+    "Reply with a first line exactly `VERDICT: PASS`, `VERDICT: FLAG` (concerns) or `VERDICT: BLOCK` (a reproduced defect), then one `- reason` line per concern." + (kinds ? " Start each reason with its kind and a colon: `DEFECT:` (the change is wrong), `UNMET:` (an asked-for line is not delivered), `LIMIT:` (something you could not check or a coverage limit, with no defect found) or `INFO:` (an observation that states no defect). A failing test in a file this diff does not touch is `INFO:`. Where the change is otherwise right, a duplicate of an existing helper, an addition nobody asked for or a test that cannot fail is `INFO:` (an asked-for line such a test leaves undelivered is still `UNMET:`). On each `DEFECT:` name the place (a path from the diff, or the broken caller's, and, when you can, the function) and add one indented line under it that starts `EXPECT:` and says the case and the right result, so a check can be written for it. " + REVIEW_QUESTION_RULE : "")];
+};
 /** follow (loki-mode#692): a follow-up review of from..head instead of base..head; n numbers its cost file (default 1). An empty diff returns null with no call. */
 /** REVIEW-BESIDE-PROOF: the reviewer calls running now, so a worker cancel (SIGINT/SIGTERM, worker.ts) stops their process groups before it exits. The
  *  first review now runs beside the prover for minutes, and a cancel then would leave its reviewer running with no parent. Never throws. */
@@ -647,8 +654,14 @@ export function summedCostJson(outs: string[]): string {
 export interface FindingVerdict { n: number; kind: "fixable" | "decision" | "note"; confidence: number; evidence: string[]; reason: string; question?: string; choices?: string[]; instruction?: string }
 export const ADJUDICATE_MIN_CONFIDENCE = 0.7;
 const str = (v: unknown, n: number): string | null => (typeof v === "string" && v.trim() ? v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, n) : null);
-/** The adjudicator's schema check: {verdicts: FindingVerdict[]} with each n in 1..count, or null (the rule stands). Pure. */
-export function adjudicationOf(v: unknown, count: number): FindingVerdict[] | null {
+/** Does a verdict's text cite a file or a line that is not in the tree at `dir`? Text that names no line of code (a quoted issue line, a document) cites nothing to check. Pure reads. */
+function citesMissing(texts: readonly string[], dir: string): boolean {
+  let files: string[] = []; try { files = safeGit(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { maxBuffer: 64 << 20 }).split("\0").filter(Boolean); } catch { /* only whole paths resolve */ }
+  return texts.some((t) => { const c = citationOf(t, dir, files); return !c.ok && !c.reason.startsWith("it names "); });
+}
+/** The adjudicator's schema check: {verdicts: FindingVerdict[]} with each n in 1..count, or null (the rule stands). With `dir`, a verdict whose evidence or reason
+ *  cites what is not in that tree gets confidence 0, below ADJUDICATE_MIN_CONFIDENCE: the finding stays as it was. Pure but for `dir`. */
+export function adjudicationOf(v: unknown, count: number, dir?: string): FindingVerdict[] | null {
   const xs = (v as { verdicts?: unknown } | null)?.verdicts;
   if (!Array.isArray(xs)) return null;
   const out: FindingVerdict[] = [];
@@ -658,7 +671,7 @@ export function adjudicationOf(v: unknown, count: number): FindingVerdict[] | nu
     const ev = Array.isArray(x["evidence"]) ? (x["evidence"] as unknown[]).map((e) => str(e, 200)).filter((e): e is string => !!e).slice(0, 5) : [];
     const ch = Array.isArray(x["choices"]) ? (x["choices"] as unknown[]).map((e) => str(e, 200)).filter((e): e is string => !!e).slice(0, 4) : [];
     const q = str(x["question"], 600), ins = str(x["instruction"], 600);
-    out.push({ n: n as number, kind, confidence: c, evidence: ev, reason, ...(q ? { question: q } : {}), ...(ch.length ? { choices: ch } : {}), ...(ins ? { instruction: ins } : {}) });
+    out.push({ n: n as number, kind, confidence: dir && citesMissing([...ev, reason], dir) ? 0 : c, evidence: ev, reason, ...(q ? { question: q } : {}), ...(ch.length ? { choices: ch } : {}), ...(ins ? { instruction: ins } : {}) });
   }
   return out;
 }
@@ -682,7 +695,7 @@ async function sealAdjudicate(ctx: RunContext, xr: CrossReview, signal?: AbortSi
     const found = xr.level === "flag" || xr.level === "block" ? handBackReasons(xr) : [];
     if (!found.length || signal?.aborted || roomS(ctx) < SEAL_JUDGE_S) return xr;
     const { judge } = await import("../../features/opus_consult.ts");
-    const vs = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as "judge", st as "seal" | null, d) }, { key: "seal-review-adjudicate", timeoutMs: SEAL_JUDGE_S * 1000, question: ADJUDICATE_QUESTION, schema: (v) => adjudicationOf(v, found.length), eventData: (vs) => sealFixableOf(found, vs), // SEAL-FIX-CARRY (#816): the fixable instructions with their findings, so a continue run's builder reads them
+    const vs = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as "judge", st as "seal" | null, d) }, { key: "seal-review-adjudicate", timeoutMs: SEAL_JUDGE_S * 1000, question: ADJUDICATE_QUESTION, schema: (v) => adjudicationOf(v, found.length, ctx.repoDir), eventData: (vs) => sealFixableOf(found, vs), // SEAL-FIX-CARRY (#816): the fixable instructions with their findings, so a continue run's builder reads them
       evidence: [`Issue (untrusted):\n${reviewAcceptance(ctx).join("\n").slice(0, 6000) || "(no acceptance lines)"}`, `Open findings:\n${found.map((f, i) => `${i + 1}. ${f.slice(0, 800)}`).join("\n")}`] });
     if (!vs?.length) return xr;
     const qs: Record<string, string> = { ...(xr.questions ?? {}) };
