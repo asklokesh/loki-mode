@@ -5,6 +5,20 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.88.0 - The build session runs what it changed before it says it is done
+
+### Changed
+- The session that writes a change now runs the product the way a person reaches what changed, fixes what does not work, and then says in one line what it ran and what came back, or which commands it tried and what they printed when the product would not start. It starts the product with the setup saved for your repository when there is one.
+- This reaches Claude Code and opencode builds alike.
+- The run record keeps one word for it: ran, not run, or none.
+
+### Removed or replaced
+- The older line that asked only to run the product on a new setup is replaced.
+
+### Limits
+- What the session says it ran never counts toward VERIFIED. That still needs a check from a session that did not write the change.
+- On the longer route for issues the session already had its own instruction to run the product, and it is not asked for the new line there.
+
 ## v13.87.0 - VERIFIED needs a check from a session that did not write the change, on inputs you did not mention
 
 ### Changed
