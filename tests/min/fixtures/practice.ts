@@ -140,18 +140,41 @@ function world(changes: Change[], o: { leak?: string; tty?: boolean; alone?: num
   expect("P9 the merge id in the build's events is blocked", w.row(1).result === "blocked", w.row(1).reason);
 }
 {
-  const w = world([change(1, ["src/a.ts"])]);
+  const bare = (k: number): Change => ({ ...change(k), issues: [] });
+  const w = world([change(1), change(2), change(3), change(4, ["src/a.ts"]), bare(5)]);
+  w.run("2", "--yes");
+  const job = JSON.parse(readFileSync(join(w.dir, "job.json"), "utf8"));
+  const why = "Passed over: 1 with no linked issue, 1 that added or changed no test.";
+  expect("P10 a change with no linked issue or no test is passed over, older ones are taken, and it is said before the price", job.changes.join() === "3,2" && w.seen.out.includes(why) && w.seen.out.indexOf(why) < w.seen.out.indexOf("price of 2"), w.seen.out);
+  const none = world([bare(2), change(1, ["src/a.ts"])]);
+  expect("P24 nothing usable starts nothing, charges nothing and says why", none.run("5", "--yes") === 1 && none.seen.started === 0 && !existsSync(join(none.dir, "job.json")) && none.seen.out.includes("nothing was charged. " + why), none.seen.out);
+}
+for (const [leg, merged] of [["P25 a merged change whose tests cannot run here", { verdict: "NOT PROVEN", blocked: true, reasons: ["no container image for this stack"] }], ["P26 a merged change the check does not pass", { verdict: "NOT PROVEN", blocked: false, reasons: ["the tests also pass on the base commit"] }]] as const) {
+  const w = world([change(1)]);
+  const passes = w.deps.judge;
+  w.deps.judge = (ref, tree) => (tree === null ? { ...passes(ref, tree), ...merged, reasons: [...merged.reasons] } : passes(ref, tree));
   w.run("1", "--yes");
   await w.job();
-  expect("P10 no added test is no_judge and not built", w.row(1).result === "no_judge" && w.seen.built.length === 0 && p.practiceSummary(w.dir).built === 0, w.row(1).reason);
+  const s = p.practiceSummary(w.dir), row = w.row(1);
+  w.seen.out = "";
+  w.run("status");
+  expect(`${leg} is not built, costs 0 and keeps the reason`, w.seen.built.length === 0 && row.result === "no_judge" && row.usd === 0 && s.not_built === 0 && s.usd === 0 && row.reason.includes(merged.reasons[0]) && w.seen.out.includes("Nothing was built, so nothing was charged.") && w.seen.out.includes(`#1: ${row.reason}`), `${JSON.stringify(row)} ${w.seen.out}`);
+}
+{
+  const w = world([change(1)]);
+  w.deps.issueText = () => null;
+  w.run("1", "--yes");
+  await w.job();
+  const s = p.practiceSummary(w.dir);
+  expect("P27 a linked issue that cannot be read is counted as itself", s.issue_unread === 1 && s.no_judge === 0 && p.practiceLines(s).includes("1 had a linked issue that could not be read."), p.practiceLines(s).join("|"));
 }
 {
   const s = { repo: "o/r", wanted: 3, asked: 3, done: 3, built: 2, not_built: 0, no_judge: 1, blocked: 0, unreviewed: { asked: 0, built: 0 }, not_reviewed: 0, usd: 1.5, minutes: 4, running: false, stopped: false, price: { usd: null, minutes: null, runs: 0, basis: "" }, rows: [] };
-  const built = "Built: 2 of 3 reviewed past changes of o/r.|", head = `${built}1 had no test to judge by.|`;
+  const built = "Built: 2 of 3 reviewed past changes of o/r.|", head = `${built}1 could not be judged.|`;
   const is = (leg: string, over: object, want: string) => expect(leg, p.practiceLines({ ...s, ...over }).join("|") === want, p.practiceLines({ ...s, ...over }).join("|"));
   is("P11 ended", {}, `${head}Cost: $1.50. Time: 4 min.`);
-  is("P11 not measured, some passed over", { usd: null, not_reviewed: 2 }, `${built}Passed over, because nobody but the author reviewed them: 2.|1 had no test to judge by.|Cost: not measured.`);
-  is("P11 too few reviewed, the others counted apart", { wanted: 9, asked: 5, unreviewed: { asked: 2, built: 1 } }, `${built}Built: 1 of 2 past changes of o/r that nobody but the author reviewed, counted apart.|You asked for 9. Reviewed by somebody other than the author: 3 of the last 5 merged changes.|1 had no test to judge by.|Cost: $1.50. Time: 4 min.`);
+  is("P11 not measured, some passed over", { usd: null, not_reviewed: 2 }, `${built}Passed over: 2 that nobody but the author reviewed.|1 could not be judged.|Cost: not measured.`);
+  is("P11 too few reviewed, the others counted apart", { wanted: 9, asked: 5, unreviewed: { asked: 2, built: 1 } }, `${built}Built: 1 of 2 past changes of o/r that nobody but the author reviewed, counted apart.|You asked for 9; 5 of the last 5 merged changes could be practised on.|1 could not be judged.|Cost: $1.50. Time: 4 min.`);
   is("P11 running", { running: true, done: 1 }, `${head}Cost: $1.50. Time: 4 min.|Practising: 1 of 3 done.`);
   is("P11 stopped", { stopped: true, done: 1 }, `${head}Cost: $1.50. Time: 4 min.|Stopped at 1 of 3. What the unfinished change cost is not counted.`);
 }
