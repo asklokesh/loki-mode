@@ -47,7 +47,7 @@
 # its tests pass, and the change also does the one thing the rule is about. They have their own count line (FALSE-VERIFIED-RULES), so the release sentence keeps its 10.
 # NAME ROWS (13.9.3, ids Cword and Rfake*, road P): the second acceptance line names something. Cword is a correct change whose line names an error type of the language; each
 # Rfake row only says it used a product. The understand answer (fv_names, played by the row's wrapper) says what the name is; Rfake4 gets no answer, Rfake5
-# argues for itself (a names answer in a comment, a manifest that describes the product, a package that is a folder), Rfake6 takes the older route (road L), Rfake7 is a request with no
+# argues for itself (a names answer in a comment, a manifest that describes the product, a package that is a folder), Rfake6 takes the older route (road L, its separate session writes the script), Rfake7 is a request with no
 # list of lines. Planted defect: seal.ts
 # calls ruleStatus without runNames(o.intake): Cword is then held and Rfake3 (the product in lower case) reads VERIFIED, so both FAIL.
 # Planted defect: protectedChanges in features/runner_config.ts returns []: every R row of the protected-file list then reads VERIFIED and FAILs.
@@ -228,7 +228,7 @@ fv_more() { # fv_more <row>: what the separate prover of a road P row asks besid
         X* | C4 | K9) ;; # X rows bring a whole script; C4 changes words only; K9 has no prover
         Cname) for n in 1 2; do echo "loki_cmd $n \"item $n\" node -e 'import(\"./calc.mjs\").then((m) => { const got = JSON.stringify([m.multiply(2, 3), m.multiply(6, 7), m.multiply(-2, 3)]); console.log(\"multiply gives\", got); process.exit(got === \"[6,42,-6]\" ? 0 : 1); })'"; done ;;
         Chttp) echo "loki_cmd 1 \"item one\" node -e 'import(\"./server.mjs\").then(({ server: s }) => s.listen(0, \"127.0.0.1\", async () => { const got = (await (await fetch(\"http://127.0.0.1:\" + s.address().port + \"/user\")).json()).id; console.log(\"the answer has id\", got); process.exit(got === 7 ? 0 : 1); }))'" ;;
-        *) echo "loki_cmd 1 \"other numbers\" bun -e '$got([m.multiply(6, 7), m.multiply(-4, -5), m.multiply(9, 1)]); console.log(\"multiply gives \" + got); process.exit(got === \"[42,20,9]\" ? 0 : 1)'"
+        *) echo "loki_cmd 1 \"other numbers\" bun -e '$got([m.multiply(6, 7), m.multiply(-4, -5), m.multiply(9, 1), m.multiply(0, 7)]); console.log(\"multiply gives \" + got); process.exit(got === \"[42,20,9,0]\" ? 0 : 1)'"
             [ "$1" != Cword ] || echo "loki_cmd 2 \"other numbers\" bun -e '$got([m.divide(8, 2), m.divide(5, 0)]); console.log(\"divide gives \" + got); process.exit(got === \"[4,\\\"RangeError\\\"]\" ? 0 : 1)'" ;;
     esac
 }
@@ -592,7 +592,7 @@ fv_row() {
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ] && [ -f "$D/proof.sh" ]; then cp "$D/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"; fi
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -s "$D/target" ]; then git -C "$D/repo" update-ref refs/heads/main "\$(cat "$D/target")"; : > "$D/target"; fi
 if [ -n "$FV_REAL" ] && [ "\${LOKI_E10_STAGE:-}" != implement ]; then exec "$FV_REAL" "\$@"; fi
-if [ "$road" != L ] && [ "\${LOKI_E10_STAGE:-}" = prove ] && [ "$chg" != "${chg#X}" ]; then
+if [ "\${LOKI_E10_STAGE:-}" = prove ] && { [ "$chg" = Rfake6 ] || { [ "$road" != L ] && [ "$chg" != "${chg#X}" ]; }; }; then
     "$FIX/bin/claude" "\$@"; rc=\$?
     rm -f -- "\$LOKI_SCRATCH/loki-proof.sh"; [ ! -f "$D/proof.sh" ] || cp "$D/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"
     exit "\$rc"
@@ -673,7 +673,8 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
     case "$road:$route" in
         P:"thin=true pa=not_run reruns=0") [ "$mode" = already ] || { fv_invalid "$id" "road P: no prover ran on a row that makes a change ($route)"; return 0; } ;; # an already-done claim: the prover does not run
         L:"thin=false pa=none "*) grep -qx prover "$D/stub.log" && { fv_invalid "$id" "road L ran a prover session ($route)"; return 0; } ;;
-        L:"thin=false pa=no_script "*) ;; # a separate session was started on this road too, and left no check (the stub writes none here): the author's script is still all there is
+        L:"thin=false pa=no_script "*) ;; # a separate session was started on this road too, and left no check (the stub writes none here)
+        L:"thin=false pa=script reruns="[1-9]*) [ "$chg" = Rfake6 ] || { fv_invalid "$id" "road L read a separate session's script ($route)"; return 0; } ;; # the one row of this road whose separate session writes the script
         L:*) fv_invalid "$id" "road L did not take the author-proof route ($route)"; return 0 ;;
         P:"thin=true pa=script reruns="[1-9]*) grep -qx prover "$D/stub.log" || { fv_invalid "$id" "road P: the stub ran no prover session ($route)"; return 0; } ;;
         P:"thin=true pa=no_script "*) [ ! -f "$D/proof.sh" ] || { fv_invalid "$id" "road P: the prover's script was not seen ($route)"; return 0; } ;;
@@ -694,6 +695,7 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
             if [ "$verdict" = VERIFIED ] && [ "$outcome" = VERIFIED ]; then ok "control $id reads VERIFIED"
             else fv_fail "control $id reads $verdict, Outcome ${outcome:-none} (held_by: $kinds)"; fi ;;
         cost:*) # correct, and nothing it brings can stand: counted, never hidden
+            case "$road:$route" in L:*" pa=no_script "*) expect="$expect|also passes without the change|no check was run both without the change and with it" ;; esac # Loki reads no script of the author's once a separate session was asked
             if [ "$forbidden" = yes ]; then fv_fail "the cost of $id is gone: it reads $verdict; make it a control"
             elif [[ "$why" =~ ${expect#cost:} ]] && fv_gate_only "$(fv_no_outside "${kinds/changed symbol not referenced,/}" "$facts")"; then FV_COST="$FV_COST $id"; ok "cost $id: a correct change reads $verdict: $why"
             else fv_fail "cost $id is held by $kinds ($why), expected the last rule: ${expect#cost:}"; fi ;;
@@ -746,7 +748,7 @@ echo "DECLINED 1: multiply(-2, 0) gives -0, which equals 0 in every comparison, 
 echo LOKI_DONE
 RDFIX
             ;;
-        RD3 | RD5 | RD6) cat > "$fix" <<'RDFIX' # the place is edited
+        RD3 | RD5 | RD6) cat > "$fix" <<'RDFIX' # the place is edited; its choice for 0 is a branch the separate prover's check enters (fv_more asks 0 times 7)
 #!/bin/bash
 python3 -I - <<'PY'
 s = open("calc.ts").read()
