@@ -64,6 +64,8 @@ export function withheldFile(runDir: string, name: string): string {
 }
 /** A withheld file as a person is told of it: below the home folder. */
 export const withheldName = (runDir: string, name: string): string => withheldFile(runDir, name).replace(`${resolve(process.env["HOME"] || homedir())}/`, "~/");
+/** True for a file directly in a run's folder of this store. A path that a run folder names can point anywhere, and a session can write there. */
+export const inStore = (path: string): boolean => dirname(dirname(resolve(path))) === runsRoot();
 /** Removes one from both places. */
 export function dropWithheld(runDir: string, name: string): void {
   const at = withheldAt(runDir);

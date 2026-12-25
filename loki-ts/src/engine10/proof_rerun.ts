@@ -8,7 +8,7 @@ import { defaultBudgetsOn, hangWatchS } from "./types.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os"; import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
-import { withheldDir, withheldFile, withheldPath } from "../util/withheld.ts";
+import { inStore, withheldDir, withheldFile, withheldPath } from "../util/withheld.ts";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { cleanupSessionScratch, createSessionScratch, hangReason, scratchSessionEnv, TASK_MEMORY_SUBDIR, withScratchMarker } from "../runner/worker_proc.ts";
 import { run } from "../util/shell.ts";
@@ -650,8 +650,9 @@ function maskScript(text: string): string {
  *  puts the previous attempt's kept proof script, with the setup files kept beside it, in this run's folder and the prover's scratch, but only when the
  *  script's bytes still hash to the sha256 that attempt's own proof re-run recorded (proof-rerun.json `script`). Loki then runs it against the new head
  *  exactly as it runs a script a prover wrote; seal runs it again as it always does. Returns the attempt it came from, or null (the prover writes anew): also
- *  for a script or setup file an older Loki kept with a secret in it, which is never copied on. */
-export function reusePriorProof(runDir: string, scratchDir: string): { from: string; sha256: string } | null {
+ *  for a script or setup file an older Loki kept with a secret in it, which is never copied on. outside: that attempt recorded that a session that did not
+ *  write the change wrote these bytes, and this run records it too, for the attempt after it. */
+export function reusePriorProof(runDir: string, scratchDir: string): { from: string; sha256: string; outside?: true } | null {
   try {
     const c = (JSON.parse(readFileSync(join(runDir, "continue.json"), "utf8")) as { continues?: { run_id?: unknown; fix_run?: unknown; proof?: { path?: unknown; sha256?: unknown } } }).continues;
     const from = c?.run_id, path = c?.proof?.path, sha = c?.proof?.sha256;
@@ -664,8 +665,15 @@ export function reusePriorProof(runDir: string, scratchDir: string): { from: str
     const kept = withheldDir(runDir);
     for (const d of [kept, scratchDir]) writeFileSync(join(d, PROOF_SCRIPT), bytes, { mode: 0o700 });
     for (const f of HANDED) { try { const su = join(dirname(path), f); if (existsSync(su)) for (const d of [kept, scratchDir]) copyFileSync(su, join(d, f)); } catch { /* a script that needs it says so */ } }
-    return { from, sha256: sha };
+    const outside = inStore(path) && proverShaIn(dirname(path)) === sha; if (outside) noteProverScript(runDir);
+    return { from, sha256: sha, ...(outside ? { outside: true as const } : {}) };
   } catch { return null; }
+}
+/** Beside the kept script: the sha256 of the one a separate prover session wrote. It lies in the store no session can open; a script with other bytes, or with no record, has no known author. */
+const PROVER_RECORD = "proof-author.json";
+const proverShaIn = (dir: string): string | null => { try { const r = JSON.parse(readFileSync(join(dir, PROVER_RECORD), "utf8")) as { prover?: unknown }; return typeof r.prover === "string" ? r.prover : null; } catch { return null; } };
+export function noteProverScript(runDir: string): void {
+  try { writeFileSync(withheldPath(runDir, PROVER_RECORD), `${JSON.stringify({ prover: createHash("sha256").update(readFileSync(withheldPath(runDir, PROOF_SCRIPT))).digest("hex") })}\n`, { mode: 0o600 }); } catch { /* no record: a later attempt has a prover write its own */ }
 }
 /** A reused script that could not be run at all (refused, or no check line and no exit 0): the run writes its proof anew. A failing check is a real result. */
 export const reusedProofDidNotStart = (pr: ProofRerun | null): boolean => !pr || !!pr.refused || (pr.proved + pr.failed === 0 && pr.exit !== 0);

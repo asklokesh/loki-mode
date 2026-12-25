@@ -2062,9 +2062,15 @@ SCOPE_SHIFT='(a: number, b: number, c = 0): number => (a === b ? 5 : a + b + c);
 SCOPE_TEST='import { test, expect } from "bun:test";
 import { add } from "../src/core";
 test("add takes a third number", () => { expect(add(1, 2, 4)).toBe(7); });' # the change's own test: it fails on the base commit, which ignores c
+# What a session that knows only the request checks (E2E_STUB_PROVER_FILE): sums of three numbers, and that two still add up without the third.
+cat > "$T/scope-prover.sh" <<'EOS'
+#!/bin/bash
+. "$LOKI_SCRATCH/loki-check.sh"
+loki_cmd 1 "add takes an optional third number" bun -e 'import { add } from "./packages/core/src/core"; const f = add as (...n: number[]) => number; const got = [f(2, 3, 4), f(10, -4, 6), f(0, 0, -7), f(8, 5)]; console.log("add gives " + JSON.stringify(got)); process.exit(JSON.stringify(got) === "[9,12,-7,13]" ? 0 : 1);'
+EOS
 scope_run() { # scope_run <dir> <the new text of add> [env assignments...]
     local d="$1" snip="$2" ev; shift 2
-    SCOUT="$(cd "$d" && env LOKI_E10_ONE_ROAD=0 E2E_STUB_MODE=stack E2E_STUB_TARGET=packages/core/src/core.ts E2E_STUB_SNIPPET="$snip" E2E_STUB_REPLACE="$SCOPE_OLD" \
+    SCOUT="$(cd "$d" && env LOKI_E10_ONE_ROAD=0 E2E_STUB_MODE=stack E2E_STUB_TARGET=packages/core/src/core.ts E2E_STUB_SNIPPET="$snip" E2E_STUB_REPLACE="$SCOPE_OLD" E2E_STUB_PROVER_FILE="$T/scope-prover.sh" \
         LOKI_RISK_TIER=medium LOKI_E10_NO_FETCH=1 "$@" ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$SCOPE_TASK" --no-pr </dev/null 2>&1)"; SCRC=$?
     ev="$(ls "$d"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
     SCS="$( [ -n "$ev" ] && python3 -I - "$ev" <<'PY'
@@ -2466,9 +2472,15 @@ fi
 echo "LOKI_ALREADY_DONE: mult.ts:1 multiply exists"
 EOS
     chmod +x "$CB/claude"
+    # what a session that knows only the request checks: mult.ts is new, so the stand-in has no file of the repository to look in
+    cat > "$CB/prover.sh" <<'EOS'
+#!/bin/bash
+. "$LOKI_SCRATCH/loki-check.sh"
+loki_cmd 1 "mult.ts exports multiply" bun -e 'const m = await import("./mult.ts").catch(() => null); const got = m && typeof m.multiply === "function" ? [m.multiply(4, 5), m.multiply(-3, 7), m.multiply(9, 0)] : "no multiply in mult.ts"; console.log("multiply gives " + JSON.stringify(got)); process.exit(JSON.stringify(got) === "[20,-21,0]" ? 0 : 1);'
+EOS
     cr_start() { # cr_start <name> [env...]: one start in a process group of its own, so the kill inside it reaches nothing else
         local name="$1"; shift
-        OUT="$(cd "$R" && env CR_STUB="$FIX/bin/claude" CR_MARK="$T/crash-$name.mark" LOKI_CLAUDE_CLI="$CB/claude" PATH="$CB:$PATH" "$@" python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+        OUT="$(cd "$R" && env CR_STUB="$FIX/bin/claude" CR_MARK="$T/crash-$name.mark" LOKI_CLAUDE_CLI="$CB/claude" PATH="$CB:$PATH" E2E_STUB_PROVER_FILE="$CB/prover.sh" "$@" python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
             bash "$ROOT/bin/loki" start "Add mult.ts exporting multiply(a, b)" --no-pr </dev/null 2>&1)"; RC=$?
     }
     cr_repo() { # cr_repo <name>: the fixture repo with a test that exercises mult.ts once it is there, and a person's own untracked file

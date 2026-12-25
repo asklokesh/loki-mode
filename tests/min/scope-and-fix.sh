@@ -1695,6 +1695,21 @@ const s = await import("./src/engine10/stages/seal.ts");
 console.log([{ proof_author: { status: "script" } }, { proof_author: { status: "script", reused_from: "r1" } }, { proof_author: { status: "no script" } }, { proof_author: { status: "not run" } }, {}].map((i) => s.proverWroteProof(i)).join(","));
 ' 2>&1)"
 [ "$P841" = "true,false,false,false,false" ] && ok "UNFINISHED-AUTHOR unit: only a script an independent prover wrote in this run lets an unfinished session be disclosed" || bad "UNFINISHED-AUTHOR unit gave: $P841"
+# OUTSIDE-REUSED: a script an earlier attempt left stands in for a new outside session only when that attempt recorded, in the store no session can open, that a
+# separate session wrote these bytes; the record goes on to the next attempt. No record, other bytes, or a script and a record outside the store: not
+# outside. Plants: proof_rerun.ts reusePriorProof drops inStore (cell 5 reads true), or drops the comparison with the script's hash (cell 4 reads true).
+mkdir -p "$T/or/home"; ORU="$(cd "$ROOT/loki-ts" && HOME="$T/or/home" OR="$T/or" bun --no-env-file --config=/dev/null -e '
+import * as fs from "node:fs"; import { createHash } from "node:crypto"; import { dirname } from "node:path";
+const pf = await import("./src/engine10/proof_rerun.ts"), wh = await import("./src/util/withheld.ts"), s = await import("./src/engine10/stages/seal.ts"), d = process.env.OR + "/";
+const run = (n: string): string => { fs.mkdirSync(d + n, { recursive: true }); return d + n; }, script = (r: string): string => wh.withheldPath(r, "loki-proof.sh");
+const next = (n: string, id: string, path: string): string => { const r = run(n); fs.writeFileSync(r + "/continue.json", JSON.stringify({ continues: { run_id: id, proof: { path, sha256: createHash("sha256").update(fs.readFileSync(path)).digest("hex") } } })); return r; };
+const outside = (r: string): string => { const x = pf.reusePriorProof(r, run("scratch")); return x ? String(x.outside === true) : "not reused"; };
+const one = run("e10-one"); fs.writeFileSync(script(one), "loki_cmd 1 a true\n"); const none = outside(next("e10-n1", "e10-one", script(one)));
+pf.noteProverScript(one); const two = next("e10-two", "e10-one", script(one)), first = outside(two), again = outside(next("e10-three", "e10-two", script(two)));
+const away = run("e10-one.away"); for (const f of fs.readdirSync(dirname(script(one)))) fs.copyFileSync(dirname(script(one)) + "/" + f, away + "/" + f); const forged = outside(next("e10-n3", "e10-one", away + "/loki-proof.sh"));
+fs.appendFileSync(script(one), "loki_cmd 1 b true\n"); const edited = outside(next("e10-n2", "e10-one", script(one)));
+console.log([none, first, again, edited, forged, s.proverWroteProof({ proof_author: { status: "script", reused_from: "r1", outside: true } })].join(","));' 2>&1 | tail -1)"
+[ "$ORU" = "false,true,true,false,false,true" ] && ok "OUTSIDE-REUSED unit: a kept script counts as an outside session's only with that attempt's own record of these bytes, and the record goes on" || bad "OUTSIDE-REUSED unit gave: $ORU"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # BY-THIS-CHANGE (proof_rerun.ts itemSplit, pr.ts acceptanceHead): a line with a check that fails without the change is "met by this change"; one whose
 # checks all pass without it is "already met before this change"; the headline counts only the first kind; with no comparison the old sentences stand.
@@ -2624,12 +2639,14 @@ wo_legs() {
         has "$label N3b post: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
         # N3c / N3d (the false-hold guards, #717): the CORRECT double plus an added triple, so the change also makes up a symbol (the plain $good snippet adds none).
         goodtriple="$good"$'\n}\n\nexport function triple(a: number): number {\n  return a * 3;'
-        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$newfail$existstriple"
+        # An added function in calc.ts keeps these legs on the work road (lib.sh stub_stack_road), where a model also reads the request's line; the stand-in gives no answer unless a leg brings one, and that would be a second hold beside the author's.
+        printf 'MET 1: calc.ts double returns a * 2, which is twice a\n' > "$T/n3-lines.txt"
+        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$newfail$existstriple" E2E_STUB_LINECHECK_FILE="$T/n3-lines.txt"
         own_held "$tf" && ok "$label N3c good plus exists: a real assertion on the changed function beside an exists-only case is held for its author alone" || { bad "$label N3c good plus exists: outcome is '$(outcome)' ($notes)"; dump; }
         case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label N3c good plus exists: the proof line names $tf ($mp)" ;; *) bad "$label N3c good plus exists: no proof line naming $tf: '$mp'" ;; esac
         [ "$(ev "[(e['data'].get('file'), e['data'].get('counts'), e['data'].get('standing')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', True, 1)]" ] && ok "$label N3c good plus exists: one proof.relevance event for $tf, its one real case counted" || bad "$label N3c good plus exists: proof.relevance events '$(ev "[e['data'] for e in E if e['type']=='proof.relevance']")'"
         n3d_state=$'\nlet shared: number;\ntest("stores", () => {\n  shared = calc.double(3);\n  expect(typeof shared).toBe("number");\n});\ntest("reads", () => {\n  expect(shared).toBe(6);\n});'
-        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$n3d_state"
+        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$n3d_state" E2E_STUB_LINECHECK_FILE="$T/n3-lines.txt"
         own_held "$tf" && ok "$label N3d state: a case that asserts on a value another case stored from the changed function is held for its author alone" || { bad "$label N3d state: outcome is '$(outcome)' ($notes)"; dump; }
         case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label N3d state: the proof line names $tf ($mp)" ;; *) bad "$label N3d state: no proof line naming $tf: '$mp'" ;; esac
         [ "$(ev "[(e['data'].get('file'), e['data'].get('counts'), e['data'].get('standing')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', True, 1)]" ] && ok "$label N3d state: one proof.relevance event for $tf, its case counted" || bad "$label N3d state: proof.relevance events '$(ev "[e['data'] for e in E if e['type']=='proof.relevance']")'" ;;
