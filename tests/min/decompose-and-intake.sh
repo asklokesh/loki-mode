@@ -2711,7 +2711,7 @@ ms_run() { # ms_run <repo> <log> <extra env...>: `loki start prd.md` on the mile
     local repo="$1" log="$2"; shift 2
     OUT="$(cd "$repo" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED -u LOKI_MILESTONE \
         LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$log" E2E_STUB_PROMPT_LOG="$log.prompt" \
-        E2E_STUB_MODE=milestone LOKI_E10_NO_FETCH=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" "$@" ${TO[@]+"${TO[@]}"} \
+        E2E_STUB_MODE=milestone E2E_STUB_PROVER=all LOKI_E10_NO_FETCH=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" "$@" ${TO[@]+"${TO[@]}"} \
         bash "$ROOT/bin/loki" start prd.md --max-cost 5 2>&1)"; RC=$?
 }
 ms_receipts() { # one line per receipt, oldest run first: run_id verdict base_sha head_sha
@@ -3403,7 +3403,7 @@ PEW
 PE_GOAL="Add part_a and part_b to calc.ts, one after the other"
 pe_run() { # pe_run [extra loki args...]: the real bin/loki start of the goal in PE_R through the wrapper; sets OUT and RC
     OUT="$(cd "$PE_R" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED -u LOKI_MILESTONE -u LOKI_SPLIT_PART -u LOKI_NO_RESUME \
-        LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$PE_W/bin/claude" PATH="$PE_W/bin:$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$PE_W/stub.log" E2E_STUB_MODE=done \
+        LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$PE_W/bin/claude" PATH="$PE_W/bin:$T/bin:$FIX/bin:$PATH" E2E_STUB_LOG="$PE_W/stub.log" E2E_STUB_MODE=done E2E_STUB_PROVER=all \
         LOKI_E10_NO_FETCH=1 LOKI_NONINTERACTIVE=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "$PE_GOAL" --max-cost 5 "$@" 2>&1)"; RC=$?
 }
 pe_parts() { python3 -I -c 'import json, glob, sys
