@@ -2,13 +2,13 @@
 // in the same repository over the same time. New file: it replaces four reports that counted runs, iterations, receipts and commits and never agreed on
 // how much was verified (docs/metrics.md names them). One unit here: a pull request that Loki opened and labelled, and that has closed.
 // Read only. Sources: the repository record (runs.jsonl, the run copies, outcomes.jsonl, ship.jsonl) and git. Nothing unread is counted as good.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { readEvents } from "../engine10/events.ts";
 import { labelWords } from "../engine10/output.ts";
 import { byLabelVersion, currentLabel, labelVersionOf, labelVersionWords, type EventEnvelope } from "../engine10/types.ts";
 import { categoryOf, type Category } from "../ship/change.ts";
-import { costPerKept, gradeOf, isSettled, kept, keptText, settledOf, STAY_DAYS, stayedOf } from "../measures/kept.ts";
+import { costPerKept, gradeOf, isSettled, kept, KEPT_MIN, keptText, settledOf, STAY_DAYS, stayedOf } from "../measures/kept.ts";
 import { deliveredHeadOf, outcomeRows, outcomeWords, refreshOutcomes } from "../util/receipt_record.ts";
 import { listRuns, registeredCheckouts, repoId, type RunEnd, type RunOutcome, type RunStart } from "../util/repo_record.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -378,10 +378,63 @@ export function renderScorecard(c: Scorecard): string {
   return `${out.join("\n")}\n`;
 }
 
+// ---------- the page for somebody outside (--out) ----------
+
+/** A name from outside, shown as it is: in a code span nothing is read as a link, a mention or markup. */
+const codeName = (s: string): string => `\`${clean(s).replace(/`/g, "?")}\``;
+const kindWords = (k: CardLine["category"]): string => (k === "all" ? "All changes" : k === "unknown" ? "Kind not read" : k);
+
+/** One markdown page from the cards --json prints: nothing is counted again here. No path, link, run id or issue text goes in. */
+export function scorecardPage(cards: readonly (Scorecard & { rows: readonly CardRow[] })[], notRefreshed = 0): string {
+  const out = ["# What stayed and what it cost", "", "Changes that Loki, an automated coding tool, opened as pull requests and that have since closed."];
+  const short: string[] = [];
+  for (const c of cards) {
+    const name = codeName(c.repo);
+    out.push("", `## Repository ${name}`, "");
+    if (!c.lines.length) {
+      out.push("No change Loki opened has closed here yet.");
+      const p = c.people_record;
+      if (p && p.merged >= HUMAN_MIN) out.push("", clean(p.say));
+      else if (p) short.push(`${name}: ${p.merged} changes by people are old enough to judge, ${HUMAN_MIN} are needed for a comparison.`);
+    } else {
+      const read = c.rows.map((r) => r.outcome.read_at).sort().at(-1);
+      out.push(`Period: ${c.since?.slice(0, 10) ?? "not known"} to ${read?.slice(0, 10) ?? "not known"}.`, "", "| Kind of change | Closed | Settled | Kept | Reverted | Rolled back or in an incident | Cost per kept change |", "|---|---|---|---|---|---|---|");
+      const people: string[] = [];
+      for (const l of c.lines) {
+        const few = l.kept.of < KEPT_MIN;
+        const of = (k: "reverted" | "after_deploy"): number => Object.values(l.labels).reduce((n, x) => n + x[k], 0);
+        const cost = few ? `too few to say (${l.kept.of} settled)` : l.cost_per_kept_usd !== null ? money(l.cost_per_kept_usd) : l.kept.n ? "not measured" : "none kept";
+        out.push(`| ${kindWords(l.category)} | ${l.closed} | ${l.kept.of} | ${few ? `too few to say (${l.kept.n} of ${l.kept.of} settled)` : l.kept.text} | ${of("reverted")} | ${of("after_deploy")} | ${cost} |`);
+        const h = l.revert.human, k = l.revert.loki, kind = kindWords(l.category);
+        if (h.merged < HUMAN_MIN) short.push(`${name}, ${kind}: no comparison with people, who have ${h.merged} changes old enough to judge (${HUMAN_MIN} are needed).`);
+        else if (few) people.push(`- ${kind}: people reverted ${share(h.reverted, h.merged)}. Loki: too few to say (${l.kept.of} settled).`);
+        else people.push(`- ${kind}: Loki reverted ${share(k.reverted, k.merged)}, people ${share(h.reverted, h.merged)}: ${l.revert.say}.`);
+        if (l.reviews_not_read) short.push(`${name}, ${kind}: merged changes whose reviews could not be read, so not counted as kept: ${l.reviews_not_read}.`);
+        if (l.unpriced) short.push(`${name}, ${kind}: changes with no measured cost: ${l.unpriced}.`);
+      }
+      if (people.length) out.push("", "Beside the changes people made in this repository over the same time:", "", ...people);
+    }
+    if (c.outcomes_read.n < c.outcomes_read.of) short.push(`${name}: what became of ${c.outcomes_read.of - c.outcomes_read.n} of ${c.outcomes_read.of} pull requests could not be read.`);
+    if (c.open) short.push(`${name}: pull requests still open, so in no figure: ${c.open}.`);
+  }
+  if (notRefreshed) short.push(`The code host could not be read for ${notRefreshed} of these repositories; their stored results are shown.`);
+  out.push("", "## What could not be read, or was too little to say", "", ...(short.length ? short.map((x) => `- ${x}`) : ["Nothing to report."]));
+  out.push("", "## What the numbers mean", "",
+    "- Closed: a pull request Loki opened that was merged or closed.",
+    `- Settled: closed without a merge, or merged and either taken back or merged at least ${STAY_DAYS} days ago.`,
+    `- Kept: merged with no edit by a person, reviewed by somebody else (or VERIFIED, with every check of the code host green), not repaired later on the same lines, and still standing after ${STAY_DAYS} days. A share is given from ${KEPT_MIN} settled changes.`,
+    "- Reverted: merged, then undone by a revert.",
+    "- Rolled back or in an incident: taken out of production, or linked to an incident, after a deploy.",
+    `- Cost per kept change: the measured cost of the runs for all settled changes, divided by the kept ones. Given from ${KEPT_MIN} settled changes.`,
+    `- Beside people: reverts among merged changes at least ${STAY_DAYS} days old, for people counted within ${STAY_DAYS} days. Shown from ${HUMAN_MIN} changes by people.`);
+  return `${out.join("\n")}\n`;
+}
+
 const HELP = `loki report scorecard: what became of the changes Loki labelled, beside the changes people made
 
   loki report scorecard [--json] [--no-refresh]   This repository
   loki report scorecard --all [--json]            Every repository on this machine that Loki worked in
+  loki report scorecard --out FILE [--all]        Write a markdown page to hand to somebody outside (never overwrites a file)
   loki report scorecard --sample N                N closed changes with their links and what was read, to check by hand
   loki report scorecard --send [--all]            Send the rows to the Hub, for the figures of an organisation and a company
                                                   (a Hub reads the repositories of its own machine by itself)
@@ -400,11 +453,20 @@ export async function runScorecard(argv: readonly string[], o: { env?: NodeJS.Pr
   }
   const at = argv.indexOf("--sample");
   const sample = at >= 0 ? Number(argv[at + 1]) : 0;
-  const known = argv.filter((a, i) => !["--json", "--all", "--no-refresh", "--send", "--sample"].includes(a) && !(at >= 0 && i === at + 1));
+  const to = argv.indexOf("--out");
+  const file = to >= 0 ? argv[to + 1] : undefined;
+  const known = argv.filter((a, i) => !["--json", "--all", "--no-refresh", "--send", "--sample", "--out"].includes(a) && !(at >= 0 && i === at + 1) && !(to >= 0 && i === to + 1));
   if (known.length || (at >= 0 && !(Number.isInteger(sample) && sample > 0))) {
     process.stderr.write(`loki report scorecard: ${known.length ? `unknown option ${known[0]}` : "--sample needs a whole number"}\n`);
     return 2;
   }
+  const taken = (): number => (process.stderr.write(`loki report scorecard: ${clean(file!)} already exists. Loki never overwrites a file; name a new one.\n`), 2);
+  if (to >= 0) {
+    const why = !file || file.startsWith("-") ? "--out needs a file name" : has("--json") || has("--send") || at >= 0 ? "--out cannot be used with --json, --send or --sample" : null;
+    if (why) return (process.stderr.write(`loki report scorecard: ${why}\n`), 2);
+    if (existsSync(resolve(file!))) return taken();
+  }
+  let notRefreshed = 0;
   const dirs = has("--all") ? registeredCheckouts(env) : [o.repoDir ?? process.cwd()];
   const seen = new Set<string>();
   const cards: (Scorecard & { rows: CardRow[] })[] = [];
@@ -421,6 +483,7 @@ export async function runScorecard(argv: readonly string[], o: { env?: NodeJS.Pr
     seen.add(key);
     if (!has("--no-refresh")) {
       const r = await refreshOutcomes(dir, { env, max: 200 });
+      if (r.failed) notRefreshed++;
       if (r.failed) process.stderr.write(`loki report scorecard: ${key}: ${r.failed}; showing what is stored\n`);
     }
     const p = await cardParts(dir, env);
@@ -430,6 +493,18 @@ export async function runScorecard(argv: readonly string[], o: { env?: NodeJS.Pr
   if (has("--send")) {
     out(sent.length ? `${sent.map(clean).join("\n")}\n` : "No Loki pull request has been recorded here yet, so there is nothing to send.\n");
     return sent.every((l) => l.includes(" sent to the Hub")) ? 0 : 1;
+  }
+  if (file !== undefined) {
+    if (!cards.length) return (out("No Loki pull request has been recorded here yet, so there is nothing to score. No file was written.\n"), 1);
+    out(`Repositories named in the file: ${cards.map((c) => clean(c.repo)).join(", ")}\n`);
+    try {
+      writeFileSync(resolve(file), scorecardPage(cards, notRefreshed), { flag: "wx" });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") return taken();
+      return (process.stderr.write(`loki report scorecard: cannot write ${clean(file)}\n`), 1);
+    }
+    out(`Wrote ${clean(file)}. Nothing was uploaded.\n`);
+    return 0;
   }
   if (sample) {
     const rows = cards.flatMap((c) => c.rows.map((r) => ({ ...r, repo: c.repo }))).sort((a, b) => (a.run_id < b.run_id ? 1 : -1)).slice(0, sample);
