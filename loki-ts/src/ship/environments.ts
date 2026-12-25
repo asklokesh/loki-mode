@@ -170,7 +170,7 @@ export async function uncovered(repoDir: string, recordDir: string, base: string
     });
   });
   const { verifyReceipt } = await import("../engine10/verify_cmd.ts");
-  const { mergeOnly } = await import("../util/pr_lessons.ts");
+  const { targetOnly } = await import("../util/pr_lessons.ts");
   const intact = async (path: string): Promise<boolean> => { const v = await verifyReceipt(path); return v.verdict === "VERIFIED" && !!v.receiptSha256; };
   const seen = new Set<string>();
   let gap = head;
@@ -183,7 +183,7 @@ export async function uncovered(repoDir: string, recordDir: string, base: string
     const parents = git(["rev-list", "--parents", "-n", "1", at]).trim().split(" ").slice(1);
     for (const { path, r, from } of all) {
       if (from === at || !(r["head_sha"] === at || (at === head && r["tree"] === tree)) || !under(from, at)) continue;
-      const brought = parents.length === 2 && r["head_sha"] === at && from === parents[0] && under(parents[1]!, base) && mergeOnly(r, git, from, at, parents[1]!);
+      const brought = parents.length === 2 && r["head_sha"] === at && from === parents[0] && under(parents[1]!, base) && targetOnly(r, git, from, at, parents[1]!)?.length === 0;
       if ((readVerdict(r).verdict === "VERIFIED" || brought) && (await intact(path)) && (await reaches(from))) return true;
     }
     return false;

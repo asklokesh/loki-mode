@@ -5,6 +5,22 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.85.8 - Vitest suites are counted, database tests get their tables, and the tour shows a real receipt
+
+### Fixed
+- A Vitest suite that passes but whose printed summary Loki cannot read is no longer left as not run. Loki runs that suite once more with Vitest's own JSON report and counts from it. It counts only when that run also exits without a failure and at least one test ran.
+- A database test that failed because the database Loki started for it had no tables now gets them. Loki sets up a new database with the repository's own migrate command (a migrate script in package.json, or Prisma's migrations) and runs the test again. The code before the change is treated the same way.
+- Loki does not run a migrate command that could reach another database: when the code or the script names its own database address, reads its own environment file or empties a database, the test stays as not run.
+
+### Changed
+- `loki tour` shows a sealed sample receipt with the label VERIFIED, and the check command under it works offline. The receipt's own check passes, and a changed copy reads TAMPERED.
+
+### Removed or replaced
+- The old tour sample, with a label Loki no longer uses, and the program that drew it are gone.
+
+### Limits
+- Databases set up by other tools, such as Alembic, are not covered yet.
+
 ## v13.85.7 - On Node 20 and 22, a correct change with its own test can read VERIFIED
 
 ### Fixed

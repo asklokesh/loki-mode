@@ -1,5 +1,6 @@
 // B4: opt-in cross-lab review between verify and seal. A second provider reads the committed diff read-only and may only DOWNGRADE the verdict (flag adds NOT PROVEN, block caps at NOT PROVEN). Off
 // unless loki.yaml `review:`, LOKI_REVIEW_PROVIDER or LOKI_XVENDOR_DEFAULT is set; with none of these, a high-tier run on the claude provider reviews with its own CLI, a medium-tier one only with LOKI_REVIEW_DEFAULT=1 (reviewDefaultOn; LOKI_REVIEW_PROVIDER=off|none opts out). L003: this is the run's only review session.
+import { mergedIn, readAgainst } from "../../util/base_guard.ts";
 import { createHash } from "node:crypto";
 import { hostileFilesOf, hostileReviewLine, isHostileRow, saveHostileRows } from "../../features/hostile_input.ts";
 import { defaultBudgetsOn } from "../types.ts";
@@ -451,6 +452,7 @@ export const reviewLead = (agentPrompt?: string, env: NodeJS.ProcessEnv = proces
 const LIVE_REVIEWS = new Set<AbortController>();
 export function cancelReviews(): void { for (const c of [...LIVE_REVIEWS]) { try { c.abort(); } catch { /* best effort */ } LIVE_REVIEWS.delete(c); } }
 export async function crossReview(ctx: RunContext, verdict: Wanted, head: string, signal?: AbortSignal, early = false, follow?: { from: string; earlier: string[]; n?: number; answers?: ReadonlyMap<number, string>; defects?: readonly Defect[]; checks?: ReadonlyMap<string, string> }, costTag = ""): Promise<CrossReview | null> {
+  const mergedTarget = mergedIn(ctx.repoDir, ctx.baseSha, head, ctx.outputs?.().intake); ctx = readAgainst(ctx, mergedTarget); // what the run merged in from its target is not its change, so it is not what is reviewed
   // early: no risk record exists yet (verify writes it), so the reviewer is the configured one, else the run's own CLI; `head` is a tree of the uncommitted change
   const agent = configuredReviewer(ctx.repoDir), picked = pickReviewer(ctx, agent), earlyP = early && !picked.p && ctx.provider === "claude" && !isOff(process.env["LOKI_REVIEW_PROVIDER"]) ? (ctx.provider as ReviewProvider) : null;
   const p = picked.p ?? earlyP, dflt = picked.p ? picked.dflt : earlyP !== null; if (!p) return null; // a configured reviewer/council agent turns the default review on
@@ -469,6 +471,7 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   if (roomS(ctx) < MIN_REVIEW_S) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: insufficient run time for ${p}`] });
   const d = await safeGitRun(ctx.repoDir, ["diff", "--no-color", follow ? follow.from : ctx.baseSha, head, "--", ".", ":(exclude).loki"], { timeoutMs: 20000 }).catch(() => null);
   if (!d || d.exitCode !== 0) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: diff unavailable for ${p}`] });
+  if (mergedTarget && !follow && !d.stdout.trim()) return null; // the plain merge: nothing of the run's own to read
   const byNumber = new Map<number, { id: string; text: string; check?: string }>(); // the earlier problems that are reviewer findings on the ledger: given by id and whole text, with the check that carries the id when one does
   follow?.earlier.forEach((e, i) => { const k = follow.defects?.find((x) => !x.closed && sameFinding(x.text, e)); if (k) byNumber.set(i + 1, { id: k.id, text: k.text, ...(follow.checks?.get(k.id) ? { check: follow.checks.get(k.id)! } : {}) }); });
   const answersFor = follow?.answers ? new Map([...follow.answers].filter(([n]) => !byNumber.has(n))) : undefined; // the builder's reasons for a reviewer finding are never given to the reader
