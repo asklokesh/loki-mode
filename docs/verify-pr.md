@@ -253,7 +253,7 @@ on:
 jobs:
   loki:
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.90.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.91.0
 ```
 
 1. Add it as `.github/workflows/loki-verify.yml` on the default branch.

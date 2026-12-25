@@ -5,6 +5,19 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.91.0 - Accept or refuse what Loki learned from its failures
+
+### Added
+- `loki improve` lists every run behind each cause, so each count can be traced. Runs older than the window are counted apart.
+- `loki improve loop refuse <id>` closes a proposal, and it is not proposed again.
+- `loki improve loop accept <id>` records that you acted on an advice and counts the later runs that hit the same cause. `loki improve loop rollback <id>` undoes it. With fewer than 5 later runs it says "Too few runs to tell".
+- The Knowledge page of the Hub has the same choices: "I did this" and "Refuse".
+
+### Limits
+- A note can be accepted only after 3 later matching runs. It can be refused at any time.
+- An accepted note goes into the brief of runs on this machine, not into the repository's own instruction file.
+- `loki improve loop enforce`, which is off unless you turn it on, still tries a ready note before you have seen it.
+
 ## v13.90.0 - Sites without outside network see every address Loki would call
 
 ### Added
