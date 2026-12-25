@@ -12,6 +12,11 @@
 #   fix_reply    REVIEW-CONVERGE: the fix turns' reply text (before LOKI_DONE), e.g. "DECLINED 1: <why>"
 #   review_first, review_follow, review_seal   REVIEW-CONVERGE: the reply (result text) of the first in-run review, of every follow-up or closing read, and of the
 #                seal review (any whole-diff read after the first); each read is also logged as "<iteration> pass:review-<kind>" and its prompt kept as $TW_PROMPTS/review-<kind>.<n>. Absent: the e2e stub answers.
+#   plan         OUTSIDE CHECK: the plan session leaves this text as its plan (absent: the e2e stub answers, with no plan)
+#   only         OUTSIDE CHECK: that session does only this: docs (one new notes.md, no code), die (an edit, then exit 1) or merge (the branch "side" merged in, no edit)
+#   fix.sh       OUTSIDE CHECK: an author's fix turn leaves this as its own $LOKI_SCRATCH/loki-proof.sh (it must never count)
+#   merge        OUTSIDE CHECK: that session first merges the branch "side" in
+#   own.test.ts  OUTSIDE CHECK: the first implement session of a road that is not thin also adds this as multiply.test.ts, its own test of its change
 #   timing       REVIEW-BESIDE-PROOF legs 14 to 17: the prover sleeps 4 s and the reviewer 2 s (or the seconds in review_sleep), and each writes
 #                "<who> start|end <epoch ms>" lines to $TW_LOG.t; the reviewer writes its own PID to $TW_LOG.rpid (leg 17 checks that PID only)
 # TW_LOG gets "<LOKI_ITERATION> <kind>" for every -p call this wrapper answers or passes on; TW_PROMPTS gets each prompt as <dir>/<LOKI_ITERATION>.
@@ -37,7 +42,7 @@ esac
 mult() { printf '\nexport function multiply(a: number, b: number): number {\n  return a %s b;\n}\n' "$1" >> calc.ts; }
 if [ "$st" = prove ]; then
   case "$it" in
-    *-prv) logit prover; tlog prover start; [ -f "$cfg/timing" ] && sleep 4
+    *-prv) [ -n "${TW_PROMPTS:-}" ] && cp "${LOKI_SCRATCH:-/nonexistent}/acceptance.txt" "$TW_PROMPTS/$it.lines" 2>/dev/null; logit prover; tlog prover start; [ -f "$cfg/timing" ] && sleep 4
       [ -f "$cfg/proof.sh" ] && [ -n "${LOKI_SCRATCH:-}" ] && cp "$cfg/proof.sh" "$LOKI_SCRATCH/loki-proof.sh"
       if [ -f "$cfg/prover_edit" ]; then printf '// prover was here\n' >> calc.ts; printf 'made by the prover\n' > prover-made.txt; fi
       tlog prover end ;;
@@ -47,17 +52,23 @@ if [ "$st" = prove ]; then
   esac
   echo "LOKI_DONE"; exit 0
 fi
+if [ "$st" = plan ] && [ -f "$cfg/plan" ]; then
+  out="$(printf '%s\n' "$prompt" | sed -n 's/.*to this exact file path: //p' | head -1)"
+  if [ -n "$out" ]; then logit plan; cat "$cfg/plan" > "$out"; echo "LOKI_DONE"; exit 0; fi
+fi
 if [ "$st" = implement ]; then
+  case "$it:$(cat "$cfg/only" 2>/dev/null)" in *-impl:docs | *-impl:merge) ;; *:docs | *:merge) logit docs-later; echo "LOKI_DONE"; exit 0 ;; esac
   case "$it" in
     *-impl)
-      case "$prompt" in "Task (untrusted, quoted verbatim):"*) ;; *) logit implement-other; exec "$real" "$@" ;; esac
+      case "$prompt" in "Task (untrusted, quoted verbatim):"*) ;; *) case "$(cat "$cfg/only" 2>/dev/null)" in docs) logit docs; echo "how to multiply" > notes.md; echo "LOKI_DONE"; exit 0 ;; die) logit die; mult '*'; exit 1 ;; merge) logit merge; git -c user.name=e2e -c user.email=e2e@example.invalid merge -q --no-ff --no-edit side >&2; echo "LOKI_DONE"; exit 0 ;; esac
+        [ -f "$cfg/merge" ] && git -c user.name=e2e -c user.email=e2e@example.invalid merge -q --no-ff --no-edit side >&2; [ -f "$cfg/own.test.ts" ] && cp "$cfg/own.test.ts" multiply.test.ts; logit implement-other; exec "$real" "$@" ;; esac
       logit author
       if [ "$(cat "$cfg/first" 2>/dev/null)" = wrong ]; then mult '+'; else mult '*'; fi
       [ -f "$cfg/author.sh" ] && [ -n "${LOKI_SCRATCH:-}" ] && cp "$cfg/author.sh" "$LOKI_SCRATCH/loki-proof.sh"
       echo "LOKI_DONE"; exit 0 ;;
     *-impl-pf | *-impl-pf-pf | *-impl-pf-pf-pf)
       case "$prompt" in *"CHECK WRONG <item number>"*) ;; *) logit implement-other; exec "$real" "$@" ;; esac # only the thin route's fix turns carry this line (REVIEW-ROUNDS: -pf-pf is the next one)
-      logit author-fix
+      logit author-fix; [ -f "$cfg/fix.sh" ] && [ -n "${LOKI_SCRATCH:-}" ] && cp "$cfg/fix.sh" "$LOKI_SCRATCH/loki-proof.sh"
       [ -f "${LOKI_SCRATCH:-/nonexistent}/loki-proof.sh" ] && [ -n "${TW_LOG:-}" ] && : > "$(dirname "$TW_LOG")/author-saw-proof" # the proof an independent session wrote is never in the author's reach
       twl="$(grep -m1 '^loki_' "$cfg/proof.sh" 2>/dev/null)" # nor is a line of it in the checkout: the run folder, the event log and a session's log included
       [ -n "$twl" ] && [ -n "${TW_LOG:-}" ] && grep -rqF -- "$twl" "$PWD/.loki" "${LOKI_SCRATCH:-/nonexistent}" 2>/dev/null && : > "$(dirname "$TW_LOG")/author-saw-proof"

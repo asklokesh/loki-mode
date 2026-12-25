@@ -21,4 +21,8 @@ rc=$?
 if [ "${E2E_OPENCODE_TEST:-}" = 1 ] && [ ! -f multiply.test.ts ] && grep -q 'export function multiply' calc.ts 2>/dev/null; then
     printf 'import { expect, test } from "bun:test";\nimport * as calc from "./calc";\n\ntest("multiply", () => {\n  expect(calc.multiply(3, 4)).toBe(12);\n});\n' > multiply.test.ts
 fi
+# E2E_OPENCODE_TEST=weak: its test passes on a right multiply() and on one that adds
+if [ "${E2E_OPENCODE_TEST:-}" = weak ] && [ ! -f multiply.test.ts ] && grep -q 'export function multiply' calc.ts 2>/dev/null; then
+    printf 'import { expect, test } from "bun:test";\nimport { multiply } from "./calc";\n\ntest("multiply", () => {\n  expect(multiply(2, 2)).toBe(4);\n});\n' > multiply.test.ts
+fi
 exit "$rc"

@@ -404,6 +404,14 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       return note(`attempts could not run: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`); }
     finally { reopen(); timeline.push({ stage: "implement", startMs: t0, endMs: ctx.clock.now() }); }
   };
+  /** OUTSIDE CHECK (stages/implement.ts outsideLate): the implement stage starts the session itself, except while a Wall is still being written; and an extra attempt can win
+   *  over a first one that left no script. The tree that goes to verify then gets its one session here. */
+  const outsideNow = async (): Promise<void> => {
+    const impl = outputs.implement, pa = impl?.proof_author as { status?: unknown; reused_from?: unknown; outside?: unknown; failed_here?: unknown } | undefined; if (impl?.exit !== "done" || (pa && (pa.reused_from === undefined || pa.outside === true || pa.failed_here === true /* a new script would hide what the kept one found */) /* else nobody recorded who wrote the script an earlier run left */ && (pa.status === "script" || !(impl.attempts as Obj | undefined)?.winner)) || capReached() || fatal || limited) return;
+    const { outsideDue, outsideLate } = await import("./stages/implement.ts"); if (!outsideDue(sctx)) return;
+    const t0 = ctx.clock.now(), done = await outsideLate(sctx, capCtl.signal, impl); timeline.push({ stage: "implement", startMs: t0, endMs: ctx.clock.now() });
+    if (!limited) { outputs.implement = done; ctx.emit("proof.author", "implement", done.proof_author as Obj); } // the stage's own record is already written, so this one says it; a session a usage limit cut is started again when the run goes on
+  };
   /** Q1 PROVE: once, after implement and before the first verify, on the runs stages/prove.ts proveApplies names (issue runs on claude, implement done).
    *  It gets the run time left before verify's window and the tail; with too little, or when it does not complete, its record says why and seal caps the label. */
   const proveNow = async (): Promise<void> => {
@@ -736,6 +744,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       else if (wallJob && todo.includes("implement") && !(await (wallJob as WallJob).snap)) { const j = wallJob as WallJob, t0 = j.t0; abortWall(); ctx.emit("stage.failed", "wall", { duration_s: (ctx.clock.now() - t0) / 1000, reason: "wall base snapshot unavailable: nothing installed" }); } // the base copy must be complete before implement edits the tree; no copy means no Wall
       if (wallJob && todo[0] === "verify") await installWallJob(); // FC-VACUOUS-WALL-GREEN: a Wall green on base no longer ends the run here
       if (todo[0] === "verify" && !outputs.verify && !jumped) scaffoldNow(); // LOKI_E10_SCAFFOLD: the deterministic release-note fragment, before the first verify so verify and the commit see it
+      if (todo[0] === "verify" && !outputs.verify && !jumped) await outsideNow();
       if (todo[0] === "verify" && !outputs.verify && !jumped && !outputs.prove && proveApplies(ctx.provider, outputs)) await proveNow(); // Q1 PROVE: after implement's continue loop and review turn, before verify // LOKI_E10_SCAFFOLD: the deterministic release-note fragment, before the first verify so verify and the commit see it
       if (todo[0] === "seal" && !jumped) await fullPass(); // the full pass before any reading of the work, and again after the closure rounds below, whichever road reached the seal stage: it does nothing when the last verify was complete on this tree
       if (todo[0] === "seal" && CLOSURE_ROUNDS_BUILT && (verifiedOn() || !judgeOff()) && !jumped && !capHit && !fatal && (stopped === null || (stopped === "stalled" && !judgeOff())) && outputs.implement?.exit === "done" && outputs.commit !== undefined && outputs.commit.failed !== true) {
@@ -774,7 +783,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         const cascadeNow = cascadeV0On() && !fatal && !capHit && (wallFailedOf(outputs.verify) || (cascadeIntroducedOn() && failureClasses(outputs).introduced.length > 0)); // VERIFY-PLAN V11: or an introduced failure, behind its own knob // CASCADE-V0: only the Wall's own failing tests start the next model, before any fix round
         if (cascadeNow || (!cascadeV0On() && attemptsEarly() && !fatal && !capHit && hasFailures(outputs.verify) && /haiku/i.test(String(outputs.implement?.model ?? ctx.model)))) { // EXP-0010 early: a red first attempt on Haiku gets its parallel attempts BEFORE any fix round; a green winner leaves nothing for the fix loop below
           const x = await extraAttempts(); attemptsRan = x.ran;
-          if (x.changed) { scaffoldNow(); const v = await runStage("verify", true); sigs.push(sigOf(outputs.verify, v)); }
+          if (x.changed) { scaffoldNow(); await outsideNow(); const v = await runStage("verify", true); sigs.push(sigOf(outputs.verify, v)); }
         }
         // WHAT NEXT (#931): each check that did not pass is followed by one decision (fix_in_run.ts decideNext). `signal` is why the rule would not go on; it
         // hands the question to the model and ends nothing by itself.
@@ -870,7 +879,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         if (!fatal && !capHit && (stopped === null || stopped === "stalled") && !attemptsRan && !cascadeV0On() && !isClean(attemptSignalOf(outputs, outputs.implement?.exit === "spec_conflict"))) { // EXP-0010: a first attempt that is not clean (red, a conflict, or NOT PROVEN lines) gets N-1 more in parallel (not again when the early switch already ran them)
           const x = await extraAttempts();
           if (x.ran) stopped = null; // the fix rounds' stall was answered by fresh attempts: the best tree is delivered as NOT PROVEN when still red, never reported as a stall
-          if (x.changed) { scaffoldNow(); const v = await runStage("verify", true); sigs.push(sigOf(outputs.verify, v)); } // verify judges the winner's tree
+          if (x.changed) { scaffoldNow(); await outsideNow(); const v = await runStage("verify", true); sigs.push(sigOf(outputs.verify, v)); } // verify judges the winner's tree
         }
         const wasConflict = outputs.implement?.exit === "spec_conflict";
         if (!fatal && !capHit && stopped === null && await deliverOverWallConflict(outputs, ctx.repoDir, () => runStage("verify", true), (path, why) => ctx.emit("wall.arbitrated", "wall", { path, discarded: why }), { runDir: ctx.runDir, restored: (v) => ctx.emit("stage.completed", "verify", { ...v, restored: true }) }) && wasConflict) ctx.emit("spec.conflict", "implement", { delivered: true, reason: outputs.implement?.spec_conflict_reason ?? null }); // a Wall defect never discards correct code (util/conflict_resume.ts)

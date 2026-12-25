@@ -75,9 +75,11 @@
 #   stages/prove.ts proofAuthorBrief) logs as stage "prover". It is given the prover brief (the task quoted in it) and $LOKI_SCRATCH/acceptance.txt, the
 #   numbered lines Loki writes there; it never sees the author's reply or script. From those alone it writes $LOKI_SCRATCH/loki-proof.sh: one loki_cmd
 #   check per line of the form "<name>(<args>) returns <value>" (args and value JSON), calling <name> from the first .ts or .py file the task names that
-#   exists here (else calc.ts, else calc.py), printing what it got and passing only on the value the line states. A line of any other form gets no check;
-#   no such line, no script. Its resume ("Loki ran your script again by itself.") leaves the script as it is. E2E_STUB_PROVER=task writes it,
-#   off|0|none|no writes none; unset, it follows PROOF below (on, off in apply mode).
+#   exists here (else calc.ts, else calc.py), printing what it got and passing only on the value the line states. A line that names multiply, in
+#   any words, also gets a check of its product with an input the request does not state, as a real session writes. A line of any other form gets no check;
+#   no such line, no script, except with E2E_STUB_PROVER=all, where a line that names slice_<id>, milestone_<n> or part_<id> gets two of what it gives. Its resume ("Loki ran your script again by itself.") leaves the script as it is. E2E_STUB_PROVER=task writes it,
+#   off|0|none|no writes none; unset, it follows PROOF below (on, off in apply mode). E2E_STUB_PROVER_FILE=<file>: a leg's own script, written from its
+#   request alone, in place of all that (a request about anything but multiply() has no other).
 # E2E_STUB_SPLIT (JSON text): the MASS-2 split planning session writes it to the file its brief names.
 # E2E_STUB_IMPL_CONFLICT=<text>: an implement session not on sonnet answers LOKI_SPEC_CONFLICT: <text>; on sonnet it implements.
 # E2E_STUB_DONE_CONFLICT=<text>: in done mode the implement session writes multiply() once (never a second copy) and answers LOKI_SPEC_CONFLICT: <text> (tests/min/decompose-and-intake.sh declined-part leg).
@@ -90,6 +92,7 @@
 #   E2E_STUB_STASH_THEN=partial: it writes a second file extra.ts, sets only that file aside, and ends normally (not stopped);
 #   E2E_STUB_STASH_THEN=killworker: after the stash it also kills the engine worker (found as the child of the pid in run.pid), as a crash would.
 set -u
+[ -n "${E2E_STUB_PY:-}" ] && python3() { "$E2E_STUB_PY" "$@"; } # E2E_STUB_PY=<path>: this stand-in's own python, for a leg whose PATH has none for Loki
 if [ -n "${E2E_STUB_STASH:-}" ] && [ "${LOKI_E10_STAGE:-}" = "$E2E_STUB_STASH" ] && [ -n "${E2E_STUB_STASH_MARK:-}" ] && [ ! -f "$E2E_STUB_STASH_MARK" ] && case " $* " in *" -p "*) true ;; *) false ;; esac; then
   _stub_set_aside() {
     : > "$E2E_STUB_STASH_MARK"
@@ -153,6 +156,9 @@ case "${LOKI_E10_STAGE:-}:$prompt" in
   "implement:"*"say so on a line starting CHECK WRONG <item number>:"*) thin=fix ;;
   "prove:You did not write this change."*) thin=prover ;;
   "prove:Loki ran your script again by itself."*) thin=prover-again ;;
+  ":You did not write this change."*) thin=prover ;; # the Agent SDK's session is not told its stage (providers.ts removes LOKI_E10_* from its env)
+  ":Loki ran your script again by itself."*) thin=prover-again ;;
+  "prove:"*"You did not write this change."*) thin=prover ;; # opencode is handed one text, in which other lines of Loki's come first
 esac
 case "$thin" in author | fix) stage=implement ;; prover | prover-again) stage=prover ;; esac
 is_wall=0; case "$prompt" in *"Loki 10 Wall author"*) is_wall=1 ;; esac
@@ -265,7 +271,9 @@ _stub_prover_on() {
   case "${E2E_STUB_PROVER:-}" in 0 | off | none | no) return 1 ;; '') _stub_proof_on ;; *) return 0 ;; esac
 }
 if [ "$stage" = prover ]; then
-  if [ "$thin" = prover ] && _stub_prover_on && [ -n "${LOKI_SCRATCH:-}" ] && [ -d "$LOKI_SCRATCH" ]; then
+  if [ "$thin" = prover ] && _stub_prover_on && [ -f "${E2E_STUB_PROVER_FILE:-}" ] && [ -d "${LOKI_SCRATCH:-}" ]; then
+    cp "$E2E_STUB_PROVER_FILE" "$LOKI_SCRATCH/loki-proof.sh"
+  elif [ "$thin" = prover ] && _stub_prover_on && [ -n "${LOKI_SCRATCH:-}" ] && [ -d "$LOKI_SCRATCH" ]; then
     _STUB_PROMPT="$prompt" python3 -I - "$LOKI_SCRATCH" <<'PY'
 import json, os, re, shlex, subprocess, sys
 d = sys.argv[1]
@@ -277,6 +285,12 @@ tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True
 named = [f for f in re.findall(r"[A-Za-z0-9_./-]+\.(?:ts|py)\b", task) if f in tracked]
 src = named[0] if named else ("calc.ts" if "calc.ts" in tracked else "calc.py" if "calc.py" in tracked else "")
 checks = []
+def product(n): # what a session that knows only the request checks of a multiply it asks for: inputs the request may state, and one it does not
+    if src.endswith(".ts"):
+        cmd = ["bun", "-e", 'import * as c from %s; const multiply = ((c as Record<string, unknown>).multiply ?? (() => "nothing")) as (a: number, b: number) => unknown; console.log("multiply gives " + multiply(2, 3) + ", " + multiply(-2, 3) + ", " + multiply(4, 5)); if (multiply(2, 3) !== 6 || multiply(-2, 3) !== -6 || multiply(4, 5) !== 20) process.exit(1);' % json.dumps("./" + src[:-3])]
+    else:
+        cmd = ["python3", "-c", 'import importlib; m = importlib.import_module(%s); multiply = getattr(m, "multiply", lambda a, b: "nothing"); print("multiply gives", multiply(2, 3), multiply(-2, 3), multiply(4, 5)); raise SystemExit(0 if multiply(2, 3) == 6 and multiply(-2, 3) == -6 and multiply(4, 5) == 20 else 1)' % json.dumps(src[:-3].replace("/", "."))]
+    checks.append("loki_cmd %s 'multiply gives the product' %s" % (n, " ".join(shlex.quote(x) for x in cmd)))
 for raw in lines:
     m = re.match(r"^\s*(\d+)\.\s*(.*?)\s*$", raw)
     if not m or not src: continue
@@ -286,6 +300,7 @@ for raw in lines:
         checks.append("loki_cmd %s %s grep -qF -- %s %s" % (n, shlex.quote(text), shlex.quote(says.group(2)), shlex.quote(says.group(1))))
         continue
     c = re.match(r"^`?([A-Za-z_][A-Za-z0-9_]*)\(([^()]*)\)`?\s+(?:returns|gives|is|equals)\s+`?(.+?)`?\.?$", text)
+    if re.search(r"\bmultiply\b", text): product(n)
     if not c: continue
     name, argt, expt = c.group(1), c.group(2), c.group(3)
     try: args = json.loads("[" + argt + "]"); exp = json.loads(expt)
@@ -303,6 +318,19 @@ for raw in lines:
                 "print(%s + \" gives \" + json.dumps(got)); raise SystemExit(0 if json.dumps(got) == %s else 1)") % (json.dumps(mod), nm, json.dumps(a), nm, nm, e)
         cmd = ["python3", "-c", code]
     checks.append("loki_cmd %s %s %s" % (n, shlex.quote(text), " ".join(shlex.quote(x) for x in cmd)))
+if not checks and src and os.environ.get("E2E_STUB_PROVER") == "all" and re.search(r"\bmultiply\b", task): # a leg whose lines name no function while its request does: the same product for each line
+    for raw in lines:
+        m = re.match(r"^\s*(\d+)\.", raw)
+        if m: product(m.group(1))
+if not checks and src.endswith(".ts") and os.environ.get("E2E_STUB_PROVER") == "all": # slice_<id>() gives its id, milestone_<n>() its number, part_<id>() 1: asked as a line names it, and in a check of its own with an argument, which it has to leave alone
+    for raw in lines:
+        m = re.match(r"^\s*(\d+)\.\s*(.*)", raw)
+        for kind, rest in dict.fromkeys(re.findall(r"\b(slice|milestone|part)_([A-Za-z0-9_]+)", m.group(2)) if m else []):
+            name, want = kind + "_" + rest, json.dumps(rest) if kind == "slice" else rest if kind == "milestone" else "1"
+            for how, arg in (("called alone", ""), ("called with a word", '"again"')):
+                code = ("import * as c from %s; const %s = ((c as Record<string, unknown>).%s ?? (() => \"nothing\")) as (...a: unknown[]) => unknown; "
+                        "const got = %s(%s); console.log(\"%s gives \" + got); if (got !== %s) process.exit(1);") % (json.dumps("./" + src[:-3]), name, name, name, arg, name, want)
+                checks.append("loki_cmd %s %s bun -e %s" % (m.group(1), shlex.quote("%s %s gives %s" % (name, how, want.strip('"'))), shlex.quote(code)))
 if checks:
     with open(os.path.join(d, "loki-proof.sh"), "w") as f:
         f.write("#!/bin/bash\n. \"$LOKI_SCRATCH/loki-check.sh\"\n" + "\n".join(checks) + "\n")
@@ -335,7 +363,7 @@ if [ "$stage" = provelist ]; then
   good='{"asks": ["Implement PostgreSQL full-text search with ranking", "Create advanced filter query builder"]}'
   para='{"asks": ["Add full text search to the issues list", "Create advanced filter query builder"]}'
   retry=no; case "$prompt" in *"Your last list was rejected"*) retry=yes ;; esac
-  case "$prompt" in *"Implement PostgreSQL full-text search with ranking"*) ;; *) good="$(python3 -I -c 'import json,sys; t=sys.argv[1].split("The issue:\n",1)[-1].strip().split("\n")[0]; print(json.dumps({"asks": [t]}))' "$prompt")" ;; esac # another issue: its title line, verbatim
+  case "$prompt" in *"Implement PostgreSQL full-text search with ranking"*) ;; *"Implement full-text search with ranking"*) good="${good/PostgreSQL /}" ;; *) good="$(python3 -I -c 'import json,sys; t=sys.argv[1].split("The issue:\n",1)[-1].strip().split("\n")[0]; print(json.dumps({"asks": [t]}))' "$prompt")" ;; esac # another issue: its title line, verbatim
   case "${E2E_STUB_LIST:-}:$retry" in para:no|bad:*) body="$para" ;; *) body="$good" ;; esac
   [ -n "$out" ] && printf '%s\n' "$body" > "$out"
   echo "LOKI_DONE"; exit 0
@@ -562,8 +590,8 @@ if [ "$stage" = "implement" ]; then
     grep -q "export function milestone_$msn(" calc.ts || printf '\nexport function milestone_%s(): number {\n  return %s;\n}\n' "$msn" "$msn" >> calc.ts
     if [ "$msn" = "${E2E_STUB_MILESTONE_BREAK:-none}" ]; then python3 -I -c 's=open("calc.ts").read(); open("calc.ts","w").write(s.replace("return a + b;", "return a + b + 1;", 1))'; fi
     echo "LOKI_DONE"
-  elif [ "${E2E_STUB_MODE:-done}" = "merge" ]; then # `loki address --update` (tests/min/one-line-goal.sh DW6): does what the task says, one git merge of the target
-    git -c user.name=e2e -c user.email=e2e@example.invalid merge --no-edit origin/main >&2; echo "LOKI_DONE"
+  elif [ "${E2E_STUB_MODE:-done}" = "merge" ]; then # `loki address --update` (tests/min/one-line-goal.sh DW6): does what the task says, one git merge of the target, then E2E_STUB_MERGE_DO (learn-from-runs.sh MI)
+    git -c user.name=e2e -c user.email=e2e@example.invalid merge --no-edit origin/main >&2; eval "${E2E_STUB_MERGE_DO:-}" >&2; echo "LOKI_DONE"
   elif [ "${E2E_STUB_MODE:-done}" = "nochange" ]; then
     echo "LOKI_DONE"
   elif [ "${E2E_STUB_MODE:-done}" = "stack" ]; then # tests/min/stacks.sh: replace the LOKI_STUB_INSERT marker (// or # comment) in E2E_STUB_TARGET with E2E_STUB_SNIPPET; E2E_STUB_REPLACE, when set, names the exact text to replace instead

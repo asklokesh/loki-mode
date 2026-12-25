@@ -1019,6 +1019,8 @@ export const hasExogenousProof = (checks: ReadonlyArray<{ name?: string; result?
 /** FC-LEAN-VERIFIED-WITHOUT-CHANGED-SYMBOL: the extensions testmap.ts maps (JS/TS, Python, Go); verify and seal share it. */
 export const CODE_FILE_EXT = /\.(?:[cm]?[jt]sx?|py|go)$/;
 /** Source of the languages whose declarations no reader here splits in full. */
+/** A file that holds code, in a language Loki can mark or not. */
+export const holdsCode = (path: string): boolean => CODE_FILE_EXT.test(path) || OTHER_CODE_EXT.test(path) || /\.(?:sh|bash|zsh|vue|svelte|astro|sql|ps1|psm1|bat|cmd|fish|ksh|awk|coffee|pyx|ipynb|erb|ejs|hbs|jinja2?|j2|njk|twig|pug|liquid|cshtml|razor|jsp)$/i.test(path);
 export const OTHER_CODE_EXT = /\.(?:rs|java|kts?|scala|groovy|cs|fs|vb|rb|php|swift|mm?|c|cc|cpp|cxx|h|hh|hpp|dart|exs?|erl|hs|clj[cs]?|lua|pl|pm|r|jl|zig|nim)$/i;
 const DECL_RE = /\b(?:function\*?|def|class|fn|func|fun|type|interface|struct|enum|trait|object)\s+([A-Za-z_$][\w$]*)/g;
 const VAR_DECL_RE = /^(?:export\s+(?:default\s+)?(?:declare\s+)?)?(?:const|let|var|val)\s+([A-Za-z_$][\w$]*)/; // only at column 0: an indented const/let/var is a local, not a changed symbol
@@ -1297,6 +1299,8 @@ const refRe = (sym: string): RegExp => new RegExp(`(?<![\\w$])${escapeRegex(sym)
 const IDENT = /[\w$]+/g, PLAIN_IDENT = /^[\w$]+$/;
 /** Every whole-word identifier in one source (comments and strings stripped; `keepStrings` keeps the strings, so an import path like "./ops" names its module): a symbol is referenced exactly when it is in this set. Built once per source, never per symbol. */
 export const identifierSet = (src: string, keepStrings = false): Set<string> => new Set((keepStrings ? stripComments(src) : codeOnly(src)).match(IDENT) ?? []);
+/** How often each word of a source stands in it, its strings kept and its comments left out. */
+export const wordCounts = (src: string): Map<string, number> => { const n = new Map<string, number>(); for (const w of stripComments(src).match(/[\p{L}\p{N}_$]+/gu) ?? []) n.set(w, (n.get(w) ?? 0) + 1); return n; };
 /** Every symbol that no source references as a whole word in code (comments and strings stripped). One pass over each source, then set lookups. */
 export function unreferenced(symbols: readonly string[], sources: readonly string[]): string[] {
   const sets = sources.map((x) => identifierSet(x)), plain = symbols.filter((x) => !PLAIN_IDENT.test(x)), code = plain.length ? sources.map(codeOnly) : [];

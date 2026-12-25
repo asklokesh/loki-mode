@@ -237,7 +237,9 @@ run_engine claude PATH="$FIX/bin:$PATH" --
 [ "$RC" -eq 0 ] && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && ok "claude on the stub: exit 0, Outcome VERIFIED" \
     || { bad "claude on the stub: rc=$RC"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 
-# An opencode session is asked for no proof script (stages/implement.ts issueRunBrief), so its label rests on the test it writes: the stub writes one in these legs.
+# An opencode session is asked for no proof script (stages/implement.ts issueRunBrief). The stub writes a test of its own in these legs, which never counts for the
+# label: that rests on the script of a session that did not write the change (stages/implement.ts outsideDue). Loki runs that script in check containers, where
+# LOKI_PROOF_TOKEN is the random mark of one run's result lines and no credential.
 run_engine opencode E2E_OPENCODE_TEST=1 PATH="$OCBIN:$FIX/bin:$PATH" OPENROUTER_API_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/opencode/oc.log" \
     -- --provider opencode --model openrouter/deepseek/deepseek-v3.2
 if [ -s "$T/opencode/oc.log" ]; then
@@ -252,7 +254,7 @@ grep -q 'export function multiply' "$REPO/calc.ts" && ok "opencode on the stub: 
     || { bad "opencode on the stub: calc.ts has no multiply() (rc=$RC)"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 [ "$RC" -eq 0 ] && ok "opencode on the stub: exit 0" || bad "opencode on the stub exited $RC"
 oc_n="$(wc -l < "$T/opencode/oc.log" 2>/dev/null | tr -d ' ')"; ct_n="$(grep -c '^run --rm .* --name loki-session-' "$D/docker.log" 2>/dev/null)"; up_n="$(grep -c '^run --detach .*-egress ' "$D/docker.log" 2>/dev/null)"
-[ "${oc_n:-0}" -gt 0 ] && [ "$ct_n" = "$oc_n" ] && [ "$up_n" = "$oc_n" ] && ! grep '^session HOME: ' "$D/docker.log" | grep -qF "$HOME" && ! grep '^session env: ' "$D/docker.log" | grep -qE '(TOKEN|SECRET|AWS_|ANTHROPIC_|CLAUDE_CODE_)' \
+[ "${oc_n:-0}" -gt 0 ] && [ "$ct_n" = "$oc_n" ] && [ "$up_n" = "$oc_n" ] && ! grep '^session HOME: ' "$D/docker.log" | grep -qF "$HOME" && ! grep '^session env: ' "$D/docker.log" | sed 's/LOKI_PROOF_TOKEN//g' | grep -qE '(TOKEN|SECRET|AWS_|ANTHROPIC_|CLAUDE_CODE_)' \
     && ok "opencode on the stub: all $oc_n sessions ran in a container of their own, each behind its own proxy, with an empty HOME and no credential but the model's key" \
     || { bad "opencode boundary: sessions=$oc_n containers=$ct_n proxies=$up_n"; grep '^session ' "$D/docker.log" | head -3 | cut -c1-300 | sed 's/^/    | /'; }
 grep -Eq '^isolation: container \(docker stand-in loki-mode:sandbox\); sessions and checks in containers; network: openrouter.ai:443 and the package registries only; model login: held outside the session by the proxy' <<< "$OUT" \
@@ -267,6 +269,20 @@ print("none" if d is None else "%s|%s|%s" % ("finish" in d, d.get("exit"), sum(1
 [ "$OCF" = "False|done|0" ] && ok "opencode S1b: claude only, so an opencode reply with no finish line is not resumed and exits done as before (rc=$RC)" \
     || { bad "opencode S1b: implement record '$OCF' (want False|done|0: no finish key, exit done, no s1b event), rc=$RC"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 [ "$RC" -eq 6 ] && grep -Eq '^Outcome:[[:space:]]+NOT PROVEN' <<< "$OUT" && ok "opencode on the stub: a change whose session wrote no test is NOT PROVEN (exit 6)" || bad "opencode with no test of the change: rc=$RC"
+
+# OUTSIDE CHECK on opencode, on a repository whose own test knows nothing of multiply and with an author's test that passes on a right and a wrong multiply alike
+# (2 times 2): the outside session's script decides, a wrong change goes back to its author once, and with no script the run is held.
+printf 'import { expect, test } from "bun:test";\nimport { add } from "./calc";\n\ntest("add", () => {\n  expect(add(2, 3)).toBe(5);\n});\n' > "$T/add-only.test.ts"
+for leg in right wrong noscript; do
+    case "$leg" in right) ow=(E2E_STUB_MODE=done) ;; wrong) ow=(E2E_STUB_MODE=wrong) ;; noscript) ow=(E2E_STUB_PROVER=off) ;; esac
+    ENGINE_TEST="$T/add-only.test.ts" run_engine "ow-$leg" E2E_OPENCODE_TEST=weak PATH="$OCBIN:$FIX/bin:$PATH" OPENROUTER_API_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/ow-$leg/oc.log" "${ow[@]}" \
+        -- --provider opencode --model openrouter/deepseek/deepseek-v3.2
+    v="$(grep -E '^Outcome:' <<< "$OUT" | tr -s ' ')"; s="$(tr '\n' ' ' < "$D/stub.log")"; case "$leg:$v:$s" in
+        right:"Outcome: VERIFIED":"plan implement prover ") ok "OUTSIDE opencode: a right change is VERIFIED by the script of a session that did not write it ($s)" ;;
+        wrong:"Outcome: NOT PROVEN":"plan implement prover implement prover ") ok "OUTSIDE opencode: a wrong change its author's own test passes goes back once and is NOT PROVEN ($s)" ;;
+        noscript:"Outcome: NOT PROVEN":"plan implement prover ") grep -q 'no proof script: the independent proof session' "$REPO"/.loki/runs/*/receipt.json && ok "OUTSIDE opencode: an outside session that leaves no script holds the run and says so" || bad "OUTSIDE opencode noscript: no hold in plain words" ;;
+        *) bad "OUTSIDE opencode $leg gave: $v (sessions $s)" ;; esac
+done
 
 # The project's saved provider reaches the engine: every session (the stub opencode hands each to the stub claude, so the
 # claude log counts all sessions) went through opencode, on `loki start` and on a bare `loki "task"`.

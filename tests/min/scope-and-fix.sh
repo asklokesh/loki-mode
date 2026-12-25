@@ -970,7 +970,9 @@ S1B_SIG="$(python3 -I "$ROOT/tests/min/fixtures/e2e/s1b/sig.py" "$RUNDIR" "$REPO
 # 2026-12-24: the hash is 9029c682dd48332a and the receipt key set gained reading (13.80.0). Measured by comparing this leg's kept brief on 13.59.0 (f31034e260259201 there) with today's:
 # the difference is the line about .loki-knowledge/ (13.76.0) and the lines that say what Loki itself runs after the session (13.70.0), nothing else.
 # The last rule (13.8): the receipt gained proof, the record the label rests on; this change brings no test of its own, so it is held (held_by) and no fail-then-pass proof is recorded (mutation_*).
-[ "$S1B_SIG" = "stages=intake,{plan,wall},implement,verify,commit,seal; receipt=adapter,base_sha,checker_roles,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,held_by,isolation,label_definition_version,log_seal,loki_version,merge_check,model,model_policy,model_source,model_used,not_applicable,not_proven,proof,provider,ran_under,reading,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall,wall_oracle; implement=already_done_evidence,brief_files,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=9029c682dd48332a" ] \
+# RUNS-APP: the implement key product_run, and the RUN_PRODUCT_RULE line in the brief (9029c682dd48332a before; the two briefs differ by that line only).
+# 2026-12-25: a separate session checks the change on this road too, so the receipt gained own_proof, proof_rerun, mutation_outcome and mutation_proof, and lost held_by; the brief hash did not move.
+[ "$S1B_SIG" = "stages=intake,{plan,wall},implement,verify,commit,seal; receipt=adapter,base_sha,checker_roles,checks,context,cost,cost_preview,diff_sha256,events_sha256,evidence,head_sha,isolation,label_definition_version,log_seal,loki_version,merge_check,model,model_policy,model_source,model_used,mutation_outcome,mutation_proof,not_applicable,not_proven,own_proof,proof,proof_rerun,provider,ran_under,reading,receipt_sha256,repo,resumed,run_id,schema,seeded_corpus,task,time,toolchain,tree,verdict,verification,verified_by,wall,wall_oracle; implement=already_done_evidence,brief_files,context_pack,cost_split,coverage_resume,diff_stat,duration_s,exit,impacted_tests,iteration_ids,model,product_run,session_id,session_resume,spec_conflict_reason,summary_tail,tests_reverted; brief=b630e2e3a8b09d66" ] \
     && ok "S1b no-loss (text goal): stage order, receipt key set and implement key set equal the base commit's (8c7ae842b); the normalized implement brief is that commit's plus the two not-a-conflict sentences 4fc499ebb added to the pinned-test rule" || bad "S1b no-loss (text goal) differs from the pinned signature: $S1B_SIG"
 run_engine "$TASK" E2E_STUB_MODE=already
 [ "$(kits)" = 0 ] && [ "$(fin)" = none ] && ok "S1b already-done: an already-done reply gets no resume and no finish key ($(outcome))" || { bad "S1b already-done: resumes $(kits), finish '$(fin)'"; dump; }
@@ -1613,16 +1615,16 @@ else
 fi
 
 # OWN-PROOF-KEPT (#840; proof_facts.ts changeNames, stepCandidate; util/label_gate.ts whyNot; proof_rerun.ts ownProofOf `judge`): which steps of a proof script may show the
-# change. A step of the change's own author stands when its command names or reaches a kept name (the base commit has it, or the task writes it as a code name) and none
-# the change made up; what a step says of itself is never read. A separate author's step stands when it fails on its assertion. The words a step runs programs with
-# (bun run, npm test, a path) are no names of the change (proof_rerun.ts codeArgs). Plants: whyNot's `invented` condition dropped (K2 cells 1, 2 and 7 count); changeNames
+# change. A step of the change's own author tells the change from the code before it when its command names or reaches a kept name (the base commit has it, or the task writes it as a
+# code name) and none the change made up, and is then held for its author alone ("its author alone": showsNot has nothing against it, whyNot has); what a step says of itself is never read. A separate author's step stands when it fails on its assertion. The words a step runs programs with
+# (bun run, npm test, a path) are no names of the change (proof_rerun.ts codeArgs). Plants: showsNot's `invented` condition dropped (K2 cells 1, 2 and 7 read its author alone); whyNot without SAME_SESSION (cells 3, 5 and 6 count); changeNames
 # without the task-named test (K1 reads helper as invented); stepCandidate reads `what` beside the command (K2 cell 4 stops saying nothing of the change).
 OPK="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
-const pf = await import("./src/util/proof_facts.ts"), { whyNot } = await import("./src/util/label_gate.ts"), m = await import("./src/engine10/proof_rerun.ts"), { codeArgs } = m, j = JSON.stringify;
+const pf = await import("./src/util/proof_facts.ts"), { whyNot, showsNot, SAME_SESSION } = await import("./src/util/label_gate.ts"), m = await import("./src/engine10/proof_rerun.ts"), { codeArgs } = m, j = JSON.stringify;
 const calc = [{ path: "calc.py", base: "def double(a):\n    return a\n", head: "def double(a):\n    return a * 2\n\ndef triple(a):\n    return a * 3\n\ndef helper(a):\n    return a\n" }];
 const ks = pf.changeNames(["double", "triple", "helper"], calc, "fix double(a) and add helper(x)");
 const step = (change, author = "change", reaches = () => []) => (c, outcome, said, standIn) => pf.stepCandidate({ cmd: c.cmd, args: codeArgs(c.cmd), what: c.what, outcome, said, standIn, author, change, files: { read: () => null, isTestSide: () => false }, reaches });
-const why = (cmd, what = "check", f = step(ks), standIn = "assertion") => { const w = whyNot(f({ cmd, what }, "failed without the change", "got 0", standIn)); return w === "" ? "counts" : /made up/.test(w) ? "made up" : /names nothing/.test(w) ? "names nothing" : w; };
+const why = (cmd, what = "check", f = step(ks), standIn = "assertion") => { const x = f({ cmd, what }, "failed without the change", "got 0", standIn), w = whyNot(x); return w === "" ? "counts" : w === SAME_SESSION && showsNot(x) === "" ? "its author alone" : /made up/.test(w) ? "made up" : /names nothing/.test(w) ? "names nothing" : w; };
 const via = step(ks, "change", (t) => (t.includes("main") ? ["double"] : [])), q = String.fromCharCode(39), py = (x) => "python3 -c " + q + "import calc; print(" + x + ")" + q;
 const k2 = [why(py("calc.triple(2)")), why(py("calc.triple(calc.double(1))")), why(py("calc.double(2)")), why("curl -s http://127.0.0.1:8080/x", "double gives 6"), why("node -e " + q + "helper(2)" + q), why("node cli.js main", "check", via), why("node cli.js main triple", "check", via), why("curl -s http://127.0.0.1:8080/x", "check", step(ks, "separate")), why("node -e " + q + "helper(2)" + q, "check", step(ks), "passes")];
 const ok = (what, cmd) => ({ item: "1", what, ok: true, real: true, cmd, kind: "runner" }), bad = (what) => ({ item: "1", what, ok: false, exit: 1, out: "x | got 0", printed: "got 0" });
@@ -1631,8 +1633,8 @@ const words = step(pf.changeNames(["run", "test", "start"], [{ path: "m.js", bas
 const k4 = ["bun run scripts/x.ts", "npx vitest run tests/a.test.ts", "FOO=1 npm test", "npm start && curl -s http://x", "node -e " + q + "import(\"./m.js\").then((m) => m.run())" + q].map((c) => why(c, "check", words));
 console.log([j([ks.kept, ks.invented, ks.modified]), j(k2), j([p(H, W), p(H.slice(0, 1), W.slice(0, 1))]), j(k4)].join(" | "));
 ' 2>&1)"
-[ "$OPK" = '[["double","helper"],["triple"],["double"]] | ["made up","made up","counts","names nothing","counts","counts","made up","counts","with a stand-in for each name the change adds it passes without the change: it shows that a name is new, not what it does"] | [[true,["d"],["not shown to be about the change","failed without the change"],2],[false,[],["not shown to be about the change"],1]] | ["names nothing","names nothing","names nothing","names nothing","made up"]' ] \
-    && ok "OWN-PROOF-KEPT unit: kept is on-base or task-named, invented the rest; an own step counts when its command names or reaches a kept name and none the change made up, whatever it says of itself; a task-named function new to the code needs the run with stand-ins; a separate author's step counts by its failure; run, test and start in a step's program, subcommand or path are no names of the change, in its code they are" \
+[ "$OPK" = '[["double","helper"],["triple"],["double"]] | ["made up","made up","its author alone","names nothing","its author alone","its author alone","made up","counts","with a stand-in for each name the change adds it passes without the change: it shows that a name is new, not what it does"] | [[false,[],["not shown to be about the change","not shown to be about the change"],2],[false,[],["not shown to be about the change"],1]] | ["names nothing","names nothing","names nothing","names nothing","made up"]' ] \
+    && ok "OWN-PROOF-KEPT unit: kept is on-base or task-named, invented the rest; an own step whose command names or reaches a kept name and none the change made up is held for its author alone, whatever it says of itself; a task-named function new to the code needs the run with stand-ins; a separate author's step counts by its failure; run, test and start in a step's program, subcommand or path are no names of the change, in its code they are" \
     || bad "OWN-PROOF-KEPT unit gave: $OPK"
 # CALL-DOES-NOT-FIT (check_result.ts CALL_DOES_NOT_FIT, read by failureClassOf and proof_facts.ts missingNames): a test that calls a function the code has with a parameter it
 # does not have yet fails for a missing parameter of a known name, in the words of each language. It counts for a check whose author did not write the change, never for the
@@ -1649,14 +1651,14 @@ console.log(said.map((t) => cr.failureClassOf(t) + ":" + pf.missingNames(t)).joi
 # session's check of a changed Rust or Java function counts and one of a function the change made up does not. No toolchain: the runner's output is stored text. Plant: otherCode
 # returns no names (the first and third cells read false); leave out the words a file did not have before (the last cell, a proof step, reads true).
 OTC="$(cd "$ROOT/loki-ts" && G="$T/othercode" bun --no-env-file --config=/dev/null -e '
-const s = await import("./src/engine10/stages/seal.ts"), pf = await import("./src/util/proof_facts.ts"), { whyNot } = await import("./src/util/label_gate.ts"), { execFileSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs"), { dirname, join } = await import("node:path"), out: string[] = [];
+const s = await import("./src/engine10/stages/seal.ts"), pf = await import("./src/util/proof_facts.ts"), { whyNot, showsNot } = await import("./src/util/label_gate.ts"), { execFileSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs"), { dirname, join } = await import("node:path"), out: string[] = [];
 const cell = async (n: number, file: string, runner: string, test: string, base: string, head: string, said: string, step = "") => {
   const r = join(process.env.G!, String(n)), git = (...a: string[]) => execFileSync("git", ["-C", r, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim(), put = (t: string) => { mkdirSync(dirname(join(r, file)), { recursive: true }); writeFileSync(join(r, file), t); git("add", "-A"); git("commit", "-qm", "c"); return git("rev-parse", "HEAD"); };
   mkdirSync(r, { recursive: true }); git("init", "-q"); const b = put(base), h = put(head), ctx = { repoDir: r, baseSha: b } as never;
   const raw = git("diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", b, h).split("\0").filter(Boolean), cs = await s.codeSymbols(ctx, raw, h);
   const mp = { outcome: "yes", line: "", failed: [], fail_before: [{ test, class: "missing name", counted: false }], runs: { [test]: { first: said } } } as never;
   out.push(String(pf.testCandidates({ mp, tests: [{ runner, path: test } as never], reading: "wall", author: "separate", ...s.changeFacts(ctx, cs, "let callers choose where it starts", h) }).some((c) => whyNot(c) === "")));
-  if (step) out.push(String(whyNot(pf.stepCandidate({ cmd: step, args: step, what: "a step", outcome: "failed without the change", said: "", standIn: "assertion", author: "change", ...s.changeFacts(ctx, cs, "let callers choose where it starts", h) })) === ""));
+  if (step) out.push(String(showsNot(pf.stepCandidate({ cmd: step, args: step, what: "a step", outcome: "failed without the change", said: "", standIn: "assertion", author: "change", ...s.changeFacts(ctx, cs, "let callers choose where it starts", h) })) === ""));
 };
 const rs = "pub struct Calc { base: i64 }\nimpl Calc {\n    pub fn new() -> Self { Calc { base: 0 } }\n}\n", e61 = "error[E0061]: this function takes 0 arguments but 1 argument was supplied\n --> tests/w.rs:5:16\nnote: associated function defined here\n --> src/lib.rs:3:12\n  |\n3 |     pub fn new() -> Self\n";
 await cell(1, "src/lib.rs", "cargo", "tests/w.rs", rs, rs.replace("new() -> Self { Calc { base: 0 } }", "new(base: i64) -> Self { Calc { base } }"), e61);
@@ -1667,24 +1669,24 @@ await cell(4, "src/main/java/Calc.java", "maven", "src/test/java/CalcTest.java",
 console.log(out.join(","));' 2>&1)"
 [ "$OTC" = "true,false,true,false,false" ] && ok "OTHER-CODE unit: a separate check of a changed Rust or Java function counts, one of a function the change made up does not, nor does its own proof step that runs one" || bad "OTHER-CODE unit gave: $OTC"
 # SHARED-SIDE (seal.ts sharedTestSide, changeFacts sideAtHead, byShared): a change that writes its check in code its tests share (a base class in tests/__init__.py) is judged with that
-# code in place and as the author of the check. It stands for a real repair; it holds for a function the change made up, for a check that passes without the change, and for an own
-# test that only a moved data file of the tests made pass. Real pytest. Plant: sharedTestSide returns [] (the first cell holds); byShared returns false (the fourth cell stands).
+# code in place and as the author of the check. For a real repair it tells the change from the code before it (showsNot, the first word of a cell) and is held for its author alone (whyNot, the second); it shows nothing for a function the change made up, for a check that passes without the change, and for an own
+# test that only a moved data file of the tests made pass. Real pytest. Plant: sharedTestSide returns [] (the first cell reads false/false); byShared returns false (the fourth cell stands).
 if python3 -I -c 'import pytest' >/dev/null 2>&1; then
 SHS="$(cd "$ROOT/loki-ts" && G="$T/sharedside" bun --no-env-file --config=/dev/null -e '
-const s = await import("./src/engine10/stages/seal.ts"), { whyNot } = await import("./src/util/label_gate.ts"), { execFileSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs"), { join } = await import("node:path"), q = String.fromCharCode(34), out: string[] = [];
+const s = await import("./src/engine10/stages/seal.ts"), { whyNot, showsNot } = await import("./src/util/label_gate.ts"), { execFileSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs"), { join } = await import("node:path"), q = String.fromCharCode(34), out: string[] = [];
 const calc = "def add(a, b):\n    return a + b\n\n\ndef total(xs):\n    return sum(xs[1:])\n", shared = "import calc\n\n\nclass Shared:\n    def test_add(self):\n        self.assertEqual(2, calc.add(1, 1))\n";
 const cell = async (name: string, files: Record<string, string>) => {
   const r = join(process.env.G!, name), git = (...a: string[]) => execFileSync("git", ["-C", r, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim(), put = (f: Record<string, string>) => { for (const [p, t] of Object.entries(f)) writeFileSync(join(r, p), t); git("add", "-A"); git("commit", "-qm", "c"); return git("rev-parse", "HEAD"); };
   mkdirSync(join(r, "tests"), { recursive: true }); git("init", "-q");
   const b = put({ "calc.py": calc, "tests/want.txt": "3\n", "tests/__init__.py": shared, "tests/test_calc.py": "import unittest\nfrom tests import Shared\n\n\nclass CalcTest(unittest.TestCase, Shared):\n    pass\n" }), h = put(files);
-  out.push(name + "=" + (await s.changeChecks(r, b, h, join(r, ".loki-none"))).some((c) => whyNot(c) === ""));
+  const cs = await s.changeChecks(r, b, h, join(r, ".loki-none")); out.push(name + "=" + cs.some((c) => showsNot(c) === "") + "/" + cs.some((c) => whyNot(c) === ""));
 };
 await cell("repair", { "calc.py": calc.replace("xs[1:]", "xs"), "tests/__init__.py": shared + "    def test_total(self):\n        self.assertEqual(6, calc.total([1, 2, 3]))\n" });
 await cell("madeup", { "calc.py": calc + "\n\ndef triple(x):\n    return x * 3\n", "tests/__init__.py": shared + `    def test_triple(self):\n        self.assertEqual(6, getattr(calc, ${q}triple${q}, lambda x: 0)(calc.add(1, 1)))\n` });
 await cell("passes", { "calc.py": calc + "# note\n", "tests/__init__.py": shared + "    def test_total(self):\n        self.assertEqual(5, calc.total([1, 2, 3]))\n" });
 await cell("moved", { "calc.py": calc.replace("a + b", "b + a"), "tests/want.txt": "2\n", "tests/test_want.py": "import calc\n\n\ndef test_want():\n    assert calc.add(1, 1) == int(open(" + q + "tests/want.txt" + q + ").read())\n" });
 console.log(out.join(","));' 2>&1)"
-[ "$SHS" = "repair=true,madeup=false,passes=false,moved=false" ] && ok "SHARED-SIDE unit: a check written in code the tests share counts for a real repair and for nothing the change made up or moved" || bad "SHARED-SIDE unit gave: $SHS"
+[ "$SHS" = "repair=true/false,madeup=false/false,passes=false/false,moved=false/false" ] && ok "SHARED-SIDE unit: a check the change wrote in code the tests share shows a real repair, passes no label by itself, and shows nothing the change made up or moved" || bad "SHARED-SIDE unit gave: $SHS"
 else echo "  SKIP: SHARED-SIDE: pytest is not installed"; fi
 # UNFINISHED-AUTHOR (#841; seal.ts proverWroteProof): an unfinished session with every acceptance line met is disclosed only when an independent prover wrote
 # the proof (implement proof_author status "script", not reused from an earlier attempt); otherwise its line caps the run (newcomer-path S1b is the end-to-end
@@ -1694,6 +1696,21 @@ const s = await import("./src/engine10/stages/seal.ts");
 console.log([{ proof_author: { status: "script" } }, { proof_author: { status: "script", reused_from: "r1" } }, { proof_author: { status: "no script" } }, { proof_author: { status: "not run" } }, {}].map((i) => s.proverWroteProof(i)).join(","));
 ' 2>&1)"
 [ "$P841" = "true,false,false,false,false" ] && ok "UNFINISHED-AUTHOR unit: only a script an independent prover wrote in this run lets an unfinished session be disclosed" || bad "UNFINISHED-AUTHOR unit gave: $P841"
+# OUTSIDE-REUSED: a script an earlier attempt left stands in for a new outside session only when that attempt recorded, in the store no session can open, that a
+# separate session wrote these bytes; the record goes on to the next attempt. No record, other bytes, or a script and a record outside the store: not
+# outside. Plants: proof_rerun.ts reusePriorProof drops inStore (cell 5 reads true), or drops the comparison with the script's hash (cell 4 reads true).
+mkdir -p "$T/or/home"; ORU="$(cd "$ROOT/loki-ts" && HOME="$T/or/home" OR="$T/or" bun --no-env-file --config=/dev/null -e '
+import * as fs from "node:fs"; import { createHash } from "node:crypto"; import { dirname } from "node:path";
+const pf = await import("./src/engine10/proof_rerun.ts"), wh = await import("./src/util/withheld.ts"), s = await import("./src/engine10/stages/seal.ts"), d = process.env.OR + "/";
+const run = (n: string): string => { fs.mkdirSync(d + n, { recursive: true }); return d + n; }, script = (r: string): string => wh.withheldPath(r, "loki-proof.sh");
+const next = (n: string, id: string, path: string): string => { const r = run(n); fs.writeFileSync(r + "/continue.json", JSON.stringify({ continues: { run_id: id, proof: { path, sha256: createHash("sha256").update(fs.readFileSync(path)).digest("hex") } } })); return r; };
+const outside = (r: string): string => { const x = pf.reusePriorProof(r, run("scratch")); return x ? String(x.outside === true) : "not reused"; };
+const one = run("e10-one"); fs.writeFileSync(script(one), "loki_cmd 1 a true\n"); const none = outside(next("e10-n1", "e10-one", script(one)));
+pf.noteProverScript(one); const two = next("e10-two", "e10-one", script(one)), first = outside(two), again = outside(next("e10-three", "e10-two", script(two)));
+const away = run("e10-one.away"); for (const f of fs.readdirSync(dirname(script(one)))) fs.copyFileSync(dirname(script(one)) + "/" + f, away + "/" + f); const forged = outside(next("e10-n3", "e10-one", away + "/loki-proof.sh"));
+fs.appendFileSync(script(one), "loki_cmd 1 b true\n"); const edited = outside(next("e10-n2", "e10-one", script(one)));
+console.log([none, first, again, edited, forged, s.proverWroteProof({ proof_author: { status: "script", reused_from: "r1", outside: true } })].join(","));' 2>&1 | tail -1)"
+[ "$ORU" = "false,true,true,false,false,true" ] && ok "OUTSIDE-REUSED unit: a kept script counts as an outside session's only with that attempt's own record of these bytes, and the record goes on" || bad "OUTSIDE-REUSED unit gave: $ORU"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # BY-THIS-CHANGE (proof_rerun.ts itemSplit, pr.ts acceptanceHead): a line with a check that fails without the change is "met by this change"; one whose
 # checks all pass without it is "already met before this change"; the headline counts only the first kind; with no comparison the old sentences stand.
@@ -2024,7 +2041,7 @@ has "jest Validation Error: verify ran the jest check" "$ran" "'not_run'"
 
 # twostep: round 1 fixes multiply() but adds a failing extra.test.ts, round 2 fixes that. Risk tier medium runs the full suite,
 # since 13.30.0 only once no check of the change is red (LOKI_E10_FULL_SUITE_FINAL_ONLY_MEDIUM).
-run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=twostep LOKI_RISK_TIER=medium LOKI_E10_ONE_ROAD=0 # the plain road: on the work road the stub's kept proof script is the change's own proof
+run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=twostep LOKI_RISK_TIER=medium LOKI_E10_ONE_ROAD=0 E2E_STUB_PROVER=off # E2E_STUB_PROVER=off: the separate session leaves no check, so the run's own new test is all there is; the plain road: on the work road the stub's kept proof script is the change's own proof
 scopes="$(ev '[e["data"].get("verify_scope") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"]')"
 suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail") and e["data"].get("reused") is not True)')"
 [ "$scopes" = "['complete', 'round', 'round', 'complete']" ] && ok "round verify: each fix round is re-verified on the round scope, and the one full pass runs on the final commit" || { bad "round verify: verify scopes $scopes"; dump; }
@@ -2032,7 +2049,7 @@ suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get
 # R2-5 (9186920aa): with the Wall off a code change whose own fail-then-pass trial said no is not VERIFIED.
 # Here the only test the run wrote (extra.test.ts, add) passes on the base and calc.test.ts passes there too, so the 2-round run is NOT PROVEN on that hold alone.
 qv_held="$(python3 -I -c 'import json,sys; print(";".join(h.get("kind","") for h in (json.load(open(sys.argv[1])).get("held_by") or [])))' "$RUNDIR/receipt.json" 2>/dev/null)"
-[ "$(outcome)" = "NOT_PROVEN" ] && [ "$qv_held" = "no fail-then-pass test" ] && ok "round verify: the 2-round run is NOT PROVEN held only by 'no fail-then-pass test' (its new test passes on the base)" || { bad "round verify: outcome is '$(outcome)', held by '$qv_held' (want NOT_PROVEN, held only by no fail-then-pass test)"; dump; }
+[ "$(outcome)" = "NOT_PROVEN" ] && case "$qv_held" in "no fail-then-pass test" | "no fail-then-pass test;open note" | "open note;no fail-then-pass test") true ;; *) false ;; esac && ok "round verify: the 2-round run is NOT PROVEN held only by 'no fail-then-pass test' and the note that the separate session left no check (its new test passes on the base)" || { bad "round verify: outcome is '$(outcome)', held by '$qv_held' (want NOT_PROVEN, held only by no fail-then-pass test)"; dump; }
 
 run_engine "$TASK" E2E_STUB_MODE=wrong E2E_STUB_FIX=noprogress LOKI_RISK_TIER=medium LOKI_E10_OPUS_CONSULT=0 LOKI_E10_DEFAULT_BUDGETS=1 LOKI_SESSION_MODEL=sonnet # the stall rule alone under budgets, as the no-progress leg
 last="$(ev '[e["data"] for e in E if e["type"]=="stage.completed" and e["stage"]=="verify" and e["data"].get("verify_scope")=="round"][-1]')"
@@ -2067,7 +2084,10 @@ run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_LINTBAD=1 E2E_STUB_FIX=linttwice 
 suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get("name","")).startswith("full suite") and e["data"].get("result") in ("pass","fail"))')"
 [ "$(fix_sessions)" = "2" ] && ok "lint twice: two fix rounds" || { bad "lint twice: $(fix_sessions) fix sessions (want 2)"; dump; }
 [ "$suites" = "2" ] && ok "lint twice: the full suite ran in each complete verify after the first (2)" || bad "lint twice: full suite ran $suites times (want 2)"
-[ "$(outcome)" = "VERIFIED" ] && ok "lint twice: run is VERIFIED" || { bad "lint twice: outcome is '$(outcome)', not VERIFIED"; dump; }
+# 2026-12-25: the change edits tool.sh, and Loki cannot mark the branches of a shell file, so a check from outside does not carry the label over it (measured or held). Nothing else holds the run.
+sh_held() { [ "$(outcome)" = "NOT_PROVEN" ] && python3 -I -c 'import json,sys
+r=json.load(open(sys.argv[1])); sys.exit(0 if [h["kind"] for h in r.get("held_by") or []]==["no fail-then-pass test"] and "could not measure whether it enters every branch" in r["proof"]["why"] else 1)' "$RUNDIR/receipt.json" 2>/dev/null; }
+sh_held && ok "lint twice: nothing holds the run but the branches of tool.sh, which no check was measured on" || { bad "lint twice: outcome is '$(outcome)' (want held for tool.sh alone)"; dump; }
 
 # acc-162 INDEP-GATE, revised 2026-11-18 (LINT-OWN, playwright#44124): a Haiku run still gets no fix round when no independent check failed, but a syntax error
 # (bash -n), a type error (tsc) or a style lint error the run's own change put in a file it changed IS an independent check: it opens the round. The old rule
@@ -2078,7 +2098,7 @@ suites="$(ev 'sum(1 for e in E if e["type"]=="test.result" and str(e["data"].get
 fg() { ev '[e["data"].get("fix_gate") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"][:1]'; }
 run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_LINTBAD=1 E2E_STUB_FIX=linttwice LOKI_RISK_TIER=medium LOKI_SESSION_MODEL=haiku LOKI_E10_HAIKU_INDEP_FIX=1 PATH="$T/fakelint:$FIX/bin:$PATH"
 gate="$(ev 'sum(1 for e in E if e["type"]=="loop.repeat" and "LOKI_E10_HAIKU_INDEP_FIX" in str(e["data"].get("reason","")))')"
-[ "$(fix_sessions)" = "2" ] && [ "$gate" = "0" ] && [ "$(outcome)" = "VERIFIED" ] && ok "indep gate: a bash -n error the change put in tool.sh opens the fix rounds on Haiku (2), and the run is VERIFIED once fixed" || { bad "indep gate: $(fix_sessions) fix sessions, gate events $gate, outcome $(outcome) (want 2, 0, VERIFIED)"; dump; }
+[ "$(fix_sessions)" = "2" ] && [ "$gate" = "0" ] && sh_held && ok "indep gate: a bash -n error the change put in tool.sh opens the fix rounds on Haiku (2), and once fixed nothing holds the run but the branches of tool.sh" || { bad "indep gate: $(fix_sessions) fix sessions, gate events $gate, outcome $(outcome) (want 2, 0, held for tool.sh alone)"; dump; }
 has "fix gate: verify's stage.completed event says the gate is open and names the independent red" "$(fg)" "['open: independent check failed: lint:bash-n"
 run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_LINTBAD=1 E2E_STUB_FIX=noprogress LOKI_RISK_TIER=medium LOKI_SESSION_MODEL=haiku PATH="$T/fakelint:$FIX/bin:$PATH"
 f="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("verdict"))' "$RUNDIR/receipt.json" 2>/dev/null)"
@@ -2172,15 +2192,15 @@ notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(ope
 [ "$(outcome)" = "NOT_PROVEN" ] && ok "agent-only: an added public function only the session's own test calls caps the run at NOT PROVEN" || { bad "agent-only: outcome is '$(outcome)'"; dump; }
 has "agent-only: the receipt names the unexercised function" "$notes" "no agent-independent passing test calls these added public functions: square"
 case "$notes" in *"functions: multiply"*|*"functions: square, multiply"*) bad "agent-only: multiply (called by the visible test) was named too: $notes" ;; *) ok "agent-only: multiply, which the visible test calls, is not named" ;; esac
-run_engine "$TASK" E2E_STUB_MODE=agentonly LOKI_E10_PLAN=auto
+run_engine "$TASK" E2E_STUB_MODE=agentonly LOKI_E10_PLAN=auto E2E_STUB_PROVER=off # no check from the separate session: the session's own test is all there is
 notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("not_proven"), r.get("proof",{}).get("why"))' "$RUNDIR/receipt.json" 2>/dev/null)"
-case "$notes" in *"added public functions"*) bad "agent-only: the default-off run was capped by the public-function rule: $notes" ;; *"square, which the change made up and the task does not name"*) ok "agent-only: the public-function cap is off by default; the session's own test of square(), a name it made up, shows nothing, so the run still reads $(outcome) and says why" ;; *) bad "agent-only: default-off run reads '$(outcome)': $notes"; dump ;; esac
+case "$notes" in *"added public functions"*) bad "agent-only: the default-off run was capped by the public-function rule: $notes" ;; *"square.test.ts > square: "*"what the change made up beside it taken out"*) ok "agent-only: the public-function cap is off by default; the session's own test of square(), a name it made up, shows nothing, so the run still reads $(outcome) and says why" ;; *) bad "agent-only: default-off run reads '$(outcome)': $notes"; dump ;; esac
 # Known gap (follow-up task): exercisedViaCallers takes span lines from the raw source but reads stripped text, so a multi-line docstring, JSDoc or template literal shifts them; with the cap on that can clear or cap wrongly. No leg here until the newline-preserving fix.
 # via caller: scale() is added and no test names it, but the untouched ops.ts twice() calls it and the visible test calls twice (py-invoice-rounding's shape).
 mkdir -p "$T/seed-caller"
 printf 'import * as calc from "./calc";\n\nexport function twice(a: number): number {\n  const c = calc as unknown as { scale?: (a: number, k: number) => number };\n  return c.scale ? c.scale(a, 2) : a + a;\n}\n' > "$T/seed-caller/ops.ts"
 { cat "$FIX/repo/calc.test.ts"; printf '\nimport { twice } from "./ops";\ntest("twice", () => {\n  expect(twice(3)).toBe(6);\n});\n'; } > "$T/seed-caller/calc.test.ts"
-SEED="$T/seed-caller" run_engine "$TASK" E2E_STUB_MODE=viacaller LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1
+SEED="$T/seed-caller" run_engine "$TASK" E2E_STUB_MODE=viacaller LOKI_E10_PLAN=auto LOKI_E10_PUBLIC_GAP=1 E2E_STUB_PROVER=off # no check from the separate session, as above
 notes="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 case "$notes" in *"added public functions"*) bad "via caller: an added function an untouched caller of a tested function calls was capped: $notes" ;; *) ok "via caller: an added function reached through an untouched, tested caller is covered" ;; esac
 [ "$(outcome)" = "NOT_PROVEN" ] && ok "via caller: covered is not shown: every test of the repository passes without the change too, and the proof step names scale(), which the change made up, so the run reads NOT PROVEN" || { bad "via caller: outcome is '$(outcome)'"; dump; }
@@ -2545,7 +2565,15 @@ done
 # Wall-off verdict on the REAL runners (rule 22; the Wall session is off by default, so a change is VERIFIED only on harness-run evidence): a fix to double() whose NEW test in the
 # existing test file fails on the base commit and passes on the change is VERIFIED; a new test that also passes on the base is NOT PROVEN (NO_FAIL_THEN_PASS); a weakened test is NOT PROVEN even beside a
 # fail-then-pass test; a broken fix is not VERIFIED. util's pre-existing test runs through calc.add and never names double(), so it is exogenous proof that does not exercise the fix. Plant legs are listed in the header (52-55).
-wo_receipt() { [ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(sys.argv[2] and {"np":r.get("not_proven"),"mp":r.get("mutation_proof"),"ck":[c["name"]+"="+c["result"] for c in r["checks"]]}[sys.argv[2]])' "$RUNDIR/receipt.json" "$1" 2>/dev/null; }
+wo_receipt() { [ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(sys.argv[2] and {"np":r.get("not_proven"),"mp":r.get("mutation_proof") or next((n for n in r.get("not_proven") or [] if "fails without the fix" in n),None),"ck":[c["name"]+"="+c["result"] for c in r["checks"]]}[sys.argv[2]])' "$RUNDIR/receipt.json" "$1" 2>/dev/null; } # mp: the proof line, a key of a VERIFIED receipt and a note of a held one
+# THE AUTHOR'S OWN TEST (2026-12-25): a test the session wrote for its own change passes no label by itself. own_held <test file>: that test does tell the change from the code before it,
+# and its author is the one reason the run is held (proof.why names the file for its author, and no hold stands but the missing outside check). own_not <test file>: held, and not for
+# the author alone, so a leg about a test that shows nothing cannot pass on the author. Plant: label_gate.ts whyNot without SAME_SESSION (every own_held leg reads VERIFIED).
+own_held() { [ "$(outcome)" = "NOT_PROVEN" ] && python3 -I -c 'import json,re,sys
+r=json.load(open(sys.argv[1])); K={"no fail-then-pass test","no agent-independent proof","changed symbol not referenced"}
+only=all(h["kind"] in K or h["kind"]=="open note" and h["detail"].startswith("no proof script: the independent proof session") for h in r.get("held_by") or [])
+sys.exit(0 if only and re.search(re.escape(sys.argv[2])+r"[^;]*: the session that wrote the change wrote it",(r.get("proof") or {}).get("why","")) else 1)' "$RUNDIR/receipt.json" "$1" 2>/dev/null; }
+own_not() { [ "$(outcome)" = "NOT_PROVEN" ] && ! own_held "$1"; }
 make_wo_vt_repo() {
     make_vt_repo "$1"
     printf 'export function double(a: number): number {\n  return a + a + 1;\n}\n' > "$1/calc.ts.new"; cat "$1/calc.ts.new" >> "$1/calc.ts"; rm -f "$1/calc.ts.new"
@@ -2570,11 +2598,11 @@ wo_legs() {
     local label="$1" mk="$2" tgt="$3" tf="$4" good="$5" bad_body="$6" buggy="$7" newfail="$8" newpass="$9" skip="${10}" brokentriple="${11}" calltriple="${12}" importtriple="${13}" existstriple="${14}" task="fix double(a) in $3 so it returns twice a"
     wo() { MAKE_REPO="$mk" run_engine "$task" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET="$tgt" E2E_STUB_REPLACE="$buggy" E2E_STUB_TEST_FILE="$tf" LOKI_E10_PLAN=auto "$@"; notes="$(wo_receipt np)"; mp="$(wo_receipt mp)"; ck="$(wo_receipt ck)"; }
     wo E2E_STUB_SNIPPET="$good" E2E_STUB_TEST_APPEND="$newfail"
-    [ "$(outcome)" = "VERIFIED" ] && ok "$label fail-then-pass: a fix with a new test that fails on the base and passes on the change is VERIFIED" || { bad "$label fail-then-pass: outcome is '$(outcome)' ($notes)"; dump; }
+    own_held "$tf" && ok "$label fail-then-pass: a fix with a new test that fails on the base and passes on the change is held for its author alone" || { bad "$label fail-then-pass: outcome is '$(outcome)' ($notes)"; dump; }
     case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label fail-then-pass: the receipt carries the harness-run proof line ($mp)" ;; *) bad "$label fail-then-pass: no proof line naming $tf: '$mp'" ;; esac
     case "$ck" in *"$tf=pass"*) ok "$label fail-then-pass: the real runner ran the edited file and passed ($ck)" ;; *) bad "$label fail-then-pass: no passing $tf check: '$ck'" ;; esac
     wo E2E_STUB_SNIPPET="$good" E2E_STUB_TEST_APPEND="$newpass"
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "$label passes-on-base: a new test that also passes on the base commit is NOT PROVEN" || { bad "$label passes-on-base: outcome is '$(outcome)'"; dump; }
+    own_not "$tf" && ok "$label passes-on-base: a new test that also passes on the base commit is NOT PROVEN" || { bad "$label passes-on-base: outcome is '$(outcome)'"; dump; }
     has "$label passes-on-base: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
     wo E2E_STUB_SNIPPET="$good" E2E_STUB_TEST_APPEND="$newfail$skip"
     [ "$(outcome)" = "NOT_PROVEN" ] && ok "$label weakened: an added skip marker is NOT PROVEN even beside a fail-then-pass test" || { bad "$label weakened: outcome is '$(outcome)'"; dump; }
@@ -2584,18 +2612,18 @@ wo_legs() {
     case "$ck" in *"$tf=fail"*) ok "$label broken fix: the real runner saw the new test fail on the change" ;; *) bad "$label broken fix: no failing $tf check: '$ck'" ;; esac
     # A: the fix is wrong and a new test calls a newly added triple(); C: the same import fails on the base and the body asserts nothing. Both fail on the base for a reason that holds for ANY change, so neither is proof.
     wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$calltriple"
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "$label calls a new function: a test that fails on the base only because the base lacks the function is not proof (NOT_PROVEN)" || { bad "$label calls a new function: outcome is '$(outcome)'"; dump; }
+    own_not "$tf" && ok "$label calls a new function: a test that fails on the base only because the base lacks the function is not proof (NOT_PROVEN)" || { bad "$label calls a new function: outcome is '$(outcome)'"; dump; }
     has "$label calls a new function: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
     wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$importtriple"
     case "$(outcome)" in VERIFIED) bad "$label import only: a test that merely imports the new function is VERIFIED"; dump ;; *) ok "$label import only: not VERIFIED ($(outcome))" ;; esac
     # E: the test asserts only that the invented triple() exists, beside a wrong change to double(): it fails on the base by assertion and names a changed symbol, but triple is not on the base and the task never asks for it.
     wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple"
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "$label exists only: a test that asserts only that an invented function exists is not proof (NOT_PROVEN)" || { bad "$label exists only: outcome is '$(outcome)'"; dump; }
+    own_not "$tf" && ok "$label exists only: a test that asserts only that an invented function exists is not proof (NOT_PROVEN)" || { bad "$label exists only: outcome is '$(outcome)'"; dump; }
     has "$label exists only: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
     # N3 (PROOF-PER-CASE guard, plant 57 turns it VERIFIED): the exists-only assertion AND the call to the invented triple() in one file. The reader now counts the file (an assertion case beside an
     # "is not a function" case); the symbol filter must still stop it: triple is not on the base and the task never asks for it.
     wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$calltriple"
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "$label exists plus calls: an exists-only assertion beside a call to the invented function is not proof (NOT_PROVEN)" || { bad "$label exists plus calls: outcome is '$(outcome)'"; dump; }
+    own_not "$tf" && ok "$label exists plus calls: an exists-only assertion beside a call to the invented function is not proof (NOT_PROVEN)" || { bad "$label exists plus calls: outcome is '$(outcome)'"; dump; }
     has "$label exists plus calls: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
     case "$label" in
     vitest*)
@@ -2605,28 +2633,30 @@ wo_legs() {
         n3b_pre=$'\ntest("names double", () => {\n  expect(typeof calc.double).toBe("function");\n});'
         n3b_post=$'\ntest("calls double", () => {\n  expect((calc as any).triple(calc.double(1))).toBe(9);\n});'
         wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_pre"
-        [ "$(outcome)" = "NOT_PROVEN" ] && ok "$label N3b pre: an exists-only assertion beside a passing case that names the changed symbol is not proof (NOT_PROVEN)" || { bad "$label N3b pre: outcome is '$(outcome)'"; dump; }
+        own_not "$tf" && ok "$label N3b pre: an exists-only assertion beside a passing case that names the changed symbol is not proof (NOT_PROVEN)" || { bad "$label N3b pre: outcome is '$(outcome)'"; dump; }
         has "$label N3b pre: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
         wo E2E_STUB_SNIPPET="$brokentriple" E2E_STUB_TEST_APPEND="$existstriple$n3b_post"
-        [ "$(outcome)" = "NOT_PROVEN" ] && ok "$label N3b post: an exists-only assertion beside a missing-call case that names the changed symbol is not proof (NOT_PROVEN)" || { bad "$label N3b post: outcome is '$(outcome)'"; dump; }
+        own_not "$tf" && ok "$label N3b post: an exists-only assertion beside a missing-call case that names the changed symbol is not proof (NOT_PROVEN)" || { bad "$label N3b post: outcome is '$(outcome)'"; dump; }
         has "$label N3b post: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
         # N3c / N3d (the false-hold guards, #717): the CORRECT double plus an added triple, so the change also makes up a symbol (the plain $good snippet adds none).
         goodtriple="$good"$'\n}\n\nexport function triple(a: number): number {\n  return a * 3;'
-        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$newfail$existstriple"
-        [ "$(outcome)" = "VERIFIED" ] && ok "$label N3c good plus exists: a real assertion on the changed function beside an exists-only case is VERIFIED" || { bad "$label N3c good plus exists: outcome is '$(outcome)' ($notes)"; dump; }
+        # An added function in calc.ts keeps these legs on the work road (lib.sh stub_stack_road), where a model also reads the request's line; the stand-in gives no answer unless a leg brings one, and that would be a second hold beside the author's.
+        printf 'MET 1: calc.ts double returns a * 2, which is twice a\n' > "$T/n3-lines.txt"
+        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$newfail$existstriple" E2E_STUB_LINECHECK_FILE="$T/n3-lines.txt"
+        own_held "$tf" && ok "$label N3c good plus exists: a real assertion on the changed function beside an exists-only case is held for its author alone" || { bad "$label N3c good plus exists: outcome is '$(outcome)' ($notes)"; dump; }
         case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label N3c good plus exists: the proof line names $tf ($mp)" ;; *) bad "$label N3c good plus exists: no proof line naming $tf: '$mp'" ;; esac
         [ "$(ev "[(e['data'].get('file'), e['data'].get('counts'), e['data'].get('standing')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', True, 1)]" ] && ok "$label N3c good plus exists: one proof.relevance event for $tf, its one real case counted" || bad "$label N3c good plus exists: proof.relevance events '$(ev "[e['data'] for e in E if e['type']=='proof.relevance']")'"
         n3d_state=$'\nlet shared: number;\ntest("stores", () => {\n  shared = calc.double(3);\n  expect(typeof shared).toBe("number");\n});\ntest("reads", () => {\n  expect(shared).toBe(6);\n});'
-        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$n3d_state"
-        [ "$(outcome)" = "VERIFIED" ] && ok "$label N3d state: a case that asserts on a value another case stored from the changed function is VERIFIED" || { bad "$label N3d state: outcome is '$(outcome)' ($notes)"; dump; }
+        wo E2E_STUB_SNIPPET="$goodtriple" E2E_STUB_TEST_APPEND="$n3d_state" E2E_STUB_LINECHECK_FILE="$T/n3-lines.txt"
+        own_held "$tf" && ok "$label N3d state: a case that asserts on a value another case stored from the changed function is held for its author alone" || { bad "$label N3d state: outcome is '$(outcome)' ($notes)"; dump; }
         case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label N3d state: the proof line names $tf ($mp)" ;; *) bad "$label N3d state: no proof line naming $tf: '$mp'" ;; esac
         [ "$(ev "[(e['data'].get('file'), e['data'].get('counts'), e['data'].get('standing')) for e in E if e['type']=='proof.relevance']")" = "[('$tf', True, 1)]" ] && ok "$label N3d state: one proof.relevance event for $tf, its case counted" || bad "$label N3d state: proof.relevance events '$(ev "[e['data'] for e in E if e['type']=='proof.relevance']")'" ;;
     esac
     WO_RED=1 wo E2E_STUB_SNIPPET="$good" E2E_STUB_TEST_APPEND="$newpass"
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "$label red on base: an edited test file that was already red on the base is not fail-then-pass proof (NOT_PROVEN)" || { bad "$label red on base: outcome is '$(outcome)'"; dump; }
+    own_not "$tf" && ok "$label red on base: an edited test file that was already red on the base is not fail-then-pass proof (NOT_PROVEN)" || { bad "$label red on base: outcome is '$(outcome)'"; dump; }
     # FireLater#24 s1: a suite red on the base in a file the run never touched (pre_red, not this change) must not shut the fail-then-pass gate, or a clean slice with a real new failing-then-passing test reads NOT PROVEN.
     WO_PRERED=1 wo E2E_STUB_SNIPPET="$good" E2E_STUB_TEST_APPEND="$newfail"
-    [ "$(outcome)" = "VERIFIED" ] && ok "$label pre-red suite: a fix with a fail-then-pass test is still VERIFIED beside an untouched suite already red on the base" || { bad "$label pre-red suite: outcome is '$(outcome)' ($notes)"; dump; }
+    own_held "$tf" && ok "$label pre-red suite: a fix with a fail-then-pass test is still held for its author alone beside an untouched suite already red on the base" || { bad "$label pre-red suite: outcome is '$(outcome)' ($notes)"; dump; }
     case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label pre-red suite: the receipt carries the harness-run proof line ($mp)" ;; *) bad "$label pre-red suite: no proof line naming $tf: '$mp'" ;; esac
     case "$ck" in *"="fail*) ok "$label pre-red suite: the untouched suite is still recorded red (already failing on base)" ;; *) bad "$label pre-red suite: no failing check recorded: '$ck'" ;; esac
 }
@@ -2685,7 +2715,7 @@ if command -v go >/dev/null 2>&1; then
     MAKE_REPO=make_tag_go_repo run_engine "fix Double(a) in calc.go so it returns twice a" E2E_WALL= E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn a + a + 1' E2E_STUB_SNIPPET=$'\treturn a * 2' E2E_STUB_TEST_FILE=calc_test.go \
         E2E_STUB_TEST_APPEND=$'\nfunc TestDouble(t *testing.T) {\n\tif got := Double(3); got != 6 {\n\t\tt.Errorf("want 6 got %d", got)\n\t}\n}' LOKI_E10_PLAN=auto
     notes="$(wo_receipt np)"
-    [ "$(outcome)" = "VERIFIED" ] && ok "go build-tagged file: an untouched test file the default build leaves out does not cap a fail-then-pass fix: VERIFIED" || { bad "go build-tagged file: outcome is '$(outcome)' ($notes)"; dump; }
+    own_held "calc_test.go" && ok "go build-tagged file: an untouched test file the default build leaves out adds no hold to a fail-then-pass fix: held for the author of the test alone" || { bad "go build-tagged file: outcome is '$(outcome)' ($notes)"; dump; }
     case "$notes" in *"not run: go:tagged_test.go"*) bad "go build-tagged file: still listed as not run: $notes" ;; *"go:tagged_test.go"*) ok "go build-tagged file: disclosed as skipped by the repo, not as not run" ;; *) bad "go build-tagged file: the file is not disclosed at all: $notes" ;; esac
     gt="$(cd "$ROOT/loki-ts" && bun -e 'const { classifyCheck } = await import("./src/util/check_result.ts"); const ev = (o: object) => JSON.stringify({ Package: "p", ...o }); const s = (...e: string[]) => e.join("\n"); const none = s(ev({ Action: "start" }), ev({ Action: "output", Output: "testing: warning: no tests to run\n" }), ev({ Action: "output", Output: "ok  \tp\t0.1s [no tests to run]\n" }), ev({ Action: "pass" })); const both = s(ev({ Action: "start" }), ev({ Action: "run", Test: "TestA" }), ev({ Action: "pass", Test: "TestA" }), ev({ Action: "output", Output: "ok  \tp\t0.1s [no tests to run]\n" }), ev({ Action: "pass" })); const c = (out: string, ok = true) => { const k = classifyCheck({ kind: "test", runner: "go", ok, out } as never); return `${k.result}:${k.n ?? "-"}`; }; console.log([c(none), c(both), c(none, false)].join(","))' 2>&1 | tail -1)"
     [ "$gt" = "not_run:0,not_run:-,not_run:-" ] && ok "go no-tests unit: a whole stream that ran no test is a zero run (n 0); one that also reports a passing test is doubt; a non-zero exit is never a zero run ($gt)" || bad "go no-tests unit: got '$gt'"
@@ -2822,11 +2852,13 @@ EOF
     # label but the named files, each waiting for a person (the receipt's held_by is the whole list of holds).
     side_held() {
         local label="$1" tf="$2" got want; shift 2
-        want="held $(printf 'protected file changed: %s (test helper): a person must accept it; ' "$@")proof $tf assertion True counted $tf True"
+        want="author True held $(printf 'protected file changed: %s (test helper): a person must accept it; ' "$@")proof $tf assertion True counted $tf True"
         got="$(python3 -I -c 'import json,sys
 r=json.load(open(sys.argv[1]+"/receipt.json")); E=[json.loads(l) for l in open(sys.argv[1]+"/events.jsonl") if l.strip().startswith("{")]
-print("held "+"".join(h["detail"]+"; " for h in r["held_by"])+"proof "+", ".join("%s %s %s" % (b["test"],b["class"],b["counted"]) for b in r.get("fail_before") or [])+" counted "+", ".join("%s %s" % (e["data"]["file"],e["data"]["counts"]) for e in E if e["type"]=="proof.relevance"))' "$RUNDIR" 2>&1)"
-        [ "$got" = "$want" ] && ok "$label: the proof counts $tf (fails on the base commit by an assertion, passes on the change), and only the protected files hold the label ($*)" || bad "$label: got '$got', want '$want'"
+A="no fail-then-pass test","no agent-independent proof","changed symbol not referenced" # what an own test leaves open, and the note of a separate session that wrote no script
+why=(r.get("proof") or {}).get("why","")
+print("author",sys.argv[2]+" > " in why and "the session that wrote the change wrote it" in why,"held "+"".join(h["detail"]+"; " for h in r["held_by"] if h["kind"] not in A and not h["detail"].startswith("no proof script: the independent proof session"))+"proof "+", ".join("%s %s %s" % (b["test"],b["class"],b["counted"]) for b in r.get("fail_before") or [])+" counted "+", ".join("%s %s" % (e["data"]["file"],e["data"]["counts"]) for e in E if e["type"]=="proof.relevance"))' "$RUNDIR" "$tf" 2>&1)"
+        [ "$got" = "$want" ] && ok "$label: the proof counts $tf (fails on the base commit by an assertion, passes on the change), and only its author and the protected files hold the label ($*)" || bad "$label: got '$got', want '$want'"
     }
     side_c1() { side_leg make_side_py_repo "fix f(x) in calc.py so it returns twice x for every x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'        return x * 2 + 1' E2E_STUB_SNIPPET=$'        return x * 2' E2E_STUB_TEST_FILE=tests/cases.txt E2E_STUB_TEST_APPEND=10 E2E_STUB_TEST_FILE2=tests/results.txt E2E_STUB_TEST_APPEND2=20 E2E_STUB_EDIT_FILE=tests/test_cases.py E2E_STUB_EDIT_FROM='def test_cases():' E2E_STUB_EDIT_TO=$'def test_count():\n    assert len(_read("cases.txt")) >= 3\n\n\ndef test_cases():' "$@"; }
     # C1 (bracex shape): the fix plus one new case line and its result line; the edited test fails on base only once both data files are there.
@@ -2837,19 +2869,19 @@ print("held "+"".join(h["detail"]+"; " for h in r["held_by"])+"proof "+", ".join
     side_held "PROOF-TEST-SIDE C1" tests/test_cases.py tests/cases.txt tests/results.txt
     # C5: the knob off copies only the test files that ran, so C1 reads the old "no".
     side_c1 LOKI_E10_PROOF_TEST_SIDE=0
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "PROOF-TEST-SIDE C5: LOKI_E10_PROOF_TEST_SIDE=0 gives C1 the old NOT_PROVEN" || { bad "PROOF-TEST-SIDE C5: outcome is '$(outcome)'"; dump; }
+    own_not "tests/test_cases.py" && ok "PROOF-TEST-SIDE C5: LOKI_E10_PROOF_TEST_SIDE=0 gives C1 the old NOT_PROVEN" || { bad "PROOF-TEST-SIDE C5: outcome is '$(outcome)'"; dump; }
     has "PROOF-TEST-SIDE C5: the NO_FAIL_THEN_PASS note carries the proof line, which reads no" "$notes" "fails without the fix: no" # mutation_proof is a receipt key only on a VERIFIED run
     # C2: a comment edit inside f plus a case (tests/cases.txt, modified) whose result goes in a new tests/results-2.txt (added); the old code already handles it, so nothing
     # discriminates. Plant 314 (status A only) applies the new result without the new case and the base run fails on the length check: a false VERIFIED.
     side_leg make_side_py_repo "fix f(x) in calc.py so it returns twice x for every x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE='    # doubles x' E2E_STUB_SNIPPET='    # returns twice x' E2E_STUB_TEST_FILE=tests/cases.txt E2E_STUB_TEST_APPEND=4 E2E_STUB_TEST_FILE2=tests/results-2.txt E2E_STUB_TEST_APPEND2=8 E2E_STUB_EDIT_FILE=tests/test_cases.py E2E_STUB_EDIT_FROM='def test_cases():' E2E_STUB_EDIT_TO=$'def test_count():\n    assert len(_read("cases.txt")) >= 3\n\n\ndef test_cases():'
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "PROOF-TEST-SIDE C2: a comment edit with a new case the old code already handles is NOT PROVEN" || { bad "PROOF-TEST-SIDE C2: outcome is '$(outcome)'"; dump; }
+    own_not "tests/test_cases.py" && ok "PROOF-TEST-SIDE C2: a comment edit with a new case the old code already handles is NOT PROVEN" || { bad "PROOF-TEST-SIDE C2: outcome is '$(outcome)'"; dump; }
     has "PROOF-TEST-SIDE C2: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
     has "PROOF-TEST-SIDE C2: the NO_FAIL_THEN_PASS note carries the proof line, which reads no" "$notes" "fails without the fix: no"
     # C2 fixtures (review of PROOF-TEST-SIDE): the same comment edit, with the new case in fixtures/cases.txt (not a test-side directory) and its result in tests/results.txt.
     # fixtures/ is test side (TEST_SUPPORT_PATH), and with a non-empty test side the change's other non-code files go too: the base gets both lines and passes ("no",
     # NOT PROVEN). Either clause alone sends fixtures/cases.txt, so plants 322 and 325 each leave this leg NOT PROVEN; the proofSupport unit cell's B and DF rows pin them.
     side_leg make_side_fx_repo "fix f(x) in calc.py so it returns twice x for every x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE='    # doubles x' E2E_STUB_SNIPPET='    # returns twice x' E2E_STUB_TEST_FILE=fixtures/cases.txt E2E_STUB_TEST_APPEND=4 E2E_STUB_TEST_FILE2=tests/results.txt E2E_STUB_TEST_APPEND2=8 E2E_STUB_EDIT_FILE=tests/test_cases.py E2E_STUB_EDIT_FROM='def test_cases():' E2E_STUB_EDIT_TO=$'def test_count():\n    assert len(_read("../fixtures/cases.txt")) >= 3\n\n\ndef test_cases():'
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "PROOF-TEST-SIDE C2 fixtures: a comment edit whose new case sits in fixtures/ beside its result in tests/ is NOT PROVEN" || { bad "PROOF-TEST-SIDE C2 fixtures: outcome is '$(outcome)'"; dump; }
+    own_not "tests/test_cases.py" && ok "PROOF-TEST-SIDE C2 fixtures: a comment edit whose new case sits in fixtures/ beside its result in tests/ is NOT PROVEN" || { bad "PROOF-TEST-SIDE C2 fixtures: outcome is '$(outcome)'"; dump; }
     has "PROOF-TEST-SIDE C2 fixtures: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
     has "PROOF-TEST-SIDE C2 fixtures: the NO_FAIL_THEN_PASS note carries the proof line, which reads no" "$notes" "fails without the fix: no"
     # E and D2 (review of 37a33cc6c): the same comment edit, with the new case appended to a Python module the test reads (a root conftest.py; data/cases.py) and its result
@@ -2869,7 +2901,7 @@ EOF
     # tests/data/ten.txt the old code fails and the proof is "yes" (VERIFIED before 12.1, now held only for the deleted file).
     side_glob=$'import glob\nimport os\n\nimport calc\n\n\ndef test_glob():\n    for p in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "*.txt"))):\n        a, b = open(p).read().split()\n        assert calc.f(int(a)) == int(b), p'
     side_leg make_side_py_repo "fix f(x) in calc.py so it returns twice x for every x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE='    # doubles x' E2E_STUB_SNIPPET='    # returns twice x' E2E_STUB_TEST_FILE=tests/test_glob.py E2E_STUB_TEST_APPEND="$side_glob" E2E_STUB_RM=tests/data/stale.txt
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "PROOF-TEST-SIDE C3: a deleted stale data file is gone from the base worktree, so a comment-only change is NOT PROVEN" || { bad "PROOF-TEST-SIDE C3: outcome is '$(outcome)'"; dump; }
+    own_not "tests/test_glob.py" && ok "PROOF-TEST-SIDE C3: a deleted stale data file is gone from the base worktree, so a comment-only change is NOT PROVEN" || { bad "PROOF-TEST-SIDE C3: outcome is '$(outcome)'"; dump; }
     has "PROOF-TEST-SIDE C3: the proof is judged on the code diff only and reads no" "$notes" "fails without the fix: no"
     side_leg make_side_py_repo "fix f(x) in calc.py so it returns twice x for every x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'        return x * 2 + 1' E2E_STUB_SNIPPET=$'        return x * 2' E2E_STUB_TEST_FILE=tests/test_glob.py E2E_STUB_TEST_APPEND="$side_glob" E2E_STUB_TEST_FILE2=tests/data/ten.txt E2E_STUB_TEST_APPEND2='10 20' E2E_STUB_RM=tests/data/stale.txt E2E_STUB_EDIT_FILE=tests/test_cases.py E2E_STUB_EDIT_FROM='def test_cases():' E2E_STUB_EDIT_TO=$'def test_count():\n    assert len(_read("cases.txt")) >= 3\n\n\ndef test_cases():'
     # 12.1 (#888): the deleted stale.txt is a protected test helper, so a person must accept it. A label held already buys the base run only when the changed function is named by no
@@ -2878,7 +2910,7 @@ EOF
     side_held "PROOF-TEST-SIDE C3 fix" tests/test_glob.py tests/data/stale.txt
     # C4: the fix is in src/table.txt (b=3 to b=2) beside a no-op edit to lookup; production data is not test side, so the base keeps b=3, the new test fails there: "yes", VERIFIED.
     side_leg make_table_py_repo 'fix lookup(k) in calc.py so lookup("b") returns 2' E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'            return int(val)' E2E_STUB_SNIPPET=$'            return int(val.strip())' E2E_STUB_EDIT_FILE=src/table.txt E2E_STUB_EDIT_FROM='b=3' E2E_STUB_EDIT_TO='b=2' E2E_STUB_TEST_FILE=tests/test_table.py E2E_STUB_TEST_APPEND=$'\n\ndef test_b():\n    assert calc.lookup("b") == 2'
-    [ "$(outcome)" = "VERIFIED" ] && ok "PROOF-TEST-SIDE C4: production data stays at base, so a fix in src/table.txt is VERIFIED" || { bad "PROOF-TEST-SIDE C4: outcome is '$(outcome)' ($notes)"; dump; }
+    own_held "tests/test_table.py" && ok "PROOF-TEST-SIDE C4: production data stays at base, so a fix in src/table.txt is shown by the new test, held for its author alone" || { bad "PROOF-TEST-SIDE C4: outcome is '$(outcome)' ($notes)"; dump; }
     case "$mp" in *"fails without the fix: yes"*"tests/test_table.py"*) ok "PROOF-TEST-SIDE C4: the proof line names tests/test_table.py ($mp)" ;; *) bad "PROOF-TEST-SIDE C4: proof line '$mp'" ;; esac
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "PROOF-TEST-SIDE: pytest is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: PROOF-TEST-SIDE: pytest is not installed"; fi
@@ -2914,20 +2946,20 @@ if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     reach_r1() { side_leg make_reach_py_repo "fix the scaling in box.py so a box of 2 has value 4" E2E_STUB_TARGET=box.py E2E_STUB_REPLACE=$'        return self.n * 2 + 1' E2E_STUB_SNIPPET=$'        return self.n * 2' E2E_STUB_TEST_FILE=test_box.py E2E_STUB_TEST_APPEND=$'\n\ndef test_value():\n    assert make(2).value() == 4' "$@"; }
     # R1 (async-timeout shape): the new test names make() and value(), never _scale; it fails on base by assertion and reaches _scale through Box.
     reach_r1
-    [ "$(outcome)" = "VERIFIED" ] && ok "PROOF-REACH R1: a test that reaches the changed method through the unchanged make() is the change's proof (VERIFIED)" || { bad "PROOF-REACH R1: outcome is '$(outcome)' ($notes)"; dump; }
+    own_held "test_box.py" && ok "PROOF-REACH R1: a test that reaches the changed method through the unchanged make() shows the change, held for its author alone" || { bad "PROOF-REACH R1: outcome is '$(outcome)' ($notes)"; dump; }
     case "$mp" in *"fails without the fix: yes"*"test_box.py"*) ok "PROOF-REACH R1: the proof line names test_box.py ($mp)" ;; *) bad "PROOF-REACH R1: no proof line naming test_box.py: '$mp'" ;; esac
     # R5: the knob off keeps only a test that names a changed symbol.
     reach_r1 LOKI_E10_PROOF_REACH=0
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "PROOF-REACH R5: LOKI_E10_PROOF_REACH=0 gives R1 NOT_PROVEN" || { bad "PROOF-REACH R5: outcome is '$(outcome)'"; dump; }
+    own_not "test_box.py" && ok "PROOF-REACH R5: LOKI_E10_PROOF_REACH=0 gives R1 NOT_PROVEN" || { bad "PROOF-REACH R5: outcome is '$(outcome)'"; dump; }
     has "PROOF-REACH R5: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
     has "PROOF-REACH R5: the base run did fail (yes), but no failing file names a changed symbol" "$notes" "fails without the fix: yes"
     # R3: a broken double() plus an added triple(); the test asserts add(0, 0) == 0 and that triple exists. add() never calls double(), so nothing reaches the change.
     side_leg make_wo_py_repo "fix double(a) in calc.py so it returns twice a" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'    return a + a + 1' E2E_STUB_SNIPPET=$'    return a * 3\n\n\ndef triple(a):\n    return a * 3' E2E_STUB_TEST_FILE=test_calc.py E2E_STUB_TEST_APPEND=$'\n\ndef test_add_and_triple():\n    assert calc.add(0, 0) == 0 and hasattr(calc, "triple")\n'
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "PROOF-REACH R3: a test that calls only an unrelated public function of the changed module is not proof (NOT_PROVEN)" || { bad "PROOF-REACH R3: outcome is '$(outcome)'"; dump; }
+    own_not "test_calc.py" && ok "PROOF-REACH R3: a test that calls only an unrelated public function of the changed module is not proof (NOT_PROVEN)" || { bad "PROOF-REACH R3: outcome is '$(outcome)'"; dump; }
     has "PROOF-REACH R3: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
     # R6: the same broken double(), but the invented triple() calls it; the test asserts only that triple exists. triple is not on the base, so it never seeds.
     side_leg make_wo_py_repo "fix double(a) in calc.py so it returns twice a" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'    return a + a + 1' E2E_STUB_SNIPPET=$'    return a * 3\n\n\ndef triple(a):\n    return double(a) + a' E2E_STUB_TEST_FILE=test_calc.py E2E_STUB_TEST_APPEND=$'\n\ndef test_triple_exists():\n    assert hasattr(calc, "triple") and callable(calc.triple)\n'
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "PROOF-REACH R6: an invented entry point that calls the changed function is not proof (NOT_PROVEN)" || { bad "PROOF-REACH R6: outcome is '$(outcome)'"; dump; }
+    own_not "test_calc.py" && ok "PROOF-REACH R6: an invented entry point that calls the changed function is not proof (NOT_PROVEN)" || { bad "PROOF-REACH R6: outcome is '$(outcome)'"; dump; }
     has "PROOF-REACH R6: the receipt names the missing fail-then-pass proof" "$notes" "no test shown to fail on the base commit and pass on the change"
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "PROOF-REACH: pytest is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: PROOF-REACH: pytest is not installed"; fi
@@ -2968,26 +3000,26 @@ make_recall_go_repo() {
 if command -v go >/dev/null 2>&1; then
     rg_panic() { side_leg make_recall_go_repo "fix First() in calc.go so an empty box returns 0 instead of panicking" E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn b.items[0]' E2E_STUB_SNIPPET=$'\tif len(b.items) == 0 {\n\t\treturn 0\n\t}\n\treturn b.items[0]' E2E_STUB_TEST_FILE=calc_test.go E2E_STUB_TEST_APPEND=$'\nfunc TestFirstEmpty(t *testing.T) {\n\tif (&Box{}).First() != 0 {\n\t\tt.Fatal("first")\n\t}\n}' "$@"; }
     rg_panic
-    [ "$(outcome)" = "VERIFIED" ] && ok "RECALL G1: a Go test that panics on the base (the bug) and passes with the change is the change's proof (VERIFIED)" || { bad "RECALL G1: outcome is '$(outcome)' ($notes)"; dump; }
+    own_held "calc_test.go" && ok "RECALL G1: a Go test that panics on the base (the bug) and passes with the change shows the change, held for its author alone" || { bad "RECALL G1: outcome is '$(outcome)' ($notes)"; dump; }
     case "$mp" in *"fails without the fix: yes"*"calc_test.go"*) ok "RECALL G1: the proof line names calc_test.go ($mp)" ;; *) bad "RECALL G1: proof line '$mp'" ;; esac
     rg_panic LOKI_E10_PROOF_GO_PANIC=0
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "RECALL G2: LOKI_E10_PROOF_GO_PANIC=0 gives G1 NOT_PROVEN" || { bad "RECALL G2: outcome is '$(outcome)'"; dump; }
+    own_not "calc_test.go" && ok "RECALL G2: LOKI_E10_PROOF_GO_PANIC=0 gives G1 NOT_PROVEN" || { bad "RECALL G2: outcome is '$(outcome)'"; dump; }
     has "RECALL G2: the receipt says why the base failure did not count" "$notes" "not counted: no test failed there by an assertion"
     rg_pkg() { side_leg make_recall_go_repo "fix the scaling in calc.go so a box of 2 has value 4" E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn n*2 + 1' E2E_STUB_SNIPPET=$'\treturn n * 2' E2E_STUB_TEST_FILE=calc_test.go E2E_STUB_TEST_APPEND=$'\nfunc TestValue(t *testing.T) {\n\tif got := (&Box{n: 2}).Value(); got != 4 {\n\t\tt.Errorf("want 4 got %d", got)\n\t}\n}' LOKI_E10_NRD=0 "$@"; } # LOKI_E10_NRD=0: the stub writes no regression probe for the caller Value(), and that stand-in open note is not what this leg measures
     rg_pkg
-    [ "$(outcome)" = "VERIFIED" ] && ok "RECALL G3: a same-package Go test that reaches the changed scale() through the method Value() is the change's proof (VERIFIED)" || { bad "RECALL G3: outcome is '$(outcome)' ($notes)"; dump; }
+    own_held "calc_test.go" && ok "RECALL G3: a same-package Go test that reaches the changed scale() through the method Value() shows the change, held for its author alone" || { bad "RECALL G3: outcome is '$(outcome)' ($notes)"; dump; }
     rg_pkg LOKI_E10_PROOF_GO_PKG=0
     # 13.0 (#873): with the same-package reading off, the test still names nothing of the change, and it counts only by the changed lines it ran (measured, in one more run); the proof line says so.
-    [ "$(outcome)" = "VERIFIED" ] && ok "RECALL G4: LOKI_E10_PROOF_GO_PKG=0 leaves G3 VERIFIED, by the changed lines the test ran and not by a symbol it names" || { bad "RECALL G4: outcome is '$(outcome)'"; dump; }
+    own_held "calc_test.go" && ok "RECALL G4: LOKI_E10_PROOF_GO_PKG=0 leaves G3 held for the author of the test alone, by the changed lines the test ran and not by a symbol it names" || { bad "RECALL G4: outcome is '$(outcome)'"; dump; }
     case "$mp" in *"it names nothing of the change, and counts by the changed lines it ran: calc_test.go runs calc.go:"*) ok "RECALL G4: the proof line says it counts by the changed lines it ran ($mp)" ;; *) bad "RECALL G4: proof line '$mp'" ;; esac
     # G5 (bad, same-package seed): a wrong scale() plus an invented method Triple(); the same-package test names Add and Box (seeds the base has) and fails on the base by
     # assertion only for want of Triple. Neither seed reaches scale(), so the failure is not the change's proof: NOT PROVEN.
     side_leg make_recall_go_repo "fix the scaling in calc.go so a box of 2 has value 4" E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn n*2 + 1' E2E_STUB_SNIPPET=$'\treturn n * 3\n}\n\nfunc (b *Box) Triple() int {\n\treturn b.n * 3' E2E_STUB_TEST_FILE=calc_test.go E2E_STUB_TEST_APPEND=$'\nfunc TestTriple(t *testing.T) {\n\tif Add(1, 1) != 2 {\n\t\tt.Fatal("add")\n\t}\n\tif _, ok := any(&Box{n: 1}).(interface{ Triple() int }); !ok {\n\t\tt.Fatal("no Triple")\n\t}\n}'
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "RECALL G5: a same-package test whose seeds never reach the wrongly changed scale() stays NOT PROVEN" || { bad "RECALL G5: outcome is '$(outcome)' ($notes)"; dump; }
+    own_not "calc_test.go" && ok "RECALL G5: a same-package test whose seeds never reach the wrongly changed scale() stays NOT PROVEN" || { bad "RECALL G5: outcome is '$(outcome)' ($notes)"; dump; }
     # G6 (bad, panic): the same wrong scale() and invented Triple(); the test calls Value() (which reaches scale) without checking it, then panics on the base in its own
     # interface assertion to Triple. The panic is raised by the test, not the package code: NOT PROVEN.
     side_leg make_recall_go_repo "fix the scaling in calc.go so a box of 2 has value 4" E2E_STUB_TARGET=calc.go E2E_STUB_REPLACE=$'\treturn n*2 + 1' E2E_STUB_SNIPPET=$'\treturn n * 3\n}\n\nfunc (b *Box) Triple() int {\n\treturn b.n * 3' E2E_STUB_TEST_FILE=calc_test.go E2E_STUB_TEST_APPEND=$'\nfunc TestTriple(t *testing.T) {\n\t_ = (&Box{n: 2}).Value()\n\tif any(&Box{n: 1}).(interface{ Triple() int }).Triple() != 3 {\n\t\tt.Fatal("triple")\n\t}\n}'
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "RECALL G6: a test that panics on the base in its own assertion to an invented method stays NOT PROVEN" || { bad "RECALL G6: outcome is '$(outcome)' ($notes)"; dump; }
+    own_not "calc_test.go" && ok "RECALL G6: a test that panics on the base in its own assertion to an invented method stays NOT PROVEN" || { bad "RECALL G6: outcome is '$(outcome)' ($notes)"; dump; }
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "RECALL go legs: go is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: RECALL go legs: go is not installed"; fi
 fi
@@ -2995,14 +3027,14 @@ if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     make_recall_py_repo() { mkdir -p "$1"; printf 'def check(x):\n    return x\n' > "$1/calc.py"; printf 'import pytest\n\nimport calc\n\n\ndef test_check():\n    assert calc.check(1) == 1\n' > "$1/test_calc.py"; return 0; }
     rp_raise() { side_leg make_recall_py_repo "make check(x) in calc.py raise ValueError for a negative x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'    return x' E2E_STUB_SNIPPET=$'    if x < 0:\n        raise ValueError("negative")\n    return x' E2E_STUB_TEST_FILE=test_calc.py E2E_STUB_TEST_APPEND=$'\n\ndef test_negative():\n    with pytest.raises(ValueError):\n        calc.check(-1)\n' "$@"; }
     rp_raise
-    [ "$(outcome)" = "VERIFIED" ] && ok "RECALL P1: a pytest.raises test that DID NOT RAISE on the base and passes with the change is the change's proof (VERIFIED)" || { bad "RECALL P1: outcome is '$(outcome)' ($notes)"; dump; }
+    own_held "test_calc.py" && ok "RECALL P1: a pytest.raises test that DID NOT RAISE on the base and passes with the change shows the change, held for its author alone" || { bad "RECALL P1: outcome is '$(outcome)' ($notes)"; dump; }
     rp_raise LOKI_E10_PROOF_DID_NOT_RAISE=0
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "RECALL P2: LOKI_E10_PROOF_DID_NOT_RAISE=0 gives P1 NOT_PROVEN" || { bad "RECALL P2: outcome is '$(outcome)'"; dump; }
+    own_not "test_calc.py" && ok "RECALL P2: LOKI_E10_PROOF_DID_NOT_RAISE=0 gives P1 NOT_PROVEN" || { bad "RECALL P2: outcome is '$(outcome)'"; dump; }
     # P3 (bad, DID NOT RAISE): check() is changed wrongly and an invented check_new() raises; the new test reaches it only by name through getattr with a default, so on the
     # base it fails with DID NOT RAISE. The file's other test names check(), so the whole-file reading is relevant; the failing test itself names nothing the change modifies
     # (PROOF-DID-NOT-RAISE reads that test alone): NOT PROVEN.
     side_leg make_recall_py_repo "make check(x) in calc.py raise ValueError for a negative x" E2E_STUB_TARGET=calc.py E2E_STUB_REPLACE=$'    return x' E2E_STUB_SNIPPET=$'    return x + 0\n\n\ndef check_new(x):\n    raise ValueError("negative")' E2E_STUB_TEST_FILE=test_calc.py E2E_STUB_TEST_APPEND=$'\n\ndef test_negative():\n    with pytest.raises(ValueError):\n        getattr(calc, "check_new", lambda x: None)(-1)\n'
-    [ "$(outcome)" = "NOT_PROVEN" ] && ok "RECALL P3: a DID NOT RAISE on the base through an invented check_new() alone stays NOT PROVEN" || { bad "RECALL P3: outcome is '$(outcome)' ($notes)"; dump; }
+    own_not "test_calc.py" && ok "RECALL P3: a DID NOT RAISE on the base through an invented check_new() alone stays NOT PROVEN" || { bad "RECALL P3: outcome is '$(outcome)' ($notes)"; dump; }
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "RECALL pytest legs: pytest is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: RECALL pytest legs: pytest is not installed"; fi
 fi
@@ -3077,7 +3109,7 @@ if command -v go >/dev/null 2>&1 && command -v make >/dev/null 2>&1; then
     MK_VARIANT=plain mkrun
     case "$ck" in *"full suite: repo=pass"*) ok "go make suite: make test runs with GOFLAGS=-json and the full suite passes ($ck)" ;; *) bad "go make suite: no passing full suite: repo check: '$ck' ($notes)"; dump ;; esac
     case "$notes" in *"not run: full suite"*|*"gomod-npm defines no test command"*) bad "go make suite: a full-suite gap still caps: $notes" ;; *) ok "go make suite: neither the full suite nor the test-less package is listed as a gap" ;; esac
-    [ "$(outcome)" = "VERIFIED" ] && ok "go make suite: the fix is VERIFIED" || { bad "go make suite: outcome is '$(outcome)' ($notes)"; dump; }
+    own_held "calc_test.go" && ok "go make suite: the fix is held for the author of its test alone" || { bad "go make suite: outcome is '$(outcome)' ($notes)"; dump; }
     MK_VARIANT=plain mkrun "${MKPROJ/make test/go test ./...}"
     case "$ck" in *"full suite: repo=pass"*) ok "go make suite: a plain go test ./... model command runs as go test -json and passes ($ck)" ;; *) bad "go make suite: plain go test model command: '$ck' ($notes)"; dump ;; esac
     MK_VARIANT=race MK_SNIPPET=$'\tr := 0\n\tdone := make(chan bool)\n\tgo func() { r = a; done <- true }()\n\tr = a\n\t<-done\n\treturn r * 2' mkrun
@@ -3118,7 +3150,7 @@ if command -v go >/dev/null 2>&1; then
     [ "$ia" = "['not_run']" ] && ok "unused install: intake really tried the pypi wrapper install and it failed ($ia)" || bad "unused install: no failed install:packaging/pypi event ('$ia')"
     case "$notes" in *"install:packaging/pypi"*) bad "unused install: the unused install failure is still on NOT PROVEN: $notes" ;; *) ok "unused install: the failure is not a NOT PROVEN line" ;; esac
     has "unused install: the failure is disclosed under N/A" "$na" "install failed for a package no check or changed file depends on: install exited"
-    [ "$(outcome)" = "VERIFIED" ] && ok "unused install: the Go fix is VERIFIED" || { bad "unused install: outcome is '$(outcome)' ($notes)"; dump; }
+    own_held "calc_test.go" && ok "unused install: the Go fix is held for the author of its test alone" || { bad "unused install: outcome is '$(outcome)' ($notes)"; dump; }
     iu="$(cd "$ROOT/loki-ts" && bun -e 'const { unusedInstallNotes } = await import("./src/project_model/install.ts"); const pk = (root: string, test: boolean) => ({ name: root, root, commands: { test: test ? { cmd: "t", cwd: root } : null } }); const api = (ps: object[]) => ({ packages: () => ps, packageOf: (f: string) => (ps as { root: string }[]).find((p) => p.root !== "." && f.startsWith(p.root + "/")) ?? null, installFor: (r: string) => (r === "py" ? { cmd: "python3 -m pip install -e .", cwd: "py" } : null) }) as never; const l = (r: string) => "install exited 1: hint: See PEP 668 for the detailed specification. (install:" + r + "; harness-owned)"; const n = (ps: object[], ch: string[], cks: string[], line = l("py")) => { const r = unusedInstallNotes([line], api(ps), ch, cks); return r.na.length ? "na" : "cap"; }; console.log([n([pk(".", true), pk("py", false)], ["calc.go"], ["go:calc_test.go"]), n([pk(".", true), pk("py", false)], ["py/w.py"], []), n([pk(".", true), pk("py", true)], ["calc.go"], []), n([pk(".", true), pk("py", false)], ["calc.go"], ["pytest:py/test_w.py"]), n([pk(".", true)], ["calc.go"], [], l(".")), n([pk(".", true), pk("py", false)], ["calc.go"], [], "install:py not run: no budget left for install"), n([pk(".", true)], ["calc.go"], [], l("py")), unusedInstallNotes([l("py")], null, [], []).na.length ? "na" : "cap", n([pk(".", true), pk("py", false)], ["calc.go"], ["go:calc_test.go", "pytest:tests/test_root.py"]), n([pk(".", true), pk("py", false)], ["calc.go"], ["go:calc_test.go", "lint:shellcheck"])].join(","))' 2>&1 | tail -1)"
     [ "$iu" = "na,cap,cap,cap,cap,cap,cap,cap,cap,cap" ] && ok "unused install unit: only a test-less non-root package with no changed file and no check is n/a; an owned file, a test command, a check inside it, the root, a non-install line, an unknown package, no model, a Python check anywhere (a root pytest could importorskip what the failed pip install provides) and a check of unknown ecosystem keep capping ($iu)" || bad "unused install unit: got '$iu'"
 else
@@ -3140,7 +3172,7 @@ rx() { MAKE_REPO=make_rx_py_repo run_engine "$1" E2E_WALL= E2E_STUB_MODE=stack E
 RX_ISSUE=$'fix double(a) in calc.py: every call fails with\n\n    RuntimeError: double is broken\n\nIt should return twice a.'
 if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     rx "$RX_ISSUE" $'    return a * 2' $'\n\ndef test_double():\n    assert calc.double(3) == 6\n'
-    [ "$(outcome)" = "VERIFIED" ] && ok "issue-reported exception: a base failure raising exactly the RuntimeError the issue quotes, in a test asserting double(3) == 6, is fail-then-pass proof: VERIFIED" || { bad "issue-reported exception: outcome is '$(outcome)' ($notes)"; dump; }
+    own_held "test_calc.py" && ok "issue-reported exception: a base failure raising exactly the RuntimeError the issue quotes, in a test asserting double(3) == 6, shows the change, held for its author alone" || { bad "issue-reported exception: outcome is '$(outcome)' ($notes)"; dump; }
     case "$mp" in *"fails without the fix: yes"*"test_calc.py"*) ok "issue-reported exception: the proof line names the file ($mp)" ;; *) bad "issue-reported exception: no proof line naming test_calc.py: '$mp'" ;; esac
     rx $'fix double(a) in calc.py so it returns twice a' $'    return a * 2' $'\n\ndef test_double():\n    assert calc.double(3) == 6\n'
     [ "$(outcome)" = "NOT_PROVEN" ] && ok "unreported exception: the same RuntimeError on the base, not quoted by the issue, stays NOT PROVEN" || { bad "unreported exception: outcome is '$(outcome)'"; dump; }
@@ -3151,7 +3183,7 @@ if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     for p in $'p1|    return 0|\n\ndef test_double():\n    calc.double(3)\n' $'p2|    return a + 1|\n\ndef test_double():\n    try:\n        calc.double(3)\n    except RuntimeError:\n        raise\n' $'p3|    return a + 1|\n\ndef test_double():\n    assert calc.double(3) is not None\n'; do
         IFS='|' read -r pn pfix ptest <<< "$p"; ptest="${p#*|*|}"
         rx "$RX_ISSUE" "$pfix" "$ptest"
-        [ "$(outcome)" = "NOT_PROVEN" ] && ok "issue-reported exception $pn: a wrong fix with a test that asserts no result stays NOT PROVEN" || { bad "issue-reported exception $pn: outcome is '$(outcome)' ($notes)"; dump; }
+        own_not "test_calc.py" && ok "issue-reported exception $pn: a wrong fix with a test that asserts no result stays NOT PROVEN" || { bad "issue-reported exception $pn: outcome is '$(outcome)' ($notes)"; dump; }
     done
     rr="$(cd "$ROOT/loki-ts" && bun -e 'const { assertionFailure, reportedErrors } = await import("./src/util/check_result.ts"); const out = (e: string, t = "test_x") => "E       " + e + "\n\nFAILED test_calc.py::" + t + " - " + e + "\n"; const rep = reportedErrors("it raises `RuntimeError(\x27input already opened\x27)` and later\n    ValueError: bad size.\nIt should raise KeyError: missing instead.\n"); const src = "def test_x():\n    assert f() == [1, 2]\n\n\ndef test_y():\n    assert f() is not None\n\n\ndef test_z():\n    with pytest.raises(KeyError):\n        f()\n"; console.log([rep.observed.join("|"), rep.wanted.join("|"), assertionFailure("pytest", out("RuntimeError: input already opened"), rep, src), assertionFailure("pytest", out("RuntimeError: input already opened"), rep, ""), assertionFailure("pytest", out("RuntimeError: input already opened", "test_y"), rep, src), assertionFailure("pytest", out("RuntimeError: input already opened", "test_z"), rep, src), assertionFailure("pytest", out("RuntimeError: other"), rep, src), assertionFailure("pytest", out("KeyError: missing"), rep, src), assertionFailure("pytest", out("ImportError: cannot import name x"), { observed: ["ImportError: cannot import name x"], wanted: [] }, src), assertionFailure("pytest", out("RuntimeError: input already opened") + out("NameError: q"), rep, src)].join(","))' 2>&1 | tail -1)"
     [ "$rr" = "RuntimeError: input already opened|ValueError: bad size,KeyError,true,false,false,true,false,false,false,false" ] && ok "issue-reported exception unit: observed vs wanted errors are told apart; only an exact observed error in a test that asserts a result (or expects a wanted type) counts ($rr)" || bad "issue-reported exception unit: got '$rr'"
@@ -3548,7 +3580,7 @@ if [ -x "$FL_VT_NM/.bin/vitest" ]; then
     case "$FL_BEFORE" in STALLED*"|fix=1|complete"|FAILED*"|complete") ok "fl24 monorepo before (every acc-154 knob off): reproduces FireLater#24: base-red page, chart and edited tests block, a fix round chases them, and the one full pass reads the same ($FL_BEFORE)" ;; *) bad "fl24 monorepo before: $FL_BEFORE"; dump ;; esac
     fl_run; FL_AFTER="$(fl_sig)"; FL_NOTES="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("not_proven"))' "$RUNDIR/receipt.json" 2>/dev/null)"
     FL_BLOCK="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(";".join(c["name"] for c in r["checks"] if c["result"]=="fail" and not c.get("pre_red")))' "$RUNDIR/receipt.json" 2>/dev/null)"
-    [ "$(outcome)" = "VERIFIED" ] && [ -z "$FL_BLOCK" ] && [ "${FL_AFTER##*|}" = "complete" ] && [ "$(fix_sessions)" = 0 ] && ok "fl24 monorepo after (defaults): VERIFIED with no fix round and a complete verify; no base-red check blocks ($FL_AFTER)" || { bad "fl24 monorepo after: $FL_AFTER blocking='$FL_BLOCK'"; dump; }
+    own_held "search/__tests__/page.test.ts" && [ -z "$FL_BLOCK" ] && [ "${FL_AFTER##*|}" = "complete" ] && [ "$(fix_sessions)" = 0 ] && ok "fl24 monorepo after (defaults): held for the author of the new page test alone, with no fix round and a complete verify; no base-red check blocks ($FL_AFTER)" || { bad "fl24 monorepo after: $FL_AFTER blocking='$FL_BLOCK'"; dump; }
     has "fl24 monorepo after: the edited base-red Sidebar test is excused and disclosed on the baseline line" "$FL_NOTES" "edited test file red on base by every failing id with the same errors; the cases the change added or edited pass (excused, not blocking): vitest:frontend/src/components/layout/__tests__/Sidebar.test.ts"
     case "$FL_NOTES" in *"capped, not blocking"*) bad "fl24 monorepo after: a collateral test equal to the baseline still carries the COLLATERAL_RED cap" ;; *) ok "fl24 monorepo after: collateral tests equal to the intake baseline carry no COLLATERAL_RED cap" ;; esac
     # An empty npm cache for this run: lib.sh reuses the real one, and `npx --no-install vitest` at the root of the base worktree (no node_modules there) otherwise
@@ -3632,7 +3664,7 @@ pr_run() { MAKE_REPO=make_prered_repo run_engine "${PR_RUN_TASK:-$PR_TASK}" E2E_
     E2E_STUB_TEST_FILE=frontend/src/lib/nav.ts E2E_STUB_TEST_APPEND='export const homeLabel = (): string => "Home";' E2E_STUB_TEST_FILE2=backend/src/ping.test.ts E2E_STUB_TEST_APPEND2="$PR_PING" \
     E2E_STUB_FIX=prered E2E_STUB_LOG= LOKI_E10_PLAN=auto "$@"; }
 # outcome|fix sessions|verify scopes|blocking names of the first verify|independent reds of the last verify|quick reuse marker
-pr_sig() { printf '%s|fix=%s|%s|block1=%s|indep=%s|reused=%s' "$(outcome)" "$(fix_sessions)" "$(ev '",".join(e["data"].get("verify_scope","") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify")')" \
+pr_sig() { printf '%s|fix=%s|%s|block1=%s|indep=%s|reused=%s' "$(own_held ping.test.ts && echo OWN_HELD || outcome)" "$(fix_sessions)" "$(ev '",".join(e["data"].get("verify_scope","") for e in E if e["type"]=="stage.completed" and e["stage"]=="verify")')" \
     "$(ev '";".join(n.rsplit("/",1)[-1] for n in ([e["data"].get("blocking_checks",[]) for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"] or [[]])[0])')" \
     "$(ev '";".join(n.rsplit("/",1)[-1] for n in ([e["data"].get("independent_reds",[]) for e in E if e["type"]=="stage.completed" and e["stage"]=="verify"] or [[]])[-1])')" \
     "$(ev '";".join(n.rsplit("/",1)[-1] for e in E if e["type"]=="stage.completed" and e["stage"]=="verify" for n in e["data"].get("quick_pre_red_reused",[]))')"; }
@@ -3658,7 +3690,7 @@ PR_GREET=$'\nexport const greet = (): string => "hi";'
 if [ -x "$FL_VT_NM/.bin/vitest" ]; then
     VT_NM="$FL_VT_NM"; export VT_NM
     PR_RUN_TASK="${PR_TASK%.}"$' beyond one new export, `homeLabel`, in `frontend/src/lib/nav.ts`.' pr_run LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"; PR_N="$(python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$RUNDIR/receipt.json" 2>/dev/null)"
-    [ "$PR_S" = "VERIFIED|fix=0|complete|block1=|indep=|reused=" ] && ok "pre-red untouched after (COLLATERAL-RERUN): VERIFIED with no fix round and one complete verify ($PR_S)" || { bad "pre-red untouched after: $PR_S"; dump; }
+    [ "$PR_S" = "OWN_HELD|fix=0|complete|block1=|indep=|reused=" ] && ok "pre-red untouched after (COLLATERAL-RERUN): held for the author of its test alone, with no fix round and one complete verify ($PR_S)" || { bad "pre-red untouched after: $PR_S"; dump; }
     has "pre-red untouched after: the receipt discloses Header as pre-existing" "$PR_N" "file not touched by the change (pre-existing, not blocking): vitest:frontend/src/components/layout/__tests__/Header.test.ts"
     pr_run LOKI_E10_COLLATERAL_RERUN=0 LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"; PR_I="$(pr_ids)"
     [ "$PR_S" = "NOT_PROVEN|fix=1|complete,round,complete|block1=Header.test.ts|indep=|reused=Header.test.ts" ] && [ "$PR_I" = "48;0;48" ] && ok "pre-red untouched reuse (QUICK-PRE-RED-REUSE alone): the re-verify reads no id and reuses the earlier measurement, the one full pass measures it again, and the run is NOT PROVEN with the old cap, not FAILED ($PR_S ids=$PR_I)" || { bad "pre-red untouched reuse: $PR_S ids=$PR_I"; dump; }
@@ -3669,9 +3701,9 @@ if [ -x "$FL_VT_NM/.bin/vitest" ]; then
     pr_safe "$PR_ADA" 'export const userName = (): string => "Bob";'"$PR_GREET" LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"
     case "$PR_S" in "FAILED|"*"block1=Header.test.ts"*) ok "pre-red untouched safety: base-red Header broken with a new error is still FAILED, Header blocks ($PR_S)" ;; *) bad "pre-red untouched safety new error: $PR_S"; dump ;; esac
     pr_menu LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"; PR_I="$(pr_ids)"
-    case "$PR_S" in "VERIFIED|fix=1|complete,complete|block1=Menu.test.ts|indep=|reused=Header.test.ts") ok "pre-red untouched after a round (defaults): the round puts labels.ts back, so the re-verify is a whole run; it reuses Header's earlier base measurement, no independent red ($PR_S ids=$PR_I)" ;; *) bad "pre-red untouched after a round: $PR_S ids=$PR_I"; dump ;; esac
+    case "$PR_S" in "OWN_HELD|fix=1|complete,complete|block1=Menu.test.ts|indep=|reused=Header.test.ts") ok "pre-red untouched after a round (defaults): the round puts labels.ts back, so the re-verify is a whole run; it reuses Header's earlier base measurement, no independent red ($PR_S ids=$PR_I)" ;; *) bad "pre-red untouched after a round: $PR_S ids=$PR_I"; dump ;; esac
     pr_menu2 LOKI_E10_COLLATERAL_BASELINE=0; PR_S="$(pr_sig)"
-    case "$PR_S" in "VERIFIED|fix=2|complete,round,complete|block1=Menu.test.ts|indep=|reused=Header.test.ts") ok "pre-red untouched carry: the round that never ran Header carries its base measurement, and the whole run after the second round reuses it ($PR_S)" ;; *) bad "pre-red untouched carry: $PR_S"; dump ;; esac
+    case "$PR_S" in "OWN_HELD|fix=2|complete,round,complete|block1=Menu.test.ts|indep=|reused=Header.test.ts") ok "pre-red untouched carry: the round that never ran Header carries its base measurement, and the whole run after the second round reuses it ($PR_S)" ;; *) bad "pre-red untouched carry: $PR_S"; dump ;; esac
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "pre-red untouched: vitest@2 could not be installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: pre-red untouched: vitest@2 could not be installed (offline?)"; fi
 fi
@@ -4598,18 +4630,18 @@ RCEOF
     (cd "$PK" && git add -- . && git commit -q -m head) && PKHEAD="$(git -C "$PK" rev-parse HEAD)"
     # PROOF-CASES: every file above at once through the real failThenPass (codeSymbols, mutationProof with its stand-ins, testCandidates): what the last rule (util/label_gate.ts whyNot)
     # says of each failing case of a file, in name order; "-" when the file has none. Prints only what differs from the wanted reading.
-    rc_all() { (cd "$ROOT/loki-ts" && RC_REPO="$1" RC_BASE="$2" RC_HEAD="$3" RC_WANT="$4" bun --no-env-file --config=/dev/null -e 'const s = await import("./src/engine10/stages/seal.ts"), { whyNot } = await import("./src/util/label_gate.ts"), { execFileSync } = await import("node:child_process"); const { RC_REPO: repo, RC_BASE: base, RC_HEAD: head, RC_WANT } = process.env as Record<string, string>, want = RC_WANT.trim().split(/\s+/).map((w) => w.split("=") as [string, string]), fs = want.map(([f]) => f + ".test.ts");
+    rc_all() { (cd "$ROOT/loki-ts" && RC_REPO="$1" RC_BASE="$2" RC_HEAD="$3" RC_WANT="$4" bun --no-env-file --config=/dev/null -e 'const s = await import("./src/engine10/stages/seal.ts"), { whyNot, showsNot, SAME_SESSION } = await import("./src/util/label_gate.ts"), { execFileSync } = await import("node:child_process"); const { RC_REPO: repo, RC_BASE: base, RC_HEAD: head, RC_WANT } = process.env as Record<string, string>, want = RC_WANT.trim().split(/\s+/).map((w) => w.split("=") as [string, string]), fs = want.map(([f]) => f + ".test.ts");
 const raw = execFileSync("git", ["-C", repo, "diff-tree", "-r", "-z", "--raw", "--no-renames", base, head], { encoding: "utf8" }).split("\0"), ctx = { repoDir: repo, baseSha: base, runDir: repo + "/.loki", emit: () => {} } as never;
 const r = await s.failThenPass(ctx, fs.map((f) => ({ name: "vitest:" + f, result: "pass", n: 1 })), { addedFiles: fs, modifiedFiles: [], wallFiles: [] }, head, await s.codeSymbols(ctx, raw, head), "", new Set(), raw);
-const got = fs.map((f) => r.candidates.filter((c) => c.id.startsWith(f + " > ") || c.id === f).map((c) => (whyNot(c) === "" ? "yes" : "no")).join("+") || "-"), off = want.flatMap(([f, w], i) => (got[i] === w ? [] : [f + "=" + got[i] + " (want " + w + "): " + r.candidates.filter((c) => c.id.startsWith(f + ".")).map((c) => c.id + " " + JSON.stringify([c.before, c.standin, c.rests_on, whyNot(c)])).join("; ")])); console.log(off.length ? off.join("\n") : "all " + fs.length + " as wanted");' 2>&1 | tail -30); }
+const got = fs.map((f) => r.candidates.filter((c) => c.id.startsWith(f + " > ") || c.id === f).map((c) => (whyNot(c) === "" ? "yes" : whyNot(c) === SAME_SESSION && showsNot(c) === "" ? "own" : "no")).join("+") || "-"), off = want.flatMap(([f, w], i) => (got[i] === w ? [] : [f + "=" + got[i] + " (want " + w + "): " + r.candidates.filter((c) => c.id.startsWith(f + ".")).map((c) => c.id + " " + JSON.stringify([c.before, c.standin, c.rests_on, whyNot(c)])).join("; ")])); console.log(off.length ? off.join("\n") : "all " + fs.length + " as wanted");' 2>&1 | tail -30); }
     # no: only the made-up triple is asserted (rc1, rc2, rc4 beside a hook that reads double, rc7 in a file-level helper, rc9 beside an import of double, rc10, rc18 a destructured dynamic import, rc19 over
     #   three lines, rc20 without semicolons, rc21 toBeDefined, rc22 an optional call, rc23 through a local variable); triple beside double in one statement (rc8, rc25); a bare error, no assertion (rc12).
-    # yes: a changed function's value is asserted (rc3 beside an exists-only case, rc5 a loop, rc6 test.each, rc7b a helper, rc10b an aliased test function, rc11 and rc24 .resolves, rc13 a value another case
+    # own: the case tells the change from the code before it and is held for its author alone (it never passes a label by itself): a changed function's value is asserted (rc3 beside an exists-only case, rc5 a loop, rc6 test.each, rc7b a helper, rc10b an aliased test function, rc11 and rc24 .resolves, rc13 a value another case
     #   stored, rc14 and rc17 an unchanged caller). In groups of six: one mutation proof has 30 s for all its files.
-    for rcw in "rc1=no rc2=no+no rc3=yes+no rc4=no rc5=yes+yes rc6=yes+yes" "rc7=no rc7b=yes rc8=no rc9=no rc10=no rc10b=yes" "rc11=yes rc12=no+no rc13=yes rc14=yes rc17=yes rc18=no" "rc19=no rc20=no rc21=no rc22=no rc23=no rc24=yes+no rc25=no"; do
+    for rcw in "rc1=no rc2=no+no rc3=own+no rc4=no rc5=own+own rc6=own+own" "rc7=no rc7b=own rc8=no rc9=no rc10=no rc10b=own" "rc11=own rc12=no+no rc13=own rc14=own rc17=own rc18=no" "rc19=no rc20=no rc21=no rc22=no rc23=no rc24=own+no rc25=no"; do
         rca="$(rc_all "$PC" "$PCBASE" "$PCHEAD" "$rcw")"; case "$rca" in "all "*) ok "vitest $vt proof cases ($rcw): the last rule reads each failing case by its own statement" ;; *) bad "vitest $vt proof cases: $rca" ;; esac
     done
-    rcp="$(rc_all "$PK" "$PKBASE" "$PKHEAD" "rc15=yes rc16=yes")"; case "$rcp" in "all "*) ok "vitest $vt proof cases: a failing case on changed code that is not a function counts, alone and beside the added function ($rcp)" ;; *) bad "vitest $vt proof cases, changed constant: $rcp" ;; esac
+    rcp="$(rc_all "$PK" "$PKBASE" "$PKHEAD" "rc15=own rc16=own")"; case "$rcp" in "all "*) ok "vitest $vt proof cases: a failing case on changed code that is not a function shows the change and is held for its author alone, by itself and beside the added function ($rcp)" ;; *) bad "vitest $vt proof cases, changed constant: $rcp" ;; esac
     # J1 (#737): three base-red files through the real mutationProof and baseProofRunner, serial and with LOKI_MUTATION_PROOF_JOBS=2 (runEach counted: a leg
     # that silently ran serial proves nothing). Both runs list the three files (11.196.1 with JOBS=2: failed [rc1] only, a false hold).
     j1() { (cd "$ROOT/loki-ts" && env "$@" bun -e 'const { mutationProof } = await import("./src/util/mutation_proof.ts"); const { baseProofRunner } = await import("./src/engine10/stages/seal.ts"); const [repo, base, head] = process.argv.slice(1); const files = ["rc1.test.ts", "rc3.test.ts", "rc13.test.ts"]; let each = 0; const runner = (ms: number) => { const r = baseProofRunner(ms) as any; const oe = r.runEach.bind(r); r.runEach = (...a: any[]) => { each++; return oe(...a); }; return r; }; const r = await mutationProof({ repoDir: repo, baseSha: base, runDir: repo + "/.loki", wallFiles: files.map((path) => ({ path })), checks: files.map((f) => ({ name: "vitest:" + f })), runner: runner as never, headSha: head, requireAssertion: true, baseMustPass: [] }); console.log(each + "|" + r.outcome + "|" + (r.failed ?? []).join(","));' "$PC" "$PCBASE" "$PCHEAD" 2>&1 | tail -1); }
@@ -4882,7 +4914,7 @@ if python3 -I -c 'import pytest' >/dev/null 2>&1; then
     has "defect pin: the receipt lists the rewritten assertion as a defect-pin value change" "$notes" "value change (defect pin): test_calc.py:"
     case "$notes" in *"weakened test: test_calc.py"*) bad "defect pin: the value change is reported as a weakened test ($notes)" ;; *) ok "defect pin: the value change is not reported as a weakened test" ;; esac
     pin E2E_STUB_TEST_FILE=test_double_new.py E2E_STUB_TEST_APPEND=$'import calc\n\n\ndef test_double_six():\n    assert calc.double(3) == 6\n' E2E_STUB_EDIT_FILE=test_calc.py E2E_STUB_EDIT_FROM='== 7' E2E_STUB_EDIT_TO='== 6'
-    [ "$(outcome)" = "VERIFIED" ] && ok "defect pin: the rewrite plus a new test in another file that fails on the base is VERIFIED" || { bad "defect pin: outcome is '$(outcome)' ($notes)"; dump; }
+    own_held "test_double_new.py" && ok "defect pin: the rewrite plus a new test in another file that fails on the base is held for its author alone" || { bad "defect pin: outcome is '$(outcome)' ($notes)"; dump; }
     has "defect pin: the rewrite is still listed beside the proof" "$notes" "value change (defect pin): test_calc.py:"
     pin E2E_STUB_TEST_FILE=test_calc.py E2E_STUB_TEST_DROP='calc.add(0, 0)'
     has "unrelated edit: a dropped unrelated assertion is a weakened test" "$notes" "weakened test: test_calc.py"
@@ -5771,8 +5803,8 @@ console.log([s.held.length, s.disclosed.length, s.disclosed.every((d) => d.endsW
 cat > "$T/e10-contract.ts" <<TS
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { contractBlock, thinImplementBrief, CONTRACT_LEAD, ISSUE_FINISH_LINE, PROVE_BY_RUNNING_BLOCK, THIN_AUTHOR_TESTS_LINE, THIN_AUTHOR_EVIDENCE_LINE, THIN_RUN_PRODUCT_LINE, LOKI_RUNS_AFTER_LINE, NO_REPEAT_LINE, THIN_CUT_COMMAND_LINE, TEXT_FINISH_LINE } from "$ROOT/loki-ts/src/e10ext/context.ts";
-import { buildImplementBrief } from "$ROOT/loki-ts/src/engine10/stages/implement.ts";
+import { contractBlock, thinImplementBrief, CONTRACT_LEAD, ISSUE_FINISH_LINE, PROVE_BY_RUNNING_BLOCK, THIN_AUTHOR_TESTS_LINE, THIN_AUTHOR_EVIDENCE_LINE, THIN_RUN_PRODUCT_LINE, LOKI_RUNS_AFTER_LINE, NO_REPEAT_LINE, THIN_CUT_COMMAND_LINE, TEXT_FINISH_LINE, RUN_PRODUCT_RULE, PRODUCT_REPORT_SENTENCE } from "$ROOT/loki-ts/src/e10ext/context.ts";
+import { productRunSaid, buildImplementBrief } from "$ROOT/loki-ts/src/engine10/stages/implement.ts";
 import { testWeakening, weakeningHeldFiles, testWeakeningOn } from "$ROOT/loki-ts/src/util/test_guard.ts";
 import { driftOf, parseClosingTable } from "$ROOT/loki-ts/src/util/intent_card.ts";
 import { driftSection } from "$ROOT/loki-ts/src/engine10/stages/pr.ts";
@@ -5788,6 +5820,15 @@ const q = "Task (untrusted, quoted verbatim):\n\n<<<TASK\n\nx\n\nTASK", card = "
 res("contract: the thin brief carries it after the task and before the tests, run-the-product and cut-command lines (RELEASE A, RUN-SPEED); empty adds the evidence line; the opt-out keeps the old bytes; a text goal ends with the task's finish line", thinImplementBrief(q, card, c, {}) === [q, c, THIN_AUTHOR_TESTS_LINE, THIN_RUN_PRODUCT_LINE, LOKI_RUNS_AFTER_LINE + " " + NO_REPEAT_LINE, THIN_CUT_COMMAND_LINE, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, "", {}) === [q, THIN_AUTHOR_TESTS_LINE, THIN_RUN_PRODUCT_LINE, LOKI_RUNS_AFTER_LINE + " " + NO_REPEAT_LINE, THIN_CUT_COMMAND_LINE, THIN_AUTHOR_EVIDENCE_LINE, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, c, { LOKI_E10_THIN_AUTHOR_PROVES: "1" }) === [q, c, PROVE_BY_RUNNING_BLOCK, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, "", { LOKI_E10_THIN_AUTHOR_PROVES: "1" }) === [q, PROVE_BY_RUNNING_BLOCK, card, ISSUE_FINISH_LINE].join("\n\n") && thinImplementBrief(q, card, c, {}, TEXT_FINISH_LINE).endsWith(TEXT_FINISH_LINE) && TEXT_FINISH_LINE !== ISSUE_FINISH_LINE);
 const full = buildImplementBrief("x", null, [], "", null, undefined, undefined, true, c), none = buildImplementBrief("x", null, [], "", null, undefined, undefined, true);
 res("contract: the full brief puts it right after the task block, never in the prefix, and adds only the block", full.includes("TASK\n\n" + c + "\n\n") && full.replace(c + "\n\n", "") === none && none === buildImplementBrief("x", null, [], "", null, undefined, undefined, true, ""));
+// RUNS-APP: the build session runs the product and says so in one line that nothing judges. Plant: productRunSaid without its line anchor (the quote cell reads ran).
+const times = (t: string, w: string) => t.split(w).length - 1, thinB = thinImplementBrief(q, card, "", {});
+res("runs-app: the thin brief holds the run-the-product line once, with its setup clause and the report sentence", times(thinB, THIN_RUN_PRODUCT_LINE) === 1 && times(thinB, "RAN PRODUCT:") === 1 && THIN_RUN_PRODUCT_LINE.includes("Start it with the setup above when one is given, else on a setup you made from nothing. " + PRODUCT_REPORT_SENTENCE));
+const plain = buildImplementBrief("x", null, []), issueB = buildImplementBrief("x", null, [], "", null, undefined, undefined, true), textB = buildImplementBrief("x", null, [], "", null, undefined, undefined, "text");
+res("runs-app: the implement brief holds the rule once before the task block, and an issue or text-task run on the prove block's road does not", times(plain, RUN_PRODUCT_RULE) === 1 && times(plain, "RAN PRODUCT:") === 1 && plain.indexOf(RUN_PRODUCT_RULE) < plain.indexOf("<<<TASK") && !issueB.includes("RAN PRODUCT") && !textB.includes("RAN PRODUCT"));
+res("runs-app: productRunSaid reads ran, not run and none", productRunSaid("done\n  \x60RAN PRODUCT: loki help -> usage\x60\nLOKI_DONE") === "ran" && productRunSaid("NOT RUN: npm start -> missing script") === "not run" && productRunSaid("LOKI_DONE") === "none");
+res("runs-app: a quote in mid sentence and the repeated template read none", productRunSaid("I will write RAN PRODUCT: curl -> 200 later") === "none" && productRunSaid(PRODUCT_REPORT_SENTENCE) === "none" && productRunSaid("RAN PRODUCT: <what you ran> -> <what it returned>\nNOT RUN: <each command you tried and what it printed>") === "none");
+const named = execFileSync("git", ["-C", "$ROOT", "grep", "-lE", "product_run|product[.]run|productRunSaid", "--", "loki-ts/src"], { encoding: "utf8" }).trim().split("\n").sort().join(" ");
+res("runs-app: only the implement stage and the event list name the product run; no seal, verify or label file reads it", named === "loki-ts/src/engine10/stages/implement.ts loki-ts/src/engine10/types.ts");
 const sh = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@e.invalid", ...a], { encoding: "utf8" });
 const R = "$T/e10-weak"; mkdirSync(R, { recursive: true }); sh(R, "init", "-q", "-b", "main");
 const base = 'describe("a", () => {\n  it("adds", () => {\n    expect(add(1, 2)).toBe(3);\n    expect(add(0, 0)).toBe(0);\n  });\n  it("subs", () => {\n    expect(sub(3, 1)).toBe(2);\n  });\n});\n';

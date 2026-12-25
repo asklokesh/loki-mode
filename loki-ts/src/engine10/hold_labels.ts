@@ -54,6 +54,9 @@ export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[]
   { kinds: ["unrelated edit"], plain: "The change also edits a file or a function that has nothing to do with the task, and no passing check asks for it." },
   { kinds: ["protected file changed"], plain: "The change edits a file that decides how the tests run. Read it and accept it if it is what you want." },
   { kinds: ["intended change to a test"], plain: "A test as it was before the change fails on the change. Accept it if that behavior is what you asked for." },
+  { kinds: ["target merged in"], plain: "This only merges the target branch in. Every check that ran passes on the merge, and nothing in it is this run's work to prove." },
+  { kinds: ["merge not read"], plain: "The run merged another branch in, and Loki could not tell its own edits from what the merge brought." },
+  { kinds: ["conflict resolution leaves something out"], plain: "The way a merge conflict was resolved leaves out something one of the two sides did." },
   { kinds: ["merge result fails"], plain: "The change passes by itself and fails once it is merged with the branch it goes into." },
   { kinds: ["merge result not checked"], plain: "Loki did not check the change merged with the branch it goes into." },
   { kinds: ["test runner settings not read"], plain: "Loki could not read the settings the tests run with, so it cannot say what the tests load." },
@@ -102,7 +105,7 @@ export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
   // model: a conflict with the target is solved in the change, by the next start's first task (util/base_guard.ts continueBaseSync)
   "branch does not merge": "model",
   "no fail-then-pass test": "model", "only agent-authored tests": "model", "no agent-independent proof": "model", "no tests executed": "model", "runner config": "model", "shared test setup changed": "model", "shared test stand-in changed": "model", "test runner settings changed": "model", "test settings changed": "model",
-  "unrelated edit": "model", "protected file changed": "model", "intended change to a test": "model", "merge result fails": "model", "merge result not checked": "harness",
+  "unrelated edit": "model", "protected file changed": "model", "intended change to a test": "model", "merge result fails": "model", "merge result not checked": "harness", "merge not read": "harness", "conflict resolution leaves something out": "model",
   "link added": "model", "named file elsewhere": "model", "ignore rules changed": "model", "commit hook refused": "model",
   "no check references a changed symbol": "model", "changed symbol not referenced": "model", "added public function not exercised": "model", "public function not exercised": "model",
   "named spec site uncovered": "model", "spec site uncovered": "model", "acceptance line not addressed": "model", "proof re-run did not pass": "model",
@@ -113,7 +116,7 @@ export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
   "container sandbox": "environment", "fails the same way on base (environment)": "environment", "no runner or no test command": "environment", "test command does not run": "environment", "system interpreter": "environment",
   "verify stopped at the run cap": "environment", "time ran out": "environment",
   // task (3): REVIEW-CONVERGE "review question" is a reviewer and builder disagreement on what the issue means
-  "open choice the issue does not decide": "task", "spec conflict": "task", "review question": "task", "no stronger model allowed": "task",
+  "open choice the issue does not decide": "task", "spec conflict": "task", "target merged in": "task", "review question": "task", "no stronger model allowed": "task",
   // unknown (3): each is a mixed bag in seal.ts; the detail is resolved first, and what is left names no owner
   "open note": "unknown", "verify not proven": "unknown", "secret match": "unknown",
 };
@@ -219,7 +222,7 @@ export const HOLD_CLASS: Readonly<Record<string, HoldClass>> = {
   "harness-owned failure": "proof", "system interpreter": "proof", "Wall test not executed or discarded": "proof", "Wall test fails at its committed path": "proof", "sentence without a test": "proof", "review did not run": "proof", "check not run": "proof",
   "app boot": "proof",
   "shared test setup changed": "decision", "shared test stand-in changed": "decision", "test runner settings changed": "decision", "test settings changed": "decision", "link added": "decision", "named file elsewhere": "decision",
-  "unrelated edit": "decision", "protected file changed": "decision", "intended change to a test": "decision", "merge result fails": "work", "merge result not checked": "proof",
+  "unrelated edit": "decision", "protected file changed": "decision", "intended change to a test": "decision", "merge result fails": "work", "merge result not checked": "proof", "target merged in": "proof", "merge not read": "work", "conflict resolution leaves something out": "work",
   "weakened or changed tests": "decision", "weakened test": "decision", "open choice the issue does not decide": "decision", "open note": "decision", "branch does not merge": "work", "config in commit": "decision",
   "review defect": "work", "review note": "disclosure", "one reviewer": "disclosure", "reviewer": "disclosure", "full suite": "disclosure", "full test command": "disclosure", "security scan": "disclosure",
   "conflict claimed, not measured": "disclosure", "disclosure": "disclosure", "review question": "decision", "no stronger model allowed": "decision",
@@ -329,6 +332,7 @@ export function applyAdvice(dl: DisplayLabel, advice: Readonly<Record<string, It
   return { ...dl, items };
 }
 const DO_DECIDE: Readonly<Record<string, [string, string]>> = {
+  "target merged in": ["it only merges the target branch in", "It is what git writes for the two, with nothing added, so there is no work of this run to look at"],
   "weakened or changed tests": ["an existing test was changed", "Check the edit in the pull request; if it is right, this is ready"],
   "shared test setup changed": ["the change edits a file every test loads", "Check that edit in the pull request; if it is right, this is ready"],
   "shared test stand-in changed": ["the change edits a stand-in (mock) that other tests use", "Check that edit in the pull request; if it is right, this is ready"],
@@ -424,6 +428,7 @@ export const HOLD_CHECK: Readonly<Record<string, string>> = {
 };
 /** The question of the kinds only a person can settle, where the class alone would ask it badly. */
 const HOLD_QUESTION: Readonly<Record<string, string>> = {
+  "target merged in": "Does this branch need anything beyond the merge",
   "acceptance line not addressed": "Is this done", "named site unchanged without a reason": "Should this place have changed", "no check references a changed symbol": "Does a test reach this code",
   "changed symbol not referenced": "Does a test reach this code", "added public function not exercised": "Does a test reach this function", "public function not exercised": "Does a test reach this function",
   "named spec site uncovered": "Does a test reach this place", "spec site uncovered": "Does a test reach this place", "review block or UNMET": "Is the reviewer right", "review block": "Is the reviewer right",
@@ -483,9 +488,9 @@ export function displayLabel(f: DisplayFacts): DisplayLabel {
   const work = items.filter((i) => i.class === "work").length;
   const why = f.reread ? f.reread : given ? (f.prScopeOk === false || !(f.prExists && f.branchMerges === false) ? (work ? `${work} left to finish${items.length > work ? `, ${items.length - work} to check` : ""}` : null) : `does not merge into ${targetName(f.target)}`)
     : (f.outcome ?? "NOT_PROVEN") !== "NOT_PROVEN" || f.receiptRead === false ? "the run did not finish normally"
-    : acc.length === 0 ? "no acceptance line was checked"
+    : acc.length === 0 && !(items.length > 0 && items.every((i) => i.kind === "target merged in")) ? "no acceptance line was checked" // a merge of the target alone asks for nothing but the checks on it; any other hold, "no tests executed" too, keeps NOT PROVEN
     : met < acc.length ? `${acc.length - met} of ${acc.length} acceptance lines not met`
-    : failing.length ? `${failing.length} check${failing.length === 1 ? " fails" : "s fail"} on the change`
+    : failing.length ? `${failing.length} check${failing.length === 1 ? " fails" : "s fail"} on the ${acc.length ? "change" : "merge"}`
     : f.prExists && f.branchMerges === false ? `does not merge into ${targetName(f.target)}`
     : typeof f.proofExit === "number" && f.proofExit !== 0 ? "Loki's own proof did not pass"
     : work ? `${work} left to finish${items.length > work ? `, ${items.length - work} to check` : ""}` // DELIVER-ENG C: both classes named, so the counts total the item lines printed under it (the work count still decides the label)
@@ -538,8 +543,10 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
   const v = done("verify"), seal = done("seal"), pr = done("pr"), sealed = events.findLast((e) => e.type === "receipt.sealed")?.data;
   const arr = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
   const preRed = new Set(arr(v?.["pre_red_checks"]).map(String));
+  const np = receipt && Array.isArray(receipt["not_proven"]) ? receipt["not_proven"] : Array.isArray(seal?.["not_proven"]) ? seal!["not_proven"] : arr(sealed?.["not_proven"]);
+  const mergeAlone = (np as unknown[]).some((l) => typeof l === "string" && itemOf("verify not proven", l).kind === "target merged in"); // then "every check passes" is all the label says, so an older failure counts too
   const checks = (receipt ? arr(receipt["checks"]) : arr(v?.["checks"])) as { name?: unknown; result?: unknown; pre_red?: unknown }[];
-  const failing = checks.filter((c) => c?.result === "fail" && c.pre_red !== true && !preRed.has(String(c.name ?? ""))).map((c) => String(c.name ?? ""));
+  const failing = checks.filter((c) => c?.result === "fail" && (mergeAlone || (c.pre_red !== true && !preRed.has(String(c.name ?? ""))))).map((c) => String(c.name ?? ""));
   const checkReasons: Record<string, string> = {}; for (const c of checks as { name?: unknown; result?: unknown; reason?: unknown }[]) if (c?.result === "not_run" && typeof c.name === "string" && typeof c.reason === "string" && c.reason.trim()) checkReasons[c.name] = c.reason.trim();
   const acc = receipt && Array.isArray(receipt["issue_acceptance"]) ? receipt["issue_acceptance"] : Array.isArray(seal?.["issue_acceptance"]) ? seal!["issue_acceptance"] : null;
   const pExit = receipt ? (receipt["proof_rerun"] as { exit?: unknown } | null | undefined)?.exit : events.findLast((e) => e.type === "proof.rerun")?.data["exit"];
@@ -549,7 +556,6 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
   const reread = receipt && stored === "VERIFIED" ? readVerdict(receipt) : null, lowered = reread !== null && reread.verdict !== "VERIFIED", byDefect = lowered && reread!.why !== null && reread!.why.startsWith(DEFECT_OPEN_LEAD);
   const verdict = lowered ? currentLabel(reread!.verdict) : stored, defects = receipt ? defectsIn(receipt) : [];
   const sealedBy = typeof receipt?.["loki_version"] === "string" && receipt["loki_version"] ? ` by Loki ${receipt["loki_version"]}` : "";
-  const np = receipt && Array.isArray(receipt["not_proven"]) ? receipt["not_proven"] : Array.isArray(seal?.["not_proven"]) ? seal!["not_proven"] : arr(sealed?.["not_proven"]);
   const prUrl = typeof pr?.["pr_url"] === "string" ? pr["pr_url"] : events.findLast((e) => e.type === "pr.opened")?.data["url"];
   const bm = branchMergesOf(mergeState, receipt), target = bm.target ?? (receipt?.["pr_base"] as { target?: unknown } | undefined)?.target;
   return {
@@ -721,7 +727,7 @@ export const NOT_PROVEN_YET = /, (?:but|so) Loki cannot call it proven yet$/;
 /** What was asked for, counted, in one phrase. proven: the label stands for it; without it the count says only that the checks passed. */
 function doneWords(ok: number, n: number, notes: readonly string[], proven: boolean): string {
   const all = ok === n, its = (k: number): string => (k === 1 ? "its" : "their");
-  if (proven) return `${[`${all ? (n === 1 ? "the one thing asked for is" : `all ${n} things asked for are`) : `${ok} of ${n} things asked for ${ok === 1 ? "is" : "are"}`} proven`, ...notes].join("; ")}`;
+  if (proven) return `${[`${all ? (n === 1 ? "the one thing asked for passed its checks" : `all ${n} things asked for passed their checks`) : `${ok} of ${n} things asked for passed ${its(ok)} checks`}`, ...notes].join("; ")}`;
   const reached = all ? (n === 1 ? "the one thing asked for passed its checks" : `all ${n} things asked for passed their checks`)
     : ok === 0 ? (n === 1 ? "the one thing asked for did not pass its checks" : `none of the ${n} things asked for passed its checks`) : `${ok} of ${n} things asked for passed ${its(ok)} checks`;
   return `${reached}${notes.length ? ` (${notes.join("; ")})` : ""}, ${all ? "but" : "so"} Loki cannot call it proven yet`;
@@ -739,7 +745,7 @@ function lastProofRows(events: readonly Ev[]): NonNullable<DisplayFacts["accepta
 const PROVEN_LABELS: readonly string[] = ["VERIFIED", DISPLAY_READY, "ALREADY_SATISFIED"];
 /** A stored Done sentence as today's rule says it: a result kept by an older version says "proven" whatever its label. */
 function doneToday(done: string | null, label: string): string | null {
-  const m = done === null || PROVEN_LABELS.includes(label) ? null : /^(?:(the one) thing|all (\d+) things|(\d+) of (\d+) things) asked for (?:is|are) proven((?:; [^;]+)*)$/.exec(done);
+  const m = done === null || PROVEN_LABELS.includes(label) ? null : /^(?:(the one) thing|all (\d+) things|(\d+) of (\d+) things) asked for (?:(?:is|are) proven|passed (?:its|their) checks)((?:; [^;]+)*)$/.exec(done);
   if (!m) return done;
   const n = m[1] ? 1 : Number(m[2] ?? m[4]);
   return doneWords(m[3] ? Number(m[3]) : n, n, m[5]!.split("; ").filter(Boolean), false);
@@ -827,7 +833,7 @@ const WHO: Readonly<Record<RunResult["who"], string>> = { you: "you", loki: "Lok
 /** THE four lines. Every surface prints these and words none of them again: what is done, what is left, whose turn it is, and the one next step. */
 export function fourLines(r: RunResult): [name: "Done" | "Left" | "Who" | "Next", text: string][] {
   const lines = leftLines(r.left), n = lines.length, only = n === 1 ? lines[0]! : null;
-  return [["Done", r.done ?? (r.label === "ALREADY_SATISFIED" ? "the repository already did this before the run" : r.label === "VERIFIED" ? "the change is made, and the checks that cover it pass" : r.ended === "finished" ? "the request was not checked line by line" : "nothing was proven before it ended")],
+  return [["Done", r.done ?? (r.label === "ALREADY_SATISFIED" ? "the repository already did this before the run" : r.label === "VERIFIED" ? "the change is made, and the checks that cover it pass" : r.label === DISPLAY_READY && r.left.some((i) => i.kind === "target merged in") ? "the target is merged in, and every check that ran passes on the merge" : r.ended === "finished" ? "the request was not checked line by line" : "nothing was proven before it ended")],
     ["Left", n === 0 ? `nothing${r.unrun?.length ? `. ${unrunSay(r.unrun)}` : ""}` : only ? (only.n > 1 ? lineAsk(only) : only.what) : `${n} things`], ["Who", WHO[r.who]], ["Next", `${r.next.say.replace(/\.$/, "")}${r.next.command ? `: ${r.next.command}` : ""}`]];
 }
 /** How a label reads for a person, and which GitHub label and status it gets. The one table. The four labels of definition version 1 are VERIFIED, TESTED,

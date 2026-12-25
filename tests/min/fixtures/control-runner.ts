@@ -88,8 +88,14 @@ function seed(): void {
 const BIN = join(T, "bin");
 function stub(): void {
   mkdirSync(BIN, { recursive: true });
+  // what the session that did not write the change checks: the file the goal names, which the shared stand-in cannot find (it is not there before the change)
+  writeFileSync(join(BIN, "outside.sh"), `#!/bin/bash
+. "$LOKI_SCRATCH/loki-check.sh"
+loki_cmd 1 'multiply gives the product' bun -e 'import("./mult.ts").then(({ multiply }) => { const g = [multiply(2, 3), multiply(-2, 3), multiply(4, 5), process.env.VERCEL_TOKEN ?? null, process.env.KUBECONFIG ?? null]; console.log(JSON.stringify(g)); process.exit(JSON.stringify(g) === "[6,-6,20,null,null]" ? 0 : 1); }).catch(() => { console.log("no mult.ts"); process.exit(1); })'
+`);
   writeFileSync(join(BIN, "claude"), `#!/usr/bin/env bash
 case "\${1:-}" in --help | --version | auth) exec "${FIX}/bin/claude" "$@" ;; esac
+export E2E_STUB_PROVER_FILE="${BIN}/outside.sh"
 [ "\${LOKI_E10_STAGE:-}" = implement ] || exec "${FIX}/bin/claude" "$@"
 echo "vercel=\${VERCEL_TOKEN:-none} kube=\${KUBECONFIG:-none}" >> "$RW_ENV_LOG"
 if [ ! -f "$RW_MARK" ]; then

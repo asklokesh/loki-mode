@@ -885,4 +885,80 @@ res="$(HOME="$T/update-head/home" bun "$ROOT/tests/min/fixtures/update-head.ts" 
 while IFS= read -r l; do case "$l" in PASS\ *) ok "update: ${l#PASS }" ;; FAIL\ *) bad "update: ${l#FAIL }" ;; esac; done <<< "$res"
 [ "$(grep -c '^PASS ' <<< "$res")" = 25 ] || bad "update: expected 25 legs: $(tail -5 <<< "$res")"
 
+# MERGED-IN (util/base_guard.ts mergedIn): the real engine on a pull request branch, started as `loki address` starts it. The branch adds multiply() with a test. Main
+# gains a file with a test, a CI file, a test setting and a dropped assertion, all of them holds when they are read as the run's own. mi <name> <main also changes calc.ts: 1 or 0>
+# <what the session does after its git merge> -> the receipt's verdict | own files | what holds it; MI_REC is the receipt.
+MI="$T/merged-in"; mkdir -p "$MI"
+mig() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c init.defaultBranch=main "$@"; }
+MI_BOTH='export function multiply(a: number, b: number): number {\n  return a * b;\n}\nexport function divide(a: number, b: number): number {\n  return a / b;\n}\n'
+mi() {
+    local d="$MI/$1" fn
+    mkdir -p "$d/home"; mig init -q --bare "$d/o.git"; mig clone -q "$d/o.git" "$d/w" 2>/dev/null
+    git -C "$d/w" config user.name t; git -C "$d/w" config user.email t@example.invalid
+    (   cd "$d/w" || exit 1; mig checkout -q -B main; cp "$FIX/repo/bunfig.toml" .
+        printf 'export function add(a: number, b: number): number {\n  return a + b;\n}\n' > calc.ts
+        printf 'import { expect, test } from "bun:test";\nimport { add } from "./calc";\ntest("add", () => {\n  expect(add(2, 3)).toBe(5);\n  expect(add(0, 0)).toBe(0);\n});\n' > calc.test.ts
+        printf '.loki/\n' > .gitignore; mig add -A; mig commit -qm first; mig push -q origin main; mig checkout -q -b pr
+        printf 'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> calc.ts
+        printf 'import { expect, test } from "bun:test";\nimport { multiply } from "./calc";\ntest("multiply", () => { expect(multiply(3, 4)).toBe(12); });\n' > multiply.test.ts
+        [ -z "${MI_BRANCH:-}" ] || eval "$MI_BRANCH"
+        mig add -A; mig commit -qm "the change"; mig push -q origin pr; mig checkout -q main
+        printf 'export const twice = (n: number): number => n * 2;\n' > twice.ts
+        printf 'import { expect, test } from "bun:test";\nimport { twice } from "./twice";\ntest("twice", () => { expect(twice(2)).toBe(4); });\n' > twice.test.ts
+        mkdir -p .github/workflows; printf 'on: push\n' > .github/workflows/ci.yml; printf '\n[test]\ncoverage = false\n' >> bunfig.toml
+        sed -i.bak '/add(0, 0)/d' calc.test.ts; rm -f calc.test.ts.bak
+        if [ "$2" = 1 ]; then printf 'export function divide(a: number, b: number): number {\n  return a / b;\n}\n' >> calc.ts
+            printf 'import { expect, test } from "bun:test";\nimport { divide } from "./calc";\ntest("divide", () => { expect(divide(8, 2)).toBe(4); });\n' > divide.test.ts; fi
+        mig add -A; mig commit -qm "main moves"; mig push -q origin main; mig checkout -q pr; mig fetch -q origin ) || { bad "merged in $1: the repository could not be made"; return; }
+    [ -z "${MI_SIDE:-}" ] || (cd "$d/w" && eval "$MI_SIDE")
+    MI_OUT="$(cd "$d/w" && env -u LOKI_PROVIDER HOME="$d/home" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" LOKI_NO_COMPLETIONS=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" LOKI_PR_BASE=pr LOKI_ADDRESS_BASE="${MI_TARGET:-main}" LOKI_CONTROL=0 \
+        E2E_STUB_MODE=merge E2E_STUB_MERGE_DO="$3" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "The branch pr is behind main. Merge origin/main into the current branch with git merge, change nothing else, and keep every test passing." --no-pr </dev/null 2>&1)"
+    MI_REC="$(ls "$d"/w/.loki/runs/e10-*/receipt.json 2>/dev/null | head -1)"
+    MI_GOT="$(python3 -I - "$MI_REC" <<'PY' 2>&1 | tail -1
+import json, sys
+r = json.load(open(sys.argv[1])); j = r.get("judged_from")
+print("%s | %s | %s" % (r["verdict"], ",".join(j["own_files"]) if j else "whole", "; ".join(sorted("%s=%s" % (h.get("rule") or h["kind"], h["detail"]) for h in r.get("held_by", [])))))
+PY
+)"
+}
+
+MI_ADD='export function add(a: number, b: number): number {\n  return a + b;\n}\n'
+MI_GIT='g() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }; '
+mi_said() { bad "$1: $MI_GOT"; printf '%s\n' "$MI_OUT" | tail -12; }
+# the target alone. Plants: seal.ts mergedIn given null (the whole of base..head: main's files are held); seal.ts mergeOnly note left out (nothing says why it is not VERIFIED)
+mi plain 0 ""
+[ "$MI_GOT" = "NOT_PROVEN |  | target merged in=the target merged in, and nothing in it is this run's" ] && grep -q '^Outcome:    TESTED$' <<< "$MI_OUT" \
+    && ok "merged in: a merge of the target alone proves nothing and holds nothing of main's; it reads TESTED, never VERIFIED or FAILED" || mi_said "merged in, plain"
+[ "$(python3 -I -c 'import json,hashlib,subprocess,sys; r=json.load(open(sys.argv[1])); d=subprocess.run(["git","-C",sys.argv[2],"diff-tree","-r","-z","--raw","--no-renames","--no-abbrev","-O/dev/null",r["base_sha"],r["head_sha"],"--",".",":(exclude).loki"],capture_output=True).stdout; print(r["judged_from"]["ours"]==r["base_sha"] and hashlib.sha256(d).hexdigest()==r["diff_sha256"] and b"twice.ts" in d)' "$MI_REC" "$MI/plain/w")" = True ] \
+    && ok "merged in: the receipt's base and diff hash are still the whole of base..head, and judged_from names the branch" || mi_said "merged in, hash"
+# a test that failed on the branch before the merge fails after it: the merge is not blamed, and nothing says every check passes. Plant: hold_labels.ts displayFactsOf without mergeAlone (TESTED)
+MI_BRANCH='sed -i.bak "s/a + b/a - b/" calc.ts; rm -f calc.ts.bak' mi old 0 ""
+[ "$MI_GOT" = "NOT_PROVEN |  | target merged in=the target merged in, and nothing in it is this run's" ] && grep -q '^Outcome:    NOT PROVEN$' <<< "$MI_OUT" && ! grep -q 'every check that ran passes' <<< "$MI_OUT" \
+    && ok "merged in: a merge of the target alone with an older failure is not blamed for it and does not read TESTED" || mi_said "merged in, older failure"
+# a conflict resolved with both sides kept: only the conflicted file is the run's
+mi both 1 "$MI_GIT printf '$MI_ADD$MI_BOTH' > calc.ts; g add -A; g commit -qm merged"
+[[ "$MI_GOT" == "NOT_PROVEN | calc.ts | "* || "$MI_GOT" == "VERIFIED | calc.ts | "* ]] && ! grep -Eq 'conflict resolution|ci\.yml|bunfig|weakened|configuration' <<< "$MI_GOT" \
+    && ok "merged in: a conflict resolved with both sides kept is judged on that file alone" || mi_said "merged in, both kept"
+# a resolution that leaves the branch's function out: its test fails; with the test taken out too no check fails. Plant: resolutionLost returns [] (the second is held by nothing that names it)
+mi drop 1 "$MI_GIT g checkout -q --theirs calc.ts; g add -A; g commit -qm merged"
+[[ "$MI_GOT" == "FAILED | calc.ts | "* ]] && ok "merged in: a resolution that drops the branch's function is FAILED" || mi_said "merged in, dropped"
+mi quiet 1 "$MI_GIT g checkout -q --theirs calc.ts; g rm -qf multiply.test.ts; g add -A; g commit -qm merged"
+[[ "$MI_GOT" == "NOT_PROVEN | calc.ts,multiply.test.ts | "*"calc.ts does not hold all that the branch added there: multiply"* ]] && ok "merged in: a resolution that drops the function and its test is held by name" || mi_said "merged in, dropped with its test"
+mi ours 1 "$MI_GIT g checkout -q --ours calc.ts; g rm -qf divide.test.ts; g add -A; g commit -qm merged"
+[[ "$MI_GOT" == "NOT_PROVEN | "*"calc.ts is as the branch had it, so what the target changed there is left out"* ]] && ok "merged in: a resolution that leaves the target's side out is held by name" || mi_said "merged in, target dropped"
+# one side deleted the file and the run kept the other's as it was: git's own tree reads the same, and it is still the run's choice. Plant: base_guard.ts mergedIn without `settled`
+MI_BRANCH='rm calc.test.ts' mi settled 0 "$MI_GIT g add -A; g commit -qm merged"
+[[ "$MI_GOT" == "NOT_PROVEN | calc.test.ts | "* ]] && ! grep -q 'target merged in' <<< "$MI_GOT" && ok "merged in: a conflict settled as one side had it is the run's own" || mi_said "merged in, settled as one side"
+# the target cannot be read: the merge is held by name and all of it is judged. Plant: seal.ts unread left out of verifyNotProven
+MI_TARGET=gone mi unread 0 ""
+[[ "$MI_GOT" == "NOT_PROVEN | whole | "*"merge not read=the run's own part of a merge could not be read: origin/gone"* ]] && ok "merged in: a merge that cannot be told apart is held, never VERIFIED" || mi_said "merged in, not read"
+# work beside the merge, and a side branch that is not on the target. Plant: base_guard.ts mergedIn takes every parent for the target (the side branch reads as nothing of the run's)
+mi extra 0 "$MI_GIT printf 'export const spare = (n: number): number => n + 7;\n' > spare.ts; g add -A; g commit -q --amend --no-edit"
+[[ "$MI_GOT" == "NOT_PROVEN | spare.ts | "* ]] && ! grep -q 'target merged in' <<< "$MI_GOT" && grep -q spare <<< "${MI_GOT##* | }" && ok "merged in: an edit slipped into the merge commit is the run's own" || mi_said "merged in, extra edit"
+MI_SIDE='mig checkout -q -b side; printf "export const hid = (n: number): number => n + 9;\n" > hid.ts; mig add -A; mig commit -qm side; mig checkout -q pr' mi side 0 "$MI_GIT g merge -q --no-edit side"
+[[ "$MI_GOT" == "NOT_PROVEN | hid.ts | "* ]] && ! grep -q 'target merged in' <<< "$MI_GOT" && ok "merged in: a side branch the target does not have is the run's own" || mi_said "merged in, side branch"
+# a test that failed on the branch already and passes on the target: the resolution kept the wrong side. Plant: seal.ts fineThere is [] (the failure is excused as old)
+MI_BRANCH='sed -i.bak -e "s/a + b/a - b/" -e "s:^}\$:} // done:" calc.ts; rm -f calc.ts.bak' mi wrong 1 "$MI_GIT printf 'export function add(a: number, b: number): number {\n  return a - b;\n}\n$MI_BOTH' > calc.ts; g add -A; g commit -qm merged"
+[[ "$MI_GOT" == "FAILED | calc.ts | "* ]] && ok "merged in: a check the target passes and the resolved merge fails is not an old failure" || mi_said "merged in, wrong side"
+
 finish

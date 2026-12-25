@@ -151,7 +151,7 @@ const h = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").
 const STATE: Record<LineState, [word: string, cls: string]> = { shown: ["Shown", "ok"], not_shown: ["Not shown", "bad"], not_runnable: ["Could not be checked", "warn"] };
 const LABEL_CLASS: Record<PublicProof["label"], string> = { VERIFIED: "ok", TESTED: "tested", "NOT PROVEN": "warn", FAILED: "bad" };
 const LABEL_MEANS: Record<PublicProof["label"], string> = {
-  VERIFIED: "Every promise is proven and nothing is open.",
+  VERIFIED: "The checks Loki ran for this passed. The change can still be wrong, so read it before you merge.",
   TESTED: "Every line has a check that passed, and a short list still needs a person.",
   "NOT PROVEN": "Something is unfinished or was not shown to work.",
   FAILED: "The build broke something, or could not be made.",

@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, renameSync, mkdtempSy
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyCheck, fileHashes, forgetVenv, goRunner, lokiEnvKept, lokiKeptFor, lokiKeptOwns, pureToolCache, recordLokiEnv, sealedWallCopy, sealedWallDir, type LokiKept } from "./check_result.ts";
+import { classifyCheck, CODE_FILE_EXT, fileHashes, forgetVenv, goRunner, lokiEnvKept, lokiKeptFor, lokiKeptOwns, OTHER_CODE_EXT, pureToolCache, recordLokiEnv, sealedWallCopy, sealedWallDir, wordCounts, type LokiKept } from "./check_result.ts";
 import { LEGACY_BRANCHES_DIR, listRunIds } from "../commands/run_status.ts";
 import { runOwnerAlive } from "./run_pid.ts";
 import { findInterrupted } from "./run_outputs.ts";
@@ -1114,6 +1114,102 @@ export function intakeBaseMerge(repoDir: string, runId: string, branch: string, 
   if (files.length > 0 && git(repoDir, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]) !== null) return { ok: true, state: "conflicts", conflicts: files };
   run(["merge", "--abort"]); run(["reset", "-q", "--keep", head]);
   return { ok: false, why: `git could not merge ${m.target} (${String(r.stderr ?? "").trim().split("\n")[0]?.slice(0, 160) ?? "no message"})` };
+}
+// ---- MERGED-IN: what a run merged in from the branch it goes into is not the run's change. Git records it: a merge commit of the run with a parent on the
+// target. The change is then what differs from the tree git itself writes for that merge: the conflicts the run resolved, and whatever it added beside them.
+/** The receipt's record of it. `theirs`: the newest commit of the target the run merged; `auto_tree`: git merge-tree --write-tree ours theirs. */
+export interface JudgedFrom { ours: string; theirs: string; auto_tree: string; own_files: string[] }
+/** `base`: the commit the change is read against. It holds auto_tree, with each conflicted file as the branch had it, so it runs and holds no marker.
+ *  `lost`: the open lines of a resolution that leaves out what one side did. */
+export interface MergedIn { from: JudgedFrom; base: string; lost: string[] }
+/** Intake's record of the branch a pull request goes into, for a run that works on the pull request's own branch (`loki address` names it): the commit is
+ *  read before any session starts, so a ref a session moves later never decides what counts as the target. */
+export function intakeMergeSource(repoDir: string, env: NodeJS.ProcessEnv = process.env): { merge_source?: { target: string; target_sha: string } } {
+  const b = env.LOKI_ADDRESS_BASE ?? "", target = `origin/${b}`;
+  const sha = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(b) ? git(repoDir, ["rev-parse", "--verify", "-q", `refs/remotes/${target}^{commit}`]) : null;
+  return b ? { merge_source: { target, target_sha: sha ?? "" } } : {}; // a target that cannot be read is said, so a merge of it is held and not taken for read
+}
+/** What the run merged in from its target, or null when git records no such merge or cannot say: then the whole of base..head is the change, as without a
+ *  merge, and `unread` hears why it cannot say (seal holds the label for it). `judged`: what is judged, a commit or the tree of the work not committed yet (then the merge is looked for at HEAD and in a merge in progress). */
+export function mergedIn(repoDir: string, ours: string, judged: string | null | (() => string | null), intake: Record<string, unknown> | undefined, unread: (why: string) => void = () => {}): MergedIn | null {
+  const cannot = (why: string): null => { unread(why); return null; };
+  const src = (intake?.["merge_source"] ?? intake?.["pr_base"]) as { target?: unknown; target_sha?: unknown } | undefined;
+  if (!src || typeof src.target !== "string" || !src.target.startsWith("origin/") || !SHA40.test(ours) || !judged) return null;
+  const commit = typeof judged === "string" ? git(repoDir, ["rev-parse", "--verify", "-q", `${judged}^{commit}`]) : null, open = commit ? null : git(repoDir, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+  const merges = git(repoDir, ["rev-list", "--merges", "--parents", commit ?? "HEAD", `^${ours}`]);
+  if (merges === null) return cannot("git could not list the run's merges");
+  if (merges === "" && !open) return null;
+  if (!SHA40.test(String(src.target_sha))) return cannot(`${src.target} could not be read when the run started`);
+  const on = (a: string, b: string): boolean => ok(repoDir, ["merge-base", "--is-ancestor", a, b]);
+  const lines = merges.split("\n").filter(Boolean).map((l) => l.split(" ").slice(1)), news = (l: string[]): string[] => [...new Set([...l, ...(open ? [open] : [])])].filter((p) => SHA40.test(p) && !on(p, ours));
+  const parents = news(lines.flat()), sides = news(lines.flatMap((l) => l.slice(1)));
+  if (parents.length === 0) return null;
+  // The target as intake read it; asked for again only when a commit merged in is not on it. A commit that is on neither is the run's own work, whatever brought it in.
+  let tip = String(src.target_sha), brought = parents.filter((p) => on(p, tip));
+  if (sides.some((p) => !brought.includes(p)) && fetchTarget(repoDir, src.target)) { tip = git(repoDir, ["rev-parse", "--verify", "-q", `refs/remotes/${src.target}^{commit}`]) ?? tip; brought = parents.filter((p) => on(p, tip)); }
+  const theirs = brought.find((p) => brought.every((q) => q === p || on(q, p)));
+  const tree = typeof judged === "string" ? judged : judged();
+  if (brought.length === 0) return null; // nothing of the target
+  if (!theirs || !tree) return cannot(theirs ? "the work could not be written as a tree" : `the run merged two lines of ${src.target} and neither holds the other`);
+  const mt = safeGitSpawn(repoDir, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs], { encoding: "utf8", timeout: 60000 });
+  const parts = (mt.stdout ?? "").split("\0"), auto = parts[0]?.trim() ?? "", conflicts = [...new Set(parts.slice(1).filter((f) => f !== ""))];
+  if ((mt.status !== 0 && mt.status !== 1) || !SHA40.test(auto) || (mt.status === 1) !== (conflicts.length > 0)) return cannot("git could not write the merge of the two again");
+  const differ = git(repoDir, ["diff", "--name-only", "--no-renames", "-z", auto, tree, "--", ".", ":(exclude).loki"]);
+  // The run's own attributes decide how git merges a file, so a merge under them is not what git writes without the run.
+  if ((git(repoDir, ["diff", "--name-only", "--no-renames", "-z", ours, tree, "--", ":(glob)**/.gitattributes"]) ?? "?").split("\0").some((f) => f !== "" && !ok(repoDir, ["diff", "--quiet", theirs, tree, "--", `:(literal)${f}`]))) return cannot("the run changed .gitattributes, which decides how git merges a file");
+  // A commit of the run before its merge can conflict where the branch it started on does not: each merge of the run is written again from its own two sides.
+  const made = merges.split("\n").filter(Boolean).map((l) => l.split(" ")).filter((l) => l.length === 3 && !on(l[0]!, tip)), now = open ? git(repoDir, ["rev-parse", "-q", "--verify", "HEAD"]) : null, late: string[] = [];
+  for (const [m, a, b] of [...made, ...(open && now ? [[tree, now, open]] : [])] as [string, string, string][]) {
+    const [mine, its] = on(b, tip) ? [a, b] : on(a, tip) ? [b, a] : [null, null];
+    if (!mine || !its || mine === ours && its === theirs) continue;
+    const c = conflictsOf(repoDir, mine, its); if (c === null) return cannot("git could not write a merge of the run again");
+    for (const f of c) { const then = resolutionLost(repoDir, f, mine, its, m); late.push(...resolutionLost(repoDir, f, mine, its, tree).filter((l) => !l.includes(OWN_SIDE) || then.some((x) => x.includes(OWN_SIDE)))); } // what the run reworks of its own after a merge is its own edit
+  }
+  const base = differ === null ? null : judgedBase(repoDir, auto, ours, theirs, conflicts);
+  if (differ === null || base === null) return cannot("git could not compare the result with the merge of the two");
+  const settled = conflicts.filter((f) => [ours, theirs, tree].some((r) => ok(repoDir, ["cat-file", "-e", `${r}:${f}`]))); // a conflict is always settled by the run, also where the result is one side as it was
+  return { from: { ours, theirs, auto_tree: auto, own_files: [...new Set([...differ.split("\0").filter(Boolean), ...settled])].sort() }, base, lost: [...new Set([...conflicts.flatMap((f) => resolutionLost(repoDir, f, ours, theirs, tree)), ...late])] };
+}
+const OWN_SIDE = " does not hold all that the branch added there: ";
+/** The files git cannot merge by itself, or null when it cannot say. */
+function conflictsOf(repoDir: string, a: string, b: string): string[] | null {
+  const r = safeGitSpawn(repoDir, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", a, b], { encoding: "utf8", timeout: 60000 });
+  return r.status === 0 ? [] : r.status === 1 ? [...new Set((r.stdout ?? "").split("\0").slice(1).filter((f) => f !== ""))] : null;
+}
+function judgedBase(repoDir: string, auto: string, ours: string, theirs: string, conflicts: readonly string[]): string | null {
+  let dir = ""; try { dir = mkdtempSync(join(tmpdir(), "loki-merged-")); } catch { return null; }
+  try {
+    const env = { GIT_INDEX_FILE: join(dir, "index") }, run = (a: string[]): string | null => git(repoDir, ["--literal-pathspecs", ...a], 60000, env);
+    if (run(["read-tree", auto]) === null) return null;
+    for (const f of conflicts) {
+      const had = run(["ls-tree", "-z", ours, "--", f]), m = had === null ? null : /^(\d+) \w+ ([0-9a-f]{40})\t/.exec(had);
+      if (had === null || run(m ? ["update-index", "--add", "--cacheinfo", m[1]!, m[2]!, f] : ["update-index", "--force-remove", "--", f]) === null) return null;
+    }
+    const tree = run(["write-tree"]), who = { GIT_AUTHOR_NAME: "loki", GIT_AUTHOR_EMAIL: "loki@localhost", GIT_COMMITTER_NAME: "loki", GIT_COMMITTER_EMAIL: "loki@localhost", GIT_AUTHOR_DATE: "2000-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z" }; // one date, so the same merge is the same commit and what was measured on it is found again
+    return tree === null ? null : git(repoDir, ["commit-tree", tree, "-p", ours, "-p", theirs, "-m", "loki: the merge as git writes it, before the run's own work"], 20000, who);
+  } finally { try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }
+}
+/** `ctx` with the commit the change is read against as its base. The checks themselves run on the whole head and are compared with the run's real base. */
+export const readAgainst = <C extends { baseSha: string }>(ctx: C, m: MergedIn | null): C => (m ? Object.create(ctx, { baseSha: { value: m.base, enumerable: true } }) as C : ctx);
+/** The lead of the open lines a merge gives (engine10/closure.ts RULES read them). */
+export const MERGE_ONLY_NOTE = "the target merged in, and nothing in it is this run's", RESOLUTION_NOTE = "conflict resolution: ", MERGE_UNREAD_NOTE = "the run's own part of a merge could not be read: ";
+/** A conflicted file as the run left it, against both sides: the words each side added have to stand there, and what a side took out may not. The size of what
+ *  is left to judge says nothing about a side that was dropped, and neither does a test nobody wrote. */
+function resolutionLost(repoDir: string, f: string, ours: string, theirs: string, tree: string): string[] {
+  const at = (rev: string): string | null => { try { return safeGit(repoDir, ["show", `${rev}:${f}`], { maxBuffer: 64 << 20 }); } catch { return null; } };
+  const o = at(ours), t = at(theirs), h = at(tree), mb = git(repoDir, ["merge-base", ours, theirs]), name = maskName(f);
+  if (o === null && t === null) return []; // a name git made up for one side of the conflict (file~branch)
+  if (h === o) return [`${RESOLUTION_NOTE}${name} is as the branch had it, so what the target changed there is left out`];
+  if (!CODE_FILE_EXT.test(f) && !OTHER_CODE_EXT.test(f)) return []; // shown in the change, which is read against the branch's own copy
+  const [b, O, T, H] = [mb ? at(mb) : null, o, t, h].map((s) => wordCounts(s ?? "")) as [Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>];
+  const n = (m: Map<string, number>, w: string): number => m.get(w) ?? 0, gone: Record<"the branch" | "the target", string[]> = { "the branch": [], "the target": [] }, back: string[] = [];
+  for (const w of new Set([...b.keys(), ...O.keys(), ...T.keys()])) {
+    const was = n(b, w), dO = n(O, w) - was, dT = n(T, w) - was, want = was + (dO >= 0 && dT >= 0 ? Math.max(dO, dT) : dO + dT);
+    if ((dO > 0 || dT > 0) && n(H, w) < want) { if (dO >= dT) gone["the branch"].push(w); if (dT >= dO) gone["the target"].push(w); }
+    else if (n(H, w) > 0 && was > 0 && ((n(O, w) === 0 && dT <= 0) || (n(T, w) === 0 && dO <= 0))) back.push(w);
+  }
+  const some = (ws: string[]): string => `${ws.slice(0, 5).join(", ")}${ws.length > 5 ? ` and ${ws.length - 5} more` : ""}`;
+  return [...(["the branch", "the target"] as const).flatMap((s) => (gone[s].length ? [`${RESOLUTION_NOTE}${name} does not hold all that ${s} added there: ${some(gone[s])}`] : [])), ...(back.length ? [`${RESOLUTION_NOTE}${name} still holds what one side took out: ${some(back)}`] : [])];
 }
 const MARKER = /^(<{7}|>{7})( |$)|^={7}$/m;
 /** Paths among `files` whose working copy still holds a conflict marker line. */

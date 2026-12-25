@@ -353,7 +353,7 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
 {
   const t = trees(HB, { "src/calc.ts": FIX });
   const a = run(t, hs, fenced(fence("tests/issue.test.ts", "expect:x * 2\n")));
-  expect("H3a a loki-test fence in a trusted issue is written to its path in base and head before the Check runs: red on base, green on head, VERIFIED", a.res.verdict === "VERIFIED" && a.calls.filter((x) => x.cmd.includes("tests/issue.test.ts")).length === 2, JSON.stringify([a.res.verdict, a.res.reasons]));
+  expect("H3a a loki-test fence in a trusted issue is written to its path in base and head before the Check runs: red on base, green on head; it is the request's own example, so not VERIFIED", a.res.verdict !== "VERIFIED" && /asks the request's own example/.test(a.res.reasons.join(" ")) && a.calls.filter((x) => x.cmd.includes("tests/issue.test.ts")).length === 2, JSON.stringify([a.res.verdict, a.res.reasons]));
   const b = run(trees(HB, { "tests/issue.test.ts": "expect:x\n" }), hs, fenced(fence("tests/issue.test.ts", "expect:x * 2\n")));
   expect("H3b the issue's file wins over a PR file at the same path: a PR that only adds a weaker test there is not VERIFIED", b.res.verdict !== "VERIFIED", JSON.stringify([b.res.verdict, b.res.reasons]));
   const c = run(trees(HB, { "src/calc.ts": FIX }), hs, fenced(fence("../evil.test.ts", "expect:x\n"), "../evil.test.ts"));
@@ -398,7 +398,7 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const text = `${fence("tests/issue.test.ts", "expect:x * 2\n")}\nCheck: \`npx vitest run tests/issue.test.ts\`\n`;
   const by = (who: string, author?: string) => { const t = trees(HB, { "src/calc.ts": FIX }); return { t, ...run(t, hs, { issueRefs: ["o/r#2"], author, issue: () => ({ body: "no check here", comments: [{ author: who, body: text, versions: [wrote(text, who)] }], repo: "o/r", author: "o", authorAssociation: "OWNER" }) }) }; };
   const own = by("Dev", "dev"), other = by("maint", "dev");
-  expect("H3r a comment by the PR's author is not read for checks (nothing written, the note says so); one by another maintainer is, and is named", own.res.verdict !== "VERIFIED" && !existsSync(join(own.t.headDir, "tests/issue.test.ts")) && own.res.notes.some((x: string) => /in a comment by Dev on o\/r#2 was ignored: the same author: Dev also wrote the change/.test(x)) && other.res.verdict === "VERIFIED" && other.res.notes.some((x: string) => /in a comment by maint on o\/r#2 was written by maint before the change/.test(x)), JSON.stringify([own.res.notes, other.res.verdict, other.res.notes]));
+  expect("H3r a comment by the PR's author is not read for checks (nothing written, the note says so); one by another maintainer is, and is named", own.res.verdict !== "VERIFIED" && !existsSync(join(own.t.headDir, "tests/issue.test.ts")) && own.res.notes.some((x: string) => /in a comment by Dev on o\/r#2 was ignored: the same author: Dev also wrote the change/.test(x)) && other.res.verdict !== "VERIFIED" && /asks the request's own example/.test(other.res.reasons.join(" ")) && other.res.notes.some((x: string) => /in a comment by maint on o\/r#2 was written by maint before the change/.test(x)), JSON.stringify([own.res.notes, other.res.verdict, other.res.notes]));
 }
 // WL: who wrote the Check line (#891). Each planted line would give VERIFIED if it counted. Plant: ignoredLine returns null.
 {
@@ -778,6 +778,26 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const sv = vp.readResultFile(JSON.stringify({ ...fakeRes, verdict: "NOT PROVEN", reasons: ["r"], firstError: "a`b\n\n# c\u001b[31m", notInstalled: "x](http://y)" })), sv2 = vp.readResultFile(JSON.stringify({ ...fakeRes, verdict: "TESTED", firstError: "boom", notInstalled: 7 }));
   const sv3 = vp.readResultFile(JSON.stringify({ ...fakeRes, verdict: "NOT PROVEN", firstError: "boom", firstErrorTest: "a`b](http://y)\n# c" })), sv4 = vp.readResultFile(JSON.stringify({ ...fakeRes, verdict: "NOT PROVEN", firstErrorTest: "t", removedName: "x" }));
   expect("E8 a saved result's first error is cleaned again and a name that is not one is dropped; a result that is not NOT PROVEN never shows one; explain prints it", sv?.firstError === "ab # c" && sv?.notInstalled === undefined && sv2?.notInstalled === undefined && !vp.checkRunFor(sv2!).output.summary.includes("boom") && vp.explainLines(sv!).includes("from the end of the output: ab # c") && sv3?.firstErrorTest === "ab](http://y) # c" && vp.explainLines(sv3!).includes("first error, in ab](http://y) # c: boom") && sv4?.firstErrorTest === undefined && sv4?.removedName === undefined, JSON.stringify([sv, sv2]));
+}
+// BR: what the check leaves out of the change. The marked run is a run like any other; `enters` says which marks its log holds.
+{
+  const branchy = { "src/calc.ts": "export function double(x: number) {\n  if (x === 7) return 15;\n  return x + x;\n}\n" }, green = junit([{ name: "doubles" }]), red = done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }]));
+  const issue = { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" };
+  const marked = (enters: string | null) => (s: string, cmd: string): SR => {
+    const tag = /printf '\\n([0-9a-f]{32})\\n'/.exec(cmd)?.[1];
+    return isSuite(cmd) ? done(0) : s === "base" ? red : tag ? (enters === null ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(0, `${green}\n${tag}\n${enters}`)) : done(0, green);
+  };
+  const why = (r: ReturnType<typeof run>) => r.res.reasons.join(" ");
+  const missed = run(trees(BASE, branchy), marked(""), issue), entered = run(trees(BASE, branchy), marked("1\n"), issue), broken = run(trees(BASE, branchy), marked(null), issue), lost = run(trees(BASE, branchy), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? red : done(0, green)), issue);
+  expect("BR1 the issue's check enters no branch the pull request adds: not VERIFIED, the branch is named", missed.res.verdict !== "VERIFIED" && /src\/calc\.ts:2 if \(x === 7\)/.test(why(missed)), JSON.stringify(missed.res));
+  expect("BR2 control: the same check enters it: VERIFIED, and the record holds both facts", entered.res.verdict === "VERIFIED" && entered.res.proof?.children?.[0]?.candidates[0]?.beyond === "no example" && JSON.stringify(entered.res.proof.children[0].candidates[0].unentered) === "[]", JSON.stringify(entered.res));
+  expect("BR3 the marked run does not pass, or its log does not come back: not VERIFIED, not measured", [broken, lost].every((r) => r.res.verdict !== "VERIFIED" && /could not measure/.test(why(r))), JSON.stringify([broken.res, lost.res]));
+  const example = run(trees({ ...BASE, "tests/calc.test.ts": "test('doubles', () => expect(double(4)).toBe(8))\n" }, srcOnly), marked(""), { ...issue, issueBody: `double(4) returns 8\n\n${issue.issueBody}` });
+  expect("BR4 the check asks only the example the issue states: not VERIFIED", example.res.verdict !== "VERIFIED" && /the request's own example/.test(why(example)), JSON.stringify(example.res));
+  const unread = run(trees({ ...BASE, "src/a.rb": "x\n" }, { ...srcOnly, "src/a.rb": "y if z\n" }), marked(""), issue);
+  expect("BR5 a changed file in a language no mark can be put in: not VERIFIED", unread.res.verdict !== "VERIFIED" && /could not measure/.test(why(unread)), JSON.stringify(unread.res));
+  const oldBase = { ...BASE, "tests/calc.test.ts": 'import { double } from "../src/calc";\n' }, v2 = (enters: string) => run(trees(oldBase, branchy), marked(enters), { labelV2: true }).res.label_v2;
+  expect("BR6 the base commit's own test that enters no added branch is not VERIFIED by version 2, and one that enters it is", v2("")?.label !== "VERIFIED" && /src\/calc\.ts:2/.test(v2("")?.reasons.join(" ") ?? "") && v2("1\n")?.label === "VERIFIED", JSON.stringify([v2(""), v2("1\n")]));
 }
 // LABEL VERSION 2 (#939): the base commit's own tests. A report beside the result: the verdict and the exit code are the ones the same pull request gets without it.
 // Planted fault: in verify_pr.ts later.baseTests, `const steady = turned;`: the V2c leg fails.

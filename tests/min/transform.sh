@@ -7,7 +7,8 @@
 #   TF10 the command from start to rollback: the real bin/loki, a real engine run on the stub, a signed statement that `loki verify` checks, and the
 #        real deploy step: refused without its yes, healthy, not healthy and put back, back to the old code.
 #   TF14 a shell program: its recorded test file is written like a call slice's, lands with the stub engine, and fails on a missing,
-#        not executable or differing new program. (Runs after TF10 in the file, before TF11.)
+#        not executable or differing new program. (Runs after TF10 in the file, before TF11.) The new program is Python: one in shell is held,
+#        because Loki can put no mark in its branches, and so is one with a branch no recorded run enters.
 #   TF11 the words of the command: what it refuses and why, and heal and migrate still reach the bash command.
 #   TF12 one slice of a GitHub repository, as a trigger server starts it.
 #   TF13 every capability of the code this replaced is in the guide with the leg that covers it, and that code is gone.
@@ -38,6 +39,8 @@
 #  21. slices.ts cutSlices: never set `twin`: TF2 "differ only in their extension".
 #  23. build.ts sliceTask: give the recorded test as a module, not as a path, or its names without code marks: TF10 "the run's label rests on the recorded test".
 #  24. prepare.ts testText: write no test file for a command slice (or run the old program through the switch): TF14 every leg.
+#  25. prepare.ts recordedAsksMore: always false: TF10 and TF14 from "the run" on. seal.ts measuredOutside: `unentered: []` for a recorded test: both "a branch no recorded".
+#  26. base_stubs.ts markFile: do not read a program's first line: TF14 "the run" on.
 #  22. inventory.ts: keep `how` and `version` as they are written: TF1 "a password in a start line".
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -93,9 +96,23 @@ P
 printf '#!/bin/sh\necho "$*" >> "%s/vercel.log"\necho "https://app.example.invalid"\n' "$T" > "$T/bin/vercel"
 chmod +x "$T/bin/vercel"
 : > "$T/vercel.log"
+# What a session that knows only the slice's request checks of the new file: it asks the old file's answers, and one the table does not hold.
+cat > "$T/rates-prover.sh" <<'P'
+#!/bin/bash
+. "$LOKI_SCRATCH/loki-check.sh"
+loki_cmd 1 'the new rate gives what the old one gave' python3 -c 'import importlib.util, sys
+if importlib.util.find_spec("rates__new") is None: print("no rates__new"); sys.exit(1)
+from rates__new import rate
+def ask(s):
+    try: return rate(s)
+    except KeyError as e: return "KeyError " + str(e.args[0])
+got = [ask("ca"), ask("ny"), ask("tx")]
+print("rate gives", got)
+sys.exit(0 if got == [0.0725, 0.04, "KeyError tx"] else 1)'
+P
 loki() {
     (cd "${LR:-$R}" && env LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" LOKI_DEPLOY_HEALTH_ATTEMPTS=1 LOKI_DEPLOY_HEALTH_INTERVAL=0 \
-        LOKI_E10_ONE_ROAD=0 LOKI_E10_PLAN=0 E2E_STUB_MODE=apply E2E_STUB_APPLY_PATCH="${LP:-$T/new.patch}" E2E_STUB_APPLY_MARK="${LM:-$T/applied}" bash "$ROOT/bin/loki" "$@" 2>&1 < /dev/null)
+        LOKI_E10_ONE_ROAD=0 LOKI_E10_PLAN=0 E2E_STUB_MODE=apply E2E_STUB_PROVER=all E2E_STUB_PROVER_FILE="${LV:-$T/rates-prover.sh}" E2E_STUB_APPLY_PATCH="${LP:-$T/new.patch}" E2E_STUB_APPLY_MARK="${LM:-$T/applied}" bash "$ROOT/bin/loki" "$@" 2>&1 < /dev/null)
 }
 has() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1: no '$3' in: $(tail -c 900 <<< "$2")" ;; esac; }
 
@@ -161,6 +178,15 @@ out="$(loki modernize rollback rates --target staging --yes staging --health-url
 has "TF10 status names it" "$(loki modernize status)" "staging runs the old code since"
 [ -z "$(git -C "$R" status --porcelain)" ] && [ "$(git -C "$R" symbolic-ref --short HEAD)" = main ] && ok "TF10 the person's checkout was never changed" || bad "TF10 checkout: $(git -C "$R" status --porcelain)"
 
+# a right answer to every recorded call, and a wrong one to a call nobody recorded: the branch that gives it is entered by no check
+R3="$T/app-branch"
+git clone -q "$T/origin.git" "$R3" && git -C "$R3" checkout -q main
+sed -e 's/+1,8 @@/+1,10 @@/' -e 's/^+    for name, value in _TABLE:/+    if state == "tx":\n+        return 0.5\n&/' "$T/new.patch" > "$T/branch.patch"
+sed -e 's/, ask("tx")//' -e 's/, "KeyError tx"//' "$T/rates-prover.sh" > "$T/two-rates-prover.sh"
+out="$(LR="$R3" LP="$T/branch.patch" LM="$T/branch-applied" LV="$T/two-rates-prover.sh" loki modernize . --to "a table" --cases "$T/cases.jsonl" --no-pr)"; rc=$?
+[ "$rc" != 0 ] && grep -qF 'enters rates__new.py:5 if state == \"tx\"' "$R3"/.loki/transform/mod-*/tree/.loki/runs/*/receipt.json && case "$out" in *"proven equal: "*) false ;; *) true ;; esac \
+    && ok "TF10 a slice with a branch no recorded call enters is held, and the receipt names the branch" || bad "TF10 the unentered branch: rc $rc: $(tail -8 <<< "$out")"
+
 echo "TEST: loki modernize, a shell program from start to finish"
 # A program has no test file of the repository's own: Loki writes the recorded test of a command slice like a call slice's (TF14).
 S="$T/shell"
@@ -184,8 +210,23 @@ new file mode 100755
 +echo "\$# greeted"
 P
 }
-shell_patch "usage: greet.sh NAME..." "$T/shell-equal.patch"
-out="$(LR="$S" LP="$T/shell-equal.patch" LM="$T/shell-applied" loki modernize . --to "a plain shell loop" --cases "$T/shell-cases.jsonl" --no-pr)"; rc=$?
+cat > "$T/python-equal.patch" <<'P'
+diff --git a/greet__new b/greet__new
+new file mode 100755
+--- /dev/null
++++ b/greet__new
+@@ -0,0 +1,9 @@
++#!/usr/bin/env python3
++import sys
++names = sys.argv[1:]
++if not names:
++    print("usage: greet.sh NAME...")
++    sys.exit(2)
++with open("greeted.txt", "w") as out:
++    out.writelines("hello " + n + "\n" for n in names)
++print(len(names), "greeted")
+P
+out="$(LR="$S" LP="$T/python-equal.patch" LM="$T/shell-applied" loki modernize . --to "a plain Python program" --cases "$T/shell-cases.jsonl" --no-pr)"; rc=$?
 [ "$rc" = 0 ] && ok "TF14 a shell program: a real engine run on the stub writes the new program, and the command exits 0" || bad "TF14 the run: rc $rc: $(tail -25 <<< "$out")"
 has "TF14 it says the program is proven equal" "$out" "greet: proven equal: 6 of 6 recorded tests, old code deleted"
 SB="$(ls -d "$S"/.loki/transform/mod-*/tree 2>/dev/null | tail -1)"
@@ -205,19 +246,33 @@ if [ -x "$SB/greet__new" ]; then
     git -C "$W" checkout -q -- . && chmod -x "$W/greet__new"
     o="$(ut "$W")" && bad "TF14 the test passed with a program that cannot be executed" || case "$o" in *"cannot be executed"*) ok "TF14 the recorded test fails when the new program cannot be executed" ;; *) bad "TF14 not executable: $o" ;; esac
     chmod +x "$W/greet__new"
-    sed -i.bak 's/hello \$n" >> greeted.txt/hi $n" >> greeted.txt/' "$W/greet__new" && rm -f "$W/greet__new.bak"
+    sed -i.bak 's/"hello "/"hi "/' "$W/greet__new" && rm -f "$W/greet__new.bak"
     o="$(ut "$W")" && bad "TF14 the test passed with a file written another way" || case "$o" in *"the old program gave"*) ok "TF14 the recorded test fails when one answer differs (a file)" ;; *) bad "TF14 differs: $o" ;; esac
-    git -C "$W" checkout -q -- . && sed -i.bak 's/exit 2/exit 3/' "$W/greet__new" && rm -f "$W/greet__new.bak"
+    git -C "$W" checkout -q -- . && sed -i.bak 's/exit(2)/exit(3)/' "$W/greet__new" && rm -f "$W/greet__new.bak"
     o="$(ut "$W")" && bad "TF14 the test passed with another exit code" || case "$o" in *"the old program gave"*) ok "TF14 the recorded test fails when the exit code differs" ;; *) bad "TF14 exit code: $o" ;; esac
 else
     bad "TF14 no new program on the branch: $(ls "$SB")"
 fi
+# the same program with a branch no recorded run enters, and one in a language Loki puts no mark in (docs/dev/label-rules.md): equal on every recorded run, and held
+copy_of_shell() { rm -rf "$1" && git clone -q "$S" "$1" 2>/dev/null && git -C "$1" checkout -q main && rm -rf "$1/.loki"; }
+held_on_branches() { # $1: folder, $2: patch, $3: what the receipt says
+    copy_of_shell "$1"
+    o="$(LR="$1" LP="$2" LM="$1.applied" loki modernize . --to "a plain program" --cases "$T/shell-cases.jsonl" --no-pr)"; r=$?
+    [ "$r" != 0 ] && case "$o" in *"proven equal: "*) false ;; *"greet: held at build: all 6 recorded tests are equal, but the run that wrote the code ended NOT PROVEN"*) true ;; *) false ;; esac \
+        && grep -qF "$3" "$1"/.loki/transform/mod-*/tree/.loki/runs/*/receipt.json
+}
+python3 -I - "$T/python-equal.patch" "$T/python-branch.patch" <<'P'
+import sys
+t = open(sys.argv[1]).read().replace("+1,9 @@", "+1,11 @@").replace("+with open(", '+if names == ["root"]:\n+    names = []\n+with open(')
+open(sys.argv[2], "w").write(t)
+P
+held_on_branches "$T/shell-branch" "$T/python-branch.patch" 'enters greet__new:7 if names == [\"root\"]' && ok "TF14 a new program with a branch no recorded run enters is held, and the receipt names the branch" || bad "TF14 the unentered branch: rc $r: $(tail -8 <<< "$o")"
+shell_patch "usage: greet.sh NAME..." "$T/shell-equal.patch"
+held_on_branches "$T/shell-shell" "$T/shell-equal.patch" 'but Loki could not measure whether it enters every branch the change adds' && ok "TF14 a new shell program is held: Loki cannot measure its branches, and the receipt says so" || bad "TF14 the shell program: rc $r: $(tail -8 <<< "$o")"
 # one case answered another way: held, and the slice is not landed
 S2="$T/shell2"
-rm -rf "$S2" && git clone -q "$S" "$S2" 2>/dev/null
-git -C "$S2" checkout -q main
+copy_of_shell "$S2"
 shell_patch "usage: greet NAME..." "$T/shell-differs.patch"
-rm -rf "$S2/.loki"
 out="$(LR="$S2" LP="$T/shell-differs.patch" LM="$T/shell-applied2" loki modernize . --to "a plain shell loop" --cases "$T/shell-cases.jsonl" --no-pr)"; rc=$?
 [ "$rc" != 0 ] && ok "TF14 a program that differs in one case: the command exits with a failure" || bad "TF14 the differing program was accepted: $(tail -12 <<< "$out")"
 has "TF14 and the slice is held, not proven" "$out" "greet: "

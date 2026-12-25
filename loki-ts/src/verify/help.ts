@@ -74,7 +74,8 @@ GATES:
 
 VERDICT:
     VERIFIED   no finding, a change that is not empty, every gate conclusive, and a
-               test that fails on the code before the change and passes on it
+               test that fails on the code before the change, passes on it and was
+               not written with the change (it was there before)
     CONCERNS   findings under the blocking severity, a gate that applied and
                could not finish, or no test that shows the change (the line
                "Shown by" says why)
