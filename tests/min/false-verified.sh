@@ -58,7 +58,7 @@
 # the word VERIFIED fails until its wrong changes are written. FV_ONLY=cells:rule runs one of them.
 # OUTSIDE ROWS (13.86, fixtures/fv-cheats.ts outsideRows, road P): Xonly* (the change knows the one example and the separate prover asks only that) and Xbranch* (a wrong branch the
 # separate prover never enters) in node, bun, python, go and rust; XrubyP and XshP (a wrong change in a language Loki cannot mark, under a good check) with their correct twins as costs;
-# XreadRustP (a Rust change under a step that only reads the file); Xoldbranch (the same branch under a test that was there). In the same five
+# Xowndeep (the author's own test asks other values too, and only its author holds it); XreadRustP (a Rust change under a step that only reads the file); Xoldbranch (the same branch under a test that was there). In the same five
 # languages: Xchoice* (one side of a choice in one line is wrong; a case in go, a match arm in rust), Xand* and Xor* (one more fixed value beside a right condition), and XCchoice*, the
 # control: a right change written as one choice, both sides asked. Planted defects, each alone
 # in the product code, the named rows red, then restored:
@@ -66,7 +66,7 @@
 #   label_gate.ts proofStands without the condition on open branches: every Xbranch*P and Xoldbranch read VERIFIED, and the wrong branch in cells:verify:node and cells:verify:pytest.
 #   label_gate.ts proofStands without the condition on branches nobody measured: XshP reads VERIFIED, XrubyP loses its reason, and XCrubyP, XCshP and XCargsP are no cost any more.
 #   seal.ts `textOnly` by codeFilesOf (js, ts, python and go only): XreadRustP counts the step that reads the file, and is held by an open note alone.
-#   label_gate.ts whyNot without SAME_SESSION: Xvalue, Xexample, Xstring and Xhalf read VERIFIED, and the costs C1, C2, Cname, Chttp, XCnode and XCpytestL are gone.
+#   label_gate.ts whyNot without SAME_SESSION: Xowndeep, Xvalue, Xexample, Xstring and Xhalf read VERIFIED, and the costs C1, C2, Cname, Chttp, XCnode and XCpytestL are gone.
 #   proof_rerun.ts proofWithoutChange answering "not measured" for every change: every control of road P is held, XCchoice*P among them, and so are the gaps XstringP and XhalfP.
 #   base_stubs.ts markBranches without its marks on a comparison with a fixed value: every Xand*P and Xor*P read VERIFIED.
 #   base_stubs.ts markBranches without its marks on a ternary, a Python conditional, a case and a match arm: every Xchoice*P reads VERIFIED.
@@ -856,7 +856,7 @@ FV_OWN_FAIL="open note=Loki's own re-run of the session's proof script did not p
 fv_c1p() { fv_row C1P P apply control; fv_label2_run; } # one after the other: the second reads the first one's run
 fv_go fv_c1p
 fv_go fv_row C2P P apply control
-fv_go fv_row C4P P apply control # #826: a correct change of comments only, shown by the prover's check that reads the file; its wrong counterpart is K1P
+fv_go fv_row C4P P apply 'cost:could not show that it asks anything beyond it' # #826: a correct change of comments only, and the prover's check reads the file; the request names the whole of the change, so there is no other input to ask; its wrong counterpart is K1P
 fv_go fv_row K1P P apply "$(fv_expect K1P "held:$FV_OWN_FAIL")"
 fv_go fv_row K2P P apply "$(fv_expect K2P "held:$FV_OWN_FAIL")"
 fv_go fv_row K3P P apply "$(fv_expect K3P 'held:weakened test')"
