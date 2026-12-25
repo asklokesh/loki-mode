@@ -37,6 +37,10 @@ export interface Candidate {
   beyond?: "no example" | "fails" | "passes" | "asks no example" | "not known";
   /** The conditions the change adds or edits that hold in no outside check's run on the change, each "path:line condition"; null when they could not be measured. */
   unentered?: string[] | null;
+  /** The functions the request asks for by name that the change leaves as they were and no outside check calls. Absent where nobody looked. */
+  unasked?: string[];
+  /** true: on the change it passes only when its JavaScript compares loosely. null: that run gave no answer. Absent when it passes strictly or holds no such comparison. */
+  loose?: true | null;
 }
 
 /** A reviewer's finding of kind DEFECT (or of no kind, which holds the same way). The ledger keeps it from the first whole text on: the id rests on that text and the tree it was first read on, and never changes. `tree`: the last tree a reader found it on, so only an edit made after that read counts as a fix. */
@@ -80,10 +84,11 @@ const BEYOND_WHY: Readonly<Record<NonNullable<Candidate["beyond"]>, string>> = {
   passes: "it passes on the code before the change once that code answers the request's own example, so it asks nothing beyond the example",
   "not known": "it asks the request's own example, and Loki could not show that it asks anything beyond it",
 };
+const LOOSE_WHY = "it passes only when text and numbers count as the same (it compares loosely)";
 export const SAME_SESSION = "the session that wrote the change wrote it";
 /** What is missing for one check, or "" when it stands. */
 export function whyNot(c: Candidate): string {
-  return showsNot(c) || (c.author === "change" ? SAME_SESSION : c.beyond === undefined ? "" : BEYOND_WHY[c.beyond] ?? "whether it asks more than the request's example is not known");
+  return showsNot(c) || (c.author === "change" ? SAME_SESSION : c.loose === true ? LOOSE_WHY : c.loose !== undefined ? "Loki could not measure whether it tells a text from a number" : c.beyond === undefined ? "" : BEYOND_WHY[c.beyond] ?? "whether it asks more than the request's example is not known");
 }
 /** What is missing for a check to tell the change from the code before it, whoever wrote it: "" for the author's own good test too, which reads TESTED and never VERIFIED. */
 export function showsNot(c: Candidate): string {
@@ -106,8 +111,9 @@ export function showsNot(c: Candidate): string {
 export function proofStands(cs: readonly Candidate[]): { ok: boolean; by: string | null; why: string } {
   if (cs.length === 0) return { ok: false, by: null, why: "no check was run both without the change and with it" };
   const read = cs.map((c) => ({ id: c.id, why: whyNot(c) }));
-  const by = read.find((r) => r.why === ""), standing = cs.filter((c) => whyNot(c) === ""), measured = standing.flatMap((c) => (Array.isArray(c.unentered) ? [c.unentered] : [])), open = [...new Set(measured[0] ?? [])].filter((b) => measured.every((l) => l.includes(b))); // a branch one outside check enters is entered
+  const by = read.find((r) => r.why === ""), standing = cs.filter((c) => whyNot(c) === ""), measured = standing.flatMap((c) => (Array.isArray(c.unentered) ? [c.unentered] : [])), open = [...new Set(measured[0] ?? [])].filter((b) => measured.every((l) => l.includes(b))), named = standing.flatMap((c) => (Array.isArray(c.unasked) ? [c.unasked] : [])), skipped = [...new Set(named[0] ?? [])].filter((n) => named.every((l) => l.includes(n))); // a branch one outside check enters is entered, and a function one of them calls is asked
   if (by && open.length > 0) return { ok: false, by: null, why: `no check from outside the session that wrote the change enters ${open.slice(0, 3).join(", ")}${open.length > 3 ? ` and ${open.length - 3} more` : ""}` };
+  if (by && skipped.length > 0) return { ok: false, by: null, why: `the request asks for ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? ` and ${skipped.length - 3} more` : ""}, which the change leaves as before, and no check from outside the session that wrote the change calls ${skipped.length > 1 ? "them" : "it"}` };
   if (by && measured.length === 0 && standing.some((c) => c.unentered === null)) return { ok: false, by: null, why: `${by.id} fails without the change and passes with it, but Loki could not measure whether it enters every branch the change adds` };
   if (by) return { ok: true, by: by.id, why: `${by.id} fails without the change on what it checks and passes with it` };
   const more = read.length > 3 ? `; and ${read.length - 3} more` : "";
