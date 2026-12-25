@@ -331,7 +331,7 @@ function besideText(f: ChangedSource, all: readonly ChangedSource[], js: boolean
 function jsAnswers(f: ChangedSource, all: readonly ChangedSource[], calls: readonly StatedCall[]): { path: string; text: string }[] | null {
   const own = stubsFor([f])[0], head = besideText(f, all, true); if (head === null) return null;
   let text = own?.text ?? f.base ?? "";
-  const cjs = !/^\s*(?:import|export)\b/m.test(f.head), beside = besideName(f.path), out: string[] = [];
+  const cjs = !/\.m[jt]s$/.test(f.path) && !/^\s*(?:import|export)\b/m.test(f.head), beside = besideName(f.path), out: string[] = [];
   for (const name of new Set(calls.map((c) => lastOf(c.name)))) {
     const alias = new RegExp(`export \\{ (__lokiStub\\d+) as ${name.replace(/\$/g, "\\$")} \\}`).exec(text)?.[1], local = alias ?? name;
     if (!LOCAL_NAME(local).test(text) && !(cjs && new RegExp(`exports\\.${name}\\s*=`).test(text))) return null;
