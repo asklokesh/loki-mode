@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { ATTEMPT_EXCLUDES, assertScrubbedEnv } from "../features/attempts.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { withholdGithubTokens } from "../runner/github_token.ts";
+import { readEvents } from "../engine10/events.ts";
 import { finishedRun, finishedRuns, otherBands } from "../runner/router/cost_preview.ts";
 import { containerAvailable, truthy, userAuthSettings } from "../runner/providers.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
@@ -25,7 +26,7 @@ export const PRACTICE_SCHEMA = "loki.practice/1";
 export interface PracticePrice { usd: [number, number] | null; minutes: [number, number] | null; runs: number; basis: string }
 export interface PracticeJob { schema: "loki.practice/1"; repo: string; pid: number; started_at: string; ended_at: string | null; stopped_at: string | null; asked: number; changes: number[]; /** those of `changes` nobody but the author reviewed, taken because the person asked for them */ unreviewed: number[]; /** merges passed over because nobody but the author reviewed them */ not_reviewed: number; /** merges passed over because nothing could be built or judged from them */ passed?: { no_issue: number; no_test: number; /** its tests are in a language the check has no runner for */ no_runner?: number }; price: PracticePrice; started_by: string }
 export type PracticeResult = "built" | "not_built" | "no_judge" | "blocked";
-export interface PracticeRow { number: number; title: string; result: PracticeResult; reason: string; usd: number | null; seconds: number; tests_added: number; failed_on_base: number; passed_on_change: number; /** no_judge because the linked issue could not be read */ issue_unread?: true }
+export interface PracticeRow { number: number; title: string; result: PracticeResult; reason: string; usd: number | null; seconds: number; tests_added: number; failed_on_base: number; passed_on_change: number; /** no_judge because the linked issue could not be read */ issue_unread?: true; /** the model(s) that built it, from the build's own record; absent: not recorded */ model?: string }
 /** built and not_built count reviewed changes only, and are the whole score; the others are counted in `unreviewed`. wanted: how many the person asked for; asked: how many were taken. */
 export interface PracticeSummary { repo: string; wanted: number; asked: number; done: number; built: number; not_built: number; no_judge: number; blocked: number; unreviewed: { asked: number; built: number; not_built: number }; not_reviewed: number; passed?: PracticeJob["passed"]; issue_unread?: number; usd: number | null; minutes: number | null; running: boolean; stopped: boolean; price: PracticePrice; rows: (PracticeRow & { reviewed: boolean; /** the result in words, the same in the terminal and in the Hub */ said: string })[] }
 export const practiceDir = (cwd: string, repo: string): string => join(cwd, ".loki", "practice", repo.replace("/", "__").toLowerCase());
@@ -439,6 +440,21 @@ function scoreOf(r: VerifyPrResult): Score {
   return no("not_built", "The tests the merged change added do not pass on Loki's change.");
 }
 
+/** The models of the build sessions of a run, from its events: those that answered, else the one the session was started with. Undefined when
+ *  any build session names neither, so a row is never given to a model that did only part of it. */
+export function builtBy(runDir: string): string | undefined {
+  const evs = readEvents(join(runDir, "events.jsonl")).filter((e) => (e.stage === "implement" || e.stage === "fix") && (e.type === "session.started" || e.type === "cost"));
+  const sessions = new Map<string, string[]>();
+  for (const e of evs) {
+    const id = String(e.data["session_id"] ?? ""), by = e.data["answered_by"], asked = e.data["model"];
+    const names = e.type === "cost" && Array.isArray(by) ? by.filter((m): m is string => typeof m === "string" && m !== "") : [];
+    if (names.length) sessions.set(id, names);
+    else if (!sessions.get(id)?.length) sessions.set(id, e.type === "session.started" && typeof asked === "string" && asked ? [asked] : []);
+  }
+  const all = [...sessions.values()];
+  return all.length && all.every((m) => m.length) ? [...new Set(all.flat())].sort().join(", ") : undefined;
+}
+
 async function practiceOne(dir: string, repo: string, change: PracticeChange, deps: PracticeDeps, signal: AbortSignal): Promise<PracticeRow | null> {
   const row: PracticeRow = { number: change.number, title: change.title, result: "no_judge", reason: "", usd: 0, seconds: 0, tests_added: change.files.filter((f) => isTestFile(f)).length, failed_on_base: 0, passed_on_change: 0 };
   const m = /^([^#]+)#(\d+)$/.exec(change.issues[0] ?? "");
@@ -457,7 +473,7 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
   const work = mkdtempSync(join(resolve(tmpdir()), TMP_PREFIX));
   writeFileSync(join(work, OWNED), "");
   writeWhole(join(dir, "tmp"), `${work}\n`);
-  let ran = 0, t0 = 0;
+  let ran = 0, t0 = 0, model: string | undefined;
   let usd: number | null = 0; // nothing is charged before the build starts
   try {
     const home = join(work, "home"), tree = join(work, "tree"), checkout = join(work, "co");
@@ -477,12 +493,13 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
     if (signal.aborted) return null;
     ran = Math.max(1, Math.round(built.seconds || (Date.now() - t0) / 1000));
     usd = built.usd;
-    const spent = { ...row, usd, seconds: ran };
+    model = built.runDir === null ? undefined : builtBy(built.runDir);
+    const spent = { ...row, usd, seconds: ran, ...(model ? { model } : {}) };
     if (built.runDir === null || (usd === null && changedNothing(tree))) return { ...spent, result: "blocked", reason: "The build could not start here." };
     if (sawTheAnswer(tree, change, checkoutOf)) return { ...spent, result: "blocked", reason: "The build looked at the merged change or the original checkout, so its score does not count." };
     return { ...spent, ...scoreOf(deps.judge(ref, tree)) };
   } catch (e) {
-    return { ...row, usd, seconds: ran || (t0 && Math.max(1, Math.round((Date.now() - t0) / 1000))), result: "blocked", reason: `Its tests could not run here: ${(e as Error).message.split("\n")[0]!.slice(0, 200)}.` };
+    return { ...row, ...(model ? { model } : {}), usd, seconds: ran || (t0 && Math.max(1, Math.round((Date.now() - t0) / 1000))), result: "blocked", reason: `Its tests could not run here: ${(e as Error).message.split("\n")[0]!.slice(0, 200)}.` };
   } finally {
     rmSync(work, { recursive: true, force: true });
     rmSync(join(dir, "tmp"), { force: true });

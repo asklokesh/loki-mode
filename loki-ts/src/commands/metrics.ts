@@ -4,6 +4,7 @@
 import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, type LevelsAnswer } from "../measures/compute.ts";
 import { SIX } from "../measures/defs.ts";
+import { KEPT_MIN } from "../measures/kept.ts";
 import { localFacts } from "../measures/local.ts";
 import { lastDays, type Figure, type MeasureId, type Period, type Scope } from "../measures/types.ts";
 
@@ -19,8 +20,9 @@ const HELP = [
   "  --repo          Only this repository",
   "  --json          The page as JSON",
   "  --csv           The figures as CSV",
-  "  --by model      What each model's settled changes did, and which one Loki would choose",
-  "  --kind <kind>   With --by model: only this kind (all changes, docs, tests, dependencies, schema, user interface, code, kind not known)",
+  "  --by model      What each model did: settled changes (and which model Loki would choose), loki review eval, loki practice.",
+  `                  A result is given from ${KEPT_MIN} runs; review eval and practice are this machine's records, not narrowed by days`,
+  "  --kind <kind>   With --by model: the changes of this kind only (all changes, docs, tests, dependencies, schema, user interface, code, kind not known)",
   "",
   "loki metrics prometheus prints the Hub's Prometheus text (GET /v1/metrics).",
 ].join("\n");
@@ -84,16 +86,24 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
       return 0;
     } catch (e) { err(`loki metrics prometheus: the Hub could not be read (${e instanceof Error ? e.message : String(e)})`); return 1; }
   }
+  /** The pull request levels, then this machine's review eval and practice records. */
+  const byModel = async (a: LevelsAnswer & { needs_hub?: true }): Promise<number> => {
+    const { evidenceLines, modelEvidence, noEvidence } = await import("../measures/evidence.ts");
+    const e = modelEvidence(repoDir, o.scope.repo);
+    if (o.json) { out(JSON.stringify({ ...a, ...e }, null, 2)); return 0; }
+    if (!a.needs_hub && !a.rows.length && noEvidence(e)) out("Nothing is on record about any model for this repository yet.\n");
+    out("Pull requests Loki opened");
+    (a.needs_hub ? [a.say] : levelLines(a)).forEach(out);
+    evidenceLines(e).forEach(out);
+    return 0;
+  };
   if (url) {
     const base = url.replace(/\/+$/, ""), q = new URLSearchParams({ from: o.period.from, to: o.period.to, ...(o.scope.repo ? { repo: o.scope.repo } : {}), ...(o.kind ? { kind: o.kind } : {}) });
     try {
       if (o.byModel) {
         const r = await fetchImpl(`${base}/v1/montrics/levels?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(15000) });
         if (!r.ok) { err(`loki metrics: the Hub answered ${r.status}${connectAgain(env, url, r.status)}`); return 1; }
-        const a = ofKind((await r.json()) as LevelsAnswer, o.kind);
-        if (o.json) out(JSON.stringify(a, null, 2));
-        else levelLines(a).forEach(out);
-        return 0;
+        return await byModel(ofKind((await r.json()) as LevelsAnswer, o.kind));
       }
       const r = await fetchImpl(`${base}/v1/montrics${o.csv ? ".csv" : ""}?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(15000) });
       if (!r.ok) { err(`loki metrics: the Hub answered ${r.status}${connectAgain(env, url, r.status)}`); return 1; }
@@ -113,13 +123,10 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
   const facts = localFacts(repoDir, now), address = (id: MeasureId): string => id;
   if (o.byModel) {
     // with pull requests and not one outcome read, the record cannot say what was kept
-    if (facts.read_at.prs === null && facts.pieces.some((x) => x.pr !== null)) { err("loki metrics: the outcome of no pull request was read here, so the levels need the Hub"); return 1; }
+    if (facts.read_at.prs === null && facts.pieces.some((x) => x.pr !== null)) return byModel({ rows: [], note: "", say: "The outcome of no pull request was read here, so these levels need the Hub.", needs_hub: true });
     const { checkerModels } = await import("../runner/router/policy.ts");
     const never = Object.values(checkerModels(env, "claude", "")).map((x) => x.model).filter(Boolean);
-    const a = ofKind(levelsAnswer(facts, o.scope, o.period, address, never), o.kind);
-    if (o.json) out(JSON.stringify(a, null, 2));
-    else levelLines(a).forEach(out);
-    return 0;
+    return byModel(ofKind(levelsAnswer(facts, o.scope, o.period, address, never), o.kind));
   }
   const six = SIX.map((id) => figure(id, facts, o.scope, o.period, address));
   // a pull request with no stored outcome still waits for a look, and may be merged already: said
