@@ -1471,9 +1471,15 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
     // Its JavaScript compares strictly there too: a step that passes with the marks alone and not so compares loosely. Where the marks broke the program, nobody can tell, and the unmeasured branches hold the label.
     const strict = out ? strictJs(text) : text, tight = strict !== text, first = marks.branches.length > 0 || tight ? await once("marked", false, strict) : null; let unentered: string[] | null = null;
     const whole = (cs: ProofCheck[] | string | null): cs is ProofCheck[] => { if (cs === null || typeof cs === "string") return false; const ok = new Set(cs.filter((c) => c.ok).map(key)); return cs.every((c) => c.ok) && head.checks!.every((c) => !c.ok || ok.has(key(c))); };
-    let control = first, told = tight;
-    if (!whole(control) && tight && marks.branches.length > 0) { rmSync(log, { force: true }); control = await once("marked"); }
-    if (whole(control)) unentered = unenteredOf(marks.branches, log); else { told = tight && marks.branches.length === 0; control = await once("control"); }
+    let control: ProofCheck[] | string, told = tight;
+    if (whole(first)) { control = first; unentered = unenteredOf(marks.branches, log); } else {
+      // A step can fail there for want of the change's own tests, which are taken out ("calc.test.js passes"). The marks broke nothing when the same steps pass and fail without them.
+      const plain = await once("control"), ends = (cs: readonly ProofCheck[]): string => cs.map((c) => `${key(c)}\u0001${c.ok}`).sort().join("\n"), asPlain = (cs: ProofCheck[] | string | null): boolean => cs !== null && typeof cs !== "string" && typeof plain !== "string" && ends(cs) === ends(plain);
+      if (first !== null && asPlain(first)) unentered = unenteredOf(marks.branches, log);
+      else if (tight && marks.branches.length > 0) { rmSync(log, { force: true }); if (asPlain(await once("marked"))) unentered = unenteredOf(marks.branches, log); else told = false; }
+      else told = tight && marks.branches.length === 0;
+      control = plain;
+    }
     if (out && marks.branches.length === 0) unentered = [];
     if (marks.unread.length > 0) unentered = null; // a changed file no mark could be put in: not measured, and the last rule holds that
     if (typeof control === "string") return no(control, total);
