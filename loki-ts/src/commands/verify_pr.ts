@@ -116,7 +116,7 @@ export function bootRecord(hits: string | undefined): { files: Set<string>; reas
 /** `host`: the GitHub server of the pull request when it is not github.com. */
 export interface PrRef { repo: string; number: number; host?: string }
 /** `files`: the files the pull request itself changes as GitHub lists them (against the merge base, renames with their old path); undefined when they could not be read. `author`: who opened it. `sideBase`: the branch it targets when that is not the repository's default branch, null when that could not be read. */
-export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[]; author?: string; sideBase?: string | null; /** The tip of the branch it goes into, as it is now; `baseSha` when that could not be read. */ targetSha?: string; /** Where the pull request left that branch, as GitHub computes it for `targetSha`. */ mergeBase?: string; /** Who wrote the pull request's commits, and when the first was made (#891); null when that could not be read. */ change?: ChangeAuthors | null }
+export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[]; author?: string; sideBase?: string | null; /** The tip of the branch it goes into, as it is now; `baseSha` when that could not be read. */ targetSha?: string; /** Where the pull request left that branch, as GitHub computes it for `targetSha`. */ mergeBase?: string; /** Who wrote the pull request's commits, and when the first was made (#891); null when that could not be read. */ change?: ChangeAuthors | null; /** For a merged pull request: the commit it was merged onto, which is then `targetSha`; null when that could not be shown. */ mergedOnto?: string | null }
 /** `renames`: old path to new path, as git's rename detection sees the two commits. */
 export interface Checkout { baseDir: string; headDir: string; changed: string[]; renames?: ReadonlyMap<string, string>; merge: MergeResult }
 /** The pull request's head merged with the tip of the branch it goes into (#889). same: the head already holds that tip, so the merge is the head's own tree.
@@ -475,6 +475,22 @@ function defaultFindings(ref: PrRef, author: string | null, env: NodeJS.ProcessE
 }
 /** GitHub lists at most this many files of a pull request and does not say when it left some out. */
 const PR_FILES_MAX = 3000;
+/** The commit a merged pull request was merged onto, or null unless its merge commit shows it: the first parent of a merge commit whose second parent is the head; the one parent of a squash commit that changes exactly the pull request's files. A rebase merge leaves a parent that carries one of the pull request's own commit subjects, which is not that commit. */
+function mergedOnto(ref: PrRef, sha: string, head: string, commits: number, files: readonly string[] | undefined, env: NodeJS.ProcessEnv, host: string): string | null {
+  const read = (path: string, jq: string): string[] => sh(["api", "--paginate", `repos/${ref.repo}/${path}`, "--jq", jq], env, host).split("\n").filter(Boolean);
+  try {
+    if (!SHA.test(sha)) return null;
+    const parents = [...new Set(read(`commits/${sha}`, ".parents[].sha"))], [first = ""] = parents; // a long commit comes in pages, each with the parents
+    if (!SHA.test(first)) return null;
+    if (parents.length === 2) return parents[1] === head ? first : null;
+    if (parents.length !== 1 || !files) return null;
+    if ([...new Set(read(`commits/${sha}`, ".files[] | .filename, (.previous_filename // empty)"))].sort().join("\n") !== [...new Set(files)].sort().join("\n")) return null;
+    if (commits === 1) return first;
+    if (!(commits > 1 && commits <= 250)) return null; // GitHub lists at most 250 of a pull request's commits
+    const own = new Set(read(`pulls/${ref.number}/commits`, '.[].commit.message | split("\\n")[0]')), [before] = read(`commits/${first}`, '.commit.message | split("\\n")[0]');
+    return own.size > 0 && before !== undefined && !own.has(before) ? first : null;
+  } catch { return null; }
+}
 /** `asMerged`: the target branch as it was when the pull request was merged (its recorded base commit), not its tip today, which already holds the change. */
 export function defaultPrMeta(ref: PrRef, env: NodeJS.ProcessEnv = process.env, asMerged = false): PrMeta {
   const host = ref.host ?? GITHUB;
@@ -485,14 +501,16 @@ export function defaultPrMeta(ref: PrRef, env: NodeJS.ProcessEnv = process.env, 
   let files: string[] | undefined;
   try { files = sh(["api", "--paginate", `repos/${ref.repo}/pulls/${ref.number}/files`, "--jq", ".[] | .filename, (.previous_filename // empty)"], env, host).split("\n").filter(Boolean); } catch { files = undefined; }
   // Read after the list: another head commit by now means that the list may not be this commit's. A list that may be short is no list, because a file missing from it is taken for the base branch's change.
-  let now: { s?: string; b?: string; d?: string } = {};
-  try { now = JSON.parse(sh(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", "{s:.head.sha,b:.base.ref,d:.base.repo.default_branch}"], env, host)) as typeof now; } catch { /* unknown: no list, and the base branch is not assumed to be the default one */ }
+  let now: { s?: string; b?: string; d?: string; m?: boolean; c?: string; n?: number } = {};
+  try { now = JSON.parse(sh(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", "{s:.head.sha,b:.base.ref,d:.base.repo.default_branch,m:.merged,c:.merge_commit_sha,n:.commits}"], env, host)) as typeof now; } catch { /* unknown: no list, and the base branch is not assumed to be the default one */ }
   if (now.s !== j.headRefOid || (files?.length ?? 0) >= PR_FILES_MAX) files = undefined;
   const sideBase = !now.b || !now.d ? null : now.b === now.d ? undefined : now.b;
-  const targetSha = (asMerged ? null : branchTip(ref.repo, now.b, env, host)) ?? j.baseRefOid;
+  // A merged pull request's target has moved on with the change in it, so it is judged against the commit it was merged onto. An open one is judged against today's target.
+  const onto = !asMerged && now.m === true && now.s === j.headRefOid ? mergedOnto(ref, now.c ?? "", j.headRefOid, now.n ?? 0, files, env, host) : undefined;
+  const targetSha = onto ?? (asMerged ? null : branchTip(ref.repo, now.b, env, host)) ?? j.baseRefOid;
   let mergeBase: string | undefined;
   try { mergeBase = sh(["api", `repos/${ref.repo}/compare/${targetSha}...${j.headRefOid}`, "--jq", ".merge_base_commit.sha"], env, host).trim(); } catch { /* the checkout then asks git */ }
-  return { change: changeAuthors(ref, env, host), targetSha, ...(mergeBase && SHA.test(mergeBase) ? { mergeBase } : {}), baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://${host}/${ref.repo}.git`, issueRefs, files, author: j.author?.login, sideBase };
+  return { change: changeAuthors(ref, env, host), ...(onto !== undefined ? { mergedOnto: onto } : {}), targetSha, ...(mergeBase && SHA.test(mergeBase) ? { mergeBase } : {}), baseSha: j.baseRefOid, headSha: j.headRefOid, cloneUrl: `https://${host}/${ref.repo}.git`, issueRefs, files, author: j.author?.login, sideBase };
 }
 
 /** The environment of the one git call that may carry a token, the fetch: the header goes in as GIT_CONFIG_* entries git reads for `host` alone, so it is on no command line and in no file, and redirects are off so it cannot follow one elsewhere. An empty entry first drops any header the user's own config sets for that host; git tracing is off because it can print headers. safeGit still withholds every token variable. */
@@ -1263,6 +1281,9 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
   const few = (l: readonly string[], n = 5): string => `${l.slice(0, n).join(", ")}${l.length > n ? ` and ${l.length - n} more` : ""}`;
   const meta = deps.prMeta(ref);
   res.base = meta.baseSha; res.head = meta.headSha; if (meta.author) later.author = meta.author;
+  if (meta.mergedOnto !== undefined) res.notes.push(meta.mergedOnto === null
+    ? "the pull request is merged and the commit it was merged onto could not be shown, so it was judged against its target as it is today"
+    : `the pull request is merged: it was judged against ${meta.mergedOnto.slice(0, 12)}, the commit it was merged onto, not against its target as it is today`);
   // Why no trusted issue gives a check; null when one does. With a reason, the pull request's own tests are the proof (TESTED at best).
   let why: string | null = null;
   const said: string[] = []; // every linked issue's text, trusted or not: an example in it can only take a label away
@@ -2254,8 +2275,10 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
 /** The real parts of a check: gh, git, Docker. `inject` replaces any of them. */
 function realDeps(ref: PrRef, o: { outDir: string; env: NodeJS.ProcessEnv; out: (s: string) => void; err: (s: string) => void }, inject: Partial<VerifyPrDeps>): VerifyPrDeps {
   const { outDir, env, out, err } = o;
+  let onto: string | null | undefined;
   const base: Omit<VerifyPrDeps, "image" | "install"> = {
-    prMeta: (r) => defaultPrMeta(r, env), current: (r) => defaultCurrent(r, env), findings: (r, a) => defaultFindings(r, a, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
+    prMeta: (r) => { const m = defaultPrMeta(r, env); onto = m.mergedOnto; return m; },
+    current: (r) => { const now = defaultCurrent(r, env); return now && onto ? { ...now, target: onto } : now; }, findings: (r, a) => defaultFindings(r, a, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
     sandbox: (d, c, op) => defaultSandbox(d, c, env, op), services: { start: (s) => startServices(s, env), stop: (s) => stopServices(s, env) }, packageSuites: defaultPackageSuites, outDir, env, out, err, ...(outDir ? { flakesIn: process.cwd() } : {}),
   };
   const deps: VerifyPrDeps = {

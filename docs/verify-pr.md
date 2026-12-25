@@ -130,6 +130,9 @@ puts it there, with exactly those lines, and its values are then values the issu
 
 What lands is the pull request merged with its target, so a label never holds for the pull request alone:
 
+- A pull request that is already merged is judged against the commit it was merged onto (the first parent of its merge or
+  squash commit), because today's target already holds the change. The result names that commit. When it cannot be shown, as
+  after a rebase merge of several commits, today's target is used and the result says so.
 - Loki merges the head commit with the tip of the target branch as it is now. When the target gained something, the same
   checks and package suites run on that merge too. A test that fails only there makes the result NOT PROVEN, with the test
   named.
