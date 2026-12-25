@@ -5,6 +5,21 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.89.0 - See which model did what, with how many runs behind each number
+
+### Added
+- `loki metrics --by model` shows two more sections: reviews of past changes (`loki review eval`) and past changes built again (`loki practice`). Each model has its result, its cost and how many runs the numbers cover.
+- `loki practice` now records which model answered the build sessions.
+
+### Changed
+- A model with fewer than 10 runs reads "not enough yet" in these sections. A cost nobody measured reads "not measured", never zero.
+- When the outcome of no pull request was read, the command says so for that section, still shows the other two and ends without an error. `--json` then has `needs_hub: true`.
+
+### Limits
+- Practice results recorded before this release name no model. They are counted apart as "model not recorded".
+- `--days` and `--kind` do not narrow the two new sections.
+- The two new sections are in the command only, not in the Hub yet.
+
 ## v13.88.1 - Practice says sooner what it cannot do
 
 `loki practice` was tried on real public repositories with real Docker, and three things it got wrong are fixed.
