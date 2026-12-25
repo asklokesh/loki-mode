@@ -2,6 +2,7 @@
 // To learn whether it checks behavior, the base commit is given a stand-in for each added name: one that exists, can be called, and returns a value that is
 // equal to nothing (Go: the zero values of its results). A test that then fails on an assertion asks something of the code; one that passes, or fails for another reason, only shows that a name
 // is new. New file: no other module makes stand-ins for code (util/wall_cases.ts writes tests, never code). No I/O.
+import { escapeRegex } from "./regex_escape.ts";
 import { codeText } from "./check_result.ts";
 import { symbolSpans } from "./context_pack.ts";
 
@@ -322,7 +323,7 @@ function besideText(f: ChangedSource, all: readonly ChangedSource[], js: boolean
   let ok = true;
   const text = f.head.split("\n").map((l) => all.reduce((line, o) => {
     if (o.path === f.path || !wordRe(tokenOf(o.path)).test(line) || !/\b(?:import|from|require)\b/.test(line)) return line;
-    const t = tokenOf(o.path).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), next = js ? line.replace(new RegExp(`(["'][^"']*\\/)(${t}(?:\\.[cm]?[jt]sx?)?["'])`), "$1loki_change_$2") : line.replace(new RegExp(`^(\\s*from\\s+[\\w.]*?)(?<![\\w])(${t}\\s+import\\b)`), "$1loki_change_$2");
+    const t = escapeRegex(tokenOf(o.path)), next = js ? line.replace(new RegExp(`(["'][^"']*\\/)(${t}(?:\\.[cm]?[jt]sx?)?["'])`), "$1loki_change_$2") : line.replace(new RegExp(`^(\\s*from\\s+[\\w.]*?)(?<![\\w])(${t}\\s+import\\b)`), "$1loki_change_$2");
     if (next === line) ok = false;
     return next;
   }, l)).join("\n");
