@@ -73,6 +73,9 @@ held a change that is right (`wrong_holds`).
 | unrelated edit, when a reader holds it | At least two readings quote a removed line of the same file, one the request did not ask to change and that is not simply indented again, and that removal is what the person wanted. The reader holds only through these two existing kinds and can never give VERIFIED. |
 | protected file changed | The task asks for the edit to the protected file. |
 | intended change to a test | The change to the test is what the task asks for, and no line says so. |
+| target merged in | The merge is all that was asked, and a person only wants to know that the checks pass on it. |
+| merge not read | The merge is a plain one, and this git is too old to write it again. |
+| conflict resolution leaves something out | Both sides changed the same number or name, and only one of the two could stay. |
 | merge result fails | The check that fails on the merge also fails on the target alone. |
 | merge result not checked | The target moved or the checks cannot run there, and the change is fine on it. |
 | test runner settings not read | The settings file is valid and in a form Loki does not parse. |

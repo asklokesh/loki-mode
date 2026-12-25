@@ -91,3 +91,21 @@ export async function mergeResultCheck(ctx: RunContext, head: string, passed: re
   if (left > 0) return { check, notes: [`merge result: ${left} test file(s) that ${shown} gained or changed since the run started were not run on ${at}, so nothing shows that it holds there`] };
   return { check: { ...check, result: "pass" }, notes: [] };
 }
+/** Which of these failing checks pass on the target commit a run merged in (util/base_guard.ts mergedIn). The run's base is one side of that merge and verify
+ *  compared with it; this is the other. A check one side passed and the resolved merge fails is broken by the resolution, however old its failure is on the
+ *  branch. A test the target does not have ran nowhere there, so it says nothing. */
+export async function passesOnTarget(ctx: RunContext, theirs: string, failing: readonly Record<string, unknown>[], signal: AbortSignal): Promise<string[]> {
+  const map = await ctx.tests.detect(ctx.repoDir), names = failing.map((c) => String(c["name"]));
+  const there = (f: string): boolean => { try { safeGit(ctx.repoDir, ["cat-file", "-e", `${theirs}:${f}`], { stdio: "ignore" }); return true; } catch { return false; } };
+  const tests = names.filter((n) => !n.startsWith("full suite")).flatMap((n): TestRef[] => {
+    const path = n.slice(n.indexOf(":") + 1), runner = map.tests.find((t) => t.path === path)?.runner ?? guessRunner(path.slice(path.lastIndexOf("/") + 1), map.runners, path);
+    return runner && `${runner}:${path}` === n && there(path) ? [{ runner, path }] : [];
+  });
+  const suites = fullSuiteSpecs(ctx.repoDir, map.runners).filter((s) => names.includes(s.name));
+  if (tests.length === 0 && suites.length === 0) return [];
+  const given = suites.length ? suiteGiven(ctx.repoDir, (await import("./stages/prove.ts")).valuesOf(ctx.repoDir, ctx.runDir).values) : undefined;
+  const got = await runOnTree(ctx, signal, { rev: theirs, tests, suites, given, deps: "guarded" });
+  // A suite holds tests of both sides: it is the target's only where a test that fails here stands in a file the target has too (an id that names no file cannot be told, and counts).
+  const ofTarget = (name: string): boolean => { const ids = failing.filter((c) => c["name"] === name).flatMap((c) => (Array.isArray(c["ids"]) ? (c["ids"] as unknown[]).map(String) : [])); return ids.length === 0 || ids.some((i) => { const f = map.tests.find((t) => i.includes(t.path))?.path; return f === undefined || there(f); }); };
+  return (got ?? []).filter((r) => r.result === "pass" && (!r.name.startsWith("full suite") || ofTarget(r.name))).map((r) => r.name);
+}
