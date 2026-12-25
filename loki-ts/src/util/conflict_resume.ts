@@ -11,10 +11,11 @@ import { tmpdir } from "node:os";
 import { withheldFile } from "./withheld.ts";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { readSessionId } from "../runner/session_resume.ts"; import { resultCostPath } from "../engine10/cost.ts"; import { readPlanScope } from "./run_cap.ts";
-import { capToRunTier, wallPinModel } from "../engine10/sizing.ts";
+import { wallPinModel } from "../engine10/sizing.ts";
 import { keptUnderLean, leanCallsEnabled } from "./cost_profile.ts";
-/** The referee and the legacy re-author never run above the run's own model (a haiku run keeps them on haiku), like every other auxiliary Wall pin. */
-const refereeModel = (ctx: RunContext): string => capToRunTier(wallPinModel(), ctx.model, ["LOKI_E10_WALL_TIER", "LOKI_MODEL_OVERRIDE"]); // ROLE-MODELS: the session runner puts a set review role in its place (unless LOKI_E10_WALL_TIER is set)
+/** The referee of a disputed blind test judges the builder's claim, so it runs on the checker's model and not on the one that builds: a build list that starts on haiku does not lower it.
+ *  A model the person pinned (--model haiku) still holds: the session runner caps every stage to it (runner/model_rank.ts capToSessionPin). */
+const refereeModel = (): string => wallPinModel(); // ROLE-MODELS: the session runner puts a set review role in its place (unless LOKI_E10_WALL_TIER is set)
 import { assertionCount, changedAssertion, changedRegion, editScopeViolation, quoteInSpec, testSpans, wallAnchor, type WallDefect } from "./wall_owned.ts";
 import { safeGitSpawn, tokenFreeEnv } from "./safe_git.ts";
 import { sealedWallCopy, sealedWallDir, WALL_FAILURE_TAIL_FILE } from "./check_result.ts";
@@ -623,7 +624,7 @@ async function refereeSession(ctx: RunContext, first: SessionRunOptions, id: str
   try {
     writeFileSync(join(cwd, "task.md"), task, "utf8");
     for (const [n, c] of Object.entries(files)) writeFileSync(join(cwd, n), c, "utf8");
-    const s = await ctx.sessions.run({ stage: "wall", tier: "development", model: refereeModel(ctx), role: "review", ...specificPin("review", "LOKI_E10_WALL_TIER"), iterationId: id, limitS: 120, signal: first.signal, cwd, brief: [...taskBlock(task), ask, FINISH_LINE].join("\n\n") });
+    const s = await ctx.sessions.run({ stage: "wall", tier: "development", model: refereeModel(), role: "review", ...specificPin("review", "LOKI_E10_WALL_TIER"), iterationId: id, limitS: 120, signal: first.signal, cwd, brief: [...taskBlock(task), ask, FINISH_LINE].join("\n\n") });
     const ok = !s.killed && s.exit === 0, out: Record<string, string> = {};
     if (ok) for (const n of keep) { try { out[n] = readFileSync(join(cwd, n), "utf8"); } catch { /* absent */ } }
     return { verdict: ok ? readJson(join(cwd, "verdict.json")) : null, out, ids: [id], durationS: s.durationS };

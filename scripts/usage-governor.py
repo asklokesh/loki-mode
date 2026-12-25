@@ -451,6 +451,8 @@ def _parse_timeout_secs():
 
 LIVE_READ_TIMEOUT_SECS = _parse_timeout_secs()
 LIVE_READ_MIN_GAP = timedelta(minutes=10)
+# Strict: reading the usage starts none of the person's claude.ai connectors, user or plugin MCP servers.
+USAGE_ARGV = ["claude", "-p", "/usage", "--output-format", "json", "--strict-mcp-config"]
 _SESSION_RE = re.compile(r"Current session:\s*(\d+(?:\.\d+)?)%\s*used(?:\s*\S+\s*resets\s+([^\n]+))?")
 _WEEK_RE = re.compile(r"Current week \(all models\):\s*(\d+(?:\.\d+)?)%\s*used(?:\s*\S+\s*resets\s+([^\n]+))?")
 
@@ -498,7 +500,7 @@ def live_read_usage(readings_path: Path, now: datetime, measured: dict | None = 
     try:
         # Own process group so a timeout can reap grandchildren too.
         proc = subprocess.Popen(
-            ["claude", "-p", "/usage", "--output-format", "json"],
+            USAGE_ARGV,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             start_new_session=True,
         )
@@ -610,7 +612,7 @@ def _run_usage_command():
     proc = None
     try:
         proc = subprocess.Popen(
-            ["claude", "-p", "/usage", "--output-format", "json"],
+            USAGE_ARGV,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             start_new_session=True,
         )

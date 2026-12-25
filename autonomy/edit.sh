@@ -149,6 +149,7 @@ _cmd_edit_run() {
     # #668: user source only, the repository's instruction files leading the prompt (autonomy/loki _loki_user_source_for).
     local ss=()
     if declare -F _loki_user_source_for >/dev/null 2>&1; then _loki_user_source_for "$PWD" prompt ss; fi
+    if declare -F _loki_no_ambient_mcp >/dev/null 2>&1; then _loki_no_ambient_mcp ss; fi
     local args=(-p "$prompt" --output-format json ${ss[@]+"${ss[@]}"})
     if [ "$dry" = true ]; then
         args+=(--permission-mode plan)

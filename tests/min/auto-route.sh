@@ -54,6 +54,12 @@
 #  47. start.ts engineArgv (#759): drop the `--` separator (DASH twin leg). 48. start.ts: drop the brief marker (DASH twin leg: brief=undefined).
 #  49. route.sh (#759): decide the bare verb on the --brief type instead of the classified one (DASH brief words: the flag-first --brief acme/x#5 is no longer run).
 #  50. route.sh (#765): drop the --words mark before `--` (DASH router and DASH brief words legs). 51. start.ts engineArgv (#765): drop --words (DASH twin leg).
+# CONNECTORS (the last cell): 52. providers.ts buildSdkLoopOptions: move `out.strictMcpConfig = true` back to where the bundle is read (sdk-bad).
+#  53. claude_flags.ts buildAutoFlags: move the --strict-mcp-config push back inside the try (cli-bad). 54. providers/claude.sh: move the
+#  --strict-mcp-config block back inside `if _mcp_argv=...` (sh-bad). 55. autonomy/loki _loki_no_ambient_mcp: drop the eval line (helper).
+#  56. edit.sh: drop the _loki_no_ambient_mcp line (edit, sites). 57. providers.ts roundTripArgv: drop --strict-mcp-config (probe).
+#  58. sdk_invoker.ts toolLessViaAgentSdk: drop strictMcpConfig (toolless). 59. usage-governor.py USAGE_ARGV: drop --strict-mcp-config (usage).
+#  60. autonomy/loki: comment out the _loki_no_ambient_mcp call of heal or agent run (sites). 61. quickstart.sh: drop its call (classify, sites).
 #   Equivalent, not killable here: the run() cap guard (childEnv pins opts.roleModel either way).
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
@@ -864,5 +870,64 @@ OLC="$(cd "$OL" && env -i PATH=/usr/bin:/bin HOME="$OL/home" _LOKI_SCRIPT_DIR="$
 [ "$OLC" = "BUN control stop" ] && ok "one launcher: loki dashboard stop reaches the Hub through the bundled bun" || bad "dashboard stop with the bundled bun gave: $OLC"
 OLH="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e 'const { hubBun } = await import("./src/commands/control.ts"); console.log(hubBun({ PATH: "/nonexistent" }) === process.execPath, hubBun(process.env));' 2>&1)"
 [ "$OLH" = "true bun" ] && ok "one launcher: a Hub starts with the bun on PATH, else with the bun its command runs on" || bad "hub bun gave: $OLH"
+
+# CONNECTORS begin
+# No session Loki starts, except loki chat, takes in the person's claude.ai connectors, user or plugin MCP servers: it loads only what --mcp-config (or mcpServers) names,
+# with --strict-mcp-config, also when Loki's own bundle cannot be written. LOKI_STRICT_MCP=0 keeps the person's servers. No model is called.
+CN="$T/connectors"; mkdir -p "$CN/home" "$CN/ok" "$CN/bad"; : > "$CN/bad/.loki" # a file where the folder goes: the bundle cannot be written
+printf '%s\n' "  --mcp-config <configs...>  mcp" "  --strict-mcp-config  only those" > "$CN/help"
+printf '#!/bin/sh\ncase "$1" in --help) cat "%s" ;; --version) echo "2.1.336 (stub)" ;; *) [ -z "$CN_LOG" ] || printf "%%s\\n" "$*" >> "$CN_LOG"; echo answer ;; esac\n' "$CN/help" > "$CN/claude"; chmod +x "$CN/claude"
+CNT="$(cd "$ROOT/loki-ts" && env -u LOKI_E10_STAGE -u LOKI_ROUTER -u LOKI_STRICT_MCP -u LOKI_PROJECT_SETTINGS -u TARGET_DIR HOME="$CN/home" CN="$CN" LOKI_CLAUDE_CLI="$CN/claude" PATH="$CN:$PATH" bun -e '
+const { buildSdkLoopOptions, roundTripArgv } = await import("./src/runner/providers.ts");
+const { buildAutoFlags, ensureClaudeHelpCache } = await import("./src/providers/claude_flags.ts");
+const d = process.env.CN, o = (c) => buildSdkLoopOptions({ tier: "development", model: "claude-sonnet-5-5", cwd: c });
+const bad = o(d + "/bad"), ok = o(d + "/ok");
+await ensureClaudeHelpCache();
+const f = (c) => buildAutoFlags({ tier: "development", complexity: "standard", primary: "claude-sonnet-5-5", targetDir: c });
+const s = (a) => `${a.includes("--strict-mcp-config")}:${a.includes("--mcp-config")}`;
+const cliBad = s(f(d + "/bad")), cliOk = s(f(d + "/ok"));
+const inv = await import("./src/runner/sdk_invoker.ts"); let asked = null;
+inv.__setToolLessQueryForTests(async function* ({ options }) { asked = options; yield { type: "result", subtype: "success", is_error: false, result: "x", total_cost_usd: 0, usage: {} }; });
+await inv.toolLessCall({ model: "claude-haiku-5-5", prompt: "x", maxTokens: 10, thinking: "off" });
+process.env.LOKI_STRICT_MCP = "0";
+console.log(`sdk-bad=${bad.strictMcpConfig}:${bad.settingSources.join()}:${bad.mcpServers === undefined} sdk-ok=${ok.strictMcpConfig}:${"loki-mode" in (ok.mcpServers?.[0] ?? {})} cli-bad=${cliBad} cli-ok=${cliOk} off=${s(f(d + "/ok"))} probe=${roundTripArgv("claude", "x").includes("--strict-mcp-config")} toolless=${asked?.strictMcpConfig}`);
+' 2>"$CN/err" | tail -1)"
+[ "$CNT" = "sdk-bad=true:user:true sdk-ok=true:true cli-bad=true:false cli-ok=true:true off=false:true probe=true toolless=true" ] \
+    && ok "connectors: the SDK session and the CLI session stay strict with a bundle that cannot be written and keep Loki's bundle when it can; LOKI_STRICT_MCP=0 keeps the person's servers; the sign-in check and the tool-less SDK call are strict" \
+    || bad "connectors (TypeScript) gave: $CNT $(tail -3 "$CN/err")"
+cn_sh() { # folder [NAME=value]: strict:bundle of the bash route's auto flags
+    ( cd "$CN/$1" && env -u LOKI_STRICT_MCP -u TARGET_DIR -u LOKI_PROVIDER HOME="$CN/home" PATH="$CN:$PATH" ${2:+"$2"} bash -c '. "$1/providers/claude.sh"; _loki_build_claude_auto_flags development standard "" >/dev/null 2>&1; a=" ${_LOKI_CLAUDE_AUTO_FLAGS[*]-} "; s=false; m=false; case "$a" in *" --strict-mcp-config "*) s=true ;; esac; case "$a" in *" --mcp-config "*) m=true ;; esac; echo "$s:$m"' _ "$ROOT" 2>/dev/null )
+}
+CNS="sh-bad=$(cn_sh bad) sh-ok=$(cn_sh ok) off=$(cn_sh ok LOKI_STRICT_MCP=0)"
+[ "$CNS" = "sh-bad=true:false sh-ok=true:true off=false:true" ] \
+    && ok "connectors: the bash provider's flags are strict with and without its bundle, and LOKI_STRICT_MCP=0 keeps the person's servers" || bad "connectors (bash provider) gave: $CNS"
+CNH="$(env -u LOKI_STRICT_MCP PATH="$CN:$PATH" _LOKI_SCRIPT_DIR="$ROOT/autonomy" bash -c 'eval "$(sed -n "/^_loki_no_ambient_mcp()/,/^}/p" "$_LOKI_SCRIPT_DIR/loki")"; a=(); _loki_no_ambient_mcp a; LOKI_STRICT_MCP=0; b=(); _loki_no_ambient_mcp b; echo "${a[*]-}|${b[*]-}"' 2>/dev/null)"
+# Every line of these files that starts claude has, above it, a live _loki_no_ambient_mcp call on an array it passes on.
+CNC="$(python3 -I - "$ROOT/autonomy/loki" "$ROOT/autonomy/edit.sh" "$ROOT/autonomy/quickstart.sh" <<'PY'
+import re, sys
+n = good = 0
+for f in sys.argv[1:]:
+    rows = ["" if r.lstrip().startswith("#") else r for r in open(f, encoding="utf-8")]
+    for i, r in enumerate(rows):
+        if "internal model-call claude" not in r: continue
+        n += 1
+        near = "".join(rows[max(0, i - 14):i + 1])
+        m = re.search(r"\b_loki_no_ambient_mcp (\w+)", near)
+        good += bool(m and "${" + m.group(1) + "[@]" in near[m.end():])
+print(f"{good}/{n}")
+PY
+)"
+[ "$CNH sites=$CNC" = "--strict-mcp-config| sites=5/5" ] \
+    && ok "connectors: the helper gives --strict-mcp-config unless LOKI_STRICT_MCP=0, and each place that starts claude in heal, agent run, review, edit and quickstart calls it" || bad "connectors (helper commands) gave: $CNH sites=$CNC"
+git init -q "$CN/ok"
+cn_ran() { # name command...: the command's last line starts the stand-in claude; true when that start was strict
+    rm -f "$CN/$1.log"; ( cd "$CN/ok" && env -u LOKI_STRICT_MCP -u LOKI_PROVIDER HOME="$CN/home" CN_LOG="$CN/$1.log" PATH="$CN:$PATH" _LOKI_SCRIPT_DIR="$ROOT/autonomy" "${@:2}" >/dev/null 2>&1 </dev/null )
+    grep -q -- '--strict-mcp-config' "$CN/$1.log" 2>/dev/null && echo true || echo "false($(head -c 200 "$CN/$1.log" 2>/dev/null))"
+}
+CNF='eval "$(sed -n "/^_loki_no_ambient_mcp()/,/^}/p" "$_LOKI_SCRIPT_DIR/loki")"; '
+CNR="edit=$(cn_ran edit bash -c "$CNF"'. "$_LOKI_SCRIPT_DIR/edit.sh"; _cmd_edit_run --dry-run "a change"') classify=$(cn_ran classify bash -c "$CNF"'. "$_LOKI_SCRIPT_DIR/quickstart.sh"; _qs_classify_invoke "a page"')"
+CNR="$CNR usage=$(cn_ran usage python3 -I -c 'import importlib.util as u, sys; s = u.spec_from_file_location("g", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m); m._run_usage_command()' "$ROOT/scripts/usage-governor.py")"
+[ "$CNR" = "edit=true classify=true usage=true" ] && ok "connectors: loki edit, the quickstart question and the usage read start claude with --strict-mcp-config" || bad "connectors (started commands) gave: $CNR"
+# CONNECTORS end
 
 finish
