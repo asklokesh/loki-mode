@@ -518,6 +518,7 @@ function markFile(f: { path: string; head: string; changed: ReadonlySet<number> 
       if (b < 0) { if (m[2] !== "case" && touches(start, start + l.length)) lost = true; continue; }
       let last = lineAt(b) - 1; for (let k = last + 1; k < rows.length; k++) { if (rows[k]!.trim() === "" || inside(k)) continue; if (/^\s*/.exec(rows[k]!)![0].length <= lead) break; last = k; }
       if (!touches(start, starts[last]!)) continue;
+      if (m[2] === "case" && topLevel(code.slice(a, b)).replace(/\bif\b[\s\S]*$/, "").includes("|") && touches(start, b)) lost = true; // one arm for several patterns
       const k = mark(start + lead, b); if (/^(?:if|elif|while)$/.test(m[2]!)) { wrap(a, b, " ((", `) and ${say(k)})`); continue; }
       const own = lineAt(b) - 1, rest = code.slice(b + 1, starts[own]! + rows[own]!.length); if (rest.trim() !== "") { put(b + 1, ` ${say(k)}; `); continue; }
       let next = own + 1; while (next < rows.length && rows[next]!.trim() === "") next++;
@@ -566,9 +567,14 @@ function markFile(f: { path: string; head: string; changed: ReadonlySet<number> 
         if (lang === "js") { const t = code.slice(0, box).trimEnd().length - 1; if (code[box] !== "{" || code[t] !== ")" || mate[t]! < 0 || !/\bswitch\s*$/.test(before(mate[t]!))) continue; }
         let k = m.index + m[0].length; for (let asks = 0; k < size; k++) { const c = code[k]!; if ("([{".includes(c) && mate[k]! >= 0) k = mate[k]!; else if (c === "?" && !/[?.]/.test(code[k + 1]! + (code[k - 1] === "?" ? "?" : ""))) asks++; else if (c === ":" && code[k + 1] !== "=" && asks-- === 0) break; else if (c === "}") { k = size; } }
         if (k >= size) { if (touches(m.index, m.index)) lost = true; continue; }
+        if (lang === "go" && topLevel(code.slice(m.index, k)).includes(",") && touches(m.index, k)) lost = true; // one arm for several values: nobody can say which of them came
         labels.push({ i: m.index, end: k + 1, box });
       }
-      const nextOf = new Map<number, number>(); for (const l of labels.reverse()) { const stop = nextOf.get(l.box) ?? (mate[l.box]! < 0 ? size : mate[l.box]!); nextOf.set(l.box, l.i); if (touches(l.i, Math.max(l.end, code.slice(0, stop).trimEnd().length - 1))) put(l.end, stmt(mark(l.i, l.end))); }
+      // `case 1: case 2:` share a body. A label on a changed line has to be the one that came, not one another label fell into.
+      const chains: (typeof labels)[] = []; for (const l of labels) { const c = lang === "js" ? chains.find((x) => x.at(-1)!.box === l.box && code.slice(x.at(-1)!.end, l.i).trim() === "") : undefined; if (c) c.push(l); else chains.push([l]); }
+      const exact = (l: (typeof labels)[number]): boolean => touches(l.i, l.end - 1), sharing = chains.filter((c) => c.length > 1 && c.some(exact)), shared = (l: (typeof labels)[number]): boolean => sharing.some((c) => c.includes(l) && (exact(l) || c.at(-1) !== l));
+      for (const c of sharing) for (const l of c) { const more = l !== c.at(-1); put(l.end, exact(l) ? ` __lokiIn(${mark(l.i, l.end)}, ${more}); ` : ` __lokiIn(0, ${more}); `); }
+      const nextOf = new Map<number, number>(); for (const l of labels.reverse()) { const stop = nextOf.get(l.box) ?? (mate[l.box]! < 0 ? size : mate[l.box]!); nextOf.set(l.box, l.i); if (touches(l.i, Math.max(l.end, code.slice(0, stop).trimEnd().length - 1))) if (!shared(l)) put(l.end, stmt(mark(l.i, l.end))); }
     }
     if (lang === "js") {
       const typed = /\.[cm]?tsx?$/.test(f.path), page = /\.[jt]sx$/.test(f.path);
@@ -603,6 +609,7 @@ function markFile(f: { path: string; head: string; changed: ReadonlySet<number> 
       for (const m of code.matchAll(/=>\s*/g)) { // an arm of a match
         const box = within[m.index]!, a = m.index + m[0].length, block = code[a] === "{", b = block ? mate[a]! : endOf(a, true), from = code.lastIndexOf("\n", m.index) + 1; if (!touches(m.index, b)) continue;
         if (box < 0 || !/\bmatch\b[^;]*$/.test(before(box))) { if (/\bselect!\s*$/.test(before(Math.max(box, 0)))) lost = true; continue; }
+        if (/(?<!\|)\|(?!\|)/.test(topLevel(code.slice(from, m.index)).replace(/\bif\b[\s\S]*$/, "")) && touches(from, m.index)) lost = true; // one arm for several patterns
         const k = mark(from, m.index); if (block) put(a + 1, stmt(k)); else wrap(a, b, `{ let _ = ${say(k)}; `, " }");
       }
       for (const m of code.matchAll(/\.unwrap_or\(\s*(?:-?\d[\w.]*|"[ \n]*"|true|false|None)\s*\)/g)) if (touches(m.index, m.index + m[0].length)) {
@@ -637,7 +644,7 @@ function markFile(f: { path: string; head: string; changed: ReadonlySet<number> 
   let text = "", done = 0; for (const p of puts) { text += src.slice(done, p.at) + p.text; done = swaps.find(([a]) => a === p.at)?.[1] ?? p.at; } text += src.slice(done);
   if (lang === "js") {
     const esm = /\.m[jt]s$/.test(f.path) || /^\s*(?:import|export)\b/m.test(code);
-    text = unchecked(f.path, `${text}\n${esm ? `import { appendFileSync as __lokiAppend } from "node:fs";\n` : ""}function __lokiRan(n) { const s = (__lokiRan.seen ??= new Set()); if (!s.has(n)) { s.add(n); ${esm ? "__lokiAppend" : `require("node:fs").appendFileSync`}(${at}, n + "\\n"); } return true; }\nfunction __lokiIs(n, want, v) { if (!v !== want) __lokiRan(n); return v; }\n`);
+    text = unchecked(f.path, `${text}\n${esm ? `import { appendFileSync as __lokiAppend } from "node:fs";\n` : ""}function __lokiRan(n) { const s = (__lokiRan.seen ??= new Set()); if (!s.has(n)) { s.add(n); ${esm ? "__lokiAppend" : `require("node:fs").appendFileSync`}(${at}, n + "\\n"); } return true; }\nfunction __lokiIn(n, more) { if (n && !__lokiIn.at) __lokiRan(n); __lokiIn.at = more; }\nfunction __lokiIs(n, want, v) { if (!v !== want) __lokiRan(n); return v; }\n`);
     if (!parses(f.path, text)) return null;
   }
   if (lang === "py") { const future = [...text.matchAll(/^from\s+__future__\s+import\s+(?:\([^)]*\)[^\n]*|[^\n]*)\n/gm)].at(-1), doc = DOCSTRING.exec(text)?.[0].length ?? 0, k = future ? future.index + future[0].length : doc; text = `${text.slice(0, k)}_loki_seen = set()\ndef _loki_ran(n):\n    if n not in _loki_seen:\n        _loki_seen.add(n)\n        with open(${at}, "a") as f:\n            f.write(str(n) + "\\n")\n    return True\ndef _loki_if(a, b, c):\n    _loki_ran(a if c else b)\n    return c\ndef _loki_or(n, v):\n    _loki_ran(n)\n    return v\ndef _loki_is(n, want, v):\n    try:\n        if bool(v) == want:\n            _loki_ran(n)\n    except (ValueError, TypeError):\n        pass\n    return v\n${text.slice(k)}`; }
