@@ -1,6 +1,6 @@
 ---
 name: loki-mode
-description: Turns a GitHub issue, a spec or a task into a pull request and lists every check it ran. Use when the user says Loki Mode or asks to build, fix or verify software autonomously.
+description: Runs an autonomous software factory that knows what it is supposed to deliver and proves it did, with a signed receipt. Use when the user says Loki Mode or asks to build, fix or verify software autonomously.
 ---
 
 # Loki Mode

@@ -9,7 +9,7 @@
 
 <p align="center">by <a href="https://www.autonomi.dev/">Autonomi</a></p>
 
-<p align="center"><b>Give it an issue. Get back a pull request and every check it ran.</b></p>
+<p align="center"><b>Give it an issue. Get back a pull request, with proof that it works.</b></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/loki-mode"><img src="https://img.shields.io/npm/v/loki-mode?style=flat-square&color=6D3AE8&labelColor=0E0E0E&label=npm" alt="npm version"></a>
@@ -60,7 +60,7 @@ That is all. Loki plans the change, builds it on a branch of its own, runs the c
 ## Watch it work
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/hub.gif" alt="An idea typed into the Loki Hub becomes a checked pull request for you to review" width="860">
+  <img src="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/hub.gif" alt="An idea typed into the Loki Hub becomes a checked pull request, ready to merge" width="860">
   <br><sub>The Hub, sped up, with example data.</sub>
 </p>
 
@@ -78,8 +78,8 @@ This opens the Hub in your browser. Start work, answer a question, read a change
 
 | Loki says | It means |
 |---|---|
-| **VERIFIED** | The checks Loki ran for this passed. The change can still be wrong, so read it before you merge. |
-| **TESTED** | The change's own tests pass. Nothing independent has checked it yet. |
+| **VERIFIED** | What you asked for is proven by checks that Loki ran itself. |
+| **TESTED** | The change's own tests pass. Nothing independent proves it yet. |
 | **NOT PROVEN** | Something is still open. The pull request stays a draft and says what. |
 | **FAILED** | A check fails, and Loki names it. |
 
