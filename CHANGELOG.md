@@ -5,6 +5,18 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.85.7 - On Node 20 and 22, a correct change with its own test can read VERIFIED
+
+### Fixed
+- Node 20 and 22 print test results in another form (TAP) when the output does not go to a terminal. In that form Loki took most failed assertions for a crash, so a correct change could read NOT PROVEN because its test "does not fail on what it asserts". Loki now reads a failed `assert` in both forms. Node 24 and later were not affected.
+- A failure counts as an assertion only when Node itself marks it as one. The same words in an error message, a compared value or printed output do not count, and neither does a test marked TODO.
+- Text a failing test throws that looks like another failed test no longer adds a test that does not exist to the list.
+- In that form Loki also took the time a test needed for its error. So the same failure looked different on each run, and a blind test (a test written without seeing the change) was called flaky. Loki now reads the whole error text, so the same failure reads the same and another value reads as another failure.
+
+### Removed or replaced
+- In the TAP form, the search for the word AssertionError in a failure's text is replaced by reading Node's own two fields.
+- The first line of Node's TAP block, a duration, is no longer kept as the error of a failed test.
+
 ## v13.85.6 - Bringing a pull request up to date gets through, and a conflict gets resolved
 
 ### Fixed
