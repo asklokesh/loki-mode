@@ -321,7 +321,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   }),
   cmd("report", "HIDE", "both", "Reporting: scorecard, metrics, cost, export, share, release-notes", "Mixed route; only scorecard is Bun", {
     subcommands: [
-      sub("scorecard", "What became of the changes Loki labelled, by kind, beside the changes people made here", { flags: [json, bool("--all", "Every repository on this machine that Loki worked in"), bool("--no-refresh", "Do not read the code host first"), bool("--send", "Send the rows to the Hub, for the figures of an organisation and a company"), str("--sample", "<n>", "List closed changes with their links, to check by hand")] }),
+      sub("scorecard", "What became of the changes Loki labelled, by kind, beside the changes people made here", { flags: [json, bool("--all", "Every repository on this machine that Loki worked in"), bool("--no-refresh", "Do not read the code host first"), bool("--send", "Send the rows to the Hub, for the figures of an organisation and a company"), str("--sample", "<n>", "List closed changes with their links, to check by hand"), { name: "--out", type: "path", desc: "Write one page you can hand to someone (must not exist)" }] }),
       sub("metrics", "The same as loki metrics", { migrate: "loki metrics" }),
       sub("cost", "Cost report"),
       sub("export", "Export session", { positionals: [{ name: "format", type: "enum", values: ["json", "markdown", "csv", "timeline", "vibe-kanban"] }] }),
