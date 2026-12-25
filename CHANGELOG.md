@@ -5,6 +5,19 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.92.0 - Take a repository's record with you
+
+### Added
+- `loki runs --export <file>` writes one file with the runs of this repository: results, reasons, model, cost and signed receipts. A cost nobody measured reads "not measured". A file that is already there is not overwritten.
+- `loki runs --import <file>` loads it in a checkout of the same repository on another machine. A changed, cut or malformed file is refused whole, the bad part is named and nothing is written. Loading it twice adds nothing.
+- `loki runs --imported`, and the repository page of the Hub, show those runs as imported and where they came from. They never count as this machine's own runs.
+- A signature reads as checked only against a key you gave: `--pubkey <file>`, the trusted keys of `loki.yaml`, or this machine's own key.
+
+### Limits
+- The event log and the run files are not in the file, so an imported receipt has its hash and signature checked, not a full `loki verify`.
+- A receipt that holds a home folder path or text that looks like a secret is left out and named, because hiding it would break its signature.
+- What is not in a signed receipt is only as trustworthy as whoever gave you the file. The check on each line finds damage and casual edits, not a deliberate rewrite.
+
 ## v13.91.0 - Accept or refuse what Loki learned from its failures
 
 ### Added
