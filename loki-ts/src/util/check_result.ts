@@ -1020,7 +1020,7 @@ export const hasExogenousProof = (checks: ReadonlyArray<{ name?: string; result?
 export const CODE_FILE_EXT = /\.(?:[cm]?[jt]sx?|py|go)$/;
 /** Source of the languages whose declarations no reader here splits in full. */
 /** A file that holds code, in a language Loki can mark or not. */
-export const holdsCode = (path: string): boolean => CODE_FILE_EXT.test(path) || OTHER_CODE_EXT.test(path) || /\.(?:sh|bash|zsh|vue|svelte|astro)$/i.test(path);
+export const holdsCode = (path: string): boolean => CODE_FILE_EXT.test(path) || OTHER_CODE_EXT.test(path) || /\.(?:sh|bash|zsh|vue|svelte|astro|sql|ps1|psm1|bat|cmd|fish|ksh|awk|coffee|pyx|ipynb|erb|ejs|hbs|jinja2?|j2|njk|twig|pug|liquid|cshtml|razor|jsp)$/i.test(path);
 export const OTHER_CODE_EXT = /\.(?:rs|java|kts?|scala|groovy|cs|fs|vb|rb|php|swift|mm?|c|cc|cpp|cxx|h|hh|hpp|dart|exs?|erl|hs|clj[cs]?|lua|pl|pm|r|jl|zig|nim)$/i;
 const DECL_RE = /\b(?:function\*?|def|class|fn|func|fun|type|interface|struct|enum|trait|object)\s+([A-Za-z_$][\w$]*)/g;
 const VAR_DECL_RE = /^(?:export\s+(?:default\s+)?(?:declare\s+)?)?(?:const|let|var|val)\s+([A-Za-z_$][\w$]*)/; // only at column 0: an indented const/let/var is a local, not a changed symbol

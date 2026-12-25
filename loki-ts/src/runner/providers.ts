@@ -882,9 +882,10 @@ export function reviewArgv(prompt: string, env: NodeJS.ProcessEnv = process.env,
   return [env["LOKI_CLAUDE_CLI"]?.trim() || "claude", "-p", maskForModel(prompt), ...(model ? ["--model", model] : []), "--allowedTools", allow, "--disallowedTools", deny, "--permission-mode", "dontAsk",
     ...leanReviewerFlags({ env, settingSources: "", tools: only === undefined ? "Read,Grep,Glob,Bash" : "Read,Grep,Glob" }), "--output-format", "json"];
 }
-/** The argv of doctor's round trip: one tiny prompt through the provider's own CLI. null for a provider with none. */
+/** The argv of doctor's round trip: one tiny prompt through the provider's own CLI. null for a provider with none. A sign-in check needs no MCP server, so
+ *  none of the person's gets in. */
 export function roundTripArgv(provider: string, prompt: string): string[] | null {
-  return provider === "claude" ? ["claude", "-p", prompt] : provider === "opencode" ? ["opencode", "run", prompt] : null;
+  return provider === "claude" ? ["claude", "-p", prompt, "--strict-mcp-config"] : provider === "opencode" ? ["opencode", "run", prompt] : null;
 }
 
 // Resolve LOKI_PROVIDER_CALL_TIMEOUT (seconds) to ms. Unset gives 7200s, 0 or
@@ -1111,11 +1112,13 @@ export function buildSdkLoopOptions(args: {
   const sandbox = osSandboxSettings(process.env, args.cwd, guardDir);
   if (sandbox) out.sandbox = sandbox;
   const engine10 = Boolean(process.env["LOKI_E10_STAGE"]);
+  // Only the MCP servers Loki passes, on every SDK session: never the person's claude.ai connectors, user or plugin servers, or an ambient .mcp.json.
+  // Set before the bundle is read, so an unreadable bundle leaves a session with no server, not with every one of those.
+  out.strictMcpConfig = true;
   if (engine10) {
     const sp = engine10StaticPrefix(process.env);
     if (sp.tools.length) out.tools = sp.tools; // an empty list (full session) leaves the tool set at Claude Code's own default
     out.noAppend = true;
-    out.strictMcpConfig = true; // no MCP servers at all, ambient .mcp.json included
     // S41-09: LOKI_E10_PREFIX=lean (session.ts default) replaces the claude_code preset with one fixed string, so every
     // stage and task shares a byte-identical leading block. CP-01 (D99): with the preset instead (LOKI_E10_PREFIX unset
     // or off), cwd, repo status and memory leave the system prompt; LOKI_E10_STABLE_PREFIX=0 opts out.
@@ -1125,15 +1128,13 @@ export function buildSdkLoopOptions(args: {
 
   // MCP tools: reuse the exact bundle the shell route writes (loki-mode server +
   // optional lsp-proxy). mcpConfigPath writes it idempotently; read its server
-  // map and pass as one mcpServers array element. strictMcpConfig ignores any
-  // ambient project .mcp.json (parity with the hardcoded-bundle shell behavior).
+  // map and pass as one mcpServers array element.
   if (!engine10) try {
     const cfgPath = mcpConfigPath(args.cwd);
     if (existsSync(cfgPath)) {
       const bundle = JSON.parse(readFileSync(cfgPath, "utf8")) as { mcpServers?: Record<string, unknown> };
       if (bundle.mcpServers && Object.keys(bundle.mcpServers).length > 0) {
         out.mcpServers = [bundle.mcpServers];
-        out.strictMcpConfig = true;
       }
     }
   } catch {

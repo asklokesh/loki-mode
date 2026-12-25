@@ -1155,6 +1155,8 @@ export function mergedIn(repoDir: string, ours: string, judged: string | null | 
   const parts = (mt.stdout ?? "").split("\0"), auto = parts[0]?.trim() ?? "", conflicts = [...new Set(parts.slice(1).filter((f) => f !== ""))];
   if ((mt.status !== 0 && mt.status !== 1) || !SHA40.test(auto) || (mt.status === 1) !== (conflicts.length > 0)) return cannot("git could not write the merge of the two again");
   const differ = git(repoDir, ["diff", "--name-only", "--no-renames", "-z", auto, tree, "--", ".", ":(exclude).loki"]);
+  // The run's own attributes decide how git merges a file, so a merge under them is not what git writes without the run.
+  if ((git(repoDir, ["diff", "--name-only", "--no-renames", "-z", ours, tree, "--", ":(glob)**/.gitattributes"]) ?? "?").split("\0").some((f) => f !== "" && !ok(repoDir, ["diff", "--quiet", theirs, tree, "--", `:(literal)${f}`]))) return cannot("the run changed .gitattributes, which decides how git merges a file");
   const base = differ === null ? null : judgedBase(repoDir, auto, ours, theirs, conflicts);
   if (differ === null || base === null) return cannot("git could not compare the result with the merge of the two");
   const settled = conflicts.filter((f) => [ours, theirs, tree].some((r) => ok(repoDir, ["cat-file", "-e", `${r}:${f}`]))); // a conflict is always settled by the run, also where the result is one side as it was

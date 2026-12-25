@@ -9,7 +9,7 @@ import { join, relative } from "node:path";
 import { closeToSessions, dropWithheld, proofWords, setAside, transcriptsOf, withheldFile, withheldPath } from "../../util/withheld.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts"; import { fragmentWriterOn, outOfRepoReask, outOfRepoTests } from "../../project_model/conventions.ts";
 import { loadStandardsPacks, standardsBlock, standardsConfigured, writePackSnapshot } from "../../util/knowledge.ts"; import { standardsEventError } from "../events.ts"; import { lessonsForBrief } from "../../util/pr_lessons.ts"; import { orgKnowledgeBlock } from "../../knowledge/knowledge.ts";
-import { baseMergeBriefBlock, finishBaseMerge } from "../../util/base_guard.ts"; import { outcomesBrief } from "../../util/receipt_record.ts"; import { preflightBriefBlock } from "../../features/issue_preflight.ts"; import { FINISH_LINE, fixedRules, briefRecord, ISSUE_FINISH_LINE, TEXT_FINISH_LINE, issueRunBrief, pinnedTestUpdateEnabled, PLAN_HINT_LEAD, planHintsOn, proveByRunningBlock, thinImplementBrief, thinRoute, contractBlock, CONTRACT_MAX_LINES, repoRulesBlock, type BriefRecord } from "../../e10ext/context.ts"; import { pinnedTestUpdates } from "../../util/test_guard.ts";
+import { baseMergeBriefBlock, finishBaseMerge, mergedIn, readAgainst } from "../../util/base_guard.ts"; import { outcomesBrief } from "../../util/receipt_record.ts"; import { preflightBriefBlock } from "../../features/issue_preflight.ts"; import { FINISH_LINE, fixedRules, briefRecord, ISSUE_FINISH_LINE, TEXT_FINISH_LINE, issueRunBrief, pinnedTestUpdateEnabled, PLAN_HINT_LEAD, planHintsOn, proveByRunningBlock, thinImplementBrief, thinRoute, contractBlock, CONTRACT_MAX_LINES, repoRulesBlock, type BriefRecord } from "../../e10ext/context.ts"; import { pinnedTestUpdates } from "../../util/test_guard.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts"; import { resolveClaudeModel, roleModel } from "../../util/claude_model.ts";
 import { untouchedSinceIntake, wordsOnly } from "../../e10ext/preexisting_dirty.ts";
 import { untouchedUntracked } from "../../features/untouched_untracked.ts";
@@ -22,7 +22,7 @@ import { type ContinueRecord, asUnfinishedConflict, compactionsOf, conflictNeeds
 import { INTERRUPTED_BRIEF, interruptedSession, planChain, readSessionId } from "../../runner/session_resume.ts"; import { FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, runNames } from "../../util/intent_card.ts";
 import { buildModelNow, buildPin, redoOnNext } from "../../runner/router/policy.ts";
 import { defaultBudgetsOn, noProgressRounds, type ImplementExit, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult, type TestMap, type TestRef, taskBlock } from "../types.ts";
-import { safeGit } from "../../util/safe_git.ts"; import { maskForModel } from "../../util/redact.ts"; import { runPickedChoice, sha256 } from "./seal.ts";
+import { resultTree, safeGit } from "../../util/safe_git.ts"; import { maskForModel } from "../../util/redact.ts"; import { runPickedChoice, sha256 } from "./seal.ts";
 import { adviceBlock, assumptionOf, consultEnabled, judge, neverStopActive, runConsult, type NeverStopRecord } from "../../features/opus_consult.ts"; import { currentDiff } from "../../runner/session_resume.ts";
 import { assumptionsBlock } from "../../features/spec_ambiguity.ts";
 import { loadSpecFile, specBriefBlock, type LoadedSpec } from "../../util/spec_file.ts";
@@ -339,9 +339,9 @@ async function measureProof(ctx: RunContext, signal: AbortSignal, rounds: ThinPr
     return { entry: e.n, entry_failed: e.failed, ...(none ? { entry_none: true } : {}) };
   };
   const round = rounds.length, pr = await rerunProof(ctx.repoDir, ctx.runDir, signal), unseen = (s: { reason?: string }): string => proofWords(s.reason ?? ""); if (!pr) return { pr: null, pb: null };
-  await gaugeProof(ctx.repoDir, ctx.runDir, ctx.baseSha, pr, labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks, signal); // sets pr.gauges, which ruleStatus reads
+  await gaugeProof(ctx.repoDir, ctx.runDir, ownBase(ctx), pr, labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks, signal); // sets pr.gauges, which ruleStatus reads
   if (over && !(pr.failed > over.failed && !pr.not_run && !pr.refused && cachedRerun(ctx.repoDir, ctx.runDir)?.failed === pr.failed)) return { pr, pb: null }; // a run that was cut is not kept, so it is no result here either
-  const pb = pr.exit === 0 && pr.failed === 0 ? await proofOnBase(ctx.repoDir, ctx.runDir, ctx.baseSha, pr, signal) : null;
+  const pb = pr.exit === 0 && pr.failed === 0 ? await proofOnBase(ctx.repoDir, ctx.runDir, ownBase(ctx), pr, signal) : null;
   if (pb) ctx.emit("proof.base", "implement", { round: round + 1, available: pb.available, ...(pb.why ? { why: pb.why } : {}), seconds: pb.seconds, ...(pb.cached ? { cached: true } : {}), base_checks: pb.base_checks, base_proved: pb.base_proved, passing: pb.head_proved, also_pass_on_base: pb.same_total });
   rounds.push({ exit: pr.exit, failed: pr.failed, seconds: pr.seconds, ...(pb && !pb.cached ? { base_seconds: pb.seconds } : {}) }); { const la0 = labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir); ctx.emit("proof.rerun", "implement", { round: round + 1, exit: pr.exit, proved: pr.proved, failed: pr.failed, seconds: pr.seconds, ...(pr.not_run ? { not_run: pr.not_run, not_run_names: pr.not_run_names } : {}), ...(pr.restored?.length ? { restored: pr.restored } : {}), ...entryMark(pr), source: la0.source, statuses: ruleStatus(la0.asks, pr, proofBaseCapOn() ? pb : null).map((s, i) => ({ line: s.line, status: s.status, checks: pr.lines[String(i + 1)]?.proved ?? 0, ...(s.reason ? { reason: unseen(s) } : {}) })) }); }
   return { pr, pb };
@@ -492,7 +492,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     const noCheck = asks.flatMap((l, i) => { const e = last.lines[String(i + 1)]; return optionalAsk(l) || (e && e.proved + e.failed + (e.not_run ?? 0) > 0 /* a step that could not run is a check of its line: the prover was told once already (T2b) */) ? [] : [i + 1]; });
     const facts = baseFacts(asks, last, lastBase), lastFailing = (last.checks ?? []).filter((c) => !c.ok);
     const fault = last.refused ? `Loki did not run your script: ${last.refused}.` : last.exit !== 0 && !lastFailing.length ? `Your script did not pass when Loki ran it (exit ${last.exit === null ? "none, it did not finish in time" : last.exit}) and no check failed. The end of its output:\n${last.tail.slice(-2000)}` : "";
-    const misread = selfSaidText(lastFailing, flicker, handed), left = !last.refused && last.exit === 0 && last.failed === 0 ? await outsideGaps(ctx.repoDir, ctx.runDir, ctx.baseSha, last, d.issue, signal) : "";
+    const misread = selfSaidText(lastFailing, flicker, handed), left = !last.refused && last.exit === 0 && last.failed === 0 ? await outsideGaps(ctx.repoDir, ctx.runDir, ownBase(ctx), last, d.issue, signal) : "";
     if ((fix && (fix.paths.length > 0 || wrong.length > 0 || lastFailing.length > 0)) || noCheck.length || facts.length || fault || flicker.size || misread || left) { // a turn that changed nothing and left nothing open gives the prover nothing new
       const extra = [
         fix && fix.paths.length ? `After your script ran, the author changed: ${fix.paths.slice(0, 30).join(", ")}.` : "",
@@ -525,13 +525,15 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   }
 }
 
+/** The commit the run's own change is read against, as the seal reads it: with its target merged in, what the target brought is not the run's, so no session is asked to prove it. */
+const ownBase = (ctx: RunContext): string => readAgainst(ctx, mergedIn(ctx.repoDir, ctx.baseSha, () => resultTree(ctx.repoDir), ctx.outputs().intake)).baseSha;
 /** OUTSIDE CHECK: true when a check written by a session that did not write the change is still missing and can be had. A run reads VERIFIED only on such a
  *  check, so every road that is not the thin one asks here. False when Loki runs no proof of its own, when the Wall left files, and when the change
- *  holds no product code (a deleted file counts as code). The prove stage's scripts are no reason to skip it: nobody measures which branches they enter, so alone they never count. */
+ *  holds no product code (a deleted file counts as code), so not for a run that only merged its target in. The prove stage's scripts are no reason to skip it: nobody measures which branches they enter, so alone they never count. */
 export function outsideDue(ctx: RunContext): boolean {
   const o = ctx.outputs();
   if (!proofRerunOn() || !ownProofOn() || (Array.isArray(o.wall?.files) && o.wall.files.length > 0)) return false;
-  let files: string[]; try { files = changedFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, o.intake?.install_created)); } catch { return true; } // a change nobody could list is not one without code
+  let files: string[]; try { files = changedFiles(ctx.repoDir, ownBase(ctx), installOwned(ctx.repoDir, o.intake?.install_created)); } catch { return true; } // a change nobody could list is not one without code
   return files.some((f) => !isTestSidePath(f) && holdsCode(f));
 }
 /** The one way a road that is not thin starts that session: thinProof with a script of its own (`fresh`) and no review, which these roads have run or leave to the seal. */
@@ -854,8 +856,8 @@ export const implementStage: Stage = {
     else for (let round = 0; (!noBudget || proofStill < noProgressRounds()) && proofFails < proofLoopMax() && scratch && proofRerunOn() && existsSync(join(scratch.dir, PROOF_SCRIPT)) && !signal.aborted && !session.killed && session.exit === 0 && !session.markers.specConflict && !session.markers.alreadyDone; round++) {
       if (!keepProofScript(scratch.dir, ctx.runDir)) break;
       const pr = await rerunProof(ctx.repoDir, ctx.runDir, signal); if (!pr) break;
-      await gaugeProof(ctx.repoDir, ctx.runDir, ctx.baseSha, pr, labelAsks(ctx.provider, prior.intake, prior.plan, ctx.repoDir).asks, signal); // the session hears the reason the seal will give
-      const pb = pr.exit === 0 && pr.failed === 0 ? await proofOnBase(ctx.repoDir, ctx.runDir, ctx.baseSha, pr, signal) : null; // PROVES THE CHANGE: the same script against the base commit; a check that also passes there proves nothing about this change (proof_rerun.ts proofOnBase)
+      await gaugeProof(ctx.repoDir, ctx.runDir, ownBase(ctx), pr, labelAsks(ctx.provider, prior.intake, prior.plan, ctx.repoDir).asks, signal); // the session hears the reason the seal will give
+      const pb = pr.exit === 0 && pr.failed === 0 ? await proofOnBase(ctx.repoDir, ctx.runDir, ownBase(ctx), pr, signal) : null; // PROVES THE CHANGE: the same script against the base commit; a check that also passes there proves nothing about this change (proof_rerun.ts proofOnBase)
       if (pb) ctx.emit("proof.base", "implement", { round: round + 1, available: pb.available, ...(pb.why ? { why: pb.why } : {}), seconds: pb.seconds, ...(pb.cached ? { cached: true } : {}), base_checks: pb.base_checks, base_proved: pb.base_proved, passing: pb.head_proved, also_pass_on_base: pb.same_total });
       proofRounds.push({ exit: pr.exit, failed: pr.failed, seconds: pr.seconds, ...(pb && !pb.cached ? { base_seconds: pb.seconds } : {}) }); { const la0 = labelAsks(ctx.provider, prior.intake, prior.plan, ctx.repoDir); ctx.emit("proof.rerun", "implement", { round: round + 1, exit: pr.exit, proved: pr.proved, failed: pr.failed, seconds: pr.seconds, ...(pr.restored?.length ? { restored: pr.restored } : {}), source: la0.source, statuses: ruleStatus(la0.asks, pr, proofBaseCapOn() ? pb : null).map((s, i) => ({ line: s.line, status: s.status, checks: pr.lines[String(i + 1)]?.proved ?? 0, ...(s.reason ? { reason: s.reason } : {}) })) }); } // the live console turns each line green from this
       if (pr.exit === 0 && pr.failed === 0) { // the proof passes when Loki runs it: now check it against every acceptance line, and hand unmet lines back with the reason

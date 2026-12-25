@@ -613,7 +613,8 @@ async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["le
     let text = "", result: Record<string, unknown> | null = null;
     try {
       for await (const m of q({ prompt, options: {
-        model: p.model, cwd: p.cwd ?? tmpdir(), tools: [], maxTurns: 1, settingSources: [], persistSession: false, ...(sdkExe ? { pathToClaudeCodeExecutable: sdkExe } : {}),
+        model: p.model, cwd: p.cwd ?? tmpdir(), tools: [], maxTurns: 1, settingSources: [], strictMcpConfig: true, persistSession: false, // strict: with no settings source the person's claude.ai connectors still connect
+        ...(sdkExe ? { pathToClaudeCodeExecutable: sdkExe } : {}),
         systemPrompt: p.system ?? "", title: "loki-toolless", // a fixed title: the SDK otherwise spends a second Haiku call naming the session
         thinking, ...(effort ? { effort } : {}), env, abortController: ac, stderr: (d: string) => { stderr = (stderr + d).slice(-8000); }, // T201: keep the CLI's stderr tail for the failure record
         ...(remaining !== null ? { maxBudgetUsd: Math.max(remaining, 1e-6) } : {}),
