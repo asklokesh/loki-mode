@@ -295,7 +295,7 @@ export interface LevelsAnswer { rows: (LevelRow & { would_choose: boolean; becau
 /** The one answer GET /v1/montrics/levels gives and `loki metrics --by model` prints. */
 export function levelsAnswer(f: Facts, s: Scope, p: Period, address: Address, never: readonly string[]): LevelsAnswer {
   const every = levels(f, s, p, address, true), all = every.filter((r) => r.kind === ALL_CHANGES);
-  // the same decider a run start asks (choose.ts), so the table and the run agree; every model in the table has run, and the checker's are barred
+  // the same decider a run start asks (choose.ts); a run compares with its own usual model, and this table, which knows none, with the largest kept share; every model in the table has run, and the checker's are barred
   const named = all.filter((r) => r.model !== NONE_NAME.model);
   const pick = chooseBuilder({ on: true, pinned: null, usual: "", runnable: named.map((r) => r.model), never, repoRows: s.repo ? named : [], orgRows: s.repo ? [] : named });
   const rows = every.map((r) => { const chosen = r.kind === ALL_CHANGES && pick.chosen && pick.model === r.model; return { ...r, would_choose: chosen, because: chosen ? pick.because : null }; });

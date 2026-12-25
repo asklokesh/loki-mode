@@ -53,8 +53,9 @@ const server = Bun.serve({
     const n = asked.push(body);
     if (refuse-- > 0) return Response.json({ error: { message: "busy" } }, { status: 503, headers: { "retry-after": "0.01" } });
     if (tooLong-- > 0) return Response.json({ type: "error", error: { type: "invalid_request_error", message: "input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000" } }, { status: 400 });
-    const calls = body.tools ? script.shift() ?? [] : [];
-    const text = !body.tools ? "MY NOTES" : calls.length ? "Working." : "LOKI_DONE";
+    const notes = JSON.stringify(body.messages.at(-1)).includes("Write the notes you need");
+    const calls = body.tools && !notes ? script.shift() ?? [] : [];
+    const text = !body.tools || notes ? "MY NOTES" : calls.length ? "Working." : "LOKI_DONE";
     return path.endsWith("/messages") ? messagesReply(text, calls, n) : chatReply(text, calls, n);
   },
 });
@@ -150,7 +151,7 @@ print(`edit tolerant twice: old error ${lastBody().includes("oldString is not in
 
 script = [1, 2, 3, 4].map(() => [{ name: "bash", input: { command: "exit 3" } }]);
 await run(await start("x"));
-const noted = asked.at(-1)!.messages.filter((x) => x.role === "tool").map((x) => JSON.stringify(x.content).includes("failed the same way 3 times"));
+const noted = asked.at(-1)!.messages.filter((x) => x.role === "tool").map((x) => JSON.stringify(x.content).includes("has given the same result 3 times"));
 print(`repeat: third has the note ${noted[2]}, fourth ${noted[3]}\n`);
 
 for (const wire of ["chat", "messages"]) {

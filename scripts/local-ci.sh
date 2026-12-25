@@ -19,7 +19,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 TESTS=(syntax hygiene version-consistency release-notes docker-and-zip-sources pack-contents
        cli-entrypoints mcp-server newcomer-path receipt-roundtrip redaction detect-gates typecheck dist-freshness engine10-e2e-stub scope-and-fix auto-route one-line-goal stacks triage-router
        decompose-and-intake workspace wide h2h-harness learn-from-runs issue-context issue-action outcome-metrics run-safety context-pack host-guard control-ui
-       providers-supported trigger-server github-app sdk-clients adapters policy delivery repo-record verify-pr transform traces)
+       providers-supported trigger-server github-app sdk-clients adapters policy delivery repo-record verify-pr transform traces
+       trim-notice review-lead choose-floor stacked-ready own-loop failure-lines)
 
 selected=("${TESTS[@]}")
 if [ -n "${LOCAL_CI_ONLY:-}" ]; then

@@ -2079,7 +2079,7 @@ export function failureExcerpt(out: string, repoDir = "", cap = EXCERPT_GROUP_CA
   const lastFrame = lines.map((l, i) => (/^[\w./@-]+\.py:\d+: /.test(l) ? i : -1)).filter((i) => i >= 0).pop();
   if (lastFrame !== undefined && [...pick].some((i) => /^E\s/.test(lines[i]!))) take(lastFrame);
   let body = [...pick].sort((a, b) => a - b).map((i) => lines[i]!).join("\n");
-  if (!body) body = unknownShape(lines, cap);
+  if (!body) body = unknownShape(redactSecrets(lines.join("\n")).split("\n"), cap); // masked whole first: a picked line in the middle of a key block no longer shows its first line
   body = redactSecrets(body);
   return truncateBytes(body, cap);
 }

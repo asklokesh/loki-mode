@@ -440,7 +440,7 @@ import json, shutil, sys
 g, h, o = sys.argv[1:4]
 def pr(n, oid=h, draft=False, head=None):
     return {"number": n, "title": f"PR {n}", "url": f"https://github.com/o/r/pull/{n}", "headRefName": head or f"loki/r{n}", "headRefOid": oid,
-            "baseRefOid": "b" * 40, "isDraft": draft, "labels": [], "additions": 3, "deletions": 0, "changedFiles": 2}
+            "baseRefName": "main", "baseRefOid": "b" * 40, "isDraft": draft, "labels": [], "additions": 3, "deletions": 0, "changedFiles": 2}
 rows = [pr(1), pr(2, oid=o), pr(3), pr(4), pr(5, draft=True), pr(6), pr(7), pr(8, head="feature/x")]
 json.dump(rows, open(g + "/list.json", "w"))
 for n in range(1, 9):
