@@ -30,7 +30,7 @@ import { isTestFile, isTestSidePath } from "../../util/test_file_text.ts";
 import { type FinishRecord, guardReviewTurn, type ReviewItem, reviewTurnGuardOn, selfReviewBrief, verifiedFinishBrief, verifiedFinishMaxTurns, verifiedFinishOn, selfReviewChecks, selfReviewMaxTurns, selfReviewMode, selfReviewWanted, settleItems, stripInventedReleaseRefs, treeStaged, type TurnGuardRecord } from "../../features/self_review.ts";
 import { type DiffEntry, snapshotDiff } from "../../e10ext/treeswap.ts";
 import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import { outsideGaps, ownProofOn, proverAsks, type ProofBase, type ProofCheck, type ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
-import { CHECK_RECORDS_FILE, CODE_FILE_EXT, OTHER_CODE_EXT } from "../../util/check_result.ts";
+import { CHECK_RECORDS_FILE, holdsCode } from "../../util/check_result.ts";
 import { noteBuilt, reviewRounds, startRounds, type RoundFact } from "../rounds_record.ts"; import { readUnderstand } from "./plan.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 /** RELEASE A: the acceptance lines the thin route counts: the issue's own list, else the promise lines the understand call wrote from what the request states.
  *  A title stand-in (proof_rerun.ts fallbackLines source "title") is not a line, so a request with nothing stated keeps the full route. */
@@ -532,13 +532,16 @@ export function outsideDue(ctx: RunContext): boolean {
   const o = ctx.outputs();
   if (!proofRerunOn() || !ownProofOn() || (Array.isArray(o.wall?.files) && o.wall.files.length > 0)) return false;
   let files: string[]; try { files = changedFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, o.intake?.install_created)); } catch { return true; } // a change nobody could list is not one without code
-  return files.some((f) => !isTestSidePath(f) && (CODE_FILE_EXT.test(f) || OTHER_CODE_EXT.test(f)));
+  return files.some((f) => !isTestSidePath(f) && holdsCode(f));
 }
+/** The one way a road that is not thin starts that session: thinProof with a script of its own (`fresh`) and no review, which these roads have run or leave to the seal. */
+const outsideProof = (ctx: RunContext, signal: AbortSignal, d: Pick<ThinProofDeps, "scratch" | "cardLine" | "knownText" | "pathAppend" | "proofRounds" | "author" | "reply">): Promise<ThinProofResult> =>
+  thinProof(ctx, signal, { ...d, fresh: true, issue: (ctx.outputs().intake?.task as string | undefined) ?? "", limitS: implementStage.limitS, review: async () => [], mayHand: () => false });
 /** The outside session for a run whose implement stage has ended with none: a Wall written beside the build that left no file, or an extra attempt that won over
  *  a first one that gave no script. No author turn is left there, so what the script finds is a hold and is handed to nobody. `rounds`: the proof runs so far. */
 export async function outsideLate(ctx: RunContext, signal: AbortSignal, impl: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const o = ctx.outputs(), rounds = [...((impl.proof_rounds as ThinProofDeps["proofRounds"] | undefined) ?? [])], card = envCard(ctx);
-  const rec = await thinProof(ctx, signal, { scratch: null, fresh: true, issue: (o.intake?.task as string | undefined) ?? "", cardLine: card?.line ?? null, knownText: null, ...(card?.pathAppend.length ? { pathAppend: card.pathAppend } : {}), limitS: implementStage.limitS, proofRounds: rounds, review: async () => [], mayHand: () => false, author: null, reply: () => "" });
+  const rounds = [...((impl.proof_rounds as ThinProofDeps["proofRounds"] | undefined) ?? [])], card = envCard(ctx);
+  const rec = await outsideProof(ctx, signal, { scratch: null, cardLine: card?.line ?? null, knownText: null, ...(card?.pathAppend.length ? { pathAppend: card.pathAppend } : {}), proofRounds: rounds, author: null, reply: () => "" });
   return { ...impl, proof_author: rec.proof_author, ...(rounds.length ? { proof_rounds: rounds } : {}), iteration_ids: [...((impl.iteration_ids as string[] | undefined) ?? []), ...rec.proof_author.iteration_ids] };
 }
 /** THIN-WRAP part 4 (#712): --seal-existing on an issue run (intake gives source "issue" only for an issue reference) goes through the same prover and review
@@ -900,7 +903,7 @@ export const implementStage: Stage = {
     // With a Wall still being written beside this stage the machine asks once it is in (machine.ts outsideNow).
     const ended = !signal.aborted && !session.killed && session.exit === 0 && !incomplete && !session.markers.specConflict && !session.markers.alreadyDone && !treeIsEmpty(ctx);
     if (!thin && ended && !(wallEnabled() && prior.wall === undefined) && outsideDue(ctx))
-      thinRec = await thinProof(ctx, signal, { scratch, fresh: true, issue: task, cardLine: card?.line ?? null, knownText: known?.text ?? null, ...(card?.pathAppend.length ? { pathAppend: card.pathAppend } : {}), limitS: implementStage.limitS, proofRounds, review: async () => [], mayHand: () => false, author: (found, failing, text) => handBackTurn(found, failing, 0, text), reply: () => session.summary ?? "" });
+      thinRec = await outsideProof(ctx, signal, { scratch, cardLine: card?.line ?? null, knownText: known?.text ?? null, ...(card?.pathAppend.length ? { pathAppend: card.pathAppend } : {}), proofRounds, author: (found, failing, text) => handBackTurn(found, failing, 0, text), reply: () => session.summary ?? "" });
     const refsRemoved = ctx.baseSha && !signal.aborted && !session.killed && session.exit === 0 && session.markers.done ? stripInventedReleaseRefs(ctx.repoDir, ctx.baseSha, treeStaged(ctx.repoDir, ctx.baseSha), task) : []; // CR: a reference the task never gives never ships, whatever the model wrote
     const pinnedUpdates = pinnedTestUpdateEnabled() && ctx.baseSha ? pinnedTestUpdates(ctx.repoDir, ctx.baseSha, session.summary ?? "", task) : []; // Z2: the UPDATED TEST lines of the final reply, each checked against base, head and the task
     if (process.env.LOKI_E10_REPRO === "1" && !plan && !thin && !signal.aborted && !session.killed && session.exit === 0) { let bad: { name: string; why: string }[] = []; try { bad = outOfRepoTests(ctx.repoDir, changedFiles(ctx.repoDir, ctx.baseSha, installOwned(ctx.repoDir, ctx.outputs().intake?.install_created))); } catch { /* unreadable tree: no re-ask */ } if (bad.length) { const redo = `${first.iterationId}-oor`; ids.push(redo); session = await ctx.sessions.run({ ...unchained(), brief: withStagePrefix(outOfRepoReask("Rewrite these new test files in place, keeping the same names and what they reproduce.", bad)), iterationId: redo }); } } // TEN-QUALITY-44: the repro test gets the Wall's out-of-repo check and one re-ask

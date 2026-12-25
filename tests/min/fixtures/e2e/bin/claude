@@ -75,7 +75,8 @@
 #   stages/prove.ts proofAuthorBrief) logs as stage "prover". It is given the prover brief (the task quoted in it) and $LOKI_SCRATCH/acceptance.txt, the
 #   numbered lines Loki writes there; it never sees the author's reply or script. From those alone it writes $LOKI_SCRATCH/loki-proof.sh: one loki_cmd
 #   check per line of the form "<name>(<args>) returns <value>" (args and value JSON), calling <name> from the first .ts or .py file the task names that
-#   exists here (else calc.ts, else calc.py), printing what it got and passing only on the value the line states. A line of any other form gets no check;
+#   exists here (else calc.ts, else calc.py), printing what it got and passing only on the value the line states. A line that names multiply, in
+#   any words, also gets a check of its product with an input the request does not state, as a real session writes. A line of any other form gets no check;
 #   no such line, no script. Its resume ("Loki ran your script again by itself.") leaves the script as it is. E2E_STUB_PROVER=task writes it,
 #   off|0|none|no writes none; unset, it follows PROOF below (on, off in apply mode).
 # E2E_STUB_SPLIT (JSON text): the MASS-2 split planning session writes it to the file its brief names.
@@ -153,6 +154,7 @@ case "${LOKI_E10_STAGE:-}:$prompt" in
   "implement:"*"say so on a line starting CHECK WRONG <item number>:"*) thin=fix ;;
   "prove:You did not write this change."*) thin=prover ;;
   "prove:Loki ran your script again by itself."*) thin=prover-again ;;
+  "prove:"*"You did not write this change."*) thin=prover ;; # opencode is handed one text, in which other lines of Loki's come first
 esac
 case "$thin" in author | fix) stage=implement ;; prover | prover-again) stage=prover ;; esac
 is_wall=0; case "$prompt" in *"Loki 10 Wall author"*) is_wall=1 ;; esac
@@ -277,6 +279,12 @@ tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True
 named = [f for f in re.findall(r"[A-Za-z0-9_./-]+\.(?:ts|py)\b", task) if f in tracked]
 src = named[0] if named else ("calc.ts" if "calc.ts" in tracked else "calc.py" if "calc.py" in tracked else "")
 checks = []
+def product(n): # what a session that knows only the request checks of a multiply it asks for: inputs the request may state, and one it does not
+    if src.endswith(".ts"):
+        cmd = ["bun", "-e", 'import * as c from %s; const multiply = ((c as Record<string, unknown>).multiply ?? (() => "nothing")) as (a: number, b: number) => unknown; console.log("multiply gives " + multiply(2, 3) + ", " + multiply(-2, 3) + ", " + multiply(4, 5)); if (multiply(2, 3) !== 6 || multiply(-2, 3) !== -6 || multiply(4, 5) !== 20) process.exit(1);' % json.dumps("./" + src[:-3])]
+    else:
+        cmd = ["python3", "-c", 'import importlib; m = importlib.import_module(%s); multiply = getattr(m, "multiply", lambda a, b: "nothing"); print("multiply gives", multiply(2, 3), multiply(-2, 3), multiply(4, 5)); raise SystemExit(0 if multiply(2, 3) == 6 and multiply(-2, 3) == -6 and multiply(4, 5) == 20 else 1)' % json.dumps(src[:-3].replace("/", "."))]
+    checks.append("loki_cmd %s 'multiply gives the product' %s" % (n, " ".join(shlex.quote(x) for x in cmd)))
 for raw in lines:
     m = re.match(r"^\s*(\d+)\.\s*(.*?)\s*$", raw)
     if not m or not src: continue
@@ -286,6 +294,7 @@ for raw in lines:
         checks.append("loki_cmd %s %s grep -qF -- %s %s" % (n, shlex.quote(text), shlex.quote(says.group(2)), shlex.quote(says.group(1))))
         continue
     c = re.match(r"^`?([A-Za-z_][A-Za-z0-9_]*)\(([^()]*)\)`?\s+(?:returns|gives|is|equals)\s+`?(.+?)`?\.?$", text)
+    if re.search(r"\bmultiply\b", text): product(n)
     if not c: continue
     name, argt, expt = c.group(1), c.group(2), c.group(3)
     try: args = json.loads("[" + argt + "]"); exp = json.loads(expt)

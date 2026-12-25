@@ -410,7 +410,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const impl = outputs.implement, pa = impl?.proof_author as { status?: unknown } | undefined; if (impl?.exit !== "done" || (pa && (pa.status === "script" || !(impl.attempts as Obj | undefined)?.winner)) || capReached() || fatal || limited) return;
     const { outsideDue, outsideLate } = await import("./stages/implement.ts"); if (!outsideDue(sctx)) return;
     const t0 = ctx.clock.now(), done = await outsideLate(sctx, capCtl.signal, impl); timeline.push({ stage: "implement", startMs: t0, endMs: ctx.clock.now() });
-    if (!limited) outputs.implement = done; // a session a usage limit cut is started again when the run goes on
+    if (!limited) { outputs.implement = done; ctx.emit("proof.author", "implement", done.proof_author as Obj); } // the stage's own record is already written, so this one says it; a session a usage limit cut is started again when the run goes on
   };
   /** Q1 PROVE: once, after implement and before the first verify, on the runs stages/prove.ts proveApplies names (issue runs on claude, implement done).
    *  It gets the run time left before verify's window and the tail; with too little, or when it does not complete, its record says why and seal caps the label. */
