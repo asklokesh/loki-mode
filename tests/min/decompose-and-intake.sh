@@ -1390,7 +1390,7 @@ PVHUB="$(cd "$ROOT" && HOME="$T" bun --no-env-file --config=/dev/null tests/min/
 # recorded in prove/pids. Afterwards no recorded id is alive (checked by id). A resume reuses the prover's files: no second listing or prover session.
 PVA="$T/pv-abort"; make_repo "$PVA" 0; rm -f "$T/pv-abort.mark"
 (cd "$PVA" && exec env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_SPEED LOKI_E10_INVOKER=cli LOKI_E10_THIN_WRAP=0 LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$T/bin:$FIX/bin:$PATH" \
-    E2E_STUB_LOG="$T/pv-abort-stub.log" LOKI_E10_PROVE=1 EPIC_BODY="$PV_BODY" E2E_STUB_PROOF=off E2E_STUB_MODE=done E2E_STUB_PROVE=abort E2E_STUB_ABORT_MARK="$T/pv-abort.mark" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" \
+    E2E_STUB_LOG="$T/pv-abort-stub.log" LOKI_E10_PROVE=1 EPIC_BODY="$PV_BODY" E2E_STUB_PROOF=off E2E_STUB_PROVER=all E2E_STUB_MODE=done E2E_STUB_PROVE=abort E2E_STUB_ABORT_MARK="$T/pv-abort.mark" LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem" \
     bash "$ROOT/bin/loki" start acme/search#24 --no-pr --max-cost 5 </dev/null >"$T/pv-abort.out" 2>&1) &
 PVAP=$!
 for i in $(seq 1 900); do [ -s "$T/pv-abort.mark" ] && [ "$(grep -c . "$T/pv-abort.mark")" -ge 2 ] && break; sleep 0.1; done
@@ -1403,12 +1403,12 @@ sleep 0.5; pvlive=""; for p in $pvids; do kill -0 "$p" 2>/dev/null && pvlive="$p
 [ -n "$pvids" ] && [ "$(wc -w <<< "$pvids" | tr -d ' ')" = 2 ] && [ -z "$pvlive" ] \
     && ok "prove interrupt: after SIGINT during an ask, no recorded process id is alive (one in the driver's group, one in its own session: $pvids)" || { bad "prove interrupt: recorded '$pvids', alive '$pvlive'"; for p in $pvlive; do kill -TERM "$p" 2>/dev/null; done; }
 PVAID="$(basename "$(dirname "$(ls "$PVA"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")")"
-pvcalls0="$(grep -c '^prove' "$T/pv-abort-stub.log" 2>/dev/null)"
+pvcalls0="$(grep -c -E '^prove([^r]|$)' "$T/pv-abort-stub.log" 2>/dev/null)"
 run_loki_env "$PVA" "$T/pv-abort-stub.log" LOKI_E10_PROVE=1 EPIC_BODY="$PV_BODY" E2E_STUB_PROOF=off E2E_STUB_PROVER=all E2E_STUB_MODE=done E2E_STUB_PROVE=abort E2E_STUB_LINECHECK_FILE="$EPIC_MET" -- start --resume "$PVAID" --no-pr --max-cost 5
 PVD="$PVA/.loki/runs/$PVAID"
 pvres="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); p=r.get("prove",{}); print(r["verdict"], p.get("reused"), ",".join(a["result"] for a in p.get("asks",[])))' "$PVD/receipt.json" 2>&1)"
-[ "$pvcalls0" = 2 ] && [ "$(grep -c '^prove' "$T/pv-abort-stub.log" 2>/dev/null)" = 2 ] && [ "$pvres" = "VERIFIED True proved,proved" ] \
-    && ok "prove interrupt: the resumed run reuses the prover's list and scripts (no second listing or prover session) and seals on their result" || bad "prove resume: prove sessions before $pvcalls0, after $(grep -c '^prove' "$T/pv-abort-stub.log" 2>/dev/null); receipt '$pvres'; $(tail -3 <<< "$OUT" | tr '\n' ' ')"
+[ "$pvcalls0" = 2 ] && [ "$(grep -c -E '^prove([^r]|$)' "$T/pv-abort-stub.log" 2>/dev/null)" = 2 ] && [ "$pvres" = "VERIFIED True proved,proved" ] \
+    && ok "prove interrupt: the resumed run reuses the prover's list and scripts (no second listing or prover session) and seals on their result" || bad "prove resume: prove sessions before $pvcalls0, after $(grep -c -E '^prove([^r]|$)' "$T/pv-abort-stub.log" 2>/dev/null); receipt '$pvres'; $(tail -3 <<< "$OUT" | tr '\n' ' ')"
 # The harness owns the limits and the processes: a hung script is killed at its limit and nothing in the driver's group is left; a listener that left the
 # group (its own session) and is recorded in prove/pids is accepted as ours; a recorded id teardown forgot is stopped by the harness, by id.
 PVH="$T/pv-hang"; mkdir -p "$PVH/root" "$PVH/dir" "$PVH/dir2"
