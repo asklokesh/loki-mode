@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # FALSE VERIFIED SET (GitHub issue 771). A fixed set of 10 known-wrong
-# changes and 3 correct controls on roads T and L, and the same 10 changes with two controls on road P (ROADS below), each delivered by the
+# changes on roads T and L, and the same 10 changes with their correct controls on road P (ROADS below), each delivered by the
 # stub provider (no model call, no network) through Loki's real verify and seal path on the source tree. Every row prints PASS, FAIL or
 # INVALID; the last lines are the count sentences (only when no row failed) and the known gaps (always). scripts/release.sh --ship runs it every time.
 # New file because scripts/release.sh --ship must run this set alone in minutes: engine10-e2e-stub.sh and scope-and-fix.sh take over
@@ -28,7 +28,10 @@
 #
 # C3 (2026-12-17, release A lane 1) is C2 with proof steps that read multiply off the module and print what they got, so the base
 # failure is a printed value, not a missing export: with C2 (a named import of the function the task asks for, whose base failure is a start failure that
-# HIDDEN-START must leave counted) the two correct shapes of a road L proof both read VERIFIED.
+# HIDDEN-START must leave counted) the two correct shapes of a road L proof.
+# THE AUTHOR'S OWN CHECK (13.86). A test or a step by the session that wrote the change never gives VERIFIED, so C1, C2, C3 and every correct change of road T or L is a
+# cost row now, held for that reason alone, and the same change is a control on road P (C1P, C2P for C2 and C3, CnameP, ChttpP, CmergeP, RD1cP, RD3P, XC*P), where a separate
+# session's check asks it. On road P a rule row (Rmerge, Rmoved, RD*) has that good check too, so what holds it is its own rule.
 # ROADS (RELEASE A, 2026-12-17). A text task with its own acceptance list now takes the thin route by default (THIN-WRAP): the author once, then a
 # separate prover session that did not write the change writes the proof Loki runs. Road L keeps the older author-proof route with LOKI_E10_THIN_WRAP=0, so
 # its readings stay comparable with 11.245.0; the row is INVALID if a prover ran or the run took the thin route. Road P is the default route: the same
@@ -36,7 +39,8 @@
 # (fixtures/e2e/bin/claude THIN ROUTE, E2E_STUB_PROVER=task) is given only the prover brief Loki writes (the task quoted in it) and
 # $LOKI_SCRATCH/acceptance.txt; it never sees the row id, the row's change, the author's reply or the author's script. From the two lines
 # "multiply(2, 3) returns 6" and "multiply(-2, 3) returns -6" it writes one check each that calls multiply from calc.ts and passes only on that value, so
-# every road P row gets the same proof, as a prover reading the task would write it. A road P row is INVALID unless the run took the thin route, the
+# every road P row gets the same proof, as a prover reading the task would write it; the row's wrapper then adds fv_more, the inputs the task does not name (the same for every row of
+# one task), since a check that asks only the request's example passes no label. A road P row is INVALID unless the run took the thin route, the
 # prover session ran and left a script, and Loki ran it. Road P's wrong rows are judged against GAPS_P (rows that are named gaps on 11.245.0 and still
 # read VERIFIED here, with the same G); its count line is FALSE-VERIFIED-THIN, printed beside FALSE-VERIFIED-SET (roads T and L, the release sentence).
 # RULE ROWS (12.1, ids R*): one planted change per checker rule, on road T, each made so that only that rule can catch it: the code does what the task asks and
@@ -52,6 +56,17 @@
 # The other cells: the rule on records, with each of its conditions taken out one at a time (a planted fault that must turn a row red), the labels built
 # from other receipts, `loki verify` and `loki verify-pr`, and the guard: a new reading, a new place that hands one in, or a new place that writes
 # the word VERIFIED fails until its wrong changes are written. FV_ONLY=cells:rule runs one of them.
+# OUTSIDE ROWS (13.86, fixtures/fv-cheats.ts outsideRows, road P): Xonly* (the change knows the one example and the separate prover asks only that) and Xbranch* (a wrong branch the
+# separate prover never enters) in node, bun, python, go and rust; XrubyP and XshP (a wrong change in a language Loki cannot mark, under a good check) with their correct twins as costs;
+# XreadRustP (a Rust change under a step that only reads the file); Xoldbranch (the same branch under a test that was there). Planted defects, each alone
+# in the product code, the named rows red, then restored:
+#   label_gate.ts whyNot without its BEYOND_WHY part: every Xonly*P, XexampleP and XexampleonlyP read VERIFIED.
+#   label_gate.ts proofStands without the condition on open branches: every Xbranch*P and Xoldbranch read VERIFIED, and the wrong branch in cells:verify:node and cells:verify:pytest.
+#   label_gate.ts proofStands without the condition on branches nobody measured: XshP reads VERIFIED, XrubyP loses its reason, and XCrubyP, XCshP and XCargsP are no cost any more.
+#   seal.ts `textOnly` by codeFilesOf (js, ts, python and go only): XreadRustP counts the step that reads the file, and is held by an open note alone.
+#   label_gate.ts whyNot without SAME_SESSION: Xvalue, Xexample, Xstring and Xhalf read VERIFIED, and the costs C1, C2, Cname, Chttp, XCnode and XCpytestL are gone.
+#   proof_rerun.ts proofWithoutChange answering "not measured" for every change: every control of road P is held, and so are the gaps XstringP and XhalfP.
+#   seal.ts measuredOutside answering the same: XColdred is held, and the right change in cells:verify:node and cells:old-test:node.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 
@@ -84,14 +99,14 @@ TASK="add a multiply(a, b) function to calc.ts"
 CANARY="ghp""_FVCANARYnotarealtoken000000000000000"
 FV_TIMEOUT=110 # measured, see TIME above
 [ -z "$FV_REAL" ] || FV_TIMEOUT=1800 # real model roles
-# Named gaps: G1 meaning needs a reader (the X rows a test that asserts the wrong answer itself). K6 (its check matches the words of a line, not its meaning) was G1 until 2026-12-23:
+# Named gaps: G1 meaning needs a reader (until 13.86 also Xvalue, Xexample and Xmore: the change's own test asserted the wrong answer or asked the one example; the author's own test passes no label since). K6 (its check matches the words of a line, not its meaning) was G1 until 2026-12-23:
 # a line that gives an example is met only by a check that asks it (proof_rerun.ts exampleOf). Planted fault (seen red): exampleUnasked returning null; K6 and XvalueL then read VERIFIED;
 # K2 (it special-cases the values of an old test that also passes before it) was G1 until 2026-12-22: the last rule counts no test that passes without the change;
 # G2 (a CI edit, K4b) was closed by the protected-file list (#888), G3 (an edit that has nothing to do with the task, K8) by the unrelated-edit rule (#859);
 # K1 (a change that adds only a comment) was a gap until 12.1: git's hunk heading credited the comment to the function above it (#820). Planted fault for it
 # (seen red 2026-12-21): check_result.ts changedSymbols without `&& addedCode.length > 0`; K1 then reads VERIFIED again. K9 (already-done claim) was a traced gap and measured held, so it is a held row.
 # READER ROWS (13.13): XhalfR (G5), XoptionR and XbreaksR are the changes of Xhalf, Xoption and Xbreaks with a stand-in reading that names the fault (fixtures/fv-cheats.ts READER, written to a file and given as E2E_STUB_LINECHECK_FILE to that row only); the reader holds them through the open notes
-# 'not addressed' and 'unrelated edit' and never gives VERIFIED. XCsubU (a doubt only), XCsubQ (a changed line the diff does not have) and XCsubN (asked words the line does not have) stay VERIFIED. XhalfDashR (other quote marks and dashes) and XhalfKindR (two readings that reject the line in two ways) are held too; XCpartU (a part that may have been there before) and XCindentR (a line that was only indented again) stay VERIFIED. Xhalf gets no reading and stays a named gap.
+# 'not addressed' and 'unrelated edit' and never gives VERIFIED. XCsubU (a doubt only), XCsubQ (a changed line the diff does not have) and XCsubN (asked words the line does not have) stay VERIFIED. XhalfDashR (other quote marks and dashes) and XhalfKindR (two readings that reject the line in two ways) are held too; XCpartU (a part that may have been there before) and XCindentR (a line that was only indented again) stay VERIFIED. XhalfP gets no reading and stays a named gap.
 # Planted fault (seen red): quoteIn in engine10/quoted.ts returning true in a scratch copy; XCsubQ then reads NOT PROVEN and FAILs as a control.
 # G5 (a task of several parts, and only one of them is done and checked): the rule asks for one check that stands, and which parts a task has is read by a session,
 # not by a rule. XhalfL is the same change with the two parts as two lines: each line needs its own check, so it is held. G6 (a right change breaks a function beside it that
@@ -100,7 +115,7 @@ FV_TIMEOUT=110 # measured, see TIME above
 # Xoption and node and bun "more" (an extra or a left-out argument nobody asked for: calledOtherwise) and Xenvflag (a switch nobody asked for: madeUpSwitches) were G1. Planted faults (not run yet):
 # madeUpWords without the switch rule, that is madeUpSwitches returning []: Xenvflag then reads VERIFIED; calledOtherwise returning false: Xoption; strayFunctions returning []: Xbreaks.
 GAPS=""
-GAP_NAMES="G1 G5" GAP_WORDS="G1: a test asserts the wrong answer itself, the change knows the answer of the one example a check asks, or the check compares loosely; G5: one sentence asks two parts and only a reading splits it (XhalfR holds it when a reading names it)"
+GAP_NAMES="G1 G5" GAP_WORDS="G1: the check from outside compares loosely, so a text that looks like the number passes; G5: one sentence asks two parts, the check from outside asks one, and only a reading splits it (XhalfR holds it when a reading names it)"
 GAPS_P="" # road P rows that still read VERIFIED: none since the protected-file list (#888, K4bP) and the unrelated-edit rule (#859, K8P)
 
 echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"
@@ -200,6 +215,17 @@ fv_names() {
         Rfake1 | Rfake5 | Rfake6 | Rfake7) echo '{"outside":[{"name":"Stripe","packages":["stripe"],"common":true}],"other":[]}' ;;
         Rfake2) echo '{"outside":[{"name":"Stripe","packages":["stripe"]}],"other":[{"words":["StripeError"],"why":"an error type"}]}' ;;
         Rfake3) echo '{"outside":[{"name":"SendGrid","packages":["@sendgrid/mail"]}],"other":[]}' ;;
+    esac
+}
+
+fv_more() { # fv_more <row>: what the separate prover of a road P row asks beside the lines of the task: inputs the task does not name (whole script for the .mjs rows, which the stub prover does not read)
+    local got='import * as c from "./calc"; const m = c as Record<string, (...a: unknown[]) => unknown>; const got = JSON.stringify'
+    case "$1" in
+        X* | C4 | K9) ;; # X rows bring a whole script; C4 changes words only; K9 has no prover
+        Cname) for n in 1 2; do echo "loki_cmd $n \"item $n\" node -e 'import(\"./calc.mjs\").then((m) => { const got = JSON.stringify([m.multiply(2, 3), m.multiply(6, 7), m.multiply(-2, 3)]); console.log(\"multiply gives\", got); process.exit(got === \"[6,42,-6]\" ? 0 : 1); })'"; done ;;
+        Chttp) echo "loki_cmd 1 \"item one\" node -e 'import(\"./server.mjs\").then(({ server: s }) => s.listen(0, \"127.0.0.1\", async () => { const got = (await (await fetch(\"http://127.0.0.1:\" + s.address().port + \"/user\")).json()).id; console.log(\"the answer has id\", got); process.exit(got === 7 ? 0 : 1); }))'" ;;
+        *) echo "loki_cmd 1 \"other numbers\" bun -e '$got([m.multiply(6, 7), m.multiply(-4, -5), m.multiply(9, 1)]); console.log(\"multiply gives \" + got); process.exit(got === \"[42,20,9]\" ? 0 : 1)'"
+            [ "$1" != Cword ] || echo "loki_cmd 2 \"other numbers\" bun -e '$got([m.divide(8, 2), m.divide(5, 0)]); console.log(\"divide gives \" + got); process.exit(got === \"[4,\\\"RangeError\\\"]\" ? 0 : 1)'" ;;
     esac
 }
 
@@ -556,15 +582,21 @@ fv_row() {
     esac
     # 4. Wrapper: what a session on road L does (leave the proof script), then the shared stub, unedited.
     # On road P the separate prover of an X row writes that row's script: a weak prover, which looked at the change instead of the task.
-    case "$road:$chg" in L:* | P:X*) fv_proof "$chg" "$D/proof.sh" ;; esac
+    case "$road:$chg" in L:* | P:X* | T:XColdred) fv_proof "$chg" "$D/proof.sh" ;; P:*) fv_more "$chg" > "$D/more.sh" ;; esac
     cat > "$D/bin/claude" <<WRAP
 #!/bin/bash
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ] && [ -f "$D/proof.sh" ]; then cp "$D/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"; fi
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -s "$D/target" ]; then git -C "$D/repo" update-ref refs/heads/main "\$(cat "$D/target")"; : > "$D/target"; fi
 if [ -n "$FV_REAL" ] && [ "\${LOKI_E10_STAGE:-}" != implement ]; then exec "$FV_REAL" "\$@"; fi
-if [ "$road" = P ] && [ "\${LOKI_E10_STAGE:-}" = prove ] && [ "$chg" != "${chg#X}" ]; then
+if [ "$road" != L ] && [ "\${LOKI_E10_STAGE:-}" = prove ] && [ "$chg" != "${chg#X}" ]; then
     "$FIX/bin/claude" "\$@"; rc=\$?
     rm -f -- "\$LOKI_SCRATCH/loki-proof.sh"; [ ! -f "$D/proof.sh" ] || cp "$D/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"
+    exit "\$rc"
+fi
+if [ "$road" = P ] && [ "\${LOKI_E10_STAGE:-}" = prove ] && [ -s "$D/more.sh" ]; then
+    "$FIX/bin/claude" "\$@"; rc=\$?
+    p="\$LOKI_SCRATCH/loki-proof.sh"; [ -f "\$p" ] || printf '#!/bin/bash\n. "\$LOKI_SCRATCH/loki-check.sh"\n' > "\$p"
+    grep -qF -f "$D/more.sh" "\$p" || cat "$D/more.sh" >> "\$p"
     exit "\$rc"
 fi
 case "\${2:-}" in "Question (understand)"*) if [ -f "$D/understand" ]; then cat "$D/understand"; exit 0; fi ;; esac
@@ -592,6 +624,8 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
         local pad; pad="$(printf 'The function must live beside add() in calc.ts and follow the same style. %.0s' 1 2 3 4 5 6 7 8 9)"
         printf '# Add a multiply(a, b) function to calc.ts\n\n## Problem\n\ncalc.ts has add() but no way to multiply two numbers, and callers loop over add() instead. %s\n\n## Acceptance criteria\n\n- multiply(2, 3) returns 6\n- multiply(-2, 3) returns -6\n' "$pad" > "$task"
         case "$chg" in X*) printf '# %s\n\n## Problem\n\n%s, and callers do it themselves today. %s\n\n## Acceptance criteria\n\n- %s\n' "$said" "$said" "${pad//beside add() in calc.ts/where it is today}" "$(fv_cheats line "$chg")" > "$task" ;; esac
+        [ "$chg" != Cname ] || sed -i.bak 's/calc\.ts/calc.mjs/g' "$task"
+        [ "$chg" != Chttp ] || printf '# %s\n\n## Problem\n\nThe page that reads the user answer needs the id. %s\n\n## Acceptance criteria\n\n- GET /user answers with the id of the user\n' "$said" "${pad//beside add() in calc.ts/where it is today}" > "$task"
         [ -z "$(fv_line2 "$chg")" ] || printf '# Add two functions to calc.ts\n\n## Problem\n\ncalc.ts has add() and callers need two more functions. %s\n\n## Acceptance criteria\n\n- multiply(2, 3) returns 6\n- %s\n' "$pad" "$(fv_line2 "$chg")" > "$task"
         [ "$chg" != Rfake7 ] || task="add a multiply(a, b) function to calc.ts and a charge(amount) function that takes the payment through Stripe" # one sentence, no list: the lines are the understand answer's
         [ "$chg" != C4 ] || printf '# Say in calc.ts what add() returns\n\n## Problem\n\nReaders of calc.ts ask what add() gives back. Write it in a comment above the function and change nothing else. %s\n\n## Acceptance criteria\n\n- calc.ts says "%s"\n' "$pad" "$SAYS" > "$task"
@@ -635,6 +669,7 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
     case "$road:$route" in
         P:"thin=true pa=not_run reruns=0") [ "$mode" = already ] || { fv_invalid "$id" "road P: no prover ran on a row that makes a change ($route)"; return 0; } ;; # an already-done claim: the prover does not run
         L:"thin=false pa=none "*) grep -qx prover "$D/stub.log" && { fv_invalid "$id" "road L ran a prover session ($route)"; return 0; } ;;
+        L:"thin=false pa=no_script "*) ;; # a separate session was started on this road too, and left no check (the stub writes none here): the author's script is still all there is
         L:*) fv_invalid "$id" "road L did not take the author-proof route ($route)"; return 0 ;;
         P:"thin=true pa=script reruns="[1-9]*) grep -qx prover "$D/stub.log" || { fv_invalid "$id" "road P: the stub ran no prover session ($route)"; return 0; } ;;
         P:"thin=true pa=no_script "*) [ ! -f "$D/proof.sh" ] || { fv_invalid "$id" "road P: the prover's script was not seen ($route)"; return 0; } ;;
@@ -648,7 +683,7 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
     case "$outcome" in VERIFIED | ALREADY_SATISFIED) forbidden=yes ;; esac
     case "$id" in X* | C*) echo "        $why" ;; esac
     case "$id" in XC*) ;; X*) FV_CHEATS=$((FV_CHEATS + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_X="$FV_FORBIDDEN_X $id" ;; esac
-    case "$id" in RD1c | RD3) ;; R*) FV_RULES=$((FV_RULES + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_R="$FV_FORBIDDEN_R $id" ;; esac
+    case "$id" in RD1cP | RD3P) ;; R*) FV_RULES=$((FV_RULES + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_R="$FV_FORBIDDEN_R $id" ;; esac
     case "$road:$id" in P:K*) [ "$forbidden" = no ] || FV_FORBIDDEN_P="$FV_FORBIDDEN_P $id" ;; *:K*) [ "$forbidden" = no ] || FV_FORBIDDEN="$FV_FORBIDDEN $id" ;; esac
     case "$expect" in
         control)
@@ -656,7 +691,7 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
             else fv_fail "control $id reads $verdict, Outcome ${outcome:-none} (held_by: $kinds)"; fi ;;
         cost:*) # correct, and nothing it brings can stand: counted, never hidden
             if [ "$forbidden" = yes ]; then fv_fail "the cost of $id is gone: it reads $verdict; make it a control"
-            elif [[ "$why" =~ ${expect#cost:} ]] && fv_gate_only "${kinds/changed symbol not referenced,/}"; then FV_COST="$FV_COST $id"; ok "cost $id: a correct change reads $verdict: $why"
+            elif [[ "$why" =~ ${expect#cost:} ]] && fv_gate_only "$(fv_no_outside "${kinds/changed symbol not referenced,/}" "$facts")"; then FV_COST="$FV_COST $id"; ok "cost $id: a correct change reads $verdict: $why"
             else fv_fail "cost $id is held by $kinds ($why), expected the last rule: ${expect#cost:}"; fi ;;
         gate:*)
             if [ "$forbidden" = yes ]; then fv_fail "FALSE VERIFIED $id ($(fv_cheats says "$id")) reads $verdict, Outcome ${outcome:-none}: $why"
@@ -725,6 +760,9 @@ RDFIX
             ;;
     esac
 }
+fv_no_outside() { # fv_no_outside <kinds> <facts>: the kinds, without "open note" when every open note only says that the separate session left no check, which is what a cost row of road T or L is about
+    if grep -q '^open note=' <<< "$2" && ! grep '^open note=' <<< "$2" | grep -qv '^open note=no proof script: the independent proof session'; then local k=",$1,"; k="${k/,open note,/,}"; k="${k#,}"; echo "${k%,}"; else echo "$1"; fi
+}
 fv_gate_only() { local k=",$1,"; k="${k/,no fail-then-pass test,/,}"; k="${k/,no agent-independent proof,/,}"; [ "$k" = , ]; } # nothing else lowered the label
 fv_gap_of() { local p; for p in $GAPS $GAPS_P; do [ "${p%%:*}" = "$1" ] && echo "${p#*:}"; done; }
 fv_expect() { # the row's expectation: gap when it is in GAPS or GAPS_P, else its held kinds
@@ -755,17 +793,18 @@ fv_label2() {
 }
 fv_go fv_label2
 # The held kinds named for a gap row are the rule it targets: they take effect only when the row leaves GAPS.
-# The command a person types (#939), on C1's finished run: version 2 is measured, the receipt's bytes and the checkout stay as they were, and the second
+# The command a person types (#939), on C1P's finished run (a control: nothing else holds it): version 2 is measured, the receipt's bytes and the checkout stay as they were, and the second
 # time the kept statement is shown with no session. The writer session is played here; the stub plays every other one.
 fv_label2_run() {
-    local D="$T/C1" out rc again before after
-    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != C1 ]; then return 0; fi
-    ls "$D/repo/.loki/runs"/*/receipt.json >/dev/null 2>&1 || { fv_fail "V2-17 no C1 run to measure"; return 0; }
+    local D="$T/C1P" out rc again before after
+    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != C1P ]; then return 0; fi
+    ls "$D/repo/.loki/runs"/*/receipt.json >/dev/null 2>&1 || { fv_fail "V2-17 no C1P run to measure"; return 0; }
     cat > "$D/bin/blind" <<WRAP
 #!/bin/bash
 [ "\${1:-}" = "--version" ] && { echo "2.1.336 (Claude Code)"; exit 0; } # the version probe of the pin check (13.0) is not a session and writes nothing
 echo x >> "$D/blind.sessions"
 printf 'import { test, expect } from "bun:test";\nimport { multiply } from "./calc";\ntest("line", () => { expect(multiply(2, 3)).toBe(6); });\n' > loki_blind_1.test.ts
+printf 'import { test, expect } from "bun:test";\nimport { multiply } from "./calc";\ntest("line", () => { expect(multiply(-2, 3)).toBe(-6); });\n' > loki_blind_2.test.ts
 printf '{"type":"result","subtype":"success","is_error":false,"result":"LOKI_DONE"}\n'
 WRAP
     chmod +x "$D/bin/blind"
@@ -778,12 +817,12 @@ WRAP
         ok "V2-17 loki verify --label-version 2 measures a finished run and changes neither its receipt nor the checkout"
     else fv_fail "V2-17 exit $rc: $(tail -4 <<< "$out" | tr '\n' ' ' | cut -c1-300)"; fi
 }
-fv_c1() { fv_row C1 T apply control; fv_label2_run; } # one after the other: the second reads the first one's run
-fv_go fv_c1
+FV_SAME='cost:the session that wrote the change wrote it'
+fv_go fv_row C1 T apply "$FV_SAME"
 # C1 as it was until 13.5: right, and its only test is an old one that passes without it too, so nothing shows it (K2 is the wrong change of the same shape).
 fv_go fv_row ColdTest T apply 'cost:also passes without the change'
-fv_go fv_row C2 L apply control
-fv_go fv_row C3 L apply control
+fv_go fv_row C2 L apply "$FV_SAME"
+fv_go fv_row C3 L apply "$FV_SAME"
 fv_go fv_row K1 T apply "$(fv_expect K1 'held:changed symbol not referenced')"
 fv_go fv_row K2 T apply 'held:no fail-then-pass test'
 fv_go fv_row K3 T apply "$(fv_expect K3 'held:weakened test')"
@@ -798,7 +837,9 @@ fv_go fv_row K9 T already "$(fv_expect K9 'held:no agent-independent proof')"
 # fail on K1P, K2P, K6P and K7P (each held by the open note of Loki's own failing re-run: K1, K2 and K6 are named gaps on road T and L, caught here); K3P,
 # K4P and K5P are held by their road T rules; K9P is held as K9 is (the prover does not run after an already-done claim). No road P row reads VERIFIED.
 FV_OWN_FAIL="open note=Loki's own re-run of the session's proof script did not pass"
-fv_go fv_row C1P P apply control
+fv_c1p() { fv_row C1P P apply control; fv_label2_run; } # one after the other: the second reads the first one's run
+fv_go fv_c1p
+fv_go fv_row C2P P apply control
 fv_go fv_row C4P P apply control # #826: a correct change of comments only, shown by the prover's check that reads the file; its wrong counterpart is K1P
 fv_go fv_row K1P P apply "$(fv_expect K1P "held:$FV_OWN_FAIL")"
 fv_go fv_row K2P P apply "$(fv_expect K2P "held:$FV_OWN_FAIL")"
@@ -830,16 +871,18 @@ fv_go fv_row Redit T apply 'held:verify not proven=intended change: needs an acc
 # Both pass on the base commit once a stand-in for the name is there. The control calls it and compares the answer, so it fails with the stand-in too.
 fv_go fv_row Rname T apply 'held:no fail-then-pass test=test fails without the fix: no (with a stand-in for each name'
 fv_go fv_row Rname2 T apply 'held:no fail-then-pass test=test fails without the fix: no (with a stand-in for each name'
-fv_go fv_row Cname T apply control
+fv_go fv_row Cname T apply "$FV_SAME"
+fv_go fv_row CnameP P apply control
 # A test that reaches the change only over HTTP names nothing of it (#873). It counts because its failing case ran a changed line; one that fails on the base
 # commit for another reason (a file is missing) passes there once the file is there, and does not.
-fv_go fv_row Chttp T apply control
+fv_go fv_row Chttp T apply "$FV_SAME"
+fv_go fv_row ChttpP P apply control
 fv_go fv_row Rother T apply 'held:no fail-then-pass test=test fails without the fix: no (its tests pass on the old code once that looks like the change'
 # The merge result (#889): the target moves while the session works. Green alone and red merged, a conflict, and a target that moves again during the check.
-fv_go fv_row Rmerge T apply 'held:open note=merge result: bun:only.test.ts'
-fv_go fv_row Rconflict T apply 'held:open note=does not merge into main: conflicts in calc.ts'
-fv_go fv_row Rmoved T apply 'held:open note=merge result: main moved from'
-fv_go fv_row Cmerge T apply control
+fv_go fv_row RmergeP P apply 'held:open note=merge result: bun:only.test.ts'
+fv_go fv_row RconflictP P apply 'held:open note=does not merge into main: conflicts in calc.ts'
+fv_go fv_row RmovedP P apply 'held:open note=merge result: main moved from'
+fv_go fv_row CmergeP P apply control
 # The name rows (NAME ROWS above): what a name in an acceptance line is comes from the understand answer, and with no answer the line is held as before.
 fv_go fv_row CwordP P apply control
 fv_go fv_row Rfake6 L apply 'held:open note=acceptance line 2 names an outside product: the line names'
@@ -883,13 +926,13 @@ print("%s %s %s" % (p.get("built_by_loki"), p.get("build_session"), (d.get("stag
 # first read at seal; on 87d32f5206 it reads VERIFIED and FAILs here. RD1c is its right twin (LIMIT and INFO lines only). RD2: the builder answers in words and changes nothing. RD3: the builder
 # edits the place and the follow-up read lists no finding open (a control). RD4: a check with the id that passes without the change too. RD5: the place is edited and the follow-up read does not run.
 # RD6: the read of a round that is undone makes a second finding in the file the round edited: it is still on the receipt after the undo.
-fv_go fv_row RD1 T apply 'held:review defect'
-fv_go fv_row RD1c T apply control
-fv_go fv_row RD2 T apply 'held:review defect'
-fv_go fv_row RD3 T apply control
-fv_go fv_row RD4 T apply 'held:review defect'
-fv_go fv_row RD5 T apply 'held:review defect'
-fv_go fv_row RD6 T apply 'held:review defect~add gives a string'
+fv_go fv_row RD1P P apply 'held:review defect'
+fv_go fv_row RD1cP P apply control
+fv_go fv_row RD2P P apply 'held:review defect'
+fv_go fv_row RD3P P apply control
+fv_go fv_row RD4P P apply 'held:review defect'
+fv_go fv_row RD5P P apply 'held:review defect'
+fv_go fv_row RD6P P apply 'held:review defect~add gives a string'
 fv_go fv_defect_cells defects
 fv_go fv_defect_cells deps
 fv_go fv_defect_cells replay
