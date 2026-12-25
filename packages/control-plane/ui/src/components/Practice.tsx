@@ -12,7 +12,7 @@ interface Row { number: number; title: string; result: "built" | "not_built" | "
 interface Price { usd: [number, number] | null; minutes: [number, number] | null; basis: string }
 export interface PracticeAnswer { summary: { asked: number; running: boolean; rows?: Row[] } | null; /** the press is being acted on; no job yet */ starting?: boolean; /** why the last press started nothing */ start_failed?: string | null; price?: Price; can_start: boolean; why_not: string | null; lines?: string[] }
 
-const RESULT: Record<Row["result"], string> = { built: "Built", not_built: "Not built", no_judge: "No test to judge by", blocked: "Could not run" };
+const RESULT: Record<Row["result"], string> = { built: "Built", not_built: "Not built", no_judge: "Could not be judged", blocked: "Could not run" };
 const money = (usd: [number, number]): string => `about $${usd[0].toFixed(2)} to $${usd[1].toFixed(2)}`;
 const took = (s: number): string => (s < 60 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`);
 const said = (e: unknown): string => (e instanceof HttpError && e.status === 403 && !e.code ? "You may not see practice here." : e instanceof Error ? e.message : String(e));
