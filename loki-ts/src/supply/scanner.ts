@@ -198,6 +198,9 @@ function osv(o?: { fetch?: typeof fetch }): HoleScanner {
       const url = (env["LOKI_OSV_URL"] ?? OSV_URL).replace(/\/+$/, "");
       if (!secureUrl(url)) return fail("LOKI_OSV_URL must be https, or http to this machine", "setting", false);
       const f = o?.fetch ?? fetch, plan = planOf(ask, priv), hits = new Map<string, Item[]>();
+      // No outside network: the public service is not tried. A mirror named in LOKI_OSV_URL is. With nothing to ask, nothing would be tried.
+      if (env["LOKI_AIRGAP"] === "true" && plan.keys.length > 0 && new URL(url).hostname.replace(/\.$/, "") === new URL(OSV_URL).hostname)
+        return fail("could not run, no outside network (LOKI_AIRGAP=true); set LOKI_OSV_URL to a mirror in your network, or LOKI_HOLE_SCANNER=command", "blocked", false);
       try {
         const ids = new Map<string, Set<string>>();
         let pending = plan.keys.map((k, i) => ({ i, q: { package: { name: k.name, ecosystem: k.ecosystem }, version: k.version } as Record<string, unknown> }));

@@ -58,7 +58,7 @@ a default install it reports exactly one REQUIRED point:
 ```
 REQUIRED  model inference -> https://api.anthropic.com
 optional  telemetry           [on]  -> https://us.i.posthog.com
-optional  update check        [on]  disable: export LOKI_NO_UPDATE_CHECK=1
+optional  update check        [on]  disable: LOKI_AIRGAP=true or export LOKI_NO_UPDATE_CHECK=1
 ```
 
 It judges the provider `loki start` would use (the project's saved
@@ -113,9 +113,30 @@ opt-out wins (`DO_NOT_TRACK=1`, `LOKI_TELEMETRY=off`, `loki telemetry off`). The
 adoption instrumentation requires a second explicit opt-in on top of that, see
 [PRIVACY.md](./PRIVACY.md).
 
+## Hosts written into the code
+
+The audit also lists the outside hosts that Loki's code names itself, under
+"Hosts written into Loki's code" (`fixed_hosts` in `--json`): what each is for,
+how to switch it off, and whether this environment has switched it off. A host
+is called only when its feature is used. `LOKI_AIRGAP=true` stops the update
+check, telemetry, the public hole lookups and the Sigstore key fetch. It does
+not block the rest:
+
+- Code host reads and writes (`gh`, `git`) are listed, not blocked, because a
+  site may run its own code host.
+- Package registries, model providers, Slack, Linear, Neon, Sentry and Docker
+  Hub are reached when the matching feature or setting is used.
+- `loki doctor` asks for model capabilities whenever `ANTHROPIC_API_KEY` is set:
+  at `ANTHROPIC_BASE_URL` when you set one, and not at all under
+  `LOKI_AIRGAP=true` without one.
+
+The list does not cover hosts that other programs choose (Claude Code, opencode,
+`gh`, package managers, deploy and tunnel CLIs). A firewall is the control that
+does not depend on a list.
+
 ## Known holes with no network
 
-The default hole scanner and the list of holes in active use need the network. With no route out the scan answers "could not run" (a failure that may be retried), never zero, and the order falls back to danger. To scan offline, set `LOKI_HOLE_SCANNER=command` and point it at a program that reads a local copy of the advisory data (see `docs/known-holes.md`).
+The default hole scanner and the list of holes in active use need the network. With `LOKI_AIRGAP=true` neither public host is tried: each answers "could not run, no outside network", never zero, and the order falls back to danger. A mirror named in `LOKI_OSV_URL` or `LOKI_EXPLOITED_URL` is still called. Without `LOKI_AIRGAP` and with no route out the answer is "could not run" (a failure that may be retried). To scan offline, set `LOKI_HOLE_SCANNER=command` and point it at a program that reads a local copy of the advisory data (see `docs/known-holes.md`).
 
 ## Why `unknown` is the right answer offline
 

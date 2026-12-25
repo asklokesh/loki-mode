@@ -5,6 +5,47 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.89.0 - See which model did what, with how many runs behind each number
+
+### Added
+- `loki metrics --by model` shows two more sections: reviews of past changes (`loki review eval`) and past changes built again (`loki practice`). Each model has its result, its cost and how many runs the numbers cover.
+- `loki practice` now records which model answered the build sessions.
+
+### Changed
+- A model with fewer than 10 runs reads "not enough yet" in these sections. A cost nobody measured reads "not measured", never zero.
+- When the outcome of no pull request was read, the command says so for that section, still shows the other two and ends without an error. `--json` then has `needs_hub: true`.
+
+### Limits
+- Practice results recorded before this release name no model. They are counted apart as "model not recorded".
+- `--days` and `--kind` do not narrow the two new sections.
+- The two new sections are in the command only, not in the Hub yet.
+
+## v13.88.1 - Practice says sooner what it cannot do
+
+`loki practice` was tried on real public repositories with real Docker, and three things it got wrong are fixed.
+
+### Fixed
+- A signed-out GitHub command line tool is reported before anything is spent, on public repositories too.
+- A change whose only tests Loki cannot run, such as Go tests, is passed over before the price is shown, not after.
+- When a stopped practice goes on, it says how many changes are really left.
+
+### Limits
+- JavaScript tests on a runner Loki does not know, such as mocha, are found only when the change is checked, after you agree to the price and before anything is built.
+
+## v13.88.0 - The build session runs what it changed before it says it is done
+
+### Changed
+- The session that writes a change now runs the product the way a person reaches what changed, fixes what does not work, and then says in one line what it ran and what came back, or which commands it tried and what they printed when the product would not start. It starts the product with the setup saved for your repository when there is one.
+- This reaches Claude Code and opencode builds alike.
+- The run record keeps one word for it: ran, not run, or none.
+
+### Removed or replaced
+- The older line that asked only to run the product on a new setup is replaced.
+
+### Limits
+- What the session says it ran never counts toward VERIFIED. That still needs a check from a session that did not write the change.
+- On the longer route for issues the session already had its own instruction to run the product, and it is not asked for the new line there.
+
 ## v13.87.0 - VERIFIED needs a check from a session that did not write the change, on inputs you did not mention
 
 ### Changed
