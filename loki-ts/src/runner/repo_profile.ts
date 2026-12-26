@@ -328,6 +328,29 @@ export function jsWorkspace(repoDir: string): { fanOut: string | null; hooked: b
     return { fanOut: fan?.line ?? null, hooked: fan?.hooked === true, members };
   } catch { return null; }
 }
+/** The build itself refuses a dependency these manifests do not declare, so what they leave out is not used. */
+const BINDING_MANIFESTS = /(?:^|\/)(?:Cargo\.toml|go\.mod)$/;
+const DEP_TEXT = /\.(?:mdx?|rst|txt|adoc|lock|sum|svg|css|map)$|(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|LICENSE|CHANGELOG)$/i;
+/** Which packages each package depends on, from what its files say: its manifest names the other by its declared name or its directory, or, where the manifest does not have to say so, any
+ *  tracked file of it does. A word that only looks like the name adds an edge, never takes one away: the cost is a suite too many. Null when git does not answer: the edges are unknown. */
+function mentionedPackages(repoDir: string, dirs: readonly string[], tracked: readonly string[], declared: ReadonlyMap<string, string>): Map<string, string[]> | null {
+  const words = new Map<string, string[]>(), add = (w: string, d: string): void => { if (w) words.set(w, [...(words.get(w) ?? []), d]); };
+  for (const d of dirs) for (const n of new Set([d === "." ? "" : basename(d), declared.get(d) ?? ""])) for (const w of new Set([n, n.replaceAll("-", "_")])) add(w, d);
+  const below = dirs.filter((d) => d !== ".").sort((a, b) => b.length - a.length), ownerOf = (f: string): string => below.find((d) => f.startsWith(`${d}/`)) ?? ".";
+  const binding = new Set(tracked.filter((f) => BINDING_MANIFESTS.test(f)).map((f) => dirname(f))), out = new Map(dirs.map((d) => [d, new Set<string>()] as const));
+  if (words.size === 0) return new Map(dirs.map((d) => [d, []]));
+  const re = [...words.keys()].map((w) => w.replace(/[^\w]/g, "\\$&")).sort((a, b) => b.length - a.length).join("|"), token = new RegExp(`(?<![\\w-])(?:${re})(?![\\w-])`, "g");
+  const say = (f: string, text: string): void => { const d = ownerOf(f); for (const m of text.matchAll(token)) for (const r of words.get(m[0]) ?? []) if (r !== d) out.get(d)?.add(r); };
+  // the members list of a workspace names its packages and depends on none of them
+  for (const d of binding) for (const n of ["Cargo.toml", "go.mod"]) { const f = d === "." ? n : `${d}/${n}`; if (tracked.includes(f)) say(f, read(join(repoDir, f)).replace(/^\s*(?:default-)?(?:members|exclude)\s*=\s*\[[^\]]*\]/gm, "")); }
+  if (dirs.some((d) => !binding.has(d))) {
+    let hits: string[]; try { hits = safeGit(repoDir, ["grep", "-l", "-z", "-I", "-E", "-e", re], { maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean); } catch (e) { if ((e as { status?: number }).status !== 1) return null; hits = []; } // exit 1: no file holds one
+    for (const f of hits) if (!binding.has(ownerOf(f)) && !DEP_TEXT.test(f)) say(f, read(join(repoDir, f)));
+  }
+  return new Map([...out].map(([d, s]) => [d, [...s].sort()]));
+}
+/** The name a manifest gives its package, "" when it gives none. */
+const declaredName = (text: string, file: string): string => (file.endsWith("package.json") ? /^\s*"name"\s*:\s*"([^"]+)"/m.exec(text)?.[1] : file.endsWith("go.mod") ? /^module\s+(\S+)/m.exec(text)?.[1] : /^\s*name\s*=\s*["']([^"']+)["']/m.exec(text)?.[1]) ?? "";
 export function manifestModel(repoDir: string): Record<string, unknown> | { fanOut: string } | null {
   let tracked: string[];
   try { tracked = safeGit(repoDir, ["ls-files", "-z"], { maxBuffer: 256 * 1024 * 1024 }).split("\0").filter(Boolean); } catch { return null; }
@@ -344,6 +367,8 @@ export function manifestModel(repoDir: string): Record<string, unknown> | { fanO
   const rootLock = LOCK_INSTALLS.find(([f]) => f !== "go.mod" && trackedSet.has(f));
   const nameToRoot = new Map<string, string>();
   for (const d of [".", ...members]) { const n = json(d)?.["name"]; if (typeof n === "string" && n) nameToRoot.set(n, d); }
+  const declared = new Map(dirs.flatMap((d) => { const f = PKG_MANIFESTS.map((x) => at(d, x)).find((x) => trackedSet.has(x)), n = f ? declaredName(read(join(repoDir, f)), f) : ""; return n ? [[d, n] as const] : []; }));
+  const mentioned = dirs.length > 1 ? mentionedPackages(repoDir, dirs, tracked, declared) : new Map<string, string[]>();
   const fingerprint = new Set<string>(["pnpm-workspace.yaml"].filter((f) => trackedSet.has(f)));
   const packages = dirs.map((d) => {
     const isMember = members.includes(d), cmds = discoverCommands(join(repoDir, d), isMember ? repoDir : join(repoDir, d));
@@ -356,9 +381,11 @@ export function manifestModel(repoDir: string): Record<string, unknown> | { fanO
     const pj = json(d), deps = pj ? DEP_KEYS.flatMap((k) => Object.keys((pj[k] as Record<string, unknown> | undefined) ?? {})) : [];
     const uiDep = deps.some((x) => UI_DEPS.includes(x)), scripts = (pj?.["scripts"] ?? {}) as Record<string, unknown>, pm = pkgManager(isMember ? repoDir : join(repoDir, d));
     const boot: RawCmd = uiDep && typeof scripts["dev"] === "string" ? { cmd: `${pm} run dev`, cwd: d, cite: [at(d, "package.json")] } : uiDep && typeof scripts["start"] === "string" ? { cmd: `${pm} start`, cwd: d, cite: [at(d, "package.json")] } : null;
-    const js = d === "." || isMember ? (pj ? { dependsOn: [...new Set(deps.map((x) => nameToRoot.get(x)).filter((r): r is string => r !== undefined && r !== d))] } : {}) : {};
+    const js: { dependsOn?: string[] } = d === "." || isMember ? (pj ? { dependsOn: [...new Set(deps.map((x) => nameToRoot.get(x)).filter((r): r is string => r !== undefined && r !== d))] } : {}) : {};
+    // a member of a JS workspace names the others in its package.json; every other package is read from what its files mention
+    const edges = js.dependsOn && (isMember || members.length > 0) ? js : mentioned?.has(d) ? { dependsOn: mentioned.get(d)! } : {};
     return { name: typeof pj?.["name"] === "string" && pj["name"] ? pj["name"] : d === "." ? basename(resolve(repoDir)) : d, root: d, runner: null, cite: own.length ? own : [cmds[0] ? at(d, cmds[0].source) : at(d, "package.json")],
-      commands: { test: cmdOf("test"), lint: cmdOf("lint"), build: cmdOf("build"), start: null }, ui: { present: boot !== null, boot, cite: boot ? boot.cite : [] }, install, ...js };
+      commands: { test: cmdOf("test"), lint: cmdOf("lint"), build: cmdOf("build"), start: null }, ui: { present: boot !== null, boot, cite: boot ? boot.cite : [] }, install, ...edges };
   });
   // A test script that fans out over the workspace (nx, turbo, lerna, recursive pnpm or yarn) names no one package's suite, so the manifests cannot answer; the caller is told why ({ fanOut }) and decides whether a session is worth it.
   const fan = dirs.find((d) => fanOut((json(d)?.["scripts"] ?? {}) as Record<string, unknown>) !== null);

@@ -268,7 +268,8 @@ export async function runPackageSuites(
   const api = loadProjectApi(repoDir), all = packageSuiteSpecs(api, repoDir);
   if (!api || !all) return false;
   const everyPackage = opts.scope === true && repoScopeAll(repoDir); // #805: the repository's own rule
-  let sc = opts.scope && opts.changed && !everyPackage ? scopedSuites(all, opts.changed, (root) => api.dependsOn(root) ?? [], api.packages().map((p) => p.root)) : null; // RW-01 SCOPE: the suites of the packages the change touched and of those that depend on them
+  const edges = (root: string): readonly string[] => api.dependsOn(root) ?? api.packages().map((p) => p.root); // unknown edges: it may depend on any package, so it is never left out
+  let sc = opts.scope && opts.changed && !everyPackage ? scopedSuites(all, opts.changed, edges, api.packages().map((p) => p.root)) : null; // RW-01 SCOPE: the suites of the packages the change touched and of those that depend on them
   // RELEASE D3: every suite is in scope only because workspace-wide files changed (a lockfile, a root manifest, a shared config): a model reads those hunks
   // once and says whether every package must be checked. "Not every package" scopes to the packages the other changes own, the packages it names, and their
   // dependents; full, no answer, or an empty scope keeps every suite (fail safe). The judgment and what was left out are recorded on the receipt.
@@ -276,7 +277,7 @@ export async function runPackageSuites(
     const roots = api.packages().map((p) => p.root), ww = workspaceWideFiles(all, opts.changed, roots);
     if (ww.judgeable && ww.files.length) {
       const j = await opts.scopeJudge(ww.files, [...new Set(all.map((x) => x.cwd.replace(/\/+$/, "") || "."))]).catch(() => null);
-      const rest = opts.changed.filter((f) => !ww.files.includes(f)), narrow = j && !j.full ? scopedSuites(all, [...rest, ...j.packages.map((d) => (d === "." ? "." : `${d}/.loki-scope`))], (root) => api.dependsOn(root) ?? [], roots) : null;
+      const rest = opts.changed.filter((f) => !ww.files.includes(f)), narrow = j && !j.full ? scopedSuites(all, [...rest, ...j.packages.map((d) => (d === "." ? "." : `${d}/.loki-scope`))], edges, roots) : null;
       if (j) notProven.add(`${NA_PREFIX}verify scope: ${j.full ? "every package checked" : narrow?.run.length ? "only the packages the change can reach checked" : "every package checked (nothing narrower was named)"}; Loki's judge on ${ww.files.slice(0, 5).join(", ")}: ${j.reason}`);
       if (narrow && narrow.run.length) sc = narrow;
     }
@@ -286,7 +287,7 @@ export async function runPackageSuites(
   // answer or cannot tell runs it in full (fail safe). Owned packages always run in full. Each skip is recorded on the receipt with its reason.
   const depSkipped: { name: string; cmd: string; why: string }[] = [];
   if (sc && opts.changed && opts.dependentPlan) {
-    const roots = api.packages().map((p) => p.root), sp = splitDependents(sc.run, opts.changed, roots, (r) => api.dependsOn(r) ?? []);
+    const roots = api.packages().map((p) => p.root), sp = splitDependents(sc.run, opts.changed, roots, edges);
     const plan = sp.dependents.length ? await opts.dependentPlan(sp.dependents, sp.owned).catch(() => null) : null;
     const ap = applyDependentPlan(sc.run, sp.dependents, plan); depSkipped.push(...ap.skipped); if (ap.skipped.length) sc = { run: ap.run, skipped: sc.skipped };
   }
