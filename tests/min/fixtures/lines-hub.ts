@@ -477,6 +477,20 @@ say("L23 off turns it off, and the read says so", lookOffR.body.on === false && 
 // what a person reads never calls a job a line
 const words = JSON.stringify([await list(), (await call("GET", "/v1/needs", "owner-token")).body.items.filter((n: any) => n.jobs)]);
 say("L0 what a person reads says job, never line", !/\blines?\b/i.test(words.replace(/"lines":/g, "")), /.{40}\blines?\b.{40}/i.exec(words)?.[0]);
+// S1: a run a person stopped reads stopped, never failed, on the list, on its page and in its lines
+{
+  const { rebuildRun } = await import(`${cp}/server/runs.ts`);
+  const s = createApp({ dbPath: join(scratch, "stopped.db"), token: "owner-token", owner: "owner", repoDir: repo });
+  [["run.started", null, { origin_repo: "o/r", task_source: "text" }], ["stage.completed", "intake", { source: "text", task: "Add a dark mode" }], ["run.completed", null, { verdict: "FAILED", outcome: "CANCELLED", cancelled: true, not_proven: ["cancelled"] }]].forEach(([type, stage, data], i) =>
+    s.db.$client.query("insert into events (source_id, run_id, seq, ts, type, stage, data, line_sha256, received_at) values ('s', 'stop-1', ?, ?, ?, ?, ?, ?, ?)")
+      .run(i, `2026-12-22T10:00:0${i}.000Z`, type as string, stage as string | null, JSON.stringify(data), `s${i}`, "2026-12-22T10:00:00.000Z"));
+  rebuildRun(s.db, "s", "stop-1");
+  const get = async (path: string): Promise<any> => (await s.app.request(path, { headers: { authorization: "Bearer owner-token", host: "localhost" } })).json();
+  const row = (await get("/v1/work?state=all&include_hidden=1&full=1")).work[0], page = await get("/v1/runs/s/stop-1"), listed = (await get("/v1/runs")).runs[0];
+  const seen = [row?.label, row?.runs?.[0]?.label, row?.proof?.label, row?.lines?.label, page.effective_verdict, page.display_label, listed?.effective_verdict];
+  say("S1 stopped by a person never shows FAILED", !seen.some((w) => /FAILED|failed/.test(String(w))) && page.effective_verdict === "CANCELLED" && row?.label === "CANCELLED", seen);
+  s.close?.();
+}
 q.close?.();
 here.close?.();
 a.close?.();

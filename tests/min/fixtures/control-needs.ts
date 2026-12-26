@@ -274,3 +274,95 @@ for (const tenancy of [true, false]) try {
 } catch (e) {
   console.log(`FAIL ${HOST_LEG}, organisations ${tenancy ? "on" : "off"}: ${e instanceof Error ? e.message : String(e)}`);
 }
+
+// Hub speed and short rows: each leg has its own store. Runs are written as event lines and projected, as ingest does.
+{
+  const [root, dir] = [process.argv[2]!, process.argv[3]!], server = join(root, "packages/control-plane/src/server");
+  const { createApp } = await import(join(server, "app.ts"));
+  const { rebuildRun, titleOf } = await import(join(server, "runs.ts"));
+  const { gzipSync } = await import("node:zlib");
+  let apps = 0, clock = 0;
+  const open = (name = `hub-${++apps}`) => createApp({ dbPath: join(dir, `${name}.db`), token: "owner-token-for-the-rows", owner: "owner", repoDir: dir });
+  type App = ReturnType<typeof open>;
+  const at = () => new Date(Date.UTC(2026, 11, 22, 0, 0, clock++)).toISOString();
+  const add = (db: App["db"], run: string, list: [string, string | null, Record<string, unknown>][]) => {
+    const have = (db.$client.query("select count(*) n from events where source_id = 's' and run_id = ?").get(run) as { n: number }).n;
+    list.forEach(([type, stage, data], i) => db.$client.query("insert into events (source_id, run_id, seq, ts, type, stage, data, line_sha256, received_at) values ('s', ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(run, have + i, at(), type, stage, JSON.stringify(data), `${run}-${have + i}`, "2026-12-22T00:00:00.000Z"));
+    rebuildRun(db, "s", run);
+  };
+  const started = (repo: string, more: Record<string, unknown> = {}): [string, null, Record<string, unknown>] => ["run.started", null, { origin_repo: repo, task_source: "text", ...more }];
+  const intake = (task: string): [string, string, Record<string, unknown>] => ["stage.completed", "intake", { source: "text", task, title: task.slice(0, 72) }];
+  const ended = (verdict: string, more: Record<string, unknown> = {}): [string, null, Record<string, unknown>] => ["run.completed", null, { verdict, not_proven: [], ...more }];
+  const text = async (t: App, path: string): Promise<string> => (await t.app.request(path, { headers: { authorization: "Bearer owner-token-for-the-rows", host: "localhost" } })).text();
+  const read = async (t: App, path: string): Promise<any> => JSON.parse(await text(t, path));
+  const ok = (c: unknown, say: string) => { if (!c) throw new Error(say); };
+  const leg = async (name: string, f: () => Promise<void>) => { try { await f(); console.log(`PASS ${name}`); } catch (e) { console.log(`FAIL ${name}: ${e instanceof Error ? e.message.slice(0, 600) : String(e)}`); } };
+
+  await leg("a title of typed words is its first sentence cut at a word near 80 characters, and a start with no words is named by repository and time", async () => {
+    const long = `${"modernize the settings page ".repeat(6)}now`, two = "Fix the sign in button. Then look at the footer and the header and everything else on that page too.";
+    const t1 = titleOf({ source: "text", title: long.slice(0, 72), task: long }), t2 = titleOf({ source: "text", title: two.slice(0, 72), task: two });
+    ok(t1.length <= 80 && t1.endsWith("...") && long.startsWith(`${t1.slice(0, -3)} `), `long: ${t1}`);
+    ok(t2 === "Fix the sign in button", `sentence: ${t2}`);
+    ok(titleOf({ source: "issue", title: two }) === two, "the title of an issue is left as it is");
+    const t = open();
+    add(t.db, "bare", [started("o/r"), ended("VERIFIED")]);
+    const title = (await read(t, "/v1/work?state=all&include_hidden=1")).work[0]?.title;
+    ok(title === "Start in o/r, 2026-12-22 00:00", `no words: ${title}`);
+    t.close();
+  });
+
+  await leg("three address starts for one pull request are one row with 3 attempts, and its owner's row once the owner is here", async () => {
+    const t = open(), task = "Address this review comment on the branch loki/own-1.";
+    for (const run of ["ad-1", "ad-2", "ad-3"]) add(t.db, run, [started("o/r"), intake(task), ended("FAILED")]);
+    add(t.db, "far-1", [started("x/y"), intake(task), ended("FAILED")]);
+    const rows = async () => (await read(t, "/v1/work?state=all&include_hidden=1")).work as any[];
+    let mine = (await rows()).filter((w) => w.origin_repo === "o/r");
+    ok(mine.length === 1 && mine[0].attempts === 3, `address starts: ${JSON.stringify(mine.map((w) => [w.id, w.attempts]))}`);
+    add(t.db, "own-1", [started("o/r"), intake("Add a dark mode"), ended("VERIFIED")]);
+    mine = (await rows()).filter((w) => w.origin_repo === "o/r");
+    ok(mine.length === 1 && mine[0].attempts === 4 && mine[0].title === "Add a dark mode" && mine[0].runs.length === 3, `with its owner: ${JSON.stringify(mine.map((w) => [w.id, w.attempts, w.title]))}`);
+    ok((await rows()).filter((w) => w.origin_repo === "x/y").length === 1, "another repository keeps its own row");
+    const { stoppedTitle } = await import(join(server, "routes/needs.ts"));
+    ok(stoppedTitle({ starts: 46, repeats: 12 }) === "46 starts from 12 tasks stopped" && stoppedTitle({ starts: 3, repeats: 3 }) === "3 starts stopped", "the title of a folded row");
+    t.close();
+  });
+
+  await leg("the list of work carries no lines or holds, stays under 150 KB (50 KB gzipped) for 72 items, and its counts by repository agree with it", async () => {
+    const t = open("big");
+    for (let i = 0; i < 72; i++) add(t.db, `w-${i}`, [started(`o/r${i % 3}`), intake(`Change number ${i} of the settings page so that a person can find the thing they were looking for without scrolling`), ["receipt.sealed", null, { verdict: "FAILED", not_proven: ["the tests did not run"] }], ended("FAILED", { not_proven: ["the tests did not run"] })]);
+    const body = await text(t, "/v1/work?state=all&limit=200"), list = JSON.parse(body);
+    ok(list.work.length === 72, `rows: ${list.work.length}`);
+    ok(body.length < 150_000 && gzipSync(body).length < 50_000, `size: ${body.length} plain, ${gzipSync(body).length} gzipped`);
+    ok(list.work.every((w: any) => !("lines" in w) && !("holds" in w) && w.runs.length <= 3 && w.attempts === 1), "a row carries lines or holds");
+    const full = (await read(t, "/v1/work?state=all&limit=200&full=1")).work;
+    ok(full.length === 72 && full.every((w: any) => w.lines && "holds" in w), "?full=1 gives the whole row");
+    ok((await read(t, `/v1/work/${encodeURIComponent(list.work[0].id)}`)).work?.lines, "one piece of work keeps its lines");
+    ok((await read(t, "/v1/runs?limit=200")).runs.every((r: any) => !("holds" in r)) && (await read(t, "/v1/runs?limit=2&full=1")).runs.every((r: any) => "holds" in r), "the runs list");
+    const counts = (await read(t, "/v1/work/counts?by=repo")).repos;
+    ok(JSON.stringify(counts.map((c: any) => [c.repo, c.all, c.waiting + c.ready + c.running])) === JSON.stringify(["o/r0", "o/r1", "o/r2"].map((r) => { const m = list.work.filter((w: any) => w.origin_repo === r); return [r, m.length, m.filter((w: any) => ["waiting", "ready", "running"].includes(w.state)).length]; })), `counts: ${JSON.stringify(counts)}`);
+    t.close();
+  });
+
+  await leg("the lines of a run are made once: a warm list and a restart compute none, and a new end changes the row before the next read", async () => {
+    const { lineComputes } = await import(join(server, "result_lines.ts"));
+    let t = open("kept");
+    add(t.db, "k-1", [started("o/r"), intake("Add a dark mode"), ended("VERIFIED")]);
+    add(t.db, "k-2", [started("o/r"), intake("Add a footer"), ["stage.started", "implement", {}]]);
+    await read(t, "/v1/work?state=all&full=1");
+    let before = lineComputes();
+    await read(t, "/v1/work?state=all&full=1"); await read(t, "/v1/work?state=all"); await read(t, "/v1/needs");
+    ok(lineComputes() === before, `a warm read computed ${lineComputes() - before}`);
+    t.close();
+    t = open("kept");
+    await read(t, "/v1/work?state=all&full=1");
+    ok(lineComputes() === before, `after a restart ${lineComputes() - before} were computed again`);
+    add(t.db, "k-2", [ended("FAILED")]);
+    const row = (await read(t, "/v1/work?state=all&full=1")).work.find((w: any) => w.latest.run_id === "k-2");
+    ok(row.lines?.label === "FAILED" && lineComputes() > before, `the new end: ${JSON.stringify([row.label, row.lines?.label])}`);
+    before = lineComputes();
+    await read(t, "/v1/work?state=all&full=1");
+    ok(lineComputes() === before, "the next read computed again");
+    t.close();
+  });
+}
