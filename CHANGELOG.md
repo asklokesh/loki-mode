@@ -5,6 +5,11 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.98.2 - A pull request can never allow Loki to start your app
+
+### Fixed
+- In a clone with a cut history that stood on a pull request's branch, Loki read `verify.start_app` from that branch, so the pull request could allow the start itself. The setting now counts only when it is known to come from the target branch; when that cannot be told, nothing is started.
+
 ## v13.98.1 - FAILED needs something the change broke
 
 ### Changed
