@@ -42,8 +42,8 @@ export function UpdateView({ u, error, onRetry, onPress, busy = false, said = nu
 /** Reads the update part of the change, and again every few seconds while the last start is running. */
 export function UpdateOnMain({ changeId }: { changeId: string }) {
   const [u, setU] = useState<ChangeUpdate | null | undefined>(undefined), [error, setError] = useState<UpdateViewProps["error"]>(null);
-  const load = useCallback((): void => { getChangeUpdate(changeId).then((x) => { setU(x); setError(null); }, (e: unknown) => setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message })); }, [changeId]);
-  useEffect(() => { load(); }, [load]);
+  const load = useCallback((): Promise<void> => getChangeUpdate(changeId).then((x) => { setU(x); setError(null); }, (e: unknown) => setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message })), [changeId]);
+  useEffect(() => { void load(); }, [load]);
   const running = u?.last?.state === "running";
   useLive(load, EVERY_MS, running);
   const [before, setBefore] = useState<string | null>(null), { busy, said, act } = useAct(load);

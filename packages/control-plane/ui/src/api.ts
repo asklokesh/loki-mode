@@ -217,6 +217,8 @@ const flights = new Map<string, Flight>(), answers = new Map<string, { etag: str
 let writes = 0, answersFor = "", polled = 0;
 /** Forget every kept answer and every read on its way (sign-out; lib/data.ts clearKept). */
 export function forgetAnswers(): void { flights.clear(); answers.clear(); }
+/** The Hub's record changed without a request of this tab (a run event, another tab): a read that began before is not shared with one that starts now. */
+export const recordMoved = (): void => { writes++; };
 /** Reads that f starts before it returns take this time limit (lib/touch.ts, for a polled read). */
 export function within<T>(ms: number, f: () => T): T { const was = polled; polled = ms; try { return f(); } finally { polled = was; } }
 /** A request that changes something: once it is answered, no read that began before it is shared again. */
@@ -305,43 +307,6 @@ export async function sendJson<T>(method: "POST" | "PUT" | "DELETE", path: strin
 }
 const postJson = <T,>(path: string, body: unknown): Promise<T> => sendJson<T>("POST", path, body);
 
-/** Subscribe to the runs-list SSE stream (GET /v1/stream). Uses fetch so the bearer header can be sent; reconnects until stop() is called.
- *  #743: onDown after two failed connections in a row (the service stopped answering), onUp once it answers again. No extra timer. */
-export function watchRuns(onChange: () => void, retryMs = 3000, health: { onDown?: () => void; onUp?: () => void } = {}): () => void {
-  const ctl = new AbortController();
-  const wait = (ms: number) => new Promise<void>((res) => { const t = setTimeout(res, ms); ctl.signal.addEventListener("abort", () => { clearTimeout(t); res(); }, { once: true }); });
-  let misses = 0, down = false;
-  const miss = (): void => { if (ctl.signal.aborted) return; misses++; if (misses >= 2 && !down) { down = true; health.onDown?.(); } };
-  void (async () => {
-    while (!ctl.signal.aborted) {
-      try {
-        const res = await fetch(`${base()}/v1/stream`, { headers: authHeaders({ accept: "text/event-stream" }), signal: ctl.signal });
-        // lane E1: with tenancy on, an API token without the machine scope gets a 403 the tenancy guard writes (code scope_*). The service is up; this
-        // token may not follow the stream. Stop asking, and never report the service down. (Tenancy off sends no such code, so nothing changes there.)
-        if (res.status === 403 && /^scope_/.test(String(((await res.clone().json().catch(() => ({}))) as { code?: unknown }).code ?? ""))) return;
-        if (res.status === 401) { onChange(); return; } // this sign-in ended (here or from another browser): the read says so and the sign-in page shows
-        if (!res.ok) miss();
-        if (res.ok && res.body) {
-          misses = 0;
-          if (down) { down = false; health.onUp?.(); onChange(); }
-          const reader = res.body.getReader();
-          const dec = new TextDecoder();
-          let buf = "";
-          for (;;) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buf += dec.decode(value, { stream: true });
-            const frames = buf.split("\n\n");
-            buf = frames.pop() ?? "";
-            if (frames.some((f) => /^event: run$/m.test(f))) onChange();
-          }
-        }
-      } catch { miss(); /* dropped or aborted: retry below */ }
-      await wait(retryMs);
-    }
-  })();
-  return () => ctl.abort();
-}
 /** Start a run: target is owner/repo#N or a plain task. */
 export type RoleModels = Partial<Record<"plan" | "dev" | "test" | "review" | "advisor", string>>;
 export interface StartOptions { repo: string; provider?: string; model?: string; budget?: string; roles?: RoleModels; split?: boolean; program?: boolean; hub?: boolean }

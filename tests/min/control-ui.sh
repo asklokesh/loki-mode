@@ -156,6 +156,11 @@ await leg("a read after a write, or asked fresh, follows the one on its way", as
   sent[0]!.answer({ n: "old" }); eq(await before, { n: "old" }, "the first");
   await tick(); eq(sent.length, 3, "one more follows"); sent[2]!.answer({ n: "new" }); eq(await after, { n: "new" }, "after the write");
 });
+await leg("after a run event the readers of a path share one new read, never the one that began before it", async () => {
+  const before = api.get("/v1/m"); await tick(); api.recordMoved();
+  const a = api.get("/v1/m"), b = api.get("/v1/m"); eq([a === before, a === b], [false, true], "shared after the event");
+  sent[0]!.answer({ n: "old" }); await before; await tick(); eq(sent.length, 2, "one more read"); sent[1]!.answer({ n: "new" }); eq(await a, { n: "new" }, "the answer");
+});
 await leg("a read with no answer fails in words after its time limit, and the next one starts anew", async () => {
   const e: any = await api.within(30, () => api.get("/v1/c")).then(() => null, (x: unknown) => x);
   eq([e?.status, e?.code, e?.message], [0, "timeout", "The Hub did not answer in 0.03 seconds."], "timeout");

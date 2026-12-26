@@ -2324,7 +2324,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       });
       await leg("974 plan: a line is changed on the goal's page, Loki plans again, and the new plan with its Go comes back to the page by itself", async () => {
         const p = await b.newPage({ viewport: { width: 1280, height: 900 } }), at = new Date().toISOString();
-        p.setDefaultTimeout(20_000);
+        p.setDefaultTimeout(60_000); // the poll waits twice as long as a slow answer took, so a busy machine makes it slower, never wrong
         const plan = (text: string, waiting: boolean) => ({ program_id: "p", text: "Plan", lines: [{ id: "L1", text, state: "open" }], shown: waiting ? { at, on: "record", waits: true, until: new Date(Date.now() + 600_000).toISOString() } : null, waiting, how: ["go"] });
         let sent = 0, asked = 0;
         await p.route("**/v1/programs/*/plan*", async (r: any) => {
@@ -2817,6 +2817,15 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq(lists(), before, "needs, work, runners, views, stop and programs reads after events that changed nothing");
           hub.change("FAILED"); hub.run();
           await until(() => hub.count("/v1/needs") > before[0]!, "a changed run does not move the tick");
+        } finally { await ctx.close(); hub.stop(); }
+      });
+      // Plant: lib/data.ts pageRead waits for the runs answer (afterRuns) whoever asks.
+      await leg("cold Home of a signed-in browser: its list is asked for beside the runs, not after them, and once", async () => {
+        const hub = shared({ slow: true }), ctx = await b.newContext(), p = await ctx.newPage();
+        try {
+          await ctx.addInitScript(() => localStorage.setItem("loki-control-token", "held"));
+          await p.goto(hub.url); await p.waitForSelector(".nav"); await sleep(3000);
+          eq([hub.seen.indexOf("/v1/needs") < hub.seen.indexOf("/v1/programs"), hub.needsNow.times], [true, 1], "needs before what waits for the runs, and once");
         } finally { await ctx.close(); hub.stop(); }
       });
       await leg("signed out: a tab whose first read is refused starts no read that is keyed on the tick", async () => {

@@ -1,23 +1,26 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. Events are gathered, one reload at most every EVENTS_EVERY_MS.
 import { useLive } from "./touch";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { answerAsk, authToken, followSignIn, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getStops, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, ownsHub, probeWhoami, putMe, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type StopView, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
+import { answerAsk, authToken, followSignIn, forgetAnswers, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getStops, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, ownsHub, probeWhoami, putMe, recordMoved, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type StopView, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { repoName, runKey, runTitle, startView, tenancyFrom, workHref, type GoalRow } from "./model";
 import type { RecentWork } from "../components/Shell";
 import { hubGet } from "./pages";
 import { pulse } from "./pulse";
 import { digest, watchHub, who } from "./stream";
 
-// ---- The first runs answer: what is keyed on a tick waits for it, so a tab with no sign-in asks nothing more ----
+// ---- The first runs answer: what the shell keys on a tick waits for it, so a tab with no sign-in asks nothing more ----
 let answered = false, openAnswered: () => void = () => undefined;
 const firstAnswer = new Promise<void>((res) => { openAnswered = res; });
 const runsAnswered = (): void => { answered = true; openAnswered(); };
 const afterRuns = (f: () => void): void => { if (answered) f(); else void firstAnswer.then(f); };
+/** The list a page is there for: a tab that holds a sign-in reads it beside the runs, so a slow runs answer does not hold up the first rows. With none it waits. */
+const pageRead = (f: () => void): void => { if (authToken()) f(); else afterRuns(f); };
 
 /** True once the runs answered and either the page drew its first content or AFTER_MS passed: the shell's own reads and the warming of parts wait for it. */
 export const AFTER_MS = 1500;
 export function useAfterContent(ready: boolean): boolean {
-  const [drawn, setDrawn] = useState(false), [late, setLate] = useState(false);
+  const [drawn, setDrawn] = useState(false), [late, setLate] = useState(false), [known, setKnown] = useState(answered);
+  useEffect(() => { let on = true; afterRuns(() => { if (on) setKnown(true); }); return () => { on = false; }; }, []);
   useEffect(() => { const t = setTimeout(() => setLate(true), AFTER_MS); return () => clearTimeout(t); }, []);
   useEffect(() => {
     if (!ready || drawn || late) return;
@@ -27,7 +30,7 @@ export function useAfterContent(ready: boolean): boolean {
     look();
     return () => seen.disconnect();
   }, [ready, drawn, late]);
-  return ready && (drawn || late);
+  return ready && known && (drawn || late);
 }
 
 // ---- The Hub pushes open asks (hello frame): the ask reader hears it here ----
@@ -66,7 +69,7 @@ export function useData(): Data {
         // the tick moves when the runs read differently, never on the first answer (what waited for it has not read yet)
         const sig = runsDigest(named), moved = mark.current === null ? failed.current : forced.current || sig !== mark.current;
         mark.current = sig; forced.current = false; failed.current = false;
-        if (moved) setTick((t) => t + 1);
+        if (moved) { recordMoved(); setTick((t) => t + 1); }
         runsAnswered();
       } catch (e) {
         const status = e instanceof HttpError ? e.status : 0, held = !!authToken(), slow = e instanceof HttpError && e.code === "timeout";
@@ -155,6 +158,7 @@ export function kept<T>(key: string): { v: T; at: number } | null {
 }
 export function clearKept(): void {
   try { for (const k of Object.keys(localStorage)) if (k.startsWith(KEPT)) localStorage.removeItem(k); } catch { /* storage blocked */ }
+  forgetAnswers();
 }
 /** The live list when there is one (and it is kept), else the kept copy with the time it was read. */
 export function useKept<T>(key: string, live: T | null): { shown: T | null; asOf: number | null } {
@@ -401,7 +405,7 @@ export function useNeeds(tick: unknown, f: { repo?: string | null; person?: stri
   useEffect(() => {
     const my = ++turn.current;
     setLoading(true);
-    afterRuns(() => { if (my === turn.current) getNeeds(null, f).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setGot({ of, a: x }); setError(null); } }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); }); });
+    pageRead(() => { if (my === turn.current) getNeeds(null, f).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setGot({ of, a: x }); setError(null); } }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); }); });
   }, [tick, again, f.repo, f.person]); // eslint-disable-line react-hooks/exhaustive-deps -- f is read by its two values
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   const more = (): void => {
@@ -429,7 +433,7 @@ export function useWorkIndex(q: WorkIndexQuery, refresh: unknown): WorkIndexStat
     const my = ++turn.current, keep = Math.max(loaded.current, 1);
     if (lastKey.current !== key) { lastKey.current = key; loaded.current = 0; setRows([]); setData(null); }
     setLoading(true);
-    afterRuns(() => { if (my === turn.current) void (async (): Promise<void> => {
+    pageRead(() => { if (my === turn.current) void (async (): Promise<void> => {
       const out = new Map<string, WorkItem>();
       let first: WorkIndexResponse | null = null, cursor: string | null = null;
       for (let pages = 0; pages < keep; pages++) {

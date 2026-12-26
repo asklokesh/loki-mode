@@ -21,6 +21,7 @@
 // Pure helpers for tests and tables: ageText, exactText, durText, moneyText, countText.
 import { Button, CopyButton } from "./Controls";
 import { useLive, useOnline } from "../lib/touch";
+import { useAfterContent } from "../lib/data";
 import { Component, Fragment, useState, type ReactNode, useEffect } from "react";
 import { commandSaid, get, type WorkProof } from "../api";
 import { Icon, type IconId, type Tone } from "./Icon";
@@ -207,6 +208,6 @@ export class ErrorBoundary extends Component<{ at?: string; whole?: boolean; chi
 export function UnreadableNote() {
   const [say, setSay] = useState<string | null>(null);
   // an older Hub, a page before sign-in or a Hub that is not answering says nothing here; the page itself says what is wrong then
-  useLive(() => get<{ sentence?: unknown }>("/v1/unreadable").then((r) => setSay(typeof r?.sentence === "string" ? r.sentence : null)), 60_000);
+  useLive(() => get<{ sentence?: unknown }>("/v1/unreadable").then((r) => setSay(typeof r?.sentence === "string" ? r.sentence : null)), 60_000, useAfterContent(true));
   return say ? <div className="lk-base" data-testid="unreadable"><Note tone="bad" icon="alert">{say}</Note></div> : null; // first in the toast corner's stack (ToastHost), so no toast lies over it
 }

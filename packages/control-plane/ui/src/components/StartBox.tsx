@@ -11,7 +11,7 @@ import { Icon } from "./Icon";
 import { Empty, Note } from "./Status";
 import { getRepos, getWorkCaps, previewContract, sendJson, startContract, type ContractView, type StartAck, type WorkCaps } from "../api";
 import { canDo, startQueueLine } from "../lib/model";
-import { choiceFor, readGoals, startChoices, type RepoChoice } from "../lib/data";
+import { choiceFor, readGoals, startChoices, useAfterContent, type RepoChoice } from "../lib/data";
 import { keepDraft, noteStarted, startedFrom, takeDraft, type Started } from "../lib/started";
 import { StartedLine } from "./Started";
 import { appNameFrom, dollarText, plainRefusal, readStartText, startLine } from "../lib/issues";
@@ -97,7 +97,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [caps, setCaps] = useState<WorkCaps | null>(null); // start and start_who: an older server sends neither
   const loadChoices = (): Promise<void> => getRepos().then((r) => { const c = startChoices(r, origins); setChoices(c); setPick((p) => p || (choiceFor(c, defaultRepo)?.value ?? "")); })
     .catch((e: unknown) => { setChoices([]); setErr(plainRefusal((e as Error).message)); });
-  useEffect(() => { getWorkCaps().then(setCaps).catch(() => setCaps(null)); }, []);
+  const later = useAfterContent(true);
+  useEffect(() => { if (later) getWorkCaps().then(setCaps).catch(() => setCaps(null)); }, [later]);
   useEffect(() => { setPick(""); }, [defaultRepo]);
   useEffect(() => { void loadChoices(); }, [defaultRepo, origins.join("|")]); // eslint-disable-line react-hooks/exhaustive-deps -- a new repository in the list never undoes the choice a person made
   useEffect(() => {

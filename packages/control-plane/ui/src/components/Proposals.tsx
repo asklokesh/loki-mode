@@ -25,10 +25,8 @@ export function LookFirst({ kind, id, about }: { kind: LookKind; id: string; abo
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [unread, setUnread] = useState<string | null>(null);
-  const load = useCallback(() => {
-    getLook(kind, id).then((l) => { setLook(l); setUnread(null); }).catch((e: unknown) => setUnread(msg(e)));
-  }, [kind, id]);
-  useEffect(load, [load]);
+  const load = useCallback((): Promise<void> => getLook(kind, id).then((l) => { setLook(l); setUnread(null); }).catch((e: unknown) => setUnread(msg(e))), [kind, id]);
+  useEffect(() => { void load(); }, [load]);
   const running = look?.state === "running";
   useLive(load, 30_000, running);
   const press = (): void => {
