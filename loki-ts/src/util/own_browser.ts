@@ -1,6 +1,6 @@
 // Loki's own browser road: find a browser on this computer and drive it over its debugging pipe.
 // A new file because no module owns finding and driving a browser; visual_evidence.ts only calls the repository's tool.
-// One driver (DRIVER_SOURCE, node builtins only) serves openPage, shot and a kept script, so all three see a page the same way.
+// One driver (DRIVER_SOURCE, node builtins only) serves openPage, visit and a kept script, so all three see a page the same way.
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -19,7 +19,13 @@ export type Step =
   | { do: "expect"; role?: string; name?: string; value?: string; text?: string };
 export interface PageNode { ref: string; role: string; name: string; value: string }
 export interface Look { url: string; title: string; nodes: PageNode[]; text: string; picture: string | null; mark: string; requests: string[] }
-export interface Page { look(pictureFile?: string): Promise<Look>; act(step: Step): Promise<{ ok: boolean; said: string }>; close(): Promise<void> }
+/** One window width of a page. wide: the page itself is wider than the window; cut: text that ends behind the edge of its box or of the window. */
+export interface WidthReading { width: number; wide: { name: string; to: number } | null; cut: { name: string; text: string }[]; empty: boolean; rows?: number } // rows: table rows, list items and articles in sight, menus, headers and footers aside
+/** What a page showed while it was open. errors: thrown or printed as an error; failed: requests to the app itself that it answered with a fault of its own (500 and up);
+ *  absent: paths of the page's own files (script, style, picture, font) the app does not have; refused: other hosts, which this browser never opens, and sockets
+ *  nobody answered. waiting: a request was still open when the page was read. phone is null when the page did not open. at: the path the browser ended on, after any redirect. */
+export interface PageReading { at?: string; absent?: string[]; waiting?: boolean; opened: boolean; said: string; status: number | null; errors: string[]; failed: string[]; refused: { host: string; type: string }[]; desktop: WidthReading | null; phone: WidthReading | null }
+export interface Page { look(pictureFile?: string): Promise<Look>; act(step: Step): Promise<{ ok: boolean; said: string }>; close(): Promise<void>; report(): Promise<Omit<PageReading, "opened" | "said">>; words(): Promise<string> }
 
 const NONE_SAY = `No browser on this computer. Name one with ${BROWSER_PATH_ENV}, or install one that is built on Chromium.`;
 export const browserHome = (env: NodeJS.ProcessEnv = process.env): string => join(env["HOME"] || homedir(), ".loki", "browser");
@@ -61,6 +67,7 @@ import { join } from "node:path";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clean = (v) => String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim();
+const DRAWN = new Set(["placeholder", "value", "alt", "title", "label"]); // attributes a browser draws as text
 const originOf = (u) => new URL(u).origin.replace(/^ws/, "http");
 
 export function sameOrigin(url, appUrl) {
@@ -77,17 +84,67 @@ export function routeOf(method, url) {
   return method + " " + path.split("/").map((p) => (changing.test(p) ? ":id" : p)).join("/");
 }
 
+// Read in the page. What scrolls, moves, ends in an ellipsis or sits in a box that cuts its content is made that way, so it is left out: a page counts as wide when
+// nothing on the way to its widest part says what happens to what does not fit, and a text as cut when its own box cuts it.
+const measure = () => {
+  const doc = document.documentElement;
+  const body = document.body;
+  const width = doc.clientWidth;
+  const css = (e) => getComputedStyle(e);
+  const clips = (e) => /hidden|clip/.test(css(e).overflowX);
+  const set = (e) => css(e).overflowX !== "visible"; // somebody decided what happens to what does not fit
+  const top = (e) => e === doc || e === body;
+  const name = (e) => e.tagName.toLowerCase() + (e.id ? "#" + e.id : "") + [...e.classList].slice(0, 2).map((c) => "." + c).join("");
+  const seen = (e) => {
+    const r = e.getBoundingClientRect();
+    const s = css(e);
+    return r.width > 1 && r.height > 1 && s.visibility === "visible" && s.opacity !== "0";
+  };
+  const up = (e) => {
+    const out = [];
+    for (let p = e; p; p = p.parentElement) out.push(p);
+    return out;
+  };
+  const all = body ? [...body.querySelectorAll("*")] : [];
+  let wide = null;
+  if (body && !set(doc) && !set(body) && doc.scrollWidth > width + 1) {
+    let most = width + 1;
+    for (const e of all) {
+      const right = e.getBoundingClientRect().right + scrollX;
+      if (right <= most || !seen(e) || up(e).some((p) => !top(p) && (set(p) || css(p).transform !== "none"))) continue;
+      most = right;
+      wide = { name: name(e), to: doc.scrollWidth };
+    }
+  }
+  const cut = [];
+  for (const e of all) {
+    const own = [...e.childNodes].filter((n) => n.nodeType === 3 && n.data.trim());
+    if (!own.length || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|TEXTAREA)$/.test(e.tagName) || !seen(e)) continue;
+    const s = css(e);
+    if (!clips(e) || e.clientWidth <= 1 || s.textOverflow === "ellipsis" || up(e).some((p) => css(p).transform !== "none" || (!top(p) && p !== e && set(p)))) continue;
+    const range = document.createRange();
+    range.setStartBefore(own[0]);
+    range.setEndAfter(own[own.length - 1]);
+    const at = range.getBoundingClientRect();
+    const edge = e.getBoundingClientRect().left + e.clientLeft + e.clientWidth;
+    if (at.right > edge + 1 && at.left < edge - 1) cut.push({ name: name(e), text: own.map((n) => n.data).join(" ").replace(/\s+/g, " ").trim().slice(0, 60) });
+  }
+  const drawn = all.some((e) => /^(IMG|SVG|CANVAS|VIDEO|IFRAME|OBJECT|EMBED|INPUT|BUTTON|SELECT|TEXTAREA)$/i.test(e.tagName) && seen(e));
+  const rows = all.filter((e) => e.matches("tbody tr, li, article, [role=row], [role=listitem]") && !e.closest("nav, header, footer, aside, [role=navigation]") && seen(e)).length;
+  return { width, wide, cut, empty: !body || (!body.innerText.trim() && !drawn), rows };
+};
+
 // The browser gets what a program needs to start, never Loki's keys and tokens.
 export const browserEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|LC_\w+|XDG_\w+|FONTCONFIG_\w+|LD_LIBRARY_PATH|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k)));
 
 export async function open(browserPath, appUrl, o = {}) {
   if (o.signal && o.signal.aborted) throw new Error("aborted");
   const host = new URL(appUrl).hostname.replace(/^\[|\]$/g, "");
-  const profile = mkdtempSync(join(tmpdir(), "loki-browser-"));
+  const profile = mkdtempSync(join(o.home || tmpdir(), "loki-browser-"));
   const child = spawn(browserPath, [
     "--headless=new", "--remote-debugging-pipe", "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check",
     "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--hide-scrollbars",
-    "--window-size=1280,800", "--password-store=basic", "--use-mock-keychain", "--no-proxy-server",
+    "--window-size=1280,800", "--disable-features=IsolateSandboxedIframes", "--password-store=basic", "--use-mock-keychain", "--no-proxy-server",
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE " + host, "about:blank",
   ], { detached: true, env: browserEnv(process.env), stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   child.on("error", () => undefined);
@@ -96,7 +153,9 @@ export async function open(browserPath, appUrl, o = {}) {
     throw new Error("the browser program could not be started");
   }
   const waiting = new Map();
-  const inflight = new Set();
+  const inflight = new Map(); // request id: its type
+  const sockets = new Map();
+  let moved = Date.now();
   let dead = false;
   let loaded = true;
   let nextId = 0;
@@ -104,6 +163,13 @@ export async function open(browserPath, appUrl, o = {}) {
   let mainFrame;
   let asked = [];
   let refused = [];
+  const asks = new Map();
+  const trouble = { status: null, errors: [], failed: [], absent: [], refused: [], waiting: false };
+  const wrong = (list, text) => {
+    const t = clean(text).slice(0, 400);
+    if (t && !list.includes(t)) list.push(t);
+  };
+  const first = (v) => String(v ?? "").split("\n")[0];
   const die = () => {
     dead = true;
     for (const w of waiting.values()) w.no(new Error("the browser closed"));
@@ -124,17 +190,34 @@ export async function open(browserPath, appUrl, o = {}) {
   });
   const quiet = (method, params) => send(method, params).catch(() => undefined);
   const onEvent = (method, p) => {
+    if (method.startsWith("Network.")) moved = Date.now();
     if (method === "Fetch.requestPaused") {
       const url = p.request.url;
       if (/^(data|blob|about):/.test(url) || sameOrigin(url, appUrl)) return void quiet("Fetch.continueRequest", { requestId: p.requestId });
       refused.push(clean(new URL(url).host));
+      trouble.refused.push({ host: clean(new URL(url).host), type: p.resourceType });
       quiet("Fetch.failRequest", { requestId: p.requestId, errorReason: "BlockedByClient" });
     } else if (method === "Network.requestWillBeSent") {
       if (p.type === "Document" && p.frameId === mainFrame) inflight.clear();
-      if (["Document", "Script", "Stylesheet", "XHR", "Fetch"].includes(p.type)) inflight.add(p.requestId);
+      if (["Document", "Script", "Stylesheet", "XHR", "Fetch"].includes(p.type)) inflight.set(p.requestId, p.type);
+      asks.set(p.requestId, sameOrigin(p.request.url, appUrl) ? { said: clean(routeOf(p.request.method, p.request.url)), path: clean(new URL(p.request.url).pathname) } : null);
       if (sameOrigin(p.request.url, appUrl)) asked.push(clean(routeOf(p.request.method, p.request.url)));
+    } else if (method === "Network.responseReceived") {
+      if (p.type === "Document" && p.frameId === mainFrame) trouble.status = p.response.status;
+      else if (!asks.get(p.requestId)) return;
+      else if (p.response.status >= 500) wrong(trouble.failed, asks.get(p.requestId).said + " answered " + p.response.status);
+      else if ([404, 410].includes(p.response.status) && ["Script", "Stylesheet", "Image", "Font", "Media"].includes(p.type)) wrong(trouble.absent, asks.get(p.requestId).path); // a 404 to a call is an answer
     } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
       inflight.delete(p.requestId);
+    } else if (method === "Network.webSocketCreated") {
+      sockets.set(p.requestId, clean(new URL(p.url).host));
+    } else if (method === "Network.webSocketHandshakeResponseReceived") {
+      if (p.response.status === 101) sockets.delete(p.requestId);
+    } else if (method === "Runtime.exceptionThrown") {
+      const d = p.exceptionDetails;
+      wrong(trouble.errors, d.exception && d.exception.description ? first(d.exception.description) : d.text + " " + first(d.exception && d.exception.value));
+    } else if (method === "Runtime.consoleAPICalled" && p.type === "error") {
+      wrong(trouble.errors, p.args.map((a) => first(a.value ?? a.description)).join(" "));
     } else if (method === "Page.frameStartedLoading" && p.frameId === mainFrame) {
       loaded = false;
     } else if ((method === "Page.frameStoppedLoading" && p.frameId === mainFrame) || method === "Page.loadEventFired") {
@@ -185,9 +268,18 @@ export async function open(browserPath, appUrl, o = {}) {
   };
   if (o.signal) o.signal.addEventListener("abort", onAbort);
   let closed = false;
+  // The process ends with the browser still open: nothing of it stays.
+  const onExit = () => {
+    if (child.pid) signalGroup("SIGKILL");
+    try {
+      rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    } catch {}
+  };
+  process.prependOnceListener("exit", onExit); // before whoever clears the folder the browser writes in
   const close = async () => {
     if (closed) return;
     closed = true;
+    process.off("exit", onExit);
     if (o.signal) o.signal.removeEventListener("abort", onAbort);
     if (child.pid) {
       signalGroup("SIGTERM");
@@ -203,7 +295,14 @@ export async function open(browserPath, appUrl, o = {}) {
   // Settled is a fact: the load event fired and no request the page needs is in flight. No time limit of its own; the caller's ends it.
   const settle = async () => {
     await send("Runtime.evaluate", { expression: "new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)))", awaitPromise: true }).catch(() => undefined);
-    while (!dead && !(loaded && inflight.size === 0)) await sleep(20);
+    while (!dead && !(loaded && inflight.size === 0)) {
+      // A page that is watched is read once it has loaded and only calls are open that nothing moved on for a second: a call the server keeps open has no end.
+      if (o.watch && loaded && Date.now() - moved > 1000 && [...inflight.values()].every((t) => t === "XHR" || t === "Fetch")) {
+        inflight.clear();
+        trouble.waiting = true;
+      }
+      await sleep(20);
+    }
     if (dead) throw new Error("the browser closed");
   };
   const tree = async () => {
@@ -236,6 +335,35 @@ export async function open(browserPath, appUrl, o = {}) {
       mark: createHash("sha256").update(t.text + "\n" + scrollY).digest("hex"),
       requests,
     };
+  };
+  // The one place that reads what a page can draw as text, in every frame and shadow root: laid out text (generated content too), the values of fields, the
+  // choices of a list, and the attributes a browser draws. As it is written, as it is drawn, and as a reader copies it. An element that is not laid out is not read.
+  const words = async () => {
+    const shot = await send("DOMSnapshot.captureSnapshot", { computedStyles: [] });
+    const out = [await read("document.title"), await read("document.body ? document.body.innerText : ''")];
+    for (const d of shot.documents) {
+      const field = new Map((d.nodes.inputValue?.index ?? []).map((n, i) => [n, d.nodes.inputValue.value[i]]));
+      const area = new Map((d.nodes.textValue?.index ?? []).map((n, i) => [n, d.nodes.textValue.value[i]]));
+      const laid = new Set(d.layout.nodeIndex);
+      for (const at of d.layout.text) if (at >= 0) out.push(shot.strings[at]);
+      (d.nodes.parentIndex ?? []).forEach((up, n) => { // a parent stands before its children
+        if (!laid.has(n) && !(laid.has(up) && /^(SELECT|OPTGROUP|OPTION)$/i.test(shot.strings[d.nodes.nodeName[up]] ?? ""))) return;
+        laid.add(n);
+        const own = d.nodes.attributes?.[n] ?? [];
+        for (const at of [d.nodes.nodeValue?.[n], field.get(n), area.get(n), ...own.filter((_, i) => i % 2 === 1 && DRAWN.has(shot.strings[own[i - 1]]))]) if (at >= 0) out.push(shot.strings[at]);
+      });
+    }
+    return out.join("\n");
+  };
+  const report = async () => {
+    await settle();
+    const desktop = await read("(" + measure + ")()");
+    await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await settle();
+    await settle(); // a page that lays itself out again on a resize asks for its own frame first
+    const phone = await read("(" + measure + ")()");
+    for (const host of sockets.values()) trouble.refused.push({ host, type: "WebSocket" });
+    return { ...trouble, at: clean(await read("location.pathname")), desktop, phone };
   };
   const perform = async (step) => {
     if (step.do === "goto") {
@@ -297,6 +425,7 @@ export async function open(browserPath, appUrl, o = {}) {
     mainFrame = targetId;
     session = (await send("Target.attachToTarget", { targetId, flatten: true })).sessionId;
     for (const domain of ["Page", "Network", "Accessibility", "DOM"]) await send(domain + ".enable");
+    if (o.watch) await send("Runtime.enable");
     await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
     // The page starts on the app itself, so a session and a kept script begin at the same place.
     if (!o.blank) await act({ do: "goto", path: appUrl });
@@ -304,7 +433,7 @@ export async function open(browserPath, appUrl, o = {}) {
     await close();
     throw e;
   }
-  return { look, act, close, alive: () => !dead };
+  return { look, act, close, report, words, alive: () => !dead };
 }
 
 export const look = (page, pictureFile) => page.look(pictureFile);
@@ -354,31 +483,39 @@ export function driverFile(env: NodeJS.ProcessEnv = process.env): string {
   return file;
 }
 
-interface Driver { open(path: string, appUrl: string, o?: { signal?: AbortSignal; blank?: boolean }): Promise<Page> }
+interface Driver { open(path: string, appUrl: string, o?: { signal?: AbortSignal; blank?: boolean; watch?: boolean; home?: string }): Promise<Page> }
 const driver = async (): Promise<Driver> => (await import(pathToFileURL(driverFile()).href)) as Driver;
 
 export async function openPage(browser: OwnBrowser, appUrl: string, o: { signal?: AbortSignal } = {}): Promise<Page> {
   return (await driver()).open(browser.path, appUrl, o);
 }
 
-/** One picture of one address. Resolves false on any error, on abort, and when `ms` runs out. */
-export async function shot(browser: OwnBrowser, url: string, file: string, ms: number, signal?: AbortSignal): Promise<boolean> {
-  if (ms <= 0 || signal?.aborted) return false;
-  const stop = new AbortController();
-  const onAbort = (): void => stop.abort();
-  const timer = setTimeout(onAbort, ms);
+/** One address opened once: its picture when a file is named, and what it showed. home: the folder the browser keeps its own files in while it is open. A browser that closes by itself (a busy
+ *  computer) has read nothing, so another one is opened once, in the same wait. Null on any error of the browser, on abort, and when `ms` runs out, and `tell` gets the reason.
+ *  `saw` gets every text the page held, before and after its picture and at both widths; it is no part of the reading. */
+export async function visit(browser: OwnBrowser, url: string, file: string | null, ms: number, signal?: AbortSignal, home?: string, tell?: (why: string) => void, saw?: (text: string) => void): Promise<PageReading | null> {
+  const stop = new AbortController(), onAbort = (): void => stop.abort(), timer = setTimeout(onAbort, Math.max(0, ms));
   signal?.addEventListener("abort", onAbort);
-  let page: Page | null = null;
+  const ended = (): boolean => signal?.aborted === true || stop.signal.aborted || ms <= 0;
+  let why = "";
   try {
-    page = await (await driver()).open(browser.path, url, { signal: stop.signal, blank: true });
-    if (!(await page.act({ do: "goto", path: url })).ok) return false;
-    await page.look(file);
-    return !stop.signal.aborted;
-  } catch {
-    return false;
+    for (let n = 0; n < 2 && !ended(); n++) {
+      let page: Page | null = null;
+      try {
+        page = await (await driver()).open(browser.path, url, { signal: stop.signal, blank: true, watch: true, ...(home ? { home } : {}) });
+        const went = await page.act({ do: "goto", path: url });
+        const text = async (): Promise<void> => { if (went.ok && saw) saw(await page!.words()); };
+        if (went.ok && file) { await text(); await page.look(file); }
+        await text();
+        const seen = await page.report();
+        await text();
+        if (!ended()) return { opened: went.ok, said: went.said, ...seen, ...(went.ok ? {} : { desktop: null, phone: null }) };
+      } catch (e) { why = String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 120); } finally { await page?.close(); }
+    }
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
-    await page?.close();
   }
+  tell?.(signal?.aborted ? "the look was stopped" : ended() ? `the page was not read within ${Math.round(ms / 1000)} seconds` : `Loki's browser failed twice: ${why}`);
+  return null;
 }

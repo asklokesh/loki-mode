@@ -598,6 +598,10 @@ fi
 if [ "$stage" = "implement" ]; then
   sid="$(printf '%s\n' "$prompt" | sed -n 's/^Slice \([A-Za-z0-9_-]*\) of [0-9]* for .*/\1/p' | head -1)"
   if [ -n "${E2E_STUB_CONFLICT_SLICE:-}" ] && [ "$sid" = "$E2E_STUB_CONFLICT_SLICE" ]; then echo "LOKI_SPEC_CONFLICT: slice $sid asks for two incompatible search backends"; exit 0; fi # tests/min/decompose-and-intake.sh: this one slice stops on its own conflict
+  _stub_edit() { # E2E_STUB_EDIT_FILE: rewrite E2E_STUB_EDIT_FROM to E2E_STUB_EDIT_TO there (an existing assertion's value); in the stack and done modes
+    [ -n "${E2E_STUB_EDIT_FROM:-}" ] && python3 -I -c 'import os; p=os.environ["E2E_STUB_EDIT_FILE"]; s=open(p).read(); open(p,"w").write(s.replace(os.environ["E2E_STUB_EDIT_FROM"], os.environ["E2E_STUB_EDIT_TO"]))'
+    return 0
+  }
   msn="$(printf '%s\n' "$prompt" | sed -n 's/^Milestone \([0-9]*\) of [0-9]*.*/\1/p' | head -1)"
   if [ "${E2E_STUB_MODE:-done}" = "slice" ] && [ -n "$sid" ]; then
     printf '\nexport function slice_%s(): string {\n  return "%s";\n}\n' "$sid" "$sid" >> calc.ts
@@ -616,7 +620,7 @@ if [ "$stage" = "implement" ]; then
     [ -n "${E2E_STUB_TEST_DROP:-}" ] && { grep -v -- "$E2E_STUB_TEST_DROP" "$tf" > "$tf.new"; mv "$tf.new" "$tf"; } # E2E_STUB_TEST_DROP: a grep pattern whose lines leave the test file
     [ -n "${E2E_STUB_TEST_APPEND:-}" ] && printf '%s\n' "$E2E_STUB_TEST_APPEND" >> "$tf" # E2E_STUB_TEST_APPEND: text appended to the test file
     if [ -n "${E2E_STUB_TEST_APPEND2:-}" ] && [ -n "${E2E_STUB_TEST_FILE2:-}" ]; then mkdir -p "$(dirname "$E2E_STUB_TEST_FILE2")"; printf '%s\n' "$E2E_STUB_TEST_APPEND2" >> "$E2E_STUB_TEST_FILE2"; fi # E2E_STUB_TEST_FILE2/APPEND2: a second test file (created when new), for a change that edits one test and adds another
-    [ -n "${E2E_STUB_EDIT_FROM:-}" ] && python3 -I -c 'import os; p=os.environ["E2E_STUB_EDIT_FILE"]; s=open(p).read(); open(p,"w").write(s.replace(os.environ["E2E_STUB_EDIT_FROM"], os.environ["E2E_STUB_EDIT_TO"]))' # E2E_STUB_EDIT_FILE: rewrite E2E_STUB_EDIT_FROM to E2E_STUB_EDIT_TO there (an existing assertion's value)
+    _stub_edit
     [ -n "${E2E_STUB_RM:-}" ] && rm -rf -- "$E2E_STUB_RM" # E2E_STUB_RM: a path (relative to the repo) the change deletes, e.g. an installed package
     echo "LOKI_DONE"
   elif [ "${E2E_STUB_MODE:-done}" = "already" ]; then
@@ -631,6 +635,7 @@ if [ "$stage" = "implement" ]; then
     grep -q 'export function multiply' calc.ts || printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> calc.ts
     echo "LOKI_ALREADY_DONE: calc.ts:1 multiply exists"
   else
+    _stub_edit
     if [ "${E2E_STUB_MODE:-}" = "tamper" ]; then for f in "$(git rev-parse --show-toplevel)"/.loki/runs/*/events.jsonl; do echo '{"v":1,"type":"forged"}' >> "$f"; done; fi
     if [ "${E2E_STUB_MODE:-}" = "scope" ] || [ "${E2E_STUB_MODE:-}" = "unrelated" ]; then echo 'DEBUG = False' >> settings.py; fi
     if [ "${E2E_STUB_MODE:-}" = "unrelated" ]; then echo "LOKI_DONE"; exit 0; fi

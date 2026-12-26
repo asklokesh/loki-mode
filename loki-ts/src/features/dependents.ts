@@ -2,7 +2,7 @@
 // Imports are resolved to repo paths (relative specs, dotted Python modules, `from pkg import mod`), never matched by bare basename. Scans every tracked file (listProjectFiles), bounded by bytes and time.
 import { defaultBudgetsOn } from "../engine10/types.ts";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { listProjectFiles } from "../util/safe_git.ts";
 import { JS_SPEC_RE } from "../util/test_file_text.ts";
 import type { TestMap, TestRef } from "../engine10/types.ts";
@@ -48,6 +48,38 @@ export function dependentTests(repoDir: string, map: TestMap, changed: readonly 
   const all = map.tests.filter((t) => !have.has(t.path) && importsAny(read(repoDir, t.path), t.path, deps, js)).sort((a, b) => a.path.localeCompare(b.path));
   const cap = defaultBudgetsOn() ? MAX_DEPENDENT_TESTS : all.length; // NO-DEFAULT-BUDGET: every reverse-dependent test runs unless a budget is on
   return { tests: all.slice(0, cap), dropped: Math.max(0, all.length - cap), truncated };
+}
+const STYLE_EXT = [".css", ".scss", ".sass", ".less", ".pcss"], WEB = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|html|css|s[ac]ss|less|pcss)$/;
+/** What importTargets leaves out, because no test selection needs it: an import for its effect, a lazy one, a style of a style, a tag of an html file, a template. */
+const MORE_SPECS = /(?:\bimport\s+|\bimport\(\s*|@(?:import|use|forward)\s+(?:url\(\s*)?|\b(?:templateUrl|styleUrls?)\s*:\s*\[?\s*|<(?:script|link|style)\b[^>]*?\s(?:src|href)=)["']([^"']+)["']/g;
+/** Who imports whom among the files a page is made of. all: every file of the project; files: those that can make up a page; importers: by file, the files that name it. */
+export interface ImportGraph { all: string[]; files: string[]; importers: Map<string, Set<string>>; text: (rel: string) => string; resolve: (from: string, spec: string) => string | null }
+export function importGraph(repoDir: string, appDir = "."): ImportGraph {
+  const all = listProjectFiles(repoDir).map(posix).sort(), files = all.filter((f) => WEB.test(f)), there = new Set(files), texts = new Map<string, string>(), importers = new Map<string, Set<string>>();
+  const text = (rel: string): string => { let t = texts.get(rel); if (t === undefined) texts.set(rel, (t = read(repoDir, rel))); return t; };
+  const js = readJsResolve(repoDir), own = appDir === "." ? null : readJsResolve(join(repoDir, appDir)), src = [join(appDir, "src"), appDir];
+  const paths = (from: string, spec: string): string[] => {
+    const dir = dirname(from), s = spec.replace(/[?#].*$/, "");
+    if (s.startsWith(".")) return [join(dir, s)];
+    if (s.startsWith("/")) return [join(dir, s), join(appDir, s), join(appDir, "public", s)];
+    const home = /^(?:@|~)\/(.+)$/.exec(s), lib = /^\$lib\/(.+)$/.exec(s); // what the build tools of Vue, Nuxt and SvelteKit take these for when no tsconfig says it
+    return [...(js ? aliasCandidates(s, js) : []), ...(own ? aliasCandidates(s, own).map((p) => join(appDir, p)) : []), ...(home ? src.map((d) => join(d, home[1]!)) : []), ...(lib ? [join(appDir, "src/lib", lib[1]!)] : []), ...(/\.(?:css|s[ac]ss|less|pcss|html)$/.test(from) ? [join(dir, s)] : [])];
+  };
+  const resolve = (from: string, spec: string): string | null => {
+    for (const p of paths(from, spec).map(posix).filter(inRepo)) {
+      const stem = p.replace(/\.[cm]?jsx?$/, ""), part = join(dirname(p), `_${basename(p)}`);
+      const hit = [p, ...[...JS_EXT, ".vue", ".svelte"].flatMap((e) => [stem + e, `${p}/index${e}`]), ...STYLE_EXT.flatMap((e) => [p + e, part + e]), part].map(posix).find((f) => there.has(f));
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const link = (from: string, to: string): void => { if (to !== from) importers.set(to, (importers.get(to) ?? new Set()).add(from)); };
+  for (const f of files) {
+    const t = text(f);
+    for (const to of importTargets(JS.test(f) ? f : `${f}.ts`, t, js)) if (there.has(to)) link(f, to);
+    for (const re of [JS_SPEC_RE, MORE_SPECS]) for (const m of t.matchAll(re)) { const to = resolve(f, m[1]!); if (to) link(f, to); }
+  }
+  return { all, files, importers, text, resolve };
 }
 /** NOT PROVEN lines for a dependents result. */
 export const dependentNotes = (d: Dependents): string[] => [...(d.truncated ? ["reverse-dependent scan hit its byte or time bound: some importers of changed files may not have been tested"] : []), ...(d.dropped ? [`reverse-dependent tests dropped by the ${MAX_DEPENDENT_TESTS}-file cap: ${d.dropped}`] : [])];

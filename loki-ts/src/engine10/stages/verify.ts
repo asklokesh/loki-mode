@@ -1152,7 +1152,7 @@ export const verifyStage: Stage = {
   name: "verify",
   targetS: STAGE_BUDGETS.verify.targetS,
   limitS: STAGE_BUDGETS.verify.limitS,
-  async run(ctx: RunContext, signal: AbortSignal): Promise<StageResult> { const bt = baseTree(ctx); try { return await runVerify(ctx, signal, bt); } finally { bt.dispose(); } },
+  async run(ctx: RunContext, signal: AbortSignal): Promise<StageResult> { const bt = baseTree(ctx); try { const { withPageCheck } = await import("../../integrations/before_after.ts"); return await withPageCheck(ctx, await runVerify(ctx, signal, bt), signal); } finally { bt.dispose(); } },
 };
 async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Promise<StageResult> {
   const vs = verifyStepsOn() ? stepClock() : null; // VERIFY-STEPS: where verify's time goes, as consecutive laps that sum to the stage's own time
