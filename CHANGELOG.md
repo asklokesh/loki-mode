@@ -5,6 +5,11 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.96.2 - A Hub button that names no request type sends its request again
+
+### Fixed
+- Since 13.96.0 a button in the Hub used the request type that came with it, so one that named none sent nothing. It is sent as a normal request again; only taking back a yes to a host is sent as a removal.
+
 ## v13.96.1 - Taking pictures of your app can no longer change your folder
 
 ### Fixed
