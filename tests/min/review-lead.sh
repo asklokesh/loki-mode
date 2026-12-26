@@ -85,4 +85,26 @@ say("pictures of other files are not given, nor one whose file changed since", g
 ' 2>&1)"
 while IFS= read -r l; do case "$l" in "ok "*) ok "${l#ok }" ;; *) bad "${l#bad }" ;; esac; done <<< "$OUT"
 [ "$(printf '%s\n' "$OUT" | grep -c .)" = 5 ] || bad "expected 5 picture rows, got: $OUT"
+# COVERAGE: the receipt names the changed files the reviewer never read, from its brief and its session's own record; it never moves a label.
+# Planted defects: the binary test of a section is dropped; the session's record is not read; a failed Read counts as opened.
+C="$T/cov"; mkdir -p "$C/src/build" "$C/logs/projects/p"; git -C "$C" init -q -b main; git -C "$C" config user.name t; git -C "$C" config user.email t@example.invalid; git -C "$C" config commit.gpgsign false
+printf 'src/hid*.ts -diff\n*.png binary\n' > "$C/.gitattributes"; for v in one two; do for f in src/a.ts src/hid1.ts src/hid2.ts src/hid3.ts src/hid4.ts src/build/x.ts package-lock.json logo.png; do echo "$v" > "$C/$f"; done; git -C "$C" add .gitattributes src/a.ts src/hid1.ts src/hid2.ts src/hid3.ts src/hid4.ts src/build/x.ts package-lock.json logo.png; git -C "$C" commit -q -m "$v"; done
+OUT="$(ROOT="$ROOT" R="$C" T="$T" bun --no-env-file --config=/dev/null -e '
+const { writeFileSync } = await import("node:fs"), { execFileSync } = await import("node:child_process"), { R, T, ROOT } = process.env;
+const x = await import(ROOT + "/loki-ts/src/engine10/stages/xreview.ts"), rev = (r) => execFileSync("git", ["-C", R, "rev-parse", r], { encoding: "utf8" }).trim();
+Object.assign(process.env, { LOKI_CLAUDE_CLI: T + "/claude", LOKI_REVIEW_PROVIDER: "claude", RL_OUT: T + "/prompt", RL_REPLY: T + "/reply", CLAUDE_CONFIG_DIR: R + "/logs" });
+const call = (id, name, input, is_error = false) => [{ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } }, { type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error, content: "" }] } }];
+writeFileSync(R + "/logs/projects/p/cov-session.jsonl", [...call("1", "Read", { file_path: R + "/src/hid2.ts" }), ...call("2", "Read", { file_path: R + "/src/hid1.ts" }, true), ...call("3", "Bash", { command: "sed -n 1,9p src/hid4.ts; ls src/hid3.ts" })].map((l) => JSON.stringify(l)).join("\n"));
+async function go(session_id) {
+  writeFileSync(T + "/reply", JSON.stringify({ result: "VERDICT: PASS", session_id }));
+  const ctx = { runId: "rl", repoDir: R, runDir: T, baseSha: rev("HEAD~1"), branch: "main", provider: "claude", model: "", deep: false, capS: 3600, startedAtMs: Date.now(), emit() {}, clock: { now: () => Date.now() }, outputs: () => ({ intake: { task: "t" } }) };
+  const xr = await x.crossReview(ctx, "VERIFIED", rev("HEAD"), undefined, true), rec = x.reviewReceipt("claude", xr);
+  return { xr, rec, obs: (rec.review?.observations ?? []).filter((o) => /not seen by the reviewer|left out of the review/.test(o)) };
+}
+const a = await go("cov-session"), b = await go("no-such-session"), un = (r) => r.obs.filter((o) => o.startsWith("changed file not seen by the reviewer: ")).map((o) => o.split(": ")[1].split(" ")[0]).join();
+const good = un(a) === "src/hid1.ts,src/hid3.ts" && un(b) === "src/hid1.ts,src/hid2.ts,src/hid3.ts,src/hid4.ts" && b.obs[0].includes("no record of its session") && !a.obs[0].includes("no record")
+  && a.obs.length === 3 && ["1 lock file", "1 picture", "src/build/x.ts"].every((w) => a.obs[2].includes(w)) && a.xr.level === "pass" && a.rec.notProven.length === 0 && x.splitFlags(a.xr, { touched: [], preRedFiles: [] }).held.length === 0;
+console.log(`${good ? "ok" : "bad"} the receipt names each changed file the reviewer did not see, not one it opened, and what was left out in one line; nothing is held${good ? "" : ` (${JSON.stringify([a, b])})`}`);
+' 2>&1)"
+case "$OUT" in "ok "*) ok "${OUT#ok }" ;; *) bad "${OUT#bad }" ;; esac
 finish

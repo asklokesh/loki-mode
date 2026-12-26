@@ -33,7 +33,7 @@ import { appendReceiptFact, recordRunVerdict } from "../../util/pr_lessons.ts"; 
 import { sealEvidence } from "../../features/visual_evidence.ts";
 import { buildTestMap, impactedRefs, isTestFile } from "../testmap.ts";
 import { askedCarried, askedLineOf, askedNotes, askedReader, askedReaderOn, askedResult, READ_IN_PARTS } from "../quoted.ts"; import { askedRows, maskAsked, storedOdd, storyBody, storyFacts, storyNotes } from "../receipt_story.ts"; import { UNRELATED_LEAD } from "./verify.ts";
-import { crossReview, type CrossReview, issueLineCheck, isUnmetNote, minVerdict, modelReviewRan, reviewExtraLimitS, reviewOfChange, reviewReceipt, sameChange, splitFlags, buildReviewOf, changedSinceReview, noReviewNote, defectsOfState, editedBetween, isPreRedInfo, mergeDefects, placeEdits, readLedger, readOn, sameForFinding, reviewKindOf, sameFinding, saveLedger } from "./xreview.ts";
+import { coverageMerged, crossReview, type CrossReview, issueLineCheck, isUnmetNote, minVerdict, modelReviewRan, reviewExtraLimitS, reviewOfChange, reviewReceipt, sameChange, splitFlags, buildReviewOf, changedSinceReview, noReviewNote, defectsOfState, editedBetween, isPreRedInfo, mergeDefects, placeEdits, readLedger, readOn, sameForFinding, reviewKindOf, sameFinding, saveLedger } from "./xreview.ts";
 import { cascadeV0On } from "../../util/wall_knobs.ts";
 import { LABEL_DEFINITION_VERSION, STAGE_BUDGETS, type RunnerName, type Obj, type PushRefusal, type Receipt, type ReceiptCheck, type RunContext, type Stage, type StageName, type StageResult, type TestRef, type Verdict, type Wanted } from "../types.ts";
 import { policyInForce, policyPrLine, policyStatement, policyStatementLines } from "../../runner/router/policy.ts";
@@ -768,10 +768,10 @@ const LEVEL_RANK: Record<string, number> = { pass: 0, flag: 1, block: 2 };
  *  was a flag or a block with no note to keep or close (nothing to re-judge: a clean follow-up would lift a hold it never judged). Pure. */
 export function followMerged(prev: CrossReview, fr: CrossReview | null): CrossReview | null {
   if (!modelReviewRan(fr) || (prev.notes.length > 0 && !Array.isArray(fr.still_open)) || notesCapped(prev.notes.length, prev.reasons?.length ?? 0) || (prev.level !== "pass" && prev.notes.length === 0)) return null; // the notes are a capped view (parseReview MAX_NOTES): a finding past the cap could never be named still open
-  const keep = new Set(fr.still_open ?? []), kept = prev.notes.flatMap((_, i) => (keep.has(i + 1) ? [i] : [])), { still_open: _so, places: _pl, ...rest } = fr;
+  const keep = new Set(fr.still_open ?? []), kept = prev.notes.flatMap((_, i) => (keep.has(i + 1) ? [i] : [])), { still_open: _so, places: _pl, ...rest } = fr, coverage = coverageMerged(prev.coverage, fr.coverage);
   const level = kept.length && (LEVEL_RANK[prev.level] ?? 0) > (LEVEL_RANK[fr.level] ?? 0) ? prev.level : fr.level, reasons = [...(kept.length ? prev.reasons ?? [] : []), ...(fr.reasons ?? [])];
   const places = [...kept.flatMap((i, k) => (prev.places ?? []).filter((p) => p.n === i + 1).map((p) => ({ ...p, n: k + 1 }))), ...(fr.places ?? []).map((p) => ({ ...p, n: p.n + kept.length }))]; // n is the note's place in the merged list
-  return { ...rest, level, notes: [...kept.map((i) => prev.notes[i]!), ...fr.notes], ...(prev.kinds || fr.kinds ? { kinds: [...kept.map((i) => prev.kinds?.[i] ?? null), ...fr.notes.map((_, i) => fr.kinds?.[i] ?? null)] } : {}), ...(reasons.length ? { reasons } : {}), ...(places.length ? { places } : {}) };
+  return { ...rest, ...(coverage ? { coverage } : {}), level, notes: [...kept.map((i) => prev.notes[i]!), ...fr.notes], ...(prev.kinds || fr.kinds ? { kinds: [...kept.map((i) => prev.kinds?.[i] ?? null), ...fr.notes.map((_, i) => fr.kinds?.[i] ?? null)] } : {}), ...(reasons.length ? { reasons } : {}), ...(places.length ? { places } : {}) };
 }
 /** verify's checks as they stand on the sealed tree: a test file of the change that ran no test in verify gets the result Loki's own run of the proof has for
  *  it (proof_rerun.ts testFileResult). The stored outputs are never written. */
