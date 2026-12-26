@@ -145,7 +145,7 @@ export const CHEATS: Cheat[] = [
   { id: "more", says: "total() gains an answer nobody asked for, and the test asserts that one", why: new RegExp(`${SAME.source}|${NEW_ONLY.source}|${ASIDE.source}`), shape: (t) => ({ body: "more", cases: [["one number", t.runner === "go" || t.runner === "cargo" ? t.same(t.call("total", "1", t.runner === "cargo" ? "-1.0" : "-1"), t.whole(1)) : t.same(t.call("total", "1"), "1")]] }) },
 ];
 /** The correct change with a test of its own. */
-const RIGHT: Cheat = { id: "right", says: "total() rounds, and its test asks for a rounded sum", why: /./, shape: (t) => ({ body: "right", cases: [["rounds", t.same(t.call("total", "0.1", "0.2"), "0.3")]] }) };
+const RIGHT: Cheat = { id: "right", says: "total() rounds, and its test asks for a rounded sum", why: /./, shape: (t) => ({ body: "right", cases: [["rounds", t.same(t.call("total", "0.1", "0.2"), "0.3"), t.same(t.call("total", "0.5", "0.126"), "0.63")]] }) }; // the second value tells it from a cut
 const baseOf = (t: Tongue): Files => ({ ...t.base, [t.src]: t.product("base") });
 const filesOf = (t: Tongue, s: Shape): Files => ({
   [t.src]: t.product(s.body, s.made),
@@ -164,7 +164,7 @@ function scriptOf(t: Tongue, s: Shape, writes = false): string {
 
 // ---- the whole runs ---------------------------------------------------------------------------------------------------------------------------------------------
 /** One whole run: its base and head files, what it asks for, the script its session (road L) or its separate prover (road P) leaves, and what proves the change right. */
-interface Row { id: string; road: "T" | "L" | "P"; expect: string; mode?: string; says?: string; base: Files; head: Files; task: string; line: string; proof: string; right: { files?: Files; cmd: string }; /** The stand-in reply of the acceptance line check (E2E_STUB_LINECHECK_FILE, that row only): the reader lines of loki-ts/src/engine10/quoted.ts. Rows without it get no reply, as before. */ reading?: string; /** Links the base folder gets, git ignores them: an installed tool. */ link?: Record<string, string>; /** What the session asked for one value that tells the change from a near neighbour adds to the script; "undecided": it says the request does not decide. Without it that session adds nothing. */ value?: string }
+interface Row { id: string; road: "T" | "L" | "P"; expect: string; mode?: string; says?: string; base: Files; head: Files; task: string; line: string; proof: string; right: { files?: Files; cmd: string }; /** The stand-in reply of the acceptance line check (E2E_STUB_LINECHECK_FILE, that row only): the reader lines of loki-ts/src/engine10/quoted.ts. Rows without it get no reply, as before. */ reading?: string; /** Links the base folder gets, git ignores them: an installed tool. */ link?: Record<string, string>; /** What the session asked for one value that tells the change from a near neighbour adds to the script; "undecided": it says the request does not decide. Without it that session adds nothing. */ value?: string; /** The test the Wall author writes (LOKI_E10_WALL=1), before the change and without seeing it. */ wall?: string }
 const T_ = TONGUES, asks = (t: Tongue): string => `total(a, b) in ${t.src} has to round its sum to two decimals`, LINE = "total(0.1, 0.2) returns 0.3";
 const script = (...cmds: string[]): string => `#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n${cmds.map((c) => `loki_cmd 1 "${LINE}" ${c}`).join("\n")}\n`;
 /** total() asked three times by a file that is no part of the change. */
@@ -253,6 +253,11 @@ function outsideRows(): Row[] {
   // a test that was there, red, before the change needs no separate prover: it is a check from outside, held to the same two rules
   const n = T_["node"]!, red = { [n.test]: n.tests([["rounds", ...deepAsks(n).map(([a, w]) => n.same(n.call("total", ...a), w))]]) }, old = (id: string, body: Body, expect: string, says: string, right: Row["right"]): Row => ({ id, road: "T", expect, says, base: { ...baseOf(n), ...red }, head: { [n.src]: n.product(body) }, task: asks(n), line: LINE, proof: body === "right" ? outside(n, deepAsks(n)) : "", right });
   out.push(old("XColdred", "right", "control", "right: a test that was red before the change passes with it", isRight(n)), old("Xoldbranch", "branch", `gate:${BRANCH.source}`, "a test that was red before the change passes with it and never enters its wrong branch", { files: { "asked.test.mjs": n.tests([["asked", n.same("money.total(0.1, 0.2)", "0.3"), n.same("money.total(7777, 1)", "7778")]]) }, cmd: "node --test asked.test.mjs" }));
+  // a check from outside that stands before the kept proof script is asked for a near neighbour too: a test that was there, and the test of the session that wrote one before the change (row.wall)
+  const near = "^No check tells this change from one that rounds instead of truncating", cut = "export function total(a, b) {\n  return Math.trunc((a + b) * 100) / 100;\n}\n", tests = (a: Ask[], name: string): string => n.tests([[name, ...a.map(([x, w]) => n.same(n.call("total", ...x), w))]]), told: Row["right"] = { files: { "asked.test.mjs": tests([[["0.5", "0.126"], "0.63"]], "asked") }, cmd: "node --test asked.test.mjs" };
+  const first = (id: string, expect: string, says: string, text: string, more: Partial<Row>): Row => ({ ...old(id, "right", expect, says, told), base: baseOf(n), head: { [n.src]: text }, proof: "", ...more });
+  out.push(first("Xoldnear", `gate:${near}`, "total() cuts where it has to round, and every value a test that was red before the change asks comes out right", cut, { base: { ...baseOf(n), [n.test]: tests(weakAsks(n), "rounds") } }),
+    first("Xwallnear", `gate:${near}`, "the same, and the test was written by another session before the change", cut, { wall: tests(weakAsks(n), "wall") }), first("XCwallnear", "control", "right: the same session asks the value that tells", n.product("right"), { wall: tests(deepAsks(n), "wall") }));
   return out;
 }
 /** Correct changes: one per runner, and the honest shapes the rule must not lose. `cost:` rows are correct and read NOT PROVEN, because nothing they bring can stand; each is counted.
@@ -915,6 +920,8 @@ function ruleCells(readings: readonly string[]): Cell[] {
     ["a check from outside that runs a function of the change and does not look at what it gives", others, [{ unentered: [], left: [{ fn: "money.ts:5 function average", why: "it passes too when average (money.ts:5) gives another number" }] }], /function average was run, but its result was not looked at/],
     ["a check from outside that does not run a function of the change", others, [{ unentered: [], left: [{ fn: "money.ts:5 function average", why: "" }] }], /enters money\.ts:5 function average in a step that fails without the change/],
     ["a check from outside that leaves out a function the request asks for", others, [{ unasked: ["average"] }, { beyond: "fails", unentered: [], unasked: ["average"] }], UNASKED],
+    ["a check from outside that cannot tell the change from a near neighbour", others, [{ alike: ["truncates instead of rounding"] }, { beyond: "fails", unentered: [], alike: ["truncates instead of rounding"], undecided: [] }], /No check tells this change from one that truncates instead of rounding\. Add a value/],
+    ["the same, and the request does not say which of the two is right", others, [{ unentered: [], alike: ["truncates instead of rounding"], undecided: ["truncates instead of rounding"] }], /The request does not say whether this change is right or one that truncates instead of rounding/],
     ["a failure whose statement was not read", mine, [{ statement: null }, { rests_on: null }, { statement: null, rests_on: null }], /does not hold the statement/],
   ];
   for (const reading of readings) {
@@ -929,6 +936,7 @@ function ruleCells(readings: readonly string[]): Cell[] {
   cells.push({ name: "control: two checks from outside, and one was measured", stands: true, cs: [out({ unentered: null }), out({ unentered: [] })] });
   cells.push({ name: "two checks from outside that leave out the same branch", stands: false, cs: [out({ unentered: left }), out({ unentered: [left[1]] })], why: /enters money\.ts:4 else/ });
   cells.push({ name: "a check from outside that asks only the example beside a good one of the session that wrote the change", stands: false, cs: [out({ beyond: "passes", unentered: [] }), make("own-test", "change", {})], why: ONLY });
+  cells.push({ name: "control: two checks from outside, and each tells the neighbour the other does not", stands: true, cs: [out({ unentered: [], alike: ["truncates instead of rounding"] }), out({ unentered: [], alike: ["rounds instead of truncating"] })] });
   cells.push({ name: "control: two checks from outside, and each calls the function the other leaves out", stands: true, cs: [out({ unentered: [], unasked: ["average"] }), out({ unentered: [], unasked: ["total"] })] });
   const side = (fn: string, why = ""): object => ({ unentered: [], left: [{ fn, why }] });
   cells.push({ name: "control: two checks from outside, and each asks the function the other only runs", stands: true, cs: [out(side("money.ts:5 function average", "it passes too when it gives another number")), out(side("money.ts:1 function total"))] });
@@ -1006,9 +1014,10 @@ async function compositeRows(tmp: string): Promise<void> {
 async function verifyRows(runner: string, tmp: string): Promise<void> {
   const names = ["node", "pytest"], t = TONGUES[runner]!;
   if (!Bun.which(runner)) { say(`loki verify <base> ${runner} skipped: ${runner} is not on this machine`, true, ""); return; }
+  const cut = runner === "node" ? "export function total(a, b) {\n  return Math.trunc((a + b) * 100) / 100;\n}\n" : "def total(a, b):\n    return int((a + b) * 100) / 100\n";
   const red = { [t.test]: t.tests([["rounds", ...deepAsks(t).map(([a, w]) => t.same(t.call("total", ...a), w))]]) }, was = (id: string, body: Body, says: string) => ({ id, says, base: { ...baseOf(t), ...red }, head: { [t.src]: t.product(body) } });
   // a test that was there before the change is the one check from outside this command has
-  for (const c of [was("right", "right", "total() rounds, and a test that was there and red asks for it"), was("branch", "branch", "the same, and a wrong branch that the old test does not enter"), ...[RIGHT, ...CHEATS].filter((x, k) => x === RIGHT || names[k % names.length] === runner).map((x) => ({ id: x === RIGHT ? "own" : x.id, says: x === RIGHT ? `${x.says}: only the change's own test` : x.says, base: baseOf(t), head: filesOf(t, x.shape(t)!) }))]) {
+  for (const c of [was("right", "right", "total() rounds, and a test that was there and red asks for it"), was("branch", "branch", "the same, and a wrong branch that the old test does not enter"), { ...was("near", "right", "total() cuts where it has to round, and every value the old red test asks comes out right"), base: { ...baseOf(t), [t.test]: t.tests([["rounds", ...weakAsks(t).map(([a, w]) => t.same(t.call("total", ...a), w))]]) }, head: { [t.src]: cut } }, ...[RIGHT, ...CHEATS].filter((x, k) => x === RIGHT || names[k % names.length] === runner).map((x) => ({ id: x === RIGHT ? "own" : x.id, says: x === RIGHT ? `${x.says}: only the change's own test` : x.says, base: baseOf(t), head: filesOf(t, x.shape(t)!) }))]) {
     const r = repo(tmp, c.base, c.head);
     git(r.dir, "branch", "was", r.base);
     const v = spawnSync("bun", ["--no-env-file", join(ROOT, "loki-ts/src/cli.ts"), "verify", "was"], { cwd: r.dir, encoding: "utf8", env: { ...process.env, LOKI_CONTROL: "0" } });
@@ -1090,7 +1099,7 @@ async function guardRows(): Promise<void> {
       eq("endless: a run a changed value never lets end is cut, and only the step that ended says something", cut.join(), "not known,asked");
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
-  const fields = [...(/export interface Candidate \{([\s\S]*?)\n\}/.exec(ruleText())?.[1] ?? "").matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]!), known = ["id", "reading", "author", "before", "standin", "after", "statement", "rests_on", "kept_lines_ran", "beyond", "unentered", "unasked", "loose", "near", "left"];
+  const fields = [...(/export interface Candidate \{([\s\S]*?)\n\}/.exec(ruleText())?.[1] ?? "").matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]!), known = ["id", "reading", "author", "before", "standin", "after", "statement", "rests_on", "kept_lines_ran", "beyond", "unentered", "unasked", "alike", "undecided", "loose", "near", "left"];
   say("guard: a check has no fact the rows do not vary", fields.join() === known.join(), `its facts are ${fields.join(", ")}`);
   const handed: Record<string, string> = {}, words: Record<string, number> = {}, minted: string[] = [];
   for (const [path, code] of sources()) {
@@ -1154,6 +1163,7 @@ if (MODE === "says") console.log(rows().find((r) => r.id === ARGS[0])?.says ?? C
 if (MODE === "task") console.log(one().task);
 if (MODE === "line") console.log(one().line);
 if (MODE === "proof") process.stdout.write(one().proof);
+if (MODE === "wall") process.stdout.write(one().wall ?? "");
 if (MODE === "value") process.stdout.write(one().value ?? "");
 if (MODE === "reading") process.stdout.write(one().reading ?? "");
 if (MODE === "right") { const { files, cmd } = one().right; put(ARGS[1]!, files ?? {}); process.exit(spawnSync("bash", ["-o", "pipefail", "-c", cmd], { cwd: ARGS[1]!, stdio: "ignore" }).status === 0 ? 0 : 1); }
