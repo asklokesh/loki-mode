@@ -10,7 +10,7 @@ import { personArms } from "../../../../loki-ts/src/ship/deliver_local.ts";
 import { shipRecordDir } from "../../../../loki-ts/src/ship/ledger.ts";
 import { deliverState } from "../../../../loki-ts/src/ship/merge_policy.ts";
 import { outcomeRows, outcomesOn, refreshOutcomes, type OutcomeChange } from "../../../../loki-ts/src/util/receipt_record.ts";
-import { proposeFromTakenBack } from "../../../../loki-ts/src/util/pr_lessons.ts";
+import { proposeFromTakenBack, restedOn } from "../../../../loki-ts/src/util/pr_lessons.ts";
 import { maskForModel } from "../../../../loki-ts/src/util/redact.ts";
 import { repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { safeGit } from "../../../../loki-ts/src/util/safe_git.ts";
@@ -59,20 +59,22 @@ function record(db: Db, repo: string, c: OutcomeChange): void {
 
 const TAKEN_BACK: ReadonlySet<string | null> = new Set(["reverted", "rolled back"]);
 
-/** The title and files of what a run delivered: its commit, named by the receipt the repository record holds. Empty when not known here. */
-async function deliveredWork(repoDir: string, runId: string, env: NodeJS.ProcessEnv): Promise<{ title: string; files: string[] }> {
+/** The title and files of what a run delivered, and what its label rested on: read from the receipt the repository record holds. Empty when not known here. */
+async function deliveredWork(repoDir: string, runId: string, env: NodeJS.ProcessEnv): Promise<{ title: string; files: string[]; rested: string }> {
   const rec = await outcomeRows(repoDir, env);
   const run = rec?.runs.find((r) => r.start.run_id === runId && r.end?.copy);
-  if (!rec || !run?.end?.copy) return { title: "", files: [] };
+  if (!rec || !run?.end?.copy) return { title: "", files: [], rested: restedOn(null) };
+  let rested = restedOn(null);
   try {
-    const got = JSON.parse(readFileSync(join(rec.dir, run.end.copy, "receipt.json"), "utf8")) as { base_sha?: unknown; head_sha?: unknown };
-    const base = String(got.base_sha), head = String(got.head_sha);
-    if (!/^[0-9a-f]{7,64}$/.test(base) || !/^[0-9a-f]{7,64}$/.test(head)) return { title: "", files: [] };
+    const got = JSON.parse(readFileSync(join(rec.dir, run.end.copy, "receipt.json"), "utf8")) as Record<string, unknown>;
+    rested = restedOn(got);
+    const base = String(got["base_sha"]), head = String(got["head_sha"]);
+    if (!/^[0-9a-f]{7,64}$/.test(base) || !/^[0-9a-f]{7,64}$/.test(head)) return { title: "", files: [], rested };
     const title = safeGit(repoDir, ["log", "-1", "--format=%s", head]).trim().replace(/^loki: /, "");
     const files = safeGit(repoDir, ["diff", "--name-only", base, head]).split("\n").filter(Boolean);
-    return { title, files };
+    return { title, files, rested };
   } catch {
-    return { title: "", files: [] };
+    return { title: "", files: [], rested };
   }
 }
 
@@ -84,7 +86,7 @@ async function teach(repoDir: string, repo: string, c: OutcomeChange, env: NodeJ
     if (!number) return;
     const pr = `${repo}#${number}`;
     const work = await deliveredWork(repoDir, c.run_id, env);
-    proposeFromTakenBack(repoDir, { run_id: c.run_id, pr, pr_url: c.pr_url, how: c.now as "reverted" | "rolled back", title: work.title || pr, files: work.files });
+    proposeFromTakenBack(repoDir, { run_id: c.run_id, pr, pr_url: c.pr_url, how: c.now as "reverted" | "rolled back", title: work.title || pr, files: work.files, rested: work.rested });
   } catch (e) {
     process.stderr.write(`loki-control: no note for ${c.pr_url}: ${e instanceof Error ? e.message : String(e)}\n`);
   }

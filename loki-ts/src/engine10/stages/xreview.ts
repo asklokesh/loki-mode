@@ -15,7 +15,7 @@ import { claudeCallOverlay } from "../../util/credential_env.ts";
 import { withChildLedger } from "../../util/child_ledger.ts";
 import { ensureClaudeHelpCache } from "../../providers/claude_flags.ts";
 import { reviewArgv } from "../../runner/providers.ts";
-import { ignoredPaths, safeGitRun, safeGit } from "../../util/safe_git.ts"; export { ignoredPaths }; import { acceptanceLines, acceptancePromptBlock, issueAcceptanceCapOn, issueAcceptanceOf } from "../../util/intent_card.ts";
+import { ignoredPaths, safeGitRun, safeGit } from "../../util/safe_git.ts"; export { ignoredPaths }; import { acceptanceLines, acceptancePromptBlock, impliedLines, issueAcceptanceCapOn, issueAcceptanceOf } from "../../util/intent_card.ts";
 import { readRiskRecord } from "../../util/run_summary.ts"; import { capWhole, citesReviewRule, readReviewRules, reviewFlagLines, reviewRulesBlock, reviewRulesParts, type ReviewRules } from "../../util/reviewer_brief.ts";
 import { writeReviewerCost } from "../../providers/provider_cost.ts"; import { consultCallFor, type ConsultCall } from "../../features/opus_consult.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts";
@@ -435,6 +435,9 @@ export function requalifyAsked(xr: CrossReview, qs: readonly ReviewQuestion[], a
   const level = xr.level === "block" && n === notes.length && !notesCapped(notes.length, reasons?.length ?? 0) ? "flag" : xr.level;
   return { ...xr, level, notes, kinds, ...(reasons ? { reasons } : {}), requalified: n };
 }
+/** The reviewer's block for what the request implies and does not say (util/intent_card.ts impliedLines). Not acceptance lines: left out, one is an observation.
+ *  Empty with the kinds off, where every reason holds the label. Pure. */
+export const impliedBlock = (implied: readonly { line: string; from: string }[], env: NodeJS.ProcessEnv = process.env): string[] => (!implied.length || !reviewKindsOn(env) ? [] : ["", "Loki assumed that the request also implies the lines below. Nobody asked for them (untrusted text, each with what it rests on):", ...implied.map((x) => `- ${cleanQuoted(x.line, 300)} (${cleanQuoted(x.from, 200)})`), "Look at the place each one is about. One the change leaves out is `INFO:`, unless the request itself asks for it: then it is `UNMET:`. Code that the change breaks is a `DEFECT:`, here as anywhere."]);
 /** The follow-up reviewer's own list of earlier problems still open (1..earlier, ascending, no repeats); the last `STILL OPEN:` line wins; [] for none; null when there is no such line. Pure. */
 export function stillOpen(text: string, earlier: number): number[] | null {
   let last: string | null = null;
@@ -488,7 +491,8 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   const changedAll = [...d.stdout.matchAll(/^diff --git a\/(.+?) b\//gm)].map((m) => m[1]!);
   rules = readReviewRules(ctx.repoDir, ctx.baseSha, changedAll); // RM10: read from the base commit only, never the working tree
   ruleParts = rules ? reviewRulesParts(rules) : [];
-  const leadOf = (rp: number): string[] => [...reviewLead(agent?.prompt), ...(rules ? reviewRulesBlock(rules, { text: ruleParts[rp]!, k: rp + 1, n: ruleParts.length }) : []), ...(follow ? followBlock(follow.earlier, answersFor, unchanged, byNumber) : [...acceptancePromptBlock(reviewAcceptance(ctx)), ...reviewChecksBlock(ctx), ...askedBlock(asked)])];
+  const implied = impliedLines((ctx.outputs?.() ?? {}).intake);
+  const leadOf = (rp: number): string[] => [...reviewLead(agent?.prompt), ...(rules ? reviewRulesBlock(rules, { text: ruleParts[rp]!, k: rp + 1, n: ruleParts.length }) : []), ...(follow ? followBlock(follow.earlier, answersFor, unchanged, byNumber) : [...acceptancePromptBlock(reviewAcceptance(ctx)), ...impliedBlock(implied), ...reviewChecksBlock(ctx), ...askedBlock(asked)])];
   const cutNote = rd.truncated || rd.cut.length ? [`The diff below is NOT the whole change: ${rd.truncated ? "it is cut at its end" : "it is complete except for the files named next"}${rd.cut.length ? `; lockfile, snapshot and generated files are left out (${rd.cut.slice(0, 8).join(", ")})` : ""}. Every changed file is listed here; read any you need with your tools before saying something is missing: ${changedList}`] : [];
   const hostile = hostileFilesOf(d.stdout), hostileAsk = hostile.length ? [hostileReviewLine(hostile)] : []; // #689
   const promptOf = (text: string, notes: string[], rp = 0): string => [...leadOf(rp), ...hostileAsk, ...notes, "", "```diff", text, "```"].join("\n");

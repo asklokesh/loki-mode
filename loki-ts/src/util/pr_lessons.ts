@@ -24,8 +24,8 @@ import { GUIDE_FILES } from "../project_model/guides.ts";
 import { escapeRegex } from "./regex_escape.ts";
 import { E10_BRANCH_RE, type JudgedFrom } from "./base_guard.ts";
 import { UNMEASURED_REASON } from "./check_result.ts"; // used inside a function body only, as above
-import { isTestFile } from "./test_file_text.ts"; import { clipWords } from "./term_width.ts"; import { DISPLAY_READY, noLocalPaths, RESULT_BEGIN, type RunResult } from "../engine10/hold_labels.ts";
-import { DEEP_COMMENT_LEAD } from "./receipt_surface.ts";
+import { isTestFile } from "./test_file_text.ts"; import { clipWords } from "./term_width.ts"; import { DISPLAY_READY, namesAndMore, noLocalPaths, plainHold, RESULT_BEGIN, type RunResult } from "../engine10/hold_labels.ts";
+import { DEEP_COMMENT_LEAD, proofCardOf } from "./receipt_surface.ts";
 import { AGENT_RULE_FILES } from "../project_model/gather.ts";
 import { liveLessonCandidates, stepLoop } from "../metrics/improve_loop.ts"; // used inside function bodies only: improve_loop.ts reaches this module back through metrics/improve.ts
 import { improveDir, type AppliedItem } from "../metrics/improve.ts"; // used inside function bodies only
@@ -332,16 +332,29 @@ export function approveLesson(repoDir: string, id: string, now: () => Date = () 
   if (j >= 0) { promoted[j] = stamp(promoted[j]!); savePromoted(promoted); }
   return mine ?? (j >= 0 ? promoted[j]! : null);
 }
+const RESTED_LEAD = " When Loki finished it, ";
+/** What the label of a finished run rested on, from its receipt: the label, the checks that passed, whether a test was shown to fail without the change, and
+ *  what was not shown then. Pure, no model. Says so when there is no receipt to read. */
+export function restedOn(receipt: Record<string, unknown> | null): string {
+  const verdict = typeof receipt?.["verdict"] === "string" ? currentLabel(receipt["verdict"]) : "", label = verdict.replace(/_/g, " ");
+  if (!receipt || !label) return "its label is not known here: there is no record of the run to read.";
+  const checks = (Array.isArray(receipt["checks"]) ? receipt["checks"] as ({ name?: unknown; result?: unknown } | null)[] : []).flatMap((c) => (c?.result === "pass" && typeof c.name === "string" ? [c.name] : []));
+  const card = proofCardOf(receipt), open = [...new Set(card.notProven.map((l) => clipWords(plainHold(l, { verdict, heldByKinds: [] }).plain, 120).replace(/\.$/, "")))];
+  const more = open.length - 2 + card.notProvenMore;
+  return [`its label was ${label}.`, checks.length ? `Checks that passed: ${namesAndMore(checks, 3)}.` : "No check that passed is on its record.",
+    card.green ? `Shown to fail without the change: ${namesAndMore(card.before.map((b) => clipWords(b.file, 80)), 2)}.` : "No test was shown to fail without the change.",
+    ...(open.length ? [`Not shown then: ${open.slice(0, 2).join("; ")}${more > 0 ? ` and ${more} more` : ""}.`] : [])].join(" ");
+}
 /** A change of Loki that was merged and then taken back leaves one proposed note, read by no run until a person approves it. Nothing is added with
  *  the approval switch off, where a proposed note would be read unapproved. */
-export function proposeFromTakenBack(repoDir: string, a: { run_id: string; pr: string; pr_url: string; how: "reverted" | "rolled back"; title: string; files: string[] }, now: () => Date = () => new Date()): { added: boolean } {
+export function proposeFromTakenBack(repoDir: string, a: { run_id: string; pr: string; pr_url: string; how: "reverted" | "rolled back"; title: string; files: string[]; rested?: string }, now: () => Date = () => new Date()): { added: boolean } {
   if (!approvalOn()) return { added: false };
   const id = `tb-${createHash("sha256").update(a.pr).digest("hex").slice(0, 12)}`;
   return locked(repoDir, () => {
   const lessons = loadLessons(repoDir);
   if (lessons.some((l) => l.id === id) || loadDropped(repoDir).includes(id)) return { added: false };
   const to = a.files.length ? ` to ${a.files.slice(0, 3).join(", ")}` : "";
-  const text = guideText(`A change${to} was merged and then ${a.how}: ${a.title.slice(0, 200)}. Look again at this kind of change before calling it done.`);
+  const text = guideText(`A change${to} was merged and then ${a.how}: ${a.title.slice(0, 200)}. Look again at this kind of change before calling it done.`) + (a.rested ? ` ${guideText(RESTED_LEAD + a.rested)}` : "");
   lessons.push({
     id, kind: "rejected", text,
     source: { pr: a.pr, pr_url: a.pr_url, comment_url: a.pr_url, kind: "run", author: "loki" },
@@ -731,7 +744,7 @@ function retrieve(repoDir: string, task: string, limit: number, likelyFiles: rea
   const tw = words(task), ti = identWords(task), likely = [...new Set([...likelyFiles.filter((f) => typeof f === "string" && f !== ""), ...named(task, all.flatMap((l) => l.files ?? []))])];
   if (tw.size === 0 && likely.length === 0) return { lessons: [], held, improve: [] };
   const scored = all
-    .map((l) => { if (l.kind === "run") return { l, n: runScore(l, ti, likely) }; let n = 0; for (const w of words(`${l.text} ${l.source.path ?? ""}`)) if (tw.has(w)) n++; return { l, n }; })
+    .map((l) => { if (l.kind === "run") return { l, n: runScore(l, ti, likely) }; let n = 0; for (const w of words(`${l.text.split(RESTED_LEAD)[0]!} ${l.source.path ?? ""}`)) if (tw.has(w)) n++; return { l, n }; })
     .filter((x) => x.n > 0).sort((a, b) => b.n - a.n || lessonConfidence(b.l) - lessonConfidence(a.l));
   const withHit = (l: Lesson): Lesson => (l.kind === "run" ? { ...l, hit: lessonHits(l, likely) } : l);
   if (!looped) {
@@ -1001,7 +1014,9 @@ export function formatLessonList(ls: Lesson[], onBase: () => Set<string> = () =>
     out.push(`  ${l.id}  ${l.source.pr}  ${l.source.comment_url}`);
     if (l.kind === "rejected") out.push(l.id.startsWith("tb-") ? "    TAKEN BACK (merged, then reverted or rolled back)" : "    REJECTED (closed by somebody else after asking for changes that were not made)");
     if (l.source.how === "asked_and_met") out.push("    asked and met in review");
-    out.push(`    ${l.text.replace(/\s+/g, " ").slice(0, 120)}`);
+    const [said, rested] = l.text.replace(/\s+/g, " ").split(RESTED_LEAD);
+    out.push(`    ${said!.slice(0, 120)}`);
+    if (rested) out.push(`   ${RESTED_LEAD}${rested}`);
     const state = approvalLabel(l, onBase, marked), p = l.approval?.proposal;
     if (state) out.push(`    ${state}`);
     if (state && !readForRuns(l, onBase)) {

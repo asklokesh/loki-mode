@@ -6233,6 +6233,13 @@ res("L5 plan: the brief asks for every step by default and at most 10 lines with
   const big = "- requirement: ".padEnd(99, "r") + "\n" + "x".repeat(pl.UNDERSTAND_TASK_MAX + 500), rb = await pl.understandFor(mk("long"), { source: "text" }, big, null, null), lines = (rb.data["promise"] as { lines: { line: string; check: string }[] } | undefined)?.lines ?? [];
   res("L5 understand: a task longer than the call reads gets a not checkable line naming the unread characters", lines.some((l) => l.check === "none" && /not read by the understand call/.test(l.line)));
   res("L5 understand: only stated lines are the promise; implied and added lines are kept beside them", lines.filter((l) => l.check !== "none").map((l) => l.line).join("|") === "the importer reads CSV" && (rb.data["understand_shown"] as unknown[]).length === 2);
+  { const at = mk("implied"), intake: Record<string, unknown> = { source: "text", task: "Add a CSV importer.", assumptions: [] }, rc = await pl.understandFor(at, intake, "Add a CSV importer.", null, null); ic.joinUnderstood(intake, rc.data); // IMPLIED LINES: assumed, on the run's one assumptions list, and read by no label
+    const seal = await import(root + "/loki-ts/src/engine10/stages/seal.ts"), rs = await import(root + "/loki-ts/src/util/run_summary.ts"), as = intake["assumptions"] as string[], sec = rs.assumedSection(as, { outcome: "answered" }, "loki start x");
+    res("implied: an implied line is on the assumptions list, an added one is not", as.length === 1 && as[0] === "Implied, not said in the request: existing tests pass (evidence: AGENTS.md)");
+    res("implied: it is shown under What I assumed with what it rests on", sec.includes("- Implied, not said in the request: existing tests pass. Why: AGENTS.md."));
+    res("implied: it is not asked for and holds no label", as.length === 1 && ic.readPromise(at.runDir)?.lines.map((l: { line: string }) => l.line).join("|") === "the importer reads CSV" && ic.acceptanceLines(rc.data).join("|") === "Acceptance: the importer reads CSV" && seal.openDecisionNotes({ intake }).length === 0);
+    const own = mk("implied-own"), mine: Record<string, unknown> = { source: "issue", task: "t", issue_acceptance: ["Existing  tests pass"], assumptions: [] }; ic.joinUnderstood(mine, (await pl.understandFor(own, mine, "t", null, null)).data);
+    res("implied: a line the issue itself lists is asked for, never assumed", as.length === 1 && (mine["assumptions"] as string[]).length === 0); }
   oc.__setJudgeCallForTests(null); delete process.env["LOKI_JUDGE"];
 }
 // 4. acceptance lines: none cut.
@@ -6291,7 +6298,7 @@ grep -q '^EXIT 0$' <<< "$out" || bad "L5 scope unit script crashed or exited non
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
-[ "$(grep -c '^OK ' <<< "$out")" = 35 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 35" # 31 plus the four line check votes legs of #934
+[ "$(grep -c '^OK ' <<< "$out")" = 39 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 39" # 31 plus the four line check votes legs of #934 and the four implied-line legs
 # L5 end
 
 # ---- LANE 1 legs (12.0.0) begin ----

@@ -93,7 +93,7 @@ export async function readGoal(o: { repoDir: string; runDir: string; runId: stri
   const lines = own.length ? own : stated.length ? stated : [oneLine(o.goal)];
   return {
     lines: [...new Set(lines.map(oneLine))],
-    reading: { source: own.length ? "goal" : stated.length ? "model" : "words", job: u?.job ?? null, assumptions: u ? [...u.acceptance.filter((a) => a.source !== "stated").map((a) => `${a.line} (${a.source}${a.from ? `: ${a.from}` : ""})`), ...assumptionLines(u)] : [] },
+    reading: { source: own.length ? "goal" : stated.length ? "model" : "words", job: u?.job ?? null, assumptions: u ? [...u.acceptance.filter((a) => a.source === "added").map((a) => `${a.line} (added${a.from ? `: ${a.from}` : ""})`), ...assumptionLines(u, own)] : [] },
     questions: (u?.questions ?? []).filter((q) => q.blocks).map((q) => ({ question: q.question, choices: q.choices, default: q.default })),
   };
 }

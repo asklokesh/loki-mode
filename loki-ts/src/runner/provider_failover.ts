@@ -20,6 +20,11 @@ export interface FailoverRecord {
   from_model?: string;
   to_model?: string;
   waits_for_yes?: string;
+  /** With to null: every model or agent that stopped and is not asked again yet, and the earliest time one of them named for its return. */
+  stopped?: string[];
+  back_at?: string;
+  /** With to null: each stand-in whose session could not start on this machine (session.ts refused it), with the reason. */
+  not_started?: { name: string; why: string }[];
 }
 export const NONE_AVAILABLE = "failover: none available";
 const DEFAULT_ORDER: readonly string[] = PROVIDERS; // providers/loader.sh auto_detect_provider order
@@ -82,24 +87,39 @@ export function withFailover(d: FailoverDeps): SessionRunner {
   const installed = d.installed ?? defaultInstalled;
   const hostOf = d.hostOfProvider ?? ((p: string) => providerHost(p, env));
   const now = d.now ?? Date.now;
+  const unable = new Map<string, string>(); // stand-ins this machine could not start: not asked again in this run
   type Stop = { reason: FailoverRecord["reason"]; evidence: string };
-  // Per run: the providers that stopped, each with when it may be tried again and, when the policy file lists it, the model that stopped.
-  const down = new Map<string, Stop & { until: number; times: number; model?: string }>();
-  const isDown = (p: string): boolean => (down.get(p)?.until ?? 0) > now();
+  // Per run: what stopped, by the model's name where the person's list names it, else by the agent's, each with when it may be tried again.
+  const down = new Map<string, Stop & { until: number; times: number; named: boolean }>();
+  const isDown = (key: string): boolean => unable.has(key) || (down.get(key)?.until ?? 0) > now();
   // The reset the provider named, else its retry-after seconds, else 30 s doubling to 300 s.
-  const markDown = (p: string, r: SessionResult, c: Stop, model?: string): void => {
-    const times = down.get(p)?.times ?? 0, after = parseRetryAfter((r as { stderrTail?: string }).stderrTail ?? "");
-    const until = usageResetAtMs(r, now()) ?? now() + (after > 0 ? after * 1000 : Math.min(QUOTA_WAIT_BASE_MS * 2 ** times, QUOTA_WAIT_MAX_MS));
-    down.set(p, { ...c, until, times: times + 1, ...(model === undefined ? {} : { model }) });
+  const markDown = (key: string, r: SessionResult, c: Stop): void => {
+    const times = down.get(key)?.times ?? 0, after = parseRetryAfter((r as { stderrTail?: string }).stderrTail ?? ""), reset = usageResetAtMs(r, now());
+    const until = reset ?? now() + (after > 0 ? after * 1000 : Math.min(QUOTA_WAIT_BASE_MS * 2 ** times, QUOTA_WAIT_MAX_MS));
+    down.set(key, { ...c, until, times: times + 1, named: reset !== null || after > 0 });
   };
-  /** The next provider that is up, untried and allowed to see the code; `waits` is the first one that only lacks a yes. */
-  const pick = (tried: ReadonlySet<string>): { to: string | null; waits: { provider: string; host: string } | null } => {
-    let waits: { provider: string; host: string } | null = null;
+  type Named = { role: PolicyRole; from: string; to: string | null };
+  /** One place a session can run: the run's own agent (model absent), a model of the person's list on it, or another agent. */
+  type Place = { key: string; provider: string; model?: string };
+  type Waits = { name: string; host: string; listed: boolean };
+  /** The next place that is up, untried and allowed to see the code: the person's list first, then the other agents. A listed model that only lacks a yes keeps
+   *  the code from going to another agent. `waits` is the first one that lacks a yes. */
+  const pick = (stage: string, named: Named | null, tried: ReadonlySet<string>): { to: Place | null; waits: Waits | null } => {
+    let waits: Waits | null = null;
+    const seen = new Set<string>();
+    for (let m = named?.to ?? null; named && m !== null && !seen.has(m); m = d.standIn!(stage, m)?.to ?? null) {
+      seen.add(m);
+      if (tried.has(m) || isDown(m)) continue;
+      const host = d.endpointOf?.(m) ?? null;
+      if (host === null || host === (d.endpointOf?.(named.from) ?? null) || (d.saidYes?.(host) ?? false)) return { to: { key: m, provider: d.provider, model: m }, waits };
+      waits ??= { name: m, host, listed: true };
+    }
+    if (waits) return { to: null, waits };
     for (const p of nextProviders(d.provider, env, installed)) {
       if (tried.has(p) || isDown(p)) continue;
       const host = hostOf(p);
-      if (host === hostOf(d.provider) || (d.saidYes?.(host) ?? false)) return { to: p, waits };
-      waits ??= { provider: p, host };
+      if (host === hostOf(d.provider) || (d.saidYes?.(host) ?? false)) return { to: { key: p, provider: p }, waits };
+      waits ??= { name: p, host, listed: false };
     }
     return { to: null, waits };
   };
@@ -107,67 +127,71 @@ export function withFailover(d: FailoverDeps): SessionRunner {
   const owner = new Map<string, string>();
   const sessionIdOf = d.sessionIdOf ?? ((o: SessionRunOptions) => (o.iterationId ? readSessionId(o.cwd ?? process.cwd(), o.iterationId) : null));
   // Another provider takes its own model, and only the provider that holds a session can resume it.
-  const runOn = async (p: string, opts: SessionRunOptions): Promise<SessionResult> => {
+  const runOn = async (at: Place, opts: SessionRunOptions): Promise<SessionResult> => {
     const { resumeSessionId: resume, ...fresh } = opts;
-    const asked = resume !== undefined && (owner.get(resume) ?? d.provider) !== p ? fresh : opts;
-    if (p === d.provider) return d.base.run(asked);
+    const asked = resume !== undefined && (owner.get(resume) ?? d.provider) !== at.provider ? fresh : opts;
+    // The session may name the model that stopped: the stand-in replaces that name too, or it would run on the stopped model.
+    if (at.model !== undefined) return d.makeModelRunner!(at.model).run({ ...asked, model: at.model, pinSource: "policy" });
+    if (at.provider === d.provider) return d.base.run(asked);
     const { model: _model, pinSource: _pin, ...rest } = asked;
-    const r = await d.makeRunner(p).run(rest);
+    const r = await d.makeRunner(at.provider).run(rest);
     const id = sessionIdOf(opts);
-    if (id) owner.set(id, p);
+    if (id) owner.set(id, at.provider);
     return r;
   };
-  const namedFor = (opts: SessionRunOptions) => (d.standIn && d.makeModelRunner ? d.standIn(opts.stage, opts.model) : null);
-  /** The host the named stand-in still needs a person's yes for, or null. */
-  const waitsFor = (n: { from: string; to: string | null }): string | null => {
-    const host = n.to === null ? null : d.endpointOf?.(n.to) ?? null;
-    return host !== null && host !== (d.endpointOf?.(n.from) ?? null) && !(d.saidYes?.(host) ?? false) ? host : null;
+  /** What the record says of a move, or of none left: who stopped, who takes over or waits for a yes, and when one may be back. */
+  const record = (opts: SessionRunOptions, named: Named | null, from: Place, stop: Stop, next: ReturnType<typeof pick>, note?: string): FailoverRecord => {
+    const { to, waits } = next, model = from.model ?? (from.provider === d.provider ? named?.from : undefined);
+    const rec: FailoverRecord = { stage: opts.stage, from: from.provider, to: to?.provider ?? null, reason: stop.reason, evidence: stop.evidence };
+    if (model !== undefined) rec.from_model = model;
+    if (named && (to?.model !== undefined || (!to && waits?.listed))) rec.role = named.role;
+    if (to) return { ...rec, ...(to.model === undefined ? {} : { to_model: to.model }), ...(note ? { note } : {}) };
+    const out = [...down].filter(([, x]) => x.until > now()), back = out.filter(([, x]) => x.named).map(([, x]) => x.until);
+    return {
+      ...rec, stopped: out.map(([k]) => k), ...(unable.size ? { not_started: [...unable].map(([name, why]) => ({ name, why })) } : {}), ...(back.length ? { back_at: new Date(Math.min(...back)).toISOString() } : {}),
+      ...(waits ? { to_model: waits.name, waits_for_yes: waits.host, note: `failover: ${waits.name} waits for a yes for ${waits.host}` } : { note: NONE_AVAILABLE }),
+    };
   };
-  // The session may name the model that stopped: the stand-in replaces that name too, or it would run on the stopped model.
-  const runNamed = (to: string, opts: SessionRunOptions): Promise<SessionResult> => d.makeModelRunner!(to).run({ ...opts, model: to, pinSource: "policy" });
   return {
     async run(opts: SessionRunOptions): Promise<SessionResult> {
-      let cur = d.provider;
-      const tried = new Set([cur]);
-      const was = down.get(cur);
-      const next = was && isDown(cur) && opts.stage !== "verify" ? namedFor(opts) : null;
-      // A person's list names who steps in before the provider order does, and a model of it that did not stop is still asked.
-      if (was && isDown(cur) && opts.stage !== "verify" && was.model === next?.from) {
-        const note = `failover: ${next?.from ?? cur} is left alone until ${new Date(was.until).toISOString()}`;
-        if (next?.to && waitsFor(next) === null) {
-          d.onFailover({ stage: opts.stage, from: cur, to: cur, reason: was.reason, evidence: was.evidence, role: next.role, from_model: next.from, to_model: next.to, note });
-          return runNamed(next.to, opts);
-        }
-        const { to } = next?.to ? { to: null } : pick(tried);
-        if (to) {
-          d.onFailover({ stage: opts.stage, from: cur, to, reason: was.reason, evidence: was.evidence, note });
-          tried.add((cur = to));
+      if (opts.stage === "verify") return runOn({ key: d.provider, provider: d.provider }, opts);
+      const named: Named | null = d.standIn && d.makeModelRunner ? d.standIn(opts.stage, opts.model) : null;
+      let cur: Place = { key: named?.from ?? d.provider, provider: d.provider };
+      const tried = new Set([cur.key, d.provider]);
+      const was = down.get(cur.key);
+      if (was && isDown(cur.key)) {
+        const next = pick(opts.stage, named, tried);
+        // With nobody to take over, the run's own model is asked once more: only a stand-in is always left alone until its reset.
+        if (next.to) {
+          d.onFailover(record(opts, named, cur, was, next, `failover: ${cur.key} is left alone until ${new Date(was.until).toISOString()}`));
+          tried.add((cur = next.to).key);
         }
       }
-      let r = await runOn(cur, opts);
+      let last: { r: SessionResult; at: Place; c: Stop } | null = null; // the last one that did run and stopped: the end is told from it, never from one that could not start
       for (;;) {
-        if (opts.stage === "verify" || opts.signal.aborted) return r;
+        const r = await runOn(cur, opts);
+        if (opts.signal.aborted) return r;
+        if ((r as { neverStarted?: true }).neverStarted && (cur.model !== undefined || cur.provider !== d.provider)) {
+          unable.set(cur.key, ((r as { stderrTail?: string }).stderrTail ?? "").trim().slice(0, 300));
+          const next = pick(opts.stage, named, tried), own = down.get(named?.from ?? d.provider);
+          const from = last ?? (own ? { r, at: { key: named?.from ?? d.provider, provider: d.provider } as Place, c: own as Stop } : null);
+          if (!from) return r;
+          d.onFailover(record(opts, named, from.at, from.c, next));
+          if (!next.to) return from.r;
+          tried.add((cur = next.to).key);
+          continue;
+        }
         const c = classifyOutage((r as { stderrTail?: string }).stderrTail ?? "", r.exit, r.killed);
         if (!c) {
-          if (r.exit === 0) down.delete(cur);
+          if (r.exit === 0) down.delete(cur.key);
           return r;
         }
-        const named = cur === d.provider ? namedFor(opts) : null;
-        markDown(cur, r, c, named?.from);
-        if (named?.to) {
-          // Another host needs a person's yes first; with none, nothing switches and the record says which host waits.
-          const waits = waitsFor(named);
-          const rec: FailoverRecord = { stage: opts.stage, from: d.provider, to: waits ? null : d.provider, reason: c.reason, evidence: c.evidence, role: named.role, from_model: named.from, to_model: named.to, ...(waits ? { waits_for_yes: waits, note: `failover: ${named.to} waits for a yes for ${waits}` } : {}) };
-          d.onFailover(rec);
-          if (waits) return r;
-          return runNamed(named.to, opts);
-        }
-        const { to, waits } = pick(tried);
-        const held = !to && waits ? { to_model: waits.provider, waits_for_yes: waits.host, note: `failover: ${waits.provider} waits for a yes for ${waits.host}; a person says it with: loki doctor --model ${waits.provider} --yes-stand-in` } : {};
-        d.onFailover({ stage: opts.stage, from: cur, to, reason: c.reason, evidence: c.evidence, ...(to ? {} : { note: NONE_AVAILABLE }), ...held });
-        if (!to) return r;
-        tried.add((cur = to));
-        r = await runOn(cur, opts);
+        markDown(cur.key, r, c);
+        last = { r, at: cur, c };
+        const next = pick(opts.stage, named, tried);
+        d.onFailover(record(opts, named, cur, c, next));
+        if (!next.to) return r;
+        tried.add((cur = next.to).key);
       }
     },
   };

@@ -31,7 +31,7 @@ export interface RunCostAnswer {
 }
 export const getRunCost = (source: string, run: string): Promise<RunCostAnswer> => hubGet(`/v1/cost/run${qs({ source, run })}`);
 
-export interface StandInsAnswer { from: string; when_stops: string; can_say_yes: boolean; error: string | null; roles: { role: string; name: string; order: { model: string; endpoint: string | null; yes: "said" | "needed" | "not needed" }[] }[] }
+export interface StandInsAnswer { from: string; when_stops: string; can_say_yes: boolean; error: string | null; roles: { role: string; name: string; order: { model: string; endpoint: string | null; yes: "said" | "needed" | "not needed" }[] }[]; /** hosts with a yes that are in no list */ also?: string[] }
 export const getStandIns = (): Promise<StandInsAnswer> => hubGet("/v1/providers/stand-ins");
 export const sayStandInYes = (host: string): Promise<StandInsAnswer> => sendJson("POST", "/v1/providers/stand-ins/yes", { host });
 export const takeStandInYesBack = (host: string): Promise<StandInsAnswer> => sendJson("DELETE", "/v1/providers/stand-ins/yes", { host });

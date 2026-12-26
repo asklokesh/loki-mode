@@ -15,7 +15,7 @@ import { hasTable } from "../../db/migrate.ts";
 import { standInHost } from "../../../../../loki-ts/src/runner/providers.ts";
 import { resolveModelPolicy } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { PROVIDER_DEFAULT_MODEL } from "../../../../../loki-ts/src/util/claude_model.ts";
-import { cleanRule, saidYesIn, sayYes, yesKept } from "../../../../../loki-ts/src/util/company_endpoints.ts";
+import { cleanRule, listed, saidYesIn, sayYes, yesKept } from "../../../../../loki-ts/src/util/company_endpoints.ts";
 import { IMAGE_PROVIDERS, LOOP_READY_VARS, PROTOCOL_KEYS, PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
 
 const ORDER = PROVIDERS; // the CLI's one list (loki-ts/src/runner/types.ts)
@@ -138,9 +138,15 @@ export interface StandInsAnswer {
   can_say_yes: boolean;
   error: string | null;
   roles: { role: string; name: string; order: { model: string; endpoint: string | null; yes: "said" | "needed" | "not needed" }[] }[];
+  /** Every other host a person said yes to, so each yes can be taken back here. */
+  also: string[];
 }
-const NEXT_AGENT = `the next agent installed on that machine (${PROVIDERS.join(", then ")}) takes over with its own model. One on another host waits until a person says yes to that host, on that machine, with loki doctor --model <agent> --yes-stand-in. LOKI_FAILOVER=0 turns that off.`;
-const whenStops = (listed: boolean): string => `When the model that builds stops answering, ${listed ? `the next one in this list takes over. One on another host waits until a person says yes to that host. When no model of the list is left, ${NEXT_AGENT}` : NEXT_AGENT}`;
+/** Whether this person may give or take back a yes: the owner, or an administrator of the organisation. Never an agent or a service. */
+export const maySayYes = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (!isAgentActor(a) && a.kind !== "service" && a.scopes.includes("org:admin")); };
+/** Whether a person said yes to this host for the runs of this organisation: the one reading the run itself is given. */
+export const yesIsSaid = (db: RouteCtx["db"], org: string | null, host: string): boolean => saidYesIn(policyFor(db, org), host, yesKept());
+const NEXT_AGENT = `the next agent installed on that machine (${PROVIDERS.join(", then ")}) takes over with its own model. One on another host is passed over until a person says yes to that host. Each is asked once until its limit resets. When none is left, the run ends, keeps what it did and says so in Needs you, where a yes can be given. LOKI_FAILOVER=0 turns that off.`;
+const whenStops = (listed: boolean): string => `When the model that builds stops answering, ${listed ? `the next one in this list takes over. One on another host is passed over until a person says yes to that host, and while one waits for that yes no other agent gets the code. When every model of the list has stopped, ${NEXT_AGENT}` : NEXT_AGENT}`;
 
 export function mount(ctx: RouteCtx): void {
   const cached = ttlCache<unknown>();
@@ -157,8 +163,8 @@ export function mount(ctx: RouteCtx): void {
   const answer = (org: string | null): StandInsAnswer => {
     const adapter = process.env["LOKI_PROVIDER"] || "claude";
     const m = resolveModelPolicy({ env: process.env, adapter, runModel: PROVIDER_DEFAULT_MODEL, repoDir: ctx.repoDir });
-    const a = currentActor(), can = !a || a.kind === "owner" || (!isAgentActor(a) && a.kind !== "service" && a.scopes.includes("org:admin"));
-    if ("error" in m) return { from: "", when_stops: whenStops(false), can_say_yes: can, error: m.error, roles: [] };
+    const can = maySayYes(), hosts = [...new Set([...standInYes(ctx.db, org), ...(org ? [] : yesKept())])];
+    if ("error" in m) return { from: "", when_stops: whenStops(false), can_say_yes: can, error: m.error, roles: [], also: hosts };
     const policy = policyFor(ctx.db, org);
     // Only the build has stand-ins, and only from a list a person wrote in the policy file: the checkers never move to another model by themselves
     const list = m.source === "file" ? m.build : [];
@@ -167,7 +173,7 @@ export function mount(ctx: RouteCtx): void {
       return { model, endpoint, yes: i === 0 || endpoint === null || endpoint === before ? "not needed" as const : saidYesIn(policy, endpoint, yesKept()) ? "said" as const : "needed" as const };
     });
     const roles = order.length > 0 ? [{ role: "build", name: "Building", order }] : [];
-    return { from: m.file ? `${m.file} (model_policy)` : m.basis, when_stops: whenStops(order.length > 0), can_say_yes: can, error: null, roles };
+    return { from: m.file ? `${m.file} (model_policy)` : m.basis, when_stops: whenStops(order.length > 0), can_say_yes: can, error: null, roles, also: hosts.filter((h) => !order.some((o) => o.endpoint !== null && listed(o.endpoint, [h]))) };
   };
   ctx.app.get("/v1/providers/stand-ins", (c) => c.json(answer(orgOf(c))));
   // A yes is a person's: JSON only, never an agent or a service. Every yes and every taking back leaves one audit row.
@@ -183,9 +189,10 @@ export function mount(ctx: RouteCtx): void {
     if (!hasTable(ctx.db.$client, "stand_in_yes")) return c.json({ error: "This Hub has not been updated to keep a yes yet." }, 409);
     try {
       const was = standInYes(ctx.db, org).includes(host);
-      if (said) sayStandInYes(ctx.db, org, host, actorLabel()); else { takeStandInYesBack(ctx.db, org, host); if (!org) sayYes(host, process.env, false); } // with no organisation a yes said on this machine counts too, so it goes back with it
+      if (said) sayStandInYes(ctx.db, org, host, actorLabel()); else takeStandInYesBack(ctx.db, org, host);
+      if (!org) sayYes(host, process.env, said); // with no organisation a run reads this machine's own file, the one `loki doctor --yes-stand-in` writes
       audit(ctx.db, { kind, target: host, result: "ok", org, detail: detail(said ? `Yes to a stand-in model on ${host}${was ? " (it was already said)" : ""}.` : `Yes to a stand-in model on ${host} taken back.`) });
-      return c.json(answer(org));
+      return c.json({ ...answer(org), say: said ? `Yes recorded. Code may go to ${host}.` : `Taken back. Code no longer goes to ${host}.` });
     } catch (e) {
       if (!(e instanceof TenancyError)) throw e;
       audit(ctx.db, { kind, target: host, result: "refused", org, detail: detail(e.message) });

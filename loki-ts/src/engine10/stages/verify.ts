@@ -12,6 +12,7 @@ import { dropWithheld, withheldPath } from "../../util/withheld.ts";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"; import { MANIFESTS } from "../../contrib/wall_snapshot.ts"; import { classifyRunnerOutput } from "../../runner/runner_errors.ts";
 import { hiddenConfigChanged, INTENDED_CHANGE, protectedChanges, type ProtectedChange, protectedNote, renamesBetween, RUNNER_CONFIGS, testConfigChanged } from "../../features/runner_config.ts";
 import { linkDeps } from "../../util/mutation_proof.ts";
+import { isCheckConfig } from "../../util/config_paths.ts";
 import { readPlanScope } from "../../util/run_cap.ts";
 import { pointerEdit } from "../../e10ext/knowledge_facts.ts";
 import { issueAcceptanceOf, runReading, type TaskReading } from "../../util/intent_card.ts";
@@ -537,14 +538,13 @@ function changedSymbolsFirst(ctx: RunContext, tests: TestRef[], changed: string[
  *  test files and changelog fragments) or (a lint) every diagnostic sits in an unchanged file and names no symbol the diff changed. Wall, targeted and base-green-now-red
  *  checks are never uncaused (the caller's independent set). Fire marker: verify records uncaused_reds. */
 export const uncausedOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_UNCAUSED_NO_FIX"] ?? "").trim()) /* on by default since 11.141.3 (dev2 2-seed A3.2), =0 opts out */;
-const LINT_CONFIG = /(?:^|\/)(?:tsconfig[^/]*\.json|jsconfig\.json|\.eslintrc[^/]*|eslint\.config\.[cm]?[jt]s|biome\.jsonc?|\.?ruff\.toml|pyproject\.toml|setup\.cfg|mypy\.ini|\.flake8|tox\.ini|package\.json|\.golangci\.ya?ml|clippy\.toml|Cargo\.toml)$/;
 const INERT_FILE = /\.(?:md|mdx|rst|txt|adoc)$|\.d\.[cm]?ts$|(?:^|\/)(?:changelog\.d|changes|newsfragments|\.changeset)\/|(?:^|\/)(?:CHANGELOG|HISTORY|NEWS)[^/]*$/i;
 export function uncausedRed(c: { name: string; ids?: string[] }, changed: readonly string[], symbols: readonly string[], excerpt: string): boolean {
   const names = (t: string): boolean => changed.some((f) => t.includes(f) || t.includes(basename(f)));
   if ((c.ids ?? []).some(names) || names(c.name)) return false;
   if (c.name.startsWith("lint:")) {
     const files = [...excerpt.matchAll(/^([\w./@-]+\.\w+)[(:]\d+/gm)].map((m) => m[1]!);
-    return files.length > 0 && !files.some((f) => changed.includes(f)) && !changed.some((f) => LINT_CONFIG.test(f)) && !symbols.some((sym) => sym.length > 2 && new RegExp(`\\b${escapeRegex(sym)}\\b`).test(excerpt)); // a changed linter or compiler config can raise errors in any file
+    return files.length > 0 && !files.some((f) => changed.includes(f)) && !changed.some((f) => isCheckConfig(f)) && !symbols.some((sym) => sym.length > 2 && new RegExp(`\\b${escapeRegex(sym)}\\b`).test(excerpt)); // a changed linter or compiler config can raise errors in any file
   }
   return changed.length > 0 && changed.every((f) => INERT_FILE.test(f) || isTestFile(f));
 }
@@ -776,7 +776,7 @@ function tscOnlyIgnored(repoDir: string, cwd: string, out: string): boolean {
 const tscLines = (out: string): string[] => out.split("\n").map((l) => l.trim()).filter((l) => /error TS\d+/.test(l));
 /** The half of tscUntouchedOnly that needs no base run: the whole output parses, no config changed, no diagnostic in a touched file, no changed symbol named. */
 function tscUntouchedShape(out: string, pkgRel: string, touched: ReadonlySet<string>, symbols: readonly string[]): boolean {
-  if (out.length >= 60000 || [...touched].some((f) => LINT_CONFIG.test(f))) return false;
+  if (out.length >= 60000 || [...touched].some((f) => isCheckConfig(f))) return false;
   const found = [...out.matchAll(TSC_DIAG)];
   if (found.length === 0 || found.length !== (out.match(/error TS\d+/g) ?? []).length) return false;
   if (found.some((m) => touched.has(join(pkgRel === "." ? "" : pkgRel, m[1]!.trim())))) return false;

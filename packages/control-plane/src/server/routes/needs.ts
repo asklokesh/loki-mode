@@ -5,10 +5,12 @@
 // Nothing is answered here. A question is answered, and an item approved, on the routes team chat and the tracker use (POST .../answer, POST .../decisions,
 // loki-ts features/runner_entry.ts), so an answer reaches the run the same way from every place.
 import { canStart } from "./start.ts";
+import { maySayYes, yesIsSaid } from "./providers.ts";
+import { awayStore } from "../actor.ts";
 import { CUT_AGAIN, CUT_GOES_ON, cutFailed, wentOn } from "../reconcile.ts";
 import { actsFromAway } from "./control.ts";
 import { statSync } from "node:fs";
-import { DISPLAY_READY } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { DISPLAY_READY, NEEDS_YES, NO_MODEL } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts";
 import { readShip, shipFile, standings, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { NOT_ALL_BACK, readRecords } from "../../../../../loki-ts/src/ship/deliver.ts";
@@ -93,6 +95,8 @@ export interface Need {
   steps: string[];
   /** The new app of this Hub the need is about. */
   app: AppRef | null;
+  /** The host the run may only go on at after a person's yes: what goes there, and the buttons Yes, No and Take the yes back. */
+  stand_in?: HostAsk;
   /** Recurring jobs this card is about, each with its own buttons, and old schedules that became none (routes/lines.ts). */
   jobs?: NeedJob[];
   left_out?: { repo: string; name: string; why: string }[];
@@ -121,6 +125,7 @@ export interface Need {
   /** The promises of the change that are proven, of how many; null for what is not a change. */
   promises?: { proven: number; total: number } | null;
 }
+export interface HostAsk { host: string; name: string; said: boolean; say: string; actions: NeedAction[] }
 export interface Wrote { say: string; text: string }
 /** The six groups of Needs you, in the order the queue stands in (PLAN 4.1). */
 export const NEED_GROUPS = ["harm", "questions", "yes", "review", "stopped", "old"] as const;
@@ -129,8 +134,8 @@ export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could c
 export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair";
-  label: string; primary: boolean; method: "POST" | "LINK"; path: string; body: Record<string, unknown> | null;
+  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair" | "yes_host" | "no_host" | "back_host";
+  label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
 export interface NeedsAnswer {
@@ -172,11 +177,22 @@ export function needsOfGoal(g: GoalView, cardOf: (runId: string) => QuestionCard
 
 /** A person says they have seen what waits on them for this attempt (POST /v1/work/:id/ack). */
 export const seenAction = (work: string, run_id: string): NeedAction => ({ id: "seen", label: "Mark as seen", primary: false, method: "POST", path: `/v1/work/${encodeURIComponent(work)}/ack`, body: { run_id }, ask: [], confirm: null, instead: null });
+/** What a run asks that stopped because the next model or agent runs on a host nobody said yes to, and the run's lines once the yes is given. Null: it asks nothing.
+ *  seen: the work and attempt a No is for; it marks the card as seen, and the code stays where it is, as it does with no answer. */
+export function hostAsk(db: RouteCtx["db"], lines: ResultLines | null, org: string | null, seen: { work: string; run_id: string } | null): { ask: HostAsk; lines: ResultLines } | null {
+  const a = lines?.asks_host;
+  if (!lines || !a) return null;
+  const { name, host } = a, said = yesIsSaid(db, org, host), at = `/v1/providers/stand-ins/yes${org ? `?org=${encodeURIComponent(org)}` : ""}`;
+  const instead = !maySayYes() ? "Only an administrator can say yes to a new host, or take it back." : awayStore.getStore() ? "This yes is given, or taken back, on the computer that runs this Hub." : null;
+  const yes = (id: NeedAction["id"], label: string, primary: boolean, method: "POST" | "DELETE"): NeedAction => ({ id, label, primary, method, path: at, body: { host }, ask: [], confirm: null, instead });
+  if (said) return { ask: { host, name, said, say: `You said yes: Loki may send code to ${host}.`, actions: [yes("back_host", "Take the yes back", false, "DELETE")] }, lines: { ...lines, next: `Start it again. If the model before it still does not answer, ${name} takes over${host === name ? "" : ` at ${host}`}` } };
+  return { ask: { host, name, said, say: `${name} can take over, but ${host === name ? `it sends code to the model service it is set up with on that machine, which Loki cannot name, and nobody has said yes to that` : `it runs at ${host}, and nobody has said yes to that host`}. With a yes, Loki sends it the task, the files it reads and the output of the commands it runs. The yes holds for later runs too, until you take it back.`, actions: [yes("yes_host", "Yes, code may go there", true, "POST"), ...(seen ? [{ ...seenAction(seen.work, seen.run_id), id: "no_host" as const, label: "No, keep it away" }] : [])] }, lines };
+}
 const THIS_MACHINE = "The person who runs this Hub does this from their own machine.";
 const runPath = (r: { source_id: string; run_id: string }): string => `/v1/runs/${encodeURIComponent(r.source_id)}/${encodeURIComponent(r.run_id)}`;
 /** The buttons for one need, by the case it is in. instead is set on every button this viewer cannot press: stop, retry and resume are the owner's on this machine (canAct),
  *  while any person who may write runs marks one as not trusted (canDistrust, routes/trust.ts). */
-export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean; canDistrust?: boolean; /** the page Open it leads to when it is not the run's own */ link?: string; /** the work and the attempt Mark as seen is for */ seen?: { work: string; run_id: string }; /** a person marked this run as not trusted */ distrusted?: boolean; /** its queue item, when the queue holds it or comes back to it */ queue?: QueueEnd | null; /** why this viewer cannot use the queue here, null when they can */ noQueue?: string | null; /** a new start would open a second pull request (noNewStart) */ noStart?: boolean; /** why nobody can start it again from this Hub (work.ts cannotStartAgain), null when it can */ gone?: string | null }): NeedAction[] {
+export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean; canDistrust?: boolean; /** the page Open it leads to when it is not the run's own */ link?: string; /** the work and the attempt Mark as seen is for */ seen?: { work: string; run_id: string }; /** a person marked this run as not trusted */ distrusted?: boolean; /** its queue item, when the queue holds it or comes back to it */ queue?: QueueEnd | null; /** why this viewer cannot use the queue here, null when they can */ noQueue?: string | null; /** a new start would open a second pull request (noNewStart) */ noStart?: boolean; /** why nobody can start it again from this Hub (work.ts cannotStartAgain), null when it can */ gone?: string | null; /** a new host waits for a yes, which is then the main button */ asking?: boolean }): NeedAction[] {
   const out: NeedAction[] = [], instead = a.canAct ? null : THIS_MACHINE;
   const post = (id: NeedAction["id"], label: string, primary: boolean, path: string, ask: NeedAction["ask"] = []): NeedAction => ({ id, label, primary, method: "POST", path, body: {}, ask, confirm: null, instead: instead ?? (id === "start_again" ? a.gone ?? null : null) });
   if (a.run) {
@@ -196,7 +212,8 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
     }
     else if (stoppedBy("cost limit: ")) out.push(post("start_again", "Start it again with a new limit", true, `${base}/retry`, [{ name: "budget", label: "New cost limit, in USD", required: true }]));
     else if (stoppedBy("no stronger model is allowed: ")) out.push(post("start_again", "Start it again with a stronger model", true, `${base}/retry`, [{ name: "stronger", label: "Stronger model to allow (a model name your provider knows)", required: true }]));
-    else if (stoppedBy("model session failed: ")) out.push(post("start_again", "Start it again", true, `${base}/retry`));
+    else if (stoppedBy(`${NEEDS_YES}: `)) out.push(post("start_again", "Start it again", !a.asking, `${base}/retry`));
+    else if (stoppedBy(`${NO_MODEL}: `) || stoppedBy("model session failed: ")) out.push(post("start_again", "Start it again", true, `${base}/retry`));
     else if ((a.on === "start_again" || a.on === null) && a.lines?.can_rerun) out.push(post("start_again", a.lines.left_count > 1 ? `Have Loki fix these ${a.lines.left_count}` : "Start it again", true, `${base}/retry`));
     else if (!a.distrusted && (a.on === "review" || (a.on === "start_again" && !!a.lines && !a.lines.can_rerun)) && a.prUrl) out.push({ id: "open_pr", label: "Review the pull request", primary: true, method: "LINK", path: a.prUrl, body: null, ask: [], confirm: null, instead: null });
     const look = a.on === "look";
@@ -579,10 +596,12 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
   const { db } = ctx, run = { source_id: x.latest.source_id, run_id: x.latest.run_id }, signIn = x.lines?.command === SIGN_IN_COMMAND;
   const base = { id: x.id, title: row.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.") : [], app: x.app, risk: null };
   const seen = { work: x.id, run_id: run.run_id };
+  const asks = x.trust === "not_trusted" ? null : hostAsk(db, x.lines, row.orgId, seen);
+  if (asks) Object.assign(base, { lines: asks.lines, stand_in: asks.ask });
   const held = checksFor(db, row.orgId, x.pr?.url); // a red or running check is said first and holds "ready"
   const asked: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct: o.canRun, link: base.link });
   const open: NeedAction[] = [...asked, seenAction(seen.work, seen.run_id)];
-  const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: piece.lines /* a start that cannot work stays as a button that is off, with its reason */, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canRun, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx), noStart: !!noNewStart(ctx.db, run.source_id, run.run_id, x.pr?.state ?? null), gone: cannotStartAgain(ctx, run) });
+  const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: piece.lines /* a start that cannot work stays as a button that is off, with its reason */, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canRun, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx), noStart: !!noNewStart(ctx.db, run.source_id, run.run_id, x.pr?.state ?? null), gone: cannotStartAgain(ctx, run), asking: asks?.ask.said === false });
   // the button follows the proof: a change that is not proven is reviewed, and only one that is, is reviewed to be merged
   const worded = (as: NeedAction[]): NeedAction[] => as.map((a) => (a.id === "open_pr" ? { ...a, label: row.state === "ready" && !held ? "Review and merge" : "Review the change" } : a));
   let n: Need;
@@ -605,6 +624,8 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
     n.actions = [go, ...n.actions.filter((a) => a.id === "seen" || a.id === "unmerge_one")];
     return { ...n, short: known ? "take the secret out before you push" : "not known whether it was pushed" };
   }
+  if (asks) return { ...n, short: asks.ask.said ? "yes said, start it again" : `needs a yes for ${asks.ask.host}` };
+  if (!held && x.lines?.left_items.some((i) => i.raw.startsWith(`${NO_MODEL}: `))) return { ...n, short: "no model answered, work kept" };
   return held && n.kind !== "question" ? { ...n, short: checkSay(held) } : n;
 }
 

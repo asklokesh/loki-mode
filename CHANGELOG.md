@@ -5,6 +5,45 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.96.0 - Say yes to a new host in the Hub, and a pull request that says what a revert leaves behind
+
+### Added
+- When a run stops because the next model or agent runs on a host nobody said yes to, Needs you and the page of the work name that host, say what goes there, and offer Yes and No. The yes can be taken back in the same place and under Settings. Only the owner or an administrator can give it.
+- Every pull request says whether a plain revert takes the change back, or what it leaves behind: a migration or schema change, SQL that deletes stored data, or a package name or version that is published. It is read from the diff.
+- A note kept from a change that was taken back says what the change's label had rested on, and what was not shown then.
+- `loki modernize edge record` asks the old service each GET twice. A field the old service changes by itself, such as a time or an id, is then named and not counted as a difference. `loki modernize edge replay --header "Name: value"` sends a sign-in with each request and keeps it nowhere.
+- A modernize pull request names the files that were not moved and what the recorded tests did not compare.
+
+### Changed
+- When a stand-in stops or cannot start, the next one you listed and said yes to takes over. Each is asked once until its limit resets. When none is left, the work is kept, and the terminal, `loki status` and the Hub say so in the same words.
+- `loki doctor --model <name> --yes-stand-in` records the yes in the Hub when one is running, so there is one record.
+
+### Removed or replaced
+- The separate handling of one listed stand-in, which ended the run when that one stopped too.
+
+### Limits
+- A run that is already waiting for a limit to reset does not pick up a new yes. Start it again.
+- A read that the old service counts or acts on is counted twice while recording.
+
+## v13.95.0 - Loki says what a request implies, and a shortened result can be read whole
+
+### Added
+- Before it builds, Loki writes down what the request leads to without saying it: the error case of what it names, a caller that has to change too, the docs or type that describe it. These are shown as assumed in the brief, the receipt and the pull request. They never count as asked for.
+- The reviewer sees those lines apart from the ones you asked for. One that is left out is an observation, unless the request itself asks for it.
+- When Loki shortens a command's output for a build or fix session, the whole output is kept in the run's own folder with secrets masked, and the notice names the file.
+- A task that asks to add, set up, move to, remove or replace a lint, type-check, test or build tool can now create, edit or delete that tool's own settings file. Every other settings file stays protected, and so does one that is only mentioned.
+
+### Changed
+- One list says which settings files are protected, and every check of Loki reads it. It also covers more shapes of the TypeScript and ESLint files.
+
+### Removed or replaced
+- The second list of settings files is gone.
+
+### Limits
+- What the implied lines change in accuracy or cost has not been measured on real runs. They make one question before the build a little longer.
+- A task that asks for a tool in unusual words may still be refused its settings file.
+- Output that the agent had already shortened itself is not kept.
+
 ## v13.94.1 - loki verify-pr handles larger repositories and partly installable Python requirements
 
 ### Fixed

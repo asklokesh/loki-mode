@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # New file: no tests/min suite owns the fix brief's failure excerpt or the provider failover walk (model-gates.ts covers only the named stand-in).
 # F1 to F3: failureExcerpt on output no pattern knows. P1 to P9: provider_failover.ts skips a down provider, walks the list, asks before a new host, keeps to the person's own list and to each provider's own session.
+# P10 to P15: a stand-in that stops too, or cannot start, hands over to the next one with a yes, each once until its reset; with none left the work is kept and one sentence says so.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 cat > "$T/probe.ts" <<'TS'
 const root = process.env.PROBE_ROOT!;
@@ -68,6 +69,41 @@ const kept = withFailover({
 const go = (resumeSessionId?: string) => kept.run({ stage: "fix", iterationId: "i", ...(resumeSessionId ? { resumeSessionId } : {}), signal: new AbortController().signal } as any);
 await go("CC1"); await go("OC1"); clock.now = 61_000; await go("OC1"); await go("CC1");
 say("P8 a session is resumed only by the provider that holds it", resumed.join() === "claude CC1,opencode undefined,opencode OC1,claude undefined,claude CC1", resumed);
+const walk = (o: { down: string[]; hosts?: Record<string, string>; yes?: string[] }) => { // the list m1, m2, m3; the names in down answer 429
+  const ran: string[] = [], recs: any[] = [], end = (m: string) => (ran.push(m), o.down.includes(m) ? fail("HTTP 429 retry-after: 60") : good), after: Record<string, string> = { m1: "m2", m2: "m3" };
+  const s = withFailover({
+    provider: "claude", env: {}, installed: (p: string) => p === "opencode", now: () => 0, hostOfProvider: (p: string) => (p === "claude" ? "a.example" : "b.example"), saidYes: (h: string) => (o.yes ?? []).includes(h),
+    base: { run: async (x: any) => end(x.model) }, makeRunner: (p: string) => ({ run: async () => end(p) }), makeModelRunner: (m: string) => ({ run: async () => end(m) }),
+    standIn: (_s: string, m = "m1") => ({ role: "build", from: m, to: after[m] ?? null }), endpointOf: (m: string) => o.hosts?.[m] ?? null, onFailover: (r: any) => recs.push(r),
+  });
+  return { ran, recs, run: () => s.run({ stage: "implement", model: "m1", signal: new AbortController().signal } as any) };
+};
+const w10 = walk({ down: ["m1", "m2"] }), r10 = await w10.run(); await w10.run();
+say("P10 a stand-in that stops too hands over to the next one listed, and neither is asked again before its reset", r10.exit === 0 && w10.ran.join() === "m1,m2,m3,m3" && w10.recs[1].from_model === "m2" && w10.recs[1].to_model === "m3", [w10.ran, w10.recs]);
+const w11 = walk({ down: ["m1"], hosts: { m1: "a.example", m2: "c.example", m3: "d.example" }, yes: ["d.example"] });
+await w11.run();
+say("P11 one that lacks a yes is passed over for the next one with a yes, and gets no code", w11.ran.join() === "m1,m3", [w11.ran, w11.recs]);
+const w12 = walk({ down: ["m1", "m2", "m3", "opencode"], yes: ["b.example"] }), r12 = await w12.run(), once = w12.ran.join(); await w12.run();
+say("P12 after the whole list the next agent with a yes is asked; each stand-in once until its reset, however many sessions follow", r12.exit === 1 && once === "m1,m2,m3,opencode" && w12.ran.filter((x) => x !== "m1").join() === "m2,m3,opencode" && w12.recs[3].to === null && w12.recs[3].stopped?.join() === "m1,m2,m3,opencode" && w12.recs[3].back_at === "1970-01-01T00:01:00.000Z", [w12.ran, w12.recs]);
+const cannot = { exit: 1, killed: false, durationS: 0, markers: {}, stderrTail: "m2 runs only in a container, but none answered; start Docker. Nothing was run.", neverStarted: true };
+const go15 = async (o: string[]) => { const ran: string[] = [], recs: any[] = []; const s = withFailover({
+  provider: "claude", env: {}, installed: () => false, now: () => 0, base: { run: async () => (ran.push("m1"), fail("HTTP 429 retry-after: 60")) }, makeRunner: () => ({ run: async () => good }),
+  makeModelRunner: (m: string) => ({ run: async () => (ran.push(m), m === "m2" ? cannot : o.includes(m) ? fail("HTTP 503") : good) }), standIn: (_s: string, m = "m1") => ({ role: "build", from: m, to: ({ m1: "m2", m2: "m3" } as any)[m] ?? null }), endpointOf: () => null, onFailover: (r: any) => recs.push(r) });
+  return { r: await s.run({ stage: "implement", model: "m1", signal: new AbortController().signal } as any), ran, recs }; };
+const a15 = await go15([]), b15 = await go15(["m3"]);
+const { runResultOf, fourLines } = await import(`${root}/loki-ts/src/engine10/hold_labels.ts`), { render, summarize } = await import(`${root}/loki-ts/src/commands/run_status.ts`);
+const endOf = (rec: any) => {
+  const ev = [["run.started", null, { branch: "loki/r" }], ["session.started", "implement", {}], ["session.ended", "implement", { exit: "error" }], ["provider.failover", "implement", rec], ["stage.failed", "implement", { reason: "session exited 1" }], ["run.completed", null, { verdict: "FAILED", not_proven: [] }]]
+    .map(([type, stage, data], i) => ({ v: 1, run: "r", seq: i + 1, ts: `2026-12-21T10:00:0${i}.000Z`, type, stage, data })) as any[];
+  const r = runResultOf({ runId: "r", events: ev, receipt: null }), four = Object.fromEntries(fourLines(r)) as Record<string, string>;
+  return { r, four, status: render(summarize("r", ev, "/nowhere", Date.parse("2026-12-21T10:01:00Z")), r) as string };
+};
+const e12 = endOf(w12.recs[3]);
+say("P13 with none left the end names who stopped, says the work is kept and when to start again, in the result and in loki status", e12.four.Left!.includes("m1, m2, m3 and opencode stopped answering, and no other model was there to take over") && e12.four.Next!.includes("What was done so far is kept") && e12.four.Next!.includes("after 1970-01-01 00:01 UTC") && e12.status.includes(e12.four.Left!) && e12.status.includes(e12.four.Next!) && e12.r.left.length === 1, [e12.four, e12.status]);
+const e15 = endOf(b15.recs.at(-1));
+say("P15 a stand-in that cannot start is passed over, and the end says which one and why", a15.r.exit === 0 && a15.ran.join() === "m1,m2,m3" && b15.recs.at(-1).stopped.join() === "m1,m3" && e15.four.Left!.includes("m1 and m3 stopped answering, m2 could not start (m2 runs only in a container, but none answered), and no other model"), [a15.ran, b15.recs, e15.four]);
+const e1 = endOf(held.recs[0]), e2 = endOf({ ...held.recs[0], to_model: "opencode", waits_for_yes: "opencode" }); // an agent whose host Loki cannot name
+say("P14 a run that only lacks a yes names the host and the command that says it", e1.r.asks_host?.host === "c.example" && e1.four.Left!.includes("m2 needs a yes for c.example") && e1.r.next.command === "loki doctor --model m2 --yes-stand-in" && !e2.four.Left!.includes("for opencode") && e2.four.Next!.includes("the service opencode uses"), [e1.r, e2.four]);
 const { loopEnded } = await import(`${root}/loki-ts/src/runner/retry_class.ts`);
 say("P9 a turn the loop ended itself is not a failed resume", loopEnded({ stderrTail: "x\nstuck: one call repeated" }) && !loopEnded({ stderrTail: "no conversation found" }));
 TS
@@ -75,5 +111,5 @@ out="$(PROBE_ROOT="$ROOT" bun "$T/probe.ts" 2>&1)" || bad "probe crashed: $out"
 while IFS= read -r l; do
     case "$l" in PASS*) ok "${l#PASS }" ;; FAIL*) bad "${l#FAIL }" ;; esac
 done <<<"$out"
-[ "$(grep -c '^PASS\|^FAIL' <<<"$out")" = 12 ] || bad "expected 12 legs: $out"
+[ "$(grep -c '^PASS\|^FAIL' <<<"$out")" = 18 ] || bad "expected 18 legs: $out"
 finish

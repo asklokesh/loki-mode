@@ -1,11 +1,11 @@
-// loki-ts/src/engine10/pr_body.ts -- AI marking and DRAFT helpers (ENGINE.md section 4 "Hard cap"). Pure but for readingInputs, which reads git. prBody renders the pull request: the result block, then everything else folded, each fact once.
+// loki-ts/src/engine10/pr_body.ts -- AI marking and DRAFT helpers (ENGINE.md section 4 "Hard cap"). Pure but for readingInputs and undoLine, which read git. prBody renders the pull request: the result block, then everything else folded, each fact once.
 import { escapeRegex } from "../util/regex_escape.ts";
 import type { Verdict } from "./types.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { criticalRules, globToRegExp, isGeneratedSource } from "../util/check_result.ts";
+import { classifyRisk, criticalRules, type DiffFile, diffFilesFromPatch, DOC_FILE, globToRegExp, isGeneratedSource } from "../util/check_result.ts";
 import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
-import { isTestFile } from "../util/test_file_text.ts";
-import { plainHold, namesAndMore, quoteSafe, resultBlock, type RunResult } from "./hold_labels.ts";
+import { isTestFile } from "../util/test_file_text.ts"; import { isManifestPath } from "../supply/supply_guard.ts";
+import { plainHold, namesAndMore, noLocalPaths, quoteSafe, resultBlock, type RunResult } from "./hold_labels.ts";
 import { applyPrTemplate, type ReceiptProof } from "../util/reviewer_brief.ts";
 import { proofCardOf } from "../util/receipt_surface.ts";
 import { clipWords } from "../util/term_width.ts";
@@ -105,6 +105,64 @@ export function readingOrder(files: ReadFiles, facts: ReadFacts, concerns: reado
   const lines = rows.slice(0, 12).map(line);
   if (rows.length > 12) lines.push(`and ${rows.length - 12} more`);
   return { name: "Read in this order", text: lines.join("\n") };
+}
+/** What a manifest publishes under: its name and version; null for one marked as not published, undefined when it could not be read. JSON and TOML manifests, and go.mod. */
+function publishedAs(path: string, text: string | null): { name: string; version: string } | null | undefined {
+  if (text === null) return undefined;
+  try {
+    const go = /(^|\/)go\.mod$/.test(path) ? /^module\s+(\S+)/m.exec(text)?.[1] : undefined;
+    if (go) return { name: go, version: "" };
+    type Obj = Record<string, unknown>;
+    const obj = (v: unknown): Obj | null => (v && typeof v === "object" ? v as Obj : null);
+    const all = obj(path.endsWith(".json") ? JSON.parse(text) : path.endsWith(".toml") ? Bun.TOML.parse(text) : null);
+    if (!all) return undefined;
+    const own = path.endsWith(".json") ? all : obj(all["project"]) ?? obj(all["package"]) ?? obj(obj(all["tool"])?.["poetry"]) ?? {};
+    if (own["private"] === true || own["publish"] === false) return null;
+    const word = (k: string): string => (typeof own[k] === "string" ? own[k] : "");
+    return { name: word("name"), version: word("version") };
+  } catch { return undefined; }
+}
+const DELETES_ROWS = /\bDELETE\s+FROM\s+[\w."`[]|\bdelete\s+from\s+[\w."`[\]]+\s+where\b|\bTRUNCATE\s+TABLE\s+\w/;
+/** Whether a plain revert takes the change back, or what it leaves behind: read from the changed lines and the manifests before and after, each point with its
+ *  file. It says what was looked for and never that a merge is safe. */
+export function undoText(files: readonly DiffFile[], manifest: (path: string, side: "before" | "after") => string | null): string {
+  if (files.length === 0) return "";
+  const v = (t: string): string => `\`${noLocalPaths(t).replace(/[\x00-\x1f\x7f]+/g, " ").replace(/`/g, "'")}\``; // a code span: nothing in it is a mention or a tag
+  const at = (path: string, line: number | null | undefined): string => `${v(path)}${line ? ` (line ${line})` : ""}`;
+  const code = files.filter((f) => !isTestFile(f.path) && !DOC_FILE.test(f.path));
+  const data: string[] = [], rows: string[] = [], names: string[] = [], unread = code.filter((f) => f.text !== "read").map((f) => at(f.path, null));
+  for (const f of code) {
+    const risk = classifyRisk([f], {}); // the one reader of stored-data changes; asked per file, so each is named
+    if (risk.reasons.some((r) => r.includes("the shape of stored data changes: "))) data.push(at(f.path, risk.look.find((l) => l.why.includes("stored data"))?.line));
+    else {
+      const i = (f.addedText ?? "").split("\n").findIndex((l) => DELETES_ROWS.test(l) && !/^\s*(\/\/|#|\*|\/\*|--\s|<!--)/.test(l));
+      if (i >= 0) rows.push(at(f.path, f.addedAt?.[i]));
+    }
+    if (!isManifestPath(f.path) || LOCKFILE_RE.test(f.path) || f.status === "deleted") continue;
+    const was = f.status === "added" ? { name: "", version: "" } : publishedAs(f.path, manifest(f.path, "before")), now = publishedAs(f.path, manifest(f.path, "after"));
+    if (now === null) continue;
+    if (!now || was === undefined) { if (/\b(name|version)\b/i.test(`${f.addedText ?? ""}${f.removedText ?? ""}`)) unread.push(`${at(f.path, null)} (its package name and version)`); continue; }
+    if (now.name && now.name !== (was?.name ?? "")) names.push(`${at(f.path, null)} names the package ${v(now.name)}${was?.name ? ` (before: ${v(was.name)})` : ""}`);
+    else if (now.version && now.version !== (was?.version ?? "")) names.push(`${at(f.path, null)} sets version ${v(now.version)}${was?.version ? ` (before: ${v(was.version)})` : ""}`);
+  }
+  const left = [
+    ...(data.length ? [`- A migration, a schema or SQL changes in ${namesAndMore(data, 4)}. If it has run on a database, put that database back by hand or from a backup.`] : []),
+    ...(rows.length ? [`- SQL that deletes stored data is added in ${namesAndMore(rows, 4)}. Rows it has deleted come back only from a backup.`] : []),
+    ...(names.length ? [`- ${namesAndMore(names, 4)}. Once that is published, a revert does not take it back.`] : []),
+  ];
+  const not = unread.length ? ` Loki could not read ${namesAndMore(unread, 4)}, so look there yourself.` : "";
+  if (left.length) return `**Undo:** a plain revert brings back the code, but not everything:\n${left.join("\n")}${not ? `\n\n${not.trim()}` : ""}`;
+  return `**Undo:** a plain revert brings back the code. Loki found no migration or schema change, no SQL that deletes stored data, and no new name or version in a package.json, composer.json, pyproject.toml, Cargo.toml or go.mod.${not} What the code wrote, sent or deleted while it was live stays that way.`;
+}
+/** undoText for what the pull request holds: `head` against `base`. */
+export function undoLine(repoDir: string, base: string | null, head: string): string {
+  const unknown = "**Undo:** not known. Loki could not read the changed lines, so check for migrations and deleted data before you count on a revert.";
+  if (base === null) return unknown;
+  try {
+    const show = (ref: string, path: string): string | null => { try { return safeGit(repoDir, ["show", `${ref}:${path}`]); } catch { return null; } };
+    const patch = safeGit(repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "-U0", base, head, "--", ".", ":(exclude).loki"]);
+    return undoText(diffFilesFromPatch(patch, []), (path, side) => show(side === "before" ? base : head, path));
+  } catch { return unknown; }
 }
 /** Said first in the pull request when the repository asks for a sign-off. Loki never signs for a person, whatever their git settings say. */
 export const signOffSay = (base: string): string => `This repository asks for a sign-off line on every commit. Loki does not sign for you. Add it with: git rebase --signoff origin/${base} && git push --force-with-lease. The signed record names the commit before the sign-off.`;

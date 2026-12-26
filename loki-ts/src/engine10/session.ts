@@ -609,10 +609,10 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       const start = Date.now();
       // A signal aborted before run() never fires the listener below, so it never spawns.
       if (opts.signal.aborted || sessionsCancelled()) return Promise.resolve({ exit: null, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: true, stderrTail: "" });
-      const refused = (why: string): SessionResult & { stderrTail: string } => { // #897: never started with less than its boundary; one line, and nothing is run
+      const refused = (why: string): SessionResult & { stderrTail: string; neverStarted: true } => { // #897: never started with less than its boundary; one line, and nothing is run
         if (!boundarySaid.has(why)) process.stderr.write(`loki: ${why}\n`);
         boundarySaid.add(why);
-        return { exit: 1, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: why };
+        return { exit: 1, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: why, neverStarted: true };
       };
       const boundary = cfg.childCommand || cfg.provider === "claude" ? undefined : isolationTier(cfg.provider, process.env).refuse;
       if (boundary) return Promise.resolve(refused(boundary));

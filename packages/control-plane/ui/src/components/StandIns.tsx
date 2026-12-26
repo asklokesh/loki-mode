@@ -1,18 +1,36 @@
 // Who steps in: per role, the order of models, which one takes over when one stops, and for an endpoint that needs it the one button "Yes, code may go there" with "Take the yes
 // back" as its undo. New file: no component owns what happens when a model stops answering. The server's StandInsAnswer is drawn; the buttons only when can_say_yes.
 import { useCallback, useEffect, useState } from "react";
-import { HttpError, type WhoAmI } from "../api";
+import { doAction, HttpError, type HostAsk, type WhoAmI } from "../api";
 import { getStandIns, sayStandInYes, takeStandInYesBack, type StandInsAnswer } from "../lib/calls";
+import { useAct } from "../lib/data";
 import { useDo } from "./Admin";
 import { Button } from "./Controls";
 import { DataTable, type Column } from "./Table";
-import { ErrorNote, Loading, NotAllowed } from "./Status";
+import { ErrorNote, Loading, Note, NotAllowed } from "./Status";
 
 export const STAND_INS_NOT_ALLOWED = "Your sign-in may not read who steps in. Ask the person who runs this Hub.";
 export const STAND_INS_EMPTY = "No order of models is set. To choose who steps in, name the models in order in the repository's loki.yaml, under model_policy, then the agent (claude or opencode), then build.";
 const YES: Record<"said" | "needed" | "not needed", string> = { said: "Yes said", needed: "Needs a yes", "not needed": "No yes needed" };
 const hostOf = (endpoint: string): string => { try { return new URL(endpoint).host || endpoint; } catch { return endpoint.replace(/^[a-z]+:\/\//i, "").split("/")[0] ?? endpoint; } };
 const ORDER = ["Used first", "Takes over when the first stops", "Takes over after that"];
+
+/** A run that stopped because the next model runs on a host nobody said yes to: what goes there, Yes and No, and once said, the way back. Drawn on the card of Needs you
+ *  and on the page of the work, from the server's answer. */
+export function NewHost({ ask, onDone }: { ask: HostAsk; onDone: () => void }) {
+  const { busy, said, act } = useAct(onDone), instead = ask.actions.find((a) => a.instead)?.instead;
+  return (
+    <section className="lk-field" aria-label={`Code to ${ask.host}`} data-testid="new-host">
+      <h3 className="lk-label">{ask.said ? "Code may go to" : "May your code go to"} <span className="lk-long">{ask.host}</span>{ask.said ? "" : "?"}</h3>
+      <div className="lk-block">
+      <p className="lk-text lk-long">{ask.say}</p>
+      {instead ? <Note>{instead}</Note> : null}
+      <div className="lk-door">{ask.actions.filter((a) => !a.instead).map((a) => <Button key={a.id} kind={a.primary ? "main" : "quiet"} disabled={busy} onClick={() => void act(() => doAction(a, {}))}>{a.label}</Button>)}</div>
+      {said?.bad ? <Note tone="bad">{said.t}</Note> : null}
+      </div>
+    </section>
+  );
+}
 
 export interface StandInsViewProps { a: StandInsAnswer | null; error: { status: number; message: string } | null; onRetry: () => void; onYes: (host: string) => void; onBack: (host: string) => void; busy?: boolean }
 type Line = { key: string; i: number; model: string; host: string | null; yes: "said" | "needed" | "not needed" };
@@ -37,6 +55,12 @@ export function StandInsView({ a, error, onRetry, onYes, onBack, busy = false }:
         ];
         return <div key={r.role}><h3>{r.name}</h3><DataTable label={`Who steps in for ${r.name}`} columns={cols} rows={rows} rowId={(l) => l.key} flush wrap /></div>;
       })}
+      {a.also?.length ? (
+        <div>
+          <h3>Other hosts you said yes to</h3>
+          <ul className="lk-left">{a.also.map((h) => <li key={h}><span className="lk-long">{h}</span>{a.can_say_yes ? <Button small kind="plain" disabled={busy} onClick={() => onBack(h)}>Take the yes back</Button> : <span />}</li>)}</ul>
+        </div>
+      ) : null}
       {!a.can_say_yes && a.roles.some((r) => r.order.some((m) => m.yes === "needed")) ? <NotAllowed>An endpoint here needs a yes before code may go there. Only an administrator can say it.</NotAllowed> : null}
       {a.from ? <p className="lk-f2 lk-sm">Where this is set: {a.from}</p> : null}
     </section>
