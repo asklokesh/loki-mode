@@ -400,7 +400,11 @@ export function answersStated(files: readonly ChangedSource[], calls: readonly S
 }
 
 // ---- the change with a mark in every branch it adds or edits ----------------------------------------------------------------------------------------------------
-export interface Branch { n: number; path: string; line: number; text: string }
+export interface Branch { n: number; path: string; line: number; text: string; /** Set on the mark of a function whose body the change edits or adds: its name, "" for one without a name. */ fn?: string }
+/** What a run plants: each value one of these functions gives straight to the check is a little off. `kind` null plants nothing and only writes down which functions give a check a number or a text.
+ *  `only`: the marks of the functions to plant (null: all). `product`: the program files of the repository; a value they take is no answer to a check. `said`: the texts the request writes. */
+export type NearKind = "fraction more" | "fraction less" | "one more" | "one less" | "as a number" | "other case" | "more spaces" | "cut short" | "without its spaces" | "as the request writes it";
+export interface Near { kind: NearKind | null; only: ReadonlySet<number> | null; product: readonly string[]; said: readonly string[] }
 /** `code` with each closing bracket that closes nothing blanked: what is left of a Python f-string holds such ones. */
 function paired(code: string): string {
   const open: string[] = [], out = [...code.split("")];
@@ -453,21 +457,24 @@ function operandStart(code: string, b: number, lang: string, inner = false): num
 const WRITTEN = /\s*(-?\d[\w.]*|"[ \n]*"|'[ \n]*'|\([ \n]*\)|(?:true|false|null|None|True|False)\b|\[\s*\]|\{\s*\})(?=\s*(?:[,;)\]}:?]|\|\||&&|$)|[ \t]*\n(?!\s*[.+*/%<>=[(-])|\s+(?:as|if|else|or|and|for|satisfies)\b)/y;
 const DECLARES = /\b(?:function\s*\*?|def|fn|func(?:\s*\([^)]*\))?|const|let|var)\s+([A-Za-z_$][\w$]*)|^\s*(?:(?:public|private|protected|static|async)\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)[^;(]*\{\s*$/g;
 const RUST_OR = `trait LokiOr<T> { fn loki_or(self, ran: fn() -> bool, d: T) -> T; }\nimpl<T> LokiOr<T> for Option<T> { fn loki_or(self, ran: fn() -> bool, d: T) -> T { match self { Some(v) => v, None => { ran(); d } } } }\nimpl<T, E> LokiOr<T> for Result<T, E> { fn loki_or(self, ran: fn() -> bool, d: T) -> T { match self { Ok(v) => v, Err(_) => { ran(); d } } } }\n`;
-type Marked = { text: string; found: Branch[]; next: number; go?: string };
+type Marked = { text: string; found: Branch[]; next: number; go?: string; near?: string };
 /** The change's files with a line written to `log` when a branch the change adds or edits is first entered: an if, an else, a case, a match arm, a catch, the body of a loop, a
  *  filter, each side of a ternary, a fallback to a written value, a call behind `&&`, and each comparison that an `or` or an `and` joins to others (it has to decide once).
+ *  Every function whose body the change edits or adds has a mark too (Branch.fn), written again each time it is entered, so it can be told which step entered it; a closure in Rust, a lambda in
+ *  Python and a nameless one-expression arrow inside another function are part of the function they stand in. `near`: these functions also hand a check a value that is a little off (Near).
  *  `changed`: the changed lines of each file. A mark keeps every value. A lookup in a table is not read. A file in another language, one with a changed branch no mark fits, or
  *  one whose marked text does not read as code, is in `unread`. */
-export function markBranches(files: readonly { path: string; head: string; changed: ReadonlySet<number>; base?: string | null }[], log: string): { texts: { path: string; text: string }[]; branches: Branch[]; unread: string[] } {
+export function markBranches(files: readonly { path: string; head: string; changed: ReadonlySet<number>; base?: string | null }[], log: string, near?: Near): { texts: { path: string; text: string }[]; branches: Branch[]; unread: string[] } {
   const texts: { path: string; text: string }[] = [], branches: Branch[] = [], unread: string[] = [], declared = new Set<string>(); let n = 0;
   for (const f of files) { const L = f.head.split("\n"); for (const l of f.changed) for (const m of (L[l - 1] ?? "").matchAll(DECLARES)) declared.add(m[1] ?? m[2]!); }
   for (const f of files) {
     if (f.changed.size === 0) continue;
-    let r: Marked | null = null; try { r = markFile(f, JSON.stringify(log), n, declared); } catch { /* not read: the label holds */ }
+    let r: Marked | null = null; try { r = markFile(f, JSON.stringify(log), n, declared, near); } catch { /* not read: the label holds */ }
     if (r === null) { unread.push(f.path); continue; }
     if (r.found.length === 0) continue;
     n = r.next; texts.push({ path: f.path, text: r.text }); branches.push(...r.found);
     const own = f.path.replace(/[^/]+$/, "loki_ran.go"); if (r.go && !texts.some((x) => x.path === own)) texts.push({ path: own, text: r.go });
+    const beside = f.path.replace(/[^/]+$/, "loki_near.go"); if (r.near && !texts.some((x) => x.path === beside)) texts.push({ path: beside, text: r.near });
   }
   return { texts, branches, unread };
 }
@@ -488,10 +495,305 @@ function templates(src: string, code: string): string {
   }
   return out.join("");
 }
+/** A function of a file: `start` to `end` is the whole of it, `from` to `to` what stands in its body. `expr`: the body is one expression. `gen`: what it returns is no value of its own (a
+ *  generator, a constructor, a setter). `result`: its result as Go and Rust write it. Python: `defAt`, the line of its `def`, and `indent`, its body's. */
+interface Body { name: string; nameAt: number; start: number; end: number; from: number; to: number; expr?: true; gen?: boolean; async?: boolean; result?: string; inline?: boolean; indent?: string; defAt?: number }
+/** Every function of a file that has a body, read from the text with its strings and comments blanked. */
+function bodiesOf(x: { lang: string; path: string; src: string; code: string; mate: Int32Array; within: Int32Array; starts: number[]; lineAt: (i: number) => number; exprEnd: (a: number) => number }): Body[] {
+  const { lang, path, src, code, mate, within, starts, lineAt } = x, out: Body[] = [], size = code.length, skip = (i: number): number => { while (i < size && /\s/.test(code[i]!)) i++; return i; };
+  const generic = (i: number): number => { if (code[i] !== "<") return i; for (let depth = 0; i < size; i++) { const c = code[i]!; if ("([{".includes(c) && mate[i]! >= 0) i = mate[i]!; else if (c === "<") depth++; else if (c === ">" && !"-=".includes(code[i - 1]!) && --depth === 0) return i + 1; } return size; };
+  if (lang === "py") {
+    const rows = code.split("\n");
+    for (const [i, l] of rows.entries()) {
+      const m = /^(\s*)(?:async\s+)?def\s+(\w+)/.exec(l); if (!m || within[starts[i]!]! >= 0) continue;
+      let b = -1; for (let k = starts[i]! + m[0].length; k < size; k++) { const c = code[k]!; if ("([{".includes(c) && mate[k]! >= 0) k = mate[k]!; else if (c === ":") { b = k; break; } }
+      if (b < 0) continue;
+      const own = lineAt(b) - 1; let last = own, first = i; for (let k = own + 1; k < rows.length; k++) { if (rows[k]!.trim() === "" || within[starts[k]!]! >= 0) continue; if (/^\s*/.exec(rows[k]!)![0].length <= m[1]!.length) break; last = k; }
+      while (last + 1 < rows.length && src.slice(starts[last + 1]!, starts[last + 1]! + 1) !== "" && within[starts[last + 1]!]! >= 0) last++;
+      while (first > 0 && (within[starts[first - 1]!]! >= 0 || new RegExp(`^${m[1]}@`).test(rows[first - 1]!))) first--;
+      const end = starts[last]! + rows[last]!.length, inline = rows[own]!.slice(b + 1 - starts[own]!).trim() !== ""; let from = inline ? b + 1 : starts[own + 1] ?? end;
+      if (!inline) { const doc = /^(?:[ \t]*\n)*[ \t]*[rRuU]?(?:"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"[^"\n]*"|'[^'\n]*')[ \t]*(?:#[^\n]*)?(?:\n|$)/.exec(src.slice(from, end + 1)); if (doc) from += doc[0].length; while (from < end && rows[lineAt(from) - 1]!.trim() === "") from = starts[lineAt(from)] ?? end; }
+      if (from >= end) continue;
+      const body = code.slice(from, end); out.push({ name: m[2]!, nameAt: starts[i]! + m[1]!.length, start: starts[first]!, end, from, to: end, inline, indent: /^\s*/.exec(rows[lineAt(from) - 1]!)![0], defAt: starts[i]!, gen: /(?<![\w.])yield\b/.test(body) });
+    }
+    return out;
+  }
+  if (lang === "go" || lang === "rs") {
+    const tests = lang === "go" ? [] : [...code.matchAll(/#\[cfg\([^\]]*\btest\b[^\]]*\]\s*(?:pub\s+)?mod\s+\w+\s*\{/g)].map((m) => [m.index, mate[m.index + m[0].length - 1]!] as const);
+    for (const m of code.matchAll(lang === "go" ? /\bfunc\b/g : /\bfn\s+(\w+)\s*/g)) {
+      let i = lang === "go" ? skip(m.index + 4) : generic(m.index + m[0].length), name = m[1] ?? "", start = m.index;
+      if (lang === "go") { const named = /^(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*/.exec(code.slice(i, i + 400)); if (named) { name = named[1]!; i += named[0].length; if (code[i] === "[") i = mate[i]! + 1; } }
+      i = skip(i); if (code[i] !== "(" || mate[i]! < 0) continue;
+      i = mate[i]! + 1; const at = i; let open = -1;
+      for (; i < size; i++) { const c = code[i]!; if (c === "{") { if (lang === "go" && /\b(?:interface|struct)\s*$/.test(code.slice(at, i)) && mate[i]! >= 0) { i = mate[i]!; continue; } open = i; break; } if ("([".includes(c) && mate[i]! >= 0) i = mate[i]!; else if (c === ";" || c === ")" || c === "}" || (lang === "go" && (c === "\n" || c === ","))) break; }
+      if (open < 0 || mate[open]! < 0) continue;
+      const lead = lang === "rs" ? /(?:(?:pub(?:\s*\([^)]*\))?|const|async|unsafe|default|extern(?:\s*"[^"]*")?)\s+)*$/.exec(code.slice(Math.max(0, m.index - 120), m.index))![0] : ""; start -= lead.length;
+      if (tests.some(([a, b]) => start > a && start < b) || (lang === "rs" && /#\[(?:\w+::)?test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*$/.test(code.slice(Math.max(0, start - 200), start)))) continue; // a test in the product's file
+      const result = lang === "go" ? code.slice(at, open).trim() : (/^\s*->\s*([\s\S]*?)(?:\bwhere\b[\s\S]*)?$/.exec(code.slice(at, open))?.[1] ?? "").trim();
+      out.push({ name, nameAt: m.index, start, end: mate[open]! + 1, from: open + 1, to: mate[open]!, result, gen: /\b(?:async|extern|const)\b/.test(lead) });
+    }
+    return out;
+  }
+  const typed = /\.[cm]?tsx?$/.test(path), last = (i: number): string => code.slice(Math.max(0, i - 200), i).trimEnd();
+  /** The brace that opens the body after the parameters that end at `i`, past a written result type; -1 for one without a body. */
+  const bodyAt = (i: number): number => {
+    i = skip(i); if (code[i] === "{") return mate[i]! < 0 ? -1 : i; if (!typed || code[i] !== ":") return -1;
+    for (i++; i < size; i++) { const c = code[i]!; if (c === "{") { if (/(?:[:|&<,?]|=>|\b(?:is|extends|keyof|readonly))$/.test(last(i)) && mate[i]! >= 0) { i = mate[i]!; continue; } return mate[i]! < 0 ? -1 : i; } if ("([".includes(c) && mate[i]! >= 0) i = mate[i]!; else if (";)]}".includes(c)) return -1; }
+    return -1;
+  };
+  const block = (name: string, nameAt: number, start: number, open: number, more: Partial<Body>): void => { const words = /^\s*(?:(["'])use [\w ]+\1\s*;?\s*)+/.exec(src.slice(open + 1, open + 200))?.[0].length ?? 0; out.push({ name, nameAt, start, end: mate[open]! + 1, from: open + 1 + words, to: mate[open]!, ...more }); };
+  for (const m of code.matchAll(/(?<![\w$.])(async\s+)?function\s*(\*)?\s*([\w$]*)\s*/g)) { const p = skip(generic(m.index + m[0].length)); if (code[p] !== "(" || mate[p]! < 0) continue; const open = bodyAt(mate[p]! + 1); if (open >= 0) block(m[3] || (/([\w$]+)\s*[=:]$/.exec(last(m.index))?.[1] ?? ""), m.index, m.index, open, { async: !!m[1], gen: !!m[2] }); }
+  for (const m of code.matchAll(/(?<=^|[{};,\n])([ \t\n]*)((?:(?:public|private|protected|static|override|async|get|set)\s+)*)(\*\s*)?(#?[\w$]+|\[[^\]\n]*\]|"[^"\n]*"|'[^'\n]*')\s*(?=[(<])/g)) {
+    if (/^(?:if|for|while|switch|catch|function|return|with|await|typeof|new|throw|else|do|super)$/.test(m[4]!)) continue;
+    const p = skip(generic(m.index + m[0].length)), box = within[m.index + m[1]!.length] ?? -1; if (code[p] !== "(" || mate[p]! < 0 || box < 0 || code[box] !== "{") continue;
+    const open = bodyAt(mate[p]! + 1); if (open >= 0) block(m[4]!, m.index + m[1]!.length, m.index + m[1]!.length, open, { async: /\basync\b/.test(m[2]!), gen: !!m[3] || m[4] === "constructor" || /\bset\b/.test(m[2]!) });
+  }
+  const types = new Set<number>();
+  for (const m of code.matchAll(/=>/g)) {
+    let k = m.index - 1; while (k >= 0 && /\s/.test(code[k]!)) k--; let s = -1;
+    if (code[k] === ")") s = mate[k]!; else {
+      if (typed) for (let j = k; j >= 0 && j > k - 400; j--) { const c = code[j]!; if (c === ")" && code[skip(j + 1)] === ":" && mate[j]! >= 0) { s = mate[j]!; break; } if (")]}".includes(c) && mate[j]! >= 0) j = mate[j]!; else if (";([{".includes(c) || (c === "=" && code[j + 1] !== ">")) break; }
+      if (s < 0) { if (!/[\w$]/.test(code[k] ?? "")) continue; s = k; while (s > 0 && /[\w$]/.test(code[s - 1]!)) s--; }
+    }
+    if (s < 0) continue;
+    let lead = code.slice(Math.max(0, s - 300), s); { const g = /<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>\s*$/.exec(lead); if (g && typed) lead = lead.slice(0, g.index); }
+    const isAsync = /(?<![\w$.])async\s*$/.test(lead); if (isAsync) lead = lead.replace(/async\s*$/, ""); lead = lead.trimEnd();
+    const start = s - (Math.min(s, 300) - lead.length), box = within[s]!; // where the arrow begins, spaces before it included
+    if (typed) {
+      const isType = (t: string, at: number): boolean => { // `t`: the text that ends at `at`, where the arrow or the bracket around it begins
+        const o = within[Math.max(0, at)] ?? -1, near = o >= 0 ? code.slice(Math.max(o + 1, at - 600), at) : t;
+        if (/=>$/.test(t)) return types.has(at - 2);
+        if (/(?:^|[^|])\|$|(?:^|[^&])&$|[\w$]<$|\b(?:keyof|extends|new|is|as)$/.test(t) || /\btype\s+[\w$]+\s*(?:<[^=]*>)?\s*=$/.test(t)) return true;
+        if (/,$/.test(t)) { const flat = topLevel(near).replace(/=>/g, "__"); if ((flat.match(/[\w$]</g)?.length ?? 0) > (flat.match(/[\w$_\]"']>/g)?.length ?? 0)) return true; }
+        if (/[[,]$/.test(t) && o >= 0 && code[o] === "[") { const pre = last(o); return /\breadonly$/.test(pre) || (/(?:[=(,:[?<|&]|=>)$/.test(pre) && isType(pre, code.slice(0, o).trimEnd().length)); }
+        if (/:$/.test(t)) { // a property of an object is a value, one of a type is a type, and `c ? a : b` is a value
+          if (/\?\s*[^\s:.?,][^,;]*:$/.test(topLevel(near.trimEnd()))) return false; if (o < 0 || code[o] !== "{") return true;
+          const pre = last(o); return /\b(?:return|satisfies|default|yield)$/.test(pre) ? false : /(?:[=(,:[?<|&]|=>)$/.test(pre) ? isType(pre, code.slice(0, o).trimEnd().length) : true;
+        }
+        if (/\($/.test(t) && !/[\w$)\]>]\s*\($/.test(t) && at > 1) { const up = t.slice(0, -1).trimEnd(); return up !== "" && isType(up, at - (t.length - up.length)); }
+        return false;
+      };
+      if (isType(lead, start)) { types.add(m.index); continue; }
+    }
+    const named = /(?:([\w$]+)\s*(?::[^=;{}]*)?=|([\w$]+)\s*:)$/.exec(lead), name = named?.[1] ?? named?.[2] ?? "", body = m.index + 2 + /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*/.exec(src.slice(m.index + 2, m.index + 4000))![0].length;
+    if (code[body] === "{") { if (mate[body]! >= 0) block(name, s, Math.min(start, s), body, { async: isAsync }); continue; }
+    let end = x.exprEnd(body); while (typed && code[end] === "," && /[\w$]<[^<>()]*$/.test(topLevel(code.slice(body, end)))) end = x.exprEnd(end + 1); // `as Record<string, number>`
+    if (end > body) out.push({ name, nameAt: s, start: Math.min(start, s), end, from: body, to: end, expr: true, async: isAsync });
+  }
+  // a nameless one-expression arrow inside another function is a part of it
+  return out.filter((f) => !(f.expr && f.name === "" && out.some((o) => o !== f && o.start < f.start && o.end >= f.end)));
+}
+/** The results of a Go or Rust function, when one of them is a number or a text a run can plant; null else. */
+function resultTypes(result: string, lang: string): string[] | null {
+  const parts = lang === "go" && result.startsWith("(") ? result.slice(1, -1).split(",").map((t) => t.trim()) : [result.trim()]; if (/[([{]/.test(lang === "go" ? result.slice(1) : result)) return null;
+  const types = parts.map((t) => t.split(/\s+/).pop()!); if (lang === "go") for (let i = types.length - 2; i >= 0; i--) if (parts.some((t) => /\s/.test(t)) && !/\s/.test(parts[i]!)) types[i] = types[i + 1]!; // (a, b int)
+  return types.some((t) => (lang === "go" ? /^(?:float(?:32|64)|u?int(?:8|16|32|64)?|string)$/ : /^(?:f32|f64|[iu](?:8|16|32|64|128|size)|String)$/).test(t)) ? types : null;
+}
+/** The helpers of a run that plants (Near), in each language: who asked for the value, and the value a little off. A number over 10000 moves by two millionths of itself, so a check as exact as a usual
+ *  test library's own "about equal" sees it. The class each writes down: n a number, i a whole number of a typed language, N a text that reads as a number, S one with spaces around it,
+ *  C one the request writes in other case or spacing, T any other text. */
+const nearJs = (at: string, near: Near, esm: boolean): string => String.raw`function __lokiWho(n) { const c = (__lokiWho.c ??= {}); if ((c[n] = (c[n] ?? 0) + 1) > 20000) return false; const P = ${JSON.stringify(near.product.map((p) => `/${p}:`))}, L = String(new Error().stack ?? "").split("\n").filter((l) => /^\s*at /.test(l)); for (const l of L.slice(2)) { if (/node:internal|\(<anonymous>\)$|\bnative\b/.test(l)) continue; return !l.includes("/node_modules/") && !P.some((p) => l.includes(p)); } return false; }
+function __lokiNear(n, direct, kind, v) { if (!direct) return v; if (v instanceof Promise) return v.then((x) => __lokiNear(n, direct, kind, x));
+  const said = ${JSON.stringify(near.said)}, plain = (t) => t.trim().toLowerCase(), t = typeof v, text = t === "string" && v !== "", as = text ? said.find((x) => plain(x) === plain(v)) : undefined;
+  const c = t === "number" && Number.isFinite(v) ? "n" : t === "bigint" ? "i" : !text ? "" : v.trim() !== "" && Number.isFinite(Number(v)) ? "N" : as !== undefined && as !== v ? "C" : v !== v.trim() ? "S" : "T"; if (c === "") return v;
+  const seen = (__lokiNear.seen ??= new Map()), now = Date.now(), key = n + ":" + c; if (!(now - (seen.get(key) ?? 0) < 5)) { seen.set(key, now); ${esm ? "__lokiAppend" : `require("node:fs").appendFileSync`}(${at}, key + "\n"); }
+  const m = Math.abs(Number(v)), f = m < 1e4 ? 0.011 : m * 2e-6, o = Math.max(1, m * 2e-6);
+  if (c === "n") return kind === "fraction more" ? v + f : kind === "fraction less" ? v - f : kind === "one more" ? v + o : kind === "one less" ? v - o : v;
+  if (c === "i") return kind === "one more" ? v + BigInt(Math.ceil(o)) : kind === "one less" ? v - BigInt(Math.ceil(o)) : v;
+  return kind === "as a number" && c === "N" ? Number(v) : kind === "as the request writes it" && c === "C" ? as : kind === "without its spaces" ? v.trim() : kind === "other case" ? [...v].map((x) => (x === x.toLowerCase() ? x.toUpperCase() : x.toLowerCase())).join("") : kind === "more spaces" ? " " + v + " " : kind === "cut short" ? v.slice(0, -1) : v; }
+`;
+const nearPy = (at: string, near: Near): string => String.raw`def _loki_who(n, frame, _c={}):
+    import os, sys
+    _c[n] = _c.get(n, 0) + 1
+    if frame is None or _c[n] > 20000:
+        return False
+    name = os.path.abspath(frame.f_code.co_filename) if not frame.f_code.co_filename.startswith("<") else frame.f_code.co_filename
+    if "site-packages" in name or name.startswith(os.path.dirname(os.path.abspath(os.__file__)) + os.sep) or name.startswith("<frozen"):
+        return False
+    return not any(name.endswith("/" + p) for p in ${JSON.stringify(near.product)})
+def _loki_plant(n, direct, kind, v, _seen={}):
+    import math, time
+    if not direct or isinstance(v, bool) or not isinstance(v, (int, float, str)) or v == "" or (isinstance(v, float) and not math.isfinite(v)):
+        return v
+    said = None
+    number = None
+    if isinstance(v, str):
+        said = next((x for x in ${JSON.stringify(near.said)} if x.strip().lower() == v.strip().lower()), None)
+        try:
+            number = int(v)
+        except ValueError:
+            try:
+                number = float(v)
+            except ValueError:
+                pass
+        c = "N" if number is not None else "C" if said is not None and said != v else "S" if v != v.strip() else "T"
+    else:
+        c = "n"
+    t = time.monotonic()
+    if t - _seen.get((n, c), -1.0) >= 0.005:
+        _seen[(n, c)] = t
+        with open(${at}, "a") as f:
+            f.write(str(n) + ":" + c + "\n")
+    if c == "n":
+        m = abs(v)
+        f = 0.011 if m < 10000 else m * 2e-6
+        o = max(1, m * 2e-6)
+        return v + f if kind == "fraction more" else v - f if kind == "fraction less" else v + o if kind == "one more" else v - o if kind == "one less" else v
+    return number if kind == "as a number" and c == "N" else said if kind == "as the request writes it" and c == "C" else v.strip() if kind == "without its spaces" else v.swapcase() if kind == "other case" else " " + v + " " if kind == "more spaces" else v[:-1] if kind == "cut short" else v
+def _loki_near(n, kind):
+    def around(f):
+        import functools, inspect, sys
+        if inspect.iscoroutinefunction(f):
+            @functools.wraps(f)
+            async def later(*a, **k):
+                return _loki_plant(n, _loki_who(n, sys._getframe(1)), kind, await f(*a, **k))
+            return later
+        @functools.wraps(f)
+        def now(*a, **k):
+            return _loki_plant(n, _loki_who(n, sys._getframe(1)), kind, f(*a, **k))
+        return now
+    return around
+`;
+const nearGo = (pkg: string, at: string, near: Near): string => String.raw`${pkg}
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+var lokiNearAt sync.Map
+
+func lokiWho(n int) bool {
+	_, file, _, ok := runtime.Caller(2)
+	if !ok || strings.Contains(file, "/pkg/mod/") || strings.Contains(file, "/src/runtime/") || strings.Contains(file, "/src/net/") {
+		return false
+	}
+	for _, p := range []string{${near.product.map((p) => JSON.stringify(p)).join(", ")}} {
+		if strings.HasSuffix(file, "/"+p) || file == p {
+			return false
+		}
+	}
+	return true
+}
+
+func lokiClass(n int, c string) {
+	key := fmt.Sprintf("%d:%s", n, c)
+	t := time.Now().UnixMilli()
+	if was, had := lokiNearAt.Load(key); had && t-was.(int64) < 5 {
+		return
+	}
+	lokiNearAt.Store(key, t)
+	if f, err := os.OpenFile(${at}, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		fmt.Fprintln(f, key)
+		f.Close()
+	}
+}
+
+func lokiNearF(n int, direct bool, kind string, v float64) float64 {
+	if !direct || math.IsNaN(v) || math.IsInf(v, 0) {
+		return v
+	}
+	lokiClass(n, "n")
+	m := math.Abs(v)
+	f, o := 0.011, math.Max(1, m*2e-6)
+	if m >= 10000 {
+		f = m * 2e-6
+	}
+	switch kind {
+	case "fraction more":
+		return v + f
+	case "fraction less":
+		return v - f
+	case "one more":
+		return v + o
+	case "one less":
+		return v - o
+	}
+	return v
+}
+
+func lokiNearI(n int, direct bool, kind string, v int64) int64 {
+	if !direct {
+		return v
+	}
+	lokiClass(n, "i")
+	switch kind {
+	case "one more":
+		return v + 1
+	case "one less":
+		return v - 1
+	}
+	return v
+}
+
+func lokiNearS(n int, direct bool, kind string, v string) string {
+	if !direct || v == "" {
+		return v
+	}
+	c, as := "T", ""
+	if v != strings.TrimSpace(v) {
+		c = "S"
+	}
+	for _, x := range []string{${near.said.map((p) => JSON.stringify(p)).join(", ")}} {
+		if x != v && strings.EqualFold(strings.TrimSpace(x), strings.TrimSpace(v)) {
+			c, as = "C", x
+		} else if x == v {
+			c = "T"
+			break
+		}
+	}
+	if _, err := strconv.ParseFloat(v, 64); err == nil {
+		c = "T"
+	}
+	lokiClass(n, c)
+	switch kind {
+	case "as the request writes it":
+		if c == "C" {
+			return as
+		}
+	case "without its spaces":
+		return strings.TrimSpace(v)
+	case "other case":
+		if u := strings.ToUpper(v); u != v {
+			return u
+		}
+		return strings.ToLower(v)
+	case "more spaces":
+		return " " + v + " "
+	case "cut short":
+		return v[:len(v)-1]
+	}
+	return v
+}
+`;
+const nearRust = (at: string, near: Near): string => String.raw`#[allow(dead_code)]
+fn loki_who(file: &str) -> bool { !(file.contains("/registry/src/") || file.starts_with("/rustc/") || [${near.product.map((p) => JSON.stringify(p)).join(", ")}].iter().any(|p: &&str| file.ends_with(p) || p.ends_with(file))) }
+#[allow(dead_code)]
+fn loki_class(n: u32, c: &str) { use std::io::Write as _; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(${at}) { let _ = f.write_all(format!("{}:{}\n", n, c).as_bytes()); } }
+#[allow(dead_code)]
+trait LokiNear { fn loki_near(self, n: u32, direct: bool, kind: &str) -> Self; }
+macro_rules! loki_near_float { ($($t:ty),*) => { $(impl LokiNear for $t { fn loki_near(self, n: u32, direct: bool, kind: &str) -> Self { if !direct || !self.is_finite() { return self; } loki_class(n, "n"); let m = self.abs(); let f = if m < 10000.0 { 0.011 } else { m * 0.000002 }; let o = if m * 0.000002 > 1.0 { m * 0.000002 } else { 1.0 }; match kind { "fraction more" => self + f, "fraction less" => self - f, "one more" => self + o, "one less" => self - o, _ => self } } })* } }
+macro_rules! loki_near_int { ($($t:ty),*) => { $(impl LokiNear for $t { fn loki_near(self, n: u32, direct: bool, kind: &str) -> Self { if !direct { return self; } loki_class(n, "i"); match kind { "one more" => self.wrapping_add(1), "one less" => self.wrapping_sub(1), _ => self } } })* } }
+loki_near_float!(f32, f64);
+loki_near_int!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+impl LokiNear for String { fn loki_near(self, n: u32, direct: bool, kind: &str) -> Self {
+    if !direct || self.is_empty() { return self; }
+    let said: &[&str] = &[${near.said.map((p) => rustText(p)).join(", ")}]; let same = said.iter().any(|x| *x == self); let r#as = said.iter().find(|x| x.trim().to_lowercase() == self.trim().to_lowercase());
+    let c = if self.parse::<f64>().is_ok() || same { "T" } else if r#as.is_some() { "C" } else if self.trim() != self { "S" } else { "T" }; loki_class(n, c);
+    match kind { "as the request writes it" if c == "C" => r#as.unwrap().to_string(), "without its spaces" => self.trim().to_string(), "other case" => { let u = self.to_uppercase(); if u != self { u } else { self.to_lowercase() } }, "more spaces" => format!(" {} ", self), "cut short" => { let mut s = self; s.pop(); s }, _ => self }
+} }
+`;
+const rustText = (t: string): string => `"${t.replace(/[\\"]/g, "\\$&").replace(/[\n\r\t]/g, " ")}"`;
 /** One file with its marks, or null when a changed branch of it cannot be marked. */
-function markFile(f: { path: string; head: string; changed: ReadonlySet<number>; base?: string | null }, at: string, n: number, declared: ReadonlySet<string>): Marked | null {
+function markFile(f: { path: string; head: string; changed: ReadonlySet<number>; base?: string | null }, at: string, n: number, declared: ReadonlySet<string>, near?: Near): Marked | null {
   const names = /\.\w+$/.test(f.path) ? null : /^#!.*\b(python|node)(?=[\d.]*(?:\s|$))/.exec(f.head)?.[1]; // a program with no ending is in the language its first line names
-  if (names) { const r = markFile({ ...f, path: `${f.path}.${names === "node" ? "js" : "py"}` }, at, n, declared); for (const b of r?.found ?? []) b.path = f.path; return r; }
+  if (names) { const r = markFile({ ...f, path: `${f.path}.${names === "node" ? "js" : "py"}` }, at, n, declared, near); for (const b of r?.found ?? []) b.path = f.path; return r; }
   const lang = stubLanguage(f.path) ?? (f.path.endsWith(".rs") ? "rs" : null); if (lang === null) return null; // no mark can be put in this language, so nobody knows which of its branches a check enters
   const pkg = /^package\s+\w+/m.exec(f.head)?.[0]; if (lang === "go" && !pkg) return null;
   const src = f.head, read = codeText(src, f.path), code = paired(lang === "js" ? templates(src, read) : read), found: Branch[] = [], starts = [0], size = code.length; let lost = false;
@@ -642,6 +944,36 @@ function markFile(f: { path: string; head: string; changed: ReadonlySet<number>;
       }
     }
     for (const [a, { b, and }] of seen) { const k = mark(a, b); found.at(-1)!.text += and ? " (does not hold)" : " (holds)"; if (lang === "py" || lang === "js") wrap(a, b, `${lang === "py" ? "_loki_is" : "__lokiIs"}(${k}, ${lang === "py" ? (and ? "False" : "True") : !and}, (`, "))"); else wrap(a, b, "((", `) ${and ? "|| !" : "&& "}${say(k)})`); } }
+  // Every function whose body the change edits or adds, by the innermost function each changed line stands in.
+  let planted = false;
+  { const fns = bodiesOf({ lang, path: f.path, src, code, mate, within, starts, lineAt, exprEnd: (a) => endOf(a, true) }).sort((a, b) => b.end - b.start - (a.end - a.start)), owner = new Int32Array(size).fill(-1), edited = new Set<number>();
+    fns.forEach((x, i) => owner.fill(i, x.start, x.end));
+    for (const l of f.changed) for (let i = starts[l - 1] ?? size, z = starts[l] ?? size; i < z; i++) if (owner[i]! >= 0 && src[i]!.trim() !== "") edited.add(owner[i]!);
+    for (const i of [...edited].sort((a, b) => fns[a]!.start - fns[b]!.start)) {
+      const x = fns[i]!, whole = src.slice(x.start, x.end); if (f.base && times(f.base, whole) > 0 && times(f.base, whole) === times(src, whole)) continue; // git showed its lines as new, and it is as it was
+      if (src.slice(x.from, x.to).trim() === "" || (lang === "py" && /^(?:(?:\.\.\.|pass)\s*)?$/.test(code.slice(x.from, x.to).trim()))) continue; // nothing in it can be wrong
+      const k = mark(x.start, x.start + 1), b = found.at(-1)!; b.fn = x.name; b.text = x.name ? `function ${x.name}` : `the function ${src.slice(x.start, x.to).replace(/\s+/g, " ").trim().slice(0, 60)}`; b.line = lineAt(x.nameAt);
+      const kind = near && (near.only === null || near.only.has(k)) ? near.kind ?? "" : "", say1 = lang === "rs" ? `{ static LOKI: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0); if t >= LOKI.load(std::sync::atomic::Ordering::Relaxed) + 5 { LOKI.store(t, std::sync::atomic::Ordering::Relaxed); use std::io::Write as _; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(${at}) { let _ = f.write_all(b"${k}\\n"); } } true }` : `${lang === "py" ? "_loki_fn" : lang === "go" ? "lokiFn" : "__lokiFn"}(${k})`;
+      if (lang === "py") {
+        if (x.inline) put(x.from, ` ${say1}; `); else put(x.from, `${x.indent}${say1}\n`);
+        if (near && !x.gen) { planted = true; put(x.defAt!, `${/^\s*/.exec(code.slice(x.defAt!, x.defAt! + 200))![0]}@_loki_near(${k}, ${JSON.stringify(kind)})\n`); }
+      } else if (lang === "js") {
+        const plant = near && !x.gen; if (plant) planted = true;
+        if (x.expr) wrap(x.from, x.to, `(${say1}, ${plant ? `__lokiNear(${k}, __lokiWho(${k}), ${JSON.stringify(kind)}, (` : ""}`, `${plant ? "))" : ""})`);
+        else { put(x.from, ` ${say1}; `); if (plant) wrap(x.from, x.to, ` const __lokiW = __lokiWho(${k}), __lokiV = (${x.async ? "async " : ""}() => {`, `})(); const __lokiR = __lokiNear(${k}, __lokiW, ${JSON.stringify(kind)}, __lokiV); return __lokiR; `); }
+      } else {
+        if (/^(?:[\w():\s]*\s)?const\s/.test(whole)) { lost = true; continue; } // nothing can be written in a const fn
+        put(x.from, ` ${lang === "rs" ? "let _ = " : "_ = "}${say1}; `);
+        const types = near && x.result ? resultTypes(x.result, lang) : null;
+        if (types && lang === "go") {
+          planted = true; const v = types.map((_, j) => `lokiV${j}`);
+          wrap(x.from, x.to, ` lokiW := lokiWho(${k}); ${v.join(", ")} := func() ${x.result} {`, `}(); return ${types.map((t, j) => (t === "string" ? `lokiNearS(${k}, lokiW, ${JSON.stringify(kind)}, ${v[j]})` : t.startsWith("float") ? `${t}(lokiNearF(${k}, lokiW, ${JSON.stringify(kind)}, float64(${v[j]})))` : /int/.test(t) ? `${t}(lokiNearI(${k}, lokiW, ${JSON.stringify(kind)}, int64(${v[j]})))` : v[j])).join(", ")} `);
+        } else if (types && !x.gen) {
+          planted = true; put(x.start, "#[track_caller] ");
+          wrap(x.from, x.to, ` let loki_w = loki_who(std::panic::Location::caller().file()); let loki_v = (|| -> ${x.result} {`, `})(); LokiNear::loki_near(loki_v, ${k}, loki_w, ${JSON.stringify(kind)}) `);
+        }
+      }
+    } }
   if (lost) return null;
   if (found.length === 0) return { text: src, found, next: n };
   // At one place: what ends there (the inner first), then a mark of its own, then what begins there (the outer first).
@@ -650,11 +982,12 @@ function markFile(f: { path: string; head: string; changed: ReadonlySet<number>;
   let text = "", done = 0; for (const p of puts) { text += src.slice(done, p.at) + p.text; done = swaps.find(([a]) => a === p.at)?.[1] ?? p.at; } text += src.slice(done);
   if (lang === "js") {
     const esm = /\.m[jt]s$/.test(f.path) || /^\s*(?:import|export)\b/m.test(code);
-    text = unchecked(f.path, `${text}\n${esm ? `import { appendFileSync as __lokiAppend } from "node:fs";\n` : ""}function __lokiRan(n) { const s = (__lokiRan.seen ??= new Set()); if (!s.has(n)) { s.add(n); ${esm ? "__lokiAppend" : `require("node:fs").appendFileSync`}(${at}, n + "\\n"); } return true; }\nfunction __lokiIn(n, more) { if (n && !__lokiIn.at) __lokiRan(n); __lokiIn.at = more; }\nfunction __lokiIs(n, want, v) { if (!v !== want) __lokiRan(n); return v; }\n`);
+    text = unchecked(f.path, `${text}\n${esm ? `import { appendFileSync as __lokiAppend } from "node:fs";\n` : ""}function __lokiRan(n) { const s = (__lokiRan.seen ??= new Set()); if (!s.has(n)) { s.add(n); ${esm ? "__lokiAppend" : `require("node:fs").appendFileSync`}(${at}, n + "\\n"); } return true; }\nfunction __lokiFn(n) { const s = (__lokiFn.at ??= new Map()), t = Date.now(); if (!(t - (s.get(n) ?? 0) < 5)) { s.set(n, t); ${esm ? "__lokiAppend" : `require("node:fs").appendFileSync`}(${at}, n + "\\n"); } return true; }\nfunction __lokiIn(n, more) { if (n && !__lokiIn.at) __lokiRan(n); __lokiIn.at = more; }\nfunction __lokiIs(n, want, v) { if (!v !== want) __lokiRan(n); return v; }\n${planted ? nearJs(at, near!, esm) : ""}`);
     if (!parses(f.path, text)) return null;
   }
-  if (lang === "py") { const future = [...text.matchAll(/^from\s+__future__\s+import\s+(?:\([^)]*\)[^\n]*|[^\n]*)\n/gm)].at(-1), doc = DOCSTRING.exec(text)?.[0].length ?? 0, k = future ? future.index + future[0].length : doc || (/^(?:#!.*\n)?(?:#.*coding[:=].*\n)?/.exec(text)?.[0].length ?? 0); text = `${text.slice(0, k)}_loki_seen = set()\ndef _loki_ran(n):\n    if n not in _loki_seen:\n        _loki_seen.add(n)\n        with open(${at}, "a") as f:\n            f.write(str(n) + "\\n")\n    return True\ndef _loki_if(a, b, c):\n    _loki_ran(a if c else b)\n    return c\ndef _loki_or(n, v):\n    _loki_ran(n)\n    return v\ndef _loki_is(n, want, v):\n    try:\n        if bool(v) == want:\n            _loki_ran(n)\n    except (ValueError, TypeError):\n        pass\n    return v\n${text.slice(k)}`; }
+  if (lang === "py") { const future = [...text.matchAll(/^from\s+__future__\s+import\s+(?:\([^)]*\)[^\n]*|[^\n]*)\n/gm)].at(-1), doc = DOCSTRING.exec(text)?.[0].length ?? 0, k = future ? future.index + future[0].length : doc || (/^(?:#!.*\n)?(?:#.*coding[:=].*\n)?/.exec(text)?.[0].length ?? 0); text = `${text.slice(0, k)}_loki_seen = set()\ndef _loki_ran(n):\n    if n not in _loki_seen:\n        _loki_seen.add(n)\n        with open(${at}, "a") as f:\n            f.write(str(n) + "\\n")\n    return True\ndef _loki_if(a, b, c):\n    _loki_ran(a if c else b)\n    return c\ndef _loki_or(n, v):\n    _loki_ran(n)\n    return v\ndef _loki_is(n, want, v):\n    try:\n        if bool(v) == want:\n            _loki_ran(n)\n    except (ValueError, TypeError):\n        pass\n    return v\n_loki_at = {}\ndef _loki_fn(n):\n    import time\n    t = time.monotonic()\n    if t - _loki_at.get(n, -1.0) >= 0.005:\n        _loki_at[n] = t\n        with open(${at}, "a") as f:\n            f.write(str(n) + "\\n")\n    return True\n${planted ? nearPy(at, near!) : ""}${text.slice(k)}`; }
   if (lang === "rs" && text.includes(".loki_or(")) text = `${text}\n${RUST_OR}`;
+  if (lang === "rs" && planted) text = `${text}\n${nearRust(at, near!)}`;
   if (lang !== "go") return { text, found, next: n };
-  return { text, found, next: n, go: `${pkg}\n\nimport (\n\t"fmt"\n\t"os"\n\t"sync"\n)\n\nvar lokiSeen sync.Map\n\nfunc lokiRan(n int) bool {\n\tif _, had := lokiSeen.LoadOrStore(n, true); had {\n\t\treturn true\n\t}\n\tif f, err := os.OpenFile(${at}, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {\n\t\tfmt.Fprintln(f, n)\n\t\tf.Close()\n\t}\n\treturn true\n}\n` };
+  return { text, found, next: n, ...(planted ? { near: nearGo(pkg!, at, near!) } : {}), go: `${pkg}\n\nimport (\n\t"fmt"\n\t"os"\n\t"sync"\n\t"time"\n)\n\nvar lokiSeen, lokiAt sync.Map\n\nfunc lokiFn(n int) bool {\n\tt := time.Now().UnixMilli()\n\tif was, had := lokiAt.Load(n); had && t-was.(int64) < 5 {\n\t\treturn true\n\t}\n\tlokiAt.Store(n, t)\n\tif f, err := os.OpenFile(${at}, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {\n\t\tfmt.Fprintln(f, n)\n\t\tf.Close()\n\t}\n\treturn true\n}\n\nfunc lokiRan(n int) bool {\n\tif _, had := lokiSeen.LoadOrStore(n, true); had {\n\t\treturn true\n\t}\n\tif f, err := os.OpenFile(${at}, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {\n\t\tfmt.Fprintln(f, n)\n\t\tf.Close()\n\t}\n\treturn true\n}\n` };
 }

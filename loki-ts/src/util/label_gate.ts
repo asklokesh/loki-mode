@@ -41,6 +41,9 @@ export interface Candidate {
   unasked?: string[];
   /** true: on the change it passes only when its JavaScript compares loosely. null: that run gave no answer. Absent when it passes strictly or holds no such comparison. */
   loose?: true | null;
+  /** What it does not notice: it passes too when a function of the change hands it this value in place of its answer (engine10/proof_rerun.ts nearMiss). null: those runs gave no answer. Absent when it
+   *  notices, when no function of the change hands it a number or a text, and where nobody looked. */
+  near?: string | null;
 }
 
 /** A reviewer's finding of kind DEFECT (or of no kind, which holds the same way). The ledger keeps it from the first whole text on: the id rests on that text and the tree it was first read on, and never changes. `tree`: the last tree a reader found it on, so only an edit made after that read counts as a fix. */
@@ -88,7 +91,7 @@ const LOOSE_WHY = "it passes only when text and numbers count as the same (it co
 export const SAME_SESSION = "the session that wrote the change wrote it";
 /** What is missing for one check, or "" when it stands. */
 export function whyNot(c: Candidate): string {
-  return showsNot(c) || (c.author === "change" ? SAME_SESSION : c.loose === true ? LOOSE_WHY : c.loose !== undefined ? "Loki could not measure whether it tells a text from a number" : c.beyond === undefined ? "" : BEYOND_WHY[c.beyond] ?? "whether it asks more than the request's example is not known");
+  return showsNot(c) || (c.author === "change" ? SAME_SESSION : c.loose === true ? LOOSE_WHY : c.loose !== undefined ? "Loki could not measure whether it tells a text from a number" : c.near === null ? "Loki could not measure whether it notices a value that is a little off" : c.near !== undefined ? `it passes too when ${c.near}` : c.beyond === undefined ? "" : BEYOND_WHY[c.beyond] ?? "whether it asks more than the request's example is not known");
 }
 /** What is missing for a check to tell the change from the code before it, whoever wrote it: "" for the author's own good test too, which reads TESTED and never VERIFIED. */
 export function showsNot(c: Candidate): string {
