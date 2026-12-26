@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getTalk, getThreads, sayLine, sayYes, type TalkAnswer } from "../lib/talk";
 import { href } from "../lib/router";
+import { useLive } from "../lib/touch";
 import { Button, TextField } from "./Controls";
 import { Loading, Note, Time } from "./Status";
 
@@ -31,11 +32,8 @@ export function useTalk(active: boolean, onFollow: () => void, onWork: (text: st
     return () => { live = false; };
   }, [active, a]);
   const thread = a?.thread ?? null, asking = a?.lines.at(-1)?.by === "person";
-  useEffect(() => {
-    if (!active || !thread || (!asking && !a?.work)) return;
-    const timer = setInterval(() => { getTalk(thread).then((x) => { setQuiet(false); setA((now) => (now?.thread === x.thread ? x : now)); }, () => setQuiet(true)); }, asking ? ASKING_MS : WORKING_MS);
-    return () => clearInterval(timer);
-  }, [active, thread, asking, a?.work]);
+  useLive(() => getTalk(thread!).then((x) => { setQuiet(false); setA((now) => (now?.thread === x.thread ? x : now)); }, (e: unknown) => { setQuiet(true); throw e; }),
+    asking ? ASKING_MS : WORKING_MS, active && !!thread && (asking || !!a?.work), thread ?? "");
   const plan = a?.lines.filter((l) => l.waits).at(-1);
   // the newest line is the one in view
   const end = useRef<HTMLDivElement>(null), count = a?.lines.length ?? 0;

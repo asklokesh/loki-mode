@@ -110,6 +110,7 @@ export function dropToken(): void {
     sessionStorage.removeItem(TOKEN_KEY);
     for (const k of Object.keys(localStorage)) if (k.startsWith("loki.kept.")) localStorage.removeItem(k); // the lists this browser kept (lib/data.ts) go with the sign-in
   } catch { /* storage blocked */ }
+  forgetAnswers();
 }
 /** A tab that holds a token in sessionStorage (opened by an older link) trades it, once, for a sign-in of this browser: POST /v1/sessions, kept in localStorage, sessionStorage cleared.
  *  Any failure leaves the old token in place, so the tab keeps working. */
@@ -165,7 +166,7 @@ export async function explainHttp(status: number, serverMessage?: string, code?:
   if (serverMessage && status !== 404) return serverMessage;
   if (status === 404 || status === 405) {
     try {
-      const h = (await (await fetch(`${base()}/health`, { headers: authHeaders() })).json()) as { version?: string; installed_version?: string };
+      const h = (await (await fetch(`${base()}/health`, { headers: authHeaders(), signal: AbortSignal.timeout(5000) })).json()) as { version?: string; installed_version?: string };
       if (h.version && h.installed_version && h.installed_version !== "unknown" && h.version !== h.installed_version) {
         return `This control service is out of date (running ${h.version}, installed ${h.installed_version}) and does not know this action. ${RESTART}`;
       }
@@ -206,11 +207,67 @@ export async function failIfNotOk(res: Response): Promise<void> {
   throw new HttpError(res.status, shown, code, partsOf(j), j);
 }
 
-export async function get<T>(path: string): Promise<T> {
+// ---- The one read: one request on its way per sign-in and path, a time limit, and the last answer under its ETag (in memory, never across a sign-in). ----
+export const READ_TIMEOUT_MS = 20_000;
+const KEPT_ANSWERS = 50;
+export interface ReadOptions { timeoutMs?: number; /** a read after a change: never a promise that began before this call */ fresh?: boolean }
+interface Answer { status: number; text: string }
+interface Flight { p: Promise<Answer>; /** the writes done when it began */ writes: number; /** the read queued behind it */ next?: Promise<Answer> }
+const flights = new Map<string, Flight>(), answers = new Map<string, { etag: string; text: string }>(), opened = new WeakMap<Promise<Answer>, Promise<unknown>>();
+let writes = 0, answersFor = "", polled = 0;
+/** Forget every kept answer and every read on its way (sign-out; lib/data.ts clearKept). */
+export function forgetAnswers(): void { flights.clear(); answers.clear(); }
+/** Reads that f starts before it returns take this time limit (lib/touch.ts, for a polled read). */
+export function within<T>(ms: number, f: () => T): T { const was = polled; polled = ms; try { return f(); } finally { polled = was; } }
+/** A request that changes something: once it is answered, no read that began before it is shared again. */
+const write = (url: string, init: RequestInit): Promise<Response> => fetch(url, init).finally(() => { writes++; });
+
+async function send(path: string, key: string, token: string, signal: AbortSignal): Promise<Answer> {
   await refuseOwnerOnly(path);
-  const res = await fetch(`${base()}${path}`, { headers: authHeaders() });
-  await failIfNotOk(res);
-  return (await res.json()) as T;
+  const had = answers.get(key);
+  const res = await fetch(`${base()}${path}`, { headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(had ? { "if-none-match": had.etag } : {}) }, signal });
+  if (res.status === 304 && had) return { status: 200, text: had.text };
+  const text = await res.text(), etag = res.headers.get("etag");
+  if (res.status === 401) answers.clear();
+  answers.delete(key);
+  if (res.ok && etag && (authToken() ?? "") === token) {
+    answers.set(key, { etag, text });
+    if (answers.size > KEPT_ANSWERS) answers.delete(answers.keys().next().value!);
+  }
+  return { status: res.status, text };
+}
+function start(path: string, key: string, token: string, ms: number): Promise<Answer> {
+  const ctl = new AbortController(), began = writes;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, no) => { timer = setTimeout(() => { ctl.abort(); no(new HttpError(0, `The Hub did not answer in ${ms / 1000} seconds.`, "timeout")); }, ms); });
+  const p: Promise<Answer> = Promise.race([send(path, key, token, ctl.signal), late]).finally(() => {
+    clearTimeout(timer);
+    const f = flights.get(key);
+    if (f?.p === p && !f.next) flights.delete(key);
+  });
+  flights.set(key, { p, writes: began });
+  return p;
+}
+function ask(path: string, o: ReadOptions = {}): Promise<Answer> {
+  const token = authToken() ?? "";
+  if (token !== answersFor) { answers.clear(); answersFor = token; }
+  const key = `${token}\n${path}`, ms = o.timeoutMs ?? (polled || READ_TIMEOUT_MS), f = flights.get(key);
+  if (!f) return start(path, key, token, ms);
+  if (f.next) return f.next;
+  if (!o.fresh && f.writes === writes) return f.p;
+  const after = (): Promise<Answer> => start(path, key, token, ms);
+  return (f.next = f.p.then(after, after));
+}
+async function open(a: Answer): Promise<unknown> {
+  if (a.status < 200 || a.status >= 300) await failIfNotOk(new Response(a.text, { status: a.status }));
+  return JSON.parse(a.text);
+}
+/** GET one route. A second caller of a path on its way gets the same promise. */
+export function get<T>(path: string, o?: ReadOptions): Promise<T> {
+  const answer = ask(path, o);
+  let p = opened.get(answer);
+  if (!p) opened.set(answer, (p = answer.then(open)));
+  return p as Promise<T>;
 }
 
 export interface Health { service?: string; version?: string; installed_version?: string; pid?: number; keeper_pid?: number | null; supervised?: boolean }
@@ -227,7 +284,7 @@ export const stopService = (): Promise<{ ok: true; pid: number }> => postJson("/
 
 /** POST the answer to a BLOCKED run; resolves with the file it was written to. queued: true when a runner takes it, a sentence when it could not be sent to one. */
 export async function postAnswer(source: string, run: string, answer: string | { decide: true } | { choose: number }): Promise<{ path: string; resume: string; queued: boolean | string; /** the Hub let the run go on by itself (true) or tried and could not (false); absent: it did not try */ resumed?: boolean; resume_error?: string }> { // #746: { decide: true } is Let Loki decide
-  const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answer`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(typeof answer === "string" ? { answer } : answer) });
+  const res = await write(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answer`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(typeof answer === "string" ? { answer } : answer) });
   await failIfNotOk(res);
   const j = (await res.json()) as { path?: string; resume?: string; queued?: object | null; queue_error?: string; resumed?: unknown; resume_error?: unknown };
   return {
@@ -242,7 +299,7 @@ export interface RunAnswers { question: string | null; answers: RunAnswer[]; con
 export const getAnswers = (source: string, run: string): Promise<RunAnswers> => get<RunAnswers>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/answers`);
 
 export async function sendJson<T>(method: "POST" | "PUT" | "DELETE", path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${base()}${path}`, { method, headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
+  const res = await write(`${base()}${path}`, { method, headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) });
   await failIfNotOk(res);
   return (await res.json().catch(() => ({}))) as T;
 }
@@ -292,7 +349,7 @@ export const startRun = (target: string, o: StartOptions): Promise<StartAck & { 
 
 /** Remove one run and its events. Resolves with what the server says was removed; rejects with the server's own error text. */
 export async function deleteRun(source: string, run: string): Promise<{ ok: true; removed: { runs: number; events: number; sources: number }; remaining_runs: number }> {
-  const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}`, { method: "DELETE", headers: authHeaders({ "content-type": "application/json" }) });
+  const res = await write(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}`, { method: "DELETE", headers: authHeaders({ "content-type": "application/json" }) });
   await failIfNotOk(res);
   const j = (await res.json().catch(() => ({}))) as { removed?: { runs: number; events: number; sources: number }; remaining_runs?: number };
   return { ok: true, removed: j.removed ?? { runs: 0, events: 0, sources: 0 }, remaining_runs: j.remaining_runs ?? 0 };
@@ -399,7 +456,7 @@ export interface RunDetail { question?: QuestionCard | null; not_proven_plain?: 
 /** #746: start the BLOCKED run again after its answer is saved (loopback route, runs `loki answer <run>`). Never throws: the caller words the outcome from status. */
 export async function resumeRun(source: string, run: string): Promise<{ ok: boolean; status: number; error: string | null }> {
   try {
-    const res = await fetch(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/resume`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: "{}" });
+    const res = await write(`${base()}/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/resume`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: "{}" });
     const j = (await res.json().catch(() => ({}))) as { ok?: unknown; error?: unknown };
     return { ok: res.ok && j.ok === true, status: res.status, error: typeof j.error === "string" ? j.error : null };
   } catch (e) { return { ok: false, status: 0, error: (e as Error).message }; }
@@ -428,11 +485,13 @@ export const filterQs = (f: ViewFilter = {}, extra: Record<string, string | null
 
 // ---- Organisation (mounted only with LOKI_TENANCY=1). `org` is asked for by the Hub's owner, who may open any; a token's own is used whatever is asked. ----
 export interface WhoAmI { kind: "owner" | "user" | "service"; actor?: string; org?: string; user?: string | null; role?: string; scopes?: string[]; token_id?: string; /** the repositories they are held to; null: all of the organisation's */ held_to?: string[] | null; company?: { id: string; role: string } | null }
-/** What GET /v1/whoami said: status and body, read with a plain fetch (no /health follow-up), so tenancy off costs one request and nothing else. */
+/** What GET /v1/whoami said: status and body, with no /health follow-up, so tenancy off costs one request and nothing else. */
 export async function probeWhoami(): Promise<{ status: number; body: unknown }> {
   try {
-    const res = await fetch(`${base()}/v1/whoami`, { headers: authHeaders() });
-    return { status: res.status, body: await res.json().catch(() => null) };
+    const { status, text } = await ask("/v1/whoami");
+    let body: unknown = null;
+    try { body = JSON.parse(text); } catch { /* no JSON: the status says it */ }
+    return { status, body };
   } catch { return { status: 0, body: null }; }
 }
 /** The reads only the Hub's owner may make (server/auth.ts "machine"). A person of an organisation is told so here, as the server would tell them, and nothing is sent. */
@@ -493,7 +552,7 @@ export const noDoor = (): Door => ({ here: /^(127\.|localhost$|\[::1\]$)/.test(g
 /** Reads a public route: the answer's status and JSON body; status 0 when there was no answer at all. */
 async function publicCall(method: "GET" | "POST", path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: Record<string, unknown> }> {
   try {
-    const res = await fetch(`${base()}${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const res = await write(`${base()}${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> };
   } catch { return { status: 0, body: {} }; }
 }
@@ -521,7 +580,7 @@ export async function askToOpen(kind: "browser" | "computer", name: string): Pro
   return { refused: c === "not_this_machine" || c === "other_user" || c === "from_a_run" || c === "driven" || c === "ask_waiting" ? c : "other" };
 }
 /** The person who asked presses Cancel: the question ends everywhere and its window closes. */
-export const endAsk = (id: string, secret: string): Promise<unknown> => fetch(`${base()}/open/ask/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "x-ask-secret": secret } }).catch(() => undefined);
+export const endAsk = (id: string, secret: string): Promise<unknown> => write(`${base()}/open/ask/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "x-ask-secret": secret } }).catch(() => undefined);
 /** Where a request stands. The token comes once, with state allowed. */
 export async function readAsk(id: string, secret: string): Promise<{ state: "waiting" | "allowed" | "refused" | "ended"; token?: string } | null> {
   const r = await publicCall("GET", `/open/ask/${encodeURIComponent(id)}`, undefined, { "x-ask-secret": secret });
@@ -705,7 +764,7 @@ export async function getWorkCsv(w: WorkIndexQuery = {}): Promise<string> {
 /** Mark a piece of work as seen: the run id is the attempt on screen, so a newer one is never marked unseen (409 newer_attempt). */
 export const ackWork = (id: string, runId: string): Promise<{ ok: boolean; by: string; at: string }> => postJson(`/v1/work/${encodeURIComponent(id)}/ack`, { run_id: runId });
 /** Take the mark back. */
-export async function unackWork(id: string): Promise<void> { await failIfNotOk(await fetch(`${base()}/v1/work/${encodeURIComponent(id)}/ack`, { method: "DELETE", headers: authHeaders() })); }
+export async function unackWork(id: string): Promise<void> { await failIfNotOk(await write(`${base()}/v1/work/${encodeURIComponent(id)}/ack`, { method: "DELETE", headers: authHeaders() })); }
 
 /** One thing that holds the label (holds is always true here), with the named file's change between the run's base and head: at most 200 lines and 20 kB. */
 export interface CheckDiff { added: number; removed: number; truncated: boolean; lines: string[] }
@@ -758,7 +817,7 @@ export const getRunners = (f: Readonly<Record<string, string | undefined>> = {})
 };
 /** DELETE /v1/runners/:id: forget a gone runner (owner only; 409 runner_not_gone, 400 unnamed_runner, 403 owner_only). The route reads a JSON content type. */
 export async function forgetRunner(id: string): Promise<{ ok: true; forgotten: string }> {
-  const res = await fetch(`${base()}/v1/runners/${encodeURIComponent(id)}`, { method: "DELETE", headers: authHeaders({ "content-type": "application/json" }) });
+  const res = await write(`${base()}/v1/runners/${encodeURIComponent(id)}`, { method: "DELETE", headers: authHeaders({ "content-type": "application/json" }) });
   await failIfNotOk(res);
   return (await res.json()) as { ok: true; forgotten: string };
 }
@@ -849,7 +908,7 @@ export const START_UNREACHABLE = "Runs may have started: refresh to see.";
  *  request that cannot reach the service throws a plain sentence that says runs may have started. */
 export async function startIssues(body: StartIssuesBody): Promise<StartIssuesResult> {
   let res: Response;
-  try { res = await fetch(`${base()}/v1/repos/start-issues`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) }); } catch (e) { throw unreachable(e, START_UNREACHABLE); }
+  try { res = await write(`${base()}/v1/repos/start-issues`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) }); } catch (e) { throw unreachable(e, START_UNREACHABLE); }
   if (res.status === 409) {
     const j = (await res.clone().json().catch(() => null)) as { error?: unknown; issues?: unknown } | null;
     if (j && Array.isArray(j.issues)) return { ok: false, error: typeof j.error === "string" ? j.error : "nothing was started", issues: j.issues as IssueAnswer[] };
@@ -1013,7 +1072,7 @@ export interface ProgramBody { repo: string; program: string; target: string; en
 /** A move can take many minutes, so it runs on its own: moving says it goes on, and askMove(id) asks again. The refusal (409) of a program move is an answer: the
  *  command's own sentence, the steps as far as they went, and the command a terminal would run. Every other failure throws HttpError. */
 export type ProgramAnswer = { ok: true; moving: true; id: string } | { ok: true; moving?: undefined; move: ProgramMove } | { ok: false; error: string; move: ProgramMove | null; command: string | null };
-export const moveProgram = async (body: ProgramBody): Promise<ProgramAnswer> => moveAnswer(await fetch(`${base()}/v1/ship/program`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) }));
+export const moveProgram = async (body: ProgramBody): Promise<ProgramAnswer> => moveAnswer(await write(`${base()}/v1/ship/program`, { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) }));
 export const askMove = async (id: string): Promise<ProgramAnswer> => moveAnswer(await fetch(`${base()}/v1/ship/program/${encodeURIComponent(id)}`, { headers: authHeaders() }));
 async function moveAnswer(res: Response): Promise<ProgramAnswer> {
   if (res.status === 409) {
