@@ -6,7 +6,7 @@ import { installHint } from "../../util/stack_tools.ts";
 import { atomicWriteText } from "../../util/atomic.ts"; import { maskOutbound, redactSecrets } from "../../util/redact.ts";
 import { type DepsBlock, depsBlockLine, depsBlockOf, declinedInstallLine, depsCheckReason, depsFresh, DEPS_NOT_INSTALLED, installOwned, projectDeclaresRuff, unusedInstallNotes, withGuideNotes } from "../../project_model/install.ts";
 import { scopedOutOf } from "../../project_model/scope.ts";
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs"; import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"; import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dropWithheld, withheldPath } from "../../util/withheld.ts";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"; import { MANIFESTS } from "../../contrib/wall_snapshot.ts"; import { classifyRunnerOutput } from "../../runner/runner_errors.ts";
@@ -20,8 +20,8 @@ import { defectPinEdits, weakenExcuse } from "../../util/test_guard.ts";
 import { askedThroughCaller, changeNames, strayFunctions, WORD } from "../../util/proof_facts.ts";
  import { assertDeltaNotes } from "../../e10ext/assert_delta.ts"; import { failCount, failIds } from "../failures.ts";
 import { hangGuard, hangReason } from "../../runner/worker_proc.ts"; import { readEnvCardFile } from "../../util/stack_tools.ts"; import { affected, carriedChecks, reusedFrom, failedFirst, QUICK_ONLY_NOTE, QUICK_PRE_RED_LINE, quickPreRedReuse, roundScope, roundTests } from "../../e10ext/select.ts"; import { checkKey as verifyCheckKey, findCheck, saveCheck, type CheckRecord } from "../../util/check_result.ts"; import { dependentNotes, dependentTests } from "../../features/dependents.ts"; import { harnessLoad } from "../../runner/load_owner.ts";
-import { loadRepoMap, namedFiles } from "../sizing.ts"; import { avaTargets, guessRunner, isTestFile, mochaTargets } from "../testmap.ts"; import { coveredStem } from "../../util/test_file_text.ts"; import { unstartedSignature, comparableIds, errorsById, lineNamesChange, noiseOnlyErrors, changeLines, failedCount, sameErrors, sameFailures, SILENT_IDS_NOTE, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES } from "../failures.ts"; export { errorsById, sameErrors } from "../failures.ts";
-import { LINE_FALLBACK_COUNT, lineVerdict, UNMEASURED_REASON, failureLines, venvSkipNotes, goJsonStream, GO_JSON_KEEP, withoutStaleWall, failureExcerpt, EXCERPT_TOTAL_CAP, changedFiles, hiddenEdits, ignoreRuleChanges, classifyCheck, suiteTails, unmeasuredTail, corroboratePass, classifyRisk, mapPool, verifyJobs, diffFiles, markExecuted, recordRisk, plainTestEnv, stripAnsi, goRunner, hasExecutedProof, ran, skipped, summaryPassFailCount, SECURITY_SCAN, fileHashes, briefGroups, failureSignature } from "../../util/check_result.ts";
+import { loadRepoMap, namedFiles } from "../sizing.ts"; import { avaTargets, guessRunner, isTestFile, mochaTargets } from "../testmap.ts"; import { coveredStem, isTestSidePath, withOldInsideTests } from "../../util/test_file_text.ts"; import { unstartedSignature, comparableIds, errorsById, lineNamesChange, noiseOnlyErrors, changeLines, failedCount, sameErrors, sameFailures, SILENT_IDS_NOTE, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES } from "../failures.ts"; export { errorsById, sameErrors } from "../failures.ts";
+import { codeText, OTHER_CODE_EXT, LINE_FALLBACK_COUNT, lineVerdict, UNMEASURED_REASON, failureLines, venvSkipNotes, goJsonStream, GO_JSON_KEEP, withoutStaleWall, failureExcerpt, EXCERPT_TOTAL_CAP, changedFiles, hiddenEdits, ignoreRuleChanges, classifyCheck, suiteTails, unmeasuredTail, corroboratePass, classifyRisk, mapPool, verifyJobs, diffFiles, markExecuted, recordRisk, plainTestEnv, stripAnsi, goRunner, hasExecutedProof, ran, skipped, summaryPassFailCount, SECURITY_SCAN, fileHashes, briefGroups, failureSignature } from "../../util/check_result.ts";
 import { WALL_COMPILE_REASON, wallOwnedFailure } from "../../util/wall_owned.ts"; import { isHoldoutCheck, recordHoldoutTriage, stageHoldout } from "../../util/holdout.ts";
 import { defaultBudgetsOn, cmdSilenceS, type ImplementExit, type RunContext, type RunnerName, type Stage, type StageResult, type TestRef, STAGE_BUDGETS } from "../types.ts";
 import type { ProjectApi } from "../../project_model/api.ts"; import { groupByPackage, loadProjectApi } from "../../project_model/resolve.ts";
@@ -976,31 +976,56 @@ export function taskAsksFor(ctx: Pick<RunContext, "repoDir" | "baseSha">, f: str
   const said = (v: string): boolean => lines.some((l) => new RegExp(`(?<![\\w.])${escapeRegex(v)}(?![\\w])`).test(l));
   return gone.length > 0 && fresh.length > 0 && fresh.every(said);
 }
+/** Where runners of a repository's own keep their tests, beside the names every runner knows. */
+const SPEC_DIR = /(?:^|\/)(?:specs?|testing|[a-z]*Test)\//;
 /** #888: the base commit's tests on the change, with the base commit's copy of every protected file. The edited test files run with their base copy, and,
  *  when a protected file changed, so does every other selected test of the base commit. A test that passes on the base commit and fails here is either a
- *  change of behaviour the task asks for (disclosed) or one a person has to accept (it holds the label, and is never a failed check). */
-async function baseTestsOnChange(ctx: RunContext, signal: AbortSignal, o: { changed: readonly string[]; guarded: readonly ProtectedChange[]; tests: readonly TestRef[]; task: string; accept: readonly string[] }): Promise<string[]> {
+ *  change of behaviour the task asks for (disclosed) or one a person has to accept (it holds the label, and is never a failed check).
+ *  An old test no file runner took (a runner that only runs a whole package, or one of the repository's own), and one inside a file of the product, has no run of
+ *  its own: there the whole suite of its package runs with the old test put back. */
+async function baseTestsOnChange(ctx: RunContext, signal: AbortSignal, o: { changed: readonly string[]; guarded: readonly ProtectedChange[]; tests: readonly TestRef[]; suites: readonly SuiteSpec[]; task: string; accept: readonly string[] }): Promise<string[]> {
   const inBase = (f: string): boolean => {
     try { safeGit(ctx.repoDir, ["cat-file", "-e", `${ctx.baseSha}:${f}`], { stdio: "ignore" }); return true; } catch { return false; }
   };
   const old = o.tests.filter((t) => inBase(t.path) && existsSync(join(ctx.repoDir, t.path)));
   const run = old.filter((t) => o.guarded.length > 0 || o.changed.includes(t.path));
-  if (run.length === 0) return [];
+  const held = new Set(o.guarded.map((p) => p.path)), baseText = (f: string): string => safeGit(ctx.repoDir, ["show", `${ctx.baseSha}:${f}`], { maxBuffer: 64 << 20 });
+  const there = o.changed.filter((f) => !held.has(f) && (CODE_EXT.test(f) || OTHER_CODE_EXT.test(f)) && existsSync(join(ctx.repoDir, f)) && inBase(f)), side = (f: string): boolean => isTestFile(f) || isTestSidePath(f) || SPEC_DIR.test(f);
+  const whole = there.filter((f) => side(f) && !o.tests.some((t) => t.path === f)), inside = there.filter((f) => !side(f)).flatMap((f) => { const r = withOldInsideTests(baseText(f), readFileSync(join(ctx.repoDir, f), "utf8"), f, codeText); return r.text !== null || r.gone.length > 0 ? [{ f, ...r }] : []; });
+  const lost = inside.filter((x) => x.gone.length > 0).map((x) => `${INTENDED_CHANGE}: the change takes out ${x.gone.slice(0, 3).join(", ")}, an old test inside ${x.f}`), back = inside.filter((x) => x.text !== null), bySuite = [...whole, ...back.map((x) => x.f)];
+  if (run.length === 0 && bySuite.length === 0) return lost;
   const tree = resultTree(ctx.repoDir);
   const rev = tree ? looseCommit(ctx.repoDir, tree, [ctx.baseSha], "loki: the change, for the base commit's tests") : null;
-  if (!rev) return [`${INTENDED_CHANGE}: Loki could not run the base commit's copy of ${run.map((t) => t.path).slice(0, 5).join(", ")} on the change`];
-  const put = [...new Set([...o.guarded.map((p) => p.path), ...o.changed.filter((f) => isTestFile(f))])];
+  if (!rev) return [`${INTENDED_CHANGE}: Loki could not run the base commit's copy of ${[...run.map((t) => t.path), ...bySuite].slice(0, 5).join(", ")} on the change`];
+  const put = [...new Set([...o.guarded.map((p) => p.path), ...o.changed.filter((f) => isTestFile(f)), ...whole])];
   const prepare = (dir: string): void => {
     for (const f of put) {
       if (inBase(f)) safeGit(dir, ["checkout", "-q", ctx.baseSha, "--", f], { repoDrivers: true });
       else rmSync(join(dir, f), { force: true });
     }
+    for (const x of back) writeFileSync(join(dir, x.f), x.text!);
+  };
+  const oldTestsBySuite = async (): Promise<string[]> => {
+    const out: string[] = [], of = new Map<SuiteSpec | null, string[]>();
+    for (const f of bySuite) { const s = o.suites.filter((x) => x.cwd === "." || f.startsWith(`${x.cwd}/`)).reduce<SuiteSpec | null>((a, b) => (a && a.cwd.length > b.cwd.length ? a : b), null); of.set(s, [...(of.get(s) ?? []), f]); }
+    for (const [s, files] of of) {
+      const what = files.map((f) => { const e = back.find((x) => x.f === f)?.edited; return e ? `${e.slice(0, 3).join(", ")} in ${f}` : f; }).slice(0, 5).join(", "), on = async (at: string, deps: "checkout" | "guarded"): Promise<TreeResult | undefined> => (await runOnTree(ctx, signal, { rev: at, tests: [], suites: [s!], deps, ...(at === rev ? { prepare } : {}) }))?.[0];
+      const now = s ? await on(rev!, "checkout") : undefined;
+      if (!now || now.result === "not_run") { out.push(`${INTENDED_CHANGE}: the base commit's copy of ${what} did not run on the change`); continue; }
+      if (now.result === "pass") continue;
+      const b = await on(ctx.baseSha, "guarded"), fresh = b?.result === "fail" ? now.ids.filter((i) => !b.ids.includes(i)) : now.ids;
+      if (b?.result === "fail" && b.ids.length > 0 && fresh.length === 0) continue; // it already failed the same tests before the change
+      const which = `${what}${fresh.length ? ` (${fresh.slice(0, 3).join(", ")}${fresh.length > 3 ? ` and ${fresh.length - 3} more` : ""})` : ""}`;
+      out.push(files.every((f) => taskAsksFor(ctx, f, o.task, o.accept)) ? `the base commit's copy of ${which} fails on the change, and the task asks for the new behavior (disclosed, does not cap)` : `${INTENDED_CHANGE}: the base commit's copy of ${which} fails on the change`);
+    }
+    return out;
   };
   const served = servedLikeCheck(ctx.repoDir, ctx.runDir, process.env, signal); // a file that needed a database or a cache runs with it on both sides
   const now = await runOnTree(ctx, signal, { rev, tests: run, deps: "checkout", prepare, served });
   const red = (now ?? []).filter((r) => r.result === "fail");
   const silent = run.filter((t) => o.changed.includes(t.path) && (now ?? []).find((r) => r.path === t.path && r.result !== "not_run") === undefined);
   const notes = silent.length > 0 ? [`${INTENDED_CHANGE}: the base commit's copy of ${silent.map((t) => t.path).slice(0, 5).join(", ")} did not run on the change`] : [];
+  notes.push(...lost, ...(bySuite.length > 0 ? await oldTestsBySuite() : []));
   if (red.length === 0) return notes;
   const before = new Map((await runOnTree(ctx, signal, { rev: ctx.baseSha, tests: run.filter((t) => red.some((r) => r.path === t.path)), deps: "guarded", served }) ?? []).map((r) => [r.path, r] as const));
   for (const r of red) {
@@ -1515,7 +1540,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     const guarded = protectedChanges(ownFiles.filter((f) => !wallPaths.has(f) && !(ctx.runDir && pointerEdit(ctx.repoDir, ctx.runDir, f))), sides, nowTree ? renamesBetween(ctx.repoDir, mctx.baseSha, nowTree) : undefined);
     const guardedNotes = [...guarded.filter((p) => !cfgOwn.includes(p.path)).map(protectedNote), ...journeyEdits(ctx.repoDir, mctx.baseSha, null)]; // the worktree: nowTree holds .loki as HEAD has it
     const greenSoFar = complete && !signal.aborted && !checks.some((c) => c.result === "fail" && !preRed.names.includes(c.name));
-    const copyNotes = greenSoFar && depsNow.blocked.every((b) => b.declined) ? await baseTestsOnChange(mctx, signal, { changed: ownFiles, guarded, tests, task: intake?.task ?? "", accept: issueAcceptanceOf(ctx.outputs().intake) }) : [];
+    const copyNotes = greenSoFar && depsNow.blocked.every((b) => b.declined) ? await baseTestsOnChange(mctx, signal, { changed: ownFiles, guarded, tests, suites: suiteSpecs, task: intake?.task ?? "", accept: issueAcceptanceOf(ctx.outputs().intake) }) : [];
     vs?.lap("base commit's tests on the change");
     const planned = ((ctx.outputs().plan?.relevant_files ?? []) as unknown[]).map(String).concat(ctx.runDir ? readPlanScope(ctx.runDir) : []);
     // What the passing checks ask: the text of each passing test file and each passing command. A passing full suite ran every test file of the tree.

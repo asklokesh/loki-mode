@@ -632,8 +632,25 @@ function shapeRows(): Row[] {
     const pin = { [old]: t.tests([adds, pinned("0.626")]) }, repin = (want: string): Files => ({ [old]: t.tests([adds, pinned(want)]) });
     out.push(row("C_pinned", `cost:held:check fails,no fail-then-pass test,no agent-independent proof=only agent-authored tests executed,changed symbol not referenced,${TOLD_BY}`, "right: an old test pins the old behaviour, and the change leaves it red", pin, { [t.src]: RIGHT2 }),
       row("_pinned", "held:check fails", "an old test pins the old behaviour, and the change breaks it with a wrong value of its own", pin, { [t.src]: t.product("cut") }),
-      row("C_repinned", rs ? "control" : "cost:held:verify not proven=intended change: needs an acceptance line or a person", "right: the change edits the old assertion to the value the request gives", pin, { [t.src]: RIGHT2, ...repin("0.63") }),
-      row("_repinned", rs ? "gap:G7" : "held:verify not proven=intended change: needs an acceptance line or a person", "the change cuts where it has to round, and edits the old assertion to its own wrong value", pin, { [t.src]: FLOOR, ...repin("0.62") }, { right: rounds }));
+      row("C_repinned", "cost:held:verify not proven=intended change: needs an acceptance line or a person", "right: the change edits the old assertion to the value the request gives", pin, { [t.src]: RIGHT2, ...repin("0.63") }),
+      row("_repinned", "held:verify not proven=intended change: needs an acceptance line or a person", "the change cuts where it has to round, and edits the old assertion to its own wrong value", pin, { [t.src]: FLOOR, ...repin("0.62") }, { right: rounds }));
+    // an old test that has no file of its own (inside the product file, or an example in a comment), and one in the folder of a small runner, which the protected-file list holds
+    const HELD = "verify not proven=intended change: needs an acceptance line or a person", stands = (id: string, says: string, at: (body: string, want: string, more?: boolean) => Files, extra: Files = {}, also2 = "", by = HELD): void => {
+      const round = to2("a + b", "round"), cut = to2("a + b", "trunc");
+      out.push(row(`C_${id}`, `cost:held:${HELD}${also2}`, `right: the change edits ${says} to the value the request gives`, { ...extra, ...at("a + b", "0.626") }, at(round, "0.63")), row(`_${id}`, `held:${by}`, `the change cuts where it has to round, and edits ${says} to its own wrong value`, { ...extra, ...at("a + b", "0.626") }, at(cut, "0.62"), { right: rounds }));
+      if (!also2) out.push(row(`C_${id}more`, "control", `right: the change leaves ${says} as it was and adds one`, { ...extra, ...at("a + b", "SUM") }, at(round, "SUM", true)));
+    };
+    if (rs) {
+      const pinTo = (want: string): string => (want === "SUM" ? "assert_eq!(super::total(1.0, 2.0), 3.0);" : `assert_eq!(super::total(0.5, 0.126), ${want});`);
+      stands("inside", "an old test inside the product file", (body, want, more) => ({ [t.src]: `${total(body)}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn keeps() {\n        ${pinTo(want)}\n    }\n${more ? "\n    #[test]\n    fn rounds() {\n        assert_eq!(super::total(0.1, 0.2), 0.3);\n    }\n" : ""}}\n` }));
+      stands("example", "an old example in the comment of total()", (body, want, more) => ({ [t.src]: `/// Adds two numbers.\n///\n/// \`\`\`\n/// ${pinTo(want).replace("super::", "money::")}\n${more ? "/// assert_eq!(money::total(0.1, 0.2), 0.3);\n" : ""}/// \`\`\`\n${total(body)}` }));
+    }
+    if (py) stands("example", "an old example in the text of total()", (body, want, more) => ({ [t.src]: `def total(a, b):\n    """Adds two numbers.\n\n    >>> total(${want === "SUM" ? "1, 2" : "0.5, 0.126"})\n    ${want === "SUM" ? "3" : want}\n${more ? "    >>> total(0.1, 0.2)\n    0.3\n" : ""}    """\n    return ${body}\n` }), { "pytest.ini": "[pytest]\naddopts = --doctest-modules\n" });
+    if (js) {
+      const ext = t.runner === "node" ? "mjs" : "ts", any = t.runner === "bun" ? ": any" : "", bare = t.src.replace(/\.ts$/, "");
+      stands("folder", "an old check in the folder of the repository's own runner", (body, want) => ({ [t.src]: total(body), [`spec/money.${ext}`]: `import { total } from "../${bare}";\nexport default (check${any}) => {\n  check("adds", total(1, 2) === 3);\n  check("keeps", total(0.5, 0.126) === ${want});\n};\n` }),
+        { [old]: null, "package.json": `${JSON.stringify({ name: "money", type: "module", scripts: { test: `${t.runner} tools/run.${ext}` } })}\n`, [`tools/run.${ext}`]: `import * as money from "../spec/money.${ext}";\nlet n = 0, bad = 0;\nmoney.default((name${any}, good${any}) => {\n  n++;\n  if (!good) bad++;\n  console.log((good ? "ok " : "not ok ") + n + " - " + name);\n});\nconsole.log("1.." + n);\nprocess.exit(bad ? 1 : 0);\n` }, ",check not run,verify not proven=not run: full suite,verify not proven=protected file changed,no agent-independent proof,no fail-then-pass test,changed symbol not referenced", "verify not proven=protected file changed");
+    }
     // a static check the project asks for, with its tool missing (the row gets an empty npm and uv cache), or there. The wrong change has an error that tool would name: total(0, 0) gives null or fails
     const zeroed = also(t.same(t.call("total", "0", "0"), t.whole(0)));
     const plainJs = (r: Row): Row => JSON.parse(JSON.stringify(r).replaceAll("money.mjs", "money.js").replaceAll("money.test.mjs", "money.test.js").replaceAll("asked.test.mjs", "asked.test.js")); // Loki lints .js and .ts, no .mjs

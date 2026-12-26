@@ -149,3 +149,45 @@ export function guessRunner(fileName: string, runners: RunnerName[], relPath?: s
   if (fileName.endsWith(".cs")) return runners.includes("dotnet") ? "dotnet" : null; // a C# test runs under `dotnet test` (xunit, NUnit and MSTest all report through it)
   return /\.[cm]?[jt]sx?$/.test(fileName) ? (["vitest", "jest", "bun", "node"] as const).find((r) => runners.includes(r)) ?? null : null; // a JS runner only ever runs a JS/TS file
 }
+/** A test that stands inside a file of the product: a test function or module behind its marker, or an example in a comment that is run. `key` finds the same one in another version of the file. */
+interface InsideTest { key: string; from: number; to: number; text: string; run: string }
+const TEST_MARK = /^\s*(?:#\[(?:\w+::)*test\b|#\[cfg\((?:all\()?\s*test\b|if\s*\(\s*import\.meta\.vitest\b|(?:async\s+)?def test_\w+|class Test\w*|@(?:Test|ParameterizedTest)\b|\[(?:Fact|Theory|Test|TestMethod)\b)/;
+function insideTests(text: string, path: string, code: (src: string, path: string) => string): InsideTest[] {
+  const lines = text.split("\n"), bare = code(text, path).split("\n"), out: InsideTest[] = [], py = /\.pyi?$/.test(path);
+  const add = (key: string, from: number, to: number, run?: string): void => { const t = lines.slice(from, to + 1).join("\n"), same = out.filter((x) => x.key === key || x.key.startsWith(`${key} #`)).length; out.push({ key: same ? `${key} #${same}` : key, from, to, text: t, run: run ?? t }); };
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!, indent = /^\s*/.exec(l)![0].length;
+    if (/^\s*\/\/[/!]/.test(l)) { // an example in the comment above a function
+      let to = i; while (/^\s*\/\/[/!]/.test(lines[to + 1] ?? "")) to++;
+      const said = lines.slice(i, to + 1).join("\n"), run = said.split("```").filter((_, k) => k % 2 === 1).join("\n");
+      if (run) add(`the example above ${(lines[to + 1] ?? "").trim().split("(")[0]}`, i, to, run);
+      i = to; continue;
+    }
+    const quote = py && i > 0 && /^\s*(?:async\s+)?(?:def|class)\b/.test(lines[i - 1]!) ? /^\s*[rRuU]?("""|''')/.exec(l)?.[1] : undefined;
+    if (quote) {
+      let to = i; if (!l.slice(l.indexOf(quote) + 3).includes(quote)) do to++; while (to < lines.length - 1 && !lines[to]!.includes(quote));
+      const run = lines.slice(i, to + 1), at = run.findIndex((x) => /^\s*>>> /.test(x)); if (at >= 0) add(`the example in ${lines[i - 1]!.trim().split("(")[0]}`, i, to, run.slice(at).join("\n"));
+      i = to; continue;
+    }
+    if (!TEST_MARK.test(l) || !bare[i]!.trim()) continue;
+    let to = i;
+    if (py) { while (to + 1 < lines.length && (!lines[to + 1]!.trim() || /^\s*/.exec(lines[to + 1]!)![0].length > indent)) to++; while (!lines[to]!.trim()) to--; add(l.trim().split("(")[0]!, i, to); i = to; continue; }
+    let depth = 0, open = false, head = "";
+    for (let k = i; k < lines.length && to === i; k++) { // an attribute in brackets, then the item up to its last brace, or up to a semicolon when it has none
+      const b = bare[k]!.replace(/^\s*(?:#?\[[^\]]*\]+|@\w+(?:\([^)]*\))?)/, ""); if (!head && b.trim()) head = b.trim().split("{")[0]!.trim();
+      for (const c of b) { if (c === "{") { depth++; open = true; } else if (c === "}") depth--; if ((open && depth === 0) || (!open && c === ";")) { to = k; break; } }
+      if (to === i && ((open && depth === 0) || (!open && b.includes(";")))) break;
+    }
+    if (!open) continue;
+    add(head, i, to); i = to;
+  }
+  return out;
+}
+/** A file of the product with the tests inside it as they were before the change: `text` is null when the change leaves every one of them as it was, `edited` names those it does not. One the
+ *  change took out cannot be put back (`gone`). Tests it adds stay. `code` blanks comments and strings (check_result.ts codeText). */
+export function withOldInsideTests(base: string, head: string, path: string, code: (src: string, path: string) => string): { text: string | null; edited: string[]; gone: string[] } {
+  const was = insideTests(base, path, code); if (was.length === 0) return { text: null, edited: [], gone: [] };
+  const is = insideTests(head, path, code), swap = was.flatMap((w) => { const n = is.find((x) => x.key === w.key); return n && n.run !== w.run ? [{ n, w }] : []; });
+  const lines = head.split("\n"); for (const { n, w } of [...swap].sort((a, b) => b.n.from - a.n.from)) lines.splice(n.from, n.to - n.from + 1, ...w.text.split("\n"));
+  return { text: swap.length ? lines.join("\n") : null, edited: swap.map((x) => x.w.key), gone: was.filter((w) => !w.key.startsWith("the example ") && !is.some((x) => x.key === w.key)).map((w) => w.key) };
+}
