@@ -192,16 +192,16 @@ for (const [leg, merged, result, apart] of [["P25 a merged change whose tests ca
   expect("P27 a linked issue that cannot be read is counted as itself", s.issue_unread === 1 && s.no_judge === 0 && s.usd === 0 && w.row(1).usd === 0 && p.practiceLines(s).includes("1 had a linked issue that could not be read, so it is not in the score."), p.practiceLines(s).join("|"));
 }
 {
-  const s = { repo: "o/r", wanted: 3, asked: 3, done: 3, built: 1, not_built: 1, no_judge: 1, blocked: 0, unreviewed: { asked: 0, built: 0, not_built: 0 }, not_reviewed: 0, usd: 1.5, minutes: 4, running: false, stopped: false, price: { usd: null, minutes: null, runs: 0, basis: "" }, rows: [] };
-  const built = "Built: 1 of 2 reviewed past changes of o/r.|", judge = "1 could not be judged, so it is not in the score.|", head = `${built}${judge}`;
+  const s = { repo: "o/r", wanted: 3, asked: 3, done: 3, built: 1, not_built: 1, no_judge: 1, blocked: 0, verified: 1, label_unknown: 0, unreviewed: { asked: 0, built: 0, not_built: 0, verified: 0, label_unknown: 0 }, not_reviewed: 0, usd: 1.5, minutes: 4, running: false, stopped: false, price: { usd: null, minutes: null, runs: 0, basis: "" }, rows: [] };
+  const built = "Built: 1 of 2 reviewed past changes of o/r.|Read VERIFIED by Loki: 1 of 1 accepted change.|", judge = "1 could not be judged, so it is not in the score.|", head = `${built}${judge}`;
   const is = (leg: string, over: object, want: string) => expect(leg, p.practiceLines({ ...s, ...over }).join("|") === want, p.practiceLines({ ...s, ...over }).join("|"));
   is("P11 ended", {}, `${head}Cost: $1.50. Time: 4 min.`);
   is("P11 not measured, some passed over", { usd: null, not_reviewed: 2 }, `${built}Passed over: 2 that nobody but the author reviewed.|${judge}Cost: not measured.`);
-  is("P11 too few reviewed, the others counted apart", { wanted: 9, asked: 5, done: 5, unreviewed: { asked: 2, built: 1, not_built: 1 } }, `${built}Built: 1 of 2 past changes of o/r that nobody but the author reviewed, counted apart.|You asked for 9; 5 of the last 5 merged changes could be practised on.|${judge}Cost: $1.50. Time: 4 min.`);
+  is("P11 too few reviewed, the others counted apart", { wanted: 9, asked: 5, done: 5, unreviewed: { asked: 2, built: 1, not_built: 1, verified: 0, label_unknown: 1 } }, `${built}Built: 1 of 2 past changes of o/r that nobody but the author reviewed, counted apart.|Read VERIFIED by Loki: not known, no label is on record for the 1 accepted change.|You asked for 9; 5 of the last 5 merged changes could be practised on.|${judge}Cost: $1.50. Time: 4 min.`);
   is("P11 running", { running: true, done: 1 }, `${head}Cost: $1.50. Time: 4 min.|Practising: 1 of 3 done.`);
   is("P11 stopped", { stopped: true, done: 1 }, `${head}Cost: $1.50. Time: 4 min.|Stopped at 1 of 3. What the unfinished change cost is not counted.`);
   is("P11 died", { done: 2 }, `${head}Cost: $1.50. Time: 4 min.|Ended before its end, at 2 of 3. Start it again to go on with the rest.`);
-  is("P31 one built and one that could not be run is 1 of 1", { asked: 2, wanted: 2, done: 2, not_built: 0, no_judge: 0, blocked: 1 }, "Built: 1 of 1 reviewed past changes of o/r.|1 could not be run, so it is not in the score.|Cost: $1.50. Time: 4 min.");
+  is("P31 one built and one that could not be run is 1 of 1", { asked: 2, wanted: 2, done: 2, not_built: 0, no_judge: 0, blocked: 1 }, "Built: 1 of 1 reviewed past changes of o/r.|Read VERIFIED by Loki: 1 of 1 accepted change.|1 could not be run, so it is not in the score.|Cost: $1.50. Time: 4 min.");
   is("P31 none built reads 0 of 3 as plainly", { built: 0, not_built: 3, no_judge: 0 }, "Built: 0 of 3 reviewed past changes of o/r.|Cost: $1.50. Time: 4 min.");
   is("P31 none judged is no score, never 0", { built: 0, not_built: 0, no_judge: 0, blocked: 3 }, "No score: of the 3 reviewed past changes of o/r, none was built and judged.|3 could not be run, so they are not in the score.|Cost: $1.50. Time: 4 min.");
 }
@@ -333,5 +333,28 @@ for (const [leg, merged, result, apart] of [["P25 a merged change whose tests ca
     await w.job();
     expect(leg, w.row(1).result === "built" && w.row(1).model === want, JSON.stringify(w.row(1)));
   }
+}
+{
+  // Loki's own label and version sit beside the outside result, and a row from before them is read as not known
+  const ended = (verdict: string) => [
+    { type: "run.started", data: { loki_version: "9.9.9" } },
+    { type: "run.completed", data: { verdict } },
+  ].map((e, i) => JSON.stringify({ v: 1, seq: i + 2, stage: null, run: "x", ts: "2026-01-01T00:02:00Z", ...e })).join("\n");
+  const w = world([change(1), change(2)]);
+  const build = w.deps.build;
+  w.deps.build = async (tree, task, env, signal) => {
+    const b = await build(tree, task, env, signal);
+    put(join(b.runDir!, "events.jsonl"), ended("NOT_PROVEN"));
+    return b;
+  };
+  w.run("2", "--yes");
+  await w.job();
+  const row = w.row(2), s = p.practiceSummary(w.dir);
+  expect("P44 a row carries Loki's own label and version, and an accepted change that does not read VERIFIED is not counted as one", row.result === "built" && typeof row.label === "string" && row.label !== "VERIFIED" && row.loki_version === "9.9.9" && s.built === 2 && s.verified === 0 && s.label_unknown === 0 && p.practiceLines(s).includes("Read VERIFIED by Loki: 0 of 2 accepted changes."), `${JSON.stringify(row)} ${p.practiceLines(s).join("|")}`);
+  const { label: _l, loki_version: _v, ...old } = row;
+  put(join(w.dir, "2.json"), JSON.stringify(old));
+  put(join(w.dir, "1.json"), JSON.stringify({ ...w.row(1), label: "VERIFIED" }));
+  const mixed = p.practiceSummary(w.dir);
+  expect("P45 a stored row with no label loads and counts as unknown", mixed.built === 2 && mixed.verified === 1 && mixed.label_unknown === 1 && p.practiceLines(mixed).includes("Read VERIFIED by Loki: 1 of 2 accepted changes; 1 of them with no label on record."), p.practiceLines(mixed).join("|"));
 }
 console.log("PRACTICE-DONE");

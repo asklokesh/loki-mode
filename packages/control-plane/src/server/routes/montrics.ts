@@ -3,19 +3,24 @@
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
 import { and, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import type { Context } from "hono";
+import { readFileSync } from "node:fs";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, scoped, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
-import { readerReads, stageRows, type Looks, type PieceTimes, type RunStep, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
+import { readerReads, stageRows, type Looks, type PieceTimes, type RunStep, type RunTime, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
+import { receiptSplit, runSpans, trySeconds } from "../../../../../loki-ts/src/measures/local.ts";
+import { recordsReadOnce } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import { within, type View } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
-import { events, looks, montricsSettings, orgs } from "../../db/schema.ts";
+import { events, looks, montricsSettings, orgs, runs } from "../../db/schema.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
 import { address, factsOf, ruleFor } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
+import { runFileOf } from "../repos.ts";
+import { byLokiVersion } from "./stats.ts";
 import { shipRecords } from "./ship.ts";
 import type { RouteCtx } from "./index.ts";
 import { deliveryNeeds, deliveryRepos, heldDeployNeeds, jobRepos, wideRepos } from "./needs.ts";
@@ -94,8 +99,14 @@ function page(db: Db, a: Asked) {
   const per = delivered.n === 0 ? "Nothing delivered" : spent.value === null ? "Not measured" : usdText(spent.value / delivered.n);
 
   const started = f.pieces.filter((x) => (!s.org || x.org === s.org) && (!s.repo || x.repo === s.repo) && (!s.team || x.teams.includes(s.team)) && (!s.goal || x.goal_id === s.goal) && x.tries.some((t) => t.started_at !== null && t.started_at >= p.from && t.started_at < p.to && (!s.model || t.model === s.model) && (!s.person || t.person === s.person)));
-  const tryPeople = new Set<string>();
-  for (const x of started) for (const t of x.tries) if (t.person && t.started_at !== null && t.started_at >= p.from && t.started_at < p.to) tryPeople.add(t.person);
+  const tryPeople = new Set<string>(), tried = new Set<string>();
+  for (const x of started) for (const t of x.tries) {
+    if (t.started_at === null || t.started_at < p.from || t.started_at >= p.to) continue;
+    if (t.person) tryPeople.add(t.person);
+    if ((!s.model || t.model === s.model) && (!s.person || t.person === s.person)) tried.add(`${t.source_id}/${t.run_id}`);
+  }
+  // a range on the runs_started index; the caller's view and filters are the tries above
+  const versions = byLokiVersion(db.select({ sourceId: runs.sourceId, runId: runs.runId, lokiVersion: runs.lokiVersion, endedAt: runs.endedAt, wallS: runs.wallS, labelVersion: runs.labelVersion, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread }).from(runs).where(and(gte(runs.startedAt, p.from), lt(runs.startedAt, p.to))).all().filter((r) => tried.has(`${r.sourceId}/${r.runId}`)));
 
   const byId = piecesOf(a, rowsOf("not_delivered", f, s, p).map((r) => r.piece_id ?? ""));
   const causes = new Map<string, { cause: string; whose: Whose; n: number; rows: string }>();
@@ -115,7 +126,7 @@ function page(db: Db, a: Asked) {
   const times = rowsOf("time_to_delivered", f, s, p).map((r) => r.ms).filter((m): m is number => m !== null);
   const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
   return {
-    period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p), six, cost_per_delivered: per, cost_per_kept: costPerKeptText(f, s, p),
+    versions, period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p), six, cost_per_delivered: per, cost_per_kept: costPerKeptText(f, s, p),
     activity: { sessions: fig("sessions"), pieces: started.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: new Set(started.map((x) => x.repo).filter(Boolean)).size, people: tryPeople.size },
     weeks: weeks(f, s, 13),
     causes: [...causes.values()].sort((x, y) => y.n - x.n || x.cause.localeCompare(y.cause)),
@@ -131,6 +142,21 @@ function page(db: Db, a: Asked) {
     people_names: a.names,
     definitions: (Object.values(MEASURES) as (typeof MEASURES)[MeasureId][]).map((m) => ({ id: m.id, name: m.name, say: m.say, rule: m.rule, unmeasured: m.unmeasured })),
   };
+}
+
+/** A sealed receipt never changes, so its split is read from disk once; one not found is looked for again after ten minutes (a runner may still send it). */
+const splits = new Map<string, { at: number; split: Record<string, number> | null }>();
+function splitOf(db: Db, source: string, run: string, sha: unknown): Record<string, number> | null {
+  if (typeof sha !== "string") return null;
+  const have = splits.get(sha);
+  if (have && (have.split || Date.now() - have.at < 600_000)) return have.split;
+  let split: Record<string, number> | null = null;
+  try {
+    const file = runFileOf(db, source, run, "receipt.json");
+    if (file) split = receiptSplit(sha, JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>);
+  } catch { /* unreadable: the stage events' own durations */ }
+  splits.set(sha, { at: Date.now(), split });
+  return split;
 }
 
 /** Where the time, dollars and tokens of the pieces delivered in the period went. Read only; the events read are those of the runs of pieces the caller's view already holds. */
@@ -152,15 +178,23 @@ function stagesOf(db: Db, a: Asked) {
     .map((t) => `${t.source_id}/${t.run_id}`);
   const want = new Set([...pieces.flatMap((x) => x.runs), ...open]);
   const ids = [...new Set([...want].map((k) => k.slice(k.indexOf("/") + 1)))];
+  const lengths = new Map<string, number | null>([...a.f.pieces].flatMap((x) => x.tries.map((t) => [`${t.source_id}/${t.run_id}`, trySeconds(t)] as const)));
+  const staged = new Map<string, { type: string; stage: string | null; seq: number; data: unknown }[]>();
   const spans: StageSpan[] = [], fullSuite: { run: string; seconds: number }[] = [];
   const spent: (Omit<StageCost, "own_agents">)[] = [], ownAgents = new Set<string>(), steps: RunStep[] = [];
   const reads = new Map<string, Parameters<typeof readerReads>[1][number][]>();
   const back = new Map<string, { seq: number; back: number }>(); // the newest seal of a run that carries a story
   for (let i = 0; i < ids.length; i += 500) {
-    const found = db.select({ s: events.sourceId, r: events.runId, type: events.type, stage: events.stage, seq: events.seq, d: events.data }).from(events).where(and(inArray(events.type, ["stage.completed", "stage.failed", "cost", "session.started", "work.step", "judge", "review.early", "review.cost", "review.discarded"]), inArray(events.runId, ids.slice(i, i + 500)))).all();
+    const found = db.select({ s: events.sourceId, r: events.runId, type: events.type, stage: events.stage, seq: events.seq, d: events.data }).from(events).where(and(inArray(events.type, ["stage.completed", "stage.failed", "receipt.sealed", "cost", "session.started", "work.step", "judge", "review.early", "review.cost", "review.discarded"]), inArray(events.runId, ids.slice(i, i + 500)))).all();
     for (const e of found) {
       const run = `${e.s}/${e.r}`, d = e.d as { duration_s?: unknown; checks?: unknown; session_id?: unknown; usd?: unknown; duration_ms?: unknown; source?: unknown; ultracode?: unknown; input_tokens?: unknown; cache_read_tokens?: unknown; cache_creation_tokens?: unknown; output_tokens?: unknown; step?: unknown; key?: unknown; level?: unknown; story?: { rounds?: { totals?: { rounds?: unknown } } } };
       if (!want.has(run)) continue;
+      if (e.type === "receipt.sealed" || e.type === "stage.completed" || e.type === "stage.failed") {
+        const have = staged.get(run) ?? [];
+        have.push({ type: e.type, stage: e.stage, seq: e.seq, data: e.d });
+        staged.set(run, have);
+        if (e.type === "receipt.sealed") continue;
+      }
       if (e.type === "work.step") {
         if (typeof d.step === "string") steps.push({ run, step: d.step });
         continue;
@@ -196,17 +230,24 @@ function stagesOf(db: Db, a: Asked) {
         const n = d.story.rounds === undefined ? 0 : d.story.rounds.totals?.rounds;
         if (typeof n === "number" && Number.isSafeInteger(n) && n >= 0) back.set(run, { seq: e.seq, back: n });
       }
-      if (typeof d.duration_s === "number") spans.push({ run, stage: e.stage, seconds: d.duration_s });
       if ((e.stage !== "verify" && e.stage !== "deep") || !Array.isArray(d.checks)) continue;
       for (const c of d.checks as { name?: unknown; duration_s?: unknown; reused?: unknown }[]) if (typeof c?.name === "string" && c.name.startsWith("full suite") && !c.reused && typeof c.duration_s === "number") fullSuite.push({ run, seconds: c.duration_s });
     }
   }
+  const runTimes = new Map<string, RunTime>();
+  recordsReadOnce(() => { for (const run of pieces.flatMap((x) => x.runs)) {
+    const own = staged.get(run) ?? [], cut = run.indexOf("/");
+    const sealed = own.filter((e) => e.type === "receipt.sealed").sort((x, y) => y.seq - x.seq)[0]?.data as { receipt_sha256?: unknown } | undefined;
+    const split = splitOf(db, run.slice(0, cut), run.slice(cut + 1), sealed?.receipt_sha256);
+    spans.push(...runSpans(run, own, split));
+    runTimes.set(run, { seconds: lengths.get(run) ?? null, receipt: split !== null });
+  } });
   for (const [run, of] of reads) spent.push(...readerReads(run, of));
   const costs: StageCost[] = spent.map((x) => ({ ...x, own_agents: ownAgents.has(`${x.run} ${x.session}`) }));
   const usdOf = new Map<string, number>();
   for (const x of costs) if (x.usd !== null) usdOf.set(x.run, (usdOf.get(x.run) ?? 0) + x.usd);
   const notDelivered = [...new Set(open)].map((run) => ({ run, usd: usdOf.get(run) ?? null }));
-  return { ...stageRows(pieces, spans, fullSuite, costs, notDelivered, steps, [...back].map(([run, x]) => ({ run, back: x.back }))), period: a.p, scope: a.scope, read_at: a.f.read_at, ...looksOf(db, a) };
+  return { ...stageRows(pieces, spans, fullSuite, costs, notDelivered, steps, [...back].map(([run, x]) => ({ run, back: x.back })), runTimes), period: a.p, scope: a.scope, read_at: a.f.read_at, ...looksOf(db, a) };
 }
 
 /** The looks asked for in the period. A look belongs to no run, so under a filter only a run has, none are given. */

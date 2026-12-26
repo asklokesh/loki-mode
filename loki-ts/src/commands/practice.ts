@@ -26,9 +26,9 @@ export const PRACTICE_SCHEMA = "loki.practice/1";
 export interface PracticePrice { usd: [number, number] | null; minutes: [number, number] | null; runs: number; basis: string }
 export interface PracticeJob { schema: "loki.practice/1"; repo: string; pid: number; started_at: string; ended_at: string | null; stopped_at: string | null; asked: number; changes: number[]; /** those of `changes` nobody but the author reviewed, taken because the person asked for them */ unreviewed: number[]; /** merges passed over because nobody but the author reviewed them */ not_reviewed: number; /** merges passed over because nothing could be built or judged from them */ passed?: { no_issue: number; no_test: number; /** its tests are in a language the check has no runner for */ no_runner?: number }; price: PracticePrice; started_by: string }
 export type PracticeResult = "built" | "not_built" | "no_judge" | "blocked";
-export interface PracticeRow { number: number; title: string; result: PracticeResult; reason: string; usd: number | null; seconds: number; tests_added: number; failed_on_base: number; passed_on_change: number; /** no_judge because the linked issue could not be read */ issue_unread?: true; /** the model(s) that built it, from the build's own record; absent: not recorded */ model?: string }
+export interface PracticeRow { number: number; title: string; result: PracticeResult; reason: string; usd: number | null; seconds: number; tests_added: number; failed_on_base: number; passed_on_change: number; /** no_judge because the linked issue could not be read */ issue_unread?: true; /** the model(s) that built it, from the build's own record; absent: not recorded */ model?: string; /** Loki's own label of its build, beside `result`, which the outside tests give; absent: not known */ label?: string; /** the version of Loki that built it; absent: not known */ loki_version?: string }
 /** built and not_built count reviewed changes only, and are the whole score; the others are counted in `unreviewed`. wanted: how many the person asked for; asked: how many were taken. */
-export interface PracticeSummary { repo: string; wanted: number; asked: number; done: number; built: number; not_built: number; no_judge: number; blocked: number; unreviewed: { asked: number; built: number; not_built: number }; not_reviewed: number; passed?: PracticeJob["passed"]; issue_unread?: number; usd: number | null; minutes: number | null; running: boolean; stopped: boolean; price: PracticePrice; rows: (PracticeRow & { reviewed: boolean; /** the result in words, the same in the terminal and in the Hub */ said: string })[] }
+export interface PracticeSummary { repo: string; wanted: number; asked: number; done: number; built: number; not_built: number; no_judge: number; blocked: number; unreviewed: { asked: number; built: number; not_built: number; verified: number; label_unknown: number }; /** of `built`: those Loki's own label reads VERIFIED, and those with no label on record */ verified: number; label_unknown: number; not_reviewed: number; passed?: PracticeJob["passed"]; issue_unread?: number; usd: number | null; minutes: number | null; running: boolean; stopped: boolean; price: PracticePrice; rows: (PracticeRow & { reviewed: boolean; /** the result in words, the same in the terminal and in the Hub */ said: string })[] }
 export const practiceDir = (cwd: string, repo: string): string => join(cwd, ".loki", "practice", repo.replace("/", "__").toLowerCase());
 
 export interface PracticeChange { number: number; title: string; mergedAt: string; mergeSha: string; files: string[]; issues: string[] }
@@ -120,10 +120,14 @@ export function practiceSummary(dir: string): PracticeSummary | null {
   const count = (r: PracticeResult): number => rows.filter((x) => x.result === r).length;
   const alone = new Set(job.unreviewed), ofAlone = (r: PracticeResult): number => rows.filter((x) => x.result === r && alone.has(x.number)).length;
   const ran = rows.filter((r) => r.seconds > 0);
+  const own = (unreviewed: boolean): { verified: number; label_unknown: number } => {
+    const taken = rows.filter((r) => r.result === "built" && alone.has(r.number) === unreviewed);
+    return { verified: taken.filter((r) => r.label === "VERIFIED").length, label_unknown: taken.filter((r) => !r.label).length };
+  };
   const unread = rows.filter((r) => r.issue_unread).length;
   return {
     repo: job.repo, wanted: job.asked, asked: job.changes.length, done: rows.length, built: count("built") - ofAlone("built"), not_built: count("not_built") - ofAlone("not_built"), no_judge: count("no_judge") - unread, issue_unread: unread, blocked: count("blocked"),
-    unreviewed: { asked: alone.size, built: ofAlone("built"), not_built: ofAlone("not_built") }, not_reviewed: job.not_reviewed, passed: job.passed,
+    unreviewed: { asked: alone.size, built: ofAlone("built"), not_built: ofAlone("not_built"), ...own(true) }, ...own(false), not_reviewed: job.not_reviewed, passed: job.passed,
     usd: rows.length && ran.every((r) => r.usd !== null) ? ran.reduce((s, r) => s + r.usd!, 0) : null, // no row ran a build: 0
     minutes: ran.length ? Math.max(1, Math.round(ran.reduce((s, r) => s + r.seconds, 0) / 60)) : null,
     running: isRunning(dir, job), stopped: job.stopped_at !== null, price: job.price, rows: rows.map((r) => ({ ...r, reviewed: !alone.has(r.number), said: SAID[r.result] ?? r.result })),
@@ -138,10 +142,16 @@ function passedOver(notReviewed: number, p: PracticeJob["passed"]): string | nul
 /** The score, the cost and how far it is. Only a change that was built and judged is in the score: the others are counted in lines of their own. */
 export function practiceLines(s: PracticeSummary): string[] {
   const reviewed = s.asked - s.unreviewed.asked;
-  const score = (x: { built: number; not_built: number }, all: number, what: string): string[] => {
+  /** Of the accepted changes, how many Loki's own label reads VERIFIED. A change with no label on record is said as that, never as not VERIFIED. */
+  const reads = (x: { built: number; verified: number; label_unknown: number }): string[] => {
+    if (!x.built) return [];
+    if (x.label_unknown === x.built) return [`Read VERIFIED by Loki: not known, no label is on record for the ${plural(x.built, "accepted change")}.`];
+    return [`Read VERIFIED by Loki: ${x.verified} of ${plural(x.built, "accepted change")}${x.label_unknown ? `; ${x.label_unknown} of them with no label on record` : ""}.`];
+  };
+  const score = (x: { built: number; not_built: number; verified: number; label_unknown: number }, all: number, what: string): string[] => {
     const judged = x.built + x.not_built;
     if (!all) return [];
-    return [judged ? `Built: ${x.built} of ${judged} ${what}.` : s.running ? `No score yet for the ${all} ${what}.` : `No score: of the ${all} ${what}, none was built and judged.`];
+    return [judged ? `Built: ${x.built} of ${judged} ${what}.` : s.running ? `No score yet for the ${all} ${what}.` : `No score: of the ${all} ${what}, none was built and judged.`, ...reads(x)];
   };
   const apart = (n: number | undefined, what: string): string[] => (n ? [`${n} ${what}, so ${n === 1 ? "it is" : "they are"} not in the score.`] : []);
   return [
@@ -455,6 +465,18 @@ export function builtBy(runDir: string): string | undefined {
   return all.length && all.every((m) => m.length) ? [...new Set(all.flat())].sort().join(", ") : undefined;
 }
 
+/** Loki's own reading of a build: the label a person is shown for that run (util/run_outputs.ts resultOfRun) and the version that began it. A run that did not end
+ *  with a verdict of its own has no label here. */
+async function readsAs(runDir: string): Promise<Pick<PracticeRow, "label" | "loki_version">> {
+  try {
+    const events = readEvents(join(runDir, "events.jsonl"));
+    const version = events.find((e) => e.type === "run.started")?.data["loki_version"];
+    const ended = typeof events.findLast((e) => e.type === "run.completed")?.data["verdict"] === "string";
+    const label = ended ? (await import("../util/run_outputs.ts")).resultOfRun(runDir, basename(runDir))?.label : undefined;
+    return { ...(label ? { label } : {}), ...(typeof version === "string" && version ? { loki_version: version } : {}) };
+  } catch { return {}; }
+}
+
 async function practiceOne(dir: string, repo: string, change: PracticeChange, deps: PracticeDeps, signal: AbortSignal): Promise<PracticeRow | null> {
   const row: PracticeRow = { number: change.number, title: change.title, result: "no_judge", reason: "", usd: 0, seconds: 0, tests_added: change.files.filter((f) => isTestFile(f)).length, failed_on_base: 0, passed_on_change: 0 };
   const m = /^([^#]+)#(\d+)$/.exec(change.issues[0] ?? "");
@@ -473,7 +495,7 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
   const work = mkdtempSync(join(resolve(tmpdir()), TMP_PREFIX));
   writeFileSync(join(work, OWNED), "");
   writeWhole(join(dir, "tmp"), `${work}\n`);
-  let ran = 0, t0 = 0, model: string | undefined;
+  let ran = 0, t0 = 0, model: string | undefined, own: Pick<PracticeRow, "label" | "loki_version"> = {};
   let usd: number | null = 0; // nothing is charged before the build starts
   try {
     const home = join(work, "home"), tree = join(work, "tree"), checkout = join(work, "co");
@@ -494,12 +516,13 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
     ran = Math.max(1, Math.round(built.seconds || (Date.now() - t0) / 1000));
     usd = built.usd;
     model = built.runDir === null ? undefined : builtBy(built.runDir);
-    const spent = { ...row, usd, seconds: ran, ...(model ? { model } : {}) };
+    own = built.runDir === null ? {} : await readsAs(built.runDir);
+    const spent = { ...row, usd, seconds: ran, ...(model ? { model } : {}), ...own };
     if (built.runDir === null || (usd === null && changedNothing(tree))) return { ...spent, result: "blocked", reason: "The build could not start here." };
     if (sawTheAnswer(tree, change, checkoutOf)) return { ...spent, result: "blocked", reason: "The build looked at the merged change or the original checkout, so its score does not count." };
     return { ...spent, ...scoreOf(await deps.judge(ref, tree)) };
   } catch (e) {
-    return { ...row, ...(model ? { model } : {}), usd, seconds: ran || (t0 && Math.max(1, Math.round((Date.now() - t0) / 1000))), result: "blocked", reason: `Its tests could not run here: ${(e as Error).message.split("\n")[0]!.slice(0, 200)}.` };
+    return { ...row, ...(model ? { model } : {}), ...own, usd, seconds: ran || (t0 && Math.max(1, Math.round((Date.now() - t0) / 1000))), result: "blocked", reason: `Its tests could not run here: ${(e as Error).message.split("\n")[0]!.slice(0, 200)}.` };
   } finally {
     rmSync(work, { recursive: true, force: true });
     rmSync(join(dir, "tmp"), { force: true });
