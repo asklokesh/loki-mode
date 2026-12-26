@@ -12,12 +12,43 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { filesAtRef, readRef } from "../e10ext/knowledge_facts.ts";
-import { inContainer } from "../util/run_pid.ts";
+import { OWNER_ENV, stopMarked } from "../runner/worker_proc.ts";
+import { maskExact } from "../ship/secrets.ts";
+import { secretShapedName } from "../util/credential_env.ts";
+import { maskOutbound } from "../util/redact.ts";
+import { inContainer, runOwnerAlive } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { yamlKey } from "../util/yaml_key.ts";
 
 export interface EvidenceScreen { path: string; sha256: string } // path is relative to the run dir
 export interface EvidenceResult { screens: EvidenceScreen[]; http: boolean; skipped: string | null; e2eSkipped?: string | null; pages?: PageLook[] }
+/** What no text read from a page may show: the values of the .env files the version holds, and those of the environment the app gets, that are named or look like a secret. */
+export function pageSecrets(tree: string, env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {}, random = (v: string): boolean => /^(?=.*\d)(?=.*[A-Za-z])[^\s/]{16,}$/.test(v), add = (k: string, v: string): void => { if (v.length >= 4 && (secretShapedName(k, v) || random(v))) out[k in out && out[k] !== v ? `${k}_${Object.keys(out).length}` : k] = v; };
+  let files: string[] = []; try { files = safeGit(tree, ["ls-files", "-z", "--", ":(glob)**/.env*", ":(glob)**/*.env"]).split("\0").filter(Boolean); } catch { /* no git here: the environment is what there is */ }
+  for (const f of files) { try { for (const l of readFileSync(join(tree, f), "utf8").split(/\r?\n/)) { const m = /^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$/.exec(l); if (m) add(m[1]!, m[2]!.replace(/^(["'`])(.*?)\1.*$/, "$2").replace(/\s+#.*$/, "")); } } catch { /* not readable */ } }
+  for (const [k, v] of Object.entries(env)) if (v && secretShapedName(k, v)) add(k, v);
+  return out;
+}
+const PART = 6; // a page can show a value cut short: this many of its characters in a row are taken for a part of it
+/** One text of a page without those values: whole or encoded (maskExact), any part of one, and every token known by its shape, also cut. */
+export function maskText(text: string, secrets: Record<string, string>): string {
+  let t = maskExact(text, secrets);
+  for (const [name, v] of Object.entries(secrets)) {
+    if (v.length < PART) continue;
+    for (let i = 0; i + PART <= t.length; i++) {
+      if (!v.includes(t.slice(i, i + PART))) continue;
+      let n = PART; while (i + n < t.length && v.includes(t.slice(i, i + n + 1))) n++;
+      t = `${t.slice(0, i)}[${name}]${t.slice(i + n)}`; i += name.length + 1;
+    }
+  }
+  return maskOutbound(t);
+}
+/** Every text of a reading, masked. It runs where a page is read, before anything is kept or compared. */
+export const maskPage = (r: PageReading, secrets: Record<string, string> = {}): PageReading => {
+  const all = (x: unknown): unknown => (typeof x === "string" ? maskText(x, secrets) : Array.isArray(x) ? x.map(all) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, all(v)])) : x);
+  return all(r) as PageReading;
+};
 /** What one address showed. null: the browser gave no reading in the time a page gets. */
 export interface PageLook { route: string; reading: PageReading | null; again?: PageReading | null; why?: string } // why: the reason a reading is null. again: the same address opened a second time, after all the others, in the same start; absent when the first reading of the change shows nothing to confirm
 
@@ -330,7 +361,7 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
     if (child.pid) { try { opts.onServer?.(child.pid); } catch { /* registration is best effort */ } }
     const base = await waitUp(given, child, left(), signal, pages.length > 0);
     if (!base) return skip(aborted() ? "aborted" : left() > 0 ? `the start command (${script ?? boot!.cmd}) ended and the app did not answer` : `${script ?? boot!.cmd} server did not answer within ${Math.round(budget / 1000)}s`);
-    const evRoot = join(runDir, "evidence");
+    const secrets = pageSecrets(repoDir, opts.env ?? process.env), evRoot = join(runDir, "evidence");
     if (isSymlink(evRoot)) return skip("evidence dir is a symlink");
     mkdirSync(evRoot, { recursive: true });
     if (pages.length > 0) {
@@ -338,7 +369,7 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
       mkdirSync(join(runDir, rel0)); // non-recursive: refuses an existing path
       mkdirSync(home, { recursive: true });
       const rels: string[] = [], shotRoutes: string[] = [], read: PageLook[] = [], routes = pages, most = opts.maxRoutes ?? MAX_ROUTES;
-      const whys = new Map<string, string>(), open = (route: string, file: string | null): Promise<PageReading | null> => visit(browser!, `${base}${route}`, file, budget, signal, home, (why) => whys.set(route, why)); // each page has the whole wait to itself
+      const whys = new Map<string, string>(), open = async (route: string, file: string | null): Promise<PageReading | null> => { const r = await visit(browser!, `${base}${route}`, file, budget, signal, home, (why) => whys.set(route, maskText(why, secrets))); return r && maskPage(r, secrets); }; // each page has the whole wait to itself
       for (const [n, route] of [...new Set([...routes, ...(opts.also ?? [])])].entries()) {
         if (aborted()) break;
         const rel = n < Math.min(most, routes.length) ? join(rel0, `${screenName(route)}.png`) : null, reading = await open(route, rel && join(runDir, rel));
@@ -357,7 +388,7 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
     const rows: unknown[] = [];
     for (const p of apiPaths) {
       if (aborted() || left() <= 0) break;
-      try { const r = await fetch(`${base}${p}`, { signal: AbortSignal.timeout(Math.max(1, left())) }); rows.push({ method: "GET", path: p, status: r.status, body: (await r.text()).slice(0, 2048) }); } catch { rows.push({ method: "GET", path: p, status: 0, body: "" }); }
+      try { const r = await fetch(`${base}${p}`, { signal: AbortSignal.timeout(Math.max(1, left())) }); rows.push({ method: "GET", path: p, status: r.status, body: maskText((await r.text()).slice(0, 2048), secrets) }); } catch { rows.push({ method: "GET", path: p, status: 0, body: "" }); }
     }
     if (aborted()) return skip("aborted");
     const hdir = join(evRoot, randomBytes(6).toString("hex"));
@@ -374,6 +405,23 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
 const BROWSER_DIR = "browser";
 /** What a look puts on disk only while it runs: the two copies and the browser's own files. For a process that ends in the middle of one, and for the next start after one was killed. */
 export const dropLook = (runDir: string): void => { for (const d of ["base-tree", "head-tree", join("before", BROWSER_DIR), join("after", BROWSER_DIR)]) dropCopy(join(runDir, "before_after", d)); };
+/** The mark of one look, in the environment of the app and of all it starts, kept in the run while the look goes on: with it the next start finds what a killed run left. */
+const MARK_FILE = join("before_after", "started.json");
+export function markLook(runDir: string): Record<string, string> {
+  const mark = `look${randomBytes(12).toString("hex")}`;
+  writeFileSync(join(runDir, MARK_FILE), JSON.stringify({ mark, since: Math.floor(Date.now() / 1000) - 1 }), { mode: 0o600 });
+  return { [OWNER_ENV]: mark };
+}
+/** Ends what a look of this run started and left, by its mark, and then takes its copies away. */
+export function endLook(runDir: string): void {
+  try { const r = JSON.parse(readFileSync(join(runDir, MARK_FILE), "utf8")) as { mark?: unknown; since?: unknown }; if (typeof r.mark === "string" && typeof r.since === "number") stopMarked(r.mark, r.since); rmSync(join(runDir, MARK_FILE), { force: true }); } catch { /* no look was going on */ }
+  dropLook(runDir);
+}
+/** The looks of runs that were killed in the middle of one, at the start of the next run. */
+export function endDeadLooks(runs: string): void {
+  let ids: string[] = []; try { ids = readdirSync(runs); } catch { return; }
+  for (const id of ids) { const d = join(runs, id); if (existsSync(join(d, "before_after")) && !runOwnerAlive(d)) endLook(d); }
+}
 /** One capture of one version, in a copy that is gone when it returns. */
 export async function captureInCopy(repoDir: string, dir: string, ref: string, tree: string | null, signal: AbortSignal | undefined, capture: (dir: string, linked: boolean) => Promise<EvidenceResult>, open: typeof openCopy = openCopy): Promise<EvidenceResult> {
   try {
@@ -384,20 +432,22 @@ export async function captureInCopy(repoDir: string, dir: string, ref: string, t
 }
 /** Seal hook: returns `{ evidence_screens }` to spread into the receipt body, or `{}`: the pictures of the one look at both versions (before_after.ts lookAtBoth), which is read back when verify took it of
  *  these same files. pages_seen: what a changed page shows and did not before, for the receipt and the pull request; it holds nothing. Records a skip in notProven. Throws only if the stage was aborted, so nothing is written after a limit kill. */
-export async function sealEvidence(repoDir: string, runDir: string, o: { verify?: Record<string, unknown>; intake?: Record<string, unknown> }, notProven: Set<string>, signal?: AbortSignal, emit?: (type: "app.started", stage: "seal", data: Record<string, unknown>) => void, baseSha = "HEAD"): Promise<{ evidence_screens?: EvidenceScreen[]; evidence_failed?: string; pages_seen?: string[]; pages_looked_at?: string }> {
+export async function sealEvidence(repoDir: string, runDir: string, o: { verify?: Record<string, unknown>; intake?: Record<string, unknown>; until?: number /* when a look has to be over, whatever it did */ }, notProven: Set<string>, signal?: AbortSignal, emit?: (type: "app.started", stage: "seal", data: Record<string, unknown>) => void, baseSha = "HEAD"): Promise<{ evidence_screens?: EvidenceScreen[]; evidence_failed?: string; pages_seen?: string[]; pages_looked_at?: string }> {
   const line = (o.verify?.["page_check"] as { line?: unknown } | undefined)?.line, said = typeof line === "string" && line ? { pages_looked_at: line } : {}; // verify's own sentence (before_after.ts pagesLine); the pull request reads it back from the receipt
   if (!visualEvidenceEnabled()) return said;
   const cf = Array.isArray(o.verify?.["changed_files"]) ? (o.verify["changed_files"] as unknown[]).map(String) : [];
   const found = (o.verify?.["page_check"] as { found?: { route: string; text: string }[] } | undefined)?.found ?? [], seen = found.length ? { pages_seen: found.map((f) => `${f.route}: ${f.text}`) } : {};
+  const over = new AbortController(), end = (): void => over.abort(), timer = setTimeout(end, Math.max(0, Math.min(DEFAULT_BUDGET_MS, (o.until ?? Infinity) - Date.now()))); // a look of its own, when verify took none, never takes the receipt's time
+  signal?.addEventListener("abort", end);
   const look = async (): Promise<EvidenceResult> => {
     const why = startOf(repoDir, cf, {}), target = settingsTarget(o.intake);
     if ((typeof why !== "string" || why === NO_BROWSER) && !mayStartApp(repoDir, baseSha, process.env, target)) return { screens: [], http: false, skipped: NOT_ALLOWED };
     if (typeof why === "string") return { screens: [], http: false, skipped: why };
-    const { lookAtBoth } = await import("../integrations/before_after.ts"), k = await lookAtBoth(repoDir, runDir, cf, baseSha, { routes: why.pages, signal, target, onServer: (pgid) => emit?.("app.started", "seal", { pgid }) }); // the supervisor reaps announced groups on a hard kill
+    const { lookAtBoth } = await import("../integrations/before_after.ts"), k = await lookAtBoth(repoDir, runDir, cf, baseSha, { routes: why.pages, signal: over.signal, target, onServer: (pgid) => emit?.("app.started", "seal", { pgid }) }); // the supervisor reaps announced groups on a hard kill
     if (typeof k === "string") return { screens: [], http: false, skipped: k };
     return { screens: k.after.screens, http: false, skipped: k.after.why ?? (why.pages.length > 0 && k.after.screens.length === 0 ? "screenshots failed" : null), e2eSkipped: k.after.e2e };
   };
-  const ev = await look().catch((e): EvidenceResult => ({ screens: [], http: false, skipped: `capture failed: ${String((e as Error)?.message ?? e).slice(0, 200)}` }));
+  const ev = await look().catch((e): EvidenceResult => ({ screens: [], http: false, skipped: `capture failed: ${String((e as Error)?.message ?? e).slice(0, 200)}` })).finally(() => { clearTimeout(timer); signal?.removeEventListener("abort", end); });
   if (signal?.aborted) throw new Error("seal aborted: visual evidence discarded");
   const noUi = ev.skipped !== null && ev.skipped !== undefined && /^no package\.json$|^no dev, preview or start script$/.test(ev.skipped) && process.env["LOKI_VISUAL_EVIDENCE"] !== "1" && !cf.some(isPageFile); // FC-VISUAL-EVIDENCE-NA-READ-AS-NOT-PROVEN: nothing to boot and no changed page file means there is nothing to show, which is not a gap
   if (ev.skipped && !noUi) notProven.add(`visual evidence skipped: ${ev.skipped}`);

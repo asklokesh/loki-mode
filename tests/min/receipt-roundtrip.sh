@@ -823,6 +823,7 @@ has "R2-7 Before / After cells carry each side video; with no video the table by
 # the look leaves its copies when the process ends (PAGE-23); the fix loop has no end of its own for a round that was given only page problems and left the files alone (PAGE-29).
 # pagesLine drops the reasons (PAGE-11); sealEvidence leaves the line out (PAGE-12); dropLook takes the pictures too (PAGE-33);
 # lookAtBoth starts the version before in every round (PAGE-34). PAGE-30 to PAGE-32 were red on the code before them, which gave no reason for a second reading or a browser that ended early.
+# PAGE-40 to PAGE-44 were red on the code before them: the version before and the change each waited for, the seal looking again, no receipt under a short limit, parts of a key kept, a server left running.
 PG="$T/page"; mkdir -p "$PG/app/public" "$PG/stub/public" "$PG/runs"
 cat > "$PG/app/server.cjs" <<'JS'
 const http = require("node:http"), fs = require("node:fs");
@@ -858,6 +859,21 @@ mkdir -p "$PG/styled"; cp -R "$PG/app/server.cjs" "$PG/app/package.json" "$PG/st
 sed -i.bak 's#^  const f = #  if (q.url === "/shared.css") { s.writeHead(200, { "content-type": "text/css" }); return s.end(fs.readFileSync("public/shared.css")); }\n&#' "$PG/styled/server.cjs"; rm "$PG/styled/server.cjs.bak"
 for p in index cart; do echo "<link rel=stylesheet href='/shared.css'><p>$p</p>" > "$PG/styled/public/$p.html"; done; echo "<p>plain</p>" | tee "$PG/styled/public/plain.html" > "$PG/styled/public/once.html"; echo "p{color:red}" > "$PG/styled/public/shared.css"
 git -C "$PG/styled" init -q -b main; git -C "$PG/styled" config user.name t; git -C "$PG/styled" config user.email t@example.invalid; git -C "$PG/styled" add .; git -C "$PG/styled" commit -q -m base; echo "p{width:900px}" > "$PG/styled/public/shared.css"
+cp -R "$PG/stub" "$PG/gaps"; printf 'data/\ndist/\n' > "$PG/gaps/.gitignore"; mkdir "$PG/gaps/data" "$PG/gaps/dist"; echo 1 > "$PG/gaps/data/orders.csv"; echo 1 > "$PG/gaps/dist/app.js"
+cp -R "$PG/stub" "$PG/unbuilt"; echo dist/ > "$PG/unbuilt/.gitignore"; echo 'serve("dist")' > "$PG/unbuilt/server.js"; git -C "$PG/unbuilt" add server.js .gitignore; git -C "$PG/unbuilt" commit -q -m server
+# Apps that are started for real, with no browser: one that never answers, and one that answers and starts a server of its own outside its process group.
+mkdir "$PG/slow" "$PG/away"; echo '{"name":"slow","scripts":{"start":"echo x >> \"$PAGE_STARTS\"; exec sleep 60"}}' > "$PG/slow/package.json"
+echo '{"name":"away","scripts":{"start":"node server.cjs"}}' > "$PG/away/package.json"
+cat > "$PG/away/server.cjs" <<'JS'
+const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => 0, 1000)"], { detached: true, stdio: "ignore" }); c.unref();
+require("node:fs").appendFileSync(process.env.PAGE_STARTS, `${c.pid}\n${process.pid}\n`);
+if (!process.env.PAGE_HANG) require("node:http").createServer((q, s) => s.end("ok")).listen(process.env.PORT, "127.0.0.1"); else setInterval(() => 0, 1000);
+JS
+for d in slow away; do echo a > "$PG/$d/index.html"; git -C "$PG/$d" init -q -b main; git -C "$PG/$d" config user.name t; git -C "$PG/$d" config user.email t@example.invalid; git -C "$PG/$d" add .; git -C "$PG/$d" commit -q -m base; echo b > "$PG/$d/index.html"; done
+# A secret in a committed .env that the change puts on a page: cut in a narrow box, in the title, in an address and in the console.
+mkdir -p "$PG/secret/public"; cp "$PG/app/server.cjs" "$PG/app/package.json" "$PG/secret/"; echo 'API_KEY="zq81Hidden-Wv5tKeyOfTheShop"' > "$PG/secret/.env"; echo "<p>home</p>" > "$PG/secret/public/index.html"
+git -C "$PG/secret" init -q -b main; git -C "$PG/secret" config user.name t; git -C "$PG/secret" config user.email t@example.invalid; git -C "$PG/secret" add .; git -C "$PG/secret" commit -q -m base
+echo "<title>zq81Hidden-Wv5t</title><div style='width:60px;overflow:hidden;white-space:nowrap'>key zq81Hidden-Wv5tKey</div><script>console.error('no answer for zq81Hidden-Wv5tKeyOfTheShop'); fetch('/api/sum?k=zq81Hidden-Wv5tKeyOfTheShop')</script><img src='/pic/Wv5tKeyOfTheShop.png'>" > "$PG/secret/public/index.html"
 cat > "$PG/rows.ts" <<'TS'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 const root = process.env.ROOT!, pg = process.env.PG!, src = `${root}/loki-ts/src`;
@@ -897,6 +913,7 @@ if (process.argv[2] === "stub") {
   tell("new page", { "/x": none, "/": page() }, page({ status: 500 }));
   tell("env", { "/x": none, "/": page() }, page({ status: 500 }), [], [".env"]);
   tell("env call", { "/x": page() }, page({ failed: ["GET /api/a answered 500"], errors: e }), [], [".env"]);
+  { const t = m.newProblems(side({ "/x": page() }), side({ "/x": page({ status: 500 }) }), ["/x"], [], { files: [], unread: true, ignored: () => false }); console.log("PAGE-21", "git silent", t.found.length, t.not.length); }
   tell("generated", { "/x": page() }, page({ absent: ["/config.js"], errors: e }), [], [], "/config.js");
   tell("own file", { "/x": page() }, page({ absent: ["/pic.png"] }));
   tell("socket", { "/x": page() }, page({ refused: [{ host: "127.0.0.1", type: "WebSocket" }], errors: e }));
@@ -913,6 +930,32 @@ if (process.argv[2] === "stub") {
   }
   const story = verify(["public/card.stories.jsx", "public/card.test.jsx"]); console.log("PAGE-25", (await m.withPageCheck(ctxOf("stub", "t"), story, never)) === story, vis.isPageFile("src/latest.tsx"));
   const w: string[] = []; for (const [name, now] of [["env", page({ status: 500 })], ["generated", page({ absent: ["/config.js"], errors: e })]] as const) { const d = stub([page()], [now]); w.push(`${name} ${texts({ d: (await m.withPageCheck(ctxOf("lacks", name), verify(["public/index.html"]), never, d)).data })}`); } console.log("PAGE-26", w.join(", "));
+  { // what the copy lacks, or what Loki's browser refused, is no finding of the change
+    const p = (over: Record<string, unknown>) => page(over), at = (type: string) => ({ refused: [{ host: "pics.invalid", type }] }), was = page(at("Image"));
+    for (const [name, now, before, app] of [["data", p({ status: 500 })], ["dist", p({ absent: ["/app.js"], errors: e })], ["dist prefix", p({ absent: ["/static/app.js"] })], ["picture", p({ ...at("Image"), errors: e })], ["font", p({ ...at("Font"), phone: { ...width, wide: { name: "h1", to: 420 } } })], ["same picture before", p({ ...at("Image"), errors: e }), was], ["picture, no fault", p(at("Image"))], ["own file", p({ absent: ["/new.png"] })], ["not built", p({ absent: ["/app.js"], errors: e }), undefined, "unbuilt"]] as const) {
+      const x = (await m.withPageCheck(ctxOf(app ?? "gaps", `g-${name}`), verify(["public/index.html"]), never, stub([before ?? page()], [now]))).data; console.log("PAGE-43", `${name}:`, texts({ d: x }), "|", (x.not_applicable ?? []).join().split("fix stage: ")[1] ?? "-");
+    }
+  }
+} else if (process.argv[2] === "once") { // one look in a run, on an app that never answers; `sh` stands in for the browser, which is never reached
+  process.env.LOKI_BROWSER = "/bin/sh"; const { readFileSync: rd, existsSync } = await import("node:fs");
+  const deps = { ...m.realDeps, capture: (t: string, s: string, c: string[], o: Record<string, unknown>) => vis.captureVisualEvidence(t, s, c, { ...o, budgetMs: 2000 }) };
+  const one = async (name: string, at: Record<string, unknown>, between = () => {}, app = "slow") => {
+    const file = `${pg}/starts-${name}`, c = { ...ctxOf(app, `one-${name}`), ...at }, notes = new Set<string>(), n = () => (existsSync(file) ? rd(file, "utf8").trim().split("\n").length : 0); process.env.PAGE_STARTS = file;
+    const r = (await m.withPageCheck(c, verify(["index.html"]), never, deps)).data, after = n(); between(); const t = Date.now();
+    await vis.sealEvidence(c.repoDir, c.runDir, { verify: { changed_files: ["index.html"] } }, notes, never, undefined, "HEAD"); await m.captureBeforeAfter(c.repoDir, c.runDir, ["index.html"], "HEAD", { deps });
+    console.log("PAGE-40", name, after, n() - after, Date.now() - t < 1500 ? "no wait" : "waited", "|", [...notes].join(), "|", (r.not_applicable ?? []).join());
+  };
+  await one("never", {}); await one("stopped", { verifyDeadlineMs: Date.now() + 5000 + 1500 }); await one("no time", { lookUntilMs: Date.now() - 1 });
+  await one("changed", {}, () => writeFileSync(`${pg}/away/index.html`, "c"), "away"); // two lines for each start
+} else if (process.argv[2] === "away" || process.argv[2] === "killed") {
+  const run = process.argv[2], c = ctxOf("away", run); process.env.LOKI_BROWSER = "/bin/sh"; process.env.PAGE_STARTS = `${pg}/pids-${run}`; if (run === "killed") process.env.PAGE_HANG = "1";
+  await m.captureBeforeAfter(c.repoDir, c.runDir, ["index.html"], "HEAD", { bootMs: 20000 });
+} else if (process.argv[2] === "clean") { // the first thing the next start does
+  vis.endDeadLooks(`${pg}/runs`);
+} else if (process.argv[2] === "secret") {
+  if (!own.findBrowser().browser) { console.log("NOBROWSER"); process.exit(0); }
+  const r = (await m.withPageCheck(ctxOf("secret", "secret"), verify(["public/index.html"]), never)).data, kept = readFileSync(`${pg}/runs/secret/before_after/look.json`, "utf8") + JSON.stringify(r), key = "zq81Hidden-Wv5tKeyOfTheShop";
+  const parts = Array.from({ length: key.length - 5 }, (_, i) => key.slice(i, i + 6)).filter((x) => kept.includes(x)); console.log("PAGE-41", parts.length, r.page_check.found.length >= 3, kept.includes("[API_KEY]"));
 } else if (process.argv[2] === "cut") { // stopped in the middle of a look
   process.on("SIGTERM", () => process.exit(143)); const c = ctxOf("app", "cut");
   await m.captureBeforeAfter(c.repoDir, c.runDir, ["public/poll.html", "public/index.html"], "HEAD", { onServer: (g: number) => console.log("APP", g) });
@@ -954,6 +997,7 @@ has "PAGE-12 the receipt carries that line and the pull request reads it back, a
 has "PAGE-21 told: a new page that answers 500, a file of the page that is not there. Not told: what an ignored file, a socket, a page it leads to or was renamed from, a 404 or an open request can explain" "$(printf '%s\n' "$PG1" | grep '^PAGE-21')" "PAGE-21 new page the page did not load: the app answered 500 0
 PAGE-21 env none 1
 PAGE-21 env call none 1
+PAGE-21 git silent 0 1
 PAGE-21 generated none 1
 PAGE-21 own file a file of the page is not there: /pic.png 0
 PAGE-21 socket none 1
@@ -972,6 +1016,31 @@ has "PAGE-31 a browser that ends by itself is named with its own reason" "$PG1" 
 has "PAGE-22 each version starts once and the older one first, also over a fix round and the pull request; a page the round added is not opened on the version before, and it is said why" "$PG1" "PAGE-22 before+after+after | page /two not looked at before the fix stage: the version before the change: it ran before the change did, without this page, and is not started again"
 has "PAGE-25 a change of only tests and stories starts nothing" "$PG1" "PAGE-25 true true"
 has "PAGE-26 a server fault with an ignored .env and an error after an ignored script are not told, read from the repository's own ignore rules" "$PG1" "PAGE-26 env none, generated none"
+G43="$(printf '%s\n' "$PG1" | grep '^PAGE-43')"
+has "PAGE-43 not told as a problem of the change: a 500 with an ignored data folder, a script served from an ignored dist, and what can follow from a picture or a font Loki's browser refused; each names its reason. Still told: the same picture was refused before, and a file nothing ignores" "$G43" "PAGE-43 data: none | the page answers 500, and the copy Loki ran has no data/, dist/, which git ignores, so the cause cannot be told
+PAGE-43 dist: none | it needs /app.js, which git ignores, so it is not in the copy Loki ran
+PAGE-43 dist prefix: none | it needs /static/app.js, which git ignores, so it is not in the copy Loki ran
+PAGE-43 picture: none | it shows a picture, a font or another file of pics.invalid, which Loki's browser does not open, and what looks wrong on it can come from that
+PAGE-43 font: none | it shows a picture, a font or another file of pics.invalid, which Loki's browser does not open, and what looks wrong on it can come from that
+PAGE-43 same picture before: the browser console shows an error: x is not defined | -
+PAGE-43 picture, no fault: none | -
+PAGE-43 own file: a file of the page is not there: /new.png | -
+PAGE-43 not built: none | it needs /app.js, which git ignores, so it is not in the copy Loki ran"
+PG3="$(pgrow once)" LATE="the run was stopped or its time limit came before the look was over"
+has "PAGE-40 an app that never answers is waited for once: the change is not started for the same wait, and neither the seal nor the pull request starts anything again" "$PG3" "PAGE-40 never 1 0 no wait | visual evidence skipped: it was not started, because the version before it gave no answer (start server did not answer within 2s) |"
+has "PAGE-40 a look that was stopped keeps its reason, and no later step takes it up again" "$PG3" "PAGE-40 stopped 1 0 no wait | visual evidence skipped: $LATE | page / not looked at before the fix stage: $LATE"
+has "PAGE-40 with no time to spare nothing is started, by verify or by the seal, and it is said why" "$PG3" "PAGE-40 no time 0 0 no wait | visual evidence skipped: $LATE | page / not looked at before the fix stage: $LATE"
+has "PAGE-40 files changed after the look: the app is not started again" "$PG3" "PAGE-40 changed 4 0 no wait | visual evidence skipped: the files changed after Loki looked at the pages, and it looks once in a run |"
+# What an app starts outside its own process group, found by the mark the look gave it; a process of the same program that is not the look's stays.
+gone() { local n=0 p; for p in $(cat "$1"); do kill -0 "$p" 2>/dev/null && n=$((n + 1)); done; echo "$(grep -c . "$1") $n"; }
+node -e 'setInterval(() => 0, 1000)' & otherpid=$!
+pgrow away > "$PG/away.out"; r="$(gone "$PG/pids-away")"; kill -0 "$otherpid" 2>/dev/null && r="$r kept"
+[ "$r" = "4 0 kept" ] && ok "PAGE-42 a server the app put in a session of its own ends with the look, and another program like it is left alone" || bad "PAGE-42 gave: $r $(cat "$PG/away.out")"
+(cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" LOKI_IN_CONTAINER=1 exec bun "$PG/rows.ts" killed) > "$PG/killed.out" 2>&1 & killedpid=$!
+for _ in $(seq 1 200); do [ -s "$PG/pids-killed" ] && break; sleep 0.05; done; sleep 0.2; kill -KILL "$killedpid"; wait "$killedpid" 2>/dev/null; r="$(gone "$PG/pids-killed")"
+pgrow clean; r="$r then $(gone "$PG/pids-killed") $(find "$PG/runs/killed/before_after" -maxdepth 1 \( -name '*-tree' -o -name started.json \) | wc -l | tr -d ' ')"; kill -0 "$otherpid" 2>/dev/null && r="$r kept"
+[ "$r" = "2 2 then 2 0 0 kept" ] && ok "PAGE-42 what a killed run left running is ended at the next start, and its copy is gone" || bad "PAGE-42 after a kill gave: $r $(cat "$PG/killed.out")"
+for p in $(cat "$PG/pids-away" "$PG/pids-killed"); do kill -KILL "$p" 2>/dev/null; done; kill "$otherpid"; wait "$otherpid" 2>/dev/null
 has "PAGE-3 with no browser the page reads not looked at, with the reason, and nothing is held" "$(pgrow nobrowser)" "PAGE-3 page / not looked at before the fix stage: no browser on this computer 0 0 0"
 # Which pages a change reaches (features/page_routes.ts, no browser). Defects planted to prove the rows (each reverted): the router file's import of a page is
 # followed like any other (PAGE-14 vars); a shared file opens every page it reaches (PAGE-15 frame, PAGE-16 globals); the address search takes any test line (PAGE-15 999); filled gives "1" when nothing is found (PAGE-15 team).
@@ -1083,6 +1152,7 @@ REAL /added the page did not load: the app answered 500"
     has "PAGE-17 a change of one stylesheet opens the pages that use it and finds what it broke on them, and leaves the page that does not use it" "$PG2" "CSS /cart,/ | /cart (no rows or list items in sight); / (no rows or list items in sight)."
     has "PAGE-8 the fix stage's brief carries the finding" "$PG2" "BRIEF true"
     has "PAGE-9 every app started is gone, and the seal and the pull request show those pictures and start no app" "$PG2" "ONE 4 0 0 5 5 5 null 5"
+    has "PAGE-41 a key of a committed .env that a page shows whole, cut, in an address and in the console is in none of the kept texts, not even a part of it, and the problems are still told" "$(pgrow secret)" "PAGE-41 0 true true"
     # Stopped in the middle of a look, by TERM: no copy, no worktree, no browser folder and no app stay.
     mkdir -p "$PG/tmp"; (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" PAGE_MARK="$PG/mark" TMPDIR="$PG/tmp" LOKI_IN_CONTAINER=1 exec bun "$PG/rows.ts" cut) > "$PG/cut.out" 2>&1 & cutpid=$!
     for _ in $(seq 1 200); do [ -n "$(find "$PG/runs/cut" "$PG/tmp" -name "loki-browser-*" 2>/dev/null)" ] && break; sleep 0.05; done; sleep 0.3
@@ -1115,6 +1185,9 @@ PY
     [ "$r" = "VERIFIED 1 1 1 told 1 ['/: the browser console shows an error: cart total is missing'] 1 0 $PAGED" ] && cmp -s "$T/page-mended/held" "$T/page-kept/held" && ok "PAGE-24 a problem the builder leaves alone holds nothing: the label and what holds it are those of the run that mended it, and the receipt shows it as seen, not proven" || bad "PAGE-24 gave: $r $(cat "$T/page-mended/held" "$T/page-kept/held" "$T/page-kept/why")"
     r="$(pgrun left E2E_STUB_FIX=stepback)"
     [ "$r" = "VERIFIED 1 1 1 told 1 ['/: the browser console shows an error: cart total is missing'] 1 0 $PAGED" ] && ok "PAGE-29 nor does it when the builder answers done and changes no file: one round, no stall on the record, VERIFIED" || bad "PAGE-29 gave: $r $(cat "$T/page-left/held" "$T/page-left/why")"
+    mkdir -p "$T/page-late"; cp "$PG/app/package.json" "$T/page-late/keep.json"; echo '{"name":"shop","scripts":{"start":"exec sleep 300"}}' > "$PG/app/package.json"
+    r="$(pgrun late E2E_STUB_FIX=conflict LOKI_E10_CAP_S=75)"; mv "$T/page-late/keep.json" "$PG/app/package.json"
+    [ "$r" = "VERIFIED 0 0 0 not told 0 [] 0 0 Not looked at" ] && ok "PAGE-44 an app that never gets ready, in a run with a limit of 75 s: the receipt is there, VERIFIED, and says the pages were not looked at" || bad "PAGE-44 gave: $r $(cat "$T/page-late/held" "$T/page-late/why") $(tail -5 "$T/page-late/out")"
     has "PAGE-28 the pull request shows it too, with what it is worth" "$(cd "$ROOT/loki-ts" && bun -e 'const v = await import("./src/features/visual_evidence.ts"); console.log(v.evidenceSection(process.argv[1]))' "$(ls "$T"/page-kept/repo/.loki/runs/*/receipt.json | head -1)" 2>&1)" "Seen in Loki's browser on this change and not on the version before, not proven. It can come from the copy Loki ran (no ignored files, no data, no sign-in):
 - /: the browser console shows an error: cart total is missing" ;;
 esac

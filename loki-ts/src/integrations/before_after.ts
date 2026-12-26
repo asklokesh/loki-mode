@@ -13,7 +13,7 @@ import { ignoredPaths, resultTree, safeGit } from "../util/safe_git.ts";
 import { findBrowser, NO_BROWSER, type PageReading } from "../util/own_browser.ts";
 import { maskOutbound } from "../util/redact.ts";
 import { changedPages } from "../features/page_routes.ts";
-import { captureInCopy, captureVisualEvidence, checkScreens, dropLook, hasPickableScript, LOOK_FILE, mayStartApp, NO_COPY, NOT_ALLOWED, notOpened, openCopy, readLook, sameFiles, screenName, settingsTarget, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen, type KeptLook, type PageLook, type PageSide } from "../features/visual_evidence.ts";
+import { captureInCopy, captureVisualEvidence, checkScreens, endLook, hasPickableScript, LOOK_FILE, markLook, maskPage, mayStartApp, NO_COPY, NOT_ALLOWED, notOpened, openCopy, readLook, sameFiles, screenName, settingsTarget, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen, type KeptLook, type PageLook, type PageSide } from "../features/visual_evidence.ts";
 
 export const beforeAfterEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_BEFORE_AFTER"] !== "0";
 export interface BeforeAfterResult { before: EvidenceScreen[]; after: EvidenceScreen[]; reason: string | null; routes: string[]; beforeVideos?: EvidenceScreen[]; afterVideos?: EvidenceScreen[]; answers?: SeenAnswer[] }
@@ -100,18 +100,19 @@ export async function captureBeforeAfter(repoDir: string, runDir: string, change
   return result;
 }
 
-export interface CaptureBothOpts { env?: NodeJS.ProcessEnv; deps?: BeforeAfterDeps; bootMs?: number; signal?: AbortSignal; onServer?: (pgid: number) => void; routes?: readonly string[]; target?: string /* settingsTarget */ }
+export interface CaptureBothOpts { env?: NodeJS.ProcessEnv; deps?: BeforeAfterDeps; bootMs?: number; signal?: AbortSignal; onServer?: (pgid: number) => void; routes?: readonly string[]; target?: string /* settingsTarget */; again?: boolean /* the change may be looked at once more after its files changed: verify, after a fix round */ }
 const appEnv = (env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv => ({ ...(env ?? process.env), LOKI_NO_BROWSER: "1", BROWSER: "none" });
 
 /** One capture of one version, in a copy of its own next to the pictures. The copy and the app are gone when it returns, and when the process ends in the middle of it. */
 async function captureSide(repoDir: string, runDir: string, changed: string[], side: "before" | "after", at: { ref: string; tree: string | null }, o: CaptureBothOpts, more: Pick<CaptureOpts, "also" | "confirm" | "env"> = {}): Promise<EvidenceResult> {
   const deps = o.deps ?? realDeps, base = join(runDir, "before_after"), sub = join(base, side), pgids: number[] = [];
-  const stop = (): void => { for (const p of pgids) { if (alive(p)) { try { process.kill(-p, "SIGKILL"); } catch { /* gone */ } } } dropLook(runDir); }; // only the recorded groups
+  const stop = (): void => { for (const p of pgids) { if (alive(p)) { try { process.kill(-p, "SIGKILL"); } catch { /* gone */ } } } endLook(runDir); }; // only the recorded groups, and what carries this look's mark
   process.once("exit", stop);
   try {
     mkdirSync(sub, { recursive: true });
+    const mark = markLook(runDir);
     return await captureInCopy(repoDir, join(base, side === "before" ? "base-tree" : "head-tree"), at.ref, at.tree, o.signal,
-      (dir, linked) => deps.capture(dir, sub, changed, { env: appEnv(o.env), budgetMs: o.bootMs ?? DEFAULT_BOOT_MS, signal: o.signal, modelDir: repoDir, linked, ...(o.routes ? { routes: o.routes } : {}), onServer: (p) => { pgids.push(p); o.onServer?.(p); }, ...more }), deps.copy);
+      (dir, linked) => deps.capture(dir, sub, changed, { budgetMs: o.bootMs ?? DEFAULT_BOOT_MS, signal: o.signal, modelDir: repoDir, linked, ...(o.routes ? { routes: o.routes } : {}), onServer: (p) => { pgids.push(p); o.onServer?.(p); }, ...more, env: { ...(more.env ?? appEnv(o.env)), ...mark } }), deps.copy);
   } catch (e) {
     return { screens: [], http: false, skipped: `capture failed: ${String((e as Error)?.message ?? e).slice(0, 120)}` };
   } finally {
@@ -119,11 +120,10 @@ async function captureSide(repoDir: string, runDir: string, changed: string[], s
     stop();
   }
 }
-const maskReading = (r: PageReading): PageReading => ({ ...r, errors: r.errors.map(maskOutbound), failed: r.failed.map(maskOutbound) });
 const sideOf = (side: "before" | "after", r: EvidenceResult): PageSide => ({
-  screens: r.screens.map((x) => ({ path: join("before_after", side, x.path), sha256: x.sha256 })), pages: (r.pages ?? []).map((p) => ({ ...p, reading: p.reading && maskReading(p.reading), ...(p.again ? { again: maskReading(p.again) } : {}) })), why: r.skipped, e2e: r.e2eSkipped ?? null,
+  screens: r.screens.map((x) => ({ path: join("before_after", side, x.path), sha256: x.sha256 })), pages: (r.pages ?? []).map((p) => ({ ...p, reading: p.reading && maskPage(p.reading), ...(p.again ? { again: maskPage(p.again) } : {}) })), why: r.skipped, e2e: r.e2eSkipped ?? null,
 });
-const saveLook = (runDir: string, k: KeptLook): void => { try { writeFileSync(join(runDir, LOOK_FILE), `${JSON.stringify(k, null, 2)}\n`); } catch { /* the next step looks again */ } };
+const saveLook = (runDir: string, k: KeptLook): void => { try { mkdirSync(join(runDir, "before_after"), { recursive: true }); writeFileSync(join(runDir, LOOK_FILE), `${JSON.stringify(k, null, 2)}\n`); } catch { /* a disk that takes nothing keeps no pictures either */ } };
 
 /** The pages of the files the change takes away: what the pages of the version before showed there is not new when it shows on another page now. */
 function pagesGone(repoDir: string, base: string, tree: string): string[] {
@@ -131,12 +131,18 @@ function pagesGone(repoDir: string, base: string, tree: string): string[] {
 }
 /** The look at both versions, for every step that shows or judges it: the changed pages, or the web answers when the change touches no page. One that was taken of the same files is read back.
  *  Each version starts once and the older one first: a start can move the data of a database on, and the version before must not run on data the change has moved. So it
- *  is never started again in a run, and what it did not show by then stays unknown. */
+ *  is never started again in a run, and what it did not show by then stays unknown. How a look ended is on disk from its first moment, also when it is stopped or
+ *  fails: no later step starts the app again. Only verify may look at the change once more, after a fix round changed its files. */
 export async function lookAtBoth(repoDir: string, runDir: string, changed: string[], baseRef: string, o: CaptureBothOpts): Promise<KeptLook | string> {
   if (!mayStartApp(repoDir, baseRef, o.env, o.target)) return NOT_ALLOWED;
   const routes = [...(o.routes ?? changedPages(repoDir, changed).routes)], tree = resultTree(repoDir), kept = readLook(runDir), names = (r: readonly string[]): string => [...r].sort().join("\n");
   if (!tree) return "git could not list the files of the change";
   if (kept && kept.base === baseRef && names(kept.routes) === names(routes) && sameFiles(repoDir, kept.tree, tree)) return kept;
+  const none: PageSide = { screens: [], pages: [], why: null, e2e: null }, fresh = { schema: "loki.look/1" as const, base: baseRef, tree, routes };
+  if (kept && (!o.again || kept.before.why)) return { ...fresh, before: kept.base === baseRef ? kept.before : { ...none, why: NOT_AGAIN }, after: { ...none, why: kept.before.why ? kept.after.why : CHANGED } };
+  const outcome = (before: PageSide, after: PageSide, rows: Row[], late: Row[]): KeptLook => { const k = { ...fresh, before, after, answers: pairAnswers(rows, late) }; saveLook(runDir, k); return k; };
+  if (!kept) outcome({ ...none, why: STOPPED }, { ...none, why: STOPPED }, [], []);
+  if (o.signal?.aborted) return STOPPED;
   const gone = pagesGone(repoDir, baseRef, tree).filter((r) => !routes.includes(r));
   const take = async (side: "before" | "after"): Promise<{ side: PageSide; rows: Row[] }> => {
     const at = { ref: baseRef, tree: side === "after" ? tree : null };
@@ -146,15 +152,15 @@ export async function lookAtBoth(repoDir: string, runDir: string, changed: strin
     return { side: sideOf(side, r), rows: newRows(sub, had) };
   };
   const before = !kept ? await take("before") : { side: kept.base === baseRef ? kept.before : { screens: [], pages: [], why: NOT_AGAIN, e2e: null }, rows: (kept.answers ?? []).flatMap((a) => (a.before ? [{ method: a.method, path: a.path, ...a.before }] : [])) };
-  if (o.signal?.aborted) return "aborted";
-  const look: KeptLook = { schema: "loki.look/1", base: baseRef, tree: "", routes, before: before.side, after: { screens: [], pages: [], why: "aborted", e2e: null }, answers: pairAnswers(before.rows, []) };
-  saveLook(runDir, look); // from here on the change has run
+  if (o.signal?.aborted) return STOPPED;
+  if (!kept && before.side.why && / did not answer within \d+s$/.test(before.side.why)) return outcome(before.side, { ...none, why: `it was not started, because the version before it gave no answer (${before.side.why})` }, before.rows, []); // the same wait again would tell nothing that can be compared
+  outcome(before.side, { ...none, why: STOPPED }, before.rows, []); // from here on the change has run
   const after = await take("after");
-  if (o.signal?.aborted) return "aborted";
-  const whole: KeptLook = { ...look, tree, after: after.side, answers: pairAnswers(before.rows, after.rows) };
-  saveLook(runDir, whole);
-  return whole;
+  if (o.signal?.aborted) return STOPPED;
+  return outcome(before.side, after.side, before.rows, after.rows);
 }
+const STOPPED = "the run was stopped or its time limit came before the look was over";
+const CHANGED = "the files changed after Loki looked at the pages, and it looks once in a run";
 const NOT_AGAIN = "it ran before the change did, without this page, and is not started again";
 
 async function captureSides(repoDir: string, runDir: string, changed: string[], baseRef: string, o: CaptureBothOpts): Promise<BeforeAfterResult> {
@@ -178,7 +184,7 @@ export type PageFinding = NonNullable<KeptLook["found"]>[number];
 const keyText = (t: string): string => t.toLowerCase().replace(/https?:\/\/[^\s/]+/g, "").replace(/\b(?=[a-z]*\d)[a-z0-9]{6,}\b/g, "#").replace(/\d+/g, "#").replace(/\s+/g, " ").trim().slice(0, 200);
 const CODE = new Set(["Script", "Fetch", "XHR", "WebSocket", "EventSource"]);
 /** What the copy an app ran in lacks, for the one question whether a fault can come from that. files: ignored files with settings or data; ignored: whether git ignores the file behind an address. */
-export interface CopyLacks { files: string[]; ignored: (path: string) => boolean }
+export interface CopyLacks { files: string[]; unread?: boolean /* git did not answer */; ignored: (path: string) => boolean }
 const LACKS_NOTHING: CopyLacks = { files: [], ignored: () => false };
 /** What is wrong on one page by the page itself, before any comparison. blind: why a part of it could not be judged. A page that lacks something Loki's own way of
  *  running it took away (another host, an ignored file) may be wrong for that reason alone, so nothing that can follow from it is told. */
@@ -188,6 +194,7 @@ export function pageProblems(route: string, p: PageReading, before: PageReading 
   if (p.opened && p.status === 404) return { found, blind: "the app answers 404 there, which can be what was asked for, or an address Loki read wrongly from the file's name" };
   const fault = notOpened(p) && p.opened ? `the page answers ${p.status}` : p.failed.length > 0 ? `a request of the page failed (${p.failed[0]})` : null;
   if (fault && lacks.files.length > 0) return { found, blind: `${fault}, and the copy Loki ran has no ${lacks.files.slice(0, 3).join(", ")}, which git ignores, so the cause cannot be told` };
+  if (fault && lacks.unread) return { found, blind: `${fault}, and git did not say which files the copy Loki ran lacks, so the cause cannot be told` };
   if (notOpened(p)) { add(p.opened ? `the page did not load: the app answered ${p.status}` : `the page did not load: ${p.said}`, "load"); return { found, blind: null }; }
   const absent = p.absent ?? [], left = absent.find(lacks.ignored);
   if (left !== undefined) return { found, blind: `it needs ${left}, which git ignores, so it is not in the copy Loki ran` };
@@ -196,6 +203,9 @@ export function pageProblems(route: string, p: PageReading, before: PageReading 
   const hosts = (r: PageReading | null, type: (t: string) => boolean): string[] => [...new Set((r?.refused ?? []).filter((x) => type(x.type)).map((x) => x.host))];
   const code = hosts(p, (t) => CODE.has(t)), was = hosts(before, (t) => t === "Stylesheet"), style = hosts(p, (t) => t === "Stylesheet").filter((h) => !was.includes(h));
   if (code.length > 0) return { found, blind: `it needs ${code.join(", ")}, which Loki's browser does not open` };
+  const count = (r: PageReading | null): Map<string, number> => { const m = new Map<string, number>(); for (const x of r?.refused ?? []) if (!CODE.has(x.type) && x.type !== "Stylesheet") m.set(x.host, (m.get(x.host) ?? 0) + 1); return m; };
+  const had = count(before), extra = [...count(p)].filter(([h, n]) => n > (had.get(h) ?? 0)).map(([h]) => h); // a picture, a font or a film Loki's browser refused, which the version before did not ask for
+  if (extra.length > 0 && (p.errors.length > 0 || p.desktop?.empty || [p.desktop, p.phone].some((w) => w && (w.wide || w.cut.length > 0)))) return { found, blind: `it shows a picture, a font or another file of ${extra.join(", ")}, which Loki's browser does not open, and what looks wrong on it can come from that` };
   for (const e of p.errors) add(`the browser console shows an error: ${e}`, `console ${keyText(e)}`);
   if (p.desktop?.empty && p.waiting) return { found, blind: "it was still empty while a request of it was open" };
   if (p.desktop?.empty) add("the page is empty: no text, picture or field is on it", "empty");
@@ -238,19 +248,27 @@ export function newProblems(before: PageSide, after: PageSide, routes: readonly 
   }
   return { found, once, not };
 }
-/** What the copies lacked that a page of these readings can need. An ignored folder (packages, a build, a cache) is not named: the app makes it or has it. */
+/** Ignored paths no page can need: packages (the copy has them), caches a start makes again, notes of an editor or the system, logs. */
+const NOT_NEEDED = /(?:^|\/)(?:node_modules|\.loki|\.git|\.next|\.nuxt|\.svelte-kit|\.angular|\.turbo|\.cache|\.parcel-cache|\.vite|\.vscode|\.idea|\.claude|coverage|logs?|tmp|test-results|playwright-report|__pycache__|\.DS_Store|\.eslintcache)(?:\/|$)|\.(?:d\.ts|log|tsbuildinfo|map|pid)$/i;
+/** An ignored build folder that is not in the person's folder either, and that the project's code names: a script or a style the app has none of can be one a build would put there. */
+function unbuiltFolder(repoDir: string, there: readonly string[]): boolean {
+  let rules: string[] = []; try { rules = readFileSync(join(repoDir, ".gitignore"), "utf8").split(/\r?\n/).map((l) => l.trim().replace(/^\/|\/$/g, "")).filter((l) => /^(?:[\w-]+\/)*(?:dist|build|out|output|bundle|bundles)$/.test(l)); } catch { /* no rules */ }
+  return rules.filter((d) => !there.some((x) => x === `${d}/`)).some((d) => { try { return safeGit(repoDir, ["grep", "-l", "-I", "-E", "-e", `["'\`/]${d}["'\`/]`, "--", "*.js", "*.cjs", "*.mjs", "*.ts", "*.py", "*.rb", "*.go", "*.java", "*.php", ":(exclude,glob)**/*.config.*"]).trim() !== ""; } catch { return false; } });
+}
+/** What the copies lacked that a page of these readings can need: every other ignored file and folder of the person's project. */
 async function copyLacks(repoDir: string, changed: string[], pages: PageLook[]): Promise<CopyLacks> {
-  let files: string[] = [];
-  try { files = safeGit(repoDir, ["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"]).split("\0").filter((f) => !f.endsWith(".d.ts") && /(?:^|\/)\.env[^/]*$|\.(?:env|local|json|ya?ml|toml|ini|pem|key|db|sqlite3?|[cm]?[jt]s)$/i.test(f)); } catch { /* git cannot say */ }
+  let files: string[] = [], unread = false;
+  try { files = safeGit(repoDir, ["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"]).split("\0").filter((f) => f !== "" && !NOT_NEEDED.test(f)); } catch { unread = true; }
   const paths = [...new Set(pages.flatMap((p) => [p.reading, p.again]).flatMap((r) => r?.absent ?? []))];
   const roots = [...new Set(["", ...changed.flatMap((f) => f.split("/").slice(0, -1).map((_, i, a) => `${a.slice(0, i + 1).join("/")}/`))])]; // where the file behind an address can lie
+  const folders = files.filter((f) => f.endsWith("/")), held = (p: string): boolean => { const parts = p.split("/").filter(Boolean); return parts.some((_, i) => folders.some((d) => existsSync(join(repoDir, d, ...parts.slice(i))))); }; // served out of an ignored folder, as dist/app.js is behind /app.js
+  const unbuilt = paths.length > 0 ? unbuiltFolder(repoDir, folders) : false;
   const hit = await ignoredPaths(repoDir, paths.flatMap((p) => roots.map((r) => `${r}${p.replace(/^\//, "")}`)));
-  return { files, ignored: (p) => hit === null || roots.some((r) => hit.has(`${r}${p.replace(/^\//, "")}`)) };
+  return { files, unread, ignored: (p) => hit === null || held(p) || (unbuilt && /\.(?:[cm]?js|css|map)$/.test(p)) || roots.some((r) => hit.has(`${r}${p.replace(/^\//, "")}`)) };
 }
 
 export const PAGE_LEAD = "changed page ";
 const notLine = (x: { route: string; why: string }): string => `${x.route.startsWith("/") ? "page " : ""}${x.route} not looked at before the fix stage: ${x.why}`;
-const STOPPED = "the run was stopped or its time limit came before the look was over";
 /** Looks at the changed pages of both versions. A problem counts when both readings of the change show it and neither reading of the version before does. */
 export async function lookForProblems(repoDir: string, runDir: string, changed: string[], baseRef: string, o: CaptureBothOpts = {}): Promise<{ found: PageFinding[]; not: string[]; line: string }> {
   const pages = changedPages(repoDir, changed), routes = pages.now, left = pages.left; // a page the change takes away has nothing to look at
@@ -259,10 +277,9 @@ export async function lookForProblems(repoDir: string, runDir: string, changed: 
   if (!visualEvidenceEnabled(o.env)) return all("LOKI_VISUAL_EVIDENCE is 0");
   if (!hasDevCommand(repoDir)) return all("no dev or start command in the Project Model");
   if (!findBrowser(o.env).browser) return all(NO_BROWSER);
-  if (o.signal?.aborted) return all(STOPPED);
-  o = { ...o, routes: pages.routes };
+  o = { ...o, routes: pages.routes, again: true };
   const look = await lookAtBoth(repoDir, runDir, changed, baseRef, o);
-  if (typeof look === "string") return all(look === "aborted" ? STOPPED : look);
+  if (typeof look === "string") return all(look);
   if (look.found && look.not_looked_at && look.line) return { found: look.found, not: look.not_looked_at, line: look.line };
   const gone = look.before.pages.map((p) => p.route).filter((r) => !routes.includes(r));
   const r = newProblems(look.before, look.after, routes, gone, await copyLacks(repoDir, changed, look.after.pages));
@@ -317,11 +334,11 @@ export async function withPageCheck(ctx: Pick<RunContext, "repoDir" | "runDir" |
   if (reach.now.length === 0 && reach.left.length === 0) return r;
   const target = settingsTarget(ctx.outputs().intake);
   if (reach.now.length > 0 && visualEvidenceEnabled() && hasDevCommand(ctx.repoDir) && !mayStartApp(ctx.repoDir, ctx.baseSha, process.env, target)) return r; // seal and the pull request say it, in one line each
-  const t0 = Date.now(), stop = new AbortController(), onStop = (): void => stop.abort(), deadline = (ctx as { verifyDeadlineMs?: number }).verifyDeadlineMs ?? Infinity;
+  const t0 = Date.now(), stop = new AbortController(), onStop = (): void => stop.abort(), at = ctx as { verifyDeadlineMs?: number; lookUntilMs?: number }, deadline = Math.min((at.verifyDeadlineMs ?? Infinity) - 5000, at.lookUntilMs ?? Infinity);
   signal.addEventListener("abort", onStop);
-  const timer = Number.isFinite(deadline) ? setTimeout(onStop, Math.min(2 ** 31 - 1, Math.max(0, deadline - 5000 - t0))) : null; // a limit a person set: the checks that ran are worth more than the look
+  const timer = Number.isFinite(deadline) ? setTimeout(onStop, Math.min(2 ** 31 - 1, Math.max(0, deadline - t0))) : null; // a limit a person set: the checks that ran and the receipt are worth more than the look
   try {
-    if (signal.aborted) stop.abort();
+    if (signal.aborted || deadline <= t0) stop.abort();
     const { found, not, line } = await lookForProblems(ctx.repoDir, ctx.runDir, changed, ctx.baseSha, { signal: stop.signal, target, ...(deps ? { deps } : {}), onServer: (pgid) => ctx.emit("app.started", "verify", { pgid }) }).catch((e) => {
       const why = `the look failed: ${maskOutbound(String((e as Error)?.message ?? e)).slice(0, 200)}`, none = [...reach.now.map((route) => ({ route, why })), ...reach.left];
       return { found: [] as PageFinding[], not: none.map(notLine), line: pagesLine(null, none) };

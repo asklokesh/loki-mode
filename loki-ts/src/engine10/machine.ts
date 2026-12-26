@@ -27,7 +27,7 @@ export const FLOW: readonly (StageName | readonly StageName[])[] = [
 /** Stages that still run after the cap or an early exit. */
 const TAIL: readonly StageName[] = ["commit", "seal", "pr"];
 /** Local extension of RunContext (not in types.ts): lets seal and pr see that the cap fired. */
-export interface MachineRunContext extends RunContext { capHit(): boolean; verifyDeadlineMs?: number /* RW-01: when the running verify stage will be stopped (its limit or the run cap, whichever is first), so it can size its suites to finish before that */; proveBudgetS?: number /* Q1 PROVE: the stage budget the machine sized from the run time left */; }
+export interface MachineRunContext extends RunContext { capHit(): boolean; verifyDeadlineMs?: number /* RW-01: when the running verify stage will be stopped (its limit or the run cap, whichever is first), so it can size its suites to finish before that */; lookUntilMs?: number /* under a time limit: when a look at the pages has to be over, so that what comes after it still has its time */; proveBudgetS?: number /* Q1 PROVE: the stage budget the machine sized from the run time left */; }
 export interface MachineOptions {
   /** Resolves a stage; default imports <stagesDir>/<name>.ts and takes its `stage` (or default) export. */
   load?: (name: StageName) => Promise<Stage | null>;
@@ -303,6 +303,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     ctx.emit("stage.started", name, { target_s: st.targetS, limit_s: limitS, ...(name === "wall" ? { start_ms: ctx.clock.now() } : {}) });
     const t0 = ctx.clock.now();
     if (name === "verify") sctx.verifyDeadlineMs = Date.now() + Math.max(0, Math.min(limitS * 1000, underCap ? capAtMs - ctx.clock.now() : Infinity));
+    sctx.lookUntilMs = Number.isFinite(capAtMs) ? Date.now() + capAtMs - ctx.clock.now() - 1000 * (name === "verify" ? VERIFY_TAIL_S : STAGE_BUDGETS.seal.limitS) : undefined;
     const dur = (): number => (ctx.clock.now() - t0) / 1000;
     const snapBefore = TREE_STAGES.has(name) || (name === "verify" && regenDropOn()) ? treeSnapshot(ctx.repoDir) : null; // RD: verify too, so a file only a check rewrote is known
     const ctl = new AbortController();

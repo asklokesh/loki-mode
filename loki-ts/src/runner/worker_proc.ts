@@ -613,6 +613,22 @@ export function ownedProcesses(s: SessionScratch): (Cand & { why: string; outsid
   for (let grew = true; grew;) { grew = false; for (const x of c) if (!owned.has(x.pid) && owned.has(x.ppid)) { owned.set(x.pid, { ...x, why: "child of an owned process" }); grew = true; } }
   return [...owned.values()];
 }
+/** Ends every process that carries `mark` in its environment, and what those started, wherever they went (a server that left its process group, a daemon). The start
+ *  time is read again before each signal, so a number the system gave to another process is never hit. Nothing is found by a name or a port. Returns the pids it ended. */
+export function stopMarked(mark: string, since: number, termWaitMs = 1000): number[] {
+  const done = new Set<number>(), pause = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+  if (!/^\w{12,}$/.test(mark)) return [];
+  for (let round = 0; round < 4; round++) {
+    const c = candidates(since), own = new Set(carriesNonce(c.map((x) => x.pid), mark));
+    for (let grew = true; grew;) { grew = false; for (const x of c) if (!own.has(x.pid) && own.has(x.ppid)) { own.add(x.pid); grew = true; } }
+    const mine = c.filter((x) => own.has(x.pid) && alive(x.pid)), send = (sig: NodeJS.Signals): void => { for (const x of mine) if (alive(x.pid) && processStartEpoch(x.pid) === x.start) { try { process.kill(x.pid, sig); done.add(x.pid); } catch { /* gone */ } } };
+    if (mine.length === 0) break;
+    send("SIGTERM");
+    for (let i = 0; i < Math.ceil(termWaitMs / 50) && mine.some((x) => alive(x.pid)); i++) pause(50);
+    send("SIGKILL"); pause(50);
+  }
+  return [...done];
+}
 /** One process in a cleanup record: the base name of its executable only, never its arguments (a command line can carry a password or a token). */
 export interface ScratchProc { pid: number; name: string; port: number | null; why: string }
 export const procName = (command: string): string => (command.trim().split(/\s+/)[0] ?? "").split("/").pop()!.slice(0, 60);
