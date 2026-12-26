@@ -1,10 +1,11 @@
 AUTONOMI VERIFY - COMMERCIAL LICENSE NOTICE
 
-Copyright (c) 2026 Autonomi. All rights reserved.
+Copyright (c) 2026 Lokesh Mure. All rights reserved.
 
 This directory contains a pre-built, dependency-free bundle ("the Bundle") of
-the Autonomi Verify engine. The Bundle is proprietary commercial software of
-Autonomi and is provided to you ONLY as an embedded component of Loki Mode.
+the Autonomi Verify engine. The Bundle is proprietary software of Lokesh Mure,
+who publishes it under the name Autonomi, and is provided to you ONLY as an
+embedded component of Loki Mode.
 
 This Commercial License Notice is SEPARATE FROM and DISTINCT FROM the Business
 Source License 1.1 (BUSL-1.1) that governs the rest of the Loki Mode
@@ -33,7 +34,8 @@ NO WARRANTY
   THE BUNDLE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL
-  AUTONOMI BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM,
+  LOKESH MURE BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM,
   OUT OF, OR IN CONNECTION WITH THE BUNDLE OR ITS USE.
 
-For licensing inquiries beyond the permitted use above, contact Autonomi.
+For licensing inquiries beyond the permitted use above, email
+founder@autonomi.dev.
