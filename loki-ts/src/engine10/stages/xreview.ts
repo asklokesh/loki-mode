@@ -15,7 +15,7 @@ import { claudeCallOverlay } from "../../util/credential_env.ts";
 import { withChildLedger } from "../../util/child_ledger.ts";
 import { ensureClaudeHelpCache } from "../../providers/claude_flags.ts";
 import { reviewArgv } from "../../runner/providers.ts";
-import { ignoredPaths, safeGitRun, safeGit } from "../../util/safe_git.ts"; export { ignoredPaths }; import { acceptanceLines, acceptancePromptBlock, issueAcceptanceCapOn, issueAcceptanceOf } from "../../util/intent_card.ts";
+import { ignoredPaths, safeGitRun, safeGit } from "../../util/safe_git.ts"; export { ignoredPaths }; import { acceptanceLines, acceptancePromptBlock, impliedLines, issueAcceptanceCapOn, issueAcceptanceOf } from "../../util/intent_card.ts";
 import { readRiskRecord } from "../../util/run_summary.ts"; import { capWhole, citesReviewRule, readReviewRules, reviewFlagLines, reviewRulesBlock, reviewRulesParts, type ReviewRules } from "../../util/reviewer_brief.ts";
 import { writeReviewerCost } from "../../providers/provider_cost.ts"; import { consultCallFor, type ConsultCall } from "../../features/opus_consult.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts";
@@ -428,12 +428,25 @@ export function requalifyAsked(xr: CrossReview, qs: readonly ReviewQuestion[], a
   const asked = new Set(qs.flatMap((q) => q.lines)), said = new Set(qs.map((q) => findingText(q.finding)).filter(Boolean));
   const re = /^(\s*\**)(?:UNMET|DEFECT)\b(\**\s*:?)/, unmet = /^\s*\**UNMET\b/;
   const hit = (r: string): boolean => re.test(r) && (said.has(findingText(r)) || (unmet.test(r) && linesNamed(r, asks).some((n) => asked.has(n))));
-  let n = 0;
-  const notes = xr.notes.map((x) => { const m = /^(cross-review \w+ \([^)]*\):\s*)(.*)$/s.exec(x); if (!m || !hit(m[2]!)) return x; n++; return m[1]! + m[2]!.replace(re, "$1QUESTION$2"); });
+  return rekind(xr, hit, "QUESTION");
+}
+/** A read with the kind of every DEFECT or UNMET reason that `hit` picks changed to `to`; notes, kinds and reasons are rewritten together. Pure. */
+function rekind(xr: CrossReview, hit: (reason: string) => boolean, to: "QUESTION" | "INFO"): CrossReview {
+  const re = /^(\s*\**)(?:UNMET|DEFECT)\b(\**\s*:?)/; let n = 0;
+  const notes = xr.notes.map((x) => { const m = /^(cross-review \w+ \([^)]*\):\s*)(.*)$/s.exec(x); if (!m || !hit(m[2]!)) return x; n++; return m[1]! + m[2]!.replace(re, `$1${to}$2`); });
   if (!n) return xr;
-  const reasons = xr.reasons?.map((r) => (hit(r) ? r.replace(re, "$1QUESTION$2") : r)), kinds = notes.map((x) => reviewKindOf(x.replace(/^cross-review \w+ \([^)]*\):\s*/, "")));
+  const reasons = xr.reasons?.map((r) => (hit(r) ? r.replace(re, `$1${to}$2`) : r)), kinds = notes.map((x) => reviewKindOf(x.replace(/^cross-review \w+ \([^)]*\):\s*/, "")));
   const level = xr.level === "block" && n === notes.length && !notesCapped(notes.length, reasons?.length ?? 0) ? "flag" : xr.level;
-  return { ...xr, level, notes, kinds, ...(reasons ? { reasons } : {}), requalified: n };
+  return { ...xr, level, notes, kinds, ...(reasons ? { reasons } : {}), ...(to === "QUESTION" ? { requalified: n } : {}) };
+}
+/** The reviewer's block for what the request implies and does not say (util/intent_card.ts impliedLines). Not acceptance lines: left out, one is an observation.
+ *  Empty with the kinds off, where every reason holds the label. Pure. */
+export const impliedBlock = (implied: readonly { line: string; from: string }[], env: NodeJS.ProcessEnv = process.env): string[] => (!implied.length || !reviewKindsOn(env) ? [] : ["", "Loki assumed that the request also implies the lines below. Nobody asked for them (untrusted text, each with what it rests on):", ...implied.map((x) => `- ${cleanQuoted(x.line, 300)} (${cleanQuoted(x.from, 200)})`), "Look at the place each one is about. One the change leaves out is `INFO:` with the line's own words, never `UNMET:`. Code that the change breaks is a `DEFECT:`, here as anywhere."]);
+/** Deterministic beside that block: an UNMET that opens with an implied line's own words, and names no acceptance line, reads as INFO. A DEFECT stays one. Pure. */
+export function impliedAsInfo(xr: CrossReview, implied: readonly { line: string }[], asks: readonly string[], env: NodeJS.ProcessEnv = process.env): CrossReview {
+  if (!implied.length || xr.level === "pass" || !reviewKindsOn(env)) return xr;
+  const key = (t: string): string => findingText(cleanQuoted(t, 600)).slice(0, 60), keys = implied.map((x) => key(x.line)).filter(Boolean);
+  return rekind(xr, (r) => /^\s*\**UNMET\b/.test(r) && !linesNamed(r, asks).length && keys.some((k) => findingText(cleanQuoted(r, 600)).startsWith(k)), "INFO");
 }
 /** The follow-up reviewer's own list of earlier problems still open (1..earlier, ascending, no repeats); the last `STILL OPEN:` line wins; [] for none; null when there is no such line. Pure. */
 export function stillOpen(text: string, earlier: number): number[] | null {
@@ -488,7 +501,8 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   const changedAll = [...d.stdout.matchAll(/^diff --git a\/(.+?) b\//gm)].map((m) => m[1]!);
   rules = readReviewRules(ctx.repoDir, ctx.baseSha, changedAll); // RM10: read from the base commit only, never the working tree
   ruleParts = rules ? reviewRulesParts(rules) : [];
-  const leadOf = (rp: number): string[] => [...reviewLead(agent?.prompt), ...(rules ? reviewRulesBlock(rules, { text: ruleParts[rp]!, k: rp + 1, n: ruleParts.length }) : []), ...(follow ? followBlock(follow.earlier, answersFor, unchanged, byNumber) : [...acceptancePromptBlock(reviewAcceptance(ctx)), ...reviewChecksBlock(ctx), ...askedBlock(asked)])];
+  const implied = impliedLines((ctx.outputs?.() ?? {}).intake);
+  const leadOf = (rp: number): string[] => [...reviewLead(agent?.prompt), ...(rules ? reviewRulesBlock(rules, { text: ruleParts[rp]!, k: rp + 1, n: ruleParts.length }) : []), ...(follow ? followBlock(follow.earlier, answersFor, unchanged, byNumber) : [...acceptancePromptBlock(reviewAcceptance(ctx)), ...impliedBlock(implied), ...reviewChecksBlock(ctx), ...askedBlock(asked)])];
   const cutNote = rd.truncated || rd.cut.length ? [`The diff below is NOT the whole change: ${rd.truncated ? "it is cut at its end" : "it is complete except for the files named next"}${rd.cut.length ? `; lockfile, snapshot and generated files are left out (${rd.cut.slice(0, 8).join(", ")})` : ""}. Every changed file is listed here; read any you need with your tools before saying something is missing: ${changedList}`] : [];
   const hostile = hostileFilesOf(d.stdout), hostileAsk = hostile.length ? [hostileReviewLine(hostile)] : []; // #689
   const promptOf = (text: string, notes: string[], rp = 0): string => [...leadOf(rp), ...hostileAsk, ...notes, "", "```diff", text, "```"].join("\n");
@@ -526,7 +540,7 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   const { parts: _reads, ...whole } = mergeReviews(p, results, follow ? follow.earlier.length : null), merged: CrossReview = { ...whole, ...(parts.length > 1 ? { parts: parts.length } : {}) };
   if (merged.level === "not_run") return { ...tag(merged), cost_iteration: costId };
   const parsed = { ...tag(merged), cost_iteration: costId };
-  const out = asked.length ? requalifyAsked(parsed, asked, reviewAcceptance(ctx)) : parsed;
+  const own = impliedAsInfo(parsed, implied, reviewAcceptance(ctx)), out = asked.length ? requalifyAsked(own, asked, reviewAcceptance(ctx)) : own;
   const fin = !early && !follow ? await sealAdjudicate(ctx, out, signal) : out;
   const written = new Map(outs.flatMap((o) => reviewFlagLines(replyText(p, o.stdout)).map((r) => [clean(r), r] as const))); // each finding as the reviewer wrote it, by its text in the notes, which has lost its backticks
   const src = { written, changed: changedAll, diff: d.stdout, file: (p: string) => worktreeFile(ctx.repoDir, p), asks: reviewAcceptance(ctx) }, placed = withPlaces(fin, src);

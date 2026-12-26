@@ -22,4 +22,33 @@ say("a bare name stands for any file called that, and a host with a port is no f
 ' 2>&1)"
 while IFS= read -r l; do case "$l" in "ok "*) ok "${l#ok }" ;; *) bad "${l#bad }" ;; esac; done <<< "$OUT"
 [ "$(printf '%s\n' "$OUT" | grep -c .)" = 9 ] || bad "expected 9 rows, got: $OUT"
+
+# IMPLIED LINES: what Loki assumed the request implies reaches the reviewer apart from the acceptance lines, and one left out never holds the label.
+printf '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = -p ] && { printf "%%s" "$2" > "$RL_OUT"; break; }; shift; done\ncat "$RL_REPLY"\n' > "$T/claude"; chmod +x "$T/claude"
+git -C "$R" config commit.gpgsign false; printf 'one\n2\nthree\n' > "$R/src/queue.ts"; git -C "$R" add src/queue.ts; git -C "$R" commit -q -m change
+OUT="$(ROOT="$ROOT" R="$R" T="$T" bun --no-env-file --config=/dev/null -e '
+const { readFileSync, writeFileSync } = await import("node:fs"), { execFileSync } = await import("node:child_process"), { R, T, ROOT } = process.env;
+const x = await import(ROOT + "/loki-ts/src/engine10/stages/xreview.ts"), rev = (r) => execFileSync("git", ["-C", R, "rev-parse", r], { encoding: "utf8" }).trim();
+const say = (k, c, got = "") => console.log(`${c ? "ok" : "bad"} ${k}${c ? "" : ` (${JSON.stringify(got)})`}`);
+const line = "parseQueue refuses a negative size the way parseList does", intake = { task: "t", issue_acceptance: ["the queue holds two"], assumptions: ["the size is a count (evidence: none)", `Implied, not said in the request: ${line} (evidence: src/list.ts)`] };
+async function go(reply, env = {}, given = intake) {
+  writeFileSync(T + "/reply", JSON.stringify({ result: reply })); delete process.env.LOKI_E10_REVIEW_KINDS;
+  Object.assign(process.env, { LOKI_CLAUDE_CLI: T + "/claude", LOKI_REVIEW_PROVIDER: "claude", RL_OUT: T + "/prompt", RL_REPLY: T + "/reply" }, env);
+  const ctx = { runId: "rl", repoDir: R, runDir: T, baseSha: rev("HEAD~1"), branch: "main", provider: "claude", model: "", deep: false, capS: 3600, startedAtMs: Date.now(), emit() {}, clock: { now: () => Date.now() }, outputs: () => ({ intake: given }) };
+  const xr = await x.crossReview(ctx, "VERIFIED", rev("HEAD"), undefined, true);
+  return { xr, prompt: readFileSync(T + "/prompt", "utf8"), held: x.splitFlags(xr, { touched: [], preRedFiles: [] }).held };
+}
+const a = await go(`VERDICT: BLOCK\n- UNMET: ${line}`), p = a.prompt, at = p.indexOf("Nobody asked for them"), asked = p.slice(0, at);
+say("the reviewer reads an implied line as assumed, after the lines that were asked for and never among them", at > 0 && asked.includes("the queue holds two") && !asked.includes(line) && p.indexOf(`- ${line} (src/list.ts)`) > at && p.indexOf(line) < p.indexOf("```diff"), p.slice(-900));
+say("a plain assumption is not given as an implied line", at > 0 && !p.includes("the size is a count"));
+say("an implied line filed as UNMET reads as INFO and holds nothing", a.xr.level === "flag" && a.xr.kinds?.[0] === "INFO" && a.held.length === 0 && a.xr.defects.length === 0, a.xr);
+const b = await go(`VERDICT: FLAG\n- UNMET: the queue holds two\n- DEFECT: ${line}: src/queue.ts:2 throws\n- UNMET: ${line}`);
+say("an asked line stays UNMET and a DEFECT stays a DEFECT beside it", b.xr.level === "flag" && b.held.length === 2 && b.xr.kinds.join() === "UNMET,INFO,DEFECT" && b.xr.defects.length === 1, b.xr);
+const c = await go(`VERDICT: FLAG\n- UNMET: ${line}`, {}, { ...intake, issue_acceptance: [line] });
+say("the same words as an acceptance line stay UNMET", c.xr.kinds?.[0] === "UNMET" && c.held.length === 1, c.xr);
+const d = await go("VERDICT: PASS", { LOKI_E10_REVIEW_KINDS: "0" }), e = await go("VERDICT: PASS", {}, { ...intake, assumptions: ["the size is a count (evidence: none)"] });
+say("with the kinds off, or no implied line, the prompt has no such block", at > 0 && ![d, e].some((r) => r.prompt.includes("Nobody asked for them")));
+' 2>&1)"
+while IFS= read -r l; do case "$l" in "ok "*) ok "${l#ok }" ;; *) bad "${l#bad }" ;; esac; done <<< "$OUT"
+[ "$(printf '%s\n' "$OUT" | grep -c .)" = 6 ] || bad "expected 6 implied rows, got: $OUT"
 finish

@@ -195,6 +195,13 @@ What done looks like:
 
 Before the JSON, write at most five short sentences on what you read. Then the JSON object on one line, in this shape:
 {"size":"small"|"normal"|"large","title":"...","acceptance":[{"line":"...","source":"stated"|"implied"|"added","from":"quote, file or rule; empty for added"}],"assumptions":[{"assumption":"...","evidence":"... or none"}],"contradictions":[{"between":"...","detail":"..."}],"questions":[{"question":"...","choices":["...","..."],"default":"one of the choices","default_reason":"...","blocks":true|false}],"not_here":null|{"reason":"...","evidence":"..."}}`;
+/** IMPLIED LINES: what the request leads to and does not say, asked with the understand question. They are its "implied" acceptance lines, never stated ones: the
+ *  builder and the reviewer read them as assumptions (assumptionLines), and no label reads them. */
+export const IMPLIED_ASK = `Among the acceptance lines, also write what the request leads to without saying it, each with source implied and never stated:
+- the error case of a function, command or route the request names: what it does with input it cannot use, when code beside it already settles how such a case is handled;
+- a caller of something whose name, arguments, result or behavior the request changes, which has to change with it;
+- the document, type or schema in this repository that describes what the request changes.
+Name in "from" the file or the words of the request the line rests on. Write a line only when the evidence shows the place it is about; most small requests lead to one or two, and some to none.`;
 /** INTAKE JOB (#971): the kind and size of the work, asked with the understand question and never inside its measured text (UNDERSTAND_QUESTION keeps its own
  *  check). The size is the run's size: the word rule (engine10/sizing.ts sizeTask) is read only when the call gave no usable answer. */
 export const JOB_KINDS = ["change", "new_product", "transformation", "multi_repository"] as const;
@@ -377,8 +384,19 @@ export function decisionLine(q: Pick<UnderstandQuestion, "question" | "choices">
   if (picked === null || picked < 0 || picked >= q.choices.length) return `${head}no evidence picks one (${oneLine(evidence || "the default is not one of the choices", 300)}). Keep every existing test and documented behavior true and name the option you chose.`;
   return `${head}implement option ${picked + 1}: "${oneLine(q.choices[picked]!, 160)}". Evidence (${basis}): ${oneLine(evidence, 300)}${reason ? `. Reason given: ${oneLine(reason, 200)}` : ""}.`;
 }
-/** The plain assumptions lines (disclosed in the brief, the receipt and the pull request; they never hold the label, as the regex gate's lines did not). Pure. */
-export const assumptionLines = (u: Pick<Understanding, "assumptions">): string[] => u.assumptions.map((a) => `${oneLine(a.assumption, 300)} (evidence: ${oneLine(a.evidence || "none", 200)})`);
+export const IMPLIED_LEAD = "Implied, not said in the request: ";
+/** The plain assumptions lines, then the answer's implied lines, each marked as one (disclosed in the brief, the receipt and the pull request; they never hold the
+ *  label, as the regex gate's lines did not). own: the request's own lines; an implied line that repeats one is asked for, so it is left out. Pure. */
+export const assumptionLines = (u: Pick<Understanding, "assumptions" | "acceptance">, own: readonly string[] = []): string[] => {
+  const said = new Set([...own, ...u.acceptance.filter((a) => a.source === "stated").map((a) => a.line)].map((l) => flat(l).toLowerCase()));
+  return [...u.assumptions.map((a) => `${oneLine(a.assumption, 300)} (evidence: ${oneLine(a.evidence || "none", 200)})`),
+    ...u.acceptance.filter((a) => a.source === "implied" && !said.has(flat(a.line).toLowerCase())).map((a) => `${IMPLIED_LEAD}${oneLine(a.line, 300)} (evidence: ${oneLine(a.from, 200)})`)];
+};
+/** The implied lines the run holds, read back from the intake assumptions they were joined to; `line` is the line alone. Pure. */
+export const impliedLines = (intake: Record<string, unknown> | undefined): { line: string; from: string }[] => (Array.isArray(intake?.["assumptions"]) ? (intake["assumptions"] as unknown[]) : []).flatMap((a) => {
+  const m = typeof a === "string" && a.startsWith(IMPLIED_LEAD) ? /^(.*) \(evidence: (.*)\)$/s.exec(a.slice(IMPLIED_LEAD.length)) : null;
+  return m ? [{ line: m[1]!, from: m[2]! }] : [];
+});
 /** The intake assumptions with the plan stage's understand lines joined (decisions first, then the plain assumptions), each once, or null when nothing is added.
  *  The receipt, the brief and the label (seal.ts openDecisionNotes reads intake.assumptions) read them there. The caller
  *  assigns the list onto the intake record in place (machine.ts: a deferred already-done hit writes to that same object later). Pure. */
