@@ -1260,7 +1260,8 @@ export interface Outside { testSide: { path: string; added: boolean }[]; marked:
 export function beyondByText(stated: readonly StatedCall[], text: string, around = "", prose: Outside["prose"] = { values: [], names: [] }): NonNullable<Candidate["beyond"]> {
   if (stated.length === 0 && prose.values.length === 0) return "no example";
   // "asks no example" needs a new input; a statement that writes a stated call itself is judged by its own text
-  const literal = stated.some((x) => new RegExp(`(?<![\\w$])${escapeRegex(x.name.split(".").pop()!)}\\s*\\(\\s*${LIT}`, "i").test(text));
+  const holds = (t: string): boolean => stated.some((x) => holdsCall(x.name, x.args, t)), literal = stated.some((x) => new RegExp(`(?<![\\w$])${escapeRegex(x.name.split(".").pop()!)}\\s*\\(\\s*${LIT}`, "i").test(text));
+  if (holds(text) || (!literal && holds(around))) return "not known";
   return newInput(prose, text) || (!literal && newInput(prose, around)) ? "asks no example" : "not known";
 }
 /** Whether a check hands the product a value the request does not write: in a call of a name the changed files declare, in a list or a variable such a call reads, after a
@@ -1593,6 +1594,7 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
       const there = typeof stated === "string" || stated === null ? [] : stated.filter((x) => key(x) === key(c));
       if (there.length > 0 && there.every((x) => x.ok)) return "passes";
       if (there.some((x) => !x.ok && !stepStartFailure(x)) && !asked(c, out.answers.left)) return "fails";
+      if (asked(c, out.stated)) return "not known";
       const cmd = c.cmd ?? ""; // not measured: only an input the request does not write shows that the step asks more
       return [cmd, ...out.prose.names.flatMap((n) => (cmd.includes(n) || TEST_RUN.test(cmd) || /\.\w+/.test(cmd) ? checkTexts([cmd], n, { repo: repoDir, base: baseSha }) : [])), ...(TEST_RUN.test(cmd) ? [text] : [])].some((t) => newInput(out.prose, t)) ? "asks no example" : "not known";
     };
