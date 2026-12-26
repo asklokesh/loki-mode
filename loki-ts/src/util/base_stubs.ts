@@ -404,7 +404,7 @@ export interface Branch { n: number; path: string; line: number; text: string; /
 /** What a run plants: what one of these functions gives, or does, is not what it was. `kinds`: the marks of the functions to plant and how; null plants nothing and only writes down what the functions
  *  give, and whether the check itself asked for it. `product`: the program files of the repository; a value they take is no answer to a check. `said`: the texts the request writes. `built`: the
  *  program runs from what a build wrote, so a file in such a folder is the program's too. */
-export type NearKind = "fraction more" | "fraction less" | "one more" | "one less" | "as a number" | "other case" | "more spaces" | "cut short" | "without its spaces" | "as the request writes it" | "the opposite" | "other values" | "one more element" | "something" | "not done";
+export type NearKind = "fraction more" | "fraction less" | "one more" | "one less" | "as a number" | "other case" | "more spaces" | "cut short" | "without its spaces" | "as the request writes it" | "the opposite" | "other values" | "one more element" | "something" | "another error" | "not done" | "not done n" | "not done i" | "not done b" | "not done a" | "not done T";
 export interface Near { kinds: ReadonlyMap<number, NearKind> | null; product: readonly string[]; said: readonly string[]; built?: boolean }
 /** `code` with each closing bracket that closes nothing blanked: what is left of a Python f-string holds such ones. */
 function paired(code: string): string {
@@ -498,7 +498,7 @@ function templates(src: string, code: string): string {
 }
 /** A function of a file: `start` to `end` is the whole of it, `from` to `to` what stands in its body. `expr`: the body is one expression. `gen`: what it returns is no value of its own (a
  *  generator, a constructor, a setter). `result`: its result as Go and Rust write it. Python: `defAt`, the line of its `def`, and `indent`, its body's. */
-interface Body { name: string; nameAt: number; start: number; end: number; from: number; to: number; expr?: true; gen?: boolean; async?: boolean; result?: string; inline?: boolean; indent?: string; defAt?: number; /** nobody could read what function it is */ unread?: true; /** the names of its plain parameters */ args?: string[] }
+interface Body { name: string; nameAt: number; start: number; end: number; from: number; to: number; expr?: true; gen?: boolean; async?: boolean; result?: string; inline?: boolean; indent?: string; defAt?: number; /** nobody could read what function it is */ unread?: true; /** the names of its plain parameters */ args?: string[]; /** a constructor: what it gives is what it puts on the object */ maker?: true }
 /** Every function of a file that has a body, read from the text with its strings and comments blanked. */
 function bodiesOf(x: { lang: string; path: string; src: string; code: string; mate: Int32Array; within: Int32Array; starts: number[]; lineAt: (i: number) => number; exprEnd: (a: number) => number }): Body[] {
   const { lang, path, src, code, mate, within, starts, lineAt } = x, out: Body[] = [], size = code.length, skip = (i: number): number => { while (i < size && /\s/.test(code[i]!)) i++; return i; };
@@ -561,7 +561,7 @@ function bodiesOf(x: { lang: string; path: string; src: string; code: string; ma
     const p = skip(generic(m.index + m[0].length)), box = within[m.index + m[1]!.length] ?? -1, prior = code.slice(0, m.index).trimEnd().length - 1;
     if (/^(?:if|for|while|switch|function|return|with|await|typeof|new|throw|else|do|super)$/.test(m[4]!) && !(m[4] !== "function" && box >= 0 && (classBox(box) || /(?:[=(,[?]|\breturn)$/.test(last(box))))) continue; // a method may have such a name
     if (m[4] === "catch" && code[prior] === "}" && /\btry$/.test(last(mate[prior]!))) continue; if (code[p] !== "(" || mate[p]! < 0 || box < 0 || code[box] !== "{") continue;
-    const open = bodyAt(mate[p]! + 1); if (open >= 0) block(m[4]!, m.index + m[1]!.length, m.index + m[1]!.length, open, { args: argsOf(p), async: /\basync\b/.test(m[2]!), gen: !!m[3] || m[4] === "constructor" || /\bset\b/.test(m[2]!) });
+    const open = bodyAt(mate[p]! + 1); if (open >= 0) block(m[4]!, m.index + m[1]!.length, m.index + m[1]!.length, open, { args: argsOf(p), async: /\basync\b/.test(m[2]!), ...(m[4] === "constructor" ? { maker: true as const } : {}), gen: !!m[3] || m[4] === "constructor" || /\bset\b/.test(m[2]!) });
   }
   const types = new Set<number>();
   for (const m of code.matchAll(/=>/g)) {
@@ -611,37 +611,40 @@ function goResults(result: string): string[] {
 /** The helpers of a run that plants (Near), in each language: who asked for the value, and the value a little off. A number over 10000 moves by two millionths of itself, so a check as exact as a usual
  *  test library's own "about equal" sees it. The class each writes down, with a "-" behind it when the program and not the check took the value: n a number, i a whole number of a typed language, N a
  *  text that reads as a number, S one with spaces around it, C one the request writes in other case or spacing, T any other text; b true or false, a a list, o anything else that has parts, u nothing,
- *  x an error, z what no run can move. "P": what was planted took the place of what there was. */
+ *  x an error, r the answer of a web server it was handed, z what no run can move. "P": what was planted took the place of what there was. */
 const nearJs = (at: string, near: Near, esm: boolean): string => String.raw`function __lokiSay(n, c) { const seen = (__lokiSay.seen ??= new Map()), now = Date.now(), key = n + ":" + c; if (!seen.has(key) || !(now - seen.get(key) < 5)) { seen.set(key, now); ${esm ? "__lokiAppend" : `require("node:fs").appendFileSync`}(${at}, key + "\n"); } }
-function __lokiOff(n, kind, args) { if (kind !== "not done") return false; __lokiSay(n, "P"); const web = args.find(([, a]) => a && typeof a.end === "function" && "writableEnded" in a); if (web) web[1].end(); else for (const [name, a] of args) if (typeof a === "function" && /^(?:cb|callback|done|next|resolve)$/.test(name)) a(); return true; } // who waits for an answer or a call gets an empty one, so the run ends
+function __lokiOff(n, kind, args) { if (!kind.startsWith("not done")) return false; __lokiSay(n, "P"); const web = args.find(([, a]) => a && typeof a.end === "function" && "writableEnded" in a); if (web) web[1].end(); else for (const [name, a] of args) if (typeof a === "function" && /^(?:cb|callback|done|next|resolve)$/.test(name)) a(); return true; } // who waits for an answer or a call gets an empty one, so the run ends
+function __lokiNone(kind, args) { return { "not done n": 0, "not done i": 0n, "not done b": false, "not done a": [], "not done T": "" }[kind] ?? args.map(([, a]) => a).find((a) => a && typeof a.end === "function" && "writableEnded" in a); }
 function __lokiWho(n) { const c = (__lokiWho.c ??= {}); if ((c[n] = (c[n] ?? 0) + 1) > 20000) return false; const P = ${JSON.stringify(near.product.map((p) => `/${p}:`))}, L = String(new Error().stack ?? "").split("\n").filter((l) => /^\s*at /.test(l)); for (const l of L.slice(2)) { if (/node:(?:internal|assert|test)|\(<anonymous>\)$|\bnative\b|__lokiRun/.test(l)) continue; if (/[( ]node:/.test(l)) return false; return !l.includes("/node_modules/") && !P.some((p) => l.includes(p))${near.built ? ` && !(/\\/(?:dist|build|out|lib|esm|cjs|\\.next)\\//.test(l) && !/[./_-](?:test|spec)s?[./_-]/.test(l.slice(l.search(/\\/(?:dist|build|out|lib|esm|cjs|\\.next)\\//))))` : ""}; } return false; }
-function __lokiRun(n, direct, kind, f) { let v; try { v = f(); } catch (e) { __lokiSay(n, direct ? "x" : "x-"); throw e; } return __lokiNear(n, direct, kind, v); }
+function __lokiErr(n, direct, kind, e) { __lokiSay(n, direct ? "x" : "x-"); if (kind === "another error" && e instanceof Error) { const was = e.message; try { e.message = was + "~"; if (e.message !== was) { __lokiSay(n, "P"); if (typeof e.stack === "string") e.stack = e.stack.replace(was, () => was + "~"); } } catch { /* it cannot be changed */ } } return e; }
+function __lokiMade(n, kind, o) { __lokiSay(n, "o"); if (kind !== "other values") return; for (const k of Object.keys(o)) { const st = { seen: new Map(), force: false }, x = __lokiMove(o[k], st); if (st.hit) try { o[k] = x; __lokiSay(n, "P"); } catch { /* it cannot be written */ } } }
+function __lokiRun(n, direct, kind, f) { let v; try { v = f(); } catch (e) { throw __lokiErr(n, direct, kind, e); } return __lokiNear(n, direct, kind, v); }
 function __lokiMove(v, st) {
   const t = typeof v, hit = (x) => { st.hit = true; return x; };
   if (t === "number") return hit(Number.isFinite(v) ? v + Math.max(1, Math.abs(v) * 2e-6) : 0); if (t === "bigint") return hit(v + 1n); if (t === "boolean") return hit(!v); if (t === "string") return hit(__lokiCase(v) + "~");
   if (v === null || v === undefined) return st.force ? hit(1) : v; if (t === "symbol") return v;
   if (st.seen.has(v)) return st.seen.get(v); const keep = (x) => { st.seen.set(v, x); return x; }, later = (x) => { const r = __lokiMove(x, { seen: new Map(), force: false }); return r; };
   if (t === "function") { hit(); return keep(new Proxy(v, { apply: (f, self, a) => later(Reflect.apply(f, self, a)), construct: (f, a, nt) => later(Reflect.construct(f, a, nt)) })); }
-  if (Array.isArray(v)) { const out = keep([]); for (const x of v) out.push(__lokiMove(x, st)); if (v.length === 0) { hit(); out.push(null); } return out; }
-  if (v instanceof Date) return hit(keep(new Date(Number(v) + 90061001))); if (v instanceof Map) { const out = keep(new Map()); for (const [k, x] of v) out.set(k, __lokiMove(x, st)); if (v.size === 0) { hit(); out.set("~", 1); } return out; }
-  if (v instanceof Set) { const out = keep(new Set()); for (const x of v) out.add(__lokiMove(x, st)); if (v.size === 0) { hit(); out.add("~"); } return out; }
+  if (Array.isArray(v)) { const out = keep([]); for (const x of v) out.push(__lokiMove(x, st)); if (v.length === 0 && st.force) { hit(); out.push(null); } return out; }
+  if (v instanceof Date) return hit(keep(new Date(Number(v) + 90061001))); if (v instanceof Map) { const out = keep(new Map()); for (const [k, x] of v) out.set(k, __lokiMove(x, st)); if (v.size === 0 && st.force) { hit(); out.set("~", 1); } return out; }
+  if (v instanceof Set) { const out = keep(new Set()); for (const x of v) out.add(__lokiMove(x, st)); if (v.size === 0 && st.force) { hit(); out.add("~"); } return out; }
   if (ArrayBuffer.isView(v) && !(v instanceof DataView)) { if (v.length === 0) return v; const out = keep(v.slice()); out[0] = typeof out[0] === "bigint" ? out[0] ^ 1n : out[0] === 0 ? 1 : 0; return hit(out); }
   const up = Object.getPrototypeOf(v);
-  if (up === null || up === Object.prototype) { const out = keep(Object.create(up)), ks = Reflect.ownKeys(v); for (const k of ks) Object.defineProperty(out, k, { value: __lokiMove(v[k], st), enumerable: Object.prototype.propertyIsEnumerable.call(v, k), configurable: true, writable: true }); if (ks.length === 0) { hit(); out["~"] = 1; } return out; }
+  if (up === null || up === Object.prototype) { const out = keep(Object.create(up)), ks = Reflect.ownKeys(v); for (const k of ks) Object.defineProperty(out, k, { value: __lokiMove(v[k], st), enumerable: Object.prototype.propertyIsEnumerable.call(v, k), configurable: true, writable: true }); if (ks.length === 0 && st.force) { hit(); out["~"] = 1; } return out; }
   if (typeof v.then === "function") return v;
   hit(); const own = new Map(); // an object of a class: the same object, and each thing read from it is moved
   return keep(new Proxy(Object.create(up), { get: (_, k) => { const x = Reflect.get(v, k, v); if (k === "constructor" || typeof k === "symbol" && typeof x !== "function") return x; if (typeof x === "function") { if (!own.has(k)) own.set(k, (...a) => { const r = Reflect.apply(x, v, a); return r === v ? r : later(r); }); return own.get(k); } return later(x); }, set: (_, k, x) => Reflect.set(v, k, x, v), has: (_, k) => Reflect.has(v, k), ownKeys: () => Reflect.ownKeys(v), getOwnPropertyDescriptor: (_, k) => { const d = Reflect.getOwnPropertyDescriptor(v, k); return d && { value: later(v[k]), enumerable: d.enumerable, configurable: true, writable: true }; } }));
 }
 function __lokiCase(v) { return [...v].map((x) => (x === x.toLowerCase() ? x.toUpperCase() : x.toLowerCase())).join(""); }
-function __lokiNear(n, direct, kind, v) { if (v instanceof Promise) return v.then((x) => __lokiNear(n, direct, kind, x), (e) => { __lokiSay(n, direct ? "x" : "x-"); throw e; });
+function __lokiNear(n, direct, kind, v) { if (v instanceof Promise) return v.then((x) => __lokiNear(n, direct, kind, x), (e) => { throw __lokiErr(n, direct, kind, e); });
   const said = ${JSON.stringify(near.said)}, plain = (t) => t.trim().toLowerCase(), t = typeof v, text = t === "string" && v !== "", as = text ? said.find((x) => plain(x) === plain(v)) : undefined;
-  const c = t === "number" && Number.isFinite(v) ? "n" : t === "bigint" ? "i" : text ? (v.trim() !== "" && Number.isFinite(Number(v)) ? "N" : as !== undefined && as !== v ? "C" : v !== v.trim() ? "S" : "T") : t === "boolean" ? "b" : v === null || v === undefined ? "u" : t === "symbol" || typeof v.then === "function" ? "z" : Array.isArray(v) ? "a" : "o"; __lokiSay(n, direct ? c : c + "-"); if (kind === "") return v;
+  const c = t === "number" && Number.isFinite(v) ? "n" : t === "bigint" ? "i" : text ? (v.trim() !== "" && Number.isFinite(Number(v)) ? "N" : as !== undefined && as !== v ? "C" : v !== v.trim() ? "S" : "T") : t === "boolean" ? "b" : v === null || v === undefined ? "u" : t === "symbol" || typeof v.then === "function" ? "z" : Array.isArray(v) ? "a" : typeof v.end === "function" && "writableEnded" in v ? "r" : "o"; __lokiSay(n, direct ? c : c + "-"); if (kind === "") return v;
   const put = (x) => { if (Object.is(x, v)) return v; __lokiSay(n, "P"); return x; }, m = c === "n" || c === "i" ? Math.abs(Number(v)) : 0, f = m < 1e4 ? 0.011 : m * 2e-6, o = Math.max(1, m * 2e-6);
   if (c === "n") return put(kind === "fraction more" ? v + f : kind === "fraction less" ? v - f : kind === "one more" ? v + o : kind === "one less" ? v - o : v);
   if (c === "i") return put(kind === "one more" ? v + BigInt(Math.ceil(o)) : kind === "one less" ? v - BigInt(Math.ceil(o)) : v);
   if (text) return put(kind === "as a number" && c === "N" ? Number(v) : kind === "as the request writes it" && c === "C" ? as : kind === "without its spaces" ? v.trim() : kind === "other case" ? __lokiCase(v) : kind === "more spaces" ? " " + v + " " : kind === "cut short" ? v.slice(0, -1) : v);
-  if (kind === "the opposite" && c === "b") return put(!v); if (kind === "something" && c === "u") return put(1); if (kind === "one more element" && c === "a") return put([...v, v.length ? v[v.length - 1] : null]);
-  if (kind === "other values" && c !== "u" && c !== "b" && c !== "z") { for (const force of [false, true]) { const st = { seen: new Map(), force }, x = __lokiMove(v, st); if (st.hit) return put(x); } }
+  if (kind === "the opposite" && c === "b") return put(!v); if (kind === "something" && c === "u") return put(1); if (kind === "one more element" && c === "a") return v.length > 0 || direct ? put([...v, v.length ? v[v.length - 1] : null]) : v;
+  if (kind === "other values" && c !== "u" && c !== "b" && c !== "z" && c !== "r") { for (const force of direct ? [false, true] : [false]) { const st = { seen: new Map(), force }, x = __lokiMove(v, st); if (st.hit) return put(x); } }
   return v; }
 `;
 const nearPy = (at: string, near: Near): string => String.raw`_loki_said = {}
@@ -653,10 +656,17 @@ def _loki_say(n, c):
         with open(${at}, "a") as f:
             f.write(str(n) + ":" + c + "\n")
 def _loki_off(n, kind):
-    if kind != "not done":
+    if not kind.startswith("not done"):
         return False
     _loki_say(n, "P")
     return True
+def _loki_none(kind):
+    return {"not done n": 0, "not done b": False, "not done a": [], "not done T": ""}.get(kind)
+def _loki_err(n, w, kind, e):
+    _loki_say(n, "x" if w else "x-")
+    if kind == "another error" and e.args and isinstance(e.args[0], str):
+        e.args = (e.args[0] + "~", *e.args[1:])
+        _loki_say(n, "P")
 def _loki_who(n, frame, loop=False, _c={}):
     import os
     _c[n] = _c.get(n, 0) + 1
@@ -698,20 +708,21 @@ def _loki_move(v, st):
         return _loki_move(x, {"seen": {}, "force": False})
     if type(v) is list:
         out = keep([])
-        out.extend([_loki_move(x, st) for x in v] or hit([None]))
+        out.extend([_loki_move(x, st) for x in v] or (hit([None]) if st["force"] else []))
         return out
     if isinstance(v, tuple):
         out = [_loki_move(x, st) for x in v]
-        return type(v)._make(out) if hasattr(v, "_make") else tuple(out or hit([None]))
+        return type(v)._make(out) if hasattr(v, "_make") else tuple(out or (hit([None]) if st["force"] else []))
     if isinstance(v, dict):
         out = keep(copy.copy(v))
         for k in list(v):
             out[k] = _loki_move(v[k], st)
-        if not v:
+        if not v and st["force"]:
             hit(out)["~"] = 1
         return out
     if isinstance(v, (set, frozenset)):
-        return hit(type(v)([*v, "~"]))
+        out = [_loki_move(x, st) for x in v]
+        return type(v)(out or (hit(["~"]) if st["force"] else []))
     if isinstance(v, (types.FunctionType, types.MethodType, types.BuiltinFunctionType, functools.partial)):
         @functools.wraps(v)
         def moved(*a, **k):
@@ -725,7 +736,10 @@ def _loki_move(v, st):
     if names:
         out = keep(copy.copy(v))
         for k in names:
-            object.__setattr__(out, k, _loki_move(getattr(v, k), st))
+            try:
+                object.__setattr__(out, k, _loki_move(getattr(v, k), st))
+            except Exception:
+                pass
         return out
     x = v + 1
     return hit(x) if type(x) is type(v) else v
@@ -768,9 +782,9 @@ def _loki_plant(n, direct, kind, v):
     elif c == "u" and kind == "something":
         x = 1
     elif c == "a" and kind == "one more element":
-        x = type(v)([*v, v[-1] if v else None])
+        x = type(v)([*v, v[-1] if v else None]) if v or direct else v
     elif c in "ao" and kind == "other values":
-        for force in (False, True):
+        for force in (False, True) if direct else (False,):
             st = {"seen": {}, "force": force}
             try:
                 x = _loki_move(v, st)
@@ -788,37 +802,49 @@ def _loki_near(n, kind):
             @functools.wraps(f)
             async def later(*a, **k):
                 if _loki_off(n, kind):
-                    return None
+                    return _loki_none(kind)
                 w = _loki_who(n, sys._getframe(1), True)
                 try:
                     v = await f(*a, **k)
-                except BaseException:
-                    _loki_say(n, "x" if w else "x-")
+                except BaseException as e:
+                    _loki_err(n, w, kind, e)
                     raise
                 return _loki_plant(n, w, kind, v)
             return later
         @functools.wraps(f)
         def now(*a, **k):
             if _loki_off(n, kind):
-                return None
+                return _loki_none(kind)
             w = _loki_who(n, sys._getframe(1))
             try:
                 v = f(*a, **k)
-            except BaseException:
-                _loki_say(n, "x" if w else "x-")
+            except BaseException as e:
+                _loki_err(n, w, kind, e)
                 raise
+            if f.__name__ == "__init__" and a:
+                _loki_say(n, "o")
+                for key, was in list(getattr(a[0], "__dict__", {}).items()) if kind == "other values" else ():
+                    st = {"seen": {}, "force": False}
+                    try:
+                        x = _loki_move(was, st)
+                        if "hit" in st:
+                            object.__setattr__(a[0], key, x)
+                            _loki_say(n, "P")
+                    except Exception:
+                        pass
+                return v
             return _loki_plant(n, w, kind, v)
         return now
     return around
 def _loki_lam(n, kind, f):
     import sys
     if _loki_off(n, kind):
-        return None
+        return _loki_none(kind)
     w = _loki_who(n, sys._getframe(2))
     try:
         v = f()
-    except BaseException:
-        _loki_say(n, "x" if w else "x-")
+    except BaseException as e:
+        _loki_err(n, w, kind, e)
         raise
     return _loki_plant(n, w, kind, v)
 `;
@@ -867,7 +893,7 @@ func lokiSay(n int, c string) {
 }
 
 func lokiOff(n int, kind string) bool {
-	if kind != "not done" {
+	if !strings.HasPrefix(kind, "not done") {
 		return false
 	}
 	lokiSay(n, "P")
@@ -926,6 +952,12 @@ func lokiNear(n int, direct bool, kind string, ps ...interface{}) {
 	}
 	if failed {
 		lokiSay(n, "x"+by)
+		for _, v := range vs {
+			if kind == "another error" && v.Type() == lokiError && !v.IsNil() {
+				lokiSay(n, "P")
+				v.Set(reflect.ValueOf(errors.New(v.Interface().(error).Error() + "~")))
+			}
+		}
 		return
 	}
 	strict := false
@@ -994,14 +1026,14 @@ func lokiNear(n int, direct bool, kind string, ps ...interface{}) {
 			continue
 		}
 		lokiSay(n, c+by)
-		if kind == "one more element" && v.Kind() == reflect.Slice {
+		if kind == "one more element" && v.Kind() == reflect.Slice && (direct || v.Len() > 0) {
 			lokiSay(n, "P")
 			x := reflect.Zero(v.Type().Elem())
 			if v.Len() > 0 {
 				x = v.Index(v.Len() - 1)
 			}
 			v.Set(reflect.Append(v.Slice3(0, v.Len(), v.Len()), x))
-		} else if kind == k && c == "u" {
+		} else if kind == k && c == "u" && direct {
 			if v.Type() == lokiError {
 				lokiSay(n, "P")
 				v.Set(reflect.ValueOf(errors.New("loki")))
@@ -1009,7 +1041,7 @@ func lokiNear(n int, direct bool, kind string, ps ...interface{}) {
 				lokiSay(n, "P")
 				v.Set(reflect.New(v.Type().Elem()))
 			}
-		} else if kind == k && lokiMove(v, 0) {
+		} else if kind == k && c != "u" && (direct || !((v.Kind() == reflect.Slice || v.Kind() == reflect.Map) && v.Len() == 0)) && lokiMove(v, 0) {
 			lokiSay(n, "P")
 		}
 	}
@@ -1334,10 +1366,10 @@ function markFile(f: { path: string; head: string; changed: ReadonlySet<number>;
         if (x.gen && x.inline) b.fixed = true; else if (near && !x.gen) put(x.defAt!, `${/^\s*/.exec(code.slice(x.defAt!, x.defAt! + 200))![0]}@_loki_near(${k}, ${q})\n`);
       } else if (lang === "js") {
         const a0 = `[${(x.args ?? []).map((a) => `["${a}", ${a}]`).join(", ")}]`;
-        if (x.expr) { if (near) wrap(x.from, x.to, `(${say1}, __lokiOff(${k}, ${q}, ${a0}) ? undefined : __lokiRun(${k}, __lokiWho(${k}), ${q}, ${x.async ? "async " : ""}() => (`, ")))"); else wrap(x.from, x.to, `(${say1}, (`, "))"); continue; }
+        if (x.expr) { if (near) wrap(x.from, x.to, `(${say1}, __lokiOff(${k}, ${q}, ${a0}) ? __lokiNone(${q}, ${a0}) : __lokiRun(${k}, __lokiWho(${k}), ${q}, ${x.async ? "async " : ""}() => (`, ")))"); else wrap(x.from, x.to, `(${say1}, (`, "))"); continue; }
         put(x.from, ` ${say1}; `); if (!near) continue;
         const up = x.gen ? /(?<![\w$.])super\s*\(/.exec(code.slice(x.from, x.to)) : null, past = up ? mate[x.from + up.index + up[0].length - 1]! + 1 : x.from; // nothing of a constructor may stand before its super()
-        put(past, `${up ? ";" : ""} if (__lokiOff(${k}, ${q}, ${a0})) return; `);
+        if (!x.maker) put(past, `${up ? ";" : ""} if (__lokiOff(${k}, ${q}, ${a0})) return${x.gen ? "" : ` __lokiNone(${q}, ${a0})`}; `); else put(x.to, ` __lokiMade(${k}, ${q}, this); `);
         if (!x.gen) wrap(x.from, x.to, ` return __lokiRun(${k}, __lokiWho(${k}), ${q}, ${x.async ? "async " : ""}() => {`, "}); ");
       } else if (lang === "go") {
         put(x.from, ` _ = ${say1}; `); if (!near) continue;
@@ -1353,8 +1385,8 @@ function markFile(f: { path: string; head: string; changed: ReadonlySet<number>;
         const who = !x.gen && x.name !== "main"; if (who) put(x.start, "#[track_caller] ");
         const by = who ? `if ${up}loki_who(std::panic::Location::caller().file()) { "" } else { "-" }` : '"-"', r = x.result ?? "";
         if (r === "") put(x.from, ` if ${up}loki_off(${k}, ${q}) { return; } `);
-        else if (!x.gen && !/\bimpl\b|^!$|'(?!static\b)|&(?!\s*(?:'static\s+)?str\b)/.test(r) && !(/&\s*(?:'\w+\s+)?mut\b/.test(code.slice(x.nameAt, x.from)) && /\b(?!(?:Option|Result|Vec|Box|String|str|bool|char|static|f32|f64|[iu](?:8|16|32|64|128|size))\b)[A-Za-z_]\w*/.test(r))) wrap(x.from, x.to, ` let loki_by = ${by}; if ${q} == "not done" && loki_by == "-" { ${up}loki_say(${k}, "P"); panic!("left out"); } let loki_v = (|| -> ${r} {`, `})(); ${go("loki_v", "loki_by")} `);
-        else put(x.from, ` ${up}loki_say(${k}, if ${by === '"-"' ? "true" : `!${up}loki_who(std::panic::Location::caller().file())`} { "z-" } else { "z" }); if ${up}loki_off(${k}, ${q}) { panic!("left out"); } `);
+        else if (!x.gen && !/\bimpl\b|^!$|'(?!static\b)|&(?!\s*(?:'static\s+)?str\b)/.test(r) && !(/&\s*(?:'\w+\s+)?mut\b/.test(code.slice(x.nameAt, x.from)) && /\b(?!(?:Option|Result|Vec|Box|String|str|bool|char|static|f32|f64|[iu](?:8|16|32|64|128|size))\b)[A-Za-z_]\w*/.test(r))) wrap(x.from, x.to, ` let loki_by = ${by}; let loki_v = (|| -> ${r} {`, `})(); ${go("loki_v", "loki_by")} `);
+        else put(x.from, ` ${up}loki_say(${k}, if ${by === '"-"' ? "true" : `!${up}loki_who(std::panic::Location::caller().file())`} { "z-" } else { "z" }); `);
       }
     } }
   if (lost) return null;

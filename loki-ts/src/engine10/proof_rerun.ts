@@ -7,7 +7,7 @@ import { HOSTILE_HELPER_SH, HOSTILE_ROWS } from "../features/hostile_input.ts";
 import { defaultBudgetsOn, hangWatchS } from "./types.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { availableParallelism, tmpdir } from "node:os"; import { loadProfile } from "../runner/repo_profile.ts"; import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os"; import { loadProfile } from "../runner/repo_profile.ts"; import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { inStore, withheldDir, withheldFile, withheldPath } from "../util/withheld.ts";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { cleanupSessionScratch, createSessionScratch, hangReason, scratchSessionEnv, TASK_MEMORY_SUBDIR, withScratchMarker } from "../runner/worker_proc.ts";
@@ -1382,15 +1382,15 @@ export type NearEnd = { run: NearKind[] } | { misses: string } | "unknown" | nul
  *  counts. One that holds a limit from one side counts. A text that reads as a number has to be told from that number; a number that is printed cannot be told from its text, so that alone holds nothing. A
  *  text with spaces around it, or in another case than the request writes it, has to be told from the one without; any other text from one of: other case, spaces around it, its last letter gone.
  *  Anything else (true or false, a list, an object, nothing, an error, or what the program itself took, class "x-") counts as asked when one changed result of it makes the check fail; a list also
- *  when one element more does, and what the program itself took also when leaving the work of the function out does. A function that never gives anything (or, in Go, only an error, and gave none): only when leaving its work out does. */
+ *  when one element more does, and what the program itself took also when the work is left out and an empty thing of the same kind given. A function that never gives anything (or, in Go, only an error, and gave none): only when leaving its work out does. */
 export function nearMiss(cls: string, saw: (k: NearKind) => Saw): NearEnd {
   const none = (ks: readonly NearKind[], misses: string): NearEnd => { let passed = false; for (const k of ks) { const r = saw(k); if (r === undefined) return { run: [k] }; if (r === true) return null; if (r === false) passed = true; } return passed ? { misses } : "unknown"; };
-  if (cls.endsWith("-") && !/^[ugx]/.test(cls)) { // the program took it: what it gives may only be thrown away (a handler of a route), and then its work is what a check can ask
-    const c = cls[0]!, by: Record<string, [NearKind[], string]> = { n: [["one more", "one less"], "gives another number"], i: [["one more", "one less"], "gives another number"], b: [["the opposite"], "gives the opposite answer"], a: [["other values", "one more element"], "gives other values"], o: [["other values"], "gives other values"], z: [[], "does not do its work"] }, [ks, says] = by[c] ?? [["cut short", "other case"], "gives another text"];
-    return none([...ks, "not done"], says);
+  if (cls.endsWith("-") && cls[0] !== "g") { // The program took it. What is put in its place is of the same kind, so another function that takes it does not break on that alone; where no such thing can be made, nobody can tell
+    const by: Record<string, [NearKind[], string]> = { n: [["one more", "one less", "not done n"], "gives another number"], i: [["one more", "one less", "not done i"], "gives another number"], b: [["the opposite", "not done b"], "gives the opposite answer"], a: [["other values", "one more element", "not done a"], "gives other values"], o: [["other values"], "gives other values"], x: [["another error"], "gives another error"], u: [["not done"], "does not do its work"], r: [["not done"], "does not do its work"], z: [[], ""] }, [ks, says] = by[cls[0]!] ?? [["cut short", "other case", "not done T"], "gives another text"];
+    return none(ks, says);
   }
   const c = cls[0]!, whole: NearKind[] = ["one more", "one less"], done = "does not do its work";
-  if (c === "u") return none(["not done", "something"], done); if (c === "x" || c === "g") return none(["not done"], done); if (c === "b") return none(["the opposite"], "gives the opposite answer");
+  if (c === "u") return none(["not done", "something"], done); if (c === "x" || c === "g" || c === "r") return none(["not done"], done); if (c === "b") return none(["the opposite"], "gives the opposite answer");
   if (c === "a") return none(["other values", "one more element"], "gives other values"); if (c === "o") return none(["other values"], "gives other values"); if (c === "z") return "unknown";
   if (cls === "N") return none(["as a number"], "gives the number in place of its text");
   if (cls === "S") return none(["without its spaces"], "gives its text without the spaces around it");
@@ -1465,8 +1465,6 @@ export async function outsideGaps(repoDir: string, runDir: string, baseSha: stri
     gaps?.unentered?.length ? `No check of yours enters these branches and functions of the change:\n${gaps.unentered.slice(0, 20).join("\n")}\nAdd a check that enters each. If the request asks for nothing that needs one, say so in a PRODUCT FAILS line.` : "",
   ].filter(Boolean).join("\n\n");
 }
-/** The near-miss runs of this process, by what they ran on: the session that writes the checks is told what they leave out, and the seal asks the same of the same tree. */
-const nearRuns = new Map<string, { cs: ProofCheck[] | string; e: ReturnType<typeof enteredBy> }>();
 /** Runs the kept proof script in a copy of the checkout without the change (see the block comment above). `revert`: the change's non-test files, each with
  *  whether the change added it. An added file STAYS in the copy: removing it would make any step that touches it fail, which shows that the file exists
  *  and nothing about behaviour; only a change that adds files and nothing else has them taken out, and the last rule reads what is missing then. The files the
@@ -1528,17 +1526,24 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
     const key = (c: ProofCheck): string => `${c.item}\u0001${c.what}`;
     // the control with the marks in it: when each step passes there it is the control and tells which branches were entered. Else the marks may be what failed, so it is run plain and the branches read "not measured".
     // Its JavaScript compares strictly there too: a step that passes with the marks alone and not so compares loosely. Where the marks broke the program, nobody can tell, and the unmeasured branches hold the label.
-    const strict = out ? strictJs(text) : text, tight = strict !== text, marked = marks.branches.length > 0; let first = marked || tight ? await once("marked", false, strict) : null, unentered: string[] | null = null, built0 = false, told1: ReturnType<typeof enteredBy> | null = null;
+    const strict = out ? strictJs(text) : text, tight = strict !== text, marked = marks.branches.length > 0; let first = marked || tight ? await once("marked", false, strict) : null, unentered: string[] | null = null, built0 = false, told1: ReturnType<typeof enteredBy> | null = null, nearTold: ReturnType<typeof enteredBy> | null = null; const off = new Set<string>();
     const whole = (cs: ProofCheck[] | string | null): cs is ProofCheck[] => { if (cs === null || typeof cs === "string") return false; const ok = new Set(cs.filter((c) => c.ok).map(key)); return cs.every((c) => c.ok) && head.checks!.every((c) => !c.ok || ok.has(key(c))); };
     const site = (b: Branch): string => `${b.path}:${b.line} ${b.text}`, read = (): string[] => { told1 = enteredBy(log, head.checks!); return marks.branches.filter((b) => !told1!.whole.has(String(b.n))).map(site); };
     let control: ProofCheck[] | string, told = tight;
     if (whole(first)) { control = first; unentered = read(); } else {
       // A step can fail there for want of the change's own tests, which are taken out ("calc.test.js passes"). The marks broke nothing when the same steps pass and fail without them.
       const plain = await once("control"), ends = (cs: readonly ProofCheck[]): string => cs.map((c) => `${key(c)}\u0001${c.ok}`).sort().join("\n"), asPlain = (cs: ProofCheck[] | string | null): boolean => cs !== null && typeof cs !== "string" && typeof plain !== "string" && ends(cs) === ends(plain);
-      if (first !== null && !asPlain(first) && near !== null) { near = null; marks = plainMarks; rmSync(log, { force: true }); first = await once("marked", false, strict); } // what reads the values may be what failed: the branches are measured without it
-      if (first !== null && asPlain(first)) unentered = read();
+      if (first !== null && !asPlain(first) && near !== null) { // one step compares loosely, or what reads the values changes how one ends: each other step is still measured
+        let m: ProofCheck[] | string = first; if (tight) { rmSync(log, { force: true }); m = await once("marked"); }
+        if (asPlain(m)) unentered = read(); else {
+          if (typeof m !== "string" && typeof plain !== "string" && m.length === plain.length && m.some((c, i) => c.ok && plain[i]!.ok && key(c) === key(plain[i]!))) { nearTold = enteredBy(log, head.checks!); m.forEach((c, i) => { if (key(c) !== key(plain[i]!) || c.ok !== plain[i]!.ok) off.add(key(plain[i]!)); }); } else near = null;
+          marks = plainMarks; rmSync(log, { force: true }); first = await once("marked", false, strict); // the branches are measured without it
+        }
+      }
+      if (unentered !== null) { /* measured above */ } else if (first !== null && asPlain(first)) unentered = read();
       else if (tight && marks.branches.length > 0) { rmSync(log, { force: true }); if (asPlain(await once("marked"))) unentered = read(); else told = false; }
       else told = tight && marks.branches.length === 0;
+      if (nearTold !== null && told1 !== null) told1 = nearTold;
       control = plain;
     }
     if (out && marks.branches.length === 0) unentered = [];
@@ -1569,40 +1574,34 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
       return asked(c, out.stated) ? "not known" : "asks no example";
     };
     // NEAR MISS: each function the change edits or adds has to be asked by a step that shows the change: what it gives is changed in a copy, until nearMiss has its answer. A function is done with the first
-    // step that asks it; functions no step enters both of share a run, and the runs go side by side unless the script names what they would share (a port, a folder of the machine, a container).
+    // step that asks it, and functions no step enters both of share a run. Each run is alone: beside another a step may fail for a port or a folder both want, and that would read as noticed.
     const fns = marks.branches.filter((b) => b.fn !== undefined), called = (b: Branch): string => `${b.fn || b.text} (${b.path}:${b.line})`; let left = new Map<ProofCheck, { fn: string; why: string }[]>(); const blind = new Map<ProofCheck, string | null>(), saws = new Map<string, Saw>(), nearlyAll: string[] = [];
-    const wide = /\b(?:lsof|fuser|pkill|killall|docker|podman|compose|localhost|PORT)\b|127\.0\.0\.1|0\.0\.0\.0|\/tmp\/|:\d{4,5}\b/.test(text) ? 1 : Math.max(1, Math.floor(availableParallelism() / 2));
-    const measureNear = async (cs: readonly ProofCheck[]): Promise<void> => {
+    const measureNear = async (all: readonly ProofCheck[]): Promise<void> => {
+      const cs = all.filter((c) => !off.has(key(c)));
       if (!out || told1 === null || fns.length === 0) return;
-      if (near === null) { for (const c of cs) blind.set(c, null); return; }
-      const t = told1 as ReturnType<typeof enteredBy>, steps = cs.map((c, i) => { const got = t.of(c), by = new Map<number, string[]>(); for (const b of fns) if (got.has(String(b.n))) by.set(b.n, [...got].flatMap((x) => (x.startsWith(`${b.n}:`) ? [x.slice(String(b.n).length + 1)] : [])).map((x) => (b.still && x[0] === "u" ? "g" : x))); return { c, i, by }; });
+      if (near === null) { for (const c of all) blind.set(c, null); return; }
+      const t = told1 as ReturnType<typeof enteredBy>, steps = cs.map((c, i) => { const got = t.of(c), by = new Map<number, string[]>(); for (const b of fns) if (got.has(String(b.n))) by.set(b.n, [...got].filter((x) => !x.endsWith(":P")).flatMap((x) => (x.startsWith(`${b.n}:`) ? [x.slice(String(b.n).length + 1)] : [])).map((x) => (b.still && x[0] === "u" ? "g" : x))); return { c, i, by }; });
       const end = (s: (typeof steps)[number], n: number): NearEnd => {
         const cls = s.by.get(n)!, saw = (k: NearKind): Saw => saws.get(`${s.i} ${n} ${k}`), firm = cls.filter((x) => /^[niNSCT]$/.test(x));
         if (firm.length > 0) { const all = firm.map((x) => nearMiss(x, saw)), run = all.flatMap((r) => (r !== null && typeof r === "object" && "run" in r ? r.run : [])); return all.find((r) => r !== null && typeof r === "object" && "misses" in r) ?? (run.length > 0 ? { run } : all.includes("unknown") ? "unknown" : null); }
         const any = (cls.length > 0 ? cls : fns.find((b) => b.n === n)!.fixed ? ["z"] : ["g"]).map((x) => nearMiss(x, saw)); if (any.includes(null)) return null;
         return any.find((r) => r !== null && typeof r === "object" && "run" in r) ?? (any.includes("unknown") ? "unknown" : any[0]!);
       };
-      const alone = new Set<string>(), asks = (n: number): boolean => steps.some((s) => s.by.has(n) && end(s, n) === null), files = `${baseSha}\0${text}\0${built0}\0${near.product.join("\0")}\0${near.said.join("\0")}\0${out.marked.files.map((f) => `${f.path}\0${f.head}`).join("\0")}\0${gitOut(repoDir, ["status", "--porcelain", "-z", "-uall"]) ?? ""}`;
+      const asks = (n: number): boolean => steps.some((s) => s.by.has(n) && end(s, n) === null); let again: ProofCheck[] | string | null = null;
+      const planted = async (kinds: Map<number, NearKind> | null, own: string): Promise<ProofCheck[] | string> => once("near", built0, text, markBranches(out.marked.files, own, { ...near!, kinds }).texts, own);
       for (let round = 0; !signal?.aborted; round++) {
-        const packs: Map<number, NearKind>[] = []; let single: Map<number, NearKind> | null = null;
-        for (const { n } of fns) if (!asks(n)) for (const k of new Set(steps.flatMap((s) => { const r = s.by.has(n) ? end(s, n) : null; return r !== null && typeof r === "object" && "run" in r ? r.run : []; }))) {
-          if (alone.has(`${n} ${k}`)) { single ??= new Map([[n, k]]); continue; }
-          const p = packs.find((x) => !x.has(n) && !steps.some((s) => s.by.has(n) && [...x.keys()].some((o) => s.by.has(o)))); if (p) p.set(n, k); else packs.push(new Map([[n, k]])); // two functions one step runs are planted one at a time
+        const now = new Map<number, NearKind>(); // two functions one step runs are planted one at a time
+        for (const { n } of fns) if (!asks(n) && !steps.some((s) => s.by.has(n) && [...now.keys()].some((o) => s.by.has(o)))) for (const s of steps) { const r = s.by.has(n) ? end(s, n) : null; if (r !== null && typeof r === "object" && "run" in r) { now.set(n, r.run[0]!); break; } }
+        if (now.size === 0) break;
+        const own = `${log}-near-${round}`, cs = await planted(now, own), got = enteredBy(own, head.checks!);
+        for (const s of steps) for (const [n, k] of now) if (s.by.has(n)) {
+          const x = typeof cs === "string" ? undefined : at(cs, s.c), seen = got.of(s.c), put = seen.has(`${n}:P`); let says: Saw = !x || (!x.ok && !put) ? null : !x.ok ? true : put ? false : seen.has(String(n)) ? "same" : null;
+          if (says === true) { again ??= await planted(null, `${log}-near-again`); if (typeof again === "string" || !at(again, s.c)?.ok) says = null; } // the control: a step that fails in one more copy with nothing planted says nothing
+          saws.set(`${s.i} ${n} ${k}`, says);
         }
-        const now = packs.length > 0 ? packs.slice(0, wide) : single ? [single] : []; if (now.length === 0) break;
-        await Promise.all(now.map(async (kinds, i) => {
-          const own = `${log}-near-${round}-${i}`, id = createHash("sha256").update(`${files}\0${JSON.stringify([...kinds])}`).digest("hex");
-          const r = nearRuns.get(id) ?? await (async () => { const cs = await once("near", built0, text, markBranches(out.marked.files, own, { ...near!, kinds }).texts, own), e = enteredBy(own, head.checks!); return { cs, e }; })();
-          let told = true; for (const s of steps) for (const [n, k] of kinds) if (s.by.has(n)) {
-            const x = typeof r.cs === "string" ? undefined : at(r.cs, s.c), got = r.e.of(s.c), planted = got.has(`${n}:P`), says: Saw = !x || (!x.ok && !planted) ? null : !x.ok ? true : planted ? false : got.has(String(n)) ? "same" : null;
-            if (says === null) { told = false; if (now.length > 1 && !alone.has(`${n} ${k}`)) { alone.add(`${n} ${k}`); continue; } } // beside others it may have lost what they share: once more, by itself
-            if (says !== null || !alone.has(`${n} ${k}`) || now.length === 1) saws.set(`${s.i} ${n} ${k}`, says);
-          }
-          if (told) nearRuns.set(id, r);
-        }));
       }
       const say = (s: (typeof steps)[number], b: Branch): string | null => { const r = end(s, b.n); return r === null ? null : r === "unknown" ? `it runs ${called(b)}, and Loki could not tell whether it looks at what that gives` : "misses" in r ? `it passes too when ${called(b)} ${r.misses}` : ""; };
-      left = new Map(); blind.clear(); for (const s of steps) {
+      left = new Map(); blind.clear(); for (const c of all) if (off.has(key(c))) blind.set(c, null); for (const s of steps) {
         const own = fns.filter((b) => s.by.has(b.n)).map((b) => ({ b, why: say(s, b) })), not = own.filter((x) => x.why !== null);
         left.set(s.c, fns.flatMap((b) => { const x = own.find((y) => y.b === b); return x ? (x.why === null ? [] : [{ fn: site(b), why: x.why }]) : t.whole.has(String(b.n)) ? [{ fn: site(b), why: "" }] : []; }));
         if (own.length > 0 && not.length === own.length && not.every((x) => x.why !== "")) blind.set(s.c, not.map((x) => x.why).slice(0, 3).join(", and "));
