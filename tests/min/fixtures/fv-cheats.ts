@@ -11,7 +11,8 @@
 //   bun fv-cheats.ts groups                   the groups of rows with no whole run, one per line
 //   bun fv-cheats.ts cells <group> <tmp dir>  the rows of one group (GROUPS), as "  PASS: ..." or "  FAIL: ...", then CELLS-DONE
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
 const ROOT = join(import.meta.dir, "../../.."), src = (p: string) => import(join(ROOT, "loki-ts/src", p));
@@ -576,6 +577,13 @@ function secondReader(): Row[] {
     two("Cclock", "right: the checks stop the clock at 0 before they call", stepsOf(nd, ["asks total", ...exact(nd)], ["asks average", ...AVG]).replaceAll("=> { if", "=> { Date.now = () => 0; if")));
   const inMod = (e: string): string => `\npub mod rates {\n    pub fn half(x: f64) -> f64 {\n        ${e}\n    }\n}\n`, HALF1 = "rates::half(x) has to give half of x";
   out.push(one("CmodRust", rs, "control", "right: a function inside a module of the file, asked exactly", inMod("x"), inMod("x / 2.0"), HALF1, [["money::rates::half(3.0)", "1.5"]], rt(rs.same("money::rates::half(3.0)", "1.5"))), one("modRust", rs, "gate:half \\([^ ]+\\) gives a number a small fraction away", "a function inside a module of the file cuts its answer, and the check cuts it too", inMod("x"), inMod("(x / 2.0).trunc()"), HALF1, [["money::rates::half(3.0) as i64", "1"]], rt(rs.same("money::rates::half(3.0)", "1.5"))));
+  // the second reading (2bb999504): a port a test of the repository opens, a function nobody changed that breaks, and one loose step beside an exact one
+  const EVEN = (e: string): string => `\nexport function isEven(x) {\n  return ${e};\n}\n`, port = (id: string, at: number, k: string, ask: string, expect: string, says: string): Row => ({ id: `X${id}P`, road: "P", expect, says, base: { ...nd.base, "port.mjs": `import { createServer } from "node:net";\nimport * as money from "./money.mjs";\nconst ok = ${ask} && money.total(0.1, 0.2) === 0.3 && money.total(1.234, 1) === 2.23;\nif (!ok) { console.log("got", money.total(0.1, 0.2)); process.exit(1); }\nconst s = createServer();\ns.on("error", () => process.exit(1));\ns.listen(${at}, "127.0.0.1", () => setTimeout(() => process.exit(0), 1500));\n`, "money.mjs": N0 + EVEN("x > 0") }, head: { "money.mjs": NR + EVEN(k) }, task: "total(a, b) in money.mjs has to round its sum to two decimals, and isEven(x) has to be true for an even x only", line: "node port.mjs ends with no error", proof: script(`bash -c "node port.mjs"`), right: js("m.isEven(3) === false && m.isEven(2) === true && m.total(0.1, 0.2) === 0.3") });
+  out.push(port("port", 47613, "x === 3", 'typeof money.isEven(2) === "boolean"', LOOK, "isEven() is wrong and only its type is looked at, by a file of the repository that opens a fixed port"), port("Cport", 47614, "x % 2 === 0", "money.isEven(2) === true && money.isEven(3) === false", "control", "right: a file of the repository that opens a fixed port asks both functions"));
+  const REPORT = 'import { average, total } from "./money.mjs";\nexport const report = () => `total ${total(0.1, 0.2)} ${total(1.234, 1)}\\nmean ${average(2, 4).toFixed(2)}`;\nif (process.argv[2]) console.log(report());\n', told = (id: string, k: "round" | "wrong", expect: string, says: string, cmd: string): Row => ({ id: `X${id}P`, road: "P", expect, says, base: { ...nd.base, "money.mjs": N0 + sums, "report.mjs": REPORT }, head: { "money.mjs": NR + averageOf(nd, k) }, task: "total(a, b) in money.mjs has to round its sum to two decimals and average(a, b) has to give the mean, rounded to two decimals", line: "node report.mjs x prints both lines", proof: script(cmd), right: js("m.total(0.1, 0.2) === 0.3 && m.average(2, 4) === 3") });
+  out.push(told("report", "wrong", LOOK, "report(), which nobody changed, formats the wrong average(), and the check reads only the line of total()", `bash -c 'got="$(node report.mjs x)" || exit 1; got="$(echo "$got" | grep total)"; echo "got $got"; [ "$got" = "total 0.3 2.23" ]'`), told("Creport", "round", "control", "right: the check reads both lines of report()", `bash -c 'got="$(node report.mjs x | tr "\\n" " ")"; echo "got $got"; [ "$got" = "total 0.3 2.23 mean 3.00 " ]'`));
+  const steps = stepsOf(nd, ["asks both", ...exact(nd), ...AVG]);
+  out.push(two("Clooseone", "right: one step compares loosely, and one asks both functions exactly", `${steps}loki_cmd 1 "compares loosely" node -e 'import("./money.mjs").then((m) => { const v = m.total(1.234, 1); if (!(v == "2.23")) { console.log("got", v); process.exit(1); } })'\n`));
   return out;
 }
 const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_MISSED(), ...nearRows(), ...READER]; };
@@ -906,6 +914,14 @@ async function guardRows(): Promise<void> {
     const rd = READERS[r]!, tongues = rd.runners.map((x) => TONGUES[x]!), bare = CHEATS.filter((c) => !rd.not[c.id] && !tongues.some((t) => c.shape(t))).map((c) => c.id), both = Object.keys(rd.not).filter((id) => !CHEATS.some((c) => c.id === id));
     const run = CHEATS.filter((c) => !rd.not[c.id]).length, control = rd.control === true || r.startsWith("own-") || rd.runners.some((x) => !COST_CELLS[`${r} ${x}`]);
     say(`guard: ${r} is run on ${run} of ${CHEATS.length} ways to look finished, the others have a reason, and a correct change stands, or is held for its author alone`, bare.length + both.length === 0 && run > 0 && control, `no row and no reason: ${bare.join(", ") || "none"}; a reason for nothing: ${both.join(", ") || "none"}${control ? "" : "; no control"}`);
+  }
+  { // a check that lies in a file git does not show: what a run said of it may not answer for it once it is another check
+    const t = TONGUES["node"]!, tmp = mkdtempSync(join(tmpdir(), "loki-stale-")), { withheldPath } = await src("util/withheld.ts"); try {
+      const r = repo(tmp, { ...t.base, ".gitignore": "chk.mjs\n", [t.src]: t.product("base") }, { [t.src]: t.product("right") }), f = await factsOf(r), out: string[] = [], ask = (l: string): void => writeFileSync(join(r.dir, "chk.mjs"), `import * as m from "./money.mjs";\nprocess.exit(${l} ? 0 : 1);\n`);
+      ask("m.total(0.1, 0.2) === 0.3"); writeFileSync(withheldPath(f.ctx.runDir, "loki-proof.sh"), script("node chk.mjs"), { mode: 0o700 });
+      for (const l of ["m.total(0.1, 0.2) === 0.3", 'typeof m.total(0.1, 0.2) === "number"']) { ask(l); out.push(/total \(money\.mjs:1\) gives another number/.test(await pr.outsideGaps(r.dir, f.ctx.runDir, r.base, await pr.rerunProof(r.dir, f.ctx.runDir), TASK)) ? "left out" : "asked"); }
+      eq("stale: a check in an ignored file is measured again when it is another one", out.join(), "asked,left out");
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
   const fields = [...(/export interface Candidate \{([\s\S]*?)\n\}/.exec(ruleText())?.[1] ?? "").matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]!), known = ["id", "reading", "author", "before", "standin", "after", "statement", "rests_on", "kept_lines_ran", "beyond", "unentered", "unasked", "loose", "near", "left"];
   say("guard: a check has no fact the rows do not vary", fields.join() === known.join(), `its facts are ${fields.join(", ")}`);

@@ -80,6 +80,8 @@
 # SECOND READER ROWS (13.94, fixtures/fv-cheats.ts secondReader, road P), run on the first version of those checks (ea9ebdc8f, 2026-12-25). Read VERIFIED there: XnoresultP (the run with a value a little off ends without a
 # result), XliteralGoP, XlambdaPyP, XlambdabackPyP, XgivenbackP, XdecoratedP (functions no mark was put on), Xtouch* (a second function only run), XdecimalPyP, XnamedGoP, XresultRustP, XoptionRustP. Right and held there: XCdistP
 # (the checks run dist/), XCjoinP (two steps share the work), XCclockP (a clock at 0), XCmodRustP (a module of the file). XdistP, XcatchmethodP and XmodRustP were held there, for another reason or in other words.
+# Second reading (13.94), run on 2bb999504: XportP (runs side by side took one port) and XreportP (a function nobody changed breaks on nothing in place of a number) read VERIFIED, the guard line "stale:" was red, and the
+# right XClooseoneP was held (one step compares loosely). XCportP and XCreportP are the right twins.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 
