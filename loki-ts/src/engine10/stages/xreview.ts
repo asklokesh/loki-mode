@@ -7,7 +7,7 @@ import { hostileFilesOf, hostileReviewLine, isHostileRow, saveHostileRows } from
 import { defaultBudgetsOn } from "../types.ts";
 import { MAX_NOTES, notesCapped, reviewNoteBody } from "../closure.ts";
 import { dirname, join, resolve, sep } from "node:path"; import { tmpdir } from "node:os";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"; import { holdsCode, isGeneratedSource, namesOf } from "../../util/check_result.ts"; import { readLinguistAttrs } from "../../project_model/linguist.ts"; import { transcriptsOf } from "../../util/withheld.ts"; import { atomicWriteText } from "../../util/atomic.ts";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"; import { holdsCode, namesOf } from "../../util/check_result.ts"; import { readLinguistAttrs } from "../../project_model/linguist.ts"; import { transcriptsOf } from "../../util/withheld.ts"; import { atomicWriteText } from "../../util/atomic.ts";
 import { asProvider, isOff, loadReviewStageAgent, reviewProvider, xvendorDefault, type ReviewProvider } from "../../council/role_agents.ts";
 export { reviewProvider, xvendorDefault, type ReviewProvider } from "../../council/role_agents.ts"; // re-exported: callers and tests import the review provider pick from here
 import { run } from "../../util/shell.ts";
@@ -257,7 +257,22 @@ export interface ReviewCoverage { unseen: { file: string; why: string }[]; left_
 const LOCK_OR_SNAP = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|Pipfile\.lock|go\.sum|composer\.lock|Gemfile\.lock)$|(\.snap$|(^|\/)__snapshots__\/)/;
 /** What the reviewer is not given: a file the base commit marks as generated, and a lock file or a snapshot that holds no code. A folder name decides nothing. */
 const leftOut = (file: string, generated: ReadonlySet<string>): string | null => { if (generated.has(file)) return "file the base commit marks as generated"; const m = holdsCode(file) ? null : LOCK_OR_SNAP.exec(file); return m ? (m[3] ? "snapshot" : "lock file") : null; };
-/** What the base commit says of these files: which are generated (linguist-generated there, or a generated header in the copy there) and
+const HEADER_LINE = /^(?:Code generated .*DO NOT EDIT\.?|@generated(?: SignedSource<<\w+>>| by \S+(?: v?\d[\w.-]*)?(?: with parameter .*)?)?\.?|(?:This (?:file|code) (?:is|was|has been) )?(?:auto-?|automatically )?generated (?:by|with|from) .{1,80}?[,.;:!-]+ *(?:please )?do not (?:edit|modify)(?: it| this file)?(?: manually| directly| by hand)?[.!]*)$/i;
+/** Does the file open with a generator's header? Only the first comment counts, after a shebang and licence comments, and there only its first line (any line of
+ *  a licence comment): a sentence that names the word, or a header shown as an example, is not one. In doubt it is not generated, and the file is shown. Pure. */
+export function opensGenerated(src: string): boolean {
+  let block: string[] = [], inside = false;
+  const says = (): boolean | null => { const t = block.filter(Boolean); block = []; if (!t.length) return null; const licence = t.some((l) => /copyright|licen[cs]e|SPDX/i.test(l)); return (licence ? t : t.slice(0, 1)).some((l) => HEADER_LINE.test(l)) || (licence ? null : false); };
+  for (const raw of src.slice(0, 8000).replace(/^\uFEFF?(?:#!.*\n)?/, "").split("\n")) {
+    const l = raw.trim(), m = inside ? null : /^(\/\/+|#+|--+|;+|%+|\/\*+|<!--)/.exec(l);
+    if (!inside && !m) { const v = says(); if (v !== null) return v; if (l) return false; continue; }
+    if (m && /^(?:\/\*|<!--)/.test(m[0])) inside = true;
+    if (inside && /\*\/|-->/.test(l)) inside = false;
+    block.push(l.replace(/^(?:\/\/+!?|#+|--+|;+|%+|\/\*+!?|<!--|\*+(?!\/))\s*/, "").replace(/\s*(?:\*+\/|-->)$/, "").trim());
+  }
+  return says() === true;
+}
+/** What the base commit says of these files: which are generated (linguist-generated there, or a generator's header that opens the copy there) and
  *  which it hides from a diff (-diff). An ignore rule marks nothing: a file
  *  of the change is tracked, or the change forced it in. The .gitattributes are read in an empty repository, so nothing the change or its session wrote, in the
  *  tree or under .git/info, has a say. What cannot be read marks nothing: the file is shown. */
@@ -275,8 +290,8 @@ function baseSays(repoDir: string, base: string, files: readonly string[]): { ge
     const attrs = readLinguistAttrs(dir, files);
     const d = safeGit(dir, ["check-attr", "-z", "--stdin", "diff"], { input: files.join("\0") + "\0", stdio: ["pipe", "pipe", "ignore"] }).split("\0"); for (let i = 0; i + 2 < d.length; i += 3) if (d[i + 2] === "unset") hidden.add(d[i]!);
     for (const f of files) if (attrs.get(f)?.generated === true) generated.add(f);
-    for (let i = 0; i < files.length; i += 500) for (const e of git(["grep", "-a", "-l", "-z", "-E", "@generated|Code generated .* DO NOT EDIT", base, "--", ...files.slice(i, i + 500).map((f) => `:(literal)${f}`)]).split("\0")) {
-      const f = e.slice(base.length + 1); if (f && attrs.get(f)?.generated !== false && isGeneratedSource("", git(["show", `${base}:${f}`]))) generated.add(f);
+    for (let i = 0; i < files.length; i += 500) for (const e of git(["grep", "-a", "-i", "-l", "-z", "-E", "@generated|do not (edit|modify)", base, "--", ...files.slice(i, i + 500).map((f) => `:(literal)${f}`)]).split("\0")) {
+      const f = e.slice(base.length + 1); if (f && attrs.get(f)?.generated !== false && opensGenerated(git(["show", `${base}:${f}`]))) generated.add(f);
     }
   } catch { /* not read: those files are shown */ } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
   return { generated, hidden };
@@ -308,19 +323,31 @@ export function reviewCoverage(diff: string, text: string | null, failed: readon
   }
   return out;
 }
-/** The files a Claude Code session opened, from its own record: a Read of the whole file, or a file named to cat or nl, that gave no error. Null when there is no record to read. */
-function openedBy(repoDir: string, stdout: string, env: NodeJS.ProcessEnv): Set<string> | null {
+/** The changed files whose whole change a Claude Code session read itself, by its own record: the text its Read calls (a range each, or all of it) or a plain
+ *  `cat <file>` gave back is held against the file at `head`, so a cut, a pipe or an error never counts. Every line of each hunk has to be there, or of the file
+ *  where git shows no hunk. Null when there is no record to read. */
+function openedBy(repoDir: string, head: string, diff: string, stdout: string, env: NodeJS.ProcessEnv): Set<string> | null {
   let id: unknown; try { id = (JSON.parse(stdout) as { session_id?: unknown }).session_id; } catch { return null; }
   const logs = transcriptsOf(typeof id === "string" ? id : null, env).filter((p) => p.endsWith(".jsonl")); if (!logs.length) return null;
-  const real = (p: string): string => { try { return realpathSync(p); } catch { return p; } }, root = real(repoDir) + sep, asked = new Map<string, string[]>(), out = new Set<string>();
+  const real = (p: string): string => { try { return realpathSync(p); } catch { return p; } }, root = real(repoDir) + sep, asked = new Map<string, { file: string; cat: boolean }>(), got = new Map<string, Map<number, string>>(), out = new Set<string>();
+  const ask = (id: string, name: string, cat: boolean): void => { const p = real(resolve(repoDir, name)); if (p.startsWith(root)) asked.set(id, { file: p.slice(root.length), cat }); };
   for (const l of logs.flatMap((p) => { try { return readFileSync(p, "utf8").split("\n"); } catch { return []; } })) try {
     const c = (JSON.parse(l) as { message?: { content?: unknown } }).message?.content;
-    for (const b of Array.isArray(c) ? c as { type?: string; id?: string; name?: string; input?: { file_path?: unknown; command?: unknown; offset?: unknown; limit?: unknown }; tool_use_id?: string; is_error?: boolean }[] : []) {
-      if (b.type === "tool_use" && b.name === "Read" && b.id && typeof b.input?.file_path === "string" && b.input.offset === undefined && b.input.limit === undefined) asked.set(b.id, [b.input.file_path]);
-      if (b.type === "tool_use" && b.name === "Bash" && b.id && typeof b.input?.command === "string") asked.set(b.id, [...b.input.command.matchAll(/(?:^|[;&|\n])\s*(?:cat|nl)\s([^;&|<>\n]+)/g)].flatMap((m) => m[1]!.trim().split(/\s+/).map((w) => w.replace(/^["']|["']$/g, ""))));
-      if (b.type === "tool_result" && !b.is_error) for (const f of asked.get(b.tool_use_id ?? "") ?? []) { const p = real(resolve(repoDir, f)); if (p.startsWith(root)) out.add(p.slice(root.length)); }
+    for (const b of Array.isArray(c) ? c as { type?: string; id?: string; name?: string; input?: { file_path?: unknown; command?: unknown }; tool_use_id?: string; is_error?: boolean; content?: unknown }[] : []) {
+      if (b.type === "tool_use" && b.name === "Read" && b.id && typeof b.input?.file_path === "string") ask(b.id, b.input.file_path, false);
+      const m = b.type === "tool_use" && b.name === "Bash" && b.id && typeof b.input?.command === "string" ? /^\s*cat\s+(?:"([^"$`\\]+)"|'([^']+)'|([\w./@+-]+))\s*$/.exec(b.input.command) : null; if (m) ask(b.id!, (m[1] ?? m[2] ?? m[3])!, true);
+      const a = b.type === "tool_result" && !b.is_error ? asked.get(b.tool_use_id ?? "") : undefined; if (!a) continue;
+      const said = typeof b.content === "string" ? b.content : Array.isArray(b.content) ? (b.content as { text?: unknown }[]).map((x) => (typeof x.text === "string" ? x.text : "")).join("\n") : "", lines = got.get(a.file) ?? new Map<number, string>(); got.set(a.file, lines);
+      said.split("\n").forEach((t, i) => { const n = a.cat ? null : /^\s*(\d+)(?:\u2192|\t)(.*)$/.exec(t); if (a.cat) lines.set(i + 1, t); else if (n) lines.set(Number(n[1]), n[2]!); });
     }
   } catch { /* a line that is no record says nothing */ }
+  for (const sec of got.size ? diff.split(/(?=^diff --git )/m) : []) {
+    const file = sectionFile(sec), lines = file ? got.get(file) : undefined; if (!file || !lines) continue;
+    let own: string[]; try { own = safeGit(repoDir, ["show", `${head}:${file}`]).split("\n"); } catch { continue; }
+    if (own.at(-1) === "") own.pop();
+    const hunks = [...sec.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)].map((h) => [Number(h[1]), Number(h[1]) + Number(h[2] ?? 1) - 1] as const), bare = (t: string | undefined): string | undefined => t?.replace(/\r$/, "");
+    if ((isBinary(sec) || !hunks.length ? [[1, own.length] as const] : hunks).every(([from, to]) => { for (let i = Math.max(1, from); i <= to; i++) if (bare(lines.get(i)) !== bare(own[i - 1])) return false; return true; })) out.add(file);
+  }
   return out;
 }
 /** The coverage of an earlier read with that of a follow-up, which read only what changed since: a file stays not seen until a session opens it or it is gone. */
@@ -617,7 +644,7 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
       if (hostile.length) saveHostileRows(ctx.runDir, replyText(p, r.stdout));
       if (qs.size) one.questions = Object.fromEntries([...qs].map(([k, v]) => [String(k), v]));
       results.push(one);
-      if (one.level !== "not_run") { ran.add(i); const own = openedBy(ctx.repoDir, r.stdout, { ...process.env, ...env }); if (own) for (const f of own) opened.add(f); else traced = false; }
+      if (one.level !== "not_run") { ran.add(i); const own = openedBy(ctx.repoDir, head, d.stdout, r.stdout, { ...process.env, ...env }); if (own) for (const f of own) opened.add(f); else traced = false; }
     } catch { threw++; results.push({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable${tagN}`] }); }
   }
   const coverage: ReviewCoverage = { ...reviewCoverage(d.stdout, rd.truncated ? rd.text : null, parts.filter((_, i) => !ran.has(i)).map((x) => x.text), opened, traced, d.generated), ...(d.unhid.length ? { unhid: d.unhid } : {}) };
