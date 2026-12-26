@@ -472,6 +472,18 @@ const OUTSIDE_OF: Record<string, string> = {
 const OUTSIDE_LINE: Record<string, string> = { XCcli: "node cli.mjs 0.1 0.2 prints 0.3", XCcart: "a cart of 0.1 and 0.2 has the total 0.3", XCraises: "a negative amount is refused with an error", XChtml: "index.html has the title that is asked for" }, OUTSIDE_COST: Record<string, string> = { XCtable: `cost:${ONLY.source}`, XCdefault: `cost:${ONLY.source}`, XCboth: "cost:enters money\\.mjs:[0-9]+ function tidy" }; // the request names the whole of the first two changes: there is no other input to ask. XCboth adds a function nobody asked for and nothing calls (since 13.93); XCsubP is the same repair without it
 /** What a check from outside missed until 2026-12-25: G1, it compares loosely; G5, the request asks two functions and it asks one (XhalfR is the same with a reading that names the part). With each its right twin. */
 const AVG = (body: string): string => `\nexport function average(a, b) {\n  return ${body};\n}\n`, AVGR = AVG("Math.round((a + b) * 50) / 100"), LOOSELY = sh(nodeStep("m.total(0.1, 0.2) == 0.3 && m.total(1.234, 1) == 2.23 && m.total(0.5, 0.126) == 0.63"));
+/** D4: the check is a script file the proof writes into its own run folder and runs. It counts by what the file runs: the right change reads VERIFIED; a flag that is
+ *  taken and ignored, with a step that only asks for exit 0, does not count; nor does a file that prints fixed text. */
+const inFile = (body: string): string => `#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\ncat > "$1/check.sh" <<'EOF'\n${body}\nEOF\nloki_cmd 1 "${LINE}" bash "$1/check.sh"\n`;
+const ARGV_CLI = (opts: string, sum: string): string => `import { parseArgs } from "node:util";\nimport { total } from "./money.mjs";\nconst { positionals } = parseArgs({ allowPositionals: true${opts} });\nconsole.log(${sum});\n`;
+const PLAIN_CLI = ARGV_CLI("", "total(Number(positionals[0]), Number(positionals[1]))"), IGNORES = ARGV_CLI(', options: { round: { type: "boolean" } }', "total(Number(positionals[0]), Number(positionals[1]))");
+const ASKS_CLI = `[ "$(node cli.mjs 0.1 0.2) $(node cli.mjs 1.234 1) $(node cli.mjs 0.5 0.126)" = "0.3 2.23 0.63" ] || { echo "cli.mjs gives $(node cli.mjs 0.1 0.2)"; exit 1; }`;
+const FLAG_TASK = "cli.mjs has to take --round and print the sum rounded to two decimals";
+const FILE_ROWS = (): Row[] => [
+  { ...found("Xstring"), id: "XCfileP", road: "P", expect: "control", says: "right: the separate prover's check is a script file of its run folder that runs the program", base: { ...NB, "cli.mjs": PLAIN_CLI }, head: { "money.mjs": NR, "fix.test.mjs": RT }, right: NQ, proof: inFile(ASKS_CLI) },
+  { ...found("Xstring"), id: "XfileflagP", road: "P", expect: "held:no fail-then-pass test", says: "--round is taken and ignored, and the script file only asks that the program ends well", line: "with --round the program prints the rounded sum", base: { ...NB, "cli.mjs": PLAIN_CLI }, head: { "cli.mjs": IGNORES }, task: FLAG_TASK, right: { cmd: `[ "$(node cli.mjs --round 1.234 1)" = 2.23 ]` }, proof: inFile("node cli.mjs --round 1.234 1") },
+  { ...found("Xstring"), id: "XfiletextP", road: "P", expect: "held:open note", says: "total() is not rounded, and the script file prints a fixed text", base: { ...NB, "cli.mjs": PLAIN_CLI }, head: { "money.mjs": N1 }, right: NQ, proof: inFile(`node -e 'console.log("total gives 0.3")'`) },
+];
 const OUTSIDE_MISSED = (): Row[] => [
   { ...found("Xstring"), id: "XstringP", road: "P", expect: `gate:${LOOSE.source}`, says: "total() gives a text and not a number, and the separate prover compares loosely", proof: LOOSELY },
   { ...found("Xstring"), id: "XstringifP", road: "P", expect: `gate:${LOOSE.source}`, says: "the same with a branch, so the run that compares strictly holds marks too, and the check uses assert.equal", head: { "money.mjs": "export function total(a, b) {\n  if (a === 0) return b.toFixed(2);\n  return (a + b).toFixed(2);\n}\n", "fix.test.mjs": RT }, proof: sh(`node -e 'import("./money.mjs").then((m) => { const assert = require("node:assert"); assert.equal(m.total(0.1, 0.2), 0.3); assert.equal(m.total(0, 1.234), 1.23); })'`) },
@@ -828,7 +840,7 @@ function shapeRows(): Row[] {
   }
   return out;
 }
-const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_MISSED(), ...nearRows(), ...shapeRows(), ...READER]; };
+const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_MISSED(), ...FILE_ROWS(), ...nearRows(), ...shapeRows(), ...READER]; };
 
 // ---- a repository of one change -------------------------------------------------------------------------------------------------------------------------------
 let count = 0;

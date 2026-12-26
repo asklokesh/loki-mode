@@ -1555,6 +1555,23 @@ const head = [ok("doc", "reader"), ok("unit", "runner")], wo = [bad("doc"), bad(
 console.log([f(head, head, wo, false), f(head, head, wo, true), f(head, head, wo)].map((x) => JSON.stringify(x)).join(" "));' 2>&1)"
 [ "$CPF" = '["unit"] ["doc","unit"] ["doc","unit"]' ] && ok "CHANGE-PROOF: a file read is no proof of a code change" || bad "CHANGE-PROOF gave: $CPF"
 
+# D4 (proof_rerun.ts _lfile, fileKind): a step that runs a script file of the proof's own run folder is judged by that file's commands as they were when the step
+# started. It counts only when they run the repository's own code; a fixed text, an unrelated program, a missing or too large file do not, and the receipt says why.
+SF="$(cd "$ROOT/loki-ts" && G="$G6" bun --no-env-file --config=/dev/null -e '
+const pr = await import("./src/engine10/proof_rerun.ts"), { writeFileSync } = await import("node:fs");
+const g = process.env.G, k = (text, args = []) => pr.fileKind({ text, cwd: g, args }, g);
+const kinds = [k("[ \"$(sh tools/mulcheck.sh)\" = 1 ]"), k("cd \"$LOKI_REPO\" && sh ./tools/mulcheck.sh | grep -q ok"), k("out=\"$(sh \u0027tools/mulcheck.sh\u0027)\"; test \"$out\" = ok"), k("cd \"$1\" && sh tools/mulcheck.sh >o; diff o want", [g]), k("test \"$(./tools/run.sh)\" = 1"), k("cd \"${LOKI_REPO}\"; node --test"),
+  k("sh tools/mulcheck.sh"), k("sh tools/mulcheck.sh; [ 1 = 1 ]"), k("[ -n \"$(sh tools/mulcheck.sh)\" ]"),
+  k("echo \"b 3\""), k("python3 -c \u0027print(\"b 3\")\u0027"), k("python3 /tmp/elsewhere.py lib.sh"), k("cd /tmp && sh tools/mulcheck.sh"), k("echo sh tools/mulcheck.sh"), k("cat lib.sh"), k("cat <<EOF\nsh tools/mulcheck.sh\nEOF"), k(null)].join(" ");
+const run = g + "/.loki/runs/r1", step = (file, body) => `printf \u0027%s\\n\u0027 \u0027${body}\u0027 > "$1/${file}"\nloki_cmd 1 "${file}" bash "$1/${file}"`;
+writeFileSync(run + "/loki-proof.sh", "#!/bin/bash\n. \"$LOKI_SCRATCH/loki-check.sh\"\n" + [step("c.sh", "sh tools/mulcheck.sh 2>&1 | grep -v zzz; [ \"${PIPESTATUS[0]}\" = 0 ]"), step("c.sh", "echo fixed text"), "loki_cmd 1 gone sh -c true", `printf \u0027sh tools/mulcheck.sh\\n\u0027 > "$1/big.sh"; head -c 200001 /dev/zero | tr \u0027\\0\u0027 \u0027#\u0027 >> "$1/big.sh"\nloki_cmd 1 "big" bash "$1/big.sh"`].join("\n") + "\n");
+const head = await pr.rerunProof(g, run), steps = head.checks.map((c) => `${c.what}:${c.ok}:${c.real === true}:${c.kind}:${/mulcheck/.test(c.cmd ?? "")}`).join(" ");
+const why = head.tail.split("\n").filter((l) => l.startsWith("Loki did not count")).map((l) => /could not read/.test(l) ? "unread" : /runs nothing of the repository/.test(l) ? "nothing" : "?").join(",");
+const own = await pr.proofWithoutChange(g, run, (await import("node:child_process")).execFileSync("git", ["-C", g, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), head, [{ path: "lib.sh", added: false }], []);
+console.log([kinds, steps, why, own.ok + ":" + own.steps.join(",")].join(" | "));' 2>&1)"
+XSF="runner runner runner runner path runner other other other other other other other other other other other | c.sh:true:true:runner:true c.sh:true:false:other:false gone:true:false:inert:false big:true:false:other:false | nothing,unread | false:"
+[ "$SF" = "$XSF" ] && ok "D4: a script file of the run folder counts by what it ran when the step started; fixed text, unrelated or inline programs, unreadable files do not, and the receipt says why" || bad "D4 script files gave: $SF (want: $XSF)"
+
 # Base run budget (v131 STALLED tq runs): a suite that takes ~250 s on the change got 60 s on base, timed out, and its pre-existing red was blamed on the change.
 # A base run now gets the same 300 s its own run gets (bounded by a third of the run cap); a cut base run is recorded on the receipt line as "base run
 # incomplete" and excuses nothing; a base entry cut with a shorter budget is measured again, one cut at the current budget is kept.

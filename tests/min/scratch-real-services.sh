@@ -495,6 +495,31 @@ const oc = await import(R + "features/opus_consult.ts"), pl = await import(R + "
 oc.__setJudgeCallForTests(async (_s, p) => { prompts.push(p); return { text: "Read.\n" + JSON.stringify(U(good)), usd: 0, outcome: "ok" }; });
 const und = await pl.understandFor({ runDir, repoDir: d, baseSha: git(d, "rev-parse", "HEAD"), emit: (type, stage, data) => ev.push({ type, data }) }, undefined, "Charge cards with Stripe.", null, null);
 out.asked = [prompts.length, prompts[0].includes(ic.NAMES_ASK), JSON.stringify(joined(und.data)) === JSON.stringify(good)];
+// NAME-AGAIN: one follow-up for the nominated words the first answer left out. reply: the follow-up answer built from what was asked; "no" is an explicit not a product.
+const again = async (id, lines, first, reply) => {
+  const d2 = T + "/again-" + id, run2 = d2 + "-run", seen = []; fs.mkdirSync(d2); fs.mkdirSync(run2); git(d2, "init", "-q"); put(d2, { "README.md": "one small app\n" }); git(d2, "commit", "-q", "-m", "base"); put(d2, { "a.js": "export const a = () => console.log(\"logged\");\n" });
+  oc.__setJudgeCallForTests(async (_s, p) => {
+    seen.push(p); if (!p.startsWith("Question (names-again)")) return { text: JSON.stringify({ ...U(first), acceptance: lines.map((line) => ({ line, source: "stated", from: "" })) }), usd: 0, outcome: "ok" };
+    const asked = [...p.matchAll(/^(\d+)\. word ("[^"]*") in the line: /gm)].map((m) => ({ n: Number(m[1]), word: JSON.parse(m[2]) })), text = reply(asked); return { text: typeof text === "string" ? text : JSON.stringify({ words: text }), usd: 0, outcome: "ok" };
+  });
+  const call = () => pl.understandFor({ runDir: run2, repoDir: d2, baseSha: git(d2, "rev-parse", "HEAD"), emit: () => {} }, undefined, lines.join("\n"), null, null), one = await call(); await call();
+  const st = m.ruleStatus(lines, { ...run(d2), lines: Object.fromEntries(lines.map((_, k) => [String(k + 1), { proved: 2, failed: 0, http: 0 }])) }, null, joined(one.data));
+  return [seen.length, st.map((x) => (x.question ? /the line names ([^;]*), which/.exec(x.question)?.[1] ?? "?" : "met")).join(" / ")];
+};
+const none = { outside: [], other: [] }, no = (a) => ({ ...a, product: false, why: "no product" }), yes = (a) => ({ ...a, product: true, why: "the line posts there" });
+const PY2 = "With notify=False nothing is posted and `list_orders(cursor=None)` answers", SLACK = "When notify=True, post the order to Slack", PAY = "`send(provider=\u0027Stripe\u0027)` charges the card";
+out.again = {
+  right: await again("right", [PY2], none, (a) => a.map(no)),
+  slack_said: await again("said", [SLACK], none, (a) => a.map((x) => (x.word === "slack" ? yes(x) : no(x)))),
+  slack_left: await again("left", [SLACK], none, () => []),
+  slack_bad: await again("bad", [SLACK], none, () => "I cannot tell"),
+  slack_nowhy: await again("nowhy", [SLACK], none, (a) => a.map((x) => ({ ...x, product: false }))),
+  slack_word: await again("word", [SLACK], none, (a) => a.map((x) => ({ ...no(x), product: "false" }))),
+  slack_two: await again("two", [SLACK, "the Slack label is shown"], none, (a) => a.map((x) => (x.n === 2 ? yes(x) : no(x)))),
+  stripe: await again("stripe", [PAY], none, (a) => a.filter((x) => x.word !== "stripe").map(no)),
+  mentioned: await again("mentioned", ["post the order to Slack"], { outside: [{ name: "Slack", packages: [] }], other: [] }, (a) => a.map(no)),
+  no_names: await again("nonames", [SLACK], undefined, (a) => a.map(no)),
+};
 console.log(JSON.stringify(out));' 2>&1)"
 python3 -I - "$ON" > "$T/names.out" 2>&1 <<'PY' || true
 import json, sys
@@ -519,9 +544,15 @@ res(o["hold"] == [[], [], ["stripeerror", "product stripe"]], "NA7 a line Loki a
 res(o["asked"] == [1, True, True], "NA8 one call: the question goes with the understand question, and the plan stage records the names with their reasons", o["asked"])
 res(o.get("resumed") == [True] * 3, "NA9 a resumed run reads the same names from its event log and holds the same lines", o.get("resumed"))
 res(o.get("no_git") == ["unmet held"], "NA10 a base git cannot read releases no product", o.get("no_git"))
+g = o.get("again", {})
+res(g.get("right") == [2, "met"], "NA11 words the first answer left out are asked once more, an explicit no releases them, and a resumed stage asks nothing again", g.get("right"))
+res(g.get("slack_said") == [2, "slack"] and [g.get(k) for k in ["slack_left", "slack_bad", "slack_nowhy", "slack_word"]] == [[2, "true, slack"]] * 4, "NA12 Slack only logged stays held: said a product, left out, unreadable, no reason, a no that is not the value false", g)
+res(g.get("slack_two") == [2, "slack / slack"], "NA13 a word called a product in one line and not in another stays held in both", g.get("slack_two"))
+res(g.get("stripe") == [2, "stripe"], "NA14 provider='Stripe' never sent stays held: only the words explicitly called no product are dropped", g.get("stripe"))
+res(g.get("mentioned", [0])[0] == 1 and g.get("mentioned", [0, ""])[1] != "met" and g.get("no_names") == [1, "true, slack"], "NA15 no second call when every word is mentioned, or when the first answer gave no names, and both stay held", g)
 PY
 while IFS= read -r l; do case "$l" in "OK "*) ok "${l#OK }" ;; *) bad "${l#NO }" ;; esac; done < "$T/names.out"
-[ "$(grep -c . "$T/names.out")" = 169 ] || bad "name rows: $(grep -c . "$T/names.out") results, want 169"
+[ "$(grep -c . "$T/names.out")" = 174 ] || bad "name rows: $(grep -c . "$T/names.out") results, want 174"
 # ---- Outside listener (#713): a daemon that left the process group, lost the nonce and sits in a temp directory the script made outside the scratch. ----
 # L1: a script run through util/shell.ts run wrapped in withScratchMarker (the marker on descriptor 3) makes a directory directly under /tmp and starts a python
 # listener that double-forks, setsids and runs under env -i, then exits. After cleanupSessionScratch it is stopped (why: the marker), its directory is gone, and

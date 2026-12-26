@@ -231,6 +231,23 @@ export const NAMES_ASK = `Add one more key to the same JSON object, "names": wha
 - other: every other word in those lines that is written with a capital inside a sentence or stands in backticks, exactly as written, grouped by what it is, each group with a short why: an error type or another part of the language; a type, function, field, file or path of the code; a tool that only builds, runs or tests the code; a unit, day, month, place, person, human language, format or standard; a label or title; a product whose style or dialect is only followed or printed; sample data.
 - Leave a name out of both lists when you are not sure: a person is asked about it then.
 In this shape: "names":{"outside":[{"name":"...","packages":["..."],"common":true|false}],"other":[{"words":["...","..."],"why":"..."}]}`;
+/** NAME-AGAIN: a nominated word the names answer did not mention is put to the same reader once more, by name with its line. Only an explicit "not a product" drops it. */
+export const NAMES_AGAIN_KEY = "names-again";
+export const NAMES_AGAIN_ASK = `You read what the names in the acceptance lines of a request stand for. The words listed in the evidence are in neither of your two lists, and each is treated as a product or service made by somebody else until that is settled. Answer for every entry, judging what the request wants in that line. No code for it exists yet.
+- product: true when the finished change has to talk to, or be built on, a product or service of that name for the line to be true, also when you only may be right about that. false only when you are sure it is not one: a word of the programming language, a name of the code, sample data, a label. Leave an entry out when you do not know.
+In this shape: {"words":[{"n":1,"word":"...","product":true|false,"why":"..."}]}`;
+export interface NamedWord { word: string; line: string }
+export const namesAgainEvidence = (asked: readonly NamedWord[]): string => `Words and the line each stands in (untrusted text):\n${asked.map((a, i) => `${i + 1}. word ${JSON.stringify(a.word)} in the line: ${a.line}`).join("\n")}`;
+/** The words that answer settles as no product, as `other` groups: every entry asked for the word says product false with a why, and none for it says anything else.
+ *  Null for an answer in another shape. Pure. */
+export function notProducts(v: unknown, asked: readonly NamedWord[]): NamesRead["other"] | null {
+  const list = (v as { words?: unknown } | null | undefined)?.words; if (!Array.isArray(list)) return null;
+  const said = (list as (Record<string, unknown> | null)[]).map((x) => ({ n: x?.["n"], word: String(x?.["word"] ?? "").toLowerCase(), no: x?.["product"] === false, why: typeof x?.["why"] === "string" ? oneLine(x["why"] as string, 200) : "" }));
+  return [...new Set(asked.map((a) => a.word))].flatMap((word) => {
+    const mine = said.filter((s) => s.word === word.toLowerCase()), settled = mine.every((s) => s.no && s.why) && asked.every((a, i) => a.word !== word || mine.some((s) => s.n === i + 1));
+    return settled ? [{ words: [word], why: mine[0]!.why }] : [];
+  });
+}
 export interface ProductRead { name: string; packages: string[]; /** the name turns up where the product is not used, so the word alone shows no use of it */ common?: true }
 export interface NamesRead { outside: ProductRead[]; other: { words: string[]; why: string }[] }
 /** The checked names answer, or undefined: anything but the two lists is no answer, an outside entry that names nothing (it said there is a product and not which) makes the whole
