@@ -5,6 +5,16 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.98.0 - Loki starts your app for pictures only when you allow it
+
+### Changed
+- Loki no longer starts a project's app by itself to take before and after pictures. A start script runs with your rights and can write outside the copy it runs in, to a database or your home folder for example. To have pictures, set `verify.start_app: true` in `loki.yaml` on the default branch. Inside a container nothing changes.
+- The setting is read before the change, so a change cannot turn it on for itself. Without it, the receipt and the pull request say in one line that no page was looked at and name the setting. The label is not affected.
+- With `LOKI_VISUAL_GATE=1`, a page change now fails until the setting is there, as with any other missing picture.
+
+### Limits
+- This covers the pictures. The check after a pull request that an app still starts, and `loki verify`'s own start check, run as before; `LOKI_RUNTIME_GATE=0` turns off the one in `loki verify`.
+
 ## v13.97.1 - A stacked pull request goes to the right branch once the one below it is merged
 
 ### Added

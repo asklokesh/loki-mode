@@ -44,6 +44,7 @@ knowledge_sources:         # paths, globs or workspace owner/repo names read as 
 
 verify:
   scope: touched           # touched: test the packages a change is in and the ones that depend on them; all: every package, every time
+  start_app: false         # true: Loki may start this app to take pictures of changed pages; read at the base commit, not needed inside a container
 
 notifications:
   # NAME of the env var holding the Slack webhook URL  (env: LOKI_SLACK_WEBHOOK_ENV)
