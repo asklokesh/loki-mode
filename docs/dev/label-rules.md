@@ -41,7 +41,7 @@ request gives; and the checks from outside, together, enter every branch the cha
 
 | Rule | A case where it is wrong |
 | --- | --- |
-| check fails; a check fails | A test that fails now and then fails on this run only. |
+| check fails; a check fails | A test that fails now and then fails on this run only. A suite that was red before the change reads FAILED only when the comparison shows something new: a new failing id, the same id in another test program, another error, an error or id that names a changed file, or an id a targeted check failed too (`runner/repo_profile.ts` `nothingNew`). Otherwise it holds NOT PROVEN and the line names what could not be compared. |
 | no fail-then-pass test | The proof needs a service that is up in one of the two runs only. |
 | no fail-then-pass test, when only the session that wrote the change wrote the check | The change and its test are both right, and nobody else asked. |
 | no fail-then-pass test, when the check from outside asks only the request's example | The change is right for every input, and the separate session wrote too narrow a check. |

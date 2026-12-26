@@ -1362,6 +1362,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     }
     vs?.lap("checklist");
     const notExcused: string[] = []; const fullSeen: DeepCheck[] = []; const fullNotProven = new Set<string>(); // no-runner entries are dropped at not_proven: nothing ran, and the risk record keeps the full test command deferred
+    let nearFull: { changed: string[]; blocked: readonly string[]; shown: ReadonlySet<string> } | undefined; // FAILED-NEEDS-FINDING: what the full suites were compared with
     const fullErr = new Map<string, Record<string, string[]>>(); // fl24: each full suite's head error lines, for baseRedById below
     const ranDeeper: string[] = []; // selected deeper checks verify executed (pass or fail); markExecuted rebuilds the deferred list from all of them
     // NTF LOKI_E10_NO_TEST_FALLBACK (default on, =0 opts out): a low-tier verify that executed no test at all (ink: lint:tsc only; tera: cargo maps no test file) runs the repo's own
@@ -1414,7 +1415,8 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       if (baseOnDemandOn() && ctx.runDir) writeBaselineRecord(ctx.repoDir, ctx.runDir); // baseline.json follows what was measured on demand
       for (const n of baseUnmeasured) fullNotProven.add(n);
       const blockedIds = checks.filter((c) => c.result === "fail" && !suites.has(c) && !preRed.names.includes(c.name)).flatMap((c) => c.ids ?? []);
-      const shown = new Set(checks.filter((c) => touchedExcused.includes(c.name)).flatMap((c) => c.ids ?? [])), fa = attributeFullSuite(ctx.repoDir, ctx.baseSha, read === null ? [] : full, blockedIds, changed, symbols, shown); preRed.names.push(...fa.preExistingChecks); preRed.ids.push(...fa.preExistingIds); attr.introducedChecks.push(...fa.introducedChecks); attr.line = [attr.line, fa.line].filter(Boolean).join("; ") || null; notExcused.push(...whyFullSuiteNotExcused(ctx.repoDir, ctx.baseSha, full, changed, fa.preExistingChecks, blockedIds, shown)); // REPOMEM: same attribution for the full suite
+      const shown = new Set(checks.filter((c) => touchedExcused.includes(c.name)).flatMap((c) => c.ids ?? [])); nearFull = { changed, blocked: blockedIds, shown };
+      const fa = attributeFullSuite(ctx.repoDir, ctx.baseSha, read === null ? [] : full, blockedIds, changed, symbols, shown); preRed.names.push(...fa.preExistingChecks); preRed.ids.push(...fa.preExistingIds); attr.introducedChecks.push(...fa.introducedChecks); attr.line = [attr.line, fa.line].filter(Boolean).join("; ") || null; notExcused.push(...whyFullSuiteNotExcused(ctx.repoDir, ctx.baseSha, full, changed, fa.preExistingChecks, blockedIds, shown)); // REPOMEM: same attribution for the full suite
       for (const c of full) { // UNSTARTED: a full suite whose every test stopped on the same start error as on the base commit ran nothing on either side: not run here, never the change's
         if (c.result !== "fail" || !c.unstarted || preRed.names.includes(c.name) || baseUnstarted(ctx.repoDir, ctx.baseSha, c.cmd) !== c.unstarted) continue;
         c.result = "not_run"; c.reason = `${UNSTARTED_REASON}: ${c.unstarted}`; const k = checks.find((x) => x.name === c.name && suites.has(x)); if (k) { k.result = "not_run"; k.reason = c.reason; delete k.ids; delete k.first_error; }
@@ -1459,7 +1461,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       const withGone = <T extends Pick<ExogenousAttribution, "state" | "fresh" | "evidence">>(a: T, cwd: string): T => { const g = a.state === "compared" ? null : gone(cwd); return g ? { ...a, state: "compared", fresh: Math.max(1, a.fresh), evidence: `an installed package present at intake is gone (${g}), so the run changed what this check loads` } : a; };
       for (const c of fullSeen) {
         if (c.result !== "fail" || preRed.names.includes(c.name)) continue;
-        exoAttr[c.name] = { ...withGone(exogenousState(ctx.repoDir, ctx.baseSha, c, testsChanged), suiteSpecs.find((sp) => sp.name === c.name)?.cwd ?? "."), names_changed: c.names_changed ?? named(c.excerpt ?? "") }; // names_changed: read from the suite's whole output where the check was built
+        exoAttr[c.name] = { ...withGone(exogenousState(ctx.repoDir, ctx.baseSha, c, testsChanged, nearFull), suiteSpecs.find((sp) => sp.name === c.name)?.cwd ?? "."), names_changed: c.names_changed ?? named(c.excerpt ?? "") }; // names_changed: read from the suite's whole output where the check was built
       }
       for (const c of checks) {
         const t = tests.find((x) => testCheckName(x) === c.name);
