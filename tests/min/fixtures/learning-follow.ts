@@ -147,13 +147,24 @@ await leg("F6 a reverted outcome reaches takeBackOnBad", async () => {
   // a pull request of its own, merged 5 days ago: the one above was read more than 14 days after its merge, so it is settled and is not read again
   const url2 = "https://github.com/acme/followed/pull/2", at = new Date(NOW - 6 * DAY).toISOString();
   mkdirSync(join(record, "runs", "r02"), { recursive: true });
-  writeFileSync(join(record, "runs", "r02", "receipt.json"), JSON.stringify({ base_sha: made.head, head_sha: made.head }));
+  writeFileSync(join(record, "runs", "r02", "receipt.json"), JSON.stringify({ base_sha: made.head, head_sha: made.head, verdict: "NOT_PROVEN", checks: [{ name: "unit tests", result: "pass" }, { name: "lint", result: "fail" }], mutation_outcome: "no", not_proven: ["no tests executed"] }));
   rr.appendRun(record, { ev: "start", run_id: "r02", host_id: "h", source_id: "0000000000000001", path: made.dir, kind: "user", issue: null, branch: "b2", started_at: at });
   rr.appendRun(record, { ev: "end", run_id: "r02", host_id: "h", ended_at: at, verdict: "VERIFIED", pr_url: url2, pushed: true, worktree: "none", kept_reason: null, copy: "runs/r02" });
   revert = true;
   took.length = 0;
   await followLocal(h.db, { now: NOW + 3 * FOLLOW_EVERY_MS, refresh });
   eq(took, ["r02 reverted"], "take back");
+});
+await leg("F6b the note a taken-back change leaves says what its label rested on, and says so when that is not known", async () => { // plant: teach leaves `rested` out; restedOn names a check that failed
+  const { loadLessons, formatLessonList, restedOn } = await import(src("util/pr_lessons.ts"));
+  const { caseFromTakenBack } = await import(src("commands/review_eval.ts"));
+  const note = loadLessons(made.dir).find((l: { source: { pr: string } }) => l.source.pr === "acme/followed#2");
+  const rested = "When Loki finished it, its label was NOT PROVEN. Checks that passed: unit tests. No test was shown to fail without the change. Not shown then: No tests ran.";
+  eq([note.text.endsWith(`Look again at this kind of change before calling it done. ${rested}`), note.approval.state], [true, "proposed"], note.text);
+  eq(formatLessonList([note]).includes(`    ${rested}\n`), true, "the list shows it whole");
+  eq(typeof caseFromTakenBack(made.dir, note), "string", "still read as a taken-back note");
+  eq(restedOn(null), "its label is not known here: there is no record of the run to read.", "no receipt");
+  eq(/Shown to fail without the change: a\.test\.ts\./.test(restedOn({ verdict: "VERIFIED", checks: [{ name: "unit:a.test.ts", result: "pass" }], mutation_outcome: "yes", mutation_before: [{ file: "a.test.ts", lines: [] }] })), true, "a proving test is named");
 });
 h.close();
 await leg("F7 the far app starts no follower", async () => {
