@@ -671,6 +671,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
     fi
     case "$chg" in X_no* | XC_no*) road_env+=(npm_config_cache="$D/npm" UV_CACHE_DIR="$D/uv" UV_OFFLINE=1) ;; esac # the tool is not installed: not in a cache of this machine either
     case "$chg" in Rresolved | Rdropped | Cresolved) road_env+=(LOKI_ADDRESS_BASE=side) ;; esac # the run works on a branch whose target is side
+    [ "$chg" != XCnogrammarP ] || { mkdir -p "$D/no-grammars"; road_env+=(LOKI_GRAMMARS_DIR="$D/no-grammars"); } # an install that lost its grammar files
     [ ! -s "$D/wall.txt" ] || road_env+=(LOKI_E10_WALL=1 LOKI_E10_PLAN=1 LOKI_E10_WALL_ON_LEAN=1) # the session that writes a test before the change is off by default
     case "$chg" in RD*) road_env+=(LOKI_RISK_TIER=medium LOKI_REVIEW_PROVIDER=claude E2E_STUB_RV_SEQ="$D/rv") ;; esac # the reviewer reads at seal and answers from $D/rv by its place in the sequence
     if [ -n "${FV_ONLY:-}" ] && [ -n "${FV_PLANT_ENV:-}" ]; then read -r -a plant_env <<< "$FV_PLANT_ENV"; fi

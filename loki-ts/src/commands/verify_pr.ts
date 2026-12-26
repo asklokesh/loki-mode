@@ -1225,26 +1225,26 @@ function placeFences(fences: readonly TestFence[], trees: readonly string[]): st
   return fences.map((f) => posix.normalize(f.path));
 }
 
-export function judgePr(ref: PrRef, deps: VerifyPrDeps, workDir: string): VerifyPrResult {
+export async function judgePr(ref: PrRef, deps: VerifyPrDeps, workDir: string): Promise<VerifyPrResult> {
   const later: Later = {};
-  try { return judgePrBody(ref, deps, workDir, later); }
+  try { return await judgePrBody(ref, deps, workDir, later); }
   finally { if (later.services) deps.services?.stop(later.services); }
 }
 
-function judgePrBody(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: Later): VerifyPrResult {
+async function judgePrBody(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: Later): Promise<VerifyPrResult> {
   const t0 = Date.now();
-  let got = judgePrSteps(ref, deps, workDir, later);
+  let got = await judgePrSteps(ref, deps, workDir, later);
   // A CI setup that spoils its runs must not leave the pull request worse off than a repository with no CI file: nothing of those runs is kept, and every one is done again on fresh trees with no setup step.
   if (later.spoiled !== undefined && later.usedSetup) {
     if (later.services) deps.services?.stop(later.services);
     Object.assign(later, { noSetup: later.spoiled, spoiled: undefined, usedSetup: undefined, services: undefined, baseTests: undefined });
     const dir = join(workDir, "without-setup");
     mkdirSync(dir, { recursive: true });
-    got = judgePrSteps(ref, deps, dir, later);
+    got = await judgePrSteps(ref, deps, dir, later);
   }
   const bad = later.spoiled;
   const v1: VerifyPrResult = bad === undefined ? got : { ...got, verdict: "NOT PROVEN", blocked: true, failed: undefined, proof: undefined, reasons: [bad, ...got.reasons.filter((x) => x !== bad)] };
-  const read = deps.labelV2 ? later.baseTests?.(v1) ?? notMeasured(v1, "the pull request could not be run, so nothing was measured") : undefined;
+  const read = deps.labelV2 ? (await later.baseTests?.(v1)) ?? notMeasured(v1, "the pull request could not be run, so nothing was measured") : undefined;
   const measured: VerifyPrResult = read ? { ...v1, label_v2: later.spoiled === undefined ? read : { ...read, label: "NOT PROVEN", reasons: [later.spoiled, ...read.reasons] } } : v1;
   const r = heldByFinding(voidIfMoved(measured, deps), deps, later.author ?? null);
   return { ...r, durations: { ...r.durations, total_s: Math.round((Date.now() - t0) / 100) / 10 } };
@@ -1252,7 +1252,7 @@ function judgePrBody(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: Lat
 
 /** The route through the base commit's tests, set by judgePrSteps once both trees can be run. */
 interface Later {
-  baseTests?: (v1: VerifyPrResult) => LabelV2Reading;
+  baseTests?: (v1: VerifyPrResult) => Promise<LabelV2Reading>;
   /** Set when a CI setup step wrote a file the tests load: that run, and the reading it belongs to, do not count. */
   spoiled?: string;
   /** Set when a run had the CI setup steps; `noSetup` is why the second pass leaves them out. */
@@ -1292,7 +1292,7 @@ function heldByFinding(res: VerifyPrResult, deps: VerifyPrDeps, author: string |
   return { ...res, verdict: "NOT PROVEN", reasons: [...reasons, ...res.reasons], ...(res.proof && on ? { proof: { ...res.proof, stands: false, by: null, why: reasons[0]!, defects: on.open.map(({ runId: _run, unchecked: _un, ...d }): Defect => d), tree: "" } } : {}) };
 }
 
-function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: Later = {}): VerifyPrResult {
+async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: Later = {}): Promise<VerifyPrResult> {
   const durations: Record<string, number> = {};
   const res: VerifyPrResult = { verdict: "NOT PROVEN", reasons: [], pr: ref, base: null, head: null, checks: [], criteria: 0, blocked: false, issues: [], notes: [], durations };
   const np = (r: string): VerifyPrResult => ({ ...res, reasons: [...res.reasons, r] });
@@ -1564,11 +1564,11 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
   /** What the checks `cmds` leave out of the change in `tree`, asked only when the label would be VERIFIED. They run once more on a copy of `tree` with a mark in each
    *  branch the pull request adds or edits; the marks write to a file in the box, which comes back behind the runner's report. `need`: the tests that have to pass
    *  there; with none each command has to pass whole. Whatever was not measured reads null or "not known", and the last rule holds both. */
-  const gapsOf = (prep: Prep, tree: string, cmds: readonly string[], need: readonly string[] = []): ((test: string, files: readonly string[], check?: string) => Gaps) => {
+  const gapsOf = async (prep: Prep, tree: string, cmds: readonly string[], need: readonly string[] = []): Promise<(test: string, files: readonly string[], check?: string) => Gaps> => {
     const own = behind.length > 0 ? treeWith(tree, co.baseDir, behind, join(workDir, "own-change")) : tree;
     const out = outsideOfTrees(co.baseDir, own, said.join("\n\n"), join(workDir, "outside-repo"));
     if (out === null) return () => NOT_MEASURED;
-    const tag = randomBytes(16).toString("hex"), log = `/work/.loki-branches-${tag}`, marks = markBranches(out.marked.files, log);
+    const tag = randomBytes(16).toString("hex"), log = `/work/.loki-branches-${tag}`, marks = await markBranches(out.marked.files, log);
     const measure = (): string[] | null => {
       if (out.marked.unread.length > 0 || marks.unread.length > 0) return null;
       if (marks.branches.length === 0) return [];
@@ -1595,7 +1595,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     const unentered = measure();
     return (test, files, check = "") => {
       const t = testTextOf(tree, test, files);
-      return { beyond: unsaid ? "not known" : beyondByText(out.stated, `${check}\n${t.text}`, t.around, out.prose), unentered };
+      return { beyond: unsaid ? "not known" : beyondByText(out.stated, `${check}\n${t.text}`, t.around, out.prose), unentered, ...(marks.unread.length > 0 ? { unread: marks.unread } : {}) };
     };
   };
 
@@ -1648,7 +1648,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
 
   /** The route through the base commit's own tests (#939): a test the base commit already has and the pull request leaves alone is proof its author did not write. Its own rules are the
    *  issue's check's: base test files, base dependencies, no protected file, no link, green suites and a green merge. */
-  later.baseTests = (v1) => {
+  later.baseTests = async (v1) => {
     const said = res.notes.length;
     let order: LabelV2Reading["order"] = "not measured";
     const read = (label: LabelV2Reading["label"], base_tests: string[], reasons: string[]): LabelV2Reading => {
@@ -1741,7 +1741,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
     if (suites) return read(least === "NOT PROVEN" ? "NOT PROVEN" : "TESTED", shown, [suites.reasons.at(-1) ?? "a package suite does not hold"]);
     const intended = intendedChange(prep);
     if (intended) return read(least === "NOT PROVEN" ? "NOT PROVEN" : "TESTED", shown, [intended]);
-    const gaps = gapsOf(prep, tree, ran, shown), files = v1.verdict === "VERIFIED" ? v1.checks.flatMap((c) => checkFiles(c, co.baseDir)) : near;
+    const gaps = await gapsOf(prep, tree, ran, shown), files = v1.verdict === "VERIFIED" ? v1.checks.flatMap((c) => checkFiles(c, co.baseDir)) : near;
     const old = shown.map((id): Candidate => ({ ...gaps(id, files), id, reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null })), block = proofBlock(old);
     if (!block.stands) return read(least === "NOT PROVEN" ? "NOT PROVEN" : "TESTED", shown, [...flaky, block.why]);
     return read(label("VERIFIED", old, "NOT PROVEN"), shown, [...flaky, `${shown.length} test(s) the base commit already has fail there ${BASE_ROUTE_RUNS} times and pass on the pull request ${BASE_ROUTE_RUNS} times: ${few(shown.map(testCode))}${order === "measured" && moved === 0 ? "; one more run with the test files in another order gave the same results" : ""}`]);
@@ -1804,7 +1804,7 @@ function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: La
   if (sr) return sr;
   const intended = intendedChange(prep);
   if (intended) return ownTestsPath(`no independent check: ${intended}`, true);
-  const gaps = gapsOf(prep, checkHead, res.checks), children = proofs.map((p): ProofBlock => proofBlock(taskChecks(p.check, p.rows, (test) => gaps(test, checkFiles(p.check, co.baseDir), p.check)))), proof = proofBlock({ children });
+  const gaps = await gapsOf(prep, checkHead, res.checks), children = proofs.map((p): ProofBlock => proofBlock(taskChecks(p.check, p.rows, (test) => gaps(test, checkFiles(p.check, co.baseDir), p.check)))), proof = proofBlock({ children });
   if (!proof.stands) return ownTestsPath(`no independent check: ${proof.why}`, true);
   if (meta.sideBase !== undefined) {
     res.limit = meta.sideBase === null ? "the branch the pull request targets could not be read, so it is not known to be the default branch" : `the pull request targets ${meta.sideBase}, not the default branch`;
@@ -2311,10 +2311,10 @@ function realDeps(ref: PrRef, o: { outDir: string; env: NodeJS.ProcessEnv; out: 
 }
 
 /** One check in a work folder of its own, removed afterwards. When Loki could not finish (GitHub, git or the host failed) there is no verdict about the pull request, so blocked. */
-function judgeOnce(ref: PrRef, deps: VerifyPrDeps): VerifyPrResult {
+async function judgeOnce(ref: PrRef, deps: VerifyPrDeps): Promise<VerifyPrResult> {
   const work = mkdtempSync(join(tmpdir(), "loki-vpr-work-"));
   try {
-    return judgePr(ref, deps, work);
+    return await judgePr(ref, deps, work);
   } catch (e) {
     return { verdict: "NOT PROVEN", reasons: [e instanceof PrBlocked ? e.message : `could not evaluate the PR: ${redact(String(e), envTokens(deps.env)).slice(0, 200)}`], pr: ref, base: null, head: null, checks: [], criteria: 0, blocked: true, issues: [], notes: [] };
   } finally {
@@ -2323,7 +2323,7 @@ function judgeOnce(ref: PrRef, deps: VerifyPrDeps): VerifyPrResult {
 }
 
 /** A merged pull request judged as it stood when it was merged (#917): against the commit its target branch had then, and with nothing to move while it runs. */
-export function judgeMerged(ref: PrRef, env: NodeJS.ProcessEnv, inject: Partial<VerifyPrDeps> = {}): VerifyPrResult {
+export async function judgeMerged(ref: PrRef, env: NodeJS.ProcessEnv, inject: Partial<VerifyPrDeps> = {}): Promise<VerifyPrResult> {
   let meta: PrMeta | null = null;
   const quiet = (): void => {};
   return judgeOnce(ref, realDeps(ref, { outDir: "", env, out: quiet, err: quiet }, {
@@ -2400,7 +2400,7 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   if (!ref) return (err(`loki verify-pr: not a PR url or owner/repo#N: ${rest[0]}${/^https?:/.test(rest[0]!) ? ` (servers accepted: ${host === GITHUB ? "github.com; for a GitHub Enterprise Server set GH_HOST to its host name" : `github.com and ${host} (GH_HOST)`})` : ""}\n`), 2);
   let seen: { base: LockText[]; head: LockText[]; changed: readonly string[] } | null = null;
   const deps = realDeps(ref, { outDir, env, out, err }, { depFiles: (base, head, changed) => { seen = { base, head, changed }; }, ...(asked ? { ...inject, labelV2: true } : inject) });
-  const result = judgeOnce(ref, deps);
+  const result = await judgeOnce(ref, deps);
   const sawDeps = seen as { base: LockText[]; head: LockText[]; changed: readonly string[] } | null;
   if (sawDeps) { // known holes, the scan half: which holes go, stay and come with this pull request. The label is not changed.
     const hp = await holeProof({ repoDir: process.cwd(), base: "", task: null, changed: sawDeps.changed, install: { needed: false, fresh: true, ok: true }, rule: null, env, files: sawDeps }).catch(() => null);
