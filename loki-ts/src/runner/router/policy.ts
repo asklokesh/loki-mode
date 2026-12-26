@@ -378,8 +378,9 @@ export const escalationLine = (e: EscalationCost): string => `${e.from} (${money
 function choiceLine(s: PolicyStatement): string | null {
   const c = s.chosen;
   if (!c) return null;
-  const over = (s.stand_ins ?? []).find((x) => x.role === "build" && x.to !== null && !x.waits_for_yes && sameModel(x.from, c.model));
-  return builtByLine(over ? { ...c, model: over.to!, because: `${c.model}, picked first, stopped answering` } : c);
+  let over: string | null = null; // followed from one stand-in to the next: the last one built it
+  for (const x of s.stand_ins ?? []) if (x.role === "build" && x.to !== null && !x.waits_for_yes && sameModel(x.from, over ?? c.model)) over = x.to;
+  return builtByLine(over ? { ...c, model: over, because: `${c.model}, picked first, stopped answering` } : c);
 }
 /** The statement's lines for a person. */
 export const policyStatementLines = (s: PolicyStatement): string[] => [

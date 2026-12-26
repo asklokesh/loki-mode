@@ -19,6 +19,7 @@ import { PausedPlaces } from "./PausedPlaces";
 import { firstSentence, QuestionCard } from "./QuestionCard";
 import { useFrame } from "./Shell";
 import { Proposals } from "./Proposals";
+import { NewHost } from "./StandIns";
 
 const BUSY_SAY = "Another run is working in this repository. This one starts when it ends.";
 const BUSY_EVERY_S = 20, BUSY_FOR_MS = 30 * 60 * 1000; // the server's retry_after_s (20), for up to 30 minutes
@@ -227,7 +228,7 @@ const factsOf = (n: Need): string => [repoName(n.repo), (n.by_itself ?? n.short 
 /** What a need is waiting for, drawn in the side panel: its question, its result and what to do now, its items, its promises, its reading and the buttons the server listed. */
 function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /** reads the list again: one of several things in the panel was done */ again: () => void; onClose: () => void }) {
   // words from the pull request (routes/needs.ts withWritten): drawn as text only
-  const g = groupOf(n), more = proofFor(n)?.more, goal = n.goal, actions = n.actions ?? [], l = n.lines ?? null;
+  const g = groupOf(n), more = proofFor(n)?.more, goal = n.goal, actions = (n.actions ?? []).filter((a) => a.id !== "seen" || !n.stand_in?.actions.some((x) => x.id === "no_host")) /* No is that press here */, l = n.lines ?? null;
   // a goal's own question goes into the goal's record, as an answer in chat or `loki answer` does; its run is never started again by hand
   const sendTo = goal ? async (answer: string | { decide: true }) => {
     const body = goal.run_id ? { run_id: goal.run_id, ...(typeof answer === "string" ? { text: answer } : answer) } : { text: typeof answer === "string" ? answer : "You decide." };
@@ -250,6 +251,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
           {l?.next ? <section className="lk-field"><h3 className="lk-label">What to do now</h3><p>{l.next}</p></section> : null}
         </>
       )}
+      {n.stand_in ? <NewHost ask={n.stand_in} onDone={again} /> : null}
       {n.jobs ? <Jobs n={n} onDone={again} /> : null}
       {n.items.length > 0 && n.run ? <section className="lk-field"><h3 className="lk-label">Waiting for your yes</h3><Items n={n} onDone={finish} /></section> : null}
       {l && l.left_items.length > 0 ? <section className="lk-field"><h3 className="lk-label">Promises</h3><PromiseList items={l.left_items.map((i) => ({ text: i.what, state: "not" as const }))} /></section> : null}
