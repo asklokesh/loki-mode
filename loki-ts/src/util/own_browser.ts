@@ -1,6 +1,6 @@
 // Loki's own browser road: find a browser on this computer and drive it over its debugging pipe.
 // A new file because no module owns finding and driving a browser; visual_evidence.ts only calls the repository's tool.
-// One driver (DRIVER_SOURCE, node builtins only) serves openPage, shot and a kept script, so all three see a page the same way.
+// One driver (DRIVER_SOURCE, node builtins only) serves openPage, visit and a kept script, so all three see a page the same way.
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -19,7 +19,12 @@ export type Step =
   | { do: "expect"; role?: string; name?: string; value?: string; text?: string };
 export interface PageNode { ref: string; role: string; name: string; value: string }
 export interface Look { url: string; title: string; nodes: PageNode[]; text: string; picture: string | null; mark: string; requests: string[] }
-export interface Page { look(pictureFile?: string): Promise<Look>; act(step: Step): Promise<{ ok: boolean; said: string }>; close(): Promise<void> }
+/** One window width of a page. wide: the page itself is wider than the window; cut: text that ends behind the edge of its box or of the window. */
+export interface WidthReading { width: number; wide: { name: string; to: number } | null; cut: { name: string; text: string }[]; empty: boolean }
+/** What a page showed while it was open. errors: thrown or printed as an error; failed: requests to the app itself that got no good answer; refused: addresses
+ *  of other hosts, which this browser never opens. phone is null when the page did not open. */
+export interface PageReading { opened: boolean; said: string; status: number | null; errors: string[]; failed: string[]; refused: { host: string; type: string }[]; desktop: WidthReading | null; phone: WidthReading | null }
+export interface Page { look(pictureFile?: string): Promise<Look>; act(step: Step): Promise<{ ok: boolean; said: string }>; close(): Promise<void>; report(): Promise<Omit<PageReading, "opened" | "said">> }
 
 const NONE_SAY = `No browser on this computer. Name one with ${BROWSER_PATH_ENV}, or install one that is built on Chromium.`;
 export const browserHome = (env: NodeJS.ProcessEnv = process.env): string => join(env["HOME"] || homedir(), ".loki", "browser");
@@ -77,6 +82,60 @@ export function routeOf(method, url) {
   return method + " " + path.split("/").map((p) => (changing.test(p) ? ":id" : p)).join("/");
 }
 
+// Read in the page. A box that scrolls, moves or ends in an ellipsis hides text on purpose, so it is left out.
+const measure = () => {
+  const doc = document.documentElement;
+  const body = document.body;
+  const width = doc.clientWidth;
+  const css = (e) => getComputedStyle(e);
+  const clips = (e) => /hidden|clip/.test(css(e).overflowX);
+  const scrolls = (e) => /auto|scroll/.test(css(e).overflowX);
+  const top = (e) => e === doc || e === body;
+  const name = (e) => e.tagName.toLowerCase() + (e.id ? "#" + e.id : "") + [...e.classList].slice(0, 2).map((c) => "." + c).join("");
+  const seen = (e) => {
+    const r = e.getBoundingClientRect();
+    const s = css(e);
+    return r.width > 1 && r.height > 1 && s.visibility === "visible" && s.opacity !== "0";
+  };
+  const up = (e) => {
+    const out = [];
+    for (let p = e; p; p = p.parentElement) out.push(p);
+    return out;
+  };
+  const all = body ? [...body.querySelectorAll("*")] : [];
+  let wide = null;
+  if (body && !clips(doc) && !clips(body) && doc.scrollWidth > width + 1) {
+    wide = { name: "the page", to: doc.scrollWidth };
+    let most = width + 1;
+    for (const e of all) {
+      const right = e.getBoundingClientRect().right + scrollX;
+      if (right <= most || !seen(e) || up(e).slice(1).some((p) => !top(p) && (clips(p) || scrolls(p)))) continue;
+      most = right;
+      wide.name = name(e);
+    }
+  }
+  const cut = [];
+  for (const e of all) {
+    const own = [...e.childNodes].filter((n) => n.nodeType === 3 && n.data.trim());
+    if (!own.length || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|TEXTAREA)$/.test(e.tagName) || !seen(e)) continue;
+    const range = document.createRange();
+    range.setStartBefore(own[0]);
+    range.setEndAfter(own[own.length - 1]);
+    const at = range.getBoundingClientRect();
+    for (const p of up(e)) {
+      const s = css(p);
+      if ((!top(p) && scrolls(p)) || s.transform !== "none") break;
+      if (!clips(p)) continue;
+      const edge = top(p) ? width : p.getBoundingClientRect().left + p.clientLeft + p.clientWidth;
+      const hides = (top(p) || p.clientWidth > 1) && s.textOverflow !== "ellipsis" && at.right > edge + 1 && at.left < edge - 1;
+      if (hides) cut.push({ name: name(e), text: own.map((n) => n.data).join(" ").replace(/\s+/g, " ").trim().slice(0, 60) });
+      break;
+    }
+  }
+  const drawn = all.some((e) => /^(IMG|SVG|CANVAS|VIDEO|IFRAME|OBJECT|EMBED|INPUT|BUTTON|SELECT|TEXTAREA)$/i.test(e.tagName) && seen(e));
+  return { width, wide, cut, empty: !body || (!body.innerText.trim() && !drawn) };
+};
+
 // The browser gets what a program needs to start, never Loki's keys and tokens.
 export const browserEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|LC_\w+|XDG_\w+|FONTCONFIG_\w+|LD_LIBRARY_PATH|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k)));
 
@@ -104,6 +163,13 @@ export async function open(browserPath, appUrl, o = {}) {
   let mainFrame;
   let asked = [];
   let refused = [];
+  const asks = new Map();
+  const trouble = { status: null, errors: [], failed: [], refused: [] };
+  const wrong = (list, text) => {
+    const t = clean(text).slice(0, 400);
+    if (t && !list.includes(t)) list.push(t);
+  };
+  const first = (v) => String(v ?? "").split("\n")[0];
   const die = () => {
     dead = true;
     for (const w of waiting.values()) w.no(new Error("the browser closed"));
@@ -128,13 +194,24 @@ export async function open(browserPath, appUrl, o = {}) {
       const url = p.request.url;
       if (/^(data|blob|about):/.test(url) || sameOrigin(url, appUrl)) return void quiet("Fetch.continueRequest", { requestId: p.requestId });
       refused.push(clean(new URL(url).host));
+      trouble.refused.push({ host: clean(new URL(url).host), type: p.resourceType });
       quiet("Fetch.failRequest", { requestId: p.requestId, errorReason: "BlockedByClient" });
     } else if (method === "Network.requestWillBeSent") {
       if (p.type === "Document" && p.frameId === mainFrame) inflight.clear();
       if (["Document", "Script", "Stylesheet", "XHR", "Fetch"].includes(p.type)) inflight.add(p.requestId);
+      asks.set(p.requestId, sameOrigin(p.request.url, appUrl) ? clean(routeOf(p.request.method, p.request.url)) : null);
       if (sameOrigin(p.request.url, appUrl)) asked.push(clean(routeOf(p.request.method, p.request.url)));
+    } else if (method === "Network.responseReceived") {
+      if (p.type === "Document" && p.frameId === mainFrame) trouble.status = p.response.status;
+      else if (p.response.status >= 400 && ![401, 403].includes(p.response.status) && asks.get(p.requestId)) wrong(trouble.failed, asks.get(p.requestId) + " answered " + p.response.status); // 401 and 403: the app chose not to say
     } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
       inflight.delete(p.requestId);
+      if (p.errorText && !p.canceled && !["Document", "EventSource", "WebSocket", "Ping"].includes(p.type) && asks.get(p.requestId)) wrong(trouble.failed, asks.get(p.requestId) + " got no answer (" + p.errorText + ")");
+    } else if (method === "Runtime.exceptionThrown") {
+      const d = p.exceptionDetails;
+      wrong(trouble.errors, d.exception && d.exception.description ? first(d.exception.description) : d.text + " " + first(d.exception && d.exception.value));
+    } else if (method === "Runtime.consoleAPICalled" && p.type === "error") {
+      wrong(trouble.errors, p.args.map((a) => first(a.value ?? a.description)).join(" "));
     } else if (method === "Page.frameStartedLoading" && p.frameId === mainFrame) {
       loaded = false;
     } else if ((method === "Page.frameStoppedLoading" && p.frameId === mainFrame) || method === "Page.loadEventFired") {
@@ -237,6 +314,15 @@ export async function open(browserPath, appUrl, o = {}) {
       requests,
     };
   };
+  const report = async () => {
+    await settle();
+    const desktop = await read("(" + measure + ")()");
+    await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await settle();
+    await settle(); // a page that lays itself out again on a resize asks for its own frame first
+    const phone = await read("(" + measure + ")()");
+    return { ...trouble, desktop, phone };
+  };
   const perform = async (step) => {
     if (step.do === "goto") {
       const to = new URL(step.path, appUrl).href;
@@ -297,6 +383,7 @@ export async function open(browserPath, appUrl, o = {}) {
     mainFrame = targetId;
     session = (await send("Target.attachToTarget", { targetId, flatten: true })).sessionId;
     for (const domain of ["Page", "Network", "Accessibility", "DOM"]) await send(domain + ".enable");
+    if (o.watch) await send("Runtime.enable");
     await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
     // The page starts on the app itself, so a session and a kept script begin at the same place.
     if (!o.blank) await act({ do: "goto", path: appUrl });
@@ -304,7 +391,7 @@ export async function open(browserPath, appUrl, o = {}) {
     await close();
     throw e;
   }
-  return { look, act, close, alive: () => !dead };
+  return { look, act, close, report, alive: () => !dead };
 }
 
 export const look = (page, pictureFile) => page.look(pictureFile);
@@ -354,28 +441,30 @@ export function driverFile(env: NodeJS.ProcessEnv = process.env): string {
   return file;
 }
 
-interface Driver { open(path: string, appUrl: string, o?: { signal?: AbortSignal; blank?: boolean }): Promise<Page> }
+interface Driver { open(path: string, appUrl: string, o?: { signal?: AbortSignal; blank?: boolean; watch?: boolean }): Promise<Page> }
 const driver = async (): Promise<Driver> => (await import(pathToFileURL(driverFile()).href)) as Driver;
 
 export async function openPage(browser: OwnBrowser, appUrl: string, o: { signal?: AbortSignal } = {}): Promise<Page> {
   return (await driver()).open(browser.path, appUrl, o);
 }
 
-/** One picture of one address. Resolves false on any error, on abort, and when `ms` runs out. */
-export async function shot(browser: OwnBrowser, url: string, file: string, ms: number, signal?: AbortSignal): Promise<boolean> {
-  if (ms <= 0 || signal?.aborted) return false;
+/** One address opened once: its picture when a file is named, and what it showed. Null on any error of the browser, on abort, and when `ms` runs out. */
+export async function visit(browser: OwnBrowser, url: string, file: string | null, ms: number, signal?: AbortSignal): Promise<PageReading | null> {
+  if (ms <= 0 || signal?.aborted) return null;
   const stop = new AbortController();
   const onAbort = (): void => stop.abort();
   const timer = setTimeout(onAbort, ms);
   signal?.addEventListener("abort", onAbort);
   let page: Page | null = null;
   try {
-    page = await (await driver()).open(browser.path, url, { signal: stop.signal, blank: true });
-    if (!(await page.act({ do: "goto", path: url })).ok) return false;
-    await page.look(file);
-    return !stop.signal.aborted;
+    page = await (await driver()).open(browser.path, url, { signal: stop.signal, blank: true, watch: true });
+    const went = await page.act({ do: "goto", path: url });
+    if (stop.signal.aborted) return null;
+    if (went.ok && file) await page.look(file);
+    const seen = await page.report();
+    return stop.signal.aborted ? null : { opened: went.ok, said: went.said, ...seen, ...(went.ok ? {} : { desktop: null, phone: null }) };
   } catch {
-    return false;
+    return null;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);

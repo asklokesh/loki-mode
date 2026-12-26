@@ -817,6 +817,116 @@ has "SIGHT-4 the driver counts another port and another host as foreign, writes 
 has "SIGHT-5 the browser is started without Loki's keys and tokens and may save no file" "$R2OUT" "SIGHT-5 PATH+HOME,true,true"
 has "R2-7 Before / After cells carry each side video; with no video the table bytes are unchanged" "$R2OUT" "R2-7 with-video unchanged"
 
+# ---- PAGE: a changed page is opened after the build and before the fix stage (loki-ts/src/integrations/before_after.ts withPageCheck) ----
+# Defects planted to prove the rows (each reverted): newProblems keeps a problem the version before has too (PAGE-1 same); pageProblems drops the phone width
+# (PAGE-1 wide); lookForProblems skips the second start (PAGE-2 once); withPageCheck writes no reason for a missing browser (PAGE-3).
+PG="$T/page"; mkdir -p "$PG/app/public" "$PG/stub/public" "$PG/runs"
+cat > "$PG/app/server.cjs" <<'JS'
+const http = require("node:http"), fs = require("node:fs");
+const once = fs.readFileSync("public/once.html", "utf8").includes("NEW") && !fs.existsSync(process.env.PAGE_MARK); // the first start of the change only
+if (once) fs.writeFileSync(process.env.PAGE_MARK, "");
+http.createServer((q, s) => {
+  const f = "public" + (q.url === "/" ? "/index" : q.url) + ".html", there = fs.existsSync(f), t = there ? fs.readFileSync(f, "utf8") : "not here";
+  s.writeHead(!there ? 404 : t.includes("BROKEN") ? 500 : 200, { "content-type": "text/html" });
+  s.end("<!doctype html><meta name=viewport content='width=device-width'>" + t + (once && q.url === "/once" ? "<script>console.error('late once')</script>" : ""));
+}).listen(process.env.PORT, "127.0.0.1");
+JS
+echo '{"name":"shop","scripts":{"start":"node server.cjs"}}' > "$PG/app/package.json"
+for p in index same wide cut empty broken call host once; do echo "<p>$p</p>" > "$PG/app/public/$p.html"; done
+echo "<p>same</p><script>console.error('old trouble 17')</script>" > "$PG/app/public/same.html"
+cp "$PG/app/package.json" "$PG/stub/package.json"; echo a > "$PG/stub/public/index.html"
+for d in app stub; do git -C "$PG/$d" init -q -b main; git -C "$PG/$d" config user.name t; git -C "$PG/$d" config user.email t@example.invalid; git -C "$PG/$d" add .; git -C "$PG/$d" commit -q -m base; done
+echo b > "$PG/stub/public/index.html"
+(
+    cd "$PG/app/public" || exit 1
+    echo "<p>index</p><script>console.error('cart total is missing')</script>" > index.html
+    echo "<p>same page</p><script>console.error('old trouble 18')</script>" > same.html
+    echo "<table style='width:900px'><tr><td>wide</table>" > wide.html
+    echo "<div style='width:80px;overflow:hidden;white-space:nowrap'>a long name that ends too soon</div><b style='display:block;width:80px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis'>a long name with dots</b>" > cut.html
+    echo "<div></div>" > empty.html; echo BROKEN > broken.html; echo "<p>NEW</p>" > once.html
+    echo "<p>call</p><script>fetch('/api/none')</script>" > call.html
+    echo "<p>host</p><script src='https://cdn.invalid/x.js'></script><script>chart()</script>" > host.html
+)
+cat > "$PG/rows.ts" <<'TS'
+import { mkdirSync, readFileSync } from "node:fs";
+const root = process.env.ROOT!, pg = process.env.PG!, src = `${root}/loki-ts/src`;
+const m = await import(`${src}/integrations/before_after.ts`), fx = await import(`${src}/engine10/stages/fix.ts`), vis = await import(`${src}/features/visual_evidence.ts`), own = await import(`${src}/util/own_browser.ts`);
+const verify = (files: string[]) => ({ status: "completed", data: { changed_files: files, failures_grouped: [], not_proven: [], checks: [] } });
+const ctxOf = (repo: string, run: string, outputs: Record<string, unknown> = {}) => { mkdirSync(`${pg}/runs/${run}`, { recursive: true }); return { repoDir: `${pg}/${repo}`, runDir: `${pg}/runs/${run}`, baseSha: "HEAD", emit: () => {}, outputs: () => outputs }; };
+const never = new AbortController().signal, width = { width: 390, wide: null, cut: [], empty: false };
+const page = (over: Record<string, unknown> = {}) => ({ opened: true, said: "", status: 200, errors: [], failed: [], refused: [], desktop: { ...width, width: 1280 }, phone: width, ...over });
+// deps that start nothing: each side gives its readings in turn, the last one again and again
+const stub = (before: unknown[], after: unknown[]) => { const left: Record<string, unknown[]> = { before: [...before], after: [...after] }, asked: string[] = []; return { asked, worktreeAdd: () => {}, worktreeRemove: () => {}, capture: async (_t: string, sub: string) => { const side = sub.split("/").pop()!, q = left[side]!; asked.push(side); return { screens: [], http: false, skipped: null, pages: [{ route: "/", reading: q.length > 1 ? q.shift() : q[0] }] }; } }; };
+let n = 0;
+const run = async (before: unknown[], after: unknown[], outputs = {}) => { const d = stub(before, after), r = await m.withPageCheck(ctxOf("stub", `s${++n}`, outputs), verify(["public/index.html"]), never, d); return { d: r.data, asked: d.asked.join("+") }; };
+const texts = (r: { d: { page_check: { found: { text: string }[] } } }) => r.d.page_check.found.map((f) => f.text).join(";") || "none";
+if (process.argv[2] === "stub") {
+  process.env.LOKI_BROWSER = "/bin/sh"; // a program that is there; the stub never starts it
+  const err = page({ errors: ["cart 7 is missing"] });
+  const same = await run([page({ errors: ["cart 9 is missing"] })], [err]), wide = await run([page()], [page({ phone: { ...width, wide: { name: "table", to: 900 } } })]);
+  console.log("PAGE-1", texts(await run([page()], [err])), "|", texts(same), "|", texts(wide), "|", same.d.failures_grouped.length, wide.d.failures_grouped.length, wide.d.checks.length);
+  const once = await run([page()], [err, page()]), flakyBase = await run([page(), err], [err]), quiet = await run([page()], [page()]);
+  console.log("PAGE-2", texts(once), once.d.not_applicable.length, once.d.not_proven.length, "|", texts(flakyBase), flakyBase.d.not_proven.length, "|", quiet.asked);
+  const first = await run([page()], [err]), after = await run([page()], [err], { verify: first.d, fix: { round: 1 } }), left = m.pagesLeftOpen(first.d);
+  console.log("PAGE-4", first.d.failures_grouped.length, after.d.failures_grouped.length, after.d.not_proven.join(), "|", left.failures_grouped.length, left.not_proven.length, m.pagesLeftOpen({ failures_grouped: [...first.d.failures_grouped, { signature: "bun:a.test.ts x" }] }));
+  const plain = verify(["src/a.ts"]), shut = await run([page()], [page({ refused: [{ host: "cdn.invalid", type: "Script" }], errors: ["x is not defined"] })]);
+  console.log("PAGE-5", (await m.withPageCheck(ctxOf("stub", "p"), plain, never)) === plain, "|", texts(shut), shut.d.not_applicable.join());
+} else if (process.argv[2] === "nobrowser") {
+  delete process.env.LOKI_BROWSER; for (const k of ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"]) delete process.env[k];
+  Object.defineProperty(process, "platform", { value: "win32" }); // the places of another system: none of them is on this computer
+  const r = await m.withPageCheck(ctxOf("stub", "nb"), verify(["public/index.html"]), never);
+  console.log("PAGE-3", r.data.not_applicable.join(), r.data.failures_grouped.length, r.data.not_proven.length, r.data.checks.length);
+} else {
+  if (!own.findBrowser().browser) { console.log("NOBROWSER"); process.exit(0); }
+  const names = ["index", "same", "wide", "cut", "empty", "broken", "call", "host", "once"], groups: number[] = [];
+  const ctx = { ...ctxOf("app", "real"), emit: (_t: string, _s: string, d: { pgid: number }) => { groups.push(d.pgid); } }, r = (await m.withPageCheck(ctx, verify(names.map((x) => `public/${x}.html`)), never)).data;
+  for (const f of r.page_check.found) console.log("REAL", f.route, f.text);
+  for (const l of r.not_applicable) console.log("NOT", l);
+  console.log("BRIEF", fx.buildFixBrief("t", r.failures_grouped, null).includes("the browser console shows an error: cart total is missing"));
+  const alive = groups.filter((g) => { try { process.kill(-g, 0); return true; } catch { return false; } }).length, started = groups.length;
+  const notProven = new Set<string>(), sealed = await vis.sealEvidence(ctx.repoDir, ctx.runDir, { verify: { changed_files: r.changed_files } }, notProven, never, ctx.emit), both = await m.captureBeforeAfter(ctx.repoDir, ctx.runDir, r.changed_files, "HEAD", { onServer: (g: number) => groups.push(g) });
+  console.log("ONE", started, alive, groups.length - started, sealed.evidence_screens?.length, both.before.length, both.after.length, vis.checkScreens(ctx.runDir, sealed.evidence_screens), JSON.parse(readFileSync(`${ctx.runDir}/before_after/seen.json`, "utf8")).pictures.length);
+}
+TS
+pgrow() { (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" PAGE_MARK="$PG/mark" bun "$PG/rows.ts" "$1" 2>&1); }
+PG1="$(pgrow stub)"
+has "PAGE-1 a new console error is found, the same one on the version before is not, and a page too wide for a phone is; each new one goes to the fix stage and none adds a check" "$PG1" "PAGE-1 the browser console shows an error: cart 7 is missing | none | the page is wider than the window at phone width: the window is 390 pixels wide and the page 900 (table reaches furthest) | 0 1 0"
+has "PAGE-2 a problem seen once does not count and holds nothing, nor does one the version before shows on its second start; a page with nothing wrong starts each version once" "$PG1" "PAGE-2 none 1 0 | none 0 | before+after"
+has "PAGE-4 the builder gets a problem once; one that stays is open on the record, never a stall, and never hides another failure" "$PG1" "PAGE-4 1 0 changed page /: the browser console shows an error: cart 7 is missing | 0 1 null"
+has "PAGE-5 a change with no page gets its result back untouched, and a page that needs code of another host is not judged by its errors" "$PG1" "PAGE-5 true | none page / not looked at before the fix stage: it needs cdn.invalid, which Loki's browser does not open"
+has "PAGE-3 with no browser the page reads not looked at, with the reason, and nothing is held" "$(pgrow nobrowser)" "PAGE-3 page / not looked at before the fix stage: no browser on this computer 0 0 0"
+PG2="$(pgrow real)"
+case "$PG2" in NOBROWSER) echo "  not run: PAGE-6 to PAGE-10, no browser on this computer" ;; *)
+    want="REAL / the browser console shows an error: cart total is missing
+REAL /wide the page is wider than the window at phone width: the window is 390 pixels wide and the page 908 (table reaches furthest)
+REAL /cut text is cut off at phone width: \"a long name that ends too soon\" in div
+REAL /cut text is cut off at desktop width: \"a long name that ends too soon\" in div
+REAL /empty the page is empty: no text, picture or field is on it
+REAL /broken the page did not load: the app answered 500
+REAL /call a request of the page failed: GET /api/none answered 404"
+    [ "$(printf '%s\n' "$PG2" | grep '^REAL')" = "$want" ] && ok "PAGE-6 a real browser finds each kind of problem on the changed pages, and none on the page whose error is old" || bad "PAGE-6 gave: $PG2"
+    [ "$(printf '%s\n' "$PG2" | grep -c '^NOT')" = 2 ] && has "PAGE-7 the page that needs another host and the one that failed once are named, not held" "$PG2" "seen once and not again, so it does not count: the browser console shows an error: late once" || bad "PAGE-7 gave: $PG2"
+    has "PAGE-8 the fix stage's brief carries the finding" "$PG2" "BRIEF true"
+    has "PAGE-9 every app started is gone, and the seal and the pull request show those pictures and start no app" "$PG2" "ONE 4 0 0 5 5 5 null 5"
+    # A whole run on the stub provider: the page breaks in the build, the fix stage is told and mends it, and nothing stays open.
+    PGR="$T/page-run"; mkdir -p "$PGR"; cp -R "$FIX/repo" "$PGR/repo"; cp -R "$PG/app/server.cjs" "$PG/app/package.json" "$PGR/repo/"; mkdir "$PGR/repo/public"; echo "<p>home</p>" | tee "$PGR/repo/public/index.html" > "$PGR/repo/public/once.html"
+    git -C "$PGR/repo" init -q -b main; git -C "$PGR/repo" config user.name e2e; git -C "$PGR/repo" config user.email e2e@example.invalid; git -C "$PGR/repo" add .; git -C "$PGR/repo" commit -q -m base
+    (cd "$PGR/repo" && env LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" PAGE_MARK="$PGR/mark" E2E_STUB_MODE=stack E2E_STUB_TARGET=calc.ts E2E_STUB_REPLACE="export function add" E2E_STUB_SNIPPET="$(printf 'export function multiply(a: number, b: number): number {\n  return a * b;\n}\n\nexport function add')" \
+        E2E_STUB_EDIT_FILE=public/index.html E2E_STUB_EDIT_FROM="<p>home</p>" E2E_STUB_EDIT_TO="<p>shop</p><script>console.error('cart total is missing')</script>" E2E_STUB_FIX=replace E2E_STUB_FIX_FILE=public/index.html E2E_STUB_FIX_FROM="console.error('cart total is missing')" E2E_STUB_FIX_TO=0 \
+        E2E_STUB_PROMPT_LOG="$PGR/prompt" LOKI_RECEIPT_SIGNING_KEY_FILE="$PGR/k.pem" bash "$ROOT/bin/loki" "add a multiply(a, b) function to calc.ts" --no-pr >"$PGR/out" 2>&1)
+    r="$(python3 -I - "$PGR" <<'PY'
+import glob, json, sys
+d = sys.argv[1]
+ev = [json.loads(l) for l in open(glob.glob(d + "/repo/.loki/runs/*/events.jsonl")[0])]
+r = json.load(open(glob.glob(d + "/repo/.loki/runs/*/receipt.json")[0]))
+looks = [len(e["data"].get("page_check", {}).get("found", ["none"])) for e in ev if e["type"] == "stage.completed" and e["stage"] == "verify"]
+told = any("the browser console shows an error: cart total is missing" in open(f).read() for f in glob.glob(d + "/prompt.*"))
+print(looks[0], looks[-1], sum(e["type"] == "fix.round" for e in ev), "told" if told else "not told", sum(n.startswith("changed page") for n in r["not_proven"]), len(r.get("evidence_screens", [])))
+PY
+)"
+    [ "$r" = "1 0 1 told 0 1" ] && ok "PAGE-10 a whole run: the new console error is handed to one fix round, and once mended nothing of it is open" || bad "PAGE-10 gave: $r" ;;
+esac
+
 # ---- C1: attestation bundle (LOKI_ATTEST=1 at seal, loki proof bundle --attest after the fact) ----
 C1="$T/c1"
 mkdir -p "$C1"
