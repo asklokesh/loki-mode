@@ -39,6 +39,40 @@
 // output, so an identity updatedToolOutput would last-write-wins clobber a
 // sibling hook's real rewrite (sdk.d.ts:2671). An untrimmed call returns {}.
 
+import { randomBytes } from "node:crypto";
+import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { maskOutbound } from "../util/redact.ts";
+import { OWN_FOLDER_ENV } from "../util/withheld.ts";
+
+/** Keeps a command's whole output and returns the file's path, or null when it could not be kept. */
+export type KeepOutput = (text: string) => string | null;
+/** The folder inside the run's own folder (.loki/runs/<id>), so it stays out of the commit and the patch and goes when the run folder goes. */
+export const OUTPUT_DIR = "output";
+/** The keeper of a building session (implement or fix), or null. Any other session may print what the builder must not read (the withheld tests, a proof), and
+ *  its output is never put where the builder can read it. The text is masked before anything is written; the folder is 0700, each file 0600. */
+export function outputKeeper(env: NodeJS.ProcessEnv = process.env): KeepOutput | null {
+  const runDir = (env["LOKI_E10_RUN_DIR"] ?? "").trim(), stage = env["LOKI_E10_STAGE"];
+  if (!isAbsolute(runDir) || (stage !== "implement" && stage !== "fix") || env[OWN_FOLDER_ENV]) return null;
+  return (text) => {
+    let file: string | null = null;
+    try {
+      const masked = maskOutbound(text), dir = join(runDir, OUTPUT_DIR);
+      if (!lstatSync(runDir).isDirectory()) return null;
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (!lstatSync(dir).isDirectory()) return null; // a link would put it somewhere else
+      const at = join(dir, `bash-${randomBytes(6).toString("hex")}.txt`);
+      writeFileSync(at, "", { mode: 0o600, flag: "wx" });
+      file = at;
+      writeFileSync(at, masked);
+      return at;
+    } catch {
+      if (file !== null) { try { rmSync(file, { force: true }); } catch { /* half a file nobody is told about */ } }
+      return null;
+    }
+  };
+}
+
 export interface TrimPostToolUseInput {
   tool_name: string;
   tool_response: unknown;
@@ -86,7 +120,7 @@ function splitLines(text: string): string[] {
   return (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
 }
 
-function trimBash(resp: Record<string, unknown>, limits: Limits): Record<string, unknown> | undefined {
+function trimBash(resp: Record<string, unknown>, limits: Limits, keep: KeepOutput | null): Record<string, unknown> | undefined {
   const stdout = resp["stdout"];
   if (typeof stdout !== "string") return undefined;
   const lines = splitLines(stdout);
@@ -94,9 +128,11 @@ function trimBash(resp: Record<string, unknown>, limits: Limits): Record<string,
   const { bashHead: head, bashTail: tail } = limits;
   const kept = lines.length - head - tail;
   if (kept <= 0) return undefined;
+  const at = resp["persistedOutputPath"] ? null : keep?.(stdout) ?? null; // with that field set, stdout may be only part of what was printed
+  const rest = at ? `all of them, secrets masked, are in ${at}: Read it with offset and limit, or search it, instead of running the command again` : "rerun with a narrower filter to see them";
   return {
     ...resp,
-    stdout: [...lines.slice(0, head), `[loki trimmed ${kept} of ${lines.length} lines; rerun with a narrower filter to see them]`, ...lines.slice(lines.length - tail)].join(
+    stdout: [...lines.slice(0, head), `[loki trimmed ${kept} of ${lines.length} lines; ${rest}]`, ...lines.slice(lines.length - tail)].join(
       "\n",
     ),
   };
@@ -142,8 +178,9 @@ function trimGrep(resp: Record<string, unknown>, limits: Limits): Record<string,
 
 // Pure rule application: given the PostToolUse input and this session's
 // 1-indexed call number (every PostToolUse call counts, trimmable or not),
-// returns the hook's JSON output. {} means "pass through unchanged".
-export function trimToolOutput(input: TrimPostToolUseInput, callNumber: number): TrimResult {
+// returns the hook's JSON output. {} means "pass through unchanged". `keep`
+// is called only for a Bash result that is shortened.
+export function trimToolOutput(input: TrimPostToolUseInput, callNumber: number, keep: KeepOutput | null = null): TrimResult {
   const resp = input.tool_response;
   if (resp === null || typeof resp !== "object") return {};
   const r = resp as Record<string, unknown>;
@@ -151,7 +188,7 @@ export function trimToolOutput(input: TrimPostToolUseInput, callNumber: number):
   let trimmed: Record<string, unknown> | undefined;
   switch (input.tool_name) {
     case "Bash":
-      trimmed = trimBash(r, limits);
+      trimmed = trimBash(r, limits, keep);
       break;
     case "Read":
       trimmed = trimRead(r, limits);
@@ -169,10 +206,10 @@ export function trimToolOutput(input: TrimPostToolUseInput, callNumber: number):
 // Builds one PostToolUse hook callback with its own call counter, closed over
 // per session/query() call (never module state -- concurrent sessions must
 // not share a counter).
-export function createTrimHook(): (input: unknown) => Promise<TrimResult> {
+export function createTrimHook(keep: KeepOutput | null = outputKeeper()): (input: unknown) => Promise<TrimResult> {
   let callCount = 0;
   return async (input: unknown) => {
     callCount += 1;
-    return trimToolOutput(input as TrimPostToolUseInput, callCount);
+    return trimToolOutput(input as TrimPostToolUseInput, callCount, keep);
   };
 }
