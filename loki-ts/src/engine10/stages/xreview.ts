@@ -257,23 +257,24 @@ export interface ReviewCoverage { unseen: { file: string; why: string }[]; left_
 const LOCK_OR_SNAP = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|Pipfile\.lock|go\.sum|composer\.lock|Gemfile\.lock)$|(\.snap$|(^|\/)__snapshots__\/)/;
 /** What the reviewer is not given: a file the base commit marks as generated, and a lock file or a snapshot that holds no code. A folder name decides nothing. */
 const leftOut = (file: string, generated: ReadonlySet<string>): string | null => { if (generated.has(file)) return "file the base commit marks as generated"; const m = holdsCode(file) ? null : LOCK_OR_SNAP.exec(file); return m ? (m[3] ? "snapshot" : "lock file") : null; };
-/** What the base commit says of these files: which are generated (ignored by git there, linguist-generated there, or a generated header in the copy there) and
- *  which it hides from a diff (-diff). Its .gitignore and .gitattributes are read in an empty repository, so nothing the change or its session wrote, in the
+/** What the base commit says of these files: which are generated (linguist-generated there, or a generated header in the copy there) and
+ *  which it hides from a diff (-diff). An ignore rule marks nothing: a file
+ *  of the change is tracked, or the change forced it in. The .gitattributes are read in an empty repository, so nothing the change or its session wrote, in the
  *  tree or under .git/info, has a say. What cannot be read marks nothing: the file is shown. */
-async function baseSays(repoDir: string, base: string, files: readonly string[]): Promise<{ generated: Set<string>; hidden: Set<string> }> {
+function baseSays(repoDir: string, base: string, files: readonly string[]): { generated: Set<string>; hidden: Set<string> } {
   const generated = new Set<string>(), hidden = new Set<string>(); let dir = ""; if (!files.length) return { generated, hidden };
   const git = (args: string[]): string => { try { return safeGit(repoDir, args); } catch { return ""; } };
   try {
     dir = mkdtempSync(join(tmpdir(), "loki-base-marks-")); safeGit(dir, ["init", "-q", "--template="]);
     const dirs = new Set<string>([""]); for (const f of files) for (let d = dirname(f); d !== "." && !dirs.has(`${d}/`); d = dirname(d)) dirs.add(`${d}/`);
-    const rules = [...dirs].flatMap((d) => [`${d}.gitignore`, `${d}.gitattributes`]);
+    const rules = [...dirs].map((d) => `${d}.gitattributes`);
     for (let i = 0; i < rules.length; i += 500) for (const e of git(["ls-tree", "-z", base, "--", ...rules.slice(i, i + 500)]).split("\0")) {
       const m = /^100\d+ blob (\S+)\t(.+)$/s.exec(e); if (!m) continue;
       mkdirSync(dirname(join(dir, m[2]!)), { recursive: true }); writeFileSync(join(dir, m[2]!), git(["cat-file", "blob", m[1]!]));
     }
-    const attrs = readLinguistAttrs(dir, files), ignored = await ignoredPaths(dir, [...files]);
+    const attrs = readLinguistAttrs(dir, files);
     const d = safeGit(dir, ["check-attr", "-z", "--stdin", "diff"], { input: files.join("\0") + "\0", stdio: ["pipe", "pipe", "ignore"] }).split("\0"); for (let i = 0; i + 2 < d.length; i += 3) if (d[i + 2] === "unset") hidden.add(d[i]!);
-    for (const f of files) if (attrs.get(f)?.generated === true || ignored?.has(f)) generated.add(f);
+    for (const f of files) if (attrs.get(f)?.generated === true) generated.add(f);
     for (let i = 0; i < files.length; i += 500) for (const e of git(["grep", "-a", "-l", "-z", "-E", "@generated|Code generated .* DO NOT EDIT", base, "--", ...files.slice(i, i + 500).map((f) => `:(literal)${f}`)]).split("\0")) {
       const f = e.slice(base.length + 1); if (f && attrs.get(f)?.generated !== false && isGeneratedSource("", git(["show", `${base}:${f}`]))) generated.add(f);
     }
@@ -284,7 +285,7 @@ async function baseSays(repoDir: string, base: string, files: readonly string[])
 async function reviewDiff(repoDir: string, from: string, head: string, base: string): Promise<{ stdout: string; generated: Set<string>; unhid: string[] } | null> {
   const diff = (extra: string[], paths: string[]): Promise<{ stdout: string; exitCode: number } | null> => safeGitRun(repoDir, ["diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", ...extra, from, head, "--", ...paths], { timeoutMs: 20000 }).catch(() => null);
   const d = await diff([], [".", ":(exclude).loki"]); if (!d || d.exitCode !== 0) return null;
-  const secs = d.stdout.split(/(?=^diff --git )/m), says = await baseSays(repoDir, base, secs.flatMap((x) => sectionFile(x) ?? []));
+  const secs = d.stdout.split(/(?=^diff --git )/m), says = baseSays(repoDir, base, secs.flatMap((x) => sectionFile(x) ?? []));
   const blind = secs.flatMap((x) => { const f = sectionFile(x); return f && isBinary(x) && !says.generated.has(f) && (holdsCode(f) || (!says.hidden.has(f) && !PICTURE.test(f))) ? [f] : []; }), text = new Map<string, string>();
   for (const set of [blind.filter(holdsCode), blind.filter((f) => !holdsCode(f))]) for (let i = 0; i < set.length; i += 500) for (const x of (await diff(["--text"], set.slice(i, i + 500).map((f) => `:(literal)${f}`)))?.stdout.split(/(?=^diff --git )/m) ?? []) { const f = sectionFile(x); if (f && (x.match(/[\0\uFFFD]/g)?.length ?? 0) * 10 < x.length) text.set(f, x.replace(/\0/g, "\uFFFD")); }
   return { stdout: secs.map((x) => (isBinary(x) ? text.get(sectionFile(x) ?? "") : null) ?? x).join(""), generated: says.generated, unhid: [...text].filter(([f, x]) => !says.hidden.has(f) && !x.includes("\uFFFD")).map(([f]) => f) };
