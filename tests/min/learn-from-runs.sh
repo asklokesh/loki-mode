@@ -51,7 +51,7 @@
 #              `loki improve loop` shows the one lesson from two failed runs on two tasks; a watched lesson is recorded as observe and never shown;
 #              each run end steps the loop by itself (ready after two matched runs); `promote` puts it on trial; the next brief carries that one
 #              line, records it as applied, and the run end counts it in the trial tally.
-#   recall, compare-lessons, replace, label: at their own headings below (is the right lesson picked, the with and without arms, what a person said with a yes,
+#   recall, compare-lessons, replace, expire, label: at their own headings below (is the right lesson picked, the with and without arms, what a person said with a yes,
 #              and that no lesson changes a label).
 #   approval:  (R3, LOKI_PR_LESSONS_APPROVAL default on) a lesson `memory learn` stores from a merged PR is proposed, bound to its text by
 #              sha256; a human comment worth keeping carries a proposed AGENTS.md line (one marker, its own) or, for "do not use `x`" on
@@ -858,6 +858,53 @@ c4="$(lk_said lessons approve prl-00000000000b --replace prl-00000000000a)"; r4=
 [ "$r1$r2$r3$r4" = 0102 ] && [ "$j1" = "[('a', 'prl-00000000000b', False), ('b', None, True)]" ] \
     && case "$c1|$c2|$c3|$c4" in *"It replaces prl-00000000000a: kept, and no run reads it."*"|only a person can take back a yes"*"|Taken back: prl-00000000000b waits for a yes again"*"prl-00000000000a is not replaced any more."*"|Usage: loki lessons"*) true ;; *) false ;; esac \
     && ok "replace-cli: approve --replaces and take-back, in loki lessons and loki memory lessons; an agent cannot take a yes back; an unknown flag changes nothing" || bad "replace-cli: rc $r1$r2$r3$r4, $j1, $c1 | $c2 | $c3 | ${c4:0:200}"
+
+# --- EXPIRE: a yes may carry an end, a last day or the version of a package at which the lesson no longer holds (util/pr_lessons.ts parseEnd, endOf).
+# Plants: endOf reads the working tree in place of git show (base); an unread version counts as past (unread); lessonStanding ignores end.state (day, version);
+# approveLesson keeps an end that has passed (again).
+cat > "$T/said/expire.ts" <<'LEGS'
+import { brief, folder, join, L, NEW, note, OLD, put, R, refused, TASK, writeFileSync } from "./lib.ts";
+const out: Record<string, unknown> = {}, git = (...a: string[]): string => Bun.spawnSync(["git", "-C", R, "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", ...a]).stdout.toString().trim();
+const has = (file: string, text: string): void => { writeFileSync(join(R, file), text); git("add", file); git("commit", "-q", "-m", file); };
+const pkg = (asks: string): string => JSON.stringify({ name: "x", devDependencies: { widget: asks } });
+const A = { ...note(OLD, "Return the divide error as a value") }, early = (): Date => new Date("2026-01-01T12:00:00Z"), at = (iso: string) => L.lessonStanding?.(R, null, new Date(iso))(L.loadLessons(R)[0]).stopped;
+const says = (): string => L.formatLessonList(L.loadLessons(R).slice(0, 1), undefined, undefined, L.lessonStanding?.(R)).split("\n").filter((l: string) => /ended|approved by|end/.test(l)).map((l: string) => l.trim().replace(/ at 20[^;]*/, ""))[0];
+put(A); L.approveLesson(R, OLD, early, { until: { date: "2026-01-31" } });
+out.day = [brief(), folder(), at("2026-01-31T23:59:59Z"), at("2026-02-01T00:00:00Z"), L.loadLessons(R).length, says()];
+L.approveLesson(R, OLD); out.again = [brief(), L.loadLessons(R)[0].approval.until ?? null];
+has("package.json", pkg("^18.2.0")); const base18 = git("rev-parse", "HEAD");
+put(A); L.approveLesson(R, OLD, undefined, { until: { package: "widget", version: "19" } });
+out.ahead = [brief(), folder(), says()];
+writeFileSync(join(R, "package.json"), pkg("^19.0.0")); out.base = [brief()];
+git("commit", "-qam", "up"); out.version = [brief(), folder(), L.retrieveLessons(R, TASK, 20, [], base18).length, says()];
+has("package.json", pkg(">=18 <20")); out.unread = [brief(), folder(), says()];
+has("package.json", "{}"); out.nowhere = [brief(), says()];
+const ends = (file: string, text: string, version: string): string => { has(file, text); put(A); let r = "read"; try { L.approveLesson(R, OLD, undefined, { until: { package: "widget", version } }); } catch { r = "past"; } git("rm", "-q", file); git("commit", "-qm", "gone"); return r; };
+out.others = [ends("requirements.txt", "Widget[extra]==4.2.*  # why\n", "4.2"), ends("pyproject.toml", '[project]\ndependencies = ["widget~=3.1"]\n', "4"), ends("go.mod", "module x\n\nrequire (\n\twidget v1.9.0\n)\n", "1.8"), ends("Cargo.toml", '[dependencies]\nwidget = { version = "0.9" }\n', "0.9")];
+out.typed = ["2026-02-30", "react", "react@", "react@^19", "soon"].map((t) => L.parseEnd?.(t) ?? null).concat([L.parseEnd?.("@scope/ui@2.1"), L.parseEnd?.("2027-03-31")]);
+out.over = refused(() => L.approveLesson(R, OLD, undefined, { until: { date: "2026-01-31" } })); // a yes that would be over at once
+put(A, note(NEW, "Throw the divide error, never return it", "proposed")); L.approveLesson(R, NEW, early, { replaces: [OLD], until: { date: "2026-01-31" } });
+out.both = brief(); // the newer one ended: a person said the older one is replaced, so it does not come back by itself
+console.log(JSON.stringify(out));
+LEGS
+SAID="$(said expire)"
+is2 "expire: a lesson is read through its last day and not after it, in the brief and in the folder; it is kept and the list says why" day '["", "", false, true, 1, "ended: its last day was 2026-01-31; kept, and no run reads it"]'
+is2 "expire: a new yes with no end lifts one that has passed" again '["a", null]'
+is2 "expire: before the named version the lesson is read and the list says when it ends" ahead '["a", "a", "approved by an engineer; it ends at widget@19; package.json asks for ^18.2.0"]'
+is2 "expire: the manifest is read at the commit a run starts from, never from the working tree" base '["a"]'
+is2 "expire: at the named version no run reads it, a run from an older commit still does, and the list says why" version '["", "", 1, "ended: it held until widget@19, and package.json asks for ^19.0.0; kept, and no run reads it"]'
+is2 "expire: a version that cannot be read leaves the lesson read, and the list says so" unread '["a", "a", "approved by an engineer; its end, widget@19, cannot be read (package.json asks for >=18 <20, which names no one version), so runs still read it"]'
+is2 "expire: a package no manifest names leaves the lesson read, and the list says so" nowhere '["a", "approved by an engineer; its end, widget@19, cannot be read (no manifest at the root of this project names the package), so runs still read it"]'
+is2 "expire: the manifests of Python, Go and Rust are read too" others '["past", "read", "past", "past"]'
+is2 "expire: an end is a real day or a package with a version, nothing else" typed '[null, null, null, null, null, {"package": "@scope/ui", "version": "2.1"}, {"date": "2027-03-31"}]'
+is2 "expire: an end that has passed already is refused and nothing is changed" over '"that end has passed already: its last day was 2026-01-31"'
+is2 "expire: the older lesson does not come back by itself when the newer one ends" both '""'
+said seed
+e1="$(lk_said lessons approve prl-00000000000b --until 2999-01-31 --replaces prl-00000000000a)"; r1=$?
+e2="$(lk_said lessons approve prl-00000000000b --until soon)"; r2=$?
+e3="$(lk_said memory lessons)"; r3=$?
+[ "$r1$r2$r3" = 020 ] && case "$e1|$e2|$e3" in *"Its last day is 2999-01-31."*"|Error: an end is a day (2027-03-31"*"|"*"replaced by prl-00000000000b"*"approved by an engineer at "*"; its last day is 2999-01-31"*) true ;; *) false ;; esac \
+    && ok "expire-cli: approve --until takes an end, refuses what is none, and the list shows it" || bad "expire-cli: rc $r1$r2$r3, ${e1:0:300} | ${e2:0:200} | ${e3:0:600}"
 
 # --- LABEL: a remembered lesson earns no label and holds none. The same two tasks, one that ends well and one that does not, with an approved lesson in the
 # brief and without any: the label, what held it and each check result are the same. Plant: seal.ts adds a held item when lessons-injected.json has ids.

@@ -193,8 +193,9 @@ function ReviewerScore({ scores }: { scores: Scores | null }) {
 }
 
 function ReviewNoteRow({ n, busy, older = [], onApprove, onDrop, onCase }: { /** the approved notes a yes to this one may replace */ older?: ApprovedNote[]; onCase?: ((id: string, shown: string) => void) | undefined; n: NonNullable<Reviews["review_notes"]>[number]; busy: boolean; onApprove?: ((id: string, shown: string, said: NoteSaid) => void) | undefined; onDrop?: ((id: string, shown: string) => void) | undefined }) {
-  const [asked, setAsked] = useState(false), [chosen, setChosen] = useState<string[]>([]);
+  const [asked, setAsked] = useState(false), [chosen, setChosen] = useState<string[]>([]), [until, setUntil] = useState("");
   const replaces = chosen.filter((id) => older.some((o) => o.id === id));
+  const given = [...(replaces.length ? [`replaces ${replaces.length} older ${replaces.length === 1 ? "note" : "notes"}`] : []), ...(until.trim() ? [`ends: ${until.trim()}`] : [])].join(", ");
   const h = safeHttpsHref(n.pr_url);
   const origin = n.from === "taken_back" ? `From #${n.number}, which was merged and then taken back` : `From the review of #${n.number}${n.from === "closed" ? ", which was closed without merging" : ""}`;
   return (
@@ -207,12 +208,13 @@ function ReviewNoteRow({ n, busy, older = [], onApprove, onDrop, onCase }: { /**
         {onCase ? <p className="lk-line"><Button small busy={busy} onClick={() => onCase(n.case!.id, n.case!.shown)}>Use this as a test for the reviewer</Button></p> : null}
       </> : null}
       {n.case?.state === "confirmed" ? <p className="lk-f2 lk-sm">A test for the reviewer{n.case.since ? ` since ${shortDay(n.case.since)}` : ""}.</p> : null}
-      {onApprove && n.shown && older.length ? <details data-testid="note-said"><summary className="lk-tap">{replaces.length ? `Replaces ${replaces.length} older ${replaces.length === 1 ? "note" : "notes"}` : "It replaces an older note"}</summary>
-        <p className="lk-f2 lk-sm">Choose what it replaces. An older note is kept, and no run reads it. Take the yes back and it is read again.</p>
+      {onApprove && n.shown ? <details data-testid="note-said"><summary className="lk-tap">{given ? `With your yes: ${given}` : "It replaces an older note, or has an end"}</summary>
+        {older.length ? <p className="lk-f2 lk-sm">Choose what it replaces. An older note is kept, and no run reads it. Take the yes back and it is read again.</p> : <p className="lk-f2 lk-sm">There is no approved note here that it could replace.</p>}
         {older.map((o) => <Checkbox key={o.id} label={brief(o.text)} checked={replaces.includes(o.id)} onChange={(on) => setChosen(on ? [...replaces, o.id] : replaces.filter((x) => x !== o.id))} />)}
+        <TextField label="Ends (you can leave this empty)" help="A last day, like 2027-03-31. Or a package and a version, like react@19: it ends when this project is on that version or later." value={until} onChange={(e) => setUntil(e.target.value)} autoComplete="off" />
       </details> : null}
       {(onApprove || onDrop) && n.shown ? <p className="lk-line">
-        {onApprove ? <Button small busy={busy} onClick={() => onApprove(n.id, n.shown!, replaces.length ? { replaces } : {})}>Yes, later runs may read it</Button> : null}
+        {onApprove ? <Button small busy={busy} onClick={() => onApprove(n.id, n.shown!, { ...(replaces.length ? { replaces } : {}), ...(until.trim() ? { until: until.trim() } : {}) })}>Yes, later runs may read it</Button> : null}
         {onDrop ? <Button small busy={busy} onClick={() => setAsked(true)}>No, drop it</Button> : null}
       </p> : null}
       {asked && onDrop && n.shown ? <ConfirmDialog title="Drop this note?" say="The note is removed. Runs never read it." verb="No, drop it" busy={busy} onClose={() => setAsked(false)} onConfirm={() => { setAsked(false); onDrop(n.id, n.shown!); }} /> : null}

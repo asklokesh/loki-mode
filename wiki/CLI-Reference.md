@@ -666,6 +666,8 @@ loki memory [SUBCOMMAND] [OPTIONS]
 | `clear [patterns\|mistakes\|successes]` | Delete one type of learnings; with no type, all of them (needs `LOKI_AUTO_CONFIRM=true`) |
 | `dedupe` | Remove duplicate entries |
 | `lessons`, `brief`, `learn`, `promote`, `forget` | Lessons from merged pull requests and what a run reads |
+| `lessons approve ID [--replaces ID] [--until DAY\|PACKAGE@VERSION]` | Say yes to a lesson, and with it which older one it replaces and when it ends |
+| `lessons take-back ID` | Take the yes back: the lesson waits again, and what it replaced is read again |
 
 The command is TypeScript and needs the Bun engine. The project store was removed: `index`, `timeline`, `consolidate`, `retrieve`, `episode`, `pattern`, `skill` and `ingest` exit 2 and name the folder `.loki-knowledge/`, which is what Loki remembers about a repository. `economics`, `vectors`, `namespace`, `replay`, `enable-hook`, `disable-hook` and `compound` were removed and exit 2 with a line naming the replacement.
 

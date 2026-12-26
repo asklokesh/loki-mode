@@ -186,7 +186,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   }),
   cmd("lessons", "HIDE", "bun", "Review lessons learned from merged PRs: list them, approve one so later runs read it, or write its proposed guidance edit", "R3 approved learning; the same subtree as loki memory lessons", {
     flags: [json], subcommands: [
-      sub("approve", "Approve one lesson so every later run in this repository finds it in .loki-knowledge/reviews/ (on this machine)", { positionals: [{ name: "id", type: "string" }], flags: [str("--replaces", "<id>", "An older lesson this one replaces (repeatable): it is kept, and no run reads it")] }),
+      sub("approve", "Approve one lesson so every later run in this repository finds it in .loki-knowledge/reviews/ (on this machine)", { positionals: [{ name: "id", type: "string" }], flags: [str("--replaces", "<id>", "An older lesson this one replaces (repeatable): it is kept, and no run reads it"), str("--until", "<day or package@version>", "When it ends: a last day, or the version of a package at which it no longer holds")] }),
       sub("take-back", "Take the yes back: the lesson waits again, and what it replaced is read again", { positionals: [{ name: "id", type: "string" }] }),
       sub("apply", "Write the lesson's proposed AGENTS.md line or .loki-checklist.json item into the working tree for you to commit", { positionals: [{ name: "id", type: "string" }] }),
     ], example: "loki lessons approve prl-0123456789ab",

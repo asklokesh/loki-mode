@@ -314,7 +314,7 @@ export function needsOfNotes(repo: string, notes: readonly ReviewNote[]): Need[]
       id: `note:${repo}:${n.id}`, kind: "approval", title: `A note from pull request ${n.number} waits for your yes`, repo, why: `${from} The note: "${n.text}"`, at: n.at, link: page,
       run: null, question: null, items: [], pr_url: n.pr_url, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
       actions: [act("approve_note", "Yes, later runs may read it", "approve", null), act("drop_note", "No, drop it", "drop", NO_NOTE_CONFIRM),
-        { id: "open", label: "It replaces an older note", primary: false, method: "LINK", path: page, body: null, ask: [], confirm: null, instead: null }],
+        { id: "open", label: "It replaces an older note, or has an end", primary: false, method: "LINK", path: page, body: null, ask: [], confirm: null, instead: null }],
     };
   });
 }

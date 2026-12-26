@@ -25,7 +25,7 @@ import { allowAlone, aloneState, takeBackAlone } from "../../../../../loki-ts/sr
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
 import { caseOf, type EvalCase } from "../../../../../loki-ts/src/commands/review_eval.ts";
 import { recordDir, repoId, writeAtomic } from "../../../../../loki-ts/src/util/repo_record.ts";
-import { approvalOn, approvedOnBase, approveLesson, learnFromPr, lessonStanding, loadDropped, loadDroppedNotes, loadLessons, removeLesson, restoreLesson, takeBackApproval, textSha, type ApprovalSaid, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
+import { approvalOn, approvedOnBase, approveLesson, END_HELP, learnFromPr, lessonStanding, parseEnd, loadDropped, loadDroppedNotes, loadLessons, removeLesson, restoreLesson, takeBackApproval, textSha, type ApprovalSaid, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
 import { stoppedFor } from "../stopper.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -193,17 +193,24 @@ function approvedIn(dir: string, repo: string): ApprovedNote[] {
   const all = loadLessons(dir), standing = lessonStanding(dir), clip = (id: string): string => cleanQuoted((all.find((l) => l.id === id)?.text ?? "a newer note").replace(/\s+/g, " "), 160), mine = `${repo.toLowerCase()}#`;
   return all.filter((l) => l.approval?.state === "approved" && l.kind !== "receipt" && l.kind !== "run" && typeof l.source?.pr === "string" && l.source.pr.toLowerCase().startsWith(mine)).map((l) => {
     const st = standing(l), edited = l.approval!.text_sha256 !== textSha(l.text), older = (l.approval!.replaces ?? []).filter((id) => all.some((x) => x.id === id));
-    const say = [st.replaced_by ? `Replaced by: "${clip(st.replaced_by)}". No run reads this one.` : edited ? "Its words changed after the yes, so no run reads it." : "Later runs read it.", ...older.map((id) => `It replaces: "${clip(id)}".`)].join(" ");
+    const say = [st.replaced_by ? `Replaced by: "${clip(st.replaced_by)}". No run reads this one.` : st.end?.state === "past" ? `Ended: ${st.end.say}. No run reads it.` : edited ? "Its words changed after the yes, so no run reads it." : "Later runs read it.", ...(st.end && st.end.state !== "past" && !st.replaced_by ? [`${st.end.say[0]!.toUpperCase()}${st.end.say.slice(1)}${st.end.state === "unread" ? ", so runs still read it" : ""}.`] : []), ...older.map((id) => `It replaces: "${clip(id)}".`)].join(" ");
     return { id: l.id, text: cleanQuoted(l.text, 4000), pr_url: l.source.pr_url, number: Number(l.source.pr.split("#")[1]), at: l.approval!.at ?? null, read: !st.stopped && !edited, say };
   });
 }
+/** The end that stands after a yes, as a sentence; empty when there is none. */
+const endSay = (dir: string, l: Parameters<ReturnType<typeof lessonStanding>>[0]): string => {
+  const e = lessonStanding(dir)(l).end;
+  return e ? ` ${e.say[0]!.toUpperCase()}${e.say.slice(1)}${e.state === "unread" ? ", so runs read it until it can be" : ""}.` : "";
+};
 /** What a person said with the yes, from the body of the press: only notes this page lists as approved can be named. */
 function saidWith(dir: string, body: Record<string, unknown>): ApprovalSaid | string {
   const ids = body["replaces"] ?? [];
   if (!Array.isArray(ids) || !ids.every((x): x is string => typeof x === "string")) return "Name the older notes this one replaces by choosing them on the page.";
   const known = ids.length ? new Set(approvedIn(dir, String(body["repo"])).map((n) => n.id)) : new Set<string>();
   if (ids.some((x) => !known.has(x))) return "An older note you chose is not among the approved ones any more. Read the page again.";
-  return { replaces: ids };
+  const typed = body["until"] ?? "", until = typeof typed === "string" && typed.trim() ? parseEnd(typed) : null;
+  if (typeof typed !== "string" || (typed.trim() && !until)) return `Not approved: ${END_HELP}.`;
+  return { replaces: ids, ...(until ? { until } : {}) };
 }
 
 /** What GET /v1/learning says about the reviews of one repository. */
@@ -331,7 +338,7 @@ function mountLearning(ctx: RouteCtx): void {
     let l: ReturnType<typeof approveLesson>;
     try { l = approveLesson(dir, id, undefined, said); } catch (e) { return { ok: false, say: `Not approved: ${why(e).replaceAll(id, "this note")}` }; }
     const n = said.replaces?.length ?? 0;
-    return l ? { ok: true, say: `Approved. Later runs here are told this once, at their start.${n ? ` ${n === 1 ? "The older note is" : `The ${n} older notes are`} kept, and no run reads ${n === 1 ? "it" : "them"}.` : ""}` } : gone;
+    return l ? { ok: true, say: `Approved. Later runs here are told this once, at their start.${n ? ` ${n === 1 ? "The older note is" : `The ${n} older notes are`} kept, and no run reads ${n === 1 ? "it" : "them"}.` : ""}${endSay(dir, l)}` } : gone;
   });
   /** `undo` on the approve route: the yes is taken back, and what the note replaced is read again. */
   const takeBackYes = (c: Context): Promise<Response> => {

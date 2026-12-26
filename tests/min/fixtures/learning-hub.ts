@@ -209,6 +209,18 @@ await row("H24 the yes is taken back by a person only: the note waits again and 
   eq([now.approved.map((n: any) => [n.id, n.read]), now.review_notes.map((n: any) => n.id), readByRuns()], [[[OLDER, true]], [NEWER], "a"], "after");
   eq([rows().at(-1)!.kind, rows().at(-1)!.result, (await yes({ undo: true })).status], ["learning.review.take_back", "ok", 409], "audit row, and a second press");
 });
+await row("H25 a yes may carry an end: the list says when it ends or why no run reads it, and a word that is no end is refused", async () => { // plant: saidWith leaves `until` out
+  seedNotes();
+  const no = await yes({ shown: textSha(newText), until: "soon" });
+  eq([no.status, no.json.error.startsWith("Not approved: an end is a day"), loadLessons(repoDir)[1].approval.state], [409, true, "proposed"], "no end");
+  const r = await yes({ shown: textSha(newText), until: "2999-01-31" });
+  eq([r.status, r.json.say], [200, "Approved. Later runs here are told this once, at their start. Its last day is 2999-01-31."], "press");
+  eq((await learnt()).approved[1].say, "Later runs read it. Its last day is 2999-01-31.", "ahead");
+  const ls = loadLessons(repoDir); ls[1].approval.until = { date: "2026-01-31" }; ls[0].approval.until = { package: "widget", version: "19" };
+  writeFileSync(lessonsPath(repoDir), JSON.stringify({ version: 2, lessons: ls }));
+  eq((await learnt()).approved.map((n: any) => [n.read, n.say]), [[true, "Later runs read it. Its end, widget@19, cannot be read (no manifest at the root of this project names the package), so runs still read it."], [false, "Ended: its last day was 2026-01-31. No run reads it."]], "unread and past");
+  eq(readByRuns(), "a", "read by runs");
+});
 await row("H9 the routes each have a scope row", async () => {
   eq((ROUTE_SCOPES as [string, string, string][]).filter(([, p]) => p.startsWith("/v1/learning")), [
     ["GET", "/v1/learning", "runs:read"],
