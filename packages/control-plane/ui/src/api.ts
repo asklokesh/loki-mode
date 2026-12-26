@@ -891,7 +891,7 @@ export const getResult = (source: string, run: string): Promise<{ lines: ResultL
 /** Take one action the server offered: POST its path with its body and what the page asked for; resolves with the sentence to show. A LINK is opened by the page, never here. */
 export async function doAction(a: NeedAction, asked: Record<string, string>): Promise<string> {
   if (a.method === "LINK") return "";
-  const j = await sendJson<{ say?: string; message?: string; ok?: boolean }>(a.method, a.path, { ...(a.body ?? {}), ...asked });
+  const j = await sendJson<{ say?: string; message?: string; ok?: boolean }>(a.method === "DELETE" ? "DELETE" : "POST", a.path, { ...(a.body ?? {}), ...asked }); // an action that names no method is a POST
   return j.say ?? j.message ?? "Done.";
 }
 
