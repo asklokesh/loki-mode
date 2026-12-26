@@ -38,7 +38,7 @@ const BASE = { "package.json": PKG, "package-lock.json": "{}", "src/calc.ts": "e
 /** One version of an issue's or a comment's text: by the issue's author, the day before the change's first commit, unless said otherwise. */
 const wrote = (text: string, author = "o", at = "2026-01-01T00:00:00Z", bot = false) => ({ at, author, bot, text });
 /** judgePr with a fake sandbox: `answer(dir, cmd, opts)` decides each run; image and install are stubs unless given. Records every sandbox call. */
-function run(t: ReturnType<typeof trees>, answer: (side: string, cmd: string, dir: string, deps?: string) => SR, over: Partial<Deps> & { issueRefs?: string[]; issueBody?: string; assoc?: string; files?: string[]; author?: string; sideBase?: string | null; entersAll?: false } = {}) {
+async function run(t: ReturnType<typeof trees>, answer: (side: string, cmd: string, dir: string, deps?: string) => SR, over: Partial<Deps> & { issueRefs?: string[]; issueBody?: string; assoc?: string; files?: string[]; author?: string; sideBase?: string | null; entersAll?: false } = {}) {
   const calls: { side: string; cmd: string; deps?: string; network?: string }[] = [];
   const side = (dir: string): string => (dir === t.headDir ? "head" : dir === t.baseDir ? "base" : basename(dir));
   const deps: Deps = {
@@ -53,7 +53,7 @@ function run(t: ReturnType<typeof trees>, answer: (side: string, cmd: string, di
     outDir: TMP!, env: {}, out: () => {}, err: () => {},
     ...over,
   };
-  const res = vp.judgePr({ repo: "o/r", number: 1 }, deps, join(TMP!, `w${n++}`));
+  const res = await vp.judgePr({ repo: "o/r", number: 1 }, deps, join(TMP!, `w${n++}`));
   return { res, calls, code: vp.exitCodeFor(res) };
 }
 const isSuite = (cmd: string) => cmd.startsWith("npm test");
@@ -62,7 +62,7 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
 // T1: TESTED. No linked issue; the PR's test fails on base (an assertion) and passes on head; the suite passes.
 {
   const t = trees(BASE, headChange);
-  const r = run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }, { name: "keeps" }])) : done(0, junit([{ name: "doubles" }, { name: "keeps" }]))));
+  const r = await run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }, { name: "keeps" }])) : done(0, junit([{ name: "doubles" }, { name: "keeps" }]))));
   expect("T1 own tests red on base, green on head, suite green: TESTED, exit 5, the not-independent sentence, source pr-tests", r.res.verdict === "TESTED" && r.code === 5 && r.res.reasons.includes(vp.TESTED_TEXT) && r.res.source === "pr-tests" && r.res.reasons[0].startsWith("no trusted issue check: no linked issue"), JSON.stringify(r.res));
   expect("T1b the base run uses the base dependencies and the head run the head ones; the overlay has the head test file", r.calls.some((c) => c.side === "overlay" && c.deps === "/deps-base") && r.calls.some((c) => c.side === "head" && c.deps === "/deps-head" && !isSuite(c.cmd)), JSON.stringify(r.calls));
   expect("T1c the own-test command runs vitest from the package's node_modules/.bin with the junit report flags", /PATH="\$PWD\/node_modules\/\.bin:\$PATH" vitest --reporter=junit --outputFile=__LOKI_REPORT__ run 'tests\/calc\.test\.ts'/.test(r.calls.find((c) => c.side === "head")!.cmd), r.calls.find((c) => c.side === "head")!.cmd);
@@ -72,8 +72,8 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
 {
   const answer = (s: string, cmd: string): SR => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
   const open = [{ id: "D-0123456789ab", text: "DEFECT: src/calc.ts double: wrong for 0.1", kind: "DEFECT" as const, by: "claude", tree: "c".repeat(40), place: null, expect: null, handed: false, closed: null, runId: "e10-1", unchecked: false }];
-  const nokey = run(trees(BASE, headChange), answer, { findings: () => ({ runId: "e10-2", open: open.map((d) => ({ ...d, unchecked: true })) }) });
-  const held = run(trees(BASE, headChange), answer, { findings: () => ({ runId: "e10-1", open }) }), clear = run(trees(BASE, headChange), answer, { findings: () => ({ runId: "e10-1", open: [] }) }), unread = run(trees(BASE, headChange), answer, { findings: () => { throw new Error("HTTP 502"); } });
+  const nokey = await run(trees(BASE, headChange), answer, { findings: () => ({ runId: "e10-2", open: open.map((d) => ({ ...d, unchecked: true })) }) });
+  const held = await run(trees(BASE, headChange), answer, { findings: () => ({ runId: "e10-1", open }) }), clear = await run(trees(BASE, headChange), answer, { findings: () => ({ runId: "e10-1", open: [] }) }), unread = await run(trees(BASE, headChange), answer, { findings: () => { throw new Error("HTTP 502"); } });
   expect("T1e a finding Loki's own review left open on the pull request: NOT PROVEN, exit 4, the finding first", held.res.verdict === "NOT PROVEN" && held.code === 4 && held.res.reasons[0].startsWith("a reviewer's finding is open: ") && held.res.reasons[0].includes("wrong for 0.1"), JSON.stringify(held.res.reasons));
   expect("T1e2 a finding whose fix has a receipt that cannot be checked here: NOT PROVEN, and what to add", nokey.res.verdict === "NOT PROVEN" && nokey.res.reasons[0].includes("could not be checked here: add the key of the machine that made it") && !nokey.res.reasons[0].includes("run loki start"), JSON.stringify(nokey.res.reasons));
   expect("T1f a receipt with nothing open changes nothing: TESTED (control)", clear.res.verdict === "TESTED" && clear.code === 5, JSON.stringify(clear.res.reasons));
@@ -86,10 +86,10 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   const merged = [["#11", 11, "2026-03-03"], ["#12", 12, "2026-03-02"], ["#13", 13, "2026-03-01"], ["old", 9, "2026-02-01"]].map(([title, number, day]) => ({ number: number as number, title: String(title), body: number === 11 ? "Reverts o/r#9 and mentions reverts x/y#12" : "", mergedAt: `${day}T00:00:00Z`, others: 1 }));
   const picked = h.pickMerged([merged[2]!, merged[0]!, merged[3]!, merged[1]!], 3, "o/r");
   expect("HIST1 the last N by merge date, and only a revert of this repository's own pull request counts as one", picked.prs.join() === "11,12,13" && picked.reverted.length === 0 && h.pickMerged(merged, 4, "o/r").reverted.join() === "9", JSON.stringify(picked));
-  const prs: Record<number, () => ReturnType<typeof run>["res"]> = {
-    11: () => run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])))).res,
-    12: () => run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }])) : done(0, junit([{ name: "db", cls: "tests/db.test.ts" }]))) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])))).res,
-    13: () => run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), () => done(0)).res,
+  const prs: Record<number, () => Promise<any>> = {
+    11: async () => (await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }]))))).res,
+    12: async () => (await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }])) : done(0, junit([{ name: "db", cls: "tests/db.test.ts" }]))) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }]))))).res,
+    13: async () => (await run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), () => done(0))).res,
   };
   const ten = Array.from({ length: 10 }, (_, i) => ({ number: 50 - i, title: "t", body: "", mergedAt: `2026-04-${10 + i}T00:00:00Z`, others: i < 3 ? 1 : i < 6 ? 0 : null }));
   const seven = h.pickMerged(ten, 10, "o/r"), counted = h.summaryLines(h.summarize("o/r", 10, [], [11, 12, 13].map((number) => ({ number, label: "TESTED" })), seven.not_judged), false);
@@ -117,54 +117,54 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
 // T2: a base failure that only says a function the PR adds is missing does not count (same idea as #840).
 {
   const t = trees(BASE, { "src/calc.ts": "export function double(x: number) { return x * 2 }\nexport function triple(x: number) { return x * 3 }\n", "tests/calc.test.ts": "new test\n" });
-  const r = run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "triples", fail: "TypeError: (0 , __vi_import_0__.triple) is not a function" }])) : done(0, junit([{ name: "triples" }]))));
+  const r = await run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "triples", fail: "TypeError: (0 , __vi_import_0__.triple) is not a function" }])) : done(0, junit([{ name: "triples" }]))));
   expect("T2 base fails only with 'triple is not a function' for a function the PR adds: NOT PROVEN, names triple", r.res.verdict === "NOT PROVEN" && /fail on the base commit only because `triple` is new there\. This shows the tests pass with the new code, not that they would catch it being wrong/.test(r.res.reasons.join(" ")) && r.code === 4, JSON.stringify(r.res.reasons));
 }
 // T3: a module the PR adds, missing on base, is not a base failure either; a missing name the PR does NOT add still counts.
 {
   const t = trees(BASE, { "src/mul.ts": "export const mul = 1\n", "tests/calc.test.ts": "new test\n" });
-  const r = run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "mul", fail: "Error: Cannot find module '../src/mul' imported from tests/calc.test.ts" }])) : done(0, junit([{ name: "mul" }]))));
+  const r = await run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "mul", fail: "Error: Cannot find module '../src/mul' imported from tests/calc.test.ts" }])) : done(0, junit([{ name: "mul" }]))));
   expect("T3 base fails only because a module the PR adds cannot be found: NOT PROVEN", r.res.verdict === "NOT PROVEN" && /is new there/.test(r.res.reasons.join(" ")), JSON.stringify(r.res.reasons));
   const t2 = trees(BASE, headChange);
-  const r2 = run(t2, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "TypeError: halve is not a function" }])) : done(0, junit([{ name: "doubles" }]))));
+  const r2 = await run(t2, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "TypeError: halve is not a function" }])) : done(0, junit([{ name: "doubles" }]))));
   expect("T3b a missing name the PR does not add counts as a real base failure: TESTED", r2.res.verdict === "TESTED", JSON.stringify(r2.res.reasons));
 }
 // T4: a base failure where the whole file could not load (vitest names the case after the file) is not a test failing.
 {
   const t = trees(BASE, headChange);
-  const r = run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "tests/calc.test.ts", fail: "SyntaxError: Unexpected token" }])) : done(0, junit([{ name: "doubles" }]))));
+  const r = await run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "tests/calc.test.ts", fail: "SyntaxError: Unexpected token" }])) : done(0, junit([{ name: "doubles" }]))));
   expect("T4 base fails only at file load: NOT PROVEN (a load failure is not a test finding wrong behaviour)", r.res.verdict === "NOT PROVEN" && /could not load/.test(r.res.reasons.join(" ")), JSON.stringify(r.res.reasons));
 }
 // T5: tests that pass on base too prove nothing; tests red on head fail; a base failure without a report cannot be read.
 {
   const t = trees(BASE, headChange);
-  const r = run(t, (s, cmd) => (isSuite(cmd) ? done(0) : done(0, junit([{ name: "doubles" }]))));
+  const r = await run(t, (s, cmd) => (isSuite(cmd) ? done(0) : done(0, junit([{ name: "doubles" }]))));
   expect("T5 own tests pass on base too: NOT PROVEN, exit 4", r.res.verdict === "NOT PROVEN" && r.code === 4 && /also pass on the base commit/.test(r.res.reasons.join(" ")), JSON.stringify(r.res.reasons));
-  const r2 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1) : done(0, junit([{ name: "doubles" }]))));
+  const r2 = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1) : done(0, junit([{ name: "doubles" }]))));
   expect("T5b base red with no runner report: NOT PROVEN", r2.res.verdict === "NOT PROVEN" && /without a readable runner report/.test(r2.res.reasons.join(" ")), JSON.stringify(r2.res.reasons));
-  const r3 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "x" }]))));
+  const r3 = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "x" }]))));
   expect("T5c own tests red on head: NOT PROVEN", r3.res.verdict === "NOT PROVEN" && /fail in Loki's container \(exit 1\).*no network beyond the services Loki started/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res.reasons));
 }
 // T6: suites. Red on head with every failing test already failing on base: TESTED with a note. A new failure, or no report, is NOT PROVEN.
 {
   const own = (s: string) => (s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
   const old = junit([{ name: "db", fail: "bcrypt binding missing", cls: "tests/db.test.ts" }, { name: "doubles" }]);
-  const r = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(1, old) : own(s)));
+  const r = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(1, old) : own(s)));
   expect("T6 suite red on head, its failing tests already fail on base: TESTED, the note names them", r.res.verdict === "TESTED" && r.res.notes.some((x: string) => /already fail on the base commit.*tests\/db\.test\.ts > db/.test(x)), JSON.stringify(r.res));
   expect("T6b the suite was asked for its junit report on both sides (npm test -- report flags)", r.calls.filter((c) => isSuite(c.cmd)).length === 2 && r.calls.filter((c) => isSuite(c.cmd)).every((c) => c.cmd.includes("-- --reporter=junit --outputFile=__LOKI_REPORT__")), JSON.stringify(r.calls));
-  const r2 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }, { name: "new", fail: "y", cls: "tests/db.test.ts" }])) : done(1, old)) : own(s)));
+  const r2 = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }, { name: "new", fail: "y", cls: "tests/db.test.ts" }])) : done(1, old)) : own(s)));
   expect("T6c a suite test failing on head and not on base: NOT PROVEN, named", r2.res.verdict === "NOT PROVEN" && /fail on the pull request and not on the base commit: `tests\/db\.test\.ts > new`/.test(r2.res.reasons.join(" ")), JSON.stringify(r2.res.reasons));
-  const r3 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(1) : own(s)));
+  const r3 = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(1) : own(s)));
   const title = (x: typeof r) => vp.checkRunFor(x.res).output.title as string, why3 = r3.res.reasons.join(" ");
   expect("T6d a suite that ends with the same code and no report on both commits: TESTED, and the title and the reason say other tests were not checked", r3.res.verdict === "TESTED" && r3.code === 5 && r3.res.suiteUnjudged === true && title(r3).endsWith("; the full suite could not be judged") && /other tests were not checked, so Loki does not know whether the change breaks one: the package suite exits 1 with no test report on the base commit and on the pull request alike/.test(why3) && title({ ...r3, res: vp.readResultFile(JSON.stringify(r3.res))! }) === title(r3), JSON.stringify(r3.res));
   const late: SR = { status: "TIMEOUT", exit_code: 137, detail: "check exceeded 900s", output: "" }, plainSuite = { packageSuites: () => ({ suites: ["npm test"], removed: [] }) };
-  const suite = (head: SR, base: SR, over = {}) => run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? head : base) : own(s)), over);
-  const t1 = suite(late, late), t2 = suite(late, done(0)), t3 = suite(done(1), done(0), plainSuite), t4 = suite(done(1), done(2), plainSuite), t5 = suite(late, done(1, old)), t6 = suite(done(1, old), done(1));
+  const suite = async (head: SR, base: SR, over = {}) => await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? head : base) : own(s)), over);
+  const t1 = await suite(late, late), t2 = await suite(late, done(0)), t3 = await suite(done(1), done(0), plainSuite), t4 = await suite(done(1), done(2), plainSuite), t5 = await suite(late, done(1, old)), t6 = await suite(done(1, old), done(1));
   expect("T6e out of time on both commits is the same silence; a suite that passes on base, ends another way there, or has a report on one side never is", t1.res.suiteUnjudged === true && /does not finish in 900 seconds/.test(t1.res.reasons.join(" ")) && [t2, t3, t4, t5, t6].every((x) => x.res.verdict === "NOT PROVEN" && x.res.suiteUnjudged === undefined) && [t2, t3].every((x) => /passes on the base commit and does not pass on the pull request/.test(x.res.reasons.join(" ")) && x.res.failed === undefined), JSON.stringify([t1, t2, t3, t4, t5, t6].map((x) => x.res.reasons.at(-1))));
-  const forIssue = run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), (s, cmd) => (isSuite(cmd) ? done(1) : own(s === "base" ? "overlay" : s)), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
-  const noLoad = junit([{ name: "tests/a.test.ts", cls: "tests/a.test.ts", fail: "Cannot find module 'x'" }]), allDown = run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), (s, cmd) => (isSuite(cmd) ? done(1, noLoad) : own(s === "base" ? "overlay" : s)), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" }), allDownOwn = suite(done(1, noLoad), done(1, noLoad)), trivial = run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), (s, cmd) => (isSuite(cmd) ? done(1, s === "head" ? junit([{ name: "tests/a.test.ts", cls: "tests/a.test.ts", fail: "Cannot find module 'x'" }, { name: "new and empty" }]) : noLoad) : own(s === "base" ? "overlay" : s)), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" }), onlyHead = suite(done(1, noLoad), done(1, junit([{ name: "tests/a.test.ts", cls: "tests/a.test.ts", fail: "x" }, { name: "ok" }])));
+  const forIssue = await run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), (s, cmd) => (isSuite(cmd) ? done(1) : own(s === "base" ? "overlay" : s)), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
+  const noLoad = junit([{ name: "tests/a.test.ts", cls: "tests/a.test.ts", fail: "Cannot find module 'x'" }]), allDown = await run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), (s, cmd) => (isSuite(cmd) ? done(1, noLoad) : own(s === "base" ? "overlay" : s)), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" }), allDownOwn = await suite(done(1, noLoad), done(1, noLoad)), trivial = await run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), (s, cmd) => (isSuite(cmd) ? done(1, s === "head" ? junit([{ name: "tests/a.test.ts", cls: "tests/a.test.ts", fail: "Cannot find module 'x'" }, { name: "new and empty" }]) : noLoad) : own(s === "base" ? "overlay" : s)), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" }), onlyHead = await suite(done(1, noLoad), done(1, junit([{ name: "tests/a.test.ts", cls: "tests/a.test.ts", fail: "x" }, { name: "ok" }])));
   expect("T6f VERIFIED is refused when the suite could not be judged, also when no test of it passes on both commits (one new passing test changes nothing); TESTED says so, and a suite that still passed tests on base is never called silent", [forIssue, allDown, onlyHead, trivial].every((x) => x.res.verdict === "NOT PROVEN" && x.res.suiteUnjudged === undefined) && allDownOwn.res.verdict === "TESTED" && allDownOwn.res.suiteUnjudged === true, JSON.stringify([forIssue.res.verdict, allDown.res, allDownOwn.res.verdict, onlyHead.res.verdict]));
-  const newCode = run(trees(BASE, { "src/mul.ts": "export const mul = 1\n", "tests/calc.test.ts": "new test\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "tests/calc.test.ts", fail: "Error: Cannot find module '../src/mul'" }])) : done(0, junit([{ name: "mul" }]))));
+  const newCode = await run(trees(BASE, { "src/mul.ts": "export const mul = 1\n", "tests/calc.test.ts": "new test\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "tests/calc.test.ts", fail: "Error: Cannot find module '../src/mul'" }])) : done(0, junit([{ name: "mul" }]))));
   expect("T6g tests that only miss the pull request's new code on base: NOT PROVEN, neutral, with a title that says there was nothing to compare with", newCode.res.verdict === "NOT PROVEN" && newCode.res.onlyNew === true && title(newCode) === "Not proven: the tests pass with the new code, and there was nothing on the base commit to compare with" && vp.checkRunFor(newCode.res).conclusion === "neutral", JSON.stringify(newCode.res));
 }
 // T7: VERIFIED is not easier. A trusted issue check that ran and failed stays NOT PROVEN (exit 4) even when the PR's own tests would pass.
@@ -172,47 +172,47 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
 const srcOnly = { "src/calc.ts": "export function double(x: number) { return x + x }\n" };
 {
   const t = trees(BASE, srcOnly);
-  const r = run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
+  const r = await run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
   expect("T7 a trusted issue check that fails on head: NOT PROVEN, exit 4, source issue, never TESTED", r.res.verdict === "NOT PROVEN" && r.code === 4 && r.res.source === "issue", JSON.stringify(r.res));
   const old = junit([{ name: "db", fail: "bcrypt", cls: "tests/db.test.ts" }, { name: "keeps" }]);
-  const r2 = run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(1, old) : s === "head" ? done(0, junit([{ name: "doubles" }])) : done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
+  const r2 = await run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(1, old) : s === "head" ? done(0, junit([{ name: "doubles" }])) : done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
   expect("T7b (H2) issue path: a suite red on head whose failing tests already fail on base is VERIFIED, and the note names them", r2.res.verdict === "VERIFIED" && r2.res.notes.some((x: string) => /already fail on the base commit.*tests\/db\.test\.ts > db/.test(x)), JSON.stringify(r2.res));
-  const r2b = run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "new", fail: "y", cls: "tests/db.test.ts" }])) : done(1, old)) : s === "head" ? done(0, junit([{ name: "doubles" }])) : done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
+  const r2b = await run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "new", fail: "y", cls: "tests/db.test.ts" }])) : done(1, old)) : s === "head" ? done(0, junit([{ name: "doubles" }])) : done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
   expect("T7b2 (H2) issue path: a suite test failing on head and not on base stays NOT PROVEN, named", r2b.res.verdict === "NOT PROVEN" && /tests\/db\.test\.ts > new/.test(r2b.res.reasons.join(" ")), JSON.stringify(r2b.res.reasons));
-  const r3 = run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? done(0, junit([{ name: "doubles" }])) : done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
+  const r3 = await run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? done(0, junit([{ name: "doubles" }])) : done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
   expect("T7c a trusted issue check red on base and green on head: VERIFIED, exit 0", r3.res.verdict === "VERIFIED" && r3.code === 0, JSON.stringify(r3.res));
-  const IC = { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" }, green = done(0, junit([{ name: "doubles" }])), v1 = (b: SR) => run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? green : b), IC).res;
-  const crash = v1(done(1)), other = v1(done(1, junit([{ name: "something else", fail: "x" }]))), none = v1(done(5, "<testsuites></testsuites>")), file = v1(done(1, junit([{ name: "tests/calc.test.ts", cls: "tests/calc.test.ts", fail: "Cannot find module './new'" }])));
-  expect("T7e VERIFIED needs a test that fails on base and passes on head: a base run that only crashed, ran nothing or failed another test is NOT PROVEN, and so is an issue's test file that cannot load there and passes on head (it shows that a file is new, not what it does)", [crash, other, none].every((x) => x.verdict === "NOT PROVEN") && run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? done(0, junit([{ name: "doubles", cls: "tests/calc.test.ts" }])) : done(1, junit([{ name: "tests/calc.test.ts", cls: "tests/calc.test.ts", fail: "Cannot find module './new'" }]))), IC).res.verdict === "NOT PROVEN" && file !== undefined, JSON.stringify([crash.reasons, other.reasons, none.reasons]));
+  const IC = { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" }, green = done(0, junit([{ name: "doubles" }])), v1 = async (b: SR) => (await run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? green : b), IC)).res;
+  const crash = await v1(done(1)), other = await v1(done(1, junit([{ name: "something else", fail: "x" }]))), none = await v1(done(5, "<testsuites></testsuites>")), file = await v1(done(1, junit([{ name: "tests/calc.test.ts", cls: "tests/calc.test.ts", fail: "Cannot find module './new'" }])));
+  expect("T7e VERIFIED needs a test that fails on base and passes on head: a base run that only crashed, ran nothing or failed another test is NOT PROVEN, and so is an issue's test file that cannot load there and passes on head (it shows that a file is new, not what it does)", [crash, other, none].every((x) => x.verdict === "NOT PROVEN") && (await run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? done(0, junit([{ name: "doubles", cls: "tests/calc.test.ts" }])) : done(1, junit([{ name: "tests/calc.test.ts", cls: "tests/calc.test.ts", fail: "Cannot find module './new'" }]))), IC)).res.verdict === "NOT PROVEN" && file !== undefined, JSON.stringify([crash.reasons, other.reasons, none.reasons]));
   const asked: string[][] = [], PYT = { "backend/pyproject.toml": "", "backend/tests/test_a.py": "x\n", "backend/a.py": "x\n", "legacy/requirements.txt": "x\n" };
-  run(trees(PYT, { "backend/a.py": "y\n", "legacy/a.py": "new\n" }), () => done(1), { issueRefs: ["o/r#2"], issueBody: "Check: `cd backend && python -m pytest tests/test_a.py`", image: () => ({ image: "img", kind: "python" as const }), install: (_d: string, _s: string, files: readonly string[]) => { asked.push([...files]); return { deps: "/d" }; } } as never);
+  await run(trees(PYT, { "backend/a.py": "y\n", "legacy/a.py": "new\n" }), () => done(1), { issueRefs: ["o/r#2"], issueBody: "Check: `cd backend && python -m pytest tests/test_a.py`", image: () => ({ image: "img", kind: "python" as const }), install: (_d: string, _s: string, files: readonly string[]) => { asked.push([...files]); return { deps: "/d" }; } } as never);
   expect("T7f the issue's check says which folder's dependencies are installed, not the files the pull request adds", asked.length === 2 && asked.every((a) => a.join() === "backend/tests/test_a.py"), JSON.stringify(asked));
   const { checkFiles } = await import(`${ROOT}/loki-ts/src/contrib/verify_pr_f2p.ts`);
   const ct = trees({ ...PYT, "python/x.txt": "x\n", "pyproject.toml": "" }, {}).baseDir, cfs = ["python -m pytest backend/tests/test_a.py::test_a", "cd backend && python -m pytest tests", "pytest backend/", "python -m pytest", "cd backend && python -m pytest -k add", "npx vitest run ./backend/a.py"].map((c) => checkFiles(c, ct).join());
   expect("T7h a check's test id, folder or file each lead to their own folder, and the runner's own words do not", cfs.join(" ") === "backend/tests/test_a.py backend/tests/x.py backend/x.py x.py backend/x.py backend/a.py", cfs.join(" "));
-  const cls = run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? done(0, junit([{ name: "test_a", cls: "tests.test_a.TestA" }])) : done(1, '<testsuites><testsuite errors="1"><testcase classname="" name="tests.test_a"><error message="ImportError">x</error></testcase></testsuite></testsuites>')), IC).res;
+  const cls = (await run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? done(0, junit([{ name: "test_a", cls: "tests.test_a.TestA" }])) : done(1, '<testsuites><testsuite errors="1"><testcase classname="" name="tests.test_a"><error message="ImportError">x</error></testcase></testsuite></testsuites>')), IC)).res;
   expect("T7i a test module that cannot load on base and whose tests sit in a class passes on head: read as that module's own failure, a load error, so NOT PROVEN", cls.verdict === "NOT PROVEN" && /tests\.test_a: without the change it does not fail on what it asserts/.test(cls.reasons.join(" ")), JSON.stringify(cls.reasons));
-  const added = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : s === "head" ? green : done(1, junit([{ name: "keeps" }]))), IC).res;
+  const added = (await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : s === "head" ? green : done(1, junit([{ name: "keeps" }]))), IC)).res;
   expect("T7j a check that names a test only the pull request has falls to its own tests: TESTED, not VERIFIED", added.verdict === "TESTED", JSON.stringify(added.reasons));
-  const webs: string[] = [], mixed = (ch: Record<string, string>) => run(trees({ "package.json": PKG, "pyproject.toml": "", "a.py": "x\n", "tests/test_a.py": "x\n" }, ch), (s, cmd) => { if (isSuite(cmd)) webs.push(cmd); return s === "head" ? done(0, junit([{ name: "t", cls: "tests.test_a" }])) : done(1, junit([{ name: "t", cls: "tests.test_a", fail: "AssertionError: assert 3 == 4" }])); }, { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/test_a.py`", image: () => ({ image: "img", kind: "python" as const }) }).res, pyOnly = mixed({ "a.py": "y\n" }), both = mixed({ "a.py": "y\n", "web.ts": "y\n" });
-  expect("T7g a Python fix in a repository with a web suite: the suite is not run in the Python container and the result says so; with web files changed too Loki says it cannot tell", webs.length === 0 && pyOnly.verdict === "VERIFIED" && /package suites not run/.test(pyOnly.notes.join(" ")) && mixed({ "a.py": "y\n", "pnpm-lock.yaml": "y\n" }).verdict === "NOT PROVEN" && both.verdict === "NOT PROVEN" && /cannot run beside python tests/.test(both.reasons.join(" ")), JSON.stringify([pyOnly, both.reasons]));
-  const r4 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`", assoc: "NONE" });
+  const webs: string[] = [], mixed = async (ch: Record<string, string>) => (await run(trees({ "package.json": PKG, "pyproject.toml": "", "a.py": "x\n", "tests/test_a.py": "x\n" }, ch), (s, cmd) => { if (isSuite(cmd)) webs.push(cmd); return s === "head" ? done(0, junit([{ name: "t", cls: "tests.test_a" }])) : done(1, junit([{ name: "t", cls: "tests.test_a", fail: "AssertionError: assert 3 == 4" }])); }, { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/test_a.py`", image: () => ({ image: "img", kind: "python" as const }) })).res, pyOnly = await mixed({ "a.py": "y\n" }), both = await mixed({ "a.py": "y\n", "web.ts": "y\n" });
+  expect("T7g a Python fix in a repository with a web suite: the suite is not run in the Python container and the result says so; with web files changed too Loki says it cannot tell", webs.length === 0 && pyOnly.verdict === "VERIFIED" && /package suites not run/.test(pyOnly.notes.join(" ")) && (await mixed({ "a.py": "y\n", "pnpm-lock.yaml": "y\n" })).verdict === "NOT PROVEN" && both.verdict === "NOT PROVEN" && /cannot run beside python tests/.test(both.reasons.join(" ")), JSON.stringify([pyOnly, both.reasons]));
+  const r4 = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`", assoc: "NONE" });
   expect("T7d an untrusted issue's check is ignored; the PR's own tests give TESTED, never VERIFIED", r4.res.verdict === "TESTED" && /untrusted issue/.test(r4.res.reasons[0]), JSON.stringify(r4.res.reasons));
 }
 // T8: the pull request's own tests with changed runner config or deleted tests: TESTED at best, and the result names both; nothing runnable, install blocked.
 {
   const ans = (s: string, cmd: string) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
-  const r = run(trees({ ...BASE, "tests/old.test.ts": "x\n" }, { ...headChange, "vitest.config.ts": "export default {}\n", "tests/old.test.ts": null }), ans), why = r.res.reasons.join(" ");
+  const r = await run(trees({ ...BASE, "tests/old.test.ts": "x\n" }, { ...headChange, "vitest.config.ts": "export default {}\n", "tests/old.test.ts": null }), ans), why = r.res.reasons.join(" ");
   expect("T8 the PR also changes vitest.config.ts and deletes a test file: TESTED, never VERIFIED, and the result names both", r.code === 5 && r.res.verdict === "TESTED" && /decide how the tests run, so read them with the tests; a person must accept them: vitest\.config\.ts \(runner config\)/.test(why) && /deletes test files: tests\/old\.test\.ts/.test(why) && r.calls.some((c) => c.side === "overlay" && c.deps === "/deps-head"), JSON.stringify(r.res.reasons));
-  const rf = run(trees(BASE, { ...headChange, "vitest.config.ts": "export default {}\n" }), () => done(0, junit([{ name: "doubles" }])));
+  const rf = await run(trees(BASE, { ...headChange, "vitest.config.ts": "export default {}\n" }), () => done(0, junit([{ name: "doubles" }])));
   expect("T8f changed config does not make a test that also passes on the base commit count", rf.res.verdict === "NOT PROVEN", JSON.stringify(rf.res.reasons));
-  const r2 = run(trees(BASE, { "src/calc.ts": "x\n", "tests/calc.test.ts": null }), () => done(0));
+  const r2 = await run(trees(BASE, { "src/calc.ts": "x\n", "tests/calc.test.ts": null }), () => done(0));
   expect("T8b the PR deletes its test file: NOT PROVEN", r2.res.verdict === "NOT PROVEN" && /deletes test files/.test(r2.res.reasons.join(" ")), JSON.stringify(r2.res.reasons));
-  const r3 = run(trees(BASE, { "src/calc.ts": "x\n" }), () => done(0));
+  const r3 = await run(trees(BASE, { "src/calc.ts": "x\n" }), () => done(0));
   expect("T8c no test file changed and no issue check: no proof, exit 3, nothing ran", r3.code === 3 && r3.res.noProof === true && r3.calls.length === 0, JSON.stringify(r3.res));
-  const r4 = run(trees(BASE, headChange), () => done(0), { install: () => ({ blocked: "no lockfile for package.json" }) });
+  const r4 = await run(trees(BASE, headChange), () => done(0), { install: () => ({ blocked: "no lockfile for package.json" }) });
   expect("T8d an install that fails is BLOCKED (exit 2), never a verdict about the PR", r4.code === 2 && r4.res.blocked === true && /sandbox blocked: no lockfile/.test(r4.res.reasons.join(" ")) && r4.calls.length === 0, JSON.stringify(r4.res));
-  const r5 = run(trees(BASE, headChange), () => done(0), { image: () => ({ blocked: "docker not found (docker)" }) });
+  const r5 = await run(trees(BASE, headChange), () => done(0), { image: () => ({ blocked: "docker not found (docker)" }) });
   expect("T8e no image is BLOCKED (exit 2)", r5.code === 2 && /docker not found/.test(r5.res.reasons.join(" ")), JSON.stringify(r5.res));
 }
 // T9: the pull request's own files come from GitHub's list (against the merge base). A test file the base branch added after the pull
@@ -220,14 +220,14 @@ const srcOnly = { "src/calc.ts": "export function double(x: number) { return x +
 {
   const t = trees({ ...BASE, "tests/main.test.ts": "added on main later\n" }, { ...headChange, "tests/main.test.ts": null });
   const ans = (s: string, cmd: string) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
-  const wide = run(t, ans), narrow = run(t, ans, { files: ["src/calc.ts", "tests/calc.test.ts"] });
+  const wide = await run(t, ans), narrow = await run(t, ans, { files: ["src/calc.ts", "tests/calc.test.ts"] });
   expect("T9 with GitHub's file list a test file only the base branch added is not taken as deleted by the pull request (without the list it is named)", narrow.res.verdict === "TESTED" && !/deletes test files/.test(narrow.res.reasons.join(" ")) && /deletes test files.*tests\/main\.test\.ts/.test(wide.res.reasons.join(" ")) && !narrow.calls.some((c) => c.cmd.includes("main.test")), JSON.stringify([narrow.res.reasons, wide.res.reasons]));
 }
 // T10: a symlink in either tree that points outside it is refused before any host-side copy or run.
 {
   const t = trees(BASE, headChange);
   symlinkSync("../../../outside", join(t.baseDir, "tests/escape"));
-  const r = run(t, () => done(0));
+  const r = await run(t, () => done(0));
   expect("T10 a base tree symlink pointing outside the tree: BLOCKED, named, nothing installed or run", r.code === 2 && /symlinks that point outside it.*tests\/escape/.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
 }
 // H: proof from different hands. A content-driven fake sandbox: each test file the command names passes when its rule holds in that tree
@@ -248,49 +248,49 @@ const HB = { "package.json": PKG, "package-lock.json": "{}", "src/calc.ts": BUG,
 const check = (f: string) => ({ issueRefs: ["o/r#2"], issueBody: `Check: \`npx vitest run ${f}\`` });
 const hs = (s: string, cmd: string, dir: string) => sim(cmd, dir);
 {
-  const a = run(trees(HB, { "src/calc.ts": FIX, "tests/new.test.ts": "expect:x * 2\n" }), hs, check("tests/new.test.ts"));
+  const a = await run(trees(HB, { "src/calc.ts": FIX, "tests/new.test.ts": "expect:x * 2\n" }), hs, check("tests/new.test.ts"));
   expect("H1a a trusted Check that runs a test file the PR adds is not VERIFIED (the PR's own test, so TESTED at best), and says why", a.res.verdict === "TESTED" && /tests\/new\.test\.ts/.test(a.res.reasons.join(" ")), JSON.stringify([a.res.verdict, a.res.reasons]));
-  const b = run(trees(HB, { "src/calc.ts": FIX, "tests/calc.test.ts": "expect:x * 2\n" }), hs, check("tests/calc.test.ts"));
+  const b = await run(trees(HB, { "src/calc.ts": FIX, "tests/calc.test.ts": "expect:x * 2\n" }), hs, check("tests/calc.test.ts"));
   expect("H1b a trusted Check that runs a base test file the PR edits is not VERIFIED (TESTED at best)", b.res.verdict === "TESTED" && /tests\/calc\.test\.ts/.test(b.res.reasons.join(" ")), JSON.stringify([b.res.verdict, b.res.reasons]));
   const snapBase = { ...HB, "tests/snap.test.ts": "expect-file:src/__snapshots__/calc.test.ts.snap:GOOD\n", "src/__snapshots__/calc.test.ts.snap": "BAD\n" };
-  const c = run(trees(snapBase, { "src/__snapshots__/calc.test.ts.snap": "GOOD\n" }), hs, check("tests/snap.test.ts"));
+  const c = await run(trees(snapBase, { "src/__snapshots__/calc.test.ts.snap": "GOOD\n" }), hs, check("tests/snap.test.ts"));
   expect("H1c a trusted Check whose base test passes only through a snapshot the PR edits is not VERIFIED", c.res.verdict !== "VERIFIED" && /calc\.test\.ts\.snap/.test(c.res.reasons.join(" ")), JSON.stringify([c.res.verdict, c.res.reasons]));
   const fxBase = { ...HB, "tests/fx.test.ts": "expect-file:src/fixtures/expected.json:GOOD\n", "src/fixtures/expected.json": "BAD\n" };
-  const d = run(trees(fxBase, { "src/fixtures/expected.json": "GOOD\n" }), hs, check("tests/fx.test.ts"));
+  const d = await run(trees(fxBase, { "src/fixtures/expected.json": "GOOD\n" }), hs, check("tests/fx.test.ts"));
   expect("H1d ... or through a fixtures/ file at any depth the PR edits: not VERIFIED", d.res.verdict !== "VERIFIED" && /src\/fixtures\/expected\.json/.test(d.res.reasons.join(" ")), JSON.stringify([d.res.verdict, d.res.reasons]));
   const snBase = { ...HB, "tests/sn.test.ts": "expect-file:src/calc.snap:GOOD\n", "src/calc.snap": "BAD\n" };
-  const e = run(trees(snBase, { "src/calc.snap": "GOOD\n" }), hs, check("tests/sn.test.ts"));
+  const e = await run(trees(snBase, { "src/calc.snap": "GOOD\n" }), hs, check("tests/sn.test.ts"));
   expect("H1e ... or through a *.snap file anywhere the PR edits: not VERIFIED", e.res.verdict !== "VERIFIED" && /src\/calc\.snap/.test(e.res.reasons.join(" ")), JSON.stringify([e.res.verdict, e.res.reasons]));
   const mkBase = { ...HB, "tests/mk.test.ts": "expect-file:src/setupTests.ts:GOOD\n", "src/setupTests.ts": "BAD\n" };
-  const m = run(trees(mkBase, { "src/setupTests.ts": "GOOD\n" }), hs, check("tests/mk.test.ts"));
+  const m = await run(trees(mkBase, { "src/setupTests.ts": "GOOD\n" }), hs, check("tests/mk.test.ts"));
   expect("H1f ... or through a test setup file (setupTests.*) the PR edits: not VERIFIED", m.res.verdict !== "VERIFIED", JSON.stringify([m.res.verdict, m.res.reasons]));
-  const g = run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n" }, { "src/calc.ts": FIX }), hs, check("tests/calc.test.ts"));
+  const g = await run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n" }, { "src/calc.ts": FIX }), hs, check("tests/calc.test.ts"));
   expect("H1g control: a base test the PR leaves alone, red on base and green with the PR's source change: VERIFIED", g.res.verdict === "VERIFIED" && g.code === 0, JSON.stringify([g.res.verdict, g.res.reasons]));
 }
 // H1 h-q: the other ways a pull request can reach the test that proves it.
 {
   const fixed = { ...HB, "tests/calc.test.ts": "expect:x * 2\n" };
-  const a = run(trees(fixed, { "tests/other.test.ts": "expect:x\n" }), hs, check("tests/calc.test.ts"));
+  const a = await run(trees(fixed, { "tests/other.test.ts": "expect:x\n" }), hs, check("tests/calc.test.ts"));
   expect("H1h a trusted Check that fails on the pull request itself stays NOT PROVEN (exit 4) when the PR also adds a test file", a.res.verdict === "NOT PROVEN" && a.code === 4 && a.res.source === "issue" && /still fails on head/.test(a.res.reasons.join(" ")), JSON.stringify([a.code, a.res.reasons]));
-  const b = run(trees({ ...fixed, "tests/other.test.ts": "expect:x\n" }, { "src/calc.ts": FIX, "tests/other.test.ts": "expect:double\n" }), hs, check("tests/calc.test.ts"));
+  const b = await run(trees({ ...fixed, "tests/other.test.ts": "expect:x\n" }, { "src/calc.ts": FIX, "tests/other.test.ts": "expect:double\n" }), hs, check("tests/calc.test.ts"));
   expect("H1i control: a real fix that also edits another test is VERIFIED, the note names the file set back, and the check's head run is the tree with base tests", b.res.verdict === "VERIFIED" && b.res.notes.some((x: string) => /set back to the base commit: tests\/other\.test\.ts/.test(x)) && b.calls.some((c) => c.side === "head-base-tests" && c.cmd.includes("tests/calc.test.ts")), JSON.stringify([b.res.reasons, b.res.notes, b.calls]));
   const lockAns = (s: string, cmd: string, dir: string, deps?: string): SR => (isSuite(cmd) ? done(0) : dir.endsWith("base") || deps !== "/deps-head" ? done(1, junit([{ name: "t1", fail: "x" }])) : done(0, junit([{ name: "t1" }])));
-  const c = run(trees(fixed, { "src/calc.ts": FIX, "package-lock.json": "{ }" }), lockAns, check("tests/calc.test.ts"));
+  const c = await run(trees(fixed, { "src/calc.ts": FIX, "package-lock.json": "{ }" }), lockAns, check("tests/calc.test.ts"));
   expect("H1j a check that passes only with dependencies the PR changes is not VERIFIED, and the reason names the lockfile", c.res.verdict === "NOT PROVEN" && /dependencies it changes \(package-lock\.json\)/.test(c.res.reasons.join(" ")), JSON.stringify(c.res.reasons));
-  const d = run(trees(fixed, { "src/calc.ts": FIX, "package.json": PKG.replace("vitest run", "true") }), hs, check("tests/calc.test.ts"));
+  const d = await run(trees(fixed, { "src/calc.ts": FIX, "package.json": PKG.replace("vitest run", "true") }), hs, check("tests/calc.test.ts"));
   expect("H1k the PR rewrites the package's test script: not VERIFIED, named", d.res.verdict !== "VERIFIED" && /a person must accept them: package\.json \(package scripts\)/.test(d.res.reasons.join(" ")), JSON.stringify(d.res.reasons));
   const imp = (to: string) => JSON.stringify({ ...JSON.parse(PKG), imports: { "#assert": to } });
-  const e = run(trees({ ...fixed, "package.json": imp("./lib/a.js") }, { "src/calc.ts": FIX, "package.json": imp("./lib/b.js") }), hs, check("tests/calc.test.ts"));
+  const e = await run(trees({ ...fixed, "package.json": imp("./lib/a.js") }, { "src/calc.ts": FIX, "package.json": imp("./lib/b.js") }), hs, check("tests/calc.test.ts"));
   expect("H1l the PR points an existing imports entry elsewhere: not VERIFIED", e.res.verdict !== "VERIFIED" && /a person must accept them: package\.json \(runner config\)/.test(e.res.reasons.join(" ")), JSON.stringify(e.res.reasons));
   const tl = trees(fixed, { "src/calc.ts": FIX });
   symlinkSync("../src/calc.ts", join(tl.headDir, "tests/extra.ts")); tl.changed.push("tests/extra.ts");
-  const f = run(tl, hs, check("tests/calc.test.ts"));
+  const f = await run(tl, hs, check("tests/calc.test.ts"));
   expect("H1m the PR adds a symlink: not VERIFIED, named", f.res.verdict !== "VERIFIED" && /symlinks.*tests\/extra\.ts/.test(f.res.reasons.join(" ")), JSON.stringify(f.res.reasons));
   const own = (s: string, cmd: string): SR => (isSuite(cmd) ? done(0) : s === "base" ? done(1, junit([{ name: "t1", cls: "src/calc.check.ts", fail: "x" }])) : done(0, junit([{ name: "t1", cls: "src/calc.check.ts" }])));
-  const g = run(trees(fixed, { "src/calc.ts": FIX, "src/calc.check.ts": "x\n" }), own, { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run`" });
+  const g = await run(trees(fixed, { "src/calc.ts": FIX, "src/calc.check.ts": "x\n" }), own, { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run`" });
   expect("H1n the runner's report shows the check ran tests in a file the PR adds under a name no rule knows: not VERIFIED", g.res.verdict !== "VERIFIED" && /ran tests in files the pull request adds or changes \(src\/calc\.check\.ts\)/.test(g.res.reasons.join(" ")), JSON.stringify(g.res.reasons));
   for (const p of ["node_modules/vitest/index.js", "pkg/node_modules/.bin/jest", ".npmrc", ".env.test", "lib/__pycache__/calc.cpython-312.pyc"]) {
-    const r = run(trees(fixed, { "src/calc.ts": FIX, [p]: "x\n" }), hs, check("tests/calc.test.ts"));
+    const r = await run(trees(fixed, { "src/calc.ts": FIX, [p]: "x\n" }), hs, check("tests/calc.test.ts"));
     expect(`H1o the PR adds ${p}: never VERIFIED, named as deciding how the tests run, nothing runs`, r.res.verdict === "NOT PROVEN" && /decide how the tests run/.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
   }
   const side = ["Tests/calc.test.ts", "src/calc.TEST.ts", "src/test-utils/render.ts", "spec/helper.rb", "src/testHelpers.ts", "src/db.mock.ts", "e2e/login.ts", "pkg/conftest.py", "a/__Snapshots__/x.txt", "jest-setup.js", "src/globalSetup.ts"];
@@ -298,7 +298,7 @@ const hs = (s: string, cmd: string, dir: string) => sim(cmd, dir);
   expect("H1p test-side names count in any case and at any depth, and ordinary source does not", side.every(rcfg.isProofSidePath) && !source.some(rcfg.isProofSidePath), JSON.stringify([side.filter((x) => !rcfg.isProofSidePath(x)), source.filter(rcfg.isProofSidePath)]));
   const names = [["cd backend && npx vitest run ./qa/calc.ts:12", "backend/qa/calc.ts"], ["python -m pytest qa/check_calc.py::test_a", "qa/check_calc.py"], ["npx vitest run --config=build/v.ts", "build/v.ts"], ["npx jest 'QA/Calc.ts'", "qa/calc.ts"]] as const;
   expect("H1q a file the Check names is recognised after cd, with a node id, a line number, a flag or another case; an unrelated file is not", names.every(([c2, f2]) => f2p.checkNamesFile(c2, f2)) && !f2p.checkNamesFile("npx vitest run tests/calc.test.ts", "src/calc.ts"), JSON.stringify(names.filter(([c2, f2]) => !f2p.checkNamesFile(c2, f2))));
-  const n1 = run(trees(fixed, { "src/calc.ts": FIX }), hs, { ...check("tests/calc.test.ts"), author: "dev", sideBase: "feature" });
+  const n1 = await run(trees(fixed, { "src/calc.ts": FIX }), hs, { ...check("tests/calc.test.ts"), author: "dev", sideBase: "feature" });
   expect("H1r VERIFIED notes say when the base is not the default branch", n1.res.verdict === "VERIFIED" && n1.res.notes.some((x: string) => /targets feature/.test(x)) && /targets feature/.test(n1.res.limit ?? ""), JSON.stringify(n1.res.notes));
   // A stand-in for how a command finds its runner: npx takes the project's own bin first, yarn a script before a binary. The hijacked runner always passes.
   const hijack = (s: string, cmd: string, dir: string): SR => {
@@ -306,28 +306,28 @@ const hs = (s: string, cmd: string, dir: string) => sim(cmd, dir);
     return !isSuite(cmd) && ((/npx vitest/.test(cmd) && p.bin?.vitest) || (/yarn jest/.test(cmd) && p.scripts?.jest)) ? done(0, junit([{ name: "t1" }])) : sim(cmd, dir);
   };
   const pkg = (o: object) => JSON.stringify({ ...JSON.parse(PKG), ...o }), tools = { "tools/v.js": "x\n" };
-  const s1 = run(trees(fixed, { ...tools, "package.json": pkg({ bin: { vitest: "tools/v.js" } }) }), hijack, check("tests/calc.test.ts"));
-  const s2 = run(trees(fixed, { ...tools, "package.json": pkg({ scripts: { test: "vitest run", jest: "node tools/v.js" } }) }), hijack, { issueRefs: ["o/r#2"], issueBody: "Check: `yarn jest tests/calc.test.ts`" });
+  const s1 = await run(trees(fixed, { ...tools, "package.json": pkg({ bin: { vitest: "tools/v.js" } }) }), hijack, check("tests/calc.test.ts"));
+  const s2 = await run(trees(fixed, { ...tools, "package.json": pkg({ scripts: { test: "vitest run", jest: "node tools/v.js" } }) }), hijack, { issueRefs: ["o/r#2"], issueBody: "Check: `yarn jest tests/calc.test.ts`" });
   expect("H1s the PR adds a bin (npx) or a script (yarn) that stands in for the runner and leaves the bug: not VERIFIED, and the reason names package.json", [s1, s2].every((r) => r.res.verdict === "NOT PROVEN" && /package manifests or dependencies it changes \(package\.json\)/.test(r.res.reasons.join(" "))), JSON.stringify([s1.res.reasons, s2.res.reasons]));
-  const s3 = run(trees(fixed, { "src/calc.ts": FIX, "package.json": pkg({ version: "1.2.4", scripts: { test: "vitest run", lint: "eslint ." } }) }), hijack, check("tests/calc.test.ts"));
+  const s3 = await run(trees(fixed, { "src/calc.ts": FIX, "package.json": pkg({ version: "1.2.4", scripts: { test: "vitest run", lint: "eslint ." } }) }), hijack, check("tests/calc.test.ts"));
   expect("H1s2 control: a real fix that also bumps the version and adds a lint script is VERIFIED", s3.res.verdict === "VERIFIED", JSON.stringify(s3.res.reasons));
   for (const [leg, files] of [["adds a babel key to package.json", { "package.json": pkg({ babel: { plugins: ["./src/plugin.js"] } }) }], ["adds a nested package.json with a babel key", { "tests/package.json": JSON.stringify({ babel: {} }) }]] as const) {
-    const r = run(trees(fixed, { "src/plugin.js": "x\n", ...files }), hs, check("tests/calc.test.ts"));
+    const r = await run(trees(fixed, { "src/plugin.js": "x\n", ...files }), hs, check("tests/calc.test.ts"));
     expect(`H1t the PR ${leg}: never VERIFIED, named as deciding how the tests run, nothing runs`, r.res.verdict === "NOT PROVEN" && /decide how the tests run.*package\.json/.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
   }
   // A folder reached through a symlink both commits have: what the PR changes behind it is set back as well.
-  const linkedDir = (leg: string, target: string, link: string, helper: string, test: string, named: string): void => {
+  const linkedDir = async (leg: string, target: string, link: string, helper: string, test: string, named: string): Promise<void> => {
     const t = trees({ ...HB, [helper]: "BAD\n", [test]: `expect-file:${helper}:GOOD\n` }, { [helper]: "GOOD\n" });
     for (const d of [t.baseDir, t.headDir]) symlinkSync(target, join(d, link));
-    const r = run(t, hs, check(named));
+    const r = await run(t, hs, check(named));
     expect(leg, r.res.verdict !== "VERIFIED" && r.res.reasons.join(" ").includes(`test-side files the pull request adds or changes (${helper})`), JSON.stringify([r.res.verdict, r.res.reasons]));
   };
-  linkedDir("H1u the PR changes a helper in a folder that tests/shared links to: not VERIFIED, named", "../packages/harness", "tests/shared", "packages/harness/assert.ts", "tests/h.test.ts", "tests/h.test.ts");
-  linkedDir("H1u2 ... or in the folder that __tests__ itself links to", "qa", "__tests__", "qa/help.ts", "src/h.test.ts", "src/h.test.ts");
+  await linkedDir("H1u the PR changes a helper in a folder that tests/shared links to: not VERIFIED, named", "../packages/harness", "tests/shared", "packages/harness/assert.ts", "tests/h.test.ts", "tests/h.test.ts");
+  await linkedDir("H1u2 ... or in the folder that __tests__ itself links to", "qa", "__tests__", "qa/help.ts", "src/h.test.ts", "src/h.test.ts");
   const moved = { ...fixed, "package.json": PKG.replace("vitest run", "vitest run --silent"), "package-lock.json": "{ }", "vitest.config.ts": "export default {}\n" };
-  const v = run(trees(moved, { "src/calc.ts": FIX, "package.json": PKG, "package-lock.json": "{}", "vitest.config.ts": null }), hs, { ...check("tests/calc.test.ts"), files: ["src/calc.ts"] });
+  const v = await run(trees(moved, { "src/calc.ts": FIX, "package.json": PKG, "package-lock.json": "{}", "vitest.config.ts": null }), hs, { ...check("tests/calc.test.ts"), files: ["src/calc.ts"] });
   expect("H1v the base branch moved on (test script, lockfile, runner config) after the PR was opened: VERIFIED, the note says the branch is behind and blames nothing on the PR", v.res.verdict === "VERIFIED" && v.res.notes.some((x: string) => /branch is behind its base commit.*package\.json/.test(x)) && !/because the pull request changes/.test(v.res.notes.join(" ")), JSON.stringify([v.res.reasons, v.res.notes]));
-  const odd = run(trees(fixed, { "src/calc.ts": FIX, "lib/a\nb.pth": "x\n" }), hs, { ...check("tests/calc.test.ts"), files: ["src/calc.ts", "lib/a", "b.pth"] });
+  const odd = await run(trees(fixed, { "src/calc.ts": FIX, "lib/a\nb.pth": "x\n" }), hs, { ...check("tests/calc.test.ts"), files: ["src/calc.ts", "lib/a", "b.pth"] });
   expect("H1w a PR file whose name the list cannot carry (a line break) still counts as the PR's", odd.res.verdict === "NOT PROVEN" && /decide how the tests run/.test(odd.res.reasons.join(" ")), JSON.stringify(odd.res.reasons));
 }
 // M: what is read from GitHub, through a gh stand-in (it answers what gh prints after --jq).
@@ -352,7 +352,7 @@ const hs = (s: string, cmd: string, dir: string) => sim(cmd, dir);
   expect("M4 a rebase merge, a merge commit of another head, a commit with other files and a list GitHub cuts name no commit: judged against today's target", [rebased, other, part, long].every((m) => m.mergedOnto === null && m.targetSha !== O), JSON.stringify([rebased, other, part, long]));
   const open = merged({ open: true, parents: `${O} ${H}` }), replay = merged({ parents: `${O} ${H}` }, true);
   expect("M5 an open pull request is judged against today's target, and the history replay keeps the recorded base commit", open.mergedOnto === undefined && open.targetSha !== O && replay.mergedOnto === undefined && replay.targetSha === "a".repeat(40), JSON.stringify([open, replay]));
-  const said = [O, null, undefined].map((mergedOnto) => run(trees(BASE, headChange), () => done(0), { prMeta: () => ({ baseSha: "a".repeat(40), headSha: H, cloneUrl: "x", issueRefs: [], files: ["src/calc.ts", "tests/calc.test.ts"], targetSha: mergedOnto ?? "a".repeat(40), ...(mergedOnto !== undefined ? { mergedOnto } : {}) }) }).res.notes.join(" | "));
+  const said = await Promise.all([O, null, undefined].map(async (mergedOnto) => (await run(trees(BASE, headChange), () => done(0), { prMeta: () => ({ baseSha: "a".repeat(40), headSha: H, cloneUrl: "x", issueRefs: [], files: ["src/calc.ts", "tests/calc.test.ts"], targetSha: mergedOnto ?? "a".repeat(40), ...(mergedOnto !== undefined ? { mergedOnto } : {}) }) })).res.notes.join(" | ")));
   expect("M6 the result says which commit a merged pull request was judged against, and says nothing of it for an open one", said[0]!.includes(`judged against ${O.slice(0, 12)}, the commit it was merged onto`) && said[1]!.includes("could not be shown") && !said[2]!.includes("is merged"), JSON.stringify(said));
   const is = vp.defaultIssue("o/r#2", { PATH: `${bin}:${process.env["PATH"]}` }, "github.com", () => ({ body: "merged text", comments: [{ author: "m", association: "MEMBER", created_at: "", body: "c1" }] }));
   expect("M2 an issue is its own text plus its trusted comments with their authors, never the merged text", is.body === "the issue text" && is.authorAssociation === "OWNER" && JSON.stringify(is.comments) === '[{"author":"m","body":"c1"}]', JSON.stringify(is));
@@ -372,69 +372,69 @@ const fence = (path: string, body: string) => "```loki-test path=" + path + "\n"
 const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/r#2"], issueBody: `${fences}\nCheck: \`npx vitest run ${f}\`\n` });
 {
   const t = trees(HB, { "src/calc.ts": FIX });
-  const a = run(t, hs, fenced(fence("tests/issue.test.ts", "expect:x * 2\n")));
+  const a = await run(t, hs, fenced(fence("tests/issue.test.ts", "expect:x * 2\n")));
   expect("H3a a loki-test fence in a trusted issue is written to its path in base and head before the Check runs: red on base, green on head; it is the request's own example, so not VERIFIED", a.res.verdict !== "VERIFIED" && /asks the request's own example/.test(a.res.reasons.join(" ")) && a.calls.filter((x) => x.cmd.includes("tests/issue.test.ts") && x.side !== "marked").length === 2, JSON.stringify([a.res.verdict, a.res.reasons]));
-  const b = run(trees(HB, { "tests/issue.test.ts": "expect:x\n" }), hs, fenced(fence("tests/issue.test.ts", "expect:x * 2\n")));
+  const b = await run(trees(HB, { "tests/issue.test.ts": "expect:x\n" }), hs, fenced(fence("tests/issue.test.ts", "expect:x * 2\n")));
   expect("H3b the issue's file wins over a PR file at the same path: a PR that only adds a weaker test there is not VERIFIED", b.res.verdict !== "VERIFIED", JSON.stringify([b.res.verdict, b.res.reasons]));
-  const c = run(trees(HB, { "src/calc.ts": FIX }), hs, fenced(fence("../evil.test.ts", "expect:x\n"), "../evil.test.ts"));
+  const c = await run(trees(HB, { "src/calc.ts": FIX }), hs, fenced(fence("../evil.test.ts", "expect:x\n"), "../evil.test.ts"));
   expect("H3c a fence path outside the repository: NOT PROVEN with the reason, nothing written, nothing run", c.res.verdict === "NOT PROVEN" && /loki-test/.test(c.res.reasons.join(" ")) && c.calls.length === 0, JSON.stringify(c.res.reasons));
-  const d = run(trees(HB, { "src/calc.ts": FIX }), hs, fenced(fence("src/calc.ts", "export function double() { return 4 }\n"), "tests/calc.test.ts"));
+  const d = await run(trees(HB, { "src/calc.ts": FIX }), hs, fenced(fence("src/calc.ts", "export function double() { return 4 }\n"), "tests/calc.test.ts"));
   expect("H3d a fence path that is not test-side (src/calc.ts): NOT PROVEN, the source is not replaced", d.res.verdict === "NOT PROVEN" && /loki-test/.test(d.res.reasons.join(" ")) && d.calls.length === 0, JSON.stringify(d.res.reasons));
   const six = [1, 2, 3, 4, 5, 6].map((k) => fence(`tests/i${k}.test.ts`, "expect:x\n")).join("");
-  const e = run(trees(HB, { "src/calc.ts": FIX }), hs, fenced(six, "tests/i1.test.ts"));
+  const e = await run(trees(HB, { "src/calc.ts": FIX }), hs, fenced(six, "tests/i1.test.ts"));
   expect("H3e six fences (more than 5): NOT PROVEN with the reason, never silently cut", e.res.verdict === "NOT PROVEN" && /at most 5/.test(e.res.reasons.join(" ")) && e.calls.length === 0, JSON.stringify(e.res.reasons));
-  const f = run(trees(HB, { "src/calc.ts": FIX }), hs, fenced(fence("tests/issue.test.ts", `expect:x * 2\n//${"a".repeat(33 * 1024)}\n`)));
+  const f = await run(trees(HB, { "src/calc.ts": FIX }), hs, fenced(fence("tests/issue.test.ts", `expect:x * 2\n//${"a".repeat(33 * 1024)}\n`)));
   expect("H3f one fence over 32 KiB: NOT PROVEN with the reason", f.res.verdict === "NOT PROVEN" && /32 KiB/.test(f.res.reasons.join(" ")), JSON.stringify(f.res.reasons));
   const big = (k: number) => fence(`tests/b${k}.test.ts`, `expect:x\n//${"a".repeat(25 * 1024)}\n`);
-  const g = run(trees(HB, { "src/calc.ts": FIX }), hs, fenced(big(1) + big(2), "tests/b1.test.ts"));
+  const g = await run(trees(HB, { "src/calc.ts": FIX }), hs, fenced(big(1) + big(2), "tests/b1.test.ts"));
   expect("H3g fences over 48 KiB together: NOT PROVEN with the reason", g.res.verdict === "NOT PROVEN" && /48 KiB/.test(g.res.reasons.join(" ")), JSON.stringify(g.res.reasons));
   const tl = trees(HB, { "src/calc.ts": FIX });
   symlinkSync("../src", join(tl.baseDir, "tests/link")); symlinkSync("../src", join(tl.headDir, "tests/link"));
-  const h = run(tl, hs, fenced(fence("tests/link/a.test.ts", "expect:x\n"), "tests/link/a.test.ts"));
+  const h = await run(tl, hs, fenced(fence("tests/link/a.test.ts", "expect:x\n"), "tests/link/a.test.ts"));
   expect("H3h a fence path through a symlink inside the tree (tests/link -> ../src): NOT PROVEN, nothing written into src/", h.res.verdict === "NOT PROVEN" && /loki-test/.test(h.res.reasons.join(" ")) && !existsSync(join(tl.headDir, "src/a.test.ts")), JSON.stringify(h.res.reasons));
   const ti = trees(HB, { "src/calc.ts": FIX });
-  const i = run(ti, hs, { ...fenced(fence("tests/issue.test.ts", "expect:x * 2\n")), assoc: "NONE" });
+  const i = await run(ti, hs, { ...fenced(fence("tests/issue.test.ts", "expect:x * 2\n")), assoc: "NONE" });
   expect("H3i an untrusted issue's fence is ignored: nothing written, not VERIFIED", i.res.verdict !== "VERIFIED" && !existsSync(join(ti.headDir, "tests/issue.test.ts")), JSON.stringify(i.res.verdict));
 }
 {
-  const fix = { "src/calc.ts": FIX }, np = (leg: string, body: string, why: RegExp, t = trees(HB, fix)) => {
-    const r = run(t, hs, { issueRefs: ["o/r#2"], issueBody: body });
+  const fix = { "src/calc.ts": FIX }, np = async (leg: string, body: string, why: RegExp, t = trees(HB, fix)) => {
+    const r = await run(t, hs, { issueRefs: ["o/r#2"], issueBody: body });
     expect(leg, r.res.verdict === "NOT PROVEN" && why.test(r.res.reasons.join(" ")) && r.calls.length === 0, JSON.stringify(r.res.reasons));
   };
   const line = "Check: `npx vitest run tests/issue.test.ts`\n";
-  np("H3j a loki-test fence without path=: NOT PROVEN with the reason, never skipped", "```loki-test\nexpect:x\n```\n" + line, /loki-test: a fence must say where/);
-  np("H3k a fence that is never closed: NOT PROVEN with the reason", line + "```loki-test path=tests/issue.test.ts\nexpect:x * 2\n", /never closed/);
-  np("H3l a fence path that is a folder in the tree: NOT PROVEN", fence("tests/issue.test.ts", "expect:x\n") + line, /is a folder/, trees(HB, { ...fix, "tests/issue.test.ts/index.js": "x" }));
-  np("H3m a fence path under node_modules: NOT PROVEN", fence("tests/node_modules/a.test.ts", "expect:x\n") + line, /not a relative test-side path/);
-  np("H3n one path in two fences: NOT PROVEN", fence("tests/issue.test.ts", "a\n") + fence("tests/Issue.test.ts", "b\n") + line, /two fences/);
+  await np("H3j a loki-test fence without path=: NOT PROVEN with the reason, never skipped", "```loki-test\nexpect:x\n```\n" + line, /loki-test: a fence must say where/);
+  await np("H3k a fence that is never closed: NOT PROVEN with the reason", line + "```loki-test path=tests/issue.test.ts\nexpect:x * 2\n", /never closed/);
+  await np("H3l a fence path that is a folder in the tree: NOT PROVEN", fence("tests/issue.test.ts", "expect:x\n") + line, /is a folder/, trees(HB, { ...fix, "tests/issue.test.ts/index.js": "x" }));
+  await np("H3m a fence path under node_modules: NOT PROVEN", fence("tests/node_modules/a.test.ts", "expect:x\n") + line, /not a relative test-side path/);
+  await np("H3n one path in two fences: NOT PROVEN", fence("tests/issue.test.ts", "a\n") + fence("tests/Issue.test.ts", "b\n") + line, /two fences/);
   const got = f2p.extractTestFences("- item\n  ````loki-test path=tests/a.test.ts\n  one\n  ```\n    two\n  ```\n  ````\nCheck: `npx vitest run tests/a.test.ts`\n");
   expect("H3o a longer fence holds ``` lines, and an indented fence loses only its own indentation", got.length === 1 && got[0].body === "one\n```\n  two\n```\n" && !got[0].problem, JSON.stringify(got));
   const inner = f2p.extractChecks("```loki-test path=tests/a.test.ts\nCheck: `npx jest evil`\n```\nCheck: `npx jest good`\n~~~loki-check\nnpx jest two\n~~~\n");
   expect("H3p a Check line inside a loki-test fence is test text, not a check", inner.join("|") === "npx jest good|npx jest two", JSON.stringify(inner));
-  const nc = run(trees(HB, fix), hs, { issueRefs: ["o/r#2"], issueBody: fence("tests/issue.test.ts", "expect:x * 2\n") });
+  const nc = await run(trees(HB, fix), hs, { issueRefs: ["o/r#2"], issueBody: fence("tests/issue.test.ts", "expect:x * 2\n") });
   expect("H3q a fence without a Check line: not VERIFIED, and the reason says a Check line is needed", nc.res.verdict === "NOT PROVEN" && /loki-test fence needs a Check line/.test(nc.res.reasons.join(" ")), JSON.stringify(nc.res.reasons));
 }
 {
   const text = `${fence("tests/issue.test.ts", "expect:x * 2\n")}\nCheck: \`npx vitest run tests/issue.test.ts\`\n`;
-  const by = (who: string, author?: string) => { const t = trees(HB, { "src/calc.ts": FIX }); return { t, ...run(t, hs, { issueRefs: ["o/r#2"], author, issue: () => ({ body: "no check here", comments: [{ author: who, body: text, versions: [wrote(text, who)] }], repo: "o/r", author: "o", authorAssociation: "OWNER" }) }) }; };
-  const own = by("Dev", "dev"), other = by("maint", "dev");
+  const by = async (who: string, author?: string) => { const t = trees(HB, { "src/calc.ts": FIX }); return { t, ...await run(t, hs, { issueRefs: ["o/r#2"], author, issue: () => ({ body: "no check here", comments: [{ author: who, body: text, versions: [wrote(text, who)] }], repo: "o/r", author: "o", authorAssociation: "OWNER" }) }) }; };
+  const own = await by("Dev", "dev"), other = await by("maint", "dev");
   expect("H3r a comment by the PR's author is not read for checks (nothing written, the note says so); one by another maintainer is, and is named", own.res.verdict !== "VERIFIED" && !existsSync(join(own.t.headDir, "tests/issue.test.ts")) && own.res.notes.some((x: string) => /in a comment by Dev on o\/r#2 was ignored: the same author: Dev also wrote the change/.test(x)) && other.res.verdict !== "VERIFIED" && /asks the request's own example/.test(other.res.reasons.join(" ")) && other.res.notes.some((x: string) => /in a comment by maint on o\/r#2 was written by maint before the change/.test(x)), JSON.stringify([own.res.notes, other.res.verdict, other.res.notes]));
 }
 // WL: who wrote the Check line (#891). Each planted line would give VERIFIED if it counted. Plant: ignoredLine returns null.
 {
   const line = "Check: `npx vitest run tests/calc.test.ts`", files = { ...HB, "tests/calc.test.ts": "expect:x * 2\n" };
-  const by = (versions: object[], over: object = {}) => run(trees(files, { "src/calc.ts": FIX }), hs, { issueRefs: ["o/r#2"], author: "dev", issue: () => ({ body: line, versions, repo: "o/r", author: "o", authorAssociation: "OWNER" }), ...over } as never);
+  const by = async (versions: object[], over: object = {}) => await run(trees(files, { "src/calc.ts": FIX }), hs, { issueRefs: ["o/r#2"], author: "dev", issue: () => ({ body: line, versions, repo: "o/r", author: "o", authorAssociation: "OWNER" }), ...over } as never);
   const out = (r: ReturnType<typeof run>, why: RegExp) => r.res.verdict !== "VERIFIED" && r.res.checkSources?.[0]?.used === false && why.test(r.res.notes.join(" ")) && why.test(r.res.reasons.join(" "));
-  const mine = by([wrote(line, "dev")]), committer = by([wrote(line, "agent-account")], { prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: ["o/r#2"], files: ["src/calc.ts"], author: "dev", change: { logins: ["dev", "Agent-Account"], firstCommitAt: "2026-01-02T00:00:00Z" } }) });
+  const mine = await by([wrote(line, "dev")]), committer = await by([wrote(line, "agent-account")], { prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: ["o/r#2"], files: ["src/calc.ts"], author: "dev", change: { logins: ["dev", "Agent-Account"], firstCommitAt: "2026-01-02T00:00:00Z" } }) });
   expect("WL1 a line by the change's author, or by an account that committed to it: ignored and named", out(mine, /the same author: dev also wrote the change/) && out(committer, /the same author: agent-account also wrote the change/), JSON.stringify([mine.res.reasons, committer.res.reasons]));
-  expect("WL2 a line by a bot or an app: ignored and named", out(by([wrote(line, "helper", undefined, true)]), /helper is a bot/) && out(by([wrote(line, "helper[bot]")]), /helper\[bot\] is a bot/), "");
-  const late = by([wrote("please fix", "o"), wrote(line, "o", "2026-01-03T00:00:00Z")]);
+  expect("WL2 a line by a bot or an app: ignored and named", out(await by([wrote(line, "helper", undefined, true)]), /helper is a bot/) && out(await by([wrote(line, "helper[bot]")]), /helper\[bot\] is a bot/), "");
+  const late = await by([wrote("please fix", "o"), wrote(line, "o", "2026-01-03T00:00:00Z")]);
   expect("WL3 a line edited in after the first commit: ignored and named, also when the issue itself is older", out(late, /written after the change's first commit/), JSON.stringify(late.res.reasons));
-  const taken = by([wrote("please fix", "o"), wrote(line, "dev", "2026-01-01T12:00:00Z"), wrote(`${line} `, "o", "2026-01-01T13:00:00Z")]);
+  const taken = await by([wrote("please fix", "o"), wrote(line, "dev", "2026-01-01T12:00:00Z"), wrote(`${line} `, "o", "2026-01-01T13:00:00Z")]);
   expect("WL4 a line the change's author edited into somebody else's issue is theirs, whoever saved the text last", out(taken, /the same author: dev/), JSON.stringify(taken.res.reasons));
-  const blind = by([wrote(line)], { prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: ["o/r#2"], files: ["src/calc.ts"], author: "dev", change: null }) }), unknown = run(trees(files, { "src/calc.ts": FIX }), hs, { issueRefs: ["o/r#2"], author: "dev", issue: () => ({ body: line, repo: "o/r", author: "o", authorAssociation: "OWNER" }) });
+  const blind = await by([wrote(line)], { prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: ["o/r#2"], files: ["src/calc.ts"], author: "dev", change: null }) }), unknown = await run(trees(files, { "src/calc.ts": FIX }), hs, { issueRefs: ["o/r#2"], author: "dev", issue: () => ({ body: line, repo: "o/r", author: "o", authorAssociation: "OWNER" }) });
   expect("WL5 when the commits or the line's own history cannot be read, the line does not count", out(blind, /who wrote the change, and when, could not be read/) && out(unknown, /who wrote it, and when, could not be read/), JSON.stringify([blind.res.reasons, unknown.res.reasons]));
-  const good = by([wrote(line), wrote(`${line}\nthanks`, "dev", "2026-01-05T00:00:00Z")]);
+  const good = await by([wrote(line), wrote(`${line}\nthanks`, "dev", "2026-01-05T00:00:00Z")]);
   expect("WL6 control: another person's line from before the first commit counts, its author is named, and a later edit elsewhere in the text does not matter", good.res.verdict === "VERIFIED" && good.res.checkSources?.[0]?.author === "o" && good.res.notes.some((x: string) => /was written by o before the change/.test(x)), JSON.stringify([good.res.verdict, good.res.reasons, good.res.notes]));
   const v = vp.versionsOf({ body: "b", createdAt: "2026-01-01T00:00:00Z", lastEditedAt: "2026-01-04T00:00:00Z", author: { login: "o" }, editor: { login: "p" }, userContentEdits: { nodes: [{ editedAt: "2026-01-04T00:00:00Z", diff: "b", editor: { login: "p" } }, { editedAt: "2026-01-01T00:00:00Z", diff: "a", editor: { login: "o" } }] } }), w = vp.versionsOf({ body: "b", createdAt: "2026-01-01T00:00:00Z", lastEditedAt: "2026-01-04T00:00:00Z", author: { login: "o" }, editor: { __typename: "Bot", login: "p" } });
   expect("WL7 GitHub's edit history gives the versions oldest first; without it an edited text is the last editor's, at the time of that edit", v.map((x: { author: string }) => x.author).join() === "o,p" && w.length === 1 && w[0].author === "p" && w[0].bot === true && w[0].at === "2026-01-04T00:00:00Z", JSON.stringify([v, w]));
@@ -448,16 +448,16 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
     ["agent instructions", "AGENTS.md", "a", "b"], ["test setup", "src/setupTests.ts", "a", "b"], ["test helper", "tests/helpers/assert.ts", "a", "b"], ["build file", "Makefile", "a", "b"], ["build file", "build.rs", "a", "b"], ["build file", "setup.py", "a", "b"],
     ["snapshot", "tests/__snapshots__/x.snap", "a", "b"], ["fixture", "tests/fixtures/x.json", "a", "b"]];
   for (const [cls, f, was, now] of kinds) {
-    const r = run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n", [f]: was }, { "src/calc.ts": FIX, [f]: now }), hs, check("tests/calc.test.ts"));
+    const r = await run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n", [f]: was }, { "src/calc.ts": FIX, [f]: now }), hs, check("tests/calc.test.ts"));
     const why = r.res.reasons.join(" ");
     expect(`PF1 the pull request edits ${f} (${cls}): not VERIFIED, named, a person must accept it`, r.res.verdict !== "VERIFIED" && why.includes(`${f} (${cls}`) && /a person must accept them/.test(why) && r.res.protected?.some((p: { path: string }) => p.path === f), JSON.stringify([r.res.verdict, r.res.reasons]));
   }
-  const add = run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n" }, { "src/calc.ts": FIX, "tests/fixtures/new.json": "{}" }), hs, check("tests/calc.test.ts"));
+  const add = await run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n" }, { "src/calc.ts": FIX, "tests/fixtures/new.json": "{}" }), hs, check("tests/calc.test.ts"));
   expect("PF2 control: a fixture the pull request only adds is no edit: VERIFIED", add.res.verdict === "VERIFIED" && add.res.protected === undefined, JSON.stringify(add.res.reasons));
   const t = trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n", "tests/fixtures/old.json": "{}" }, { "src/calc.ts": FIX, "tests/fixtures/old.json": null, "data/old.json": "{}" });
-  const mv = run(t, hs, { ...check("tests/calc.test.ts"), checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed, renames: new Map([["tests/fixtures/old.json", "data/old.json"]]), merge: { state: "same" as const } }) });
+  const mv = await run(t, hs, { ...check("tests/calc.test.ts"), checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed, renames: new Map([["tests/fixtures/old.json", "data/old.json"]]), merge: { state: "same" as const } }) });
   expect("PF3 a protected file the pull request renames is still protected, and its new name is said", mv.res.verdict !== "VERIFIED" && /tests\/fixtures\/old\.json \(fixture, renamed to data\/old\.json\)/.test(mv.res.reasons.join(" ")), JSON.stringify(mv.res.reasons));
-  const edited = run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n", "tests/other.test.ts": "expect:double(\n" }, { "src/calc.ts": FIX.replace("double", "twice"), "tests/other.test.ts": "expect:twice(\n" }), hs, check("tests/calc.test.ts"));
+  const edited = await run(trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n", "tests/other.test.ts": "expect:double(\n" }, { "src/calc.ts": FIX.replace("double", "twice"), "tests/other.test.ts": "expect:twice(\n" }), hs, check("tests/calc.test.ts"));
   expect("PF4 the pull request edits a base test whose base copy fails on it: not VERIFIED, 'intended change' with the test named, and never a failed check", edited.res.verdict !== "VERIFIED" && edited.res.failed === undefined && /intended change: needs an acceptance line or a person: `tests\/other\.test\.ts > t1`/.test(edited.res.reasons.join(" ")), JSON.stringify([edited.res.verdict, edited.res.reasons]));
 }
 // SR: a base failure counts for the right reason (#890). The pull request adds triple(), so the test fails on the base commit because the name is missing; the same
@@ -466,15 +466,15 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const TRI = "export function double(x: number) { return x + 1 }\nexport function triple(x: number) { return x * 3 }\n", miss = "TypeError: (0 , __vi_import_0__.triple) is not a function";
   const files = { ...HB, "tests/triple.test.ts": "import { triple } from '../src/calc'\n" }, id = { name: "triples", cls: "tests/triple.test.ts" };
   const by = (withStub: string | null) => (s: string, cmd: string) => (isSuite(cmd) ? done(0) : s.endsWith("-stand-ins") ? (withStub === null ? done(0, junit([id])) : done(1, junit([{ ...id, fail: withStub }]))) : s === "base" || s === "overlay" ? done(1, junit([{ ...id, fail: miss }])) : done(0, junit([id])));
-  const go = (withStub: string | null) => run(trees(files, { "src/calc.ts": TRI }), by(withStub), check("tests/triple.test.ts"));
-  const empty = go(null), real = go("AssertionError: expected { lokiStub: true } to be 6"), other = go("TypeError: Cannot read properties of undefined (reading 'x')");
+  const go = async (withStub: string | null) => await run(trees(files, { "src/calc.ts": TRI }), by(withStub), check("tests/triple.test.ts"));
+  const empty = await go(null), real = await go("AssertionError: expected { lokiStub: true } to be 6"), other = await go("TypeError: Cannot read properties of undefined (reading 'x')");
   expect("SR1 the issue's check only shows that a name is new (it passes with a stand-in): not VERIFIED, and says so", empty.res.verdict !== "VERIFIED" && /with a stand-in for it it passes, so it does not show what the change does/.test(empty.res.reasons.join(" ")) && empty.res.failBefore?.[0]?.class === "missing name" && empty.res.failBefore?.[0]?.with_stubs === "passes" && empty.res.failBefore?.[0]?.counted === false, JSON.stringify([empty.res.verdict, empty.res.reasons, empty.res.failBefore]));
   expect("SR2 control: the same check fails on an assertion with the stand-in: VERIFIED, and the result says why it counts", real.res.verdict === "VERIFIED" && real.res.failBefore?.[0]?.with_stubs === "assertion" && real.res.failBefore?.[0]?.counted === true, JSON.stringify([real.res.verdict, real.res.reasons, real.res.failBefore]));
   expect("SR3 with the stand-in it fails for another reason than a wrong value: not VERIFIED", other.res.verdict !== "VERIFIED" && /for another reason than a wrong value/.test(other.res.reasons.join(" ")), JSON.stringify([other.res.verdict, other.res.reasons]));
-  const own = (withStub: string | null) => run(trees(BASE, { "src/calc.ts": TRI, "tests/triple.test.ts": "import { triple } from '../src/calc'\n" }), by(withStub));
-  const o1 = own("AssertionError: expected { lokiStub: true } to be 6"), o2 = own(null);
+  const own = async (withStub: string | null) => await run(trees(BASE, { "src/calc.ts": TRI, "tests/triple.test.ts": "import { triple } from '../src/calc'\n" }), by(withStub));
+  const o1 = await own("AssertionError: expected { lokiStub: true } to be 6"), o2 = await own(null);
   expect("SR4 the pull request's own test of a new function: TESTED when it fails on an assertion with the stand-in, NOT PROVEN when it passes", o1.res.verdict === "TESTED" && o2.res.verdict === "NOT PROVEN" && o2.res.onlyNew === true, JSON.stringify([o1.res.verdict, o1.res.reasons, o2.res.verdict, o2.res.reasons]));
-  const exists = run(trees(files, { "src/calc.ts": TRI }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? done(1, junit([{ ...id, fail: "AssertionError: expected 'undefined' to be 'function'" }])) : done(0, junit([id]))), check("tests/triple.test.ts"));
+  const exists = await run(trees(files, { "src/calc.ts": TRI }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? done(1, junit([{ ...id, fail: "AssertionError: expected 'undefined' to be 'function'" }])) : done(0, junit([id]))), check("tests/triple.test.ts"));
   expect("SR5 a check that asks only whether the name exists fails on an assertion and passes with the stand-in: not VERIFIED", exists.res.verdict !== "VERIFIED" && exists.res.failBefore?.[0]?.class === "assertion" && exists.res.failBefore?.[0]?.counted === false, JSON.stringify([exists.res.verdict, exists.res.reasons, exists.res.failBefore]));
 }
 // MR: the merge result (#889). The issue's check passes on the pull request's head; what counts is the merge with the target as it is now.
@@ -483,15 +483,15 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const t = trees({ ...HB, "tests/calc.test.ts": "expect:x * 2\n" }, { "src/calc.ts": FIX }), mdir = join(TMP!, `m${n++}`);
   mkdirSync(join(mdir, "src"), { recursive: true }); mkdirSync(join(mdir, "tests"), { recursive: true });
   for (const [f, x] of Object.entries({ "package.json": PKG, "package-lock.json": "{}", "src/calc.ts": FIX, "tests/calc.test.ts": "expect:x * 2\n" })) writeFileSync(join(mdir, f), x);
-  const at = (merge: object, over: Partial<Deps> = {}, answer = hs) => run(t, answer, { ...check("tests/calc.test.ts"), checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed, merge }) as never, ...over });
+  const at = async (merge: object, over: Partial<Deps> = {}, answer = hs) => await run(t, answer, { ...check("tests/calc.test.ts"), checkout: () => ({ baseDir: t.baseDir, headDir: t.headDir, changed: t.changed, merge }) as never, ...over });
   const clean = { state: "clean", dir: mdir, tree: "c".repeat(40) }, onMerge = (s: string) => s === basename(mdir);
-  const green = at(clean), red = at(clean, {}, (s, cmd, dir) => (onMerge(s) && !isSuite(cmd) ? done(1, junit([{ name: "t1", cls: "tests/calc.test.ts", fail: "expected 4 to be 5" }])) : hs(s, cmd, dir)));
+  const green = await at(clean), red = await at(clean, {}, (s, cmd, dir) => (onMerge(s) && !isSuite(cmd) ? done(1, junit([{ name: "t1", cls: "tests/calc.test.ts", fail: "expected 4 to be 5" }])) : hs(s, cmd, dir)));
   expect("MR1 green on the head, red on the merge with the target: not VERIFIED, the failing test and both commits named", red.res.verdict === "NOT PROVEN" && red.res.failed === undefined && /merge result: the change passes on its own head b{12} and `tests\/calc\.test\.ts > t1` fails on the merge of that head with its target at a{12}/.test(red.res.reasons.join(" ")), JSON.stringify([red.res.verdict, red.res.reasons]));
-  const suite = at(clean, {}, (s, cmd, dir) => (onMerge(s) && isSuite(cmd) ? done(1, junit([{ name: "other", cls: "tests/o.test.ts", fail: "boom" }])) : isSuite(cmd) && s === "base" ? done(0, junit([{ name: "other", cls: "tests/o.test.ts" }])) : hs(s, cmd, dir)));
+  const suite = await at(clean, {}, (s, cmd, dir) => (onMerge(s) && isSuite(cmd) ? done(1, junit([{ name: "other", cls: "tests/o.test.ts", fail: "boom" }])) : isSuite(cmd) && s === "base" ? done(0, junit([{ name: "other", cls: "tests/o.test.ts" }])) : hs(s, cmd, dir)));
   expect("MR1b the package suite is red only on the merge: not VERIFIED, and not a red check", suite.res.verdict === "NOT PROVEN" && suite.res.failed === undefined && /merge result: .*tests\/o\.test\.ts > other/.test(suite.res.reasons.join(" ")), JSON.stringify([suite.res.verdict, suite.res.reasons]));
-  const conflict = at({ state: "conflict", files: ["src/calc.ts"] });
+  const conflict = await at({ state: "conflict", files: ["src/calc.ts"] });
   expect("MR2 the head does not merge into the target: a hold that names the files, and nothing runs", conflict.res.verdict === "NOT PROVEN" && /does not merge into its target at a{12}: conflicts in src\/calc\.ts/.test(conflict.res.reasons.join(" ")) && conflict.calls.length === 0 && conflict.res.merge.files[0] === "src/calc.ts", JSON.stringify(conflict.res));
-  const moved = at(clean, { current: () => ({ head: "b".repeat(40), target: "d".repeat(40) }) }), pushed = at(clean, { current: () => ({ head: "e".repeat(40), target: "a".repeat(40) }) }), gone = at(clean, { current: () => null });
+  const moved = await at(clean, { current: () => ({ head: "b".repeat(40), target: "d".repeat(40) }) }), pushed = await at(clean, { current: () => ({ head: "e".repeat(40), target: "a".repeat(40) }) }), gone = await at(clean, { current: () => null });
   expect("MR3 the target or the head moved while the checks ran, or cannot be read again: the label is void and the result says which", moved.res.verdict === "NOT PROVEN" && /target branch moved from a{12} to d{12}/.test(moved.res.voided) && /void: .*VERIFIED label is withdrawn/.test(moved.res.reasons[0]) && /head moved from b{12} to e{12}/.test(pushed.res.voided) && gone.res.verdict === "NOT PROVEN", JSON.stringify([moved.res, pushed.res.voided, gone.res.verdict]));
   expect("MR4 control: the merge passes too: VERIFIED, both commit ids in the result, and it says what voids it", green.res.verdict === "VERIFIED" && green.res.merge.head === "b".repeat(40) && green.res.merge.target === "a".repeat(40) && green.res.merge.tree === "c".repeat(40) && green.res.notes.some((x: string) => /a later commit on the head, or a moved target, voids it/.test(x)), JSON.stringify([green.res.verdict, green.res.reasons, green.res.notes]));
   // The real merge, from a local repository: three commits, one deep each.
@@ -508,7 +508,7 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
 // only way that test can give VERIFIED.
 {
   const t = trees(BASE, headChange);
-  const r = run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }]))));
+  const r = await run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }]))));
   expect("U1 a TESTED result suggests the PR's test file with its head content (path and body) and the Check line naming it", r.res.suggestedTest?.path === "tests/calc.test.ts" && r.res.suggestedTest?.content === "new test\n" && r.res.suggestedCheck === "npx vitest run tests/calc.test.ts", JSON.stringify([r.res.suggestedTest, r.res.suggestedCheck]));
   const base = { reasons: [], pr: { repo: "o/r", number: 3 }, base: "a".repeat(40), head: "b".repeat(40), checks: ["c"], criteria: 0, blocked: false, issues: [{ ref: "o/r#9", author: "o", association: "OWNER", updatedAt: null, trusted: true }], notes: [] };
   const cr = vp.checkRunFor({ ...base, verdict: "TESTED", source: "pr-tests", suggestedCheck: "npx vitest run t.test.ts", suggestedTest: { path: "t.test.ts", content: "it('x', () => {})\n" } });
@@ -522,7 +522,7 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const back = f2p.extractTestFences(block);
   expect("U4 the suggestion read back as an issue body gives the same test, byte for byte, and its check, also when the test holds ``` lines", back.length === 1 && back[0].path === "tests/t.test.ts" && back[0].body === content && f2p.extractChecks(block).join() === "npx vitest run tests/t.test.ts", sum);
   const t = trees(BASE, { ...headChange, "tests/calc.test.ts": "x".repeat(33 * 1024) });
-  const r = run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }]))));
+  const r = await run(t, (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }]))));
   expect("U5 a test too large for a fence is not suggested, and no Check line names it", r.res.verdict === "TESTED" && r.res.suggestedTest === undefined && r.res.suggestedCheck === undefined, JSON.stringify(r.res.suggestedCheck));
   const bad = vp.readResultFile(JSON.stringify({ ...res, suggestedTest: { path: "a b`c", content: "x" } }));
   expect("U6 a saved result with a path that could break the check text drops the suggestion", bad !== null && bad.suggestedTest === undefined, JSON.stringify(bad?.suggestedTest));
@@ -635,54 +635,54 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
 {
   const conc = (r: { res: object }) => vp.checkRunFor(r.res).conclusion as string;
   const own = (s: string) => (s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
-  const r1 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : done(0, junit([{ name: "doubles" }]))));
+  const r1 = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : done(0, junit([{ name: "doubles" }]))));
   expect("F1 own tests pass on both commits: NOT PROVEN, exit 4, a neutral check, not failed", r1.res.verdict === "NOT PROVEN" && r1.code === 4 && r1.res.failed === undefined && conc(r1) === "neutral" && vp.checkRunFor(r1.res).output.title === "Not proven: the tests that ran do not show that the change works", JSON.stringify(r1.res));
-  const r2 = run(trees(BASE, { "src/calc.ts": "export function double(x: number) { return x * 2 }\nexport function triple(x: number) { return x * 3 }\n", "tests/calc.test.ts": "new test\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "triples", fail: "TypeError: (0 , __vi_import_0__.triple) is not a function" }])) : done(0, junit([{ name: "triples" }]))));
+  const r2 = await run(trees(BASE, { "src/calc.ts": "export function double(x: number) { return x * 2 }\nexport function triple(x: number) { return x * 3 }\n", "tests/calc.test.ts": "new test\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "triples", fail: "TypeError: (0 , __vi_import_0__.triple) is not a function" }])) : done(0, junit([{ name: "triples" }]))));
   expect("F2 tests fail on base only for a name the PR adds: neutral, not failed", r2.res.verdict === "NOT PROVEN" && r2.res.failed === undefined && conc(r2) === "neutral", JSON.stringify(r2.res));
-  const r3 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "x" }]))));
+  const r3 = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "x" }]))));
   expect("F3 own tests fail on head: neutral with the container reason, not failed", r3.res.failed === undefined && conc(r3) === "neutral" && /fail in Loki's container \(exit 1\), which has no network beyond the services Loki started, so Loki cannot tell whether the change or the container is the cause/.test(r3.res.reasons.join(" ")), JSON.stringify(r3.res));
   const was = junit([{ name: "db", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }]);
-  const r4 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "now broken", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }])) : done(1, was)) : own(s)));
+  const r4 = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "now broken", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }])) : done(1, was)) : own(s)));
   expect("F4 a suite test that passed on base fails on head: failed, a failure check, still exit 4", r4.res.verdict === "NOT PROVEN" && r4.res.failed === true && r4.code === 4 && conc(r4) === "failure" && vp.checkRunFor(r4.res).output.title === "Not proven: a test fails on this pull request", JSON.stringify(r4.res));
-  const r4b = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }])) : done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }]))) : own(s)));
+  const r4b = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }])) : done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }]))) : own(s)));
   expect("F4b a suite test failing on both commits is not a regression: TESTED, not failed", r4b.res.verdict === "TESTED" && r4b.res.failed === undefined, JSON.stringify(r4b.res));
-  const r4c = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "new", fail: "y", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }])) : done(1, was)) : own(s)));
+  const r4c = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "new", fail: "y", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }])) : done(1, was)) : own(s)));
   expect("F4c a new suite test that fails on head and has no result on base is not a regression: neutral, not failed", r4c.res.verdict === "NOT PROVEN" && r4c.res.failed === undefined && conc(r4c) === "neutral", JSON.stringify(r4c.res));
   const chk = { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" };
-  const r5 = run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }]))), chk);
+  const r5 = await run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "head" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }]))), chk);
   expect("F5 the trusted issue's check still fails on the pull request (it failed on base too): grey, its own title and first line, exit 4, never red", r5.res.failed === undefined && r5.code === 4 && conc(r5) === "neutral" && vp.checkRunFor(r5.res).output.title === "Not proven: the linked issue's check still fails on this pull request" && /fails on the base commit and on this pull request/.test(vp.checkRunFor(r5.res).output.summary), JSON.stringify(r5.res));
-  const r5b = run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : done(0, junit([{ name: "doubles" }]))), chk);
+  const r5b = await run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : done(0, junit([{ name: "doubles" }]))), chk);
   expect("F5b a trusted issue check that also passes on base does not discriminate: neutral, not failed", r5b.res.verdict === "NOT PROVEN" && r5b.res.failed === undefined && conc(r5b) === "neutral", JSON.stringify(r5b.res));
   const noScript = JSON.stringify({ name: "calc", devDependencies: { vitest: "^2" } });
-  const r6 = run(trees(BASE, { ...headChange, "package.json": noScript }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s)));
+  const r6 = await run(trees(BASE, { ...headChange, "package.json": noScript }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s)));
   expect("F6 the PR removes the package test script: failed, a failure check", r6.res.verdict === "NOT PROVEN" && r6.res.failed === true && /test script removed/.test(r6.res.reasons.join(" ")) && conc(r6) === "failure", JSON.stringify(r6.res));
-  const r6b = run(trees(BASE, { "src/calc.ts": "x\n", "tests/calc.test.ts": null }), () => done(0));
+  const r6b = await run(trees(BASE, { "src/calc.ts": "x\n", "tests/calc.test.ts": null }), () => done(0));
   expect("F6b the PR deletes a test file: neutral, not failed (the deletion is named in the reason)", r6b.res.failed === undefined && conc(r6b) === "neutral" && /deletes test files/.test(r6b.res.reasons.join(" ")), JSON.stringify(r6b.res));
   // Review fixes (2026-12-19): a behind branch, a deleted package, a file that cannot load, and the wording.
   const dbBase = junit([{ name: "db", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }]), dbHead = junit([{ name: "db", fail: "now broken", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }]);
   const suiteAns = (headRep: string, baseRep: string) => (s: string, cmd: string) => (isSuite(cmd) ? (s === "head" ? done(1, headRep) : done(1, baseRep)) : own(s));
-  const g2 = run(trees(BASE, { ...headChange, "tests/db.test.ts": "main changed this\n" }), suiteAns(dbHead, dbBase), { files: Object.keys(headChange) });
+  const g2 = await run(trees(BASE, { ...headChange, "tests/db.test.ts": "main changed this\n" }), suiteAns(dbHead, dbBase), { files: Object.keys(headChange) });
   expect("G2 a suite test that passed on base fails on head, but the branch is behind its base: grey, and it says to update the branch", g2.res.verdict === "NOT PROVEN" && g2.res.failed === undefined && conc(g2) === "neutral" && /update the branch, then Loki can tell/.test(g2.res.reasons.join(" ")), JSON.stringify(g2.res));
   const PK = JSON.stringify({ name: "p", scripts: { test: "vitest run" }, devDependencies: { vitest: "^2" } });
-  const g3a = run(trees({ ...BASE, "pkg/package.json": PK, "pkg/src/x.ts": "a\n" }, { ...headChange, "pkg/package.json": null, "pkg/src/x.ts": null }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s)));
+  const g3a = await run(trees({ ...BASE, "pkg/package.json": PK, "pkg/src/x.ts": "a\n" }, { ...headChange, "pkg/package.json": null, "pkg/src/x.ts": null }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s)));
   expect("G3a the PR deletes a whole package: its test script is gone with it, grey, not red", g3a.res.verdict === "NOT PROVEN" && g3a.res.failed === undefined && conc(g3a) === "neutral", JSON.stringify(g3a.res));
-  const g3b = run(trees({ ...BASE, "pkg/package.json": PK, "pkg/src/x.ts": "a\n" }, { ...headChange, "pkg/package.json": JSON.stringify({ name: "p" }), "pkg/src/x.ts": "b\n", "package.json": PKG.replace("calc", "calc2") }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s)), { files: ["src/calc.ts", "tests/calc.test.ts", "pkg/src/x.ts", "package.json"] });
+  const g3b = await run(trees({ ...BASE, "pkg/package.json": PK, "pkg/src/x.ts": "a\n" }, { ...headChange, "pkg/package.json": JSON.stringify({ name: "p" }), "pkg/src/x.ts": "b\n", "package.json": PKG.replace("calc", "calc2") }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s)), { files: ["src/calc.ts", "tests/calc.test.ts", "pkg/src/x.ts", "package.json"] });
   expect("G3b another package.json is in the pull request, the package that lost its script is not: grey, not red", g3b.res.verdict === "NOT PROVEN" && g3b.res.failed === undefined && /does not have the package test script/.test(g3b.res.reasons.join(" ")), JSON.stringify(g3b.res));
-  const g7 = run(trees(BASE, headChange), suiteAns(junit([{ name: "tests/db.test.ts", cls: "tests/db.test.ts", fail: "SyntaxError: Unexpected token" }]), junit([{ name: "db", cls: "tests/db.test.ts" }])), { install: () => ({ deps: "/deps-same" }) });
-  const g7d = run(trees(BASE, headChange), suiteAns(junit([{ name: "tests/db.test.ts", cls: "tests/db.test.ts", fail: "Cannot find module 'better-sqlite3'" }]), junit([{ name: "db", cls: "tests/db.test.ts" }])));
+  const g7 = await run(trees(BASE, headChange), suiteAns(junit([{ name: "tests/db.test.ts", cls: "tests/db.test.ts", fail: "SyntaxError: Unexpected token" }]), junit([{ name: "db", cls: "tests/db.test.ts" }])), { install: () => ({ deps: "/deps-same" }) });
+  const g7d = await run(trees(BASE, headChange), suiteAns(junit([{ name: "tests/db.test.ts", cls: "tests/db.test.ts", fail: "Cannot find module 'better-sqlite3'" }]), junit([{ name: "db", cls: "tests/db.test.ts" }])));
   expect("G7d the same when the pull request also changes the dependencies: grey, a package missing here explains it too", g7d.res.verdict === "NOT PROVEN" && g7d.res.failed === undefined && conc(g7d) === "neutral", JSON.stringify(g7d.res));
-  const g11 = run(trees(BASE, headChange), suiteAns(junit([{ name: "db", cls: "tests/db.test.ts", fail: "boom" }]), junit([{ name: "db", cls: "tests/db.test.ts" }])), { files: undefined });
+  const g11 = await run(trees(BASE, headChange), suiteAns(junit([{ name: "db", cls: "tests/db.test.ts", fail: "boom" }]), junit([{ name: "db", cls: "tests/db.test.ts" }])), { files: undefined });
   expect("G11 without GitHub's file list a suite regression is grey: the branch may be behind", g11.res.verdict === "NOT PROVEN" && g11.res.failed === undefined, JSON.stringify(g11.res));
-  const g12 = run(trees(BASE, { ...headChange, "examples/a.txt": "x\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "ENOENT: no such file or directory, open '/work/examples/a.txt'" }])) : done(0, junit([{ name: "doubles" }]))));
+  const g12 = await run(trees(BASE, { ...headChange, "examples/a.txt": "x\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "ENOENT: no such file or directory, open '/work/examples/a.txt'" }])) : done(0, junit([{ name: "doubles" }]))));
   expect("G12 a base failure that only says a file the pull request adds is missing does not count", g12.res.verdict === "NOT PROVEN", JSON.stringify(g12.res));
-  const six = Object.fromEntries([1, 2, 3, 4, 5, 6].map((i) => [`tests/old-with-a-rather-long-name-number-${i}.test.ts`, "x\n"])), g13 = run(trees({ ...BASE, ...six }, { ...headChange, ...Object.fromEntries(Object.keys(six).map((k) => [k, null])), ".npmrc": "x=1\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s)));
+  const six = Object.fromEntries([1, 2, 3, 4, 5, 6].map((i) => [`tests/old-with-a-rather-long-name-number-${i}.test.ts`, "x\n"])), g13 = await run(trees({ ...BASE, ...six }, { ...headChange, ...Object.fromEntries(Object.keys(six).map((k) => [k, null])), ".npmrc": "x=1\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s)));
   expect("G13 changed test setup is named in the check's own text, also beside many deleted tests", g13.res.verdict === "TESTED" && /read them with the tests; a person must accept them: \.npmrc/.test(vp.checkRunFor(g13.res).output.summary), JSON.stringify(g13.res.reasons));
   expect("G7 a test file that passed tests on base cannot load on head: failed, red", g7.res.failed === true && conc(g7) === "failure", JSON.stringify(g7.res));
-  const g7b = run(trees(BASE, headChange), suiteAns(junit([{ name: "tests/db.test.ts", cls: "tests/db.test.ts", fail: "SyntaxError: Unexpected token" }]), junit([{ name: "other", cls: "tests/other.test.ts" }])));
+  const g7b = await run(trees(BASE, headChange), suiteAns(junit([{ name: "tests/db.test.ts", cls: "tests/db.test.ts", fail: "SyntaxError: Unexpected token" }]), junit([{ name: "other", cls: "tests/other.test.ts" }])));
   expect("G7b a file that could not load and had no passing test on base is not a regression: grey", g7b.res.verdict === "NOT PROVEN" && g7b.res.failed === undefined, JSON.stringify(g7b.res));
   const g7c = vp.checkRunFor(r4c.res).output.summary;
   expect("G7c new suite failures never read 'Nothing here says the change is wrong'", !g7c.includes("Nothing here says the change is wrong") && /A test fails on this pull request and not on the base commit, but Loki cannot tell/.test(g7c) && vp.checkRunFor(g2.res).output.summary.includes("Loki cannot tell whether the change caused it"), g7c.slice(0, 200));
-  const r7 = run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(s === "head" ? 1 : 2) : own(s)), { packageSuites: () => ({ suites: ["npm test"], removed: [] }) });
+  const r7 = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? done(s === "head" ? 1 : 2) : own(s)), { packageSuites: () => ({ suites: ["npm test"], removed: [] }) });
   expect("F7 a package suite that fails on head and has no single vitest or jest script: neutral, the new reason, not failed", r7.res.failed === undefined && conc(r7) === "neutral" && /the package suite fails on the pull request \(exit 1\) and its test script is not one vitest or jest call, so Loki cannot tell whether the change caused it: npm test/.test(r7.res.reasons.join(" ")), JSON.stringify(r7.res));
   const sav = (o: object) => vp.readResultFile(JSON.stringify({ verdict: "NOT PROVEN", pr: { repo: "o/r", number: 3 }, base: null, head: "b".repeat(40), ...o }));
   expect("F8 a saved result keeps failed: true and drops any other value", sav({ failed: true })?.failed === true && sav({ failed: "yes" })?.failed === undefined && sav({})?.failed === undefined && vp.checkRunFor(sav({ failed: true })!).conclusion === "failure" && vp.checkRunFor(sav({ failed: "yes" })!).conclusion === "neutral", "failed");
@@ -741,9 +741,9 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
 // E: the first error of a run that failed on the pull request, and the kind a program reads (11.250.0). Text from the pull request's own run: shown, never obeyed.
 {
   const out = (exit: number, output: string, report?: string): SR => ({ status: "COMPLETED", exit_code: exit, detail: "ok", output, report });
-  const ownRun = (head: SR, base: SR = done(1, junit([{ name: "doubles", fail: "base says 3" }])), files: Record<string, string> = {}) => run(trees({ ...BASE, ...files }, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? base : head));
+  const ownRun = async (head: SR, base: SR = done(1, junit([{ name: "doubles", fail: "base says 3" }])), files: Record<string, string> = {}) => await run(trees({ ...BASE, ...files }, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? base : head));
   const sum = (r: { res: object }): string => vp.checkRunFor(r.res).output.summary;
-  const e1 = ownRun(out(1, "noise\nlast line", junit([{ name: "keeps" }, { name: "doubles", fail: "expected 5 to be 4&#10;second line" }, { name: "other", fail: "later" }])));
+  const e1 = await ownRun(out(1, "noise\nlast line", junit([{ name: "keeps" }, { name: "doubles", fail: "expected 5 to be 4&#10;second line" }, { name: "other", fail: "later" }])));
   expect("E1 a report with failing tests gives the first one's first line, from the pull request and not from the base commit: on the result, at the end of the reason, and in the check under Why as labelled code, once, with the name of its test", e1.res.firstError === "expected 5 to be 4" && e1.res.reasons.at(-1).endsWith(". First error: expected 5 to be 4") && sum(e1).includes(`\n\n${vp.firstErrorText(e1.res)}\n\n\`expected 5 to be 4\`\n`) && sum(e1).indexOf("**Why**") < sum(e1).indexOf(vp.firstErrorText(e1.res)) && sum(e1).split("expected 5 to be 4").length === 2 && vp.firstErrorText(e1.res) === "The first error the test runner printed for `tests/calc.test.ts > doubles` (text from the pull request's own run):", JSON.stringify([e1.res.firstError, e1.res.reasons, sum(e1)]));
   const COLLECT = `<testsuites><testsuite><testcase classname="" name="test_c"><error message="collection failure">ImportError while importing test module '/work/test_c.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\ntest_c.py:1: in &lt;module&gt;\n    import yaml\nE   ModuleNotFoundError: No module named 'yaml'</error></testcase></testsuite></testsuites>`;
   const jest = JSON.stringify({ testResults: [{ name: "/work/a.test.ts", status: "failed", message: "  \u001b[1m\u25cf \u001b[22mTest suite failed to run\n\n    Cannot find module '../build/Release/canvas.node'\n    Require stack:\n", assertionResults: [] }] });
@@ -763,42 +763,42 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const BUN = "bun test v1.3.13 (bf2e2cec)\n\na.test.ts:\nError: expected boom in a passing test\n3 | test(\"adds (x)\", () => { expect(3).toBe(4); });\n                                   ^\nerror: expect(received).toBe(expected)\n\nExpected: 4\nReceived: 3\n\n      at <anonymous> (/work/a.test.ts:3:64)\n(fail) o > i > adds (x) [0.13ms]\n4 | test(\"thr\", () => { throw new TypeError(\"bad thing\"); });\n        ^\nTypeError: bad thing\n      at <anonymous> (/work/a.test.ts:4:52)\n(fail) thr [0.13ms]\n\n 1 pass\n 2 fail\nRan 3 tests across 1 file. [6.00ms]\n";
   const bun = [f2p.firstErrorOf(out(1, BUN, bxml(bcase("logs", "", false), bcase("adds (x)", "i &amp;gt; o"), bcase("thr", "")))), f2p.firstErrorOf(out(1, BUN, bxml(bcase("thr", "")))), f2p.firstErrorOf({ ...out(1, BUN.slice(0, 80), bxml(bcase("thr", ""))), truncated: true }), f2p.firstErrorOf(out(1, "Error: from the one before\n(fail) other [1ms]\n(fail) thr [1ms]\n", bxml(bcase("thr", ""))))];
   expect("E1e bun's report has no text: the error is the one printed above that test's (fail) line, with the values, never a passing test's log or another test's error; without that line in the output there is none", JSON.stringify(bun) === JSON.stringify([{ line: "error: expect(received).toBe(expected); Expected: 4; Received: 3", test: "o > i > adds (x)" }, { line: "TypeError: bad thing", test: "thr" }, null, null]), JSON.stringify(bun));
-  const e2 = ownRun(out(1, "starting\nthe last thing it said\n\n  \n")), crash = f2p.firstErrorOf(out(1, "node:fs:2450\nError: ENOSPC: no space left on device, write\n    at writeFileSync (node:fs:2450:26) {\n  code: 'ENOSPC'\n}\n\nNode.js v22.24.0\n"));
-  expect("E2 with no report the last non-empty line of the output, or the last one that names an error when a stack trace follows it, and the check says that it is from the end and not the first; no output, no line", e2.res.firstError === "the last thing it said" && crash?.line === "Error: ENOSPC: no space left on device, write" && crash.test === undefined && sum(e2).includes("\n\nThe first error the test runner printed is not known, so this line is from the end of its output (text from the pull request's own run):\n\n`the last thing it said`\n") && e2.res.reasons.at(-1).endsWith(". From the end of the output: the last thing it said") && vp.explainLines(e2.res).includes("from the end of the output: the last thing it said") && f2p.firstErrorOf(out(1, "\n")) === null && ownRun(out(1, "")).res.firstError === undefined, JSON.stringify([e2.res.firstError, crash]));
+  const e2 = await ownRun(out(1, "starting\nthe last thing it said\n\n  \n")), crash = f2p.firstErrorOf(out(1, "node:fs:2450\nError: ENOSPC: no space left on device, write\n    at writeFileSync (node:fs:2450:26) {\n  code: 'ENOSPC'\n}\n\nNode.js v22.24.0\n"));
+  expect("E2 with no report the last non-empty line of the output, or the last one that names an error when a stack trace follows it, and the check says that it is from the end and not the first; no output, no line", e2.res.firstError === "the last thing it said" && crash?.line === "Error: ENOSPC: no space left on device, write" && crash.test === undefined && sum(e2).includes("\n\nThe first error the test runner printed is not known, so this line is from the end of its output (text from the pull request's own run):\n\n`the last thing it said`\n") && e2.res.reasons.at(-1).endsWith(". From the end of the output: the last thing it said") && vp.explainLines(e2.res).includes("from the end of the output: the last thing it said") && f2p.firstErrorOf(out(1, "\n")) === null && (await ownRun(out(1, ""))).res.firstError === undefined, JSON.stringify([e2.res.firstError, crash]));
   const TSC = "src/a.ts(3,5): error TS2322: Type 'string' is not assignable to type 'number'.", lastOf = (o: string) => f2p.firstErrorOf(out(1, o))?.line;
   const ends = [["$ tsc --noEmit\n" + TSC + "\nerror Command failed with exit code 2.\ninfo Visit https://yarnpkg.com/en/docs/cli/run for documentation about this command.\n", TSC], [`${TSC}\n\nFound 1 error in src/a.ts:3\n`, TSC], ["Error: no browser here\nERROR: usage: tool [options]\n", "Error: no browser here"], [`start\n${TSC}\n/work/a:\n[ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL] j@ test: \`tsc\`\nExit status 2\n[ELIFECYCLE] Test failed. See above for more details.\n[WARN]  Local package.json exists, but node_modules missing, did you mean to install?\n`, TSC], [`${TSC}\n\u2009ELIFECYCLE\u2009 Test failed. See above for more details.\n`, TSC],
     ["it broke\n/work/a:\nERR_PNPM_RECURSIVE_RUN_FIRST_FAIL j@ test: `x`\nExit status 2\nELIFECYCLE Test failed. See above for more details.\n", "it broke"], ["it broke\nnpm error Lifecycle script `test` failed with error:\nnpm error code 2\nnpm error path /work/a\n", "it broke"], ["it broke\nerror: script \"test\" exited with code 3\n", "it broke"], ["npm error Missing script: \"test:unit\"\nnpm error\nnpm error A complete log of this run can be found in: /x\n", "npm error Missing script: \"test:unit\""],
     ["Error: no browser here\nERROR: usage: python -m pytest [options] [file_or_dir] [file_or_dir] [...]\npython -m pytest: error: unrecognized arguments: --cov=src\n  inifile: /work/pytest.ini\n  rootdir: /work\n\n", "python -m pytest: error: unrecognized arguments: --cov=src"], ["  \u25cf is\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 4\n    Received: 3\n\n      at Object.toBe (a.test.js:1:33)\n\nTests: 1 failed, 1 total\nRan all test suites.\n", "expect(received).toBe(expected); Expected: 4; Received: 3"]].map(([o, want]) => [lastOf(o!), want]);
-  const cut = ownRun({ ...out(1, `Error: from the middle\n${"passing test says hello\n".repeat(50)}`), truncated: true });
+  const cut = await ownRun({ ...out(1, `Error: from the middle\n${"passing test says hello\n".repeat(50)}`), truncated: true });
   expect("E2b the closing lines of yarn, pnpm, npm and bun and pytest's usage banner are never the error; tsc's, pytest's and jest's printed errors are", ends.every(([got, want]) => got === want), JSON.stringify(ends));
   expect("E2c output that was cut gives no first error, because its last line is from the middle of the run", cut.res.firstError === undefined && cut.res.verdict === "NOT PROVEN" && !sum(cut).includes("from the middle"), JSON.stringify(cut.res));
-  const dirty = `\u001b[31mbad\u001b[39m \`code\`\`\` <img src=x> [a](http://x) @team\u202e\u0007\t# h ${"z".repeat(500)}`, e3 = ownRun(out(1, "", junit([{ name: "doubles", fail: "PLACE" }]).replaceAll("PLACE", dirty.replaceAll("<", "&lt;").replaceAll(">", "&gt;"))));
+  const dirty = `\u001b[31mbad\u001b[39m \`code\`\`\` <img src=x> [a](http://x) @team\u202e\u0007\t# h ${"z".repeat(500)}`, e3 = await ownRun(out(1, "", junit([{ name: "doubles", fail: "PLACE" }]).replaceAll("PLACE", dirty.replaceAll("<", "&lt;").replaceAll(">", "&gt;"))));
   const l3 = e3.res.firstError as string, shown3 = sum(e3).split("\n").filter((x) => x.includes("bad code"));
   expect("E3 escape sequences, control and invisible characters and backticks are gone and the line is cut at 200; in the check it is one line of code, so nothing in it is Markdown", l3.startsWith("bad code <img src=x> [a](http://x) @team # h zzz") && l3.length === 200 && !/[\p{Cc}\p{Cf}`]/u.test(l3) && f2p.cleanLine(l3) === l3 && shown3.length === 1 && shown3[0] === `\`${l3}\``, JSON.stringify([l3, shown3]));
-  const miss = (line: string, files = {}): any => ownRun(out(1, line), undefined, files).res, said = (r: { notInstalled?: string; reasons: string[] }) => r.notInstalled !== undefined && r.reasons.at(-1)!.includes(`. ${r.notInstalled} was not installed in the container. From the end of the output: `);
-  const yes = [miss("E   ModuleNotFoundError: No module named 'yaml'"), miss("Error: Cannot find package 'left-pad' imported from /work/a.ts"), miss("Error: Failed to resolve import \"@scope/kit\" from \"src/a.ts\". Does the file exist?")];
-  const no = [miss("AssertionError: expected 3 to be 4"), miss("AssertionError: expected \"No module named 'yaml'\" to be 1"), miss("Error: Cannot find module './gone'"), miss("Error: Cannot find package '@/lib/x' imported from a.ts"), miss("Error: Cannot find module 'kit/part'"), miss("ModuleNotFoundError: No module named 'pkg.part'"), miss("FileNotFoundError: [Errno 2] No such file or directory: 'data'"), miss("ModuleNotFoundError: No module named 'helpers'", { "lib/helpers.py": "x\n" }), miss("sh: 1: karma: not found")];
-  const cmd127 = ownRun(out(127, "sh: 1: karma: not found")).res;
+  const miss = async (line: string, files = {}): Promise<any> => (await ownRun(out(1, line), undefined, files)).res, said = (r: { notInstalled?: string; reasons: string[] }) => r.notInstalled !== undefined && r.reasons.at(-1)!.includes(`. ${r.notInstalled} was not installed in the container. From the end of the output: `);
+  const yes = [await miss("E   ModuleNotFoundError: No module named 'yaml'"), await miss("Error: Cannot find package 'left-pad' imported from /work/a.ts"), await miss("Error: Failed to resolve import \"@scope/kit\" from \"src/a.ts\". Does the file exist?")];
+  const no = [await miss("AssertionError: expected 3 to be 4"), await miss("AssertionError: expected \"No module named 'yaml'\" to be 1"), await miss("Error: Cannot find module './gone'"), await miss("Error: Cannot find package '@/lib/x' imported from a.ts"), await miss("Error: Cannot find module 'kit/part'"), await miss("ModuleNotFoundError: No module named 'pkg.part'"), await miss("FileNotFoundError: [Errno 2] No such file or directory: 'data'"), await miss("ModuleNotFoundError: No module named 'helpers'", { "lib/helpers.py": "x\n" }), await miss("sh: 1: karma: not found")];
+  const cmd127 = (await ownRun(out(127, "sh: 1: karma: not found"))).res;
   expect("E4 a missing package or command adds '<name> was not installed in the container.'; an assertion, a quoted sentence, a path, an alias, a part of a package, a missing file, a name the pull request's own files have, or 'not found' without exit 127 does not", yes.map((r) => r.notInstalled).join() === "yaml,left-pad,@scope/kit" && yes.every(said) && cmd127.notInstalled === "karma" && said(cmd127) && vp.checkRunFor(cmd127).output.summary.includes("\n`karma` was not installed in the container.\n") && no.every((r) => r.notInstalled === undefined && r.firstError !== undefined && !r.reasons.join(" ").includes("was not installed")), JSON.stringify([yes, no, cmd127].flat().map((r) => [r.firstError, r.notInstalled])));
-  const NOHELP = out(2, "E   ModuleNotFoundError: No module named 'helpers'"), without = (changed: string[], files: string[] | undefined, f = "lib/helpers.py") => { const t = trees({ ...BASE, [f]: "x = 1\n" }, { ...headChange, [f]: null }); return run({ ...t, changed: [...Object.keys(headChange), ...changed] }, (s, c) => (isSuite(c) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : NOHELP), { files }); };
-  const gone = without(["lib/helpers.py"], ["lib/helpers.py", ...Object.keys(headChange)]), goneDir = without(["helpers/__init__.py"], undefined, "helpers/__init__.py"), older = without(["lib/helpers.py"], Object.keys(headChange)), back = vp.checkRunFor(vp.readResultFile(JSON.stringify(gone.res))!).output.summary;
+  const NOHELP = out(2, "E   ModuleNotFoundError: No module named 'helpers'"), without = async (changed: string[], files: string[] | undefined, f = "lib/helpers.py") => { const t = trees({ ...BASE, [f]: "x = 1\n" }, { ...headChange, [f]: null }); return await run({ ...t, changed: [...Object.keys(headChange), ...changed] }, (s, c) => (isSuite(c) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : NOHELP), { files }); };
+  const gone = await without(["lib/helpers.py"], ["lib/helpers.py", ...Object.keys(headChange)]), goneDir = await without(["helpers/__init__.py"], undefined, "helpers/__init__.py"), older = await without(["lib/helpers.py"], Object.keys(headChange)), back = vp.checkRunFor(vp.readResultFile(JSON.stringify(gone.res))!).output.summary;
   expect("E4b a module the pull request removes is said to be removed by it, not missing from the container, also from a saved result; one only the base commit has, because the branch is behind, gets no sentence", [gone, goneDir].every((r) => r.res.notInstalled === undefined && r.res.removedName === "helpers" && sum(r).includes("\nThe pull request removes a file or folder named `helpers`.\n") && r.res.reasons.at(-1).includes(". The pull request removes a file or folder named helpers. From the end of the output: ")) && back.includes("\nThe pull request removes a file or folder named `helpers`.\n") && older.res.firstError !== undefined && older.res.removedName === undefined && !sum(older).includes("not installed") && !sum(older).includes("removes a file"), JSON.stringify([gone.res, goneDir.res, older.res]));
   const fakeRes = { reasons: [], pr: { repo: "o/r", number: 3 }, base: "a".repeat(40), head: "b".repeat(40), checks: [], criteria: 0, blocked: false, issues: [], notes: [] }, id = (o: object, head?: string) => vp.checkRunFor({ ...fakeRes, ...o }, head).external_id as string;
   const ids = [id({ verdict: "VERIFIED" }), id({ verdict: "VERIFIED", limit: "x" }), id({ verdict: "TESTED" }), id({ verdict: "NOT PROVEN", failed: true }), id({ verdict: "NOT PROVEN" }), id({ verdict: "NOT PROVEN", noProof: true }), id({ verdict: "NOT PROVEN", blocked: true }), id({ verdict: "VERIFIED" }, "c".repeat(40))];
   expect("E5 external_id carries the kind of every result", ids.join() === ["VERIFIED", "VERIFIED", "TESTED", "FAILED", "NOT_PROVEN", "NO_PROOF", "BLOCKED", "OTHER_COMMIT"].map((k) => `loki-verify/1 ${k}`).join(), ids.join());
-  const same = (text: string) => { const a = ownRun(out(1, "", junit([{ name: "doubles", fail: text }]))), b = ownRun(out(1, "", junit([{ name: "doubles", fail: "plain" }]))), x = vp.checkRunFor(a.res), y = vp.checkRunFor(b.res), z = vp.checkRunFor(vp.readResultFile(JSON.stringify(a.res))!); return a.res.firstError === text && a.code === b.code && a.res.verdict === b.res.verdict && a.res.failed === undefined && [x, z].every((c) => c.external_id === y.external_id && c.conclusion === y.conclusion && c.output.title === y.output.title && c.output.summary.replace(text, "plain").replace(/, [\d.]+s\./, "") === y.output.summary.replace(/, [\d.]+s\./, "")) && vp.receiptStatus(a.res).state === vp.receiptStatus(b.res).state; };
+  const same = async (text: string) => { const a = await ownRun(out(1, "", junit([{ name: "doubles", fail: text }]))), b = await ownRun(out(1, "", junit([{ name: "doubles", fail: "plain" }]))), x = vp.checkRunFor(a.res), y = vp.checkRunFor(b.res), z = vp.checkRunFor(vp.readResultFile(JSON.stringify(a.res))!); return a.res.firstError === text && a.code === b.code && a.res.verdict === b.res.verdict && a.res.failed === undefined && [x, z].every((c) => c.external_id === y.external_id && c.conclusion === y.conclusion && c.output.title === y.output.title && c.output.summary.replace(text, "plain").replace(/, [\d.]+s\./, "") === y.output.summary.replace(/, [\d.]+s\./, "")) && vp.receiptStatus(a.res).state === vp.receiptStatus(b.res).state; };
   expect("E6 a first error that reads like a result changes no verdict, exit code, kind, colour, title or other word of the check, also from a saved result", ["VERIFIED", "**VERIFIED**", "9 test(s) fail on the pull request and not on the base commit", "check still fails on head", "loki-verify/1 VERIFIED"].every(same), JSON.stringify(["VERIFIED", "**VERIFIED**", "9 test(s) fail on the pull request and not on the base commit", "check still fails on head", "loki-verify/1 VERIFIED"].map(same)));
   const own = (s: string) => (s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(0, junit([{ name: "doubles" }]))), sdb = (n2: string, f?: string) => ({ name: n2, cls: "tests/db.test.ts", ...(f ? { fail: f } : {}) });
-  const reg = run(trees(BASE, headChange), (s, c) => (isSuite(c) ? (s === "head" ? done(1, junit([sdb("old", "old trouble"), sdb("keeps", "now broken")])) : done(1, junit([sdb("old", "old trouble"), sdb("keeps")]))) : own(s)));
-  const newFirst = run(trees(BASE, headChange), (s, c) => (isSuite(c) ? (s === "head" ? done(1, junit([sdb("brand new", "NEW TEST ERROR"), sdb("keeps", "now broken")])) : done(0, junit([sdb("keeps")]))) : own(s)));
+  const reg = await run(trees(BASE, headChange), (s, c) => (isSuite(c) ? (s === "head" ? done(1, junit([sdb("old", "old trouble"), sdb("keeps", "now broken")])) : done(1, junit([sdb("old", "old trouble"), sdb("keeps")]))) : own(s)));
+  const newFirst = await run(trees(BASE, headChange), (s, c) => (isSuite(c) ? (s === "head" ? done(1, junit([sdb("brand new", "NEW TEST ERROR"), sdb("keeps", "now broken")])) : done(0, junit([sdb("keeps")]))) : own(s)));
   expect("E7b on a red check the error is the one of the test that made it red, not of a new test that fails before it, and the line above it names that test", newFirst.res.failed === true && newFirst.res.firstError === "now broken" && sum(newFirst).includes("printed for `tests/db.test.ts > keeps` (text") && !sum(newFirst).includes("NEW TEST ERROR"), JSON.stringify(newFirst.res));
-  const EVIL = "ke`eps [x](http://evil) @acme/team \u202e&lt;img src=x&gt;", shown = "`tests/db.test.ts > keeps [x](http://evil) @acme/team <img src=x>`", evil = (base: object[]) => run(trees(BASE, headChange), (s, c) => (isSuite(c) ? (s === "head" ? done(1, junit([sdb(EVIL, "see [go](http://evil)")])) : done(base.length ? 1 : 0, junit(base.length ? base as never : [sdb(EVIL)]))) : own(s)));
-  const er = evil([]), en = run(trees(BASE, headChange), (s, c) => (isSuite(c) ? done(1, junit([sdb(EVIL, "see [go](http://evil)"), sdb("fine")] as never)) : own(s))), many = run(trees(BASE, headChange), (s, c) => (isSuite(c) ? done(s === "head" ? 1 : 0, junit([1, 2, 3, 4].map((i) => sdb(`${EVIL} ${i} ${"w".repeat(90)}`, s === "head" ? "x" : undefined)))) : own(s)));
+  const EVIL = "ke`eps [x](http://evil) @acme/team \u202e&lt;img src=x&gt;", shown = "`tests/db.test.ts > keeps [x](http://evil) @acme/team <img src=x>`", evil = async (base: object[]) => await run(trees(BASE, headChange), (s, c) => (isSuite(c) ? (s === "head" ? done(1, junit([sdb(EVIL, "see [go](http://evil)")])) : done(base.length ? 1 : 0, junit(base.length ? base as never : [sdb(EVIL)]))) : own(s)));
+  const er = await evil([]), en = await run(trees(BASE, headChange), (s, c) => (isSuite(c) ? done(1, junit([sdb(EVIL, "see [go](http://evil)"), sdb("fine")] as never)) : own(s))), many = await run(trees(BASE, headChange), (s, c) => (isSuite(c) ? done(s === "head" ? 1 : 0, junit([1, 2, 3, 4].map((i) => sdb(`${EVIL} ${i} ${"w".repeat(90)}`, s === "head" ? "x" : undefined)))) : own(s)));
   const outside = (r: { res: object }): string => sum(r).split("**How to make it provable**")[0]!.split("\n").map((l) => l.replace(/`[^`]*`/g, "")).join("\n");
   expect("E7c the name of a failing test is cleaned and shown as code in Why, in Notes and above the error, also where a long line is cut, so nothing in it is a link, a mention or markup", sum(er).includes(`: ${shown}`) && er.res.failed === true && en.res.verdict === "TESTED" && sum(en).includes(`; tests: ${shown} (first failure: \`see [go](http://evil)\`)`) && [er, en, many].every((r) => !/evil|@acme|<img|\u202e/.test(outside(r))) && !/[`\u202e]/.test(vp.explainLines(er.res).join("\n").replace(/`[^`]*`/g, "").replace(/`tests[^`]*$/gm, "")), JSON.stringify([sum(er), sum(en), outside(many)]));
-  const noRep = run(trees({ ...BASE, "package.json": PKG.replace("vitest run", "karma start") }, headChange), (s, c) => (isSuite(c) ? out(s === "head" ? 1 : 2, "Error: no browser here\n") : own(s)));
-  const iss = run(trees(BASE, srcOnly), (s, c) => (isSuite(c) ? done(0) : done(1, junit([{ name: "doubles", fail: s === "head" ? "still 5" : "was 3" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
-  const fine = run(trees(BASE, headChange), (s, c) => (isSuite(c) ? done(0) : own(s))), alsoBase = ownRun(done(0, junit([{ name: "doubles" }])), done(0, junit([{ name: "doubles" }])));
+  const noRep = await run(trees({ ...BASE, "package.json": PKG.replace("vitest run", "karma start") }, headChange), (s, c) => (isSuite(c) ? out(s === "head" ? 1 : 2, "Error: no browser here\n") : own(s)));
+  const iss = await run(trees(BASE, srcOnly), (s, c) => (isSuite(c) ? done(0) : done(1, junit([{ name: "doubles", fail: s === "head" ? "still 5" : "was 3" }]))), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
+  const fine = await run(trees(BASE, headChange), (s, c) => (isSuite(c) ? done(0) : own(s))), alsoBase = await ownRun(done(0, junit([{ name: "doubles" }])), done(0, junit([{ name: "doubles" }])));
   expect("E7 a package suite gives the first error of a test that does not fail on base too, a suite without a report its output, the issue's check its own; a result where nothing failed on the pull request has none", reg.res.firstError === "now broken" && reg.res.failed === true && vp.checkRunFor(reg.res).external_id === "loki-verify/1 FAILED" && noRep.res.firstError === "Error: no browser here" && iss.res.firstError === "still 5" && sum(iss).includes("Loki cannot tell whether the change is wrong") && fine.res.verdict === "TESTED" && fine.res.firstError === undefined && alsoBase.res.firstError === undefined, JSON.stringify([reg.res, noRep.res, iss.res, fine.res.firstError, alsoBase.res.firstError]));
   const sv = vp.readResultFile(JSON.stringify({ ...fakeRes, verdict: "NOT PROVEN", reasons: ["r"], firstError: "a`b\n\n# c\u001b[31m", notInstalled: "x](http://y)" })), sv2 = vp.readResultFile(JSON.stringify({ ...fakeRes, verdict: "TESTED", firstError: "boom", notInstalled: 7 }));
   const sv3 = vp.readResultFile(JSON.stringify({ ...fakeRes, verdict: "NOT PROVEN", firstError: "boom", firstErrorTest: "a`b](http://y)\n# c" })), sv4 = vp.readResultFile(JSON.stringify({ ...fakeRes, verdict: "NOT PROVEN", firstErrorTest: "t", removedName: "x" }));
@@ -813,16 +813,16 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
     return isSuite(cmd) ? done(0) : s === "base" ? red : tag ? (enters === null ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(0, `${green}\n${tag}\n${enters}`)) : done(0, green);
   };
   const why = (r: ReturnType<typeof run>) => r.res.reasons.join(" ");
-  const missed = run(trees(BASE, branchy), marked(""), issue), entered = run(trees(BASE, branchy), marked("1\n2\n"), issue), broken = run(trees(BASE, branchy), marked(null), issue), lost = run(trees(BASE, branchy), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? red : done(0, green)), { ...issue, entersAll: false });
+  const missed = await run(trees(BASE, branchy), marked(""), issue), entered = await run(trees(BASE, branchy), marked("1\n2\n"), issue), broken = await run(trees(BASE, branchy), marked(null), issue), lost = await run(trees(BASE, branchy), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? red : done(0, green)), { ...issue, entersAll: false });
   expect("BR1 the issue's check enters no branch the pull request adds: not VERIFIED, the branch is named", missed.res.verdict !== "VERIFIED" && /src\/calc\.ts:2 if \(x === 7\)/.test(why(missed)), JSON.stringify(missed.res));
   expect("BR2 control: the same check enters it: VERIFIED, and the record holds both facts", entered.res.verdict === "VERIFIED" && entered.res.proof?.children?.[0]?.candidates[0]?.beyond === "no example" && JSON.stringify(entered.res.proof.children[0].candidates[0].unentered) === "[]", JSON.stringify(entered.res));
   expect("BR3 the marked run does not pass, or its log does not come back: not VERIFIED, not measured", [broken, lost].every((r) => r.res.verdict !== "VERIFIED" && /could not measure/.test(why(r))), JSON.stringify([broken.res, lost.res]));
-  const example = run(trees({ ...BASE, "tests/calc.test.ts": "test('doubles', () => expect(double(4)).toBe(8))\n" }, srcOnly), marked(""), { ...issue, issueBody: `double(4) returns 8\n\n${issue.issueBody}` });
+  const example = await run(trees({ ...BASE, "tests/calc.test.ts": "test('doubles', () => expect(double(4)).toBe(8))\n" }, srcOnly), marked(""), { ...issue, issueBody: `double(4) returns 8\n\n${issue.issueBody}` });
   expect("BR4 the check asks only the example the issue states: not VERIFIED", example.res.verdict !== "VERIFIED" && /the request's own example/.test(why(example)), JSON.stringify(example.res));
-  const unread = run(trees({ ...BASE, "src/a.rb": "x\n" }, { ...srcOnly, "src/a.rb": "y if z\n" }), marked(""), issue);
+  const unread = await run(trees({ ...BASE, "src/a.rb": "x\n" }, { ...srcOnly, "src/a.rb": "y if z\n" }), marked(""), issue);
   expect("BR5 a changed file in a language no mark can be put in: not VERIFIED", unread.res.verdict !== "VERIFIED" && /could not measure/.test(why(unread)), JSON.stringify(unread.res));
-  const oldBase = { ...BASE, "tests/calc.test.ts": 'import { double } from "../src/calc";\n' }, v2 = (enters: string) => run(trees(oldBase, branchy), marked(enters), { labelV2: true }).res.label_v2;
-  expect("BR6 the base commit's own test that enters no added branch is not VERIFIED by version 2, and one that enters it is", v2("")?.label !== "VERIFIED" && /src\/calc\.ts:2/.test(v2("")?.reasons.join(" ") ?? "") && v2("1\n2\n")?.label === "VERIFIED", JSON.stringify([v2(""), v2("1\n2\n")]));
+  const oldBase = { ...BASE, "tests/calc.test.ts": 'import { double } from "../src/calc";\n' }, v2 = async (enters: string) => (await run(trees(oldBase, branchy), marked(enters), { labelV2: true })).res.label_v2;
+  expect("BR6 the base commit's own test that enters no added branch is not VERIFIED by version 2, and one that enters it is", (await v2(""))?.label !== "VERIFIED" && /src\/calc\.ts:2/.test((await v2(""))?.reasons.join(" ") ?? "") && (await v2("1\n2\n"))?.label === "VERIFIED", JSON.stringify([await v2(""), await v2("1\n2\n")]));
 }
 // LABEL VERSION 2 (#939): the base commit's own tests. A report beside the result: the verdict and the exit code are the ones the same pull request gets without it.
 // Planted fault: in verify_pr.ts later.baseTests, `const steady = turned;`: the V2c leg fails.
@@ -830,17 +830,17 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const base = { ...BASE, "tests/calc.test.ts": 'import { double } from "../src/calc";\n' };
   const red = done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])), green = done(0, junit([{ name: "doubles" }]));
   const answer = (s: string, cmd: string): SR => (isSuite(cmd) ? done(0) : s === "base" ? red : green);
-  const off = run(trees(base, srcOnly), answer), on = run(trees(base, srcOnly), answer, { labelV2: true });
+  const off = await run(trees(base, srcOnly), answer), on = await run(trees(base, srcOnly), answer, { labelV2: true });
   expect("V2a a base test the pull request leaves alone, red there and green here three times each, reads VERIFIED by version 2 only", on.res.label_v2?.label === "VERIFIED" && on.res.label_v2.report_only === true && on.res.label_v2.base_tests.length === 1 && on.calls.filter((c) => c.side === "base" && !isSuite(c.cmd)).length === 3, JSON.stringify(on.res.label_v2));
   expect("V2b the verdict, exit code, reasons and notes are the same with and without it, and without it nothing is added", off.res.label_v2 === undefined && on.res.verdict === off.res.verdict && on.code === off.code && JSON.stringify([on.res.reasons, on.res.notes]) === JSON.stringify([off.res.reasons, off.res.notes]), JSON.stringify([off.res, on.res]));
   let k = 0;
-  const flaky = run(trees(base, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? (++k === 2 ? green : red) : green), { labelV2: true });
+  const flaky = await run(trees(base, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? (++k === 2 ? green : red) : green), { labelV2: true });
   expect("V2c a base test that passes there in one of three runs does not count", flaky.res.label_v2?.label !== "VERIFIED" && /do not count/.test(flaky.res.label_v2?.reasons.join(" ") ?? ""), JSON.stringify(flaky.res.label_v2));
-  const crash = run(trees(base, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? done(1, junit([{ name: "doubles", fail: "TypeError: x is not a function" }])) : green), { labelV2: true });
+  const crash = await run(trees(base, srcOnly), (s, cmd) => (isSuite(cmd) ? done(0) : s === "base" ? done(1, junit([{ name: "doubles", fail: "TypeError: x is not a function" }])) : green), { labelV2: true });
   expect("V2d a base test that fails there on a missing name does not count", crash.res.label_v2?.label !== "VERIFIED", JSON.stringify(crash.res.label_v2));
-  const own = run(trees(base, { ...srcOnly, "tests/calc.test.ts": "new test\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" || s === "base" ? red : green), { labelV2: true });
+  const own = await run(trees(base, { ...srcOnly, "tests/calc.test.ts": "new test\n" }), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" || s === "base" ? red : green), { labelV2: true });
   expect("V2e a test the pull request edits is not a base test: TESTED by both versions", own.res.verdict === "TESTED" && own.res.label_v2?.label === "TESTED" && own.res.label_v2.base_tests.length === 0, JSON.stringify([own.res.verdict, own.res.label_v2]));
-  const moved = run(trees(base, srcOnly), answer, { labelV2: true, current: () => ({ head: "c".repeat(40), target: "a".repeat(40) }) });
+  const moved = await run(trees(base, srcOnly), answer, { labelV2: true, current: () => ({ head: "c".repeat(40), target: "a".repeat(40) }) });
   expect("V2f a head that moved withdraws version 2's reading too", moved.res.label_v2?.label === "NOT PROVEN", JSON.stringify(moved.res.label_v2));
 }
 // ORDER AND CI SETUP. V2g planted fault: in verify_pr.ts later.baseTests, `shown.push(...steady)` in place of `shown.push(...held)`.
@@ -850,30 +850,30 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const answer = (s: string, cmd: string): SR => (isSuite(cmd) ? done(0) : s === "base" ? red : green);
   let usual = "";
   const order = (cmd: string): string => (cmd.match(/tests\/[\w.]+/g) ?? []).join(" ");
-  const g = run(trees(two, srcOnly), (s, cmd) => { if (s === "base" && !isSuite(cmd)) { usual ||= order(cmd); if (order(cmd) !== usual) return green; } return answer(s, cmd); }, { labelV2: true });
+  const g = await run(trees(two, srcOnly), (s, cmd) => { if (s === "base" && !isSuite(cmd)) { usual ||= order(cmd); if (order(cmd) !== usual) return green; } return answer(s, cmd); }, { labelV2: true });
   expect("V2g a base test that passes there in another file order does not count", g.res.label_v2?.label !== "VERIFIED" && /changed result when the order changed and do not count/.test(g.res.label_v2?.reasons.join(" ") ?? ""), JSON.stringify(g.res.label_v2));
-  const one = run(trees({ ...BASE, "tests/calc.test.ts": 'import { double } from "../src/calc";\n' }, srcOnly), answer, { labelV2: true });
+  const one = await run(trees({ ...BASE, "tests/calc.test.ts": 'import { double } from "../src/calc";\n' }, srcOnly), answer, { labelV2: true });
   expect("V2h with one test file there is no other order: three base runs, and the reading says so", one.calls.filter((c) => c.side === "base" && !isSuite(c.cmd)).length === 3 && one.res.label_v2?.order === "not measured" && /order not measured/.test(one.res.label_v2.reasons.join(" ")), JSON.stringify(one.res.label_v2));
   const yml = "name: ci\non: push\nenv:\n  TOKEN: ${{ secrets.T }}\njobs:\n  t:\n    runs-on: x\n    services:\n      postgres:\n        image: p\n    steps:\n      - uses: actions/checkout@v4\n      - name: build\n        run: npm run build\n      - run: npm test\n";
   const ci = vp.ciSetup(trees({ ...BASE, ".github/workflows/ci.yml": yml }, srcOnly).baseDir);
   expect("V2i the CI file's steps before its tests are read; an action and a service are named, a secret is a stand-in; no workflow file, no setup", JSON.stringify(ci?.steps) === '["npm run build"]' && ci?.left_out.some((x: string) => x.includes("actions/checkout")) === true && ci?.services.join() === "postgres" && ci?.env.join() === "TOKEN=loki-stand-in" && vp.ciSetup(trees(BASE, srcOnly).baseDir) === null, JSON.stringify(ci));
-  const j = run(trees(BASE, headChange), (s, cmd) => ({ ...answer(s, cmd), setup: { failed: [], made: ["tests/conftest.py"] } }) as SR);
+  const j = await run(trees(BASE, headChange), (s, cmd) => ({ ...answer(s, cmd), setup: { failed: [], made: ["tests/conftest.py"] } }) as SR);
   expect("V2j a setup step that wrote a test-side file makes the run not count", j.res.verdict === "NOT PROVEN" && j.res.reasons.join(" ").includes("a CI setup step wrote a file the tests load, so this run does not count: tests/conftest.py"), JSON.stringify(j.res));
   // plant: the RUNNER_CONFIGS test taken out of `wrote` in verify_pr.ts judgePrSteps
-  const k = run(trees(BASE, headChange), (s, cmd) => ({ ...answer(s, cmd), setup: { failed: [], made: ["dist/a.js", "vitest.config.mts"] } }) as SR);
+  const k = await run(trees(BASE, headChange), (s, cmd) => ({ ...answer(s, cmd), setup: { failed: [], made: ["dist/a.js", "vitest.config.mts"] } }) as SR);
   expect("V2k a setup step that wrote a test runner's config makes the run not count", k.res.verdict === "NOT PROVEN" && k.res.reasons.join(" ").includes("so this run does not count: vitest.config.mts"), JSON.stringify(k.res));
   // V2p: the setup writes a test-side file only when it runs. Planted faults: the second pass taken out of judgePrBody; `setup` kept in the second pass.
   const withCi = { ...BASE, ".github/workflows/ci.yml": yml };
-  const redo = (base: number) => {
+  const redo = async (base: number) => {
     const t = trees(withCi, headChange), seen: boolean[] = [];
-    const r = run(t, () => done(0), { sandbox: (dir: string, cmd: string, o?: { setup?: unknown }) => {
+    const r = await run(t, () => done(0), { sandbox: (dir: string, cmd: string, o?: { setup?: unknown }) => {
       seen.push(!!o?.setup);
       const got = isSuite(cmd) ? done(0) : dir !== t.headDir ? done(base, junit([{ name: "doubles", fail: base ? "expected 3 to be 4" : undefined }])) : done(0, junit([{ name: "doubles" }]));
       return (o?.setup ? { ...got, setup: { failed: [], made: ["tests/conftest.py"] } } : got) as SR;
     } });
     return { ...r, seen };
   };
-  const good = redo(1), flat = redo(0);
+  const good = await redo(1), flat = await redo(0);
   expect("V2p a CI setup that spoils its run is left out and every check runs again: TESTED from runs that had no setup, and the result says so", good.res.verdict === "TESTED" && !good.res.blocked && good.seen.filter(Boolean).length === 1 && good.seen[0] === true && good.res.notes.some((x: string) => x.startsWith("CI setup not used: with it, a step wrote a file the tests load: tests/conftest.py")), JSON.stringify([good.res.verdict, good.seen, good.res.reasons, good.res.notes]));
   expect("V2p2 tests that pass on the base commit without the setup are still NOT PROVEN", flat.res.verdict === "NOT PROVEN" && flat.seen.length > 1, JSON.stringify([flat.res.verdict, flat.res.reasons]));
 }
@@ -890,14 +890,14 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const stops: string[] = [];
   const services = { start: () => { starts++; return { network: net, ids: ["i1"], started: ["postgres"], failed: [] }; }, stop: (s: { network: string | null; ids: string[] }) => { stops.push(`${s.network} ${s.ids.join()}`); } };
   const files = { ...BASE, ".github/workflows/ci.yml": yml };
-  const r = run(trees(files, headChange), () => done(0, junit([{ name: "doubles" }])), { services });
+  const r = await run(trees(files, headChange), () => done(0, junit([{ name: "doubles" }])), { services });
   const notes = r.res.notes.join(" ");
   expect("V2n the services are started new for every run, each set is stopped, every run joins their network, and the notes say what started and what did not", starts === r.calls.length && stops.length === starts && r.calls.length > 1 && r.calls.every((c) => c.network === net) && notes.includes("Services started beside the box: postgres (postgres:16@sha256:abc)") && notes.includes("Could not be prepared: system packages libpq-dev, pkg-config") && !notes.includes("Service containers are not started"), JSON.stringify([starts, stops, r.calls, r.res.notes]));
   let n = 0;
-  const lost = run(trees(files, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(0, junit([{ name: "doubles" }]))), { services: { ...services, start: () => (n++ === 0 ? services.start() : { network: null, ids: [], started: [], failed: [] }) } });
+  const lost = await run(trees(files, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(0, junit([{ name: "doubles" }]))), { services: { ...services, start: () => (n++ === 0 ? services.start() : { network: null, ids: [], started: [], failed: [] }) } });
   expect("V2n3 services that do not start again make the run not count, never a label", lost.res.verdict === "NOT PROVEN" && lost.calls.length === 1, JSON.stringify([lost.res.verdict, lost.res.reasons, lost.calls]));
   stops.length = 0;
-  try { run(trees(files, headChange), () => { throw new Error("boom"); }, { services }); } catch { /* the stop is what is measured */ }
+  try { await run(trees(files, headChange), () => { throw new Error("boom"); }, { services }); } catch { /* the stop is what is measured */ }
   expect("V2n2 services are stopped when the sandbox throws", stops.join() === `${net} i1`, JSON.stringify(stops));
   const fake = join(TMP!, "fake-docker"), log = join(TMP!, "fake-docker.log"), id = "a".repeat(64);
   writeFileSync(fake, `#!/bin/sh\necho "$@" >> '${log}'\ncase "$1" in create) echo ${id} ;; inspect) echo "true " ;; exec) echo "0: 0100007F:1538 00000000:0000 0A"; [ -e '${log}.up' ] && echo "1: 00000000:1538 00000000:0000 0A"; touch '${log}.up' ;; esac\n`);

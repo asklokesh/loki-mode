@@ -49,7 +49,7 @@ export interface PracticeDeps {
   allowed?(checkout: string, change: number, spent: number, buildEnv: NodeJS.ProcessEnv): Promise<string | null>;
   build(tree: string, task: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<{ usd: number | null; seconds: number; runDir: string | null }>;
   /** lokiTree null: the merged change itself. */
-  judge(ref: PrRef, lokiTree: string | null): VerifyPrResult;
+  judge(ref: PrRef, lokiTree: string | null): VerifyPrResult | Promise<VerifyPrResult>;
   start(dir: string): number;
   confirm(q: string): boolean;
   askNumber(q: string): number | null;
@@ -466,7 +466,7 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
   const unbuilt = (result: "no_judge" | "blocked", why: string): PracticeRow =>
     ({ ...row, result, reason: `The merged change's own tests ${result === "blocked" ? "could not run here" : "did not pass the check here"}, so it was not built: ${why.replace(/\.+$/, "").slice(0, 200)}.` });
   try {
-    const merged = deps.judge(ref, null);
+    const merged = await deps.judge(ref, null);
     if (!passedChecks(merged)) return unbuilt(merged.blocked ? "blocked" : "no_judge", merged.reasons.at(-1) ?? "no reason given");
   } catch (e) { return unbuilt("blocked", (e as Error).message.split("\n")[0]!); }
   if (signal.aborted || jobOf(dir)?.stopped_at) return null;
@@ -497,7 +497,7 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
     const spent = { ...row, usd, seconds: ran, ...(model ? { model } : {}) };
     if (built.runDir === null || (usd === null && changedNothing(tree))) return { ...spent, result: "blocked", reason: "The build could not start here." };
     if (sawTheAnswer(tree, change, checkoutOf)) return { ...spent, result: "blocked", reason: "The build looked at the merged change or the original checkout, so its score does not count." };
-    return { ...spent, ...scoreOf(deps.judge(ref, tree)) };
+    return { ...spent, ...scoreOf(await deps.judge(ref, tree)) };
   } catch (e) {
     return { ...row, ...(model ? { model } : {}), usd, seconds: ran || (t0 && Math.max(1, Math.round((Date.now() - t0) / 1000))), result: "blocked", reason: `Its tests could not run here: ${(e as Error).message.split("\n")[0]!.slice(0, 200)}.` };
   } finally {

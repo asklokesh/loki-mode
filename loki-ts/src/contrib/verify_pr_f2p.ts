@@ -196,7 +196,7 @@ export function baseFailures(base: SandboxResult, head: SandboxResult, stub: San
   return out;
 }
 /** The two facts of util/label_gate.ts about what a check leaves out. Always both: a missing one would read as fine. */
-export type Gaps = Required<Pick<Candidate, "beyond" | "unentered">>;
+export type Gaps = Required<Pick<Candidate, "beyond" | "unentered">> & Pick<Candidate, "unread">;
 export const NOT_MEASURED: Gaps = { beyond: "not known", unentered: null };
 /** What the last rule reads of those tests (util/label_gate.ts): the issue's own check, so a test counts when it failed on an assertion there, with a stand-in for each added name where it uses one. A crash, a load error and a missing name are no. `gaps`: what the check leaves out (gapsOf in commands/verify_pr.ts), measured last; a caller that measured nothing hands NOT_MEASURED. */
 export const taskChecks = (check: string, rows: readonly BaseFailure[], gaps: (test: string) => Gaps): Candidate[] => rows.map((r) => ({

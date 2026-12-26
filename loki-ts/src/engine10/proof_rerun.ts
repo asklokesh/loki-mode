@@ -1536,11 +1536,11 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
     if (opts.alikeOnly) { const plain = await once("control"); if (typeof plain === "string") return no(plain, total); return { ...no("", total), alike: await alikeTo(head.checks.filter((c) => c.ok && c.real && plain.some((x) => x.ok && x.item === c.item && x.what === c.what))) }; }
     let near: Near | null = null, plainMarks = marks, alike: string[] | null = null;
     if (out) {
-      plainMarks = markBranches(out.marked.files, log); plainMarks.unread.push(...out.marked.unread); marks = plainMarks;
+      plainMarks = await markBranches(out.marked.files, log); plainMarks.unread.push(...out.marked.unread); marks = plainMarks;
       const fns = [...new Set(marks.branches.flatMap((b) => (b.fn ? [b.fn.replace(/^["'\[#]+|["'\]]+$/g, "")] : [])))].filter(Boolean), uses = fns.length === 0 ? "" : gitOut(repoDir, ["grep", "--untracked", "-I", "-l", "-z", "-w", "-F", ...fns.flatMap((n) => ["-e", n]), "--"]) ?? "";
       if (marks.branches.some((b) => b.fn !== undefined)) {
         near = { kinds: null, product: [...new Set([...out.marked.files.map((f) => f.path), ...uses.split("\0").filter((f) => f && !isTestFile(f) && !isTestSidePath(f))])], said: out.said };
-        marks = markBranches(out.marked.files, log, near); marks.unread.push(...out.marked.unread); if (marks.unread.length > plainMarks.unread.length) { marks = plainMarks; near = null; }
+        marks = await markBranches(out.marked.files, log, near); marks.unread.push(...out.marked.unread); if (marks.unread.length > plainMarks.unread.length) { marks = plainMarks; near = null; }
       }
     }
     const key = (c: ProofCheck): string => `${c.item}\u0001${c.what}`;
@@ -1570,7 +1570,7 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
     // What the steps run may be what a build wrote (dist/), and that holds no mark until it is built again: with something not entered, once more with the build, and the better of the two counts.
     if (unentered !== null && unentered.length > 0 && builds.length > 0 && typeof control !== "string" && !signal?.aborted) {
       const was = { told1, unentered: unentered as string[] }, ends = (cs: readonly ProofCheck[]): string => cs.map((c) => `${key(c)}\u0001${c.ok}`).sort().join("\n"); rmSync(log, { force: true });
-      if (near) { const more = { ...near, built: true }, m = markBranches(out!.marked.files, log, more); m.unread.push(...out!.marked.unread); marks = m; near = more; }
+      if (near) { const more = { ...near, built: true }, m = await markBranches(out!.marked.files, log, more); m.unread.push(...out!.marked.unread); marks = m; near = more; }
       const again = await once("marked", true, strict), better = whole(again) || (typeof again !== "string" && ends(again) === ends(control)) ? read() : was.unentered;
       if (better.length < was.unentered.length) { unentered = better; built0 = true; } else { told1 = was.told1; unentered = was.unentered; if (near) near = { ...near, built: false }; }
     }
@@ -1608,7 +1608,7 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
         return any.find((r) => r !== null && typeof r === "object" && "run" in r) ?? (any.includes("unknown") ? "unknown" : any[0]!);
       };
       const asks = (n: number): boolean => steps.some((s) => s.by.has(n) && end(s, n) === null); let again: ProofCheck[] | string | null = null, alone = false;
-      const planted = async (kinds: Map<number, NearKind> | null, own: string): Promise<ProofCheck[] | string> => once("near", built0, text, markBranches(out.marked.files, own, { ...near!, kinds }).texts, own);
+      const planted = async (kinds: Map<number, NearKind> | null, own: string): Promise<ProofCheck[] | string> => once("near", built0, text, (await markBranches(out.marked.files, own, { ...near!, kinds })).texts, own);
       for (let round = 0; !signal?.aborted; round++) {
         const now = new Map<number, NearKind>(); // two functions one step runs are planted one at a time
         for (const { n } of fns) if (!(alone && now.size > 0) && !asks(n) && !steps.some((s) => s.by.has(n) && [...now.keys()].some((o) => s.by.has(o)))) for (const s of steps) { const r = s.by.has(n) ? end(s, n) : null; if (r !== null && typeof r === "object" && "run" in r) { now.set(n, r.run[0]!); break; } }
@@ -1629,7 +1629,7 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
       }
       nearlyAll.push(...fns.filter((b) => steps.some((s) => s.by.has(b.n)) && !asks(b.n)).map((b) => steps.flatMap((s) => (s.by.has(b.n) ? [say(s, b) ?? ""] : [])).find(Boolean) ?? "").filter(Boolean));
     };
-    const judge = opts.judge && out ? (...a: Parameters<StepJudge>): Candidate => ({ ...opts.judge!(...a), beyond: beyond(a[0]), unentered, unasked, ...(alike ? { alike, ...(opts.undecided?.length ? { undecided: opts.undecided.filter((n) => alike!.includes(n)) } : {}) } : {}), ...(blind.has(a[0]) ? { near: blind.get(a[0])! } : {}), ...(left.get(a[0])?.length ? { left: left.get(a[0])! } : {}), ...(loose(a[0]) === undefined ? {} : { loose: loose(a[0])  }) }) : opts.judge;
+    const judge = opts.judge && out ? (...a: Parameters<StepJudge>): Candidate => ({ ...opts.judge!(...a), beyond: beyond(a[0]), unentered, ...(marks.unread.length > 0 ? { unread: marks.unread } : {}), unasked, ...(alike ? { alike, ...(opts.undecided?.length ? { undecided: opts.undecided.filter((n) => alike!.includes(n)) } : {}) } : {}), ...(blind.has(a[0]) ? { near: blind.get(a[0])! } : {}), ...(left.get(a[0])?.length ? { left: left.get(a[0])! } : {}), ...(loose(a[0]) === undefined ? {} : { loose: loose(a[0])  }) }) : opts.judge;
     const result = (without: ProofCheck[], built: boolean, stood?: ProofCheck[], bare?: ProofCheck[]): OwnProof => ownProofOf(head.checks!, control, without, built, total, opts.readersCount !== false, judge, stood, bare);
     const real = head.checks!.filter((c) => c.ok && c.real && cOk.has(key(c))); if (opts.gapsOnly) await measureNear(real);
     if (opts.gapsOnly) return { ...no("", total), gaps: { unentered, unasked, near: nearlyAll, loose: head.checks!.filter((c) => c.ok && c.real && loose(c) === true).map((c) => `${c.what}: ${(c.cmd ?? "").replace(/\s+/g, " ").slice(0, 200)}`), onlyExample: !head.checks!.some((c) => c.ok && c.real && cOk.has(key(c)) && ["fails", "asks no example", "no example"].includes(beyond(c))) } };
@@ -1666,7 +1666,7 @@ export async function suiteNotices(o: { repoDir: string; baseSha: string; line: 
     const cp = await run(process.platform === "darwin" ? ["cp", "-cR", o.repoDir, wt] : ["cp", "-R", "--reflink=auto", o.repoDir, wt], { timeoutMs: DEPS_COPY_MS, ...(o.signal ? { signal: o.signal } : {}) }); if (cp.exitCode !== 0) return { why: "Loki could not copy the checkout" };
     const line = [...new Set([real, o.repoDir])].filter((d) => d.length > 5).sort((a, b) => b.length - a.length).reduce((t, d) => t.split(d).join(wt), o.line), near = { product: files.map((f) => f.path), said: [] }; let k = 0;
     const once = async (kinds: Map<number, NearKind> | null): Promise<{ exit: number | null; out: string; err: string; seen: Set<string>; branches: Branch[]; unread: string[] }> => {
-      const log = join(top, `log-${k++}`), m = markBranches(files, log, { ...near, kinds }); if (m.unread.length > 0) return { exit: null, out: "", err: "", seen: new Set(), branches: [], unread: m.unread };
+      const log = join(top, `log-${k++}`), m = await markBranches(files, log, { ...near, kinds }); if (m.unread.length > 0) return { exit: null, out: "", err: "", seen: new Set(), branches: [], unread: m.unread };
       for (const f of m.texts) writeFileSync(join(wt, f.path), f.text);
       return { ...(await go()), seen: enteredBy(log, []).whole, branches: m.branches, unread: [] };
     };
