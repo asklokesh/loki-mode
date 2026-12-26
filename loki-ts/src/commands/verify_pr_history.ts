@@ -16,9 +16,9 @@ import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { byOthers } from "../util/pr_lessons.ts";
 import { ghText, parsePrRef, type PrRef, type VerifyPrResult } from "./verify_pr.ts";
 
-/** The time one pull request takes. R1 (#870, 40 public pull requests) sets this number and has not run, so it is the one time on record; a repository that
- *  has been replayed before uses its own median instead. */
-export const SECONDS_PER_PR = { seconds: 175, basis: "the one pull request timed so far; the measurement on 40 pull requests (#870) has not run" } as const;
+/** The time one pull request takes: the mean of R1 (#870, 40 public pull requests, 2026-12-25, 13.92.1; median 107 seconds, longest stopped at 5400). The mean, because
+ *  it is multiplied into a total and a few long ones hold most of the time. A repository that has been replayed before uses its own mean instead. */
+export const SECONDS_PER_PR = { seconds: 667, basis: "the mean of a measurement on 40 public pull requests; single ones took from under two minutes to over an hour" } as const;
 /** With no N, as many pull requests as fit in this long. */
 export const DEFAULT_BUDGET_S = 3600;
 export const HISTORY_MAX = 200;
@@ -122,12 +122,12 @@ export async function replay(dir: string, job: HistoryJob, judge: (ref: PrRef) =
   return s;
 }
 
-/** Seconds a pull request takes here: the median of the ones replayed before in this repository, else SECONDS_PER_PR. */
+/** Seconds a pull request takes here: the mean of the ones replayed before in this repository, else SECONDS_PER_PR. */
 export function secondsPerPr(dir: string): { seconds: number; basis: string } {
   const old = readJson<HistoryJob>(join(dir, "job.json"));
-  const times = old ? rowsOf(dir, old.prs).filter((r) => r.label !== "BLOCKED").map((r) => r.seconds).sort((a, b) => a - b) : [];
+  const times = old ? rowsOf(dir, old.prs).filter((r) => r.label !== "BLOCKED").map((r) => r.seconds) : [];
   if (times.length < 3) return SECONDS_PER_PR;
-  return { seconds: Math.max(1, times[Math.floor(times.length / 2)]!), basis: `the median of the ${times.length} pull requests of this repository replayed before` };
+  return { seconds: Math.max(1, times.reduce((a, b) => a + b, 0) / times.length), basis: `the mean of the ${times.length} pull requests of this repository replayed before; single ones took from ${words(Math.min(...times))} to ${words(Math.max(...times))}` };
 }
 
 export const defaultN = (perPr: number): number => Math.min(HISTORY_MAX, Math.max(1, Math.floor(DEFAULT_BUDGET_S / perPr)));
@@ -204,7 +204,7 @@ export function runHistory(args: readonly string[], cwd: string, host: string, d
   if (!picked.prs.length) return (err(`loki verify-pr: none of the last ${window} merged pull requests of ${clean(repo)} was reviewed by somebody else, so there is nothing to judge\n`), 1);
   const expected = picked.prs.length * per.seconds;
   out(`Replaying ${picked.not_judged.length ? `${picked.prs.length} of the last ${window}` : `the last ${window}`} merged pull request${window === 1 ? "" : "s"} of ${clean(repo)}, each in containers on this machine.\n`);
-  out(`Expected time: about ${words(expected)} (${words(per.seconds)} each: ${per.basis}).\n`);
+  out(`Expected time: about ${words(expected)} (${words(per.seconds)} each on average: ${per.basis}).\n`);
   mkdirSync(dir, { recursive: true });
   const next: HistoryJob = { schema: "loki.verify-pr-history/1", repo, ...(ref?.host ? { host: ref.host } : {}), pid: 0, started_at: new Date().toISOString(), ended_at: null, prs: picked.prs, reverted: picked.reverted, not_judged: picked.not_judged, expected_s: expected };
   writeWhole(join(dir, "job.json"), `${JSON.stringify(next, null, 2)}\n`);

@@ -133,6 +133,17 @@ lim="$(LOKI_VPR_MEMORY=4g LOKI_VPR_CPUS=1.5 LOKI_VPR_DISK=768m bash "$SB" --repo
 bad_lim="$(LOKI_VPR_MEMORY='2g --privileged' bash "$SB" --repo "$T/repo" --out "$T/out" --cmd true --image img:1 --print-argv 2>&1; echo "rc=$?")"
 case "$lim" in *"size=768m"*"--memory 4g"*"--cpus 1.5"*) case "$bad_lim" in *"rc=2"*) ok "S3 one override each (LOKI_VPR_MEMORY, LOKI_VPR_CPUS, LOKI_VPR_DISK); a value that is not a size is refused" ;; *) bad "S3 bad limit accepted: $bad_lim" ;; esac ;;
     *) bad "S3 limits: $lim" ;; esac
+# S3b-S3d: a large tree. Its history commit filled the work folder, git's background gc wrote a second copy, and linking a package then failed.
+mkdir -p "$T/dubin" "$T/s3/work" "$T/s3/cap"; printf '#!/bin/sh\nprintf "614400\\t%%s\\n" x\n' > "$T/dubin/du"; printf '#!/bin/sh\nprintf "h\\ntmpfs 1048576 1048000 576 100%%%% /work\\n"\n' > "$T/dubin/df"; chmod +x "$T/dubin/du" "$T/dubin/df"
+big() { PATH="$T/dubin:$PATH" env "$@" bash "$SB" --repo "$T/repo" --out "$T/out" --cmd true --image img:1 ${BIG_GIT:+--git} --print-argv | tr '\n' ' '; }
+b1="$(big A=1)"; b2="$(BIG_GIT=1 big A=1)"; b3="$(big LOKI_VPR_DISK=1g)"
+case "$b1|$b2|$b3" in *"size=1624m"*"--memory 2648m"*"|"*"size=2224m"*"--memory 3248m"*"|"*"size=1g"*"--memory 2g"*) ok "S3b a tree of 600 MB gets a larger work folder and memory, twice that with a history commit; a size the user set is kept" ;; *) bad "S3b sizes: $b1|$b2|$b3" ;; esac
+echo x > "$T/s3/work/a"; sed -n '/^( export HOME=.*git init/p' "$SB" | sed "s#/cap#$T/s3/cap#g; s#HOME=/tmp#HOME=$T/s3#" > "$T/s3/run.sh"
+(cd "$T/s3/work" && GIT_TRACE="$T/s3/trace" sh "$T/s3/run.sh")
+[ -n "$(git -C "$T/s3/work" log --oneline 2>/dev/null)" ] && ! grep -Eq 'run_command: .*(gc|maintenance)' "$T/s3/trace" && ok "S3c the history commit starts no background gc" || bad "S3c $(cat "$T/s3/cap/s") $(grep run_command "$T/s3/trace")"
+{ echo N=n; sed -n '/^setup_fail()/p' "$SB"; echo 'setup_fail "link a/node_modules/b"'; } > "$T/s3/full.sh"
+s3d="$(PATH="$T/dubin:$PATH" sh "$T/s3/full.sh")"
+[ "$s3d" = "LOKI_VPR_SETUP n the work folder is full - raise LOKI_VPR_DISK - link a/node_modules/b" ] && ok "S3d a setup step that failed on a full work folder says so" || bad "S3d $s3d"
 mkdir -p "$T/deps7/.corepack/bin" "$T/deps7/.py"
 pargv="$(bash "$SB" --repo "$T/repo" --out "$T/out" --deps "$T/deps7" --cmd true --image img:1 --print-argv | tr '\n' ' ')"
 case "$argv" in *COREPACK*) bad "S7 corepack settings without a package manager in /deps" ;; *)
