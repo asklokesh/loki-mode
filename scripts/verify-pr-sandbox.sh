@@ -12,13 +12,13 @@
 # /work and no run changes what a later run sees), DIR/.py goes on PYTHONPATH and DIR/.gomod is the Go module cache.
 # --install runs CMD (a command Loki composed, never the pull request's) to fill --deps DIR: network on, DIR writable,
 # /repo read-only, no copy to /work; still no token or secret in its environment and still as nobody.
-# --git puts a git repository with one commit around a tree that has none. --setup-step (repeatable) runs before CMD, in
+# --git puts a git repository with one commit around a tree that has none (no background gc: it would write a second copy into /work). --setup-step (repeatable) runs before CMD, in
 # order, each under --timeout; a failed step does not stop the next. --env (repeatable) adds a variable to the container.
 # After the steps their processes are killed, the files they made or changed are listed, node_modules goes back to the
 # tree's own plus --deps, and the tree's files are copied back. OUT/setup.txt: "S k rc" per step (k 0 is --git, only when
 # it failed) and "M path" per file a step wrote. None of --git, --setup-step and --env goes with --install.
 # Limits (one override each): LOKI_VPR_MEMORY (default 2g, 4g for an install), LOKI_VPR_CPUS (default 2), LOKI_VPR_DISK (the /work tmpfs,
-# default 1g; /tmp is 512m). The check's time limit is --timeout (verify-pr passes LOKI_VPR_TIMEOUT, default 900).
+# default 1g, both more for a large tree; /tmp is 512m). The check's time limit is --timeout (verify-pr passes LOKI_VPR_TIMEOUT, default 900).
 # BLOCKED is never a verdict about the PR. Writes OUT/result.json, OUT/output.txt (the capped check output) and, when --report
 # names a file the check wrote, OUT/report.txt (that file, capped at 16 MiB: a 6304-test junit report is 1.3 MB; carried outside the output cap) only.
 # --hits gives the check an append-only pipe on fd 9 whose lines come back, outside the check's reach, as OUT/hits.txt:
@@ -29,7 +29,7 @@ set -uo pipefail
 
 REPO="" OUT="" CMD="" IMAGE="${LOKI_VPR_IMAGE:-}" TIMEOUT=120 MAX_OUT=65536 PRINT_ARGV=0 REPORT="" HITS="" DEPS="" INSTALL="" NETWORK=""
 GIT="" STEPS=() NSTEPS=0 ENV_ARGS=()
-MEMORY="${LOKI_VPR_MEMORY:-2g}" CPUS="${LOKI_VPR_CPUS:-2}" DISK="${LOKI_VPR_DISK:-1g}"
+MEMORY="${LOKI_VPR_MEMORY:-2g}" CPUS="${LOKI_VPR_CPUS:-2}" DISK="${LOKI_VPR_DISK:-}"
 DOCKER="${LOKI_VPR_DOCKER:-docker}"
 
 die() { printf 'verify-pr-sandbox: %s\n' "$*" >&2; exit 2; }
@@ -74,7 +74,7 @@ TIMEOUT=$((10#$TIMEOUT)) MAX_OUT=$((10#$MAX_OUT))
 [ "$TIMEOUT" -ge 1 ] && [ "$TIMEOUT" -le 3600 ] || die "--timeout out of range (1-3600)"
 [ "$MAX_OUT" -ge 1 ] && [ "$MAX_OUT" -le 1048576 ] || die "--max-output out of range (1-1048576)"
 grep -Eq '^[1-9][0-9]{0,5}[mg]$' <<< "$MEMORY" || die "LOKI_VPR_MEMORY must look like 2g or 1536m"
-grep -Eq '^[1-9][0-9]{0,5}[mg]$' <<< "$DISK" || die "LOKI_VPR_DISK must look like 1g or 768m"
+[ -z "$DISK" ] || grep -Eq '^[1-9][0-9]{0,5}[mg]$' <<< "$DISK" || die "LOKI_VPR_DISK must look like 1g or 768m"
 grep -Eq '^[0-9]{1,2}(\.[0-9]{1,2})?$' <<< "$CPUS" && [ "$CPUS" != 0 ] || die "LOKI_VPR_CPUS must be a number such as 2 or 1.5"
 # A package manager that fetches a few thousand packages passes 2g; it is then killed with no message of its own.
 [ -z "$INSTALL" ] || MEMORY="${LOKI_VPR_MEMORY:-4g}"
@@ -86,6 +86,19 @@ if [ -n "$DEPS" ]; then mkdir -p "$DEPS" || die "cannot create --deps"; fi
 mkdir -p "$OUT" || die "cannot create --out"
 REPO_REAL="$(cd "$REPO" && pwd -P)" || die "cannot resolve --repo"
 OUT_REAL="$(cd "$OUT" && pwd -P)" || die "cannot resolve --out"
+
+# /work holds the tree, and with --git its history commit, which is about as large again. When they need more than half of the default folder,
+# the folder grows by what they need, and so does the memory it is counted against: a check in a large repository has the room a small one has.
+if [ -z "$INSTALL" ] && [ -z "$DISK" ]; then
+    NEED="$(du -sk "$REPO_REAL" 2>/dev/null | cut -f1)"
+    case "$NEED" in ''|*[!0-9]*) NEED=0 ;; esac
+    NEED=$((NEED / 1024 * (GIT + 1)))
+    if [ "$NEED" -gt 512 ]; then
+        DISK="$((NEED + 1024))m"
+        MEMORY="${LOKI_VPR_MEMORY:-$((NEED + 2048))m}"
+    fi
+fi
+DISK="${DISK:-1g}"
 
 # Never expose HOME, a docker socket, or an overlapping repo/out pair.
 HOME_REAL="$(cd "${HOME:-/nonexistent}" 2>/dev/null && pwd -P || true)"
@@ -131,7 +144,7 @@ NAME="loki-vpr-$$-${NONCE:0:8}"
 WRAPPER='read -r N
 LOKI_VPR_CMD="$1" T="$2" M="$3" R="$4" H="$5" I="$6" G="$7"
 shift 7
-setup_fail() { echo "LOKI_VPR_SETUP $N $1"; exit 125; }
+setup_fail() { full="$(df -Pk /work 2>/dev/null | awk "NR == 2 && \$4 < 1024 { print \"the work folder is full - raise LOKI_VPR_DISK - \" }")"; echo "LOKI_VPR_SETUP $N $full$1"; exit 125; }
 if [ -n "$I" ]; then
 umask 000
 cd /deps || setup_fail "cd /deps"
@@ -145,7 +158,7 @@ fi
 cp -a /repo/. /work/ 2>/dev/null || setup_fail "copy the tree to /work"
 cd /work || setup_fail "cd /work"
 if [ -n "$G" ] && [ ! -e /work/.git ]; then
-( export HOME=/tmp GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; git init -q && git add -A && git -c core.hooksPath=/dev/null -c user.name=loki -c user.email=loki@localhost commit -q --allow-empty -m tree ) >/cap/s 2>&1
+( export HOME=/tmp GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; git init -q && git add -A && git -c gc.auto=0 -c maintenance.auto=false -c core.hooksPath=/dev/null -c user.name=loki -c user.email=loki@localhost commit -q --allow-empty -m tree ) >/cap/s 2>&1
 rc=$?
 [ "$rc" = 0 ] || printf "LOKI_VPR_STEP %s 0 %s\n" "$N" "$rc"
 fi

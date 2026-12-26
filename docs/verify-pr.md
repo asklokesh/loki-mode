@@ -44,8 +44,9 @@ loki verify-pr --history status      # how far it is, and the summary so far
 ```
 
 It judges each merged pull request as it stood when it was merged, in a background process on this machine, and prints the expected
-time before it starts. With no number it takes as many as fit in an hour, by the median time of earlier replays of the repository, or
-by 175 seconds each when there is none (the one pull request timed so far; the measurement on 40 public pull requests has not run).
+time before it starts. With no number it takes as many as fit in an hour, by the mean time of earlier replays of the repository, or
+by 667 seconds each when there is none (the mean over 40 public pull requests on 2026-12-25 with 13.92.1, three at a time on a busy
+machine). Single ones range from under two minutes to over an hour: the median was 107 seconds, and one gave no result within 90 minutes.
 Each pull request gets its own result in `.loki/verify-pr/history/<owner>__<repo>/pr-<N>.json`; `summary.json` holds the counts. Running
 the command again keeps what is done and retries what could not run.
 
@@ -194,13 +195,18 @@ accounts counts as two people.
   with the reason.
   Browsers are not downloaded. Tests that need a browser, a database or a system library that is not in the image fail on
   both commits, and Loki says it cannot tell.
-- For Python, requirements files for tests in the folders above the tested one are installed too.
+- For Python, the requirements come from the folder of the changed tests, and requirements files for tests in the folders above it are
+  installed too. When a package of a requirements file cannot be installed, the others still are and the missing one is named. A conda
+  `environment.yml` is not read: its names are conda's, and the same name on PyPI can be another package.
+- The project's own generate and install scripts are not run during the install. A client that such a script writes into `node_modules` (Prisma's,
+  for example) is missing, and Loki says that it cannot tell.
 - A test script may call pnpm, yarn or bun: the one that installed the dependencies is there, without a network. A Python
   project's `src` folder is on the import path, as an editable install would put it.
 - Every later run mounts those dependencies read-only.
 
 Limits per container, each with one override: memory 2g, or 4g for an install (`LOKI_VPR_MEMORY`), 2 CPUs (`LOKI_VPR_CPUS`), a 1g work folder
-(`LOKI_VPR_DISK`), 900 seconds per run (`LOKI_VPR_TIMEOUT`). They were sized on a 6304-test vitest suite, which peaked at
+(`LOKI_VPR_DISK`), 900 seconds per run (`LOKI_VPR_TIMEOUT`). For a repository whose files need more than half of that folder, the folder and
+the memory grow by what the files need, unless you set them. They were sized on a 6304-test vitest suite, which peaked at
 370 MB of memory and 50 processes and took about 60 seconds on one CPU.
 
 ## What the Loki verify check sends, and where

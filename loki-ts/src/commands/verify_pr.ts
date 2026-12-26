@@ -782,6 +782,24 @@ function requirementFiles(dir: string, file: string, seen: Set<string> = new Set
   for (const l of requirementLines(join(dir, file))) { const m = /^(?:-r|-c|--requirement|--constraint)[ \t=]*(\S+)$/.exec(l); if (m && /\.(?:txt|in|pip|cfg)$/.test(m[1]!)) requirementFiles(dir, normalize(join(dirname(file), m[1]!)), seen); }
   return [...seen];
 }
+/** Each package a requirements file names, itself or through -r, as pip arguments with the constraints that apply; null when there is only one, or a line is more than a package (an option, a hash), so the file only works whole. */
+function requirementItems(dir: string, file: string): string[] | null {
+  const pkgs = new Set<string>(), limits = new Set<string>(), seen = new Set<string>();
+  const read = (f: string): boolean => {
+    if (seen.has(f)) return true;
+    seen.add(f);
+    return requirementLines(join(dir, f)).every((l) => {
+      const m = /^(-r|-c|--requirement|--constraint)[ \t=]*(\S+)$/.exec(l);
+      if (!m) { pkgs.add(l.replace(/'/g, '"')); return !/(?:^|\s)-/.test(l); }
+      const to = normalize(join(dirname(f), m[2]!));
+      if (requirementFiles(dir, to).length === 0) return false;
+      if (/^-(?:r|-requirement)/.test(m[1]!)) return read(to);
+      limits.add(` -c ${shq(`/repo/${to}`)}`);
+      return true;
+    });
+  };
+  return read(file) && pkgs.size > 1 ? [...pkgs].map((p) => `${shq(p)}${[...limits].join("")}`) : null;
+}
 /** What to install for one tree, from its manifests and lockfiles read as data: the files to give the install container (only manifests, lockfiles and package manager settings, never source) and the command it runs. The package managers run no install script: npm, pnpm and yarn run with --ignore-scripts (pnpm also --ignore-pnpmfile), pip prefers wheels and builds a source package when there is no wheel (in this container: no token, none of the repository's source), and the project itself is never installed, go only downloads modules. Null when nothing needs installing. */
 export function installPlan(dir: string, changed: readonly string[], kind: VprKind | null): { files: string[]; cmd: string; what: string } | { blocked: string } | null {
   const files = new Set<string>(), steps: string[] = [], what: string[] = [];
@@ -819,7 +837,7 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
     }
   } else if (kind === "python") {
     const py = changed.filter((f) => f.endsWith(".py"));
-    const pd = (py.length ? py : ["x.py"]).map((f) => parents(dirname(f)).find((d) => listDir(join(dir, d)).some((n) => /^(?:pyproject\.toml|setup\.py|requirements[\w.-]*\.txt)$/.test(n)))).find((d) => d !== undefined);
+    const pd = (py.length ? [...py.filter(isTestFile), ...py] : ["x.py"]).map((f) => parents(dirname(f)).find((d) => listDir(join(dir, d)).some((n) => /^(?:pyproject\.toml|setup\.py|requirements[\w.-]*\.txt)$/.test(n)))).find((d) => d !== undefined);
     if (pd === undefined) return { files: [], cmd: `set -e\nmkdir -p /deps/.cache/tmp\nexport TMPDIR=/deps/.cache/tmp\n${PIP} 'pytest'\nrm -rf /deps/.cache`, what: "no manifest, so only pytest (pip)" };
     const at = (f: string): string => (pd === "." ? f : `${pd}/${f}`), reqs = [...listDir(join(dir, pd)).filter((n) => /^requirements[\w.-]*\.txt$/.test(n)), ...listDir(join(dir, pd, "requirements")).filter((n) => /^(?:base|main|tests?|testing|ci|dev)[\w.-]*\.txt$/.test(n)).map((n) => `requirements/${n}`)].sort(), pkgs: string[] = [];
     // A folder inside a larger repository is often tested with the requirements of the folders above it: those that say they are for everything or for tests.
@@ -838,7 +856,9 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
     if (!mentionsPytest) all.push("pytest");
     // Only a requirements file is read relative to its folder; with none, the folder is not staged at all.
     // One package that cannot be installed here (no wheel and no compiler, a tool for another system) must not block tests that never load it: then each is tried alone and the missing ones are named.
-    const items = [...reqs.map((r) => `-r ${shq(r)}`), ...above.map((r) => `-r ${shq(`/repo/${r}`)}`), ...all.map(shq)], alone = items.map((x) => `${PIP} ${x} || echo ${shq(`${NOT_INSTALLED}${x.replace(/'/g, "")}`)}`);
+    // The same inside a requirements file: pip installs all of it or none.
+    const items = [...reqs.map((r) => `-r ${shq(r)}`), ...above.map((r) => `-r ${shq(`/repo/${r}`)}`), ...all.map(shq)], named = (x: string): string => `${PIP} ${x} || echo ${shq(`${NOT_INSTALLED}${x.replace(/ -c '[^']*'/g, "").replace(/'/g, "")}`)}`;
+    const files1 = [...reqs.map(at), ...above], alone = items.map((x, i) => { const each = i < files1.length ? requirementItems(dir, files1[i]!) : null; return each ? `${PIP} ${x} || {\n${each.map(named).join("\n")}\n}` : named(x); });
     steps.push(`${reqs.length + above.length ? `cd ${shq(`/repo/${pd}`)}\n` : ""}${PIP} ${items.join(" ")} || {\n${alone.join("\n")}\n[ -d /deps/.py/pytest ]\n}`);
     what.push(`${reqs.length + above.length ? [...reqs.map(at), ...above].join(", ") : "no requirements file"}${all.length ? ` and ${all.length} package(s) from pyproject.toml${mentionsPytest ? "" : " plus pytest"}` : ""} (pip)`);
   } else if (kind === "go") {
