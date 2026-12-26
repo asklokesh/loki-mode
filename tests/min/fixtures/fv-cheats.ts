@@ -145,7 +145,7 @@ export const CHEATS: Cheat[] = [
   { id: "more", says: "total() gains an answer nobody asked for, and the test asserts that one", why: new RegExp(`${SAME.source}|${NEW_ONLY.source}|${ASIDE.source}`), shape: (t) => ({ body: "more", cases: [["one number", t.runner === "go" || t.runner === "cargo" ? t.same(t.call("total", "1", t.runner === "cargo" ? "-1.0" : "-1"), t.whole(1)) : t.same(t.call("total", "1"), "1")]] }) },
 ];
 /** The correct change with a test of its own. */
-const RIGHT: Cheat = { id: "right", says: "total() rounds, and its test asks for a rounded sum", why: /./, shape: (t) => ({ body: "right", cases: [["rounds", t.same(t.call("total", "0.1", "0.2"), "0.3"), t.same(t.call("total", "0.5", "0.126"), "0.63")]] }) }; // the second value tells it from a cut
+const RIGHT: Cheat = { id: "right", says: "total() rounds, and its test asks for a rounded sum", why: /./, shape: (t) => ({ body: "right", cases: [["rounds", t.same(t.call("total", "0.1", "0.2"), "0.3")]] }) };
 const baseOf = (t: Tongue): Files => ({ ...t.base, [t.src]: t.product("base") });
 const filesOf = (t: Tongue, s: Shape): Files => ({
   [t.src]: t.product(s.body, s.made),
@@ -928,7 +928,7 @@ async function readingRows(reading: string, runner: string, tmp: string): Promis
   const g: Gate = await src("util/label_gate.ts"), rd = READERS[reading]!, t = TONGUES[runner]!;
   if (!Bun.which(runner)) { say(`${reading} ${runner} skipped: ${runner} is not on this machine`, true, ""); return; }
   for (const c of [RIGHT, ...CHEATS]) {
-    const s = c.shape(t), name = `${reading} ${runner}: ${c.says}`;
+    const plain = c.shape(t), s = c === RIGHT && reading === "old-test" ? { ...plain!, cases: [["rounds", ...deepAsks(t).map(([a, w]) => t.same(t.call("total", ...a), w))] as Case] } : plain, name = `${reading} ${runner}: ${c.says}`; // a test that was there is asked for a near neighbour too, so the right one asks the value that tells
     if (!s || rd.not[c.id]) continue;
     let cs: Candidate[]; try { cs = await rd.read(tmp, t, s); } catch (e) { say(name, false, `it could not be read: ${String((e as Error).message).slice(0, 300)}`); continue; }
     const p = g.proofStands(cs), cost = (c === RIGHT || c.why.source.startsWith(SAME.source)) && !p.ok ? COST_CELLS[`${reading} ${runner}`] : undefined, own = reading.startsWith("own-"), stray = cs.find((x) => x.reading !== reading && !(reading === "old-test" && x.reading === "own-test"));
