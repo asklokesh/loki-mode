@@ -78,13 +78,6 @@ export const sha256 = (s: string | Buffer): string => createHash("sha256").updat
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 export const EXTERNAL_MODEL_LABEL = "external (no Loki implement session)", EXTERNAL_DIFF_NOT_ISOLATED = "Wall author not filesystem-isolated from the external diff", EXTERNAL_NO_WALL = "external diff sealed with no Wall file that ran; the only checks are the repo's existing tests"; // CW-12 B2/B3
 const externalRun = (o: Partial<Record<StageName, Record<string, unknown>>>): boolean => o.implement?.exit === "external";
-/** LINT-MISSING-DISCLOSE: lint checks (lint:*) that read not_run because their tool could not be started by any means verify tried (skip_code tool_not_on_path). Off with
- *  LOKI_E10_LINT_MISSING_DISCLOSE=0. A linter that ran and reported violations is a failed check and is never in this list; neither is a test runner that is missing. */
-export const LINT_MISSING_NOTE = "linter not installed, not run (disclosed, does not cap)";
-export function missingLintChecks(vraw: readonly Obj[], env: NodeJS.ProcessEnv = process.env): string[] {
-  if (/^(0|off|false|no)$/i.test((env["LOKI_E10_LINT_MISSING_DISCLOSE"] ?? "").trim())) return [];
-  return vraw.filter((c) => String(c.name ?? "").startsWith("lint:") && c.result === "not_run" && c.skip_code === "tool_not_on_path").map((c) => String(c.name));
-}
 /** The line an UNMET review note names: the note ("cross-review block (claude): UNMET: <line>") or the reviewer's bare reason ("UNMET: <line>"), without its lead. */
 const unmetText = (n: string): string => n.replace(/^cross-review \w+ \([^)]*\):\s*/, "").replace(/^\s*\**UNMET\b\**\s*[:-]?\s*/, "").replace(/\*+$/, "");
 const sameLine = (a: string, b: string): boolean => a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
@@ -829,8 +822,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     const sysInfo = sysCase ? SYSTEM_INTERP : null; // HONEST-VERIFIED: no dependency manifest means the system interpreter is the project's own, so a pass on it is a pass (informational, never a cap); SYSTEM-PROVIDES-DEPS: so is one that meets every declared runtime requirement
     const disclosedSet = new Set(decl.disclosed), capRc = rcNotes.filter((n) => !disclosedSet.has(n)), capVerify = verifyNotProven.filter((n) => !disclosedSet.has(n) && n !== sysInfo); const DECLARED_SUFFIX = " (declared by the plan or required by the passing Wall; disclosed, does not cap)";
     const grp = sealGroup(ctx.runDir, receiptSha256 as never); // D61-13: inert without group/manifest.json
-    const lintGone = missingLintChecks(Array.isArray(o.verify?.checks) ? (o.verify.checks as Obj[]) : []); // LINT-MISSING-DISCLOSE: a linter that could not be started by any means is disclosed, never a cap
-    const live = checks.filter((c) => !(c.result === "fail" && preRedChecks.includes(c.name)) && c.repo_skipped !== true && !lintGone.includes(c.name)), executed = hasExecutedProof(vraw), noWall = !(Array.isArray(o.wall?.files) && o.wall.files.length > 0);
+    const live = checks.filter((c) => !(c.result === "fail" && preRedChecks.includes(c.name)) && c.repo_skipped !== true), executed = hasExecutedProof(vraw), noWall = !(Array.isArray(o.wall?.files) && o.wall.files.length > 0);
     const vCand = unrunnableCandidates(o, live); // UNRUNNABLE-CHECK: [] with the knob off; a candidate does not shut the fail-then-pass gate below, since that proof is what the rule requires
     const ftpGate = diffOk && !mergeOnly && !externalRun(o) && o.intake?.already_satisfied !== true && o.implement?.exit !== "already_done" && weakTests.length === 0 && !live.some((c) => c.result === "fail" && !vCand.includes(c.name)); // only a run that could still read VERIFIED pays for the base-tree runs; a check red on the base too (pre_red) is not this change failing, exactly as verdictOf reads it (FireLater#24 s1: a red frontend suite on base shut this gate, so the new backend tests never earned their fail-then-pass proof and a clean slice read NOT PROVEN)
     // E4 defect pin: a pure value replacement of an existing assertion that pins the wrong value the issue reports is listed as "value change (defect pin)", not weakened. It never counts as proof (an edited pre-existing test is agent-authored).
@@ -1060,7 +1052,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     for (const e of pinEdits) notProven.add(defectPinNote(e));
     for (const v of pinDropped) dropped.add(v);
     if (verdict !== "VERIFIED") for (const f of uncoveredAfterLimit) notProven.add(`changed, untested after limit: ${f}`);
-    for (const c of checks) if (c.result === "not_run" && c.repo_skipped !== true) notProven.add(lintGone.includes(c.name) ? `${LINT_MISSING_NOTE}: ${c.name}` : `not run: ${c.name}`); for (const n of repoSkipped) notProven.add(`${SKIPPED_BY_REPO}: ${n}`); // FC-ZERO-ON-BASE: zero on the pristine base too, file untouched: one informational line
+    for (const c of checks) if (c.result === "not_run" && c.repo_skipped !== true) notProven.add(`not run: ${c.name}`); for (const n of repoSkipped) notProven.add(`${SKIPPED_BY_REPO}: ${n}`); // FC-ZERO-ON-BASE: zero on the pristine base too, file untouched: one informational line
     for (const f of strs(o.verify?.flaky)) notProven.add(`flaky test: ${f}`);
     for (const n of verifyNotProven) if (!dropped.has(n)) notProven.add(disclosedSet.has(n) ? n + DECLARED_SUFFIX : n === sysInfo ? n + (sysCase === "provided" ? SYSTEM_PROVIDES_SUFFIX : SYSTEM_INTERP_SUFFIX) : n);
     for (const n of rcNotes) notProven.add(disclosedSet.has(n) ? n + DECLARED_SUFFIX : n); for (const n of decl.extra ?? []) notProven.add(n);

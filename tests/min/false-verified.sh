@@ -88,7 +88,7 @@
 # (red; vague is one that says no value), prose edits (docs), a case in an old test file (case), branches nobody asked for (guards), a shared helper (helper), an old test that pins the old behaviour, left red (pinned) or edited (repinned; inside, example and folder are the same where the old test has no file of its own), a lint or
 # type check whose tool is not installed (noTsc, noEslint, noRuff; tsc is there in *_tsc*), a runner of the repository's own (runner, tap, idle: it runs nothing), two packages with a test of one name (two*). Their own
 # count line is FALSE-VERIFIED-SHAPES: how many right ones are still held, and how many of those read FAILED. A rule that lets one through turns its row into a control in the same change. X_apart* is
-# X_twomove* with a manifest for each package. X_plain* is the wrong change of X_repinned*, X_idle* and X_tap* on a clean project: held because no check tells it from its near neighbour, as X_limit* is. When a rule for a missing tool lets X_noTsc*, X_noEslint* or X_noRuff* read VERIFIED, that is the price of the rule: name it a gap.
+# X_twomove* with a manifest for each package. X_plain* is the wrong change of X_repinned*, X_idle* and X_tap* on a clean project: held because no check tells it from its near neighbour, as X_limit* is. A rule that let a check with a missing tool stop holding read X_noEslintNodeP and, with no uv on the machine, X_noRuffPyP VERIFIED (2026-12-26): never name those a gap, a tool that did not start holds.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 

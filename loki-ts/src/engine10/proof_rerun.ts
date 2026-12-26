@@ -20,7 +20,7 @@ import { maskCaptured, maskForModel, maskOutbound, redactSecrets } from "../util
 import { issueRunBrief } from "./types.ts";
 import { GAUGE_MIN_RUNS, type Gauge, gaugeLine, gaugeRuns, type GaugeSide, judged, type NumberAsk, numberAsks, sideOf } from "../util/gauge.ts";
 import { declaredPackages, isDependencyManifest, LOCKFILE_RE, repositoryPackages } from "../util/lock_ecosystems.ts";
-import { changedSymbols, codeText, sameCode, declaredNames, checkKey as checkRecordKey, type CheckRecord, classifyCheck, CODE_FILE_EXT, DOC_FILE, holdsCode, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
+import { changedFiles, changedSymbols, codeText, sameCode, declaredNames, checkKey as checkRecordKey, type CheckRecord, classifyCheck, CODE_FILE_EXT, DOC_FILE, holdsCode, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
 import { errorsById, failedCount } from "./failures.ts";
 import { holdItemId } from "./hold_labels.ts"; import { type Candidate, whyNot } from "../util/label_gate.ts"; import { symbolSpans } from "../util/context_pack.ts"; import { answersStated, type Branch, type ChangedSource, markBranches, neighboursOf, type Near, type NearKind, type StatedCall } from "../util/base_stubs.ts";  import type { ServedRun } from "../util/mutation_proof.ts";
 import type { ItemSettledData, RunContext, StageName } from "./types.ts";
@@ -1648,6 +1648,46 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
     if (out.marked.files.length > 0 && !signal?.aborted) alike = await alikeTo(real);
     return { ...(blind.size === 0 && left.size === 0 && !alike?.length ? last : result(from, built, stood ?? undefined, w4 === null ? undefined : typeof w4 === "string" ? [] : w4)), seconds: total };
   } catch (e) { return no(`the run without the change did not complete: ${(e as Error).message}`.slice(0, 200), total); } finally { if (logDir) rmSync(logDir, { recursive: true, force: true }); }
+}
+/** SUITE-NOTICES: whether a suite that exits 0 and prints no count Loki can read runs, measured and not parsed. In one copy of the checkout the suite has to pass with a mark in each changed function, enter
+ *  every changed file, fail when what those functions give or do is a little off (nearMiss's own list of ways), and pass and fail once more the same way. A change that also touches a test, a setting, a
+ *  script or anything else that is not product code or text is not asked: it may be what the suite no longer runs. `noticed` is what goes beside the check; it is no count of tests, so the check is
+ *  never the proof of the change (isExecutedProof). `why`: what the line of the check that stays not run says. Never throws, never touches the working tree. */
+export async function suiteNotices(o: { repoDir: string; baseSha: string; line: string; cwd: string; env: Record<string, string>; timeoutMs: number; tookS: number; signal?: AbortSignal | undefined; skip?: ((f: string) => boolean) | undefined }): Promise<{ noticed: string } | { why: string }> {
+  let top = "";
+  try {
+    const all = changedFiles(o.repoDir, o.baseSha, o.skip), facts = outsideOf(o.repoDir, o.baseSha, ""); if (!facts) return { why: "Loki could not read the change" };
+    const files = facts.marked.files.filter((f) => all.includes(f.path)), not = all.filter((f) => !files.some((x) => x.path === f) && !DOC_FILE.test(f)); // a deleted, unread, test or settings file is in `not`
+    if (files.length === 0) return { why: "the change edits no code it could notice" };
+    if (not.length > 0) return { why: `the change also edits ${not.slice(0, 3).join(", ")}, which may decide what the suite runs` };
+    if (o.line.split(/[\s"'=;&|()]+/).some((w) => files.some((f) => w.replace(/^\.\//, "") === relative(o.cwd, f.path) || w.endsWith(`/${f.path}`)))) return { why: "the change edits a file the command itself runs" };
+    top = mkdtempSync(join(tmpdir(), "loki-suite-")); const wt = join(top, "change"), real = (() => { try { return realpathSync(o.repoDir); } catch { return o.repoDir; } })();
+    const cp = await run(process.platform === "darwin" ? ["cp", "-cR", o.repoDir, wt] : ["cp", "-R", "--reflink=auto", o.repoDir, wt], { timeoutMs: DEPS_COPY_MS, ...(o.signal ? { signal: o.signal } : {}) }); if (cp.exitCode !== 0) return { why: "Loki could not copy the checkout" };
+    const line = [...new Set([real, o.repoDir])].filter((d) => d.length > 5).sort((a, b) => b.length - a.length).reduce((t, d) => t.split(d).join(wt), o.line), near = { product: files.map((f) => f.path), said: [] }; let k = 0;
+    const once = async (kinds: Map<number, NearKind> | null): Promise<{ exit: number | null; seen: Set<string>; branches: Branch[]; unread: string[] }> => {
+      const log = join(top, `log-${k++}`), m = markBranches(files, log, { ...near, kinds }); if (m.unread.length > 0) return { exit: null, seen: new Set(), branches: [], unread: m.unread };
+      for (const f of m.texts) writeFileSync(join(wt, f.path), f.text);
+      const limit = Math.min(Number.isFinite(o.timeoutMs) && o.timeoutMs > 0 ? o.timeoutMs : Infinity, (3 * o.tookS + 30) * 1000), r = await run(["bash", "-c", line], { check: true, cwd: join(wt, o.cwd), timeoutMs: limit, group: true, env: o.env, ...(o.signal ? { signal: o.signal } : {}) }); // a changed value can make a loop endless
+      return { exit: r.timedOut || o.signal?.aborted ? null : r.exitCode, seen: enteredBy(log, []).whole, branches: m.branches, unread: [] };
+    };
+    const plain = await once(null); if (plain.unread.length > 0) return { why: `Loki can put no mark in ${plain.unread[0]}` };
+    if (plain.exit !== 0) return { why: "the suite does not pass in a copy of the checkout" };
+    const fns = plain.branches.filter((b) => b.fn !== undefined && plain.seen.has(String(b.n))), missed = files.filter((f) => !fns.some((b) => b.path === f.path));
+    if (missed.length > 0) return { why: `the suite enters no changed function of ${missed[0]!.path}` };
+    const saw = new Map<string, Saw>(), classes = (b: Branch): string[] => { const c = [...plain.seen].flatMap((x) => (x.startsWith(`${b.n}:`) ? [x.slice(String(b.n).length + 1)] : [])).map((x) => (b.still && x[0] === "u" ? "g" : x)); return c.length > 0 ? c : ["g"]; };
+    for (;;) {
+      const now = new Map<number, NearKind>(); for (const b of fns) for (const c of classes(b)) { const r = nearMiss(c, (x) => saw.get(`${b.n} ${x}`)); if (r !== null && typeof r === "object" && "run" in r) { now.set(b.n, r.run[0]!); break; } }
+      if (now.size === 0 || o.signal?.aborted) return { why: "the suite still passes when what the changed code gives is a little off, so it does not notice a broken change" };
+      const red = await once(now), put = fns.filter((b) => red.seen.has(`${b.n}:P`));
+      if (red.exit !== null && red.exit !== 0 && put.length > 0) {
+        const twice = await once(now), again = twice.exit === red.exit ? await once(null) : null; // altered twice, then as it is: a suite that fails every other run, or once it has left something behind, is told apart
+        if (again?.exit !== 0 || !put.every((b) => twice.seen.has(`${b.n}:P`))) return { why: "the suite does not end the same way twice" };
+        return { noticed: `no count of tests could be read; the suite passes, and fails when what ${put.slice(0, 3).map((b) => `${b.fn || b.text} (${b.path}:${b.line})`).join(", ")} gives is a little off, twice each` };
+      }
+      if (red.exit !== null && red.exit !== 0) return { why: "the suite failed in the altered copy before the altered code gave anything" };
+      for (const [n, x] of now) saw.set(`${n} ${x}`, red.exit === null ? null : red.seen.has(`${n}:P`) ? false : "same");
+    }
+  } catch (e) { return { why: `Loki could not measure it: ${(e as Error).message}`.slice(0, 200) }; } finally { if (top) rmSync(top, { recursive: true, force: true }); }
 }
 /** One run of a bash script that Loki owns from start to end: a new scratch directory holding Loki's own copy of the helper, an EMPTY directory inside it as
  *  the script's argument (a script that checks for emptiness refused the scratch itself), the user's own database settings blanked, a time cap, and the

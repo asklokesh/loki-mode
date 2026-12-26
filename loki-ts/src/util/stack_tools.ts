@@ -26,10 +26,12 @@ export function missingStackTool(files: readonly string[], env: NodeJS.ProcessEn
   const want = stackRunner(files), t = want ? STACK_TOOLS[want] : undefined;
   return want && t && !toolOk(want, env, root) ? { tool: t.tool, install: t.install } : null;
 }
+/** How to install the linters and type checkers verify runs. */
+const LINT_INSTALL: Record<string, string> = { tsc: "npm install --save-dev typescript", eslint: "npm install --save-dev eslint", ruff: "uv tool install ruff", shellcheck: "https://github.com/koalaman/shellcheck#installing" };
 /** " (<how to install>)" for a command that is not on PATH, else "" (a tool Loki has no install note for). */
 export function installHint(cmd: string): string {
   const e = Object.values(STACK_TOOLS).find((t) => t && (t.tool === cmd || (t.wrapper && cmd === `./${t.wrapper}`)));
-  return e ? ` (${e.install})` : "";
+  return e ? ` (${e.install})` : LINT_INSTALL[cmd] ? ` (install it: ${LINT_INSTALL[cmd]})` : "";
 }
 
 /** A test file by its language's own convention: a Java file named *Test(s).java, *IT.java or Test*.java under src/test/java (or *Test(s).java anywhere), a C# file named *Test(s).cs / *Spec.cs. */

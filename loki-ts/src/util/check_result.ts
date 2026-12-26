@@ -859,7 +859,15 @@ export function testCount(raw: string, path?: string, ok?: boolean): number | nu
     const blk = out.split(/^\s*\u2500\s*$/m).pop() ?? "", ap = /^\s*(\d+) tests? passed\s*$/m.exec(blk), af = /^\s*(\d+) tests? failed\s*$/m.exec(blk);
     if (out.includes("\u2500") && (ap || af)) return +(ap?.[1] ?? 0) + +(af?.[1] ?? 0);
   }
-  return null;
+  return tapCount(out, ok);
+}
+/** The count of an output that is one TAP document (testanything.org) and nothing else: one plan line `1..N`, N numbered `ok` and `not ok` lines in order, comments, indented lines and the lines a
+ *  package manager writes before a script (`> name`). Skipped and todo points are not counted. Null for anything else, for a `not ok` under exit 0, and for node's own reporter (ran() reads it). */
+function tapCount(out: string, ok?: boolean): number | null {
+  const ls = out.split("\n").filter((l) => l.trim() !== "" && !/^\s|^> /.test(l)), plan = ls.filter((l) => /^1\.\.\d+\s*(?:#.*)?$/.test(l)), pts = ls.flatMap((l) => { const m = /^(not )?ok (\d+)\b(.*)$/.exec(l); return m ? [{ bad: !!m[1], n: +m[2]!, off: /(?:^|[^\\])#\s*(?:skip|todo)/i.test(m[3]!) }] : []; });
+  if (plan.length !== 1 || pts.length !== +/\d+$/.exec(plan[0]!.replace(/#.*$/, "").trim())![0] || pts.some((p, i) => p.n !== i + 1)) return null;
+  if (!ls.every((l) => l === plan[0] || /^(?:not )?ok \d+\b|^#|^TAP version \d+\s*$/.test(l)) || ls.some((l) => /^# (?:suites|cancelled|duration_ms) /.test(l))) return null;
+  return ok === true && pts.some((p) => p.bad && !p.off) ? null : pts.filter((p) => !p.off).length;
 }
 
 /** FC-FULL-SUITE-EXIT-CODED-SCRIPT: the receipt count text of a full-suite command that is a plain script (a CI checker), not a test runner. */
@@ -2429,6 +2437,19 @@ export function spawnFailedTool(out: string, exitCode: number | null): string | 
   const sh = exitCode === 127 ? /^(?:\S*sh: (?:line \d+: )?)?([\w.+-]+): (?:command )?not found\s*$/m.exec(t) : null; if (sh) return sh[1]!;
   const en = /\bspawn ([\w./+-]+) ENOENT\b/.exec(t); return en ? en[1]! : null;
 }
+/** NOT-STARTED: true when `out`, printed by a tool that ran in `cwd`, names a file of the repository (`files`: its paths, relative to `repoDir`) or gives a line and column in a
+ *  path that is not an installed one. A tool that says so ran and found something, so its failure is a finding. What only names a package, or a log outside the repository, does not. */
+export function namesRepoFile(out: string, repoDir: string, cwd: string, files: ReadonlySet<string>): boolean {
+  const roots = [...new Set([repoDir, (() => { try { return realpathSync(repoDir); } catch { return repoDir; } })()])], here = relative(repoDir, cwd);
+  for (const w of stripAnsi(out).split(/[\s"'`<>\[\]{}|=;]+/)) {
+    const at = /[:(]\d+[,:]\d+/.test(w), p = w.replace(/^\(+/, "").replace(/^file:\/\//, "").replace(/(?:\(\d|:\d+(?=[:),.]|$)).*$/, "").replace(/[),.:]+$/, "").replace(/^\.\//, "");
+    if (p === "") continue;
+    const root = roots.find((r) => p.startsWith(`${r}/`)), rel = root ? p.slice(root.length + 1) : p;
+    if (files.has(rel) || (!isAbsolute(p) && files.has(join(here, p)))) return true;
+    if (at && /\.\w+$/.test(p) && (root !== undefined || !isAbsolute(p)) && !/(?:^|\/)node_modules\/|^node:/.test(rel)) return true;
+  }
+  return false;
+}
 /** ASSERT-UNITTEST (LOKI_E10_ASSERT_UNITTEST, default on, =0 opts out): python -m unittest red by assertion. At least one FAIL: block, every FAIL: block ends in an
  *  AssertionError (what every TestCase.assert* raises), and no ERROR: block at all (a raised exception, including an import that failed: unittest.loader._FailedTest). */
 export const assertUnittestOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_ASSERT_UNITTEST"] ?? "").trim());
@@ -2572,7 +2593,7 @@ export function spawnCollect(cmd: string, args: string[], o: { cwd?: string; env
 // else <fallback> on PATH, or <lastResort> literal, is "system" -- never proven against repo sources.
 type Interpreter = "project" | "system";
 /** The other ways to start a Python tool the resolved command could not start, in order: `uvx <tool>` (uv's tool runner, no global install; unpinned, the newest
- *  release) and the repo's own virtualenv `python -m <tool>`. Shared by verify's linter (lintFallbacks) and the commit-stage formatter (FF), so both resolve alike. */
+ *  release) and the repo's own virtualenv `python -m <tool>`. Shared by verify's linter (runLintChecks) and the commit-stage formatter (FF), so both resolve alike. */
 export function toolFallbacks(repoDir: string, tool: string, env: NodeJS.ProcessEnv = process.env): [string, string[]][] {
   const out: [string, string[]][] = [];
   if (Bun.which("uvx", { PATH: env["PATH"] ?? "" })) out.push(["uvx", [tool]]);

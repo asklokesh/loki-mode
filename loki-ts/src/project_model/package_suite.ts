@@ -258,6 +258,13 @@ export const emptySubsuiteNaOn = (env: NodeJS.ProcessEnv = process.env): boolean
  *  failed check (dev2 ink s1: exit 143 after 390 s against a 300 s limit read as FAILED; pipx s2 likewise at 302 s). Its whole process group is stopped, so
  *  the limit is the limit. */
 export const suiteTimeoutOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_SUITE_TIMEOUT_NOT_RUN"] ?? "").trim());
+/** SUITE-NOTICES (engine10/proof_rerun.ts suiteNotices): a suite that exits 0 with no count Loki can read counts as passed when it fails on a copy with a changed function a little off; else a note says
+ *  why not, and the check's reason keeps its words (pr_lessons.ts targetOnly reads them). Null for every other result: a count that was read, a refused one (cargo, go) and a failure stay as they are. */
+export async function suiteMeasured(cls: { result: string; reason?: string }, exit: number | null, o: Omit<Parameters<typeof import("../engine10/proof_rerun.ts").suiteNotices>[0], "baseSha"> & { baseSha: string | undefined }): Promise<{ cls: { result: "pass"; count: string } } | { why: string } | null> {
+  if (exit !== 0 || cls.result !== "not_run" || cls.reason !== UNMEASURED_REASON || !o.baseSha || o.signal?.aborted) return null;
+  const r = await (await import("../engine10/proof_rerun.ts")).suiteNotices({ ...o, baseSha: o.baseSha }); // lazy: that module reads this one
+  return "noticed" in r ? { cls: { result: "pass", count: r.noticed } } : r;
+}
 export async function runPackageSuites(
   repoDir: string,
   signal: AbortSignal,
@@ -314,6 +321,7 @@ export async function runPackageSuites(
     if (lr) { const note = `${m(lr)} (${name}; harness-owned)`; checks.push({ name, cmd, result: "not_run", duration_s, ...(hl!.external.length ? { load_external: hl!.external.map(m), load_note: note } : {}) }); notProven.add(note); continue; } // UNRUNNABLE-EXTERNAL: deep.ts runFullSuite's fields
     let cls = await corroboratePass(classifyCheck({ kind: "test", ok: r.exitCode === 0, out, streams: { stdout: stripAnsi(r.stdout), stderr: stripAnsi(r.stderr) }, ...(go ? { runner: "go" as const } : goRunner(line)), exitCoded: !go && isExitCodedScript(line) }), out, go ?? line, undefined, { cwd: join(repoDir, cwd), env, signal }); // FC-FULL-SUITE-EXIT-CODED-SCRIPT; streams: a summary on stdout is read although hundreds of lines of warnings follow on stderr
     if (r.exitCode === 0 && cls.reason === UNMEASURED_REASON) { const n = await vitestCount(join(repoDir, cwd), line, start); if (n !== null) cls = { result: "pass", n }; } // VITEST-JSON
+    const uncounted = await suiteMeasured(cls, r.exitCode, { repoDir, baseSha: opts.baseSha, line, cwd, env, timeoutMs, tookS: duration_s, signal, skip: opts.skip }); if (uncounted && "cls" in uncounted) cls = uncounted.cls; else if (uncounted) notProven.add(`${NA_PREFIX}${name} stays not run: ${uncounted.why}`);
     const kept = m(out); // the decision reads the raw output; every stored string reads this
     if (cls.result === "not_run" && r.exitCode === 0 && (opts.targetPassed === true || (cwd !== "." && emptySubsuiteNaOn())) && opts.ensureBase) await opts.ensureBase(spec); // RW-01: the base record suiteEmptyOnBase reads is measured now
     if (cls.result === "not_run" && r.exitCode === 0 && (opts.targetPassed === true || (cwd !== "." && emptySubsuiteNaOn())) && suiteEmptyOnBase(repoDir, opts.baseSha, line, cmd, cls, out, cwd)) { notProven.add(`${NA_PREFIX}${name} (ran 0 tests on base and head; ${opts.targetPassed === true ? "the Wall or a task-named check passed with executed tests" : "a sub-module package with no tests on either side"})`); continue; } // EMPTY-SUBSUITE-NA: a package below the root that executes exactly 0 tests on base and head is not applicable without a target check // a full suite that discovers nothing is a disclosed note, not a gate, once a target check proved the change

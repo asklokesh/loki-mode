@@ -31,6 +31,7 @@ request gives; and the checks from outside, together, enter every branch the cha
 | A test that was there before the change, and that the change did not touch, fails before it and passes with it; it is held to the two rules above | `stages/seal.ts` `oldTests` | The test asks for less than the request does. One that also passes before the change shows nothing of it (`hasExogenousProof` is only the record of who wrote a check). |
 | The change's own test, or a step of the session that wrote the change, never passes a label by itself, however good it is. Loki still reads whether it fails before the change on what it asserts, passes with it, and rests on a name the code already had or the task writes, and on none the change made up, and the receipt says so | `stages/seal.ts` `failThenPass`, `util/label_gate.ts` `showsNot`, `whyNot` | It passes nothing, so it cannot pass a wrong change; the right changes it holds are in the hold rules below. |
 | A check that cannot run on the original code either stops holding | `stages/seal.ts` `unrunnableLifted` | The check would have found a fault on a machine where it runs. |
+| A suite that exits 0 and prints no count Loki can read passes, with no count of tests, when it fails on a copy of the checkout in which a changed function gives a value a little off: it passes as it is, enters a changed function of every changed code file, fails altered, twice, with the same exit code, and passes as it is again. It is never the proof of the change. It stays not run, and a note says why, when the change also touches a test, a setting or any other file that is not code or text, or a file its command runs | `proof_rerun.ts` `suiteNotices`, `project_model/package_suite.ts` `suiteMeasured` | The suite notices that function and skips a test that would have shown a break elsewhere. |
 | A failure that was there before the change is excused | `runner/repo_profile.ts` | The change breaks a second thing in a test that failed already, with the same error. |
 | The work is there already: nothing was built | `engine10/already_done.ts`, `stages/seal.ts` `alreadyDoneShown` | The named code does half of what the line asks. |
 | A `Check:` line fails on the base commit and passes on the pull request | `contrib/verify_pr_f2p.ts` | The line tests less than the issue asks. |
@@ -103,7 +104,7 @@ request gives; and the checks from outside, together, enter every branch the cha
 | acceptance check did not answer | The answer was cut, and every line has a passing check. |
 | sentence without a test; Wall copy or clause | One of Loki's own tests covers the sentence and lost its marker. |
 | Wall test not executed or discarded | The change is covered by the repository's own tests. |
-| check not run; not run | The check is about a part the change does not touch. |
+| check not run; not run | The check is about a part the change does not touch, or a lint or type tool the project asks for is not installed here and would have found nothing. |
 | suite or check timed out; suite aborted | The suite is slow on this machine and passes elsewhere. |
 | verify stopped at its time limit; verify stopped at the run cap; time ran out | What was left to run would have passed. |
 | quick re-verify only | The last fix changed a comment. |
