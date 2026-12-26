@@ -46,7 +46,7 @@ export function ServiceFacts({ info }: { info: ServiceInfo }) {
       {newer ? <Note tone="warn" icon="alert">{newer}. To update, run <code>npm i -g loki-mode</code> (or <code>bun install -g loki-mode</code>), then restart this Hub.</Note> : null}
       <FactList rail items={[
         ["Version", `${info.version === "unknown" ? "Not known, because this Hub was not started by the loki command" : info.version}${info.installed_version !== "unknown" && info.installed_version !== info.version ? ` (installed: ${info.installed_version})` : ""}`],
-        ["Running since", info.started_at ? <Time key="t" at={info.started_at} /> : "Not known"],
+        ["Running since", info.started_at ? <Fragment key="t"><Time at={info.started_at} />{info.updated_from && info.updated_from !== info.version ? `, updated from ${info.updated_from} to ${info.version}` : null}</Fragment> : "Not known"],
         ["Address", typeof location === "undefined" ? "" : location.origin],
         ["Restarts", line],
       ]} />

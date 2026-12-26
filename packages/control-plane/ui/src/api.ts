@@ -275,9 +275,12 @@ export function get<T>(path: string, o?: ReadOptions): Promise<T> {
 export interface Health { service?: string; version?: string; installed_version?: string; pid?: number; keeper_pid?: number | null; supervised?: boolean }
 export const getHealth = (): Promise<Health> => get<Health>("/health");
 
+/** GET /v1/work/counts?by=repo: each repository's pieces of work counted by the server, under the reader's own scope. proven: pieces that are Verified with no signature the Hub could not check. */
+export interface RepoCountsAnswer { repos: { repo: string; waiting: number; ready: number; running: number; all: number; proven: number; last: string | null }[] }
+
 /** #743: the service itself, for Settings. restarts are the wrapper's recent restarts (requested ones flagged), newest last. */
 export interface ServiceRestart { at: string; exit: number | null; signal: string | null; requested?: boolean }
-export interface ServiceInfo { pid: number; keeper_pid: number | null; supervised: boolean; version: string; installed_version: string; latest_version?: string | null; started_at: string | null; restarts: ServiceRestart[]; stopped: null; failed: { at: string; reason: string } | null; /** what starts the Hub after a restart of the computer; absent on an older server */ at_login?: "service" | "helper" | null }
+export interface ServiceInfo { pid: number; keeper_pid: number | null; supervised: boolean; version: string; installed_version: string; latest_version?: string | null; started_at: string | null; restarts: ServiceRestart[]; stopped: null; failed: { at: string; reason: string } | null; /** what starts the Hub after a restart of the computer; absent on an older server */ at_login?: "service" | "helper" | null; /** the version this Hub replaced when it was updated; absent or null when it was not */ updated_from?: string | null }
 export const getService = (): Promise<ServiceInfo> => get<ServiceInfo>("/v1/service");
 /** Ask the service to restart itself (its wrapper starts a new server on the same port; runs keep going). Resolves with the pid that is leaving. */
 export const restartService = (): Promise<{ ok: true; pid: number }> => postJson("/v1/service/restart", {});
@@ -653,7 +656,8 @@ export interface WorkAttempt extends RunStatement { source_id: string; run_id: s
 export interface WorkLatest extends RunStatement { source_id: string; run_id: string; status: string; current_stage: string | null; started_at: string | null; ended_at: string | null; cost_usd: number | null; elapsed_s: number | null; pr_url: string | null; /** the recurring job that started it */ job?: string; /** why Loki or the Hub started it; self: nobody pressed */ started?: { self: boolean; say: string } | null }
 /** The pull request of a piece of work: the newest attempt's that has one. state null: GitHub has not been read yet. */
 export interface WorkPr { url: string; state: "merged" | "open" | "closed" | null; draft: boolean | null; checked_at: string | null }
-/** One piece of work: every run that shares an issue_ref, or one run with none. label is the latest attempt's display label, or RUNNING. runs are newest first, at most 50. */
+/** One piece of work: every run that shares an issue_ref, or one run with none. label is the latest attempt's display label, or RUNNING. runs are newest first: at most 50 from GET /v1/work/:id,
+ *  3 in a list row, which carries no lines and no holds either. */
 export interface WorkItem {
   id: string; change_id?: string; issue_ref: string | null; title: string; origin_repo: string | null; label: string; reason: string | null; lowered?: Lowered | null;
   folder?: string; // as RunRow.folder

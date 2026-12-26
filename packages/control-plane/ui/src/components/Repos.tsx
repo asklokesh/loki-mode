@@ -1,9 +1,8 @@
-// Repositories (#repos): one plain list of the repositories this Hub knows, most needing a person first, each with its work counted from one read of the work index,
-// and Add a repository (POST /v1/repos/add, or many at once). needLine is the count sentence of this list and of a repository's page. readAllWork reads the index page by
-// page; Repo.tsx reads one repository the same way.
+// Repositories (#repos): one plain list of the repositories this Hub knows, most needing a person first, each with the server's own count of its work (GET /v1/work/counts),
+// and Add a repository (POST /v1/repos/add, or many at once). needLine is the count sentence of this list and of a repository's page.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getRepos, getWorkIndex, sendJson, type PieceState, type WorkCaps, type WorkIndexQuery, type WorkItem } from "../api";
-import { inFolder, keep, useAct, useKept } from "../lib/data";
+import { get, getRepos, getWorkCaps, sendJson, type RepoCountsAnswer, type WorkCaps, type WorkItem } from "../api";
+import { keep, useAct, useKept } from "../lib/data";
 import { sigUnchecked } from "../lib/model";
 import { href } from "../lib/router";
 import { useFrame } from "./Shell";
@@ -16,17 +15,7 @@ import { ReposAddMany } from "./ReposAddMany";
 
 export const DAY30 = 30 * 86_400_000;
 
-/** Every piece of work the index holds for the question, page by page (the server sorts and counts; this joins its pages). */
-export async function readAllWork(q: WorkIndexQuery): Promise<{ work: WorkItem[]; caps: WorkCaps | null }> {
-  const out: WorkItem[] = [];
-  let cursor: string | null = null, caps: WorkCaps | null = null;
-  for (let pages = 0; pages < 400; pages++) {
-    const r = await getWorkIndex({ ...q, state: "all", limit: 500, cursor });
-    out.push(...r.work); caps ??= r.caps ?? null; cursor = r.next_cursor;
-    if (!cursor) break;
-  }
-  return { work: out, caps };
-}
+export const getRepoCounts = (): Promise<RepoCountsAnswer> => get<RepoCountsAnswer>("/v1/work/counts?by=repo");
 
 /** proven: its pieces that are Verified, with no signature this Hub could not check; absent in a list kept from an older Hub. */
 export interface RepoCount { repo: string; waiting: number; ready: number; running: number; all: number; proven?: number; last: string | null }
@@ -36,30 +25,10 @@ export const isProven = (w: WorkItem): boolean => w.proof?.label === "verified" 
 /** A repository's own seal: one bead for each of its pieces of work, the proven ones solid, the dot when one waits for you. */
 export const RepoSeal = ({ c, size }: { c: Omit<RepoCount, "repo" | "last">; size?: "row" | "page" }) => <Mark size={size} state={c.waiting + c.ready ? "waiting" : c.running ? "running" : "ready"} proven={c.proven} total={c.all} say={c.all ? `${c.proven === undefined ? "" : `${c.proven} of `}${c.all} pieces of work${c.proven === undefined ? "" : " proven"}` : "No work yet"} />;
 
-/** One row per repository, counted from the pieces of work (a repository with no work yet has zeros). */
-export function countRepos(work: readonly WorkItem[], repos: readonly string[]): RepoCount[] {
-  const by = new Map<string, RepoCount>();
-  const at = (repo: string): RepoCount => {
-    let c = by.get(repo);
-    if (!c) {
-      c = { repo, waiting: 0, ready: 0, running: 0, all: 0, proven: 0, last: null };
-      by.set(repo, c);
-    }
-    return c;
-  };
-  for (const r of repos) at(r);
-  for (const w of work) {
-    const repo = w.origin_repo ?? w.folder;
-    if (!repo) continue;
-    const c = at(repo), s: PieceState | undefined = w.state;
-    c.all++;
-    if (isProven(w)) c.proven = (c.proven ?? 0) + 1;
-    if (s === "waiting") c.waiting++;
-    if (s === "ready") c.ready++;
-    if (s === "running") c.running++;
-    const t = w.updated_at ?? w.latest.started_at ?? null;
-    if (t && (!c.last || t > c.last)) c.last = t;
-  }
+/** One row per repository: the server's counts, then zeros for a repository this Hub knows that has no work yet. */
+export function countRepos(counts: readonly RepoCount[], repos: readonly string[]): RepoCount[] {
+  const by = new Map(counts.map((c) => [c.repo, c]));
+  for (const repo of repos) if (!by.has(repo)) by.set(repo, { repo, waiting: 0, ready: 0, running: 0, all: 0, proven: 0, last: null });
   return [...by.values()];
 }
 
@@ -75,7 +44,7 @@ export const needLine = (c: { needs: number; running: number; merged30?: number;
 };
 
 /** Add a repository: it is copied onto the machine that runs this Hub. A viewer who cannot add one is told who can. */
-function AddDialog({ caps, onClose, onAdded, onMany, onStart }: { caps: WorkCaps | null; onClose: () => void; onAdded: (repo: string) => void; onMany: () => void; onStart: (repo: string) => void }) {
+function AddDialog({ caps, onClose, onAdded, onMany, onStart }: { caps: WorkCaps | null | undefined; onClose: () => void; onAdded: (repo: string) => void; onMany: () => void; onStart: (repo: string) => void }) {
   const [v, setV] = useState("");
   const [done, setDone] = useState<string | null>(null);
   const { busy, said, act } = useAct();
@@ -93,7 +62,7 @@ function AddDialog({ caps, onClose, onAdded, onMany, onStart }: { caps: WorkCaps
   const many = <Button kind="plain" onClick={onMany}>Add many at once</Button>;
   return (
     <Dialog title="Add a repository" slim onClose={onClose} foot={can ? <>{many}<Button onClick={onClose}>Close</Button><Button kind="main" busy={busy} disabled={!name} onClick={go}>Add it</Button></> : <>{many}<Button onClick={onClose}>Close</Button></>}>
-      {can ? (
+      {caps === undefined ? <Loading what="Reading what you may add" rows={1} /> : can ? (
         <form onSubmit={(e) => { e.preventDefault(); go(); }}>
           <TextField autoFocus label="Repository on GitHub" help="Loki copies it onto this machine with the GitHub login this machine already has." value={v} onChange={(e) => setV(e.target.value)} placeholder="owner/name" kind="code" autoComplete="off"
             error={v.trim() && !name ? "Write it as owner/name, the way it reads in its GitHub address." : undefined} aria-invalid={v.trim() !== "" && !name} />
@@ -111,28 +80,29 @@ export function filtersOf(specs: readonly { key: string; label: string; options:
 }
 
 /** loading, error and onRetry are the read of the repository list; until App passes them the list is taken as read. */
-export function Repos({ repos, tick, onHandIn, folders, loading = false, error = null, onRetry = () => undefined }: { repos: string[]; tick: number; onHandIn: (repo: string) => void; folders?: Readonly<Record<string, string>>; loading?: boolean; error?: string | null; onRetry?: () => void }) {
+export function Repos({ repos, tick, onHandIn, loading = false, error = null, onRetry = () => undefined }: { repos: string[]; tick: number; onHandIn: (repo: string) => void; folders?: Readonly<Record<string, string>>; loading?: boolean; error?: string | null; onRetry?: () => void }) {
   useFrame({ ownMain: true });
-  const [work, setWork] = useState<WorkItem[] | null>(null), [caps, setCaps] = useState<WorkCaps | null>(null), [err, setErr] = useState<string | null>(null);
+  const [counts, setCounts] = useState<RepoCount[] | null>(null), [caps, setCaps] = useState<WorkCaps | null | undefined>(undefined), [err, setErr] = useState<string | null>(null);
   const [added, setAdded] = useState<string[]>([]), [dlg, setDlg] = useState(false), [many, setMany] = useState(false), [q, setQ] = useState(""), [again, setAgain] = useState(0);
   useEffect(() => {
     let live = true;
-    readAllWork({}).then((r) => { if (live) { setWork(r.work); setCaps(r.caps); setErr(null); } }).catch((e: unknown) => { if (live) setErr((e as Error).message || "Could not read the work."); });
+    getRepoCounts().then((r) => { if (live) { setCounts(r.repos); setErr(null); } }).catch((e: unknown) => { if (live) setErr((e as Error).message || "Could not read the work."); });
     return () => { live = false; };
   }, [tick, again]);
   // the ones added and not worked in yet: they are repositories of this Hub too, with no work to count
   const [known, setKnown] = useState<string[]>([]);
   useEffect(() => { let live = true; getRepos().then((k) => { if (live) setKnown(k.repos.filter((x) => x !== k.default_repo)); }).catch(() => { /* not on this machine: the list itself is all there is */ }); return () => { live = false; }; }, [tick, added]);
+  // what this viewer may do is asked only when a dialog that needs it is open, so the page itself reads no list of work
+  const asking = dlg || many;
+  useEffect(() => { if (asking) getWorkCaps().then(setCaps, () => setCaps(null)); }, [asking]);
   const counted = useMemo(() => {
-    // work that names no repository is counted in the folder it was made in
-    const named = (work ?? []).map((w) => inFolder(w, w.latest.source_id, folders ?? {}));
-    const worked = new Set([...added, ...repos, ...named.map((w) => w.origin_repo ?? w.folder ?? "")].flatMap((x) => [x.toLowerCase(), x.toLowerCase().split("/").pop() ?? ""]));
-    const all = countRepos(named, [...new Set([...added, ...repos, ...known.filter((k) => !worked.has(k.toLowerCase()))])]);
+    const worked = new Set([...added, ...repos, ...(counts ?? []).map((c) => c.repo)].flatMap((x) => [x.toLowerCase(), x.toLowerCase().split("/").pop() ?? ""]));
+    const all = countRepos(counts ?? [], [...new Set([...added, ...repos, ...known.filter((k) => !worked.has(k.toLowerCase()))])]);
     // the ones that need a person first, then the newest work
     return all.sort((a, b) => b.waiting + b.ready - (a.waiting + a.ready) || (b.last ?? "").localeCompare(a.last ?? "") || a.repo.localeCompare(b.repo));
-  }, [work, folders, repos, added, known]);
-  const { shown, asOf } = useKept<RepoCount[]>("repos", work ? counted : null);
-  useEffect(() => { if (work && !err) keep("repos", counted); }, [work, err, counted]);
+  }, [counts, repos, added, known]);
+  const { shown, asOf } = useKept<RepoCount[]>("repos", counts ? counted : null);
+  useEffect(() => { if (counts && !err) keep("repos", counted); }, [counts, err, counted]);
   const words = q.trim().toLowerCase();
   const rows = (shown ?? []).filter((r) => !words || r.repo.toLowerCase().includes(words));
   const failed = err ?? error;
@@ -153,7 +123,7 @@ export function Repos({ repos, tick, onHandIn, folders, loading = false, error =
           ) : !shown ? null : words ? <Empty icon="repo" title="No repository matches that" action={<Button onClick={() => setQ("")}>Clear the search</Button>}>Try a shorter name.</Empty>
           : <Empty icon="repo" title="No repository yet" action={add}>Add one, or start a new app from Home.</Empty>}
       </div>
-      {many ? <Dialog title="Add many repositories" onClose={() => setMany(false)}><ReposAddMany caps={caps} onAdded={() => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }} /></Dialog> : null}
+      {many ? <Dialog title="Add many repositories" onClose={() => setMany(false)}>{caps === undefined ? <Loading what="Reading what you may add" rows={1} /> : <ReposAddMany caps={caps} onAdded={() => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }} />}</Dialog> : null}
       {dlg ? <AddDialog caps={caps} onClose={() => setDlg(false)} onAdded={(r) => setAdded((o) => [r, ...o.filter((x) => x !== r)])} onMany={() => { setDlg(false); setMany(true); }} onStart={onHandIn} /> : null}
     </>
   );

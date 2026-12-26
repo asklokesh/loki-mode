@@ -14,7 +14,7 @@ import { events, looks, montricsSettings, orgs } from "../../db/schema.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
-import { address, factsOf, ruleFor } from "../montrics_facts.ts";
+import { address, factsOf, ruleFor, removedRuns } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
 import { shipRecords } from "./ship.ts";
 import type { RouteCtx } from "./index.ts";
@@ -88,6 +88,7 @@ function page(db: Db, a: Asked) {
   const before: Period = { from: new Date(Date.parse(p.from) - (Date.parse(p.to) - Date.parse(p.from))).toISOString(), to: p.from };
   const fig = (id: MeasureId): Figure => figure(id, f, s, p, addr);
   const beside = [...(a.heldDeploys ? [`${a.heldDeploys} held ${a.heldDeploys === 1 ? "deploy" : "deploys"}`] : []), ...(a.jobCards ? [`${a.jobCards} ${a.jobCards === 1 ? "card" : "cards"} about recurring jobs`] : []), ...(a.wideCards ? [`${a.wideCards} ${a.wideCards === 1 ? "card" : "cards"} about a change in every repository`] : [])];
+  const gone = removedRuns(db, a.view, p);
   const held = beside.length ? `${beside.join(" and ")} ${a.heldDeploys + a.jobCards + a.wideCards === 1 ? "is" : "are"} counted in Needs you, not here` : "";
   const six = SIX.map(fig).map((x) => (x.id === "waiting" && held ? { ...x, note: x.n ? `${x.note}; ${held}` : held } : x));
   const delivered = six[0]!, spent = six[5]!;
@@ -123,7 +124,7 @@ function page(db: Db, a: Asked) {
     deploys: { made: fig("deploys"), taken_back: fig("rollbacks"), held: fig("deploys_held") },
     delivery: { person_acts: fig("person_acts"), opened_to_live: fig("opened_to_live") },
     time_buckets: BUCKETS.map(([label, lo, hi]) => ({ label, n: times.filter((t) => t >= lo && t < hi).length })),
-    removed: f.removed_runs > 0 ? `${f.removed_runs} ${f.removed_runs === 1 ? "run was" : "runs were"} removed from this Hub. The numbers above count what is still here.` : null,
+    removed: gone > 0 ? `${gone} ${gone === 1 ? "run was" : "runs were"} removed from this Hub in this period. The numbers above count what is still here.` : null,
     check: lastCheck(db),
     rule: ruleFor(db, a.view, p),
     filters: { orgs: uniq(f.pieces.map((x) => x.org)), teams: uniq(f.pieces.flatMap((x) => x.teams)), repos: uniq(f.pieces.map((x) => x.repo)), models: uniq(f.pieces.flatMap((x) => x.tries.map((t) => t.model))) },

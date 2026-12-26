@@ -502,6 +502,24 @@ await leg("a team is kept in one place: a hold follows the provider's group, and
   hold([]); ok(!members().includes("hand"), "the next hold without it deletes the membership");
   h.stop();
 });
+await leg("people: a run counts for its person under this machine's code host login, what matches nobody has its own row, the rows add up to Montrics, and a cap is reached and never loosened", async () => {
+  const gh = join(T, "gh"); mkdirSync(gh, { recursive: true }); writeFileSync(join(gh, "hosts.yml"), "github.com:\n    user: AnaHub\n    git_protocol: https\n"); process.env.GH_CONFIG_DIR = gh;
+  const h = hub(); ORG(h); ten.createUser(h.db, { id: "bob" }); ten.setMembership(h.db, { orgId: "main", userId: "bob", role: "member" });
+  const now = new Date(), at = now.toISOString(), run = h.db.$client.query("insert into runs (source_id, run_id, started_at, ended_at, org_id, origin_repo, actor, cost_usd, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values ('s', ?, ?, ?, 'main', 'solo/app', ?, ?, 0, 1, 1, 10, 10, 1, 0)");
+  for (const [id, actor, usd] of [["a", "AnaHub", 3], ["b", "ana", 1], ["c", "bob", 2], ["d", "stranger", 0.5], ["e", null, 0.25]] as const) run.run(id, at, at, actor, usd);
+  h.db.$client.query("insert into actions (ts, actor, kind, target, result, org_id) values (?, 'ana', 'run.stop', 's/a', 'ok', 'main')").run(at);
+  const got = (await api(h, "GET", "/v1/org/people?org=main", OWNER)).json, by = (u: string) => (got.people as { user_id: string; spent_usd: number; last_seen: string | null }[]).find((p) => p.user_id === u)!;
+  eq([by("ana").spent_usd, by("bob").spent_usd, got.unmatched?.spent_usd], [4, 2, 0.75], "each run once: the owner's login and name, the member's, and nobody's");
+  eq(by("ana").last_seen, at, "the owner was last seen at their own action");
+  const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString(), to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+  const montrics = (await api(h, "GET", `/v1/montrics?org=main&from=${from}&to=${to}`, OWNER)).json.six.find((f: { id: string }) => f.id === "spent");
+  eq(montrics.value, (got.people as { spent_usd: number }[]).reduce((n, p) => n + p.spent_usd, got.unmatched.spent_usd), "the rows add up to Montrics for the month");
+  const stop = async (person: string) => !!(await api(h, "GET", `/v1/caps/check?person=${person}&repo=solo/app`, OWNER)).json.stop, cap = (subject: string, usd: number | null) => api(h, "PUT", "/v1/org/caps?org=main", OWNER, { scope: "person", subject, usd });
+  await cap("ana", 4); eq([await stop("AnaHub"), await stop("ana"), await stop("bob")], [true, true, false], "a cap on the owner is reached under either name");
+  eq((await api(h, "GET", "/v1/org/caps?org=main", OWNER)).json.caps.map((c: { spent_usd: number; reached: boolean }) => [c.spent_usd, c.reached]), [[4, true]], "and listed as reached");
+  await cap("ana", 100); await cap("*", 1); eq([await stop("AnaHub"), await stop("ana")], [true, false], "the cap for each person still holds the login: the match loosens nothing");
+  delete process.env.GH_CONFIG_DIR; h.stop();
+});
 idpServer.stop(true);
 for (const l of out) console.log(l);
 process.exit(0);
