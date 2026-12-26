@@ -806,7 +806,7 @@ ht_flag() { # FLAG PLACEHOLDER
         --worktree) ht_probe "$1" "\"\$L\" start -w $G --explain-route" "engine10" ;;
         --dry-run) ht_probe "$1" "\"\$L\" start $G --dry-run" "dry-run" ;;
         --deploy) ht_probe "$1" "\"\$L\" start --deploy $G --explain-route" "engine10" ;;
-        --provider|--model|--no-pr|--budget|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard)
+        --provider|--model|--no-pr|--budget|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard|--no-follow)
             ht_probe "$1" "\"\$L\" start $1 $(ht_val "$2") $G --explain-route" "engine10" ;;
         --allow-unpinned-agent) ht_probe "$1" "\"\$L\" start --allow-unpinned-agent $G --explain-route" "engine10" ;; # #945
         --host) ht_probe "$1" "\"\$L\" start --host ghe.example.com $G --explain-route" "engine10" ;; # #996
