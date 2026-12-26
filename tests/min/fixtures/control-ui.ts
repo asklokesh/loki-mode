@@ -865,12 +865,12 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     }
   });
   await leg("stream (E1): a tenancy-guard 403 on /v1/stream stops the stream and never shows the service as down; a 403 with no code still counts", async () => {
-    const api = await import(join(ui, "api.ts"));
+    const stream = await import(join(ui, "lib/stream.ts"));
     const real = globalThis.fetch;
     const run = async (body: string): Promise<{ calls: number; down: number }> => {
       let calls = 0, down = 0;
       globalThis.fetch = (async () => { calls++; return new Response(body, { status: 403, headers: { "content-type": "application/json" } }); }) as typeof fetch;
-      const stop = api.watchRuns(() => {}, 5, { onDown: () => { down++; } });
+      const stop = stream.watchHub({ run: () => {}, down: () => { down++; } }, 5);
       await new Promise((r) => setTimeout(r, 80)); stop(); await new Promise((r) => setTimeout(r, 10));
       return { calls, down };
     };
@@ -880,6 +880,27 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       const host = await run('{"error":"host not allowed"}');
       if (host.down !== 1 || host.calls < 2) throw new Error(`a 403 with no tenancy code must still count as a miss: ${JSON.stringify(host)}`);
     } finally { globalThis.fetch = real; }
+  });
+  // Plants (the code of 13.99.0 turns it red): watchRunEvents keeps its connection in a hidden tab.
+  await leg("run stream: a hidden tab holds no connection, and on return it reads on from the last event seen", async () => {
+    const detail = await import(join(ui, "lib/detail.ts")), g = globalThis as { document?: unknown }, real = globalThis.fetch, had = g.document;
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    const asked: string[] = [], signals: AbortSignal[] = [], got: number[] = [];
+    g.document = doc;
+    globalThis.fetch = (async (url: string, o: { signal: AbortSignal }) => {
+      asked.push(String(url).replace(/.*after=/, "")); signals.push(o.signal);
+      return new Response(new ReadableStream({ start: (c) => { c.enqueue(new TextEncoder().encode(`event: event\ndata: {"seq":${6 + asked.length},"type":"stage.started","ts":"","stage":"dev","data":{}}\n\n`)); o.signal.addEventListener("abort", () => c.error(new Error("aborted"))); } }));
+    }) as typeof fetch;
+    const turn = (v: string): void => { doc.visibilityState = v; doc.dispatchEvent(new Event("visibilitychange")); };
+    const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 40));
+    try {
+      const stop = detail.watchRunEvents("s", "r", 5, (e: { seq: number }[]) => got.push(...e.map((x) => x.seq)), 5);
+      await settle(); turn("hidden"); await settle();
+      eq([asked, signals[0]!.aborted], [["5"], true], "hidden: the connection is closed and no other is opened");
+      turn("visible"); await settle();
+      eq([asked, got], [["5", "7"], [7, 8]], "back: read on from the last event");
+      stop(); await settle(); eq(signals[1]!.aborted, true, "stopped");
+    } finally { globalThis.fetch = real; g.document = had; }
   });
   await leg("record (E2, review): an entry the server did not count is unsigned even when it says it is in a signed log; the run page links only an https pull request", () => {
     const d = detail({ approval_count: 0, unsigned_approval_count: 1, approvals: [{ ...fact("2026-12-01T01:00:00Z", { action: "merge", decision: "approved", approver: "uncounted" }, true), counted: false }] });
@@ -2737,6 +2758,93 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await p.keyboard.press("Enter"); await p.waitForFunction(() => location.hash === "#repos" && document.title.startsWith("Repositories") || document.title.includes(" Repositories "));
         await p.focus(".gsearch"); await p.keyboard.press("Enter"); await p.waitForFunction(() => !!document.activeElement?.closest("dialog[open]"));
         await p.keyboard.press("Escape"); await p.waitForFunction(() => !document.querySelector("dialog[open]")); eq(await focus(), "gsearch", "closed, the focus is back on the button"); await p.close();
+      });
+      // ---- One stream for every tab, gathered events and pushed asks (lib/stream.ts, lib/data.ts). A small Hub that counts what it is asked. Plants (each is the code of
+      // 13.99.0, which turns the leg red): a stream per tab; a reload per event; the tick moving on the first answer; reads before the sign-in is known; a 3 s asks poll. ----
+      const shared = (o: { hello?: boolean; signedOut?: boolean; slow?: boolean } = {}) => {
+        const seen: string[] = [], streams = new Set<ReadableStreamDefaultController<Uint8Array>>(), enc = new TextEncoder(), needsNow = { at: 0, times: 0 };
+        let verdict = "VERIFIED";
+        const json = (x: unknown, status = 200): Response => new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
+        const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, o.slow ? ms : 0));
+        const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: async (q) => {
+          const path = new URL(q.url).pathname;
+          if (!path.startsWith("/v1/") && path !== "/health" && !path.startsWith("/auth/")) return new Response(Bun.file(join(dist, path === "/" ? "index.html" : path)));
+          seen.push(path);
+          if (o.signedOut) return json({ error: "sign in" }, 401);
+          if (path === "/v1/stream") {
+            let mine!: ReadableStreamDefaultController<Uint8Array>;
+            return new Response(new ReadableStream<Uint8Array>({ start: (c) => { mine = c; streams.add(c); c.enqueue(enc.encode(`: connected\n\n${o.hello ? 'event: hello\ndata: {"v":2,"pushes":["run","asks"]}\n\n' : ""}`)); q.signal.addEventListener("abort", () => streams.delete(c)); }, cancel: () => { streams.delete(mine); } }), { headers: { "content-type": "text/event-stream" } });
+          }
+          if (path === "/v1/runs") { await wait(700); return json({ runs: [row({ run_id: "r1", origin_repo: "acme/api", title: "Round the totals", verdict, status: "completed" })], total: 1, next_cursor: null }); }
+          // a reading moment: two readers of the same moment (the shell and Home, which a browser sends one after the other) count once
+          if (path === "/v1/needs") { if (Date.now() - needsNow.at > 500) { needsNow.at = Date.now(); needsNow.times++; } await wait(200); return json({ total: 0, next_cursor: null, items: [] }); }
+          if (path === "/v1/workspace") return json({ repos: [] });
+          if (path === "/v1/open/asks") return json({ asks: [] });
+          return json({ error: "not found" }, 404);
+        } });
+        const say = (frame: string): void => { for (const c of streams) c.enqueue(enc.encode(frame)); };
+        return { url: `http://127.0.0.1:${srv.port}/`, streams, seen, needsNow, count: (p: string): number => seen.filter((x) => x === p).length, say, run: (): void => say('event: run\ndata: {"source":"s","run":"r1"}\n\n'), change: (v: string): void => { verdict = v; }, stop: (): void => void srv.stop(true) };
+      };
+      const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+      const until = async (f: () => boolean, w: string, ms = 8000): Promise<void> => { for (const end = Date.now() + ms; !f(); await sleep(100)) if (Date.now() > end) throw new Error(w); };
+      const turnTab = (p: { evaluate: (f: (v: string) => void, v: string) => Promise<unknown> }, v: "hidden" | "visible") => p.evaluate((s: string) => { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => s }); document.dispatchEvent(new Event("visibilitychange")); }, v);
+      await leg("one stream: six tabs open one /v1/stream between them and a click in the sixth is answered; an event reaches every tab; when the holder closes, one other takes over", async () => {
+        const hub = shared(), ctx = await b.newContext();
+        try {
+          const tabs = [];
+          for (let i = 0; i < 6; i++) { const p = await ctx.newPage(); p.setDefaultTimeout(8_000); await p.goto(hub.url); await p.waitForSelector(".nav"); tabs.push(p); }
+          await sleep(1500);
+          eq(hub.streams.size, 1, "streams open with six tabs");
+          const at = hub.count("/v1/open/asks");
+          await tabs[5]!.click('.nav a[href="#repos"]'); await tabs[5]!.waitForSelector('h1:has-text("Repositories")');
+          await until(() => hub.count("/v1/open/asks") >= at, "the sixth tab is not answered");
+          const runs = hub.count("/v1/runs"); hub.run();
+          await until(() => hub.count("/v1/runs") - runs >= 6, `an event reached ${hub.count("/v1/runs") - runs} of 6 tabs`);
+          await tabs[0]!.close();
+          await until(() => hub.count("/v1/runs") - runs >= 11 && hub.streams.size === 1, `after the holder closed: ${hub.streams.size} streams`);
+        } finally { await ctx.close(); hub.stop(); }
+      });
+      await leg("events: a cold Home reads /v1/needs once; 30 events in 30 s cause at most 16 reloads and no list read when nothing changed; a changed verdict is read again", async () => {
+        const hub = shared({ slow: true }), ctx = await b.newContext(), p = await ctx.newPage();
+        try {
+          await p.goto(hub.url); await p.waitForSelector(".nav"); await sleep(3000);
+          eq(hub.needsNow.times, 1, "times /v1/needs was read for a cold Home");
+          const lists = (): number[] => ["/v1/needs", "/v1/work", "/v1/runners", "/v1/views", "/v1/stop", "/v1/programs"].map(hub.count), before = lists(), runs = hub.count("/v1/runs");
+          for (let i = 0; i < 30; i++) { hub.run(); await sleep(1000); }
+          await sleep(2500);
+          const reloads = hub.count("/v1/runs") - runs;
+          ok0(reloads >= 5 && reloads <= 16, `${reloads} reloads for 30 events in 30 s`);
+          eq(lists(), before, "needs, work, runners, views, stop and programs reads after events that changed nothing");
+          hub.change("FAILED"); hub.run();
+          await until(() => hub.count("/v1/needs") > before[0]!, "a changed run does not move the tick");
+        } finally { await ctx.close(); hub.stop(); }
+      });
+      await leg("signed out: a tab whose first read is refused starts no read that is keyed on the tick", async () => {
+        const hub = shared({ signedOut: true }), ctx = await b.newContext(), p = await ctx.newPage();
+        try {
+          await p.goto(hub.url); await sleep(3000);
+          eq(["/v1/needs", "/v1/runners", "/v1/views", "/v1/stop", "/v1/programs", "/v1/service"].filter((x) => hub.count(x) > 0), [], "read while signed out");
+        } finally { await ctx.close(); hub.stop(); }
+      });
+      await leg("pushed asks: with the hello frame open asks are read when the Hub says so, without it every few seconds; with no tab in view for 30 s the stream closes, and on return it opens and the tab reads once", async () => {
+        for (const hello of [false, true]) {
+          const hub = shared({ hello }), ctx = await b.newContext();
+          await ctx.clock.install();
+          const p = await ctx.newPage();
+          try {
+            await p.goto(hub.url); await p.waitForSelector(".nav"); await sleep(2500);
+            const at = hub.count("/v1/open/asks"); await sleep(7000);
+            const polled = hub.count("/v1/open/asks") - at;
+            if (!hello) { ok0(polled >= 2, `an older Hub is polled: ${polled} reads in 7 s`); continue; }
+            eq(polled, 0, "reads in 7 s on a Hub that pushes asks");
+            const was = hub.count("/v1/open/asks"); hub.say("event: asks\ndata: {}\n\n");
+            await until(() => hub.count("/v1/open/asks") === was + 1, "an asks frame is not read", 2000);
+            await turnTab(p, "hidden"); await p.clock.runFor(31_000);
+            await until(() => hub.streams.size === 0, "the stream of a tab nobody looks at stays open", 3000);
+            const runs = hub.count("/v1/runs"); await turnTab(p, "visible");
+            await until(() => hub.streams.size === 1 && hub.count("/v1/runs") === runs + 1, `on return: ${hub.streams.size} streams, ${hub.count("/v1/runs") - runs} reloads`);
+          } finally { await ctx.close(); hub.stop(); }
+        }
       });
     } finally { await b.close(); fixed.stop(true); standIn.stop(); real.stop(true); busy.stop(true); slow.stop(true); }
   }

@@ -5,11 +5,12 @@ import { Button, Dialog, toast, useMedia } from "./components/Controls";
 import { ErrorNote, FactList, Loading } from "./components/Status";
 import { Home } from "./components/Home";
 import { authToken, getService, getWorkCaps, signOut } from "./api";
-import { recentWork, useAsks, useData, useDoor, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useStops, useTenancy, useViewer } from "./lib/data";
+import { recentWork, useAfterContent, useAsks, useData, useDoor, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useStops, useTenancy, useViewer } from "./lib/data";
 import { MEDIA, useLive } from "./lib/touch";
 import { goalTitle, mayAdminister, releaseLine, repoName, runKey, runTitle, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
 import { menuOf } from "./lib/nav";
 import { usePulse } from "./lib/pulse";
+import { digest } from "./lib/stream";
 import { href, HUB_TITLES, parse, useRoute, withQuery, type AboutPart, type RepoTab, type SettingsPart, type SettingsTab } from "./lib/router";
 
 const isListView = (v: View): v is ListView => v in VIEWS;
@@ -66,7 +67,7 @@ const VerifySetup = lazyPage("verifysetup", () => import("./components/VerifySet
 /** A part drawn before there is a shell. */
 const alone = (part: ReactNode) => <Suspense fallback={<Loading what="Reading" />}>{part}</Suspense>;
 
-/** Once the first page is drawn and the browser is idle, the parts of Work, Deploys and the page opened last, so the bottom bar answers at once. None when the connection asks to save data. */
+/** Once the first page has its content (useAfterContent) and the browser is idle, the parts of Work, Deploys and the page opened last, so the bottom bar answers at once. None when the connection asks to save data. */
 function useWarmParts(drawn: boolean): void {
   useEffect(() => {
     if (!drawn) return;
@@ -81,14 +82,16 @@ function useWarmParts(drawn: boolean): void {
 
 export function App() {
   const d = useData();
-  useWarmParts(!d.loading && !d.signedOut);
+  // the shell's own reads (release, start rights, runners, views, stops) and the warming of parts come after the page's content
+  const later = useAfterContent(!d.loading && !d.signedOut && !d.forbidden);
+  useWarmParts(later);
   const route = useRoute();
   const { me, theme, setTheme, toggleTheme, density, setDensity } = useViewer();
   const tenancy = useTenancy();
   // E3: the newer-release line in the sidebar; read at load, when the page is looked at again and hourly (the server answers from its update-check cache, never waiting on the registry)
   const [release, setRelease] = useState<string | null>(null), askedAgain = useRef(false);
-  const readRelease = (): void => {
-    getService().then((s) => {
+  const readRelease = (): Promise<void> => {
+    return getService().then((s) => {
       setRelease(releaseLine(s));
       // a server whose cache was cold answers null while its registry read runs: ask once more shortly after
       if (s.latest_version || askedAgain.current) return;
@@ -96,11 +99,11 @@ export function App() {
       setTimeout(readRelease, 15_000);
     }, () => undefined);
   };
-  useLive(readRelease, 3_600_000);
+  useLive(readRelease, 3_600_000, later);
   // may this viewer start work here? read once; an older server (or a failed read) says nothing, and Start is drawn as before
   const [canStart, setCanStart] = useState(true);
   const canStartRef = useRef(true); canStartRef.current = canStart;
-  useEffect(() => { let live = true; getWorkCaps().then((c) => { if (live) setCanStart(c?.start !== false); }, () => undefined); return () => { live = false; }; }, []);
+  useEffect(() => { if (!later) return; let live = true; getWorkCaps().then((c) => { if (live) setCanStart(c?.start !== false); }, () => undefined); return () => { live = false; }; }, [later]);
   const [newOpen, setNewOpenRaw] = useState(false);
   const setNewOpen = (v: boolean): void => { if (!v || canStartRef.current) setNewOpenRaw(v); };
   const [newRepo, setNewRepo] = useState<string | null>(null); // a repository page's "Hand in work" names its repository for the dialog
@@ -144,16 +147,18 @@ export function App() {
   }, []);
 
   // The goals are read apart (lib/data.ts useGoals) and never held up for; once the Hub has read them its lists and counts hold them, so both are asked again then.
-  const goalsRead = useGoals(d.tick), allGoals = goalsRead.data?.programs, pulse = usePulse(), tick = `${d.tick} ${goalsRead.data?.read_at ?? ""} ${pulse}`;
+  const goalsRead = useGoals(d.tick), allGoals = goalsRead.data?.programs, pulse = usePulse();
+  // the goals move the tick when they read differently; when the Hub last asked (read_at) is not a difference
+  const goalsMark = digest(JSON.stringify(allGoals ?? [], (k, v: unknown) => (k === "read_at" ? undefined : v))), tick = `${d.tick} ${goalsMark} ${pulse}`;
   // Leaving a goal's page is when an answer may have just been sent: read again at once, so Needs you never says a question waits that was answered.
   const wasGoal = useRef(false);
   useEffect(() => { const on = route.hub === "goals" && !!route.goal; if (wasGoal.current && !on) readGoals(true); wasGoal.current = on; }, [route.hub, route.goal]);
   // the menu badge and the tab title: the server's one count of the queue; red only when its first group, what could cause harm, holds something
-  const queue = useNeeds(tick).a, needs = queue?.count ?? queue?.total ?? 0, side = useSide(tick);
+  const queue = useNeeds(tick).a, needs = queue?.count ?? queue?.total ?? 0, side = useSide(tick, later);
   const repos = d.repos;
   const repoKnown = useRepoKnown(route.hub === "repo" ? route.repo ?? null : null, repos, d.loading);
   // Stop everything: with a stop in force the button goes to where it is lifted, else it opens the dialog
-  const stops = useStops(tick), [stopOpen, setStopOpen] = useState(false);
+  const stops = useStops(tick, later), [stopOpen, setStopOpen] = useState(false);
   const onStop = stops.mayStop ? (): void => { if (stops.inForce) location.hash = href.settings("runners"); else setStopOpen(true); } : undefined;
   const wide = useMedia("(min-width:1440px)");
 
@@ -183,7 +188,7 @@ export function App() {
   useEffect(() => { document.title = tabTitle(needs, page); }, [needs, page]);
   // The door (GET /auth/door) is read only where it is drawn: a tab that is signed out, the sign-in page, the first-visit set-up. Questions other browsers and computers ask wait here for an answer.
   const door = useDoor(d.signedOut || route.hub === "signin" || route.hub === "setup");
-  const asks = useAsks(!d.signedOut && !d.restarting, route.hub === "connect" ? route.code ?? null : null);
+  const asks = useAsks(!d.loading && !d.signedOut && !d.restarting, route.hub === "connect" ? route.code ?? null : null);
   const q = route.query ?? {};
   // someone who is signed in and opens #signin goes on to the page they asked for: a used link or an ended sign-in is no news to a browser that is in
   const why = q["why"] && !(!d.signedOut && ["link_used", "ended", "setup"].includes(q["why"])) ? q["why"] : null;

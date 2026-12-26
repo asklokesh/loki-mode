@@ -77,16 +77,23 @@ export async function getRunEvents(source: string, run: string, signal?: AbortSi
   return { events: capped(out), last: after, complete };
 }
 
-/** Follow a run's new events (GET .../stream?after=). Reconnects from the last seq until stop() is called; "event: end" from the server stops it. */
+/** Follow a run's new events (GET .../stream?after=). Reconnects from the last seq until stop() is called; "event: end" from the server stops it. A hidden tab holds no
+ *  connection (a browser gives a site six): it closes, and on return reads on from the last seq, so nothing is missed. */
 export function watchRunEvents(source: string, run: string, after: number, onEvents: (e: RunEvent[]) => void, retryMs = 3000): () => void {
-  const ctl = new AbortController();
-  let cursor = after;
+  const ctl = new AbortController(), doc = globalThis.document;
+  const hidden = (): boolean => doc?.visibilityState === "hidden";
+  let cursor = after, conn = new AbortController(), wake: (() => void) | null = null;
+  const look = (): void => { if (hidden()) conn.abort(); else wake?.(); };
+  doc?.addEventListener("visibilitychange", look);
+  ctl.signal.addEventListener("abort", () => { conn.abort(); wake?.(); doc?.removeEventListener("visibilitychange", look); }, { once: true });
   const wait = (ms: number) => new Promise<void>((res) => { const t = setTimeout(res, ms); ctl.signal.addEventListener("abort", () => { clearTimeout(t); res(); }, { once: true }); });
   void (async () => {
     while (!ctl.signal.aborted) {
+      if (hidden()) { await new Promise<void>((res) => { wake = res; }); wake = null; continue; }
+      conn = new AbortController();
       try {
-        const res = await fetch(`${base()}${runPath(source, run)}/stream?after=${cursor}`, { headers: headers({ accept: "text/event-stream" }), signal: ctl.signal });
-        if (res.status === 401 || res.status === 403 || res.status === 404) return; // not allowed or no such run: asking again will not change that
+        const res = await fetch(`${base()}${runPath(source, run)}/stream?after=${cursor}`, { headers: headers({ accept: "text/event-stream" }), signal: conn.signal });
+        if (res.status === 401 || res.status === 403 || res.status === 404) break; // not allowed or no such run: asking again will not change that
         if (res.ok && res.body) {
           const reader = res.body.getReader(), dec = new TextDecoder();
           let buf = "";
@@ -111,7 +118,7 @@ export function watchRunEvents(source: string, run: string, after: number, onEve
           }
         }
       } catch { /* dropped or aborted: retry below */ }
-      await wait(retryMs);
+      if (!hidden()) await wait(retryMs);
     }
   })();
   return () => ctl.abort();
