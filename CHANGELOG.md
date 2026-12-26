@@ -5,6 +5,11 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.97.1 - A stacked pull request goes to the right branch once the one below it is merged
+
+### Added
+- When the pull request below a stacked one is merged, `loki issues watch` points the next one at the branch the work went into. It leaves alone one whose target or text a person changed, one from a fork, and one whose parent was closed without a merge. It changes only the target, never a branch.
+
 ## v13.97.0 - A lesson can replace an older one, end on a day or at a version, and be measured
 
 ### Added

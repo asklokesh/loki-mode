@@ -11,7 +11,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { filesAtRef, readRef } from "../e10ext/knowledge_facts.ts";
+import { inContainer } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
+import { yamlKey } from "../util/yaml_key.ts";
 
 export interface EvidenceScreen { path: string; sha256: string } // path is relative to the run dir
 export interface EvidenceResult { screens: EvidenceScreen[]; http: boolean; skipped: string | null; e2eSkipped?: string | null; pages?: PageLook[] }
@@ -268,6 +271,21 @@ export function sameFiles(repoDir: string, a: string | null, b: string | null): 
   if (!a || !b) return false;
   try { return a === b || safeGit(repoDir, ["diff", "--name-only", a, b, "--", ".", ":(exclude).loki"]).trim() === ""; } catch { return false; }
 }
+/** Why the app was not started for pictures: one line, with the one setting that allows it. */
+export const NOT_ALLOWED = "the app was not started, so no page was looked at: verify.start_app: true in loki.yaml on the default branch allows it";
+/** The branch a pull request goes into, as intake recorded it for a run that works on the pull request's own branch (`loki address`), or undefined. */
+export const settingsTarget = (intake: Record<string, unknown> | undefined): string | undefined => { const m = intake?.["merge_source"] as { target_sha?: unknown } | undefined; return m ? String(m.target_sha ?? "") : undefined; };
+/** A start script runs with the person's rights and can write anywhere, so Loki starts the app only inside a container or when loki.yaml at the run's base
+ *  commit says verify.start_app: true. A run on a pull request's own branch starts from commits of that pull request, so the file is read where the branch left
+ *  `target`. What cannot be read allows nothing: the folder's own file is part of the change. */
+export function mayStartApp(repoDir: string, baseSha: string | null | undefined, env: NodeJS.ProcessEnv = process.env, target?: string): boolean {
+  if (inContainer(env)) return true;
+  const sha = /^[0-9a-f]{7,64}$/i, split = (): string | null => { try { return sha.test(target!) ? safeGit(repoDir, ["merge-base", baseSha!, target!], { stdio: ["ignore", "pipe", "ignore"] }).trim() || null : null; } catch { return null; } };
+  const ref = !baseSha || !sha.test(baseSha) ? null : target === undefined ? readRef(repoDir, baseSha) : split();
+  if (!ref) return false;
+  const at = filesAtRef(repoDir, ref, ["loki.yaml", "loki.yml"]), said = ["loki.yaml", "loki.yml"].flatMap((n) => at.filter((f) => f.path === n)).map((f) => yamlKey(f.text, "verify", "start_app")).find((v) => v !== null);
+  return /^(true|yes|on)$/i.test(said ?? "");
+}
 /** How the app of this folder starts and what there is to see of the change, or the reason why nothing is started. Starts nothing. */
 function startOf(repoDir: string, changed: string[], opts: Pick<CaptureOpts, "env" | "modelDir" | "routes">): string | { boot: { cwd: string; cmd: string } | null; appDir: string; script: string | null; pages: readonly string[]; apiPaths: string[]; browser: OwnBrowser | null } {
   if (!visualEvidenceEnabled(opts.env)) return "LOKI_VISUAL_EVIDENCE is 0";
@@ -366,15 +384,16 @@ export async function captureInCopy(repoDir: string, dir: string, ref: string, t
 }
 /** Seal hook: returns `{ evidence_screens }` to spread into the receipt body, or `{}`: the pictures of the one look at both versions (before_after.ts lookAtBoth), which is read back when verify took it of
  *  these same files. pages_seen: what a changed page shows and did not before, for the receipt and the pull request; it holds nothing. Records a skip in notProven. Throws only if the stage was aborted, so nothing is written after a limit kill. */
-export async function sealEvidence(repoDir: string, runDir: string, o: { verify?: Record<string, unknown> }, notProven: Set<string>, signal?: AbortSignal, emit?: (type: "app.started", stage: "seal", data: Record<string, unknown>) => void, baseSha = "HEAD"): Promise<{ evidence_screens?: EvidenceScreen[]; evidence_failed?: string; pages_seen?: string[]; pages_looked_at?: string }> {
+export async function sealEvidence(repoDir: string, runDir: string, o: { verify?: Record<string, unknown>; intake?: Record<string, unknown> }, notProven: Set<string>, signal?: AbortSignal, emit?: (type: "app.started", stage: "seal", data: Record<string, unknown>) => void, baseSha = "HEAD"): Promise<{ evidence_screens?: EvidenceScreen[]; evidence_failed?: string; pages_seen?: string[]; pages_looked_at?: string }> {
   const line = (o.verify?.["page_check"] as { line?: unknown } | undefined)?.line, said = typeof line === "string" && line ? { pages_looked_at: line } : {}; // verify's own sentence (before_after.ts pagesLine); the pull request reads it back from the receipt
   if (!visualEvidenceEnabled()) return said;
   const cf = Array.isArray(o.verify?.["changed_files"]) ? (o.verify["changed_files"] as unknown[]).map(String) : [];
   const found = (o.verify?.["page_check"] as { found?: { route: string; text: string }[] } | undefined)?.found ?? [], seen = found.length ? { pages_seen: found.map((f) => `${f.route}: ${f.text}`) } : {};
   const look = async (): Promise<EvidenceResult> => {
-    const why = startOf(repoDir, cf, {});
+    const why = startOf(repoDir, cf, {}), target = settingsTarget(o.intake);
+    if ((typeof why !== "string" || why === NO_BROWSER) && !mayStartApp(repoDir, baseSha, process.env, target)) return { screens: [], http: false, skipped: NOT_ALLOWED };
     if (typeof why === "string") return { screens: [], http: false, skipped: why };
-    const { lookAtBoth } = await import("../integrations/before_after.ts"), k = await lookAtBoth(repoDir, runDir, cf, baseSha, { routes: why.pages, signal, onServer: (pgid) => emit?.("app.started", "seal", { pgid }) }); // the supervisor reaps announced groups on a hard kill
+    const { lookAtBoth } = await import("../integrations/before_after.ts"), k = await lookAtBoth(repoDir, runDir, cf, baseSha, { routes: why.pages, signal, target, onServer: (pgid) => emit?.("app.started", "seal", { pgid }) }); // the supervisor reaps announced groups on a hard kill
     if (typeof k === "string") return { screens: [], http: false, skipped: k };
     return { screens: k.after.screens, http: false, skipped: k.after.why ?? (why.pages.length > 0 && k.after.screens.length === 0 ? "screenshots failed" : null), e2eSkipped: k.after.e2e };
   };

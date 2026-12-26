@@ -13,7 +13,7 @@ import { ignoredPaths, resultTree, safeGit } from "../util/safe_git.ts";
 import { findBrowser, NO_BROWSER, type PageReading } from "../util/own_browser.ts";
 import { maskOutbound } from "../util/redact.ts";
 import { changedPages } from "../features/page_routes.ts";
-import { captureInCopy, captureVisualEvidence, checkScreens, dropLook, hasPickableScript, LOOK_FILE, NO_COPY, notOpened, openCopy, readLook, sameFiles, screenName, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen, type KeptLook, type PageLook, type PageSide } from "../features/visual_evidence.ts";
+import { captureInCopy, captureVisualEvidence, checkScreens, dropLook, hasPickableScript, LOOK_FILE, mayStartApp, NO_COPY, NOT_ALLOWED, notOpened, openCopy, readLook, sameFiles, screenName, settingsTarget, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen, type KeptLook, type PageLook, type PageSide } from "../features/visual_evidence.ts";
 
 export const beforeAfterEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_BEFORE_AFTER"] !== "0";
 export interface BeforeAfterResult { before: EvidenceScreen[]; after: EvidenceScreen[]; reason: string | null; routes: string[]; beforeVideos?: EvidenceScreen[]; afterVideos?: EvidenceScreen[]; answers?: SeenAnswer[] }
@@ -100,7 +100,7 @@ export async function captureBeforeAfter(repoDir: string, runDir: string, change
   return result;
 }
 
-export interface CaptureBothOpts { env?: NodeJS.ProcessEnv; deps?: BeforeAfterDeps; bootMs?: number; signal?: AbortSignal; onServer?: (pgid: number) => void; routes?: readonly string[] }
+export interface CaptureBothOpts { env?: NodeJS.ProcessEnv; deps?: BeforeAfterDeps; bootMs?: number; signal?: AbortSignal; onServer?: (pgid: number) => void; routes?: readonly string[]; target?: string /* settingsTarget */ }
 const appEnv = (env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv => ({ ...(env ?? process.env), LOKI_NO_BROWSER: "1", BROWSER: "none" });
 
 /** One capture of one version, in a copy of its own next to the pictures. The copy and the app are gone when it returns, and when the process ends in the middle of it. */
@@ -133,6 +133,7 @@ function pagesGone(repoDir: string, base: string, tree: string): string[] {
  *  Each version starts once and the older one first: a start can move the data of a database on, and the version before must not run on data the change has moved. So it
  *  is never started again in a run, and what it did not show by then stays unknown. */
 export async function lookAtBoth(repoDir: string, runDir: string, changed: string[], baseRef: string, o: CaptureBothOpts): Promise<KeptLook | string> {
+  if (!mayStartApp(repoDir, baseRef, o.env, o.target)) return NOT_ALLOWED;
   const routes = [...(o.routes ?? changedPages(repoDir, changed).routes)], tree = resultTree(repoDir), kept = readLook(runDir), names = (r: readonly string[]): string => [...r].sort().join("\n");
   if (!tree) return "git could not list the files of the change";
   if (kept && kept.base === baseRef && names(kept.routes) === names(routes) && sameFiles(repoDir, kept.tree, tree)) return kept;
@@ -314,12 +315,14 @@ export async function withPageCheck(ctx: Pick<RunContext, "repoDir" | "runDir" |
   if (r.status !== "completed" || !ctx.runDir) return r;
   const reach = changedPages(ctx.repoDir, changed);
   if (reach.now.length === 0 && reach.left.length === 0) return r;
+  const target = settingsTarget(ctx.outputs().intake);
+  if (reach.now.length > 0 && visualEvidenceEnabled() && hasDevCommand(ctx.repoDir) && !mayStartApp(ctx.repoDir, ctx.baseSha, process.env, target)) return r; // seal and the pull request say it, in one line each
   const t0 = Date.now(), stop = new AbortController(), onStop = (): void => stop.abort(), deadline = (ctx as { verifyDeadlineMs?: number }).verifyDeadlineMs ?? Infinity;
   signal.addEventListener("abort", onStop);
   const timer = Number.isFinite(deadline) ? setTimeout(onStop, Math.min(2 ** 31 - 1, Math.max(0, deadline - 5000 - t0))) : null; // a limit a person set: the checks that ran are worth more than the look
   try {
     if (signal.aborted) stop.abort();
-    const { found, not, line } = await lookForProblems(ctx.repoDir, ctx.runDir, changed, ctx.baseSha, { signal: stop.signal, ...(deps ? { deps } : {}), onServer: (pgid) => ctx.emit("app.started", "verify", { pgid }) }).catch((e) => {
+    const { found, not, line } = await lookForProblems(ctx.repoDir, ctx.runDir, changed, ctx.baseSha, { signal: stop.signal, target, ...(deps ? { deps } : {}), onServer: (pgid) => ctx.emit("app.started", "verify", { pgid }) }).catch((e) => {
       const why = `the look failed: ${maskOutbound(String((e as Error)?.message ?? e)).slice(0, 200)}`, none = [...reach.now.map((route) => ({ route, why })), ...reach.left];
       return { found: [] as PageFinding[], not: none.map(notLine), line: pagesLine(null, none) };
     });

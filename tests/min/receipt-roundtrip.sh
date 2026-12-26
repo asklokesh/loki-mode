@@ -942,7 +942,8 @@ if (process.argv[2] === "stub") {
   console.log("ONE", started, alive, groups.length - started, sealed.evidence_screens?.length, both.before.length, both.after.length, vis.checkScreens(ctx.runDir, sealed.evidence_screens), JSON.parse(readFileSync(`${ctx.runDir}/before_after/seen.json`, "utf8")).pictures.length);
 }
 TS
-pgrow() { (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" PAGE_MARK="$PG/mark" bun "$PG/rows.ts" "$1" 2>&1); }
+# LOKI_IN_CONTAINER=1: these rows are about the look, which Loki takes only where it may start the app (START-1 to START-7).
+pgrow() { (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" PAGE_MARK="$PG/mark" LOKI_IN_CONTAINER=1 bun "$PG/rows.ts" "$1" 2>&1); }
 PG1="$(pgrow stub)"
 has "PAGE-1 a new console error is found, the same one on the version before is not, and a page too wide for a phone is; each new one goes to the fix stage and none adds a check" "$PG1" "PAGE-1 the browser console shows an error: cart 7 is missing | none | the page is wider than the window at phone width: the window is 390 pixels wide and the page 900 (table reaches furthest) | 0 1 0"
 has "PAGE-2 a problem one of two readings shows does not count, nor does one the version before shows in one of its two; each version starts once" "$PG1" "PAGE-2 none 1 0 | none 0 | before+after"
@@ -1042,7 +1043,7 @@ const look = async (...files: string[]) => { for (const f of files) fs.appendFil
 const first = await look("app/globals.css"), then = await look("app/globals.css", "app/about/page.tsx"); console.log("starts", asked.join(", ")); console.log("said", first.split(": ").slice(2).join(": ")); console.log("later", then.split(". ").slice(1).join(". "));
 TS
 git -C "$PG/next" init -q -b main; git -C "$PG/next" config user.name t; git -C "$PG/next" config user.email t@example.invalid; git -C "$PG/next" add .; git -C "$PG/next" commit -q -m base
-PGR1="$(ROOT="$ROOT" PG="$PG" bun "$PG/reach.ts" 2>&1)" NOVAL="and the project's own tests, fixtures and seed name none"
+PGR1="$(ROOT="$ROOT" PG="$PG" LOKI_IN_CONTAINER=1 bun "$PG/reach.ts" 2>&1)" NOVAL="and the project's own tests, fixtures and seed name none"
 row() { [ "$(printf '%s\n' "$PGR1" | grep "^$2 ")" = "$2 $3" ] && ok "$1" || bad "$1: got $(printf '%s\n' "$PGR1" | grep "^$2 " || printf '%s' "$PGR1" | head -5)"; }
 row "PAGE-14 a component leads to the pages the router lists that use it, through an alias and a folder's index, and not to the whole app" total "/cart / | -"
 row "PAGE-14 a style of a style leads to the page whose stylesheet uses it" vars "/cart | -"
@@ -1083,14 +1084,14 @@ REAL /added the page did not load: the app answered 500"
     has "PAGE-8 the fix stage's brief carries the finding" "$PG2" "BRIEF true"
     has "PAGE-9 every app started is gone, and the seal and the pull request show those pictures and start no app" "$PG2" "ONE 4 0 0 5 5 5 null 5"
     # Stopped in the middle of a look, by TERM: no copy, no worktree, no browser folder and no app stay.
-    mkdir -p "$PG/tmp"; (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" PAGE_MARK="$PG/mark" TMPDIR="$PG/tmp" exec bun "$PG/rows.ts" cut) > "$PG/cut.out" 2>&1 & cutpid=$!
+    mkdir -p "$PG/tmp"; (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" PAGE_MARK="$PG/mark" TMPDIR="$PG/tmp" LOKI_IN_CONTAINER=1 exec bun "$PG/rows.ts" cut) > "$PG/cut.out" 2>&1 & cutpid=$!
     for _ in $(seq 1 200); do [ -n "$(find "$PG/runs/cut" "$PG/tmp" -name "loki-browser-*" 2>/dev/null)" ] && break; sleep 0.05; done; sleep 0.3
     kill -TERM "$cutpid"; wait "$cutpid"; r="$? $(find "$PG/runs/cut/before_after" -maxdepth 2 \( -name '*-tree' -o -name browser \) | wc -l | tr -d ' ') $(ls "$PG/tmp" | grep -c loki-browser) $(git -C "$PG/app" worktree list | wc -l | tr -d ' ')"
     pgid="$(sed -n 's/^APP //p' "$PG/cut.out" | head -1)"; sleep 0.3; [ -n "$pgid" ] && ! kill -0 -- "-$pgid" 2>/dev/null && r="$r gone"
     [ "$r" = "143 0 0 1 gone" ] && ok "PAGE-23 a look that is stopped by TERM leaves no copy, no worktree, no browser folder and no app" || bad "PAGE-23 gave: $r"
     # Three whole runs on the stub provider. The page breaks in the build and the fix stage is told: once it mends it, once it says the change is not the cause, once it changes nothing.
     pgrun() { # pgrun <name> <fix env...>
-        local d="$T/page-$1"; shift; mkdir -p "$d"; cp -R "$FIX/repo" "$d/repo"; cp -R "$PG/app/server.cjs" "$PG/app/package.json" "$d/repo/"; mkdir "$d/repo/public"; echo "<p>home</p>" > "$d/repo/public/index.html"
+        local d="$T/page-$1"; shift; mkdir -p "$d"; cp -R "$FIX/repo" "$d/repo"; cp -R "$PG/app/server.cjs" "$PG/app/package.json" "$d/repo/"; mkdir "$d/repo/public"; echo "<p>home</p>" > "$d/repo/public/index.html"; printf 'verify:\n  start_app: true\n' > "$d/repo/loki.yaml"
         git -C "$d/repo" init -q -b main; git -C "$d/repo" config user.name e2e; git -C "$d/repo" config user.email e2e@example.invalid; git -C "$d/repo" add .; git -C "$d/repo" commit -q -m base
         mkdir -p "$d/repo/.loki/runs/killed/before_after/head-tree/x" "$d/repo/.loki/runs/killed/before_after/after/browser/y" # what a killed run left
         (cd "$d/repo" && env LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" E2E_STUB_MODE=done \
@@ -1127,7 +1128,7 @@ fs.rmSync("node_modules", { recursive: true }); fs.writeFileSync("written.txt", 
 require("node:http").createServer((q, s) => s.end(`${dep} ${lib} ${fs.readFileSync("word", "utf8").trim()}`)).listen(process.env.PORT, "127.0.0.1");
 JS
 echo '{"name":"shop","workspaces":["packages/*"],"scripts":{"prestart":"npm run --silent wipe","wipe":"git config core.hooksPath .hooks; rm -rf node_modules/kept packages/lib/node_modules/kept","start":"node server.cjs"}}' > "$CP/shop/package.json"
-echo '{"openapi":"3.0.0","paths":{"/health":{}}}' > "$CP/shop/openapi.json"; printf 'node_modules\n.loki\n' > "$CP/shop/.gitignore"; echo old > "$CP/shop/word"
+echo '{"openapi":"3.0.0","paths":{"/health":{}}}' > "$CP/shop/openapi.json"; printf 'node_modules\n.loki\n' > "$CP/shop/.gitignore"; echo old > "$CP/shop/word"; printf 'verify:\n  start_app: true\n' > "$CP/shop/loki.yaml"
 echo 'module.exports = "dep"' > "$CP/shop/node_modules/dep/index.js"; echo '{"name":"lib","main":"i.js"}' > "$CP/shop/packages/lib/package.json"; echo 'module.exports = "lib-" + require("inner")' > "$CP/shop/packages/lib/i.js"
 echo 'module.exports = 1' > "$CP/shop/packages/lib/node_modules/inner/index.js"; ln -s ../packages/lib "$CP/shop/node_modules/lib"; echo mine > "$CP/shop/node_modules/kept"; echo mine > "$CP/shop/packages/lib/node_modules/kept"
 git -C "$CP/shop" init -q -b main; git -C "$CP/shop" config user.name t; git -C "$CP/shop" config user.email t@example.invalid; git -C "$CP/shop" add .; git -C "$CP/shop" commit -q -m base; echo new > "$CP/shop/word"
@@ -1136,20 +1137,60 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 const cp = process.env.CP!, src = `${process.env.ROOT}/loki-ts/src`, m = await import(`${src}/integrations/before_after.ts`), vis = await import(`${src}/features/visual_evidence.ts`);
 process.env.LOKI_VISUAL_EVIDENCE = "1"; process.env.npm_config_local_prefix = `${cp}/shop`;
 const shop = (n: string) => { cpSync(`${cp}/shop`, `${cp}/${n}`, { recursive: true, verbatimSymlinks: true }); mkdirSync(`${cp}/run/${n}`, { recursive: true }); return [`${cp}/${n}`, `${cp}/run/${n}`] as const; };
+const headOf = async (d: string) => (await Bun.$`git -C ${d} rev-parse HEAD`.text()).trim();
 const whole = (d: string) => [existsSync(`${d}/node_modules/kept`), existsSync(`${d}/packages/lib/node_modules/kept`), !existsSync(`${d}/written.txt`), !readFileSync(`${d}/.git/config`, "utf8").includes("hooksPath"), !existsSync(`${d}/.git/worktrees`)].join(" ");
 const said = (r: { answers?: { before: { body: string } | null; after: { body: string } | null }[]; reason: string | null }) => r.answers?.map((a) => `${a.before?.body} / ${a.after?.body}`).join() || r.reason;
-const [a, ra] = shop("a"); console.log("COPY-1", said(await m.captureBeforeAfter(a, ra, ["word"], "HEAD")), "|", whole(a));
-const [b, rb] = shop("b"), notes = new Set<string>(); await vis.sealEvidence(b, rb, { verify: { changed_files: ["word"] } }, notes); console.log("COPY-2", [...notes].join() || "none", "|", whole(b));
+const [a, ra] = shop("a"); console.log("COPY-1", said(await m.captureBeforeAfter(a, ra, ["word"], await headOf(a))), "|", whole(a));
+const [b, rb] = shop("b"), notes = new Set<string>(); await vis.sealEvidence(b, rb, { verify: { changed_files: ["word"] } }, notes, undefined, undefined, await headOf(b)); console.log("COPY-2", [...notes].join() || "none", "|", whole(b));
 if (vis.openCopy) {
   const deps = { capture: vis.captureVisualEvidence, copy: (p: string, d: string, ref: string, tree: string | null) => vis.openCopy(p, d, ref, tree, undefined, async () => false) }; // a disk that has no such copy
-  const [c, rc] = shop("c"), first = said(await m.captureBeforeAfter(c, rc, ["word"], "HEAD", { deps })); await Bun.write(`${c}/package.json`, JSON.stringify({ name: "shop", scripts: { start: "node server.cjs" } })); await Bun.$`git -C ${c} commit -qam plain`; rmSync(`${rc}/before_after`, { recursive: true });
-  console.log("COPY-3", first, "|", said(await m.captureBeforeAfter(c, rc, ["word"], "HEAD", { deps })), "|", whole(c), existsSync(`${rc}/before_after/base-tree`), existsSync(`${rc}/before_after/head-tree`));
+  const [c, rc] = shop("c"), first = said(await m.captureBeforeAfter(c, rc, ["word"], await headOf(c), { deps })); await Bun.write(`${c}/package.json`, JSON.stringify({ name: "shop", scripts: { start: "node server.cjs" } })); await Bun.$`git -C ${c} commit -qam plain`; rmSync(`${rc}/before_after`, { recursive: true });
+  console.log("COPY-3", first, "|", said(await m.captureBeforeAfter(c, rc, ["word"], await headOf(c), { deps })), "|", whole(c), existsSync(`${rc}/before_after/base-tree`), existsSync(`${rc}/before_after/head-tree`));
+}
+// The switch: the start script writes a file outside the copy, which only a start can do. `at` is the loki.yaml of the base commit, `change` the one the change brings.
+const start = async (n: string, at: string | null, change: string | null, env: Record<string, string> = {}) => {
+  const [d, run] = shop(n), out = `${cp}/${n}.outside`, notes = new Set<string>(), old = { ...process.env };
+  await Bun.write(`${d}/package.json`, JSON.stringify({ name: "shop", scripts: { start: `echo x >> '${out}'; node server.cjs` } }));
+  if (at === null) await Bun.$`rm ${d}/loki.yaml`; else await Bun.write(`${d}/loki.yaml`, at);
+  await Bun.$`git -C ${d} commit -qam base`; const base = await headOf(d);
+  if (change !== null) { await Bun.write(`${d}/loki.yaml`, change); await Bun.$`git -C ${d} add loki.yaml`; await Bun.$`git -C ${d} commit -qm change`; }
+  Object.assign(process.env, env);
+  try {
+    const pr = await m.captureBeforeAfter(d, run, ["word"], base); await vis.sealEvidence(d, run, { verify: { changed_files: ["word"] } }, notes, undefined, undefined, base);
+    return [existsSync(out) ? `started ${readFileSync(out, "utf8").trim().split("\n").length}` : "not started", m.plainWhy(pr.reason ?? "").includes("verify.start_app: true in loki.yaml") ? "pull request says it" : "-", [...notes].some((x) => /^visual evidence skipped: .*verify\.start_app: true in loki\.yaml/.test(x)) ? "receipt says it" : "-"].join(", ");
+  } finally { process.env = old; }
+};
+const yes = "verify:\n  start_app: true\n", no = "verify:\n  start_app: false\n";
+console.log("START-1", await start("s1", null, null)); console.log("START-2", await start("s2", yes, no)); console.log("START-3", await start("s3", null, yes), "|", await start("s4", no, yes)); console.log("START-4", await start("s5", null, null, { LOKI_IN_CONTAINER: "1" }));
+{ const [d, run] = shop("s6"), notes = new Set<string>(); await vis.sealEvidence(d, run, { verify: { changed_files: ["word"] } }, notes); console.log("START-5", said(await m.captureBeforeAfter(d, run, ["word"], "no-such-commit")), "|", [...notes].join()); }
+// A run on the pull request's own branch (loki address): it starts from a commit of that pull request, which here holds the setting. `main`: what the target says.
+const address = async (n: string, main: string | null) => {
+  const [d, run] = shop(n), out = `${cp}/${n}.outside`, { intakeMergeSource } = await import(`${src}/util/base_guard.ts`), notes = new Set<string>();
+  await Bun.write(`${d}/package.json`, JSON.stringify({ name: "shop", scripts: { start: `echo x >> '${out}'; node server.cjs` } })); if (main === null) await Bun.$`rm ${d}/loki.yaml`;
+  await Bun.$`git -C ${d} commit -qam main`; await Bun.$`git -C ${d} update-ref refs/remotes/origin/main HEAD`; await Bun.$`git -C ${d} switch -qc theirs`;
+  await Bun.write(`${d}/loki.yaml`, main === null ? yes : no); await Bun.$`git -C ${d} add loki.yaml`; await Bun.$`git -C ${d} commit -qm theirs`;
+  const base = await headOf(d), intake = intakeMergeSource(d, { LOKI_ADDRESS_BASE: "main" });
+  await m.captureBeforeAfter(d, run, ["word"], base, { target: vis.settingsTarget?.(intake) }); await vis.sealEvidence(d, run, { intake, verify: { changed_files: ["word"] } }, notes, undefined, undefined, base);
+  return existsSync(out) ? "started" : "not started";
+};
+console.log("START-6", await address("s7", null), "|", await address("s8", yes));
+{ // the page look of verify itself, on a page file: off, it starts nothing and gives verify's result back as it was
+  const [d, run] = shop("s9"); await Bun.$`rm ${d}/loki.yaml`; await Bun.write(`${d}/index.html`, "a"); await Bun.$`git -C ${d} add -A`; await Bun.$`git -C ${d} commit -qm base`; await Bun.write(`${d}/index.html`, "b");
+  const asked: string[] = [], deps = { copy: async () => ({ linked: false }), capture: async (_t: string, sub: string) => { asked.push(sub); return { screens: [], http: false, skipped: "x" }; } }, r = { status: "completed", data: { changed_files: ["index.html"] } };
+  const got = await m.withPageCheck({ repoDir: d, runDir: run, baseSha: await headOf(d), emit: () => {}, outputs: () => ({}) }, r, new AbortController().signal, deps); console.log("START-7", asked.length, got === r);
 }
 TS
 CP1="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" CP="$CP" bun "$CP/rows.ts" 2>&1)"
 has "COPY-1 a start script that empties node_modules and sets up git hooks runs in a copy of each version: both answer, and the person's folder is as it was" "$CP1" "COPY-1 dep lib-1 old / dep lib-1 new | true true true true true"
 has "COPY-2 the receipt's own pictures are taken in a copy too" "$CP1" "COPY-2 none | true true true true true"
 has "COPY-3 a disk that cannot copy: an app whose start cleans is not started and it is said why; another one runs on links and empties only them" "$CP1" "COPY-3 the app was not started: its start command installs, cleans or generates files, and this disk cannot give it a copy of node_modules of its own | dep lib-1 new / dep lib-1 new | true true true true true false false"
+has "START-1 without verify.start_app Loki starts nothing: a start script that writes outside the copy wrote nothing, and both places name the setting" "$CP1" "START-1 not started, pull request says it, receipt says it"
+has "START-2 with verify.start_app: true at the base commit the app starts as before, once for each version" "$CP1" "START-2 started 2, -, -"
+has "START-3 a change that turns the setting on does not turn it on for itself" "$CP1" "START-3 not started, pull request says it, receipt says it | not started, pull request says it, receipt says it"
+has "START-4 inside a container the app starts without the setting" "$CP1" "START-4 started 2, -, -"
+has "START-5 a base commit that cannot be read allows nothing, whatever the folder says" "$CP1" "START-5 the app was not started"
+has "START-6 loki address reads the setting where the pull request left its target: one the pull request holds does not count, and one it takes out still does" "$CP1" "START-6 not started | started"
+has "START-7 verify's look at the pages is behind the same setting: it starts nothing and leaves the result as it was" "$CP1" "START-7 0 true"
 
 # ---- C1: attestation bundle (LOKI_ATTEST=1 at seal, loki proof bundle --attest after the fact) ----
 C1="$T/c1"

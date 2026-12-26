@@ -21,7 +21,8 @@ import { ensureOwnerTenant, runTenancyCommand, tenancyOn, TENANCY_USAGE } from "
 import { installRoot } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { registeredCheckouts, repoRecord } from "../util/repo_record.ts";
-import { folderLockPath, processStartTime, runLockOn } from "../util/run_pid.ts";
+import { folderLockPath, inContainer, processStartTime, runLockOn } from "../util/run_pid.ts";
+export { inContainer };
 import { noProgressRounds } from "../engine10/types.ts";
 import { atomicWriteJson, atomicWriteText } from "../util/atomic.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -292,15 +293,6 @@ export const serviceFile = (env: NodeJS.ProcessEnv, o: { throwaway?: boolean } =
 export function clearStop(env: NodeJS.ProcessEnv, o: { throwaway?: boolean } = {}): void {
   const f = serviceFile(env, o), s = readService(f);
   if (s.stopped || s.failed) writeService(f, { stopped: null, failed: null });
-}
-
-/** True inside a container: LOKI_IN_CONTAINER=1 or 0 decides (the images set 1; tests pin 0), else /.dockerenv (Docker) or
- *  /run/.containerenv (Podman) exists. */
-export function inContainer(env: NodeJS.ProcessEnv, exists: (p: string) => boolean = existsSync): boolean {
-  const v = (env.LOKI_IN_CONTAINER ?? "").toLowerCase();
-  if (v === "1" || v === "true") return true;
-  if (v === "0" || v === "false") return false;
-  return exists("/.dockerenv") || exists("/run/.containerenv");
 }
 
 /** The person asked for the dashboard or its API: LOKI_DASHBOARD=true, which the container wrappers (`loki docker start --api`,
