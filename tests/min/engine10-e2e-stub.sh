@@ -2732,7 +2732,7 @@ url="https://github.com/acme/fixture/pull/9"
 [ "$1 $2" = "auth status" ] && { echo "Logged in to github.com account acme (stub)"; exit 0; }
 [ "$1 $2" = "auth token" ] && { echo "stub-token-not-real"; exit 0; }
 case "$1 $2" in
-  "issue view") printf '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/fixture/issues/7","state":"OPEN","comments":[]}\n'; exit 0 ;;
+  "issue view") printf '{"number":7,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) and sub(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/fixture/issues/7","state":"OPEN","comments":[]}\n'; exit 0 ;;
   "pr list")
     case " $* " in
       *" --head "*) h="$(printf '%s\n' "$@" | awk 'f{print;exit} $0=="--head"{f=1}')"; [ "$h" = "$BSY_DRAFT_BRANCH" ] && printf 'OPEN %s\n' "$url"; exit 0 ;;
@@ -2759,6 +2759,14 @@ esac
 exec "$BSY_STUB" "$@"
 SH
 chmod +x "$T/bsy-ghbin/gh" "$T/bsy-cont-claude"
+# The outside session's script for these legs: the change holds the draft's sub() beside multiply(), and VERIFIED needs every function the change adds run by a check from outside.
+# The issue names sub() too: a check of a function the task does not name never counts (util/label_gate.ts whyNot).
+cat > "$T/bsy-proof.sh" <<'SH'
+#!/bin/bash
+. "$LOKI_SCRATCH/loki-check.sh"
+loki_cmd 1 "multiply gives the product" bun -e 'import * as c from "./calc"; const multiply = ((c as Record<string, unknown>).multiply ?? (() => "nothing")) as (a: number, b: number) => unknown; console.log("multiply gives " + multiply(2, 3) + ", " + multiply(-4, 5)); if (multiply(2, 3) !== 6 || multiply(-4, 5) !== -20) process.exit(1);'
+loki_cmd 1 "sub gives the difference" bun -e 'import * as c from "./calc"; const sub = ((c as Record<string, unknown>).sub ?? (() => "nothing")) as (a: number, b: number) => unknown; console.log("sub gives " + sub(7, 3) + ", " + sub(2, 5)); if (sub(7, 3) !== 4 || sub(2, 5) !== -3) process.exit(1);'
+SH
 # bsy_cont <label> <conflict|clean> [1 = the session resolves] -> D, REPO, OUT, RC, RUNDIR, BSY_H (draft head), BSY_T (target tip), BSY_B0 (draft base)
 bsy_cont() {
     local label="$1" move="$2" res="${3:-}" W O br="loki/e10-20261201T000000Z-abcd"
@@ -2778,7 +2786,7 @@ bsy_cont() {
         -u LOKI_REVIEW_PROVIDER -u LOKI_REVIEW_DEFAULT -u LOKI_XVENDOR_DEFAULT -u LOKI_RISK_TIER -u LOKI_PR_DRAFT -u LOKI_PR_BASE -u LOKI_BASE_CURRENT -u LOKI_E10_BASE \
         GIT_CONFIG_GLOBAL="$D/gitconfig" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$T/bsy-cont-claude" BSY_STUB="$FIX/bin/claude" BSY_RESOLVE="$res" PATH="$T/bsy-ghbin:$FIX/bin:$PATH" GH_CONFIG_DIR="$D/ghcfg" \
         BSY_GH_LOG="$D/gh.log" BSY_DRAFT_BRANCH="$br" BSY_DRAFT_HEAD="$BSY_H" LOKI_ISSUE_PREFLIGHT=0 E2E_STUB_LINECHECK_FILE="$D/linecheck.txt" \
-        E2E_STUB_MODE=done E2E_STUB_LOG="$D/stub.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" \
+        E2E_STUB_PROVER_FILE="$T/bsy-proof.sh" E2E_STUB_MODE=done E2E_STUB_LOG="$D/stub.log" LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "acme/fixture#7" 2>&1)"
     RC=$?
     RUNDIR="$(ls -d "$REPO"/.loki/runs/e10-*/ 2>/dev/null | while IFS= read -r x; do [ -f "$x/receipt.json" ] && printf '%s\n' "${x%/}"; done | tail -1)"
@@ -3473,8 +3481,9 @@ rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function 
 rw_engine proved "$RWD/list.md"; RWF="$(rw_facts)"
 # The lines state an example (multiply(2, 3) returns 6), and a script that only reads calc.ts asks neither, so both lines read unmet and are handed back once.
 [ "$RWF" = "NOT_PROVEN road=work source=text lines=2 receipt=unmet,unmet own=0 reruns=yes noscript=no plan=skipped src=issue cap=2400" ] \
-&& [ "$(sed 's/review linecheck/linecheck review/' <<< "$RWSTAGES")" = "implement linecheck review implement linecheck implement implement prover linecheck " ] \
-    && ok "RW-02 proved: the same text task with a proof script that only reads calc.ts is NOT PROVEN, both example lines unmet although each check passed; the unmet lines are handed back ($RWSTAGES)" || bad "RW-02 proved gave: $RWF; sessions '$RWSTAGES' ($(grep -E '^(Outcome|NOT PROVEN)' <<< "$RWOUT" | tr '\n' ' ' | cut -c1-600))"
+&& [ "$(sed 's/review linecheck/linecheck review/' <<< "$RWSTAGES")" = "implement linecheck review implement linecheck implement implement prover prover linecheck " ] \
+    && grep -A1 '^No check of yours enters these branches and functions of the change:$' "$RWP.prover0" | grep -q 'function multiply$' \
+    && ok "RW-02 proved: the same text task with a proof script that only reads calc.ts is NOT PROVEN, both example lines unmet although each check passed; the unmet lines are handed back, and the outside session is asked once more for a check that enters multiply() ($RWSTAGES)" || bad "RW-02 proved gave: $RWF; sessions '$RWSTAGES' ($(grep -E '^(Outcome|NOT PROVEN)' <<< "$RWOUT" | tr '\n' ' ' | cut -c1-600))"
 # E1 (#682, OUTBOUND-EVIDENCE-MASK): a run with checks that ask the example lines, where each passing step also prints a token set (a whole JWT, a JWT the helper's 300-character cut
 # ends early, a GitHub-shaped token, a Bearer value), assembled here at run time. The label is that of the same checks printing nothing; no outbound file holds a
 # canary piece (receipt.json without its own signature, receipt.md, events.jsonl; --no-pr writes no PR body or comment). Here the canaries reach the receipt
@@ -3714,8 +3723,8 @@ rw_proof -
 # ---- THIN-WRAP stub-run legs (#712; the pure cells sit beside SEAL-REUSE) ------------------------------------------------------------------------------------
 # An issue (LOKI_E10_ISSUE_JSON, two acceptance lines) on the stub provider through the committed bundle. tests/min/fixtures/thin-wrap/claude answers the thin
 # route's sessions by LOKI_E10_STAGE and LOKI_ITERATION (the e2e stub matches neither brief) and logs "<iteration> <kind>" per call; every other call goes to
-# the e2e stub. The proof scripts read calc.ts only, so no leg here reaches VERIFIED on its checks (R2-5, as in RW-02); the legs read the route, not the label,
-# except cell 11, whose label is the point.
+# the e2e stub. Cells 7 and 8 are one clean pass, so their script calls multiply() (after one that only reads calc.ts the prover is asked once
+# more); a leg whose script only reads calc.ts does not reach VERIFIED on its checks (R2-5, as in RW-02). The legs read the route, not the label, except cell 11, whose label is the point.
 TWD="$T/thinwrap"; mkdir -p "$TWD"
 tw_cfg() { rm -rf "$TWD/cfg"; mkdir -p "$TWD/cfg"; } # a clean set of wrapper settings for the next leg
 tw_script() { # tw_script <file> <check for item 1> <check for item 2>: a proof script in the shape loki-check.sh expects
@@ -3773,7 +3782,7 @@ TWPY
 }
 # Cell 7, happy path: the change is right and the prover's two checks pass; the reviewer passes. Sessions: the author once and the prover once; one read in the
 # loop (the seal reads again on its own); no -pf, no -rv; Loki's own run of the prover's script is the judge.
-tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts' 'loki_cmd 1 "entry path: the existing add is still there" grep -q "export function add" calc.ts'
+tw_cfg; tw_script proof.sh "$FN_M1" "$FN_M2" 'loki_cmd 1 "entry path: the existing add is still there" grep -q "export function add" calc.ts'
 tw_engine happy LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=PASS; TWF="$(tw_facts)"
 case "$TWF" in *" thin=true exit=done pa=script rounds=1 restored= created= undone=none early=1 reruns=1 last=0/0 judge=count_of_Loki-run_checks rerun=yes noindep=no open=no brief=thin ids=1 leak=no")
     [ "$TWSESS" = "author prover " ] && ! grep -qE -- '-(rv|pf|c|rr|ns|pr)( |$)' "$TWDIR/tw.log" \
@@ -3798,7 +3807,7 @@ CFPY
 )"
 [ "$CF" = "1 2 True True True True" ] && ok "E10 contract: the thin brief on file carries the contract with both numbered lines right after the task block, and one contract.frozen event names 2 lines" || bad "E10 contract on the thin stub run gave: $CF"
 # Cell 8: the prover edits a tracked file and creates one; both are put back, named, and absent from what the run committed.
-tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'; : > "$TWD/cfg/prover_edit"
+tw_cfg; tw_script proof.sh "$FN_M1" "$FN_M2"; : > "$TWD/cfg/prover_edit"
 tw_engine proveredit; TWF="$(tw_facts)"
 case "$TWF" in *" pa=script rounds=1 restored=calc.ts created=prover-made.txt "*" leak=no") ok "THIN-WRAP stub run 8: the prover's edit to calc.ts is restored and its new file removed, both named in proof_author, and neither is in the committed change" ;;
     *) bad "THIN-WRAP stub run 8 gave: $TWF" ;; esac
