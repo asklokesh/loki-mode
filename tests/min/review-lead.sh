@@ -23,7 +23,7 @@ say("a bare name stands for any file called that, and a host with a port is no f
 while IFS= read -r l; do case "$l" in "ok "*) ok "${l#ok }" ;; *) bad "${l#bad }" ;; esac; done <<< "$OUT"
 [ "$(printf '%s\n' "$OUT" | grep -c .)" = 9 ] || bad "expected 9 rows, got: $OUT"
 
-# IMPLIED LINES: what Loki assumed the request implies reaches the reviewer apart from the acceptance lines, and one left out never holds the label.
+# IMPLIED LINES: what Loki assumed the request implies reaches the reviewer apart from the acceptance lines, and one left out is an observation unless the reviewer says the request asks for it.
 printf '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = -p ] && { printf "%%s" "$2" > "$RL_OUT"; break; }; shift; done\ncat "$RL_REPLY"\n' > "$T/claude"; chmod +x "$T/claude"
 git -C "$R" config commit.gpgsign false; printf 'one\n2\nthree\n' > "$R/src/queue.ts"; git -C "$R" add src/queue.ts; git -C "$R" commit -q -m change
 OUT="$(ROOT="$ROOT" R="$R" T="$T" bun --no-env-file --config=/dev/null -e '
@@ -41,9 +41,10 @@ async function go(reply, env = {}, given = intake) {
 const a = await go(`VERDICT: BLOCK\n- UNMET: ${line}`), p = a.prompt, at = p.indexOf("Nobody asked for them"), asked = p.slice(0, at);
 say("the reviewer reads an implied line as assumed, after the lines that were asked for and never among them", at > 0 && asked.includes("the queue holds two") && !asked.includes(line) && p.indexOf(`- ${line} (src/list.ts)`) > at && p.indexOf(line) < p.indexOf("```diff"), p.slice(-900));
 say("a plain assumption is not given as an implied line", at > 0 && !p.includes("the size is a count"));
-say("an implied line filed as UNMET reads as INFO and holds nothing", a.xr.level === "flag" && a.xr.kinds?.[0] === "INFO" && a.held.length === 0 && a.xr.defects.length === 0, a.xr);
+const n = await go(`VERDICT: FLAG\n- INFO: ${line}`);
+say("an implied line filed as INFO holds nothing; one the reviewer still files as UNMET holds, since Loki may have read an asked line as implied", n.held.length === 0 && a.xr.kinds?.[0] === "UNMET" && a.held.length === 1, [n.xr, a.xr]);
 const b = await go(`VERDICT: FLAG\n- UNMET: the queue holds two\n- DEFECT: ${line}: src/queue.ts:2 throws\n- UNMET: ${line}`);
-say("an asked line stays UNMET and a DEFECT stays a DEFECT beside it", b.xr.level === "flag" && b.held.length === 2 && b.xr.kinds.join() === "UNMET,INFO,DEFECT" && b.xr.defects.length === 1, b.xr);
+say("an asked line stays UNMET and a DEFECT stays a DEFECT beside it", b.xr.level === "flag" && b.held.length === 3 && b.xr.kinds.join() === "UNMET,UNMET,DEFECT" && b.xr.defects.length === 1, b.xr);
 const c = await go(`VERDICT: FLAG\n- UNMET: ${line}`, {}, { ...intake, issue_acceptance: [line] });
 say("the same words as an acceptance line stay UNMET", c.xr.kinds?.[0] === "UNMET" && c.held.length === 1, c.xr);
 const d = await go("VERDICT: PASS", { LOKI_E10_REVIEW_KINDS: "0" }), e = await go("VERDICT: PASS", {}, { ...intake, assumptions: ["the size is a count (evidence: none)"] });
