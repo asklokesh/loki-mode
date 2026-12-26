@@ -9,15 +9,15 @@ Verified from vendor documentation, 2026-07-31:
 
 | Tool | Air-gapped |
 |---|---|
-| Devin | **No.** Single-tenant VPC via AWS PrivateLink, customer-managed KMS, a federal docs tree -- but "Devin's brain... always resides within Cognition's Cloud." |
+| Devin | **Yes, as a beta** (checked 2026-12-26). The [air-gapped build](https://docs.devin.ai/federal/air-gapped/overview.md) of Devin Desktop and the CLI uses model endpoints you host. The hosted product does not run disconnected: single-tenant VPC via AWS PrivateLink, customer-managed KMS, a federal docs tree -- but "Devin's brain... always resides within Cognition's Cloud." |
 | Cursor | No. Cloud service; embeddings are uploaded (obfuscated and encrypted). |
 | Claude Code | Partly. Runs against Bedrock / Vertex / Foundry in your own cloud, so data residency is yours -- but a model endpoint is still required. |
 | Lovable, Replit, Emergent | No. Browser products on their infrastructure. |
 | opencode | Structurally yes (MIT, self-hostable) -- but no SSO, audit logs, or support. |
 
-Devin's is the strongest enterprise packaging in the category and it still
-cannot run disconnected. That is a structural property of a hosted control
-plane, not an oversight.
+Devin's is the strongest enterprise packaging in the category. Its hosted
+product still cannot run disconnected, which is a structural property of a hosted
+control plane. Its air-gapped build, a beta, is a separate product.
 
 ## What we measured
 
