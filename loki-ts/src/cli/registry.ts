@@ -170,7 +170,7 @@ export const REGISTRY: readonly CmdSpec[] = [
     subcommands: [
       sub("list", "All learnings", { flags: [bool("--json", "Print the learnings summary as JSON")] }),
       sub("learn", "Learn lessons from a merged PR's review comments", { positionals: [{ name: "pr", type: "string" }] }),
-      sub("lessons", "List PR review lessons with approval state, uses and outcomes; approve <id> or apply <id> (same as loki lessons)", { flags: [bool("--json", "Print the lessons as JSON")] }),
+      sub("lessons", "List PR review lessons with approval state, uses and outcomes; approve <id>, take-back <id> or apply <id> (same as loki lessons)", { flags: [bool("--json", "Print the lessons as JSON")] }),
       sub("brief", "Print the lessons and learnings block an engine10 run injects", { flags: [str("--task", "text", "Task text used to pick relevant lessons")] }),
       sub("show", "Show one learning"),
       sub("search", "Search learnings"),
@@ -186,7 +186,8 @@ export const REGISTRY: readonly CmdSpec[] = [
   }),
   cmd("lessons", "HIDE", "bun", "Review lessons learned from merged PRs: list them, approve one so later runs read it, or write its proposed guidance edit", "R3 approved learning; the same subtree as loki memory lessons", {
     flags: [json], subcommands: [
-      sub("approve", "Approve one lesson so every later run in this repository finds it in .loki-knowledge/reviews/ (on this machine)", { positionals: [{ name: "id", type: "string" }] }),
+      sub("approve", "Approve one lesson so every later run in this repository finds it in .loki-knowledge/reviews/ (on this machine)", { positionals: [{ name: "id", type: "string" }], flags: [str("--replaces", "<id>", "An older lesson this one replaces (repeatable): it is kept, and no run reads it")] }),
+      sub("take-back", "Take the yes back: the lesson waits again, and what it replaced is read again", { positionals: [{ name: "id", type: "string" }] }),
       sub("apply", "Write the lesson's proposed AGENTS.md line or .loki-checklist.json item into the working tree for you to commit", { positionals: [{ name: "id", type: "string" }] }),
     ], example: "loki lessons approve prl-0123456789ab",
   }),

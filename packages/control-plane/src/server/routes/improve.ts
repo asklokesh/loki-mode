@@ -25,7 +25,7 @@ import { allowAlone, aloneState, takeBackAlone } from "../../../../../loki-ts/sr
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
 import { caseOf, type EvalCase } from "../../../../../loki-ts/src/commands/review_eval.ts";
 import { recordDir, repoId, writeAtomic } from "../../../../../loki-ts/src/util/repo_record.ts";
-import { approvalOn, approvedOnBase, approveLesson, learnFromPr, loadDropped, loadDroppedNotes, loadLessons, removeLesson, restoreLesson, textSha, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
+import { approvalOn, approvedOnBase, approveLesson, learnFromPr, lessonStanding, loadDropped, loadDroppedNotes, loadLessons, removeLesson, restoreLesson, takeBackApproval, textSha, type ApprovalSaid, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
 import { stoppedFor } from "../stopper.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -187,8 +187,27 @@ function droppedIn(dir: string, repo: string): { id: string; text: string; dropp
     .map(({ note, dropped_at }) => ({ id: note.id, text: cleanQuoted(note.text, 4000), dropped_at }));
 }
 
+/** A note a person said yes to. `read`: false when no run reads it, and `say` then says why; ids stay out of the words. */
+export interface ApprovedNote { id: string; text: string; pr_url: string; number: number; at: string | null; read: boolean; say: string }
+function approvedIn(dir: string, repo: string): ApprovedNote[] {
+  const all = loadLessons(dir), standing = lessonStanding(dir), clip = (id: string): string => cleanQuoted((all.find((l) => l.id === id)?.text ?? "a newer note").replace(/\s+/g, " "), 160), mine = `${repo.toLowerCase()}#`;
+  return all.filter((l) => l.approval?.state === "approved" && l.kind !== "receipt" && l.kind !== "run" && typeof l.source?.pr === "string" && l.source.pr.toLowerCase().startsWith(mine)).map((l) => {
+    const st = standing(l), edited = l.approval!.text_sha256 !== textSha(l.text), older = (l.approval!.replaces ?? []).filter((id) => all.some((x) => x.id === id));
+    const say = [st.replaced_by ? `Replaced by: "${clip(st.replaced_by)}". No run reads this one.` : edited ? "Its words changed after the yes, so no run reads it." : "Later runs read it.", ...older.map((id) => `It replaces: "${clip(id)}".`)].join(" ");
+    return { id: l.id, text: cleanQuoted(l.text, 4000), pr_url: l.source.pr_url, number: Number(l.source.pr.split("#")[1]), at: l.approval!.at ?? null, read: !st.stopped && !edited, say };
+  });
+}
+/** What a person said with the yes, from the body of the press: only notes this page lists as approved can be named. */
+function saidWith(dir: string, body: Record<string, unknown>): ApprovalSaid | string {
+  const ids = body["replaces"] ?? [];
+  if (!Array.isArray(ids) || !ids.every((x): x is string => typeof x === "string")) return "Name the older notes this one replaces by choosing them on the page.";
+  const known = ids.length ? new Set(approvedIn(dir, String(body["repo"])).map((n) => n.id)) : new Set<string>();
+  if (ids.some((x) => !known.has(x))) return "An older note you chose is not among the approved ones any more. Read the page again.";
+  return { replaces: ids };
+}
+
 /** What GET /v1/learning says about the reviews of one repository. */
-function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | null): { read: LearningRead; review_notes: ReviewNote[]; reviewer_scores: ReviewerScores | null; dropped: ReturnType<typeof droppedIn> } {
+function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | null): { read: LearningRead; review_notes: ReviewNote[]; reviewer_scores: ReviewerScores | null; dropped: ReturnType<typeof droppedIn>; approved?: ApprovedNote[] } {
   let changes = 0, closed = 0, last_at: string | null = null;
   try {
     // a closed pull request that is not Loki's was skipped, not read: it counts in neither number
@@ -203,7 +222,7 @@ function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | nu
   const waits = `${n} ${n === 1 ? "note waits" : "notes wait"} for you.`;
   const counted = changes ? `Read ${changes} pull ${changes === 1 ? "request" : "requests"}: ${changes - closed} merged, ${closed} closed without merging. ${waits}` : n ? waits : "Loki has read no review yet.";
   const say = approvalOn() ? counted : "Loki does not read reviews by itself here: LOKI_PR_LESSONS_APPROVAL is off, so a run would read a note nobody approved.";
-  return { read: { changes, notes_waiting: n, last_at, say }, review_notes, reviewer_scores, dropped: dir ? droppedIn(dir, repo) : [] };
+  return { read: { changes, notes_waiting: n, last_at, say }, review_notes, reviewer_scores, dropped: dir ? droppedIn(dir, repo) : [], ...(dir ? { approved: approvedIn(dir, repo) } : {}) };
 }
 
 /** The /v1/learning routes. */
@@ -292,17 +311,40 @@ function mountLearning(ctx: RouteCtx): void {
   for (const what of ["accept", "refuse"] as const) ctx.app.post(`/v1/learning/lessons/:id/${what}`, (c) => act(c, `learning.lesson.${what}`, () => c.req.param("id") ?? "", (dir, id, by) => byName(id, learningIo.decide(dir, id, what, by))));
   ctx.app.post("/v1/learning/lessons/:id/take-back", (c) => act(c, "learning.lesson.take_back", () => c.req.param("id"), (dir, id, by) => byName(id, learningIo.decide(dir, id, "take_back", by))));
   // a review's note: a person's yes or no to the words shown, bound to them; an edited note is read again first
-  const onNote = (c: Context, kind: string, done: (dir: string, id: string) => Said): Promise<Response> => {
-    let shown = "";
-    return act(c, kind, (body) => { shown = typeof body["shown"] === "string" ? body["shown"] : ""; return c.req.param("id") ?? ""; }, async (dir, id) => {
+  const onNote = (c: Context, kind: string, done: (dir: string, id: string, body: Record<string, unknown>) => Said): Promise<Response> => {
+    let shown = "", given: Record<string, unknown> = {};
+    return act(c, kind, (body) => { given = body; shown = typeof body["shown"] === "string" ? body["shown"] : ""; return c.req.param("id") ?? ""; }, async (dir, id) => {
       const l = loadLessons(dir).find((x) => x.id === id);
       if (!l || l.approval?.state !== "proposed") return { ok: false, say: "This note does not wait any more. Read the page again." };
       if (!shown || l.approval.text_sha256 !== shown || textSha(l.text) !== shown) return { ok: false, say: "This note changed since you read it. Read it again." };
-      return done(dir, id);
+      return done(dir, id, given);
     });
   };
   const gone = { ok: false, say: "This note is not here any more. Read the page again." };
-  ctx.app.post("/v1/learning/reviews/:id/approve", (c) => onNote(c, "learning.review.approve", (dir, id) => (approveLesson(dir, id) ? { ok: true, say: "Approved. Later runs here are told this once, at their start." } : gone)));
+  /** Whether the body of a press asks to undo it. */
+  const undoes = async (c: Context): Promise<boolean> => {
+    try { const v = JSON.parse(await c.req.text()) as unknown; return isObj(v) && v["undo"] === true; } catch { return false; /* act() refuses a body it cannot read */ }
+  };
+  const approve = (c: Context): Promise<Response> => onNote(c, "learning.review.approve", (dir, id, body) => {
+    const said = saidWith(dir, body);
+    if (typeof said === "string") return { ok: false, say: said };
+    let l: ReturnType<typeof approveLesson>;
+    try { l = approveLesson(dir, id, undefined, said); } catch (e) { return { ok: false, say: `Not approved: ${why(e).replaceAll(id, "this note")}` }; }
+    const n = said.replaces?.length ?? 0;
+    return l ? { ok: true, say: `Approved. Later runs here are told this once, at their start.${n ? ` ${n === 1 ? "The older note is" : `The ${n} older notes are`} kept, and no run reads ${n === 1 ? "it" : "them"}.` : ""}` } : gone;
+  });
+  /** `undo` on the approve route: the yes is taken back, and what the note replaced is read again. */
+  const takeBackYes = (c: Context): Promise<Response> => {
+    let repo = "";
+    return act(c, "learning.review.take_back", (body) => { repo = String(body["repo"]); return c.req.param("id") ?? ""; }, async (dir, id) => {
+      if (!approvalOn()) return { ok: false, say: "Not taken back: LOKI_PR_LESSONS_APPROVAL is off here, so runs would go on reading the note." };
+      const got = approvedIn(dir, repo).some((n) => n.id === id) ? takeBackApproval(dir, id) : null;
+      if (!got) return { ok: false, say: "No yes stands for this note any more. Read the page again." };
+      const back = got.back.length ? ` ${got.back.length === 1 ? "The older note it replaced is" : `The ${got.back.length} older notes it replaced are`} not replaced any more.` : "";
+      return { ok: true, say: `${approvedOnBase(dir).has(id) ? "Taken back, but the guidance in the repository still carries this note, so runs still read it: take its line out there." : "Taken back. The note waits for a yes again, and no run reads it until then."}${back}` };
+    });
+  };
+  ctx.app.post("/v1/learning/reviews/:id/approve", async (c) => ((await undoes(c)) ? takeBackYes(c) : approve(c)));
   /** `undo` on the drop route: the note comes back to wait. No words are shown with it, so there is nothing to bind a yes to. */
   const bringBack = (c: Context): Promise<Response> => {
     let repo = "";
@@ -314,9 +356,7 @@ function mountLearning(ctx: RouteCtx): void {
     });
   };
   ctx.app.post("/v1/learning/reviews/:id/drop", async (c) => {
-    let undo = false;
-    try { const v = JSON.parse(await c.req.text()) as unknown; undo = isObj(v) && v["undo"] === true; } catch { /* act() refuses a body it cannot read */ }
-    return undo ? bringBack(c) : onNote(c, "learning.review.drop", (dir, id) => (removeLesson(dir, id) ? { ok: true, say: "Dropped. Runs never read this note. You can bring it back from Dropped." } : gone));
+    return (await undoes(c)) ? bringBack(c) : onNote(c, "learning.review.drop", (dir, id) => (removeLesson(dir, id) ? { ok: true, say: "Dropped. Runs never read this note. You can bring it back from Dropped." } : gone));
   });
   // a taken back change becomes a test for the reviewer: a person's yes to the case as shown (act() refuses a run, an agent and a service)
   ctx.app.post("/v1/learning/reviews/:id/case", (c) => {
