@@ -930,6 +930,8 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     const defectCause = (d: Defect): Cause => (d.handed ? "person" : "change");
     // T2: mutation proof always runs after VERIFIED. "no" (Wall passed without the fix) warns; it downgrades to NOT PROVEN only with a plan-declared behavior change (never a harness heuristic). "yes" and inconclusive never change the verdict.
     const mp0 = verdict2 === "VERIFIED" ? await wallProof() : null; // PROOF-PROJECT-API
+    // The gather stops at the first check that stands, so another session's proof can leave the change's own tests unrun on the base commit. What they did there is a fact of the receipt: it is measured here and never handed to the last rule.
+    if (verdict2 === "VERIFIED" && noWall && ftpGate) await ftp();
     const ftpRes = await (ftpMemo as ReturnType<typeof failThenPass> | null),
       ftpWord = ftpRes && ftpRes.line ? (/^test fails without the fix: (yes|no|inconclusive)/.exec(ftpRes.line)?.[1] ?? "inconclusive") : null,
       mp: MutationProof | null = ftpRes?.ok && verdict2 === "VERIFIED" && noWall ? { outcome: "yes" as const, line: ftpRes.line, ...(ftpRes.before ? { before: ftpRes.before } : {}) }

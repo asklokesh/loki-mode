@@ -6615,7 +6615,7 @@ has "commit hook H9: when the verify after the hook's rewrite does not end, the 
 # A TEST THAT NEEDS A DATABASE PROVES THE CHANGE TOO, and what the result says is left (FireLater#129: Loki started the database for the check, not for the same
 # test on the code before the change). initdb and pg_ctl are the stand-ins above; node runs the tests. Plants (each makes the named leg fail):
 #  V0. mutation_proof.ts: `own` is always empty (SV9: a change that does nothing is proven by a service the proof had filled).
-#  V1. seal.ts failThenPass: leave `served` out (SV8). mutation_proof.ts: never use it (SV1).
+#  V1. seal.ts failThenPass: leave `served` out (SV8); seal.ts: drop the `await ftp()` before ftpRes (SV8: another session's proof stood first, and the own test's result was lost). mutation_proof.ts: never use it (SV1).
 #  V2. wall.ts runServed: every result it is given is a failure (SV2, SV3).
 #  V3. proof_rerun.ts runServed: no trap (SV4: a server is started and never stopped).
 #  V4. seal.ts issueNotes: [] unless the label is VERIFIED so far (SV5). V5. hold_labels.ts askedFirst: the list as it is (SV6). V6. nextOfRun: who is you when the advice says no run helps (SV7).
@@ -6698,13 +6698,14 @@ E2E_STUB_FIX=noprogress run_engine wrong; SV5="$(python3 -I -c 'import json,sys;
 # 13.0 (#932 to #934): the stub fix rounds stall on the last model the policy allows, a held "no stronger model allowed" that only a person can lift, so the turn is the person's ("you").
 [ "$SV5" = "FAILED 1 True acceptance line not addressed you" ] && ok "what is left SV5: a requirement that is not met is an open item also when a failing check already holds the label" || bad "what is left SV5: $SV5 (want FAILED 1 True acceptance line not addressed you)"
 # SV8: a whole run. The change comes with a test that reads its database address; the receipt says what that test did on the code before the change. It
-# asserts on multiply(), which the task names, and fails there with a stand-in for it, so it is the change's proof.
+# asserts on multiply(), which the task names, and fails there with a stand-in for it. That is recorded and shown; the label rests on the separate session's
+# proof step, never on this test (2026-12-25).
 cp -R "$FIX" "$SVD/fix"; mv "$SVD/fix/bin/claude" "$SVD/real-claude"; cp "$SVD/bin/"* "$SVD/fix/bin/"
 printf '#!/bin/bash\n"%s" "$@"; rc=$?\n[ "${LOKI_E10_STAGE:-}" = implement ] && cp "%s/store.test.ts" store.test.ts\nexit $rc\n' "$SVD/real-claude" "$SVD" > "$SVD/fix/bin/claude"; chmod +x "$SVD/fix/bin/claude"
 printf 'import { expect, test } from "bun:test";\nconst u = process.env.ORDERS_DATABASE_URL;\ntest.skipIf(!u)("multiply is stored", async () => { const c: any = await import("./calc"); expect(c.multiply?.(2, 3)).toBe(6); });\n' > "$SVD/store.test.ts"
 FIX0="$FIX"; FIX="$SVD/fix"; run_engine done; FIX="$FIX0"
-SV8="$(python3 -I -c 'import json,sys; t=open(sys.argv[1]).read(); r=json.loads(t); c=next((c for c in r["checks"] if c["name"].endswith("store.test.ts")), {}); print(c.get("result"), "test fails without the fix: yes (store.test.ts)" in t, "did not execute to a result" in t)' "$RUNDIR/receipt.json" 2>&1 | tail -1)"
-[ "$SV8" = "pass True False" ] && ok "served test SV8: in a whole run the same test gets a database on the code before the change too, and the receipt says it fails there" || bad "served test SV8: $SV8 (want pass True False)"
+SV8="$(python3 -I -c 'import json,sys; t=open(sys.argv[1]).read(); r=json.loads(t); c=next((c for c in r["checks"] if c["name"].endswith("store.test.ts")), {}); print(c.get("result"), "test fails without the fix: yes (store.test.ts)" in t, "did not execute to a result" in t, [c["author"] for c in r["proof"]["candidates"]])' "$RUNDIR/receipt.json" 2>&1 | tail -1)"
+[ "$SV8" = "pass True False ['separate']" ] && ok "served test SV8: in a whole run the same test gets a database on the code before the change too, and the receipt says it fails there, without letting it count for the label" || bad "served test SV8: $SV8 (want pass True False ['separate'])"
 # ---- LANE 3 legs (12.0.0) end ----
 
 # ---- LANE 4 legs (12.0.0) begin ----
@@ -6836,8 +6837,10 @@ res("late: an earlier run leaves the body, the title, the label and the issue of
 res("late: once the claim was taken over, no label is changed either", !/--add-label|--remove-label|issue-comment/.test(fenced.log) && fenced.miss.length === 2, fenced);
 const own = await settle("Ann rewrote all of this."), closed = await settle(first, "MERGED");
 res("late: a body a person rewrote and a merged pull request are left as they are, and the status still tells the truth", own.body === "" && closed.body === "" && own.miss.length === 1 && closed.miss.length === 1 && own.log.includes("failure NOT PROVEN") && closed.log.includes("failure NOT PROVEN"), [own, closed]);
+writeFileSync(process.env.L4_LABELS!, "bug\nloki: safe to merge\nloki: ready for review\nloki: needs you\nloki: tested\n"); // every other name Loki gives or gave, and one of a person's
 const good = await settle(first, "OPEN", of(run({ verdict: "VERIFIED" }), { verdict: "VERIFIED", issue_acceptance: acc(2, 2), proof }, { checks: [{ name: "full suite: api", result: "pass" }] }));
-res("late: a clean last check turns the same pull request green", good.body.includes("- **Next:** Review and merge the pull request") && good.log.includes("success VERIFIED: all 2 things asked for passed their checks") && good.log.includes("--title Add multiply (#7)") && good.log.includes('--add-label "loki: checks passed, please review" --remove-label loki: safe to merge'), good);
+res("late: a clean last check turns the same pull request green", good.body.includes("- **Next:** Review and merge the pull request") && good.log.includes("success VERIFIED: all 2 things asked for passed their checks") && good.log.includes("--title Add multiply (#7)") && ["pr edit 9", "issue edit 7"].every((c) => good.log.includes(`gh ${c} --repo acme/calc --add-label "loki: checks passed, please review" --remove-label loki: needs you --remove-label loki: tested --remove-label loki: ready for review --remove-label loki: safe to merge\n`)), good);
+rmSync(process.env.L4_LABELS!, { force: true });
 // the end of the last check (deep.ts deepPost): it waits for the worker, trusts only this run's own addendum, and settles the result whatever happened
 const dp = await import(`${src}engine10/stages/deep.ts`), cp = await import("node:child_process"), prun = join(D, "repo/.loki/runs", ID), cwd0 = process.cwd();
 rmSync(join(D, "repo/.loki"), { recursive: true, force: true }); mkdirSync(prun, { recursive: true }); writeFileSync(join(prun, "events.jsonl"), run({ verdict: "VERIFIED" }).map((e) => JSON.stringify(e)).join("\n") + "\n");
