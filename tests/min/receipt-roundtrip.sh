@@ -910,8 +910,8 @@ has "PAGE-11 one line says which pages were opened and in which state (sign-in, 
 has "PAGE-12 the receipt carries that line and the pull request reads it back, also when no picture was taken; a change with no page says nothing" "$PG1" 'PAGE-12 "\n## Evidence\nNot looked at: / (LOKI_VISUAL_EVIDENCE is 0).\n" | ""'
 has "PAGE-3 with no browser the page reads not looked at, with the reason, and nothing is held" "$(pgrow nobrowser)" "PAGE-3 page / not looked at before the fix stage: no browser on this computer 0 0 0"
 # Which pages a change reaches (features/page_routes.ts, no browser). Defects planted to prove the rows (each reverted): the router file's import of a page is
-# followed like any other (PAGE-14 vars); the address search takes any test line (PAGE-15 999); filled gives "1" when nothing is found (PAGE-15 team).
-mkdir -p "$PG/vue/src/views" "$PG/vue/src/parts" "$PG/vue/fixtures" "$PG/spa/src/pages" "$PG/spa/src/ui" "$PG/spa/src/styles" "$PG/spa/tests" "$PG/next/app/(shop)/products/[slug]" "$PG/next/app/about" "$PG/next/app/blog/[id]" "$PG/next/components" "$PG/next/prisma"
+# followed like any other (PAGE-14 vars); a shared file opens every page it reaches (PAGE-15 frame, PAGE-16 globals); the address search takes any test line (PAGE-15 999); filled gives "1" when nothing is found (PAGE-15 team).
+mkdir -p "$PG/vue/src/views" "$PG/vue/src/parts" "$PG/vue/fixtures" "$PG/spa/src/pages" "$PG/spa/src/ui" "$PG/spa/src/styles" "$PG/spa/tests" "$PG/next/app/(shop)/products/[slug]" "$PG/next/app/about" "$PG/next/app/blog/[id]" "$PG/next/app/admin/logs" "$PG/next/components" "$PG/next/prisma"
 (
     cd "$PG/spa" || exit 1
     echo '{"name":"spa","scripts":{"dev":"vite"}}' > package.json; echo '{"compilerOptions":{"baseUrl":".","paths":{"#ui/*":["src/ui/*"]}}}' > tsconfig.json
@@ -963,14 +963,14 @@ JS
     cd "$PG/next" || exit 1
     echo '{"name":"n","dependencies":{"next":"15"},"scripts":{"dev":"next dev"}}' > package.json
     echo 'import "./globals.css"; export default (p) => p.children;' > app/layout.tsx; echo 'a{}' > app/globals.css
-    echo 'import { Card } from "@/components/Card"; export default () => null;' | tee "app/(shop)/products/[slug]/page.tsx" "app/blog/[id]/page.tsx" > app/about/page.tsx; echo 'export const Card = 1;' > components/Card.tsx
+    echo 'import { Card } from "@/components/Card"; export default () => null;' | tee "app/(shop)/products/[slug]/page.tsx" "app/blog/[id]/page.tsx" > app/about/page.tsx; echo 'export default () => null;' | tee app/page.tsx app/admin/page.tsx > app/admin/logs/page.tsx; echo 'export default (p) => p.children;' > app/admin/layout.tsx; echo 'export const Card = 1;' > components/Card.tsx
     printf 'await prisma.author.create({ data: { slug: "ann" } });\nawait prisma.product.create({ data: { name: "Blue", slug: "blue-shirt" } });\n' > prisma/seed.ts
 )
 cat > "$PG/reach.ts" <<'TS'
 const { changedPages } = await import(`${process.env.ROOT}/loki-ts/src/features/page_routes.ts`), pg = process.env.PG!;
 const say = (n: string, repo: string, ...files: string[]) => { const r = changedPages(`${pg}/${repo}`, files); console.log(n, r.routes.join(" ") || "-", "|", r.left.map((x: { route: string; why: string }) => `${x.route}: ${x.why}`).join("; ") || "-"); };
 say("total", "spa", "src/ui/Total.tsx"); say("vars", "spa", "src/styles/_vars.scss"); say("row", "spa", "src/ui/Row.tsx"); say("team", "spa", "src/pages/Team.tsx"); say("banner", "spa", "src/ui/Banner.tsx"); say("base", "spa", "src/styles/base.css");
-say("frame", "spa", "src/ui/Frame.tsx"); say("alone", "spa", "src/ui/Alone.tsx", "src/api.ts", "tests/x.test.tsx"); say("card", "next", "components/Card.tsx"); say("globals", "next", "app/globals.css"); say("badge", "vue", "src/parts/Badge.vue"); say("about", "vue", "src/views/About.vue"); say("app", "vue", "src/App.vue"); say("server", "next", "server/db.ts");
+say("frame", "spa", "src/ui/Frame.tsx"); say("alone", "spa", "src/ui/Alone.tsx", "src/api.ts", "tests/x.test.tsx"); say("card", "next", "components/Card.tsx"); say("globals", "next", "app/globals.css"); say("badge", "vue", "src/parts/Badge.vue"); say("about", "vue", "src/views/About.vue"); say("app", "vue", "src/App.vue"); say("mixed", "next", "app/globals.css", "app/about/page.tsx", "app/admin/logs/page.tsx"); say("server", "next", "server/db.ts");
 TS
 PGR1="$(ROOT="$ROOT" PG="$PG" bun "$PG/reach.ts" 2>&1)" NOVAL="and the project's own tests, fixtures and seed name none"
 row() { [ "$(printf '%s\n' "$PGR1" | grep "^$2 ")" = "$2 $3" ] && ok "$1" || bad "$1: got $(printf '%s\n' "$PGR1" | grep "^$2 " || printf '%s' "$PGR1" | head -5)"; }
@@ -980,10 +980,12 @@ row "PAGE-14 what stands beside the routes is on the page the app starts with" b
 row "PAGE-14 so is a stylesheet the entry file loads" base "/ | -"
 row "PAGE-15 a part of an address is filled in with the one a test opens, not with the one a test expects to be missing" row "/orders/A-17 /orders | -"
 row "PAGE-15 with no such value the page is named, not opened" team "- | /team/:member: its address needs a value for member, $NOVAL"
-row "PAGE-15 the frame around the routes reaches all of them" frame "/ /cart /orders /orders/A-17 | /team/:member: its address needs a value for member, $NOVAL"
+ALIKE="the change reaches it only through a file many pages share, and a page of the same layout was opened"
+row "PAGE-15 the frame around the routes opens the front page and names the others of that frame" frame "/ | /cart, /orders, /orders/:orderId, /team/:member: $ALIKE"
 row "PAGE-15 a component no page uses is named; code and tests that show nothing are not" alone "- | src/ui/Alone.tsx: no page of the app was found that uses it"
 row "PAGE-16 pages by folder: a group is no part of the address, and a value comes from the seed's row of that name" card "/products/blue-shirt /about | /blog/[id]: its address needs a value for id, $NOVAL"
-row "PAGE-16 a stylesheet of the frame reaches the pages under it" globals "/products/blue-shirt /about | /blog/[id]: its address needs a value for id, $NOVAL"
+row "PAGE-16 a stylesheet every page uses opens the front page and one page of each other layout, and names the rest with the reason" globals "/ /admin/logs | /products/[slug], /about, /admin, /blog/[id]: $ALIKE"
+row "PAGE-16 pages that are changed themselves are all opened beside it, and stand for their layout" mixed "/about /admin/logs / | /products/[slug], /admin, /blog/[id]: $ALIKE"
 row "PAGE-16 routes written as objects: a child stands under the route around it, and a value comes from the fixture's row of that name" badge "/users/41 | -"
 row "PAGE-16 a lazy page of its own name is found, and leads no further" about "/about | -"
 row "PAGE-16 the app's frame is on the page it starts with" app "/ | -"

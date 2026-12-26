@@ -60,8 +60,8 @@ function listedIn(t: string): Listed[] {
   return out;
 }
 
-/** One address of the app. files: every file its route names, the frames around it too. from: the router file that lists it. */
-interface AppPage { route: string; files: string[]; from: string }
+/** One address of the app. files: every file its route names, the frames around it too. frames: those of them that only stand around it. from: the router file that lists it. */
+interface AppPage { route: string; files: string[]; frames: string[]; from: string }
 interface AppMap { pages: AppPage[]; listed: boolean; skip: Set<string>; behindHash: boolean }
 /** The names a file imports, each with the path it is written with. */
 function importsOf(t: string): Map<string, string> {
@@ -77,7 +77,7 @@ function routerPages(g: ImportGraph): AppMap {
     if (!/\.(?:[cm]?[jt]sx?|vue)$/.test(rel) || isTestSidePath(rel) || !ROUTER.test(g.text(rel))) continue;
     const t = code(g.text(rel)), own = /\bcreate(?:Lazy)?FileRoute\(\s*["']([^"']+)["']/.exec(t);
     if (/\b(?:createHashRouter|HashRouter|createWebHashHistory)\b/.test(t)) out.behindHash = true;
-    if (own) { out.pages.push({ route: address("", own[1]!.replace(/\/_[^/]+/g, "")), files: [rel], from: rel }); out.listed = true; continue; }
+    if (own) { out.pages.push({ route: address("", own[1]!.replace(/\/_[^/]+/g, "")), files: [rel], frames: [], from: rel }); out.listed = true; continue; }
     const all = listedIn(t), names = importsOf(t), prefix = /\bbasename\s*[=:]\s*\{?\s*["'`]([^"'`]+)/.exec(t)?.[1] ?? "", listedNames = new Set(all.flatMap((r) => r.uses));
     const fileOf = (use: string): string | null => {
       const spec = use.startsWith("import:") ? use.slice(7) : names.get(use), f = spec === undefined ? rel : g.resolve(rel, spec);
@@ -89,7 +89,7 @@ function routerPages(g: ImportGraph): AppMap {
       const around = all.filter((x) => x !== r && x.from < r.from && r.to <= x.to).sort((a, b) => a.from - b.from), chain = [...around, r];
       if (r.uses.length === 0 || chain.some((x) => x.path === null) || all.some((x) => x !== r && x.from > r.from && x.to <= r.to && x.path === "" && x.uses.length > 0) || r.path === "*" || r.path === "**" || r.path === "/*") continue; // a frame whose first page stands at the same address is that page's
       out.listed = true;
-      out.pages.push({ route: chain.reduce((base, x) => address(base, x.path!), address("", prefix)), files: [...new Set(chain.flatMap((x) => x.uses).map(fileOf).filter((f): f is string => f !== null && (f !== rel || r.uses.some((u) => fileOf(u) === rel))))], from: rel });
+      out.pages.push({ route: chain.reduce((base, x) => address(base, x.path!), address("", prefix)), files: [...new Set(chain.flatMap((x) => x.uses).map(fileOf).filter((f): f is string => f !== null && (f !== rel || r.uses.some((u) => fileOf(u) === rel))))], frames: [...new Set(around.flatMap((x) => x.uses).map(fileOf).filter((f): f is string => f !== null && !r.uses.some((u) => fileOf(u) === f)))], from: rel });
     }
     const bySpec = new Map<string, string[]>();
     for (const [n, spec] of names) bySpec.set(spec, [...(bySpec.get(spec) ?? []), n]);
@@ -157,20 +157,33 @@ export function changedPages(repoDir: string, changed: readonly string[]): Chang
     return /(?:^|\/)pages\/_(?:app|document)\.\w+$/.test(f) || f === join(appDir, "app.vue") ? folderPages.filter((p) => !/\.html$/.test(p)).map((p) => folder(p)!) : [];
   };
   const entry = (f: string): boolean => dirname(f) === join(appDir, "src") && /^(?:index|main)\.[jt]sx?$/.test(basename(f)) && [join(appDir, "index.html"), join(appDir, "public/index.html")].some((h) => g.files.includes(h));
-  const found = new Map<string, boolean>(), none: string[] = [], add = (r: string, now: boolean): void => { found.set(r, (found.get(r) ?? false) || now); };
+  const known = new Set([...map.pages.map((p) => p.route), ...folderPages.map((f) => folder(f)!)]);
+  /** The layout or router file a page stands in: pages with the same one show a shared file the same way. */
+  const layoutOf = (route: string): string => {
+    const listed = map.pages.find((p) => p.route === route); if (listed) return listed.frames[listed.frames.length - 1] ?? listed.from;
+    const file = folderPages.find((f) => folder(f) === route) ?? "";
+    for (let d = dirname(file); d !== "."; d = dirname(d)) { const l = g.files.find((f) => dirname(f) === d && /^(?:layout\.[jt]sx?|\+layout(?:@[\w-]*)?\.svelte)$/.test(basename(f))); if (l) return l; }
+    return "the app's own frame";
+  };
+  // shared: the page is reached only through a file around many pages (a layout) or one that every page of the app uses
+  const found = new Map<string, { now: boolean; shared: boolean }>(), none: string[] = [], add = (r: string, now: boolean, shared = false): void => { const had = found.get(r); found.set(r, { now: now || !!had?.now, shared: shared && (had?.shared ?? true) }); };
   for (const f of [...mine].sort((a, b) => Number(folder(b) !== null) - Number(folder(a) !== null))) {
     if (!there(f)) { const own = folder(f); if (own !== null) add(own, false); continue; }
-    const seen = new Set([f]); let any = false;
+    const seen = new Set([f]), reached = new Map<string, boolean>();
     for (const x of seen) {
-      const routes = [...at(x), ...map.pages.filter((p) => p.files.includes(x)).map((p) => p.route), ...(entry(x) ? ["/"] : [])];
-      for (const r of routes) { add(r, true); any = true; }
+      const listed = map.pages.filter((p) => p.files.includes(x)), frame = folder(x) === null;
+      for (const [r, around] of [...at(x).map((r) => [r, frame] as const), ...listed.map((p) => [p.route, p.frames.includes(x)] as const), ...(entry(x) ? [["/", false] as const] : [])]) reached.set(r, around && (reached.get(r) ?? true));
       if (at(x).length === 0) for (const up of g.importers.get(x) ?? []) if (!map.skip.has(`${up} ${x}`)) seen.add(up);
     }
-    if (!any) none.push(f);
+    const own = new Set([...(folder(f) !== null ? [folder(f)!] : []), ...map.pages.filter((p) => p.files.includes(f) && !p.frames.includes(f)).map((p) => p.route)]), every = known.size > 1 && [...known].every((r) => reached.has(r));
+    for (const [r, around] of reached) add(r, true, !own.has(r) && (around || every));
+    if (reached.size === 0) none.push(f);
   }
-  const out: ChangedPages = { routes: [], now: [], left: [] }, known = new Set([...map.pages.map((p) => p.route), ...folderPages.map((f) => folder(f)!)]);
+  const out: ChangedPages = { routes: [], now: [], left: [] }, layouts = new Set<string>(), alike: string[] = [];
   let texts: { file: string; text: string }[] | null = null;
-  for (const [route, now] of found) {
+  const order = ([route, x]: [string, { shared: boolean }]): number => (!x.shared ? 0 : route === "/" ? 1 : 2);
+  for (const [route, { now, shared }] of [...found].sort((a, b) => order(a) - order(b))) {
+    if (shared && route !== "/" && layouts.has(layoutOf(route))) { alike.push(route); continue; }
     const open = route.split("/").map(paramOf).filter((p) => p !== null);
     let to: string | null = route;
     if (map.behindHash && !byFolder && route !== "/") { out.left.push({ route, why: "its address stands behind a #, which Loki does not open" }); continue; }
@@ -179,9 +192,11 @@ export function changedPages(repoDir: string, changed: readonly string[]): Chang
       to = filled(route, texts, known);
     }
     if (to === null) { if (now) out.left.push({ route, why: `its address needs a value for ${open.map((p) => p.name).join(" and ")}, and the project's own tests, fixtures and seed name none` }); continue; }
+    if (now) layouts.add(layoutOf(route));
     if (!out.routes.includes(to)) out.routes.push(to);
     if (now && !out.now.includes(to)) out.now.push(to);
   }
+  if (alike.length > 0) out.left.push({ route: alike.join(", "), why: "the change reaches it only through a file many pages share, and a page of the same layout was opened" });
   if (none.length > 0) out.left.push({ route: none.join(", "), why: "no page of the app was found that uses it" });
   return out;
 }
