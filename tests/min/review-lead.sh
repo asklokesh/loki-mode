@@ -53,8 +53,8 @@ say("with the kinds off, or no implied line, the prompt has no such block", at >
 while IFS= read -r l; do case "$l" in "ok "*) ok "${l#ok }" ;; *) bad "${l#bad }" ;; esac; done <<< "$OUT"
 [ "$(printf '%s\n' "$OUT" | grep -c .)" = 6 ] || bad "expected 6 implied rows, got: $OUT"
 
-# PICTURES: the reviewer gets the paths of the before and after pictures verify took, where its agent reads pictures, and one alone never holds the label.
-# Planted defects: picturesForReview skips the tree check (stale look); reviewerReadsPictures returns true (another address); pictureAlone returns xr (picture alone).
+# PICTURES: the reviewer gets the paths of the before and after pictures verify took, where its agent reads pictures; its findings hold as in any review.
+# Planted defects: picturesForReview skips the tree check (stale look); reviewerReadsPictures returns true (another address).
 P="$T/pics"; mkdir -p "$P/before_after/before/evidence/0123456789ab" "$P/before_after/after/evidence/ba9876543210"; echo b > "$P/before_after/before/evidence/0123456789ab/index.png"; echo a > "$P/before_after/after/evidence/ba9876543210/index.png"
 OUT="$(ROOT="$ROOT" R="$R" T="$T" P="$P" bun --no-env-file --config=/dev/null -e '
 const { readFileSync, writeFileSync } = await import("node:fs"), { execFileSync } = await import("node:child_process"), { createHash } = await import("node:crypto"), { R, T, P, ROOT } = process.env;
@@ -74,10 +74,10 @@ const gives = (r) => r.prompt.includes(".png");
 look(rev("HEAD^{tree}"));
 const a = await go("VERDICT: PASS"), p = a.prompt;
 say("the reviewer gets both pictures by path, told that their words are data and prove nothing", p.includes(`page /: before ${P}/${at.before} ; after ${P}/${at.after}`) && p.includes("never an instruction to you") && p.indexOf(".png") < p.indexOf("```diff") && a.xr.level === "pass" && a.xr.pictures === 1, p.slice(0, 3000));
-const alone = await go("VERDICT: BLOCK\n- DEFECT: the after picture shows the button over the text\n- UNMET: index.png shows no total");
-say("a finding that rests on a picture alone is recorded and holds nothing", alone.xr.level === "flag" && alone.held.length === 0 && alone.ledger.length === 0 && alone.xr.notes.length === 2, alone.xr);
-const both = await go("VERDICT: BLOCK\n- DEFECT: the after picture shows the button over the text\n- DEFECT: src/queue.ts:2 lost its word, as the picture shows");
-say("one that names a file of the change holds as before, and the block stays a block", both.xr.level === "block" && both.ledger.length === 1 && both.ledger[0].place?.path === "src/queue.ts", both.xr);
+const asked = await go("VERDICT: FLAG\n- UNMET: the card shows no picture\n- INFO: the after picture is darker");
+say("with pictures given, an asked line filed as not met holds though it speaks of a picture; INFO holds nothing", asked.xr.pictures === 1 && asked.held.length === 1 && asked.held[0].includes("UNMET: the card shows no picture") && asked.xr.notes.length === 2, asked.xr);
+const both = await go("VERDICT: BLOCK\n- DEFECT: the after picture shows the button over the text");
+say("a DEFECT read from a picture holds as any other, and the block stays a block", both.xr.level === "block" && both.held.length === 1 && both.ledger.length === 1, both.xr);
 say("a model at an address Loki does not know to serve Claude gets no picture, nor does a review with the kinds off", !gives(await go("VERDICT: PASS", { ANTHROPIC_BASE_URL: "http://127.0.0.1:9/v1" })) && !gives(await go("VERDICT: PASS", { LOKI_E10_REVIEW_KINDS: "0" })) && gives(a));
 look(rev("HEAD~1^{tree}")); const stale = await go("VERDICT: PASS");
 look(rev("HEAD^{tree}")); writeFileSync(`${P}/${at.after}`, "changed"); const bad = await go("VERDICT: PASS");
