@@ -43,6 +43,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!);
 process.env.LOKI_WORKSPACE_FILE = join(T, "workspace.json");
@@ -3248,6 +3249,173 @@ await leg("stop-tabs: one stop, one try again", () => {
   ok(!read("Holes.tsx").includes("read. Try again."), "one Try again");
   const at = page.indexOf("<AppProof");
   ok(at > page.indexOf('data-testid="card-see"') && at < page.indexOf("const recordTab"), "the app proof stands under See it");
+});
+
+// ---- speed: what a /v1 answer carries, what the stream pushes and what a warm read may cost (lane B3, contract C4, C7, C10) ----
+const wireGet = async (t: App, path: string, headers: Record<string, string> = {}) => {
+  const r = await t.app.fetch(new Request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1", ...headers } }), LOOP);
+  return { status: r.status, h: r.headers, bytes: new Uint8Array(await r.arrayBuffer()) };
+};
+const readFor = async (rd: ReadableStreamDefaultReader<Uint8Array>, ms: number, until: (s: string) => boolean = () => false, pending: { p?: ReturnType<typeof rd.read> } = {}) => {
+  let got = ""; const end = Date.now() + ms;
+  while (Date.now() < end && !until(got)) {
+    pending.p ??= rd.read();
+    const x = await Promise.race([pending.p, Bun.sleep(end - Date.now()).then(() => null)]);
+    if (!x) break;
+    pending.p = undefined;
+    if (x.done) break;
+    got += new TextDecoder().decode(x.value);
+  }
+  return got;
+};
+
+await leg("SPEED HTTP: a GET of /v1 JSON is gzipped over 1 KB, carries an ETag of the caller's own body and answers 304; downloads, no-store, writes and errors are left alone", async () => {
+  const t = mk({ token: OWNER, tenancy: true }), own = { authorization: `Bearer ${OWNER}` };
+  for (let i = 0; i < 8; i++) await put(t, "sa", `w-h${i}`, { repo: "acme/api", issue: `acme/api#${i}`, title: `Piece ${i}`, verdict: "NOT_PROVEN", notProven: ["a line that is not proven"] }, OWNER);
+  await put(t, "sb", "w-hb", { repo: "beta/web", issue: "beta/web#1", title: "Theirs", verdict: "FAILED" }, OWNER);
+  const plain = await wireGet(t, "/v1/work", own), zip = await wireGet(t, "/v1/work", { ...own, "accept-encoding": "gzip, br" });
+  eq([plain.status, plain.h.get("content-encoding"), zip.h.get("content-encoding")], [200, null, "gzip"], "gzip only when asked for");
+  ok(zip.bytes.length < plain.bytes.length / 2, `gzip ${zip.bytes.length} of ${plain.bytes.length}`);
+  eq(Object.keys(JSON.parse(new TextDecoder().decode(Bun.gunzipSync(zip.bytes)))), Object.keys(JSON.parse(new TextDecoder().decode(plain.bytes))), "the same answer inside");
+  const tag = plain.h.get("etag")!;
+  ok(/^W\/"[0-9a-f]{16}"$/.test(tag ?? ""), `etag ${tag}`);
+  eq([plain.h.get("cache-control"), plain.h.get("vary")?.includes("Authorization"), plain.h.get("vary")?.includes("Accept-Encoding")], ["private, no-cache", true, true], "how it may be kept");
+  ok(/^app;dur=[\d.]+$/.test(plain.h.get("server-timing") ?? ""), `server-timing ${plain.h.get("server-timing")}`);
+  const same = await wireGet(t, "/v1/work", { ...own, "if-none-match": tag });
+  eq([same.status, same.bytes.length, same.h.get("etag"), same.h.get("x-frame-options")], [304, 0, tag, "DENY"], "held already");
+  ten.createOrg(t.db, { id: "acme" }); ten.addProjectRepos(t.db, { orgId: "acme", repos: ["acme/api"] }); ten.createUser(t.db, { id: "alice" });
+  ten.setMembership(t.db, { orgId: "acme", userId: "alice", role: "member" });
+  const alice = ten.createToken(t.db, { orgId: "acme", name: "alice", userId: "alice" }).token;
+  const hers = await wireGet(t, "/v1/work", { authorization: `Bearer ${alice}`, "if-none-match": tag });
+  eq([hers.status, hers.h.get("etag") !== tag], [200, true], "another sign-in's ETag gets this caller's own body");
+  ok(!new TextDecoder().decode(hers.bytes).includes("beta/web"), "and nothing of another organisation");
+  await put(t, "sa", "w-h9", { repo: "acme/api", issue: "acme/api#9", title: "New", verdict: "FAILED" }, OWNER);
+  eq((await wireGet(t, "/v1/work", { ...own, "if-none-match": tag })).status, 200, "a changed body is sent");
+  const small = await wireGet(t, "/v1/unreadable", { ...own, "accept-encoding": "gzip" });
+  eq([small.h.get("content-encoding"), !!small.h.get("etag")], [null, true], "a small body is not compressed");
+  const asks = await wireGet(t, "/v1/open/asks", own);
+  eq([asks.status, asks.h.get("cache-control"), asks.h.get("etag")], [200, "no-store", null], "a route that said no-store");
+  repoFor(t, "sa", "w-h0", { pad: "x".repeat(2000) });
+  const file = await wireGet(t, "/v1/runs/sa/w-h0/receipt", { ...own, "accept-encoding": "gzip" });
+  eq([file.status, file.h.get("content-encoding"), file.h.get("etag"), file.h.get("cache-control")], [200, null, null, "no-store"], "a download is the file as it is");
+  const gone = await wireGet(t, "/v1/work/nope", own);
+  eq([gone.status, gone.h.get("etag")], [404, null], "an error has no ETag");
+  const denied = await wireGet(t, "/v1/work", { "if-none-match": tag });
+  eq([denied.status, denied.h.get("etag"), !!denied.h.get("server-timing")], [401, null, true], "no sign-in, nothing held");
+  const wrote = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json", ...own }, body: "{}" }), LOOP);
+  eq(wrote.headers.get("etag"), null, "a write has no ETag");
+  t.close();
+});
+
+await leg("SPEED stream: hello says what is pushed, nothing is compressed or held back, and asks is told to the owner alone when a browser ask changes", async () => {
+  process.env.LOKI_CONTROL_STREAM_POLL_MS = "50";
+  const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, token: OWNER, tenancy: true,
+    ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never, door: { peer: async () => ({ ok: true as const, program: "Test browser", pid: 7 }), screen: { possible: async () => false, ask: () => null } } });
+  delete process.env.LOKI_CONTROL_STREAM_POLL_MS;
+  ten.createOrg(t.db, { id: "acme" }); ten.createUser(t.db, { id: "alice" }); ten.setMembership(t.db, { orgId: "acme", userId: "alice", role: "member" });
+  const alice = ten.createToken(t.db, { orgId: "acme", name: "alice", userId: "alice" }).token;
+  const open = async (tok: string) => {
+    const r = await t.app.fetch(new Request("http://127.0.0.1/v1/stream", { headers: { host: "127.0.0.1", authorization: `Bearer ${tok}`, "accept-encoding": "gzip" } }), LOOP);
+    eq([r.status, r.headers.get("content-type"), r.headers.get("content-encoding"), r.headers.get("etag")], [200, "text/event-stream", null, null], "the stream as it is");
+    return { rd: r.body!.getReader(), pending: {} as { p?: never } };
+  };
+  const mine = await open(OWNER), hers = await open(alice);
+  try { // a stream left open would keep this process alive
+    const first = await readFor(mine.rd, 1000, (s) => s.includes("event: hello"), mine.pending);
+    ok(first.includes(': connected\n\nevent: hello\ndata: {"v":2,"pushes":["run","asks"]}\n\n'), `first frames ${JSON.stringify(first)}`);
+    await readFor(hers.rd, 100, () => false, hers.pending);
+    const asked = await t.app.fetch(new Request("http://127.0.0.1/open/ask", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ kind: "browser" }) }), LOOP);
+    const ask = (await asked.json()) as { id: string };
+    eq(asked.status, 200, "a browser asks");
+    const told = await readFor(mine.rd, 2000, (s) => s.includes("event: asks"), mine.pending);
+    ok(told.includes("event: asks\ndata: {}\n\n"), `the owner is told: ${JSON.stringify(told)}`);
+    ok(!(await readFor(mine.rd, 300, () => false, mine.pending)).includes("event: asks"), "told once");
+    ok(!(await readFor(hers.rd, 300, () => false, hers.pending)).includes("event: asks"), "nobody else hears of it");
+    const no = await t.app.fetch(new Request(`http://127.0.0.1/v1/open/asks/${ask.id}`, { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json", authorization: `Bearer ${OWNER}` }, body: JSON.stringify({ allow: false }) }), LOOP);
+    eq(no.status, 200, "refused");
+    ok((await readFor(mine.rd, 2000, (s) => s.includes("event: asks"), mine.pending)).includes("event: asks"), "told that it ended");
+  } finally { await mine.rd.cancel(); await hers.rd.cancel(); }
+  t.close();
+});
+
+await leg("SPEED log: serve.log says when the server started and puts a time on what it says after that", async () => {
+  const dir = join(T, "log-times"); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "boom.ts"), 'setTimeout(() => { throw new Error("planted late throw"); }, 1500);\n');
+  const p = Bun.spawn([process.execPath, "--preload", join(dir, "boom.ts"), join(CP, "server/serve.ts")], { cwd: dir, env: { ...process.env, HOME: dir, LOKI_CONTROL: "0", PORT: "0", LOKI_CONTROL_DB: join(dir, "c.db"), LOKI_CONTROL_TOKEN: "t" }, stdout: "pipe", stderr: "pipe" });
+  kids.push(p.pid);
+  const out2 = readFor(p.stdout.getReader(), 2200);
+  await Bun.sleep(2200);
+  const said = await out2;
+  p.kill("SIGKILL"); await p.exited;
+  const err = await new Response(p.stderr).text();
+  ok(/^loki-control listening on http:\S+\n/.test(said), `the listening line keeps its shape: ${said.slice(0, 200)}`);
+  ok(/\nloki-control: started \d{4}-\d\d-\d\dT[\d:.]+Z, pid \d+\n/.test(said), `no start time: ${said.slice(0, 300)}`);
+  ok(/^\d{4}-\d\d-\d\dT[\d:.]+Z loki control: background work failed: planted late throw/m.test(err), `no time on the error: ${err.slice(0, 300)}`);
+});
+
+// The audit's size: 72 pieces of work, 123 runs, 13 records, 89 kept run folders, sources with no folder row. Counts first: a warm GET of what the page
+// reads walks no record tree, computes no result line and starts no program while it blocks. Then CPU time, never wall clock: median of 15, three rounds,
+// red only when all three are over.
+await leg("SPEED budget: a warm GET walks no record, computes no line, starts no program synchronously and stays under 200 ms of CPU", async () => {
+  // the two counters are asked for first: without them every figure below would read 0 and pass
+  const lines = await import(join(CP, "server/result_lines.ts")), index = await import(join(CP, "server/work_index.ts"));
+  const recordWalks = (RR as { recordWalks?: () => number }).recordWalks;
+  const lineComputes = (lines as { lineComputes?: () => number }).lineComputes ?? (index as { lineComputes?: () => number }).lineComputes;
+  ok(recordWalks && lineComputes, `not exported: ${[recordWalks ? "" : "repo_record.ts recordWalks()", lineComputes ? "" : "lineComputes()"].filter(Boolean).join(", ")}`);
+  const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+  const opts = { dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never };
+  let t = createApp(opts);
+  const sources = Array.from({ length: 13 }, (_, i) => {
+    const repo = join(dir, `r${i}`); mkdirSync(repo);
+    git(repo, "init", "-q"); git(repo, "remote", "add", "origin", `https://github.com/speed/r${i}.git`);
+    return { repo, record: RR.repoRecord(repo).dir as string, source: createHash("sha256").update(repo).digest("hex").slice(0, 16), name: `speed/r${i}` };
+  });
+  for (let i = 0; i < 123; i++) {
+    const piece = i % 72, at = sources[piece % 13]!, run = `speed-${i}`, issue = piece % 2 === 0;
+    await put(t, at.source, run, { repo: at.name, title: `Piece of work ${piece}`, verdict: piece % 3 ? "FAILED" : "NOT_PROVEN", notProven: ["a line that is not proven", "another one"],
+      ...(issue ? { issue: `${at.name}#${piece}` } : { task: `do the thing number ${piece}`, started: { change_id: `chg-speed-${piece}` } }) });
+    if (i >= 89) continue;
+    RR.appendRun(at.record, { ev: "start", run_id: run, host_id: "h", source_id: at.source, path: join(at.record, "worktrees", run), kind: "managed", issue: null, branch: `loki/${run}`, started_at: ts() });
+    const copy = join(at.record, "runs", run); mkdirSync(copy, { recursive: true });
+    writeFileSync(join(copy, "receipt.json"), JSON.stringify({ base_sha: "a".repeat(40), head_sha: "b".repeat(40), pad: "x".repeat(500) }));
+  }
+  const piece = (await call(t, "/v1/work?limit=1")).json.work[0];
+  const paths = ["/v1/work?limit=100", "/v1/work?state=all", `/v1/work/${encodeURIComponent(piece.change_id ?? piece.id)}`, "/v1/work/counts?by=repo", "/v1/runs?limit=200", "/v1/needs",
+    `/v1/runs/${sources[0]!.source}/speed-0`, `/v1/runs/${sources[0]!.source}/speed-0/events?limit=1000`, "/v1/unreadable", "/v1/runners", "/v1/stats", "/v1/footprints", "/v1/wide", "/v1/me", "/v1/stop", "/v1/views?page=work"];
+  const cp = createRequire(import.meta.url)("node:child_process") as Record<string, (...a: unknown[]) => unknown>;
+  const kept = { execFileSync: cp.execFileSync!, spawnSync: cp.spawnSync!, execSync: cp.execSync! }, bunSync = Bun.spawnSync;
+  let started: string[] = [];
+  const bad: string[] = [];
+  try {
+    for (const [name, f] of Object.entries(kept)) cp[name] = (...a: unknown[]) => { started.push(`${String(a[0])} ${Array.isArray(a[1]) ? a[1].slice(0, 2).join(" ") : ""}`.trim()); return f(...a); };
+    (Bun as { spawnSync: unknown }).spawnSync = (...a: unknown[]) => { started.push(`Bun ${String((a[0] as { cmd?: string[] }).cmd?.[0] ?? (a[0] as string[])[0])}`); return (bunSync as (...x: unknown[]) => unknown)(...a); };
+    execFileSync("true"); eq(started.length, 1, "the counter sees a module's own execFileSync"); started = [];
+    for (const path of paths) {
+      const warm = await wireGet(t, path);
+      if (warm.status !== 200) { bad.push(`${path} answered ${warm.status}`); continue; }
+      const walks = recordWalks!(), computes = lineComputes!(); started = [];
+      await wireGet(t, path);
+      const d = [recordWalks!() - walks, lineComputes!() - computes, started.length];
+      if (d.some((x) => x !== 0)) { bad.push(`${path}: ${d[0]} walks, ${d[1]} lines computed, ${d[2]} programs (${[...new Set(started)].slice(0, 3).join(", ")})`); continue; } // already red: timing it would only be slow
+      let over: number[] = [];
+      for (let round = 0; round < 3 && over.length === round; round++) {
+        const ms: number[] = [];
+        for (let i = 0; i < 15; i++) { const c0 = process.cpuUsage(); await wireGet(t, path); const c = process.cpuUsage(c0); ms.push((c.user + c.system) / 1000); }
+        const median = ms.sort((a, b) => a - b)[7]!;
+        if (median > 200) over.push(Math.round(median));
+      }
+      if (over.length === 3) bad.push(`${path}: CPU ${over.join(", ")} ms`);
+    }
+    // item 19: what was computed outlives the process, as it must after an upgrade
+    t.close(); t = createApp(opts);
+    const computes = lineComputes!();
+    await wireGet(t, "/v1/work?limit=100");
+    if (lineComputes!() !== computes) bad.push(`after a restart: ${lineComputes!() - computes} lines computed by the first list`);
+  } finally { Object.assign(cp, kept); (Bun as { spawnSync: unknown }).spawnSync = bunSync; t.close(); }
+  if (!recordWalks!()) bad.push("recordWalks() never moved");
+  if (!lineComputes!()) bad.push("lineComputes() never moved");
+  ok(!bad.length, bad.join("; "));
 });
 
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
