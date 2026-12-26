@@ -14,7 +14,7 @@ import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { credArgs } from "../util/code_host.ts";
 import { safeGit, treeSnapshot } from "../util/safe_git.ts"; import { rawHostId } from "../util/outbox.ts"; import { processStartTime } from "../util/run_pid.ts";
 import { addressRoot, followPr, isLokiPrBranch, type GhClient, seenFileIn, watchDir } from "../util/pr_lessons.ts";
-import { holderLive, listRuns, recordDir, withMirrorLock } from "../util/repo_record.ts";
+import { holderLive, listRuns, recordDir, repoId, withMirrorLock } from "../util/repo_record.ts";
 import { readEvents } from "../engine10/events.ts"; import { EXIT } from "../engine10/output.ts";
 import { workRefOfRun } from "../util/work_record.ts";
 import { deliverState } from "../ship/merge_policy.ts";
@@ -274,6 +274,16 @@ export const stopPass = (c: ReturnType<typeof spawn> | null): void => { if (!c?.
 /** cli.ts ends the process at once on a signal unless the command says that it ends itself; returns what was set before. */
 const ownStop = (on: boolean): boolean => { const g = globalThis as Record<symbol, unknown>, k = Symbol.for("loki.ownsStopSignals"), was = g[k] === true; g[k] = on; return was; };
 const groupGone = async (pid: number, ms = 20_000): Promise<void> => { for (let t = 0; t < ms; t += 100) { try { process.kill(-pid, 0); } catch { return; } await new Promise((r) => setTimeout(r, 100)); } };
+/** The change id of the work that owns a pull request on loki/<run id>: what that run recorded, from its record's copy, else its run id (a task in words records that).
+ *  The address run carries it, so the Hub counts it as an attempt of that work and not as new work. */
+export function owningChange(dir: string, head: string): string {
+  const run = head.replace(/^loki\//, "");
+  try {
+    const set = readEvents(join(recordDir(repoId(dir).key), "runs", run, "events.jsonl")).find((e) => e.type === "run.started")?.data["change_id"];
+    if (typeof set === "string" && set) return set;
+  } catch { /* no record of it on this computer */ }
+  return run;
+}
 export async function followUpPass(a: Pick<WatchArgs, "slug" | "dir">, work: readonly FollowPr[], st: FollowState, post: boolean, root: string = addressRoot(a.slug, a.dir, false)): Promise<number | null> {
   const { lastPrint, tries, say, ctl } = st;
   let worst: number | null = null; // the first non-zero address exit of the pass (a clone that could not be made counts as 1), 0 when all answered, null when none ran
@@ -288,7 +298,7 @@ export async function followUpPass(a: Pick<WatchArgs, "slug" | "dir">, work: rea
     let at = ""; try { at = c.code === 0 ? safeGit(clone, ["rev-parse", "HEAD"]).trim() : ""; } catch { at = ""; }
     if (at !== p.oid) { say(`follow-up #${p.number} skipped: ${c.code !== 0 ? `could not clone ${p.head}: ${c.out.slice(-200)}` : "the pull request head moved"}`); rmSync(clone, { recursive: true, force: true }); worst ||= 1; continue; }
     const code = await new Promise<number>((done) => {
-      const child = ctl.child = spawn(process.argv[0]!, [...SAFE_BUN_FLAGS, process.argv[1]!, ...addressArgv(a, p.number, seenFileIn(root, p.number), post, st.update), ...(st.follows ? ["--check-follows"] : [])], { cwd: clone, detached: true, stdio: ["ignore", st.out ?? 1, 2], env: { ...process.env, LOKI_NONINTERACTIVE: "1" } });
+      const child = ctl.child = spawn(process.argv[0]!, [...SAFE_BUN_FLAGS, process.argv[1]!, ...addressArgv(a, p.number, seenFileIn(root, p.number), post, st.update), ...(st.follows ? ["--check-follows"] : [])], { cwd: clone, detached: true, stdio: ["ignore", st.out ?? 1, 2], env: { ...process.env, LOKI_NONINTERACTIVE: "1", LOKI_CHANGE_ID: owningChange(a.dir, p.head) } });
       st.ran = true;
       if (child.pid) try { writeFileSync(markOf(clone), JSON.stringify({ host: rawHostId(), pid: child.pid, start: processStartTime(child.pid) ?? "", at: Date.now(), oid: p.oid } satisfies CloneMark), { mode: 0o600 }); } catch { /* the clone then counts as left */ }
       child.on("error", () => done(1)); child.on("exit", (x) => { const end = (): void => done(x ?? 1); if (ctl.stopping && child.pid) void groupGone(child.pid).then(end); else end(); });

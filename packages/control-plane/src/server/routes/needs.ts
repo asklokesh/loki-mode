@@ -469,7 +469,9 @@ function shortOfNeed(n: Need, now: number, due: string | null): string {
 }
 
 /** One row of the queue before it is drawn: the group it stands in, the keys it is ordered by, and, for a piece of work, its index row. Repeats are already folded. */
-export interface NeedSlot { id: string; group: NeedGroup; at: string | null; due: string | null; risk: number; repo: string | null; by: string | null; cause: string | null; repeats: number; members: { id: string; title: string; at: string | null }[]; row: IndexRow | null; need: Need | null; /** the sentence of a card Loki takes itself */ self?: string; /** why a card a restart cut waits for a person after all */ cut?: string }
+export interface NeedSlot { id: string; group: NeedGroup; at: string | null; due: string | null; risk: number; repo: string | null; by: string | null; cause: string | null; repeats: number; /** the starts behind the row: every attempt of every piece in it */ starts: number; members: { id: string; title: string; at: string | null }[]; row: IndexRow | null; need: Need | null; /** the sentence of a card Loki takes itself */ self?: string; /** why a card a restart cut waits for a person after all */ cut?: string }
+/** The title of a row that stands for several pieces: how many starts they took when that is more than their number. */
+export const stoppedTitle = (s: Pick<NeedSlot, "starts" | "repeats">): string => (s.starts > s.repeats ? `${s.starts} starts from ${s.repeats} tasks stopped` : `${s.repeats} starts stopped`);
 export interface NeedsQueue { /** every row, in the one order of the queue */ slots: NeedSlot[]; /** each group counts every item, a folded row for as many as it stands for */ groups: Record<NeedGroup, number>; /** the one number named Needs you: the badge, the sum of the groups, the tile of Montrics */ count: number }
 export interface NeedsFilter { repo?: string; person?: string }
 // a card may hold the repository with its host (github.com/owner/name): one rule for both forms, as the counts of the Work list have (routes/work.ts)
@@ -487,9 +489,9 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
   const folded = f.person ? [] : goalPieces(goalsSeenBy(ctx, c)); // the goal's cards below stand for its parts
   for (const r of waitingRows(db, { view, repo: f.repo, person: f.person, folded }).filter((x) => x.waitingOn !== "paused").sort((a, b) => b.stateSince.localeCompare(a.stateSince) || a.id.localeCompare(b.id))) {
     const old = now - Date.parse(r.stateSince) > OLD_MS, group: NeedGroup = old && !r.harm ? "old" : groupOfPiece(r);
-    const slot: NeedSlot = { id: r.id, group, at: r.stateSince, due: r.dueAt, risk: r.riskRank, repo: r.originRepo, by: r.askedBy, cause: r.cause, repeats: 1, members: [{ id: r.id, title: r.title, at: r.stateSince }], row: r, need: null };
+    const slot: NeedSlot = { id: r.id, group, at: r.stateSince, due: r.dueAt, risk: r.riskRank, repo: r.originRepo, by: r.askedBy, cause: r.cause, repeats: 1, starts: r.attempts, members: [{ id: r.id, title: r.title, at: r.stateSince }], row: r, need: null };
     const key = group === "stopped" && r.cause ? `${group}|${(r.originRepo ?? "").toLowerCase()}|${r.cause}` : null, held = key ? one.get(key) : undefined;
-    if (held) { held.repeats++; held.members.push(...slot.members); continue; }
+    if (held) { held.repeats++; held.starts += slot.starts; held.members.push(...slot.members); continue; }
     if (key) one.set(key, slot);
     slots.push(slot);
   }
@@ -509,7 +511,7 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
     for (const { n, due } of cards) {
       if (f.repo && !sameRepo(n.repo, f.repo) && !(n.jobs ?? n.left_out ?? []).some((x) => sameRepo(x.repo, f.repo!))) continue;
       const at = n.at, old = at !== null && now - Date.parse(at) > OLD_MS;
-      slots.push({ id: n.id, group: old ? "old" : groupOfNeed(n), at, due, risk: 3, repo: n.repo, by: null, cause: null, repeats: 1, members: [{ id: n.id, title: n.title, at }], row: null, need: { ...n, short: shortOfNeed(n, now, due) } });
+      slots.push({ id: n.id, group: old ? "old" : groupOfNeed(n), at, due, risk: 3, repo: n.repo, by: null, cause: null, repeats: 1, starts: 1, members: [{ id: n.id, title: n.title, at }], row: null, need: { ...n, short: shortOfNeed(n, now, due) } });
     }
   }
   for (const [id, say] of byItself(ctx, slots)) slots.find((s) => s.id === id)!.self = say;
@@ -790,7 +792,7 @@ export async function needsFor(ctx: RouteCtx, person: { id: string; org: string 
   const as: RouteCtx = { ...ctx, peerIsLoopback: () => owner, ...(jobs ? { jobs: { needs: (c) => { try { return jobs.needs(c); } catch { return []; } } } } : {}) };
   return actorStore.run(actor, async () => {
     await readDeliveries(as);
-    return needsQueue(as, none).slots.map((s) => ({ id: s.id, title: s.repeats > 1 ? `${s.repeats} starts stopped` : (s.row?.title ?? s.need?.about ?? s.need?.title ?? "") }));
+    return needsQueue(as, none).slots.map((s) => ({ id: s.id, title: s.repeats > 1 ? stoppedTitle(s) : (s.row?.title ?? s.need?.about ?? s.need?.title ?? "") }));
   });
 }
 
@@ -819,7 +821,7 @@ export function mount(ctx: RouteCtx): void {
       if (s.self) Object.assign(n, { by_itself: s.self, actions: n.actions.map((a) => (a.id === "start_again" ? { ...a, primary: false } : a)) });
       const row = s.row, ask = row?.askedBy ?? null, sig: SigState = row ? sigOf(db, row.latestSource, row.latestRun) : "not_checked", missing = row ? proofMissing(db, row) : undefined;
       out.push({
-        ...n, group: s.group, cause_key: s.cause ? `${(s.repo ?? "").toLowerCase()}|${s.cause}` : null, repeats: s.repeats, ...(s.repeats > 1 ? { members: s.members, title: `${s.repeats} starts stopped`, short: shortText(shortOfRow(row!, sig)) } : {}),
+        ...n, group: s.group, cause_key: s.cause ? `${(s.repo ?? "").toLowerCase()}|${s.cause}` : null, repeats: s.repeats, ...(s.repeats > 1 ? { members: s.members, title: stoppedTitle(s), short: shortText(shortOfRow(row!, sig)) } : {}),
         asked_by: ask, owner: ask, stale: s.group === "old", due_at: s.due, ...(row ? { short: s.repeats > 1 ? shortText(shortOfRow(row, sig)) : n.short ?? shortOfRow(row, sig, missing),
           // the proof the list of work shows; a card without the run's lines carries none
           ...(n.lines && s.repeats < 2 ? { proof: { label: row.proofLabel, proven: row.proofProven, total: row.proofTotal, sig, ...(missing !== undefined ? { missing } : {}) } } : {}), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),

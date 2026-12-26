@@ -6,7 +6,7 @@ import type { Db } from "../db/migrate.ts";
 import { readableRuns, UNREADABLE, WHY_UNREADABLE } from "../db/unreadable.ts";
 import { events, prState, runs } from "../db/schema.ts";
 import { blockedCard } from "./answer.ts";
-import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, textOnlyPlain, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
+import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, runEndedOf, textOnlyPlain, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor, diffStatSoon, mergeFor, readRunJson, runDirFor, runJsonState } from "./diffstat.ts";
 import { cacheReadShare } from "./routes/stats.ts";
 import { hubKeyKind, pubkeysFromEnv, readResult, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity, type KeyResolver } from "./integrity.ts";
@@ -20,7 +20,7 @@ import { readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
 import { keptRun } from "../../../../loki-ts/src/util/repo_record.ts";
 import { readingLines, type TaskReading } from "../../../../loki-ts/src/util/intent_card.ts";
 import { realpathSync } from "node:fs";
-import { clipWords, taskTitle } from "../../../../loki-ts/src/util/term_width.ts"; import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts"; import { checksSaid, sessionWords, type CheckSaid } from "../../../../loki-ts/src/util/withheld.ts"; import { currentActor } from "./actor.ts";
+import { clipWords, taskTitle, firstSentence } from "../../../../loki-ts/src/util/term_width.ts"; import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts"; import { checksSaid, sessionWords, type CheckSaid } from "../../../../loki-ts/src/util/withheld.ts"; import { currentActor } from "./actor.ts";
 import { within, type View } from "../db/company.ts";
 
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
@@ -200,12 +200,12 @@ export const parseRun = (r: typeof runs.$inferSelect) => ({
 /** RELEASE C: the run list filters a person picks in the Hub (runner, actor, model, since), as one where clause. A runner matches the run its run.started
  *  recorded or a live report claimed; this Hub's own machine (localId) also matches its checkouts' runs that carry no identity, as GET /v1/runners
  *  attributes them. Undefined when no filter is set. */
-export interface RunFilter { runner?: string; actor?: string; model?: string; since?: string; localId?: string | null }
+export interface RunFilter { runner?: string; actor?: string; model?: string; since?: string; localId?: string | null; /** /v1/runs only: rows keep their holds */ full?: boolean }
 /** The RunFilter of a request's query: each value at most 200 characters (longer is ignored), since an ISO date; the local id read only when a runner is asked for. */
 export function runFilterQuery(q: Record<string, string | undefined>): RunFilter {
   const v = (k: string): string | undefined => { const x = (q[k] ?? "").trim(); return x && x.length <= 200 ? x : undefined; };
   const since = v("since"), runner = v("runner");
-  return { ...(runner ? { runner, localId: readRunnerBaseId(process.env) } : {}), ...(v("actor") ? { actor: v("actor") } : {}), ...(v("model") ? { model: v("model") } : {}), ...(since && Number.isFinite(Date.parse(since)) ? { since: new Date(since).toISOString() } : {}) };
+  return { ...(q["full"] === "1" ? { full: true } : {}), ...(runner ? { runner, localId: readRunnerBaseId(process.env) } : {}), ...(v("actor") ? { actor: v("actor") } : {}), ...(v("model") ? { model: v("model") } : {}), ...(since && Number.isFinite(Date.parse(since)) ? { since: new Date(since).toISOString() } : {}) };
 }
 /** HUB FILTERS R2: the runs a filter keeps, as "source\0run" keys, for a route that filters rows in memory (stats, outcomes, causes); null when no
  *  filter is set (keep every row). The same rule as the run and work lists (runFilterSql), so every view filters a runner or a person the same way. */
@@ -227,8 +227,11 @@ const intakeData = (db: Db, sourceId: string, runId: string): Record<string, unk
 export function titleOf(d: Record<string, unknown> | undefined | null): string | null {
   if (d?.["source"] === "text" && !d?.["title_source"] && typeof d?.["task"] === "string" && d["task"].trim()) return taskTitle(d["task"]); // CLEAN-TITLE: a free-text run from before the model title: its first clause, cut at a word (util/term_width.ts taskTitle)
   const t = fullTitleOf(d);
-  return t ? clipWords(t, 140) : null;
+  if (!t) return null;
+  // words a person typed read as one short sentence, cut at a word; the title of an issue or a document is left as it is
+  return d?.["source"] === "text" ? firstSentence(t, TITLE_MAX).replace(/(?<!\.)\.$/, "") : clipWords(t, 140);
 }
+const TITLE_MAX = 80;
 /** E1: the uncut title for the work page. Intake before 11.221 cut the title at 72 characters mid-word ("... design and up"): when the task's first line
  *  starts with the recorded title (less any "..." the cut added) and is longer, the first line is the full title. Otherwise the recorded title. */
 export function fullTitleOf(d: Record<string, unknown> | undefined | null): string | null {
@@ -253,14 +256,20 @@ export function displayFactsFor(db: Db, sourceId: string, runId: string, evs: re
 }
 /** The facts of a lowered run whose receipt can no longer be read. */
 export const loweredFacts = (why: string): { verdict: string; reread: string } => ({ verdict: "NOT_PROVEN", reread: why });
+/** A record that does not hold keeps saying so: a stop never covers it. */
+const STOP_KEEPS = /^(TAMPERED|UNVERIFIED)/;
+/** The word of a run that was cancelled, whatever its end line's verdict says (engine10 runEndedOf, the rule the CLI and the run's own lines use). */
+export const STOPPED_WORD = "CANCELLED";
 /** #760 F2: the display label of a finished run, from its events, and from its receipt where that lowered the label. Only a NOT PROVEN
  *  verdict is looked at: one indexed query per NOT PROVEN row of a page (at most 200 a request, whatever the total). Display only: no filter, bucket or
  *  gate reads it. A failure gives the verdict itself, never an error. */
 export function displayFor(db: Db, sourceId: string, runId: string, verdict: string | null, evs?: EventEnvelope[]): { display_label: string | null; display_reason: string | null; holds: { kind: string; raw: string }[] | null } {
+  const read = (types: string[]): EventEnvelope[] => db.select().from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), inArray(events.type, types))).orderBy(asc(events.seq)).all()
+    .map((r) => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope);
+  if (verdict !== null && !STOP_KEEPS.test(verdict) && runEndedOf(evs ?? read(["run.completed", "run.resumed"])) === "stopped") return { display_label: STOPPED_WORD, display_reason: null, holds: null };
   if (verdict !== "NOT_PROVEN") return { display_label: verdict, display_reason: null, holds: null };
   try {
-    const list = evs ?? db.select().from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), inArray(events.type, DISPLAY_TYPES))).orderBy(asc(events.seq)).all()
-      .map((r) => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope);
+    const list = evs ?? read(DISPLAY_TYPES);
     const facts = displayFactsFor(db, sourceId, runId, list), d = displayLabel(facts);
     // Hub: the items that hold the label, read the way the decisions and checks routes read them (holdingItems), so the work list and the run page
     // group and count the same items. Kind and raw line only (the raw line capped), the list needs nothing else.
@@ -293,7 +302,8 @@ const withLive = (db: Db, r: typeof runs.$inferSelect, stat = diffStatFor) => {
   const read = r.prUrl ? db.select().from(prState).where(eq(prState.prUrl, r.prUrl)).get() : undefined;
   const p = { ...parseRun(r), ...(read?.draft === null || read === undefined ? {} : { pr_draft: read.draft === 1 }), pr_state: read ? { state: read.state, merged_at: read.mergedAt, checked_at: read.checkedAt } : null, title, ...(full && full !== title && intake?.["source"] !== "text" ? { title_full: full } : {}) }; // CLEAN-TITLE: a text run's heading is its title; the request itself is under it (runDetail asked)
   // A finished run's events carry no diff; its receipt's base and head give one (git numstat, null when unmeasurable).
-  return r.endedAt ? { ...p, current_stage: null, files_touched: [] as string[], diff_stat: stat(db, r.sourceId, r.runId), ...displayFor(db, r.sourceId, r.runId, p.effective_verdict ?? null) } : { ...p, ...liveInfo(loadEvents(db, r.sourceId, r.runId)), diff_stat: null, display_label: null, display_reason: null, holds: null };
+  const said = r.endedAt ? displayFor(db, r.sourceId, r.runId, p.effective_verdict ?? null) : null;
+  return said ? { ...p, ...(said.display_label === STOPPED_WORD ? { effective_verdict: STOPPED_WORD } : {}), current_stage: null, files_touched: [] as string[], diff_stat: stat(db, r.sourceId, r.runId), ...said } : { ...p, ...liveInfo(loadEvents(db, r.sourceId, r.runId)), diff_stat: null, display_label: null, display_reason: null, holds: null };
 };
 
 /** Live view of one run from its events so far: current stage, files touched. Elapsed is computed per request. */
@@ -372,7 +382,9 @@ export function listRuns(db: Db, q: ListQuery) {
   );
   const total = db.select({ n: sql<number>`count(*)` }).from(runs).where(where).get()?.n ?? 0;
   const rows = db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.runId)).limit(limit).offset(offset).all();
-  return { runs: rows.map((r) => withLive(db, r, diffStatSoon)), total, next_cursor: offset + rows.length < total ? String(offset + rows.length) : null };
+  // a list row carries no holds: they are a third of the answer and only the pages of one run read them (?full=1 gives them)
+  const shown = rows.map((r) => withLive(db, r, diffStatSoon));
+  return { runs: q.full ? shown : shown.map(({ holds: _holds, ...x }) => x), total, next_cursor: offset + rows.length < total ? String(offset + rows.length) : null };
 }
 
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]|\[\d{1,3}(?:;\d{1,3})*m/g;
@@ -416,8 +428,8 @@ export function deliveryOf(evs: readonly EventEnvelope[], notProven: readonly st
 }
 
 /** deliveryOf for a stored run: a pull request opened after the run ended is read from the record the publish wrote in the run's folder. */
-export function deliveryIn(db: Db, sourceId: string, runId: string, prUrl: string | null, evs: readonly EventEnvelope[] = [], notProven: readonly string[] = []): ReturnType<typeof deliveryOf> {
-  const loc = prUrl ? null : runDirFor(db, sourceId, runId), published = loc ? readRunJson(loc.runDir, "published-pr.json") : null;
+export function deliveryIn(db: Db, sourceId: string, runId: string, prUrl: string | null, evs: readonly EventEnvelope[] = [], notProven: readonly string[] = [], where: typeof runDirFor = runDirFor): ReturnType<typeof deliveryOf> {
+  const loc = prUrl ? null : where(db, sourceId, runId), published = loc ? readRunJson(loc.runDir, "published-pr.json") : null;
   return deliveryOf(evs, notProven, runId, prUrl, published, (u) => changeAt((loc?.repoReal && readOriginUrl(loc.repoReal)) || "", u) !== null);
 }
 /** The intake event's continued_from.continues (the attempt this run continues, its met lines and findings), or null. Only that object is passed
@@ -525,7 +537,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
   const done = f.run.completed?.data;
   const sealed = evs.find((e) => e.type === "receipt.sealed")?.data;
   const textOnly = evs.findLast((e) => e.type === "receipt.sealed")?.data?.["text_only"] === true;
-  const stop = stopReason(evs, r.verdict), card = blockedCard(evs, r.verdict);
+  const stop = r.verdict === "FAILED" && runEndedOf(evs) === "stopped" ? { reason: "The run was stopped before it finished.", ownRules: false } : stopReason(evs, r.verdict), card = blockedCard(evs, r.verdict);
   const notProven = Array.isArray(done?.not_proven) ? (done.not_proven as string[]).filter((x): x is string => typeof x === "string") : [];
   const heldByKinds = (Array.isArray(sealed?.held_by) ? (sealed!.held_by as unknown[]) : Array.isArray((done as Record<string, unknown> | undefined)?.held_by) ? ((done as Record<string, unknown>).held_by as unknown[]) : []).map((h) => String((h as { kind?: unknown } | null)?.kind ?? ""));
   const lowered = r.reread ? new Set(displayFactsFor(db, sourceId, runId, evs).notProven) : null; // a finding the receipt keeps open is an item of its own, so the old line that told of it holds nothing

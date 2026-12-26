@@ -1,14 +1,17 @@
 // The engine's four lines and the measured numbers of a finished run, for the Hub, and the one story of a piece of work made from them (storyOf): what happened, what is left, at most one next step, and
 // how it was delivered. New file: no file owns turning a stored run (its events and receipt) into the lines the engine words.
 // Nothing here words a result: runResultOf builds it from what the run stored, fourLines and LABELS say it, and the Hub shows those words as they are.
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { PR_NOT_OPENED, publishableNote } from "../../../../loki-ts/src/engine10/output.ts";
 import { fourLines, HOLD_LABELS, labelOf, leftLines, NOT_PROVEN_YET, NO_RERUN_NEXT, plainHold, runResultOf, WORDS_PR_NEXT } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { Db } from "../db/migrate.ts";
 import { prState, runs } from "../db/schema.ts";
+import { damagedRuns } from "../db/unreadable.ts";
 import { readResult } from "./integrity.ts";
 import { diffStatFor, readRunJson, runDirFor } from "./diffstat.ts";
-import { wordsFolder } from "./repos.ts";
+import { hubVersion, wordsFolder } from "./repos.ts";
 import { deliveryIn, loadEvents, loweredFacts, runDetail } from "./runs.ts";
 import { runChecks } from "./routes/work.ts";
 
@@ -71,27 +74,68 @@ export interface DeliverySay { state: "merged" | "closed" | "open" | "none" | "u
 /** The pull request of a piece of work as the Hub last read it. */
 export interface PrOfWork { url: string; state: string | null; merged_at: string | null }
 
-const CACHE_MAX = 500;
-const cache = new Map<string, ResultLines>();
-// lines made without the run's files are used this long only, so a copy that arrives later shows
-const NO_FILES_TTL_MS = 60_000;
-const madeWithout = new Map<string, number>();
+// Where a run's files are, and what a folder of this machine can do with a run, are looked up on disk: an answer is used this long, so a list asks once and a copy that arrives later shows.
+const HELD_MS = 60_000, HELD_MAX = 5000;
+const holds = new WeakMap<object, Map<string, { at: number; value: unknown }>>();
+/** What `make` answered for this key of this store, at most HELD_MS ago. Nothing held here depends on who asks. */
+export function heldFor<T>(db: Db, key: string, make: () => T, again = false): T {
+  let m = holds.get(db.$client);
+  if (!m) holds.set(db.$client, (m = new Map()));
+  const have = m.get(key), now = Date.now();
+  if (have && !again && now - have.at < HELD_MS) return have.value as T;
+  const value = make();
+  if (m.size >= HELD_MAX) m.clear();
+  m.set(key, { at: now, value });
+  return value;
+}
+/** runDirFor, held: the folder of a run, else the copy that outlived it. */
+export const dirHeld = (db: Db, source: string, run: string, again = false): ReturnType<typeof runDirFor> => heldFor(db, `dir ${source}/${run}`, () => runDirFor(db, source, run), again);
+/** How many folders this Hub knows: an answer about what can run here is asked again when it changes. */
+export const folderCount = (db: Db): number => (db.$client.query("select count(*) n from local_repos").get() as { n: number }).n;
+/** wordsFolder, held until a folder is added or dropped. */
+const wordsHeld = (db: Db, source: string, run: string, originRepo: string | null): string | null =>
+  heldFor(db, `words ${source}/${run} ${originRepo ?? ""} ${folderCount(db)}`, () => wordsFolder(db, source, run, originRepo));
 
-/** The four lines of a run that has ended; null for a run that has not (or one this Hub does not know). Cached per run, end time and what the Hub found out about its record.
+/** The files the lines are made from, as they are now: a few stats, never a walk. */
+function stampOf(loc: ReturnType<typeof runDirFor>): string {
+  if (!loc) return "none";
+  const one = (name: string): string => { try { const st = statSync(join(loc.runDir, name)); return st.isDirectory() ? "dir" : `${st.ino}:${st.mtimeMs}:${st.size}`; } catch { return "-"; } };
+  return [loc.runDir, loc.repoReal ?? "", one("."), one("receipt.json"), one("merge-state.json")].join("|");
+}
+
+let computed = 0;
+/** How often the lines of a run were worded from its events and files in this process; a warm read adds nothing. */
+export const lineComputes = (): number => computed;
+let version: string | null = null;
+/** The lines as they were last made (run_lines, migration 0056), when they were made from what stands now. A store that cannot keep them computes them each time. */
+function keptLines(db: Db, source: string, run: string): { key: string; stamp: string; lines: string } | null {
+  try { return db.$client.query("select key, stamp, lines from run_lines where source_id = ? and run_id = ?").get(source, run) as { key: string; stamp: string; lines: string } | null; } catch { return null; }
+}
+function keepLines(db: Db, source: string, run: string, key: string, stamp: string, lines: ResultLines): void {
+  try { db.$client.query("insert into run_lines (source_id, run_id, key, stamp, lines) values (?, ?, ?, ?, ?) on conflict(source_id, run_id) do update set key = excluded.key, stamp = excluded.stamp, lines = excluded.lines").run(source, run, key, stamp, JSON.stringify(lines)); } catch { /* a store opened read only */ }
+}
+
+/** The four lines of a run that has ended; null for a run that has not (or one this Hub does not know). Kept in the store per run, so they are made once: again when an event,
+ *  the record's standing, one of its files or the version of Loki changes. What depends on the pull request is applied to the kept lines on every read.
  *  pr: the state of the pull request of the piece of work when the caller read it; without it, the state of the run's own. */
 export function resultLines(db: Db, source: string, run: string, pr?: string | null): ResultLines | null {
-  const row = db.select({ endedAt: runs.endedAt, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread, prUrl: runs.prUrl }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+  const row = db.select({ endedAt: runs.endedAt, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread, prUrl: runs.prUrl, lastSeq: runs.lastSeq }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
   if (!row?.endedAt) return null;
   const state = pr !== undefined ? pr : row.prUrl ? db.select({ state: prState.state }).from(prState).where(eq(prState.prUrl, row.prUrl)).get()?.state ?? null : null;
   const tampered = row.tampered === 1, attested = row.attested === 1, checked = row.sigChecked === 1;
   const verdict = String(readResult({ verdict: row.verdict, tampered, attested, sig_checked: checked }).word ?? "");
-  const key = `${source}/${run}/${row.endedAt}/${row.tampered}${row.attested}${row.sigChecked}${row.reread ?? "?"}`, hit = cache.get(key);
+  // the version is part of it: a release that words or labels a run otherwise never shows what an older one made
+  const key = JSON.stringify([(version ??= hubVersion()), row.endedAt, row.verdict, row.tampered, row.attested, row.sigChecked, row.reread, row.prUrl, row.lastSeq, damagedRuns(db.$client).has(`${source}/${run}`)]);
   const shown = (l: ResultLines): ResultLines => { const x = afterPr(l, verdict, state); if (!x.nothing && x.who === "nobody" && !x.can_rerun && x.next.startsWith("Nothing to do")) return { ...x, nothing: true }; return x.can_rerun && noNewStart(db, source, run, state) ? { ...x, can_rerun: false } : x; }; // never offered where it would open a second pull request
-  if (hit && Date.now() - (madeWithout.get(key) ?? Date.now()) < NO_FILES_TTL_MS) return shown(hit);
-  let lines: ResultLines, noFiles = false;
+  const have = keptLines(db, source, run);
+  let dir = dirHeld(db, source, run), stamp = stampOf(dir);
+  if (have?.key === key && have.stamp === stamp) return shown(JSON.parse(have.lines) as ResultLines);
+  let lines: ResultLines;
   try {
-    const dir = runDirFor(db, source, run);
-    noFiles = !dir;
+    // something moved: the folder is looked up again before the lines are made, and they may stand after all
+    dir = dirHeld(db, source, run, true); stamp = stampOf(dir);
+    if (have?.key === key && have.stamp === stamp) return shown(JSON.parse(have.lines) as ResultLines);
+    computed++;
     const receipt = dir ? readRunJson(dir.runDir, "receipt.json") : null;
     const nums = numbersOf(receipt);
     const mergeState = dir ? readRunJson(dir.runDir, "merge-state.json") : null;
@@ -116,9 +160,7 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
   if (tampered) lines = { ...lines, label: "TAMPERED", who: "you", numbers: [], numbers_worse: [], asks_host: null };
   else if (verdict === "UNVERIFIED") lines = { ...lines, label: "UNVERIFIED", done: "the run says it is done, but its record is not signed", left: "a signed record of the run", left_raw: null, who: "you", next: "Do not merge it on this record alone: check the change yourself, or start the work again", command: null, can_rerun: false, numbers: [], numbers_worse: [] };
   else if (/^(VERIFIED|ALREADY_SATISFIED) \(/.test(verdict)) lines = { ...lines, done: `${lines.done}; this Hub holds no key to check the signature` };
-  if (cache.size >= CACHE_MAX) { const oldest = cache.keys().next().value as string; cache.delete(oldest); madeWithout.delete(oldest); }
-  cache.set(key, lines);
-  if (noFiles) madeWithout.set(key, Date.now()); else madeWithout.delete(key);
+  keepLines(db, source, run, key, stamp, lines);
   return shown(lines);
 }
 
@@ -186,7 +228,7 @@ export function shownOf<R extends { endedAt: string | null }>(o: { latest: R; pr
 export function storyOf(db: Db, a: { shown: { source: string; run: string }; later?: { source: string; run: string; at: string | null; verdict: string } | null; pr: PrOfWork | null }): ResultLines | null {
   const own = resultLines(db, a.shown.source, a.shown.run, a.pr?.state ?? null);
   if (!own) return null;
-  const later = a.pr ? null : deliveryIn(db, a.shown.source, a.shown.run, null).published, pr = a.pr ?? (later ? { url: later.url, state: null, merged_at: null } : null), state = pr?.state === "merged" || pr?.state === "closed" ? pr.state : "open";
+  const later = a.pr ? null : deliveryIn(db, a.shown.source, a.shown.run, null, [], [], dirHeld).published, pr = a.pr ?? (later ? { url: later.url, state: null, merged_at: null } : null), state = pr?.state === "merged" || pr?.state === "closed" ? pr.state : "open";
   const no = pr ? null : own.no_open, delivery: DeliverySay = pr
     ? { state, url: pr.url, at: pr.merged_at, can_open: false, say: state === "merged" ? `${prName(pr.url)} was merged${pr.merged_at ? ` ${pr.merged_at}` : ""}.` : `${prName(pr.url)} ${state === "closed" ? "was closed without a merge" : pr.state ? "is open" : "was opened"}.` }
     : { state: own.changed === null ? "unknown" : own.changed ? "none" : "unchanged", url: null, at: null, can_open: own.changed !== false && !no && /^(VERIFIED|TESTED|NOT[ _]PROVEN)/i.test(own.label), say: own.changed === false ? "Nothing changed, so there is no pull request." : own.changed === null && no ? "This run recorded no change and no pull request." : "No pull request was opened." };
@@ -209,7 +251,7 @@ export function noNewStart(db: Db, source: string, run: string, pr?: string | nu
   const row = db.select({ endedAt: runs.endedAt, issueRef: runs.issueRef, prUrl: runs.prUrl, originRepo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
   if (!row?.endedAt || !row.prUrl || row.issueRef) return null;
   const state = pr !== undefined ? pr : db.select({ state: prState.state }).from(prState).where(eq(prState.prUrl, row.prUrl)).get()?.state;
-  return state === "merged" || state === "closed" || wordsFolder(db, source, run, row.originRepo) ? null : WORDS_PR_NEXT;
+  return state === "merged" || state === "closed" || wordsHeld(db, source, run, row.originRepo) ? null : WORDS_PR_NEXT;
 }
 
 /** Whose turn it is, by the cheap rule that counts every piece of work: the verdict, the pull request and the run's outcome event, nothing else read. */
