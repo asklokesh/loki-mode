@@ -1319,7 +1319,7 @@ const cell = (b1, b2, head, o = {}) => {
   const changed = o.changed ?? OLD, c = { name, cmd: "x test", result: "fail", exit: 101, ids: fl.failIds(head), errors: Object.fromEntries(fl.errorsById(head)), ...(rp.failListOf?.(head) ?? {}), change_lines: fl.changeLines(head, changed), failed: fl.failedCount(head) };
   const a = { ...rp.exogenousState(g, sha, c, false, { changed, blocked: o.blocked ?? [], shown: new Set() }), names_changed: head.split("\n").some(fl.lineNamesChange(changed)) };
   const v = se.verdictOf({ implement: { exit: "done" }, verify: { exogenous_attribution: { [name]: a } } }, [{ name, cmd: "x", result: "fail", duration_s: 1, provenance: "exogenous" }], false, true, false, true);
-  return v + (rp.attributeFullSuite(g, sha, [c], o.blocked ?? [], changed).preExistingChecks.length ? "+excused" : "") + (v === "NOT_PROVEN" ? ":" + (/which package/.test(a.evidence) ? "P" : "") + (/from run to run/.test(a.evidence) ? "R" : "") + (/cut/.test(a.evidence) ? "C" : "") + (/could be read/.test(a.evidence) ? "T" : "") : "");
+  return v + (rp.attributeFullSuite(g, sha, [c], o.blocked ?? [], changed).preExistingChecks.length ? "+excused" : "") + (v === "NOT_PROVEN" ? ":" + (/which package/.test(a.evidence) ? "P" : "") + (/from run to run/.test(a.evidence) ? "R" : "") + (/cut/.test(a.evidence) ? "C" : "") + (/could be read/.test(a.evidence) ? "T" : "") : "") + (a.same_as_base ? "=" : "");
 };
 const P = (left = 2, tid = "", at = "tests/it.rs") => panic("red", at, left, tid), one = cargo([LIB, IT({ red: P() })]), r = [];
 const say = (k, v) => r.push(k + " " + v);
@@ -1337,8 +1337,8 @@ say("cut-names", cell(one, one, cargo([LIB, IT({ red: P(2, "", "src/lib.rs") })]
 say("vitest-value", cell(vit(3), vit(3), vit(9), { changed: ["src/z.ts"] })); say("vitest-clock", cell(vit(311), vit(298), vit(305), { changed: ["src/z.ts"] })); say("vitest-new", cell(vit(311), vit(298), vit(305).replace("AssertionError: expected", "TypeError: no"), { changed: ["src/z.ts"] }));
 console.log(r.join(" | "));
 ' 2>&1)"
-XFNF="same NOT_PROVEN:P | thread NOT_PROVEN:PR | thread-once NOT_PROVEN:PR | new-id FAILED | value FAILED | value-thread FAILED | case2 FAILED | case-gone FAILED | swap FAILED | names-file FAILED | targeted FAILED | stray FAILED | cut NOT_PROVEN: | no-text NOT_PROVEN:PT | cut-names FAILED | vitest-frame FAILED | vitest-value FAILED | vitest-clock NOT_PROVEN:R | vitest-new FAILED"
-[ "$FNF" = "$XFNF" ] && ok "unit: a suite whose every failing id was red before the change is FAILED only when something new is shown (a new id, another value, one more or one less line in a failure, the same test name red in another program, an error naming a changed file, an id a targeted check failed too, a stray failure line); a text that changes in every run, ids that name no package and a text that cannot be read hold NOT_PROVEN, each named, and nothing is excused" \
+XFNF="same NOT_PROVEN:P= | thread NOT_PROVEN:PR= | thread-once NOT_PROVEN:PR= | new-id FAILED | value FAILED | value-thread FAILED | case2 FAILED | case-gone FAILED | swap FAILED | names-file FAILED | targeted FAILED | stray FAILED | cut NOT_PROVEN: | no-text NOT_PROVEN:PT | cut-names FAILED | vitest-frame FAILED | vitest-value FAILED | vitest-clock NOT_PROVEN:R | vitest-new FAILED"
+[ "$FNF" = "$XFNF" ] && ok "unit: a suite whose every failing id was red before the change is FAILED only when something new is shown (a new id, another value, one more or one less line in a failure, the same test name red in another program, an error naming a changed file, an id a targeted check failed too, a stray failure line); a text that changes in every run, ids that name no package and a text that cannot be read hold NOT_PROVEN, each named, and nothing is excused; only the same ids with the same text, a thread number aside, are marked the same as on base" \
     || bad "failed-needs-finding unit gave: $FNF (want: $XFNF)"
 VBU="$ROOT/loki-ts/src/engine10/stages/verify.ts"
 grep -q '(Object.keys(exoAttr).length ? { exogenous_attribution: exoAttr } : {})' "$VBU" && grep -q 'c.result !== "fail" || !c.ids?.length || preRed.names.includes(c.name) || targetNames.has(c.name) || wallNames0.has(c.name) || isHold(c) || changed.includes(t.path) || exoAttr\[c.name\]) continue;' "$VBU" && grep -q ', ...unrunSuitesCarried(ctx.outputs().verify?.not_proven, checks)\]), ...exoHeld,' "$VBU" && grep -q 'failOuts.set(check, attempt.out)' "$VBU" && grep -q 'names_changed: named(failOuts.get(c) ?? excerpts.get(c) ?? "")' "$VBU" && ! grep -q 'prev\[c.name\]' "$VBU" && grep -q ': headOnly && cmp ? { state: "compared"' "$VBU" && [ "$(grep -c 'withGone(' "$VBU")" = 2 ] && [ "$(grep -c 'depsGoneSince(' "$VBU")" = 1 ] && [ "$(grep -n 'const goneAtStart = new Map' "$VBU" | cut -d: -f1)" -lt "$(grep -n 'await runTests(first);' "$VBU" | cut -d: -f1)" ] && grep -q 'const gone = (cwd: string): string | null => goneAtStart.get(' "$VBU" && ok "exogenous-red wiring: verify records one attribution per failing suite or untouched test file it did not excuse (never a Wall, holdout or task-named test, never a file with no failing id), reads the changed-file flag from the whole output, carries no record from an earlier verify, blames a head-only load error only against a live base rerun, blames a package that was gone since intake when verify started (read before its first command, never after), and lists each held check under NOT PROVEN" || bad "exogenous-red wiring: verify does not record exogenous_attribution as the rule needs"
@@ -2632,6 +2632,49 @@ SH
     grep -E '^  (PASS|FAIL): ' "$D/out"
     grep -qx 'MW-DONE' "$D/out" || { bad "MW: the managed-worktree fixture did not finish"; tail -15 "$D/out" | sed 's/^/    | /'; }
 }
+# SAME-AS-BASE (machine.ts sameAsBaseRed): sessions go to failures of the change. A Rust suite whose only red repeats its id and its whole text from the base commit (a
+# thread number aside) got a fix round and a move to a stronger model, both of which changed nothing. Counted: the fix sessions of a whole run. A stand-in cargo prints
+# the format of `cargo test`, so no Rust is needed. The label stays what it was: NOT PROVEN in same and in asked, FAILED in value.
+#   same:   no fix session, no move to another model.      asked:  the request names the failing test: the round runs as before.
+#   value:  another value than on base: the round runs.    notext: the failure's text cannot be read, so nothing was compared: the round runs.
+# Plants: machine.ts sameAsBaseRed: `return false` first (same); drop the last return's id test (asked); repo_profile.ts nothingNew: never set `same = false` (the vitest-clock cell reads `R=`).
+unit_basered() {
+    local c d ev n task
+    for c in same asked value notext; do
+        d="$T/basered-$c"; mkdir -p "$d/src" "$d/tests" "$T/basered-bin-$c"
+        printf '[package]\nname = "calc"\nversion = "0.1.0"\nedition = "2021"\n' > "$d/Cargo.toml"; printf 'target\n' > "$d/.gitignore"
+        printf 'pub fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n// LOKI_STUB_INSERT\n' > "$d/src/lib.rs"
+        printf '#[test]\nfn reads_the_old_table() {\n    assert_eq!(std::fs::read_dir("table").map(|d| d.count()).unwrap_or(2), 1);\n}\n' > "$d/tests/old.rs"
+        cat > "$T/basered-bin-$c/cargo" <<SH
+#!/bin/bash
+[ "\$1" = test ] || { echo "cargo 1.99.1"; exit 0; }
+left=2; [ $c = value ] && grep -q 'fn sub' src/lib.rs && left=7
+head="---- reads_the_old_table stdout ----"; [ $c = notext ] && head=""
+printf '     Running tests/old.rs (target/debug/deps/old-2e)\n' >&2
+printf '\nrunning 2 tests\ntest adds ... ok\ntest reads_the_old_table ... FAILED\n\nfailures:\n\n%s\n\nthread '"'reads_the_old_table'"' (%s) panicked at tests/old.rs:3:5:\nassertion \`left == right\` failed\n  left: %s\n right: 1\n\n\nfailures:\n    reads_the_old_table\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n' "\$head" "\$\$" "\$left"
+printf 'error: test failed, to rerun pass \`--test old\`\n' >&2; exit 101
+SH
+        chmod +x "$T/basered-bin-$c/cargo"
+        git -C "$d" init -q -b main && git -C "$d" config user.name rs && git -C "$d" config user.email rs@example.invalid && git -C "$d" add -A . && git -C "$d" commit -q -m base
+        task="add sub(a, b) next to add in src/lib.rs"; [ "$c" = asked ] && task="$task and make reads_the_old_table hold"
+        (cd "$d" && env LOKI_SESSION_MODEL=sonnet LOKI_E10_ONE_ROAD=0 PATH="$T/basered-bin-$c:$PATH" E2E_STUB_MODE=stack E2E_STUB_TARGET=src/lib.rs E2E_STUB_SNIPPET='pub fn sub(a: i64, b: i64) -> i64 { a - b }' \
+            LOKI_RISK_TIER=medium LOKI_E10_NO_FETCH=1 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$task" --no-pr </dev/null) > "$d.out" 2>&1
+        ev="$(ls "$d"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
+        n="$([ -n "$ev" ] && python3 -I - "$ev" <<'PY'
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+v = next((e["data"] for e in ev if e["type"] == "stage.completed" and e["stage"] == "verify"), {})
+print("red=%s sessions=%d moved=%d %s" % (",".join(v.get("blocking_checks", [])), sum(1 for e in ev if e["type"] == "session.started" and e.get("stage") == "fix"), sum(1 for e in ev if e["type"] == "route.escalated"), next((e["data"].get("verdict") for e in ev if e["type"] == "run.completed"), None)))
+PY
+)"
+        case "$c:$n" in
+            "same:red=full suite: cargo sessions=0 moved=0 NOT_PROVEN") ok "base red $c: a suite red with the same test and the same text as before the change gets no fix session and no stronger model; still NOT PROVEN" ;;
+            "asked:red=full suite: cargo sessions="[1-9]*" NOT_PROVEN" | "value:red=full suite: cargo sessions="[1-9]*" FAILED" | "notext:red=full suite: cargo sessions="[1-9]*) ok "base red $c: the fix round runs as before ($n)" ;;
+            *) bad "base red $c: $n"; tail -5 "$d.out" | sed 's/^/    | /' ;;
+        esac
+    done
+}
+unit_start basered unit_basered
 unit_start managed unit_managed
 unit_start monorepo unit_monorepo
 unit_start scope unit_scope

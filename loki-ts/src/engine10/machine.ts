@@ -129,6 +129,17 @@ export const suiteOnlyRed = (d: Obj | undefined): boolean => {
   const namesChanged = checks.some((c) => c?.result === "fail" && String(c.name ?? "").startsWith("full suite") && (Array.isArray(c.ids) ? c.ids : []).some((i) => changed.some((f) => String(i).includes(f)))); // a failing id in a file the change edited is the change's own failure: the round runs
   return onlyFullSuiteRed(d) && !namesChanged && !(Number(d?.holdout_failed ?? 0) > 0) && checks.some((c) => c?.result === "pass" && typeof c.n === "number" && c.n > 0 && !/^(full suite|lint:|security scan|select-tests|holdout)/.test(String(c.name ?? "")));
 };
+/** No fix round for a red the change did not make: every failure a round would get is a check whose failures repeat their ids and whole texts from the base commit
+ *  (repo_profile.ts same_as_base), and nothing held out or carried is open. A comparison that could not be made never counts, nor does a request that speaks of a
+ *  failure or names a failing test: that red may be the work. Only the sessions change: the check still holds the label. */
+export const SAME_AS_BASE_NOTE = "every failure left was there before the change, with the same tests and the same error text, and the request does not ask to repair it";
+const REPAIR_ASKED = /\b(?:fix|bug|repair|fail|broke|break|red|green|pass|crash|panic|error|wrong|regress)|\btests?\b/i;
+export const sameAsBaseRed = (d: Obj | undefined, task: string): boolean => {
+  const names = Array.isArray(d?.blocking_checks) ? (d.blocking_checks as unknown[]).map(String) : [], groups = Array.isArray(d?.failures_grouped) ? (d.failures_grouped as Obj[]) : [], exo = (d?.exogenous_attribution ?? {}) as Record<string, { state?: string; same_as_base?: boolean }>;
+  if (!names.length || groups.length !== names.length || groups.some((g) => g.carried) || Number(d?.holdout_failed ?? 0) > 0 || !names.every((n) => exo[n]?.state === "not comparable" && exo[n]?.same_as_base === true)) return false;
+  const said = task.toLowerCase(), ids = (Array.isArray(d?.checks) ? (d.checks as Obj[]) : []).filter((c) => names.includes(String(c.name))).flatMap((c) => (Array.isArray(c.ids) ? c.ids.map(String) : []));
+  return task.trim() !== "" && !REPAIR_ASKED.test(task) && !ids.some((i) => said.includes(i.split(/::| > /).pop()!.toLowerCase()));
+};
 export const hasFailures = (d: Obj | undefined): boolean => (Array.isArray(d?.failures_grouped) && d.failures_grouped.length > 0 && !harnessOnlyFail(d)) || (typeof d?.holdout_failed === "number" && d.holdout_failed > 0); // C-C4b: a held-out failure is only an opaque count
 /** EXP-0010: an attempt's user-visible outcome before seal (verify red, a spec conflict, verify's and the fix rounds' NOT PROVEN lines), the rank input of features/attempts.ts. */
 export const attemptSignalOf = (o: Partial<Record<string, Obj>>, conflict: boolean): AttemptSignal => ({ red: hasFailures(o.verify), conflict, notProven: signalNotProven([...(Array.isArray(o.verify?.not_proven) ? o.verify.not_proven : []), ...(Array.isArray(o.fix?.not_proven) ? o.fix.not_proven : [])]) });
@@ -801,12 +812,14 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         const tried = new Set<NextStep>(), earlier: string[] = [];
         while (!fatal && !capHit && !(outputs.implement?.attempts as Obj | undefined)?.error && hasFailures(outputs.verify) && outputs.implement?.exit !== "spec_conflict" && outputs.implement?.exit !== "external") { // CW-12: an external change is never rewritten by a fix session, the failing Wall is the verdict; FC-FIX-OVER-CONFLICT: seal pins SPEC_CONFLICT on implement.exit, so a fix round can only spend or paper over the conflict
           if (!unbounded && rounds >= MAX_FIX_ROUNDS + extraRounds) break; // the round count the person asked for (LOKI_E10_DEFAULT_BUDGETS=1)
+          const sameRed = signal === null && sameAsBaseRed(outputs.verify, String(outputs.intake?.task ?? "")); if (sameRed) signal = SAME_AS_BASE_NOTE;
           const d = await nextStep("fix", { round: rounds, failing: failingForBuilder(), earlier, signal, stalled, grace, tried });
           const moved = d.next === "change_model" ? escalateBuild(sctx, "fix", d.reason, d.by) : null;
           if (d.next === "ask_person") { askPerson(d); break; }
           if (d.next === "hold" || (d.next === "change_model" && moved === null)) {
             if (d.next === "change_model" || (stalled && d.by === "rule")) needsStronger(d.reason);
             if (rounds === 0 && indepSkip) { outputs.verify = { ...outputs.verify, fix_gate: "haiku: no independent check failed, no fix round" }; ctx.emit("loop.repeat", "fix", { reason: "haiku: no independent check failed (LOKI_E10_HAIKU_INDEP_FIX)", round: 0, skipped: true }); }
+            if (sameRed) ctx.emit("loop.repeat", "fix", { reason: SAME_AS_BASE_NOTE, round: rounds, skipped: true });
             if (rounds === 0 && suiteSkip) { if (suiteSkipHolds(outputs.verify)) outputs.verify = { ...outputs.verify, not_proven: [...(Array.isArray(outputs.verify?.not_proven) ? outputs.verify.not_proven : []), SUITE_FIX_SKIP_NOTE] }; ctx.emit("loop.repeat", "fix", { reason: SUITE_FIX_SKIP_NOTE, round: 0, skipped: true }); }
             if (noop) { // RELEASE D2: the items the last round was handed and left as they were become holds with that reason
               const handed = noopFixHolds(outputs.verify, outputs.fix?.round);
