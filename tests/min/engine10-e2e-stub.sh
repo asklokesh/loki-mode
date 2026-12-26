@@ -3723,7 +3723,7 @@ rw_proof -
 # ---- THIN-WRAP stub-run legs (#712; the pure cells sit beside SEAL-REUSE) ------------------------------------------------------------------------------------
 # An issue (LOKI_E10_ISSUE_JSON, two acceptance lines) on the stub provider through the committed bundle. tests/min/fixtures/thin-wrap/claude answers the thin
 # route's sessions by LOKI_E10_STAGE and LOKI_ITERATION (the e2e stub matches neither brief) and logs "<iteration> <kind>" per call; every other call goes to
-# the e2e stub. Cells 7 and 8 are one clean pass, so their script calls multiply() (after one that only reads calc.ts the prover is asked once
+# the e2e stub. Cells 7, 8 and 13 are one clean pass, so their script calls multiply() (after one that only reads calc.ts the prover is asked once
 # more); a leg whose script only reads calc.ts does not reach VERIFIED on its checks (R2-5, as in RW-02). The legs read the route, not the label, except cell 11, whose label is the point.
 TWD="$T/thinwrap"; mkdir -p "$TWD"
 tw_cfg() { rm -rf "$TWD/cfg"; mkdir -p "$TWD/cfg"; } # a clean set of wrapper settings for the next leg
@@ -4044,7 +4044,7 @@ if ow_want attempts; then
 fi
 # OUTSIDE CHECK end
 # Cell 13 (part 4): --seal-existing on the issue run puts the patch through the same prover and review; no implement session exists.
-tw_cfg; tw_script proof.sh 'grep -q "return a \\* b" calc.ts' 'grep -q "export function multiply" calc.ts'
+tw_cfg; tw_script proof.sh "$FN_M1" "$FN_M2"
 mkdir -p "$TWD/patchsrc"; cp "$FIX/repo/calc.ts" "$TWD/patchsrc/calc.ts"; git -C "$TWD/patchsrc" init -q -b main; git -C "$TWD/patchsrc" add calc.ts
 printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> "$TWD/patchsrc/calc.ts"; git -C "$TWD/patchsrc" diff > "$TWD/seal.patch"
 tw_engine sealexisting -- --seal-existing "$TWD/seal.patch"; TWF="$(tw_facts)"
