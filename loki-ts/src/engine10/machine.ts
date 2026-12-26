@@ -287,6 +287,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       ctx.emit("network.allowed", null, { host: h.host, by: h.by, until: h.until, grant: h.grant });
     }
   };
+  /** Where no fix round follows a verify, what it found on a changed page is on the record only: it counts as no failure. */
+  const pagesAside = async (): Promise<void> => { if (outputs.verify?.page_check) outputs.verify = (await import("../integrations/before_after.ts")).pagesLeftOpen(outputs.verify); };
   const runStage = async (name: StageName, underCap: boolean): Promise<StageResult | null> => {
     if (limited) throw new UsageLimitCut(); // USAGE-LIMIT: nothing runs after a limit, the tail (commit, seal) included
     const st0 = await load(name), kept = name === "seal" ? sealKept : null; if (name === "seal") sealKept = null;
@@ -388,7 +390,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       const score = async (i: number): Promise<AttemptSignal> => {
         if (i === 0) return first;
         delete outputs.fix; // a fresh attempt gets the complete verify, never a fix round's round-scope one
-        const v = await runStage("verify", true);
+        const v = await runStage("verify", true); await pagesAside();
         saved.set(i, { verify: outputs.verify });
         return v?.status === "completed" ? attemptSignalOf(outputs, false) : { red: true, conflict: false, notProven: ["verify did not complete"] };
       };
@@ -485,7 +487,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   /** verify, then the prover's scripts, on the files as they are now. False: verify did not run to its end, so no label may rest on this tree. */
   const remeasure = async (): Promise<boolean> => {
     if (fatal || capHit || (await runStage("verify", true))?.status !== "completed") return false;
-    await proveAgain(); return true;
+    await pagesAside(); await proveAgain(); return true;
   };
   /** THE FULL PASS: the label reads only a complete verify, and the prover's whole run, on the tree of the final commit. Rounds (a fix round, a commit hook round, a closure round)
    *  measure only what they changed (stages/verify.ts verify_scope "round"), so on every road that reaches the seal stage (first seal, after a closure round, resume) this runs the
@@ -822,7 +824,10 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
           noop = false;
           if (!fx || mustJump("fix", fx) || fatal) break;
           if (fx.status === "skipped") break; // RELEASE D2: a fix stage that did not run (rounds used up, nothing to fix) changed nothing; another verify of the same tree only spends
-          { const { pagesLeftOpen } = await import("../integrations/before_after.ts"), open = fx.status === "completed" && repeatedNoopFix(outputs.fix) ? pagesLeftOpen(outputs.verify) : null; if (open) { outputs.verify = open; break; } } // only a changed page's problem was handed over and the builder left the files as they are: it stays open on the record, never a stall or a conflict
+          { // a changed page's problem is told once and holds nothing: when it was all the round was given, a round that left the files alone ends the loop, and its conflict is none
+            const { pagesLeftOpen } = await import("../integrations/before_after.ts"), rest = pagesLeftOpen(outputs.verify);
+            if (rest !== outputs.verify && !hasFailures(rest)) { if (repeatedNoopFix(outputs.fix)) { outputs.verify = rest; outputs.fix = { ...outputs.fix, exit: "done" }; break; } if (outputs.fix?.exit === "spec_conflict") outputs.fix = { ...outputs.fix, exit: "done" }; }
+          }
           { const ns = (outputs.implement?.never_stop as (NeverStopRecord & { pending?: boolean })[] | undefined) ?? [], last = ns[ns.length - 1]; if (last?.pending && fx.status === "completed") { delete last.pending; last.assumption = assumptionOf(String(outputs.fix?.diagnosis ?? "")); last.consulted = readConsults(ctx.runDir).some((c) => c.stage.startsWith("fix") && c.advice !== null); } } // LOKI_E10_OPUS_CONSULT: the round after a settled fix conflict names the choice it made
           // FireLater#21: a fix-round conflict over failures verify showed failing the same way on base, in tests that only import a named file, is checked by one
           // re-verify (no model session): after this round those failures are pre-existing, so a run with nothing else failing is delivered capped, never SPEC_CONFLICT.
@@ -877,6 +882,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
             earlier.push(`round ${rounds} (${d.next.replace(/_/g, " ")}, on ${builder}): ${better ? "fewer checks fail" : "other checks fail now"}`);
           }
         }
+        { const red = hasFailures(outputs.verify); await pagesAside(); if (stopped === "stalled" && red && !hasFailures(outputs.verify)) stopped = null; } // however the loop ended, with a round or without one
         if (!fatal && !capHit && (stopped === null || stopped === "stalled") && !attemptsRan && !cascadeV0On() && !isClean(attemptSignalOf(outputs, outputs.implement?.exit === "spec_conflict"))) { // EXP-0010: a first attempt that is not clean (red, a conflict, or NOT PROVEN lines) gets N-1 more in parallel (not again when the early switch already ran them)
           const x = await extraAttempts();
           if (x.ran) stopped = null; // the fix rounds' stall was answered by fresh attempts: the best tree is delivered as NOT PROVEN when still red, never reported as a stall
@@ -884,6 +890,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         }
         const wasConflict = outputs.implement?.exit === "spec_conflict";
         if (!fatal && !capHit && stopped === null && await deliverOverWallConflict(outputs, ctx.repoDir, () => runStage("verify", true), (path, why) => ctx.emit("wall.arbitrated", "wall", { path, discarded: why }), { runDir: ctx.runDir, restored: (v) => ctx.emit("stage.completed", "verify", { ...v, restored: true }) }) && wasConflict) ctx.emit("spec.conflict", "implement", { delivered: true, reason: outputs.implement?.spec_conflict_reason ?? null }); // a Wall defect never discards correct code (util/conflict_resume.ts)
+        await pagesAside();
         await proveAgain(); // Q1 PROVE: a fix round, a rule completion or another attempt changed the tree the scripts ran on: rerun them, or cap
         if (fatal) { stopped = fatal; jumped = true; }
         if (capHit) jumped = true;
