@@ -10,7 +10,7 @@ import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlink
 import { tmpdir } from "node:os";
 import { dropWithheld, withheldPath } from "../../util/withheld.ts";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"; import { MANIFESTS } from "../../contrib/wall_snapshot.ts"; import { classifyRunnerOutput } from "../../runner/runner_errors.ts";
-import { bytecodeRemovals, sweepRunBytecode, hiddenConfigChanged, INTENDED_CHANGE, protectedChanges, type ProtectedChange, protectedNote, renamesBetween, RUNNER_CONFIGS, testConfigChanged } from "../../features/runner_config.ts";
+import { bytecodeRemovals, rewrittenBytecode, sweepRunBytecode, hiddenConfigChanged, INTENDED_CHANGE, protectedChanges, type ProtectedChange, protectedNote, renamesBetween, RUNNER_CONFIGS, testConfigChanged } from "../../features/runner_config.ts";
 import { linkDeps } from "../../util/mutation_proof.ts";
 import { isCheckConfig } from "../../util/config_paths.ts";
 import { readPlanScope } from "../../util/run_cap.ts";
@@ -357,6 +357,7 @@ export async function runCheck(
   const cmdStr = [cmd, ...args].join(" ");
   const kind = opts.kind ?? "test";
   const cwd = opts.cwd ?? ctx.repoDir;
+  if (ctx.runDir) sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha, true); // no check loads a cache an earlier check of this measurement wrote
   const stale = depsBlockOf(depsBlocks.get(ctx) ?? [], ctx.repoDir, { name, cwd, cmd: cmdStr });
   if (stale) { const k: VerifyCheck = { name, cmd: cmdStr, result: "not_run", duration_s: 0, reason: depsCheckReason(stale), owner: "harness" }; checks.push(k); ctx.emit("test.result", "verify", { ...(opts.opaque ? pubHold(k) : k) }); return k; }
   const one = async (a: Awaited<ReturnType<typeof runOnce>>) => {
@@ -1328,7 +1329,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     if (hold?.missing.length) { for (const m of hold.missing) recordHoldoutTriage(ctx.runDir, { check: "holdout:store", result: "not_run", reason: m }); const k: VerifyCheck = { name: "holdout:store", cmd: "holdout", result: "not_run", reason: "holdout store unavailable", owner: "harness" }; checks.push(k); ctx.emit("test.result", "verify", { ...pubHold(k) }); } // C-C4b-c: a store failure is a harness/infrastructure failure (not_run, no fix round), never a test failure the fixer sees; the missing-file text stays out of the log
     vs?.lap("held-out wall tests");
     const targetNames = new Set([...[...wallTests, ...own].map(testCheckName), ...checks.filter(isHold).map((c) => c.name)]); // FC-21b: Wall and task-named tests, the proof a limit-stopped run needs
-    const cfgChanged = [...new Set([...testConfigChanged(ctx.repoDir, ctx.baseSha, changed), ...hiddenConfigChanged(ctx.repoDir, ctx.outputs().intake?.hidden_cfg)])]; // FC-21b: also feeds uncovered_changed; SEAL-CONFTEST-01: ignored configs added or changed since intake count too
+    const cfgChanged = [...new Set([...testConfigChanged(ctx.repoDir, ctx.baseSha, changed), ...hiddenConfigChanged(ctx.repoDir, ctx.outputs().intake?.hidden_cfg), ...(ctx.runDir ? rewrittenBytecode(ctx.repoDir, ctx.runDir) : [])])]; // FC-21b: also feeds uncovered_changed; SEAL-CONFTEST-01: ignored configs added or changed since intake count too
     // FireLater#21: a relevant test that is not the task's own (collateral: it only imports or mocks a named file) gets the base comparison any untouched test gets (known red, same error).
     const collateral = new Set((ownByPathOn() ? relevant.filter((t) => !own.includes(t)) : collateralTests(relevant, named)).map(testCheckName)), ownRel = new Set([...relevant.map(testCheckName)].filter((n) => !collateral.has(n)));
     const read = diffSymbols(ctx, changed), symbols = read ?? []; // unread: no failure is compared with base below, so none is excused. fl24: a failure naming one of these is never excused on differing text. Read whether or not a check failed yet: the full suite below may be the first that does

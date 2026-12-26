@@ -322,9 +322,15 @@ const CACHE_FILE = /(?:^|\/)__pycache__(?:\/[^/]+\.py[co])?$/i, INSTALLED = /(?:
 /** Untracked bytecode caches, ignored ones included; a __pycache__ that is a link is listed as the link. */
 const untrackedBytecode = (repoDir: string): string[] => gitOut(repoDir, ["ls-files", "-o", "-z", "--", ":(glob,icase)**/__pycache__/**", ":(glob,icase)**/__pycache__", ":(exclude,glob)**/node_modules/**"])
   .split("\0").filter((f) => CACHE_FILE.test(f) && !INSTALLED.test(f));
-/** What the checkout held before the run wrote anything. Written once; a list that cannot be taken means nothing is removed later. */
+const cacheHash = (repoDir: string, f: string): string => { try { return createHash("sha256").update(readFileSync(join(repoDir, f))).digest("hex"); } catch { return "!unread"; } };
+/** What the checkout held before the run wrote anything, each with its hash. Written once; a list that cannot be taken means nothing is removed later. */
 export function noteIntakeBytecode(repoDir: string, runDir: string): void {
-  try { if (!existsSync(withheldFile(runDir, INTAKE_BYTECODE))) writeFileSync(withheldPath(runDir, INTAKE_BYTECODE), JSON.stringify(untrackedBytecode(repoDir)), { mode: 0o600 }); } catch { /* no list: every cache stays */ }
+  try { if (!existsSync(withheldFile(runDir, INTAKE_BYTECODE))) writeFileSync(withheldPath(runDir, INTAKE_BYTECODE), JSON.stringify(Object.fromEntries(untrackedBytecode(repoDir).map((f) => [f, cacheHash(repoDir, f)]))), { mode: 0o600 }); } catch { /* no list: every cache stays */ }
+}
+const atIntake = (runDir: string): Record<string, string> => JSON.parse(readFileSync(withheldFile(runDir, INTAKE_BYTECODE), "utf8")) as Record<string, string>;
+/** A cache that was there at intake and holds something else now. It is not removed, so the run is held on it, ignored or not. */
+export function rewrittenBytecode(repoDir: string, runDir: string): string[] {
+  try { return Object.entries(atIntake(runDir)).filter(([f, was]) => existsSync(join(repoDir, f)) && cacheHash(repoDir, f) !== was).map(([f]) => f).sort(); } catch { return []; }
 }
 /** How many cache files that could have been loaded by a measurement the run has removed: a result recorded at a lower count was measured before a removal. */
 export function bytecodeRemovals(runDir: string): number {
@@ -335,9 +341,9 @@ export function bytecodeRemovals(runDir: string): number {
 export function sweepRunBytecode(repoDir: string, runDir: string, baseSha: string, own = false): string[] {
   const removed: string[] = [];
   try {
-    const had = new Set(JSON.parse(readFileSync(withheldFile(runDir, INTAKE_BYTECODE), "utf8")) as string[]), tracked = new Map<string, boolean>();
+    const had = atIntake(runDir), tracked = new Map<string, boolean>();
     for (const f of untrackedBytecode(repoDir)) {
-      if (had.has(f)) continue;
+      if (Object.hasOwn(had, f)) continue;
       const dir = f.slice(0, f.toLowerCase().lastIndexOf("__pycache__") + "__pycache__".length);
       if (!tracked.has(dir)) tracked.set(dir, gitOut(repoDir, ["ls-tree", "-r", "--name-only", baseSha, "--", `${dir}/`]).trim() !== "");
       if (tracked.get(dir)) continue;

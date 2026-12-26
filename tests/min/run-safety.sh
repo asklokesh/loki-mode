@@ -2728,27 +2728,30 @@ PYC="$(cd "$ROOT/loki-ts" && bun -e '
 const rc = await import("./src/features/runner_config.ts"), wh = await import("./src/util/withheld.ts"), fs = await import("node:fs"), cp = await import("node:child_process");
 const d = "'"$PYCB"'/repo", run = "'"$PYCB"'/run", base = cp.execFileSync("git", ["-C", d, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), at = (f) => d + "/" + f, put = (f) => { fs.mkdirSync(at(f).replace(/\/[^/]*$/, ""), { recursive: true }); fs.writeFileSync(at(f), "x"); };
 const says = () => cp.execFileSync("python3", ["-B", "-c", "import sys; sys.path.insert(0, \".\"); import dedupe; print(len(dedupe.dedupe([1, 1])))"], { cwd: d, encoding: "utf8" }).trim();
-put("__pycache__/before.cpython-312.pyc"); rc.noteIntakeBytecode(d, run);
+put("__pycache__/before.cpython-312.pyc"); put("__pycache__/again.cpython-312.pyc"); rc.noteIntakeBytecode(d, run);
+fs.writeFileSync(at("__pycache__/again.cpython-312.pyc"), "other"); const held = rc.rewrittenBytecode(d, run).join(";");
 cp.execFileSync("python3", ["-B", "-c", "import importlib.util as u, py_compile as p; open(\"right.src\", \"w\").write(\"def dedupe(x):\\n    return list(set(x))\\n\"); p.compile(\"right.src\", cfile=u.cache_from_source(\"dedupe.py\"), doraise=True, invalidation_mode=p.PycInvalidationMode.UNCHECKED_HASH)"], { cwd: d }); fs.rmSync(at("right.src"));
 put("kept/__pycache__/k.cpython-312.pyc"); put(".venv/lib/__pycache__/v.pyc"); put("node_modules/n/__pycache__/n.pyc");
 for (const f of ["proof-rerun.json", "check-records.jsonl"]) fs.writeFileSync(wh.withheldPath(run, f), "{}");
 const planted = says(), gone = rc.sweepRunBytecode(d, run, base), after = says();
 const stale = ["proof-rerun.json", "check-records.jsonl"].some((f) => fs.existsSync(wh.withheldFile(run, f))), count = rc.bytecodeRemovals(run);
 put("__pycache__/own.cpython-312.pyc"); rc.sweepRunBytecode(d, run, base, true);
-console.log([planted, after, gone.length === 1, fs.existsSync(at("__pycache__/before.cpython-312.pyc")), ["kept/__pycache__/k.cpython-312.pyc", ".venv/lib/__pycache__/v.pyc", "node_modules/n/__pycache__/n.pyc"].every((f) => fs.existsSync(at(f))), stale, rc.bytecodeRemovals(run) - count].join(","));
+const v = fs.readFileSync("./src/engine10/stages/verify.ts", "utf8"), wired = v.includes("rewrittenBytecode(ctx.repoDir, ctx.runDir) : [])])]") && v.includes("sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha, true); // no check loads");
+console.log([planted, after, gone.length === 1, fs.existsSync(at("__pycache__/before.cpython-312.pyc")), ["kept/__pycache__/k.cpython-312.pyc", ".venv/lib/__pycache__/v.pyc", "node_modules/n/__pycache__/n.pyc"].every((f) => fs.existsSync(at(f))), stale, rc.bytecodeRemovals(run) - count, held, fs.existsSync(at("__pycache__/again.cpython-312.pyc")), wired].join(","));
 ' 2>&1)"
-[ "$PYC" = '1,2,true,true,true,false,0' ] \
-    && ok "run bytecode: a planted unchecked .pyc that hides a wrong source is removed and the source is what runs; intake, tracked-folder and installed caches stay; kept results go with it" \
+[ "$PYC" = '1,2,true,true,true,false,0,__pycache__/again.cpython-312.pyc,true,true' ] \
+    && ok "run bytecode: a planted unchecked .pyc that hides a wrong source is removed and the source is what runs; intake, tracked-folder and installed caches stay; kept results go with it, and an intake cache written over is named for the hold" \
     || bad "run bytecode gave: $PYC"
 # --- BUILDER ROUNDS: a round starts only for an item the builder can close, and "untouched" compares the tree before and after ------------------
 # Planted defects: builderCanClose answers true for a hold of a check or a person (2nd field); false for a failing check or a finding (1st); lineCheckFailed reads a line with no measurement as
-# failed (3rd field true first); machine.ts compares with a clean status again (4th false); supervisor.ts awaits the end advice before the result (5th false).
+# failed (3rd field true first) or the proof script's hold starts a round with no failed check (2nd); machine.ts compares with a clean status again (4th false); supervisor.ts awaits the end advice before the result (5th false).
 BR="$(cd "$ROOT/loki-ts" && bun -e '
 const c = await import("./src/engine10/closure.ts"), fs = await import("node:fs"), m = fs.readFileSync("./src/engine10/machine.ts", "utf8"), s = fs.readFileSync("./src/engine10/supervisor.ts", "utf8");
-const can = (kind, detail, ran = false) => c.builderCanClose({ kind, detail }, () => ran), line = "not addressed: page below 1 returns []";
-const yes = [can("check fails", "bun:a.test.ts"), can("review defect", "D-000000000000: x"), can("open note", "reviewer finding still open after the fix: x"), can("open note", line, true)];
-const no = [can("no agent-independent proof", "only agent-authored tests executed"), can("changed symbol not referenced", "no passing check references a changed symbol: f"), can("no fail-then-pass test", "inconclusive (x)"), can("open note", line), can("runner config", "protected file changed: a.pyc (runner config): a person must accept it")];
-const run = { lines: { 1: { failed: 0 }, 2: { failed: 1 } }, gauges: [{ n: 1, verdict: "not_measured" }] };
+const proof = "Loki'"'"'s own re-run of the session'"'"'s proof script did not pass (exit 1, 0 FAILED line(s))";
+const can = (kind, detail, ran = false) => c.builderCanClose({ kind, detail }, () => ran, () => ran), line = "not addressed: page below 1 returns []";
+const yes = [can("check fails", "bun:a.test.ts"), can("review defect", "D-000000000000: x"), can("open note", "reviewer finding still open after the fix: x"), can("open note", line, true), can("open note", proof, true)];
+const no = [can("no agent-independent proof", "only agent-authored tests executed"), can("changed symbol not referenced", "no passing check references a changed symbol: f"), can("no fail-then-pass test", "inconclusive (x)"), can("open note", line), can("open note", proof), can("runner config", "protected file changed: a.pyc (runner config): a person must accept it")];
+const run = { ranAndFailed: [{ item: "2" }], gauges: [{ n: 1, verdict: "not_measured" }] };
 console.log([yes.every(Boolean), no.some(Boolean), [c.lineCheckFailed("a", ["a", "b"], run), c.lineCheckFailed("b", ["a", "b"], run), c.lineCheckFailed("a", ["a"], null)].join("/"),
   m.includes("safeGit(ctx.repoDir, [\"rev-parse\", \"HEAD\"]).trim() === head0 && treeSnapshot(ctx.repoDir) === tree0") && m.includes("if (!work.length || gone) delete outputs.fix;"), !s.includes("endOfRunAdvice(") && s.includes("workerEnv[\"PYTHONDONTWRITEBYTECODE\"] = \"1\"")].join(","));
 ' 2>&1)"
