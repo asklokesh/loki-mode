@@ -470,26 +470,28 @@ export async function openPage(browser: OwnBrowser, appUrl: string, o: { signal?
   return (await driver()).open(browser.path, appUrl, o);
 }
 
-/** One address opened once: its picture when a file is named, and what it showed. home: the folder the browser keeps its own files in while it is open. Null on any error of the browser, on abort, and when `ms` runs out. */
-export async function visit(browser: OwnBrowser, url: string, file: string | null, ms: number, signal?: AbortSignal, home?: string): Promise<PageReading | null> {
-  if (ms <= 0 || signal?.aborted) return null;
-  const stop = new AbortController();
-  const onAbort = (): void => stop.abort();
-  const timer = setTimeout(onAbort, ms);
+/** One address opened once: its picture when a file is named, and what it showed. home: the folder the browser keeps its own files in while it is open. A browser that closes by itself (a busy
+ *  computer) has read nothing, so another one is opened once, in the same wait. Null on any error of the browser, on abort, and when `ms` runs out, and `tell` gets the reason. */
+export async function visit(browser: OwnBrowser, url: string, file: string | null, ms: number, signal?: AbortSignal, home?: string, tell?: (why: string) => void): Promise<PageReading | null> {
+  const stop = new AbortController(), onAbort = (): void => stop.abort(), timer = setTimeout(onAbort, Math.max(0, ms));
   signal?.addEventListener("abort", onAbort);
-  let page: Page | null = null;
+  const ended = (): boolean => signal?.aborted === true || stop.signal.aborted || ms <= 0;
+  let why = "";
   try {
-    page = await (await driver()).open(browser.path, url, { signal: stop.signal, blank: true, watch: true, ...(home ? { home } : {}) });
-    const went = await page.act({ do: "goto", path: url });
-    if (stop.signal.aborted) return null;
-    if (went.ok && file) await page.look(file);
-    const seen = await page.report();
-    return stop.signal.aborted ? null : { opened: went.ok, said: went.said, ...seen, ...(went.ok ? {} : { desktop: null, phone: null }) };
-  } catch {
-    return null;
+    for (let n = 0; n < 2 && !ended(); n++) {
+      let page: Page | null = null;
+      try {
+        page = await (await driver()).open(browser.path, url, { signal: stop.signal, blank: true, watch: true, ...(home ? { home } : {}) });
+        const went = await page.act({ do: "goto", path: url });
+        if (went.ok && file) await page.look(file);
+        const seen = await page.report();
+        if (!ended()) return { opened: went.ok, said: went.said, ...seen, ...(went.ok ? {} : { desktop: null, phone: null }) };
+      } catch (e) { why = String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 120); } finally { await page?.close(); }
+    }
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
-    await page?.close();
   }
+  tell?.(signal?.aborted ? "the look was stopped" : ended() ? `the page was not read within ${Math.round(ms / 1000)} seconds` : `Loki's browser failed twice: ${why}`);
+  return null;
 }

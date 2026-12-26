@@ -196,7 +196,8 @@ export function pageProblems(route: string, p: PageReading, before: PageReading 
   const code = hosts(p, (t) => CODE.has(t)), was = hosts(before, (t) => t === "Stylesheet"), style = hosts(p, (t) => t === "Stylesheet").filter((h) => !was.includes(h));
   if (code.length > 0) return { found, blind: `it needs ${code.join(", ")}, which Loki's browser does not open` };
   for (const e of p.errors) add(`the browser console shows an error: ${e}`, `console ${keyText(e)}`);
-  if (p.desktop?.empty && !p.waiting) add("the page is empty: no text, picture or field is on it", "empty");
+  if (p.desktop?.empty && p.waiting) return { found, blind: "it was still empty while a request of it was open" };
+  if (p.desktop?.empty) add("the page is empty: no text, picture or field is on it", "empty");
   if (style.length > 0) return { found, blind: `its layout needs ${style.join(", ")}, which Loki's browser does not open` };
   for (const [at, w] of [["phone", p.phone], ["desktop", p.desktop]] as const) {
     if (!w) continue;
@@ -218,7 +219,7 @@ export function newProblems(before: PageSide, after: PageSide, routes: readonly 
     if (before.why ?? after.why) { no(`${before.why ? "the version before the change" : "the change"}: ${before.why ?? after.why}`); continue; }
     if (!before.pages.some((p) => p.route === route)) { no(`the version before the change: ${NOT_AGAIN}`); continue; }
     const now = readingsOf(after, route), was = readingsOf(before, route);
-    if (now.length === 0 || was.length === 0) { no(`${was.length ? "the change" : "the version before the change"}: the page did not finish loading in the browser`); continue; }
+    if (now.length === 0 || was.length === 0) { const side = was.length ? after : before, page = side.pages.find((p) => p.route === route); no(`${was.length ? "the change" : "the version before the change"}: ${page ? page.why ?? "the page did not finish loading in the browser" : "the page was not opened"}`); continue; }
     const seen = now.map((p) => pageProblems(route, p, was[0]!, lacks)), blind = seen.find((x) => x.blind)?.blind;
     if (blind) no(blind);
     const added = was.every(notOpened), had = new Set(keys(was)); // a page that is new has as its measure what every page of the app shows (the front page) and what the pages it can come from showed
@@ -230,7 +231,9 @@ export function newProblems(before: PageSide, after: PageSide, routes: readonly 
       for (const k of keys(there)) had.add(k);
     }
     const all = new Map(seen.flatMap((x) => x.found).filter((f) => !f.keys.some((k) => had.has(k))).map((f) => [f.keys[0]!, f]));
-    for (const [k, f] of all) (now.length > 1 && seen.every((x) => x.found.some((y) => y.keys[0] === k)) ? found : once).push(f);
+    const cut = now.length < 2 ? after : was.length < 2 ? before : null; // a second reading that never came says nothing for or against what the first one showed
+    if (cut && all.size > 0) { no(`the second reading of ${cut === after ? "the change" : "the version before the change"} did not end (${cut.pages.find((p) => p.route === route)?.why ?? "no reason was given"}), so this does not count: ${[...all.values()].map((f) => f.text).join("; ")}`); continue; }
+    for (const [k, f] of all) (seen.every((x) => x.found.some((y) => y.keys[0] === k)) ? found : once).push(f);
   }
   return { found, once, not };
 }
@@ -245,23 +248,25 @@ async function copyLacks(repoDir: string, changed: string[], pages: PageLook[]):
 }
 
 export const PAGE_LEAD = "changed page ";
+const notLine = (x: { route: string; why: string }): string => `${x.route.startsWith("/") ? "page " : ""}${x.route} not looked at before the fix stage: ${x.why}`;
+const STOPPED = "the run was stopped or its time limit came before the look was over";
 /** Looks at the changed pages of both versions. A problem counts when both readings of the change show it and neither reading of the version before does. */
 export async function lookForProblems(repoDir: string, runDir: string, changed: string[], baseRef: string, o: CaptureBothOpts = {}): Promise<{ found: PageFinding[]; not: string[]; line: string }> {
-  const line = (x: { route: string; why: string }): string => `${x.route.startsWith("/") ? "page " : ""}${x.route} not looked at before the fix stage: ${x.why}`;
   const pages = changedPages(repoDir, changed), routes = pages.now, left = pages.left; // a page the change takes away has nothing to look at
-  const all = (why: string): { found: PageFinding[]; not: string[]; line: string } => { const none = [...routes.map((route) => ({ route, why })), ...left]; return { found: [], not: none.map(line), line: pagesLine(null, none) }; };
+  const all = (why: string): { found: PageFinding[]; not: string[]; line: string } => { const none = [...routes.map((route) => ({ route, why })), ...left]; return { found: [], not: none.map(notLine), line: pagesLine(null, none) }; };
   if (routes.length === 0) return all("");
   if (!visualEvidenceEnabled(o.env)) return all("LOKI_VISUAL_EVIDENCE is 0");
   if (!hasDevCommand(repoDir)) return all("no dev or start command in the Project Model");
   if (!findBrowser(o.env).browser) return all(NO_BROWSER);
+  if (o.signal?.aborted) return all(STOPPED);
   o = { ...o, routes: pages.routes };
   const look = await lookAtBoth(repoDir, runDir, changed, baseRef, o);
-  if (typeof look === "string") return all(look);
+  if (typeof look === "string") return all(look === "aborted" ? STOPPED : look);
   if (look.found && look.not_looked_at && look.line) return { found: look.found, not: look.not_looked_at, line: look.line };
   const gone = look.before.pages.map((p) => p.route).filter((r) => !routes.includes(r));
   const r = newProblems(look.before, look.after, routes, gone, await copyLacks(repoDir, changed, look.after.pages));
   const none = [...r.not, ...left], said = pagesLine({ before: look.before, after: look.after, routes }, none);
-  const not = [...none.map(line), ...r.once.map((f) => `page ${f.route}: seen once and not again, so it does not count: ${f.text}`)];
+  const not = [...none.map(notLine), ...r.once.map((f) => `page ${f.route}: seen once and not again, so it does not count: ${f.text}`)];
   saveLook(runDir, { ...look, found: r.found, not_looked_at: not, line: said });
   return { found: r.found, not, line: said };
 }
@@ -306,15 +311,18 @@ const isPageGroup = (g: unknown): boolean => String((g as { signature?: unknown 
  *  the pull request as seen, not proven. No check and no open line is added, so nothing here can earn or hold a label. A change that reaches no page gets the same object back. */
 export async function withPageCheck(ctx: Pick<RunContext, "repoDir" | "runDir" | "baseSha" | "emit" | "outputs">, r: StageResult, signal: AbortSignal, deps?: BeforeAfterDeps): Promise<StageResult> {
   const changed = strs(r.data?.["changed_files"]);
-  if (r.status !== "completed" || !ctx.runDir || signal.aborted ) return r;
+  if (r.status !== "completed" || !ctx.runDir) return r;
   const reach = changedPages(ctx.repoDir, changed);
   if (reach.now.length === 0 && reach.left.length === 0) return r;
   const t0 = Date.now(), stop = new AbortController(), onStop = (): void => stop.abort(), deadline = (ctx as { verifyDeadlineMs?: number }).verifyDeadlineMs ?? Infinity;
   signal.addEventListener("abort", onStop);
   const timer = Number.isFinite(deadline) ? setTimeout(onStop, Math.min(2 ** 31 - 1, Math.max(0, deadline - 5000 - t0))) : null; // a limit a person set: the checks that ran are worth more than the look
   try {
-    const { found, not, line } = await lookForProblems(ctx.repoDir, ctx.runDir, changed, ctx.baseSha, { signal: stop.signal, ...(deps ? { deps } : {}), onServer: (pgid) => ctx.emit("app.started", "verify", { pgid }) });
-    if (signal.aborted) return r;
+    if (signal.aborted) stop.abort();
+    const { found, not, line } = await lookForProblems(ctx.repoDir, ctx.runDir, changed, ctx.baseSha, { signal: stop.signal, ...(deps ? { deps } : {}), onServer: (pgid) => ctx.emit("app.started", "verify", { pgid }) }).catch((e) => {
+      const why = `the look failed: ${maskOutbound(String((e as Error)?.message ?? e)).slice(0, 200)}`, none = [...reach.now.map((route) => ({ route, why })), ...reach.left];
+      return { found: [] as PageFinding[], not: none.map(notLine), line: pagesLine(null, none) };
+    });
     const last = ctx.outputs().verify?.["page_check"] as { found?: PageFinding[]; handed?: string[] } | undefined, fix = ctx.outputs().fix as { round?: unknown; full_pass_after?: unknown } | undefined;
     const id = (f: PageFinding): string => `${f.route} ${f.keys[0]}`, handed = [...new Set([...strs(last?.handed), ...(Number(fix?.round ?? fix?.full_pass_after ?? 0) > 0 ? (last?.found ?? []).map(id) : [])])];
     const masked = found.map((f) => ({ ...f, text: maskOutbound(f.text) })), fresh = masked.filter((f) => !handed.includes(id(f)));

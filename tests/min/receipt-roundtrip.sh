@@ -821,7 +821,8 @@ has "R2-7 Before / After cells carry each side video; with no video the table by
 # Defects planted to prove the rows (each reverted): newProblems keeps a problem the version before has too (PAGE-1); pageProblems drops the phone width (PAGE-1);
 # newProblems takes a problem of one reading (PAGE-2); lookForProblems gives no reason for a missing browser (PAGE-3); lookAtBoth starts the version before again (PAGE-22);
 # the look leaves its copies when the process ends (PAGE-23); the fix loop has no end of its own for a round that was given only page problems and left the files alone (PAGE-29).
-# pagesLine drops the reasons (PAGE-11); sealEvidence leaves the line out (PAGE-12).
+# pagesLine drops the reasons (PAGE-11); sealEvidence leaves the line out (PAGE-12); dropLook takes the pictures too (PAGE-33);
+# lookAtBoth starts the version before in every round (PAGE-34). PAGE-30 to PAGE-32 were red on the code before them, which gave no reason for a second reading or a browser that ended early.
 PG="$T/page"; mkdir -p "$PG/app/public" "$PG/stub/public" "$PG/runs"
 cat > "$PG/app/server.cjs" <<'JS'
 const http = require("node:http"), fs = require("node:fs");
@@ -879,6 +880,10 @@ if (process.argv[2] === "stub") {
   console.log("PAGE-2", texts(once), once.d.not_applicable.length, once.d.not_proven.length, "|", texts(flakyBase), flakyBase.d.not_proven.length, "|", quiet.asked);
   const first = await run([page()], [err]), after = await run([page()], [err], { verify: first.d, fix: { round: 1 } }), left = m.pagesLeftOpen(first.d), other = m.pagesLeftOpen({ ...first.d, failures_grouped: [...first.d.failures_grouped, { signature: "bun:a.test.ts x" }] });
   console.log("PAGE-4", first.d.failures_grouped.length, after.d.failures_grouped.length, after.d.not_proven.length, after.d.not_applicable.join(), "|", left.failures_grouped.length, left.independent_reds.length, other.failures_grouped.map((g: { signature: string }) => g.signature).join());
+  const cut = await run([page()], [err, null]), cutBase = await run([page(), null], [err]), cutAll = await run([page()], [null, null]), over = new AbortController(); over.abort();
+  const late = (await m.withPageCheck(ctxOf("stub", "late"), verify(["public/index.html"]), over.signal, stub([page()], [err]))).data, broke = (await m.withPageCheck({ ...ctxOf("stub", "broke"), baseSha: null }, verify(["public/index.html"]), never, { ...stub([page()], [err]), capture: null })).data;
+  let why = ""; const died = await own.visit({ path: "/usr/bin/false", from: "named" }, "http://127.0.0.1:9/", null, 20000, never, undefined, (w: string) => { why = w; });
+  for (const [name, x] of [["change", cut.d], ["before", cutBase.d], ["both", cutAll.d], ["stopped", late], ["capture", broke]] as const) console.log("PAGE-30", name, x.page_check?.found.length, x.not_applicable?.join() ?? "nothing said"); console.log("PAGE-31", died, why);
   const plain = verify(["src/a.ts"]), shut = await run([page()], [page({ refused: [{ host: "cdn.invalid", type: "Script" }], errors: ["x is not defined"] })]);
   console.log("PAGE-5", (await m.withPageCheck(ctxOf("stub", "p"), plain, never)) === plain, "|", texts(shut), shut.d.not_applicable.join());
   const seenAt = (route: string, over: Record<string, unknown> = {}) => ({ route, reading: page({ at: route, ...over }) }), rows = (n: number) => ({ desktop: { ...width, width: 1280, rows: n } }), sides = (pages: unknown[]) => ({ screens: [], pages, why: null, e2e: null });
@@ -924,10 +929,16 @@ if (process.argv[2] === "stub") {
   for (const l of r.not_applicable) console.log("NOT", l);
   console.log("LINE", r.page_check.line);
   const poll = (await m.withPageCheck(ctxOf("app", "poll"), verify(["public/poll.html"]), never)).data; console.log("POLL", poll.page_check.found.length, poll.not_applicable?.length ?? 0, poll.page_check.seconds < 25);
+  { // a browser that ends by itself the first time (a busy computer), and the real one the second
+    const real = own.findBrowser().browser, mark = `${pg}/first`, shim = `${pg}/shim`; writeFileSync(shim, `#!/bin/sh\nif [ ! -e "${mark}" ]; then : > "${mark}"; exit 1; fi\nexec "${real.path}" "$@"\n`, { mode: 0o755 });
+    const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("<p>shop</p><script>console.error('cart total is missing')</script>", { headers: { "content-type": "text/html" } }) });
+    console.log("AGAIN", (await own.visit({ path: shim, from: "named" }, `http://127.0.0.1:${srv.port}/`, null, 60000))?.errors.join() ?? "no reading"); srv.stop(true);
+  }
   console.log("BRIEF", fx.buildFixBrief("t", r.failures_grouped, null).includes("the browser console shows an error: cart total is missing"));
   const css = (await m.withPageCheck({ ...ctxOf("styled", "css"), emit: ctx.emit }, verify(["public/shared.css"]), never)).data; console.log("CSS", css.page_check.found.map((f: { route: string }) => f.route).join(), "|", css.page_check.line.split(": ").pop());
   const alive = groups.filter((g) => { try { process.kill(-g, 0); return true; } catch { return false; } }).length, started = groups.length;
   const notProven = new Set<string>(), sealed = await vis.sealEvidence(ctx.repoDir, ctx.runDir, { verify: { changed_files: r.changed_files } }, notProven, never, ctx.emit), both = await m.captureBeforeAfter(ctx.repoDir, ctx.runDir, r.changed_files, "HEAD", { onServer: (g: number) => groups.push(g) });
+  { const { resultTree } = await import(`${src}/util/safe_git.ts`), pics = m.picturesForReview(ctx.repoDir, ctx.runDir, "HEAD", resultTree(ctx.repoDir)), paths = pics.flatMap((p: { before: string | null; after: string | null }) => [p.before, p.after]).filter(Boolean); vis.dropLook(ctx.runDir); console.log("KEPT", pics.length, paths.length, paths.filter((p: string) => readFileSync(p).length > 0).length); }
   console.log("ONE", started, alive, groups.length - started, sealed.evidence_screens?.length, both.before.length, both.after.length, vis.checkScreens(ctx.runDir, sealed.evidence_screens), JSON.parse(readFileSync(`${ctx.runDir}/before_after/seen.json`, "utf8")).pictures.length);
 }
 TS
@@ -949,7 +960,14 @@ PAGE-21 leads to none 0
 PAGE-21 leads away none 1
 PAGE-21 renamed none 0
 PAGE-21 asked 404 none 1
-PAGE-21 still waiting none 0"
+PAGE-21 still waiting none 1"
+SAID="page / not looked at before the fix stage:" LOST="so this does not count: the browser console shows an error: cart 7 is missing"
+has "PAGE-30 a look that ends early names the reason on the record: a second reading that did not end, no reading at all, a stop, a capture that fails" "$(printf '%s\n' "$PG1" | grep '^PAGE-30')" "PAGE-30 change 0 $SAID the second reading of the change did not end (no reason was given), $LOST
+PAGE-30 before 0 $SAID the second reading of the version before the change did not end (no reason was given), $LOST
+PAGE-30 both 0 $SAID the change: the page did not finish loading in the browser
+PAGE-30 stopped 0 $SAID the run was stopped or its time limit came before the look was over
+PAGE-30 capture 0 $SAID"
+has "PAGE-31 a browser that ends by itself is named with its own reason" "$PG1" "PAGE-31 null Loki's browser failed twice: "
 has "PAGE-22 each version starts once and the older one first, also over a fix round and the pull request; a page the round added is not opened on the version before, and it is said why" "$PG1" "PAGE-22 before+after+after | page /two not looked at before the fix stage: the version before the change: it ran before the change did, without this page, and is not started again"
 has "PAGE-25 a change of only tests and stories starts nothing" "$PG1" "PAGE-25 true true"
 has "PAGE-26 a server fault with an ignored .env and an error after an ignored script are not told, read from the repository's own ignore rules" "$PG1" "PAGE-26 env none, generated none"
@@ -1016,7 +1034,14 @@ const { changedPages } = await import(`${process.env.ROOT}/loki-ts/src/features/
 const say = (n: string, repo: string, ...files: string[]) => { const r = changedPages(`${pg}/${repo}`, files); console.log(n, r.routes.join(" ") || "-", "|", r.left.map((x: { route: string; why: string }) => `${x.route}: ${x.why}`).join("; ") || "-"); };
 say("total", "spa", "src/ui/Total.tsx"); say("vars", "spa", "src/styles/_vars.scss"); say("row", "spa", "src/ui/Row.tsx"); say("team", "spa", "src/pages/Team.tsx"); say("banner", "spa", "src/ui/Banner.tsx"); say("base", "spa", "src/styles/base.css");
 say("frame", "spa", "src/ui/Frame.tsx"); say("alone", "spa", "src/ui/Alone.tsx", "src/api.ts", "tests/x.test.tsx"); say("card", "next", "components/Card.tsx"); say("globals", "next", "app/globals.css"); say("badge", "vue", "src/parts/Badge.vue"); say("about", "vue", "src/views/About.vue"); say("app", "vue", "src/App.vue"); say("mixed", "next", "app/globals.css", "app/about/page.tsx", "app/admin/logs/page.tsx"); say("server", "next", "server/db.ts");
+// The look itself on that repository, with a stand-in for the capture: which pages each start gets. Then a fix round that changes one more page.
+process.env.LOKI_BROWSER = "/bin/sh"; const m = await import(`${process.env.ROOT}/loki-ts/src/integrations/before_after.ts`), fs = await import("node:fs"), asked: string[] = [], runDir = `${pg}/runs/layouts`; fs.mkdirSync(runDir, { recursive: true });
+const w = { width: 1280, wide: null, cut: [], empty: false }, reading = { opened: true, said: "", status: 200, errors: [], failed: [], refused: [], desktop: w, phone: w };
+const deps = { copy: async () => ({ linked: false }), capture: async (_t: string, sub: string, _c: string[], o: { routes: string[] }) => { asked.push(`${sub.split("/").pop()}: ${o.routes.join(" ")}`); return { screens: [], http: false, skipped: null, pages: o.routes.map((route) => ({ route, reading, again: reading })) }; } };
+const look = async (...files: string[]) => { for (const f of files) fs.appendFileSync(`${pg}/next/${f}`, "\n"); return (await m.withPageCheck({ repoDir: `${pg}/next`, runDir, baseSha: "HEAD", emit: () => {}, outputs: () => ({}) }, { status: "completed", data: { changed_files: files } }, new AbortController().signal, deps)).data.page_check.line; };
+const first = await look("app/globals.css"), then = await look("app/globals.css", "app/about/page.tsx"); console.log("starts", asked.join(", ")); console.log("said", first.split(": ").slice(2).join(": ")); console.log("later", then.split(". ").slice(1).join(". "));
 TS
+git -C "$PG/next" init -q -b main; git -C "$PG/next" config user.name t; git -C "$PG/next" config user.email t@example.invalid; git -C "$PG/next" add .; git -C "$PG/next" commit -q -m base
 PGR1="$(ROOT="$ROOT" PG="$PG" bun "$PG/reach.ts" 2>&1)" NOVAL="and the project's own tests, fixtures and seed name none"
 row() { [ "$(printf '%s\n' "$PGR1" | grep "^$2 ")" = "$2 $3" ] && ok "$1" || bad "$1: got $(printf '%s\n' "$PGR1" | grep "^$2 " || printf '%s' "$PGR1" | head -5)"; }
 row "PAGE-14 a component leads to the pages the router lists that use it, through an alias and a folder's index, and not to the whole app" total "/cart / | -"
@@ -1035,6 +1060,9 @@ row "PAGE-16 routes written as objects: a child stands under the route around it
 row "PAGE-16 a lazy page of its own name is found, and leads no further" about "/about | -"
 row "PAGE-16 the app's frame is on the page it starts with" app "/ | -"
 row "PAGE-16 a change of server code reaches no page" server "- | -"
+row "PAGE-34 the look opens just those pages, each version started once and the older one first; a later round starts only the change" starts "before: / /admin/logs, after: / /admin/logs, after: /about / /admin/logs"
+row "PAGE-34 and the line names the pages of a shared file it left out" said "/; /admin/logs. Not looked at: /products/[slug], /about, /admin, /blog/[id] ($ALIKE)."
+row "PAGE-34 a page the later round added is named with the reason" later "Opened, but nothing can be said of: /about (the version before the change: it ran before the change did, without this page, and is not started again). Not looked at: /products/[slug], /admin, /blog/[id] ($ALIKE)."
 PG2="$(pgrow real)"
 case "$PG2" in NOBROWSER) echo "  not run: PAGE-6 to PAGE-10, PAGE-23 and PAGE-24, no browser on this computer" ;; *)
     want="REAL / the browser console shows an error: cart total is missing
@@ -1047,6 +1075,8 @@ REAL /call a request of the page failed: GET /api/sum answered 500
 REAL /added the page did not load: the app answered 500"
     [ "$(printf '%s\n' "$PG2" | grep '^REAL')" = "$want" ] && ok "PAGE-6 a real browser finds each kind of problem on the changed pages, a new page that answers 500 too, and none where the error is old, a call is answered 404 or a wide part scrolls or is cut by its box" || bad "PAGE-6 gave: $PG2"
     [ "$(printf '%s\n' "$PG2" | grep -c '^NOT page')" = 2 ] && has "PAGE-7 the page that needs another host and the one that failed once are named, not held" "$PG2" "seen once and not again, so it does not count: the browser console shows an error: late once" || bad "PAGE-7 gave: $PG2"
+    has "PAGE-32 a browser that ends by itself once is opened again, and the page's problem is seen" "$PG2" "AGAIN cart total is missing"
+    has "PAGE-33 the reviewer's pictures of both versions are still there when the look, the seal and the pull request are over" "$PG2" "KEPT 5 10 10"
     has "PAGE-27 a page with a request the server never answers is read like any other, not waited out" "$PG2" "POLL 0 0 true"
     has "PAGE-13 the line of a real look: each page with what it showed, the ones that cannot be judged with the reason" "$(printf '%s\n' "$PG2" | grep '^LINE')" "LINE Seen, not proven: pages Loki opened in the version before and in the change, not signed in, with no data added by Loki, in windows 1280 and 390 pixels wide: / (no rows or list items in sight); /same (no rows or list items in sight); /wide (1 row or list item in sight); /cut (no rows or list items in sight); /empty (no rows or list items in sight); /broken (answered 500); /call (no rows or list items in sight); /once (no rows or list items in sight); /list (1 row or list item in sight); /poll (a request was still open, no rows or list items in sight); /added (answered 500, answered 404 in the version before). Opened, but nothing can be said of: /host (it needs cdn.invalid, which Loki's browser does not open)."
     has "PAGE-17 a change of one stylesheet opens the pages that use it and finds what it broke on them, and leaves the page that does not use it" "$PG2" "CSS /cart,/ | /cart (no rows or list items in sight); / (no rows or list items in sight)."

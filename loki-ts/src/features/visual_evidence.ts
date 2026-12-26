@@ -16,7 +16,7 @@ import { safeGit } from "../util/safe_git.ts";
 export interface EvidenceScreen { path: string; sha256: string } // path is relative to the run dir
 export interface EvidenceResult { screens: EvidenceScreen[]; http: boolean; skipped: string | null; e2eSkipped?: string | null; pages?: PageLook[] }
 /** What one address showed. null: the browser gave no reading in the time a page gets. */
-export interface PageLook { route: string; reading: PageReading | null; again?: PageReading | null } // again: the same address opened a second time, after all the others, in the same start; absent when the first reading of the change shows nothing to confirm
+export interface PageLook { route: string; reading: PageReading | null; again?: PageReading | null; why?: string } // why: the reason a reading is null. again: the same address opened a second time, after all the others, in the same start; absent when the first reading of the change shows nothing to confirm
 
 export const visualEvidenceEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_VISUAL_EVIDENCE"] !== "0"; // D70: on unless set to 0
 /** LOKI_VISUAL_GATE=1 (opt-in): a visual evidence capture failure is recorded in the receipt and fails `loki verify`. */
@@ -311,7 +311,7 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
     child.on("error", () => undefined);
     if (child.pid) { try { opts.onServer?.(child.pid); } catch { /* registration is best effort */ } }
     const base = await waitUp(given, child, left(), signal, pages.length > 0);
-    if (!base) return skip(aborted() ? "aborted" : left() > 0 ? `the start command (${script ?? boot!.cmd}) ended and the app did not answer` : `${script} server did not answer within ${Math.round(budget / 1000)}s`);
+    if (!base) return skip(aborted() ? "aborted" : left() > 0 ? `the start command (${script ?? boot!.cmd}) ended and the app did not answer` : `${script ?? boot!.cmd} server did not answer within ${Math.round(budget / 1000)}s`);
     const evRoot = join(runDir, "evidence");
     if (isSymlink(evRoot)) return skip("evidence dir is a symlink");
     mkdirSync(evRoot, { recursive: true });
@@ -320,7 +320,7 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
       mkdirSync(join(runDir, rel0)); // non-recursive: refuses an existing path
       mkdirSync(home, { recursive: true });
       const rels: string[] = [], shotRoutes: string[] = [], read: PageLook[] = [], routes = pages, most = opts.maxRoutes ?? MAX_ROUTES;
-      const open = (route: string, file: string | null): Promise<PageReading | null> => visit(browser!, `${base}${route}`, file, budget, signal, home); // each page has the whole wait to itself
+      const whys = new Map<string, string>(), open = (route: string, file: string | null): Promise<PageReading | null> => visit(browser!, `${base}${route}`, file, budget, signal, home, (why) => whys.set(route, why)); // each page has the whole wait to itself
       for (const [n, route] of [...new Set([...routes, ...(opts.also ?? [])])].entries()) {
         if (aborted()) break;
         const rel = n < Math.min(most, routes.length) ? join(rel0, `${screenName(route)}.png`) : null, reading = await open(route, rel && join(runDir, rel));
@@ -330,6 +330,7 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
       if (!read.some((p) => p.route === "/") && read.some((p) => p.reading && notOpened(p.reading))) read.push({ route: "/", reading: await open("/", null) });
       const clean = (x: PageReading): boolean => x.opened && (x.status ?? 200) < 400 && x.errors.length + x.failed.length + (x.absent?.length ?? 0) === 0 && [x.desktop, x.phone].every((w) => w !== null && !w.wide && !w.empty && w.cut.length === 0);
       for (const p of read) if (p.reading && !aborted() && !(opts.confirm && clean(p.reading))) p.again = await open(p.route, null);
+      for (const p of read) if (whys.has(p.route)) p.why = whys.get(p.route)!;
       if (aborted()) return skip("aborted");
       const media = rels.length > 0 ? await recordE2eMedia([appDir, repoDir], runDir, rel0, base, shotRoutes, budget, signal, visualVideoEnabled(opts.env)) : { rels: [] as string[], skipped: null }; // R2: only the pages that were screenshotted get a video
       if (aborted()) return skip("aborted");
