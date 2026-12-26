@@ -653,6 +653,8 @@ while IFS= read -r l; do
     plain="${l#- }"
     grep -qF -- "$l" <<< "$l920_help" || l920_bad="$l920_bad [help lacks: $l]"
     grep -qF -- "$l" "$ROOT/docs/QUICKSTART.md" || l920_bad="$l920_bad [docs/QUICKSTART.md lacks: $l]"
+    # docs/index.html keeps its December 24 words by the owner's order (2026-12-25): this one sentence says "proven" there, every other line is the same.
+    [ "$plain" != "An issue to a pull request: loki start owner/repo#123" ] || plain="An issue to a proven pull request: loki start owner/repo#123"
     grep -qF -- "$plain" <<< "$l920_html" || l920_bad="$l920_bad [docs/index.html lacks: $plain]"
 done <<< "$L920"
 [ -n "$L920" ] && [ -z "$l920_bad" ] && ok "first surfaces: loki --help, QUICKSTART and docs/index.html carry the two flows, the free doors and the Windows line word for word" || bad "first surfaces differ:$l920_bad"
