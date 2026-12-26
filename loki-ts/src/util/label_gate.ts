@@ -41,9 +41,11 @@ export interface Candidate {
   unasked?: string[];
   /** true: on the change it passes only when its JavaScript compares loosely. null: that run gave no answer. Absent when it passes strictly or holds no such comparison. */
   loose?: true | null;
-  /** What it does not notice: it passes too when a function of the change hands it this value in place of its answer (engine10/proof_rerun.ts nearMiss). null: those runs gave no answer. Absent when it
-   *  notices, when no function of the change hands it a number or a text, and where nobody looked. */
+  /** Set when it asks none of the functions of the change it runs: what each could give, or leave undone, without this check failing (engine10/proof_rerun.ts nearMiss). null: those runs could not be
+   *  made. Absent when it asks one, when it runs none, and where nobody looked. */
   near?: string | null;
+  /** The functions the change edits or adds that this check does not ask, as `unentered` writes them. `why`: what shows it, "" where the check does not run the function. */
+  left?: { fn: string; why: string }[];
 }
 
 /** A reviewer's finding of kind DEFECT (or of no kind, which holds the same way). The ledger keeps it from the first whole text on: the id rests on that text and the tree it was first read on, and never changes. `tree`: the last tree a reader found it on, so only an edit made after that read counts as a fix. */
@@ -91,7 +93,7 @@ const LOOSE_WHY = "it passes only when text and numbers count as the same (it co
 export const SAME_SESSION = "the session that wrote the change wrote it";
 /** What is missing for one check, or "" when it stands. */
 export function whyNot(c: Candidate): string {
-  return showsNot(c) || (c.author === "change" ? SAME_SESSION : c.loose === true ? LOOSE_WHY : c.loose !== undefined ? "Loki could not measure whether it tells a text from a number" : c.near === null ? "Loki could not measure whether it notices a value that is a little off" : c.near !== undefined ? `it passes too when ${c.near}` : c.beyond === undefined ? "" : BEYOND_WHY[c.beyond] ?? "whether it asks more than the request's example is not known");
+  return showsNot(c) || (c.author === "change" ? SAME_SESSION : c.loose === true ? LOOSE_WHY : c.loose !== undefined ? "Loki could not measure whether it tells a text from a number" : c.near === null ? "Loki could not measure whether it looks at what the functions of the change give" : c.near !== undefined ? c.near : c.beyond === undefined ? "" : BEYOND_WHY[c.beyond] ?? "whether it asks more than the request's example is not known");
 }
 /** What is missing for a check to tell the change from the code before it, whoever wrote it: "" for the author's own good test too, which reads TESTED and never VERIFIED. */
 export function showsNot(c: Candidate): string {
@@ -110,12 +112,18 @@ export function showsNot(c: Candidate): string {
   if (kept.length > 0 || (c.kept_lines_ran ?? []).length > 0) return "";
   return c.kept_lines_ran === null ? "it names nothing of the change, and the lines it runs were not measured" : "it names nothing of the change and runs no changed line that was asked for";
 }
+/** The reason for what no check that stands enters, or asks: a function one of them runs without asking it is named with what shows that. */
+function openWhy(open: readonly string[], standing: readonly Candidate[]): string {
+  const rows = open.map((fn) => { const own = standing.flatMap((c) => (Array.isArray(c.left) ? c.left.filter((x) => x.fn === fn).map((x) => ({ id: c.id, why: x.why })) : [])); return { fn, own, run: own.find((x) => x.why !== "") }; }), list = (l: string[], by: string): string => `${l.slice(0, 3).join(by)}${l.length > 3 ? ` and ${l.length - 3} more` : ""}`;
+  const unrun = rows.filter((r) => !r.run).map((r) => (r.own.length > 0 ? `${r.fn} in a step that fails without the change` : r.fn)), blind = rows.flatMap((r) => (r.run ? [`${r.fn} was run, but its result was not looked at (${r.run.id}: ${r.run.why})`] : []));
+  return [unrun.length > 0 ? `no check from outside the session that wrote the change enters ${list(unrun, ", ")}` : "", blind.length > 0 ? list(blind, "; ") : ""].filter(Boolean).join("; ");
+}
 /** The rule: the first check that stands, or why none does. Pure. */
 export function proofStands(cs: readonly Candidate[]): { ok: boolean; by: string | null; why: string } {
   if (cs.length === 0) return { ok: false, by: null, why: "no check was run both without the change and with it" };
   const read = cs.map((c) => ({ id: c.id, why: whyNot(c) }));
-  const by = read.find((r) => r.why === ""), standing = cs.filter((c) => whyNot(c) === ""), measured = standing.flatMap((c) => (Array.isArray(c.unentered) ? [c.unentered] : [])), open = [...new Set(measured[0] ?? [])].filter((b) => measured.every((l) => l.includes(b))), named = standing.flatMap((c) => (Array.isArray(c.unasked) ? [c.unasked] : [])), skipped = [...new Set(named[0] ?? [])].filter((n) => named.every((l) => l.includes(n))); // a branch one outside check enters is entered, and a function one of them calls is asked
-  if (by && open.length > 0) return { ok: false, by: null, why: `no check from outside the session that wrote the change enters ${open.slice(0, 3).join(", ")}${open.length > 3 ? ` and ${open.length - 3} more` : ""}` };
+  const by = read.find((r) => r.why === ""), standing = cs.filter((c) => whyNot(c) === ""), measured = standing.flatMap((c) => (Array.isArray(c.unentered) ? [[...c.unentered, ...(Array.isArray(c.left) ? c.left.map((x) => x.fn) : [])]] : [])), open = [...new Set(measured[0] ?? [])].filter((b) => measured.every((l) => l.includes(b))), named = standing.flatMap((c) => (Array.isArray(c.unasked) ? [c.unasked] : [])), skipped = [...new Set(named[0] ?? [])].filter((n) => named.every((l) => l.includes(n))); // a branch one outside check enters is entered, and a function one of them calls is asked
+  if (by && open.length > 0) return { ok: false, by: null, why: openWhy(open, standing) };
   if (by && skipped.length > 0) return { ok: false, by: null, why: `the request asks for ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? ` and ${skipped.length - 3} more` : ""}, which the change leaves as before, and no check from outside the session that wrote the change calls ${skipped.length > 1 ? "them" : "it"}` };
   if (by && measured.length === 0 && standing.some((c) => c.unentered === null)) return { ok: false, by: null, why: `${by.id} fails without the change and passes with it, but Loki could not measure whether it enters every branch the change adds` };
   if (by) return { ok: true, by: by.id, why: `${by.id} fails without the change on what it checks and passes with it` };
