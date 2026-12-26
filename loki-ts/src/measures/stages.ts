@@ -1,13 +1,15 @@
 // Where the time and the dollars of delivered work went, stage by stage. Pure: no database, no fetch, no clock. compute.ts counts pieces; this splits their time and their cost.
-export type StageKey = "asked_to_start" | "plan" | "build" | "check" | "review" | "seal" | "finished_to_merged" | "merged_to_live";
+export type StageKey = "asked_to_start" | "plan" | "build" | "check" | "review" | "seal" | "unassigned" | "finished_to_merged" | "merged_to_live";
 /** A stage event's name to the row it is counted in. A name that is not here is counted under "build" and named in that row's note. */
 export const STAGE_OF: Readonly<Record<string, StageKey>> = { intake: "plan", plan: "plan", wall: "plan", blind: "plan", implement: "build", fix: "build", verify: "check", prove: "check", deep: "check", xreview: "review", commit: "seal", seal: "seal", pr: "seal" };
-/** One stage.completed or stage.failed event: its stage and data.duration_s. run is "<source_id>/<run_id>". */
+/** The seconds one run spent in one stage (local.ts runSpans: the receipt's time split, else data.duration_s). run is "<source_id>/<run_id>". */
 export interface StageSpan { run: string; stage: string; seconds: number }
 /** runs: "<source_id>/<run_id>" of every try. */
 export interface PieceTimes { id: string; asked_at: string | null; started_at: string | null; ended_at: string | null; merged_at: string | null; live_at: string | null; runs: string[] }
 export interface StageRow { key: StageKey; name: string; whose: "Loki" | "people"; median_ms: number | null; slow_ms: number | null; n: number; share_pct: number | null; text: string; longest: boolean; do: { say: string; href: string } | null; note: string | null; usd: number | null; usd_share_pct: number | null; parts: BuildPart[] | null }
 export interface StagesAnswer { rows: StageRow[]; say: string; pieces: number; full_suite_ms: number | null; usd_total: number | null; usd_not_delivered: number | null; tries: number | null; own_agents: { sessions: number; usd: number; other_sessions: number; other_usd: number } | null; later_runs: LaterRuns | null; money_say: string; rounds: RoundsFigure | null; rounds_say: string; /** Only the Hub sends it: the looks before a yes of the period. */ looks?: Looks }
+/** One run's length from its first event to its end (null while it has no end), and whether its stage seconds are the signed receipt's time split. */
+export interface RunTime { seconds: number | null; receipt: boolean }
 /** One run's record of rounds: back is how often its work went back to the builder inside the run. */
 export interface RunRounds { run: string; back: number }
 /** changes: delivered pieces. median and most are over those that went back; null when none did. no_record: pieces none of whose runs has a record. */
@@ -90,6 +92,7 @@ const ROWS: readonly [StageKey, string, "Loki" | "people"][] = [
   ["check", "Checking", "Loki"],
   ["review", "Review by a second reader", "Loki"],
   ["seal", "Sealing and opening the pull request", "Loki"],
+  ["unassigned", "Not assigned to a stage", "Loki"],
   ["finished_to_merged", "Finished to merged", "people"],
   ["merged_to_live", "Merged to live", "people"],
 ];
@@ -132,7 +135,7 @@ const between = (from: string | null, to: string | null): number | null => {
   return Number.isFinite(ms) && ms >= 0 ? ms : null;
 };
 
-export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSpan[], fullSuite: readonly { run: string; seconds: number }[], costs: readonly StageCost[] = [], notDelivered: readonly { run: string; usd: number | null }[] = [], steps?: readonly RunStep[], rounds?: readonly RunRounds[]): StagesAnswer {
+export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSpan[], fullSuite: readonly { run: string; seconds: number }[], costs: readonly StageCost[] = [], notDelivered: readonly { run: string; usd: number | null }[] = [], steps?: readonly RunStep[], rounds?: readonly RunRounds[], runTimes?: ReadonlyMap<string, RunTime>): StagesAnswer {
   const byRun = new Map<string, StageSpan[]>();
   for (const s of spans) {
     const have = byRun.get(s.run);
@@ -144,13 +147,24 @@ export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSp
   const times = new Map<StageKey, number[]>(ROWS.map(([key]) => [key, []]));
   const suites: number[] = [];
   const unknown = new Set<string>();
-  let silent = 0;
+  let silent = 0, timed = 0, receipted = 0, over = 0;
   for (const p of pieces) {
     const sums = new Map<StageKey, number>();
     let suite: number | null = null;
     for (const run of p.runs) {
       const own = byRun.get(run);
       if (!own) silent++;
+      const time = runTimes?.get(run);
+      if (time) {
+        timed++;
+        if (time.receipt) receipted++;
+        // what no stage claims is its own row, so one piece's rows add up to its runs; a run with no end has no length to take it from
+        if (time.seconds !== null) {
+          const rest = (time.seconds - (own ?? []).reduce((n, s) => n + s.seconds, 0)) * 1000;
+          if (rest < -1000) over++;
+          sums.set("unassigned", (sums.get("unassigned") ?? 0) + Math.max(0, rest));
+        }
+      }
       for (const s of own ?? []) {
         const known = Object.hasOwn(STAGE_OF, s.stage);
         if (!known) unknown.add(s.stage);
@@ -170,13 +184,18 @@ export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSp
     for (const [key, ms] of sums) times.get(key)!.push(ms);
   }
   const notes = [
-    silent ? `${silent} ${silent === 1 ? "run" : "runs"} sent no stage events and ${silent === 1 ? "is" : "are"} in none of Loki's rows` : "",
+    silent ? `${silent} ${silent === 1 ? "run" : "runs"} sent no stage events and ${silent === 1 ? "is" : "are"} in no stage's row` : "",
     unknown.size ? `also counts the stages ${[...unknown].sort().join(", ")}` : "",
   ].filter(Boolean).join("; ");
-  const rows: StageRow[] = ROWS.map(([key, name, whose]) => {
+  const split = [
+    receipted ? `Stage times are the signed receipt's time split for ${receipted} of ${timed} ${timed === 1 ? "run" : "runs"}` : "",
+    timed > receipted ? `${timed - receipted} of ${timed} ${timed === 1 ? "run" : "runs"} had no receipt here with a time split, so the stage events' own durations are used` : "",
+    over ? `${over} ${over === 1 ? "run has" : "runs have"} stage times that add to more than the run` : "",
+  ].filter(Boolean).join("; ");
+  const rows: StageRow[] = ROWS.filter(([key]) => key !== "unassigned" || times.get(key)!.length > 0).map(([key, name, whose]) => {
     const all = times.get(key)!;
     const median_ms = median(all);
-    return { key, name, whose, median_ms, slow_ms: slow(all), n: all.length, share_pct: null, text: words(median_ms), longest: false, do: null, note: key === "build" && notes ? notes : null, usd: null, usd_share_pct: null, parts: null };
+    return { key, name, whose, median_ms, slow_ms: slow(all), n: all.length, share_pct: null, text: words(median_ms), longest: false, do: null, note: (key === "build" ? notes : key === "unassigned" ? split : "") || null, usd: null, usd_share_pct: null, parts: null };
   });
   const total = rows.reduce((n, r) => n + (r.median_ms ?? 0), 0);
   for (const r of rows) r.share_pct = r.median_ms === null || total === 0 ? null : Math.round((r.median_ms / total) * 100);

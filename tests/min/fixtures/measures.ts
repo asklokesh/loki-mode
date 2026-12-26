@@ -195,5 +195,18 @@ const gone = S.stageRows(trips, [], [], [cost("implement", "r-impl", 1)], [], [{
 const unasked = S.stageRows(trips, [], [], []);
 leg("M41 rounds inside runs and later runs are one count, a run with no record is not zero rounds, and the money sentence says nothing of later runs",
   gone.rounds.went_back === 1 && gone.rounds.most === 4 && gone.rounds.no_record === 1 && /1 has no record of rounds/.test(gone.rounds_say) && /went on from the run before/.test(gone.rounds_say) && !/later run/.test(gone.money_say) && unasked.rounds === null && unasked.rounds_say === "", gone);
+{
+  // M42: the stage rows of a receipted run add up to the run, a changed receipt is not read, and a Loki version with no labelled run has no rate
+  const L = await m("local.ts"), { receiptSha256 } = await import(join(root, "loki-ts/src/engine10/stages/seal.ts")), { byLokiVersion } = await import(join(root, "packages/control-plane/src/server/routes/stats.ts"));
+  const body = { time: { wall_s: 60, total_s: 100, stages: { setup: 10, "plan+wall": 20, implement: 40, orchestration: 5, seal: 25 } } }, sha = receiptSha256(body);
+  const events = [{ type: "stage.completed", stage: "implement", seq: 1, data: { duration_s: 30 } }, { type: "receipt.sealed", stage: "seal", seq: 2, data: {} }, { type: "stage.completed", stage: "seal", seq: 3, data: { duration_s: 1 } }, { type: "stage.completed", stage: "pr", seq: 4, data: { duration_s: 4 } }];
+  const total = (split: unknown, receipt: boolean): any => S.stageRows(one, L.runSpans("s/r", events, split), [], [], [], undefined, undefined, new Map([["s/r", { seconds: 110, receipt }]]));
+  const sum = (a: any): number => a.rows.reduce((n: number, r: any) => n + (r.median_ms ?? 0), 0), with_ = total(L.receiptSplit(sha, body), true), without = total(null, false), rest = (a: any): any => a.rows.find((r: any) => r.key === "unassigned");
+  const row = (version: string, verdict: string | null, wallS: number | null) => ({ lokiVersion: version, endedAt: NOW, verdict, tampered: 0, attested: 1, sigChecked: 1, reread: null, labelVersion: 1, wallS });
+  const v = byLokiVersion([row("13.9.0", "VERIFIED", 10), row("13.9.0", "NOT_PROVEN", 30), row("13.10.0", null, null)]);
+  leg("M42 the stage rows add up to the run from the receipt or the events, saying which, and no version has a rate over nothing",
+    L.receiptSplit(sha, { time: { ...body.time, total_s: 101 } }) === null && sum(with_) === 110000 && rest(with_).median_ms === 21000 && /receipt's time split for 1 of 1 run$/.test(rest(with_).note) && sum(without) === 110000 && rest(without).median_ms === 75000 && /own durations/.test(rest(without).note)
+    && JSON.stringify(v) === JSON.stringify([{ version: "13.10.0", label_n: 0, verified: 0, label_rate: null, seconds_n: 0, median_s: null }, { version: "13.9.0", label_n: 2, verified: 1, label_rate: 0.5, seconds_n: 2, median_s: 20 }]), [with_.rows, without.rows, v]);
+}
 const same = readFileSync(join(root, "docs/montrics.md"), "utf8") === docText();
 leg("M27 docs/montrics.md is exactly what MEASURES prints", same, "regenerate: bun tests/min/fixtures/measures.ts <root> doc > docs/montrics.md");

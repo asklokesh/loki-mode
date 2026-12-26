@@ -329,7 +329,8 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
             <Columns aria="Spend by week." series={[{ name: "Spent" }]} items={costItems} onOpen={onOpen} size="panel" />
           </section>
           <details className="lk-sect">
-            <summary className="lk-tap">Releases, time and activity</summary>
+            <summary className="lk-tap">Releases, versions, time and activity</summary>
+            {page.versions?.length ? <div data-testid="montrics-versions">{page.versions.map((v) => <p key={v.version ?? ""} className="lk-f2 lk-sm">{v.version ? `Loki ${v.version}` : "Loki version not recorded"}: {v.label_rate === null ? "no label rate (n 0)" : `${v.verified} of ${v.label_n} VERIFIED (${Math.round(v.label_rate * 100)}%)`}, {v.median_s === null ? "seconds not measured (n 0)" : `median ${Math.round(v.median_s)} s (n ${v.seconds_n})`}.</p>)}</div> : null}
             <p className="lk-f2 lk-sm">{d.made.n ? <>{d.made.text} in the period, {d.taken_back.text} taken back{d.held.n ? `, ${d.held.text} held` : ""}.</> : "Nothing was put live in the period."}</p>
             {page.delivery ? <div data-testid="delivery-figures">{[page.delivery.person_acts, page.delivery.opened_to_live].map((f) => <p key={f.id} className="lk-f2 lk-sm">{f.name}: <button type="button" className="lk-link lk-tap" aria-label={`${f.name}: ${f.value === null ? "not measured" : f.text}. Show the rows`} onClick={() => onOpen(f.rows)}>{f.value === null ? "not measured" : f.text}</button>{f.id === "opened_to_live" && baseline("opened_to_live") ? ` ${baseline("opened_to_live")}.` : null}</p>)}</div> : null}
             <p className="lk-f2 lk-sm">{page.time_buckets.some((b) => b.n > 0) ? `${page.time_buckets.map((b) => `${b.label}: ${b.n}`).join("; ")}.` : "Nothing was delivered in the period."}</p>
