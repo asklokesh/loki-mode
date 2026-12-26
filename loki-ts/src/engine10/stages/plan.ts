@@ -11,12 +11,12 @@ import type { RepoMap } from "../repomap.ts"; import { buildRepoMap } from "../r
 import { selectRelevantFiles } from "../relevant_files.ts";
 import { classifyExitCause } from "../session.ts"; // E-68 reuse: never re-classify exit codes here
 import { effectiveSize, hasRelevantTests, JUDGED_SIZE_FILE, type JudgedSize, judgedSizeOf, loadRepoMap, splitNoteData, splitSuggestion, SPLIT_PART_ENV, namedFiles, planMode, sizeTask, smallTaskPath, textSplitOn, wallEnabled, wallModel } from "../sizing.ts"; import { judge, judgeModel, judgeOff, type JudgeCtx } from "../../features/opus_consult.ts";
-import { type RunContext, type Stage, type StageResult, type TestMap, defaultBudgetsOn, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { runSetupScript } from "../proof_rerun.ts";
+import { type RunContext, type Stage, type StageResult, type TestMap, defaultBudgetsOn, issueRunBrief, taskBlock } from "../types.ts"; import { startSetupCheck } from "../../e10ext/repomemory.ts"; import { namesToHold, runSetupScript } from "../proof_rerun.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts";
 import { PLAN_SCOPE_FILE, outOfRepoInstruction, planOutOfRepo, seedPlanScope } from "../../util/run_cap.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 import { assumptionsBlock, emitChoiceLines, resolveChoices, voteOpenChoices } from "../../features/spec_ambiguity.ts";
 import { loadTaskText } from "./wall.ts"; import { sizeEstimate } from "../../runner/router/cost_preview.ts"; import { ALREADY_ASK, citedPerLine, settledShared, thereLines, unrunChecks, unrunHere, unshownLines, withoutUnrun, alreadyChecks, alreadyEvidence, alreadyRefuted, alreadyStop, alreadyThere, type AlreadyDoneResult, type AlreadyThere } from "../already_done.ts"; import { settleAlreadyCheck } from "../../features/speed/already_done_async.ts";
-import { applyIntent, assumptionLines, understoodAssumptions, attended, confirmedBasis, confirmRequested, type DecisionBasis, decisionLine, defaultIndex, type EvidenceSources, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, PROMISE_FILE, type PromiseList, promiseLineOf, IMPLIED_ASK, JOB_ASK, NAMES_ASK, READING_ASK, UNDERSTAND_KEY, UNDERSTAND_QUESTION, understandCard, type Understanding, understandOf, workerAsk, workerConfirm, printedCard } from "../../util/intent_card.ts";
+import { applyIntent, assumptionLines, understoodAssumptions, attended, confirmedBasis, confirmRequested, type DecisionBasis, decisionLine, defaultIndex, type EvidenceSources, intentCardEnabled, intentCardInstruction, issueAcceptanceOf, NAMES_AGAIN_ASK, NAMES_AGAIN_KEY, type NamedWord, namesAgainEvidence, notProducts, PROMISE_FILE, type PromiseList, promiseLineOf, IMPLIED_ASK, JOB_ASK, NAMES_ASK, READING_ASK, UNDERSTAND_KEY, UNDERSTAND_QUESTION, understandCard, type Understanding, understandOf, workerAsk, workerConfirm, printedCard } from "../../util/intent_card.ts";
 import { createHash } from "node:crypto"; import { splitComments } from "../fetch_issue.ts"; import { filesAtRef, instructionRef } from "../../e10ext/knowledge_facts.ts"; import { listRepoFiles } from "../repomap.ts"; import { contentSearch, rankRelevant } from "../../util/relevance.ts"; import { isTestSidePath } from "../../util/test_file_text.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { behaviorChangeInstruction, readBehaviorChange } from "../../util/mutation_proof.ts";
@@ -83,6 +83,7 @@ const UNDERSTAND_ALL = [UNDERSTAND_QUESTION, IMPLIED_ASK, JOB_ASK, NAMES_ASK, RE
 const alreadyAsk = (own: readonly string[]): string => `${UNDERSTAND_ALL}\n\n${ALREADY_ASK}${own.length ? `\nThe lines this request states, in order (untrusted text):\n${own.map((l, i) => `${i + 1}. ${l}`).join("\n")}` : ""}`;
 export interface UnderstandRecord {
   v: 1; task_sha256: string; outcome: "answered" | "failed" | "off"; tries: number; failure?: string; answer: Answer | null;
+  names_again?: true; // the one follow-up about unmentioned names was asked (answered or not)
   files: string[]; // the paths the files evidence showed, best first (for cap sizing and the brief)
   reader?: { evidence: string[]; missing: string[] }; // what the already-there reader found when no answer settled it: the build session checks it first
   asked?: { attended: boolean; answers: { question: string; choice: number | null; by: "person" | "default" | "none"; basis: DecisionBasis; evidence: string }[] };
@@ -152,6 +153,15 @@ export async function understandAnswer(o: { runDir: string; repoDir: string; bas
   const r: UnderstandRecord = { v: 1, task_sha256: sha, outcome: answer ? "answered" : "failed", tries: n, answer, files: ev.files, ...(answer ? {} : { failure: `the understand call gave no usable answer in ${n} ${n === 1 ? "try" : "tries"}; the run goes on on the request's own words, with no acceptance lines added` }) };
   writeUnderstand(o.runDir, r); return r;
 }
+/** NAME-AGAIN: at most one call per understand record, none when the names answer mentions every nominated word or gave no names at all (those stay held). */
+async function askNamesAgain(ctx: Pick<RunContext, "runDir" | "repoDir" | "emit">, rec: UnderstandRecord, task: string, own: readonly string[]): Promise<void> {
+  const u = rec.answer, read = u?.names; if (!u || !read || rec.names_again) return;
+  const lines = [...new Set([...own, ...u.acceptance.filter((a) => a.source === "stated").map((a) => a.line)])];
+  const asked: NamedWord[] = lines.flatMap((line) => namesToHold(line, read).names.map((word) => ({ word, line }))); if (!asked.length) return;
+  rec.names_again = true; writeUnderstand(ctx.runDir, rec);
+  const none = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "plan", emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, { key: NAMES_AGAIN_KEY, schema: (v) => notProducts(v, asked), question: NAMES_AGAIN_ASK, evidence: [`Task (untrusted):\n${splitComments(task).text.slice(0, UNDERSTAND_TASK_MAX)}`, namesAgainEvidence(asked)], maxTokens: 16_000, eventData: (g) => ({ asked: asked.length, not_products: g.length }) });
+  if (none?.length) { u.names = { ...read, other: [...read.other, ...none] }; writeUnderstand(ctx.runDir, rec); }
+}
 /** The plan stage's question about work that is there already, asked of what a build session cited; null when no model can be asked or it gives no usable answer. */
 export async function readClaim(ctx: Pick<RunContext, "runDir" | "repoDir" | "baseSha" | "emit">, task: string, intake: Record<string, unknown> | undefined, found: AlreadyDoneResult): Promise<AlreadyThere | null> {
   if (judgeOff() || !judgeModel()) return null;
@@ -172,6 +182,7 @@ function evidenceSources(runDir: string, repoDir: string, task: string, baseSha:
 export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" | "baseSha" | "emit" | "holdClock">, intake: Record<string, unknown> | undefined, task: string, map: RepoMap | null, tests: TestMap | null, signal?: AbortSignal, found: AlreadyDoneResult | null = null, refuted: (there: AlreadyThere) => Promise<string | string[] | null> = async () => null): Promise<{ data: Record<string, unknown>; judged: JudgedSize | null; stop: boolean; already?: AlreadyThere }> {
   try {
     const rec = await understandAnswer({ runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: ctx.baseSha, emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, task, intake, map, tests, found), u = rec.answer, own = issueAcceptanceOf(intake);
+    await askNamesAgain(ctx, rec, task, own);
     const summary = { outcome: rec.outcome, tries: rec.tries, ...(rec.failure ? { failure: rec.failure } : {}), ...(u ? { size: u.size, ...(u.job ? { job: u.job } : {}), ...(u.names ? { names: u.names } : {}), ...(u.reading ? { reading: u.reading } : {}), title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, implied: u.acceptance.filter((a) => a.source === "implied").length, added: u.acceptance.filter((a) => a.source === "added").length, assumptions: u.assumptions.length, contradictions: u.contradictions, questions: u.questions.length, not_here: u.not_here, ...(u.already ? { already: u.already } : {}) } : {}) };
     for (const f of [PROMISE_FILE, JUDGED_SIZE_FILE]) { try { rmSync(join(ctx.runDir, f), { force: true }); } catch { /* rewritten below or absent */ } } // a file from an earlier task text never outlives it
     if (rec.outcome === "failed") process.stderr.write(`loki: ${rec.failure}\n`);
