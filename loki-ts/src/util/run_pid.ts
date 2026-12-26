@@ -1,13 +1,22 @@
 // CPE-09: <run dir>/run.pid, written by the supervisor so the Control Plane can stop exactly this run and nothing else.
 // The process start time is the guard against PID reuse: a recycled pid has a different start time.
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface RunPid { pid: number; start: string; argv: string[]; run_id: string }
 export type Verified = { ok: true; pid: number } | { ok: false; reason: string };
 
 export const runPidPath = (runDir: string): string => join(runDir, "run.pid");
+
+/** True inside a container: LOKI_IN_CONTAINER=1 or 0 decides (the images set 1; tests pin 0), else /.dockerenv (Docker) or
+ *  /run/.containerenv (Podman) exists. */
+export function inContainer(env: NodeJS.ProcessEnv, exists: (p: string) => boolean = existsSync): boolean {
+  const v = (env.LOKI_IN_CONTAINER ?? "").toLowerCase();
+  if (v === "1" || v === "true") return true;
+  if (v === "0" || v === "false") return false;
+  return exists("/.dockerenv") || exists("/run/.containerenv");
+}
 
 /** Start time of a live process as the OS reports it (`ps lstart`, C locale), or null when the pid is not alive. */
 export function processStartTime(pid: number): string | null {

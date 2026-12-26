@@ -181,7 +181,7 @@ export LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js" LOKI_NO_COMPLETIONS=1
 export LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH"
 unset LOKI_PROVIDER LOKI_ENGINE LOKI_MODEL_OVERRIDE LOKI_RECEIPT_SIGNING_KEY
 export LOKI_RECEIPT_SIGNING_KEY_FILE="$T/k.pem"
-TO=(); TOM=(); command -v timeout >/dev/null 2>&1 && TO=(timeout 60) && TOM=(timeout 300)
+TO=(); TOM=(); command -v timeout >/dev/null 2>&1 && TO=(timeout 60) && TOM=(timeout 900) # TOM guards against a hang only: delpkg0 on a held-back CPU was still working at 300 s
 
 new_repo() { # new_repo <dir>: fixture repo committed on main, checked out on branch "feature"
     cp -R "$FIX/repo" "$1"
@@ -1298,6 +1298,48 @@ console.log(r.join(" | "));
 X6='not started | not started | cut | unattributable | not comparable | names-line | compared:0 | not comparable | compared:1=FAILED | not comparable=NOT_PROVEN | not comparable | base ran 123 of head'"'"'s 408 tests | compared:1=FAILED | not comparable | compared:1 | compared:0 | compared:0 | FAILED+FAILED+NOT_PROVEN+FAILED | not comparable | not comparable=NOT_PROVEN | compared:1=FAILED | 2/1 | FAILED | FAILED | FAILED | NOT_PROVEN+NOT_PROVEN+NOT_PROVEN+NOT_PROVEN | NOT_PROVEN | FAILED | NOT_PROVEN | FAILED | FAILED | FAILED | NOT_PROVEN | FAILED+NOT_PROVEN | FAILED | NOT_PROVEN | [3,["effect","@fixture/plugin/server"]] | null | node_modules: c+++pkg/node_modules: x'
 [ "$A6" = "$X6" ] && ok "unit: a failing check the run did not write is FAILED when the base run passed, when head cannot load a module base loaded, when base printed ids and head none, when the base comparison did not excuse it (an id not red on base, or every id red on base with another error), when a package installed at intake is gone, or when a failure line names a changed file; a base run cut, not started, unreadable while red, or not comparable (a module head loads and base cannot, a pass with no test run, or fewer than half of head's tests while no test file changed, whether base was red or green) holds NOT_PROVEN; the run's own test, lint, an unrecorded check and the knobs off stay as they were" \
     || bad "exogenous-red unit gave: $A6 (want: $X6)"
+# FAILED-NEEDS-FINDING (plan-verified-unseen C1). A suite red before the change by every id counts against the change only when something new is shown; what could not
+# be compared holds NOT PROVEN and is named. Each cell is a base run made twice through runBaseline and one run on the change, in the format cargo test prints
+# (1.89: no thread number; 1.99: a thread number that differs in every run) or vitest's. NEVER VERIFIED here: attributeFullSuite's answer stands beside each label.
+# Plants: 24o. repo_profile.ts attributedToChange without `&& !a.nothing_new` (the first two cells read FAILED). 24p. nothingNew: key(t) without t.at (swap reads NOT_PROVEN).
+#         24q. nothingNew: drop the newInText line on the texts (value and case2 read NOT_PROVEN). 24r. nothingNew: `held.has(i)` gone (targeted reads NOT_PROVEN).
+#         24s. nothingNew: drop the newInText line on `rest` (stray reads NOT_PROVEN).
+FNF="$(G="$G5" ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const R = process.env.ROOT + "/loki-ts/src/", rp = await import(R + "runner/repo_profile.ts"), se = await import(R + "engine10/stages/seal.ts"), fl = await import(R + "engine10/failures.ts"), { writeFileSync } = await import("node:fs"), { execFileSync } = await import("node:child_process");
+const g = process.env.G, sha = execFileSync("git", ["-C", g, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), name = "full suite: x", OLD = ["src/lib.rs"];
+/* one part per test program: { at, ok: [names], bad: { name: [text lines] } } */
+const panic = (id, at, left, tid = "") => ["thread \x27" + id + "\x27" + (tid ? " (" + tid + ")" : "") + " panicked at " + at + ":3:22:", "assertion `left == right` failed", "  left: " + left, " right: 1"];
+const cargo = (parts, extra = "", whole = true) => parts.map((p) => { const bad = Object.entries(p.bad ?? {}), ok = p.ok ?? []; return "\nrunning " + (ok.length + bad.length) + " tests\n" + ok.map((n) => "test " + n + " ... ok\n").join("") + bad.map(([n]) => "test " + n + " ... FAILED\n").join("") + (bad.length ? "\nfailures:\n\n" + bad.map(([n, t]) => "---- " + n + " stdout ----\n\n" + t.join("\n") + "\n\n").join("") + "\nfailures:\n" + bad.map(([n]) => "    " + n + "\n").join("") : "") + "\ntest result: " + (bad.length ? "FAILED" : "ok") + ". " + ok.length + " passed; " + bad.length + " failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"; }).join("\n")
+  + "\n" + extra + "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s\n" + parts.map((p) => "     Running " + p.at + "\n").join("") + "error: test failed, to rerun pass `--test it`\n" + (whole ? "error: 1 target failed:\n    `--test it`\n" : "");
+const vit = (n) => " FAIL  a.test.ts > took\nAssertionError: expected " + n + " to be 5\n\n Test Files  1 failed (1)\n      Tests  1 failed (1)\n";
+const LIB = { at: "unittests src/lib.rs (target/debug/deps/a-1f)", ok: ["tests::one"] }, IT = (bad, at = "tests/it.rs (target/debug/deps/it-2e)") => ({ at, ok: ["fine"], bad });
+const cell = (b1, b2, head, o = {}) => {
+  const outs = [b1, b2 ?? b1]; let n = 0; const b = rp.runBaseline(g, [{ kind: "test", cmd: "x test" }], { run: () => ({ code: 101, timedOut: false, out: outs[Math.min(n++, 1)], missing: false }) }); if (b2 === null) delete b.fail_list_again;
+  writeFileSync(g + "/.loki/state/repo-profile.json", JSON.stringify({ version: 1, revision: sha, manifest_hash: "h", created_at: "t", commands: [], baseline: { ...b, ...o.base } }));
+  const changed = o.changed ?? OLD, c = { name, cmd: "x test", result: "fail", exit: 101, ids: fl.failIds(head), errors: Object.fromEntries(fl.errorsById(head)), ...(rp.failListOf?.(head) ?? {}), change_lines: fl.changeLines(head, changed), failed: fl.failedCount(head) };
+  const a = { ...rp.exogenousState(g, sha, c, false, { changed, blocked: o.blocked ?? [], shown: new Set() }), names_changed: head.split("\n").some(fl.lineNamesChange(changed)) };
+  const v = se.verdictOf({ implement: { exit: "done" }, verify: { exogenous_attribution: { [name]: a } } }, [{ name, cmd: "x", result: "fail", duration_s: 1, provenance: "exogenous" }], false, true, false, true);
+  return v + (rp.attributeFullSuite(g, sha, [c], o.blocked ?? [], changed).preExistingChecks.length ? "+excused" : "") + (v === "NOT_PROVEN" ? ":" + (/which package/.test(a.evidence) ? "P" : "") + (/from run to run/.test(a.evidence) ? "R" : "") + (/cut/.test(a.evidence) ? "C" : "") + (/could be read/.test(a.evidence) ? "T" : "") : "");
+};
+const P = (left = 2, tid = "", at = "tests/it.rs") => panic("red", at, left, tid), one = cargo([LIB, IT({ red: P() })]), r = [];
+const say = (k, v) => r.push(k + " " + v);
+say("same", cell(one, one, one)); say("thread", cell(cargo([LIB, IT({ red: P(2, "556") })]), cargo([LIB, IT({ red: P(2, "601") })]), cargo([LIB, IT({ red: P(2, "777") })])));
+say("thread-once", cell(cargo([LIB, IT({ red: P(2, "556") })]), null, cargo([LIB, IT({ red: P(2, "777") })])));
+say("new-id", cell(one, one, cargo([LIB, IT({ red: P(), two: panic("two", "tests/it.rs", 2) })])));
+say("value", cell(one, one, cargo([LIB, IT({ red: P(7) })]))); say("value-thread", cell(cargo([LIB, IT({ red: P(2, "556") })]), cargo([LIB, IT({ red: P(2, "601") })]), cargo([LIB, IT({ red: P(7, "777") })])));
+say("case2", cell(one, one, cargo([LIB, IT({ red: [...P(), "case 2: left 4, right 3"] })]))); say("case-gone", cell(cargo([LIB, IT({ red: [...P(), "case 2: left 4, right 3"] })]), undefined, one));
+const A = "unittests src/lib.rs (target/debug/deps/a-1f)", B = "unittests src/lib.rs (target/debug/deps/b-2e)", H = panic("red", "shared/check.rs", 2); // the red goes from the last program to the first: the other way the last printed count tells already
+say("swap", cell(cargo([{ at: A, ok: ["red"] }, IT({ red: H }, B)]), undefined, cargo([IT({ red: H }, A), { at: B, ok: ["red"] }]), { changed: ["b/src/lib.rs"] }));
+say("names-file", cell(cargo([LIB, IT({ red: P(2, "", "src/lib.rs") })]), undefined, cargo([LIB, IT({ red: P(2, "", "src/lib.rs") })]))); say("targeted", cell(one, one, one, { blocked: ["red"] }));
+say("stray", cell(one, one, cargo([LIB, IT({ red: P() })], "thread \x27<unnamed>\x27 panicked at src/other.rs:9:1:\n")));
+say("cut", cell(one, one, one, { base: { timed_out: true } })); say("no-text", cell(one, one, one.replace("---- red stdout ----", "")));
+say("cut-names", cell(one, one, cargo([LIB, IT({ red: P(2, "", "src/lib.rs") })]), { base: { timed_out: true } })); say("vitest-frame", cell(vit(311), vit(298), vit(305) + " at src/z.ts:3:1", { changed: ["src/z.ts"] }));
+say("vitest-value", cell(vit(3), vit(3), vit(9), { changed: ["src/z.ts"] })); say("vitest-clock", cell(vit(311), vit(298), vit(305), { changed: ["src/z.ts"] })); say("vitest-new", cell(vit(311), vit(298), vit(305).replace("AssertionError: expected", "TypeError: no"), { changed: ["src/z.ts"] }));
+console.log(r.join(" | "));
+' 2>&1)"
+XFNF="same NOT_PROVEN:P | thread NOT_PROVEN:PR | thread-once NOT_PROVEN:PR | new-id FAILED | value FAILED | value-thread FAILED | case2 FAILED | case-gone FAILED | swap FAILED | names-file FAILED | targeted FAILED | stray FAILED | cut NOT_PROVEN: | no-text NOT_PROVEN:PT | cut-names FAILED | vitest-frame FAILED | vitest-value FAILED | vitest-clock NOT_PROVEN:R | vitest-new FAILED"
+[ "$FNF" = "$XFNF" ] && ok "unit: a suite whose every failing id was red before the change is FAILED only when something new is shown (a new id, another value, one more or one less line in a failure, the same test name red in another program, an error naming a changed file, an id a targeted check failed too, a stray failure line); a text that changes in every run, ids that name no package and a text that cannot be read hold NOT_PROVEN, each named, and nothing is excused" \
+    || bad "failed-needs-finding unit gave: $FNF (want: $XFNF)"
 VBU="$ROOT/loki-ts/src/engine10/stages/verify.ts"
 grep -q '(Object.keys(exoAttr).length ? { exogenous_attribution: exoAttr } : {})' "$VBU" && grep -q 'c.result !== "fail" || !c.ids?.length || preRed.names.includes(c.name) || targetNames.has(c.name) || wallNames0.has(c.name) || isHold(c) || changed.includes(t.path) || exoAttr\[c.name\]) continue;' "$VBU" && grep -q ', ...unrunSuitesCarried(ctx.outputs().verify?.not_proven, checks)\]), ...exoHeld,' "$VBU" && grep -q 'failOuts.set(check, attempt.out)' "$VBU" && grep -q 'names_changed: named(failOuts.get(c) ?? excerpts.get(c) ?? "")' "$VBU" && ! grep -q 'prev\[c.name\]' "$VBU" && grep -q ': headOnly && cmp ? { state: "compared"' "$VBU" && [ "$(grep -c 'withGone(' "$VBU")" = 2 ] && [ "$(grep -c 'depsGoneSince(' "$VBU")" = 1 ] && [ "$(grep -n 'const goneAtStart = new Map' "$VBU" | cut -d: -f1)" -lt "$(grep -n 'await runTests(first);' "$VBU" | cut -d: -f1)" ] && grep -q 'const gone = (cwd: string): string | null => goneAtStart.get(' "$VBU" && ok "exogenous-red wiring: verify records one attribution per failing suite or untouched test file it did not excuse (never a Wall, holdout or task-named test, never a file with no failing id), reads the changed-file flag from the whole output, carries no record from an earlier verify, blames a head-only load error only against a live base rerun, blames a package that was gone since intake when verify started (read before its first command, never after), and lists each held check under NOT PROVEN" || bad "exogenous-red wiring: verify does not record exogenous_attribution as the rule needs"
 
@@ -1854,10 +1896,12 @@ rv_fixture() { # rv_fixture <dir> <0: p1 and p2 red | 1: only p8 red | 2: only p
     cp -R "$nm" "$d/frontend/node_modules" && cp -R "$nm" "$d/backend/node_modules"
     if [ "$extra" = dep ]; then mkdir -p "$d/frontend/node_modules/dep-x" && printf '{"name":"dep-x","version":"1.0.0","main":"index.js"}\n' > "$d/frontend/node_modules/dep-x/package.json" && printf 'exports.dep = 1;\n' > "$d/frontend/node_modules/dep-x/index.js"; fi
 }
+# A base tree that gets no dependencies (a leg whose change deletes a package) runs `npx --no-install vitest`, which took whatever vitest the machine's own npm cache held: delpkg0 read
+# the machine and failed where that cache had none. An empty cache, and this version's vitest as the global one, give every machine the same base run.
 rv_run() { # rv_run <dir> <replace text or ""> <snippet> [target task]
     local d="$1" rep="$2" snip="$3" tgt="${4:-frontend/src/lib/api.ts}" task="${5:-$NAMED}" ev
     RVOUT="$(cd "$d" && env LOKI_SESSION_MODEL=sonnet LOKI_E10_ONE_ROAD=0 E2E_STUB_MODE=stack E2E_STUB_TARGET="$tgt" E2E_STUB_SNIPPET="$snip" ${rep:+E2E_STUB_REPLACE="$rep"} E2E_STUB_PROJECT="$PROJ" E2E_STUB_RM="${RVRM:-}" \
-        LOKI_RISK_TIER=medium LOKI_E10_NO_FETCH=1 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$task" --no-pr </dev/null 2>&1)"; RVRC=$?
+        npm_config_cache="$d.npm-empty" npm_config_prefix="$RVROOT/$ver/global" LOKI_RISK_TIER=medium LOKI_E10_NO_FETCH=1 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$task" --no-pr </dev/null 2>&1)"; RVRC=$?
     ev="$(ls "$d"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
     RVS="$( [ -n "$ev" ] && python3 -I - "$ev" <<'PY'
 import json, sys
@@ -1885,7 +1929,7 @@ PY
 RVROOT="$T/realvitest"
 rv_install() { # rv_install <version>: npm-install real vitest into its own dir; silent when it worked
     mkdir -p "$RVROOT/$1" && printf '{"private":true}\n' > "$RVROOT/$1/package.json"
-    (cd "$RVROOT/$1" && ${TOM[@]+"${TOM[@]}"} npm install "vitest@$1" --no-audit --no-fund --silent >/dev/null 2>&1) && [ -x "$RVROOT/$1/node_modules/.bin/vitest" ] # TOM (300 s): an install is not a 60 s check
+    (cd "$RVROOT/$1" && ${TOM[@]+"${TOM[@]}"} npm install "vitest@$1" --no-audit --no-fund --silent >/dev/null 2>&1) && [ -x "$RVROOT/$1/node_modules/.bin/vitest" ] && mkdir -p "$RVROOT/$1/global/bin" "$RVROOT/$1/global/lib" && ln -s ../../node_modules/.bin/vitest "$RVROOT/$1/global/bin/vitest" # TOM (900 s): an install is not a 60 s check
 }
 unit_rv() { # unit_rv <version> <case>
     local ver="$1" RVOUT RVRC RVS
@@ -2007,6 +2051,9 @@ unit_rv() { # unit_rv <version> <case>
 #   limitearly: the limit (1 s) lands before any package suite starts, so the pre-red legacy test, not yet measured on base, draws a fix round and a quick
 #              re-verify follows: still NOT PROVEN, and the receipt still names core's suite (the quick verify used to drop it and keep only a bare "full suite"; the
 #              8 s limit case read that way once under load).
+#   limitfull: the limit stops the first verify before any check, so no fix round runs, and the full pass is the first to measure legacy red on base with the same error: NOT PROVEN
+#              (it read FAILED: that rule waited for a fix round, and none follows the full pass). A git stand-in slows the first verify alone. Plant: verify.ts fixCanFollow =
+#              `fixRounds === 0` (rebuild dist).
 #   carry:     (unit) a quick verify that runs a suite drops that suite's carried "not run" line and keeps the others (Fable's review of 53dabb6d8).
 #   limitred:  the same stop with core's own test red: FAILED, not delivered as passing.
 #   links, linksnewerr: clean and newerr in an installed workspace (node_modules/@ws/<member> is a symlink to the member, and app and legacy import core
@@ -2094,6 +2141,7 @@ print("fix_rounds %d" % sum(1 for e in ev if e["type"] == "fix.round"))
 print("failed %s" % ",".join(sorted(c["name"] for c in rec.get("checks", []) if c["result"] == "fail" and not c.get("pre_red"))))
 print("not_applicable %s" % " ;; ".join(n for n in rec.get("not_applicable", []) if "full suite" in n))
 print("stopped %s" % ",".join(e["data"].get("reason", "") for e in ev if e["type"] == "stage.failed" and e["stage"] == "verify"))
+print("last_verify %s" % next((e["type"].split(".")[1] for e in reversed(ev) if e["stage"] == "verify" and e["type"] in ("stage.completed", "stage.failed")), "none"))
 print("quick_verifies %d" % sum(1 for x in vs if x.get("verify_scope") == "round"))
 print("head_rerun %d" % sum(int(h.get("count") or 0) for x in vs for h in (x.get("head_rerun") or [])))
 print("rerun_disclosed %s" % any("passed when the same command was run again" in n for n in rec.get("not_proven", [])))
@@ -2103,7 +2151,7 @@ PY
 )"
 }
 scope_get() { printf '%s\n' "$SCS" | sed -n "s/^$1 //p"; }
-scope_want() { case " ${SCOPE_CASES:-clean detached ownerslow touched newerr limit limitearly carry norunner limitred links linksnewerr flaky} " in *" $1 "*) return 0 ;; esac; return 1; } # SCOPE_CASES="clean limit" runs a subset (planting a defect)
+scope_want() { case " ${SCOPE_CASES:-clean detached ownerslow touched newerr limit limitearly limitfull carry norunner limitred links linksnewerr flaky} " in *" $1 "*) return 0 ;; esac; return 1; } # SCOPE_CASES="clean limit" runs a subset (planting a defect)
 unit_scope() {
 if scope_want clean; then
 SR="$T/scope-clean"; scope_fixture "$SR"; scope_run "$SR" "$SCOPE_OK" E2E_STUB_TEST_FILE2=packages/core/test/third.test.ts E2E_STUB_TEST_APPEND2="$SCOPE_TEST"
@@ -2149,13 +2197,29 @@ if scope_want limitearly; then
 SR="$T/scope-limitearly"; scope_fixture "$SR" slowapp; scope_run "$SR" "$SCOPE_OK" LOKI_E10_VERIFY_MAX_S=1 LOKI_E10_COLLATERAL_RERUN=0
 [ -n "${RS_SHOW:-}" ] && printf 'limitearly rc=%s\n%s\n' "$SCRC" "$SCS"
 [ "$(scope_get verdict)" = NOT_PROVEN ] && ok "scope limitearly: a verify limit that lands before any suite starts is NOT PROVEN, never FAILED and never VERIFIED" || bad "scope limitearly: verdict $(scope_get verdict), want NOT_PROVEN"
-# Two early paths, decided by how far verify got before the 1 s limit (machine load moves it): the limit lands after verify chose its suites, a fix round and a
-# quick re-verify follow, and the carried suite names must survive; or it lands during the targeted tests, before any suite is chosen, and the receipt names the stop.
-if [ "$(scope_get quick_verifies)" -ge 1 ] 2>/dev/null; then
+# Three early paths, decided by how far verify got before the 1 s limit (machine load moves it): the limit lands after verify chose its suites, a fix round and a
+# quick re-verify follow, and the carried suite names must survive; or it lands during the targeted tests, before any suite is chosen, and the receipt names the stop; or the
+# full pass after such a stop runs to its end, and what it could not start must be named as after a quick re-verify.
+if [ "$(scope_get quick_verifies)" -ge 1 ] 2>/dev/null || [ "$(scope_get last_verify)" = completed ]; then
     case "$(scope_get not_proven)" in *"not run: full suite: @ws/core (no time left before the verify limit)"*) ok "scope limitearly: the suite that never started is still named NOT PROVEN after the quick re-verify" ;; *) bad "scope limitearly: the unstarted suite is not named after the quick re-verify: $(scope_get not_proven)" ;; esac
 else
     case "$(scope_get not_proven)" in *"verify stopped at its time limit before all checks ran"*) ok "scope limitearly: the limit landed before verify chose its suites (no quick re-verify): the receipt names the stop" ;; *) bad "scope limitearly: guard: neither a quick re-verify nor the stop note: $(scope_get not_proven)" ;; esac
 fi
+fi
+if scope_want limitfull; then
+SR="$T/scope-limitfull"; scope_fixture "$SR"; mkdir -p "$T/limitfull-bin"
+cat > "$T/limitfull-bin/git" <<SH
+#!/bin/bash
+ev="\$(ls "$SR"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
+if [ -n "\$ev" ] && [ "\$(grep '"stage.started"' "\$ev" | grep -c '"stage":"verify"')" = 1 ] && ! grep '"stage.failed"' "\$ev" | grep -q '"stage":"verify"' && [ "\$(cat "$T/limitfull.n" 2>/dev/null | wc -l)" -lt 30 ]; then echo x >> "$T/limitfull.n"; sleep 1.5; fi
+exec "$(command -v git)" "\$@"
+SH
+chmod +x "$T/limitfull-bin/git"
+scope_run "$SR" "$SCOPE_OK" LOKI_E10_VERIFY_MAX_S=8 LOKI_E10_COLLATERAL_RERUN=0 LOKI_E10_COLLATERAL_BASELINE=0 PATH="$T/limitfull-bin:$PATH"
+[ -n "${RS_SHOW:-}" ] && printf 'limitfull rc=%s\n%s\n' "$SCRC" "$SCS"
+[ "$(scope_get verdict)" = NOT_PROVEN ] && case "$(scope_get stopped)" in limit*) true ;; *) false ;; esac && [ "$(scope_get fix_rounds)" = 0 ] \
+    && ok "scope limitfull: the first verify stopped at its limit, no fix round ran, and a test red on base with the same error is NOT PROVEN after the full pass, never FAILED (last verify $(scope_get last_verify))" \
+    || bad "scope limitfull: verdict $(scope_get verdict), stopped $(scope_get stopped), fix rounds $(scope_get fix_rounds), failed: $(scope_get failed) (want NOT_PROVEN, limit, 0)"
 fi
 if scope_want carry; then
 CU="$(cd "$ROOT/loki-ts" && bun --no-env-file -e '

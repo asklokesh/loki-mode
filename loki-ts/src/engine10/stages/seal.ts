@@ -1163,7 +1163,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       ...(externalRun(o) ? { implement: { exit: "external" as const, patch_sha256: str(o.implement?.patch_sha256) ?? "" } } : {}),
       resumed: readEvents(join(ctx.runDir, "events.jsonl")).some((e) => e.type === "run.resumed"),
       events_sha256: sha256(existsSync(eventsPath) ? readFileSync(eventsPath) : ""),
-      ...(await sealEvidence(ctx.repoDir, ctx.runDir, o, notProven, signal, ctx.emit)),
+      ...(await sealEvidence(ctx.repoDir, ctx.runDir, o, notProven, signal, ctx.emit, whole.baseSha)),
       log_seal: true, toolchain: collectToolchain(), loki_version: getVersion(), // TEN-GATES-22: tool versions that ran the checks, absent tools null; covered by receipt_sha256. loki_version keys the replay of an identical rerun (util/pr_lessons.ts knownVerdict)
       ...receiptBlock(process.env, cost.usd, cost.unmetered === true, totalS), ...storyBody(storyDir, asked),
       ...(reviewReceipt(ctx.provider, xr).review ? { review: { ...reviewReceipt(ctx.provider, xr).review, ...(reviewFindings(xr?.reasons).length ? { findings: reviewFindings(xr?.reasons) } : {}) } as Receipt["review"] } : {}), ...(covered ? { review: { provider: built!.provider, vendor_differs: false, level: built!.level, during_build: true, run_id: built!.run_id, tree: built!.tree, ran: `reviewer${built!.reviewer_model ? ` (${built!.reviewer_model})` : ""}, while run ${built!.run_id} built this change` } as Receipt["review"] } : {}),

@@ -10,7 +10,7 @@ import { isMultiRoot, loadProjectApi } from "../project_model/resolve.ts";
 import { resultTree, safeGit } from "../util/safe_git.ts";
 import { NO_BROWSER } from "../util/own_browser.ts";
 import { maskOutbound } from "../util/redact.ts";
-import { captureInCopy, captureVisualEvidence, hasPickableScript, isPageFile, NO_COPY, openCopy, routeFor, screenName, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen } from "../features/visual_evidence.ts";
+import { captureInCopy, captureVisualEvidence, hasPickableScript, isPageFile, mayStartApp, NO_COPY, NOT_ALLOWED, openCopy, routeFor, screenName, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen } from "../features/visual_evidence.ts";
 
 export const beforeAfterEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_BEFORE_AFTER"] !== "0";
 export interface BeforeAfterResult { before: EvidenceScreen[]; after: EvidenceScreen[]; reason: string | null; routes: string[]; beforeVideos?: EvidenceScreen[]; afterVideos?: EvidenceScreen[]; answers?: SeenAnswer[] }
@@ -106,6 +106,7 @@ async function captureSides(repoDir: string, runDir: string, changed: string[], 
   const web = routes.length === 0; // no page changed: the web answers are what there is to see
   if (web && !DESCRIPTIONS.some((f) => existsSync(join(repoDir, f)))) return none("no changed UI route identified");
   if (!hasDevCommand(repoDir)) return none("no dev or start command in the Project Model", routes);
+  if (!mayStartApp(repoDir, baseRef, env)) return none(NOT_ALLOWED, routes);
   const tree = resultTree(repoDir);
   if (!tree) return none("git could not list the files of the change", routes);
   const pgids: number[] = [];
