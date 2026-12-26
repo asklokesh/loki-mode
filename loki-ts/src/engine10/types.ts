@@ -106,6 +106,7 @@ export const EVENT_TYPES = [
   "heartbeat", "session.started", "session.ended", "session.stalled", "session.looping", "session.waiting", "person.waited", "cost", "budget", "wall.sealed", "wall.reauthor", "wall.arbitrated",
   "tests.restored", "test.result", "test.scoped_out", "test.skipped_on_base", "fix.round", "already.read", "already.vetoed", "spec.conflict",
   "session.group_reaped",
+  "app.started", // the project's own app, started to look at its pages: pgid, so a hard stop of the run ends it. No model session
   "network.allowed", // a host a person allowed in the Hub for this repository, once in a run: host, by, until, grant
   "package.asked", // a new npm package a container session wanted, and what the goal's grants said: session_id, target, allowed, grant or why
   "escalated", "cap.hit", "cap.sized", "tamper.detected", "receipt.sealed", "pr.opened",

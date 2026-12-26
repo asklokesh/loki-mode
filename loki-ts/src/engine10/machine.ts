@@ -822,6 +822,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
           noop = false;
           if (!fx || mustJump("fix", fx) || fatal) break;
           if (fx.status === "skipped") break; // RELEASE D2: a fix stage that did not run (rounds used up, nothing to fix) changed nothing; another verify of the same tree only spends
+          { const { pagesLeftOpen } = await import("../integrations/before_after.ts"), open = fx.status === "completed" && repeatedNoopFix(outputs.fix) ? pagesLeftOpen(outputs.verify) : null; if (open) { outputs.verify = open; break; } } // only a changed page's problem was handed over and the builder left the files as they are: it stays open on the record, never a stall or a conflict
           { const ns = (outputs.implement?.never_stop as (NeverStopRecord & { pending?: boolean })[] | undefined) ?? [], last = ns[ns.length - 1]; if (last?.pending && fx.status === "completed") { delete last.pending; last.assumption = assumptionOf(String(outputs.fix?.diagnosis ?? "")); last.consulted = readConsults(ctx.runDir).some((c) => c.stage.startsWith("fix") && c.advice !== null); } } // LOKI_E10_OPUS_CONSULT: the round after a settled fix conflict names the choice it made
           // FireLater#21: a fix-round conflict over failures verify showed failing the same way on base, in tests that only import a named file, is checked by one
           // re-verify (no model session): after this round those failures are pre-existing, so a run with nothing else failing is delivered capped, never SPEC_CONFLICT.

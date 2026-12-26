@@ -51,6 +51,7 @@ export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[]
   { kinds: ["shared test setup changed"], plain: "The change edits a file every test loads." },
   { kinds: ["shared test stand-in changed"], plain: "The change edits a stand-in (mock) that other tests use." },
   { kinds: ["test runner settings changed", "runner config", "test settings changed"], plain: "The change edits the settings the tests run with." },
+  { kinds: ["changed page problem"], plain: "A page this change touches shows a problem in the browser that it did not have before the change." },
   { kinds: ["unrelated edit"], plain: "The change also edits a file or a function that has nothing to do with the task, and no passing check asks for it." },
   { kinds: ["protected file changed"], plain: "The change edits a file that decides how the tests run. Read it and accept it if it is what you want." },
   { kinds: ["intended change to a test"], plain: "A test as it was before the change fails on the change. Accept it if that behavior is what you asked for." },
@@ -105,7 +106,7 @@ export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
   // model: a conflict with the target is solved in the change, by the next start's first task (util/base_guard.ts continueBaseSync)
   "branch does not merge": "model",
   "no fail-then-pass test": "model", "only agent-authored tests": "model", "no agent-independent proof": "model", "no tests executed": "model", "runner config": "model", "shared test setup changed": "model", "shared test stand-in changed": "model", "test runner settings changed": "model", "test settings changed": "model",
-  "unrelated edit": "model", "protected file changed": "model", "intended change to a test": "model", "merge result fails": "model", "merge result not checked": "harness", "merge not read": "harness", "conflict resolution leaves something out": "model",
+  "unrelated edit": "model", "changed page problem": "model", "protected file changed": "model", "intended change to a test": "model", "merge result fails": "model", "merge result not checked": "harness", "merge not read": "harness", "conflict resolution leaves something out": "model",
   "link added": "model", "named file elsewhere": "model", "ignore rules changed": "model", "commit hook refused": "model",
   "no check references a changed symbol": "model", "changed symbol not referenced": "model", "added public function not exercised": "model", "public function not exercised": "model",
   "named spec site uncovered": "model", "spec site uncovered": "model", "acceptance line not addressed": "model", "proof re-run did not pass": "model",
