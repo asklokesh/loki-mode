@@ -45,7 +45,7 @@ export interface Data { runs: RunRow[]; repos: string[]; /** source id to folder
 
 export const EVENTS_EVERY_MS = 2000;
 /** What of the runs the lists and counts are drawn from: heartbeats and costs change none of it. */
-export const runsDigest = (rows: readonly RunRow[]): string => digest(JSON.stringify(rows.map((x) => [x.source_id, x.run_id, x.status, x.current_stage, x.verdict, x.ended_at])));
+export const runsDigest = (rows: readonly RunRow[]): string => digest(JSON.stringify(rows.map((x) => [x.source_id, x.run_id, x.status, x.current_stage, x.verdict, x.effective_verdict, x.pr_url, x.pr_state?.state, x.ended_at])));
 
 export function useData(): Data {
   const [runs, setRuns] = useState<RunRow[]>([]);

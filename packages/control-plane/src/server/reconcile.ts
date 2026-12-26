@@ -52,7 +52,7 @@ export function reconcileDeadRuns(db: Db, o: { now?: number; graceMs?: number; v
     }
     const root = join(repo, ".loki", "runs"), dir = resolve(root, r.runId);
     if (!dir.startsWith(root + sep)) continue;
-    if (verify(dir, r.runId).ok) continue;
+    if (verify(dir, r.runId).ok || (found && now - (readAliveBeat(dir) ?? 0) < Math.max(grace, 2 * ALIVE_BEAT_MS))) continue; // a run in a container: its process number means nothing here, its beat does
     // one that was continued and died before it ended again stands where its last ending left it: a question is asked again, a stop stays a stop
     const ending = db.select({ d: events.data }).from(events).where(and(eq(events.sourceId, r.sourceId), eq(events.runId, r.runId), eq(events.type, "run.completed"))).orderBy(desc(events.seq)).limit(1).get()?.d as { verdict?: unknown } | undefined;
     // a run with an ending of its own (a question, a stop a person made) is left as that ending says: a restart did not cut it
