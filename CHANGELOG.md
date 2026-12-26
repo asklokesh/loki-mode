@@ -5,6 +5,16 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.94.1 - loki verify-pr handles larger repositories and partly installable Python requirements
+
+### Fixed
+- In a large repository the container's work folder could fill up, and the run then ended with a failure to link packages under `node_modules`. The folder and the memory now grow with the size of the repository, unless you set `LOKI_VPR_DISK` or `LOKI_VPR_MEMORY`.
+- For Python, the requirements come from the folder of the changed tests, and one package that cannot be installed no longer drops the whole requirements file. The missing one is named.
+- `loki verify-pr --history` told far too little time for many pull requests. It now uses the average, 11 minutes each, and says that single ones take from under two minutes to over an hour. With no number given it takes as many as fit in an hour, which is 5.
+
+### Limits
+- A client that a project's own script generates, such as Prisma's, is still missing in the container, and Loki then says that it cannot tell. The same holds for packages listed only in a conda file.
+
 ## v13.94.0 - VERIFIED needs every function you changed to be checked from outside, on its exact value
 
 ### Changed
