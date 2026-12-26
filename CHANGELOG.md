@@ -5,6 +5,20 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.97.0 - A lesson can replace an older one, end on a day or at a version, and be measured
+
+### Added
+- With your yes to a lesson you can say which older lessons it replaces: `loki lessons approve <id> --replaces <id>`, or in the Hub where notes are approved. The older ones are kept and no run reads them. Loki never decides by itself that two lessons contradict.
+- A yes can carry an end: `--until 2027-03-31`, or `--until react@19` for a lesson that stops holding when the project moves to that version. Past it no run reads the lesson, and the list says why.
+- `loki lessons take-back <id>` takes a yes back, and what it replaced is read again. The Hub lists the notes you approved, so it can be done there too.
+- `loki runs --compare lessons` compares recorded runs with and without lessons.
+
+### Limits
+- Loki picks lessons by the words they share with the task. On the small set made to measure this, it picked 6 of 6 expected lessons when the task used the lesson's words and 0 of 6 when it used other words, with 3 wrong lessons over all 16 tasks.
+- An end at a version reads what the manifest at the project's root asks for, not what is installed. When it names no one version, the lesson is still read and the list says so.
+- A line that was already merged into the project's guidance or checklist still reaches runs; the list says to take it out there too.
+- When a newer lesson ends, the one it replaced stays unread until you take the newer yes back.
+
 ## v13.96.2 - A Hub button that names no request type sends its request again
 
 ### Fixed
