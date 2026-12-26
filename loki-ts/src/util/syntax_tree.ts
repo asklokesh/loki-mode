@@ -39,12 +39,25 @@ export async function treeOf(path: string, text: string): Promise<Tree> {
   const g = grammarOf(path); if (g === null) return { why: "Loki has no grammar for its language" };
   let p: Parser; try { p = await parserFor(g); } catch (e) { return { why: (e as Error).message.split("\n")[0]!.slice(0, 200) }; }
   try {
-    for (let read = text; ;) {
+    let read = text, js: string | null | undefined;
+    const only = (spans: readonly [number, number][]): string | null => { const t = blank(read, spans); if (t === read) return null; if (js === undefined) js = emitted(g, text); return js !== null && emitted(g, t) === js ? t : null; };
+    for (;;) {
       const root = plain(p, read); if (!root) return { why: "its text could not be parsed" };
-      const off = g === "javascript" ? [] : loose(root, read); if (off.length === 0) return { root };
-      for (const [a, b] of off) read = read.slice(0, a) + read.slice(a, b).replace(/[^\n]/g, " ") + read.slice(b); // the places stay
+      const off = g === "javascript" ? [] : loose(root, read);
+      if (off.length > 0) { const t = only(off); if (t === null) return { why: "a place the grammar misreads is not only a type" }; read = t; continue; }
+      const all = [...nodesOf(root, (n) => !n.gap)], was = read;
+      // a type the grammar cannot read: the place itself, or, where it says something is missing, what ends there (the largest first)
+      for (const n of all) if (n.gap) for (const x of n.end > n.start ? [n] : all.filter((x) => x.end === n.start && x.end > x.start)) { const t = only([[x.start, x.end]]); if (t !== null) { read = t; break; } }
+      if (read === was) return { root }; // with the gaps that are more than a type, if any
     }
   } catch (e) { return { why: `its text could not be parsed: ${(e as Error).message.slice(0, 120)}` }; } finally { p.delete(); }
+}
+const blank = (text: string, spans: readonly [number, number][]): string => { for (const [a, b] of spans) text = text.slice(0, a) + text.slice(a, b).replace(/[^\n]/g, " ") + text.slice(b); return text; }; // the places stay
+/** The JavaScript Bun makes of the text, which has no types in it. Spaces may stand for a part of the text only when this stays the same to the byte: then the part was a type, and does nothing when the program runs.
+ *  Null when Bun cannot read the text, or there is no Bun. */
+function emitted(g: Grammar, text: string): string | null {
+  if (typeof Bun === "undefined") return null;
+  try { return new Bun.Transpiler({ loader: g === "typescript" ? "ts" : g === "tsx" ? "tsx" : "jsx", deadCodeElimination: false }).transformSync(text); } catch { return null; }
 }
 function plain(p: Parser, text: string): SyntaxNode | null {
   const tree = p.parse(text); if (!tree) return null;
@@ -61,7 +74,7 @@ function plain(p: Parser, text: string): SyntaxNode | null {
   return root;
 }
 /** What the TypeScript grammar (0.23.2) binds otherwise than the language: `!`, `as T`, `satisfies T` and the type arguments of a call to all of `a && b` or `await b`, where they belong to `b` alone, and `tag<T>`text``
- *  as two comparisons. Types do nothing when the program runs, so where that happened the text is read again with spaces in their place. */
+ *  as two comparisons. It only proposes: the text is read again with spaces there when that takes nothing but a type away (emitted). */
 function loose(root: SyntaxNode, text: string): [number, number][] {
   const out: [number, number][] = [], LOW = /^(?:binary|unary|await|yield|ternary|as|satisfies)_expression$/, sign = (n: SyntaxNode | undefined): string => (n?.type === "binary_expression" ? childOf(n, "operator")?.type ?? "" : "");
   for (const n of nodesOf(root)) {
