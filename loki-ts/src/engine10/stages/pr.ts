@@ -11,7 +11,7 @@ import { tmpdir } from "node:os"; import { dirname, join } from "node:path";
 import { proveTable } from "./prove.ts";
 import { explainChange, explainSection } from "../explain.ts"; import { labelAsks } from "../proof_rerun.ts";
 import { type EventType, type PushArgs, type PushRefusal, type RunContext, type Stage, type StageResult, type Verdict, pushArgv, RETIRED_LABELS } from "../types.ts";
-import { aiMarkerLine, closedFindingRows, sinceSection, draftReason, faultSection, findingRows, holesSection, noteLines, prBody, provenByTests, readingInputs, readingOrder, readingRows, undoLine, readPrTemplate, receiptProof, type PrBodySection, signOffSay, signedLine } from "../pr_body.ts"; import { builderNameOf, SECTION } from "../../util/reviewer_brief.ts"; import { fragmentNoticeLine, reviewProfile, titleInForm } from "../../project_model/conventions.ts"; import { evidenceSection, settingsTarget } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
+import { aiMarkerLine, closedFindingRows, sinceSection, draftReason, faultSection, findingRows, holesSection, noteLines, prBody, provenByTests, changedRows, readingInputs, readingOrder, readingRows, undoLine, readPrTemplate, receiptProof, type PrBodySection, signOffSay, signedLine } from "../pr_body.ts"; import { builderNameOf, SECTION } from "../../util/reviewer_brief.ts"; import { fragmentNoticeLine, reviewProfile, titleInForm } from "../../project_model/conventions.ts"; import { evidenceSection, settingsTarget } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
 import { displayFactsOf, displayLabel, fourLines, labelOf, leftLine, noLocalPaths, quoteSafe, readMergeState, RESULT_BEGIN, runResultOf, withResultBlock, type ItemAdvice, type LastCheck, type RunResult } from "../hold_labels.ts"; import { findingKey, openFindings } from "../../util/label_gate.ts"; import { endOfRunAdvice } from "../../features/opus_consult.ts";
 import { specPrLine } from "../../util/spec_file.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
@@ -551,12 +551,12 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const order = reading ? readingOrder(...reading, readConcerns(ctx.runDir)) : null;
   const orderRows = reading ? readingRows(...reading) : [];
   if (orderRows.length) { ctx.emit("reading.order", "pr", { rows: orderRows.slice(0, 12).map(({ path, added, deleted, why }) => ({ path, added, deleted, why })), more: Math.max(0, orderRows.length - 12) }); } // display only: the same 12 and the same count as the pull request text
-  const sameChange = (ctx.outputs().implement as { checks_only?: unknown } | undefined)?.checks_only === true ? im?.continuedWork(ctx.runDir)?.dir : undefined; // only open checks ran: the earlier run's sentences stand
+  const sameChange = (ctx.outputs().implement as { checks_only?: unknown } | undefined)?.checks_only === true ? im?.continuedWork(ctx.runDir)?.dir : undefined; // only open checks ran: the earlier run's shape stands
   const explained = reading && baseOf && !capHit ? await explainChange( // past a cap a person set, nothing more is bought
     { runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: baseOf, head: ctx.headSha ?? "HEAD", emit: (t, st, d) => ctx.emit(t as "judge", st as "pr" | null, d) },
     { asks: labelAsks(ctx.provider, ctx.outputs().intake, ctx.outputs().plan, ctx.repoDir).asks, files: reading[0], checks: (Array.isArray(vo?.checks) ? vo.checks as { name?: unknown; result?: unknown }[] : []).map((c) => ({ name: String(c.name), result: String(c.result) })), ...(sameChange !== undefined ? { from: sameChange } : {}) },
   ) : null;
-  const how = explainSection(explained, order);
+  const how = explainSection(explained, baseOf ? changedRows(ctx.repoDir, baseOf, ctx.headSha ?? "HEAD") : null, order);
   const profile = reviewProfile(ctx.repoDir);
   const tipSigned = /^Signed-off-by:/m.test(((): string => { try { return safeGit(ctx.repoDir, ["log", "-1", "--format=%B", `refs/heads/${ctx.branch}`]); } catch { return ""; } })());
   const onto = scopeGate.scope.target.startsWith("origin/") ? scopeGate.scope.target.slice("origin/".length) : base ?? "<base branch>";

@@ -6,19 +6,15 @@ import { join } from "node:path";
 
 const [, , root, tmp] = process.argv;
 const src = join(root!, "loki-ts/src");
-const { keptParts, explainChange, explainSection } = await import(join(src, "engine10/explain.ts"));
+const { keptShape, explainChange, explainSection } = await import(join(src, "engine10/explain.ts"));
 const { __setJudgeCallForTests } = await import(join(src, "features/opus_consult.ts"));
 const { resultBody } = await import(join(src, "engine10/stages/pr.ts"));
 const { runResultOf } = await import(join(src, "engine10/hold_labels.ts"));
 
 const leg = (name: string, ok: boolean, why = ""): void => console.log(ok ? `PASS ${name}` : `FAIL ${name}: ${why}`);
-const known = new Set(["a.ts", "npm test"]);
-const part = (says: string, at = "a.ts") => ({ says, at });
-
-const some = keptParts({ parts: [part("It adds a route.", "b.ts"), part("It is verified."), part("It adds a route.")] }, known);
-leg("unknown_at_and_result_word_dropped", some.length === 1 && some[0].says === "It adds a route.", JSON.stringify(some));
-leg("at_most_eight", keptParts({ parts: Array.from({ length: 9 }, (_, i) => part(`Part ${i} is new.`)) }, known).length === 8);
-
+const kept = keptShape({ calls: [{ name: "route", at: "b.ts", depth: 0 }, { name: "route <img>", at: "a.ts", depth: 0 }, { name: "@kim", at: "a.ts" }, { name: "absent", at: "a.ts" }, { name: "route", at: "a.ts", depth: 3 }, { name: "route()", at: "a.ts", depth: 9 }], files: ["a.ts", "b.ts", "a.ts", 1] }, new Set(["a.ts"]), "+function route() {}");
+leg("only_changed_paths_and_code_names_kept", JSON.stringify(kept) === JSON.stringify({ calls: [{ name: "route", at: "a.ts", depth: 0 }, { name: "route()", at: "a.ts", depth: 1 }], files: ["a.ts"] }), JSON.stringify(kept));
+leg("at_most_twenty_calls", keptShape({ calls: Array.from({ length: 25 }, () => ({ name: "route", at: "a.ts" })) }, new Set(["a.ts"]), "route").calls.length === 20);
 const repo = join(tmp!, "repo"), runDir = join(tmp!, "run");
 mkdirSync(repo, { recursive: true });
 const git = (...a: string[]): string => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim();
@@ -31,21 +27,69 @@ writeFileSync(join(repo, "a.ts"), "2\n");
 git("commit", "-qam", "two");
 
 let calls = 0;
-__setJudgeCallForTests(async () => { calls++; return { text: JSON.stringify({ parts: [part("It is verified.")] }), usd: 0, outcome: "ok" }; });
+__setJudgeCallForTests(async () => { calls++; return { text: JSON.stringify({ files: ["not/in/the/diff.ts"] }), usd: 0, outcome: "ok" }; });
 const ctx = { runDir, repoDir: repo, baseSha: base, head: "HEAD", emit: () => {} };
 const ask = { asks: [], files: [{ path: "a.ts", added: 1, deleted: 1 }], checks: [{ name: "npm test", result: "pass" }] };
 const off = await explainChange(ctx, ask, { LOKI_E10_EXPLAIN: "0" });
 leg("off_makes_no_call", off === null && calls === 0, `calls ${calls}`);
 const none = await explainChange(ctx, ask, {});
-leg("answer_with_no_part_is_null", none === null && calls === 1, `calls ${calls}`);
+leg("answer_with_nothing_to_draw_is_null", none === null && calls === 1, `calls ${calls}`);
 
+const pb = await import(join(src, "engine10/pr_body.ts"));
 const order = { name: "Read in this order", text: "1. a.ts (+1 -1): changed" };
-const how = explainSection({ parts: [part("It adds a route.")], ran: [{ name: "npm test", result: "pass" }] }, order);
-const fixed = ["They are not part of the proof", "**Commands Loki ran**", "**Read in this order**"];
-leg("section_lines", fixed.every((l) => how.text.includes(l)) && !how.text.includes("VERIFIED"), how.text);
-leg("order_alone_when_nothing_explained", explainSection(null, order) === order);
+const how = explainSection({ calls: [{ name: "route", at: "a.ts", depth: 0 }], files: [], ran: [{ name: "npm test", result: "pass" }] }, pb.changedRows(repo, base, "HEAD"), order);
+const fixed = ["They are not part of the proof", "**Call tree**", "**File tree**", "**Commands Loki ran**", "**Read in this order**"];
+leg("section_lines", fixed.every((l) => how.text.includes(l)) && !how.text.includes("VERIFIED") && !how.text.includes("Not explained"), how.text);
+const bare = explainSection(null, pb.changedRows(repo, base, "HEAD"), order);
+leg("file_list_without_a_model_answer", bare.text.includes("**Changed files**") && bare.text.includes(" \ta.ts") && bare.text.includes(order.text), bare.text);
 const body = resultBody({ runId: "r", verdict: "VERIFIED", result: runResultOf({ runId: "r", events: [], receipt: null }), receipt: null, outputs: {}, rest: [], assumed: "", lead: "", links: "", evidence: "", notes: [], sha: null, signed: null, route: null, template: null, marker: null, how, order } as never);
 leg("order_is_no_section_of_its_own", body.includes("How this change fits together") && !body.includes("<summary>Read in this order</summary>"), body);
+
+// GUARD: for any diff, each changed file is in the shape or in the not-explained list, never neither. Plant: changedRows without -M keeping the old name, the list
+// cut at twelve rows, a fence of three backticks, or the model's files drawn without asking whether they changed.
+const odd = join(tmp!, "odd");
+mkdirSync(join(odd, "src"), { recursive: true });
+const og = (...a: string[]): string => execFileSync("git", ["-C", odd, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim();
+const put = (f: string, t: string): void => writeFileSync(join(odd, f), t);
+og("init", "-q");
+put("src/gone.ts", "g\n"); put("src/old.ts", "a line that stays\n".repeat(9)); put("src/kept.ts", "1\n");
+og("add", "-A"); og("commit", "-qm", "one");
+const from = og("rev-parse", "HEAD");
+og("rm", "-q", "src/gone.ts"); og("mv", "src/old.ts", "src/new name.ts");
+const odds = ["src/kept.ts", "```", "  ```", "x\n```\n<img src=x>.ts", "@kim fixes #1.ts", "<!-- loki -->", " lead", "tail ", "- [x] box", "## Not proven", "tab\there", "back\\slash", ...Array.from({ length: 30 }, (_, i) => `many/f${i}.ts`)];
+mkdirSync(join(odd, "many"), { recursive: true });
+for (const f of odds) { mkdirSync(join(odd, f, ".."), { recursive: true }); put(f, `${f}\n`); }
+og("add", "-A"); og("commit", "-qm", "two");
+const rows = pb.changedRows(odd, from, "HEAD");
+const written = (p: string): string => { const one = p.replace(/\\/g, "\\\\").replace(/\n/g, "\\u000a").replace(/\t/g, "\\u0009"); return /^\s|\s$/.test(one) ? `"${one}"` : one; };
+/** The lines inside each fenced block, and the text outside every block. */
+const blocks = (text: string): { inside: string[]; outside: string } => {
+  const inside: string[] = [], outside: string[] = [];
+  let fence = "";
+  for (const l of text.split("\n")) {
+    const m = /^ {0,3}(`{3,})/.exec(l);
+    if (!fence && m) fence = m[1]!;
+    else if (fence && m && m[1]!.length >= fence.length && l.trim() === m[1]) fence = "";
+    else (fence ? inside : outside).push(l);
+  }
+  return { inside, outside: outside.join("\n") };
+};
+const shapes = [null, { calls: [], files: ["src/kept.ts", "src/new name.ts", "```", "no/such.ts"], ran: [] }, { calls: [{ name: "f", at: "many/f3.ts", depth: 0 }, { name: "g", at: "no/such.ts", depth: 1 }], files: ["src/gone.ts", "x\n```\n<img src=x>.ts"], ran: [] }, { calls: [], files: rows.map((r: { path: string }) => r.path), ran: [] }];
+const missing: string[] = [];
+for (const [k, x] of shapes.entries()) {
+  const text = explainSection(x, rows, null).text, { inside, outside } = blocks(text);
+  for (const r of rows) {
+    const whole = written(r.path), last = written(r.path.split("/").pop()!);
+    if (!inside.some((l) => l.endsWith(`\t${whole}`) || l.includes(`\t${whole} (was `) || l.replace(/^.\t */, "") === last || l.replace(/^.\t */, "").startsWith(`${last} (was `))) missing.push(`${k}:${JSON.stringify(r.path)}`);
+  }
+  if (/<img|<!--|@kim|\]\(|no\/such|## /.test(outside) || text.includes("no/such")) missing.push(`${k}:outside a block or not in the diff: ${outside}`);
+  if (inside.some((l) => !/^[ +-]\t/.test(l))) missing.push(`${k}:a line with no mark`);
+}
+leg("every_changed_file_is_in_the_shape_or_listed", rows.length === odds.length + 2 && missing.length === 0, `${rows.length} rows; ${missing.slice(0, 4).join(" | ")}`);
+const wide = Array.from({ length: 3000 }, (_, i) => ({ path: `gen/part${i % 7}/a-long-generated-name-${i}.ts`, status: "added" as const, from: null }));
+const folded = explainSection(null, wide, null).text;
+leg("a_very_long_list_is_folded_by_folder", folded.length < 30_000 && Array.from({ length: 7 }, (_, i) => `gen/part${i}/ (`).every((d) => folded.includes(d)), `${folded.length}`);
+
 // Plant: a fixed list of types in either place that calls runPr, and the Hub never gets the explanation or the order.
 const { PR_STAGE_EVENTS } = await import(join(src, "engine10/types.ts"));
 const text = (p: string): string => readFileSync(join(src, p), "utf8");
@@ -55,7 +99,6 @@ leg("no_call_past_a_cap", text("engine10/stages/pr.ts").includes("baseOf && !cap
 
 // ---- whether the change can be undone (engine10/pr_body.ts undoLine), read from the diff
 // Plant: undoText without the per-file classifyRisk, publishedAs without the private test, or the "could not read" sentence left out.
-const pb = await import(join(src, "engine10/pr_body.ts"));
 const undoOf = (before: Record<string, string>, after: Record<string, string | Buffer | null>): string => {
   if (!pb.undoLine) return "no undoLine";
   const dir = join(tmp!, `undo-${Math.random().toString(36).slice(2)}`);

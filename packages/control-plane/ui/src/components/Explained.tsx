@@ -1,4 +1,4 @@
-// How a change fits together, on the work page: the sentences the run had a model write (its "judge" event of key "explain"), a remark on any one of them and the
+// How a change fits together, on the work page: the parts the run had a model name (its "judge" event of key "explain"), a remark on any one of them and the
 // commands Loki ran. Also the parts of the review road that hold a person's words: a remark on lines, the thread under them and the verdict. A model's words, a
 // line of a file and words from the code host are text only, never markup.
 import { useState } from "react";
@@ -96,7 +96,7 @@ export function Explained({ events, send, instead }: { events: readonly RunEvent
       <h2>How this change fits together</h2>
       {parts.length > 0 ? (
         <>
-          <p className="lk-f2 lk-sm">A model wrote these sentences from the diff and from the checks Loki ran. They are not part of the proof.</p>
+          <p className="lk-f2 lk-sm">A model named these parts from the diff. They are not part of the proof.</p>
           <ul>{parts.map((p, i) => <Part key={`${i} ${p.at} ${p.says}`} part={p} send={send} instead={instead} />)}</ul>
         </>
       ) : null}
