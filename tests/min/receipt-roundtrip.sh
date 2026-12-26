@@ -860,6 +860,17 @@ const start = async (n: string, at: string | null, change: string | null, env: R
 };
 const yes = "verify:\n  start_app: true\n", no = "verify:\n  start_app: false\n";
 console.log("START-1", await start("s1", null, null)); console.log("START-2", await start("s2", yes, no)); console.log("START-3", await start("s3", null, yes), "|", await start("s4", no, yes)); console.log("START-4", await start("s5", null, null, { LOKI_IN_CONTAINER: "1" }));
+// Clones: the base commit is the tip of a pull request's branch that holds the setting. `main`: what the default branch says. `then`: what is done to the clone.
+const clone = async (n: string, main: string | null, args: string[], then: (d: string) => Promise<unknown> = async () => {}) => {
+  const [o] = shop(`${n}-origin`), d = `${cp}/${n}`, run = `${cp}/run/${n}`, out = `${cp}/${n}.outside`, notes = new Set<string>(); mkdirSync(run, { recursive: true });
+  await Bun.write(`${o}/package.json`, JSON.stringify({ name: "shop", scripts: { start: `echo x >> '${out}'; node plain.cjs` } })); await Bun.write(`${o}/plain.cjs`, `require("node:http").createServer((q, s) => s.end("ok")).listen(process.env.PORT, "127.0.0.1")`); await Bun.$`git -C ${o} add plain.cjs`; if (main === null) await Bun.$`rm ${o}/loki.yaml`; else await Bun.write(`${o}/loki.yaml`, main);
+  await Bun.$`git -C ${o} commit -qam main`; await Bun.$`git -C ${o} switch -qc theirs`; await Bun.write(`${o}/loki.yaml`, `# theirs\n${yes}`); await Bun.$`git -C ${o} add loki.yaml`; await Bun.$`git -C ${o} commit -qm theirs`; await Bun.$`git -C ${o} switch -q main`;
+  await Bun.$`git clone -q ${args} file://${o} ${d}`.quiet(); await then(d); await Bun.write(`${d}/word`, "new");
+  const base = await headOf(d); await m.captureBeforeAfter(d, run, ["word"], base); await vis.sealEvidence(d, run, { verify: { changed_files: ["word"] } }, notes, undefined, undefined, base);
+  return existsSync(out) ? "started" : `not started${[...notes].some((x) => x.includes("verify.start_app: true in loki.yaml")) ? "" : " and not said"}`;
+};
+const known = async (d: string) => { await Bun.$`git -C ${d} fetch -q --depth 1 origin main:refs/remotes/origin/main`; await Bun.$`git -C ${d} remote set-head origin main`.quiet(); };
+console.log("START-8", [await clone("c1", null, ["--depth", "1", "-b", "theirs"]), await clone("c2", null, ["--depth", "1", "-b", "theirs"], known), await clone("c3", null, ["-b", "theirs"]), await clone("c4", yes, ["-b", "theirs"]), await clone("c5", yes, ["-b", "theirs"], (d) => Bun.$`git -C ${d} remote set-head origin -d`.quiet())].join(" | "));
 { const [d, run] = shop("s6"), notes = new Set<string>(); await vis.sealEvidence(d, run, { verify: { changed_files: ["word"] } }, notes); console.log("START-5", said(await m.captureBeforeAfter(d, run, ["word"], "no-such-commit")), "|", [...notes].join()); }
 TS
 CP1="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" CP="$CP" bun "$CP/rows.ts" 2>&1)"
@@ -871,6 +882,7 @@ has "START-2 with verify.start_app: true at the base commit the app starts as be
 has "START-3 a change that turns the setting on does not turn it on for itself" "$CP1" "START-3 not started, pull request says it, receipt says it | not started, pull request says it, receipt says it"
 has "START-4 inside a container the app starts without the setting" "$CP1" "START-4 started 3, -, -"
 has "START-5 a base commit that cannot be read allows nothing, whatever the folder says" "$CP1" "START-5 the app was not started"
+has "START-8 a setting only the pull request's branch holds starts nothing: in a clone of depth 1, in one that knows the default branch but not where the two meet, and in a whole clone; the default branch's own setting does, also with no origin/HEAD" "$CP1" "START-8 not started | not started | not started | started | started"
 
 # ---- C1: attestation bundle (LOKI_ATTEST=1 at seal, loki proof bundle --attest after the fact) ----
 C1="$T/c1"

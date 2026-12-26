@@ -7,7 +7,7 @@ verify:
   start_app: true
 ```
 
-The setting is read at the run's base commit, so a change cannot turn it on for itself. Without it nothing is started, and the receipt and the pull request say in one line that no page was looked at and name the setting. A start script runs with your rights and can write outside the copy described below, to your home folder or to a database for example, which is why it is off until you say so.
+The setting is read where the run's base commit and the default branch meet, so neither a change nor a pull request can turn it on for itself. A clone that does not hold that commit, such as one of depth 1 on a pull request's branch, counts as not allowed: fetch the default branch and its history first. Without it nothing is started, and the receipt and the pull request say in one line that no page was looked at and name the setting. A start script runs with your rights and can write outside the copy described below, to your home folder or to a database for example, which is why it is off until you say so.
 
 `LOKI_VISUAL_EVIDENCE=0` turns the pictures off everywhere. For changed page files, Loki takes a picture of each route with a browser of this computer; the repository needs no browser tool for it. `LOKI_BROWSER` names the program; without it Loki uses an installed browser built on the Chromium engine. With none, the run records "visual evidence skipped: no browser on this computer". Nothing is downloaded inside a run.
 

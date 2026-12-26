@@ -9,8 +9,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import { readRef } from "../e10ext/knowledge_facts.ts";
-import { lokiYamlTextsAt } from "../util/receipt_record.ts";
+import { filesAtRef } from "../e10ext/knowledge_facts.ts";
+import { resolveBase } from "../util/base_guard.ts";
 import { inContainer } from "../util/run_pid.ts";
 import { resultTree, safeGit } from "../util/safe_git.ts";
 import { yamlKey } from "../util/yaml_key.ts";
@@ -243,12 +243,17 @@ function noRootReason(subs: string[], lacking: string[]): string {
 }
 /** Why the app was not started for pictures: one line, with the one setting that allows it. */
 export const NOT_ALLOWED = "the app was not started, so no page was looked at: verify.start_app: true in loki.yaml on the default branch allows it";
-/** A start script runs with the person's rights and can write anywhere, so Loki starts the app only inside a container or when loki.yaml at the run's base
- *  commit says verify.start_app: true. A base that cannot be read allows nothing: the folder's own file is part of the change. */
+/** A start script runs with the person's rights and can write anywhere, so Loki starts the app only inside a container or when loki.yaml says
+ *  verify.start_app: true where the run's base commit and the default branch meet. The base commit alone can be a pull request's own. When the two are not known to
+ *  meet (a clone of depth 1, a default branch this clone does not have) nothing is allowed. A local main or master counts only in a repository with no remote. */
 export function mayStartApp(repoDir: string, baseSha: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   if (inContainer(env)) return true;
-  if (!baseSha || !readRef(repoDir, baseSha)) return false;
-  const said = lokiYamlTextsAt(repoDir, baseSha).map((t) => yamlKey(t, "verify", "start_app")).find((v) => v !== null);
+  if (!baseSha || !/^[0-9a-f]{7,64}$/i.test(baseSha)) return false;
+  const git = (...a: string[]): string | null => { try { return safeGit(repoDir, a, { stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return null; } };
+  const main = resolveBase(repoDir, "", false), known = main && (main.source === "remote-default" || git("remote") === "") ? git("rev-parse", "--verify", "-q", `${main.ref}^{commit}`) : null;
+  const at = known ? git("merge-base", baseSha, known) : null;
+  if (!at) return false;
+  const files = filesAtRef(repoDir, at, ["loki.yaml", "loki.yml"]), said = ["loki.yaml", "loki.yml"].flatMap((n) => files.filter((f) => f.path === n)).map((f) => yamlKey(f.text, "verify", "start_app")).find((v) => v !== null);
   return /^(true|yes|on)$/i.test(said ?? "");
 }
 /** How the app of this folder starts and what there is to see of the change, or the reason why nothing is started. Starts nothing. */
