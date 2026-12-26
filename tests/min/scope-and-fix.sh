@@ -383,7 +383,8 @@ echo "TEST: scope and fix loop on the stub provider"
 
 FIX="$ROOT/tests/min/fixtures/e2e"
 export LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js"
-TO=(); command -v timeout >/dev/null 2>&1 && TO=(timeout 120)
+# A guard against a hang, not a measure: the pre-red untouched reuse leg with three fix rounds took 53 to 104 s on a loaded machine, so 120 s cut it before its last verify.
+TO=(); command -v timeout >/dev/null 2>&1 && TO=(timeout 900)
 
 make_ts_repo() {
     cp -R "$FIX/repo" "$1"
@@ -464,7 +465,7 @@ print(eval(sys.argv[2]))' "$RUNDIR/events.jsonl" "$1" 2>/dev/null
 }
 fix_sessions() { grep -c '^fix ' "$ITERS"; }
 outcome() { printf '%s\n' "$OUT" | outcome_of | sed 's/^TESTED$/NOT_PROVEN/'; } # TESTED is shown only for a NOT PROVEN receipt (hold_labels.ts displayLabel)
-dump() { printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; sed 's/^/    iter | /' "$ITERS"; }
+dump() { printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; [ "$RC" = 124 ] && echo "    | cut by this test's own limit (${TO[*]-}), not by Loki"; sed 's/^/    iter | /' "$ITERS"; }
 
 TASK="add a multiply(a, b) function to calc.ts"
 
