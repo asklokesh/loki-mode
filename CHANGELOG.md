@@ -5,6 +5,22 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.96.1 - Taking pictures of your app can no longer change your folder
+
+### Fixed
+- When Loki starts your app to take pictures for the receipt or the pull request, it now runs in a copy of its own. Before, a project whose start script installs or cleans packages (for example `prestart: npm ci`) could lose files from its own `node_modules`: the version before the change ran with a link to that folder, and the change was started in the folder the run works in.
+
+### Changed
+- Each version gets a checkout with its own git data and its own copy of `node_modules`. On macOS and on Linux disks that can share blocks this takes almost no space. On other disks the packages are links, and an app whose start command installs, cleans or generates files is not started; the reason is on the record.
+
+### Removed or replaced
+- The registered worktree and the link to `node_modules` that the pull request's pictures used.
+
+### Limits
+- Files git ignores, such as `.env`, are not in the copy, so an app that needs them has no picture.
+- The app still gets the environment Loki was started with, so a start script can still reach a database named there.
+- From 13.96.0: the line that says what a revert leaves behind does not see rows deleted through a database library, or a version in `setup.py` or a gemspec file.
+
 ## v13.96.0 - Say yes to a new host in the Hub, and a pull request that says what a revert leaves behind
 
 ### Added
