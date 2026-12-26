@@ -10,7 +10,7 @@ import { copyText, useLive } from "../lib/touch";
 import { applyUndo, planUndo } from "../lib/ship";
 import { BEAT, clock, downloadReceipt, extrasOf, feedLine, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, storyOf, STEP_WORDS, usd, verifyReceipt, verifySentence, watchRunEvents, engineNote, pieceTab, type RunEvent } from "../lib/detail";
 import { Decisions, HoldList, ItemSections, type FixAction } from "./CheckItems";
-import { useAct, useStartWatch, type StartWatch } from "../lib/data";
+import { keep, kept, useAct, useStartWatch, type StartWatch } from "../lib/data";
 import { pulse } from "../lib/pulse";
 import { useStarted } from "../lib/started";
 import { Steer } from "./Steer";
@@ -22,7 +22,7 @@ import { RunCost } from "./RunCost";
 import { RepoDoor } from "./AppDoor";
 import { cardOf, HoldLine, QuestionCard, ReasonLine } from "./QuestionCard";
 import { Button, ConfirmDialog, Fold, CopyButton, MenuButton, PageHead, TextArea, Tabs, Tip, vars, FoldLine, type MenuItem, type TabItem } from "./Controls";
-import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Quiet, Bar, Time, durText, LineBar, markLabel, metWords, type LineState, type ProofLabel as ProofWord, STATE_WORD, type WorkState, proofWord } from "./Status";
+import { AsOf, Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Quiet, Bar, Time, durText, LineBar, markLabel, metWords, type LineState, type ProofLabel as ProofWord, STATE_WORD, type WorkState, proofWord } from "./Status";
 import { LabelWord } from "./LabelWord";
 import { Mark } from "./Mark";
 import { ListRow, ListRows, DataTable, type Column } from "./Table";
@@ -60,7 +60,7 @@ const num = (n: number | null | undefined): string => (typeof n === "number" ? n
 const JUST_STARTED_MS = 5 * 60_000;
 type Result = Awaited<ReturnType<typeof getResult>>;
 /** GET /v1/work/:id as the work page holds it; checking: the Hub is reading pull requests from GitHub, so the page reads it again. */
-interface WorkView { work: WorkItem; caps: WorkCaps | null; checking: boolean; /** a newer attempt was found when the person marked the older one as seen */ newer?: boolean; /** the work changed on the server: read it again */ onSeen?: (newer: boolean) => void }
+interface WorkView { work: WorkItem; caps: WorkCaps | null; checking: boolean; /** a newer attempt was found when the person marked the older one as seen */ newer?: boolean; /** the work changed on the server: read it again */ onSeen?: (newer: boolean) => void; /** why the last read of the work failed, and the way to ask again */ err?: string | null; retry?: () => void }
 /** workView: the work page (#work/<change_id>) passes the piece of work it read (GET /v1/work/:id) and its caps; source and run are its latest
  *  attempt, tab links stay on the work page, and onStartedRun reads the work again once a new attempt began. Without it this is the pinned run page. */
 export function WorkDetail({ row, source, run, section, tick, onGone, workView = null, onStartedRun }: {
@@ -74,18 +74,23 @@ export function WorkDetail({ row, source, run, section, tick, onGone, workView =
   const [checks, setChecks] = useState<RunChecks | null>(null);
   const [previews, setPreviews] = useState<readonly Preview[]>([]);
   const [work, setWork] = useState<WorkItem | null>(null);
+  const [refused, setRefused] = useState(false); // the Hub says this run is not there or not yours: the kept copy of it is not drawn
+  const sawRunning = useRef(false);
   const [dec, setDec] = useState<RunDecisions | null>(null);
   const [caps, setCaps] = useState<WorkCaps | null>(null);
   const [again, setAgain] = useState(0); // an action was taken: read the run and its result again
   const started = useStarted();
   const [result, setResult] = useState<Result | null | undefined>(undefined); // undefined: not read yet; null: this Hub does not serve the route
   const seenRun = d ?? row, delivery = useDelivery(seenRun ? repoName(seenRun).replace(/^github\.com\//, "") : "", seenRun?.pr_url ?? null, tick);
-  useEffect(() => { setD(null); setErr(null); setEvents(null); setChecks(null); setWork(null); setDec(null); setPreviews([]); setResult(undefined); }, [source, run]);
+  useEffect(() => { setD(null); setErr(null); setEvents(null); setChecks(null); setWork(null); setDec(null); setPreviews([]); setResult(undefined); setRefused(false); sawRunning.current = false; }, [source, run]);
+  const mineD = d && d.source_id === source && d.run_id === run ? d : null;
+  if (mineD && !mineD.verdict) sawRunning.current = true;
+  const ended = sawRunning.current && !!mineD?.verdict;
   useEffect(() => {
     let live = true;
     getResult(source, run).then((x) => { if (live) setResult(x); }).catch(() => { if (live) setResult(null); });
     return () => { live = false; };
-  }, [source, run, tick, again, workView?.checking, d?.verdict ?? null]); // and again when the run ends
+  }, [source, run, tick, again, workView?.checking, ended]); // and again when a run seen running ends; a finished one is read once
   useEffect(() => {
     let live = true;
     getPreviews(source, run).then((x) => { if (live) setPreviews(x.previews); }).catch(() => { if (live) setPreviews([]); }); // an older server, or one on another machine
@@ -93,11 +98,14 @@ export function WorkDetail({ row, source, run, section, tick, onGone, workView =
   }, [source, run, tick]);
   useEffect(() => {
     let live = true;
-    getRunDetail(source, run).then((x) => { if (live) { setD(x); setErr(null); } }).catch((e: Error) => { if (live) setErr(e.message); });
+    getRunDetail(source, run).then((x) => { if (live) { setD(x); setErr(null); setRefused(false); } }).catch((e: Error) => { if (live) { setErr(e.message); setRefused(isRefusal(e)); } });
     return () => { live = false; };
   }, [source, run, tick, again, workView?.checking]); // and once the Hub has read the pull request from GitHub
 
-  const r: RunDetail | RunRow | null = d ?? row;
+  // what this browser saw of the run last is drawn, with its age, until the Hub answers
+  const copy = useKeptCopy<RunDetail>(`run.${source}/${run}`, mineD), answer = useKeptCopy<Result>(`result.${source}/${run}`, mineD && result ? result : null);
+  const old = !d && !refused ? copy : null;
+  const r: RunDetail | RunRow | null = d ?? old?.v ?? row;
   const running = r ? isRunning(r) : false;
   const verdict = r?.verdict ?? null, known = d !== null;
 
@@ -143,10 +151,29 @@ export function WorkDetail({ row, source, run, section, tick, onGone, workView =
 
   // "Follow it" can be faster than the run's first events: a run started here moments ago is on its way, not missing.
   const fresh = err !== null && err === missingSentence("run_not_found") && started?.run?.source_id === source && started.run.run_id === run && Date.now() - started.at < JUST_STARTED_MS;
-  if (!r) return <div className="lk-pad" data-testid="detail-wait">{err && !fresh ? <ErrorNote what={err} who="The Hub admin can look at the run." /> : fresh ? <Loading what="Loki has just started this. Its first steps show here in a moment." /> : <Waiting />}</div>;
+  if (!r) return <div className="lk-pad" data-testid="detail-wait">{err && !fresh ? <ErrorNote what={err} who="The Hub admin can look at the run." action={<Button onClick={() => setAgain((n) => n + 1)}>Try again</Button>} /> : fresh ? <Loading what="Loki has just started this. Its first steps show here in a moment." /> : <Waiting />}</div>;
   const base = workView ? (s: RunSection): string => href.work(workView.work.change_id ?? workView.work.id, s) : undefined;
-  return <RunPage r={r} d={d} err={err} section={section} onGone={onGone} events={events} eventsCut={eventsCut} previews={previews} checks={checks} work={work} checking={workView?.checking ?? false} decisions={dec}
-    shipped={r.pr_url ? <DeliverySteps delivery={delivery} merged={r.pr_state?.state === "merged"} /> : null} takenBack={takenBackOf(delivery)} deliveryPending={delivery.pending} delivering={delivery.change?.state === "waiting_for_yes" ? delivery.change.say : null} result={result ?? null} resultKnown={result !== undefined} onChanged={() => setAgain((n) => n + 1)} caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} newer={workView?.newer} onSeen={workView?.onSeen} />;
+  const page = <RunPage r={r} d={d ?? old?.v ?? null} err={err ?? workView?.err ?? null} section={section} onGone={onGone} events={events} eventsCut={eventsCut} previews={previews} checks={checks} work={work} checking={workView?.checking ?? false} decisions={dec}
+    shipped={r.pr_url ? <DeliverySteps delivery={delivery} merged={r.pr_state?.state === "merged"} /> : null} takenBack={takenBackOf(delivery)} deliveryPending={delivery.pending} delivering={delivery.change?.state === "waiting_for_yes" ? delivery.change.say : null} result={result ?? (old ? answer?.v ?? null : null)} resultKnown={result !== undefined || !!(old && answer)} onChanged={() => { setAgain((n) => n + 1); workView?.retry?.(); }} caps={caps} base={base} workPage={!!workView} onStarted={onStartedRun} newer={workView?.newer} onSeen={workView?.onSeen} />;
+  return <>{old ? <div className="lk-pad lk-nobot"><AsOf at={old.at} /></div> : null}{page}</>;
+}
+
+const isRefusal = (e: unknown): boolean => e instanceof HttpError && (e.status === 401 || e.status === 403 || e.status === 404);
+
+/** The copy this browser kept of one thing (this sign-in's only, lib/data.ts), and the keeping of the live one. The newest few are kept, so opening many pieces
+ *  never fills the storage the lists use. */
+function useKeptCopy<T>(key: string, live: T | null): { v: T; at: number } | null {
+  useEffect(() => { if (live === null) return; keep(key, live); trimKept(); }, [key, live]); // eslint-disable-line react-hooks/exhaustive-deps
+  return kept<T>(key);
+}
+const PIECE_KEPT = /^loki\.kept\.(run|result|piece)\./, PIECES_KEPT = 30;
+function trimKept(): void {
+  try {
+    const all = Object.keys(localStorage).filter((k) => PIECE_KEPT.test(k));
+    if (all.length <= PIECES_KEPT) return;
+    const at = (k: string): number => Number(/"at":(\d+),"who":"\w+"\}$/.exec(localStorage.getItem(k) ?? "")?.[1] ?? 0);
+    for (const k of all.map((k) => [at(k), k] as const).sort((a, b) => b[0] - a[0]).slice(PIECES_KEPT)) localStorage.removeItem(k[1]);
+  } catch { /* storage blocked */ }
 }
 
 /** The work page (#work/<change_id>): reads the piece of work (GET /v1/work/:id) on every tick and draws its latest attempt in full with WorkDetail,
@@ -156,27 +183,33 @@ export function WorkPage({ id, section, tick, rows, onGone }: {
 }) {
   const [w, setW] = useState<WorkView | null>(null), [newer, setNewer] = useState(false), asked = useRef(0);
   const [err, setErr] = useState<string | null>(null);
-  const [again, setAgain] = useState(0);
-  useEffect(() => { setW(null); setErr(null); setNewer(false); asked.current = 0; }, [id]);
+  const [again, setAgain] = useState(0), [refused, setRefused] = useState(false);
+  useEffect(() => { setW(null); setErr(null); setNewer(false); setRefused(false); asked.current = 0; }, [id]);
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     getWorkItem(id).then((x) => {
       if (!live) return;
-      setW({ work: x.work, caps: x.caps ?? null, checking: !!x.checking }); setErr(null);
+      setW({ work: x.work, caps: x.caps ?? null, checking: !!x.checking }); setErr(null); setRefused(false);
       if (x.checking && asked.current++ < 10) timer = setTimeout(() => setAgain((n) => n + 1), 3000);
-    }).catch((e: Error) => { if (live) setErr(e.message); });
+    }).catch((e: Error) => { if (live) { setErr(e.message); if (isRefusal(e)) { setRefused(true); setW(null); } } });
     return () => { live = false; if (timer) clearTimeout(timer); };
   }, [id, tick, again]);
   // A start that began a run: read the work again now and twice more while the new run reaches this Hub (the event stream's tick also does).
   const onStartedRun = (): void => { setAgain((n) => n + 1); for (const ms of [2000, 5000]) setTimeout(() => setAgain((n) => n + 1), ms); };
-  if (!w) {
+  const mine = w && [w.work.id, w.work.change_id, w.work.latest.run_id].includes(id) ? w : null;
+  const copy = useKeptCopy<WorkView>(`piece.${id}`, mine), old = !w && !refused ? copy : null, view = w ?? old?.v ?? null;
+  const retry = <Button onClick={() => setAgain((n) => n + 1)}>Try again</Button>;
+  if (!view) {
     const found = rows.find((r) => r.change_id === id);
-    return <div className="lk-pad" data-testid="detail-wait">{err ? <ErrorNote what={err} who="The Hub admin can look at the work." /> : <Waiting title={found ? found.title_full ?? runTitle(found) : undefined} />}</div>;
+    return <div className="lk-pad" data-testid="detail-wait">{err ? <ErrorNote what={err} who="The Hub admin can look at the work." action={retry} /> : <Waiting title={found ? found.title_full ?? runTitle(found) : undefined} />}</div>;
   }
-  const l = w.work.shown ?? w.work.latest, row = rows.find((r) => r.source_id === l.source_id && r.run_id === l.run_id) ?? null;
-  return <WorkDetail row={row} source={l.source_id} run={l.run_id} section={section} tick={tick} onGone={onGone}
-    workView={{ ...w, newer, onSeen: (n) => { setNewer(n); setAgain((k) => k + 1); } }} onStartedRun={onStartedRun} />;
+  const l = view.work.shown ?? view.work.latest, row = rows.find((r) => r.source_id === l.source_id && r.run_id === l.run_id) ?? null;
+  return <>
+    {old ? <div className="lk-pad lk-nobot"><AsOf at={old.at} /></div> : null}
+    <WorkDetail row={row} source={l.source_id} run={l.run_id} section={section} tick={tick} onGone={onGone}
+      workView={{ ...view, err, retry: () => setAgain((k) => k + 1), newer, onSeen: (n) => { setNewer(n); setAgain((k) => k + 1); } }} onStartedRun={onStartedRun} />
+  </>;
 }
 
 /** The two cards of a piece that is not read yet, under its title when the list already had it. */

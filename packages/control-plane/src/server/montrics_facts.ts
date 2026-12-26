@@ -222,12 +222,17 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   const seenOrgs = new Set(pieces.map((p) => p.org)), seenTeams = new Set(pieces.flatMap((p) => p.teams)), names = { orgs: {} as Record<string, string>, teams: {} as Record<string, string> };
   for (const o of db.select({ id: orgs.id, name: orgs.name }).from(orgs).all()) if (seenOrgs.has(o.id) && o.name) names.orgs[o.id] = o.name;
   for (const t of db.select({ org: teams.orgId, id: teams.id, name: teams.name }).from(teams).all()) if (seenOrgs.has(t.org) && seenTeams.has(t.id) && t.name) { const have = names.teams[t.id]; names.teams[t.id] = have && have !== t.name ? `${have} or ${t.name}` : t.name; }
-  const removed = db.$client.query(`select count(*) n from audit where action = 'run.remove'${view ? ` and org_id in (${view.orgs.map(() => "?").join(",") || "null"})` : ""}`).get(...(view ? view.orgs : [])) as { n: number };
   const lastRun = rows.reduce((m, r) => (r.lastEventAt && r.lastEventAt > m ? r.lastEventAt : m), "");
   return {
     now: iso(now), pieces, deploys, delivered, ship_records: ships.length, read_at: { runs: lastRun || iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
-    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removed.n, names,
+    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removedRuns(db, view), names,
   };
+}
+
+/** How many runs of the caller's organisations were removed, within the period when one is given. */
+export function removedRuns(db: Db, view: View | undefined, period?: { from: string; to: string }): number {
+  const where = `action = 'run.remove'${view ? ` and org_id in (${view.orgs.map(() => "?").join(",") || "null"})` : ""}${period ? " and ts >= ? and ts < ?" : ""}`;
+  return (db.$client.query(`select count(*) n from audit where ${where}`).get(...(view ? view.orgs : []), ...(period ? [period.from, period.to] : [])) as { n: number }).n;
 }
 
 /** The rule line of the page: the caller's runs that ended in the period, or all of them when none is given. */

@@ -10,6 +10,7 @@
 //      this checkout with no Hub counts the same logs as the Hub does; a run that arrives shows at once; an admin mends only their organisation's rows
 //   M8 a person held to some repositories puts a held item of theirs back, and gets a 404 for another's
 //   M9 a deploy, a take-back and a held build in this machine's ship record are counted once each, open their run and its trace, and stay in their organisation; a checkout counts the same
+//   M10 the removed count covers only the shown period
 //   M5 the page answers a store of 10,000 runs; its time is printed (the target is under 300 ms)
 // Plants (each restored): routes/montrics.ts total taken from a second rowsOf with another period -> M1; viewFor() returning undefined for everyone -> M2; the names_off test removed -> M3;
 // runs.ts projectRun without traceId -> M4; queueEnds without the organisation in its key, or withQueue returning plain -> M6.
@@ -377,6 +378,14 @@ for (const [who, token] of askers) {
   say("M9 the run's trace on its page ends with the deploy of its build", tr.trace_id === tid && tr.spans.filter((x: any) => x.name === "Deploy (production)").length === 1 && !JSON.stringify(tr).includes("ship-2"), tr);
   const local = await import(`${root}/loki-ts/src/measures/local.ts`), comp = await import(`${root}/loki-ts/src/measures/compute.ts`), lf = local.localFacts(red.dir, NOW), per = { from: at(30), to: at(-1) };
   say("M9 this checkout with no Hub counts the same ship record", JSON.stringify(["deploys", "rollbacks", "deploys_held"].map((x) => comp.rowsOf(x, lf, {}, per).length)) === JSON.stringify([5, 2, 1]), lf.deploys);
+}
+
+// ---- a removal is told in the period it happened in ----
+{
+  const { a: h } = hub();
+  for (const days of [200, 2]) h.db.$client.query("insert into audit (ts, action, actor, detail, org_id) values (?, 'run.remove', 'me', '{}', 'red')").run(at(days));
+  const said = (await call(h, "GET", "/v1/montrics", "owner-token")).body.removed as string | null;
+  say("M10 a run removed before the period shown is not counted on the page", said?.startsWith("1 run was removed from this Hub in this period."), said);
 }
 
 // ---- M5: a store of 10,000 runs ----

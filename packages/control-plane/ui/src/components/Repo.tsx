@@ -1,9 +1,9 @@
 // One repository's page (#repo/<name>): its name, one sentence of what it needs, and three tabs. Work lists its pieces of work and says what the product is; Issues lists its
 // open GitHub issues (RepoIssues.tsx); About is one line a part (guide, safety checks, known holes, what Loki knows, live), each opening in place, and practice on past work (Practice.tsx); Move shows only while an
 // old system is being moved. Read only apart from Start and practice.
-import { useEffect, useState, type ReactNode } from "react";
-import { getImported, getKnowledge, HttpError, ownsHub, type ImportedRun, type RepoKnowledge, type WorkItem } from "../api";
-import { keep, useKept } from "../lib/data";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { getImported, getKnowledge, getWorkIndex, HttpError, ownsHub, type ImportedRun, type RepoKnowledge, type WorkItem } from "../api";
+import { keep, useKept, useWorkIndex } from "../lib/data";
 import { href, withQuery, type AboutPart, type RepoTab } from "../lib/router";
 import { plainScope, sigUnchecked, workHref, workTitle } from "../lib/model";
 import { copyText } from "../lib/touch";
@@ -19,7 +19,7 @@ import { Mark } from "./Mark";
 import { MoveTab, useHasMove } from "./Moves";
 import { Practice } from "./Practice";
 import { IssuesCard } from "./RepoIssues";
-import { DAY30, isProven, needLine, readAllWork, RepoSeal } from "./Repos";
+import { DAY30, getRepoCounts, isProven, needLine, RepoSeal } from "./Repos";
 import { useFrame } from "./Shell";
 import { AsOf, Empty, ErrorNote, Loading, metWords, STATE_WORD, Time, proofWord } from "./Status";
 import { ListRow, ListRows } from "./Table";
@@ -29,7 +29,9 @@ export const REPO_TABS: readonly [RepoTab, string][] = [["work", "Work"], ["issu
 const KB = (n: number): string => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} kB`);
 const NO_COPY = "This Hub has no copy of this repository. Connect its folder to read this.";
 
-export interface RepoData { work: WorkItem[] | null; workErr: string | null; know: RepoKnowledge | null; knowErr: string | null; imported?: ImportedRun[] }
+/** The whole repository's counts, from the server: the rows below are only the pages read so far. */
+export interface RepoTotals { waiting: number; ready: number; running: number; all: number; proven?: number; merged30?: number }
+export interface RepoData { totals?: RepoTotals; work: WorkItem[] | null; workErr: string | null; know: RepoKnowledge | null; knowErr: string | null; imported?: ImportedRun[] }
 
 /** The Open issues of one repository, keyed by it: going to another repository's page mounts a new list (fresh list, selection and result),
  *  so a start still in flight on the old one can never fill the new page with the old repository's issues or answer. */
@@ -121,13 +123,29 @@ interface RepoViewProps {
   /** when the work shown is a kept copy, the time it was read */
   asOf?: number | null;
   onRetry?: () => void;
+  /** reads the next page, while there is one */
+  onMore?: () => void;
+}
+
+/** The next page is read when the end of the list comes into view; the button is for a browser that cannot tell. */
+function More({ onMore }: { onMore: () => void }) {
+  const at = useRef<HTMLDivElement>(null), go = useRef(onMore); go.current = onMore;
+  useEffect(() => {
+    const el = at.current;
+    if (!el || typeof IntersectionObserver !== "function") return;
+    const io = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) go.current(); });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  return <div ref={at} className="lk-pad"><Button small onClick={() => go.current()}>Show more</Button></div>;
 }
 
 /** The repository page, pure in its props, so a test can draw it from fixed data. */
-export function RepoView({ name, d, tab = "work", part = null, folder = false, onShowWork, onHandIn, issues, wide, hasMove = false, asOf = null, onRetry }: RepoViewProps) {
+export function RepoView({ name, d, tab = "work", part = null, folder = false, onShowWork, onHandIn, issues, wide, hasMove = false, asOf = null, onRetry, onMore }: RepoViewProps) {
   useFrame({ title: name, repo: name, ownMain: !!onHandIn });
   const work = d.work, now = Date.now();
   const count = (s: WorkItem["state"]): number => work?.filter((w) => w.state === s).length ?? 0;
+  const t: RepoTotals | null = d.totals ?? (work ? { waiting: count("waiting"), ready: count("ready"), running: count("running"), proven: work.filter(isProven).length, all: work.length, merged30: work.filter((w) => w.state === "merged" && inLast30(w, now)).length } : null);
   const code = name.includes("/") && !folder;
   const start = onHandIn ? <Button kind="main" icon="plus" onClick={() => onHandIn(name)}>Start work here</Button> : null;
   const more: MenuItem[] = [
@@ -138,12 +156,12 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
     { label: "Show its work in Work", icon: "work", onSelect: () => onShowWork(name) },
   ];
   const line = (k: AboutPart) => ({ repo: name, folder, open: part === k, onToggle: () => { location.hash = href.repo(name, part === k ? "about" : k); } });
-  const tabs = REPO_TABS.filter(([k]) => k !== "move" || hasMove || tab === "move").map(([k, label]) => ({ id: k, label, href: href.repo(name, k), count: k === "work" ? work?.length : undefined }));
+  const tabs = REPO_TABS.filter(([k]) => k !== "move" || hasMove || tab === "move").map(([k, label]) => ({ id: k, label, href: href.repo(name, k), count: k === "work" ? t?.all : undefined }));
   return (
     <>
       <div className="lk-pad lk-nobot lk-long">
-        <PageHead title={name} seal={work ? <RepoSeal size="page" c={{ waiting: count("waiting"), ready: count("ready"), running: count("running"), proven: work.filter(isProven).length, all: work.length }} /> : undefined}
-          facts={work ? <span>{needLine({ needs: count("waiting") + count("ready"), running: count("running"), merged30: work.filter((w) => w.state === "merged" && inLast30(w, now)).length, all: work.length })}</span> : undefined} actions={<>{start}<MenuButton ariaLabel="More" items={more} /></>} />
+        <PageHead title={name} seal={t ? <RepoSeal size="page" c={t} /> : undefined}
+          facts={t ? <span>{needLine({ needs: t.waiting + t.ready, running: t.running, merged30: t.merged30, all: t.all })}</span> : undefined} actions={<>{start}<MenuButton ariaLabel="More" items={more} /></>} />
       </div>
       <Tabs label="Repository" current={tab} tabs={tabs} />
       {tab === "issues" ? <div className="lk-scroll">{issues ?? null}</div>
@@ -175,7 +193,7 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
               {asOf !== null ? <div className="lk-list-head"><h2>Work</h2><AsOf at={asOf} /></div> : null}
               {d.workErr ? <ErrorNote title="The work could not be read" what={d.workErr} action={onRetry ? <Button onClick={onRetry}>Try again</Button> : undefined} /> : null}
               {!work ? (d.workErr ? null : <Loading what="Reading the work" />)
-                : work.length ? <ListRows label="Work">{work.map(workRow)}</ListRows>
+                : work.length ? <><ListRows label="Work">{work.map(workRow)}</ListRows>{onMore ? <More key={work.length} onMore={onMore} /> : null}</>
                 : <Empty icon="work" title="Nothing has been done here yet." action={start ?? undefined}>{null}</Empty>}
               {importedPart(d.imported)}
               {name ? (
@@ -192,25 +210,29 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
   );
 }
 
-/** Loads the repository's work (again when the runs change: tick) and, while its line is open, its knowledge. App mounts one per repository. folder: the name is a folder
- *  whose runs name no GitHub repository, so there are no issues to list. */
+/** Loads the repository's work a page at a time with the server's counts (again when the runs change: tick) and, while its line is open, its knowledge. App mounts one
+ *  per repository. folder: the name is a folder whose runs name no GitHub repository, so there are no issues to list. */
 export function Repo({ name, tab = "work", part = null, folder = false, onShowWork, onHandIn, tick = 0 }: { name: string; tab?: RepoTab; part?: AboutPart | null; folder?: boolean; onShowWork: (repo: string) => void; onHandIn: (repo: string) => void; tick?: number }) {
   const [d, setD] = useState<RepoData>({ work: null, workErr: null, know: null, knowErr: null });
   const [again, setAgain] = useState(0);
   const hasMove = useHasMove(name) === true;
-  const { shown, asOf } = useKept<WorkItem[]>(`repo.${name}`, d.work);
+  const list = useWorkIndex({ repo: name, state: "all", limit: 50 }, `${tick}.${again}`);
+  // what the pages of the list cannot say: how many are proven, and how many were merged lately
+  const [extra, setExtra] = useState<{ proven?: number; merged30?: number }>({});
   useEffect(() => {
     if (!name) return;
     let alive = true;
-    readAllWork({ repo: name })
-      .then((r) => {
-        if (!alive) return;
-        keep(`repo.${name}`, r.work);
-        setD((o) => ({ ...o, work: r.work, workErr: null }));
-      })
-      .catch((e: unknown) => { if (alive) setD((o) => ({ ...o, workErr: (e as Error).message || "Could not read the work." })); });
+    const since = new Date(Date.now() - DAY30).toISOString();
+    Promise.all([getRepoCounts(), getWorkIndex({ repo: name, state: "merged", since, limit: 1 })])
+      .then(([c, m]) => { if (alive) setExtra({ proven: c.repos.find((r) => r.repo.toLowerCase() === name.toLowerCase())?.proven, merged30: m.total }); })
+      .catch(() => undefined); // the list says what could not be read
     return () => { alive = false; };
   }, [name, tick, again]);
+  const s = list.data?.states;
+  const live = s ? { rows: list.rows, totals: { waiting: s.waiting, ready: s.ready, running: s.running, all: s.all, ...extra } satisfies RepoTotals } : null;
+  const { shown, asOf } = useKept<{ rows: WorkItem[]; totals: RepoTotals }>(`repopage.${name}`, null);
+  useEffect(() => { if (s) keep(`repopage.${name}`, live); }, [list.data, list.rows, extra]); // eslint-disable-line react-hooks/exhaustive-deps
+  const seen = live ?? shown;
   useEffect(() => {
     if (!name) return;
     let alive = true;
@@ -227,7 +249,7 @@ export function Repo({ name, tab = "work", part = null, folder = false, onShowWo
       .catch((e: unknown) => put({ know: null, knowErr: e instanceof HttpError && e.code === "repo_unknown" ? NO_COPY : (e as Error).message }));
     return () => { alive = false; };
   }, [name, wantKnow]);
-  return <RepoView name={name} d={{ ...d, work: shown }} tab={tab} part={part} folder={folder} onShowWork={onShowWork} onHandIn={onHandIn} hasMove={hasMove} asOf={asOf} onRetry={() => setAgain((n) => n + 1)}
+  return <RepoView name={name} d={{ ...d, work: seen?.rows ?? null, totals: seen?.totals, workErr: list.error }} tab={tab} part={part} folder={folder} onShowWork={onShowWork} onHandIn={onHandIn} hasMove={hasMove} asOf={live ? null : asOf} onMore={list.hasMore && !list.loading ? list.more : undefined} onRetry={() => { setAgain((n) => n + 1); list.retry(); }}
     wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
     issues={folder ? <Empty icon="list" title="No issues to list">Loki recorded no GitHub repository for this folder, so it has no issues to list.</Empty> : issuesCard(name)} />;
 }

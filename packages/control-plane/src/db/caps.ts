@@ -4,10 +4,11 @@
 // The spend is the metering's (usage.ts usageOf): the priced dollars of the runs that started in the month. A run asks before it spends (GET /v1/caps/check,
 // loki-ts e10ext/budget_cap.ts) and may then spend no more than what is left; the queue hands out no work of a project that has reached its cap.
 import type { Database } from "bun:sqlite";
-import { and, eq, gte, lt, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { actorOf } from "../../../../loki-ts/src/util/run_identity.ts";
 import { dbOf, type Db } from "./migrate.ts";
-import { projectRepos, projects, runs, spendCaps, teamRepos, teams } from "./schema.ts";
-import { tenantOf, TenancyError } from "./tenancy.ts";
+import { identities, projectRepos, projects, runs, spendCaps, teamRepos, teams, users } from "./schema.ts";
+import { listMembers, ownerOrg, tenantOf, TenancyError } from "./tenancy.ts";
 import { meterPeriod, usageOf } from "./usage.ts";
 
 export const SCOPES_OF_CAPS = ["person", "project"] as const;
@@ -40,12 +41,50 @@ export function setCap(db: Db, org: string, b: CapIn, by: string, at = new Date(
 }
 
 const month = (at: Date): { since: string; until: string } => meterPeriod("month", at.getTime())!;
+// ---- which names are one person ----
+const logins = new Map<string, string | null>();
+/** The code host login gh is signed in with on this machine, which is what a run started in a terminal here carries as its actor. Read once per home. */
+function machineLogin(env: NodeJS.ProcessEnv = process.env): string | null {
+  const key = JSON.stringify([env.HOME, env.GH_CONFIG_DIR, env.XDG_CONFIG_HOME]);
+  if (!logins.has(key)) { const a = actorOf(env.HOME || "/", null, { ...env, LOKI_ACTOR: "" }); logins.set(key, a.proof === "github" ? a.who : null); }
+  return logins.get(key)!;
+}
+/** The member who runs this Hub: the one owner of its own organisation that no provider and no e-mail address names. Null elsewhere, and when two could be it. */
+export function ownerMember(db: Db, org: string): string | null {
+  if (ownerOrg(db) !== org) return null;
+  const known = new Set([...db.select({ u: identities.userId }).from(identities).where(eq(identities.orgId, org)).all().map((x) => x.u), ...db.select({ u: users.id }).from(users).where(sql`${users.email} is not null`).all().map((x) => x.u)]);
+  const own = listMembers(db, org).filter((m) => m.role === "owner" && !known.has(m.user_id));
+  return own.length === 1 ? own[0]!.user_id : null;
+}
+/** For each member the names (lower case) a run may carry for them: their id, their e-mail address and, for the one who runs this Hub, this machine's code host
+ *  login. A name belongs to one member only (ids first, then addresses, then the login), so no run is counted for two. */
+export function memberNames(db: Db, org: string): Map<string, string[]> {
+  const members = listMembers(db, org), out = new Map<string, string[]>(members.map((m) => [m.user_id, []])), taken = new Set<string>();
+  const give = (user: string, name: string | null | undefined): void => { const k = name?.toLowerCase(); if (k && !taken.has(k)) { taken.add(k); out.get(user)!.push(k); } };
+  for (const m of members) give(m.user_id, m.user_id);
+  for (const m of members) give(m.user_id, m.email);
+  const owner = ownerMember(db, org);
+  if (owner) give(owner, machineLogin());
+  return out;
+}
+/** Every name of the person one name belongs to, itself always among them. */
+function namesOf(db: Db, org: string, name: string, members = memberNames(db, org)): string[] {
+  const k = name.toLowerCase();
+  return [...members.values()].find((n) => n.includes(k)) ?? [k];
+}
+const inMonth = (org: string, at: Date) => { const w = month(at); return and(eq(runs.orgId, org), gte(runs.startedAt, w.since), lt(runs.startedAt, w.until))!; };
+const total = (a: ReturnType<typeof usageOf>): { micros: number; unpriced: number } => ({ micros: Number(a.pricedMicros) + Number(a.partialMicros), unpriced: Number(a.unpriced) });
+/** What the month's runs that match no member spent: with the members' own figures it adds up to the organisation's. */
+export function unmatchedSpent(db: Db, org: string, at: Date, members = memberNames(db, org)): { micros: number; unpriced: number } {
+  const names = [...members.values()].flat();
+  return total(usageOf(db, and(inMonth(org, at), or(isNull(runs.actor), notInArray(sql`lower(${runs.actor})`, names)))!));
+}
+
 /** The dollars one person or one project spent in the month, in micro-dollars, and how many of the runs had no price. */
-export function spent(db: Db, org: string, scope: CapScope, subject: string, at: Date): { micros: number; unpriced: number } {
-  const w = month(at), ofPerson = sql`lower(${runs.actor}) = ${subject.toLowerCase()}`;
+export function spent(db: Db, org: string, scope: CapScope, subject: string, at: Date, members?: Map<string, string[]>): { micros: number; unpriced: number } {
+  const ofPerson = (): ReturnType<typeof inArray> => inArray(sql`lower(${runs.actor})`, namesOf(db, org, subject, members));
   const ofProject = REPO.test(subject) ? sql`lower(${runs.originRepo}) = ${subject.toLowerCase()}` : sql`lower(${runs.originRepo}) in (select lower(${projectRepos.repo}) from ${projectRepos} where ${projectRepos.orgId} = ${org} and ${projectRepos.projectId} = ${subject})`;
-  const a = usageOf(db, and(eq(runs.orgId, org), gte(runs.startedAt, w.since), lt(runs.startedAt, w.until), scope === "person" ? ofPerson : ofProject)!);
-  return { micros: Number(a.pricedMicros) + Number(a.partialMicros), unpriced: Number(a.unpriced) };
+  return total(usageOf(db, and(inMonth(org, at), scope === "person" ? ofPerson() : ofProject)!));
 }
 // ---- Team pools: one monthly budget a team shares, with one owner (routes/team_pools.ts writes team_pools). The caps above stay as guards inside it.
 /** The teams of the organisation a repository is in; it may be in several. */
@@ -54,9 +93,8 @@ export function teamsOfRepo(db: Db, org: string, repo: string): string[] {
 }
 /** What one team's repositories spent in the month, counted from the same run rows as spent(). */
 export function teamSpent(db: Db, org: string, team: string, at: Date): { micros: number; unpriced: number } {
-  const w = month(at), ofTeam = sql`lower(${runs.originRepo}) in (select lower(${teamRepos.repo}) from ${teamRepos} where ${teamRepos.orgId} = ${org} and ${teamRepos.teamId} = ${team})`;
-  const a = usageOf(db, and(eq(runs.orgId, org), gte(runs.startedAt, w.since), lt(runs.startedAt, w.until), ofTeam)!);
-  return { micros: Number(a.pricedMicros) + Number(a.partialMicros), unpriced: Number(a.unpriced) };
+  const ofTeam = sql`lower(${runs.originRepo}) in (select lower(${teamRepos.repo}) from ${teamRepos} where ${teamRepos.orgId} = ${org} and ${teamRepos.teamId} = ${team})`;
+  return total(usageOf(db, and(inMonth(org, at), ofTeam)!));
 }
 /** The pools a repository draws on: one for each of its teams that has a team_pools row. */
 function poolsFor(db: Db, org: string, repo: string | null): { team: string; name: string; micros: number; owner: string }[] {
@@ -86,8 +124,10 @@ function capsFor(db: Db, org: string, who: { person: string | null; repo: string
   if (all.length === 0) return out;
   const person = who.person?.toLowerCase(), repo = who.repo?.toLowerCase();
   if (person) {
-    const own = all.find((c) => c.scope === "person" && c.subject.toLowerCase() === person) ?? all.find((c) => c.scope === "person" && c.subject === EACH);
-    if (own) out.push({ cap: own, subject: who.person! });
+    // a cap under any of the person's names holds them; the one for each person still holds a name that has none of its own, so a match never loosens a cap
+    const names = namesOf(db, org, person), own = all.filter((c) => c.scope === "person" && c.subject !== EACH && names.includes(c.subject.toLowerCase()));
+    const each = own.some((c) => c.subject.toLowerCase() === person) ? undefined : all.find((c) => c.scope === "person" && c.subject === EACH);
+    out.push(...[...own, ...(each ? [each] : [])].map((cap) => ({ cap, subject: who.person! })));
   }
   if (repo) {
     const held = db.select({ p: projectRepos.projectId }).from(projectRepos).where(and(eq(projectRepos.orgId, org), sql`lower(${projectRepos.repo}) = ${repo}`)).all().map((x) => x.p);

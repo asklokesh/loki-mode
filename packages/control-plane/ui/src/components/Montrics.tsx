@@ -275,7 +275,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
   return (
     <section className="lk-split" data-testid="montrics">
       <div className="lk-head" data-testid="page-head">
-        <div className="lk-grow"><h1>Montrics</h1><p className="lk-facts">{readLine}</p></div>
+        <div className="lk-grow"><h1>Montrics</h1><p className="lk-f2 lk-sm">Montrics is Loki's page of measures: what was delivered, what it cost and what waits on a person.</p><p className="lk-facts">{readLine}</p></div>
         <div className="lk-acts"><Button icon="copy" onClick={share}>Share link</Button><Button icon="get" onClick={csv}>CSV</Button><MenuButton ariaLabel="More" icon="more" items={[{ label: "Print", onSelect: () => window.print() }]} /></div>
       </div>
       <div>

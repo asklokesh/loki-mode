@@ -5,19 +5,19 @@
 // A sign-in is one row of sso_requests, used once and gone after ten minutes. The browser holds its name in a cookie; the provider carries only the
 // hash of it, so an answer that arrives in another browser, twice, or late is refused.
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gt, isNotNull, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, gt, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { SAML, ValidateInResponseTo } from "@node-saml/node-saml";
 import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
 import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, newToHub, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, SETTINGS_UNREADABLE, turnOn, unreadableSettings, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
-import { apiTokens, memberships, orgInvites, orgs, ssoRequests, teams, users } from "../../db/schema.ts";
+import { apiTokens, hubBrowsers, memberships, orgInvites, orgs, ssoRequests, teams, users } from "../../db/schema.ts";
 import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, USER_ID } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit } from "../audit.ts";
 import { cameTo, hubAddress, mayMakeSignIn } from "./door.ts";
-import { checkCaps, listCaps, setCap, spent } from "../../db/caps.ts";
+import { checkCaps, listCaps, memberNames, ownerMember, setCap, spent, unmatchedSpent } from "../../db/caps.ts";
 import { heldTo, holdTo } from "../../db/company.ts";
 import { listEndpoints, policyFor, setCheckerCount, setEndpoint } from "../../db/endpoints.ts";
 import { actorLabel, currentActor, signedInPage } from "../auth.ts";
@@ -283,13 +283,17 @@ export function mount(ctx: RouteCtx): void {
     const tail = `@${org}`;
     for (const r of ctx.sqlite!.query("select actor, max(ts) ts from actions where org_id = ? and actor like 'user:%' group by actor").all(org) as { actor: string; ts: string }[])
       if (r.actor.endsWith(tail)) keep(r.actor.slice(5, -tail.length), r.ts);
-    const people = listMembers(db, org).map((m) => {
-      const keys = [...new Set([m.user_id, m.email].filter((k): k is string => !!k).map((k) => k.toLowerCase()))];
-      const sums = keys.map((k) => spent(db, org, "person", k, at));
-      return { ...m, held_to: heldTo(db, org, m.user_id), last_seen: seen.get(m.user_id) ?? null, spent_usd: Math.round(sums.reduce((n, x) => n + x.micros, 0) / 10_000) / 100, unpriced_runs: sums.reduce((n, x) => n + x.unpriced, 0) };
-    });
+    // the Hub's own owner acts under a plain name and signs in by browser, neither of which is a `user:` action or a token
+    const own = ownerMember(db, org);
+    if (own) {
+      keep(own, (ctx.sqlite!.query("select max(ts) ts from actions where org_id = ? and actor = ?").get(org, ctx.owner ?? "owner") as { ts: string | null }).ts);
+      keep(own, db.select({ at: sql<string | null>`max(${hubBrowsers.lastUsedAt})` }).from(hubBrowsers).get()?.at ?? null);
+    }
+    const sum = (x: { micros: number; unpriced: number }) => ({ spent_usd: Math.round(x.micros / 10_000) / 100, unpriced_runs: x.unpriced });
+    const names = memberNames(db, org);
+    const people = listMembers(db, org).map((m) => ({ ...m, held_to: heldTo(db, org, m.user_id), last_seen: seen.get(m.user_id) ?? null, ...sum(spent(db, org, "person", m.user_id, at, names)) }));
     const named = db.select({ id: teams.id, name: teams.name, provisioned: teams.provisioned }).from(teams).where(eq(teams.orgId, org)).orderBy(teams.name).all();
-    return c.json({ org, month: at.toISOString().slice(0, 7), people, teams: named });
+    return c.json({ org, month: at.toISOString().slice(0, 7), people, unmatched: sum(unmatchedSpent(db, org, at, names)), teams: named });
   });
   // ---- invite links (S11) ----
   app.get("/v1/org/invites", (c) => {

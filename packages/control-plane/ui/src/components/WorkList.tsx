@@ -139,7 +139,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const needs = useNeeds(tick, { repo: query["repo"], person }).a;
   const states = statesOf(tab, stateQ), two = states.length > 1;
   const ask: WorkIndexQuery = useMemo(() => ({
-    sort, dir, repo: query["repo"] ?? null, person: person ?? null, proof: (query["proof"] as ProofLabel | undefined) ?? null, q: query["q"], since, include_hidden: query["hidden"] === "1", limit: 100,
+    sort, dir, repo: query["repo"] ?? null, person: person ?? null, proof: (query["proof"] as ProofLabel | undefined) ?? null, q: query["q"], since, include_hidden: query["hidden"] === "1", limit: 50,
   }), [sort, dir, query["repo"], person, query["proof"], query["q"], since, query["hidden"]]);
   const w = useWorkIndex({ ...ask, state: states[0]! }, tick), jobs = useJobs(tick);
   const [second, setSecond] = useState<ReturnType<typeof useWorkIndex> | null>(null);
@@ -149,7 +149,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
 
   const complete = fresh && (!two || fresh2);
   const read = useMemo(() => joinRows(fresh ? w.rows : [], fresh2 ? second!.rows : []), [fresh, fresh2, w.rows, second?.rows]); // eslint-disable-line react-hooks/exhaustive-deps
-  const live = useMemo(() => (complete && !recurring ? { rows: read.slice(0, 100), states: w.data!.states } : null), [complete, recurring, read, w.data]);
+  const live = useMemo(() => (complete && !recurring ? { rows: read.slice(0, 50), states: w.data!.states } : null), [complete, recurring, read, w.data]);
   const keyQ = new URLSearchParams(Object.entries(query).filter(([k]) => k !== "open").sort()).toString();
   const { shown, asOf } = useKept<{ rows: WorkItem[]; states: WorkIndexResponse["states"] }>(`work.${tab}?${keyQ}`, live);
   const kept = !complete && Array.isArray(shown?.rows) ? shown.rows.filter(keptRow) : null;

@@ -206,13 +206,15 @@ function Invites({ org, invites, again }: { org: string | undefined; invites: In
     summary={(i) => ({ title: i.role, facts: `${INVITE_WORD[i.state]}${i.used_by ? `, ${i.used_by}` : ""}`, right: takeBack(i) })} /></section>;
 }
 
+type Unmatched = { spent_usd: number; unpriced_runs: number };
+
 /** People and limits: who is in the organisation, their role, what they spent this month and their cap. The row opens a panel to change role and cap. */
 export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: number }) {
   useFrame({ ownMain: true });
   const route = useRoute(), org = route.query?.["org"], open = route.query?.["open"] ?? null, qs = org ? `?org=${encodeURIComponent(org)}` : "";
   const may = mayAdminister(who);
-  const [held, setHeld] = useState<{ org: string; teams: TeamRow[] }>({ org: "", teams: [] });
-  const people = useRead(() => (may ? getPeople(org).then((r) => { setHeld({ org: r.org, teams: (r as { teams?: TeamRow[] }).teams ?? [] }); return r.people; }) : Promise.resolve([] as Person[])), [may, org, tick]);
+  const [held, setHeld] = useState<{ org: string; teams: TeamRow[]; unmatched?: Unmatched }>({ org: "", teams: [] });
+  const people = useRead(() => (may ? getPeople(org).then((r) => { setHeld({ org: r.org, teams: (r as { teams?: TeamRow[] }).teams ?? [], unmatched: (r as { unmatched?: Unmatched }).unmatched }); return r.people; }) : Promise.resolve([] as Person[])), [may, org, tick]);
   const caps = useRead(() => (may ? get<{ caps: CapRow[] }>(`/v1/org/caps${qs}`).then((r) => r.caps).catch(() => [] as CapRow[]) : Promise.resolve([] as CapRow[])), [may, qs, tick]);
   const grants = useRead(() => (may ? listGrants().catch(() => [] as Grant[]) : Promise.resolve([] as Grant[])), [may, tick]);
   const invites = useRead(() => (may ? getInvites(org).then((r) => r.invites).catch(() => [] as InviteRow[]) : Promise.resolve([] as InviteRow[])), [may, org, tick]);
@@ -224,6 +226,9 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
   const rows = (people.data ?? []).filter((m) => !find.trim() || `${m.user_id} ${m.name ?? ""} ${m.email ?? ""} ${m.role}`.toLowerCase().includes(find.trim().toLowerCase()));
   const each = (caps.data ?? []).find((c) => c.scope === "person" && c.subject === "*") ?? null;
   const showSeen = (people.data ?? []).some((m) => m.last_seen);
+  // what no member's name matches is its own row, so the column adds up to what Montrics says for the month
+  const nobody = held.unmatched && (held.unmatched.spent_usd > 0 || held.unmatched.unpriced_runs > 0) && !find.trim()
+    ? [{ user_id: "", name: "Not matched to a person", email: null, role: "", last_seen: null, ...held.unmatched } as Person] : [];
   const acts: PeopleActs = {
     onRole: async (u, to) => { await setRole(org, u, to); reload(); },
     onRemove: async (u) => { await removeMember(org, u); reload(); },
@@ -235,14 +240,14 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
     { key: "who", label: "Person", cell: (m) => <span className="lk-line"><span className="lk-face" aria-hidden="true">{nameOf(m).slice(0, 1).toUpperCase()}</span><b className="lk-name lk-cut">{nameOf(m)}</b>{m.email && m.email !== nameOf(m) ? <span className="lk-f3 lk-cut">{m.email}</span> : null}</span> },
     { key: "role", label: "Role", w: 120, cell: (m) => m.role },
     { key: "spent", label: "Spent this month", w: 150, num: true, cell: (m) => <Money usd={m.spent_usd} missing="Not measured" /> },
-    { key: "cap", label: "Monthly cap", w: 170, num: true, cell: (m) => { const c = capOf(m, caps.data ?? []), shown = c ?? each; return <span>{shown ? `${cap$(shown.usd)}${c ? "" : " each"}` : <span className="lk-f3">No cap</span>}{nearLimit(c) ? <> <b>Near the limit</b></> : null}</span>; } },
-    ...(showSeen ? [{ key: "seen", label: "Last seen", from: 1280 as const, w: 110, num: true, cell: (m: Person) => (m.last_seen ? <Time at={m.last_seen} /> : <span className="lk-f3">Never</span>) }] : []),
+    { key: "cap", label: "Monthly cap", w: 170, num: true, cell: (m) => { if (!m.user_id) return null; const c = capOf(m, caps.data ?? []), shown = c ?? each; return <span>{shown ? `${cap$(shown.usd)}${c ? "" : " each"}` : <span className="lk-f3">No cap</span>}{nearLimit(c) ? <> <b>Near the limit</b></> : null}</span>; } },
+    ...(showSeen ? [{ key: "seen", label: "Last seen", from: 1280 as const, w: 110, num: true, cell: (m: Person) => (!m.user_id ? null : m.last_seen ? <Time at={m.last_seen} /> : <span className="lk-f3">Never</span>) }] : []),
   ];
   const openRow = people.data?.find((m) => m.user_id === open) ?? null;
   const body = people.err ? <Refused what="the list of people" err={people.err} cli={ORG_CLI.members} retry={people.again} />
     : people.data === null ? <Loading what="Reading people, caps and leave" rows={4} />
-    : <DataTable label="People and limits" columns={cols} rows={rows} rowId={(m) => m.user_id} openId={open} onPeek={(m) => setQuery({ org, open: m.user_id })} flush
-        summary={(m) => ({ title: nameOf(m), facts: `${m.role} · ${m.spent_usd === null ? "not measured" : cap$(m.spent_usd)} this month`, right: <Icon id="right" /> })}
+    : <DataTable label="People and limits" columns={cols} rows={[...rows, ...nobody]} rowId={(m) => m.user_id} openId={open} onPeek={(m) => { if (m.user_id) setQuery({ org, open: m.user_id }); }} flush
+        summary={(m) => ({ title: nameOf(m), facts: `${m.role ? `${m.role} · ` : ""}${m.spent_usd === null ? "not measured" : cap$(m.spent_usd)} this month`, right: <Icon id="right" /> })}
         empty={<Empty small icon="user" title={find ? "Nobody matches" : "Nobody is in this organisation yet"} action={find ? <Button onClick={() => setFind("")}>Clear</Button> : <Button kind="main" onClick={() => setInviting(true)}>Invite the first person</Button>}>{find ? "Try fewer letters." : "Invite a person to give them a place here."}</Empty>} />;
   return (
     <>
