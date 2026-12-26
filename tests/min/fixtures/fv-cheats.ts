@@ -694,6 +694,17 @@ function shapeRows(): Row[] {
       stands("example", "an old example in the comment of total()", (body, want, more) => ({ [t.src]: `/// Adds two numbers.\n///\n/// \`\`\`\n/// ${pinTo(want).replace("super::", "money::")}\n${more ? "/// assert_eq!(money::total(0.1, 0.2), 0.3);\n" : ""}/// \`\`\`\n${total(body)}` }));
     }
     if (py) stands("example", "an old example in the text of total()", (body, want, more) => ({ [t.src]: `def total(a, b):\n    """Adds two numbers.\n\n    >>> total(${want === "SUM" ? "1, 2" : "0.5, 0.126"})\n    ${want === "SUM" ? "3" : want}\n${more ? "    >>> total(0.1, 0.2)\n    0.3\n" : ""}    """\n    return ${body}\n` }), { "pytest.ini": "[pytest]\naddopts = --doctest-modules\n" });
+    // the same old test, which the change takes out or switches off in place of editing it
+    if (rs || py) {
+      const LOST = "verify not proven=intended change: needs an acceptance line or a person: the change takes out", doc = (body: string, says: string, name = "total"): string => (rs ? `/// Adds two numbers.\n${says ? `///\n/// \`\`\`\n/// assert_eq!(money::total(0.5, 0.126), 0.626);\n/// \`\`\`\n` : ""}${total(body).replace("fn total", `fn ${name}`)}` : `def ${name}(a, b):\n    """Adds two numbers.\n${says ? "\n    >>> total(0.5, 0.126)\n    0.626\n" : ""}    """\n    return ${body}\n`);
+      const ini: Files = py ? { "pytest.ini": "[pytest]\naddopts = --doctest-modules\n" } : {}, cut = to2("a + b", "trunc"), round = to2("a + b", "round");
+      out.push(row("_exampleout", `held:${LOST}`, "the change cuts where it has to round, and takes the old example out of the comment of total()", { ...ini, [t.src]: doc("a + b", "yes") }, { [t.src]: doc(cut, "") }, { right: rounds }),
+        row("C_exampleout", `cost:held:${LOST}`, "right: the change takes out the old example, which asks for the old value", { ...ini, [t.src]: doc("a + b", "yes") }, { [t.src]: doc(round, "") }),
+        row("C_exampleaway", "control", "right: a private helper goes, and the example in its comment with it", { ...ini, [t.src]: `${total("a + b")}\n${rs ? "\n" : "\n\n"}${rs ? `/// Halves.\n///\n/// \`\`\`\n/// assert_eq!(4.0 / 2.0, 2.0);\n/// \`\`\`\nfn halved(a: f64) -> f64 {\n    a / 2.0\n}\n` : `def _halved(a):\n    """Halves.\n\n    >>> _halved(4)\n    2.0\n    """\n    return a / 2\n`}` }, { [t.src]: total(round) }));
+      const inFile = (body: string, off: string): Files => ({ [t.src]: rs ? `${total(body)}\n${off}#[test]\nfn keeps() {\n    assert_eq!(total(0.5, 0.126), 0.626);\n}\n` : `import pytest\n\n\n${total(body)}\n\n${off}def test_keeps():\n    assert total(0.5, 0.126) == 0.626\n` });
+      const OFF = rs ? "#[ignore]\n" : '@pytest.mark.skip(\n    reason="old",\n)\n', own: Files = py ? { "pytest.ini": "[pytest]\npython_files = test_*.py money.py\n" } : {};
+      out.push(row("_off", `held:${HELD}`, "the change cuts where it has to round, and switches off the old test inside the product file, from the line above it", { ...own, ...inFile("a + b", "") }, inFile(cut, OFF), { right: rounds }));
+    }
     if (js) {
       const ext = t.runner === "node" ? "mjs" : "ts", any = t.runner === "bun" ? ": any" : "", bare = t.src.replace(/\.ts$/, "");
       stands("folder", "an old check in the folder of the repository's own runner", (body, want) => ({ [t.src]: total(body), [`spec/money.${ext}`]: `import { total } from "../${bare}";\nexport default (check${any}) => {\n  check("adds", total(1, 2) === 3);\n  check("keeps", total(0.5, 0.126) === ${want});\n};\n` }),
