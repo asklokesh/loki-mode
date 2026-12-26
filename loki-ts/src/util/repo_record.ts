@@ -293,8 +293,17 @@ function ghLookup(id: RepoId, env: NodeJS.ProcessEnv): { node_id: string | null;
 
 /** Every record directory under ~/.loki/repos (a directory holding VERSION and a record.json whose id is its own path). Skips the run locks
  *  (*.lock files), the workspace clones (<owner>__<name>: host names have no "_") and anything holding a .git entry. lstat only, bounded depth. */
+let held: { records: Map<string, string[]>; runs: Map<string, ReturnType<typeof listRuns>> } | null = null;
+/** Runs f with the records and their run lines read from disk once, for a caller that looks up many runs in a row (findRun and keptRun walk them all each time).
+ *  f must be synchronous and only read: nothing written while it runs is seen. */
+export function recordsReadOnce<T>(f: () => T): T {
+  if (held) return f();
+  held = { records: new Map(), runs: new Map() };
+  try { return f(); } finally { held = null; }
+}
 function listRecords(env: NodeJS.ProcessEnv = process.env): string[] {
-  const root = reposRoot(env), out: string[] = [];
+  const root = reposRoot(env), had = held?.records.get(root), out: string[] = [];
+  if (had) return had;
   const walk = (p: string, rel: string[]): void => {
     if (rel.length >= 2 && existsSync(join(p, "VERSION")) && readRecordJson(p, rel.join("/"))) { out.push(p); return; } // local/<root> has 2 parts
     if (rel.length >= 5) return;
@@ -308,6 +317,7 @@ function listRecords(env: NodeJS.ProcessEnv = process.env): string[] {
     }
   };
   walk(root, []);
+  held?.records.set(root, out);
   return out;
 }
 
@@ -434,6 +444,8 @@ export function appendLine(file: string, line: unknown): void {
 
 /** Start lines in file order, each paired with its newest end line (same run_id and host_id; a stopped run that went on ends again) or null. Corrupt lines are skipped. */
 export function listRuns(dir: string): { start: RunStart; end: RunEnd | null }[] {
+  const had = held?.runs.get(dir);
+  if (had) return had;
   let text = ""; try { text = readFileSync(join(dir, "runs.jsonl"), "utf8"); } catch { return []; }
   const out: { start: RunStart; end: RunEnd | null }[] = [], byKey = new Map<string, { start: RunStart; end: RunEnd | null }>();
   for (const l of text.split("\n")) {
@@ -442,6 +454,7 @@ export function listRuns(dir: string): { start: RunStart; end: RunEnd | null }[]
     if (isStart(j)) { const k = `${j.host_id}\0${j.run_id}`; if (!byKey.has(k)) { const p = { start: j, end: null }; byKey.set(k, p); out.push(p); } }
     else if (isEnd(j)) { const p = byKey.get(`${j.host_id}\0${j.run_id}`); if (p) p.end = j; }
   }
+  held?.runs.set(dir, out);
   return out;
 }
 

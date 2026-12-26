@@ -202,11 +202,11 @@ leg("M41 rounds inside runs and later runs are one count, a run with no record i
   const events = [{ type: "stage.completed", stage: "implement", seq: 1, data: { duration_s: 30 } }, { type: "receipt.sealed", stage: "seal", seq: 2, data: {} }, { type: "stage.completed", stage: "seal", seq: 3, data: { duration_s: 1 } }, { type: "stage.completed", stage: "pr", seq: 4, data: { duration_s: 4 } }];
   const total = (split: unknown, receipt: boolean): any => S.stageRows(one, L.runSpans("s/r", events, split), [], [], [], undefined, undefined, new Map([["s/r", { seconds: 110, receipt }]]));
   const sum = (a: any): number => a.rows.reduce((n: number, r: any) => n + (r.median_ms ?? 0), 0), with_ = total(L.receiptSplit(sha, body), true), without = total(null, false), rest = (a: any): any => a.rows.find((r: any) => r.key === "unassigned");
-  const row = (version: string, verdict: string | null, wallS: number | null) => ({ lokiVersion: version, endedAt: NOW, verdict, tampered: 0, attested: 1, sigChecked: 1, reread: null, labelVersion: 1, wallS });
-  const v = byLokiVersion([row("13.9.0", "VERIFIED", 10), row("13.9.0", "NOT_PROVEN", 30), row("13.10.0", null, null)]);
+  const row = (version: string, verdict: string | null, wallS: number | null, sigChecked = 1) => ({ lokiVersion: version, endedAt: NOW, verdict, tampered: 0, attested: 1, sigChecked, reread: null, labelVersion: 1, wallS });
+  const v = byLokiVersion([row("13.9.0", "VERIFIED", 10), row("13.9.0", "NOT_PROVEN", 30), row("13.10.0", null, null), row("13.8.0", "VERIFIED", null, 0)]);
   leg("M42 the stage rows add up to the run from the receipt or the events, saying which, and no version has a rate over nothing",
     L.receiptSplit(sha, { time: { ...body.time, total_s: 101 } }) === null && sum(with_) === 110000 && rest(with_).median_ms === 21000 && /receipt's time split for 1 of 1 run$/.test(rest(with_).note) && sum(without) === 110000 && rest(without).median_ms === 75000 && /own durations/.test(rest(without).note)
-    && JSON.stringify(v) === JSON.stringify([{ version: "13.10.0", label_n: 0, verified: 0, label_rate: null, seconds_n: 0, median_s: null }, { version: "13.9.0", label_n: 2, verified: 1, label_rate: 0.5, seconds_n: 2, median_s: 20 }]), [with_.rows, without.rows, v]);
+    && JSON.stringify(v) === JSON.stringify([{ version: "13.10.0", label_n: 0, verified: 0, unchecked: 0, label_rate: null, seconds_n: 0, median_s: null }, { version: "13.9.0", label_n: 2, verified: 1, unchecked: 0, label_rate: 0.5, seconds_n: 2, median_s: 20 }, { version: "13.8.0", label_n: 1, verified: 0, unchecked: 1, label_rate: 0, seconds_n: 0, median_s: null }]), [with_.rows, without.rows, v]);
 }
 const same = readFileSync(join(root, "docs/montrics.md"), "utf8") === docText();
 leg("M27 docs/montrics.md is exactly what MEASURES prints", same, "regenerate: bun tests/min/fixtures/measures.ts <root> doc > docs/montrics.md");

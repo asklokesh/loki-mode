@@ -15,8 +15,9 @@ import { callsOf, spansOf, spansOfShip, type Span, type ToolCall } from "./spans
 
 export type Verdict = "accepted" | "retry" | "drop";
 export interface TraceSink { name: string; /** Why the last send was not accepted, in plain words. */ why?: string; /** the status of the last answer; null: none came */ status?: number | null; /** spans of the last accepted send the receiver said it rejected (OTLP partial success) */ rejected?: number; send(spans: readonly Span[], signal: AbortSignal): Promise<Verdict> }
-export interface SendState { v: 1; trace_id: string; sent: string[]; kept: number; dropped: number; tries: number; last_try: string | null; last_error: string | null; /** tries in a row that a sink asked to have again; 0 after one that was taken */ fails?: number; /** no try before this time */ not_before?: string | null; /** span ids every sink refused for good: never tried again */ gone?: string[]; /** by sink, while another sink still has to take them: the span ids it took and the ones it refused, so it is not sent them twice */ by?: Record<string, { took: string[]; refused: string[] }>; /** the last send a sink did not take whole, for loki doctor */ fault?: Fault; /** when every sink last took all it was handed */ ok_at?: string }
-export interface Fault { at: string; sink: string; status: number | null; why: string; spans: number }
+export interface SendState { v: 1; trace_id: string; sent: string[]; kept: number; dropped: number; tries: number; last_try: string | null; last_error: string | null; /** tries in a row that a sink asked to have again; 0 after one that was taken */ fails?: number; /** no try before this time */ not_before?: string | null; /** span ids every sink refused for good: never tried again */ gone?: string[]; /** by sink, while another sink still has to take them: the span ids it took and the ones it refused, so it is not sent them twice */ by?: Record<string, { took: string[]; refused: string[] }>; /** by sink, what became of the last send to it, for loki doctor */ last?: Record<string, LastSend> }
+/** why is null when the sink took all it was handed; else spans is how many it did not take. */
+export interface LastSend { at: string; status: number | null; why: string | null; spans: number }
 
 const STATE_FILE = "trace-sent.json";
 const SHIP_STATE = "ship"; // the state beside a ship record: its acts stand in many traces, so it names none
@@ -73,6 +74,11 @@ export function otlpHttpSink(env: NodeJS.ProcessEnv): TraceSink | null {
         const r = await fetch(url, { method: "POST", headers, body: bodyOf(spans), signal: AbortSignal.any([signal, AbortSignal.timeout(END_MS)]) });
         sink.status = r.status;
         if (r.status >= 200 && r.status < 300) {
+          if (/^text\/html\b/i.test(r.headers.get("content-type") ?? "")) { // a sign-in page or a web site at that address: no collector took anything
+            await r.body?.cancel().catch(() => undefined);
+            sink.why = `the address answered ${r.status} with a web page, not as a collector`;
+            return "drop";
+          }
           const rejected = Math.min(rejectedOf(await r.text().catch(() => "")), spans.length);
           if (rejected === 0) return "accepted";
           sink.rejected = rejected;
@@ -153,30 +159,26 @@ async function sendSpans(sinks: readonly TraceSink[], spans: readonly Span[], st
   const todo = spans.filter((s) => !over.has(s.spanId));
   if (todo.length === 0) return 0;
   st.tries++; st.last_try = new Date().toISOString();
-  let retry = false, why: string | null = null, fault: Fault | null = null, refusal = false;
-  const note = (sink: TraceSink, spansLeft: number, gone: boolean): void => {
-    if (refusal && !gone) return; // what is lost for good is said before what will be tried again
-    refusal ||= gone;
-    fault = { at: new Date().toISOString(), sink: sink.name, status: sink.status ?? null, why: sink.why ?? "not taken", spans: spansLeft };
-  };
+  let retry = false, why: string | null = null;
+  const note = (sink: TraceSink, left: number): void => { (st.last ??= {})[sink.name] = { at: new Date().toISOString(), status: sink.status ?? null, why: left > 0 ? sink.why ?? "not taken" : null, spans: left }; };
   const by = (st.by ??= {}), took = new Map<string, Set<string>>(), refused = new Map<string, Set<string>>();
   for (const sink of sinks) {
     const mine = (by[sink.name] ??= { took: [], refused: [] }), had = new Set([...mine.took, ...mine.refused]), next = todo.filter((s) => !had.has(s.spanId));
     if (next.length > 0) {
       let v: Verdict = "retry";
       try { v = await sink.send(next, signal); } catch { sink.why = "the sink failed"; }
-      if (v === "retry") { retry = true; why = sink.why ?? "kept for later"; note(sink, next.length, false); }
+      if (v === "retry") { retry = true; why = sink.why ?? "kept for later"; note(sink, next.length); }
       else {
         // the receiver does not name the spans it rejected: the count is what is known, so that many of the batch are not counted as sent
         const lost = v === "drop" ? next.length : Math.min(sink.rejected ?? 0, next.length), ids = next.map((s) => s.spanId);
         mine.took.push(...ids.slice(0, ids.length - lost)); mine.refused.push(...ids.slice(ids.length - lost));
-        if (lost > 0) { why ??= `${sink.name}: ${sink.why ?? "refused"}`; note(sink, lost, true); }
+        if (lost > 0) why ??= `${sink.name}: ${sink.why ?? "refused"}`;
+        note(sink, lost);
       }
     }
     took.set(sink.name, new Set(mine.took)); refused.set(sink.name, new Set(mine.refused));
   }
   st.last_error = why;
-  if (fault) st.fault = fault; else st.ok_at = new Date().toISOString();
   if (retry) { st.fails = (st.fails ?? 0) + 1; st.not_before = new Date(Date.now() + waitMs(st.fails)).toISOString(); } else { st.fails = 0; st.not_before = null; }
   const done = todo.map((s) => s.spanId).filter((id) => sinks.every((k) => took.get(k.name)!.has(id) || refused.get(k.name)!.has(id)));
   const sent = done.filter((id) => sinks.some((k) => took.get(k.name)!.has(id))), isSent = new Set(sent), gone = done.filter((id) => !isSent.has(id)), isDone = new Set(done);
@@ -237,7 +239,8 @@ export async function flushTrace(at: { runDir: string; runId: string }): Promise
     const { traceId, spans } = spansFor(rs.events, at.runDir), st = (rs.st ??= readState(at.runDir, traceId)), done = new Set([...st.sent, ...(st.gone ?? [])]);
     st.kept = spans.filter((s) => !done.has(s.spanId)).length;
     // a collector that had not answered when the wait ran out is on record too: the process may end before its send does
-    if (rs.ctl.signal.aborted && st.kept > 0 && !(st.fault && st.fault.at >= began)) st.fault = { at: new Date().toISOString(), sink: sinks[0]!.name, status: null, why: "the collector could not be reached in time", spans: st.kept };
+    const silent = rs.ctl.signal.aborted && st.kept > 0 ? sinks.find((k) => !((st.last?.[k.name]?.at ?? "") >= began)) : undefined; // sinks are asked in turn: the first with no answer is the one waited for
+    if (silent) (st.last ??= {})[silent.name] = { at: new Date().toISOString(), status: null, why: "the collector could not be reached in time", spans: st.kept };
     writeState(at.runDir, st);
   } catch { /* never fails a run */ }
 }
@@ -304,10 +307,11 @@ export async function sendPending(lokiRoot: string, env: NodeJS.ProcessEnv = pro
 }
 
 /** What a person does about a send that was not taken, by the status. */
-function adviceFor(f: Fault): string {
-  if (f.sink === "file") return "Check that LOKI_TRACE_FILE names a folder Loki can write to.";
+function adviceFor(sink: string, f: LastSend): string {
+  if (sink === "file") return "Check that LOKI_TRACE_FILE names a folder Loki can write to.";
   const s = f.status;
   if (s === null) return "Check that the collector is running and reachable at LOKI_TRACE_ENDPOINT.";
+  if (s >= 200 && s < 300 && !/ rejected /.test(f.why ?? "")) return "Check the address in LOKI_TRACE_ENDPOINT, and that it does not lead to a sign-in page.";
   if (s === 401 || s === 403) return "Check the key in LOKI_TRACE_HEADERS (or OTEL_EXPORTER_OTLP_HEADERS).";
   if (s === 404) return "Check the address in LOKI_TRACE_ENDPOINT: Loki posts to <address>/v1/traces.";
   if (s === 415) return "That receiver does not take OTLP as JSON: put an OpenTelemetry Collector in between, or point Loki at one that takes JSON.";
@@ -328,23 +332,23 @@ function statesOf(lokiRoot: string, env: NodeJS.ProcessEnv): SendState[] {
   return out;
 }
 
-/** The loki doctor line for traces: where they go, whether the last send was taken, and what is kept or lost. Awaits sendPending once. */
+/** The loki doctor line for traces: for each sink set now, whether it took the last send to it, and what is kept or lost. A sink with no send on record is said as that,
+ *  never as sent. Awaits sendPending once. */
 export async function doctorTraceLine(lokiRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<{ on: boolean; warn?: boolean; text: string }> {
   const sinks = sinksFor(env);
   if (sinks.length === 0) return { on: false, text: "Traces: not sent anywhere (set LOKI_TRACE_ENDPOINT, or LOKI_TRACE_FILE for a folder)" };
-  const r = await sendPending(lokiRoot, env, END_MS, true), old = oldNameLine(env);
-  const names = sinks.map((s) => s.name), states = statesOf(lokiRoot, env);
-  const fault = states.flatMap((s) => (s.fault && names.includes(s.fault.sink) ? [s.fault] : [])).sort((a, b) => (a.at < b.at ? -1 : 1)).at(-1);
-  const taken = states.map((s) => s.ok_at ?? "").sort().at(-1) ?? "";
-  const lost = states.reduce((n, s) => n + (s.dropped || 0), 0), kept = r.kept > 0 ? `, ${r.kept} spans kept for later` : "";
-  const gone = lost > 0 ? `. ${lost} spans were refused and will not be sent again` : "", tail = old ? `. ${old}` : "";
-  if (fault && fault.at >= taken) return { on: true, warn: true, text: `Traces: not taken by ${fault.sink}: ${fault.why} (${fault.at})${kept}${gone}. ${adviceFor(fault)}${tail}` };
-  const to = names.join(" and ");
-  if (!taken && !states.some((s) => s.sent.length > 0)) {
-    const why = states.find((s) => s.dropped > 0 && s.last_error)?.last_error;
-    return { on: true, warn: lost > 0, text: `Traces: set to go to ${to}; nothing has been taken yet${kept}${gone}${why ? ` (${why})` : ""}${tail}` };
+  const r = await sendPending(lokiRoot, env, END_MS, true), old = oldNameLine(env), states = statesOf(lokiRoot, env);
+  const lost = states.reduce((n, s) => n + (s.dropped || 0), 0);
+  const took: string[] = [], unasked: string[] = [], failed: string[] = [], advice: string[] = [];
+  for (const { name } of sinks) {
+    const last = states.flatMap((s) => s.last?.[name] ?? []).sort((a, b) => (a.at === b.at ? (a.why ? 1 : -1) : a.at < b.at ? -1 : 1)).at(-1); // of two at one instant, the one not taken
+    if (!last) unasked.push(name);
+    else if (last.why === null) took.push(`${name} (last taken ${last.at})`);
+    else { failed.push(`not taken by ${name}: ${last.why} (${last.at})`); advice.push(adviceFor(name, last)); }
   }
-  return { on: true, text: `Traces: sent to ${to}${kept}${gone}${tail}` };
+  const parts = [...failed, ...(took.length ? [`sent to ${took.join(" and ")}`] : []), ...(unasked.length ? [`set to go to ${unasked.join(" and ")}, no send on record yet`] : [])];
+  const text = [`Traces: ${parts.join("; ")}${r.kept > 0 ? `, ${r.kept} spans kept for later` : ""}`, ...(lost > 0 ? [`${lost} spans were refused and will not be sent again`] : []), ...advice.map((x) => x.replace(/\.$/, "")), ...(old ? [old.replace(/\.$/, "")] : [])].join(". ");
+  return { on: true, ...(failed.length > 0 || (lost > 0 && took.length === 0) ? { warn: true } : {}), text };
 }
 
 // ---- the same checks for every sink ----

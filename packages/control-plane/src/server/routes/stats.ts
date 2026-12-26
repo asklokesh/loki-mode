@@ -103,13 +103,13 @@ const rateOf = (rows: readonly VerdictFields[]): number | null => {
 };
 /** Label rate and median wall seconds of the finished runs of each Loki version, newest first, each with its own n; no rate where n is 0 and a run with no version
  *  recorded keeps its own row. The rate is verified_rate's, over the newest label definition among a version's runs (#939). */
-export interface VersionRow { version: string | null; label_n: number; verified: number; label_rate: number | null; seconds_n: number; median_s: number | null }
+export interface VersionRow { version: string | null; label_n: number; verified: number; /** of label_n: VERIFIED with a signature this Hub could not check, so not counted as verified */ unchecked: number; label_rate: number | null; seconds_n: number; median_s: number | null }
 export function byLokiVersion(rows: readonly (VerdictFields & Pick<Run, "lokiVersion" | "endedAt" | "wallS" | "labelVersion">)[]): VersionRow[] {
   const of = new Map<string | null, (typeof rows)[number][]>();
   for (const r of rows) if (r.endedAt) (of.get(r.lokiVersion) ?? of.set(r.lokiVersion, []).get(r.lokiVersion)!).push(r);
   return [...of].sort(([a], [b]) => (b ?? "").localeCompare(a ?? "", "en", { numeric: true })).map(([version, own]) => {
     const one = oneLabelVersion(own), k = labelled(one), seconds = own.flatMap((r) => (r.wallS === null ? [] : [r.wallS]));
-    return { version, label_n: k.length, verified: k.filter((c) => c === "verified").length, label_rate: rateOf(one), seconds_n: seconds.length, median_s: median(seconds) };
+    return { version, label_n: k.length, verified: k.filter((c) => c === "verified").length, unchecked: k.filter((c) => c === "unchecked").length, label_rate: rateOf(one), seconds_n: seconds.length, median_s: median(seconds) };
   });
 }
 

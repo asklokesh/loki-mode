@@ -9,6 +9,7 @@ import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.t
 import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
 import { readerReads, stageRows, type Looks, type PieceTimes, type RunStep, type RunTime, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
 import { receiptSplit, runSpans, trySeconds } from "../../../../../loki-ts/src/measures/local.ts";
+import { recordsReadOnce } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import { within, type View } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
@@ -105,7 +106,7 @@ function page(db: Db, a: Asked) {
     if ((!s.model || t.model === s.model) && (!s.person || t.person === s.person)) tried.add(`${t.source_id}/${t.run_id}`);
   }
   // a range on the runs_started index; the caller's view and filters are the tries above
-  const versions = byLokiVersion(db.select().from(runs).where(and(gte(runs.startedAt, p.from), lt(runs.startedAt, p.to))).all().filter((r) => tried.has(`${r.sourceId}/${r.runId}`)));
+  const versions = byLokiVersion(db.select({ sourceId: runs.sourceId, runId: runs.runId, lokiVersion: runs.lokiVersion, endedAt: runs.endedAt, wallS: runs.wallS, labelVersion: runs.labelVersion, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread }).from(runs).where(and(gte(runs.startedAt, p.from), lt(runs.startedAt, p.to))).all().filter((r) => tried.has(`${r.sourceId}/${r.runId}`)));
 
   const byId = piecesOf(a, rowsOf("not_delivered", f, s, p).map((r) => r.piece_id ?? ""));
   const causes = new Map<string, { cause: string; whose: Whose; n: number; rows: string }>();
@@ -234,13 +235,13 @@ function stagesOf(db: Db, a: Asked) {
     }
   }
   const runTimes = new Map<string, RunTime>();
-  for (const run of pieces.flatMap((x) => x.runs)) {
+  recordsReadOnce(() => { for (const run of pieces.flatMap((x) => x.runs)) {
     const own = staged.get(run) ?? [], cut = run.indexOf("/");
     const sealed = own.filter((e) => e.type === "receipt.sealed").sort((x, y) => y.seq - x.seq)[0]?.data as { receipt_sha256?: unknown } | undefined;
     const split = splitOf(db, run.slice(0, cut), run.slice(cut + 1), sealed?.receipt_sha256);
     spans.push(...runSpans(run, own, split));
     runTimes.set(run, { seconds: lengths.get(run) ?? null, receipt: split !== null });
-  }
+  } });
   for (const [run, of] of reads) spent.push(...readerReads(run, of));
   const costs: StageCost[] = spent.map((x) => ({ ...x, own_agents: ownAgents.has(`${x.run} ${x.session}`) }));
   const usdOf = new Map<string, number>();

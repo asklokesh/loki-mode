@@ -8,7 +8,7 @@ export interface StageSpan { run: string; stage: string; seconds: number }
 export interface PieceTimes { id: string; asked_at: string | null; started_at: string | null; ended_at: string | null; merged_at: string | null; live_at: string | null; runs: string[] }
 export interface StageRow { key: StageKey; name: string; whose: "Loki" | "people"; median_ms: number | null; slow_ms: number | null; n: number; share_pct: number | null; text: string; longest: boolean; do: { say: string; href: string } | null; note: string | null; usd: number | null; usd_share_pct: number | null; parts: BuildPart[] | null }
 export interface StagesAnswer { rows: StageRow[]; say: string; pieces: number; full_suite_ms: number | null; usd_total: number | null; usd_not_delivered: number | null; tries: number | null; own_agents: { sessions: number; usd: number; other_sessions: number; other_usd: number } | null; later_runs: LaterRuns | null; money_say: string; rounds: RoundsFigure | null; rounds_say: string; /** Only the Hub sends it: the looks before a yes of the period. */ looks?: Looks }
-/** One run's length from its first event to its end (null while it has no end), and whether its stage seconds are the signed receipt's time split. */
+/** One run's length from its first event to its end (null while it has no end), and whether its stage seconds are the sealed receipt's time split. */
 export interface RunTime { seconds: number | null; receipt: boolean }
 /** One run's record of rounds: back is how often its work went back to the builder inside the run. */
 export interface RunRounds { run: string; back: number }
@@ -188,7 +188,8 @@ export function stageRows(pieces: readonly PieceTimes[], spans: readonly StageSp
     unknown.size ? `also counts the stages ${[...unknown].sort().join(", ")}` : "",
   ].filter(Boolean).join("; ");
   const split = [
-    receipted ? `Stage times are the signed receipt's time split for ${receipted} of ${timed} ${timed === 1 ? "run" : "runs"}` : "",
+    "Setup, the gaps between stages, the time after the seal and any wait before a run went on",
+    receipted ? `Stage times are the sealed receipt's time split for ${receipted} of ${timed} ${timed === 1 ? "run" : "runs"}` : "",
     timed > receipted ? `${timed - receipted} of ${timed} ${timed === 1 ? "run" : "runs"} had no receipt here with a time split, so the stage events' own durations are used` : "",
     over ? `${over} ${over === 1 ? "run has" : "runs have"} stage times that add to more than the run` : "",
   ].filter(Boolean).join("; ");
