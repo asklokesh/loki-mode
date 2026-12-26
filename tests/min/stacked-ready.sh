@@ -23,7 +23,7 @@ TS
 got="$(ROOT_DIR="$ROOT" bun "$T/q.ts" 2>&1)"
 
 row() { # row <name> <whole expected line>
-    printf '%s\n' "$got" | grep -qxF -- "$2" && ok "$1" || bad "$1: $got"
+    grep -qxF -- "$2" <<< "$got" && ok "$1" || bad "$1: $got"
 }
 row "the list call asks for the base branch" "rc=0 asked=true"
 row "a base that is not a loki/* branch adds no reason" "pr1 ready=false base=[]"

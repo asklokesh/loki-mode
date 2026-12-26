@@ -19,7 +19,7 @@ console.log("none=" + ask([cheap(10), dear(0, 12)].map((r) => (r.model === id ? 
 console.log("table=" + ask([cheap(1), dear(9)], [], ""));
 ' 2>&1)"
 
-has() { if printf '%s\n' "$OUT" | grep -qF -- "$1"; then ok "$2"; else bad "$2: $OUT"; fi; }
+has() { if grep -qF -- "$1" <<< "$OUT"; then ok "$2"; else bad "$2: $OUT"; fi; }
 has "worse=repository true usual |" "1 of 10 cheaper does not beat 9 of 10 usual"
 has "equal=repository true cheap |" "an equal share at a lower cost is picked"
 has "few=usual false usual | the usual model has fewer than 10 settled changes here to compare with" "too few usual changes: stay, and say so"
