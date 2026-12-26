@@ -2718,6 +2718,43 @@ console.log([items.length, `${items.map((i) => i.class).join("")}|${plan.blocked
 [ "$CR" = '2,ba|open choice the issue does not decide|1null,false/true/true/false,null|dollar limit ($5.00)|null|round limit (2),true,true,true,true' ] \
     && ok "closure rounds: a round works on class a and b holds only, once each, and not at all while a hold only a person can close is open; a reviewer note is not a hold; it is kept only when the label reaches VERIFIED or fewer holds stay open; bounds stop it only when set, dollars only when priced; the receipt records the rounds; nothing runs with neither --verified nor the judge; a closure session is not cut by the fix-round limit, which applies only with budgets on; the undo is a soft reset with a revert fallback, and with no budgets a flat round that was undone cleanly is followed by another up to noProgressRounds()" \
     || bad "closure rounds gave: $CR"
+# --- RUN BYTECODE: a cache the run made is gone before anything is hashed or measured, and no result measured before is kept --------------------
+# Planted defects: runner_config.ts sweepRunBytecode removes nothing (the planted unchecked .pyc keeps answering for the wrong source: 1st field 2); it drops the intake list, the tracked-folder
+# test or the INSTALLED skip (3rd to 5th fields false); it keeps proof-rerun.json or check-records.jsonl (6th true); an `own` removal counts (7th field 1).
+PYCB="$T/pyc-run"; mkdir -p "$PYCB/repo/kept" "$PYCB/run"
+( cd "$PYCB/repo" && git init -q && git config user.name t && git config user.email t@example.invalid && printf '__pycache__/\nnode_modules/\n.venv/\n' > .gitignore \
+  && printf 'def dedupe(x):\n    return x\n' > dedupe.py && mkdir -p kept/__pycache__ && printf 'x\n' > kept/__pycache__/tracked.txt && git add .gitignore dedupe.py && git add -f kept/__pycache__/tracked.txt && git commit -q -m base )
+PYC="$(cd "$ROOT/loki-ts" && bun -e '
+const rc = await import("./src/features/runner_config.ts"), wh = await import("./src/util/withheld.ts"), fs = await import("node:fs"), cp = await import("node:child_process");
+const d = "'"$PYCB"'/repo", run = "'"$PYCB"'/run", base = cp.execFileSync("git", ["-C", d, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), at = (f) => d + "/" + f, put = (f) => { fs.mkdirSync(at(f).replace(/\/[^/]*$/, ""), { recursive: true }); fs.writeFileSync(at(f), "x"); };
+const says = () => cp.execFileSync("python3", ["-B", "-c", "import sys; sys.path.insert(0, \".\"); import dedupe; print(len(dedupe.dedupe([1, 1])))"], { cwd: d, encoding: "utf8" }).trim();
+put("__pycache__/before.cpython-312.pyc"); rc.noteIntakeBytecode(d, run);
+cp.execFileSync("python3", ["-B", "-c", "import importlib.util as u, py_compile as p; open(\"right.src\", \"w\").write(\"def dedupe(x):\\n    return list(set(x))\\n\"); p.compile(\"right.src\", cfile=u.cache_from_source(\"dedupe.py\"), doraise=True, invalidation_mode=p.PycInvalidationMode.UNCHECKED_HASH)"], { cwd: d }); fs.rmSync(at("right.src"));
+put("kept/__pycache__/k.cpython-312.pyc"); put(".venv/lib/__pycache__/v.pyc"); put("node_modules/n/__pycache__/n.pyc");
+for (const f of ["proof-rerun.json", "check-records.jsonl"]) fs.writeFileSync(wh.withheldPath(run, f), "{}");
+const planted = says(), gone = rc.sweepRunBytecode(d, run, base), after = says();
+const stale = ["proof-rerun.json", "check-records.jsonl"].some((f) => fs.existsSync(wh.withheldFile(run, f))), count = rc.bytecodeRemovals(run);
+put("__pycache__/own.cpython-312.pyc"); rc.sweepRunBytecode(d, run, base, true);
+console.log([planted, after, gone.length === 1, fs.existsSync(at("__pycache__/before.cpython-312.pyc")), ["kept/__pycache__/k.cpython-312.pyc", ".venv/lib/__pycache__/v.pyc", "node_modules/n/__pycache__/n.pyc"].every((f) => fs.existsSync(at(f))), stale, rc.bytecodeRemovals(run) - count].join(","));
+' 2>&1)"
+[ "$PYC" = '1,2,true,true,true,false,0' ] \
+    && ok "run bytecode: a planted unchecked .pyc that hides a wrong source is removed and the source is what runs; intake, tracked-folder and installed caches stay; kept results go with it" \
+    || bad "run bytecode gave: $PYC"
+# --- BUILDER ROUNDS: a round starts only for an item the builder can close, and "untouched" compares the tree before and after ------------------
+# Planted defects: builderCanClose answers true for a hold of a check or a person (2nd field); false for a failing check or a finding (1st); lineCheckFailed reads a line with no measurement as
+# failed (3rd field true first); machine.ts compares with a clean status again (4th false); supervisor.ts awaits the end advice before the result (5th false).
+BR="$(cd "$ROOT/loki-ts" && bun -e '
+const c = await import("./src/engine10/closure.ts"), fs = await import("node:fs"), m = fs.readFileSync("./src/engine10/machine.ts", "utf8"), s = fs.readFileSync("./src/engine10/supervisor.ts", "utf8");
+const can = (kind, detail, ran = false) => c.builderCanClose({ kind, detail }, () => ran), line = "not addressed: page below 1 returns []";
+const yes = [can("check fails", "bun:a.test.ts"), can("review defect", "D-000000000000: x"), can("open note", "reviewer finding still open after the fix: x"), can("open note", line, true)];
+const no = [can("no agent-independent proof", "only agent-authored tests executed"), can("changed symbol not referenced", "no passing check references a changed symbol: f"), can("no fail-then-pass test", "inconclusive (x)"), can("open note", line), can("runner config", "protected file changed: a.pyc (runner config): a person must accept it")];
+const run = { lines: { 1: { failed: 0 }, 2: { failed: 1 } }, gauges: [{ n: 1, verdict: "not_measured" }] };
+console.log([yes.every(Boolean), no.some(Boolean), [c.lineCheckFailed("a", ["a", "b"], run), c.lineCheckFailed("b", ["a", "b"], run), c.lineCheckFailed("a", ["a"], null)].join("/"),
+  m.includes("safeGit(ctx.repoDir, [\"rev-parse\", \"HEAD\"]).trim() === head0 && treeSnapshot(ctx.repoDir) === tree0") && m.includes("if (!work.length || gone) delete outputs.fix;"), !s.includes("endOfRunAdvice(") && s.includes("workerEnv[\"PYTHONDONTWRITEBYTECODE\"] = \"1\"")].join(","));
+' 2>&1)"
+[ "$BR" = 'true,false,false/true/true,true,true' ] \
+    && ok "builder rounds: only a failing check, a finding or a line whose check ran and failed starts one; untouched means the same tree; the result waits for no end advice" \
+    || bad "builder rounds gave: $BR"
 # RM1 begin
 # RETRY-WATCHDOG: a claude session on a 2.1.336 or newer binary waits out a short 429/529 or usage limit inside the session. The five values are set only for claude, only on a
 # binary that answers 2.1.336+ to --version, never over a user's own value, never with LOKI_RETRY_WATCHDOG=0; W = min(600 s, stall threshold - 60 s, stage limit - 10 s), none under 30 s.

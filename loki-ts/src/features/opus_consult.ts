@@ -263,7 +263,7 @@ export function adviceEvidence(runDir: string): { blocks: string[]; passing: Rec
   return { blocks, passing, failed, lines: asked };
 }
 /** JUDGE END-OF-RUN ADVICE: one judge call per run after the label is known, over the held items of class work and decision and the run's facts. Cached in
- *  <runDir>/advice.json, so the pull request stage and the terminal ask once. Returns the advice by item key (engine10/hold_labels.ts adviceKey), or null
+ *  <runDir>/advice.json. Asked only by the pull request stage, which reads it first; a run with no pull request prints the fixed sentences and never waits for it. Returns the advice by item key (engine10/hold_labels.ts adviceKey), or null
  *  (the fixed sentences stand). The call runs after seal, so its dollars are in the child ledger but not in the sealed receipt's cost total. */
 export async function endOfRunAdvice(ctx: JudgeCtx, dl: import("../engine10/hold_labels.ts").DisplayLabel, facts: string[], env: NodeJS.ProcessEnv = process.env): Promise<Record<string, import("../engine10/hold_labels.ts").ItemAdvice> | null> {
   try {

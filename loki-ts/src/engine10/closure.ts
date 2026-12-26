@@ -328,3 +328,22 @@ export function closurePlan(reasons: readonly Pick<CapReason, "kind" | "detail">
   }
   return { items, blocked };
 }
+
+/** The rules a change to the code can close: a failing check, a reviewer's finding, and what a rule on the diff itself raised. */
+const BUILDER_RULES: ReadonlySet<string> = new Set(["a check fails", "check fails", "commit hook refused", "review defect", "review block", "review block or UNMET", "proof re-run did not pass", "merge result fails",
+  "conflict resolution leaves something out", "weakened test", "weakened or changed tests", "unrelated edit", "ignore rules changed", "hidden or ignored files changed during the run", "unfinished session",
+  "test settings changed", "named site unchanged without a reason", "old red test that shows no value"]);
+const REVIEW_HOLD = /^(?:reviewer finding still open|review block open|changed after the last review: a review of that change found)/;
+/** Whether a builder can close this open item, decided by the rule that raised it and never by a model. A line of the request that is not met counts only when
+ *  a check of it ran and failed (`lineRan`); one with no check or no measurement, and everything not named above, waits for a check or a person. Pure. */
+export function builderCanClose(item: { kind: string; detail: string }, lineRan: (line: string) => boolean): boolean {
+  const rule = ruleOf(item.detail) ?? item.kind;
+  if (rule === "acceptance line not addressed") return lineRan(item.detail.replace(/^not addressed: /, ""));
+  return REVIEW_HOLD.test(item.detail) || BUILDER_RULES.has(rule) || item.kind === "check fails";
+}
+/** A line's check ran and failed in Loki's own run of the proof. With no such run, the line was read from the diff, which is a finding like a reviewer's. Pure. */
+export function lineCheckFailed(line: string, asks: readonly string[], run: { lines: Readonly<Record<string, { failed: number }>>; gauges?: readonly { n: number; verdict: string }[] } | null): boolean {
+  const n = asks.indexOf(line) + 1;
+  if (!run || n === 0) return true;
+  return (run.lines[String(n)]?.failed ?? 0) > 0 || (run.gauges ?? []).some((g) => g.n === n && (g.verdict === "not_met" || g.verdict === "within_spread"));
+}

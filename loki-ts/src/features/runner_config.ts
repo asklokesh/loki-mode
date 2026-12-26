@@ -1,13 +1,14 @@
 // D86 FC-09r: the one registry of files that steer how tests run or resolve code. A run that changes the runner-relevant part of one
 // cannot seal VERIFIED (the agent could be mocking the code under test). Shared files (package.json, go.mod, Cargo.toml, ...) are
 // compared base vs head by section, so a dependency bump is not config but a pretest edit, a go.mod replace or a tsconfig path is.
-import { createHash } from "node:crypto"; import { readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto"; import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { safeGit } from "../util/safe_git";
 import { exportConds } from "../util/lock_ecosystems";
 import { maskOutbound, redactSecrets } from "../util/redact";
 import { AGENT_RULE_FILES } from "../project_model/gather";
 import { isTestFile, isTestSidePath } from "../util/test_file_text";
+import { withheldFile, withheldPath } from "../util/withheld.ts";
 type Sections = RegExp | readonly string[] | "go" | "tsconfig" | "cargo"; interface Spec { re: RegExp; shared?: Sections }
 const PKG_KEYS = ["scripts", "jest", "overrides", "resolutions", "imports", "pnpm", "mocha", "vitest", "ava", "c8", "nyc", "babel", "bun", "patchedDependencies", "postcss", "swc", "ts-node", "tap"] as const; // scripts is compared whole: pretest, posttest and test:* all count
 // FC-09w: macOS filesystems are case-insensitive, so PNPM-Workspace.yaml is read by pnpm. Every row is forced case-insensitive below, in one place.
@@ -311,3 +312,41 @@ export const PROTECTED_LEAD = "protected file changed: ", PERSON_ACCEPTS = "a pe
 export const protectedNote = (p: ProtectedChange): string => `${PROTECTED_LEAD}${p.path} (${p.class}${p.renamed_to ? `, renamed to ${p.renamed_to}` : ""}): ${PERSON_ACCEPTS}`;
 /** The lead of the line for a base test the change edited and whose base copy fails on the change: behaviour that was asked for, or not. Never a failed check. */
 export const INTENDED_CHANGE = "intended change: needs an acceptance line or a person";
+
+// ---- RUN BYTECODE: compiled Python that appeared during a run is removed before a tree is hashed or a check is measured, so nothing is measured with it
+// and it is no protected change. Tracked files, files present at intake, cache folders tracked at the base and installed packages are never touched.
+const INTAKE_BYTECODE = "intake-bytecode.json", REMOVED_BYTECODE = "removed-bytecode.jsonl";
+/** Kept results of earlier measurements: none stands once a cache is removed (verify.ts drops its own carried results by bytecodeRemovals). */
+const STALE_AFTER_SWEEP = ["proof-rerun.json", "neighbours.json", "check-records.jsonl"];
+const CACHE_FILE = /(?:^|\/)__pycache__(?:\/[^/]+\.py[co])?$/i, INSTALLED = /(?:^|\/)(?:node_modules|\.venv|venv|site-packages|dist-packages|target|\.gradle|\.loki)\//;
+/** Untracked bytecode caches, ignored ones included; a __pycache__ that is a link is listed as the link. */
+const untrackedBytecode = (repoDir: string): string[] => gitOut(repoDir, ["ls-files", "-o", "-z", "--", ":(glob,icase)**/__pycache__/**", ":(glob,icase)**/__pycache__", ":(exclude,glob)**/node_modules/**"])
+  .split("\0").filter((f) => CACHE_FILE.test(f) && !INSTALLED.test(f));
+/** What the checkout held before the run wrote anything. Written once; a list that cannot be taken means nothing is removed later. */
+export function noteIntakeBytecode(repoDir: string, runDir: string): void {
+  try { if (!existsSync(withheldFile(runDir, INTAKE_BYTECODE))) writeFileSync(withheldPath(runDir, INTAKE_BYTECODE), JSON.stringify(untrackedBytecode(repoDir)), { mode: 0o600 }); } catch { /* no list: every cache stays */ }
+}
+/** How many cache files that could have been loaded by a measurement the run has removed: a result recorded at a lower count was measured before a removal. */
+export function bytecodeRemovals(runDir: string): number {
+  try { return readFileSync(join(runDir, REMOVED_BYTECODE), "utf8").split("\n").filter((l) => l.startsWith("before ")).length; } catch { return 0; }
+}
+/** Removes the bytecode caches this run created and returns their paths. `own`: called right after one of Loki's own measurements, which wrote them from the
+ *  files it measured, so that measurement stands. Otherwise they were there before whatever comes next, and every kept result is dropped. */
+export function sweepRunBytecode(repoDir: string, runDir: string, baseSha: string, own = false): string[] {
+  const removed: string[] = [];
+  try {
+    const had = new Set(JSON.parse(readFileSync(withheldFile(runDir, INTAKE_BYTECODE), "utf8")) as string[]), tracked = new Map<string, boolean>();
+    for (const f of untrackedBytecode(repoDir)) {
+      if (had.has(f)) continue;
+      const dir = f.slice(0, f.toLowerCase().lastIndexOf("__pycache__") + "__pycache__".length);
+      if (!tracked.has(dir)) tracked.set(dir, gitOut(repoDir, ["ls-tree", "-r", "--name-only", baseSha, "--", `${dir}/`]).trim() !== "");
+      if (tracked.get(dir)) continue;
+      rmSync(join(repoDir, f), { force: true }); removed.push(f);
+    }
+  } catch { /* what could not be listed or removed stays, and is measured and held as it is */ }
+  if (removed.length) {
+    if (!own) for (const f of STALE_AFTER_SWEEP) rmSync(withheldFile(runDir, f), { force: true });
+    try { appendFileSync(join(runDir, REMOVED_BYTECODE), removed.map((f) => `${own ? "after" : "before"} ${JSON.stringify(f)}\n`).join(""), { mode: 0o600 }); } catch { /* no run folder: nothing is kept to reuse */ }
+  }
+  return removed;
+}
