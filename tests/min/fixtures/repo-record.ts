@@ -2,7 +2,7 @@
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". Usage: HOME=<tmp>/home bun repo-record.ts <repo root> <tmp dir>
 // Child modes (spawned by the race legs): --child-lease <record dir> <issue> <run id> <go file>; --child-append <record dir> <tag> <count> <go file>
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, relative } from "node:path";
 
@@ -281,6 +281,31 @@ await leg("F3 findRun resolves a run of a repository with no remote (local/<root
   const d = rr.repoRecord(base).dir;
   rr.appendRun(d, { ev: "start", run_id: "loc1", host_id: "h", source_id: sourceId(base), path: base, kind: "user", issue: null, branch: "b", started_at: "t" });
   eq(rr.findRun(sourceId(base), "loc1")?.dir, d, "local record run");
+});
+
+// The record index (repo_record.ts): the answers of a walk, with no walk while nothing changed. Red when a kept answer is served without its stats, when
+// a miss does not check the tree, and when a question walks the tree again although nothing in it changed.
+await leg("F4 the record index: a run line or a record added, moved or removed is seen at once, and nothing is walked while nothing changed", () => {
+  const sid = sourceId(repo), at = join(process.env.HOME!, ".loki", "repos", "index.example"), dir = join(at, "acme", "idx"), moved = join(at, "acme", "idx2");
+  const record = (d: string, key: string) => { mkdirSync(join(d, "checkouts"), { recursive: true, mode: 0o700 }); writeFileSync(join(d, "VERSION"), "1\n");
+    writeFileSync(join(d, "record.json"), JSON.stringify({ v: 1, id: key, remote: null, display: "acme/idx", node_id: null, upstream: null, aliases: [], created_at: "t", legacy: {} }));
+    writeFileSync(join(d, "checkouts", `${sid}.json`), JSON.stringify({ path: repo, source_id: sid })); };
+  const line = (d: string, run: string) => rr.appendRun(d, { ev: "start", run_id: run, host_id: "h", source_id: sid, path: repo, kind: "user", issue: null, branch: "b", started_at: "t" });
+  const found = (run: string) => rr.findRun(sid, run)?.dir ?? null;
+  try {
+    eq(found("x1"), null, "before the record");
+    record(dir, "index.example/acme/idx"); line(dir, "x1"); eq(found("x1"), dir, "a record another process added");
+    line(dir, "x2"); eq(found("x2"), dir, "a run line added to a known record");
+    eq(rr.keptRun(sid, "x1"), null, "no copy yet"); mkdirSync(join(dir, "runs", "x1"), { recursive: true }); eq(rr.keptRun(sid, "x1"), join(dir, "runs", "x1"), "a copy made later");
+    const walks = rr.recordWalks();
+    for (let i = 0; i < 5; i++) eq([found("x1"), found("none"), rr.keptRun(sid, "none"), rr.recordsHere().length > 0], [dir, null, null, true], "warm");
+    eq(rr.recordWalks() - walks, 0, "walks while nothing changed");
+    const whole = readFileSync(join(dir, "record.json"), "utf8");
+    writeFileSync(join(dir, "record.json"), "{"); eq(found("x1"), null, "a record that no longer reads"); writeFileSync(join(dir, "record.json"), whole); eq(found("x1"), dir, "mended in place");
+    renameSync(dir, moved); eq(found("x1"), null, "moved: its record.json names another path"); renameSync(moved, dir); eq(found("x1"), dir, "moved back");
+    rmSync(dir, { recursive: true }); eq([found("x1"), rr.keptRun(sid, "x1")], [null, null], "removed");
+    rr.forgetRecords(); const again = rr.recordWalks(); found("none"); eq(rr.recordWalks() - again, 1, "forgotten: walked once");
+  } finally { rmSync(at, { recursive: true, force: true }); }
 });
 
 // ---- issues ----

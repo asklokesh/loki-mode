@@ -6,7 +6,7 @@
 // migrate.ts storeRefusal always null (refusal); pg_worker.ts without its error listener's reset (lost connection); pg.ts copyStore without setval (copy);
 // pg.ts PG_LOCAL_REPOS without the where clause (machines); work.ts refusedRuns with json_each in its SQL again, pg.ts PG_TIME as a plain sql cast,
 // unreadable.ts look without `age >= 0` (damaged records and dates).
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 const [, , ROOT, T, PG] = process.argv as [string, string, string, string, string];
@@ -107,6 +107,27 @@ await leg("going on after a restart is read on both stores: its rows are ordered
     eq(wentOn(db, "s", "r")?.result, "ok", `the newest row on ${storeLabel(store).slice(0, 12)}`);
     sqlite.close();
   }
+});
+// red when reconcileDeadRuns skips a run whose source has no local_repos row, or calls a run that was quiet while the Hub went on writing cut off by the restart
+await leg("a dead run in a managed worktree with no local_repos row is ended on both stores, a live one and one of no record are left alone", async () => {
+  const { reconcileDeadRuns } = await import(join(CP, "server/reconcile.ts")), rr = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
+  const { sourceId } = await import(join(CP, "shipper/ship.ts")), had = process.env.HOME, home = join(T, "deadhome"), key = "github.com/acme/api", rec = join(home, ".loki", "repos", key);
+  mkdirSync(join(rec, "worktrees"), { recursive: true, mode: 0o700 }); writeFileSync(join(rec, "VERSION"), "1\n");
+  writeFileSync(join(rec, "record.json"), JSON.stringify({ v: 1, id: key, remote: null, display: "acme/api", node_id: null, upstream: null, aliases: [], created_at: "t", legacy: {} }));
+  const tree = (run: string, there = true) => { const p = join(realpathSync(rec), "worktrees", run); if (there) mkdirSync(p);
+    rr.appendRun(rec, { ev: "start", run_id: run, host_id: "h", source_id: sourceId(p), path: p, kind: "managed", issue: null, branch: "b", started_at: "t" }); return sourceId(p); };
+  const sources = { dead: tree("dead"), gone: tree("gone", false), live: tree("live"), stranger: "0123456789abcdef" };
+  process.env.HOME = home;
+  try {
+    for (const store of [":memory:", database()]) {
+      const { sqlite, db } = openDb(store), at = "2026-12-01T10:00:00.000Z", on = storeLabel(store).slice(0, 12), cut: string[] = [];
+      for (const [run, source] of Object.entries(sources)) sqlite.query("insert into runs (source_id, run_id, started_at, last_event_at, last_seq, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, tampered) values (?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0)").run(source, run, at, at);
+      sqlite.query("insert into actions (ts, actor, kind, target, result) values ('2026-12-01T12:00:00.000Z', 'test', 'hub.note', 'x', 'ok')").run(); // the Hub was still writing two hours after the runs went quiet
+      const n = reconcileDeadRuns(db, { now: Date.parse("2030-01-01T00:00:00Z"), bootAt: Date.parse("2026-12-01T13:00:00Z"), verify: (_: string, run: string) => ({ ok: run === "live" }) as never, cut: (c: { runId: string }) => { cut.push(c.runId); } });
+      eq([n, sqlite.query("select run_id, verdict from runs where ended_at is not null order by run_id").all(), cut], [2, [{ run_id: "dead", verdict: "STOPPED" }, { run_id: "gone", verdict: "STOPPED" }], []], `ended on ${on}`);
+      sqlite.close();
+    }
+  } finally { process.env.HOME = had; }
 });
 await leg("a damaged date reads as no date on both stores, in a store of an older version too, and a clock set back does not hide a newly damaged record", () => {
   const url = database(), first = openDb(url).sqlite;

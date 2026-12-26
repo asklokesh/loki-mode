@@ -291,24 +291,109 @@ function ghLookup(id: RepoId, env: NodeJS.ProcessEnv): { node_id: string | null;
   } catch { return none; }
 }
 
-/** Every record directory under ~/.loki/repos (a directory holding VERSION and a record.json whose id is its own path). Skips the run locks
- *  (*.lock files), the workspace clones (<owner>__<name>: host names have no "_") and anything holding a .git entry. lstat only, bounded depth. */
-function listRecords(env: NodeJS.ProcessEnv = process.env): string[] {
-  const root = reposRoot(env), out: string[] = [];
+// ---------- the record index ----------
+// One index per process (and record tree), built by one walk and kept until a file that decided it changes, so another process adding, moving or removing
+// a record or a run line is seen on the next call. A run that is found is confirmed by the stats of its own record; one that is not found checks the whole
+// tree by stats first, and walks again only when something in it changed.
+
+/** "root" may be a link the person made; "dir" is a folder the walk looked into; "bad" is one with a record.json that names no record (mended in place,
+ *  its folder does not change); "record" is a record, where only what makes it one counts. */
+interface Node { path: string; kind: "root" | "dir" | "bad" | "record"; stamp: string }
+interface Rec { node: Node; seen: string; runs: Map<string, RunStart[]> }
+interface Index { nodes: Node[]; records: Rec[] }
+const indexes = new Map<string, Index>();
+let walks = 0;
+/** How many times the record tree was walked in this process (the latency budget test). */
+export const recordWalks = (): number => walks;
+/** Drops the index, so the next question walks the tree again. */
+export const forgetRecords = (): void => indexes.clear();
+
+function stampOf(path: string, kind: Node["kind"] | "file"): string {
+  try {
+    if (kind === "file" || kind === "root") return fileStamp(path);
+    const st = lstatSync(path, { throwIfNoEntry: false });
+    if (!st) return "none";
+    if (kind === "record") return [st.ino, fileStamp(join(path, "VERSION")), fileStamp(join(path, "record.json"))].join("|");
+    const own = `${st.ino}:${st.mtimeMs}:${st.size}`;
+    return kind === "bad" ? `${own}|${fileStamp(join(path, "record.json"))}` : own;
+  } catch { return "unreadable"; }
+}
+const stands = (n: Node): boolean => stampOf(n.path, n.kind) === n.stamp;
+/** The record's start lines by run id, read again only when runs.jsonl changed. A read that fails is tried again next time. */
+function runsOf(r: Rec): Map<string, RunStart[]> {
+  const file = join(r.node.path, "runs.jsonl"), now = stampOf(file, "file");
+  if (now === r.seen) return r.runs;
+  let text = "";
+  try { if (now !== "none") text = readFileSync(file, "utf8"); r.seen = now; } catch { r.seen = ""; }
+  r.runs = new Map();
+  for (const { start } of parseRuns(text)) r.runs.set(start.run_id, [...(r.runs.get(start.run_id) ?? []), start]);
+  return r.runs;
+}
+
+/** Every record directory under the tree (a directory holding VERSION and a record.json whose id is its own path). Skips the run locks (*.lock files),
+ *  the workspace clones (<owner>__<name>: host names have no "_") and anything holding a .git entry. lstat only, bounded depth. Each stamp is taken
+ *  before the folder is read, so a change made meanwhile is seen on the next call. whole: false when a read failed for a reason that may pass. */
+function walkRecords(root: string): Index & { whole: boolean } {
+  walks++;
+  const nodes: Node[] = [], records: Rec[] = [];
+  let whole = true;
+  const failed = (e: unknown): void => { if (!["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes((e as NodeJS.ErrnoException).code ?? "")) whole = false; };
+  const node = (path: string, kind: Node["kind"]): Node => ({ path, kind, stamp: stampOf(path, kind) });
   const walk = (p: string, rel: string[]): void => {
-    if (rel.length >= 2 && existsSync(join(p, "VERSION")) && readRecordJson(p, rel.join("/"))) { out.push(p); return; } // local/<root> has 2 parts
+    let seen = node(p, rel.length ? "dir" : "root");
+    if (rel.length >= 2 && existsSync(join(p, "record.json"))) {
+      const own = node(p, "record"), bad = node(p, "bad");
+      try { readFileSync(join(p, "record.json")); } catch (e) { failed(e); }
+      if (existsSync(join(p, "VERSION")) && readRecordJson(p, rel.join("/"))) { // local/<root> has 2 parts
+        const rec: Rec = { node: own, seen: "", runs: new Map() };
+        runsOf(rec);
+        nodes.push(own); records.push(rec);
+        return;
+      }
+      seen = bad;
+    }
+    nodes.push(seen);
     if (rel.length >= 5) return;
     let names: string[] = [];
-    try { names = readdirSync(p).sort(); } catch { return; }
+    try { names = readdirSync(p).sort(); } catch (e) { failed(e); return; }
     for (const n of names) {
       if (rel.length === 0 ? !(n === "local" || (hostOk(n) && !n.includes("_"))) : !(segOk(n) || LOCAL_SEG.test(n))) continue;
       const c = join(p, n);
-      try { if (!lstatSync(c).isDirectory() || existsSync(join(c, ".git"))) continue; } catch { continue; }
+      try {
+        if (!lstatSync(c).isDirectory()) continue;
+        if (existsSync(join(c, ".git"))) { nodes.push(node(c, "dir")); continue; }
+      } catch (e) { failed(e); continue; }
       walk(c, [...rel, n]);
     }
   };
   walk(root, []);
-  return out;
+  return { nodes, records, whole };
+}
+
+/** The index as the tree is now: the kept one when every folder and record in it stands, else a new walk. */
+function currentIndex(env: NodeJS.ProcessEnv): Index {
+  const root = reposRoot(env), had = indexes.get(root);
+  if (had && had.nodes.every(stands)) return had;
+  const next = walkRecords(root);
+  if (next.whole) indexes.set(root, next); else indexes.delete(root);
+  return next;
+}
+const listRecords = (env: NodeJS.ProcessEnv = process.env): string[] => currentIndex(env).records.map((r) => r.node.path);
+
+/** The first answer look gives for a record, in the order of the walk. The records known to hold the run are asked first, each confirmed by its own stats;
+ *  when none answers, every record is asked, after the tree was checked. */
+function seekRun<T>(env: NodeJS.ProcessEnv, runId: string, look: (dir: string, starts: RunStart[]) => T | null): T | null {
+  for (const r of indexes.get(reposRoot(env))?.records ?? []) {
+    if (!r.runs.has(runId)) continue;
+    if (!stands(r.node)) break;
+    const hit = look(r.node.path, runsOf(r).get(runId) ?? []);
+    if (hit !== null) return hit;
+  }
+  for (const r of currentIndex(env).records) {
+    const hit = look(r.node.path, runsOf(r).get(runId) ?? []);
+    if (hit !== null) return hit;
+  }
+  return null;
 }
 
 /** Every repository this machine has a record of, by its key, with no git started: a page that counts over all of them reads this. Read only, never throws. */
@@ -434,7 +519,9 @@ export function appendLine(file: string, line: unknown): void {
 
 /** Start lines in file order, each paired with its newest end line (same run_id and host_id; a stopped run that went on ends again) or null. Corrupt lines are skipped. */
 export function listRuns(dir: string): { start: RunStart; end: RunEnd | null }[] {
-  let text = ""; try { text = readFileSync(join(dir, "runs.jsonl"), "utf8"); } catch { return []; }
+  try { return parseRuns(readFileSync(join(dir, "runs.jsonl"), "utf8")); } catch { return []; }
+}
+function parseRuns(text: string): { start: RunStart; end: RunEnd | null }[] {
   const out: { start: RunStart; end: RunEnd | null }[] = [], byKey = new Map<string, { start: RunStart; end: RunEnd | null }>();
   for (const l of text.split("\n")) {
     if (!l.trim()) continue;
@@ -585,30 +672,29 @@ export function readOutcomes(dir: string): Map<string, RunOutcome> {
  *  record or the folder registered for that source in checkouts/, and when sourceId(folder) equals the source asked for; anything else is refused (null). */
 export function findRun(sourceId: string, runId: string): { dir: string; start: RunStart } | null {
   if (!/^[0-9a-f]{16}$/.test(sourceId) || !runId) return null;
-  for (const dir of listRecords()) {
-    for (const { start } of listRuns(dir)) {
-      if (start.run_id !== runId || start.source_id !== sourceId || !isAbsolute(start.path)) continue;
+  return seekRun(process.env, runId, (dir, starts) => {
+    for (const start of starts) {
+      if (start.source_id !== sourceId || !isAbsolute(start.path)) continue;
       const real = realOr(start.path), wt = realOr(join(dir, "worktrees")) + sep;
       const reg = readJson(join(dir, "checkouts", `${sourceId}.json`));
       const registered = isObj(reg) && reg["source_id"] === sourceId && typeof reg["path"] === "string" && realOr(reg["path"]) === real;
       if ((real.startsWith(wt) || registered) && shipSourceId(start.path) === sourceId) return { dir, start };
     }
-  }
-  return null;
+    return null;
+  });
 }
 /** The record's own copy of a run's folder, by the Hub's (source, run) key: what is left of a run once the worktree or the folder it ran in is gone. Taken only
  *  when the run's start line, or the source file handed over with it, names that source; a link is refused. Read only, never throws. */
 export function keptRun(sourceId: string, runId: string, env: NodeJS.ProcessEnv = process.env): string | null {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(runId) || runId.includes("..")) return null;
-  for (const dir of listRecords(env)) {
+  return seekRun(env, runId, (dir, starts) => {
     try {
       const copy = join(dir, "runs", runId);
-      if (!existsSync(copy) || realpathSync(copy) !== join(realpathSync(dir), "runs", runId)) continue;
+      if (!existsSync(copy) || realpathSync(copy) !== join(realpathSync(dir), "runs", runId)) return null;
       const handed = existsSync(join(copy, RUN_SOURCE_FILE)) && runSource(copy, join(dir, "worktrees", runId)) === sourceId;
-      if (handed || listRuns(dir).some((r) => r.start.run_id === runId && r.start.source_id === sourceId)) return copy;
-    } catch { /* this record cannot be read: the next one */ }
-  }
-  return null;
+      return handed || starts.some((s) => s.source_id === sourceId) ? copy : null;
+    } catch { return null; } // this record cannot be read: the next one
+  });
 }
 
 // ---------- issues and leases ----------

@@ -1,12 +1,13 @@
 // A3e (L6): a local run with no live worker PID, no terminal event and no new event for a grace period is shown as stopped, not "Running" forever.
-// The worker PID is the one the supervisor recorded in <run dir>/run.pid (verified by start time, never matched by name). A run whose repo is not on
-// this machine cannot be checked and is left alone. The runs row is a projection: a later event for the run rebuilds it, so a revived run recovers.
+// The worker PID is the one the supervisor recorded in <run dir>/run.pid (verified by start time, never matched by name). A run with no folder row (one in
+// a worktree of Loki's own) is looked up in the record index; a run whose folder this machine does not have either way cannot be checked and is left alone. The runs row is a projection: a later event for the run rebuilds it, so a revived run recovers.
 // A run that a restart of the computer cut off may go on by itself, behind the organisation switch after_restart (off until a person turns it on).
 // One that was last alive while this Hub was off is not called cut: the Hub cannot tell whether the restart cut it, so a person decides.
 import { realpathSync } from "node:fs";
 import { uptime } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { and, desc, eq, isNull } from "drizzle-orm";
+import { findRun } from "../../../../loki-ts/src/util/repo_record.ts";
 import { readRunControl } from "../../../../loki-ts/src/util/run_control.ts";
 import { ALIVE_BEAT_MS, readAliveBeat, verifyRunPid } from "../../../../loki-ts/src/util/run_pid.ts";
 import type { Db } from "../db/migrate.ts";
@@ -41,16 +42,22 @@ export function reconcileDeadRuns(db: Db, o: { now?: number; graceMs?: number; v
     const last = Date.parse(r.lastEventAt ?? r.startedAt ?? "");
     if (Number.isNaN(last) || now - last < grace) continue;
     const repoRow = db.select().from(localRepos).where(eq(localRepos.sourceId, r.sourceId)).get();
-    if (!repoRow) continue;
+    // no row: the record's start line, under its folder checks. A worktree of the record's own that is gone holds no live process, so it is checked too
+    const found = repoRow ? null : findRun(r.sourceId, r.runId);
+    if (!repoRow && !found) continue;
     let repo: string;
-    try { repo = realpathSync(repoRow.realpath); } catch { continue; }
+    try { repo = realpathSync(repoRow?.realpath ?? found!.start.path); } catch {
+      if (found?.start.kind !== "managed") continue;
+      repo = found.start.path;
+    }
     const root = join(repo, ".loki", "runs"), dir = resolve(root, r.runId);
     if (!dir.startsWith(root + sep)) continue;
     if (verify(dir, r.runId).ok) continue;
     // one that was continued and died before it ended again stands where its last ending left it: a question is asked again, a stop stays a stop
     const ending = db.select({ d: events.data }).from(events).where(and(eq(events.sourceId, r.sourceId), eq(events.runId, r.runId), eq(events.type, "run.completed"))).orderBy(desc(events.seq)).limit(1).get()?.d as { verdict?: unknown } | undefined;
     // a run with an ending of its own (a question, a stop a person made) is left as that ending says: a restart did not cut it
-    const cut = !r.verdict && !ending && bootAt > last && cutNow(db, r.sourceId, r.runId, last, bootAt);
+    // a run found only now, that was quiet while this Hub went on writing before the restart, was dead before it
+    const cut = !r.verdict && !ending && bootAt > last && cutNow(db, r.sourceId, r.runId, last, bootAt) && !(found && diedBefore(db, dir, last, bootAt, grace));
     const unsure = cut && hubWasOff(db, dir, last, bootAt, grace);
     // of two Hubs on one store, only the one whose update ended the row goes on with it
     const ended = db.update(runs).set({ endedAt: r.lastEventAt ?? new Date(last).toISOString(), verdict: r.verdict ?? (typeof ending?.verdict === "string" ? currentLabel(ending.verdict) : STOPPED_VERDICT) })
@@ -76,11 +83,20 @@ function cutNow(db: Db, source: string, run: string, last: number, bootAt: numbe
  *  (its last event, or the sign its own process kept writing). Then the run may have ended at any time while the Hub was off. A silent run writes an event every two
  *  minutes, found at its next beat, so two beats are allowed on top of the grace: a long quiet step beside a Hub that runs is not a Hub that was off. */
 function hubWasOff(db: Db, dir: string, last: number, bootAt: number, grace: number): boolean {
+  const gap = quietFor(db, dir, last, bootAt);
+  return gap === null || -gap > grace + 2 * ALIVE_BEAT_MS;
+}
+/** The other way round: the Hub was still writing well after the run's last sign of life, so the restart is not what ended it. */
+function diedBefore(db: Db, dir: string, last: number, bootAt: number, grace: number): boolean {
+  const gap = quietFor(db, dir, last, bootAt);
+  return gap !== null && gap > grace + 2 * ALIVE_BEAT_MS;
+}
+/** The newest thing this Hub wrote before the computer started, less the run's last sign of life; null when it wrote nothing before. */
+function quietFor(db: Db, dir: string, last: number, bootAt: number): number | null {
   const boot = new Date(bootAt).toISOString();
   const wrote = db.$client.query("select max(t) t from (select max(received_at) t from events where received_at < ? union all select max(ts) t from actions where ts < ?)")
     .get(boot, boot) as { t: string | null } | null;
-  if (!wrote?.t) return true;
-  return Math.max(last, readAliveBeat(dir) ?? 0) - Date.parse(wrote.t) > grace + 2 * ALIVE_BEAT_MS;
+  return wrote?.t ? Date.parse(wrote.t) - Math.max(last, readAliveBeat(dir) ?? 0) : null;
 }
 
 const settledOf = (db: Db, source: string, run: string): number =>
