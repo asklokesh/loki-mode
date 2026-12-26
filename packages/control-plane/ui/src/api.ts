@@ -346,8 +346,12 @@ export interface PeopleRecord { since: string | null; merged: number; reverted: 
 export type Learning = { repo: string; local: true; /** null with its _say: that part could not be read */ loop: LoopView | null; loop_say?: string; alone: AloneState | null; alone_say?: string; people: PeopleRecord | null; people_say?: string; can_act: boolean } | { repo: string; local: false; say: string };
 export const getLearning = (repo: string): Promise<Learning> => get<Learning>(`/v1/learning?repo=${encodeURIComponent(repo)}`);
 export interface LearningDone { ok: true; say: string }
+/** What a person says with the yes: the approved notes this one replaces, and when it ends (a day, or package@version). */
+export interface NoteSaid { replaces?: string[]; until?: string }
 /** A person's yes to a note from a review; shown is the hash of the words that were on the page. */
-export const approveReviewNote = (repo: string, id: string, shown: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/approve`, { repo, shown });
+export const approveReviewNote = (repo: string, id: string, shown: string, said: NoteSaid = {}): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/approve`, { repo, shown, ...said });
+/** The yes is taken back: the note waits again, and what it replaced is read again. */
+export const takeBackReviewNote = (repo: string, id: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/approve`, { repo, undo: true });
 /** A person's no: the note is removed and no run reads it. */
 export const dropReviewNote = (repo: string, id: string, shown: string): Promise<LearningDone> => postJson<LearningDone>(`/v1/learning/reviews/${encodeURIComponent(id)}/drop`, { repo, shown });
 /** Brings a dropped note back; it waits for a yes again. */

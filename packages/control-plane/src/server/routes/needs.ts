@@ -309,10 +309,12 @@ export function needsOfNotes(repo: string, notes: readonly ReviewNote[]): Need[]
   return notes.map((n): Need => {
     const from = n.from === "taken_back" ? `From change ${n.number}, which was taken back.` : n.from === "closed" ? `From pull request ${n.number}, which was closed without merging.` : `From a review of pull request ${n.number}.`;
     const act = (id: "approve_note" | "drop_note", label: string, verb: string, confirm: string | null): NeedAction => ({ id, label, primary: id === "approve_note", method: "POST", path: `/v1/learning/reviews/${encodeURIComponent(n.id)}/${verb}`, body: { repo, shown: n.shown }, ask: [], confirm, instead: null });
+    const page = `#repo/${encodeURIComponent(repo)}/knowledge`;
     return {
-      id: `note:${repo}:${n.id}`, kind: "approval", title: `A note from pull request ${n.number} waits for your yes`, repo, why: `${from} The note: "${n.text}"`, at: n.at, link: `#repo/${encodeURIComponent(repo)}/knowledge`,
+      id: `note:${repo}:${n.id}`, kind: "approval", title: `A note from pull request ${n.number} waits for your yes`, repo, why: `${from} The note: "${n.text}"`, at: n.at, link: page,
       run: null, question: null, items: [], pr_url: n.pr_url, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
-      actions: [act("approve_note", "Yes, later runs may read it", "approve", null), act("drop_note", "No, drop it", "drop", NO_NOTE_CONFIRM)],
+      actions: [act("approve_note", "Yes, later runs may read it", "approve", null), act("drop_note", "No, drop it", "drop", NO_NOTE_CONFIRM),
+        { id: "open", label: "It replaces an older note, or has an end", primary: false, method: "LINK", path: page, body: null, ask: [], confirm: null, instead: null }],
     };
   });
 }

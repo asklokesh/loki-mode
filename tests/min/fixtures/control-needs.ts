@@ -133,6 +133,7 @@ try {
   const press = (verb: string, shown: string) => app.request(`/v1/learning/reviews/prl-0123456789ab/${verb}`, { method: "POST", headers, body: JSON.stringify({ repo: "o/r", shown }) });
   const [card] = await cards();
   if (card?.group !== "yes" || card.title !== "A note from pull request 41 waits for your yes") throw new Error(`card: ${JSON.stringify(card)}`);
+  if (!card.actions.some((a: { method: string; path: string; label: string }) => a.method === "LINK" && a.path === "#repo/o%2Fr/knowledge" && a.label.startsWith("It replaces an older note"))) throw new Error("no way to say what the note replaces");
   if ((await press("approve", textSha("other words"))).status !== 409 || (await cards()).length !== 1) throw new Error("a yes with changed words was taken");
   if ((await press("drop", textSha(text))).status !== 200 || (await cards()).length !== 0) throw new Error("the no did not remove the note");
   if (!db.$client.query("select 1 from actions where kind = 'learning.review.drop' and result = 'ok'").get()) throw new Error("no audit row");

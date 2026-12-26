@@ -441,8 +441,8 @@ await leg("C5 with no loop.json, lessons-injected.json is byte-identical to the 
     if (v) process.env.LOKI_PR_LESSONS = v; else delete process.env.LOKI_PR_LESSONS;
     try { pl.lessonsForBrief(repo, "r1", "add multiply to calc.ts", ["calc.ts"], join(repo, ".loki/runs/r1")); got.push(readFileSync(join(repo, ".loki/runs/r1/lessons-injected.json"), "utf8")); } finally { delete process.env.LOKI_PR_LESSONS; }
   }
-  // captured from d4de2714f (the base) with the same input, before this lane edited pr_lessons.ts
-  eq(got, ['{"ids":[],"run_ids":[],"bytes":0,"run_bytes":0,"worked":null}\n', '{"ids":["run-0b0e9789819b"],"run_ids":["run-0b0e9789819b"],"bytes":287,"run_bytes":287,"worked":null}\n'], "lessons-injected.json");
+  // captured from d4de2714f (the base) with the same input, before this lane edited pr_lessons.ts; `switch` came later, for loki runs --compare lessons
+  eq(got, ['{"ids":[],"run_ids":[],"bytes":0,"run_bytes":0,"worked":null,"switch":"off"}\n', '{"ids":["run-0b0e9789819b"],"run_ids":["run-0b0e9789819b"],"bytes":287,"run_bytes":287,"worked":null,"switch":"on"}\n'], "lessons-injected.json");
 });
 
 // ---- C6 setup fact, C7 route raise

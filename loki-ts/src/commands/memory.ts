@@ -11,7 +11,7 @@ import { agentSeated } from "../util/agent_identity.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { cleanQuoted, redactSecrets } from "../util/redact.ts";
 import { orgKnowledgeBlock } from "../knowledge/knowledge.ts";
-import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, restoreLesson, loadDropped, loadDroppedNotes, approvalOn, retrieveLessons, approvedOnBase, markedOnBase, readGuideMerges, approveLesson, applyProposal, readForRuns, approvalLabel, lessonsPath } from "../util/pr_lessons.ts";
+import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, restoreLesson, loadDropped, loadDroppedNotes, approvalOn, retrieveLessons, approvedOnBase, markedOnBase, readGuideMerges, approveLesson, takeBackApproval, lessonStanding, parseEnd, END_HELP, type ApprovalSaid, type LessonEnd, type LessonStanding, applyProposal, readForRuns, approvalLabel, lessonsPath } from "../util/pr_lessons.ts";
 import { exportRepoCard, mergedCard, renderCardText } from "../e10ext/repomemory.ts";
 import { LAYER_COMMANDS, LAYER_USAGE, runLayer } from "./knowledge.ts";
 import { compactKnowledge, KNOW_DIR, KNOW_INDEX, knowledgeShow, renderKnowledgeShow, setKnowledgeWrite } from "../e10ext/knowledge_facts.ts";
@@ -245,11 +245,11 @@ export function searchMemory(root: string, text: string, unread: string[] = []):
 }
 
 // verified_ratio is VERIFIED uses over uses with a settled verdict; null while none has settled.
-function lessonJson(l: Lesson, onBase: () => Set<string>, marked: () => Set<string>): Record<string, unknown> {
+function lessonJson(l: Lesson, onBase: () => Set<string>, marked: () => Set<string>, st: LessonStanding): Record<string, unknown> {
   const settled = l.uses.filter((u) => u.verdict !== null);
   const verified = settled.filter((u) => u.verdict === "VERIFIED").length;
   return { id: l.id, text: l.text, source: l.source, uses: l.uses.length, verified_ratio: settled.length ? verified / settled.length : null, ...(l.kind === "run" ? { kind: l.kind, category: l.category, seen: l.seen, subs: l.subs, files: l.files } : {}),
-    ...(l.approval ? { approval: { ...l.approval, read_by_runs: readForRuns(l, onBase), status: approvalLabel(l, onBase, marked) } } : {}) }; // R3: where a learned lesson stands
+    ...(st.replaced_by ? { replaced_by: st.replaced_by } : {}), ...(st.end ? { end: st.end } : {}), ...(l.approval ? { approval: { ...l.approval, read_by_runs: !st.stopped && readForRuns(l, onBase), status: approvalLabel(l, onBase, marked, st) } } : {}) }; // R3: where a learned lesson stands
 }
 /** R3: the lesson ids this checkout's HEAD guidance approves, read once and only when a proposed lesson asks (util/pr_lessons.ts approvedOnBase). */
 function headApprovals(): () => Set<string> {
@@ -257,9 +257,24 @@ function headApprovals(): () => Set<string> {
   return () => (ids ??= approvedOnBase(process.cwd(), null));
 }
 const PROPOSED_NOTE = "later runs read a proposed lesson only once it is approved: see loki lessons";
+/** What stands after the yes: the older lessons `ids` that nothing replaces any more. */
+const backSay = (ids: readonly string[]): string => ids.map((o) => `${o} is not replaced any more.\n`).join("");
+/** The flags of `loki lessons approve <id>`; null for anything it does not know. */
+function approvalSaid(args: readonly string[]): ApprovalSaid | null {
+  const replaces: string[] = [];
+  let until: LessonEnd | null = null;
+  for (let k = 0; k < args.length; k++) {
+    const [flag, inline] = args[k]!.split(/=(.*)/s), v = inline ?? args[++k] ?? "";
+    if (!v || v.startsWith("-")) return null;
+    if (flag === "--replaces") replaces.push(...v.split(",").filter(Boolean));
+    else if (flag === "--until") { until = parseEnd(v); if (!until) { process.stderr.write(`Error: ${END_HELP}\n`); return null; } }
+    else return null;
+  }
+  return { ...(replaces.length ? { replaces } : {}), ...(until ? { until } : {}) };
+}
 /** The line for comments whose note a person dropped before; empty when there are none. */
 const droppedSay = (n: number): string => (n ? `${n} ${n === 1 ? "note was" : "notes were"} dropped before and ${n === 1 ? "stays" : "stay"} dropped.\n` : "");
-const LESSONS_USAGE = "Usage: loki lessons [--json]          list the lessons, where each stands and its proposed guidance edit\n       loki lessons approve <id>     approve one so every later run here finds it in .loki-knowledge/reviews/ (on this machine)\n       loki lessons apply <id>       write its proposed AGENTS.md line or .loki-checklist.json item for you to commit\n(also: loki memory lessons ...)";
+const LESSONS_USAGE = "Usage: loki lessons [--json]          list the lessons, where each stands and its proposed guidance edit\n       loki lessons approve <id>     approve one so every later run here finds it in .loki-knowledge/reviews/ (on this machine)\n         --replaces <id>             the older lesson it replaces (repeatable): it is kept, and no run reads it\n         --until <day or package@version>  when it ends: a last day (2027-03-31), or the version at which it no longer holds (react@19)\n       loki lessons take-back <id>   take that yes back: the lesson waits again, and what it replaced is read again\n       loki lessons apply <id>       write its proposed AGENTS.md line or .loki-checklist.json item for you to commit\n(also: loki memory lessons ...)";
 
 // "Did you mean" line for a mistyped flag, or empty when no allowed flag is close.
 function flagHint(bad: string, allowed: readonly string[]): string {
@@ -323,21 +338,32 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
   if (argv.length === 0) {
     // Bare `loki memory`: the learnings summary followed by this repo's PR lessons.
     const rc = await runMemoryList();
-    process.stdout.write(`\n${formatLessonList(loadLessons(process.cwd()), headApprovals())}`);
+    process.stdout.write(`\n${formatLessonList(loadLessons(process.cwd()), headApprovals(), undefined, lessonStanding(process.cwd()))}`);
     return rc;
   }
   const sub = argv[0] ?? "list";
   switch (sub) {
     case "lessons": {
       const act = argv[1];
-      if (act === "approve" || act === "apply") { // R3 approved learning: nothing here commits, pushes or posts
-        const id = argv[2];
-        if (!id || id.startsWith("-") || argv.length > 3) { process.stderr.write(`${LESSONS_USAGE}\n`); return 2; }
+      if (act === "approve" || act === "apply" || act === "take-back") { // R3 approved learning: nothing here commits, pushes or posts
+        const id = argv[2], said = act === "approve" ? approvalSaid(argv.slice(3)) : argv.length > 3 ? null : {};
+        if (!id || id.startsWith("-") || !said) { process.stderr.write(`${LESSONS_USAGE}\n`); return 2; }
         if (act === "approve") {
           if (agentSeated(process.env)) { process.stderr.write("only a person can approve a lesson; an agent's session cannot\n"); return 1; }
-          const l = approveLesson(process.cwd(), id);
+          let l: Lesson | null;
+          try { l = approveLesson(process.cwd(), id, undefined, said); } catch (e) { process.stderr.write(`Error: ${e instanceof Error ? e.message : String(e)}. Nothing was changed.\n`); return 1; }
           if (!l) { process.stderr.write(`Error: no such lesson '${id}'\n`); return 1; }
-          process.stdout.write(`Approved ${l.id}: every later run in this repository finds it under .loki-knowledge/reviews/, on this machine. To share it with the team, run 'loki lessons apply ${l.id}' and merge the edit.\n`);
+          const st = lessonStanding(process.cwd())(l), older = l.approval?.replaces ?? [];
+          if (st.replaced_by) { process.stdout.write(`Approved ${l.id}, but no run reads it: ${approvalLabel(l, () => new Set(), undefined, st)}\n`); return 0; }
+          process.stdout.write(`Approved ${l.id}: every later run in this repository finds it under .loki-knowledge/reviews/, on this machine. To share it with the team, run 'loki lessons apply ${l.id}' and merge the edit.\n${older.length ? `It replaces ${older.join(", ")}: kept, and no run reads ${older.length === 1 ? "it" : "them"}. To bring ${older.length === 1 ? "it" : "them"} back: loki lessons take-back ${l.id}\n` : ""}${st.end ? `${st.end.say[0]!.toUpperCase()}${st.end.say.slice(1)}.${st.end.state === "unread" ? " Runs read the lesson until it can be." : ""}\n` : ""}`);
+          return 0;
+        }
+        if (act === "take-back") {
+          if (agentSeated(process.env)) { process.stderr.write("only a person can take back a yes; an agent's session cannot\n"); return 1; }
+          if (!approvalOn()) { process.stderr.write("Not taken back: LOKI_PR_LESSONS_APPROVAL is off here, so runs would go on reading the lesson.\n"); return 1; }
+          const got = takeBackApproval(process.cwd(), id);
+          if (!got) { process.stderr.write(`Error: no yes stands for '${cleanQuoted(id, 80)}' here\n`); return 1; }
+          process.stdout.write(`${headApprovals()().has(id) ? `Taken back, but the guidance on the base still carries ${id}, so runs still read it: take its line out there.` : `Taken back: ${id} waits for a yes again, and no run reads it until then.`}\n${backSay(got.back)}`);
           return 0;
         }
         try {
@@ -349,12 +375,12 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
       if (act !== undefined && !act.startsWith("-")) { process.stderr.write(`Error: unknown subcommand '${act}' for 'lessons'\n${LESSONS_USAGE}\n`); return 2; }
       if (unknownFlag("lessons", argv.slice(1), ["--json"], LESSONS_USAGE)) return 2;
       await readGuideMerges(process.cwd()).catch(() => 0);
-      const lessons = loadLessons(process.cwd()), onBase = headApprovals(), marked = (): Set<string> => markedOnBase(process.cwd());
+      const lessons = loadLessons(process.cwd()), onBase = headApprovals(), marked = (): Set<string> => markedOnBase(process.cwd()), standing = lessonStanding(process.cwd());
       if (argv.slice(1).includes("--json")) {
-        process.stdout.write(`${JSON.stringify(lessons.map((l) => lessonJson(l, onBase, marked)), null, 2)}\n`);
+        process.stdout.write(`${JSON.stringify(lessons.map((l) => lessonJson(l, onBase, marked, standing(l))), null, 2)}\n`);
         return 0;
       }
-      process.stdout.write(formatLessonList(lessons, onBase, marked));
+      process.stdout.write(formatLessonList(lessons, onBase, marked, standing));
       return 0;
     }
     case "brief": {
@@ -395,9 +421,9 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
       if (!id) { process.stderr.write(`Usage: loki memory ${sub} <prl-id>\n`); return 2; }
       if (agentSeated(process.env)) { process.stderr.write("only a person can bring back or forget a note; an agent's session cannot\n"); return 1; }
       if (sub === "forget") {
-        const gone = removeLesson(process.cwd(), id);
+        const gone = removeLesson(process.cwd(), id), replaced = lessonStanding(process.cwd()), left = loadLessons(process.cwd());
         if (!gone) { process.stderr.write(`Error: no such lesson '${id}'\n`); return 1; }
-        process.stdout.write(`Forgot ${gone.id}: ${cleanQuoted(gone.text, 4000)}\nTo bring it back: loki memory bring-back ${gone.id}\n`);
+        process.stdout.write(`Forgot ${gone.id}: ${cleanQuoted(gone.text, 4000)}\nTo bring it back: loki memory bring-back ${gone.id}\n${backSay(gone.approval?.state === "approved" ? (gone.approval.replaces ?? []).filter((o) => left.some((l) => l.id === o && !replaced(l).replaced_by)) : [])}`);
         return 0;
       }
       if (!approvalOn()) { process.stderr.write("Not brought back: LOKI_PR_LESSONS_APPROVAL is off here, so a run would read the note before anyone said yes.\n"); return 1; }
