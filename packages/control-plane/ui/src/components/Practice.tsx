@@ -2,6 +2,7 @@
 // in sight, and Stop. Nothing but the second press starts anything. Titles and reasons are outside text, drawn as text only.
 import { useCallback, useEffect, useState } from "react";
 import { get, HttpError, sendJson } from "../api";
+import { useLive } from "../lib/touch";
 import { Button, Checkbox, TextField } from "./Controls";
 import { Loading } from "./Status";
 import { DataTable, type Column } from "./Table";
@@ -66,11 +67,7 @@ export function Practice({ repo }: { repo: string }) {
 
   // a press is answered when the job stands or the command gave its reason: read until then
   const starting = answer?.starting === true;
-  useEffect(() => {
-    if (!starting) return;
-    const t = setInterval(() => { get<PracticeAnswer>(path).then(setAnswer, () => {}); }, 1500);
-    return () => clearInterval(t);
-  }, [starting, path]);
+  useLive(() => get<PracticeAnswer>(path).then(setAnswer), 1500, starting, path);
 
   const summary = answer?.summary ?? null;
   const price = quote && quote.n === n ? quote.price : null;

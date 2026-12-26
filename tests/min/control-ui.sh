@@ -102,7 +102,7 @@ check("style guard: lines of tokens.css and parts.css (the end state is 520)", t
 check("style guard: bytes of tokens.css and parts.css (44,000)", tp.bytes, 44000, "");
 const units = hits(/(?<![\w.])[0-9.]+vh\b/g).concat(hits(/\(\s*hover\s*:\s*none\s*\)/g));
 check("style guard: a vh unit or (hover:none) in a sheet (dvh, and the touch block)", units.length, 0, show(units));
-const mine = code.filter((f) => rel(f) !== "lib/touch.ts").flatMap((f) => [...strip(readFileSync(f, "utf8")).matchAll(/navigator\.clipboard|setInterval\([^\n]*\b(?:read|load|fetch|refresh|poll)\w*/gi)].map((m) => `${rel(f)}: ${m[0].slice(0, 50)}`));
+const mine = code.filter((f) => rel(f) !== "lib/touch.ts").flatMap((f) => [/navigator\.clipboard|setInterval\([^\n]*\b(?:read|load|fetch|refresh|poll)\w*/gi, /setInterval\([^\n]*\b(?:get|hubGet|get[A-Z]\w*)\s*[(<]/g].flatMap((re) => [...strip(readFileSync(f, "utf8")).matchAll(re)].map((m) => `${rel(f)}: ${m[0].slice(0, 50)}`)));
 const typed = code.flatMap((f) => readFileSync(f, "utf8").split("\n").filter((l) => /<TextField[^\n]*label=(?:\{`|")Type /.test(l) && !l.includes('kind="code"')).map((l) => `${rel(f)}: ${l.trim().slice(0, 60)}`));
 check("style guard: a word to type back that a phone keyboard would capitalise (kind=\"code\")", typed.length, 0, show(typed));
 check("style guard: navigator.clipboard, or a setInterval that reads, outside lib/touch.ts (copyText, useLive)", mine.length, 0, show(mine));
@@ -123,6 +123,82 @@ while IFS= read -r l; do
     case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; INFO*) echo "$l" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "the style guard printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
+# ---- One read layer and one poller (ui/src/api.ts get, lib/touch.ts poller): pure legs with a stand-in fetch and a clock that only the leg moves ----
+# Planted defects (each reverted): api.ts ask() starts a new read although one is on its way; write() no longer counts the write; send() sends no
+# if-none-match; lib/touch.ts run() ignores busy; done() keeps gap at everyMs after a slow or failed read.
+mkdir -p "$T/reads"
+cat > "$T/reads/reads.ts" <<'READS'
+import { join } from "node:path";
+const store = (): unknown => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) }; };
+Object.assign(globalThis, { localStorage: store(), sessionStorage: store() });
+const ui = process.argv[2]!, api: any = await import(join(ui, "api.ts")), touch: any = await import(join(ui, "lib/touch.ts")), pages: any = await import(join(ui, "lib/pages.ts"));
+type Sent = { path: string; method: string; tag: string | null; answer: (body: unknown, init?: ResponseInit) => void };
+let sent: Sent[] = [];
+globalThis.fetch = ((u: string, o: RequestInit = {}) => new Promise<Response>((res) => { sent.push({ path: u, method: o.method ?? "GET", tag: new Headers(o.headers).get("if-none-match"), answer: (body, init) => res(body === null ? new Response(null, init) : Response.json(body, init)) }); })) as typeof fetch;
+const tick = (): Promise<unknown> => new Promise((r) => setTimeout(r, 5));
+const eq = (a: unknown, b: unknown, w: string): void => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`); };
+const leg = async (name: string, f: () => Promise<void>): Promise<void> => {
+  sent = [];
+  try { await Promise.race([f(), new Promise((_, no) => setTimeout(() => no(new Error("never settled")), 1000))]); console.log(`PASS ${name}`); }
+  catch (e) { console.log(`FAIL ${name}: ${(e as Error).message}`); }
+};
+await leg("two readers of one path share one request and one promise (hubGet too)", async () => {
+  const a = api.get("/v1/a"), b = api.get("/v1/a"), c = pages.hubGet("/v1/a");
+  await tick(); eq([sent.length, a === b, a === c], [1, true, true], "shared");
+  sent[0]!.answer({ n: 1 }); eq(await c, { n: 1 }, "answer");
+});
+await leg("a read after a write, or asked fresh, follows the one on its way", async () => {
+  const before = api.get("/v1/b"); await tick();
+  const w = api.sendJson("POST", "/v1/w", {}); await tick(); sent[1]!.answer({}); await w;
+  const after = api.get("/v1/b"), again = api.get("/v1/b", { fresh: true }); await tick();
+  eq([sent.length, after === again, after === before], [2, true, false], "queued, not beside it");
+  sent[0]!.answer({ n: "old" }); eq(await before, { n: "old" }, "the first");
+  await tick(); eq(sent.length, 3, "one more follows"); sent[2]!.answer({ n: "new" }); eq(await after, { n: "new" }, "after the write");
+});
+await leg("a read with no answer fails in words after its time limit, and the next one starts anew", async () => {
+  const e: any = await api.within(30, () => api.get("/v1/c")).then(() => null, (x: unknown) => x);
+  eq([e?.status, e?.code, e?.message], [0, "timeout", "The Hub did not answer in 0.03 seconds."], "timeout");
+  const next = api.get("/v1/c"); await tick(); eq(sent.length, 2, "a new request"); sent[1]!.answer({ n: 2 }); await next;
+});
+await leg("an ETag answers 304 from the kept body, and never for another sign-in", async () => {
+  api.keepToken("one");
+  let p = api.get("/v1/d"); await tick(); sent[0]!.answer({ n: 3 }, { headers: { etag: 'W/"x"' } }); await p;
+  p = api.get("/v1/d"); await tick(); eq(sent[1]!.tag, 'W/"x"', "asked with the tag"); sent[1]!.answer(null, { status: 304 }); eq(await p, { n: 3 }, "kept body");
+  api.keepToken("two"); p = api.get("/v1/d"); await tick(); eq(sent[2]!.tag, null, "another sign-in"); sent[2]!.answer({ n: 4 }); await p;
+  api.keepToken("one"); p = api.get("/v1/d"); await tick(); eq(sent[3]!.tag, null, "kept answers went with the switch"); sent[3]!.answer({ n: 5 }); await p;
+  api.dropToken();
+});
+const clock = () => {
+  let at = 0, hidden = false; let due: { at: number; f: () => void } | null = null;
+  return { now: () => at, set: (f: () => void, ms: number) => (due = { at: at + ms, f }), clear: (t: unknown) => { if (t === due) due = null; }, hidden: () => hidden,
+    hide: (h: boolean) => { hidden = h; }, wait: (): number | null => (due ? due.at - at : null), pass: (ms: number) => { at += ms; if (due && due.at <= at) { const f = due.f; due = null; f(); } } };
+};
+const held = () => { const asked: { ok: () => void; no: () => void }[] = []; return { asked, read: () => new Promise<void>((res, rej) => { asked.push({ ok: () => res(), no: () => rej(new Error("x")) }); }) }; };
+await leg("a poll whose read never settles starts no second read", async () => {
+  const c = clock(), h = held(), p = touch.poller(h.read, 3000, c);
+  p.run(); p.start(); for (let i = 0; i < 100; i++) { c.pass(3000); p.run(); }
+  eq([h.asked.length, c.wait()], [1, null], "one read, no timer");
+});
+await leg("a poll waits twice a slow answer, doubles after a failure up to a minute, and resets after a quick one", async () => {
+  const c = clock(), h = held(), p = touch.poller(h.read, 3000, c);
+  const next = async (took: number, ok: boolean): Promise<number | null> => { c.pass(took); h.asked.at(-1)![ok ? "ok" : "no"](); await tick(); const w = c.wait(); c.pass(w ?? 0); return w; };
+  p.run(); p.start();
+  const got = [await next(100, true), await next(4000, true), await next(100, false), await next(100, false), await next(100, false), await next(100, false), await next(100, false), await next(100, true)];
+  eq(got, [3000, 8000, 16000, 32000, 60000, 60000, 60000, 3000], "waits");
+  eq(h.asked.length, 9, "one read per wait");
+});
+await leg("a hidden page sets no next read", async () => {
+  const c = clock(), h = held(), p = touch.poller(h.read, 3000, c);
+  p.run(); p.start(); c.hide(true); h.asked[0]!.ok(); await tick(); eq(c.wait(), null, "no timer");
+});
+process.exit(0);
+READS
+res="$(bun "$T/reads/reads.ts" "$CP/ui/src" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "reads: ${l#PASS }" ;; FAIL\ *) bad "reads: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "reads driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
 # ---- Control Plane tenancy (lane A4; on by default since #991): driver tests/min/fixtures/control-tenancy.ts, in-process, nothing bound or spawned ----
 echo "TEST: control plane tenancy (organisations, roles, scoped tokens)"

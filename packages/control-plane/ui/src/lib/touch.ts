@@ -1,5 +1,6 @@
 // What a touch screen and a sleeping phone need: the breakpoints, copy, polls that stop with the page, the on screen keyboard and the back button.
 import { useEffect, useRef, useSyncExternalStore } from "react";
+import { within } from "../api";
 import { toast, useMedia } from "../components/Controls";
 
 /** The one list of breakpoints; parts.css and tokens.css use the same five. */
@@ -60,32 +61,53 @@ const listen = (f: () => void): (() => void) => {
 };
 export const useOnline = (): { online: boolean; readAt: number | null } => useSyncExternalStore(listen, snapshot, snapshot);
 
-const STALE_MS = 5000;
-/** Reads now, then every everyMs while the page is visible. A read that returns a promise and resolves counts as a read that succeeded. A new key (another run, another code) reads at once. */
+const STALE_MS = 5000, SLOWEST_MS = 60_000;
+export const POLL_TIMEOUT_MS = 15_000;
+export interface PollClock { now(): number; set(f: () => void, ms: number): unknown; clear(t: unknown): void; hidden(): boolean }
+const pageClock: PollClock = { now: () => Date.now(), set: (f, ms) => setTimeout(f, ms), clear: (t) => clearTimeout(t as ReturnType<typeof setTimeout>), hidden: () => document.visibilityState === "hidden" };
+/** A poll that never overlaps itself: no read starts while the last is unsettled. The next one comes after the larger of everyMs and twice the last read's time;
+ *  a failure doubles the wait up to a minute; an answer under a second puts it back to everyMs. */
+export function poller(read: () => void | Promise<void>, everyMs: number, clock: PollClock = pageClock): { run(): void; start(): void; stop(): void; ranAt(): number } {
+  let timer: unknown = null, last = 0, busy = false, on = false, gap = everyMs;
+  const drop = (): void => { if (timer !== null) clock.clear(timer); timer = null; };
+  const arm = (): void => { if (on && !busy && timer === null && !clock.hidden()) timer = clock.set(() => { timer = null; run(); }, gap); };
+  const done = (ok: boolean): void => {
+    const took = clock.now() - last;
+    busy = false;
+    gap = !ok ? Math.max(everyMs, Math.min(SLOWEST_MS, 2 * gap)) : took < 1000 ? everyMs : Math.max(everyMs, 2 * took);
+    arm();
+  };
+  const run = (): void => {
+    if (busy) return;
+    drop();
+    busy = true;
+    last = clock.now();
+    let r: void | Promise<void>;
+    try { r = within(POLL_TIMEOUT_MS, read); } catch { done(false); return; }
+    if (r) r.then(() => { told(); done(true); }, () => done(false));
+    else done(true);
+  };
+  return { run, start: () => { on = true; arm(); }, stop: () => { on = false; drop(); }, ranAt: () => last };
+}
+/** Reads now, then about every everyMs while the page is visible (poller above). A read that returns a promise and resolves counts as a read that succeeded.
+ *  A new key (another run, another code) reads at once. */
 export function useLive(read: () => void | Promise<void>, everyMs: number, on = true, key = ""): void {
   const latest = useRef(read);
   latest.current = read;
   useEffect(() => {
     if (!on) return;
-    let timer: ReturnType<typeof setInterval> | null = null, last = 0;
-    const run = (): void => {
-      last = Date.now();
-      const r = latest.current();
-      if (r) r.then(told, () => undefined);
-    };
-    const stop = (): void => { if (timer) clearInterval(timer); timer = null; };
-    const start = (): void => { if (!timer && document.visibilityState !== "hidden") timer = setInterval(run, everyMs); };
+    const poll = poller(() => latest.current(), everyMs);
     const wake = (): void => {
-      if (document.visibilityState === "hidden") { stop(); return; }
-      if (Date.now() - last > STALE_MS) run();
-      start();
+      if (document.visibilityState === "hidden") { poll.stop(); return; }
+      if (Date.now() - poll.ranAt() > STALE_MS) poll.run();
+      poll.start();
     };
-    run();
-    start();
+    poll.run();
+    poll.start();
     document.addEventListener("visibilitychange", wake);
     for (const e of ["pageshow", "online", "focus"]) window.addEventListener(e, wake);
     return () => {
-      stop();
+      poll.stop();
       document.removeEventListener("visibilitychange", wake);
       for (const e of ["pageshow", "online", "focus"]) window.removeEventListener(e, wake);
     };

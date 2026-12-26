@@ -648,7 +648,7 @@ export function GoalsView({ list, id, repo = null, one = null, prs = null, codeO
     const kept = !one?.data && list.data?.fresh === false ? Math.max(0, Math.round((Date.now() - Date.parse(list.data.read_at)) / 1000)) : null;
     const notes = <>
       {kept === null ? null : <p className="lk-f3 lk-sm" role="status">Read {kept} s ago, reading again</p>}
-      {one?.error ? <Note>Could not read this goal again. {one.error}</Note> : null}
+      {one?.error ? <Note>Could not read this goal again. {one.error} <Button small onClick={acts.onActed}>Try again</Button></Note> : null}
     </>;
     return <Detail key={keyOf(open)} g={open} prs={prs} going={going} back={back} notes={notes} codeOnly={codeOnly} {...acts} />;
   }
@@ -656,7 +656,7 @@ export function GoalsView({ list, id, repo = null, one = null, prs = null, codeO
     <div className="lk-pad" data-testid="goal-page">
       {!one || (one.loading && !one.error) ? <Loading what="Reading the goal" rows={5} />
         : one.status === 404 ? <Empty title="This goal is not shown here" action={gone} center>This goal is not shown on this machine now. Its folder may be gone, or a newer goal took its place.</Empty>
-        : <ErrorNote what={one.error ?? "The goal could not be read."} action={gone} />}
+        : <ErrorNote what={one.error ?? "The goal could not be read."} action={<><Button onClick={acts.onActed}>Try again</Button>{gone}</>} />}
     </div>
   );
 }
@@ -667,15 +667,21 @@ const LIST = "/v1/programs", LIST_MS = 60_000, ONE_MS = 20_000, AGAIN_MS = 2_500
 const pathOf = (id: string, repo: string | null): string => `${LIST}/${encodeURIComponent(id)}${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`;
 let reads: Readonly<Record<string, Read<unknown>>> = {}, answered: Readonly<Record<string, string>> = {}, due: Due | null = null;
 let version = 0;
-const subs = new Set<() => void>(), queued = new Set<string>(), told = (): void => { version++; for (const f of subs) f(); };
+const subs = new Set<() => void>(), told = (): void => { version++; for (const f of subs) f(); };
 const onChange = (f: () => void): (() => void) => { subs.add(f); return () => { subs.delete(f); }; };
-function read(path: string, every: number, force = false): void {
+/** Reads path unless it was read in the last `every` ms. force: something changed, so a read already on its way may be too old and one more follows it
+ *  (get's fresh). The promise rejects when the Hub gave no answer, so a poll waits longer; a goal that is not there (404) is an answer. */
+function read(path: string, every: number, force = false): Promise<void> {
   const had = reads[path] ?? NEVER, at = Date.now(), put = (r: Partial<Read<unknown>>): void => { reads = { ...reads, [path]: { ...(reads[path] ?? NEVER), ...r } }; told(); };
-  if (had.loading) { if (force) queued.add(path); return; } // asked for after something changed: the read on its way may be too old, so one more follows it
-  if (!force && at - had.at < every) return;
+  if (!force && (had.loading || at - had.at < every)) return Promise.resolve();
   put({ loading: true });
-  const end = (r: Partial<Read<unknown>>): void => { put({ ...r, loading: false, at }); if (queued.delete(path)) read(path, every, true); };
-  hubGet<unknown>(path).then((data) => end({ data, error: null, status: 200 }), (e: unknown) => end(e instanceof HttpError ? { error: e.message, status: e.status, ...(e.status === 404 || e.code === "goal_stopped" ? { data: null } : {}) } : { error: "The Hub did not answer. Check that it is running, then try again.", status: 0 }));
+  const end = (r: Partial<Read<unknown>>): void => put({ ...r, loading: false, at });
+  const done = hubGet<unknown>(path, { fresh: force }).then((data) => end({ data, error: null, status: 200 }), (e: unknown) => {
+    end(e instanceof HttpError ? { error: e.message, status: e.status, ...(e.status === 404 || e.code === "goal_stopped" ? { data: null } : {}) } : { error: "The Hub did not answer. Check that it is running, then try again.", status: 0 });
+    if (!(e instanceof HttpError && e.status === 404)) throw e;
+  });
+  done.catch(() => undefined); // the page shows the error; only a poll acts on the rejection
+  return done;
 }
 /** A stop the route accepted, put into what was read before it, so the page does not say the goal is working until the next read is in. */
 function patchStopped(g: Goal): void {
@@ -706,8 +712,8 @@ export function Goals({ tick, id, back }: { tick: number; id: string; back: Back
   const repo = useRoute().query?.["repo"] ?? null, raw = (reads[LIST] ?? NEVER) as Read<GoalsAnswer>, all = raw.data ? { ...raw, data: { ...raw.data, programs: raw.data.programs.map(withAnswers) } } : raw, goals = all.data?.programs ?? [];
   const row = pick(goals, id, repo), shown = pathOf(id, repo ?? (row && twice(row, goals) ? row.repo : null));
   const got = (reads[shown] ?? null) as Read<Goal> | null, one = got?.data ? { ...got, data: withAnswers(got.data) } : got, coming = due && (!arrived(due, raw) || (one?.data && isDue(due, one.data) && isStopped(one.data))) ? due : null; // both reads have to say so, or the open goal would look stopped again for a moment
-  const look = useCallback((force = false): void => { read(LIST, LIST_MS, force); read(shown, ONE_MS, force); }, [shown]);
-  useEffect(() => { look(); }, [tick, look]); // a run's event may mean a part changed; the waits above keep that to a read now and then
+  const look = useCallback((force = false): Promise<void> => { const both = Promise.all([read(LIST, LIST_MS, force), read(shown, ONE_MS, force)]).then(() => undefined); both.catch(() => undefined); return both; }, [shown]);
+  useEffect(() => { void look(); }, [tick, look]); // a run's event may mean a part changed; the waits above keep that to a read now and then
   const askedAgain = useRef(false); // an answer from before gets one more read after a moment, not a chain of them
   useEffect(() => {
     if (raw.data?.fresh !== false) { askedAgain.current = false; return; }
@@ -715,12 +721,12 @@ export function Goals({ tick, id, back }: { tick: number; id: string; back: Back
     const t = setTimeout(() => { askedAgain.current = true; read(LIST, 0, true); }, AGAIN_MS);
     return () => clearTimeout(t);
   }, [raw.data]);
-  useLive(() => { setNow(Date.now()); look(); }, 30_000); // a planner at work sends no run event
-  useLive(() => { if (due && Date.now() - due.at > DUE_FOR) { due = null; told(); } else look(true); }, DUE_EVERY, !!coming);
+  useLive(() => { setNow(Date.now()); return look(); }, 30_000); // a planner at work sends no run event
+  useLive(() => { if (due && Date.now() - due.at > DUE_FOR) { due = null; told(); return undefined; } return look(true); }, DUE_EVERY, !!coming);
   useEffect(() => { if (due && !coming) { due = null; look(true); } }, [coming, look]); // it is there: the goal's own read follows
   const pr = one?.data?.pull_request?.url ?? one?.data?.repos?.find((r) => r.pull_request)?.pull_request ?? null;
   useEffect(() => { if (!pr) return; let alive = true; getPrState().then((x) => { if (alive) setPrs(x); }).catch(() => undefined); return () => { alive = false; }; }, [pr, tick]);
-  const acted = useCallback((): void => look(true), [look]);
+  const acted = useCallback((): void => { void look(true); }, [look]);
   const onStopped = useCallback((g: Goal): void => { patchStopped(g); look(true); }, [look]);
   const onContinued = useCallback((g: Goal, going: boolean): void => { if (going) goalSetGoing(g.goal, g.repo); else goalNotStarted(g.goal); }, []);
   const onPlanSent = useCallback((g: Goal): void => { patchPlanSent(g); look(true); }, [look]);
