@@ -31,6 +31,7 @@ import { liveLessonCandidates, stepLoop } from "../metrics/improve_loop.ts"; // 
 import { improveDir, type AppliedItem } from "../metrics/improve.ts"; // used inside function bodies only
 import { standingOf } from "./provenance.ts";
 import { gitDirs } from "./repo_record.ts";
+import { comparisonId } from "../metrics/compare_arms.ts"; // used inside function bodies only
 import type { WorkRecord, WorkRef } from "./work_record.ts";
 
 export interface GhResult { code: number; stdout: string; stderr: string }
@@ -767,6 +768,8 @@ function retrieve(repoDir: string, task: string, limit: number, likelyFiles: rea
 
 export interface InjectRecord {
   ids: string[]; run_ids: string[]; bytes: number; run_bytes: number; worked: string | null; org_bytes?: number; org_lines?: number;
+  /** Whether lessons were on for the run, and LOKI_COMPARE_ID when it was set: what `loki runs --compare lessons` reads. */
+  switch: "on" | "off"; comparison_id?: string;
   /** R3: stored lessons not read because they are proposed and not approved (count only). */
   held_unapproved?: number;
   /** The improvement loop's lesson candidates this brief matched (metrics/improve_loop.ts): applied (rendered), observe (matched, not rendered) or user (LOKI_PR_LESSONS=1 put it there). */
@@ -781,7 +784,9 @@ export function lessonsForBrief(repoDir: string, runId: string, task: string, li
     try { recordUse(repoDir, runId, ls.map((l) => l.id)); } catch { /* memory is best-effort */ }
     const text = formatLessonsForBrief(ls), runs = ls.filter((l) => l.kind === "run");
     if (runDir) try {
-      const rec: InjectRecord = { ids: ls.map((l) => l.id), run_ids: runs.map((l) => l.id), bytes: Buffer.byteLength(text), run_bytes: Buffer.byteLength(formatRunLessons(runs)), worked: ls.find((l) => l.worked)?.justified_by?.run_id ?? null };
+      const rec: InjectRecord = { ids: ls.map((l) => l.id), run_ids: runs.map((l) => l.id), bytes: Buffer.byteLength(text), run_bytes: Buffer.byteLength(formatRunLessons(runs)), worked: ls.find((l) => l.worked)?.justified_by?.run_id ?? null, switch: lessonsInjected() ? "on" : "off" };
+      const pair = comparisonId();
+      if (pair) rec.comparison_id = pair;
       if (held > 0) rec.held_unapproved = held;
       if (improve.length) rec.improve = improve; // only when the loop matched something: with no loop.json the file is what it always was
       writeFileSync(join(runDir, "lessons-injected.json"), JSON.stringify(rec) + "\n");

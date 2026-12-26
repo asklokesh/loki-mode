@@ -718,6 +718,78 @@ mkdir -p "$T/once/home2"
 once="$(HOME="$T/once/home2" bun -e 'const L = await import(process.argv[1]); process.stdout.write(String(L.loadLessons(process.argv[2]).length))' "$ROOT/loki-ts/src/util/pr_lessons.ts" "$T/once/repo" 2>&1)"
 [ "$once" = 0 ] && ok "once-committed: notes that came with the repository's own commits are not read" || bad "once-committed: $(printf '%s' "$once" | cut -c1-300)"
 
+# --- RECALL: is the right lesson picked? A small seeded set through the real retrieve() (retrieveLessons, limit 3) and the real brief text. The words are
+# matched exactly, so a task that says it in other words is expected to miss: that is the printed number, never a red row. Red only when a task that uses
+# the lesson's own words loses its lesson (plant: retrieve sorts by a.n - b.n), or when the set itself was not scored in full.
+mkdir -p "$T/recall/home" "$T/recall/repo/.loki/memory/semantic"
+git -C "$T/recall/repo" init -q -b main
+cat > "$T/recall/legs.ts" <<'LEGS'
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, R] = process.argv.slice(2) as [string, string];
+const L = await import(`${root}/loki-ts/src/util/pr_lessons.ts`);
+const stored: Record<string, [text: string, path?: string]> = {
+  a1: ["Round money to cents only when printing an invoice, never while adding the lines up", "src/billing/invoice.ts"],
+  a2: ["Every database migration needs a down step that was run once", "db/migrations/0042_add_index.sql"],
+  a3: ["Read the clock through the injected timer in tests, a real sleep makes the suite flaky", "test/scheduler.test.ts"],
+  a4: ["Escape the search term before it goes into the regular expression", "src/search/query.ts"],
+  a5: ["Return 404 and not 403 for a project of another tenant, so its name does not leak", "src/api/projects.ts"],
+  a6: ["Keep the retry count in the job record, a restart must not start the count again", "src/queue/worker.ts"],
+  a7: ["Close the file handle in a finally block, the export left descriptors open", "src/export/csv.ts"],
+  a8: ["Dates in the API are UTC with a trailing Z, the page turns them into local time", "src/api/format.ts"],
+  a9: ["Do not log the authorization header, mask it before the request is written down", "src/http/client.ts"],
+  a10: ["A new environment variable goes into the example file and the setup guide in the same change", ".env.example"],
+};
+const set: { how: "same" | "other" | "none"; task: string; want: string[] }[] = [
+  { how: "same", task: "Print the invoice total in cents without a rounding error", want: ["a1"] },
+  { how: "same", task: "Add a database migration for the archived column", want: ["a2"] },
+  { how: "same", task: "The scheduler suite is flaky, make its tests stable", want: ["a3"] },
+  { how: "same", task: "Search breaks when the term has a bracket in it", want: ["a4"] },
+  { how: "same", task: "Add a tenant check to the project endpoint", want: ["a5"] },
+  { how: "same", task: "Limit the retry count of a failing job", want: ["a6"] },
+  { how: "other", task: "Totals on bills are off by a penny", want: ["a1"] },
+  { how: "other", task: "Drop the legacy customers table", want: ["a2"] },
+  { how: "other", task: "Users typing a parenthesis in the filter box see a crash", want: ["a4"] },
+  { how: "other", task: "Downloading many spreadsheets ends in EMFILE", want: ["a7"] },
+  { how: "other", task: "Appointments show up an hour late for people in Berlin", want: ["a8"] },
+  { how: "other", task: "Tokens show up in our debug output", want: ["a9"] },
+  { how: "none", task: "Fix the spelling of the word receive on the about page", want: [] },
+  { how: "none", task: "Make the sidebar narrower on phones", want: [] },
+  { how: "none", task: "Upgrade the linter and fix what it reports", want: [] },
+  { how: "none", task: "Add a dark theme to the settings page", want: [] },
+];
+writeFileSync(join(R, ".loki/memory/semantic/pr-lessons.json"), JSON.stringify({ version: 2, lessons: Object.entries(stored).map(([id, [text, path]], i) => ({ id, text, source: { pr: `o/r#${i + 1}`, pr_url: "", comment_url: `https://github.com/o/r/pull/${i + 1}#r1`, kind: "review_comment", author: "c", path }, learned_at: "2026-10-01T00:00:00Z", uses: [], approval: { state: "approved", text_sha256: L.textSha(text) } })) }));
+process.env.LOKI_PR_LESSONS = "1";
+const sum: Record<string, { tasks: number; want: number; got: number; wrong: number; bytes: number }> = {};
+for (const x of set) {
+  const got = L.retrieveLessons(R, x.task), ids = got.map((l: { id: string }) => l.id), hit = x.want.filter((w) => ids.includes(w)).length;
+  const s = (sum[x.how] ??= { tasks: 0, want: 0, got: 0, wrong: 0, bytes: 0 });
+  s.tasks++; s.want += x.want.length; s.got += hit; s.wrong += ids.length - hit; s.bytes += Buffer.byteLength(L.formatLessonsForBrief(got));
+}
+const said = (k: string): string => { const s = sum[k]!; return `${s.want ? `${s.got} of ${s.want} expected lessons picked, ` : ""}${s.wrong} wrong ones, ${s.bytes} bytes over ${s.tasks} tasks`; };
+const all = Object.values(sum).reduce((a, s) => ({ tasks: a.tasks + s.tasks, want: a.want + s.want, got: a.got + s.got, wrong: a.wrong + s.wrong, bytes: a.bytes + s.bytes }));
+console.log(`all: ${all.got} of ${all.want} expected lessons picked, ${all.wrong} wrong ones, ${all.bytes} bytes over ${all.tasks} tasks`);
+console.log(`the task uses the lesson's words: ${said("same")}\nthe task says it in other words: ${said("other")}\nno lesson fits the task: ${said("none")}`);
+console.log(JSON.stringify([all.tasks === set.length, sum.same!.got === sum.same!.want]));
+LEGS
+recall="$(HOME="$T/recall/home" bun "$T/recall/legs.ts" "$ROOT" "$T/recall/repo" 2>&1)"
+printf '%s\n' "$recall" | sed '$d' | sed 's/^/    recall, /'
+[ "$(printf '%s\n' "$recall" | tail -n 1)" = '[true,true]' ] && ok "recall: every task of the set is scored through retrieve, and a task that uses the lesson's words gets its lesson" || bad "recall: $(printf '%s' "$recall" | tail -n 3 | cut -c1-400)"
+
+# --- COMPARE LESSONS: the record a brief leaves (lessonsForBrief) is what loki runs --compare lessons reads (metrics/compare_arms.ts armOf).
+# Plants: lessonsForBrief without `switch` (none and off read unknown); armOf without the worked test (an example alone reads with).
+cmpl="$(HOME="$T/recall/home" bun -e '
+const [root, R] = process.argv.slice(1), fs = await import("node:fs"), { join } = await import("node:path");
+const L = await import(root + "/loki-ts/src/util/pr_lessons.ts"), C = await import(root + "/loki-ts/src/metrics/compare_arms.ts");
+const at = (name) => { const d = join(R, ".loki/runs", name); fs.mkdirSync(d, { recursive: true }); return d; };
+const run = (name, task, on, pair) => { if (on) process.env.LOKI_PR_LESSONS = "1"; else delete process.env.LOKI_PR_LESSONS; if (pair) process.env.LOKI_COMPARE_ID = pair; else delete process.env.LOKI_COMPARE_ID;
+  L.lessonsForBrief(R, name, task, [], at(name)); const a = C.armOf("lessons", at(name)); return a.arm + (a.comparison ? " " + a.comparison : ""); };
+const put = (name, o) => { fs.writeFileSync(join(at(name), "lessons-injected.json"), JSON.stringify(o)); return C.armOf("lessons", at(name)).arm; };
+const T1 = "Print the invoice total in cents";
+let said = ""; const rc = [C.runCompare("lessons", false, { repoDir: R, out: (s) => { said += s; } }), C.runCompare("toString", false, { repoDir: R, out: () => {} })];
+console.log([run("c1", T1, true, "p1"), run("c2", T1, false, "p1"), run("c3", "zzz", true), put("c4", { ids: [], bytes: 0, worked: null }), put("c5", { ids: ["x"], bytes: 9, worked: null }), put("c6", { ids: ["x"], bytes: 9, worked: "r1", switch: "off" }), rc.join("/"), said.includes("about lessons in the brief: 0 with and 0 without")].join(","));' "$ROOT" "$T/recall/repo" 2>/dev/null)"
+[ "$cmpl" = "with p1,off p1,none,unknown,with,off,0/1,true" ] && ok "compare-lessons: a run's own record puts it in the with, off or none arm with its pair id; an older empty record is unknown, a worked example alone is no lesson" || bad "compare-lessons: $cmpl"
+
 # --- LOOP: loki improve loop (metrics/improve_loop.ts). Real stub runs first (every run above used this HOME with no loop started), then the
 # driver in a HOME of its own. The ledger lives in the repository record (~/.loki/repos/<key>/improve/loop.json, storeDir in util/repo_record.ts)
 # once the first run has created that record; ~/.loki/improve/<sha>/ is the place before a repository has a record: notes are kept there too since 13.46.0, a ledger never here.
