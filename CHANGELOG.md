@@ -5,6 +5,14 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.98.1 - FAILED needs something the change broke
+
+### Changed
+- When a project's tests were already failing before the change and Loki cannot compare the failures one by one, the run now reads NOT PROVEN and says what could not be compared. It read FAILED before. A new failing test, a new error, or a failure that names a changed file still reads FAILED. Nothing that was held can read VERIFIED through this.
+
+### Fixed
+- When the first check of a run was stopped by its time limit, a test that already failed before the change could make the run read FAILED. It reads NOT PROVEN now.
+
 ## v13.98.0 - Loki starts your app for pictures only when you allow it
 
 ### Changed
