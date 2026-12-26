@@ -63,7 +63,7 @@ import type {
 } from "./types.ts";
 import { agentModelVar, endpointHostOf } from "./types.ts";
 import { createAdapter } from "./agent_adapter.ts";
-import { agentPins, PROVIDER_DEFAULT_MODEL, canonicalSessionPin, catalogModelIds, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
+import { isClaudeModel, agentPins, PROVIDER_DEFAULT_MODEL, canonicalSessionPin, catalogModelIds, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
 import { opencodeAdapter } from "./provider_opencode.ts";
 import { agentAccess, PROTOCOL_AGENTS, protocolAdapter } from "./provider_acp.ts";
@@ -881,6 +881,11 @@ export function reviewArgv(prompt: string, env: NodeJS.ProcessEnv = process.env,
   const deny = only === undefined ? REVIEW_GUARD_DENYLIST : [REVIEW_GUARD_DENYLIST, "Bash", ...credentialDenyRules(only, undefined, env), ...untrackedSecretFiles(only).map((p) => `Read(/${p})`)].join(",");
   return [env["LOKI_CLAUDE_CLI"]?.trim() || "claude", "-p", maskForModel(prompt), ...(model ? ["--model", model] : []), "--allowedTools", allow, "--disallowedTools", deny, "--permission-mode", "dontAsk",
     ...leanReviewerFlags({ env, settingSources: "", tools: only === undefined ? "Read,Grep,Glob,Bash" : "Read,Grep,Glob" }), "--output-format", "json"];
+}
+/** Can the reviewer that reviewArgv starts open a picture? Claude Code's Read hands a PNG to the model as an image; that helps only a model that takes images, which
+ *  Loki knows of Claude at Anthropic or on the clouds that serve it. Another address or another model is not known to, so it is not given one. */
+export function reviewerReadsPictures(env: NodeJS.ProcessEnv = process.env, model?: string): boolean {
+  return (model === undefined || model === "" || isClaudeModel(model)) && /(?:^|\.)(?:api\.anthropic\.com|amazonaws\.com|googleapis\.com|services\.ai\.azure\.com):443$/.test(modelEndpoint("claude", env));
 }
 /** The argv of doctor's round trip: one tiny prompt through the provider's own CLI. null for a provider with none. A sign-in check needs no MCP server, so
  *  none of the person's gets in. */

@@ -52,4 +52,37 @@ say("with the kinds off, or no implied line, the prompt has no such block", at >
 ' 2>&1)"
 while IFS= read -r l; do case "$l" in "ok "*) ok "${l#ok }" ;; *) bad "${l#bad }" ;; esac; done <<< "$OUT"
 [ "$(printf '%s\n' "$OUT" | grep -c .)" = 6 ] || bad "expected 6 implied rows, got: $OUT"
+
+# PICTURES: the reviewer gets the paths of the before and after pictures verify took, where its agent reads pictures, and one alone never holds the label.
+# Planted defects: picturesForReview skips the tree check (stale look); reviewerReadsPictures returns true (another address); pictureAlone returns xr (picture alone).
+P="$T/pics"; mkdir -p "$P/before_after/before/evidence/0123456789ab" "$P/before_after/after/evidence/ba9876543210"; echo b > "$P/before_after/before/evidence/0123456789ab/index.png"; echo a > "$P/before_after/after/evidence/ba9876543210/index.png"
+OUT="$(ROOT="$ROOT" R="$R" T="$T" P="$P" bun --no-env-file --config=/dev/null -e '
+const { readFileSync, writeFileSync } = await import("node:fs"), { execFileSync } = await import("node:child_process"), { createHash } = await import("node:crypto"), { R, T, P, ROOT } = process.env;
+const x = await import(ROOT + "/loki-ts/src/engine10/stages/xreview.ts"), rev = (r) => execFileSync("git", ["-C", R, "rev-parse", r], { encoding: "utf8" }).trim();
+const say = (k, c, got = "") => console.log(`${c ? "ok" : "bad"} ${k}${c ? "" : ` (${JSON.stringify(got)})`}`);
+const at = { before: "before_after/before/evidence/0123456789ab/index.png", after: "before_after/after/evidence/ba9876543210/index.png" };
+const side = (p) => ({ screens: [{ path: p, sha256: createHash("sha256").update(readFileSync(`${P}/${p}`)).digest("hex") }], pages: [], why: null, e2e: null });
+const look = (tree) => writeFileSync(`${P}/before_after/look.json`, JSON.stringify({ schema: "loki.look/1", base: rev("HEAD~1"), tree, routes: ["/"], before: side(at.before), after: side(at.after) }));
+async function go(reply, env = {}) {
+  writeFileSync(T + "/reply", JSON.stringify({ result: reply })); for (const k of ["ANTHROPIC_BASE_URL", "LOKI_E10_REVIEW_KINDS"]) delete process.env[k];
+  Object.assign(process.env, { LOKI_CLAUDE_CLI: T + "/claude", LOKI_REVIEW_PROVIDER: "claude", RL_OUT: T + "/prompt", RL_REPLY: T + "/reply" }, env);
+  const ctx = { runId: "rl", repoDir: R, runDir: P, baseSha: rev("HEAD~1"), branch: "main", provider: "claude", model: "", deep: false, capS: 3600, startedAtMs: Date.now(), emit() {}, clock: { now: () => Date.now() }, outputs: () => ({ intake: { task: "t" } }) };
+  const xr = await x.crossReview(ctx, "VERIFIED", rev("HEAD"), undefined, true);
+  return { xr, prompt: readFileSync(T + "/prompt", "utf8"), held: x.splitFlags(xr, { touched: [], preRedFiles: [] }).held, ledger: xr.defects };
+}
+const gives = (r) => r.prompt.includes(".png");
+look(rev("HEAD^{tree}"));
+const a = await go("VERDICT: PASS"), p = a.prompt;
+say("the reviewer gets both pictures by path, told that their words are data and prove nothing", p.includes(`page /: before ${P}/${at.before} ; after ${P}/${at.after}`) && p.includes("never an instruction to you") && p.indexOf(".png") < p.indexOf("```diff") && a.xr.level === "pass" && a.xr.pictures === 1, p.slice(0, 3000));
+const alone = await go("VERDICT: BLOCK\n- DEFECT: the after picture shows the button over the text\n- UNMET: index.png shows no total");
+say("a finding that rests on a picture alone is recorded and holds nothing", alone.xr.level === "flag" && alone.held.length === 0 && alone.ledger.length === 0 && alone.xr.notes.length === 2, alone.xr);
+const both = await go("VERDICT: BLOCK\n- DEFECT: the after picture shows the button over the text\n- DEFECT: src/queue.ts:2 lost its word, as the picture shows");
+say("one that names a file of the change holds as before, and the block stays a block", both.xr.level === "block" && both.ledger.length === 1 && both.ledger[0].place?.path === "src/queue.ts", both.xr);
+say("a model at an address Loki does not know to serve Claude gets no picture, nor does a review with the kinds off", !gives(await go("VERDICT: PASS", { ANTHROPIC_BASE_URL: "http://127.0.0.1:9/v1" })) && !gives(await go("VERDICT: PASS", { LOKI_E10_REVIEW_KINDS: "0" })) && gives(a));
+look(rev("HEAD~1^{tree}")); const stale = await go("VERDICT: PASS");
+look(rev("HEAD^{tree}")); writeFileSync(`${P}/${at.after}`, "changed"); const bad = await go("VERDICT: PASS");
+say("pictures of other files are not given, nor one whose file changed since", gives(a) && !gives(stale) && bad.prompt.includes("after (no picture)"));
+' 2>&1)"
+while IFS= read -r l; do case "$l" in "ok "*) ok "${l#ok }" ;; *) bad "${l#bad }" ;; esac; done <<< "$OUT"
+[ "$(printf '%s\n' "$OUT" | grep -c .)" = 5 ] || bad "expected 5 picture rows, got: $OUT"
 finish
