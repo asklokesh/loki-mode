@@ -213,3 +213,63 @@ try {
 } catch (e) {
   console.log(`FAIL ${RED_LEG}: ${e instanceof Error ? e.message : String(e)}`);
 }
+
+// A run that stopped because the next model runs on a host nobody said yes to: the card names the host with Yes and No; a yes is the record `loki doctor --yes-stand-in` writes
+// and the run is given, and it is taken back on the same card. Plants: hostAsk returns null; the route's DELETE keeps the row; doctor.ts writes the file while a Hub answers.
+const HOST_LEG = "A run held by a new host asks on its card, and the yes, the way back and the command share one record";
+for (const tenancy of [true, false]) try {
+  const [root, dir] = [process.argv[2]!, process.argv[3]!], server = join(root, "packages/control-plane/src/server"), HUB = "owner-token-for-the-host-leg", host = "models.example.com";
+  const { mkdirSync, existsSync } = await import("node:fs");
+  const { createApp } = await import(join(server, "app.ts")), { rebuildRun } = await import(join(server, "runs.ts")), { hostAsk } = await import(join(server, "routes/needs.ts"));
+  const { runResultOf, fourLines } = await import(join(root, "loki-ts/src/engine10/hold_labels.ts")), { outcomeData } = await import(join(root, "loki-ts/src/util/run_outputs.ts"));
+  const { saidYesFor } = await import(join(root, "loki-ts/src/util/company_endpoints.ts"));
+  const { app, db, close } = createApp({ dbPath: join(dir, `host-${tenancy}.db`), tenancy, token: HUB, owner: "owner", repoDir: dir });
+  const headers = { authorization: `Bearer ${HUB}`, host: "localhost", "content-type": "application/json" };
+  const read = async (path: string) => (await app.request(path, { headers })).json();
+  const press = async (a: { method: string; path: string; body: unknown }) => (await app.request(a.path, { method: a.method, headers, body: JSON.stringify(a.body) })).status;
+  const seed = (id: string, end: object, stop: object[] = []): string => {
+    const ev = [["run.started", null, { branch: `loki/${id}`, issue_ref: "o/r#3" }], ["session.started", "implement", {}], ["session.ended", "implement", { exit: "error" }], ["provider.failover", "implement", { stage: "implement", from: "claude", to: null, reason: "rate_limit", from_model: "m1", stopped: ["m1"], to_model: "m2", waits_for_yes: host }], ...stop.map((d) => ["escalated", null, d]), ["run.completed", null, end]]
+      .map(([type, stage, data], i) => ({ v: 1, run: id, seq: i + 1, ts: `2026-12-21T10:00:0${i}.000Z`, type, stage, data })) as never[];
+    const r = runResultOf({ runId: id, events: ev, receipt: null }), all = [...ev, { v: 1, run: id, seq: 9, ts: "2026-12-21T10:00:09.000Z", type: "outcome", stage: null, data: outcomeData(r) }] as { seq: number; ts: string; type: string; stage: string | null; data: unknown }[];
+    for (const e of all) db.$client.query("insert into events (source_id, run_id, seq, ts, type, stage, data, line_sha256, received_at) values ('s', ?, ?, ?, ?, ?, ?, ?, ?)").run(id, e.seq, e.ts, e.type, e.stage, JSON.stringify(e.data), `${id}${e.seq}`, e.ts);
+    rebuildRun(db, "s", id);
+    db.$client.query("update runs set tampered = 0, issue_ref = ?, origin_repo = ? where source_id = 's' and run_id = ?").run(id === "held" ? "o/r#3" : "o/r2#4", id === "held" ? "o/r" : "o/r2", id); // two of one repository would be one row
+    return Object.fromEntries(fourLines(r)).Next as string;
+  };
+  const terminal = seed("held", { verdict: "FAILED", not_proven: [] });
+  type Card = { run: { run_id: string } | null; short: string; lines: { next: string }; stand_in?: { said: boolean; say: string; actions: { id: string; method: string; path: string; body: unknown; instead: string | null }[] }; actions: { id: string; primary: boolean }[] };
+  const card = async (id = "held"): Promise<Card | undefined> => (await read("/v1/needs")).queue.find((n: Card) => n.run?.run_id === id);
+  const ids = (n?: Card) => n?.stand_in?.actions.map((a) => a.id).join();
+  const asks = await card();
+  if (ids(asks) !== "yes_host,no_host" || asks!.stand_in!.said || !asks!.stand_in!.say.includes(host) || asks!.short !== `needs a yes for ${host}`) throw new Error(`asks: ${JSON.stringify(asks?.stand_in)} ${asks?.short}`);
+  if (!terminal.includes(asks!.lines.next)) throw new Error(`the terminal says "${terminal}", the card "${asks!.lines.next}"`);
+  if (asks!.actions.find((a) => a.id === "start_again")?.primary !== false) throw new Error("Start it again is the main button before the yes");
+  // what a run of this repository is held to: the Hub's answer to its start, or with no organisations this machine's file
+  const given = async (): Promise<boolean> => (tenancy ? ((await read("/v1/caps/check?repo=o/r")).policy?.stand_in_yes ?? []).includes(host) : saidYesFor(host, { HOME: process.env["HOME"]! }));
+  if (await press(asks!.stand_in!.actions[0]!) !== 200 || !(await given())) throw new Error("the yes did not reach what a run is given");
+  const said = await card();
+  if (ids(said) !== "back_host" || !said!.actions.some((a) => a.id === "start_again" && a.primary)) throw new Error(`said: ${JSON.stringify(said)}`);
+  if ((await read("/v1/runs/s/held/result")).stand_in?.said !== true) throw new Error("the page of the work does not say it");
+  if (await press(said!.stand_in!.actions[0]!) !== 200 || await given() || ids(await card()) !== "yes_host,no_host") throw new Error("the yes was not taken back");
+  // the command, against this Hub on a free port: the same record, and no file beside it
+  const at = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => app.fetch(r, { requestIP: () => ({ address: "127.0.0.1" }) }) }), home = join(dir, `host-home-${tenancy}`);
+  mkdirSync(home, { recursive: true });
+  try {
+    const p = Bun.spawn(["bun", join(root, "loki-ts/src/cli.ts"), "doctor", "--model", `https://${host}`, "--yes-stand-in"], { env: { PATH: process.env["PATH"]!, HOME: home, LOKI_CONTROL_URL: `http://127.0.0.1:${at.port}`, LOKI_CONTROL_TOKEN: HUB, LOKI_TELEMETRY_DISABLED: "true", LOKI_NO_UPDATE_CHECK: "1" }, stdout: "pipe", stderr: "pipe" });
+    const words = await new Response(p.stdout).text() + await new Response(p.stderr).text();
+    if (await p.exited !== 0 || !(await given()) || ids(await card()) !== "back_host" || existsSync(join(home, ".loki/stand-in-yes.json"))) throw new Error(`the command: ${words}`);
+  } finally { at.stop(true); }
+  await press((await card())!.stand_in!.actions[0]!);
+  // a member who is no administrator reads why, and an agent never says it
+  const lines = { asks_host: { name: "m2", host }, next: "" } as never;
+  for (const who of [{ kind: "user", label: "bo", userId: "bo", orgId: "beta", role: "developer", scopes: ["runs:read", "runs:write"], repos: null }, { kind: "service", label: "ci", userId: null, orgId: "beta", role: "admin", scopes: ["org:admin"], repos: null }])
+    if (!actorStore.run(who as never, () => hostAsk(db, lines, "beta", null))?.ask.actions[0]?.instead) throw new Error(`a button for ${who.kind}`);
+  // paused by a usage limit it still asks; a No takes the card away and the code goes nowhere
+  seed("limit", { verdict: "FAILED", cancelled: true, outcome: "CANCELLED", paused: "usage_limit", not_proven: [] }, [{ stop: "usage_limit", usage_limit: { stage: "implement", line: "usage limit reached", resets: null } }]);
+  if (ids(await card("limit")) !== "yes_host,no_host") throw new Error(`paused by a limit: ${JSON.stringify(await card("limit"))}`);
+  if (await press((await card())!.stand_in!.actions[1]!) !== 200 || await card() || await given()) throw new Error("the No did not hold");
+  close();
+  console.log(`PASS ${HOST_LEG}, organisations ${tenancy ? "on" : "off"}`);
+} catch (e) {
+  console.log(`FAIL ${HOST_LEG}, organisations ${tenancy ? "on" : "off"}: ${e instanceof Error ? e.message : String(e)}`);
+}

@@ -27,6 +27,7 @@ export interface ResultLines {
   /** the next step is nothing: no main button, and nothing is listed as work */ nothing: boolean;
   /** whether the run made a change; null when it recorded neither */ changed: boolean | null;
   /** why no pull request can be opened for this run, whatever this Hub may do; null when one can */ no_open: NoOpen | null;
+  /** the model or agent that may only take over after a person's yes to send the code to its host; null: none, or the work is settled */ asks_host: { name: string; host: string } | null;
   /** how the work reaches the repository; only where a piece of work or a run is shown (storyOf) */ delivery?: DeliverySay;
 }
 export type NumberVerdict = "met" | "within_spread" | "not_met" | "not_measured";
@@ -109,10 +110,10 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
       left_items: leftLines(r.left).slice(0, 5).map(({ n: _n, ...line }) => line), left_count: r.left.length,
       can_rerun: !tampered && ((r.who === "loki" && r.next.say !== NO_RERUN_NEXT) || goesOn), ended: r.ended,
       ...nums,
-      nothing: false, ...changeOf(db, source, run, events as never, receipt, row.prUrl, row.verdict),
+      nothing: false, asks_host: r.asks_host ?? null, ...changeOf(db, source, run, events as never, receipt, row.prUrl, row.verdict),
     };
   } catch { return null; }
-  if (tampered) lines = { ...lines, label: "TAMPERED", who: "you", numbers: [], numbers_worse: [] };
+  if (tampered) lines = { ...lines, label: "TAMPERED", who: "you", numbers: [], numbers_worse: [], asks_host: null };
   else if (verdict === "UNVERIFIED") lines = { ...lines, label: "UNVERIFIED", done: "the run says it is done, but its record is not signed", left: "a signed record of the run", left_raw: null, who: "you", next: "Do not merge it on this record alone: check the change yourself, or start the work again", command: null, can_rerun: false, numbers: [], numbers_worse: [] };
   else if (/^(VERIFIED|ALREADY_SATISFIED) \(/.test(verdict)) lines = { ...lines, done: `${lines.done}; this Hub holds no key to check the signature` };
   if (cache.size >= CACHE_MAX) { const oldest = cache.keys().next().value as string; cache.delete(oldest); madeWithout.delete(oldest); }
@@ -144,7 +145,7 @@ const reachedOnly = (done: string): string => done.replace(/, (?:but|so) Loki ca
 function afterPr(lines: ResultLines, verdict: string, state: string | null): ResultLines {
   if ((state !== "merged" && state !== "closed") || /^(TAMPERED|UNVERIFIED|SPEC_CONFLICT)/.test(verdict)) return lines;
   const next = state === "merged" ? "Nothing to do: the pull request was merged" : "Nothing to do: the pull request was closed without a merge";
-  return { ...lines, done: reachedOnly(lines.done), left: lines.left === "nothing" ? "nothing" : "", who: "nobody", next, command: null, can_rerun: state === "closed" && lines.can_rerun, nothing: true };
+  return { ...lines, done: reachedOnly(lines.done), left: lines.left === "nothing" ? "nothing" : "", who: "nobody", next, command: null, can_rerun: state === "closed" && lines.can_rerun, nothing: true, asks_host: null };
 }
 
 const STOPPED_RUN = /^(STOPPED|CANCELLED)/;

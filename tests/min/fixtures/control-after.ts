@@ -89,6 +89,13 @@ await leg("S1: stand-ins show the order and who takes over; the yes button only 
   ok(!draws(a(false, "needed")).includes("Yes, code may go there"), "no dead button");
   const s = draws(a(true, "said")); ok(s.includes("Take the yes back") && !s.includes("Yes, code may go there"), s);
   ok(si.STAND_INS_EMPTY.includes("loki.yaml") && !/nothing steps in/.test(si.STAND_INS_EMPTY), si.STAND_INS_EMPTY);
+  // a run held by a new host: the host, what goes there, Yes and No; once said only the way back; no dead button for who may not
+  const press = (id: string, label: string, instead: string | null = null) => ({ id, label, primary: id === "yes_host", method: "POST", path: "/x", body: {}, ask: [], confirm: null, instead });
+  const held = (o: object) => draw(si.NewHost, { ask: { host: "models.example.com", name: "m-two", said: false, say: "Loki sends it the task and the files it reads.", actions: [press("yes_host", "Yes, code may go there"), press("no_host", "No, keep it away")], ...o }, onDone: noop });
+  const q = held({}), no = held({ actions: [press("yes_host", "Yes, code may go there", "Only an administrator can say yes.")] });
+  ok(q.includes("May your code go to models.example.com ?") && q.includes("the task and the files it reads") && q.includes("Yes, code may go there") && q.includes("No, keep it away"), q);
+  ok(held({ said: true, actions: [press("back_host", "Take the yes back")] }).includes("Take the yes back") && no.includes("Only an administrator") && !no.includes("Yes, code may go there"), no);
+  ok(draws({ ...a(true, "said"), also: ["other.example.com"] }).includes("Other hosts you said yes to other.example.com Take the yes back"), "a yes that is in no list can be taken back");
   const { modelsLine } = await import(join(ui, "src/lib/model.ts"));
   ok(modelsLine?.([{ type: "receipt.sealed", data: { route_line: "The model changed during the run: a stopped answering, and b took over" } }])?.includes("b took over") && modelsLine([{ type: "receipt.sealed", data: {} }]) === null, "the work page has the line the pull request has");
   ok(draw(si.StandInsView, { a: null, error: { status: 403, message: "x" }, onRetry: noop, onYes: noop, onBack: noop }).includes(si.STAND_INS_NOT_ALLOWED), "not allowed");

@@ -852,7 +852,7 @@ export function resultFrom(runDir: string, runId: string, events: readonly Event
   return r.pr_url ? r : { ...r, pr_url: later };
 }
 /** The outcome event: the result in short, for a reader that has only the log. */
-export const outcomeData = (r: RunResult): Record<string, unknown> => ({ label: r.label, ended: r.ended, cause: r.cause, left: r.left.length, next: r.next.say, command: r.next.command, ...(r.unrun ? { unrun: r.unrun } : {}), ...(r.not_opened ? { not_opened: r.not_opened } : {}) });
+export const outcomeData = (r: RunResult): Record<string, unknown> => ({ label: r.label, ended: r.ended, cause: r.cause, left: r.left.length, next: r.next.say, command: r.next.command, ...(r.unrun ? { unrun: r.unrun } : {}), ...(r.asks_host ? { asks_host: r.asks_host } : {}), ...(r.not_opened ? { not_opened: r.not_opened } : {}) });
 /** What a notice about a run carries beside its result (util/slack_events.ts): the repository and the issue. */
 export function noticeOf(repoDir: string, runDir: string, result: RunResult): import("./slack_events.ts").SlackFields {
   const started = readEvents(join(runDir, "events.jsonl")).find((e) => e.type === "run.started")?.data, origin = started?.["origin_repo"], issue = started?.["issue_ref"];
