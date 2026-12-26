@@ -14,8 +14,8 @@ import { createHash } from "node:crypto"; import { execFileSync } from "node:chi
 import { existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"; import { tmpdir } from "node:os";
 import { withheldFile, withheldName } from "../../util/withheld.ts";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"; import { recordedAsksMore, TESTS_DIR } from "../../transform/prepare.ts"; import { aiTrailers } from "../pr_body.ts"; import { builderNameOf } from "../../util/reviewer_brief.ts";
-import { type FailBefore, mutationProof, PROOF_RUN_ENV, proofTestSideOn, testSideSupport, type MutationProof, type ProofBefore, type SupportFile } from "../../util/mutation_proof.ts";
-import { lookAlikes, markBranches, type Stub, stubsFor, withoutMadeUp } from "../../util/base_stubs.ts";
+import { type FailBefore, mutationProof, NO_RESULT, PROOF_RUN_ENV, proofTestSideOn, testSideSupport, type MutationProof, type ProofBefore, type SupportFile } from "../../util/mutation_proof.ts";
+import { lookAlikes, markBranches, neighboursOf, type Stub, stubsFor, withoutMadeUp } from "../../util/base_stubs.ts";
 import { escapeRegex } from "../../util/regex_escape.ts";
 import { addedLinesOf, changedLinesRan, type CoverageRun, type LinesRan } from "../../util/test_coverage.ts";
 import { spawnCollect } from "../../util/check_result.ts";
@@ -262,9 +262,11 @@ async function measuredOutside(ctx: RunContext, vraw: Obj[], head: string, task:
   const dir = mkdtempSync(join(tmpdir(), "loki-branches-")), log = join(dir, "entered");
   try {
     const m = markBranches(facts.marked.files, log); if (m.unread.length + facts.marked.unread.length > 0) return read;
-    const r = m.branches.length === 0 ? null : await mutationProof({ repoDir: ctx.repoDir, baseSha: head, runDir: ctx.runDir, wallFiles: tests.map(({ path }) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir), served: servedLikeCheck(ctx.repoDir, ctx.runDir), overlay: m.texts });
-    const left = r === null ? [] : r.outcome === "no" ? unenteredOf(m.branches, log) : null;
-    return read.map((c) => ({ ...c, unentered: left }));
+    const on = (overlay: { path: string; text: string }[]): Promise<MutationProof> => mutationProof({ repoDir: ctx.repoDir, baseSha: head, runDir: ctx.runDir, wallFiles: tests.map(({ path }) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir), served: servedLikeCheck(ctx.repoDir, ctx.runDir), overlay });
+    const r = m.branches.length === 0 ? null : await on(m.texts), left = r === null ? [] : r.outcome === "no" ? unenteredOf(m.branches, log) : null;
+    // a near neighbour of the change (base_stubs.ts neighboursOf) under which they pass too is one they do not tell from it, and so is one whose run gave no answer; Go or Rust that does not build is no program they could take for the change
+    const alike: string[] = []; if (left !== null) for (const n of neighboursOf(facts.marked.files)) { const x = await on([{ path: n.path, text: n.text }]); if (x.outcome !== "yes" && !(/\.(?:go|rs)$/.test(n.path) && x.line.includes(NO_RESULT))) alike.push(n.name); }
+    return read.map((c) => ({ ...c, unentered: left, ...(left === null ? {} : { alike: [...new Set(alike)] }) }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 /** Tests that were there before the change and that it did not touch, on the base commit: one that failed there and passes now was red for what the change repairs. */

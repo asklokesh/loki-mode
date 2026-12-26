@@ -328,7 +328,7 @@ export function jsWorkspace(repoDir: string): { fanOut: string | null; hooked: b
     return { fanOut: fan?.line ?? null, hooked: fan?.hooked === true, members };
   } catch { return null; }
 }
-/** The build itself refuses a dependency these manifests do not declare, so what they leave out is not used. */
+/** The build itself refuses a dependency these manifests do not declare, so what they leave out is not used. Not so for a go.mod beside a go.work (often one git ignores): its modules use each other with no require line. */
 const BINDING_MANIFESTS = /(?:^|\/)(?:Cargo\.toml|go\.mod)$/;
 const DEP_TEXT = /\.(?:mdx?|rst|txt|adoc|lock|sum|svg|css|map)$|(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|LICENSE|CHANGELOG)$/i;
 /** Which packages each package depends on, from what its files say: its manifest names the other by its declared name or its directory, or, where the manifest does not have to say so, any
@@ -337,7 +337,7 @@ function mentionedPackages(repoDir: string, dirs: readonly string[], tracked: re
   const words = new Map<string, string[]>(), add = (w: string, d: string): void => { if (w) words.set(w, [...(words.get(w) ?? []), d]); };
   for (const d of dirs) for (const n of new Set([d === "." ? "" : basename(d), declared.get(d) ?? ""])) for (const w of new Set([n, n.replaceAll("-", "_")])) add(w, d);
   const below = dirs.filter((d) => d !== ".").sort((a, b) => b.length - a.length), ownerOf = (f: string): string => below.find((d) => f.startsWith(`${d}/`)) ?? ".";
-  const binding = new Set(tracked.filter((f) => BINDING_MANIFESTS.test(f)).map((f) => dirname(f))), out = new Map(dirs.map((d) => [d, new Set<string>()] as const));
+  const inWork = tracked.some((f) => basename(f) === "go.work") || ["", ...dirs].some((d) => existsSync(join(repoDir, d, "go.work"))), binding = new Set(tracked.filter((f) => BINDING_MANIFESTS.test(f) && !(inWork && basename(f) === "go.mod")).map((f) => dirname(f))), out = new Map(dirs.map((d) => [d, new Set<string>()] as const));
   if (words.size === 0) return new Map(dirs.map((d) => [d, []]));
   const re = [...words.keys()].map((w) => w.replace(/[^\w]/g, "\\$&")).sort((a, b) => b.length - a.length).join("|"), token = new RegExp(`(?<![\\w-])(?:${re})(?![\\w-])`, "g");
   const say = (f: string, text: string): void => { const d = ownerOf(f); for (const m of text.matchAll(token)) for (const r of words.get(m[0]) ?? []) if (r !== d) out.get(d)?.add(r); };
@@ -345,7 +345,7 @@ function mentionedPackages(repoDir: string, dirs: readonly string[], tracked: re
   for (const d of binding) for (const n of ["Cargo.toml", "go.mod"]) { const f = d === "." ? n : `${d}/${n}`; if (tracked.includes(f)) say(f, read(join(repoDir, f)).replace(/^\s*(?:default-)?(?:members|exclude)\s*=\s*\[[^\]]*\]/gm, "")); }
   if (dirs.some((d) => !binding.has(d))) {
     let hits: string[]; try { hits = safeGit(repoDir, ["grep", "-l", "-z", "-I", "-E", "-e", re], { maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean); } catch (e) { if ((e as { status?: number }).status !== 1) return null; hits = []; } // exit 1: no file holds one
-    for (const f of hits) if (!binding.has(ownerOf(f)) && !DEP_TEXT.test(f)) say(f, read(join(repoDir, f)));
+    for (const f of hits) if (!binding.has(ownerOf(f)) && !DEP_TEXT.test(f) && basename(f) !== "go.work") say(f, read(join(repoDir, f)));
   }
   return new Map([...out].map(([d, s]) => [d, [...s].sort()]));
 }

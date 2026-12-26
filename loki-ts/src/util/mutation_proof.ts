@@ -86,6 +86,8 @@ function insideWorktree(wt: string, rel: string): boolean {
 export const PROOF_RUN_ENV: Record<string, string> = { PYTHONDONTWRITEBYTECODE: "1" };
 const LABEL = "test fails without the fix: ";
 const np = (reason: string): MutationProof => ({ outcome: "inconclusive", line: `${LABEL}inconclusive (${reason})` });
+/** What the line says when a test started and neither passed nor failed: its program did not build. */
+export const NO_RESULT = "the Wall command did not execute to a result";
 const MAX_TOTAL_S = 40; // B2: seal stage limit is 60s; the whole proof (worktree add, every test, removal) must fit well inside it
 /** Only a positive finite number of seconds is accepted from the env; anything else (negative, zero, NaN, Infinity, junk) falls back to 30. */
 const envTimeoutS = (raw: string | undefined): number => { const n = Number(raw ?? 30); return Number.isFinite(n) && n > 0 ? n : 30; };
@@ -287,7 +289,7 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
     const before = failed.map((file) => ({ file, lines: lines[file] ?? [] })); // [] lines: the card says "not recorded", never a paraphrase
     if (fail > 0) return { ...shown, ids: Object.fromEntries(failed.map((f) => [f, idsOf[f] ?? []])), outcome: "yes", line: `${LABEL}yes`, failed, ...(before.length ? { before } : {}) };
     if (pass > 0 && notRun === 0) return { outcome: "no", line: `${LABEL}no (warning: the Wall tests also pass on the old code)` };
-    return { ...np("the Wall command did not execute to a result"), ...shown };
+    return { ...np(NO_RESULT), ...shown };
   } catch (e) {
     return np(`error: ${String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 120)}`);
   } finally {

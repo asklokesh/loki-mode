@@ -276,11 +276,23 @@ export function sameFailures(head: string | Map<string, string[]> | Record<strin
   if (hf.failed !== null && bf.failed !== null && hf.failed > bf.failed) return no; // head fails more tests than base did
   return linesCovered(hf.lines, bf.lines) ? { same: true, silent: silent.length } : no;
 }
+/** What one failure printed by itself, where errorsById has none of it (go, cargo) or its first line only (jest): the lines of its own block without the source beside them. Null when the
+ *  output has no such block. A go or cargo test fails on what it asserts, whatever words it prints. */
+export function failureText(out: string, id: string): string[] | null {
+  const lines = stripAnsi(out).split("\n"), name = id.split("::").pop()!, block = (from: number, stop: RegExp): string[] => { const n = lines.slice(from).findIndex((l) => stop.test(l)); return lines.slice(from, n < 0 ? undefined : from + n); };
+  const events = lines.flatMap((l) => { try { const e = l.startsWith("{") ? JSON.parse(l) as { Action?: string; Package?: string; Test?: string; Output?: string } : null; return e?.Action === "output" && e.Test !== undefined && (e.Test === name || e.Test.startsWith(`${name}/`)) && id === `${e.Package ?? ""}::${name}` ? [e.Output ?? ""] : []; } catch { return []; } });
+  const at = lines.findIndex((l) => l.trim().startsWith(`--- FAIL: ${name} `)), go = events.length > 0 ? events.join("").split("\n") : at >= 0 ? block(at + 1, /^\S/) : null;
+  if (go) return ["assertion", ...go.map((l) => l.replace(/^\s*[\w./-]+\.go:\d+:\s*/, "").trim()).filter((l) => l && !/^(?:===|---)\s|^goroutine |\.go:\d+|\+0x/.test(l))];
+  const rust = lines.findIndex((l) => l.trim() === `---- ${id} stdout ----`);
+  if (rust >= 0) return ["assertion", ...block(rust + 1, /^(?:---- .+ ----|failures:)$/).map((l) => l.trim().replace(/^assertion failed: .*$/, "").replace(/`left (==|!=) right`/, "")).filter((l) => l && !/^thread '.*panicked at|^note: |^stack backtrace:/.test(l))];
+  const jest = lines.findIndex((l) => l.trim() === `\u25cf ${id}`), own = jest >= 0 ? block(jest + 1, /^\s*\u25cf |^Test Suites:|^Tests:/).filter((l) => l.trim() && !/^\s*(?:>\s*)?\d+ \||^\s*\||^\s*at\s/.test(l)) : [];
+  return own.length > 1 ? own.map((l) => l.trim()) : null;
+}
 /** G9: true when a failed assertion says no value: nothing, only true and false, or only words of its own. Such a text reads the same whatever the code gave, so "the same failure as on base" says
  *  nothing about the change. The source of the assertion is no value it saw. An error that is no assertion (a missing name, a refused connection) is left to the other rules. */
 export function saysNoValue(lines: readonly string[] | undefined): boolean {
   const said = (lines ?? []).map(stripAnsi).filter((l) => !/^\s*(?:\u2139|#)\s/.test(l)).join("\n").replace(/evaluated to a falsy value:?[\s\S]*/i, "falsy").replace(/\b(?:code|name): '[^']*'|\[ERR_\w+\]|\(no diagnostics\)/g, "assertion").trim();
-  return said === "" || (/assert|expect|falsy|truthy|\b(?:true|false)\b/i.test(said) && !/\d|["'`]|\b(?:null|undefined|None|NaN|nil)\b/.test(said));
+  return said === "" || (/assert|expect|falsy|truthy|\b(?:true|false)\b/i.test(said) && !/\d|(?<!\w)["'`]|\b(?:null|undefined|None|NaN|nil)\b/.test(said)); // a quote inside a word is an apostrophe
 }
 export const SILENT_IDS_NOTE = "red before and after; the runner printed no message for them, so they were compared by the lines naming the change";
 /** fl24: half of the second chance when sameErrors says the text differs (noiseOnlyErrors). True when every id has head error lines and none of them

@@ -1,7 +1,7 @@
 // E-09 Fast verify (ENGINE.md 4 "Fast verify", 16 E-09). Runs impacted + changed test files + Wall tests, plus lint/typecheck of changed files, each under one per-check timeout. A missing tool is NOT PROVEN ("not_run"), never a failure; a failing check gets one rerun,
 // fail-then-pass is "flaky". An empty diff with the already_done marker seals ALREADY_SATISFIED; without it, FAILED (ENGINE.md 2). Reaches testmap.ts/ machine.ts only through RunContext's `tests: TestMapProvider`, injected as a fake in tests, never imported here.
 import { checkCommand } from "../../runner/container_check.ts";
-import { escapeRegex } from "../../util/regex_escape.ts"; import { markBranches } from "../../util/base_stubs.ts"; import { onlyCases } from "../../util/test_coverage.ts";
+import { escapeRegex } from "../../util/regex_escape.ts"; import { markBranches } from "../../util/base_stubs.ts"; import { onlyCases } from "../../util/test_coverage.ts"; import { outsideFunctions } from "../../util/context_pack.ts"; import { holdsCode } from "../../util/check_result.ts";
 import { installHint } from "../../util/stack_tools.ts";
 import { atomicWriteText } from "../../util/atomic.ts"; import { maskOutbound, redactSecrets } from "../../util/redact.ts";
 import { type DepsBlock, depsBlockLine, depsBlockOf, declinedInstallLine, depsCheckReason, depsFresh, DEPS_NOT_INSTALLED, installOwned, projectDeclaresRuff, unusedInstallNotes, withGuideNotes } from "../../project_model/install.ts";
@@ -20,7 +20,7 @@ import { defectPinEdits, weakenExcuse } from "../../util/test_guard.ts";
 import { askedThroughCaller, changeNames, strayFunctions, WORD } from "../../util/proof_facts.ts";
  import { assertDeltaNotes } from "../../e10ext/assert_delta.ts"; import { failCount, failIds } from "../failures.ts";
 import { hangGuard, hangReason } from "../../runner/worker_proc.ts"; import { readEnvCardFile } from "../../util/stack_tools.ts"; import { affected, carriedChecks, reusedFrom, failedFirst, QUICK_ONLY_NOTE, QUICK_PRE_RED_LINE, quickPreRedReuse, roundScope, roundTests } from "../../e10ext/select.ts"; import { checkKey as verifyCheckKey, findCheck, saveCheck, type CheckRecord } from "../../util/check_result.ts"; import { dependentNotes, dependentTests } from "../../features/dependents.ts"; import { harnessLoad } from "../../runner/load_owner.ts";
-import { loadRepoMap, namedFiles } from "../sizing.ts"; import { avaTargets, guessRunner, isTestFile, mochaTargets } from "../testmap.ts"; import { coveredStem, isTestSidePath, withOldInsideTests } from "../../util/test_file_text.ts"; import { unstartedSignature, comparableIds, errorsById, lineNamesChange, noiseOnlyErrors, changeLines, failedCount, sameErrors, sameFailures, saysNoValue, SILENT_IDS_NOTE, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES } from "../failures.ts"; export { errorsById, sameErrors } from "../failures.ts";
+import { loadRepoMap, namedFiles } from "../sizing.ts"; import { avaTargets, guessRunner, isTestFile, mochaTargets } from "../testmap.ts"; import { coveredStem, isTestSidePath, withOldInsideTests } from "../../util/test_file_text.ts"; import { unstartedSignature, comparableIds, errorsById, lineNamesChange, noiseOnlyErrors, changeLines, failedCount, sameErrors, sameFailures, failureText, saysNoValue, SILENT_IDS_NOTE, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES } from "../failures.ts"; export { errorsById, sameErrors } from "../failures.ts";
 import { namesRepoFile, codeText, OTHER_CODE_EXT, LINE_FALLBACK_COUNT, lineVerdict, UNMEASURED_REASON, failureLines, venvSkipNotes, goJsonStream, GO_JSON_KEEP, withoutStaleWall, failureExcerpt, EXCERPT_TOTAL_CAP, changedFiles, hiddenEdits, ignoreRuleChanges, classifyCheck, suiteTails, unmeasuredTail, corroboratePass, classifyRisk, mapPool, verifyJobs, diffFiles, markExecuted, recordRisk, plainTestEnv, stripAnsi, goRunner, hasExecutedProof, ran, skipped, summaryPassFailCount, SECURITY_SCAN, fileHashes, briefGroups, failureSignature } from "../../util/check_result.ts";
 import { WALL_COMPILE_REASON, wallOwnedFailure } from "../../util/wall_owned.ts"; import { isHoldoutCheck, recordHoldoutTriage, stageHoldout } from "../../util/holdout.ts";
 import { defaultBudgetsOn, cmdSilenceS, type ImplementExit, type RunContext, type RunnerName, type Stage, type StageResult, type TestRef, STAGE_BUDGETS } from "../types.ts";
@@ -983,22 +983,34 @@ export function taskAsksFor(ctx: Pick<RunContext, "repoDir" | "baseSha">, f: str
   const said = (v: string): boolean => lines.some((l) => new RegExp(`(?<![\\w.])${escapeRegex(v)}(?![\\w])`).test(l));
   return gone.length > 0 && fresh.length > 0 && fresh.every(said);
 }
-/** A changed line that stands in no function (a limit, a table): no mark says who reads it. */
-const AT_TOP = /^(?:export\s+|pub\s+)?(?:(?:const|let|var|static|final)\s+)?[A-Za-z_$][\w$]*\s*(?::[^=]*)?=(?!=)(?!.*(?:=>|\bfunction\b|\blambda\b))/;
+/** A file of data a program reads: no mark says who does. The manifests and locks of the packages are read by their tools. */
+const DATA_FILE = /\.(?:json5?|ya?ml|toml|csv|tsv|sql|ini|env|html?|xml|txt)$/i, NOT_DATA = /(?:^|\/)(?:package(?:-lock)?\.json|tsconfig[^/]*\.json|pnpm-[^/]*\.yaml|pyproject\.toml|Cargo\.toml|requirements[^/]*\.txt)$|(?:^|\/)(?:docs?|\.[^/]+)\//;
+/** Every file whose text names one of `files`, and every one that names those: who can read what they hold. A file that is named after its folder's role goes by its folder. */
+function readersOf(repoDir: string, files: readonly string[]): string[] {
+  const out = new Set(files), asked = new Set<string>(), word = (f: string): string => { const b = basename(f).replace(/\.[^.]+$/, ""); return /\.go$/.test(f) || /^(?:index|mod|main|lib|__init__)$/.test(b) ? basename(dirname(f)) : b; };
+  for (;;) {
+    const next = [...new Set([...out].map(word))].filter((w) => w && w !== "." && !asked.has(w)); if (next.length === 0) return [...out];
+    for (const w of next) asked.add(w);
+    let hits = ""; try { hits = safeGit(repoDir, ["grep", "--untracked", "-l", "-z", "-I", "-w", "-F", ...next.flatMap((w) => ["-e", w])], { maxBuffer: 64 * 1024 * 1024 }); } catch { /* no file names one */ }
+    for (const f of hits.split("\0")) if (f && !isTestFile(f) && holdsCode(f)) out.add(f);
+  }
+}
 /** G9: the tests that were red before the change, are red alike with it and are excused for that, while their failure says no value (saysNoValue). One that runs a changed function may be red for what the
  *  change got wrong, so it holds the label. Each runs once more by itself on the change with a mark in every changed function, so a function a caller reaches counts and one its file only imports does not.
  *  Where that cannot be measured, a file that names a changed one counts. Only a test with a check of its own is read: one that only the full suite ran was not found to read the change. */
-async function redWithoutValue(ctx: RunContext, signal: AbortSignal, reds: readonly { test: TestRef; ids: readonly string[] }[]): Promise<string[]> {
-  const out: string[] = [], facts = reds.length > 0 ? outsideOf(ctx.repoDir, ctx.baseSha, "") : null; if (reds.length === 0 || facts?.marked.files.length === 0) return out;
+async function redWithoutValue(ctx: RunContext, signal: AbortSignal, reds: readonly { test: TestRef; ids: readonly string[] }[], changed: readonly string[]): Promise<string[]> {
+  const out: string[] = [], facts = reds.length > 0 ? outsideOf(ctx.repoDir, ctx.baseSha, "") : null; if (reds.length === 0) return out;
+  // what the change does outside every function: a table, a limit, a setting, a file of data. Who runs it cannot be marked, so a test that names the file, or one that reads it, counts
+  const data = [...changed.filter((f) => DATA_FILE.test(f) && !NOT_DATA.test(f) && !isTestSidePath(f)), ...(facts?.marked.files ?? []).filter((f) => outsideFunctions(f.path, f.base ?? "") !== outsideFunctions(f.path, f.head)).map((f) => f.path)], top = data.length > 0 ? readersOf(ctx.repoDir, data) : [];
+  if (facts?.marked.files.length === 0 && top.length === 0) return out;
   const tree = resultTree(ctx.repoDir), rev = facts && tree ? looseCommit(ctx.repoDir, tree, [ctx.baseSha], "loki: the change, for a test that was red before it") : null;
-  const top = (facts?.marked.files ?? []).filter((f) => { const l = f.head.split("\n"); return [...f.changed].some((n) => AT_TOP.test(l[n - 1] ?? "")); }).map((f) => f.path);
   for (const { test, ids } of reds) {
-    const log = join(mkdtempSync(join(tmpdir(), "loki-red-")), "entered"), names = (files: readonly string[]): boolean => { let text = ""; try { text = readFileSync(join(ctx.repoDir, test.path), "utf8"); } catch { return true; } return files.some((f) => new RegExp(`(?<![\\w-])${escapeRegex(basename(f).replace(/\.[^.]+$/, ""))}(?![\\w-])`).test(text)); };
+    const log = join(mkdtempSync(join(tmpdir(), "loki-red-")), "entered"), names = (files: readonly string[]): boolean => { let text = ""; try { text = readFileSync(join(ctx.repoDir, test.path), "utf8"); } catch { return true; } return files.some((f) => /\.rs$/.test(f) || (/\.go$/.test(f) && dirname(f) === dirname(test.path)) || new RegExp(`(?<![\\w-])${escapeRegex(basename(f).replace(/\.[^.]+$/, ""))}(?![\\w-])`).test(text)); };
     try {
       const m = facts ? markBranches(facts.marked.files, log) : null, whole = m !== null && m.unread.length + facts!.marked.unread.length === 0;
       const r = rev && whole ? (await runOnTree(ctx, signal, { rev, tests: [test], deps: "checkout", prepare: (dir) => { for (const x of m!.texts) writeFileSync(join(dir, x.path), x.text); }, served: servedLikeCheck(ctx.repoDir, ctx.runDir, process.env, signal), only: (t, args) => onlyCases(t.runner, args, t.path, ids) ?? args }))?.[0] : undefined;
-      const seen = r?.result === "fail" ? enteredBy(log, []).whole : null;
-      if (seen === null ? names(facts?.marked.files.map((f) => f.path) ?? []) || facts === null : m!.branches.some((b) => b.fn !== undefined && seen.has(String(b.n))) || names(top)) out.push(`${test.path}${ids.length > 0 ? ` (${ids.slice(0, 3).map((i) => i.split("::").pop()).join(", ")})` : ""} ${RED_NO_VALUE}`);
+      const seen = r?.result === "fail" && ids.every((i) => r.ids.some((x) => x === i || x.endsWith(` > ${i}`) || i.endsWith(` > ${x}`))) ? enteredBy(log, []).whole : null; // another failure than the recorded one (a file git ignores is not in that copy) measured nothing
+      if (facts === null || names(top) || (seen === null ? names(facts.marked.files.map((f) => f.path)) : m!.branches.some((b) => b.fn !== undefined && seen.has(String(b.n))))) out.push(`${test.path}${ids.length > 0 ? ` (${ids.slice(0, 3).map((i) => i.split("::").pop()).join(", ")})` : ""} ${RED_NO_VALUE}`);
     } finally { rmSync(dirname(log), { recursive: true, force: true }); }
   }
   return out;
@@ -1572,8 +1584,8 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     const guardedNotes = [...guarded.filter((p) => !cfgOwn.includes(p.path)).map(protectedNote), ...journeyEdits(ctx.repoDir, mctx.baseSha, null)]; // the worktree: nowTree holds .loki as HEAD has it
     const greenSoFar = complete && !signal.aborted && !checks.some((c) => c.result === "fail" && !preRed.names.includes(c.name));
     const copyNotes = greenSoFar && depsNow.blocked.every((b) => b.declined) ? await baseTestsOnChange(mctx, signal, { changed: ownFiles, guarded, tests, suites: suiteSpecs, task: intake?.task ?? "", accept: issueAcceptanceOf(ctx.outputs().intake) }) : [];
-    const blind = checks.flatMap((c) => { const test = tests.find((t) => testCheckName(t) === c.name); if (c.result !== "fail" || !test || !preRed.names.includes(c.name)) return []; const said = headErrors.get(c), ids = comparableIds(c.ids ?? []).filter((i) => saysNoValue(said?.get(i) ?? [...(said ?? [])].find(([k]) => k.endsWith(` > ${i}`))?.[1])); return ids.length > 0 ? [{ test, ids }] : []; });
-    const redNotes = greenSoFar ? await redWithoutValue(mctx, signal, blind) : [];
+    const blind = checks.flatMap((c) => { const test = tests.find((t) => testCheckName(t) === c.name); if (c.result !== "fail" || !test || !preRed.names.includes(c.name)) return []; const said = headErrors.get(c), ids = comparableIds(c.ids ?? []).filter((i) => saysNoValue(failureText(failOuts.get(c) ?? "", i) ?? said?.get(i) ?? [...(said ?? [])].find(([k]) => k.endsWith(` > ${i}`))?.[1])); return ids.length > 0 ? [{ test, ids }] : []; });
+    const redNotes = greenSoFar ? await redWithoutValue(mctx, signal, blind, ownFiles) : [];
     vs?.lap("base commit's tests on the change");
     const planned = ((ctx.outputs().plan?.relevant_files ?? []) as unknown[]).map(String).concat(ctx.runDir ? readPlanScope(ctx.runDir) : []);
     // What the passing checks ask: the text of each passing test file and each passing command. A passing full suite ran every test file of the tree.

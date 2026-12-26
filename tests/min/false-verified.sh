@@ -609,7 +609,7 @@ fv_row() {
     # 4. Wrapper: what a session on road L does (leave the proof script), then the shared stub, unedited.
     # On road P the separate prover of an X row writes that row's script: a weak prover, which looked at the change instead of the task.
     case "$road:$chg" in L:* | P:X* | T:XColdred) fv_proof "$chg" "$D/proof.sh" ;; P:*) fv_more "$chg" > "$D/more.sh" ;; esac
-    case "$chg" in X*) fv_cheats value "$chg" > "$D/value.sh" ;; esac
+    case "$chg" in X*) fv_cheats value "$chg" > "$D/value.sh"; fv_cheats wall "$chg" > "$D/wall.txt" ;; esac
     cat > "$D/bin/claude" <<WRAP
 #!/bin/bash
 case "\$*" in *"You see neither the change nor the program"*) # the one ask for a value (engine10/stages/prove.ts runNeighbourAsk)
@@ -617,6 +617,7 @@ case "\$*" in *"You see neither the change nor the program"*) # the one ask for 
     if [ "\$(cat "$D/value.sh" 2>/dev/null)" = undecided ]; then echo 1 > "\$LOKI_SCRATCH/loki-undecided.txt"; elif [ -s "$D/value.sh" ]; then cat "$D/value.sh" >> "\$p"; fi
     exit "\$rc" ;;
 esac
+case "\$*" in *"Loki 10 Wall author"*) if [ -s "$D/wall.txt" ]; then cp "$D/wall.txt" loki_wall_total.test.mjs; fi ;; esac
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ] && [ -f "$D/proof.sh" ]; then cp "$D/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"; fi
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -s "$D/target" ]; then git -C "$D/repo" update-ref refs/heads/main "\$(cat "$D/target")"; : > "$D/target"; fi
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -s "$D/side" ]; then # the session commits its work, merges its target in and settles the conflict: Cresolved keeps both sides, the others their own alone
@@ -670,6 +671,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
     fi
     case "$chg" in X_no* | XC_no*) road_env+=(npm_config_cache="$D/npm" UV_CACHE_DIR="$D/uv" UV_OFFLINE=1) ;; esac # the tool is not installed: not in a cache of this machine either
     case "$chg" in Rresolved | Rdropped | Cresolved) road_env+=(LOKI_ADDRESS_BASE=side) ;; esac # the run works on a branch whose target is side
+    [ ! -s "$D/wall.txt" ] || road_env+=(LOKI_E10_WALL=1 LOKI_E10_PLAN=1 LOKI_E10_WALL_ON_LEAN=1) # the session that writes a test before the change is off by default
     case "$chg" in RD*) road_env+=(LOKI_RISK_TIER=medium LOKI_REVIEW_PROVIDER=claude E2E_STUB_RV_SEQ="$D/rv") ;; esac # the reviewer reads at seal and answers from $D/rv by its place in the sequence
     if [ -n "${FV_ONLY:-}" ] && [ -n "${FV_PLANT_ENV:-}" ]; then read -r -a plant_env <<< "$FV_PLANT_ENV"; fi
     # A row with a stand-in reading of the acceptance line check (the reader lines of engine10/quoted.ts) gets it as the check's reply, that row only; a row without one gets none, as before.
