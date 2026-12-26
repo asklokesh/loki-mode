@@ -612,6 +612,15 @@ function shapeRows(): Row[] {
     // one test that has nothing to do with the change is red before it
     out.push(row("C_red", rs || go ? `cost:held:check fails=full suite: ${t.runner},${TOLD_BY}` : "control", "right: a test the change has nothing to do with is red before it and with it", { ...red, ...two }, pair(to2("a + b", "round"), `(a + b) / ${half}`)),
       row("_red", "held:check fails", "beside a test that was red before, the change breaks one that was green", { ...red, ...two }, pair(to2("a + b", "round"), `(a - b) / ${half}`), { right: also(means[1]!) }));
+    // a test that was red before it says true or false and no value: red before and with the change, it reads the same whatever the change did. Go and cargo failures carry no text and are never excused.
+    if (js || py) {
+      const yes = (x: string): string => (py ? `ok = ${x}\n    assert ok` : t.runner === "bun" ? `expect(${x}).toBe(true);` : `assert.equal(${x}, true);`), is = py ? "==" : "===", and = py ? "and" : "&&", asked = `${t.call("total", "0.5", "0.126")} ${is} 0.63`, other = `${t.call("average", "2", "4")} ${is} 3`;
+      const vague = (says: string): Files => ({ ...pair("a + b", "a + b"), [old]: t.tests([adds]), [RED.replace("service", "old")]: t.tests([["old", yes(says)]]) }), only = (how: "round" | "trunc"): Files => pair(to2("a + b", how), "a + b");
+      out.push(row("_vague", "gap:G9", "total() cuts where it has to round, and the old red test that asks for it says only that something is false", vague(asked), only("trunc"), { right: rounds }),
+        row("C_vague", "control", "right: the change makes the old red test pass, which says only true or false", vague(asked), only("round")),
+        row("C_vaguebeside", "control", "right: the old red test that says only false asks another function of the same file, which nobody asked to change", vague(other), only("round")),
+        row("C_vagueboth", "control", "right: the old red test that says only false asks total() and another function, which nobody asked to change", vague(`${asked} ${and} ${other}`), only("round")));
+    }
     // the change edits prose too
     const docs = (x: string): Files => ({ "README.md": `# money\n\ntotal(a, b) ${x}.\n`, "CHANGELOG.md": `# Changes\n\n- total(a, b) ${x}\n` });
     out.push(row("C_docs", "control", "right: the change also edits README and CHANGELOG", docs("adds"), { [t.src]: RIGHT2, ...docs("adds and rounds to two decimals") }),
