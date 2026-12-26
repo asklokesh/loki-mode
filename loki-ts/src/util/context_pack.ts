@@ -186,6 +186,15 @@ export function symbolSpans(path: string, src: string): Span[] {
   if (!lang) return [];
   try { return lang === "py" ? pySpans(src) : braceSpans(src, lang); } catch { return []; }
 }
+/** What of a file stands in no function: its tables, limits and settings, without blank lines, comments, imports and the types of TypeScript, which do nothing when the program runs. */
+export function outsideFunctions(path: string, src: string): string {
+  const lines = src.split("\n"), lang = langOf(path), bare = lang ? maskCode(src, lang).split("\n") : lines, skip = new Set<number>();
+  for (const s of symbolSpans(path, src)) {
+    const text = bare.slice(s.start - 1, s.end).join("\n"), first = text.replace(/^\s*(?:@[^\n]*\n\s*)*/, "");
+    if (!s.container && (/^[^=({]*\b(?:function|func|fn|def|interface|type)\b/.test(first) || /^[^=]*=\s*(?:async\s+)?(?:function\b|[\w$]+\s*=>|(?:<[^>]*>\s*)?\((?:[^()]|\([^()]*\))*\)\s*(?::[^=]+)?=>|lambda\b)/.test(first) || (/^[^=;]*\(/.test(first) && !/^\s*(?:export\s+)?(?:const|let|var|static|pub|class)\b/.test(first)))) for (let l = s.start; l <= s.end; l++) skip.add(l);
+  }
+  return lines.filter((l, i) => !skip.has(i + 1) && bare[i]!.trim() !== "" && !/^\s*(?:import\b|from\s+\S+\s+import\b|package\s|use\s|(?:pub\s+)?mod\s+\w+;|#\[|export\s*(?:\{|\*))/.test(l)).map((l) => l.trim()).join("\n");
+}
 
 const MAX_SCAN_BYTES = 256_000;
 function readHead(absPath: string): string | null {
