@@ -482,7 +482,7 @@ const go = async (args, o = {}) => {
   return { args: f.args, calls, said, env, marked };
 };
 const a = await go(["fix it", "--max-cost", "2", "--provider=opencode"]), c = a.calls[0];
-const f1 = [a.calls.length, c.a.join(" "), c.d.env.LOKI_BUDGET_LIMIT, c.d.env.LOKI_PROVIDER, /costs money\. Ctrl-C stops it; --no-follow/.test(c.d.intro), a.env[OPENED_PRS_ENV] === undefined, fs.existsSync(a.marked)].join("|");
+const f1 = [a.calls.length, c.a.join(" "), c.d.env.LOKI_BUDGET_LIMIT, c.d.env.LOKI_PROVIDER, /costs money \(each run has its own limit of \$2\)\. Ctrl-C stops it; --no-follow/.test(c.d.intro), a.env[OPENED_PRS_ENV] === undefined, fs.existsSync(a.marked)].join("|");
 const q = []; for (const o of [{ tty: false }, { env: { CI: "true" } }, { env: { LOKI_NONINTERACTIVE: "1" } }, { env: { LOKI_STARTED_BY: "queue:1" } }]) { const r = await go(["x"], o); q.push(`${r.calls.length}${r.marked ?? "-"}`); }
 const off = []; for (const [args, o] of [[["x", "--no-follow"]], [["x", "--no-pr"]], [["x", "--json"]], [["x"], { cwd: `${D}/off` }]]) { const r = await go(args, o); off.push(`${r.calls.length}${r.args.includes("--no-follow") ? "F" : ""}`); }
 const f4 = [(await go(["x"], { code: 130 })).calls.length, (await go(["x"], { code: 3 })).calls.length, (await go(["x"], { code: 6 })).calls.length].join("|");
@@ -499,6 +499,55 @@ FOL_WANT="1|acme/calc#7 --post|2|opencode|true|true|false,0-|0-|0-|0-,0|0|0|0,0|
 [ "$FOL" = "$FOL_WANT" ] \
     && ok "follow after start: only a terminal start follows the github.com pull request its run opened, with the start's spend line; --no-follow, --no-pr, --json, pr.follow: false, a script, CI, the Hub or a queue, a cancelled or spend-stopped run, no pull request and a live watch of the repository follow nothing" \
     || { bad "follow after start gave: $FOL"; printf '    want: %s\n' "$FOL_WANT"; }
+# The same start on a real terminal (a pty), with a stand-in fix run (a sleep in a group of its own). typed+ctrl-c: followed, Ctrl-C stops the fix run and the
+# command ends with the start's own code 6; typed+close: closing the terminal stops the fix run too; script and background: not followed, ends at once with 6.
+# Plants: typedHere always true (script, background); no SIGHUP handler in runPrWatch (typed+close); after() returning the watch's code (typed+ctrl-c).
+cat > "$T/fol/tty.ts" <<'TS'
+const { followStart, noteOpenedPr, runPrWatch, stopPass } = await import(`${process.argv[2]}/loki-ts/src/commands/issues_watch.ts`);
+const { spawn } = await import("node:child_process");
+const f = followStart(["x"], process.env, { watch: (a: string[], d: object) => runPrWatch(a, { ...d, note: async () => {}, view: () => ({ kind: "work", pr: { number: 7, print: "p", head: "h", oid: "o" } }),
+  pass: (async (_a: unknown, _w: unknown, st: { ctl: { child: unknown } }) => { const c = spawn("sleep", ["300"], { detached: true, stdio: "ignore" }); st.ctl.child = c; process.stdout.write(`FIX ${c.pid}\n`); await new Promise((r) => c.on("exit", r)); return 0; }) as never }) });
+noteOpenedPr("https://github.com/acme/calc/pull/7");
+await f.after(6);
+process.stdout.write("END\n");
+process.exit(6);
+TS
+FTTY="$(HOME="$T/fol/home" python3 -I - "$(command -v bun)" "$T/fol/tty.ts" "$ROOT" "$T/fol" <<'PY'
+import os, pty, re, select, signal, sys, time
+bun, ts, root, d = sys.argv[1:]
+env = {k: v for k, v in os.environ.items() if not k.startswith("LOKI_") and k != "CI"}; env["LOKI_WATCH_DIR"] = d + "/ttywatch"
+run = "%s --no-env-file --config=/dev/null %s %s" % (bun, ts, root)
+def alive(p):
+    try: os.kill(p, 0); return True
+    except OSError: return False
+def go(argv, how):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(d + "/on"); os.execve(argv[0], argv, env)
+    out, end, fix, rc = "", time.time() + 60, None, None
+    while time.time() < end:
+        if fd is not None and select.select([fd], [], [], 0.1)[0]:
+            try: out += os.read(fd, 4096).decode("utf8", "replace")
+            except OSError: pass
+        m = re.search(r"FIX (\d+)", out)
+        if m and fix is None:
+            fix = int(m.group(1))
+            if how == "ctrl-c": os.write(fd, b"\x03")
+            else: os.close(fd); fd = None
+        if fd is None: time.sleep(0.1)
+        w, st = os.waitpid(pid, os.WNOHANG)
+        if w: rc = os.WEXITSTATUS(st) if os.WIFEXITED(st) else -os.WTERMSIG(st); break
+    if rc is None: os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0)
+    left = fix is not None and alive(fix)
+    if left: os.kill(fix, signal.SIGKILL)
+    return "%s:%s:%s" % ("followed" if fix else "not", "left" if left else "clean", rc if how == "ctrl-c" else "-")
+typed = run.split(" ")
+print(",".join([go(typed, "ctrl-c"), go(typed, "close"), go(["/bin/bash", "-c", run + "; exit $?"], "ctrl-c"), go(["/bin/bash", "-c", "set -m; " + run + " & wait $!; exit $?"], "ctrl-c")]))
+PY
+)"
+[ "$FTTY" = "followed:clean:6,followed:clean:-,not:clean:6,not:clean:6" ] \
+    && ok "follow at a real terminal: a typed start follows, Ctrl-C and closing the terminal stop its fix run, Ctrl-C keeps the start's exit code, and a script or a background start does not follow" \
+    || bad "follow at a real terminal gave: $FTTY"
 
 # ---- MW (Builder 2): mirror, base, lock, batch, caps and leases (tests/min/fixtures/managed-worktrees.ts, MW_SET=mirror) ----
 MWD="$T/mw"; mkdir -p "$MWD/shim" "$MWD/home"; mw_git="$(command -v git)"

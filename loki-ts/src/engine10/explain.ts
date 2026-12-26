@@ -23,9 +23,12 @@ export function keptShape(v: unknown, changed: ReadonlySet<string>, diff: string
   for (const c of list(o?.calls) as ({ name?: unknown; at?: unknown; depth?: unknown } | null)[]) {
     if (calls.length >= 20) break;
     if (typeof c?.name !== "string" || typeof c.at !== "string" || !changed.has(c.at) || !CODE_NAME.test(c.name) || maskOutbound(c.name) !== c.name) continue;
-    if (!diff.includes(c.name.replace(/\(\)$/, "").split(/[.:#]+/).pop()!)) continue;
+    const steps = c.name.split(/(?<=[.:#])(?=[^.:#])/), inDiff = (s: string): boolean => { const w = s.replace(/\(\)$|[.:#]+$/g, ""); return w !== "" && diff.includes(w); };
+    let first = steps.length; while (first > 0 && inDiff(steps[first - 1]!)) first--;
+    const name = steps.slice(first).join("").replace(/[.:#]+$/, ""); // `Owner.method` whose owner the diff does not show is drawn as the method alone
+    if (!name) continue;
     const under = calls.length ? calls[calls.length - 1]!.depth + 1 : 0;
-    calls.push({ name: c.name, at: c.at, depth: Math.max(0, Math.min(Math.trunc(Number(c.depth)) || 0, under, 4)) });
+    calls.push({ name, at: c.at, depth: Math.max(0, Math.min(Math.trunc(Number(c.depth)) || 0, under, 4)) });
   }
   const files = [...new Set(list(o?.files).filter((f): f is string => typeof f === "string" && changed.has(f)))].slice(0, 12);
   return { calls, files };
@@ -113,9 +116,10 @@ function listRows(rows: readonly ChangedRow[]): string[] {
 }
 
 /** The pull request section: the call tree and file tree, every changed file they do not name, the commands Loki ran, then the reading order. With no shape it is
- *  the computed file list and the reading order. */
+ *  the computed file list and the reading order. `changed` is null when git could not say, and the section then says so; empty when there is no base to compare with. */
 export function explainSection(x: Explained | null, changed: readonly ChangedRow[] | null, order: PrBodySection | null): PrBodySection | null {
-  if (!changed?.length) return order;
+  if (!changed) return { name: "How this change fits together", text: ["Loki could not read the list of changed files. The files page of the pull request has all of them.", ...(order ? ["", "**Read in this order**", "", order.text] : [])].join("\n") };
+  if (!changed.length) return order;
   const calls = (x?.calls ?? []).filter((c) => changed.some((r) => r.path === c.at));
   const names = new Set([...calls.map((c) => c.at), ...(x?.files ?? [])]);
   const inShape = changed.filter((r) => names.has(r.path)), left = changed.filter((r) => !names.has(r.path));

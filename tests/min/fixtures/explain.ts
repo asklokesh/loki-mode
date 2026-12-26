@@ -12,7 +12,7 @@ const { resultBody } = await import(join(src, "engine10/stages/pr.ts"));
 const { runResultOf } = await import(join(src, "engine10/hold_labels.ts"));
 
 const leg = (name: string, ok: boolean, why = ""): void => console.log(ok ? `PASS ${name}` : `FAIL ${name}: ${why}`);
-const kept = keptShape({ calls: [{ name: "route", at: "b.ts", depth: 0 }, { name: "route <img>", at: "a.ts", depth: 0 }, { name: "@kim", at: "a.ts" }, { name: "absent", at: "a.ts" }, { name: "route", at: "a.ts", depth: 3 }, { name: "route()", at: "a.ts", depth: 9 }], files: ["a.ts", "b.ts", "a.ts", 1] }, new Set(["a.ts"]), "+function route() {}");
+const kept = keptShape({ calls: [{ name: "route", at: "b.ts", depth: 0 }, { name: "route <img>", at: "a.ts", depth: 0 }, { name: "@kim", at: "a.ts" }, { name: "absent", at: "a.ts" }, { name: "Safe_to_merge:", at: "a.ts" }, { name: "Safe.to.merge.route", at: "a.ts", depth: 3 }, { name: "route()", at: "a.ts", depth: 9 }], files: ["a.ts", "b.ts", "a.ts", 1] }, new Set(["a.ts"]), "+function route() {}");
 leg("only_changed_paths_and_code_names_kept", JSON.stringify(kept) === JSON.stringify({ calls: [{ name: "route", at: "a.ts", depth: 0 }, { name: "route()", at: "a.ts", depth: 1 }], files: ["a.ts"] }), JSON.stringify(kept));
 leg("at_most_twenty_calls", keptShape({ calls: Array.from({ length: 25 }, () => ({ name: "route", at: "a.ts" })) }, new Set(["a.ts"]), "route").calls.length === 20);
 const repo = join(tmp!, "repo"), runDir = join(tmp!, "run");
@@ -41,7 +41,7 @@ const how = explainSection({ calls: [{ name: "route", at: "a.ts", depth: 0 }], f
 const fixed = ["They are not part of the proof", "**Call tree**", "**File tree**", "**Commands Loki ran**", "**Read in this order**"];
 leg("section_lines", fixed.every((l) => how.text.includes(l)) && !how.text.includes("VERIFIED") && !how.text.includes("Not explained"), how.text);
 const bare = explainSection(null, pb.changedRows(repo, base, "HEAD"), order);
-leg("file_list_without_a_model_answer", bare.text.includes("**Changed files**") && bare.text.includes(" \ta.ts") && bare.text.includes(order.text), bare.text);
+leg("file_list_without_a_model_answer", explainSection(null, null, order).text.includes("could not read the list of changed files") && explainSection(null, [], order) === order && bare.text.includes("**Changed files**") && bare.text.includes(" \ta.ts") && bare.text.includes(order.text), bare.text);
 const body = resultBody({ runId: "r", verdict: "VERIFIED", result: runResultOf({ runId: "r", events: [], receipt: null }), receipt: null, outputs: {}, rest: [], assumed: "", lead: "", links: "", evidence: "", notes: [], sha: null, signed: null, route: null, template: null, marker: null, how, order } as never);
 leg("order_is_no_section_of_its_own", body.includes("How this change fits together") && !body.includes("<summary>Read in this order</summary>"), body);
 
@@ -52,7 +52,7 @@ mkdirSync(join(odd, "src"), { recursive: true });
 const og = (...a: string[]): string => execFileSync("git", ["-C", odd, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim();
 const put = (f: string, t: string): void => writeFileSync(join(odd, f), t);
 og("init", "-q");
-put("src/gone.ts", "g\n"); put("src/old.ts", "a line that stays\n".repeat(9)); put("src/kept.ts", "1\n");
+put("src/gone.ts", "g\n"); put("src/old.ts", "a line that stays\n".repeat(9)); put("src/kept.ts", "1\n"); put("```", "g\n");
 og("add", "-A"); og("commit", "-qm", "one");
 const from = og("rev-parse", "HEAD");
 og("rm", "-q", "src/gone.ts"); og("mv", "src/old.ts", "src/new name.ts");
@@ -84,6 +84,8 @@ for (const [k, x] of shapes.entries()) {
   }
   if (/<img|<!--|@kim|\]\(|no\/such|## /.test(outside) || text.includes("no/such")) missing.push(`${k}:outside a block or not in the diff: ${outside}`);
   if (inside.some((l) => !/^[ +-]\t/.test(l))) missing.push(`${k}:a line with no mark`);
+  // Plant: reviewer_brief.ts sections closing a block at any run of three marks, so a file named ``` ends it and the next section is lost in it.
+  if (!/^## Risks\nkept/.test(pb.applyPrTemplate(`## How this change fits together\n${text}\n## Notes\nkept\n`, "## Risks\nx\n", {}))) missing.push(`${k}:the section after it is lost under a pull request template`);
 }
 leg("every_changed_file_is_in_the_shape_or_listed", rows.length === odds.length + 2 && missing.length === 0, `${rows.length} rows; ${missing.slice(0, 4).join(" | ")}`);
 const wide = Array.from({ length: 3000 }, (_, i) => ({ path: `gen/part${i % 7}/a-long-generated-name-${i}.ts`, status: "added" as const, from: null }));

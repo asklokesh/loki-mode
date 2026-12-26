@@ -556,7 +556,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
     { runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: baseOf, head: ctx.headSha ?? "HEAD", emit: (t, st, d) => ctx.emit(t as "judge", st as "pr" | null, d) },
     { asks: labelAsks(ctx.provider, ctx.outputs().intake, ctx.outputs().plan, ctx.repoDir).asks, files: reading[0], checks: (Array.isArray(vo?.checks) ? vo.checks as { name?: unknown; result?: unknown }[] : []).map((c) => ({ name: String(c.name), result: String(c.result) })), ...(sameChange !== undefined ? { from: sameChange } : {}) },
   ) : null;
-  const how = explainSection(explained, baseOf ? changedRows(ctx.repoDir, baseOf, ctx.headSha ?? "HEAD") : null, order);
+  const how = explainSection(explained, baseOf ? changedRows(ctx.repoDir, baseOf, ctx.headSha ?? "HEAD") : [], order);
   const profile = reviewProfile(ctx.repoDir);
   const tipSigned = /^Signed-off-by:/m.test(((): string => { try { return safeGit(ctx.repoDir, ["log", "-1", "--format=%B", `refs/heads/${ctx.branch}`]); } catch { return ""; } })());
   const onto = scopeGate.scope.target.startsWith("origin/") ? scopeGate.scope.target.slice("origin/".length) : base ?? "<base branch>";

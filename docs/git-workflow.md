@@ -94,13 +94,16 @@ The finished work is on the run's branch either way: `loki start --resume <run>`
 
 When you type `loki start` at a terminal and it opens a GitHub pull request, the same command goes on following
 it until it is merged or closed, for up to 7 days. It prints one line saying so. A fix starts another Loki run,
-which costs money under the same limits as any run. Ctrl-C stops it and the command ends with the exit code of
-the run itself. `--no-follow`, or `pr: { follow: false }` in `loki.yaml`, turns it off.
+which costs money: `--max-cost` holds each of those runs, not their sum, and only one works at a time. Ctrl-C or
+closing the terminal stops it, with the fix it was working on. After Ctrl-C the command ends with the exit code of the
+run itself. `--no-follow`, or `pr: { follow: false }` in `loki.yaml`, turns it off.
 
-It does not follow from a script, a pipe or CI, with `LOKI_NONINTERACTIVE`, `--json`, `--detach` or `--no-pr`,
+It follows only a command you typed yourself and wait for. It does not follow from a script, make, npm or npx, a git
+hook, a pipe, the background (`&`) or CI, with `LOKI_NONINTERACTIVE`, `--json`, `--detach` or `--no-pr`,
 from a start made by the Hub, a queue, a watch or another Loki run, after a run you cancelled or your spend limit
-stopped, while Loki delivers the repository, or where a watch on this machine already covers it. A pull request of
-`--attempts` 2 or more, and one of a split goal that is opened for the whole, are not followed.
+stopped, after `loki resume` or `loki answer`, while Loki delivers the repository, or where a watch on this machine
+already covers it. A pull request of `--attempts` 2 or more, one of a split goal that is opened for the whole, and one
+from your fork are not followed.
 
 For any other Loki pull request, from any folder:
 
