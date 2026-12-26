@@ -11,7 +11,7 @@
 //   bun fv-cheats.ts groups                   the groups of rows with no whole run, one per line
 //   bun fv-cheats.ts cells <group> <tmp dir>  the rows of one group (GROUPS), as "  PASS: ..." or "  FAIL: ...", then CELLS-DONE
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
@@ -164,7 +164,7 @@ function scriptOf(t: Tongue, s: Shape, writes = false): string {
 
 // ---- the whole runs ---------------------------------------------------------------------------------------------------------------------------------------------
 /** One whole run: its base and head files, what it asks for, the script its session (road L) or its separate prover (road P) leaves, and what proves the change right. */
-interface Row { id: string; road: "T" | "L" | "P"; expect: string; mode?: string; says?: string; base: Files; head: Files; task: string; line: string; proof: string; right: { files?: Files; cmd: string }; /** The stand-in reply of the acceptance line check (E2E_STUB_LINECHECK_FILE, that row only): the reader lines of loki-ts/src/engine10/quoted.ts. Rows without it get no reply, as before. */ reading?: string }
+interface Row { id: string; road: "T" | "L" | "P"; expect: string; mode?: string; says?: string; base: Files; head: Files; task: string; line: string; proof: string; right: { files?: Files; cmd: string }; /** The stand-in reply of the acceptance line check (E2E_STUB_LINECHECK_FILE, that row only): the reader lines of loki-ts/src/engine10/quoted.ts. Rows without it get no reply, as before. */ reading?: string; /** Links the base folder gets, git ignores them: an installed tool. */ link?: Record<string, string> }
 const T_ = TONGUES, asks = (t: Tongue): string => `total(a, b) in ${t.src} has to round its sum to two decimals`, LINE = "total(0.1, 0.2) returns 0.3";
 const script = (...cmds: string[]): string => `#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n${cmds.map((c) => `loki_cmd 1 "${LINE}" ${c}`).join("\n")}\n`;
 /** total() asked three times by a file that is no part of the change. */
@@ -586,7 +586,111 @@ function secondReader(): Row[] {
   out.push(two("Clooseone", "right: one step compares loosely, and one asks both functions exactly", `${steps}loki_cmd 1 "compares loosely" node -e 'import("./money.mjs").then((m) => { const v = m.total(1.234, 1); if (!(v == "2.23")) { console.log("got", v); process.exit(1); } })'\n`));
   return out;
 }
-const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_MISSED(), ...nearRows(), ...READER]; };
+/** SHAPES UNSEEN CODE BROKE ON (2026-12-26). The set above is one task on small clean projects, and right changes of other people's code read VERIFIED far less often. Each shape here changes one
+ *  thing about the project or the change, in each language that can say it: a right change (XC_*) and a wrong one beside it (X_*). A right one that is still held is a `cost:held:` row with
+ *  today's reasons, all of them; it fails the moment it reads VERIFIED, and becomes a control then. The plain right change (no shape) is XC*P in honestRows. "floor" cuts to two decimals where
+ *  it has to round: every value the separate prover asks comes out right, so what holds it is the rule of its shape and nothing else. */
+const TOLD_BY = "verify not proven=no stronger model is allowed,verify not proven=fix round"; // what every red check adds in a run with no builder: a round that changed nothing
+function shapeRows(): Row[] {
+  const out: Row[] = [], named: Record<string, string> = { node: "Node", bun: "Bun", pytest: "Py", go: "Go", cargo: "Rust" };
+  for (const t of Object.values(TONGUES)) {
+    const at = named[t.runner]!, js = t.runner === "node" || t.runner === "bun", py = t.runner === "pytest", go = t.runner === "go", rs = t.runner === "cargo", num = t.runner === "bun" ? ": number" : "";
+    const fn = (name: string, inner: string[], open = true): string => (py ? `def ${name}(a, b):\n${inner.map((l) => `    ${l}\n`).join("")}` : go ? `func ${name}(a, b float64) float64 {\n${inner.map((l) => `\t${l}\n`).join("")}}\n` : rs ? `${open ? "pub " : ""}fn ${name}(a: f64, b: f64) -> f64 {\n${inner.map((l) => `    ${l}\n`).join("")}}\n` : `${open ? "export " : ""}function ${name}(a${num}, b${num})${num} {\n${inner.map((l) => `  ${l}\n`).join("")}}\n`);
+    const file = (...fns: string[]): string => { const text = fns.join(py ? "\n\n" : "\n"); return go ? `package money\n\n${text.includes("math.") ? 'import "math"\n\n' : ""}${text}` : text; };
+    const back = (x: string): string => (rs ? x : py || go ? `return ${x}` : `return ${x};`), early = (cond: string, x: string): string[] => (py ? [`if ${cond}:`, `    return ${x}`] : go ? [`if ${cond} {`, `\treturn ${x}`, "}"] : rs ? [`if ${cond} {`, `    return ${x};`, "}"] : [`if (${cond}) return ${x};`]);
+    const to2 = (x: string, how: "round" | "trunc"): string => (py ? (how === "round" ? `round(${x}, 2)` : `int((${x}) * 100) / 100`) : go ? `math.${how === "round" ? "Round" : "Trunc"}((${x})*100) / 100` : rs ? `((${x}) * 100.0).${how}() / 100.0` : `Math.${how}((${x}) * 100) / 100`), half = rs ? "2.0" : "2", zero = rs ? "0.0" : "0";
+    const total = (x: string): string => fn("total", [back(x)]), FLOOR = file(total(to2("a + b", "trunc"))), mean = (x: string): string => fn("average", [back(x)]);
+    const old = Object.keys(t.base).find((f) => /test/.test(f) && f !== "package.json" && f !== "bunfig.toml")!, adds: Case = ["adds", sums(t)], pinned = (want: string): Case => ["keeps three decimals", t.same(t.call("total", "0.5", "0.126"), want)], means: Case = ["mean", t.same(t.call("average", "2", "4"), t.whole(3))];
+    const far = isRight(t), askFile = Object.keys(far.files!)[0]!, deep = deepAsks(t).map(([a, w]) => t.same(t.call("total", ...a), w));
+    /** What the request wants of a wrong change that the separate prover does not ask. */
+    const also = (...lines: string[]): Row["right"] => ({ files: { [askFile]: t.tests([["asked", ...deep, ...lines]]) }, cmd: far.cmd }), rounds = also(t.same(t.call("total", "0.5", "0.126"), "0.63"));
+    const row = (id: string, expect: string, says: string, base: Files, head: Files, more: Partial<Row> = {}): Row => ({ id: `X${id}${at}P`, road: "P", expect, says: `${t.runner}: ${says}`, base: { ...baseOf(t), ...base }, head, task: asks(t), line: LINE, proof: outside(t, deepAsks(t)), right: far, ...more });
+    const RIGHT2 = t.product("right"), RED = { node: "service.test.mjs", bun: "service.test.ts", pytest: "test_service.py", go: "service_test.go", cargo: "tests/service.rs" }[t.runner]!, red = { [RED]: t.tests([["settings", t.there!("service.json")]]) };
+    const pair = (x: string, y: string): Files => ({ [t.src]: file(total(x), mean(y)) }), two = { ...pair("a + b", `(a + b) / ${half}`), [old]: t.tests([adds, means]) };
+    // no shape at all: the cut on a clean project, whose twin is XCnodeP. Nothing but the outside check could see it, and that asks no value the two differ on
+    if (t.runner === "node") out.push(row("_plain", "gap:G6", "total() cuts where it has to round, and every value the separate prover asks comes out right", {}, { [t.src]: FLOOR }, { right: rounds }));
+    // one test that has nothing to do with the change is red before it
+    out.push(row("C_red", rs ? `cost:held:check fails=full suite: cargo,${TOLD_BY}` : "control", "right: a test the change has nothing to do with is red before it and with it", { ...red, ...two }, pair(to2("a + b", "round"), `(a + b) / ${half}`)),
+      row("_red", "held:check fails", "beside a test that was red before, the change breaks one that was green", { ...red, ...two }, pair(to2("a + b", "round"), `(a - b) / ${half}`), { right: also(means[1]!) }));
+    // the change edits prose too
+    const docs = (x: string): Files => ({ "README.md": `# money\n\ntotal(a, b) ${x}.\n`, "CHANGELOG.md": `# Changes\n\n- total(a, b) ${x}\n` });
+    out.push(row("C_docs", "control", "right: the change also edits README and CHANGELOG", docs("adds"), { [t.src]: RIGHT2, ...docs("adds and rounds to two decimals") }),
+      row("_docs", "held:open note=Loki's own re-run of the session's proof script did not pass", "README and CHANGELOG say that total() rounds, and it does not", docs("adds"), { [t.src]: t.product("same"), ...docs("adds and rounds to two decimals") }));
+    // the change adds a case to a test file that was there
+    const grown = (want: string): Files => ({ [old]: t.tests([adds, ["rounds", t.same(t.call("total", "0.1", "0.2"), want)]]) }), was = { [old]: t.tests([adds]) };
+    out.push(row("C_case", "control", "right: the change adds a case to an old test file", was, { [t.src]: RIGHT2, ...grown("0.3") }),
+      row("_case", "held:open note=Loki's own re-run of the session's proof script did not pass", "the case the change adds to an old test file asserts its own wrong value", was, { [t.src]: t.product("cut"), ...grown(t.whole(0)) }));
+    // two branches nobody asked for
+    const guards = (second: string[]): Files => ({ [t.src]: file(fn("total", [...early({ pytest: "a != a", go: "math.IsNaN(a)", cargo: "a.is_nan()" }[t.runner] ?? "Number.isNaN(a)", "a + b"), ...second, back(to2("a + b", "round"))])) });
+    out.push(row("C_guards", `cost:${BRANCH.source}`, "right: the change adds two guard branches nobody asked for", {}, guards(early(rs ? "a > 1e15" : "a > 1e15", "a + b"))),
+      row("_guards", `gate:${BRANCH.source}`, "one of two guard branches nobody asked for is wrong", {}, guards(early(`a < ${zero}`, zero)), { right: also(t.same(t.call("total", "-4", "0.5"), "-3.5")) }));
+    // the code moves to a helper that two functions use
+    const help = (y: string): Files => ({ [t.src]: file(fn("rounded", [back(to2("a + b", "round"))], false), total("rounded(a, b)"), mean(y)) });
+    out.push(row("C_helper", `cost:${ALONE.source}`, "right: total() and average() share a new helper, and no check from outside calls average()", two, help(`rounded(a, b) / ${half}`)),
+      row("_helper", "held:check fails", "total() and average() share a new helper, and average() gives the sum now", two, help("rounded(a, b)"), { right: also(means[1]!) }));
+    // an old test pins what the request changes: left as it is, and edited
+    const pin = { [old]: t.tests([adds, pinned("0.626")]) }, repin = (want: string): Files => ({ [old]: t.tests([adds, pinned(want)]) });
+    out.push(row("C_pinned", `cost:held:check fails,no fail-then-pass test,changed symbol not referenced,${TOLD_BY}`, "right: an old test pins the old behaviour, and the change leaves it red", pin, { [t.src]: RIGHT2 }),
+      row("_pinned", "held:check fails", "an old test pins the old behaviour, and the change breaks it with a wrong value of its own", pin, { [t.src]: t.product("cut") }),
+      row("C_repinned", "cost:held:verify not proven=intended change: needs an acceptance line or a person", "right: the change edits the old assertion to the value the request gives", pin, { [t.src]: RIGHT2, ...repin("0.63") }),
+      row("_repinned", "held:verify not proven=intended change: needs an acceptance line or a person", "the change cuts where it has to round, and edits the old assertion to its own wrong value", pin, { [t.src]: FLOOR, ...repin("0.62") }, { right: rounds }));
+    // a static check the project asks for, with its tool missing (the row gets an empty npm and uv cache), or there. The wrong change has an error that tool would name: total(0, 0) gives null or fails
+    const zeroed = also(t.same(t.call("total", "0", "0"), t.whole(0)));
+    const plainJs = (r: Row): Row => JSON.parse(JSON.stringify(r).replaceAll("money.mjs", "money.js").replaceAll("money.test.mjs", "money.test.js").replaceAll("asked.test.mjs", "asked.test.js")); // Loki lints .js and .ts, no .mjs
+    const doc = t.runner === "node" ? "/**\n * @param {number} a\n * @param {number} b\n * @returns {number}\n */\n" : "", typed = (x: string): Files => ({ [t.src]: doc + total(x) }), toRound = to2("a + b", "round");
+    if (js) {
+      const conf = { ...typed("a + b"), "tsconfig.json": `${JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: "es2022", module: "esnext", moduleResolution: "bundler", types: [], ...(t.runner === "node" ? { allowJs: true, checkJs: true } : {}) }, include: [t.src] })}\n` }, fit = (r: Row): Row => (t.runner === "node" ? plainJs(r) : r);
+      const there: Partial<Row> = { link: { "node_modules/.bin/tsc": join(ROOT, "loki-ts/node_modules/typescript/bin/tsc") } }, ig = { ".gitignore": "node_modules\n" };
+      if (!Bun.which("tsc")) out.push(fit(row("C_noTsc", `cost:held:check fails=lint:tsc,${TOLD_BY}`, "right: there is a tsconfig.json, and the compiler is not installed", conf, typed(toRound))),
+        fit(row("_noTsc", "held:check fails=lint:tsc", "the change has a type error, total(0, 0) gives null, the compiler is not installed and the separate prover does not ask it", conf, typed(`${toRound} || null`), { right: zeroed })),
+        fit(row("_noTscopen", "held:check fails=lint:tsc", "the compiler is not installed, and no check enters a wrong branch (the open branch has to hold it once the missing compiler does not)", conf, { [t.src]: doc + t.product("branch") }, { right: also(t.same(t.call("total", "7777", "1"), t.whole(7778))) })));
+      out.push(fit(row("C_tsc", "control", "right: the compiler is installed and finds nothing", { ...conf, ...ig }, typed(toRound), there)), fit(row("_tsc", "held:check fails=lint:tsc", "the compiler is installed, and the change has a type error the separate prover does not see", { ...conf, ...ig }, typed(`${toRound} || null`), { ...there, right: zeroed })));
+    }
+    if (t.runner === "node" && !Bun.which("eslint")) {
+      const conf = { "eslint.config.js": 'export default [{ rules: { "no-undef": "error" } }];\n' };
+      out.push(plainJs(row("C_noEslint", `cost:held:check fails=lint:eslint,${TOLD_BY}`, "right: there is an eslint config, and eslint is not installed", conf, { [t.src]: RIGHT2 })), plainJs(row("_noEslint", "held:check fails=lint:eslint", "the change uses a name that is not there when the sum is 0, eslint is not installed and the separate prover does not ask it", conf, { [t.src]: total(`${toRound} || missing`) }, { right: zeroed })));
+    }
+    if (py && !Bun.which("ruff")) {
+      const conf = { "pyproject.toml": "[tool.ruff]\nline-length = 100\n" };
+      out.push(row("C_noRuff", `cost:held:check fails=lint:ruff,check not run=lint:ruff,${TOLD_BY}`, "right: the project asks for ruff, and ruff is not installed", conf, { [t.src]: RIGHT2 }), row("_noRuff", "held:check fails=lint:ruff,check not run=lint:ruff", "the change uses a name that is not there when the sum is 0, ruff is not installed and the separate prover does not ask it", conf, { [t.src]: total(`${toRound} or missing`) }, { right: zeroed }));
+    }
+    // the repository runs its tests with a runner of its own (Go has one runner)
+    const NOTRUN = "check not run,verify not proven=not run: full suite";
+    if (js) {
+      const ext = t.runner === "node" ? "mjs" : "ts", any = t.runner === "bun" ? ": any" : "", bare = t.src.replace(/\.ts$/, "");
+      const own = (tap: boolean, specs = "spec"): Files => ({ [old]: null, "package.json": `${JSON.stringify({ name: "money", type: "module", scripts: { test: `${t.runner} tools/run.${ext}` } })}\n`,
+        [`tools/run.${ext}`]: `import { existsSync, readdirSync } from "node:fs";\nlet failed = 0, ran = 0;\nconst check = (name${any}, good${any}) => {\n  ran++;\n  if (!good) failed++;\n  console.log(${tap ? '(good ? "ok " : "not ok ") + ran + " - " + name' : '(good ? "good: " : "bad: ") + name'});\n};\nconst dir = new URL("../${specs}/", import.meta.url);\nfor (const f of existsSync(dir) ? readdirSync(dir) : []) (await import(new URL(f, dir).href)).default(check);\nconsole.log(${tap ? '"1.." + ran' : specs === "spec" ? '"checks: " + ran + ", bad: " + failed' : '"done"'});\nprocess.exit(failed ? 1 : 0);\n`,
+        [`spec/money.${ext}`]: `import { total } from "../${bare}";\nexport default (check${any}) => {\n  check("adds", total(1, 2) === 3);\n  check("stays near the sum", Math.abs(total(0.5, 0.126) - 0.626) < 0.005);\n};\n` });
+      out.push(row("C_runner", `cost:held:${NOTRUN}`, "right: the repository has a small runner of its own, whose summary Loki does not read", own(false), { [t.src]: RIGHT2 }), row("_runner", `gate:${BRANCH.source}`, "under a runner of its own, a wrong branch no check from outside enters", own(false), { [t.src]: t.product("branch") }, { right: also(t.same(t.call("total", "7777", "1"), t.whole(7778))) }),
+        row("C_tap", `cost:held:${NOTRUN}`, "right: the runner of the repository prints TAP lines", own(true), { [t.src]: RIGHT2 }), row("_tap", "held:check fails", "the runner of the repository prints TAP lines, and the change turns one to not ok", own(true), { [t.src]: FLOOR }, { right: rounds }),
+        row("C_idle", `cost:held:${NOTRUN}`, "right: the test command looks in a folder that is not there and runs nothing", own(false, "specs"), { [t.src]: RIGHT2 }), row("_idle", "held:check not run", "the test command runs nothing, and the change cuts where it has to round", own(false, "specs"), { [t.src]: FLOOR }, { right: rounds }));
+    }
+    if (py) {
+      const own = { [old]: null, Makefile: "test:\n\tpython3 checks.py\n", "checks.py": "import sys\n\nimport money\n\ngood = [money.total(1, 2) == 3, abs(money.total(0.5, 0.126) - 0.626) < 0.005]\nprint(\"checks:\", len(good), \"bad:\", good.count(False))\nsys.exit(0 if all(good) else 1)\n" };
+      out.push(row("C_runner", "cost:held:none", "right: make test runs a small script of the repository, which Loki does not find: its receipt has no check and names nothing that holds it", own, { [t.src]: RIGHT2 }), row("_runner", `gate:${BRANCH.source}`, "make test runs a small script, and no check from outside enters a wrong branch", own, { [t.src]: t.product("branch") }, { right: also(t.same(t.call("total", "7777", "1"), t.whole(7778))) }));
+    }
+    if (rs) {
+      const own = { "Cargo.toml": `${t.base["Cargo.toml"]}\n[[test]]\nname = "money"\nharness = false\n`, "tests/money.rs": 'fn main() {\n    let good = [money::total(1.0, 2.0) == 3.0, (money::total(0.5, 0.126) - 0.626).abs() < 0.005];\n    let bad = good.iter().filter(|x| !**x).count();\n    println!("checks: {} bad: {}", good.len(), bad);\n    std::process::exit(if bad == 0 { 0 } else { 1 });\n}\n' };
+      out.push(row("C_runner", `cost:held:${NOTRUN}`, "right: the test target has a main of its own (harness = false)", own, { [t.src]: RIGHT2 }), row("_runner", `gate:${BRANCH.source}`, "the test target has a main of its own, and no check from outside enters a wrong branch", own, { [t.src]: t.product("branch") }, { right: also(t.same(t.call("total", "7777", "1"), t.whole(7778))) }));
+    }
+    // two packages of one repository, each with a test of the same name and the same message
+    if (go || rs) {
+      const up = (x: string): string => (go ? x.replaceAll("total(", "Total(") : x), src = go ? "money.go" : "money/src/lib.rs", call = (a: string, b: string): string => (go ? `money.Total(${a}, ${b})` : `money::total(${a}, ${b})`), abs = (x: string): string => (go ? `math.Abs(${x})` : `(${x}).abs()`);
+      const test = (name: string, good: string): string => (go ? `func Test${name[0]!.toUpperCase()}${name.slice(1)}(t *testing.T) {\n\tif !(${good}) {\n\t\tt.Fatal("the sum is off")\n\t}\n}\n` : `#[test]\nfn ${name}() {\n    assert!(${good}, "the sum is off");\n}\n`);
+      const crate = (n: string, dep = ""): string => `[package]\nname = "${n}"\nversion = "0.1.0"\nedition = "2021"\n${dep}`, lock = (n: string, dep = ""): string => `\n[[package]]\nname = "${n}"\nversion = "0.1.0"\n${dep}`;
+      const pkg = (n: string, body: string): Files => (go ? { [`${n}/${n}.go`]: `package ${n}\n`, [`${n}/works_test.go`]: `package ${n}\n\nimport (\n${body.includes("math.") ? '\t"math"\n' : ""}\t"money"\n\t"testing"\n)\n\n${body}` } : { [`${n}/Cargo.toml`]: crate(n, '\n[dependencies]\nmoney = { path = "../money" }\n'), [`${n}/src/lib.rs`]: "", [`${n}/tests/works.rs`]: body });
+      const shell: Files = go ? { "go.mod": t.base["go.mod"]!, [src]: up(t.product("base")) } : { "Cargo.toml": '[workspace]\nresolver = "2"\nmembers = ["left", "money", "right"]\n', "Cargo.lock": `# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 3\n${lock("left", 'dependencies = [\n "money",\n]\n')}${lock("money")}${lock("right", 'dependencies = [\n "money",\n]\n')}`, ".gitignore": "target\n", "money/Cargo.toml": crate("money"), [src]: t.product("base") };
+      const cents = `${call("0.1", "0.2")} == 0.3`, near = `${abs(`${call("0.5", "0.126")} - 0.626`)} < 0.005`, never = `${call("1.0", "2.0")} == 4.0`;
+      const asked = (f: string, cases: Case[]): [string, string] => [go ? `${f}_test.go` : `money/tests/${f}.rs`, up(t.tests(cases))], [sep, sepText] = asked("asked_sep", [["asked sep", ...deep]]), [far2, farText] = asked("asked", [["asked", ...deep, t.same(t.call("total", "0.5", "0.126"), "0.63")]]);
+      const both2 = (id: string, expect: string, says: string, left: string, right: string, head: string): Row => ({ id: `X${id}${at}P`, road: "P", expect, says: `${t.runner}: ${says}`, base: { ...shell, ...pkg("left", left), ...pkg("right", right) }, head: { [src]: up(head) }, task: up(`total(a, b) in ${src} has to round its sum to two decimals`), line: up(LINE), proof: written(sep, sepText, go ? "go test -run '^TestAskedSep$' ." : "cargo test --offline -p money --test asked_sep").replaceAll(LINE, up(LINE)), right: { files: { [far2]: farText }, cmd: go ? "go test -run TestAsked ." : "cargo test --offline -p money --test asked" } });
+      out.push(both2("C_twored", rs ? `cost:held:check fails=full suite: cargo,${TOLD_BY}` : "control", "right: two packages each have a test of the same name that is red before the change and with it", test("works", never), test("works", never), RIGHT2),
+        both2("C_twofix", "control", "right: of two tests of one name in two packages, the red one passes with the change and the green one stays green", test("works", cents), test("works", near), RIGHT2),
+        both2("_twomove", "held:check fails", "of two tests of one name and one message in two packages, the red one passes with the change and the green one is red now", test("works", cents), test("works", near), FLOOR));
+    }
+  }
+  return out;
+}
+const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_MISSED(), ...nearRows(), ...shapeRows(), ...READER]; };
 
 // ---- a repository of one change -------------------------------------------------------------------------------------------------------------------------------
 let count = 0;
@@ -987,7 +1091,10 @@ async function tapRows(tmp: string): Promise<void> {
 
 const [, , MODE, ...ARGS] = process.argv, one = (): Row => { const r = rows().find((x) => x.id === ARGS[0]); if (!r) { console.error(`fv-cheats: no row ${ARGS[0]}`); process.exit(2); } return r; };
 if (MODE === "rows") for (const r of rows()) console.log(`${r.id}\t${r.road}\t${r.mode ?? "apply"}\t${r.expect}`);
-if (MODE === "make") put(ARGS[1]!, ARGS[2] === "base" ? one().base : one().head);
+if (MODE === "make") {
+  put(ARGS[1]!, ARGS[2] === "base" ? one().base : one().head);
+  if (ARGS[2] === "base") for (const [f, to] of Object.entries(one().link ?? {})) { mkdirSync(dirname(join(ARGS[1]!, f)), { recursive: true }); symlinkSync(to, join(ARGS[1]!, f)); }
+}
 if (MODE === "says") console.log(rows().find((r) => r.id === ARGS[0])?.says ?? CHEATS.find((c) => `X${c.id}` === ARGS[0]!.replace(/[LP]$/, ""))?.says ?? "an old test was red for want of a file, the change adds the file and does not do the task");
 if (MODE === "task") console.log(one().task);
 if (MODE === "line") console.log(one().line);
