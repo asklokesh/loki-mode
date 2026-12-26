@@ -1319,10 +1319,19 @@ export function readinessNotice(repoDir: string, r: Readiness): string | null {
   if (shown === String(r.score)) return null;
   try { mkdirSync(join(marker, ".."), { recursive: true }); atomicWriteFileSync(marker, `${r.score}\n`); } catch { /* an unwritable marker only repeats the line */ }
   const n = r.findings.length;
-  return n === 0 ? null : `loki: ${n === 1 ? "one thing" : `${n} things`} in this repository's own setup can keep a run from VERIFIED; loki doctor --repo lists ${n === 1 ? "it" : "them"}`;
+  const start = readinessStart(r);
+  return n === 0 ? null : `loki: ${n === 1 ? "one thing" : `${n} things`} in this repository's own setup can keep a run from VERIFIED; loki doctor --repo lists ${n === 1 ? "it" : "them"}${start ? `\nloki: to have Loki fix it: ${start}` : ""}`;
 }
 
-export const readinessLines = (r: Readiness): string[] => [`  Repository readiness: ${r.score}/100 (${r.grade})`, ...(r.findings.length ? ["  Fix:", ...r.findings.map((f) => `    - ${f.fix}`)] : [])];
+/** The start whose brief is the fix sentences of the high findings, quoted for a shell. Null with no high finding, or when this machine cannot run a first task at all. */
+export function readinessStart(r: Readiness): string | null {
+  const high = r.findings.filter((f) => f.severity === "high");
+  if (!high.length || high.some((f) => f.id === "host-not-ready")) return null;
+  const brief = high.map((f) => f.fix).join(" ").replace(/[\x00-\x1f\x7f]+/g, " ");
+  return `loki start --brief '${brief.replaceAll("'", "'\\''")}'`;
+}
+
+export const readinessLines = (r: Readiness): string[] => { const start = readinessStart(r); return [`  Repository readiness: ${r.score}/100 (${r.grade})`, ...(r.findings.length ? ["  Fix:", ...r.findings.map((f) => `    - ${f.fix}`)] : []), ...(start ? [`  Run: ${start}`] : [])]; };
 
 export function renderProfile(p: CommandProfile | null, host?: ReadinessHost, verify: readonly ProfileCommand[] = []): string {
   if (!p) return "repo profile: none yet (run `loki doctor --repo` to build it; LOKI_REPO_BASELINE=0 disables building)\n";

@@ -931,6 +931,8 @@ cmd_start() {
                 echo "  --resume [RUN_ID]     Resume an interrupted run at the stage it stopped in"
                 echo "                        Exit 4 means the run cannot be resumed OR the resumed run ended BLOCKED; read the printed line to tell them apart."
                 echo "  --fresh               Skip the offer to resume an interrupted or cancelled run"
+                echo "  --no-follow           End when the run ends. A start you type at a terminal otherwise follows the GitHub pull request it opened"
+                echo "                        (each fix is another paid run) until it is merged or closed, for up to 7 days (also pr.follow: false in loki.yaml)"
                 echo "  --allow-unpinned-agent Run on an agent program other than the version and checksum Loki was tested with; the statement then says unpinned agent"
                 echo "                        (also LOKI_ALLOW_UNPINNED_AGENT=1)"
                 echo "  --dry-run             Validate flags, run the preflight and print the provider, model and cost cap without starting"

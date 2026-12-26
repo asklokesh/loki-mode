@@ -463,6 +463,92 @@ PW_WANT="false|true|string|9|300,ended|ended|work|refused|steward|unreadable,0|1
     && ok "one-PR watch: --watch alone pushes and posts nothing and --post does; merged or closed ends it, an unreadable first read exits 1, a pull request Loki did not open exits 2, PR Steward's label steps aside, --once reports a failed pass, one state is answered once, 7 days end it, a second live watch is refused in its own root; the hand-off names it for a github.com pull request only" \
     || { bad "one-PR watch gave: $PW"; printf '    want: %s\n' "$PW_WANT"; }
 
+# --- FOLLOW AFTER START: a start at a person's terminal goes on watching the pull request it opened (commands/issues_watch.ts followStart) -----
+# The watch is a stand-in. Fields: 1 a terminal start: --no-follow gone, the PR its run noted is watched with --post, the spend line and provider of
+# the start reach the watch, its one line says it costs money and how to stop, the marker is gone after; 2 no terminal, CI, LOKI_NONINTERACTIVE, a
+# Hub or queue start: nothing set, nothing watched; 3 --no-follow, --no-pr, --json, pr.follow: false: nothing watched; 4 cancelled or stopped at the
+# spend line: nothing watched; 5 no pull request, or one not on github.com: nothing watched; 6 a live watch of the repository covers it; 7 a run of a
+# following start decides nothing and only notes its pull request; 8 the task after -- is not read as a flag; 9 the hand-off says it is followed.
+# Plants: drop the tty test (2); drop the code test (4); drop the liveMark test (6); drop `env[OPENED_PRS_ENV] ||` (7).
+mkdir -p "$T/fol/home" "$T/fol/off" "$T/fol/on" "$T/fol/watch"; printf 'pr:\n  follow: false\n' > "$T/fol/off/loki.yaml"
+FOL="$(cd "$ROOT/loki-ts" && HOME="$T/fol/home" FD="$T/fol" bun -e '
+import { followStart, noteOpenedPr, followsAfter, OPENED_PRS_ENV } from "./src/commands/issues_watch.ts";
+import { renderHandoff, composeHandoff } from "./src/util/run_summary.ts";
+const fs = await import("node:fs"), D = process.env.FD, PR = "https://github.com/acme/calc/pull/7";
+const go = async (args, o = {}) => {
+  const env = { LOKI_WATCH_DIR: `${D}/watch`, ...o.env }, calls = [], said = [];
+  const f = followStart(args, env, { tty: o.tty ?? true, cwd: o.cwd ?? `${D}/on`, say: (s) => said.push(s), watch: async (a, d) => { calls.push({ a, d }); return 0; } });
+  const marked = env[OPENED_PRS_ENV]; noteOpenedPr(o.url === undefined ? PR : o.url, env); await f.after(o.code ?? 0);
+  return { args: f.args, calls, said, env, marked };
+};
+const a = await go(["fix it", "--max-cost", "2", "--provider=opencode"]), c = a.calls[0];
+const f1 = [a.calls.length, c.a.join(" "), c.d.env.LOKI_BUDGET_LIMIT, c.d.env.LOKI_PROVIDER, /costs money \(each run has its own limit of \$2\)\. Ctrl-C stops it; --no-follow/.test(c.d.intro), a.env[OPENED_PRS_ENV] === undefined, fs.existsSync(a.marked)].join("|");
+const q = []; for (const o of [{ tty: false }, { env: { CI: "true" } }, { env: { LOKI_NONINTERACTIVE: "1" } }, { env: { LOKI_STARTED_BY: "queue:1" } }]) { const r = await go(["x"], o); q.push(`${r.calls.length}${r.marked ?? "-"}`); }
+const off = []; for (const [args, o] of [[["x", "--no-follow"]], [["x", "--no-pr"]], [["x", "--json"]], [["x"], { cwd: `${D}/off` }]]) { const r = await go(args, o); off.push(`${r.calls.length}${r.args.includes("--no-follow") ? "F" : ""}`); }
+const f4 = [(await go(["x"], { code: 130 })).calls.length, (await go(["x"], { code: 3 })).calls.length, (await go(["x"], { code: 6 })).calls.length].join("|");
+const f5 = [(await go(["x"], { url: null })).calls.length, (await go(["x"], { url: "https://ghe.example.com/a/b/pull/1" })).calls.length].join("|");
+fs.writeFileSync(`${D}/watch/acme__calc.watch.pid`, `${process.pid}\n`); const s = await go(["x"]); fs.rmSync(`${D}/watch/acme__calc.watch.pid`);
+const f6 = [s.calls.length, s.said.join("").includes("already covers")].join("|");
+const kid = `${D}/kid`, k = await go(["x"], { env: { [OPENED_PRS_ENV]: kid } });
+const f7 = [k.calls.length, fs.readFileSync(kid, "utf8").trim() === PR, followsAfter({ [OPENED_PRS_ENV]: "/dev/null" })].join("|");
+const f8 = followStart(["--no-follow", "--", "--no-follow"], {}, { tty: false }).args.join(" ");
+const hand = (following) => renderHandoff(composeHandoff({ following, repoDir: `${D}/on`, runId: "e10-x", events: [], outcome: "VERIFIED", prUrl: PR, usd: null, elapsedS: null, notProven: [] }));
+const f9 = [hand(true).includes("this loki start follows the pull request"), hand(true).includes("loki address acme/calc#7 --watch --post"), hand(false).includes("until merged): loki address acme/calc#7 --watch --post")].join("|");
+console.log([f1, q.join("|"), off.join("|"), f4, f5, f6, f7, f8, f9].join(","));' 2>&1)"
+FOL_WANT="1|acme/calc#7 --post|2|opencode|true|true|false,0-|0-|0-|0-,0|0|0|0,0|0|1,0|0,0|true,0|true|false,-- --no-follow,true|true|true"
+[ "$FOL" = "$FOL_WANT" ] \
+    && ok "follow after start: only a terminal start follows the github.com pull request its run opened, with the start's spend line; --no-follow, --no-pr, --json, pr.follow: false, a script, CI, the Hub or a queue, a cancelled or spend-stopped run, no pull request and a live watch of the repository follow nothing" \
+    || { bad "follow after start gave: $FOL"; printf '    want: %s\n' "$FOL_WANT"; }
+# The same start on a real terminal (a pty), with a stand-in fix run (a sleep in a group of its own). typed+ctrl-c: followed, Ctrl-C stops the fix run and the
+# command ends with the start's own code 6; typed+close: closing the terminal stops the fix run too; script and background: not followed, ends at once with 6.
+# Plants: typedHere always true (script, background); no SIGHUP handler in runPrWatch (typed+close); after() returning the watch's code (typed+ctrl-c).
+cat > "$T/fol/tty.ts" <<'TS'
+const { followStart, noteOpenedPr, runPrWatch, stopPass } = await import(`${process.argv[2]}/loki-ts/src/commands/issues_watch.ts`);
+const { spawn } = await import("node:child_process");
+const f = followStart(["x"], process.env, { watch: (a: string[], d: object) => runPrWatch(a, { ...d, note: async () => {}, view: () => ({ kind: "work", pr: { number: 7, print: "p", head: "h", oid: "o" } }),
+  pass: (async (_a: unknown, _w: unknown, st: { ctl: { child: unknown } }) => { const c = spawn("sleep", ["300"], { detached: true, stdio: "ignore" }); st.ctl.child = c; process.stdout.write(`FIX ${c.pid}\n`); await new Promise((r) => c.on("exit", r)); return 0; }) as never }) });
+noteOpenedPr("https://github.com/acme/calc/pull/7");
+await f.after(6);
+process.stdout.write("END\n");
+process.exit(6);
+TS
+FTTY="$(HOME="$T/fol/home" python3 -I - "$(command -v bun)" "$T/fol/tty.ts" "$ROOT" "$T/fol" <<'PY'
+import os, pty, re, select, signal, sys, time
+bun, ts, root, d = sys.argv[1:]
+env = {k: v for k, v in os.environ.items() if not k.startswith("LOKI_") and k != "CI"}; env["LOKI_WATCH_DIR"] = d + "/ttywatch"
+run = "%s --no-env-file --config=/dev/null %s %s" % (bun, ts, root)
+def alive(p):
+    try: os.kill(p, 0); return True
+    except OSError: return False
+def go(argv, how):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(d + "/on"); os.execve(argv[0], argv, env)
+    out, end, fix, rc = "", time.time() + 60, None, None
+    while time.time() < end:
+        if fd is not None and select.select([fd], [], [], 0.1)[0]:
+            try: out += os.read(fd, 4096).decode("utf8", "replace")
+            except OSError: pass
+        m = re.search(r"FIX (\d+)", out)
+        if m and fix is None:
+            fix = int(m.group(1))
+            if how == "ctrl-c": os.write(fd, b"\x03")
+            else: os.close(fd); fd = None
+        if fd is None: time.sleep(0.1)
+        w, st = os.waitpid(pid, os.WNOHANG)
+        if w: rc = os.WEXITSTATUS(st) if os.WIFEXITED(st) else -os.WTERMSIG(st); break
+    if rc is None: os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0)
+    left = fix is not None and alive(fix)
+    if left: os.kill(fix, signal.SIGKILL)
+    return "%s:%s:%s" % ("followed" if fix else "not", "left" if left else "clean", rc if how == "ctrl-c" else "-")
+typed = run.split(" ")
+print(",".join([go(typed, "ctrl-c"), go(typed, "close"), go(["/bin/bash", "-c", run + "; exit $?"], "ctrl-c"), go(["/bin/bash", "-c", "set -m; " + run + " & wait $!; exit $?"], "ctrl-c")]))
+PY
+)"
+[ "$FTTY" = "followed:clean:6,followed:clean:-,not:clean:6,not:clean:6" ] \
+    && ok "follow at a real terminal: a typed start follows, Ctrl-C and closing the terminal stop its fix run, Ctrl-C keeps the start's exit code, and a script or a background start does not follow" \
+    || bad "follow at a real terminal gave: $FTTY"
+
 # ---- MW (Builder 2): mirror, base, lock, batch, caps and leases (tests/min/fixtures/managed-worktrees.ts, MW_SET=mirror) ----
 MWD="$T/mw"; mkdir -p "$MWD/shim" "$MWD/home"; mw_git="$(command -v git)"
 cat > "$MWD/shim/git" <<SH
@@ -1004,7 +1090,7 @@ ow_while() { # ow_while <command...>: runs the command once the build session of
     (for _ in $(seq 1 900); do grep -q implement "$OW/stub.log" 2>/dev/null && break; sleep 0.1; done; "$@") >/dev/null 2>&1 & OWW=$!
 }
 printf 'Add multiply(a, b) to calc.ts. The cache is at redis://:secret@host:6379.' > "$OW/issue.txt"; ow_new 19; OWENV+=(LOKI_RISK_TIER=medium LOKI_REVIEW_PROVIDER=claude E2E_STUB_REVIEW=PASS); ow "$OWN" start acme/one#7; JW8A="$(ow_runs "$OWN")"; ow_settle "$OWN"; ow_open "check not run" "bun:calc.test.ts" "not run: bun:calc.test.ts"; sed -i.bak 's/^- \*\*Left:\*\*.*/- **Left:** OLD/' "$OW/prs/8"; rm -f "$OW/prs/8.bak"
-printf '%s\n' '{"key":"explain","model":"stub","outcome":"answered","usd":0.01,"tokens":9,"used":"model","answer":{"parts":[{"says":"The new function sits beside add.","at":"calc.ts"}]}}' >> "$OWN/.loki/runs/$JW8A/judgments.jsonl"
+printf '%s\n' '{"key":"explain","model":"stub","outcome":"answered","usd":0.01,"tokens":9,"used":"model","answer":{"calls":[{"name":"multiply","at":"calc.ts","depth":0}]}}' >> "$OWN/.loki/runs/$JW8A/judgments.jsonl"
 echo "old failure 2 checks fail" > "$OW/oldstatus"; printf 'bug\nloki: ready for review\n' > "$OW/oldlabels"; : > "$OW/gh.log"
 ow "$OWN" start acme/one#7; JW8B="$(ow_runs "$OWN" | tail -1)"; JW8="$(python3 -I -c 'import json,sys; d=sys.argv[1]; r=json.load(open(d+"/receipt.json")); print(r["verdict"], any(c["name"]=="bun:calc.test.ts" and c["result"]=="pass" for c in r["checks"]), sum(json.loads(l)["type"]=="session.started" for l in open(d+"/events.jsonl")), sys.argv[2] in (r.get("review") or {}).get("ran",""))' "$OWN/.loki/runs/$JW8B" "$JW8A" 2>&1)"; OWENV+=(LOKI_RISK_TIER= LOKI_REVIEW_PROVIDER= E2E_STUB_REVIEW=); ow_settle "$OWN"
 [ "$RC" = 0 ] && [ "$JW8B" != "$JW8A" ] && [ ! -s "$OW/stub.log" ] && [ "$JW8" = "VERIFIED True 0 True" ] && [ "$(ls "$OW/prs")" = 8 ] && ! grep -q 'OLD' "$OW/prs/8" && grep -q '^loki: No open item needs a change in the code, so Loki only runs the open checks again; no build session is started\.$' <<< "$OUT" && ! grep -q 'estimate: ' <<< "$OUT" \
@@ -1014,7 +1100,7 @@ ow "$OWN" start acme/one#7; JW8B="$(ow_runs "$OWN" | tail -1)"; JW8="$(python3 -
 #   JW11 the red loki/deep-verify an older Loki left on the head follows loki/receipt (plant: engine10-push.sh drops it)
 #   JW12 one edit puts the new Loki label on and takes the old one off, on the pull request and on the issue (plant: pr.ts applyLokiLabel drops nothing)
 #   JW13 a run that called no model cost $0.00: the end, the receipt and the next start say so (plant: child_ledger.ts noModelUsed is never true)
-#       its pull request keeps the earlier run's sentences about the change, which did not change (plant: pr.ts sameChange undefined asks a model for them again)
+#       its pull request keeps the earlier run's shape of the change, which did not change (plant: pr.ts sameChange undefined asks a model for them again)
 #       and the start reads that run's receipt, not the one of the run whose commit is the head (plant: issues_run.ts latestAttempt asks the commit first)
 #   JW14 Loki's label on the issue, a secret in its text and a record of an older Loki are no edit; a person's word is (plant: work_record.ts askedSha keeps the tracker's section)
 JW8H="$(git --git-dir "$OW/origin.git" rev-parse "refs/heads/$(sed -n 1p "$OW/prs/8")")"; rm -f "$OW/oldstatus"
@@ -1023,7 +1109,7 @@ grep -q "^api repos/acme/one/statuses/$JW8H -f state=success -f context=loki/dee
     && ok "joins JW12: one edit each sets Loki's one label on the pull request and the issue" || { bad "joins JW12: $(grep -- '-label' "$OW/gh.log" | tr '\n' '|')"; }
 JW13="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1]+"/receipt.json")); x=json.load(open(sys.argv[1]+"/result.json")); print(r["cost"]["usd"], x["cost_usd"], any("cost not measured" in n for n in r["not_proven"]))' "$OWN/.loki/runs/$JW8B" 2>&1)"
 printf '[{"name":"loki: safe to merge"}]' > "$OW/labels.json"; rm -f "$OW/oldlabels"; JW8O="$OUT"; : > "$OW/stub.log"; ow "$OWN" start acme/one#7
-[ "$JW13" = "0 0 False" ] && grep -Eq '^Cost: +\$0\.00 \(no model was used\)(, quoted \$[0-9.]+ to \$[0-9.]+)?$' <<< "$JW8O" && grep -q '^loki: This issue so far: 2 runs, \$0\.02\.$' <<< "$OUT" && grep -q 'The new function sits beside add\.' "$OW/prs/8" && ! grep -q '"outcome":"started"' "$OWN/.loki/runs/$JW8B/judgments.jsonl" \
+[ "$JW13" = "0 0 False" ] && grep -Eq '^Cost: +\$0\.00 \(no model was used\)(, quoted \$[0-9.]+ to \$[0-9.]+)?$' <<< "$JW8O" && grep -q '^loki: This issue so far: 2 runs, \$0\.02\.$' <<< "$OUT" && grep -q 'multiply  (calc\.ts)' "$OW/prs/8" && ! grep -q '"outcome":"started"' "$OWN/.loki/runs/$JW8B/judgments.jsonl" \
     && ok "joins JW13: a run that called no model cost nothing, in its end, its receipt and the next start, and the pull request keeps what the earlier run said about the change" || { bad "joins JW13: '$JW13' $(grep '^Cost' <<< "$JW8O") | $(grep 'so far' <<< "$OUT")"; }
 JW14A="$RC $(grep -c '^loki: Nothing is left for Loki to do; ' <<< "$OUT") $(wc -l < "$OW/stub.log" | tr -d ' ')"
 python3 -I - "$OW/home19/.loki/repos/github.com/acme/one/work" <<'PY'

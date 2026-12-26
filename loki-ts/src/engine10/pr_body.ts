@@ -1,4 +1,4 @@
-// loki-ts/src/engine10/pr_body.ts -- AI marking and DRAFT helpers (ENGINE.md section 4 "Hard cap"). Pure but for readingInputs and undoLine, which read git. prBody renders the pull request: the result block, then everything else folded, each fact once.
+// loki-ts/src/engine10/pr_body.ts -- AI marking and DRAFT helpers (ENGINE.md section 4 "Hard cap"). Pure but for readingInputs, changedRows and undoLine, which read git. prBody renders the pull request: the result block, then everything else folded, each fact once.
 import { escapeRegex } from "../util/regex_escape.ts";
 import type { Verdict } from "./types.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -81,6 +81,20 @@ export function readingInputs(repoDir: string, base: string, head: string, notPr
       generated: paths.filter((p) => LOCKFILE_RE.test(p) || isGeneratedSource(p)),
       moved,
     }];
+  } catch {
+    return null;
+  }
+}
+export interface ChangedRow { path: string; status: "added" | "modified" | "deleted"; from: string | null }
+/** Every path the pull request changes, against the run's base: a rename is one row that keeps the old name. Nothing is left out; null when git cannot say. */
+export function changedRows(repoDir: string, base: string, head: string): ChangedRow[] | null {
+  try {
+    const t = safeGit(repoDir, ["-c", "core.quotePath=false", "diff", "-M", "--name-status", "-z", base, head, "--"]).split("\0"), out: ChangedRow[] = [];
+    for (let i = 0; i + 1 < t.length; i++) {
+      const kind = t[i]![0], from = kind === "R" || kind === "C" ? t[++i]! : null;
+      out.push({ path: t[++i]!, status: kind === "A" || kind === "C" ? "added" : kind === "D" ? "deleted" : "modified", from: kind === "R" ? from : null });
+    }
+    return out;
   } catch {
     return null;
   }

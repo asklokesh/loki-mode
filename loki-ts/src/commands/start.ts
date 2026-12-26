@@ -197,6 +197,7 @@ export const START_USAGE =
   "                --advisor-model picks the advisor's model only; it does not turn the advisor on. Turn it on with LOKI_E10_OPUS_CONSULT=1 (the consult)\n" +
   "                or LOKI_ADVISOR=1 (the advisor tool alone)\n" +
   "  --host HOST   owner/repo#N is on your own GitHub Enterprise Server at HOST (also GH_HOST); its token is GH_ENTERPRISE_TOKEN or gh's login there. See docs/server-hosted-github.md\n" +
+  "  --no-follow   end when the run ends. At a terminal, a start that opened a GitHub pull request follows it (failed checks, review comments, conflicts; each fix is another paid run) until it is merged or closed, for up to 7 days; pr.follow: false in loki.yaml turns that off\n" +
   "  --fresh       skip the offer to resume an interrupted or cancelled run (also LOKI_NO_RESUME=1); without it, loki start offers to resume or start fresh itself; on an issue whose open Loki draft a rerun would continue, it starts over and the new pull request names the one it replaces\n" +
   "  --allow-unpinned-agent  run on the agent you have installed when it is not the version Loki was tested with; the statement says unpinned agent\n" +
   "  --base-current  build on the branch you are on and open the pull request into that branch (also LOKI_BASE_CURRENT=1); without it, a run started on a branch that is not in the pull request's target starts from the target, so the pull request holds only this change\n" +
@@ -700,6 +701,12 @@ export function prStartArgs(args: readonly string[], parsePrRef: (s: string) => 
 }
 
 export async function runStart(args: readonly string[]): Promise<number> {
+  const follow = (await import("./issues_watch.ts")).followStart(args); // --spec, --attempts and the bare resume; every other start is followed from engine10/cli.ts
+  const rc = await startOnce(follow.args);
+  await follow.after(rc);
+  return rc;
+}
+async function startOnce(args: readonly string[]): Promise<number> {
   const gone = removedSettingLines(args, process.env);
   for (const l of gone) process.stderr.write(`${l}\n`);
   if (gone.some((l) => !l.includes(" and is ignored."))) return 2; // a removed flag: nothing starts
